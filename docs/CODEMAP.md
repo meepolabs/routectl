@@ -2921,8 +2921,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   private address can be a real upstream; pre-dispatch admission is what keeps BOTH
   settlements reachable, since a request whose field is accepted clears a
   resident verdict while a rejected one commits. It is NOT a pre-flight
-  rewrite: an acting verdict refuses the slot and the request dispatches
-  unchanged. `rejected_field` (through the learning engine's
+  rewrite: an acting verdict (`FieldAdmission::Acting`) claims no slot. Its
+  row is dropped when its key is in `preflighted`
+  (`FieldPreflightPlan::handled_keys`, the rows pre-flight rewrote or restored
+  as its canary, threaded through `learn_engine`); otherwise pre-flight stood
+  down and the row is admitted guardless, like `Contended`, so a rejection
+  naming it repairs this attempt and settles nothing. `rejected_field` (through the learning engine's
   `FieldRowProposer`, on all three walks) is
   the arm's repair condition and reads the classifier's failure class.
   `Router::rejection_names_field_surface` is its surface-filtered form, kept
@@ -4194,7 +4198,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the entry and LEASES the key while LEAVING it resident and acting, returning a
   `PurgeOutcome` (`Reserved(ReservedPurge)` / `SeedLift(ReservedSeedLift)` /
   `Absent` / `Busy` / `Stale`, because "already gone" is not "ask the current
-  router" and neither is "someone else is purging this"; `SeedLift` is a seeded
+  router" and neither is "the entry is held for now" (`Busy`: another purge's
+  lease, an unsettled re-probe, or an admitted-but-unsettled reload boundary);
+  `SeedLift` is a seeded
   `beta:` cell with nothing resident and no marker yet, whose incarnation-0
   `cleared` row commits before `Router::finalize_seed_lift` records the marker,
   and `Router::abandon_seed_lift` records nothing); the caller commits `ReservedPurge::settlement`
@@ -4812,7 +4818,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   exclusion, enforced without changing the shared normalizer).
   `FieldVerdictRegistry::admit_provisional(key, target_base_url, generation,
   now) -> FieldAdmission` (`Admitted(FieldRepairGuard)` / `Contended` /
-  `Refused`; variants documented on the enum) is the single-flight repair
+  `Acting` / `Refused`; variants documented on the enum) is the single-flight repair
   claim; it reads the decay state through `negative_state_in_generation`, so the
   generation is validated atomically with the state the claim rests on, and the
   guard carries the EFFECTIVE generation that read returned.
@@ -4903,8 +4909,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   and `remove_keyed_in_generation` calls `commit` / `clear` make so a canary and
   a reactive settlement cannot diverge in what they record or remove. Neither
   claims a single-flight repair slot -- the caller already holds the identity's
-  canary claim, and `admit_provisional` refuses an ACTING verdict by
-  construction, which a canary only ever runs on. BOTH take that claim BY VALUE,
+  canary claim, and `admit_provisional` hands out no guard on an ACTING verdict
+  by construction, which a canary only ever runs on. BOTH take that claim BY VALUE,
   so each is one registry-owned operation the router never reaches through to
   finish: the confirmation because it needs the incarnation its own observation
   mints, the disproof because its removal names only the identity and would
@@ -6767,7 +6773,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   tell the operator a still-acting verdict was gone). Every failure to persist --
   an unavailable writer, a full channel, a failed transaction, or a caller that
   cancelled mid-commit -- releases the lease, leaves the entry acting, and
-  answers a non-2xx `durability_failed`; a leased key answers `purge_busy` and a
+  answers a non-2xx `durability_failed`; a leased key, an entry whose admitted
+  re-probe has not settled (`in_flight`), or an admitted-but-unsettled reload
+  boundary answers `purge_busy` (`prepare_purge`'s `Busy`) and a
   superseded Router answers `purge_stale` after ONE bounded retry against the
   current `ArcSwap` (safe because a stale reservation took no lease and committed
   nothing, so there is no partial state to collide with). A seeded beta flag with
@@ -6872,9 +6880,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `ingress_handle` with `AnthropicIngress`
 - `src/handlers/messages_count_tokens.rs` -- `POST /v1/messages/count_tokens`
   proxy that walks the chain to the first seat able to count in the
-  caller's Anthropic tokenizer (`seat_can_count_tokens`); captures the
-  posted body via `capture_ingress_wire` right after parse; writes one
-  `Operation::CountTokens` usage row through `UsageCapture`
+  caller's Anthropic tokenizer (`seat_can_count_tokens`); runs
+  `enforce_pure_proxy_admission` before the body is parsed, as `ingress_handle`
+  does; captures the posted body via `capture_ingress_wire` and the
+  forwarded-lane identity via `ingress_handle::capture_forwarded_identity`
+  right after parse; writes one `Operation::CountTokens` usage row through
+  `UsageCapture`. Tests: `messages_count_tokens_forwarded_tests.rs`
 - `src/handlers/responses.rs` -- `POST /v1/responses` thin wrapper around
   `ingress_handle` with `ResponsesIngress`
 - `src/handlers/ingress_handle.rs` -- generic ingress driver: parse + route +
@@ -6906,11 +6917,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `gate_blocked`) with the `pre_content_dispatch` stage marker (`observe_meta` runs inside the task;
   Drop `cancelled` reserved for an unobserved exit). Also owns the
   forwarded-mode (pure-proxy) ingress path: `enforce_pure_proxy_admission`
-  (the shared admission gate all three dialect handlers funnel through, backed
+  (the shared admission gate all three dialect handlers funnel through and
+  `messages_count_tokens` calls at the same position, backed
   by the pure `classify_pure_proxy_rejection` decision core over
   `PureProxyAdmissionInputs`) runs BEFORE body parse and rejects a malformed
   forwarded request via `pure_proxy_metrics::record_rejection`;
-  `capture_forwarded_bearer` / `capture_stainless_headers` populate
+  `capture_forwarded_identity` (also called by `messages_count_tokens`) runs
+  `capture_forwarded_bearer` / `capture_stainless_headers`, which populate
   `req.routectl_internal.forwarded_bearer` / `.stainless_headers` under the
   shared two-key `forwarded_capture_armed` gate (the process's `MitmSeamNonce`
   value matches the inbound seam header AND
