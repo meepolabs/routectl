@@ -523,21 +523,77 @@ fn a_concurrent_caller_is_refused_while_the_repair_is_unresolved() {
     );
 }
 
+/// An acting verdict claims no slot and is reported as acting, not refused:
+/// the caller may still repair its own attempt but settles nothing.
+///
+/// Mutation check: answer `FieldAdmission::Refused` for an acting state in
+/// `admit_provisional` -> red.
 #[test]
-fn a_resident_acting_negative_refuses_admission() {
+fn a_resident_acting_negative_admits_no_guard_and_answers_acting() {
     // Arrange -- a planted verdict inside its decay window.
     let reg = registry();
     let t0 = Instant::now();
     let k = key("t");
     plant_acting_negative(reg.learned(), &k, t0);
+    assert!(reg.is_negative_acting(&k, t0), "premise: the verdict acts");
 
-    // Act / Assert
-    assert!(reg.is_negative_acting(&k, t0));
+    // Act
+    let admission = reg.admit_provisional(&k, REMOTE_BASE, 1, t0);
+
+    // Assert
     assert!(
-        reg.admit_provisional(&k, REMOTE_BASE, 1, t0)
-            .admitted()
-            .is_none()
+        matches!(admission, FieldAdmission::Acting),
+        "an acting verdict answers Acting: {admission:?}"
     );
+    drop(admission);
+    assert!(
+        matches!(
+            reg.admit_provisional(&k, REMOTE_BASE, 1, t0),
+            FieldAdmission::Acting
+        ),
+        "and holds no slot, so a second caller gets the same answer"
+    );
+}
+
+/// A loopback target or a purge lease refuses the identity even when a verdict
+/// acts on it, so neither is mistaken for the repairable acting answer.
+///
+/// Mutation checks: read the negative state before the loopback check in
+/// `admit_provisional` -> the loopback row reds; answer `Acting` when the
+/// guarded read is refused -> the lease row reds.
+#[test]
+fn a_refusal_outranks_an_acting_verdict() {
+    let t0 = Instant::now();
+    for (name, base, leased) in [
+        ("loopback target", LOOPBACK_BASE, false),
+        ("purge-leased identity", REMOTE_BASE, true),
+    ] {
+        // Arrange
+        let reg = registry();
+        let k = key("t");
+        plant_acting_negative(reg.learned(), &k, t0);
+        let lease = leased.then(|| {
+            match reg.learned().prepare_purge(
+                reg.learned().generation(),
+                k.state_key(),
+                k.capability_key(),
+                k.provider_kind(),
+            ) {
+                crate::learned_capability::PurgePreparation::Reserved(lease) => lease,
+                other => panic!("{name}: premise: a lease is reserved, got {other:?}"),
+            }
+        });
+
+        // Act
+        let admission = reg.admit_provisional(&k, base, 1, t0);
+
+        // Assert
+        assert!(
+            matches!(admission, FieldAdmission::Refused),
+            "{name}: refused, not acting: {admission:?}"
+        );
+        drop(lease);
+    }
 }
 
 // --- loopback suppression ---

@@ -7,6 +7,11 @@
 // The LIVE acknowledgment: eligibility advances within ONE process
 // ---------------------------------------------------------------------------
 
+/// A rejection the live parser attributes to the field at the SELF-IDENTIFYING
+/// tier, so the verdict a repaired retry commits from it acts on that one
+/// observation.
+const GROUNDED_FIELD_REJECT_BODY: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"thinking.enabled.display: Extra inputs are not permitted"}}"#;
+
 /// Plant a resident ACTING verdict with ZERO acknowledged confirmations.
 ///
 /// The ONE state the acknowledgment is observable from. Every other pre-flight
@@ -283,6 +288,84 @@ async fn an_unwritten_event_advances_nothing_and_the_next_request_still_carries_
     daemon.shutdown().await;
 }
 
+/// A verdict a repaired retry earned in memory, whose event write then failed, does
+/// not strand the next request carrying the same field: pre-flight stands down (no
+/// acknowledged confirmation, an unhealthy writer), the field goes out, the upstream
+/// refuses it again, and the reactive repair serves the request without committing
+/// a second verdict.
+///
+/// Mutation check: answer `None` for `FieldAdmission::Acting` in `plan_field_carry` -> the
+/// second request returns the upstream's 400 after one attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_earned_verdict_whose_write_failed_still_repairs_the_next_rejection() {
+    // Arrange
+    let (config, dir) = unopenable_ledger_config();
+    let recorder = Arc::new(Recorder {
+        carried_rejection: Some(GROUNDED_FIELD_REJECT_BODY),
+        ..Recorder::default()
+    });
+    let router = router_with(&config, Arc::clone(&recorder));
+    let daemon = spawn_daemon(config, dir, router).await;
+    await_write_error(&daemon).await;
+    let first = post_inference(&daemon, &body_with_field()).await;
+    assert_eq!(
+        first,
+        reqwest::StatusCode::OK,
+        "premise: the first repair served"
+    );
+    assert_eq!(
+        daemon
+            .live_router()
+            .field_repair_counters()
+            .verdicts_learned,
+        1,
+        "premise: the first repaired retry committed the verdict in memory",
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while daemon.confirmations().in_flight() > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the advancement never finished"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        resident_confirmations(&daemon.live_router()),
+        vec![0],
+        "premise: the event never landed, so nothing acknowledged the verdict",
+    );
+    assert_eq!(
+        daemon.live_router().fidelity_snapshot().acting.len(),
+        1,
+        "premise: the earned verdict acts in memory",
+    );
+
+    // Act
+    let second = post_inference(&daemon, &body_with_field()).await;
+
+    // Assert
+    assert_eq!(
+        second,
+        reqwest::StatusCode::OK,
+        "the second request is served"
+    );
+    assert_eq!(
+        recorder.carried_per_attempt(),
+        vec![true, false, true, false],
+        "each request went out carrying the field and was repaired after the refusal",
+    );
+    assert_eq!(
+        daemon
+            .live_router()
+            .field_repair_counters()
+            .verdicts_learned,
+        1,
+        "the second repair commits no second verdict",
+    );
+
+    daemon.shutdown().await;
+}
+
 /// A config whose usage ledger sits under a regular FILE, so the writer's open fails
 /// at boot and every write it is handed fails after.
 fn unopenable_ledger_config() -> (Arc<Config>, tempfile::TempDir) {
@@ -492,7 +575,10 @@ async fn a_mismatched_incarnation_acknowledgment_advances_nothing_even_when_its_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_capability_batch_suspends_preflight_and_the_next_request_forwards_unchanged() {
     let (config, dir) = daemon_config();
-    let recorder = Arc::new(Recorder::default());
+    let recorder = Arc::new(Recorder {
+        carried_rejection: Some(GROUNDED_FIELD_REJECT_BODY),
+        ..Recorder::default()
+    });
     let router = router_with(&config, Arc::clone(&recorder));
     plant_acting_field_verdict_for_tests(&router, STATE_KEY, FIELD_PATH, 1);
     let daemon = spawn_daemon(config, dir, router).await;
@@ -549,10 +635,20 @@ async fn a_refused_capability_batch_suspends_preflight_and_the_next_request_forw
     );
     assert_eq!(
         recorder.carried_per_attempt(),
-        vec![false, true],
+        vec![false, true, false],
         "the SECOND request dispatched the client's OWN bytes: a capability write \
          that could not be admitted means a wrong verdict could not be durably \
-         retracted, so pre-flight stands down while the same verdict stays resident",
+         retracted, so pre-flight stands down while the same verdict stays resident. \
+         The upstream refused the carried field and the reactive repair re-sent the \
+         request without it",
+    );
+    assert_eq!(
+        daemon
+            .live_router()
+            .field_repair_counters()
+            .verdicts_learned,
+        0,
+        "the repair served the request without committing a second verdict",
     );
     assert!(
         !daemon.live_router().capability_writes_durable_for_tests(),

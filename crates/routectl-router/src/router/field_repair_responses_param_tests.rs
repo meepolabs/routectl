@@ -209,6 +209,7 @@ mod responses_param_refusals {
                 &req,
                 super::super::FieldSettlementMode::Settling,
                 std::time::Instant::now(),
+                &[],
             );
             let (dispatched, events) = Box::pin(dispatch(&router, req)).await;
 

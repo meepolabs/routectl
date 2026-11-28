@@ -166,14 +166,10 @@ fn a_suspended_preflight_leaves_reactive_forward_and_repair_available() {
     // `plan_field_carry` as well -> red here, which is what stops the gate from
     // being widened into a full capability-learning kill switch.
     //
-    // The verdict is planted LAPSED rather than acting, and that is about the
-    // reactive arm's own rules rather than about this gate: its admission refuses
-    // an ACTING verdict by design (reacting to a verdict already routing traffic
-    // is a routing decision, not a repair), so an acting planting would refuse for
-    // a documented reason of its own and prove nothing about persistence. A lapsed
-    // verdict is admissible reactively -- exactly one caller gets the guard and
-    // re-verifies the field -- while pre-flight refuses it either way, which is
-    // what makes the two halves of this assertion independent.
+    // The verdict is planted LAPSED rather than acting so that pre-flight
+    // refuses it whatever the writer's health, which makes the two halves of
+    // this assertion independent. An acting verdict on this router is covered
+    // end to end in the field-repair sibling tests.
     let (router, _seen) = single_seat_without_durable_writes();
     plant_verdict(&router, "m0", true);
     let original = req_on(ALIAS);
@@ -195,6 +191,7 @@ fn a_suspended_preflight_leaves_reactive_forward_and_repair_available() {
         &original,
         super::super::field_repair::FieldSettlementMode::Settling,
         Instant::now(),
+        &[],
     );
     assert!(
         carry.is_some(),

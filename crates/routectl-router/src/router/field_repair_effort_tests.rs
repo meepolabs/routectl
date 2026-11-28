@@ -318,8 +318,13 @@ fn an_effort_only_request_admits_its_row_on_anthropic_api() {
     let req = effort_only("xhigh");
     let target = target(&router, &req);
 
-    let plan =
-        router.plan_field_carry(&target, &req, FieldSettlementMode::Settling, Instant::now());
+    let plan = router.plan_field_carry(
+        &target,
+        &req,
+        FieldSettlementMode::Settling,
+        Instant::now(),
+        &[],
+    );
 
     assert!(plan.is_some(), "the effort row admits a candidate");
 }
@@ -407,6 +412,7 @@ fn an_openai_compat_lane_admits_no_effort_candidate() {
             req,
             FieldSettlementMode::Settling,
             Instant::now(),
+            &[],
         )
     };
 
@@ -531,6 +537,7 @@ fn an_openai_responses_lane_admits_only_the_effort_candidate() {
         &req,
         FieldSettlementMode::Settling,
         Instant::now(),
+        &[],
     );
 
     assert_eq!(

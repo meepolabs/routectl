@@ -436,8 +436,8 @@ impl FieldVerdictRegistry {
     /// predicate is the floor every class shares, not any class's whole gate.
     ///
     /// Read-only, and deliberately NOT routed through [`Self::admit_provisional`]:
-    /// that call claims the single-flight REACTIVE repair slot and refuses
-    /// outright on an acting verdict, because reacting to an already-acting
+    /// that call claims the single-flight REACTIVE repair slot and never hands
+    /// out a guard on an acting verdict, because settling an already-acting
     /// verdict is a routing decision, not a repair. A pre-flight rewrite acts
     /// on the SAME acting verdict from the other side -- before dispatch, not
     /// after a rejection -- so it reads the verdict directly rather than
@@ -571,8 +571,8 @@ impl FieldVerdictRegistry {
     /// no single-flight repair slot: the caller already holds this identity's
     /// canary claim, which is what makes the confirmation single-flight. Routing
     /// it through `admit_provisional` instead is impossible by construction,
-    /// since that call refuses an ACTING verdict, and a canary only ever runs on
-    /// one.
+    /// since that call hands out no guard on an ACTING verdict, and a canary
+    /// only ever runs on one.
     ///
     /// Like `commit`, this is an IN-MEMORY admission: it returns the row for the
     /// caller to drain to the ledger and does NOT advance the canary
@@ -938,9 +938,11 @@ impl FieldVerdictRegistry {
     /// the identity. [`FieldAdmission::Contended`] means another request holds
     /// the slot with its repair unresolved and no verdict acts: this request may
     /// still repair its own attempt, but settles nothing.
-    /// [`FieldAdmission::Refused`] means it may not act on the identity at all:
-    /// the target is loopback and can never mint, an acting verdict is already
-    /// resident, or this generation may not read the key.
+    /// [`FieldAdmission::Acting`] means a verdict already acts on the identity:
+    /// the request may repair its own attempt but settles nothing, since the
+    /// verdict is already resident. [`FieldAdmission::Refused`] means it may not
+    /// act on the identity at all: the target is loopback and can never mint,
+    /// or this generation may not read the key.
     ///
     /// A lapsed verdict is admissible: exactly one caller gets the guard and
     /// re-verifies the field against live upstream behavior.
@@ -973,7 +975,7 @@ impl FieldVerdictRegistry {
             return FieldAdmission::Refused;
         };
         match state {
-            NegativeState::Acting => FieldAdmission::Refused,
+            NegativeState::Acting => FieldAdmission::Acting,
             NegativeState::Absent | NegativeState::Lapsed if in_flight.contains(key) => {
                 FieldAdmission::Contended
             }
@@ -1175,8 +1177,9 @@ impl FieldVerdictRegistry {
 /// The outcome of [`FieldVerdictRegistry::admit_provisional`], decided under
 /// the in-flight lock together with the decay read.
 ///
-/// Production matches every variant: `Contended` and `Refused` demand
-/// different actions, and collapsing them is the defect the split prevents.
+/// Production matches every variant: `Contended` / `Acting` and `Refused`
+/// demand different actions, and collapsing them is the defect the split
+/// prevents.
 #[derive(Debug)]
 pub enum FieldAdmission<'a> {
     /// This request holds the slot: it may repair and settle the identity.
@@ -1184,8 +1187,13 @@ pub enum FieldAdmission<'a> {
     /// Another request holds the slot and no verdict acts. This request may
     /// repair its own attempt from the same rejection, but commits nothing.
     Contended,
-    /// This request may not act on the identity: a loopback target, an acting
-    /// verdict, or a generation that may not read the key.
+    /// A verdict already acts on the identity, yet this request still carries
+    /// the field: pre-flight did not drop it (the verdict is unacknowledged,
+    /// canary-suspended, or capability writes are not durable). This request
+    /// may repair its own attempt from the same rejection, but commits nothing.
+    Acting,
+    /// This request may not act on the identity: a loopback target, or a
+    /// generation (or purge lease) that may not read the key.
     Refused,
 }
 
@@ -1197,7 +1205,7 @@ impl<'a> FieldAdmission<'a> {
     pub(crate) fn admitted(self) -> Option<FieldRepairGuard<'a>> {
         match self {
             Self::Admitted(guard) => Some(guard),
-            Self::Contended | Self::Refused => None,
+            Self::Contended | Self::Acting | Self::Refused => None,
         }
     }
 }
@@ -1397,7 +1405,8 @@ impl FieldRepairGuard<'_> {
             signal_tier = tier.as_str(),
             observations,
             acting,
-            "envelope-field verdict persisted after a successful repaired retry",
+            "envelope-field verdict recorded in memory and emitted for persistence \
+             after a successful repaired retry",
         );
         Some(CapabilityLearnEvent {
             persistence_generation,

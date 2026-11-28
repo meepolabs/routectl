@@ -1836,10 +1836,12 @@ impl Router {
     /// a later repair claims its row again through the same admission.
     ///
     /// This is NOT a pre-flight rewrite: nothing here reads a resident verdict
-    /// in order to modify the outgoing request. An acting verdict REFUSES the
-    /// slot, so the request dispatches exactly as it would have and simply
-    /// does not repair -- inert rather than wrong. Acting on a verdict before
-    /// dispatch is a separate, later concern.
+    /// in order to modify the outgoing request. An acting verdict claims no
+    /// slot: when pre-flight did not act on it the row is admitted guardless,
+    /// so a rejection naming it repairs this attempt and settles nothing; when
+    /// pre-flight rewrote the row or restored it as its canary (its key is in
+    /// `preflighted`) the row is dropped, so the two arms never handle one
+    /// identity on one attempt.
     ///
     /// Every refusal is a refusal to ACT, checked before any state is claimed:
     ///
@@ -1852,9 +1854,11 @@ impl Router {
     ///   change what goes upstream;
     /// - the target's base URL names a local destination, or the lane would
     ///   rewrite the minted key, so no verdict may be minted for it;
-    /// - for a given row, an acting verdict is resident or a concurrent request
-    ///   holds that row's single-flight slot -- which drops that ROW from the
-    ///   plan, leaving its siblings admitted.
+    /// - for a given row, pre-flight already handled its acting verdict, or the
+    ///   admission is refused (a purge lease, a stale read) -- which drops that
+    ///   ROW from the plan, leaving its siblings admitted. A row whose slot a
+    ///   concurrent request holds, or whose acting verdict pre-flight stood
+    ///   down for, stays admitted without a guard.
     ///
     /// `None` when NO row survived, so a caller's `Some` always names at least
     /// one repairable candidate.
@@ -1868,6 +1872,7 @@ impl Router {
         attempt_req: &ChatRequest,
         mode: FieldSettlementMode,
         now: Instant,
+        preflighted: &[FieldVerdictKey],
     ) -> Option<FieldRepairPlan<'a>> {
         if !self.config.capability.enabled {
             return None;
@@ -1941,10 +1946,17 @@ impl Router {
                     FieldAdmission::Admitted(guard) => {
                         Some(FieldRepairCandidate::admitted(row, key, guard))
                     }
-                    // A sibling holds the slot and no verdict acts: repair this
-                    // attempt from the same deterministic derivation, guardless,
-                    // so only the holder commits the identity's verdict.
-                    FieldAdmission::Contended => Some(FieldRepairCandidate::unsettled(row)),
+                    // Pre-flight already rewrote this row, or restored it as its
+                    // canary: the verdict is handled before dispatch, and a
+                    // canary's rejection belongs to the canary's own retry.
+                    FieldAdmission::Acting if preflighted.contains(&key) => None,
+                    // A sibling holds the slot, or a verdict already acts but the
+                    // field still went out because pre-flight stood down: repair
+                    // this attempt from the same deterministic derivation,
+                    // guardless, so nothing here commits or clears a verdict.
+                    FieldAdmission::Contended | FieldAdmission::Acting => {
+                        Some(FieldRepairCandidate::unsettled(row))
+                    }
                     FieldAdmission::Refused => None,
                 }
             })

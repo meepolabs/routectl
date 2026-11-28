@@ -53,6 +53,7 @@ use super::replay_repair::{
 use super::runtime_gate::LearnedProbeGuard;
 use super::wire_rejection::note_beta_repair_succeeded;
 use super::{DispatchMeta, DispatchTarget, ReplayDegradation, Router};
+use crate::field_verdict::FieldVerdictKey;
 
 /// A generic capability attribution: the canonical capability key, the
 /// signal tier, and the phase the resolver read it at.
@@ -481,7 +482,10 @@ impl<'a> AttemptLearning<'a> {
         self.replay_plan = self
             .router
             .plan_replay_carry(target, attempt_req, meta, now);
-        self.field_plan = self.router.plan_field_carry(target, attempt_req, mode, now);
+        let preflighted: Vec<FieldVerdictKey> = self.preflight.handled_keys().cloned().collect();
+        self.field_plan =
+            self.router
+                .plan_field_carry(target, attempt_req, mode, now, &preflighted);
     }
 
     /// Whether the previous attempt ended in a repair, which re-dispatches

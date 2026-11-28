@@ -40,8 +40,8 @@ fn ceiling_record(meta: &crate::router::DispatchMeta) -> &crate::router::FieldPr
 ///
 /// Mutation check: make `preflight_edit` refuse a ceiling row again
 /// (`FieldTransform::Ceiling => Err(FIELD_PREFLIGHT_NO_STORED_VALUE)`) -> red
-/// (the second request ships the client's limit and draws an unrepaired
-/// refusal, since reactive repair refuses a lane with an acting verdict).
+/// (the second request ships the client's limit and is clamped only after the
+/// refusal).
 #[tokio::test]
 async fn the_request_after_a_committed_ceiling_goes_out_at_the_ceiling() {
     for stream in [false, true] {
@@ -174,4 +174,54 @@ async fn content_before_a_later_error_leaves_a_resident_ceiling_standing() {
         ),
         "and is still applied to the next request",
     );
+}
+
+/// A row pre-flight already rewrote is not repaired again when the rewritten
+/// request is refused: the verdict was handled before dispatch, so the refusal
+/// reaches the client and nothing is learned or cleared.
+///
+/// Mutation check: leave the rewritten rows out of
+/// `FieldPreflightPlan::handled_keys` -> red (the clamped request is clamped a
+/// second time and retried).
+#[tokio::test]
+async fn a_refused_pre_flighted_ceiling_is_not_repaired_again() {
+    // Arrange
+    const LOWER_LIMIT: u32 = 4096;
+    let teacher = ConverseSeat::new(Seat::CapsThenServes);
+    let mut router = converse_router(&[&teacher]);
+    learn_and_acknowledge(&router).await;
+    let stricter = ConverseSeat::naming(Seat::CapsThenServes, LOWER_LIMIT);
+    router.install_resolved_models(
+        std::iter::once((
+            "m0".to_string(),
+            Arc::new(ResolvedModel::new(
+                "m0",
+                "p0",
+                Arc::clone(&stricter) as Arc<dyn Provider>,
+                "wire-0".to_string(),
+            )),
+        ))
+        .collect(),
+    );
+
+    // Act
+    let (second, served) = dispatch(&router, false, client_req(CLIENT_MAX_TOKENS)).await;
+
+    // Assert
+    assert!(
+        ceiling_record(&second).acted,
+        "premise: pre-flight clamped it"
+    );
+    assert!(
+        !served,
+        "the refusal of the clamped request reaches the client"
+    );
+    assert_eq!(
+        stricter.sent_limits(),
+        vec![json!(NAMED_LIMIT)],
+        "one attempt at the learned ceiling, no reactive retry",
+    );
+    assert!(second.field_repairs.is_empty(), "no reactive repair");
+    assert!(second.learned_capabilities.is_empty(), "nothing learned");
+    assert!(second.cleared_capabilities.is_empty(), "nothing cleared");
 }

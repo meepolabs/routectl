@@ -328,6 +328,7 @@ fn apply_on_first_target(
             req,
             super::FieldSettlementMode::Settling,
             std::time::Instant::now(),
+            &[],
         )
         .expect("a carried max_tokens admits a plan");
     let mut budget = crate::router::repair_budget::RepairBudget::per_request();
@@ -1066,6 +1067,7 @@ mod converse_ceiling {
                 &req,
                 super::super::FieldSettlementMode::Settling,
                 past_decay,
+                &[],
             )
             .expect("the lapsed verdict admits one repair");
         let rejection = ceiling_rejection_naming(LOWER_LIMIT);

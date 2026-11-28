@@ -20,17 +20,21 @@
 //! # Relationship to the reactive repair
 //!
 //! [`super::field_repair`] admits and settles the REACTIVE, post-rejection
-//! L0 repair: it fires only after an upstream names a field, and its
-//! admission explicitly refuses to act when a verdict is already ACTING
-//! (see [`Router::plan_field_carry`](super::field_repair)). This module
-//! closes that gap from the other side: when a verdict is ACTING and
-//! pre-flight ELIGIBLE (see
+//! L0 repair: it fires only after an upstream names a field, and it never
+//! settles an identity a verdict already ACTS on (see
+//! [`Router::plan_field_carry`](super::field_repair)). This module acts on
+//! that verdict from the other side: when it is ACTING and pre-flight
+//! ELIGIBLE (see
 //! [`crate::field_verdict::FieldVerdictRegistry::preflight_authorization`]), the
 //! same closed-table transform is applied BEFORE dispatch, so the upstream
 //! never sees the rejected field at all. The two paths never compete for
 //! the same budget or the same guard: pre-flight spends no repair-budget
 //! draw and claims no single-flight slot, because it acts on a verdict that
 //! is already resident and settled, not one this attempt is establishing.
+//! A row this plan rewrote or restored as its canary is withheld from the
+//! reactive arm ([`FieldPreflightPlan::handled_keys`]); when pre-flight stands
+//! down for an acting verdict, the reactive arm repairs the rejected attempt
+//! guardless and settles nothing.
 //!
 //! Every refusal the reactive admission applies for ATTRIBUTION reasons is
 //! mirrored here, and for the same reason rather than by analogy: a target
@@ -366,6 +370,17 @@ impl<'a> FieldPreflightPlan<'a> {
     /// settled twice.
     pub(super) fn into_canary(self) -> Option<Box<CanaryPlan<'a>>> {
         self.canary
+    }
+
+    /// Every identity this plan handled before dispatch: each row it rewrote
+    /// and the row it restored as its canary. The reactive arm leaves these
+    /// alone, so a verdict pre-flight already acted on is never also repaired
+    /// after a rejection, and a canary's rejection reaches its own retry.
+    pub(super) fn handled_keys(&self) -> impl Iterator<Item = &FieldVerdictKey> {
+        self.accounting
+            .iter()
+            .map(ModifiedRequestGuard::key)
+            .chain(self.canary.as_ref().map(|canary| &canary.key))
     }
 
     /// The closed-table surface a canary restored, so the arm's repaired retry

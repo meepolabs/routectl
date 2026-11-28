@@ -1,7 +1,8 @@
 //! A settling request whose field identity a sibling request holds: it still
 //! repairs its own attempt from the same rejection, but commits nothing, so
-//! the identity's verdict is written by the holder alone. An acting verdict
-//! is not contention: its row is dropped and the rejection stays terminal.
+//! the identity's verdict is written by the holder alone. A resident acting
+//! verdict whose field still went out (pre-flight stood down) is repaired
+//! the same way; a purge-leased identity is refused and stays terminal.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -10,11 +11,13 @@ use std::time::{Duration, Instant};
 
 use futures::future::join_all;
 use futures::stream::BoxStream;
+use parking_lot::Mutex;
 use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier};
 use routectl_core::{ChatChunk, ChatRequest, ChatResponse, Error, Provider, Result, TokenCount};
 use serde_json::json;
 use tokio::sync::Barrier;
 
+use crate::field_canary::CanaryOutcome;
 use crate::field_verdict::{FieldAdmission, FieldVerdictKey};
 use crate::learned_capability::{EntryVerdict, ExportedEntry};
 use crate::resolved::ResolvedModel;
@@ -44,6 +47,7 @@ const RACE_TIMEOUT: Duration = Duration::from_secs(30);
 /// arrived, so every sibling is admitted before any rejection is answered.
 struct FieldGateSeat {
     calls: AtomicUsize,
+    carried: Mutex<Vec<bool>>,
     rendezvous: Option<Barrier>,
 }
 
@@ -51,6 +55,7 @@ impl FieldGateSeat {
     fn new(rendezvous: Option<usize>) -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
+            carried: Mutex::new(Vec::new()),
             rendezvous: rendezvous.map(Barrier::new),
         })
     }
@@ -59,8 +64,14 @@ impl FieldGateSeat {
         self.calls.load(Ordering::SeqCst)
     }
 
+    /// Per attempt, in order: whether it still carried the field.
+    fn carried_per_attempt(&self) -> Vec<bool> {
+        self.carried.lock().clone()
+    }
+
     async fn answer(&self, req: &ChatRequest) -> Result<()> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.carried.lock().push(carries_field(req));
         if !carries_field(req) {
             return Ok(());
         }
@@ -303,24 +314,191 @@ async fn racing_siblings_all_succeed_and_exactly_one_commits() {
     assert_eq!(learned_records, 1, "one repair record reports the commit");
 }
 
-/// An acting verdict is not contention: the row is dropped from the plan,
-/// so the rejection reaches the client unrepaired and nothing is learned.
+/// A resident verdict's state that keeps pre-flight from dropping the field.
+#[derive(Clone, Copy, Debug)]
+enum StandDown {
+    /// No durable confirmation was acknowledged for the verdict.
+    Unacknowledged,
+    /// The verdict is acknowledged but capability writes are not durable.
+    WriterUnhealthy,
+    /// A canary disproved the verdict and its clear has not landed.
+    CanarySuspended,
+}
+
+/// Seed `confirmations` acknowledged confirmations for the planted verdict
+/// through the cold-rebuild seed, the production writer for that count.
+fn seed_confirmations(router: &Router, confirmations: u32) {
+    let incarnation = router.learned_capabilities.resident_incarnation_for_tests(
+        seat_chain_lane("m0").as_lane_key(),
+        &rejected_key(),
+        ANTHROPIC_API_KIND,
+    );
+    router.field_verdicts().canaries().seed_from_rebuild(
+        &identity(),
+        incarnation,
+        confirmations,
+        false,
+    );
+}
+
+/// Suspend pre-flight for the planted verdict the way a disproving canary
+/// does, leaving the verdict resident.
+fn suspend_by_canary(router: &Router) {
+    let canaries = router.field_verdicts().canaries();
+    let incarnation = canaries
+        .snapshot(&identity())
+        .expect("premise: the verdict has canary state")
+        .incarnation;
+    canaries
+        .claim_due_canary(&identity(), incarnation)
+        .expect("premise: the canary claim is admitted")
+        .settle(CanaryOutcome::Regressed);
+}
+
+/// A router whose planted acting verdict pre-flight stands down for, by `why`.
+fn router_standing_down(seat: &Arc<FieldGateSeat>, why: StandDown) -> Router {
+    let router = match why {
+        StandDown::WriterUnhealthy => router_on(seat),
+        StandDown::Unacknowledged | StandDown::CanarySuspended => {
+            router_on(seat).with_capability_writes_assumed_durable_for_tests()
+        }
+    };
+    plant_acting_verdict(&router);
+    match why {
+        StandDown::Unacknowledged => {}
+        StandDown::WriterUnhealthy => seed_confirmations(&router, 1),
+        StandDown::CanarySuspended => {
+            seed_confirmations(&router, 1);
+            suspend_by_canary(&router);
+        }
+    }
+    router
+}
+
+/// An acting verdict pre-flight did not act on does not strand the request:
+/// the field goes out, the upstream refuses it, and the reactive repair
+/// serves the request from the same rejection without settling anything, so
+/// no second verdict is committed and the resident one stands.
 ///
-/// Mutation check: answer `FieldAdmission::Contended` for an acting state in
-/// `admit_provisional` -> red (the request is repaired).
+/// Mutation check: answer `None` for `FieldAdmission::Acting` in
+/// `plan_field_carry` -> red (the rejection reaches the client).
 #[tokio::test]
-async fn an_acting_verdict_drops_the_row_and_the_rejection_stays_terminal() {
+async fn an_acting_verdict_pre_flight_stood_down_for_is_repaired_and_commits_nothing() {
+    for why in [
+        StandDown::Unacknowledged,
+        StandDown::WriterUnhealthy,
+        StandDown::CanarySuspended,
+    ] {
+        // Arrange
+        let _injection = provisional::inject(REJECTED_PATH);
+        let seat = FieldGateSeat::new(None);
+        let router = router_standing_down(&seat, why);
+        assert!(
+            router
+                .field_verdicts()
+                .is_negative_acting(&identity(), Instant::now()),
+            "{why:?} premise: the verdict acts"
+        );
+
+        // Act
+        let dispatched = router
+            .complete_with_options(req_on(ALIAS), RouterOptions::new())
+            .await;
+
+        // Assert
+        assert!(
+            dispatched.meta.field_preflight.iter().all(|r| !r.acted),
+            "{why:?} premise: pre-flight did not rewrite"
+        );
+        assert!(
+            dispatched.result.is_ok(),
+            "{why:?}: the repaired retry serves: {:?}",
+            dispatched.result.as_ref().err()
+        );
+        assert_eq!(
+            seat.carried_per_attempt(),
+            vec![true, false],
+            "{why:?}: carried, then repaired"
+        );
+        assert_eq!(
+            repairs(&dispatched.meta),
+            vec![(true, true, false)],
+            "{why:?}: one repair, served, learned nothing"
+        );
+        assert!(
+            dispatched.meta.learned_capabilities.is_empty(),
+            "{why:?}: no learn row"
+        );
+        assert!(
+            dispatched.meta.cleared_capabilities.is_empty(),
+            "{why:?}: no clear row"
+        );
+        assert_eq!(
+            router.field_repair_counters().verdicts_learned,
+            0,
+            "{why:?}: no verdict commit"
+        );
+        assert!(
+            router
+                .field_verdicts()
+                .is_negative_acting(&identity(), Instant::now()),
+            "{why:?}: the resident verdict stands"
+        );
+    }
+}
+
+/// The paired control: an eligible verdict IS dropped by pre-flight, so the
+/// request goes out once without the field and the reactive arm has nothing
+/// to repair.
+#[tokio::test]
+async fn an_eligible_acting_verdict_is_pre_flighted_and_not_repaired() {
+    // Arrange
+    let _injection = provisional::inject(REJECTED_PATH);
+    let seat = FieldGateSeat::new(None);
+    let router = router_on(&seat).with_capability_writes_assumed_durable_for_tests();
+    plant_acting_verdict(&router);
+    seed_confirmations(&router, 1);
+
+    // Act
+    let dispatched = router
+        .complete_with_options(req_on(ALIAS), RouterOptions::new())
+        .await;
+
+    // Assert
+    assert!(dispatched.result.is_ok(), "the pre-flighted request serves");
+    assert_eq!(
+        seat.carried_per_attempt(),
+        vec![false],
+        "one attempt, field dropped"
+    );
+    assert!(
+        dispatched.meta.field_repairs.is_empty(),
+        "no reactive repair"
+    );
+}
+
+/// A purge holding the identity's lease refuses the admission outright: the
+/// row is dropped and the rejection stays terminal, acting verdict or not.
+///
+/// Mutation check: answer `Some(FieldRepairCandidate::unsettled(row))` for
+/// `FieldAdmission::Refused` in `plan_field_carry` -> red (the request is
+/// repaired).
+#[tokio::test]
+async fn a_purge_leased_identity_gets_no_reactive_repair() {
     // Arrange
     let _injection = provisional::inject(REJECTED_PATH);
     let seat = FieldGateSeat::new(None);
     let router = router_on(&seat);
     plant_acting_verdict(&router);
-    assert!(
-        router
-            .field_verdicts()
-            .is_negative_acting(&identity(), Instant::now()),
-        "premise: the verdict acts"
-    );
+    let lease = match router.learned_capabilities.prepare_purge(
+        router.registry_generation(),
+        identity().state_key(),
+        identity().capability_key(),
+        identity().provider_kind(),
+    ) {
+        crate::learned_capability::PurgePreparation::Reserved(lease) => lease,
+        other => panic!("premise: the resident row reserves a lease, got {other:?}"),
+    };
 
     // Act
     let dispatched = router
@@ -334,5 +512,5 @@ async fn an_acting_verdict_drops_the_row_and_the_rejection_stays_terminal() {
     );
     assert_eq!(seat.calls(), 1, "no repaired retry");
     assert!(dispatched.meta.field_repairs.is_empty(), "no repair");
-    assert!(dispatched.meta.learned_capabilities.is_empty());
+    drop(lease);
 }

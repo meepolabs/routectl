@@ -51,6 +51,7 @@ async fn a_replacement_level_a_sibling_holds_is_repaired_and_commits_nothing() {
         &sibling_req,
         crate::router::field_repair::FieldSettlementMode::Settling,
         std::time::Instant::now(),
+        &[],
     );
     let holds_high = |plan: &Option<crate::router::field_repair::FieldRepairPlan<'_>>| {
         plan.as_ref()
@@ -90,6 +91,7 @@ async fn a_replacement_level_a_sibling_holds_is_repaired_and_commits_nothing() {
         &sibling_req,
         crate::router::field_repair::FieldSettlementMode::Settling,
         std::time::Instant::now(),
+        &[],
     );
     assert!(
         !after

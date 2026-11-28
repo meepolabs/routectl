@@ -545,7 +545,9 @@ exactly the eight fields above it.
 Two verdict-lifecycle lines accompany it at INFO, both carrying
 normalized keys only: `"field_verdict_commit"` when a repaired retry
 confirms a verdict, and `"field_verdict_clear"` when an accepted request
-drops a resident one. `state_key` is the verdict's learned lane
+drops a resident one. The commit line reports the in-memory admission and
+the event handed on for persistence, not a durable ledger row: that write
+can still fail after the line is emitted. `state_key` is the verdict's learned lane
 (`provider_entry#upstream`), sanitized at both sites;
 `capability_key` is the closed repair-table path literal, never upstream
 text, so it is logged as-is for consistency with the WARN line above.

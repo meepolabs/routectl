@@ -343,8 +343,8 @@ impl MemberStep<'_> {
 /// The guard a member step settles through, read before the mutation.
 enum MemberClaim<'a> {
     Held(FieldRepairGuard<'a>),
-    /// A non-settling plan, or a sibling request holds the slot: repair the
-    /// attempt and settle nothing.
+    /// A non-settling plan, a sibling request holds the slot, or a verdict
+    /// already acts: repair the attempt and settle nothing.
     Unheld,
 }
 
@@ -412,8 +412,9 @@ impl<'a> FieldRepairPlan<'a> {
     }
 
     /// The guard a member step on `dotted` settles through. A settling plan
-    /// that cannot key the member, or on which a verdict for it already
-    /// acts, repairs nothing.
+    /// that cannot key the member, or whose admission is refused, repairs
+    /// nothing; one on which a sibling holds the slot or a verdict already
+    /// acts repairs without a guard.
     fn claim_member(&self, dotted: &str) -> Option<MemberClaim<'a>> {
         let Some(admission) = self.reclaim.as_ref() else {
             return Some(MemberClaim::Unheld);
@@ -426,7 +427,7 @@ impl<'a> FieldRepairPlan<'a> {
             Instant::now(),
         ) {
             FieldAdmission::Admitted(guard) => Some(MemberClaim::Held(guard)),
-            FieldAdmission::Contended => Some(MemberClaim::Unheld),
+            FieldAdmission::Contended | FieldAdmission::Acting => Some(MemberClaim::Unheld),
             FieldAdmission::Refused => None,
         }
     }

@@ -398,6 +398,7 @@ fn a_target_of_an_old_kind_on_a_re_kinded_entry_plans_nothing() {
         &req,
         super::FieldSettlementMode::Settling,
         std::time::Instant::now(),
+        &[],
     );
     let (_planned, records, _plan) = router.plan_field_preflight(
         &req,
@@ -517,6 +518,7 @@ fn a_target_on_a_repointed_entry_plans_nothing(
         &req,
         super::FieldSettlementMode::Settling,
         std::time::Instant::now(),
+        &[],
     );
     let (_planned, records, _plan) = router.plan_field_preflight(
         &req,
@@ -578,6 +580,7 @@ fn a_mantle_entry_in_a_region_that_names_no_endpoint_plans_nothing() {
         &grounded_request(),
         super::FieldSettlementMode::Settling,
         std::time::Instant::now(),
+        &[],
     );
 
     let (_planned, records, _plan) = router.plan_field_preflight(
@@ -619,6 +622,7 @@ fn a_target_with_a_kind_and_no_egress_plans_nothing() {
             &req,
             super::FieldSettlementMode::NonSettling,
             std::time::Instant::now(),
+            &[],
         )
     };
     assert!(

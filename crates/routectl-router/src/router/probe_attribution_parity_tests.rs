@@ -267,7 +267,13 @@ fn fixture_with(shape: &Shape, provider: Arc<dyn Provider>) -> (Router, Dispatch
 fn reactive_admits(shape: &Shape, req: &ChatRequest) -> bool {
     let (router, target) = fixture(shape);
     router
-        .plan_field_carry(&target, req, FieldSettlementMode::Settling, Instant::now())
+        .plan_field_carry(
+            &target,
+            req,
+            FieldSettlementMode::Settling,
+            Instant::now(),
+            &[],
+        )
         .is_some()
 }
 

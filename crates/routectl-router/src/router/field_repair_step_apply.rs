@@ -33,8 +33,9 @@ pub(super) enum Claim<'a> {
     /// A fresh claim for a row an earlier step released, or one admitted
     /// after the plan's admission.
     Reclaimed(FieldRepairGuard<'a>),
-    /// No claim: a row whose claim a sibling request holds, or a ranked
-    /// replacement level on which a verdict acts. The refusal fully
+    /// No claim: a row whose claim a sibling request holds, a row on which a
+    /// verdict already acts, or a ranked replacement level whose admission is
+    /// refused. The refusal fully
     /// determines the edit, so the step still repairs the attempt, but it
     /// holds no guard, so it commits nothing and releases no slot it never
     /// took.
@@ -56,11 +57,11 @@ impl<'a> FieldRepairPlan<'a> {
     /// The guard a step on candidate `idx` settles through, read before the
     /// mutation. A row the first repair released, or one admitted after the
     /// plan's admission, is claimed through the admission's own inputs.
-    /// When a sibling request holds the row's claim, the step is
-    /// [`Claim::Unheld`]. When a verdict now acts on it, or the admission is
-    /// otherwise refused, a ranked replacement of a level a pending step on
-    /// the same field wrote is [`Claim::Unheld`]; every other such row is
-    /// `None`, so the rejection stays terminal.
+    /// When a sibling request holds the row's claim, or a verdict now acts on
+    /// it, the step is [`Claim::Unheld`]. When the admission is refused, a
+    /// ranked replacement of a level a pending step on the same field wrote is
+    /// [`Claim::Unheld`]; every other such row is `None`, so the rejection
+    /// stays terminal.
     pub(super) fn claim(&self, idx: usize) -> Option<Claim<'a>> {
         let candidate = &self.candidates[idx];
         if candidate.guard.is_some() {
@@ -76,7 +77,7 @@ impl<'a> FieldRepairPlan<'a> {
             Instant::now(),
         ) {
             FieldAdmission::Admitted(guard) => Some(Claim::Reclaimed(guard)),
-            FieldAdmission::Contended => Some(Claim::Unheld),
+            FieldAdmission::Contended | FieldAdmission::Acting => Some(Claim::Unheld),
             FieldAdmission::Refused => self.replaces_pending_level(idx).then_some(Claim::Unheld),
         }
     }

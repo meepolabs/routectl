@@ -408,8 +408,8 @@ fn single_seat(alias: &str, answer: Answer) -> (Router, Arc<Observed>) {
 /// registry's own carry-over import seam -- never by parsing a rejection
 /// envelope, and never by reaching into the verdict lifecycle.
 ///
-/// Lapsed rather than acting on purpose: an ACTING verdict refuses the repair
-/// slot (that is the single-flight contract), so the state in which a request
+/// Lapsed rather than acting on purpose: an ACTING verdict hands out no repair
+/// guard (that is the single-flight contract), so the state in which a request
 /// re-verifies a field, and can therefore clear it, is exactly the lapsed one.
 /// `expires_at` is stamped in the past so the entry is lapsed the instant the
 /// dispatch reads it, with no dependence on wall-clock or on the configured
@@ -1680,6 +1680,7 @@ fn an_apply_that_removes_nothing_charges_no_budget_and_reports_no_repair() {
             &carrying,
             super::FieldSettlementMode::Settling,
             std::time::Instant::now(),
+            &[],
         )
         .expect("a carried field admits a plan");
 

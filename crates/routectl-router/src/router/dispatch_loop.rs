@@ -551,8 +551,8 @@ impl Router {
             // decide the identity, so the guard is claimed before dispatch and
             // BOTH settlements stay reachable (commit on a repaired success,
             // clear when the field is accepted). Nothing is mutated by it -- an
-            // acting verdict simply refuses the slot and the attempt
-            // dispatches unchanged.
+            // acting verdict claims no slot, and the attempt dispatches as
+            // pre-flight left it.
             learning.admit_carries(
                 target,
                 &mut attempt_req,

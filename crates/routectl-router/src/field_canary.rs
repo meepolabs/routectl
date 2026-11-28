@@ -740,6 +740,13 @@ pub struct ModifiedRequestGuard<'a> {
     incarnation: u64,
 }
 
+impl ModifiedRequestGuard<'_> {
+    /// The identity whose modified request this guard accounts for.
+    pub(crate) const fn key(&self) -> &FieldVerdictKey {
+        &self.key
+    }
+}
+
 impl Drop for ModifiedRequestGuard<'_> {
     fn drop(&mut self) {
         self.registry

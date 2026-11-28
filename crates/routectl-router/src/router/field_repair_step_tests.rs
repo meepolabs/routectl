@@ -81,7 +81,7 @@ fn plan<'r>(
     mode: FieldSettlementMode,
 ) -> FieldRepairPlan<'r> {
     router
-        .plan_field_carry(&target(router, req), req, mode, Instant::now())
+        .plan_field_carry(&target(router, req), req, mode, Instant::now(), &[])
         .expect("a request carrying closed-table rows admits a plan")
 }
 
@@ -283,6 +283,7 @@ fn plan_or_none<'r>(router: &'r Router, req: &ChatRequest) -> Option<FieldRepair
         req,
         FieldSettlementMode::Settling,
         Instant::now(),
+        &[],
     )
 }
 

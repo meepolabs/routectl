@@ -687,6 +687,7 @@ fn a_rewrite_that_does_not_read_back_draws_no_budget_and_reports_no_repair() {
             &req,
             super::FieldSettlementMode::Settling,
             std::time::Instant::now(),
+            &[],
         )
         .expect("the non-taking field admits a plan");
     let mut budget = crate::router::repair_budget::RepairBudget::per_request();

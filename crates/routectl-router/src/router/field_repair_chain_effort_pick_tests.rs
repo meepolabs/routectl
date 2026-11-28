@@ -179,6 +179,7 @@ fn an_unheld_replacement_step_records_its_pick_like_a_held_one() {
         &sibling_req,
         crate::router::field_repair::FieldSettlementMode::Settling,
         std::time::Instant::now(),
+        &[],
     );
     assert!(
         sibling

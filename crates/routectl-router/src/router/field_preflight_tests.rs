@@ -3468,6 +3468,7 @@ fn carry_for<'r>(
             req,
             super::super::field_repair::FieldSettlementMode::Settling,
             Instant::now(),
+            &[],
         )
         .expect("a request carrying closed-table rows admits a plan")
 }
