@@ -55,7 +55,7 @@ pub async fn count_tokens(
     let adapter = AnthropicIngress;
     let envelope = adapter.error_envelope_shape();
     // The same forwarded-lane admission `ingress_handle` runs, at the same
-    // position: before the body is read, so a count gets exactly the answer
+    // position: before the body is parsed, so a count gets exactly the answer
     // an inference request with these headers gets.
     if let Some(resp) = enforce_pure_proxy_admission(&headers, envelope, &state.mitm_seam_nonce) {
         return resp;

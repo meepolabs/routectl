@@ -3973,8 +3973,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   verdict with a paired positive control on the same planting, the gate's order
   against the operator mask and against the evidence gates (each with a control
   showing what a healthy writer reports instead), reactive forward-and-repair
-  staying available on the same suspended router (planted LAPSED, since the
-  reactive arm refuses an ACTING verdict by its own documented rule), and the
+  staying available on the same suspended router (planted LAPSED, so pre-flight
+  refuses it whatever the writer's health), and the
   end-to-end dispatched bytes through a real walk
 - `src/router/field_preflight_isolation_tests.rs` -- `include!`d fragment of
   `field_preflight_tests.rs`: child-process isolation with a parent deadline

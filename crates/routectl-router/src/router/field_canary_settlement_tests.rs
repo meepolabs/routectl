@@ -772,15 +772,17 @@ async fn the_same_field_rejection_repairs_and_re_confirms_the_verdict() {
 /// its identity onto the incarnation its own re-observation minted: the NEXT
 /// request still pre-flights.
 ///
-/// Canary state left on the superseded incarnation does not merely cost a round
-/// trip. Pre-flight refuses the identity on the incarnation match, and the
-/// reactive repair path refuses it too because the verdict is ACTING -- so the
-/// field reaches the upstream unrepaired and the request TERMINATES on the very
-/// rejection the verdict exists to avoid.
+/// Canary state left on the superseded incarnation means pre-flight refuses the
+/// identity on the incarnation match, so the follow-up carries the field, draws
+/// the rejection, and is repaired guardless on the reactive path: it still
+/// succeeds, at the cost of an extra carried attempt, and commits nothing. The
+/// follow-up's result therefore cannot tell the cases apart; its attempt
+/// pattern can.
 ///
 /// Mutation check: replace `settle_confirmed_and_carry` with a plain
 /// `settle(Confirmed)` in `record_canary_confirmation` and this goes red on the
-/// follow-up's own result.
+/// `carried_per_attempt` assertion (`[true, false, true, false]` against
+/// `[true, false, false]`).
 #[tokio::test]
 async fn a_confirmed_verdict_still_pre_flights_the_following_request() {
     let _injection = inject_resolution();
@@ -800,9 +802,8 @@ async fn a_confirmed_verdict_still_pre_flights_the_following_request() {
 
     assert!(
         next.result.is_ok(),
-        "the follow-up must succeed: a verdict stranded on the superseded \
-         incarnation is refused by pre-flight AND by reactive repair, so the \
-         field goes out unrepaired and the request dies on the rejection",
+        "the follow-up must succeed, whether pre-flight rewrites it or the \
+         reactive path repairs it guardless",
     );
     assert_eq!(
         seen.carried_per_attempt(),

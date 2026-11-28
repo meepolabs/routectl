@@ -560,11 +560,11 @@ impl FieldVerdictRegistry {
     /// refused by the monotonic incarnation checks on every canary write path
     /// rather than being allowed to reset the identity's state.
     ///
-    /// A verdict whose canary state stays on the superseded incarnation is not
-    /// merely slower: pre-flight refuses it on the incarnation match, and the
-    /// reactive repair path refuses it too because the verdict is ACTING, so the
-    /// field reaches the upstream unrepaired and the request TERMINATES on the
-    /// rejection the verdict exists to avoid.
+    /// A verdict whose canary state stays on the superseded incarnation stops
+    /// acting proactively: pre-flight refuses it on the incarnation match, so
+    /// every following request carries the field, draws the rejection, and is
+    /// repaired guardless on the reactive path. Each such request costs an extra
+    /// carried attempt and commits nothing.
     ///
     /// Reuses the SAME registry observe call [`FieldRepairGuard::commit`] makes
     /// -- one observation path, one event row shape -- and deliberately claims
