@@ -98,11 +98,12 @@ pub async fn ingress_handle<A: IngressAdapter + 'static>(
 
     // Forwarded-mode (pure-proxy) admission gate: reject an invalid
     // MITM-inference-path request at the ingress boundary BEFORE body
-    // parse and dispatch. This is the SINGLE shared admission point for
-    // all three dialects -- `messages` (Anthropic), `chat_completions`
-    // (OpenAI), and `responses` all funnel through here. A no-op for every
-    // request that did not arrive through that path: own-provider and
-    // non-Anthropic-dialect traffic is admitted untouched.
+    // parse and dispatch. `enforce_pure_proxy_admission` is the single
+    // admission point for every inference endpoint: the three dialects
+    // funnel through here, and `messages_count_tokens` calls it at the
+    // same position. A no-op for every request that did not arrive through
+    // that path: own-provider and non-Anthropic-dialect traffic is admitted
+    // untouched.
     if let Some(resp) = enforce_pure_proxy_admission(&headers, envelope, &state.mitm_seam_nonce) {
         return resp;
     }
@@ -129,20 +130,7 @@ pub async fn ingress_handle<A: IngressAdapter + 'static>(
     };
     capture_ingress_wire(&headers, &raw_body, &mut req);
 
-    // Forwarded-mode capture gate (first-party passthrough): stash the
-    // inbound bearer for opt-in relay to the upstream ONLY when the MITM
-    // seam header is present (header-is-a-hint) AND a forwarded provider
-    // is configured (config-is-the-capability). Every path with no
-    // configured forwarded provider leaves `forwarded_bearer` None, so
-    // the carrier state is byte-identical to the pre-passthrough path.
-    capture_forwarded_bearer(&headers, &router, &state.mitm_seam_nonce, &mut req);
-
-    // Same forwarded-mode gate: capture the client's inbound `x-stainless-*`
-    // SDK fingerprint headers so the Anthropic-API egress can present the
-    // client's real identity on the forwarded leg (overriding the minted
-    // cloak fingerprint). No configured forwarded provider leaves
-    // `stainless_headers` empty.
-    capture_stainless_headers(&headers, &router, &state.mitm_seam_nonce, &mut req);
+    capture_forwarded_identity(&headers, &router, &state.mitm_seam_nonce, &mut req);
 
     // Compiled-pin drift observation, once per inbound request, AFTER the
     // body parsed and BEFORE dispatch: a request that never parsed is not
@@ -220,6 +208,24 @@ pub(crate) fn session_id_of(headers: &HeaderMap) -> Option<String> {
         .get(SESSION_ID_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string)
+}
+
+/// Forwarded-mode capture (first-party passthrough), the one capture step
+/// every inference endpoint runs after its parse: stash the inbound bearer
+/// for opt-in relay to the upstream and the client's `x-stainless-*` SDK
+/// fingerprint so the Anthropic-API egress presents the client's real
+/// identity on the forwarded leg. Both run under the two-key gate
+/// ([`forwarded_capture_armed`]); with no configured forwarded provider or
+/// no nonce-matching seam header both carriers stay byte-identical to the
+/// pre-passthrough path.
+pub(crate) fn capture_forwarded_identity(
+    headers: &HeaderMap,
+    router: &routectl_router::Router,
+    seam_nonce: &crate::ingress::MitmSeamNonce,
+    req: &mut routectl_core::ChatRequest,
+) {
+    capture_forwarded_bearer(headers, router, seam_nonce, req);
+    capture_stainless_headers(headers, router, seam_nonce, req);
 }
 
 /// Populate `req.routectl_internal.forwarded_bearer` with the inbound

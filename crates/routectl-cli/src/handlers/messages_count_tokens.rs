@@ -34,10 +34,11 @@ use axum::{Extension, Json};
 use routectl_usage::{Operation, Outcome, UsageRecord};
 
 use crate::handlers::ingress_handle::{
-    is_json_content_type, map_error, render_body_rejection, render_parse_failure,
-    render_unsupported_media_type,
+    capture_forwarded_identity, is_json_content_type, map_error, render_body_rejection,
+    render_parse_failure, render_unsupported_media_type,
 };
 use crate::handlers::ingress_wire::{capture_ingress_wire, classify_harness};
+use crate::handlers::pure_proxy_admission::enforce_pure_proxy_admission;
 use crate::handlers::usage_capture::{UsageCapture, build_usage_draft, outcome_for_dispatch_err};
 use crate::ingress::IngressAdapter;
 use crate::ingress::anthropic::AnthropicIngress;
@@ -53,11 +54,18 @@ pub async fn count_tokens(
 ) -> Response {
     let adapter = AnthropicIngress;
     let envelope = adapter.error_envelope_shape();
+    // The same forwarded-lane admission `ingress_handle` runs, at the same
+    // position: before the body is read, so a count gets exactly the answer
+    // an inference request with these headers gets.
+    if let Some(resp) = enforce_pure_proxy_admission(&headers, envelope, &state.mitm_seam_nonce) {
+        return resp;
+    }
     // `Bytes` + `DefaultBodyLimit` surfaces an oversized body as a 413
     // rejection (untouched); content-type is enforced explicitly since
     // `Bytes` does not gate on it, and a top-level JSON syntax failure
     // maps to `Error::Json` below. Mirrors `ingress_handle`; count_tokens
-    // is the one inference endpoint that does not funnel through it.
+    // is the one inference endpoint that does not funnel through it, so it
+    // calls that driver's admission and capture steps itself.
     let raw_body = match body {
         Ok(b) => b,
         Err(rej) => return render_body_rejection(envelope, rej),
@@ -77,6 +85,7 @@ pub async fn count_tokens(
         Err(e) => return render_parse_failure(&router, adapter.dialect(), envelope, e),
     };
     capture_ingress_wire(&headers, &raw_body, &mut req);
+    capture_forwarded_identity(&headers, &router, &state.mitm_seam_nonce, &mut req);
 
     // Compiled-pin drift observation, after a successful parse and before
     // dispatch. count_tokens is the one inference endpoint that does not
@@ -148,3 +157,7 @@ mod tests;
 #[cfg(test)]
 #[path = "messages_count_tokens_row_tests.rs"]
 mod row_tests;
+
+#[cfg(test)]
+#[path = "messages_count_tokens_forwarded_tests.rs"]
+mod forwarded_tests;

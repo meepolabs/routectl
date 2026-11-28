@@ -1,7 +1,8 @@
 //! Forwarded-mode (pure-proxy) ingress admission gate.
 //!
 //! Runs the forwarded-mode rejection matrix at the shared ingress
-//! driver, before body parse and dispatch: a request that arrived through
+//! driver and at the count_tokens handler, before body parse and
+//! dispatch: a request that arrived through
 //! the MITM inference path (the `x-routectl-mitm-proxied` seam header,
 //! carrying the process's [`crate::ingress::MitmSeamNonce`] value) must
 //! carry an inbound `Authorization` bearer and a client session id, or it is
