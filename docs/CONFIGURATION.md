@@ -4210,9 +4210,12 @@ What it does and does not do:
   because they need different responses from you:
   - **could not persist** -- check the daemon's usage database, then run
     the command again. Nothing changed.
-  - **busy** -- another purge of the same key is in flight. Wait for it,
-    then run the command again if the entry is still there. Nothing
-    changed.
+  - **busy** -- something else holds that entry for the moment: another
+    purge of the same key, an automatic re-probe of that entry that has
+    not settled yet (a request testing whether the upstream now accepts
+    the capability), or a configuration reload that has started but not
+    finished. Wait a moment, then run the command again if the entry is
+    still there. Nothing changed.
   - **configuration reloaded** -- the daemon reloaded while the command
     ran, so it acted on configuration that is no longer live. Run it
     again. Nothing changed.

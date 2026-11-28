@@ -167,9 +167,10 @@ pub async fn run(config: &Config, lane: &str, capability: &str) -> i32 {
             }
             PURGE_BUSY_CODE => {
                 eprintln!(
-                    "       another purge of this same key is in flight; nothing was changed."
+                    "       the entry is held by another purge, an unsettled re-probe, or a \
+                     reload in progress; nothing was changed."
                 );
-                eprintln!("       wait for it to finish, then run this again if still needed.");
+                eprintln!("       wait a moment, then run this again if still needed.");
             }
             PURGE_SUPERSEDED_CODE => {
                 eprintln!(

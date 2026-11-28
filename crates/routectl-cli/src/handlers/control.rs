@@ -346,8 +346,10 @@ async fn purge_durably(state: &AppState, purge: &ValidPurge) -> Response {
             // reason: the common cause is a reload boundary that is admitted but
             // not yet settled, which resolves in the moment it takes to commit.
             // A second purge of the same key resolves the same way (the lease
-            // lasts one transaction). Nothing was reserved either way, so the
-            // retry carries no obligation forward.
+            // lasts one transaction). An unsettled re-probe of the entry lasts
+            // one upstream request, so it usually outlives the retry and is
+            // reported. Nothing was reserved either way, so the retry carries
+            // no obligation forward.
             PurgeOutcome::Busy if attempt < STALE_RETRIES => {
                 // Yield, rather than spin: the condition clears on another task's
                 // progress, so re-reading immediately would just burn the retry.

@@ -3068,6 +3068,13 @@ impl LearnedCapabilityRegistry {
         let Some(entry) = entries.get(&key) else {
             return self.prepare_seed_lift(key, effective);
         };
+        // An admitted re-probe's settlement is the only thing that frees its
+        // slot, and an open lease refuses that settlement: leasing now would
+        // leave the slot claimed after a restore, with no re-probe left to
+        // release it.
+        if entry.in_flight {
+            return PurgePreparation::Busy;
+        }
         let captured = entry.clone();
         let mut leases = self.purge_leases.write();
         self.note_acquired("purge_leases");

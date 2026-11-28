@@ -535,6 +535,82 @@ fn a_dropped_lease_restores_the_entry() {
     );
 }
 
+// --- an admitted re-probe owns its entry until it settles -----------------
+
+/// Claim the lapsed negative's single re-probe slot through the guarded
+/// dispatch read, as a request does, and return the decision it was given.
+fn claim_probe(
+    reg: &LearnedCapabilityRegistry,
+    state_key: &str,
+    capability: &str,
+    now: Instant,
+) -> Option<RoutingDecision> {
+    reg.acting_negative_in_generation(reg.generation(), state_key, capability, "", now)
+        .map(|(decision, _)| decision)
+}
+
+/// Settle the claimed re-probe as a dropped dispatch does.
+fn settle_probe(
+    reg: &LearnedCapabilityRegistry,
+    state_key: &str,
+    capability: &str,
+    now: Instant,
+) -> GenerationOutcome<()> {
+    reg.record_probe_outcome_in_generation(
+        reg.generation(),
+        state_key,
+        capability,
+        "",
+        ProbeOutcome::OtherError,
+        now,
+    )
+}
+
+/// A purge is refused as busy while an admitted re-probe of the entry has not
+/// settled, reserves once it has, and never leaves the re-probe slot latched.
+///
+/// The settlement is the only thing that frees the slot, and an open lease
+/// refuses it. A purge leased in that window and then restored (its clear
+/// failed to persist) would leave the entry claimed with no one left to
+/// release it, so every later request routes away from a lapsed negative.
+#[test]
+fn a_purge_is_refused_as_busy_while_an_admitted_reprobe_is_unsettled() {
+    // Arrange
+    let reg = registry();
+    plant(&reg, "nick", "web_search");
+    let lapsed = Instant::now() + DECAY + Duration::from_mins(1);
+    assert_eq!(
+        claim_probe(&reg, "nick", "web_search", lapsed),
+        Some(RoutingDecision::ProbeAdmitted),
+        "premise: the lapsed negative admits its re-probe",
+    );
+
+    // Act
+    let during = reg.prepare_purge(reg.generation(), "nick", "web_search", "");
+    let settled = settle_probe(&reg, "nick", "web_search", lapsed);
+    let after = reg.prepare_purge(reg.generation(), "nick", "web_search", "");
+
+    // Assert
+    assert!(
+        matches!(during, PurgePreparation::Busy),
+        "an unsettled re-probe owns the entry, so the purge must answer Busy; got {during:?}",
+    );
+    assert!(
+        settled.applied().is_some(),
+        "the refused purge took no lease, so the settlement applies",
+    );
+    let lease = match after {
+        PurgePreparation::Reserved(lease) => lease,
+        other => panic!("once the re-probe settles the next purge reserves; got {other:?}"),
+    };
+    reg.restore_purge(lease);
+    assert_eq!(
+        claim_probe(&reg, "nick", "web_search", lapsed),
+        Some(RoutingDecision::ProbeAdmitted),
+        "after a restored purge the slot is free, or the lane routes away until a state reset",
+    );
+}
+
 // --- concurrency: the lease is single-flight under real threads ----------
 
 /// Under concurrent threads, exactly ONE purge reserves a given key and the

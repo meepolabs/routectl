@@ -1040,6 +1040,8 @@ list with more narrative.
 
 ### Fixed
 
+- **`routectl capability purge` reports busy while an automatic re-probe of the same entry is still in flight, instead of reserving it.** The re-probe settles first and frees its slot, so the lane keeps re-probing a lapsed negative; before, a purge that did not commit could leave the slot held and the lane routing away until the next state reset. The busy message and [docs/CONFIGURATION.md](docs/CONFIGURATION.md) name all three causes of busy: another purge of the same key, an unsettled re-probe, or a reload in progress (#102).
+
 - **`/v1/messages/count_tokens` applies the forwarded-lane admission and credential capture of inference requests.** A count request now gets the same admission answer as `/v1/messages` with the same headers (status and error envelope), from the same admission step and before its body is read, and on the forwarded lane it carries the caller's bearer and `x-stainless-*` headers to the upstream through the same capture step. Counts from an own-credential provider, without the seam header, are unchanged. (#102)
 
 - **An OAuth token refresh keeps its rotated token across a credentials reload.** A refresh now gives way only to a new login or a logout of the same seat; a reload that changed nothing, or changed only other seats (including the reload one seat's own refresh write triggers), leaves the rotated token on disk and in memory. A reload holds the credentials cache while it reads the file, so the cache always ends equal to what is on disk. A refresh keeps the seat's stored session id and Cloud Code project id, including one set while the refresh was in flight.
