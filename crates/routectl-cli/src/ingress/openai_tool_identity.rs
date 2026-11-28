@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use routectl_core::{ChatChunk, Error, Result};
 use serde_json::{Map, Value};
 
-/// Highest tool call index (exclusive) a slot may key on, matching the cap
-/// the Anthropic and Responses stream renderers apply.
+/// Highest tool call index (exclusive) a slot may key on, the same bound the
+/// Responses stream renderer applies.
 pub(super) const MAX_TOOL_CALL_INDEX: u64 = 4096;
 
 /// Most slots one stream may hold across all choices.

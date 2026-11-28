@@ -161,7 +161,8 @@ pub enum PurgeOutcome {
     SeedLift(Box<ReservedSeedLift>),
     /// No resident entry under this key and no seed to lift -- a clean no-op.
     Absent,
-    /// Another purge holds this key's lease.
+    /// The entry is held for now: another purge holds its lease, an admitted
+    /// re-probe has not settled, or a reload boundary is still undecided.
     Busy,
     /// The request arrived through a superseded Router, whose registry the
     /// published Router no longer reads.
