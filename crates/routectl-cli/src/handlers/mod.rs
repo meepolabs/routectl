@@ -22,5 +22,11 @@ pub mod stream_evidence_settle;
 pub mod usage_capture;
 
 #[cfg(test)]
+#[path = "stream_tool_identity_slot_tests.rs"]
+mod stream_tool_identity_slot_tests;
+#[cfg(test)]
+#[path = "stream_tool_identity_tests.rs"]
+mod stream_tool_identity_tests;
+#[cfg(test)]
 #[path = "zero_detection_tests.rs"]
 mod zero_detection_tests;

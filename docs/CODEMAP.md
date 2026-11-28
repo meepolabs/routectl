@@ -8214,6 +8214,15 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   file plus `tests/server.rs`, `tests/contract_ingress.rs`,
   `tests/cross_dialect_render.rs`, `tests/e2e_reasoning.rs`,
   `tests/replay_ingress.rs`
+- `src/ingress/openai_tool_identity.rs` -- `ToolCallIdentity`, held on
+  `OpenAiStreamState`: a streamed tool call's `id`, `type` and
+  `function.name` go to an OpenAI Chat client once per `(choice, index)`
+  slot (first non-empty sighting; later equal copies have the key removed;
+  a later different value is a streaming error). Bounded by
+  `MAX_TOOL_CALL_INDEX` (4096, exclusive) and `MAX_IDENTITY_SLOTS` (4096).
+  Tests: `openai_tool_identity_tests.rs`, plus the client-boundary
+  `handlers/stream_tool_identity_tests.rs` and
+  `handlers/stream_tool_identity_slot_tests.rs`
 - `src/ingress/anthropic/mod.rs` -- `AnthropicIngress` impl (incl.
   `early_frame`: flushes the synthesized `message_start` and sets
   `state.started` so the real first-content chunk dedups it) + streaming state

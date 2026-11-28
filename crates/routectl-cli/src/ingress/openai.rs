@@ -25,6 +25,7 @@ use routectl_core::{
 use serde_json::{Map, Value};
 
 use super::normalize_client_betas;
+use super::openai_tool_identity::ToolCallIdentity;
 use super::text_kept_apart_for_members;
 use super::{
     ErrorEnvelopeShape, IngressAdapter, IngressStreamState, RenderContext, ResponseEdits, SseEvent,
@@ -55,6 +56,9 @@ pub struct OpenAiStreamState {
     /// it so every later chunk echoes it (the egress carries it only on
     /// first sighting or change).
     system_fingerprint: Option<String>,
+    /// The tool-call identity each `(choice, index)` slot already sent, so
+    /// later deltas omit it.
+    tool_identity: ToolCallIdentity,
 }
 
 impl IngressStreamState for OpenAiStreamState {
@@ -262,10 +266,11 @@ impl IngressAdapter for OpenAiIngress {
     ///
     /// CONTRACT: an OpenAI-Chat stream opens with a single
     /// `delta.role="assistant"` chunk before any content, and every
-    /// egress lane emits it exactly once. This renderer relays whatever
-    /// the lane produced verbatim; the once-in-first-position guarantee is
-    /// enforced upstream in each lane's SSE state machine (and pinned by
-    /// the cross-lane opening-role-chunk test).
+    /// egress lane emits it exactly once. This renderer does not reorder
+    /// or add chunks; the once-in-first-position guarantee is enforced
+    /// upstream in each lane's SSE state machine (and pinned by the
+    /// cross-lane opening-role-chunk test). It does edit tool calls: see
+    /// `render_chunk_declared`.
     fn render_chunk(
         &self,
         chunk: ChatChunk,
@@ -280,12 +285,13 @@ impl IngressAdapter for OpenAiIngress {
         state: &mut dyn IngressStreamState,
         edits: &mut ResponseEdits,
     ) -> Result<Vec<SseEvent>> {
-        // No tool_use dedup needed on the streaming path: the canonical
+        // No tool_use part dedup on the streaming path: the canonical
         // `ChunkDelta` has no `MessageContent::Parts` slot (`content` is
         // `Option<String>`, tool calls ride `tool_calls`), so a streamed
-        // chunk can never carry a `tool_use` content block. The
-        // double-emission the non-streaming `render_response` guards
-        // against is structurally impossible here.
+        // chunk can never carry a `tool_use` content block. Repeated
+        // tool-call identity is a separate matter, handled below: lanes may
+        // name a call's id, type and name on every delta, and an OpenAI SDK
+        // appends each copy, so each is sent once per slot.
         //
         // Strip `matched_stop_sequence` before serializing: it is an
         // Anthropic-internal field (see `Choice.matched_stop_sequence`
@@ -295,8 +301,9 @@ impl IngressAdapter for OpenAiIngress {
         // Normalize any non-spec upstream stop value to a valid OpenAI
         // finish_reason (see `map_openai_finish_reason`). OpenAI-out
         // only -- the Anthropic ingress keeps the raw stop_reason.
-        let chunk = normalize_finish_reason_in_chunk(chunk, edits);
+        let mut chunk = normalize_finish_reason_in_chunk(chunk, edits);
         let state = openai_state_mut(state);
+        state.tool_identity.emit_once(&mut chunk)?;
         if let Some(fp) = chunk
             .upstream_meta
             .as_ref()

@@ -31,6 +31,7 @@ use serde_json::Value;
 pub mod anthropic;
 pub mod openai;
 pub mod openai_responses;
+mod openai_tool_identity;
 mod response_edits;
 pub mod session_key;
 
