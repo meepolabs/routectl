@@ -7,7 +7,9 @@ earlier runs an estimate reads are built through the ledger API, or are
 the committed schema 1 sample.
 """
 
+import contextlib
 import fnmatch
+import io
 import os
 import re
 import subprocess
@@ -36,6 +38,7 @@ import report  # noqa: E402
 import run  # noqa: E402
 import sources_summary  # noqa: E402
 from ledger import CellSpec, CellState, ModelTier, RunLedger, Tokens  # noqa: E402
+from test_matrix import copy_inputs  # noqa: E402
 from test_run import (  # noqa: E402
     BEDROCK_PAIRING, KEYED_PAIRING, OTHER_SEAT_PAIRING, PLANTED_KEY, REPO, RIG_COMMIT, RUN_PY, SEAT_PAIRING, Rig, all_specs,
     ids_matching, sha256_of,
@@ -366,6 +369,85 @@ class RecordedInputsTests(PlanCase):
         self.assertEqual([row.split(":", 1)[0] for row in rows], [f"sources {lane}" for lane in lanes])
         self.assertTrue(all(f": hand {sources_summary.NOT_REFRESHED}; " in row for row in rows), rows)
         self.assertIn("models refreshed: 0 of 7 lanes", before)
+
+
+TABLE_ANCHOR = "# A driver selects a candidate"
+
+
+class WeldRefusalTests(PlanCase):
+    """A plan built from a models.tsv or lane config that breaks the lane
+    config weld is refused with the weld's reason and prints nothing."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = os.path.join(self.rig.root, "repo")
+        self.paths = copy_inputs(self.repo)
+
+    def print_plan(self) -> Tuple[int, str, str]:
+        opts = run.parse_args(self.plan_argv([SEAT_PAIRING])[2:], {})
+        out = io.StringIO()
+        with mock.patch.object(run, "REPO", self.repo), contextlib.redirect_stdout(out), \
+                self.assertLogs(run.LOG, "INFO") as logs:
+            run.LOG.info("event=plan-test")
+            code = run.refusal_code(lambda: run.print_plan(opts, self.rig.env()))
+        return code, out.getvalue(), "\n".join(logs.output)
+
+    def set_tier(self, nickname: str, tier: str) -> None:
+        with open(self.paths.models_tsv, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+        hits = [i for i, line in enumerate(lines) if line.split("\t")[1:2] == [nickname]]
+        self.assertEqual(len(hits), 1, nickname)
+        fields = lines[hits[0]].split("\t")
+        fields[3] = tier
+        lines[hits[0]] = "\t".join(fields)
+        with open(self.paths.models_tsv, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines))
+
+    def edit_config(self, lane: str, old: str, new: str) -> None:
+        path = os.path.join(self.paths.config_dir, lane + ".toml")
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertEqual(text.count(old), 1, old)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text.replace(old, new))
+
+    def add_table(self, lane: str, nickname: str, upstream: str) -> None:
+        block = f'[models.{nickname}]\nprovider = "bedrock"\nupstream = "{upstream}"\n\n'
+        self.edit_config(lane, TABLE_ANCHOR, block + TABLE_ANCHOR)
+
+    def assert_refused(self, reason: str) -> None:
+        code, out, logged = self.print_plan()
+
+        self.assertEqual(code, run.EXIT_USAGE, logged)
+        self.assertEqual(out, "")
+        self.assertIn(reason, logged)
+        self.assertEqual(self.rig.records("start"), {})
+
+    def test_the_committed_inputs_plan(self) -> None:
+        code, out, logged = self.print_plan()
+
+        self.assertEqual(code, run.EXIT_OK, logged)
+        self.assertIn(f"lane {SEAT_LANE}: 8 cells planned", out)
+
+    def test_an_upstream_that_differs_from_the_lane_config_is_refused(self) -> None:
+        self.edit_config(SEAT_LANE, 'upstream = "claude-opus-4-8"', 'upstream = "claude-planted-9"')
+
+        self.assert_refused("fixture-sonnet upstream 'claude-opus-4-8' != config 'claude-planted-9'")
+
+    def test_a_seventh_extra_on_a_lane_is_refused(self) -> None:
+        self.set_tier("invoke-claude-opus-5", "extra")
+        self.add_table("bedrock-invoke", "invoke-claude-opus-5", "us.anthropic.claude-opus-5")
+
+        self.assert_refused("lane bedrock-invoke: 7 extras, at most 6")
+
+    def test_a_second_extra_of_a_family_while_another_has_none_is_refused(self) -> None:
+        self.set_tier("converse-glm-5-3", "listed")
+        self.edit_config("bedrock-converse", '[models.converse-glm-5-3]\nprovider = "bedrock"\n'
+                         'upstream = "us.zai.glm-5.3"\n\n', "")
+        self.set_tier("converse-claude-opus-5-5", "extra")
+        self.add_table("bedrock-converse", "converse-claude-opus-5-5", "us.anthropic.claude-opus-5-5")
+
+        self.assert_refused("lane bedrock-converse: family claude holds 2 extras while")
 
 
 @dataclass(frozen=True)

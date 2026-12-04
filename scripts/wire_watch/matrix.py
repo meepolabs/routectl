@@ -21,18 +21,22 @@ cells.tsv (tab-separated, `#` comments, one header row) has one row per
   sweep             `-`, or the comma list of the lane config's provider
                     tables whose extra-tier models this row runs
 
-Expansion. Every lane a cells.tsv row names has its models in models.tsv,
-and a lane with no primary there is refused. model_sources.tsv must hold
-one well-formed row per models.tsv lane (lane_configs.read_model_sources,
-the one reader of that file), or load_rows refuses. Every row runs the lane's
-primary model on every case, and the ONE row naming a provider table in
-`sweep` runs each extra-tier model of that table on the sweep set -- the
-first baseline case, the first tool-use-multiturn case, and (only where
-models.tsv says thinking=yes) the first thinking case without tools. A
-listed-tier model is never expanded. Each provider table of a lane that
-has extra-tier models must be swept by exactly one row, so the candidate
-list is covered once and never multiplied by the harness count, and a
-swept table must have at least one extra-tier model.
+Expansion. load_rows first runs the lane config weld
+(lane_configs.check_weld, the one definition of the models.tsv contract):
+each lane's models.tsv rows against its lane config (one primary, the
+[aliases] default, no duplicate nickname or upstream, the extra cap and
+family rule, upstreams equal to the config's, a [models.*] table for
+exactly the run tiers), lane coverage both ways with cells.tsv, and one
+well-formed model_sources.tsv row per models.tsv lane; any weld failure
+refuses the rows. Every row runs the lane's primary model on every case,
+and the ONE row naming a provider table in `sweep` runs each extra-tier
+model of that table on the sweep set -- the first baseline case, the
+first tool-use-multiturn case, and (only where models.tsv says
+thinking=yes) the first thinking case without tools. A listed-tier model
+is never expanded. Each provider table of a lane that has extra-tier
+models must be swept by exactly one row, so the candidate list is
+covered once and never multiplied by the harness count, and a swept
+table must have at least one extra-tier model.
 
 A Bedrock lane is one whose cells.tsv rows name the `bedrock` provider
 (the lane config signs with an AWS profile); models.tsv membership says
@@ -67,7 +71,8 @@ Public API
   Paths.from_root(root)          the committed input locations
   CellRow                        one validated cells.tsv row
   MatrixError                    refusal; .failures names each bad row
-  load_rows(paths)               validated rows, or MatrixError
+  load_rows(paths)               validated rows (weld included), or
+                                 MatrixError
   read_tsv(path, columns)        (line, row) pairs of a `#`-commented TSV
                                  with exactly that header, or MatrixError
   cell_lanes(cells_tsv)          the lane names cells.tsv rows name
@@ -350,13 +355,10 @@ def _row_failures(paths: Paths, raw: Dict[str, str], kinds: Tuple[str, ...]) -> 
 
 
 def _candidate_failures(paths: Paths, rows: List[CellRow]) -> List[str]:
-    """Every row's lane has a primary in models.tsv, every swept provider
-    table has an extra, and every table with extras is swept once."""
+    """Every swept provider table has an extra, and every table with
+    extras is swept once. A lane's primary is the weld's to check."""
     failures: List[str] = []
     by_lane = _candidates_by_lane(paths)
-    for lane in sorted({r.lane for r in rows}):
-        if not any(c.tier is ModelTier.PRIMARY for c in by_lane.get(lane, [])):
-            failures.append(f"lane {lane}: models.tsv has no primary row for it")
     for row in rows:
         have = {c.provider for c in by_lane.get(row.lane, []) if c.tier is ModelTier.EXTRA}
         for name in row.sweep:
@@ -375,18 +377,15 @@ def _candidate_failures(paths: Paths, rows: List[CellRow]) -> List[str]:
     return failures
 
 
-def _model_source_failures(paths: Paths) -> List[str]:
-    """model_sources.tsv has one well-formed row per models.tsv lane."""
-    lanes = {row["lane"] for _, row in lane_configs.read_models_tsv(paths.models_tsv)}
-    try:
-        lane_configs.read_model_sources(paths.model_sources_tsv, lanes)
-    except lane_configs.ModelSourcesError as exc:
-        return list(exc.failures)
-    return []
+def _weld_failures(paths: Paths) -> List[str]:
+    """The lane config weld the lane config self-test runs, over these
+    paths. A parse error propagates as lane_configs.ParseError."""
+    return lane_configs.check_weld(paths.models_tsv, paths.cells_tsv, paths.config_dir, paths.model_sources_tsv)
 
 
 def load_rows(paths: Paths) -> Tuple[CellRow, ...]:
-    """Validated cells.tsv rows. Raises MatrixError naming every bad row."""
+    """Validated cells.tsv rows, once the lane config weld holds. Raises
+    MatrixError naming every bad row or weld failure."""
     kinds = read_ingress_kinds(paths.ingress_kinds_sh)
     failures: List[str] = []
     rows: List[CellRow] = []
@@ -415,8 +414,9 @@ def load_rows(paths: Paths) -> Tuple[CellRow, ...]:
     if not rows and not failures:
         failures.append(f"{paths.cells_tsv}: no rows")
     if not failures:
+        failures.extend(_weld_failures(paths))
+    if not failures:
         failures.extend(_candidate_failures(paths, rows))
-        failures.extend(_model_source_failures(paths))
     if failures:
         raise MatrixError(failures)
     return tuple(rows)

@@ -222,7 +222,9 @@ class RefusalTests(MatrixTestCase):
 
     def test_a_cells_lane_without_models_rows(self) -> None:
         self.edit_cells(1, lane="openai-compat", providers="openai", key_file="openai-api-key", sweep="-")
-        self.assertIn("lane openai-compat: models.tsv has no primary row for it", self.refusals())
+        failures = self.refusals()
+        self.assertIn("models.tsv: no rows for lane openai-compat", failures)
+        self.assertIn("lane openai-compat: want exactly one primary, got []", failures)
 
     def test_a_models_lane_without_a_model_sources_row(self) -> None:
         with open(self.paths.model_sources_tsv, encoding="utf-8") as handle:
@@ -312,8 +314,19 @@ class ModelsTierTests(MatrixTestCase):
         self.assertEqual(used & listed, set())
         self.assertEqual(used & extra, extra)
 
+    def drop_table(self, lane: str, nickname: str) -> None:
+        config = os.path.join(self.paths.config_dir, lane + ".toml")
+        with open(config, encoding="utf-8") as handle:
+            text = handle.read()
+        block = re.compile(r"^\[models\." + re.escape(nickname) + r"\]\n(?:[^\[\n].*\n)*\n", re.MULTILINE)
+        text, count = block.subn("", text)
+        self.assertEqual(count, 1, nickname)
+        with open(config, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
     def test_an_extra_turned_listed_leaves_the_expansion(self) -> None:
         self.set_tier("invoke-claude-haiku-5-5", "listed")
+        self.drop_table("bedrock-invoke", "invoke-claude-haiku-5-5")
 
         used = {(s.lane, s.model) for s in matrix.expand(self.paths, matrix.load_rows(self.paths))}
 

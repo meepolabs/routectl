@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the capture-cell image LOCALLY. No registry push, no tag contract,
 # no published artifact -- a published image is a milestone non-goal, and the
-# image is reproducible from the committed Dockerfile alone.
+# image is reproducible from the committed container build inputs alone: the
+# Dockerfile plus pi/package.json and pi/package-lock.json.
 #
 # This script BUILDS the image and nothing else. It does not run a capture:
 # the run wrapper is a separate script with its own argument-refusal surface,

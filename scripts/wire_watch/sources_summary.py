@@ -22,16 +22,19 @@ Public API
 
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import dataclass
 from typing import Sequence, Tuple
 
-from ledger import ModelRow, ModelSourceRow
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+sys.path.insert(0, os.path.join(_HERE, "..", "drivers", "config"))
+
+from lane_configs import EXTRA_TIER, LISTED_TIER, PRIMARY_TIER, REFRESHED_STATE  # noqa: E402
+from ledger import ModelRow, ModelSourceRow  # noqa: E402
 
 NOT_REFRESHED = "NOT REFRESHED"
-REFRESHED_STATE = "refreshed"
-PRIMARY_TIER = "primary"
-EXTRA_TIER = "extra"
-LISTED_TIER = "listed"
 
 
 @dataclass(frozen=True)

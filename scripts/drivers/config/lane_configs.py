@@ -60,16 +60,21 @@ LANE_REGIONS = {
 }
 
 TSV_COLUMNS = ["lane", "nickname", "upstream", "tier", "family", "thinking"]
-TIERS = {"primary", "extra", "listed"}
+PRIMARY_TIER = "primary"
+EXTRA_TIER = "extra"
+LISTED_TIER = "listed"
+TIERS = {PRIMARY_TIER, EXTRA_TIER, LISTED_TIER}
 # The tiers a lane runs, each backed by a [models.*] table; a `listed` row
 # is in the account's window but not run and has no table.
-RUN_TIERS = {"primary", "extra"}
+RUN_TIERS = {PRIMARY_TIER, EXTRA_TIER}
 MAX_EXTRAS_PER_LANE = 6
 FAMILY_RE = re.compile(r"^[a-z0-9-]+$")
 THINKING = {"yes", "no"}
 
 SOURCES_COLUMNS = ["lane", "state", "as_of", "source", "window"]
-STATES = {"refreshed", "hand"}
+REFRESHED_STATE = "refreshed"
+HAND_STATE = "hand"
+STATES = {REFRESHED_STATE, HAND_STATE}
 HAND_WINDOW = "hand-unverified"
 WINDOWS = {"bedrock-lifecycle-active", "vendor-list", "codex-client-endpoint", HAND_WINDOW}
 AS_OF_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
@@ -216,9 +221,9 @@ def source_row_failures(row: Dict[str, str]) -> List[str]:
         failures.append("window is empty")
     elif window not in WINDOWS:
         failures.append(f"window {window!r} not in {sorted(WINDOWS)}")
-    elif state == "hand" and window != HAND_WINDOW:
+    elif state == HAND_STATE and window != HAND_WINDOW:
         failures.append(f"a hand list cannot claim window {window!r}; want {HAND_WINDOW!r}")
-    elif state == "refreshed" and window == HAND_WINDOW:
+    elif state == REFRESHED_STATE and window == HAND_WINDOW:
         failures.append(f"a refreshed list must name its window, not {HAND_WINDOW!r}")
     return failures
 
@@ -314,7 +319,7 @@ def check_lane_rows(lane: str, lane_rows: List[Row]) -> List[str]:
 
     extras: Dict[str, int] = {}
     for _, row in lane_rows:
-        if row["tier"] == "extra":
+        if row["tier"] == EXTRA_TIER:
             extras[row["family"]] = extras.get(row["family"], 0) + 1
     total = sum(extras.values())
     if total > MAX_EXTRAS_PER_LANE:
@@ -345,7 +350,7 @@ def model_row_failures(row: Dict[str, str]) -> List[str]:
 
 def primary_failures(lane: str, rows: Iterable[Dict[str, str]]) -> List[str]:
     """`lane`'s models.tsv rows hold exactly one primary."""
-    primaries = sorted(row["nickname"] for row in rows if row["tier"] == "primary")
+    primaries = sorted(row["nickname"] for row in rows if row["tier"] == PRIMARY_TIER)
     if len(primaries) == 1:
         return []
     return [f"lane {lane}: want exactly one primary, got {primaries}"]
@@ -365,7 +370,7 @@ def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row]) -> List[s
     for nick in sorted(run_nicks - set(models)):
         number = tsv_by_nick[nick][0]
         failures.append(f"models.tsv:{number}: {nick} has no [models.{nick}] in {config_path}")
-    listed_nicks = {nick for nick, (_, row) in tsv_by_nick.items() if row["tier"] == "listed"}
+    listed_nicks = {nick for nick, (_, row) in tsv_by_nick.items() if row["tier"] == LISTED_TIER}
     for nick in sorted(listed_nicks & set(models)):
         number = tsv_by_nick[nick][0]
         failures.append(f"models.tsv:{number}: {nick} is listed but has [models.{nick}] in {config_path}")
@@ -382,7 +387,7 @@ def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row]) -> List[s
         failures.extend(f"models.tsv:{number}: {failure}" for failure in model_row_failures(row))
 
     failures.extend(primary_failures(lane, (row for _, row in tsv_by_nick.values())))
-    primaries = sorted(n for n, (_, r) in tsv_by_nick.items() if r["tier"] == "primary")
+    primaries = sorted(n for n, (_, r) in tsv_by_nick.items() if r["tier"] == PRIMARY_TIER)
 
     aliases = tables.get("aliases", {})
     default = string_value(aliases.get("default", ""))
