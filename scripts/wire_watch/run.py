@@ -318,7 +318,7 @@ class Running:
     proc: "subprocess.Popen[bytes]"
     started: float
     size: int = 0
-    measured: float = 0.0
+    cap_checked: float = 0.0
 
 
 def default_key_dir(environ: Dict[str, str]) -> str:
@@ -542,7 +542,6 @@ class Run:
         reach, so a plain lstat of it is trusted."""
         bound = max(self.opts.cell_cap_bytes, self.opts.run_cap_bytes)
         run.size = scratch_size.tree_size(run.scratch, bound) + scratch_size.runner_log_bytes(self.cells_dir, run.spec.id)
-        run.measured = time.monotonic()
         return run.size
 
     def refresh_sizes(self) -> None:
@@ -681,7 +680,10 @@ class Run:
             if now - run.started >= self.opts.cell_timeout:
                 self.finish(run, STOP_TIMEOUT)
                 continue
-            if now - run.measured >= self.opts.size_poll:
+            # fill_slots re-measures every cell on each pass without checking
+            # the cell cap, so this clock is kept apart from measure().
+            if now - run.cap_checked >= self.opts.size_poll:
+                run.cap_checked = now
                 if self.measure(run) > self.opts.cell_cap_bytes:
                     self.finish(run, STOP_SIZE)
         self.note_run_size()

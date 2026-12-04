@@ -130,10 +130,11 @@ class BudgetStopTests(BudgetRunCase):
 
     def test_a_paid_cell_stopped_before_it_exits_stops_its_lane(self) -> None:
         # Each first cell writes a full usage snapshot, so only its end state
-        # can be what stops the lane.
+        # can be what stops the lane. Free slots keep the held cells asking
+        # for admission on every pass, which the size cap must not depend on.
         rows = [
             ("timeout", {"sleep": 300}, ("--cell-timeout", "1"), (CellState.TIMEOUT, None)),
-            ("size cap", {"bytes": 200_000, "sleep": 300}, ("--cell-cap-bytes", "100000"),
+            ("size cap", {"bytes": 200_000, "sleep": 300}, ("--cell-cap-bytes", "100000", "--cell-timeout", "15"),
              (CellState.CAP_REACHED, "size")),
             ("interrupted from outside", {"rc": 130}, (), (CellState.INTERRUPTED, None)),
         ]
@@ -143,7 +144,7 @@ class BudgetStopTests(BudgetRunCase):
                 self.rig.behave({}, default={"full_evidence": CELL_USAGE, **behavior})
 
                 done = self.run_budgeted(
-                    self.paid[:3], "--concurrency", "1", "--token-budget", f"{PAID_LANE}=1000000", *flags
+                    self.paid[:3], "--concurrency", "4", "--token-budget", f"{PAID_LANE}=1000000", *flags
                 )
 
                 self.assertIn(done.returncode, (0, 1), done.stderr)
