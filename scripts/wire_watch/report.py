@@ -7,10 +7,14 @@ landed fixture legs) -- gives every cell exactly one final outcome
 (classify.py), and publishes a new dated directory
 <report-dir>/report-<UTC stamp>/ holding:
 
-  report.md       header COMPLETE or INCOMPLETE with every reason; the
-                  harness x ingress coverage table from cells.tsv; the
-                  findings table; one row per cell with its outcome,
-                  tokens and which of the four wire legs were captured
+  report.md       header COMPLETE or INCOMPLETE with every reason, and
+                  the commit, binary sha256 and seat label the run
+                  recorded; the harness x ingress coverage table from
+                  cells.tsv; the findings table; the use per lane
+                  (lane_use; paid lanes from the root's paid_lanes.tsv
+                  add budget, billed use, overshoot and dollars); one row
+                  per cell with its outcome, tokens and which of the four
+                  wire legs were captured
   findings.jsonl  one JSON object per (lane, path_class, leg): count,
                   up to 10 example paths, the cell ids; ASCII-only
                   (json.dumps ensure_ascii), one object per line. The
@@ -28,11 +32,14 @@ document has one canonical shape. findings.jsonl values are the raw
 strings, JSON-escaped; a reader that renders them as Markdown must pass
 them through mdtext.esc itself.
 
-The run is COMPLETE only when run.json and cells.tsv load, run.json was
-expanded from the cells.tsv on disk, run.json records no run_stop (shown
-as the reason), and no cell is INCOMPLETE, TIMEOUT, CAP_REACHED,
-INTERRUPTED or non-terminal. FAILED and NOT_RUN cells do not
-make a run incomplete; they leave their pairing uncovered. A pairing is
+Only a schema 2 run.json with an identity is rendered: a schema 1 file,
+or one whose identity is null, is refused like an unreadable one. The run
+is COMPLETE only when run.json, cells.tsv and paid_lanes.tsv load,
+run.json was expanded from the cells.tsv on disk, run.json records no
+run_stop (shown as the reason), and no cell is INCOMPLETE, TIMEOUT,
+CAP_REACHED, INTERRUPTED or non-terminal. FAILED and NOT_RUN cells
+(NOT_RUN(token-budget) included) do not make a run incomplete; they leave
+their pairing uncovered. A pairing is
 covered only by a PASS or FINDING cell on at least one egress.
 
 The report is staged under a temp name and checked with
@@ -64,23 +71,28 @@ import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import classify  # noqa: E402
+import lane_use  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
 import mdtext  # noqa: E402
+import paid_lanes  # noqa: E402
 import refusal  # noqa: E402
 from classify import CellResult, Context  # noqa: E402
-from ledger import Outcome, RunLedger  # noqa: E402
+from lane_use import LaneUse  # noqa: E402
+from ledger import Outcome, RunIdentity, RunLedger  # noqa: E402
+from paid_lanes import PaidLane  # noqa: E402
 from mdtext import Md, cat, esc, join, lit, num  # noqa: E402
 
 LOG = logging.getLogger("wire_watch.report")
 
 RUN_JSON = "run.json"
+PAID_LANES_TSV = os.path.basename(paid_lanes.DEFAULT_PATH)
 # The per-cell directory run.py gives each cell: <run-dir>/cells/<cell-id>.
 CELLS_DIR = "cells"
 REPORT_MD = "report.md"
@@ -95,6 +107,8 @@ EXCERPT_CAP = 160
 INCOMPLETE_OUTCOMES = frozenset({Outcome.INCOMPLETE, Outcome.TIMEOUT, Outcome.CAP_REACHED, Outcome.INTERRUPTED})
 COVERING = frozenset({Outcome.PASS, Outcome.FINDING})
 LEG_NAMES = ("client request", "upstream request", "upstream response", "client response")
+DEFAULT_SEAT = "default"
+DOLLAR_PLACES = 4
 EXIT_COMPLETE, EXIT_INCOMPLETE, EXIT_USAGE, EXIT_PUBLISH = 0, 1, 2, 3
 
 
@@ -103,6 +117,8 @@ class Run:
     led: Optional[RunLedger]
     rows: Tuple[matrix.CellRow, ...]
     problems: Tuple[Md, ...]
+    # None when paid_lanes.tsv did not load: which lanes are paid is unknown.
+    paid: Optional[Mapping[str, PaidLane]] = None
 
 
 @dataclass(frozen=True)
@@ -126,16 +142,46 @@ class FindingRow:
 
 # --- inputs ----------------------------------------------------------------
 
-def load_run(run_dir: str, paths: matrix.Paths) -> Run:
-    problems: List[Md] = []
-    led: Optional[RunLedger] = None
-    rows: Tuple[matrix.CellRow, ...] = ()
+def _unrenderable(led: RunLedger) -> Optional[Md]:
+    if led.schema_version != 2:
+        return cat(lit("`run.json` refused: schema "), num(led.schema_version),
+                   lit(" records no identity (commit, binary sha256)"))
+    if led.identity is None:
+        return lit("`run.json` refused: identity is null, so nothing records which binary ran")
+    return None
+
+
+def _load_ledger(run_dir: str, problems: List[Md]) -> Optional[RunLedger]:
     try:
         led = ledger.load(os.path.join(run_dir, RUN_JSON))
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(cat(lit("`run.json` unreadable: "), esc(exc.__class__.__name__)))
+        return None
     except ledger.LedgerError as exc:
         problems.append(cat(lit("`run.json` refused: "), esc(str(exc))))
+        return None
+    refused = _unrenderable(led)
+    if refused is not None:
+        problems.append(refused)
+        return None
+    return led
+
+
+def _load_paid(paths: matrix.Paths, problems: List[Md]) -> Optional[Mapping[str, PaidLane]]:
+    path = os.path.join(os.path.dirname(paths.cells_tsv), PAID_LANES_TSV)
+    try:
+        return paid_lanes.load(path, paths.cells_tsv)
+    except paid_lanes.PaidLanesError as exc:
+        problems.append(cat(lit("`paid_lanes.tsv` refused: "), num(len(exc.failures)), lit(" problem(s)")))
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(cat(lit("`paid_lanes.tsv` unreadable: "), esc(exc.__class__.__name__)))
+    return None
+
+
+def load_run(run_dir: str, paths: matrix.Paths) -> Run:
+    problems: List[Md] = []
+    rows: Tuple[matrix.CellRow, ...] = ()
+    led = _load_ledger(run_dir, problems)
     try:
         rows = matrix.load_rows(paths)
     except matrix.MatrixError as exc:
@@ -149,7 +195,8 @@ def load_run(run_dir: str, paths: matrix.Paths) -> Run:
             current = None
         if current != led.inputs.cells_sha256:
             problems.append(lit("`run.json` was expanded from a different `cells.tsv` than the one on disk"))
-    return Run(led=led, rows=rows, problems=tuple(problems))
+    paid = _load_paid(paths, problems)
+    return Run(led=led, rows=rows, problems=tuple(problems), paid=paid)
 
 
 class KeyDirRefused(Exception):
@@ -236,8 +283,21 @@ def _rule(width: int) -> Md:
     return _row([lit("---")] * width)
 
 
-def _header(complete: bool, why: Sequence[Md], generated: str) -> List[Md]:
+def _identity(identity: Optional[RunIdentity]) -> List[Md]:
+    if identity is None:
+        return []
+    seat = DEFAULT_SEAT if identity.seat_label is None else identity.seat_label
+    return [
+        cat(lit("Commit: "), esc(identity.commit)),
+        cat(lit("Binary sha256: "), esc(identity.binary_sha256)),
+        cat(lit("Seat label: "), esc(seat)),
+        lit(""),
+    ]
+
+
+def _header(complete: bool, why: Sequence[Md], generated: str, identity: Optional[RunIdentity]) -> List[Md]:
     lines = [lit("# Wire watch report"), lit(""), cat(lit("Generated: "), lit(generated)), lit("")]
+    lines += _identity(identity)
     lines.append(lit("Status: COMPLETE") if complete else lit("Status: INCOMPLETE"))
     lines.append(lit(""))
     lines += [cat(lit("- "), reason) for reason in why]
@@ -271,6 +331,56 @@ def _findings_table(rows: Sequence[FindingRow]) -> List[Md]:
             esc(f.lane), esc(f.path_class), esc(f.leg), num(f.count),
             join([esc(p) for p in f.example_paths]), join([esc(c) for c in f.cells]),
         ]))
+    return lines + [lit("")]
+
+
+USE_HEADINGS = (
+    "Lane", "Cells planned", "Exited with usage", "Exited without usage", "Requests",
+    "Input", "Output", "Reasoning", "Cache read", "Budget", "Billed use", "Overshoot", "Dollars (USD)",
+)
+
+
+def _dollars(use: LaneUse, row: PaidLane) -> Md:
+    value = paid_lanes.dollars(use.input_tokens, use.output_tokens, use.cache_read_billed, row)
+    if value is None:
+        return lit("unavailable")
+    return lit(f"`{value:.{DOLLAR_PLACES}f}`")
+
+
+def _paid_cells(use: LaneUse, budgets: Mapping[str, int], paid: Optional[Mapping[str, PaidLane]]) -> List[Md]:
+    if paid is None:
+        return [lit("unknown")] * 4
+    row = paid.get(use.lane)
+    if row is None:
+        return [lit("-")] * 4
+    billed = use.billed_tokens
+    budget = budgets.get(use.lane)
+    if budget is None:
+        return [lit("none"), num(billed), lit("-"), _dollars(use, row)]
+    return [num(budget), num(billed), num(max(0, billed - budget)), _dollars(use, row)]
+
+
+def _use_row(use: LaneUse, budgets: Mapping[str, int], paid: Optional[Mapping[str, PaidLane]]) -> Md:
+    requests = lit("unknown") if use.requests is None else num(use.requests)
+    counts = [num(n) for n in (use.planned, use.with_usage, use.without_usage)]
+    tokens = [num(n) for n in (use.input_tokens, use.output_tokens, use.reasoning_tokens, use.cache_read_billed)]
+    return _row([esc(use.lane), *counts, requests, *tokens, *_paid_cells(use, budgets, paid)])
+
+
+def use_table(uses: Mapping[str, LaneUse], budgets: Mapping[str, int],
+              paid: Optional[Mapping[str, PaidLane]]) -> List[Md]:
+    lines = [lit("## Use per lane"), lit("")]
+    lines.append(lit("Requests and tokens are summed over the cells that exited with usage; "
+                     "a request count the run did not record reads unknown, never 0"))
+    lines.append(lit("Budget, billed use (input + output + cache read), overshoot and dollars "
+                     "are shown for paid lanes only"))
+    lines.append(lit("A budget is a stop-launching threshold, not a ceiling: once a paid lane's "
+                     "billed use reaches it no further cell starts, but the cell in flight runs "
+                     "to its end, so use can pass it; overshoot is max(0, use - budget)"))
+    if paid is None:
+        lines.append(lit("Which lanes are paid is unknown: `paid_lanes.tsv` did not load"))
+    lines += [lit(""), _row([lit(h) for h in USE_HEADINGS]), _rule(len(USE_HEADINGS))]
+    lines += [_use_row(use, budgets, paid) for use in uses.values()]
     return lines + [lit("")]
 
 
@@ -317,10 +427,14 @@ def _cells_table(results: Sequence[CellResult]) -> List[Md]:
     return lines + [lit("")]
 
 
-def render(complete: bool, why: Sequence[Md], generated: str, pairings: Sequence[Pairing],
+def render(complete: bool, why: Sequence[Md], generated: str, run: Run, pairings: Sequence[Pairing],
            rows: Sequence[FindingRow], results: Sequence[CellResult]) -> str:
-    lines = _header(complete, why, generated) + _summary(results)
-    lines += _coverage_table(pairings) + _findings_table(rows) + _cells_table(results)
+    led = run.led
+    lines = _header(complete, why, generated, None if led is None else led.identity) + _summary(results)
+    lines += _coverage_table(pairings) + _findings_table(rows)
+    if led is not None:
+        lines += use_table(lane_use.use_by_lane(led), led.token_budgets, run.paid)
+    lines += _cells_table(results)
     return mdtext.lines_text(lines)
 
 
@@ -435,7 +549,7 @@ def build(run_dir: str, paths: matrix.Paths, ctx: Context, generated: str) -> Bu
     results = classify_run(run.led, run_dir, ctx) if run.led is not None else ()
     why = run_problems(run, results)
     rows = finding_rows(results)
-    text = render(not why, why, generated, coverage(run.rows, results), rows, results)
+    text = render(not why, why, generated, run, coverage(run.rows, results), rows, results)
     files = {REPORT_MD: text, FINDINGS_JSONL: jsonl_text(rows)}
     return Built(not why, files, tuple(container_texts(results)), tuple(results))
 

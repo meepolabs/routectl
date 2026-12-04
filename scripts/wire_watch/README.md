@@ -315,6 +315,12 @@ when the report says INCOMPLETE, 2 on a usage error and 3 when nothing could
 be published. A non-null `run_stop` in `run.json` makes the run INCOMPLETE
 and is named in the header. `cells/<cell-id>.runner.log` is never opened.
 
+Only a schema 2 `run.json` with an `identity` is rendered. A schema 1 file,
+or one whose `identity` is null (as `matrix.py expand` writes), publishes
+INCOMPLETE with the reason. The header shows the run's commit, binary
+sha256 and seat label (`default` when the label is null), each through
+`mdtext.esc`.
+
 Each cell gets exactly one outcome, decided from its evidence and never from
 the runner's exit code:
 
@@ -348,7 +354,7 @@ through the same descriptor checks as the runner and never printed. A
 or other writable) exits 2 with the reason logged. Off
 Bedrock, a 401 is `FAILED(credential)` and a 403 is `FAILED(permission)`.
 
-The header is `COMPLETE` only when `run.json` and `cells.tsv` load, `run.json`
+The header is `COMPLETE` only when `run.json`, `cells.tsv` and `paid_lanes.tsv` load, `run.json`
 was expanded from the `cells.tsv` on disk, and no cell is `INCOMPLETE`,
 `TIMEOUT`, `CAP_REACHED`, `INTERRUPTED` or unfinished; otherwise it lists
 every reason. The coverage table has one row per (harness, ingress) in
@@ -357,7 +363,22 @@ least one egress, so `NOT_RUN` or `FAILED` alone leaves it uncovered. Each
 cell row shows its tokens (from `run.json`) and which of the four legs the
 capture landed -- client request, upstream request, upstream response,
 client response -- so a leg no trace captured (a refused capture, or a stream
-egress that traces no body) reads as `no`, never as clean.
+egress that traces no body) reads as `no`, never as clean. A
+`NOT_RUN(token-budget)` cell shows in the cells table with its reason and
+detail and, like any `NOT_RUN`, does not make the run INCOMPLETE.
+
+The "Use per lane" table is `lane_use.use_by_lane` over `run.json`, one row
+per lane: cells planned, exited with usage, exited without usage, requests
+(`unknown` when the run did not record it, never 0) and input, output,
+reasoning and cache-read tokens. A lane with a row in `--root`'s
+`scripts/wire_watch/paid_lanes.tsv` also shows its budget from
+`run.json` `token_budgets` (`none` when the run set none), its billed use
+(input + output + cache read), overshoot = max(0, use - budget), and
+dollars from `paid_lanes.dollars` (`unavailable` when a used dimension has
+no price). Free lanes show `-` in those four columns. The table says the
+budget is a stop-launching threshold, not a ceiling: the cell in flight
+when use reaches it runs to its end. A `paid_lanes.tsv` that does not load
+makes the run INCOMPLETE and shows those columns as `unknown`.
 
 `findings.jsonl` has one object per (lane, path_class, leg): `count`, up to
 10 `example_paths`, and the `cells`. Losses a full finding ring dropped
