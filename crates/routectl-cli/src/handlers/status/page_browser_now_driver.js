@@ -291,11 +291,19 @@
       if (entrances.indexOf(anims[0]) < 0) { entrances.push(anims[0]); }
       return { count: 1, index: entrances.indexOf(anims[0]) };
     }
+    // The pane's entrance slides it up by a few pixels. Headless Chrome under
+    // a virtual-time budget may render no frame of it before the first
+    // reading, so the entrance is ended here rather than awaited; the item's
+    // own entrance is left running, since the scenario compares it.
+    function endPaneEntrance() {
+      section().closest('.pane').getAnimations().forEach(function (a) { a.finish(); });
+    }
     return d.waitUntil('the active item', function () {
       if (!document.querySelector(SECTION)) { return null; }
       var r = rows();
       return r.length === 1 && r[0].querySelector('.attn-fix-code') ? r[0] : null;
     }).then(function (row) {
+      endPaneEntrance();
       var out = { before: observe(row) };
       current.recovered = true;
       return d.waitUntil('the item recovered', function () {
