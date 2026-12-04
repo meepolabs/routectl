@@ -19,6 +19,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `run.py` | Runs the matrix, one capture container per cell, under bounds |
 | `cell_process.py` | Stops and reaps one cell's process group and removes its container |
 | `compiled_clients.py` | Reads the Claude Code and Codex CLI versions routectl presents, from the identity constants in a routectl source tree (`unknown` with a warning when a constant is not found; two declarations refuse) |
+| `harness_pins.py` | Reads the harness versions the capture image builds (claude, codex, pi, hermes, hermes commit) and their `PINS_AS_OF` date from a routectl source tree, from the same Dockerfile ARG defaults and pi lock `scripts/container/build.sh` reads (a missing or malformed pin refuses) |
 | `launch_key.py` | Reads one cell's key at launch from the descriptor `matrix.open_key_file` checked |
 | `scratch_size.py` | Measures a cell's scratch tree without trusting it: walked by descriptor, never through a link, each inode once, by allocated blocks |
 | `report.py` | Turns a run into a dated `report.md` + `findings.jsonl` (see Report) |
