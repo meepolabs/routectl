@@ -271,6 +271,13 @@
 # falling back to `$HOME/.config/...` -- the same resolution order the
 # daemon itself uses). Both exist so the self-test can exercise this
 # script end to end without a real credential and without a real daemon.
+#
+# `ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL` reads the anthropic credential
+# from the labelled seat `anthropic#<label>` instead of the default
+# `anthropic` one. The label is one or more of [A-Za-z0-9._-]; a set value
+# outside that, empty included, is a usage error (exit 2). A labelled seat
+# with no usable token is exit 20: the default seat is never read in its
+# place. It applies to anthropic only; openai keeps its `codex` seat.
 # --- END USAGE ---
 
 set -eu
@@ -341,9 +348,21 @@ AWS_PROFILE_PROVIDERS="bedrock"
 # the same on bash 3.
 seat_key_for() {
     case "$1" in
-        anthropic) printf 'anthropic' ;;
+        anthropic) printf 'anthropic%s' "${ANTHROPIC_SEAT_LABEL:+#$ANTHROPIC_SEAT_LABEL}" ;;
         openai)    printf 'codex' ;;
         *)         return 1 ;;
+    esac
+}
+
+# A labelled seat's key is `<seat-key>#<label>`, the form routectl's own
+# credential store writes. Explicit character lists rather than ranges: a
+# bracket range is collated per locale.
+SEAT_LABEL_VAR="ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL"
+SEAT_LABEL_CHARS="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+
+valid_seat_label() {
+    case "$1" in
+        ""|*[!$SEAT_LABEL_CHARS]*) return 1 ;;
     esac
 }
 
@@ -520,6 +539,16 @@ done
 [ $# -ge 1 ] || die "no capture_driver.sh arguments given (pass them after \`--\`)" 2
 
 PROVIDERS="${PROVIDERS:-$DEFAULT_PROVIDERS}"
+
+# Set-but-empty is refused, not read as unset: a caller that meant a named
+# seat must never silently spend the default one. The value is not echoed,
+# so a stray control character cannot reach the terminal.
+ANTHROPIC_SEAT_LABEL=""
+if [ -n "${ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL+set}" ]; then
+    valid_seat_label "$ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL" ||
+        die "refusing \$$SEAT_LABEL_VAR: a seat label is one or more of [A-Za-z0-9._-]; unset it to use the default anthropic seat" 2
+    ANTHROPIC_SEAT_LABEL="$ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL"
+fi
 
 # ---------------------------------------------------------------------
 # Refusals decided from the caller's argv alone
@@ -714,7 +743,8 @@ fi
 #      It is also the only way to reach the api-key surface of a provider
 #      whose seat holds an OAuth credential.
 #   2. the seat, for a provider that has a seat key (an OAuth provider on
-#      this box). The extracted token is what the operator's own routectl
+#      this box; anthropic's key carries the seat label when one is set).
+#      The extracted token is what the operator's own routectl
 #      would send.
 #
 # Neither available is a REFUSAL, by name, before docker is consulted.

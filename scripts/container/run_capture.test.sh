@@ -68,6 +68,10 @@ case "$WORK_PARENT" in
     /tmp|/tmp/*) WORK_PARENT="/var/tmp" ;;
 esac
 
+# A label exported in the operator's shell would move every anthropic leg
+# onto a seat this suite never wrote; each labelled leg sets its own.
+unset ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL
+
 fails=0
 
 check() {
@@ -890,6 +894,138 @@ if grep -qF -- "$FAKE_CODEX_TOKEN" "$NO_ACCOUNT_ROOT.log"; then
     fail "the missing-account-id refusal leaked the seat's access token"
 else
     echo "PASS: the missing-account-id refusal echoes no credential value"
+fi
+
+# ---------------------------------------------------------------------
+# Part 3c: a labelled anthropic seat
+# ---------------------------------------------------------------------
+#
+# ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL moves the anthropic read to the seat
+# key `anthropic#<label>`. Every leg here names an image tag that does not
+# exist, so a run that resolved its credential stops at the docker checks
+# (17 without docker, 18 without the image) and a credential refusal stops
+# at 20 before them: the legs need no docker and start no cell.
+
+ABSENT_IMAGE="routectl-capture:no-such-tag-exists"
+
+# Distinct per seat key, so a leg that read the wrong key cannot pass on a
+# shared value.
+FAKE_LABEL_TOKEN="$(fake_key 'stub-oat-label-' "${FAKE_RUN}LBLLBLLB")"
+FAKE_DEFAULT_ONLY_TOKEN="$(fake_key 'stub-oat-default-' "${FAKE_RUN}DFLTDFLT")"
+FAKE_GRAMMAR_TOKEN="$(fake_key 'stub-oat-grammar-' "${FAKE_RUN}GRMRGRMR")"
+
+# Usage: write_keyed_seat <path> <seat-key> <access-token> [<seat-key> <access-token>]...
+write_keyed_seat() {
+    python3 - "$@" <<'PY'
+import json, sys
+
+path, pairs = sys.argv[1], sys.argv[2:]
+providers = {}
+for key, token in zip(pairs[0::2], pairs[1::2]):
+    providers[key] = {
+        "access_token": token,
+        "refresh_token": "stub-refresh-value",
+        "token_type": "Bearer",
+        "expires_at_unix": 4102444800,
+        "account": {"email": "stub@example.invalid", "account_id": "11111111-2222-4333-8444-666666666666"},
+    }
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump({"schema_version": 1, "providers": providers}, fh)
+PY
+}
+
+LABEL_ONLY_SEAT="$WORK/seat-label-only.json"
+write_keyed_seat "$LABEL_ONLY_SEAT" "anthropic#b" "$FAKE_LABEL_TOKEN"
+DEFAULT_ONLY_SEAT="$WORK/seat-default-only.json"
+write_keyed_seat "$DEFAULT_ONLY_SEAT" "anthropic" "$FAKE_DEFAULT_ONLY_TOKEN"
+CODEX_ONLY_SEAT="$WORK/seat-codex-only.json"
+write_keyed_seat "$CODEX_ONLY_SEAT" "codex" "$FAKE_CODEX_TOKEN"
+GRAMMAR_SEAT="$WORK/seat-grammar.json"
+write_keyed_seat "$GRAMMAR_SEAT" "anthropic#seat-b.1_x" "$FAKE_GRAMMAR_TOKEN"
+
+LABEL_LEG_LOGS=()
+
+# One labelled-seat leg against the absent image. Sets LABEL_RC to the
+# wrapper's exit code and LABEL_LEG_LOG to its output file.
+#
+# Usage: label_leg <seat> <provider> <env-pair>...
+label_leg() {
+    local seat="$1" provider="$2" root rc=0
+    shift 2
+    root="$(new_scratch)"
+    LEG_SEAT="$seat" provider_run "$root" "$@" -- \
+        --scratch "$root/land" --image "$ABSENT_IMAGE" --provider "$provider" -- \
+        --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+        -- "/scratch/$ASSETS_REL/driver.sh" || rc=$?
+    LABEL_LEG_LOG="$root.log"
+    LABEL_RC="$rc"
+}
+
+# 17 or 18: the credential stage passed and the docker checks refused.
+check_past_credentials() {
+    case "$2" in
+        17|18) echo "PASS: $1" ;;
+        *)
+            echo "FAIL: $1 -- expected exit 17 or 18, got '$2'"
+            sed -n '1,15p' "$3"
+            fails=$((fails + 1))
+            ;;
+    esac
+}
+
+label_leg "$LABEL_ONLY_SEAT" anthropic "ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL=b"
+LABEL_LEG_LOGS+=("$LABEL_LEG_LOG")
+check_past_credentials "label b reads the anthropic#b seat" "$LABEL_RC" "$LABEL_LEG_LOG"
+
+label_leg "$LABEL_ONLY_SEAT" anthropic
+check "with no label the same seat has no anthropic credential (exit 20)" "20" "$LABEL_RC"
+
+label_leg "$DEFAULT_ONLY_SEAT" anthropic "ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL=b"
+LABEL_LEG_LOGS+=("$LABEL_LEG_LOG")
+check "label b never falls back to the default anthropic seat (exit 20)" "20" "$LABEL_RC"
+check_refusal "the labelled refusal names the labelled seat key" \
+    "providers.anthropic#b.access_token" "$LABEL_LEG_LOG"
+
+label_leg "$CODEX_ONLY_SEAT" openai "ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL=b"
+LABEL_LEG_LOGS+=("$LABEL_LEG_LOG")
+check_past_credentials "the anthropic label leaves openai on the codex seat" \
+    "$LABEL_RC" "$LABEL_LEG_LOG"
+
+label_leg "$GRAMMAR_SEAT" anthropic "ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL=seat-b.1_x"
+LABEL_LEG_LOGS+=("$LABEL_LEG_LOG")
+check_past_credentials "label 'seat-b.1_x' (every allowed character class) is accepted" \
+    "$LABEL_RC" "$LABEL_LEG_LOG"
+
+# The GRAMMAR_SEAT holds a key for each bad label below that a missing
+# grammar check would otherwise resolve, so only the check can refuse them.
+write_keyed_seat "$GRAMMAR_SEAT" \
+    "anthropic#" "$FAKE_GRAMMAR_TOKEN" \
+    "anthropic#a/b" "$FAKE_GRAMMAR_TOKEN" \
+    "anthropic#a b" "$FAKE_GRAMMAR_TOKEN" \
+    "anthropic#a#b" "$FAKE_GRAMMAR_TOKEN"
+for bad_label in "" "a/b" "a b" "a#b"; do
+    label_leg "$GRAMMAR_SEAT" anthropic "ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL=$bad_label"
+    LABEL_LEG_LOGS+=("$LABEL_LEG_LOG")
+    check "label '$bad_label' is refused as a usage error (exit 2)" "2" "$LABEL_RC"
+    check_refusal "label '$bad_label' refusal names the variable" \
+        "ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL" "$LABEL_LEG_LOG"
+done
+
+# Positive control first: the grep must find a planted token, or its
+# silence over the leg logs below proves nothing.
+PLANTED_LOG="$WORK/planted-token.log"
+printf 'stderr line %s\n' "$FAKE_LABEL_TOKEN" >"$PLANTED_LOG"
+if grep -qF -e "$FAKE_LABEL_TOKEN" -e "$FAKE_DEFAULT_ONLY_TOKEN" \
+    -e "$FAKE_GRAMMAR_TOKEN" -e "$FAKE_CODEX_TOKEN" "$PLANTED_LOG"; then
+    echo "PASS: the token grep finds a token planted in a scratch log"
+else
+    fail "the token grep missed a planted token; the no-token check below is vacuous"
+fi
+if grep -lF -e "$FAKE_LABEL_TOKEN" -e "$FAKE_DEFAULT_ONLY_TOKEN" \
+    -e "$FAKE_GRAMMAR_TOKEN" -e "$FAKE_CODEX_TOKEN" "${LABEL_LEG_LOGS[@]}"; then
+    fail "a labelled-seat leg wrote a seat token to its output (files above)"
+else
+    echo "PASS: no labelled-seat leg wrote a seat token to its output (${#LABEL_LEG_LOGS[@]} logs)"
 fi
 
 # ---------------------------------------------------------------------

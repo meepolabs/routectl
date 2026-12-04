@@ -1643,7 +1643,14 @@ provider:
   seat holds an OAuth credential.
 - **no env var, a seat entry exists** -- extracted on the HOST from the seat
   file. Note the seat is keyed by OAUTH ID, not by provider name: the
-  `openai` credential lives under `codex`.
+  `openai` credential lives under `codex`. With
+  `ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL=<label>` set, the anthropic
+  credential is read from the labelled seat `anthropic#<label>` (the key
+  `routectl login anthropic --label <label>` writes) instead of the default
+  `anthropic` one. The label is one or more of `[A-Za-z0-9._-]`; a set value
+  outside that, empty included, is refused with exit 2 before docker, naming
+  the variable. A labelled seat with no token is exit 20: the default seat
+  is never read in its place. `openai` keeps its `codex` seat.
 - **neither** -- REFUSED BY NAME, exit 20. An empty credential would 401 at
   the upstream and surface as the runner's retryable exit 7, which is
   indistinguishable from a case that produced no request. `gemini` and
