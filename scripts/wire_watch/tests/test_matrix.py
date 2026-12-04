@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import asdict
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,6 +25,7 @@ REPO = os.path.abspath(os.path.join(WIRE_WATCH, "..", ".."))
 MATRIX = os.path.join(WIRE_WATCH, "matrix.py")
 sys.path.insert(0, WIRE_WATCH)
 
+import inputs_fixture  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
 from ledger import CELL_ID_MAX, CELL_ID_RE, CellState, ModelTier, Outcome  # noqa: E402
@@ -35,6 +37,7 @@ def copy_inputs(root: str) -> matrix.Paths:
     real = matrix.Paths.from_root(REPO)
     paths = matrix.Paths.from_root(root)
     os.makedirs(os.path.dirname(paths.cells_tsv))
+    inputs_fixture.copy_recorded_sources(REPO, root)
     shutil.copy(real.cells_tsv, paths.cells_tsv)
     shutil.copy(real.models_tsv, paths.models_tsv)
     shutil.copy(real.model_sources_tsv, paths.model_sources_tsv)
@@ -461,11 +464,70 @@ class ExpansionTests(MatrixTestCase):
         self.assertEqual(loaded.schema_version, 2)
         self.assertIsNone(loaded.identity)
         self.assertEqual(dict(loaded.token_budgets), {})
+        self.assertIn('"image": null', out)
+        self.assertIsNone(loaded.inputs.image)
 
     def test_a_case_change_changes_the_run(self) -> None:
         before = matrix.build_ledger(self.paths, self.key_dir).to_json()
         os.remove(os.path.join(self.paths.cases_dir, "large-context-01.json"))
         self.assertNotEqual(matrix.build_ledger(self.paths, self.key_dir).to_json(), before)
+
+
+class RunInputsTests(MatrixTestCase):
+    """run_inputs records what the readers return for the committed files."""
+
+    def test_the_recorded_inputs_equal_what_the_readers_return(self) -> None:
+        sources = matrix.lane_configs.read_model_sources(
+            self.paths.model_sources_tsv, {row["lane"] for row in data_rows(self.paths.models_tsv)}
+        )
+
+        inputs = matrix.run_inputs(self.paths)
+
+        self.assertEqual(asdict(inputs.harness), matrix.harness_pins.read(self.root))
+        self.assertEqual(asdict(inputs.compiled_clients), matrix.compiled_clients.read(self.root))
+        self.assertEqual([asdict(m) for m in inputs.models], data_rows(self.paths.models_tsv))
+        self.assertEqual([tuple(asdict(s).values()) for s in inputs.model_sources],
+                         [tuple(s) for s in sources.values()])
+        self.assertIsNone(inputs.image)
+
+    def test_listed_rows_are_recorded(self) -> None:
+        listed = [r for r in data_rows(self.paths.models_tsv) if r["tier"] == "listed"]
+        self.assertTrue(listed, "the committed models.tsv must hold a listed row")
+
+        recorded = [asdict(m) for m in matrix.run_inputs(self.paths).models if m.tier == "listed"]
+
+        self.assertEqual(recorded, listed)
+
+    def test_every_model_sources_row_is_recorded_in_file_order(self) -> None:
+        lanes = [r["lane"] for r in data_rows(self.paths.model_sources_tsv)]
+
+        recorded = [s.lane for s in matrix.run_inputs(self.paths).model_sources]
+
+        self.assertEqual(recorded, lanes)
+
+    def test_an_unreadable_recorded_input_refuses_the_expansion(self) -> None:
+        rows = [
+            ("harness", os.path.join(self.root, "scripts", "container", "Dockerfile"), "ARG PINS_AS_OF=",
+             matrix.harness_pins.HarnessPinsError, 2),
+            ("model sources", self.paths.model_sources_tsv, "\thand\t", matrix.lane_configs.ModelSourcesError, 1),
+        ]
+        # The CLI exits 1 when load_rows refuses first, 2 when only run_inputs can.
+        for name, path, needle, error, cli_rc in rows:
+            with self.subTest(name):
+                with open(path, encoding="utf-8") as handle:
+                    text = handle.read()
+                self.assertIn(needle, text)
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(text.replace(needle, needle + "x", 1))
+                try:
+                    with self.assertRaises(error):
+                        matrix.run_inputs(self.paths)
+                    argv = [sys.executable, "-I", MATRIX, "expand", "--root", self.root, "--key-dir", self.key_dir]
+                    self.assertEqual(subprocess.run(argv, capture_output=True).returncode, cli_rc)
+                finally:
+                    with open(path, "w", encoding="utf-8") as handle:
+                        handle.write(text)
+
 
 
 class PreflightTests(MatrixTestCase):

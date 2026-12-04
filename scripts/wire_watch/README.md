@@ -12,7 +12,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `model_sources.tsv` | Where each `models.tsv` lane's list came from, one row per lane: `lane, state, as_of, source, window`; state `refreshed` (from a lookup) or `hand` (not; shown NOT REFRESHED), window the support-window rule (`bedrock-lifecycle-active`, `vendor-list`, `codex-client-endpoint`, or `hand-unverified` for every `hand` row). Read only by `lane_configs.read_model_sources`; `matrix.py validate` and the lane config weld refuse a missing, extra, duplicate or malformed row |
 | `matrix.py` | Validates `cells.tsv`, expands it into cells, preflights them |
 | `paid_lanes.tsv`, `paid_lanes.py` | Which lanes bill per token and at what price; the loader and the dollar function (see Paid lanes) |
-| `ledger.py` | Cell vocabulary, state machine, atomic `run.json` |
+| `ledger.py` | Cell vocabulary, state machine, atomic `run.json` and the inputs it records |
 | `budget.py` | The `--token-budget` flags and paid-lane launch admission: one paid cell in flight per lane, and the budget stop (see Token budgets) |
 | `estimate.py` | Renders `run.py --plan`: cells per lane and, from an earlier `run.json`, each lane's estimated requests, tokens and paid-lane dollars (see Plan) |
 | `lane_use.py` | Per lane: cells planned, cells exited with usage, cells that ran without usage, requests and tokens summed, billed tokens, per-cell averages (see Use per lane) |
@@ -122,11 +122,32 @@ and `run_stop` it carries:
 | `identity` | `{commit, binary_sha256, seat_label}`: the commit under test (40 lowercase hex), the sha256 of the binary its cells ran (64 lowercase hex), and the named login seat (`[A-Za-z0-9._-]+`) or `null` for the default seat. The whole object is `null` when nothing recorded which binary ran, as in `matrix.py expand` output. |
 | `token_budgets` | `{lane: tokens}`, a positive token count per lane; `{}` when none |
 
+`inputs` records what the cells were expanded from and run with, as
+content rather than digests, so two kept runs can be compared:
+
+| Field | Meaning |
+|---|---|
+| `cells_sha256`, `models_sha256` | sha256 of `cells.tsv` and `models.tsv` as expanded |
+| `cases` | the case ids, in order |
+| `harness` | `{claude, codex, pi, hermes, hermes_commit, as_of}`: the harness versions the capture image builds and the date they were last refreshed, as `harness_pins.py` reads them |
+| `compiled_clients` | `{claude, codex}`: the Claude Code and Codex CLI versions routectl presents, as `compiled_clients.py` reads them (`unknown` when a constant is not found) |
+| `models` | every `models.tsv` row in file order, `listed` rows included, as `{lane, nickname, upstream, tier, family, thinking}` |
+| `model_sources` | every `model_sources.tsv` row in file order, as `{lane, state, as_of, source, window}`; exactly one per `models` lane |
+| `image` | the capture image tag the cells ran (`run.py --image`, default `routectl-capture:default`); `null` only in `matrix.py expand` output, which runs nothing |
+
+A list is kept rather than a lane-keyed object for `model_sources` so it
+has the same shape as `models` and as the file: one object per row, in
+file order. Every field is required and checked on load (an unknown or
+missing key, a wrong type, an empty version, a source lane without
+models rows), and the ledger refuses to write a schema 2 file without
+them.
+
 `NOT_RUN` reasons are `driver`, `credential`, `ingress`, `model-access` and
 `token-budget`. The ledger writes only schema 2. It still loads a schema 1
-`run.json` (no `identity`, no `token_budgets`, no `requests`): such a ledger
-reports version 1, no identity, no budgets and every request count unknown,
-and cannot be written back.
+`run.json` (no `identity`, no `token_budgets`, no `requests`, and `inputs`
+holding only the digests and cases): such a ledger reports version 1, no
+identity, no budgets, every request count unknown and no recorded harness,
+compiled clients, models, sources or image, and cannot be written back.
 
 ## Evidence
 

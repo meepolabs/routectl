@@ -29,10 +29,19 @@ Schema
   to_json writes only schema 2 (SCHEMA). Beside the cells it carries
   `identity` ({commit, binary_sha256, seat_label}, or null when nothing
   recorded which binary ran, as in `matrix.py expand` output) and
-  `token_budgets` ({lane: positive int}, `{}` when none). from_json also
-  reads schema 1 (SCHEMA_V1), which has neither and whose tokens have no
-  `requests`: it loads with identity None, empty budgets and every
-  tokens.requests None, and such a ledger cannot be written back. Schema 1
+  `token_budgets` ({lane: positive int}, `{}` when none). Its `inputs`
+  record, beside the cells.tsv and models.tsv digests and the case ids,
+  `harness` (harness_pins.read: claude, codex, pi, hermes, hermes_commit,
+  as_of), `compiled_clients` (compiled_clients.read: claude, codex),
+  `models` (every models.tsv row as an object of its six columns, listed
+  rows included, in file order), `model_sources` (every model_sources.tsv
+  row as an object of its five columns, in file order, one per models
+  lane) and `image` (the capture image tag the cells ran, or null until a
+  run sets it, as in `matrix.py expand` output). Each is required and
+  checked on load. from_json also reads schema 1 (SCHEMA_V1), which has
+  none of these and whose tokens have no `requests`: it loads with
+  identity None, empty budgets, every tokens.requests None and every
+  inputs addition None, and such a ledger cannot be written back. Schema 1
   also spelled the `extra` cell tier `sweep` and had a `lane-default` tier
   (a lane's `[aliases] default` run on every case, which is the lane's
   primary): they load as EXTRA and PRIMARY there, and schema 2 refuses
@@ -49,7 +58,8 @@ that each load, transition and write lose one update. Callers must hold
 the run lock across load -> transition -> write_atomic.
 
 Public API
-  CellSpec, Entry, RunIdentity, RunInputs, RunLedger, Tokens
+  CellSpec, Entry, RunIdentity, RunInputs, RunLedger, Tokens,
+  HarnessPins, CompiledClients, ModelRow, ModelSourceRow
                                            frozen dataclasses
   CellState, Outcome, NotRunReason, CapReason, ModelTier, RunStop   enums
   LedgerError                              illegal transition / bad file
@@ -69,6 +79,7 @@ Public API
   RunLedger.with_tokens(cell_id, tokens)   new ledger with an EXITED cell's
                                            token counts set
   RunLedger.with_identity(identity)        new ledger with identity set
+  RunLedger.with_image(image)              new ledger with inputs.image set
   RunLedger.with_token_budgets(budgets)    new ledger with budgets set
   RunLedger.schema_version                 2, or 1 for a loaded schema 1 file
   tokens_from_totals(totals)               Tokens from a usage snapshot's
@@ -99,13 +110,14 @@ Public API
 
 from __future__ import annotations
 
+import datetime
 import enum
 import json
 import os
 import re
 import sys
 import tempfile
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from types import MappingProxyType
 from typing import Dict, FrozenSet, Iterable, Mapping, Optional, Tuple, Type, TypeVar
 
@@ -134,6 +146,12 @@ DETAIL_MAX = 64
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SEAT_LABEL_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+TSV_CELL_RE = re.compile(r"^[^\x00-\x1f\x7f]+$")
+# A docker image reference: repository[:tag], as build.sh derives it
+# (`routectl-capture:claude<v>_codex<v>_...`) or as passed to --image.
+IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./:@-]*$")
 
 
 class LedgerError(Exception):
@@ -331,12 +349,135 @@ class Entry:
 
 
 @dataclass(frozen=True)
+class HarnessPins:
+    """The client versions the capture image builds, as harness_pins.read
+    returns them, and the date they were last refreshed."""
+
+    claude: str
+    codex: str
+    pi: str
+    hermes: str
+    hermes_commit: str
+    as_of: str
+
+
+@dataclass(frozen=True)
+class CompiledClients:
+    """The client versions routectl presents upstream, as
+    compiled_clients.read returns them (`unknown` when not found)."""
+
+    claude: str
+    codex: str
+
+
+@dataclass(frozen=True)
+class ModelRow:
+    """One models.tsv row, every column verbatim."""
+
+    lane: str
+    nickname: str
+    upstream: str
+    tier: str
+    family: str
+    thinking: str
+
+
+@dataclass(frozen=True)
+class ModelSourceRow:
+    """One model_sources.tsv row, every column verbatim."""
+
+    lane: str
+    state: str
+    as_of: str
+    source: str
+    window: str
+
+
+@dataclass(frozen=True)
 class RunInputs:
-    """Digests of the committed inputs the cells were expanded from."""
+    """What the cells were expanded from and run with: digests of the
+    committed denominator, the harness pins, the compiled client versions,
+    every models.tsv and model_sources.tsv row, and the image tag.
+
+    harness, compiled_clients, models and model_sources are None only in a
+    ledger loaded from schema 1. image is None until a run sets it (as in
+    `matrix.py expand` output)."""
 
     cells_sha256: str
     models_sha256: str
     cases: Tuple[str, ...]
+    harness: Optional[HarnessPins]
+    compiled_clients: Optional[CompiledClients]
+    models: Optional[Tuple[ModelRow, ...]]
+    model_sources: Optional[Tuple[ModelSourceRow, ...]]
+    image: Optional[str]
+
+
+def _check_text(value: object, pattern: "re.Pattern[str]", where: str, rule: str) -> None:
+    if not (isinstance(value, str) and pattern.fullmatch(value)):
+        raise LedgerError(f"{where} must be {rule}")
+
+
+def _is_date(value: object) -> bool:
+    if not (isinstance(value, str) and DATE_RE.fullmatch(value)):
+        return False
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _check_harness(harness: HarnessPins, where: str) -> None:
+    for name in ("claude", "codex", "pi", "hermes"):
+        _check_text(getattr(harness, name), VERSION_RE, f"{where}.{name}", f"a version matching {VERSION_RE.pattern}")
+    _check_text(harness.hermes_commit, COMMIT_RE, f"{where}.hermes_commit", "40 lowercase hex digits")
+    if not _is_date(harness.as_of):
+        raise LedgerError(f"{where}.as_of must be a YYYY-MM-DD date")
+
+
+def _check_compiled(compiled: CompiledClients, where: str) -> None:
+    for name in ("claude", "codex"):
+        _check_text(getattr(compiled, name), VERSION_RE, f"{where}.{name}", f"a version matching {VERSION_RE.pattern}")
+
+
+def _check_rows(rows: Tuple[object, ...], row_type: type, where: str) -> FrozenSet[str]:
+    """The lanes of `rows`, each a nonempty tuple of `row_type` whose
+    fields are TSV cells and whose lane matches LANE_RE."""
+    if not isinstance(rows, tuple) or not rows:
+        raise LedgerError(f"{where} must be a nonempty list")
+    for i, row in enumerate(rows):
+        if not isinstance(row, row_type):
+            raise LedgerError(f"{where}[{i}] must be a {row_type.__name__}")
+        for column in fields(row_type):
+            _check_text(getattr(row, column.name), TSV_CELL_RE, f"{where}[{i}].{column.name}",
+                        "a nonempty string with no control character")
+        _check_text(row.lane, LANE_RE, f"{where}[{i}].lane", f"a lane matching {LANE_RE.pattern}")
+    return frozenset(row.lane for row in rows)
+
+
+def _check_sources(sources: Tuple[ModelSourceRow, ...], model_lanes: FrozenSet[str], where: str) -> None:
+    lanes = _check_rows(sources, ModelSourceRow, where)
+    if len(lanes) != len(sources):
+        raise LedgerError(f"{where} names a lane more than once")
+    if lanes != model_lanes:
+        raise LedgerError(
+            f"{where} lanes must be the models lanes: missing {sorted(model_lanes - lanes)}, "
+            f"unexpected {sorted(lanes - model_lanes)}"
+        )
+
+
+def _check_inputs(inputs: RunInputs, where: str) -> None:
+    """The schema 2 rules for what inputs records beside the digests."""
+    for name, kind in (("harness", HarnessPins), ("compiled_clients", CompiledClients)):
+        if not isinstance(getattr(inputs, name), kind):
+            raise LedgerError(f"{where}.{name} must be recorded")
+    _check_harness(inputs.harness, f"{where}.harness")
+    _check_compiled(inputs.compiled_clients, f"{where}.compiled_clients")
+    model_lanes = _check_rows(inputs.models, ModelRow, f"{where}.models")
+    _check_sources(inputs.model_sources, model_lanes, f"{where}.model_sources")
+    if inputs.image is not None:
+        _check_text(inputs.image, IMAGE_RE, f"{where}.image", f"null or an image tag matching {IMAGE_RE.pattern}")
 
 
 def _check_payload(to: CellState, rc: Optional[int], reason: Optional[str], detail: Optional[str]) -> None:
@@ -477,12 +618,17 @@ class RunLedger:
         _check_identity(identity, "identity")
         return replace(self, identity=identity)
 
+    def with_image(self, image: str) -> "RunLedger":
+        _check_text(image, IMAGE_RE, "inputs.image", f"an image tag matching {IMAGE_RE.pattern}")
+        return replace(self, inputs=replace(self.inputs, image=image))
+
     def with_token_budgets(self, budgets: Mapping[str, int]) -> "RunLedger":
         return replace(self, token_budgets=_frozen_budgets(budgets, "token_budgets"))
 
     def to_json(self) -> str:
         if self.schema_version != 2:
             raise LedgerError(f"a ledger loaded from {SCHEMA_V1} cannot be written as {SCHEMA}")
+        _check_inputs(self.inputs, "inputs")
         identity = self.identity
         doc = {
             "schema": SCHEMA,
@@ -493,11 +639,7 @@ class RunLedger:
             },
             "token_budgets": dict(self.token_budgets),
             "run_stop": None if self.run_stop is None else self.run_stop.value,
-            "inputs": {
-                "cells_sha256": self.inputs.cells_sha256,
-                "models_sha256": self.inputs.models_sha256,
-                "cases": list(self.inputs.cases),
-            },
+            "inputs": _inputs_to_dict(self.inputs),
             "cells": [_entry_to_dict(e) for e in self.entries],
         }
         return json.dumps(doc, indent=2, sort_keys=True) + "\n"
@@ -517,7 +659,7 @@ class RunLedger:
         if version is None:
             raise LedgerError(f"schema is {doc.get('schema')!r}, want {SCHEMA} or {SCHEMA_V1}")
         doc = _object(doc, _DOC_KEYS[version], "run.json")
-        inputs = _inputs_from_dict(doc["inputs"])
+        inputs = _inputs_from_dict(doc["inputs"], version)
         cells = doc["cells"]
         if not isinstance(cells, list):
             raise LedgerError("cells must be a list")
@@ -561,7 +703,11 @@ _SCHEMA_VERSIONS = {SCHEMA: 2, SCHEMA_V1: 1}
 _DOC_KEYS_V1 = frozenset({"schema", "inputs", "cells", "run_stop"})
 _DOC_KEYS = {1: _DOC_KEYS_V1, 2: _DOC_KEYS_V1 | {"identity", "token_budgets"}}
 _IDENTITY_KEYS = frozenset({"commit", "binary_sha256", "seat_label"})
-_INPUTS_KEYS = frozenset({"cells_sha256", "models_sha256", "cases"})
+_INPUTS_KEYS_V1 = frozenset({"cells_sha256", "models_sha256", "cases"})
+_INPUTS_KEYS = {
+    1: _INPUTS_KEYS_V1,
+    2: _INPUTS_KEYS_V1 | {"harness", "compiled_clients", "models", "model_sources", "image"},
+}
 _SPEC_STR_KEYS = ("driver", "expected_ingress", "lane", "connection_mode", "model", "case")
 _ENTRY_KEYS = frozenset(
     {"id", "providers", "key_file", "tier", "state", "rc", "reason", "detail", "tokens", *_SPEC_STR_KEYS}
@@ -616,16 +762,64 @@ def _tier(raw: dict, where: str, version: int) -> ModelTier:
     return _member(ModelTier, raw, "tier", where)
 
 
-def _inputs_from_dict(raw: object) -> RunInputs:
-    raw = _object(raw, _INPUTS_KEYS, "inputs")
+def _inputs_to_dict(inputs: RunInputs) -> dict:
+    return {
+        "cells_sha256": inputs.cells_sha256,
+        "models_sha256": inputs.models_sha256,
+        "cases": list(inputs.cases),
+        "harness": asdict(inputs.harness),
+        "compiled_clients": asdict(inputs.compiled_clients),
+        "models": [asdict(row) for row in inputs.models],
+        "model_sources": [asdict(row) for row in inputs.model_sources],
+        "image": inputs.image,
+    }
+
+
+_R = TypeVar("_R")
+
+
+def _record(raw: object, record_type: Type[_R], where: str) -> _R:
+    """`record_type` from an object holding exactly its fields, each a
+    string. The values' rules are _check_inputs'."""
+    names = [f.name for f in fields(record_type)]  # type: ignore[arg-type]
+    raw = _object(raw, frozenset(names), where)
+    return record_type(**{name: _str(raw, name, where) for name in names})
+
+
+def _records(raw: dict, key: str, record_type: Type[_R], where: str) -> Tuple[_R, ...]:
+    value = raw[key]
+    if not isinstance(value, list):
+        raise LedgerError(f"{where}.{key} must be a list")
+    return tuple(_record(row, record_type, f"{where}.{key}[{i}]") for i, row in enumerate(value))
+
+
+def _inputs_from_dict(raw: object, version: int) -> RunInputs:
+    raw = _object(raw, _INPUTS_KEYS[version], "inputs")
     for key in ("cells_sha256", "models_sha256"):
         if not (isinstance(raw[key], str) and SHA256_RE.fullmatch(raw[key])):
             raise LedgerError(f"inputs.{key} must be 64 lowercase hex digits")
-    return RunInputs(
+    digests = RunInputs(
         cells_sha256=raw["cells_sha256"],
         models_sha256=raw["models_sha256"],
         cases=_str_list(raw, "cases", "inputs"),
+        harness=None,
+        compiled_clients=None,
+        models=None,
+        model_sources=None,
+        image=None,
     )
+    if version == 1:
+        return digests
+    inputs = replace(
+        digests,
+        harness=_record(raw["harness"], HarnessPins, "inputs.harness"),
+        compiled_clients=_record(raw["compiled_clients"], CompiledClients, "inputs.compiled_clients"),
+        models=_records(raw, "models", ModelRow, "inputs"),
+        model_sources=_records(raw, "model_sources", ModelSourceRow, "inputs"),
+        image=_optional_str(raw, "image", "inputs"),
+    )
+    _check_inputs(inputs, "inputs")
+    return inputs
 
 
 _FIELD_PATTERNS = {

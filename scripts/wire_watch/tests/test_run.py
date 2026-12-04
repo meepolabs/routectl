@@ -28,6 +28,7 @@ RUN_PY = os.path.join(WIRE_WATCH, "run.py")
 RUN_CAPTURE = os.path.join(REPO, "scripts", "container", "run_capture.sh")
 sys.path.insert(0, WIRE_WATCH)
 
+import inputs_fixture  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
 import run  # noqa: E402
@@ -1167,7 +1168,7 @@ class ClassifyTests(unittest.TestCase):
             for stopped in (None, run.STOP_TIMEOUT, run.STOP_SIZE, run.STOP_INTERRUPT):
                 with self.subTest(rc=rc, stopped=stopped):
                     v = run.classify(rc, stopped)
-                    led = ledger.RunLedger.new(ledger.RunInputs("a" * 64, "b" * 64, ()), [spec])
+                    led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), [spec])
                     led.transition(spec.id, CellState.RUNNING).transition(
                         spec.id, v.state, rc=v.rc, reason=v.reason, detail=v.detail
                     )
@@ -1210,7 +1211,7 @@ class PollTests(unittest.TestCase):
         os.mkdir(report, 0o700)
         opts = run.parse_args(["--report-dir", report, *IDENTITY_ARGS, "--cell-timeout", "10", "--size-poll-seconds", "1"], {})
         specs = all_specs()[:2]
-        led = ledger.RunLedger.new(ledger.RunInputs("a" * 64, "b" * 64, ()), specs)
+        led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), specs)
         self.run_ = run.Run(opts, led, "20261012t000000-abcdef", {}, run.Signals(), "/nonexistent/routectl.bin")
         self.clock = [100.0]
         self.ids = [s.id for s in specs]
@@ -1271,7 +1272,7 @@ class AdmissionTests(unittest.TestCase):
         os.mkdir(os.path.join(report, "cells"), 0o700)
         opts = run.parse_args(["--report-dir", report, *IDENTITY_ARGS], {})
         specs = [s for s in all_specs() if s.key_file is None][:2]
-        led = ledger.RunLedger.new(ledger.RunInputs("a" * 64, "b" * 64, ()), specs)
+        led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), specs)
         self.run_ = run.Run(opts, led, "20261012t000000-abcdef", {}, run.Signals(), "/nonexistent/routectl.bin")
         self.ids = [s.id for s in specs]
         self.clock = [100.0]
@@ -1307,7 +1308,7 @@ class AdmissionTests(unittest.TestCase):
             return "fake-key-value", None
 
         keyed = [s for s in all_specs() if s.key_file is not None][:1]
-        led = ledger.RunLedger.new(ledger.RunInputs("a" * 64, "b" * 64, ()), keyed)
+        led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), keyed)
         self.run_ = run.Run(self.run_.opts, led, "20261012t000000-abcdef", {}, run.Signals(), "/nonexistent/routectl.bin")
         self.run_.refresh_sizes = lambda: None  # type: ignore[method-assign]
 
@@ -1412,7 +1413,7 @@ class SpawnWindowTests(RunTestCase):
         os.mkdir(self.rig.report, 0o700)
         opts = run.parse_args(self.rig.argv([cell])[2:], {})
         specs = [s for s in all_specs() if s.id == cell]
-        led = ledger.RunLedger.new(ledger.RunInputs("a" * 64, "b" * 64, ()), specs)
+        led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), specs)
         signals = run.Signals()
         saved = {sig: signal.getsignal(sig) for sig in run.EXIT_FOR_SIGNAL}
         for sig, handler in saved.items():
@@ -1459,7 +1460,7 @@ class CloseOutTests(unittest.TestCase):
         report = os.path.join(self._tmp.name, "report")
         os.mkdir(report, 0o700)
         opts = run.parse_args(["--report-dir", report, *IDENTITY_ARGS], {})
-        led = ledger.RunLedger.new(ledger.RunInputs("a" * 64, "b" * 64, ()), [all_specs()[0]])
+        led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), [all_specs()[0]])
         self.run_ = run.Run(opts, led, "20261012t000000-abcdef", {}, run.Signals(), "/nonexistent/routectl.bin")
 
     def tearDown(self) -> None:
@@ -1531,6 +1532,41 @@ class NameTests(unittest.TestCase):
                     self.assertEqual(done.returncode != 2, accepted, done.stderr)
                     if accepted:
                         self.assertEqual(done.returncode, 15, done.stderr)
+
+
+class RecordedInputsTests(RunTestCase):
+    """run.json `inputs` as a stub run writes it, against the readers over
+    the committed files."""
+
+    def test_the_run_records_the_committed_inputs_and_the_image(self) -> None:
+        cell = ids_matching(SEAT_PAIRING)[0]
+        paths = matrix.Paths.from_root(REPO)
+        model_rows = matrix.lane_configs.read_models_tsv(paths.models_tsv)
+        sources = matrix.lane_configs.read_model_sources(paths.model_sources_tsv, {r["lane"] for _, r in model_rows})
+
+        done = self.rig.run([cell], "--image", "routectl-capture:claude1.0_codex2.0")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(os.path.join(self.rig.report, "run.json"), encoding="utf-8") as handle:
+            inputs = json.load(handle)["inputs"]
+        self.assertEqual(inputs["harness"], matrix.harness_pins.read(REPO))
+        self.assertEqual(inputs["compiled_clients"], matrix.compiled_clients.read(REPO))
+        self.assertEqual(inputs["models"], [row for _, row in model_rows])
+        self.assertEqual(inputs["model_sources"], [s._asdict() for s in sources.values()])
+        self.assertEqual(inputs["image"], "routectl-capture:claude1.0_codex2.0")
+
+    def test_a_run_without_image_records_the_default_tag_never_null(self) -> None:
+        done = self.rig.run([ids_matching(SEAT_PAIRING)[0]])
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.rig.ledger().inputs.image, run.DEFAULT_IMAGE)
+
+    def test_an_image_the_ledger_would_refuse_exits_before_run_json(self) -> None:
+        done = self.rig.run([ids_matching(SEAT_PAIRING)[0]], "--image", "bad tag")
+
+        self.assertEqual(done.returncode, run.EXIT_USAGE)
+        self.assertIn("--image", done.stderr)
+        self.assertFalse(os.path.lexists(os.path.join(self.rig.report, "run.json")))
 
 
 class OptionTests(unittest.TestCase):

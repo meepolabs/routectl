@@ -14,10 +14,11 @@ WIRE_WATCH = os.path.dirname(HERE)
 SCHEMA1_SAMPLE = os.path.join(WIRE_WATCH, "testdata", "run-schema1.json")
 sys.path.insert(0, WIRE_WATCH)
 
+import inputs_fixture  # noqa: E402
 import ledger  # noqa: E402
-from ledger import CellSpec, CellState, LedgerError, ModelTier, Outcome, RunIdentity, RunInputs, RunLedger  # noqa: E402
+from ledger import CellSpec, CellState, LedgerError, ModelTier, Outcome, RunIdentity, RunLedger  # noqa: E402
 
-INPUTS = RunInputs(cells_sha256="a" * 64, models_sha256="b" * 64, cases=("plain-turn-01",))
+INPUTS = inputs_fixture.run_inputs()
 
 
 def spec(cell_id: str = "codex.openai-responses.base-url.fixture-codex.plain-turn-01") -> CellSpec:
@@ -194,6 +195,41 @@ STRICT_ROWS = [
     ("cases is a string", "inputs.cases", _set(("inputs", "cases"), "plain-turn-01")),
     ("cases holds a number", "inputs.cases", _set(("inputs", "cases"), [1])),
     ("unknown inputs key", "inputs", _set(("inputs", "extra"), "x")),
+    ("harness absent", "inputs", _drop(("inputs", "harness"))),
+    ("compiled_clients absent", "inputs", _drop(("inputs", "compiled_clients"))),
+    ("models absent", "inputs", _drop(("inputs", "models"))),
+    ("model_sources absent", "inputs", _drop(("inputs", "model_sources"))),
+    ("image absent", "inputs", _drop(("inputs", "image"))),
+    ("harness is null", "inputs.harness", _set(("inputs", "harness"), None)),
+    ("harness key missing", "inputs.harness", _drop(("inputs", "harness", "as_of"))),
+    ("unknown harness key", "inputs.harness", _set(("inputs", "harness", "extra"), "1.0")),
+    ("harness version is a number", "inputs.harness", _set(("inputs", "harness", "claude"), 2)),
+    ("harness version is empty", "inputs.harness.codex", _set(("inputs", "harness", "codex"), "")),
+    ("harness version has a space", "inputs.harness.pi", _set(("inputs", "harness", "pi"), "1.0 beta")),
+    ("hermes_commit is short", "inputs.harness.hermes_commit", _set(("inputs", "harness", "hermes_commit"), "0" * 39)),
+    ("harness as_of is not a date", "inputs.harness.as_of", _set(("inputs", "harness", "as_of"), "2026-02-30")),
+    ("compiled_clients is null", "inputs.compiled_clients", _set(("inputs", "compiled_clients"), None)),
+    ("compiled_clients key missing", "inputs.compiled_clients", _drop(("inputs", "compiled_clients", "codex"))),
+    ("compiled version is empty", "inputs.compiled_clients.claude",
+     _set(("inputs", "compiled_clients", "claude"), "")),
+    ("models is an object", "inputs.models", _set(("inputs", "models"), {})),
+    ("models is empty", "inputs.models", _set(("inputs", "models"), [])),
+    ("models row is a list", "inputs.models[0]", _set(("inputs", "models", 0), [])),
+    ("models row column missing", "inputs.models[0]", _drop(("inputs", "models", 0, "family"))),
+    ("unknown models row key", "inputs.models[0]", _set(("inputs", "models", 0, "extra"), "x")),
+    ("models row column is a number", "inputs.models[0]", _set(("inputs", "models", 0, "tier"), 1)),
+    ("models row column is empty", "inputs.models[1].nickname", _set(("inputs", "models", 1, "nickname"), "")),
+    ("models row column holds a tab", "inputs.models[0].upstream", _set(("inputs", "models", 0, "upstream"), "a\tb")),
+    ("models row lane fails the lane rule", "inputs.models[0].lane", _set(("inputs", "models", 0, "lane"), "../x")),
+    ("model_sources is empty", "inputs.model_sources", _set(("inputs", "model_sources"), [])),
+    ("model_sources row column missing", "inputs.model_sources[0]", _drop(("inputs", "model_sources", 0, "window"))),
+    ("model_sources lane has no models", "inputs.model_sources",
+     _set(("inputs", "model_sources", 0, "lane"), "openai-compat.ollama")),
+    ("model_sources lane twice", "inputs.model_sources",
+     lambda d: d["inputs"]["model_sources"].append(dict(d["inputs"]["model_sources"][0]))),
+    ("image is a number", "inputs.image", _set(("inputs", "image"), 7)),
+    ("image is empty", "inputs.image", _set(("inputs", "image"), "")),
+    ("image with a trailing newline", "inputs.image", _set(("inputs", "image"), "routectl-capture:default\n")),
     ("cells is an object", "cells", _set(("cells",), {"a": 1})),
     ("cell is a list", "cells[0]", _set(("cells", 0), [])),
     ("cell key missing", "cells[0]", _drop(("cells", 0, "driver"))),
@@ -664,12 +700,74 @@ class Schema2Tests(unittest.TestCase):
         self.assertEqual(ledger.terminal_outcome(led.entry(CELL)), Outcome.NOT_RUN)
 
 
+class InputsTests(unittest.TestCase):
+    """What schema 2 `inputs` records beside the digests."""
+
+    def test_the_written_inputs_hold_every_recorded_field(self) -> None:
+        led = one_cell().with_image("routectl-capture:claude2.0.0_codex0.100.0")
+
+        inputs = json.loads(led.to_json())["inputs"]
+
+        self.assertEqual(inputs["harness"], {
+            "claude": "2.0.0", "codex": "0.100.0", "pi": "0.50.0", "hermes": "v2026.1.1",
+            "hermes_commit": "0123456789abcdef0123456789abcdef01234567", "as_of": "2026-11-30",
+        })
+        self.assertEqual(inputs["compiled_clients"], {"claude": "2.0.0", "codex": "0.100.0"})
+        self.assertEqual([row["tier"] for row in inputs["models"]], ["primary", "listed"])
+        self.assertEqual(inputs["models"][1], {
+            "lane": "openai-responses", "nickname": "fixture-listed", "upstream": "gpt-listed",
+            "tier": "listed", "family": "gpt", "thinking": "no",
+        })
+        self.assertEqual(inputs["model_sources"], [{
+            "lane": "openai-responses", "state": "hand", "as_of": "2026-10-15",
+            "source": "hand-picked in lane config", "window": "hand-unverified",
+        }])
+        self.assertEqual(inputs["image"], "routectl-capture:claude2.0.0_codex0.100.0")
+        self.assertEqual(RunLedger.from_json(led.to_json()), led)
+
+    def test_a_null_image_round_trips(self) -> None:
+        text = one_cell().to_json()
+
+        self.assertIsNone(json.loads(text)["inputs"]["image"])
+        self.assertIsNone(RunLedger.from_json(text).inputs.image)
+        self.assertEqual(RunLedger.from_json(text).to_json(), text)
+
+    def test_an_unknown_compiled_version_round_trips(self) -> None:
+        compiled = ledger.CompiledClients(claude="unknown", codex="0.100.0")
+        led = RunLedger.new(replace(INPUTS, compiled_clients=compiled), [spec()])
+
+        self.assertEqual(RunLedger.from_json(led.to_json()).inputs.compiled_clients, compiled)
+
+    def test_with_image_refuses_what_from_json_refuses(self) -> None:
+        for name, image in (("null", None), ("empty", ""), ("a space", "a b"), ("a number", 7)):
+            with self.subTest(name):
+                with self.assertRaises(LedgerError) as caught:
+                    one_cell().with_image(image)
+                self.assertIn("inputs.image", str(caught.exception))
+
+    def test_a_ledger_without_the_recorded_inputs_is_not_written(self) -> None:
+        rows = [
+            ("harness", replace(INPUTS, harness=None)),
+            ("compiled_clients", replace(INPUTS, compiled_clients=None)),
+            ("models", replace(INPUTS, models=None)),
+            ("model_sources", replace(INPUTS, model_sources=None)),
+        ]
+        for field, inputs in rows:
+            with self.subTest(field):
+                with self.assertRaises(LedgerError) as caught:
+                    RunLedger.new(inputs, [spec()]).to_json()
+                self.assertIn(f"inputs.{field}", str(caught.exception))
+
+
 class Schema1Tests(unittest.TestCase):
     def test_the_recorded_schema_1_run_loads_as_version_1(self) -> None:
         loaded = RunLedger.from_json(read_sample())
 
         self.assertEqual(loaded.schema_version, 1)
         self.assertIsNone(loaded.identity)
+        recorded = (loaded.inputs.harness, loaded.inputs.compiled_clients, loaded.inputs.models,
+                    loaded.inputs.model_sources, loaded.inputs.image)
+        self.assertEqual(recorded, (None,) * 5)
         self.assertEqual(dict(loaded.token_budgets), {})
         with_tokens = [e.tokens for e in loaded.entries if e.tokens is not None]
         self.assertTrue(with_tokens, "the sample must hold a cell with tokens")
@@ -705,6 +803,8 @@ class Schema1Tests(unittest.TestCase):
             ("identity present", "run.json", lambda doc: doc.update(identity=IDENTITY_DOC)),
             ("identity null", "run.json", lambda doc: doc.update(identity=None)),
             ("token_budgets present", "run.json", lambda doc: doc.update(token_budgets={})),
+            ("inputs.harness present", "inputs", lambda doc: doc["inputs"].update(harness={})),
+            ("inputs.image present", "inputs", lambda doc: doc["inputs"].update(image=None)),
             ("token-budget reason", "cells[2]", lambda doc: doc["cells"][2].update(reason="token-budget")),
         ]
         for name, field, plant in rows:

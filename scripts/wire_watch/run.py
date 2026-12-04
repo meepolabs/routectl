@@ -34,7 +34,8 @@ Usage
   --key-dir      the key directory cells.tsv's key_file names resolve in.
                  Default $XDG_CONFIG_HOME/routectl-wire-watch, with
                  ~/.config standing in for an unset XDG_CONFIG_HOME
-  --image        capture image tag, passed to run_capture.sh
+  --image        capture image tag, passed to run_capture.sh and recorded
+                 as run.json inputs.image
   --concurrency  cells running at once (default 2)
   --cell-timeout seconds one cell may run before it is stopped -> TIMEOUT
   --deadline     seconds after the run starts past which no cell starts;
@@ -850,7 +851,7 @@ def plan(opts: Options) -> RunLedger:
         specs = tuple(s for s in specs if any(fnmatch.fnmatchcase(s.id, g) for g in opts.only))
         if not specs:
             raise Refused(EXIT_USAGE, "--only matches no cell")
-    led = RunLedger.new(matrix.run_inputs(paths), specs)
+    led = RunLedger.new(matrix.run_inputs(paths), specs).with_image(opts.image)
     check_budgets(opts, paths, specs)
     led = led.with_token_budgets(opts.token_budgets)
     return refuse_without_aws_profile(matrix.preflight(led, paths, opts.key_dir), opts.aws)
@@ -982,6 +983,8 @@ def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
         p.error("--commit must be 40 lowercase hex digits")
     if not ledger.SHA256_RE.fullmatch(ns.binary_sha256):
         p.error("--binary-sha256 must be 64 lowercase hex digits")
+    if not ledger.IMAGE_RE.fullmatch(ns.image):
+        p.error(f"--image must match {ledger.IMAGE_RE.pattern}")
     if ns.seat_label is not None and not ledger.SEAT_LABEL_RE.fullmatch(ns.seat_label):
         p.error("--seat-label must match [A-Za-z0-9._-]+")
     run_capture = os.path.abspath(ns.run_capture)
@@ -1030,7 +1033,12 @@ def refusal_code(step: Callable[[], int]) -> int:
         for failure in exc.failures:
             LOG.error("event=matrix-refused failure=%r", failure)
         return EXIT_USAGE
-    except (ledger.LedgerError, matrix.lane_configs.ParseError) as exc:
+    except (
+        ledger.LedgerError,
+        matrix.lane_configs.ParseError,
+        matrix.harness_pins.HarnessPinsError,
+        matrix.compiled_clients.CompiledClientsError,
+    ) as exc:
         LOG.error("event=input-refused error=%r", str(exc))
         return EXIT_USAGE
     except OSError as exc:

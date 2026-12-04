@@ -83,7 +83,16 @@ Public API
                                  refuse key_dir itself with
   preflight(ledger, paths, key_dir)  ledger with unrunnable cells NOT_RUN
   build_ledger(paths, key_dir)   load_rows + expand + preflight
-  run_inputs(paths)              ledger.RunInputs digests
+  file_sha256(path)              hex sha256 of a file's bytes, the digest
+                                 run_inputs records
+  run_inputs(paths)              ledger.RunInputs: the cells.tsv and
+                                 models.tsv digests, the case ids, the
+                                 harness pins (harness_pins.read), the
+                                 compiled client versions
+                                 (compiled_clients.read), every models.tsv
+                                 row and every model_sources.tsv row, and
+                                 image None; raises one of INPUT_ERRORS
+                                 when one of them cannot be read
 
 CLI
   matrix.py validate [--root R]            exit 1 on any refused row
@@ -106,6 +115,8 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "drivers", "config"))
 sys.path.insert(0, os.path.join(HERE, "..", "drivers", "lib"))
 
+import compiled_clients  # noqa: E402
+import harness_pins  # noqa: E402
 import lane_configs  # noqa: E402
 import nofollow  # noqa: E402
 import validate_case  # noqa: E402
@@ -117,6 +128,10 @@ from ledger import (  # noqa: E402
     TOKEN_RE,
     CellSpec,
     CellState,
+    CompiledClients,
+    HarnessPins,
+    ModelRow,
+    ModelSourceRow,
     ModelTier,
     NotRunReason,
     RunInputs,
@@ -164,6 +179,7 @@ class MatrixError(Exception):
 
 @dataclass(frozen=True)
 class Paths:
+    root: str
     cells_tsv: str
     models_tsv: str
     model_sources_tsv: str
@@ -176,6 +192,7 @@ class Paths:
     def from_root(root: str) -> "Paths":
         scripts = os.path.join(root, "scripts")
         return Paths(
+            root=root,
             cells_tsv=os.path.join(scripts, "wire_watch", "cells.tsv"),
             models_tsv=os.path.join(scripts, "wire_watch", "models.tsv"),
             model_sources_tsv=os.path.join(scripts, "wire_watch", "model_sources.tsv"),
@@ -661,17 +678,33 @@ def preflight(ledger: RunLedger, paths: Paths, key_dir: str) -> RunLedger:
     return out
 
 
-def _sha256(path: str) -> str:
+def file_sha256(path: str) -> str:
     with open(path, "rb") as handle:
         return hashlib.sha256(handle.read()).hexdigest()
 
 
 def run_inputs(paths: Paths) -> RunInputs:
+    models = tuple(ModelRow(**row) for _, row in lane_configs.read_models_tsv(paths.models_tsv))
+    sources = lane_configs.read_model_sources(paths.model_sources_tsv, (m.lane for m in models))
     return RunInputs(
-        cells_sha256=_sha256(paths.cells_tsv),
-        models_sha256=_sha256(paths.models_tsv),
+        cells_sha256=file_sha256(paths.cells_tsv),
+        models_sha256=file_sha256(paths.models_tsv),
         cases=tuple(c.case_id for c in load_cases(paths.cases_dir)),
+        harness=HarnessPins(**harness_pins.read(paths.root)),
+        compiled_clients=CompiledClients(**compiled_clients.read(paths.root)),
+        models=models,
+        model_sources=tuple(ModelSourceRow(*source) for source in sources.values()),
+        image=None,
     )
+
+
+# What run_inputs raises when a committed input it records cannot be read.
+INPUT_ERRORS = (
+    OSError,
+    lane_configs.ParseError,
+    harness_pins.HarnessPinsError,
+    compiled_clients.CompiledClientsError,
+)
 
 
 def build_ledger(paths: Paths, key_dir: str) -> RunLedger:
@@ -711,7 +744,7 @@ def main(argv: List[str]) -> int:
         for failure in exc.failures:
             print(f"FAIL: {failure}")
         return 1
-    except (OSError, lane_configs.ParseError) as exc:
+    except INPUT_ERRORS as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     return 0

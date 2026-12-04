@@ -208,6 +208,7 @@ def _advance(led: RunLedger, plan: CellPlan) -> RunLedger:
 
 
 IDENTITY = RunIdentity(commit="c0ffee" + "0" * 34, binary_sha256="b1" + "0" * 62, seat_label=None)
+IMAGE = "routectl-capture:default"
 
 
 def build_run(
@@ -218,11 +219,11 @@ def build_run(
     identity: Optional[RunIdentity] = IDENTITY,
     token_budgets: Optional[Dict[str, int]] = None,
 ) -> RunLedger:
-    """run.json as run.py writes it; identity=None writes a null identity,
-    as `matrix.py expand` does."""
+    """run.json as run.py writes it, image included; identity=None writes a
+    null identity and a null image, as `matrix.py expand` does."""
     led = RunLedger.new(inputs or matrix.run_inputs(PATHS), [p.spec() for p in plans])
     if identity is not None:
-        led = led.with_identity(identity)
+        led = led.with_identity(identity).with_image(IMAGE)
     if token_budgets:
         led = led.with_token_budgets(token_budgets)
     if run_stop is not None:

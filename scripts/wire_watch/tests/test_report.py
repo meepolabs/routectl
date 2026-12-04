@@ -303,7 +303,7 @@ class IncompleteEvidenceTests(RunCase):
 
     def test_run_json_from_another_cells_tsv_makes_the_run_incomplete(self) -> None:
         current = rc.matrix.run_inputs(rc.PATHS)
-        stale = rc.ledger.RunInputs(cells_sha256="0" * 64, models_sha256=current.models_sha256, cases=current.cases)
+        stale = replace(current, cells_sha256="0" * 64)
 
         built = self.build([plant("clean-control")], inputs=stale)
 

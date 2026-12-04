@@ -24,9 +24,10 @@ SCHEMA1_SAMPLE = os.path.join(WIRE_WATCH, "testdata", "run-schema1.json")
 sys.path.insert(0, HERE)
 sys.path.insert(0, WIRE_WATCH)
 
+import inputs_fixture  # noqa: E402
 import ledger  # noqa: E402
 import run  # noqa: E402
-from ledger import CellSpec, CellState, ModelTier, RunInputs, RunLedger, Tokens  # noqa: E402
+from ledger import CellSpec, CellState, ModelTier, RunLedger, Tokens  # noqa: E402
 from test_run import (  # noqa: E402
     BEDROCK_PAIRING, KEYED_PAIRING, OTHER_SEAT_PAIRING, PLANTED_KEY, RIG_COMMIT, RUN_PY, SEAT_PAIRING, Rig, all_specs, ids_matching,
     sha256_of,
@@ -37,7 +38,7 @@ OTHER_LANE = "openai-responses"
 PAID_LANE = "openai-compat.ollama"
 PAID_HEADER = "lane\tinput_usd_per_mtok\toutput_usd_per_mtok\tcache_read_usd_per_mtok\tsource\tas_of\n"
 PRICES = (Fraction(1), Fraction(2), Fraction(1, 2))
-INPUTS = RunInputs(cells_sha256="a" * 64, models_sha256="b" * 64, cases=("case-00",))
+INPUTS = inputs_fixture.run_inputs(cases=("case-00",))
 ESTIMATED = ("requests", "input", "output", "reasoning", "cache read")
 LANE_LINE = re.compile(r"^lane (\S+)( \(paid\))?: (\d+) cells? planned, (\d+) to launch$")
 

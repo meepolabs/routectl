@@ -11,11 +11,12 @@ WIRE_WATCH = os.path.dirname(HERE)
 SCHEMA1_SAMPLE = os.path.join(WIRE_WATCH, "testdata", "run-schema1.json")
 sys.path.insert(0, WIRE_WATCH)
 
+import inputs_fixture  # noqa: E402
 import ledger  # noqa: E402
 import lane_use  # noqa: E402
-from ledger import CellSpec, CellState, ModelTier, RunInputs, RunLedger, Tokens  # noqa: E402
+from ledger import CellSpec, CellState, ModelTier, RunLedger, Tokens  # noqa: E402
 
-INPUTS = RunInputs(cells_sha256="a" * 64, models_sha256="b" * 64, cases=("plain-turn-01",))
+INPUTS = inputs_fixture.run_inputs()
 
 
 def tokens(input_tokens: int, output_tokens: int, reasoning: int, cache_read: int, requests: int) -> Tokens:

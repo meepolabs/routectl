@@ -190,8 +190,8 @@ def load_run(run_dir: str, paths: matrix.Paths) -> Run:
         problems.append(cat(lit("`cells.tsv` unreadable: "), esc(exc.__class__.__name__)))
     if led is not None and rows:
         try:
-            current: Optional[str] = matrix.run_inputs(paths).cells_sha256
-        except (OSError, matrix.MatrixError):
+            current: Optional[str] = matrix.file_sha256(paths.cells_tsv)
+        except OSError:
             current = None
         if current != led.inputs.cells_sha256:
             problems.append(lit("`run.json` was expanded from a different `cells.tsv` than the one on disk"))
