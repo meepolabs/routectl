@@ -1,0 +1,336 @@
+"""run.py --plan and --estimate-from: the plan is printed, nothing is created
+and no cell starts.
+
+Every run goes through test_run.Rig (a stub run_capture that records each
+start, a stub routectl binary and its hash) in a throwaway directory. The
+earlier runs an estimate reads are built through the ledger API, or are
+the committed schema 1 sample.
+"""
+
+import fnmatch
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from collections import Counter
+from fractions import Fraction
+from typing import Dict, List, Optional, Tuple
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WIRE_WATCH = os.path.dirname(HERE)
+SCHEMA1_SAMPLE = os.path.join(WIRE_WATCH, "testdata", "run-schema1.json")
+sys.path.insert(0, HERE)
+sys.path.insert(0, WIRE_WATCH)
+
+import ledger  # noqa: E402
+import run  # noqa: E402
+from ledger import CellSpec, CellState, ModelTier, RunInputs, RunLedger, Tokens  # noqa: E402
+from test_run import (  # noqa: E402
+    BEDROCK_PAIRING, KEYED_PAIRING, OTHER_SEAT_PAIRING, PLANTED_KEY, RIG_COMMIT, RUN_PY, SEAT_PAIRING, Rig, all_specs, ids_matching,
+    sha256_of,
+)
+
+SEAT_LANE = "anthropic-api"
+OTHER_LANE = "openai-responses"
+PAID_LANE = "openai-compat.ollama"
+PAID_HEADER = "lane\tinput_usd_per_mtok\toutput_usd_per_mtok\tcache_read_usd_per_mtok\tsource\tas_of\n"
+PRICES = (Fraction(1), Fraction(2), Fraction(1, 2))
+INPUTS = RunInputs(cells_sha256="a" * 64, models_sha256="b" * 64, cases=("case-00",))
+ESTIMATED = ("requests", "input", "output", "reasoning", "cache read")
+LANE_LINE = re.compile(r"^lane (\S+)( \(paid\))?: (\d+) cells? planned, (\d+) to launch$")
+
+
+def tokens(i: int, o: int, r: int, c: int, requests: Optional[int]) -> Tokens:
+    return Tokens(input_tokens=i, output_tokens=o, reasoning_tokens=r, cache_read_billed=c, requests=requests)
+
+
+def source_spec(lane: str, n: int) -> CellSpec:
+    return CellSpec(
+        id=f"codex.{lane}.base-url.fixture.case-{n:02d}", driver="codex.sh", expected_ingress="openai-responses",
+        lane=lane, connection_mode="base-url", providers=("openai",), key_file=None, model="fixture",
+        tier=ModelTier.LANE_DEFAULT, case=f"case-{n:02d}",
+    )
+
+
+# The earlier run: per lane, its cells as tokens (EXITED with usage), "none"
+# (EXITED without usage) or "skip" (NOT_RUN). Its cell counts per lane differ
+# from the plan's, so an estimate scaled by the wrong count is caught.
+SOURCE: List[Tuple[str, object]] = [
+    *[(SEAT_LANE, t) for t in (
+        tokens(1, 2, 0, 0, 1), tokens(1, 0, 3, 7, 1), tokens(0, 1, 0, 0, 2),
+        tokens(2, 0, 0, 1, 1), tokens(1, 2, 1, 0, 0), tokens(0, 0, 1, 1, 0),
+    )],
+    (SEAT_LANE, "none"),
+    (SEAT_LANE, "skip"),
+    (OTHER_LANE, tokens(10, 3, 0, 4, 2)),
+    (OTHER_LANE, tokens(11, 4, 1, 0, 3)),
+    (PAID_LANE, tokens(1000, 300, 50, 200, 4)),
+    (PAID_LANE, tokens(1201, 251, 0, 0, 3)),
+    (PAID_LANE, "skip"),
+]
+
+
+def build_source() -> RunLedger:
+    specs = [source_spec(lane, n) for n, (lane, _) in enumerate(SOURCE)]
+    led = RunLedger.new(INPUTS, specs)
+    for cell, (_, what) in zip(specs, SOURCE):
+        if what == "skip":
+            led = led.transition(cell.id, CellState.NOT_RUN, reason="driver", detail="missing")
+            continue
+        led = led.transition(cell.id, CellState.RUNNING).transition(cell.id, CellState.EXITED, rc=0)
+        if isinstance(what, Tokens):
+            led = led.with_tokens(cell.id, what)
+    return led
+
+
+def half_up(value: Fraction) -> int:
+    whole, rest = divmod(value, 1)
+    return int(whole) + (1 if rest >= Fraction(1, 2) else 0)
+
+
+def expected_estimate(source: List[Tuple[str, object]], lane: str, planned: int) -> Dict[str, Optional[int]]:
+    """By hand from the fixture: sum over cells with usage / their count *
+    planned, rounded half up; requests unknown when any is None."""
+    used = [t for ln, t in source if ln == lane and isinstance(t, Tokens)]
+    sums = {
+        "input": sum(t.input_tokens for t in used),
+        "output": sum(t.output_tokens for t in used),
+        "reasoning": sum(t.reasoning_tokens for t in used),
+        "cache read": sum(t.cache_read_billed for t in used),
+    }
+    requests = None if any(t.requests is None for t in used) else sum(t.requests for t in used)
+    out: Dict[str, Optional[int]] = {k: half_up(Fraction(v, len(used)) * planned) for k, v in sums.items()}
+    out["requests"] = None if requests is None else half_up(Fraction(requests, len(used)) * planned)
+    out["billed"] = out["input"] + out["output"] + out["cache read"]
+    return out
+
+
+def parse_plan(text: str) -> Dict[str, dict]:
+    """{lane: {paid, planned, to_launch, lines}} from the plan text."""
+    lanes: Dict[str, dict] = {}
+    current: Optional[dict] = None
+    for line in text.splitlines():
+        match = LANE_LINE.match(line)
+        if match:
+            current = lanes[match.group(1)] = {
+                "paid": bool(match.group(2)), "planned": int(match.group(3)), "to_launch": int(match.group(4)),
+                "lines": [],
+            }
+        elif current is not None and line.startswith("  "):
+            current["lines"].append(line.strip())
+    return lanes
+
+
+def estimate_of(block: dict) -> Optional[Dict[str, Optional[int]]]:
+    found = [line for line in block["lines"] if line.startswith("estimate: ")]
+    if not found:
+        return None
+    out: Dict[str, Optional[int]] = {}
+    for part in found[0][len("estimate: "):].split(", "):
+        name, _, value = part.rpartition(" ")
+        out[name] = None if value == "unknown" else int(value)
+    return out
+
+
+class PlanCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.rig = Rig(self._tmp.name)
+        self.rig.key("ollama-api-key", PLANTED_KEY)
+        self.source = os.path.join(self.rig.root, "earlier-run.json")
+        ledger.write_atomic(self.source, build_source())
+
+    def tearDown(self) -> None:
+        self.rig.kill_leftovers()
+        self._tmp.cleanup()
+
+    def plan_argv(self, only: List[str], *flags: str, report: Optional[str] = None,
+                  sha: Optional[str] = None) -> List[str]:
+        argv = [
+            sys.executable, RUN_PY, "--plan",
+            "--commit", RIG_COMMIT, "--binary-sha256", sha or self.rig.binary_sha256,
+            "--key-dir", self.rig.keys, "--run-capture", self.rig.stub,
+        ]
+        if report is not None:
+            argv += ["--report-dir", report]
+        for pattern in only:
+            argv += ["--only", pattern]
+        return argv + list(flags)
+
+    def plan(self, only: List[str], *flags: str, **kwargs) -> "subprocess.CompletedProcess[str]":
+        return subprocess.run(
+            self.plan_argv(only, *flags, **kwargs), env=self.rig.env(), capture_output=True, text=True, timeout=120,
+        )
+
+    def paid_table(self) -> str:
+        path = os.path.join(self.rig.root, "paid_lanes.tsv")
+        prices = "\t".join(str(float(p)) for p in PRICES)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(PAID_HEADER + f"{PAID_LANE}\t{prices}\thttps://example.com/pricing\t2026-12-01\n")
+        return path
+
+
+class NothingCreatedTests(PlanCase):
+    def test_a_plan_creates_no_report_dir_starts_no_cell_and_leaves_the_source_as_it_was(self) -> None:
+        with open(self.source, "rb") as handle:
+            before = handle.read()
+        report = os.path.join(self.rig.root, "not-yet")
+
+        done = self.plan([SEAT_PAIRING], "--estimate-from", self.source, report=report)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"lane {SEAT_LANE}: 8 cells planned", done.stdout)
+        self.assertFalse(os.path.lexists(report))
+        self.assertEqual(self.rig.records("start"), {})
+        with open(self.source, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+
+    def test_a_plan_needs_no_report_dir_and_a_run_still_does(self) -> None:
+        planned = self.plan([SEAT_PAIRING])
+        argv = [a for a in self.plan_argv([SEAT_PAIRING]) if a != "--plan"]
+        ran = subprocess.run(argv, env=self.rig.env(), capture_output=True, text=True, timeout=120)
+
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        self.assertEqual(ran.returncode, run.EXIT_USAGE)
+        self.assertIn("--report-dir", ran.stderr)
+        self.assertEqual(self.rig.records("start"), {})
+
+
+class CountTests(PlanCase):
+    def test_per_lane_counts_follow_only_as_a_run_would(self) -> None:
+        # The bedrock cells are NOT_RUN without an AWS profile: planned, not to launch.
+        only = [
+            SEAT_PAIRING, KEYED_PAIRING, BEDROCK_PAIRING,
+            ids_matching(OTHER_SEAT_PAIRING)[0], ids_matching(OTHER_SEAT_PAIRING)[3],
+        ]
+        selected = [s for s in all_specs() if any(fnmatch.fnmatchcase(s.id, g) for g in only)]
+        opts = run.parse_args(self.plan_argv(only)[2:], {})
+        built = run.plan(opts)
+
+        done = self.plan(only)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lanes = parse_plan(done.stdout)
+        self.assertEqual({ln: b["planned"] for ln, b in lanes.items()}, dict(Counter(s.lane for s in selected)))
+        pending = Counter(e.spec.lane for e in built.entries if e.state is CellState.PENDING)
+        self.assertEqual({ln: b["to_launch"] for ln, b in lanes.items()}, {ln: pending.get(ln, 0) for ln in lanes})
+        self.assertEqual(lanes[OTHER_LANE]["planned"], 2)
+        self.assertEqual(lanes["bedrock-invoke"]["to_launch"], 0)
+        self.assertGreater(lanes["bedrock-invoke"]["planned"], 0)
+
+    def test_a_binary_whose_hash_differs_exits_5_and_prints_no_plan(self) -> None:
+        other = os.path.join(self.rig.root, "other-routectl")
+        with open(other, "wb") as handle:
+            handle.write(b"#!/bin/sh\n# another build\nexit 0\n")
+
+        done = self.plan([SEAT_PAIRING], sha=sha256_of(other))
+
+        self.assertEqual(done.returncode, run.EXIT_BINARY, done.stderr)
+        self.assertEqual(done.stdout, "")
+
+
+class EstimateTests(PlanCase):
+    def test_a_schema_2_estimate_is_the_rounded_average_times_the_cells_planned(self) -> None:
+        seat_cells = ids_matching(SEAT_PAIRING)[:3]
+        other_cells = ids_matching(OTHER_SEAT_PAIRING)[:5]
+
+        done = self.plan(seat_cells + other_cells, "--estimate-from", self.source)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lanes = parse_plan(done.stdout)
+        self.assertEqual(estimate_of(lanes[SEAT_LANE]), expected_estimate(SOURCE, SEAT_LANE, 3))
+        self.assertEqual(estimate_of(lanes[OTHER_LANE]), expected_estimate(SOURCE, OTHER_LANE, 5))
+        # 6 cells with usage, input 5 over them, times 3 planned: 2.5 rounds up.
+        self.assertEqual(estimate_of(lanes[SEAT_LANE])["input"], 3)
+
+    def test_a_schema_1_estimate_has_exact_tokens_and_unknown_requests(self) -> None:
+        sample = ledger.load(SCHEMA1_SAMPLE)
+        used = [(e.spec.lane, e.tokens) for e in sample.entries if e.tokens is not None]
+
+        done = self.plan([SEAT_PAIRING], "--estimate-from", SCHEMA1_SAMPLE)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = estimate_of(parse_plan(done.stdout)[SEAT_LANE])
+        self.assertEqual(got, expected_estimate(used, SEAT_LANE, 8))
+        self.assertIsNone(got["requests"])
+        self.assertGreater(got["input"], 0)
+        self.assertIn("did not record requests", done.stdout)
+
+    def test_a_lane_the_earlier_run_does_not_have_prints_no_estimate(self) -> None:
+        done = self.plan([SEAT_PAIRING, "claude-code-print.anthropic-api.front-proxy.*"], "--estimate-from", self.source)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lanes = parse_plan(done.stdout)
+        self.assertIsNotNone(estimate_of(lanes[SEAT_LANE]))
+        missing = lanes["anthropic-api.front-proxy"]
+        self.assertIsNone(estimate_of(missing))
+        self.assertTrue(any(line.startswith("no estimate") for line in missing["lines"]), missing)
+
+    def test_an_unreadable_or_refused_source_exits_2_with_no_plan(self) -> None:
+        bad_json = os.path.join(self.rig.root, "bad.json")
+        with open(bad_json, "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        other_schema = os.path.join(self.rig.root, "other-schema.json")
+        with open(other_schema, "w", encoding="utf-8") as handle:
+            handle.write('{"schema": "routectl-wire-watch-run/9", "cells": []}')
+        rows = [
+            ("missing", os.path.join(self.rig.root, "absent.json")),
+            ("a directory", self.rig.root),
+            ("not json", bad_json),
+            ("another schema", other_schema),
+        ]
+        for name, path in rows:
+            with self.subTest(name):
+                done = self.plan([SEAT_PAIRING], "--estimate-from", path)
+
+                self.assertEqual(done.returncode, run.EXIT_USAGE, done.stderr)
+                self.assertEqual(done.stdout, "")
+                self.assertIn("--estimate-from", done.stderr)
+
+
+class PaidLaneTests(PlanCase):
+    def paid_block(self, budget: int) -> Tuple[dict, "subprocess.CompletedProcess[str]"]:
+        done = self.plan(
+            [SEAT_PAIRING, KEYED_PAIRING], "--estimate-from", self.source, "--paid-lanes", self.paid_table(),
+            "--token-budget", f"{PAID_LANE}={budget}",
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return parse_plan(done.stdout), done
+
+    def test_only_the_paid_lane_shows_its_budget_and_estimated_dollars(self) -> None:
+        estimated = expected_estimate(SOURCE, PAID_LANE, 8)
+        dollars = sum(
+            Fraction(estimated[k]) * p / 1_000_000 for k, p in zip(("input", "output", "cache read"), PRICES)
+        )
+
+        lanes, _ = self.paid_block(10_000_000)
+
+        paid = lanes[PAID_LANE]
+        self.assertTrue(paid["paid"])
+        self.assertEqual(estimate_of(paid), estimated)
+        self.assertIn(f"paid: budget 10000000 billed tokens, estimated dollars (USD) {float(dollars):.4f}", paid["lines"])
+        free = lanes[SEAT_LANE]
+        self.assertFalse(free["paid"])
+        self.assertFalse([line for line in free["lines"] if "dollar" in line or "budget" in line], free)
+
+    def test_an_estimate_over_the_budget_warns_and_one_under_it_does_not(self) -> None:
+        billed = expected_estimate(SOURCE, PAID_LANE, 8)["billed"]
+        for budget, warns in ((billed - 1, True), (billed, False)):
+            with self.subTest(budget=budget):
+                lanes, _ = self.paid_block(budget)
+
+                warnings = [line for line in lanes[PAID_LANE]["lines"] if line.startswith("WARNING")]
+                self.assertEqual(bool(warnings), warns, lanes[PAID_LANE])
+
+    def test_a_planned_paid_lane_without_a_budget_is_refused(self) -> None:
+        done = self.plan([KEYED_PAIRING], "--paid-lanes", self.paid_table())
+
+        self.assertEqual(done.returncode, run.EXIT_USAGE, done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertIn("without a --token-budget", done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

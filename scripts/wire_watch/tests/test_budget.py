@@ -177,8 +177,8 @@ class OneSumTests(unittest.TestCase):
         with open(os.path.join(WIRE_WATCH, name), encoding="utf-8") as handle:
             return handle.read()
 
-    def test_run_and_budget_read_no_token_field(self) -> None:
-        for name in ("run.py", "budget.py"):
+    def test_run_budget_and_estimate_read_no_token_field(self) -> None:
+        for name in ("run.py", "budget.py", "estimate.py"):
             with self.subTest(name):
                 self.assertEqual(TOKEN_FIELD_READ.findall(self.source(name)), [])
 

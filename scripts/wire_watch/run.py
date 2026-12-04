@@ -16,10 +16,16 @@ Usage
          [--size-poll-seconds S]
          [--paid-lanes FILE] [--token-budget LANE=TOKENS]...
          [--aws-profile NAME --aws-config FILE --aws-credential-file FILE]
+  run.py --plan [--estimate-from RUN_JSON] [--report-dir D] --commit SHA
+         --binary-sha256 HEX [the run flags above]
 
   --report-dir   where run.json, run.lock and cells/<cell-id>/ go. Created
                  0700 when absent; must be owned by this user, writable by
-                 no one else, outside this repo, and hold no earlier run
+                 no one else, outside this repo, and hold no earlier run.
+                 Required for a run; --plan ignores it
+  --plan         print the plan and exit; see Plan below
+  --estimate-from  with --plan: an earlier run's run.json (schema 1 or 2)
+                 to estimate this plan's requests, tokens and dollars from
   --commit       the commit under test, 40 lowercase hex digits (required)
   --binary-sha256  sha256 of the routectl binary built from it, 64 lowercase
                  hex digits (required); a different binary exits 5
@@ -81,6 +87,19 @@ NOT_RUN(token-budget) with detail budget-reached; when an exited cell of
 the lane has no usage record they are stopped with detail
 lane-use-unknown. The budget stops launches, it is not a ceiling: a lane
 overshoots it by at most the one cell that crossed it (budget.py).
+
+Plan. --plan builds the run exactly as a run would (--only, preflight, the
+AWS and budget refusals, the same exit 2 for each), hashes the binary
+without copying it (a hash other than --binary-sha256 exits 5 and prints
+no plan), prints the cells planned and to launch per lane on stdout, and
+exits 0. It creates nothing (no report dir, run.lock, run.json or
+routectl.bin) and starts no cell. With --estimate-from, each lane also
+shows the earlier run's per-cell average times the cells planned here,
+rounded half up, for requests and each token field (requests unknown
+from a schema 1 run; "no estimate" for a lane that run has no usage
+for); a paid lane also shows its budget, estimated dollars and a warning
+when the estimate exceeds the budget (estimate.py). An unreadable or
+refused --estimate-from exits 2.
 
 Per cell. The cell gets its own scratch directory, <report-dir>/cells/<id>,
 created 0700 here and passed as run_capture.sh's --scratch (the runner's
@@ -158,7 +177,7 @@ import sys
 import time
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -167,6 +186,7 @@ sys.path.insert(0, HERE)
 import binary_snapshot  # noqa: E402
 import budget  # noqa: E402
 import cell_process  # noqa: E402
+import estimate  # noqa: E402
 import evidence  # noqa: E402
 import launch_key  # noqa: E402
 import ledger  # noqa: E402
@@ -265,7 +285,7 @@ class AwsProfile:
 
 @dataclass(frozen=True)
 class Options:
-    report_dir: str
+    report_dir: Optional[str]
     key_dir: str
     image: str
     concurrency: int
@@ -283,6 +303,8 @@ class Options:
     aws: Optional[AwsProfile] = None
     paid_lanes: str = paid_lanes.DEFAULT_PATH
     token_budgets: Mapping[str, int] = MappingProxyType({})
+    plan_only: bool = False
+    estimate_from: Optional[str] = None
 
 
 @dataclass
@@ -831,14 +853,19 @@ def plan(opts: Options) -> RunLedger:
     return refuse_without_aws_profile(matrix.preflight(led, paths, opts.key_dir), opts.aws)
 
 
-def check_budgets(opts: Options, paths: matrix.Paths, specs: Sequence[CellSpec]) -> None:
+def load_paid_lanes(opts: Options, paths: matrix.Paths) -> Dict[str, paid_lanes.PaidLane]:
     try:
-        paid = paid_lanes.load(opts.paid_lanes, paths.cells_tsv)
-        budget.check((s.lane for s in specs), frozenset(paid), opts.token_budgets)
+        return paid_lanes.load(opts.paid_lanes, paths.cells_tsv)
     except paid_lanes.PaidLanesError as exc:
         raise Refused(EXIT_USAGE, "the paid-lanes table is refused: " + "; ".join(exc.failures)) from None
     except OSError as exc:
         raise Refused(EXIT_USAGE, f"the paid-lanes table cannot be read: {exc.strerror}") from None
+
+
+def check_budgets(opts: Options, paths: matrix.Paths, specs: Sequence[CellSpec]) -> None:
+    paid = load_paid_lanes(opts, paths)
+    try:
+        budget.check((s.lane for s in specs), frozenset(paid), opts.token_budgets)
     except budget.BudgetError as exc:
         raise Refused(EXIT_USAGE, str(exc)) from None
 
@@ -849,6 +876,31 @@ def snapshot_binary(opts: Options, environ: Dict[str, str]) -> str:
         return binary_snapshot.snapshot(source, opts.report_dir, opts.identity.binary_sha256)
     except binary_snapshot.BinaryRefused as exc:
         raise Refused(EXIT_BINARY, str(exc)) from None
+
+
+def check_binary_hash(opts: Options, environ: Dict[str, str]) -> None:
+    source = binary_snapshot.resolve(environ, REPO)
+    try:
+        actual = binary_snapshot.digest(source)
+    except binary_snapshot.BinaryRefused as exc:
+        raise Refused(EXIT_BINARY, str(exc)) from None
+    if actual != opts.identity.binary_sha256:
+        raise Refused(
+            EXIT_BINARY, f"the routectl binary {source!r} has sha256 {actual}, not --binary-sha256 {opts.identity.binary_sha256}"
+        )
+
+
+def print_plan(opts: Options, environ: Dict[str, str]) -> int:
+    led = plan(opts)
+    check_binary_hash(opts, environ)
+    try:
+        source = None if opts.estimate_from is None else estimate.load_source(opts.estimate_from)
+    except estimate.EstimateSourceError as exc:
+        raise Refused(EXIT_USAGE, str(exc)) from None
+    paid = load_paid_lanes(opts, matrix.Paths.from_root(REPO))
+    sys.stdout.write(estimate.render(led, source, paid, opts.token_budgets))
+    sys.stdout.flush()
+    return EXIT_OK
 
 
 def refuse_without_aws_profile(led: RunLedger, aws: Optional[AwsProfile]) -> RunLedger:
@@ -890,7 +942,9 @@ def _positive(kind: type):
 
 def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
     p = argparse.ArgumentParser(prog="run.py", description="Run the wire-watch matrix under bounds.")
-    p.add_argument("--report-dir", required=True)
+    p.add_argument("--report-dir", default=None)
+    p.add_argument("--plan", action="store_true")
+    p.add_argument("--estimate-from", default=None)
     p.add_argument("--commit", required=True)
     p.add_argument("--binary-sha256", required=True)
     p.add_argument("--seat-label", default=None)
@@ -913,6 +967,10 @@ def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
     p.add_argument("--paid-lanes", default=paid_lanes.DEFAULT_PATH)
     p.add_argument("--token-budget", action="append", default=[])
     ns = p.parse_args(list(argv))
+    if ns.report_dir is None and not ns.plan:
+        p.error("--report-dir is required unless --plan is given")
+    if ns.estimate_from is not None and not ns.plan:
+        p.error("--estimate-from goes with --plan")
     try:
         token_budgets = budget.parse_flags(ns.token_budget)
     except budget.BudgetError as exc:
@@ -953,30 +1011,15 @@ def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
         aws=aws,
         paid_lanes=os.path.abspath(ns.paid_lanes),
         token_budgets=MappingProxyType(token_budgets),
+        plan_only=ns.plan,
+        estimate_from=ns.estimate_from,
     )
 
 
-def main(argv: Sequence[str]) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s", stream=sys.stderr)
-    environ = dict(os.environ)
-    opts = parse_args(argv, environ)
+def refusal_code(step: Callable[[], int]) -> int:
+    """Run `step`, mapping each refusal of an input to its exit code."""
     try:
-        report_dir = prepare_report_dir(opts.report_dir)
-        opts = replace(opts, report_dir=report_dir)
-        lock_fd = take_lock(report_dir)
-    except Refused as refused:
-        LOG.error("event=refused code=%d why=%r", refused.code, str(refused))
-        return refused.code
-    signals = Signals()
-    signals.install()
-    try:
-        refuse_earlier_run(report_dir)
-        led = plan(opts).with_identity(opts.identity)
-        binary = snapshot_binary(opts, environ)
-        run = Run(opts, led, new_run_id(), environ, signals, binary)
-        ledger.write_atomic(run.path, led)
-        os.mkdir(run.cells_dir, 0o700)
-        return run.execute()
+        return step()
     except Refused as refused:
         LOG.error("event=refused code=%d why=%r", refused.code, str(refused))
         return refused.code
@@ -990,6 +1033,35 @@ def main(argv: Sequence[str]) -> int:
     except OSError as exc:
         LOG.error("event=io-failed error=%s path=%r", exc.__class__.__name__, exc.filename)
         return EXIT_INCOMPLETE
+
+
+def start_run(opts: Options, report_dir: str, environ: Dict[str, str], signals: "Signals") -> int:
+    refuse_earlier_run(report_dir)
+    led = plan(opts).with_identity(opts.identity)
+    binary = snapshot_binary(opts, environ)
+    run = Run(opts, led, new_run_id(), environ, signals, binary)
+    ledger.write_atomic(run.path, led)
+    os.mkdir(run.cells_dir, 0o700)
+    return run.execute()
+
+
+def main(argv: Sequence[str]) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s", stream=sys.stderr)
+    environ = dict(os.environ)
+    opts = parse_args(argv, environ)
+    if opts.plan_only:
+        return refusal_code(lambda: print_plan(opts, environ))
+    try:
+        report_dir = prepare_report_dir(opts.report_dir)
+        opts = replace(opts, report_dir=report_dir)
+        lock_fd = take_lock(report_dir)
+    except Refused as refused:
+        LOG.error("event=refused code=%d why=%r", refused.code, str(refused))
+        return refused.code
+    signals = Signals()
+    signals.install()
+    try:
+        return refusal_code(lambda: start_run(opts, report_dir, environ, signals))
     finally:
         os.close(lock_fd)
 

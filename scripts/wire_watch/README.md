@@ -13,6 +13,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `paid_lanes.tsv`, `paid_lanes.py` | Which lanes bill per token and at what price; the loader and the dollar function (see Paid lanes) |
 | `ledger.py` | Cell vocabulary, state machine, atomic `run.json` |
 | `budget.py` | The `--token-budget` flags and paid-lane launch admission: one paid cell in flight per lane, and the budget stop (see Token budgets) |
+| `estimate.py` | Renders `run.py --plan`: cells per lane and, from an earlier `run.json`, each lane's estimated requests, tokens and paid-lane dollars (see Plan) |
 | `lane_use.py` | Per lane: cells planned, cells exited with and without usage, requests and tokens summed, billed tokens, per-cell averages (see Use per lane) |
 | `evidence.py` | Reads a cell's `.cell-evidence/` into a typed result or INCOMPLETE |
 | `run.py` | Runs the matrix, one capture container per cell, under bounds |
@@ -175,6 +176,39 @@ the lane has no usage record, the lane's use is unknown, never zero, and
 they are stopped the same way with detail `lane-use-unknown`. The budget
 stops launches; it is not a ceiling: a lane spends at most its budget plus
 the one cell that crossed it.
+
+## Plan
+
+```
+python3 scripts/wire_watch/run.py --plan [--estimate-from <earlier run.json>] \
+    --commit <40 hex> --binary-sha256 <64 hex> [the run's other flags]
+```
+
+`--plan` shows what a run with the same flags would do, before any cell
+starts. `--report-dir` is optional with it (a run still requires it). It
+builds the run exactly as a run would (`--only`, preflight, the AWS
+profile and token-budget refusals, each exiting 2 as a run does) and
+hashes the binary (`ROUTECTL_BIN`, else `target/release/routectl`)
+without copying it: a hash other than `--binary-sha256` exits 5 and prints
+no plan. It then prints, on stdout, each lane's cells planned and cells to
+launch (those preflight did not already mark `NOT_RUN`), and exits 0. It
+creates nothing: no report dir, no `run.lock`, no `run.json`, no
+`routectl.bin`, and no cell starts.
+
+`--estimate-from <run.json>` (schema 1 or 2, only with `--plan`) adds an
+estimate line per lane: that run's per-cell average (from `lane_use`, over
+its cells that exited with usage) times the cells this plan holds for the
+lane, rounded half up, for requests, input, output, reasoning and cache
+read; billed is the estimated input + output + cache read. Every planned
+cell counts, so the estimate errs high. Requests read `unknown`, never 0,
+from a schema 1 run, which did not record them. A lane on which that run
+has no cell with usage prints `no estimate`. A paid lane also shows its
+`--token-budget` and, with an estimate, its estimated dollars
+(`paid_lanes.dollars` over the estimated billed tokens; `unavailable` when
+a used dimension has no price), and a `WARNING` line when the estimated
+billed tokens exceed the budget. A free lane shows no budget and no dollar
+figure. An `--estimate-from` file that cannot be read or is refused by the
+ledger exits 2 with no plan.
 
 ## AWS profile (Bedrock and Mantle lanes)
 
