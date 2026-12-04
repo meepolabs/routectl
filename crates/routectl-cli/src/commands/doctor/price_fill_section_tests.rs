@@ -119,20 +119,21 @@ fn pricing_context(cfg: Config, prices: &PriceSnapshot) -> DoctorContext {
 /// A priced row reads its known prices in the subscription line's shape and
 /// names a source only where it is the model's own `[models.X.pricing]`, the
 /// exception to the price tables; a dimension no source prices reads as
-/// `no price for <dimensions> - set in [models.X.pricing]`. A row no source
-/// prices keeps every price with its source token, and the section says the
-/// date of each price table read once, ahead of the rows, never on a row.
+/// `no price for <dimensions> - set in [models.X.pricing]`, and a row no
+/// source prices reads that clause alone. The section says the date of each
+/// price table read once, ahead of the rows, never on a row.
 ///
 /// `layered` draws one price from each layer: output from its own
 /// `[models.X.pricing]`, input and cache read from the refreshed table (over
 /// the shipped figures), the 5-minute write from the shipped table, and the
 /// 1-hour write derived as twice the input. `own-priced` takes its input from
 /// its own `[models.X.pricing]` with no table row, leaving the rest unknown;
-/// `nothing` is priced by no source and reads unknown, never `$0`.
+/// `nothing` is priced by no source and names every dimension, never `$0`.
 ///
 /// Mutation checks: name every source in priced_detail (drop the
 /// ModelConfig filter in own_priced_clause) -> red (`layered` names its
-/// table prices); drop the missing-dimensions clause -> red (`own-priced`).
+/// table prices); drop the missing-dimensions clause -> red (`own-priced`,
+/// `nothing`).
 #[test]
 fn each_pricing_row_names_only_an_unusual_source_and_the_table_dates() {
     // Arrange
@@ -149,8 +150,8 @@ fn each_pricing_row_names_only_an_unusual_source_and_the_table_dates() {
         ),
         (
             "nothing",
-            "input unknown (unknown), output unknown (unknown), cache read unknown (unknown), \
-             cache write 5m unknown (unknown), cache write 1h unknown (unknown)",
+            "no price for input, output, cache read, cache write 5m, cache write 1h - set in \
+             [models.nothing.pricing]",
         ),
     ];
 
@@ -170,15 +171,10 @@ fn each_pricing_row_names_only_an_unusual_source_and_the_table_dates() {
     );
     for (nickname, fields) in rows {
         let detail = pricing_detail(&findings, nickname);
-        if nickname == "nothing" {
-            assert!(detail.contains(fields), "{nickname}: {detail}");
-        } else {
-            assert_eq!(detail, fields, "{nickname}");
-        }
+        assert_eq!(detail, fields, "{nickname}");
         assert!(!detail.contains("price tables"), "{nickname}: {detail}");
         assert!(!detail.contains("$0.00"), "{nickname}: {detail}");
     }
-    assert!(pricing_detail(&findings, "nothing").starts_with("unpriced"));
     for f in &findings {
         assert_eq!(f.status, Status::Pass, "{f:?}");
         assert!(f.remediation.is_none(), "{f:?}");
@@ -197,7 +193,12 @@ fn a_pool_model_prices_through_its_first_member_entry() {
     let prices = PriceSnapshot::from_tables(None, Some(Box::leak(Box::new(shipped))));
     let rows = [
         ("first member resolves", "seat-a", "in $4.50"),
-        ("no member resolves", "ghost", "input unknown (unknown)"),
+        (
+            "no member resolves",
+            "ghost",
+            "no price for input, output, cache read, cache write 5m, cache write 1h - set in \
+             [models.pooled.pricing]",
+        ),
     ];
     for (name, first_member, expected) in rows {
         let mut cfg = Config::default();
@@ -340,7 +341,12 @@ fn a_priced_row_names_the_dimensions_usage_reports_as_unpriced() {
 #[test]
 fn a_model_with_no_table_row_is_unpriced_until_its_own_pricing_prices_it() {
     let rows = [
-        ("no own pricing", None, "unpriced: no source prices it -- "),
+        (
+            "no own pricing",
+            None,
+            "no price for input, output, cache read, cache write 5m, cache write 1h - set in \
+             [models.m.pricing]",
+        ),
         (
             "own pricing",
             Some(PricingConfig {
@@ -364,12 +370,6 @@ fn a_model_with_no_table_row_is_unpriced_until_its_own_pricing_prices_it() {
 
         let detail = pricing_detail(&findings, "m");
         assert!(detail.starts_with(lead), "{name}: {detail}");
-        if pricing.is_none() {
-            assert!(
-                detail.contains("input unknown (unknown)"),
-                "{name}: {detail}"
-            );
-        }
     }
 }
 

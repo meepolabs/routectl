@@ -328,9 +328,6 @@ pub(super) fn derive_pricing_rows(config: &Config, view: &EffectiveView) -> Vec<
         .iter()
         .map(|cell| PricingRow {
             nickname: cell.nickname.clone(),
-            provider: cell.provider.clone(),
-            provider_kind: cell.provider_kind.clone(),
-            upstream: cell.upstream.clone(),
             subscription: is_subscription(config, &cell.provider),
             pricing: cell.pricing.clone(),
             sources: cell.price_sources.clone(),

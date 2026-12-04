@@ -543,13 +543,6 @@ struct KnobRow {
 struct PricingRow {
     /// The `[models.<nickname>]` key.
     nickname: String,
-    /// The `provider` the model references.
-    provider: String,
-    /// The referenced provider's kind token (empty when the provider is
-    /// unknown to the config).
-    provider_kind: String,
-    /// The upstream model id the prices were resolved for.
-    upstream: String,
     /// Whether the provider bills by managed subscription rather than per
     /// token. Classified before any price decides anything.
     subscription: bool,

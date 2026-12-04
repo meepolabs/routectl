@@ -809,21 +809,27 @@ pub(super) fn pricing_finding(row: &PricingRow) -> Finding {
     }
 }
 
-/// The long form of a row no source prices: where it is served, every
-/// price as `unknown (unknown)`, and that usage reports no cost for it.
+/// A row no source prices: the dimensions it lacks and where to set them,
+/// the shape of a priced row's missing-dimension clause.
 fn unpriced_detail(row: &PricingRow) -> String {
-    let fields = render_price_fields(&row.fields);
-    let fields = match render_write_conflicts(&row.nickname, &row.write_conflicts) {
-        Some(notes) => format!("{fields}; {notes}"),
-        None => fields,
-    };
-    format!(
-        "unpriced: no source prices it -- provider {} (kind {}) upstream {}; {fields}; usage \
-         reports no cost for it",
-        safe(&row.provider),
-        safe(&row.provider_kind),
-        safe(&row.upstream)
-    )
+    let mut detail = missing_price_clause(row).unwrap_or_default();
+    if let Some(notes) = render_write_conflicts(&row.nickname, &row.write_conflicts) {
+        let _ = write!(detail, "; {notes}");
+    }
+    detail
+}
+
+/// `no price for <dimensions> - set in [models.<m>.pricing]`, or `None`
+/// when every dimension resolves.
+fn missing_price_clause(row: &PricingRow) -> Option<String> {
+    let missing = missing_equivalence_dimensions(&row.pricing);
+    (!missing.is_empty()).then(|| {
+        format!(
+            "no price for {} - set in [models.{}.pricing]",
+            missing.join(", "),
+            safe(&row.nickname)
+        )
+    })
 }
 
 /// The known prices, then the ones `[models.X.pricing]` sets when any does,
@@ -843,13 +849,8 @@ fn priced_detail(row: &PricingRow) -> String {
     if let Some(notes) = render_write_conflicts(&row.nickname, &row.write_conflicts) {
         let _ = write!(detail, "; {notes}");
     }
-    let missing = missing_equivalence_dimensions(&row.pricing);
-    if !missing.is_empty() {
-        let _ = write!(
-            detail,
-            "; no price for {} - set in {block}",
-            missing.join(", ")
-        );
+    if let Some(missing) = missing_price_clause(row) {
+        let _ = write!(detail, "; {missing}");
     }
     detail
 }
@@ -919,24 +920,6 @@ fn render_api_prices(fields: &[(PriceDimension, Option<f64>, PriceSource)]) -> S
         parts.push(format!("write {}", writes.join(" / ")));
     }
     parts.join(", ")
-}
-
-/// The five fixed prices, then one `cache write <duration>` per other priced
-/// cache-write lifetime, each `<field> <value> (<source>)`. An unknown price
-/// reads `unknown`, never `$0`; a known zero reads `$0.00`.
-fn render_price_fields(fields: &[(PriceDimension, Option<f64>, PriceSource)]) -> String {
-    fields
-        .iter()
-        .map(|(dimension, value, source)| {
-            format!(
-                "{} {} ({})",
-                dimension_label(*dimension),
-                render_rate(*value),
-                source.as_str()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// One note per cache-write lifetime a pricing block sets under both

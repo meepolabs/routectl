@@ -702,6 +702,10 @@ fn prices_config() -> routectl_router::Config {
         ..Default::default()
     });
     cfg.models.insert("stub".to_string(), partial);
+    cfg.models.insert(
+        "nopriced".to_string(),
+        ModelEntry::new("anth", "unlisted-model"),
+    );
     cfg
 }
 
@@ -710,13 +714,15 @@ fn prices_config() -> routectl_router::Config {
 /// the model names: `aaa-haiku` sorts before it); each priced model reads
 /// `in $.., out $..` with no `priced --`, no provider, kind or upstream and
 /// no source token, an own price named by its block, a missing one as
-/// `no price for .. - set in [models.<m>.pricing]`. No passed sentence the
-/// page shows carries a backtick (the Output limits default included).
+/// `no price for .. - set in [models.<m>.pricing]`, and a model with no
+/// price reads that clause alone. No passed sentence the page shows carries
+/// a backtick (the Output limits default included).
 ///
 /// Mutation checks: drop the leads in passKindGroups (iterate `passes`) ->
 /// red (`aaa-haiku` first); restore the old `priced -- {selector}; {fields}`
-/// form in pricing_finding -> red; put the backticks back around
-/// max_output_tokens in knob_finding -> red.
+/// form in pricing_finding -> red; restore the `unpriced: no source prices
+/// it -- provider ..` form in unpriced_detail -> red (`nopriced`); put the
+/// backticks back around max_output_tokens in knob_finding -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_doctor_prices_lead_with_the_tables_and_read_short() {
@@ -781,6 +787,12 @@ fn page_browser_doctor_prices_lead_with_the_tables_and_read_short() {
                        [models.stub.pricing]"
         ),
         "{stub}"
+    );
+    assert_eq!(
+        detail("nopriced"),
+        "no price for input, output, cache read, cache write 5m, cache write 1h - set in \
+         [models.nopriced.pricing]",
+        "{out:#}"
     );
     let passes_text = out["passes_text"].as_str().expect("passes text");
     assert!(
