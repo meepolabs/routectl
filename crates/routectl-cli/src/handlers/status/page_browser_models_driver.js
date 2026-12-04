@@ -12,6 +12,12 @@
 //                     and which no cause line covers
 //   extraCapabilities `[{capability, verdict}, ...]`: add those resolved
 //                     capability cells to every lane
+//   fleet             replace the lanes with FLEET (below), each built from
+//                     a served row, and answer the seven-day per-model read
+//                     with a request for each FLEET_USED nickname
+//   fleetDupLane      with `fleet`, serve one fable lane twice
+//   fleetBadTransit   with `fleet`, serve one lane more changed responses
+//                     than it checked
 (function (d) {
   'use strict';
 
@@ -29,15 +35,16 @@
   });
 
   // A copy of the first problem lane per `spanLanes` entry, each its own
-  // lane and provider so it draws as its own row.
+  // lane, provider and upstream so it draws as its own model row.
   function addSpanLanes(models) {
     var rows = models.data.rows;
     var model = rows.filter(function (row) { return row.state !== 'ok'; })[0];
     var asOf = Date.parse(models.as_of);
     opts.spanLanes.forEach(function (ms, i) {
       var row = JSON.parse(JSON.stringify(model));
-      row.lane = 'span-' + i + '#up';
+      row.lane = 'span-' + i + '#span-' + i;
       row.provider = 'span-' + i;
+      row.upstream = 'span-' + i;
       row.cause_key = null;
       row.since_ms = asOf - ms;
       rows.push(row);
@@ -59,12 +66,98 @@
     });
   }
 
+  // The live fleet's shape at a smaller size: `[upstream, provider entry,
+  // nickname, state, cause key, checked, changed]` per lane. Five seat
+  // entries and a passthrough twin share upstreams; one lane carries a state
+  // token this page has no words for.
+  var ACCOUNT_CAUSE = 'account_unusable:anthropic#b';
+  var ROUTE_CAUSE = 'route_circuit_open:pt';
+  var FLEET = [
+    ['claude-fable-5-2', 'anthropic-a', 'anthropic-fable', 'ok', null, 8, 8],
+    ['claude-fable-5-2', 'anthropic-b', 'anthropic-fable', 'credential_unusable', ACCOUNT_CAUSE, 0, 0],
+    ['claude-fable-5-2', 'anthropic-c', 'anthropic-fable', 'rate_limited', null, 0, 0],
+    ['claude-fable-5-2', 'anthropic-d', 'anthropic-fable', 'quantum_parked', null, 0, 0],
+    ['claude-fable-5-2', 'anthropic-e', 'anthropic-fable', 'ok', null, 2, 1],
+    ['claude-fable-5-2', 'pt', 'pt-fable', 'breaker_open', ROUTE_CAUSE, 0, 0],
+    ['claude-opus-5-5', 'anthropic-a', 'anthropic-opus', 'ok', null, 3, 1],
+    ['claude-opus-5-5', 'anthropic-b', 'anthropic-opus', 'ok', null, 0, 0],
+    ['claude-opus-5-5', 'anthropic-c', 'anthropic-opus', 'ok', null, 0, 0],
+    ['claude-opus-5-5', 'anthropic-d', 'anthropic-opus', 'ok', null, 0, 0],
+    ['claude-opus-5-5', 'pt', 'pt-opus', 'ok', null, 4, 0],
+    ['claude-haiku-5-5', 'anthropic-a', 'anthropic-haiku', 'ok', null, 0, 0],
+    ['claude-haiku-5-5', 'pt', 'pt-haiku', 'breaker_open', ROUTE_CAUSE, 0, 0],
+    ['gpt-5.6-sol', 'codex', 'codex-sol', 'ok', null, 0, 0],
+    ['claude-next', 'anthropic-a', 'anthropic-next', 'breaker_retrying', null, 0, 0],
+    ['claude-mystery', 'anthropic-a', 'anthropic-mystery', 'quantum_parked', null, 0, 0],
+    ['claude-sonnet-5', 'anthropic-a', 'anthropic-sonnet', 'ok', null, 0, 0],
+    ['claude-sonnet-5', 'anthropic-b', 'anthropic-sonnet', 'ok', null, 0, 0],
+    ['claude-sonnet-5', 'pt', 'pt-sonnet', 'ok', null, 0, 0],
+    ['gemini-3-pro', 'gem', 'gem-pro', 'ok', null, 0, 0]
+  ];
+  var FLEET_USED = ['pt-opus', 'codex-sol'];
+
+  // One fleet lane, every other field as the served `template` row has it.
+  function fleetLane(template, spec) {
+    var row = JSON.parse(JSON.stringify(template));
+    row.upstream = spec[0];
+    row.provider = spec[1];
+    row.lane = spec[1] + '#' + spec[0];
+    row.nicknames = [spec[2]];
+    row.state = spec[3];
+    row.cause_key = spec[4];
+    row.since_ms = null;
+    var seat = spec[1].indexOf('anthropic-') === 0 ? spec[1].slice('anthropic-'.length) : null;
+    row.account = seat ? 'anthropic#' + seat : null;
+    row.login_label = seat;
+    row.refusals = [];
+    row.transit = {
+      checked: spec[5],
+      changed: spec[6],
+      top_paths: spec[6] > 0 ? [{ path: '/usage/speed', count: spec[6] }] : []
+    };
+    return row;
+  }
+
+  // Once a scenario sets `fleetMoved`, every later answer serves this lane
+  // as credential_unusable.
+  var MOVED_LANE = 'anthropic-b#claude-opus-5-5';
+  var fleetMoved = false;
+
+  // The fleet's lanes, with the changes a scenario asks for.
+  function useFleet(models) {
+    var template = models.data.rows[0];
+    var rows = FLEET.map(function (spec) { return fleetLane(template, spec); });
+    if (opts.fleetDupLane) { rows.push(JSON.parse(JSON.stringify(rows[0]))); }
+    if (opts.fleetBadTransit) { rows[6].transit.changed = rows[6].transit.checked + 1; }
+    rows.forEach(function (row) {
+      if (fleetMoved && row.lane === MOVED_LANE) { row.state = 'credential_unusable'; }
+    });
+    models.data.rows = rows;
+  }
+
+  // The seven-day per-model read, answering a request for each used
+  // nickname besides what it read.
+  function fleetQuery(text) {
+    var body = JSON.parse(text);
+    if (!body.data || !Array.isArray(body.data.groups) || !body.data.groups.length) { return text; }
+    var seen = body.data.groups[0];
+    FLEET_USED.forEach(function (label) {
+      var g = JSON.parse(JSON.stringify(seen));
+      g.label = label;
+      body.data.groups.push(g);
+    });
+    return JSON.stringify(body);
+  }
+
   d.rewrite(function (url, text) {
+    if (opts.fleet && url.pathname === '/status/query') { return fleetQuery(text); }
     if (url.pathname !== '/status' ||
-        !(opts.attentionDown || opts.recoveredLane || opts.spanLanes || opts.extraCapabilities)) {
+        !(opts.attentionDown || opts.recoveredLane || opts.spanLanes || opts.extraCapabilities ||
+          opts.fleet)) {
       return text;
     }
     var agg = JSON.parse(text);
+    if (opts.fleet) { useFleet(agg.panels.models); }
     if (opts.spanLanes) { addSpanLanes(agg.panels.models); }
     if (opts.extraCapabilities) { addCapabilities(agg.panels.models); }
     var attention = agg.panels.attention;
@@ -104,7 +197,30 @@
     return found ? found.textContent : null;
   }
 
-  // Every lane row and cause line of the view, in document order.
+  // One lane block of an opened model: its provider label, its own panel's
+  // id, its state, and the labels of its pairs and lists.
+  function laneOf(block) {
+    var label = block.querySelector(':scope > .dpanel-label');
+    var panel = block.querySelector(':scope > .dpanel-body > .dpanel');
+    var pairs = {};
+    Array.prototype.forEach.call(panel.querySelectorAll(':scope > .deflist > .def'), function (def) {
+      pairs[def.querySelector('dt').textContent] = d.shownText(def.querySelector('dd'));
+    });
+    return {
+      label: label ? label.textContent : null,
+      id: panel.id,
+      pairs: pairs,
+      names: Array.prototype.map.call(panel.querySelectorAll('.models-link'), function (a) {
+        return a.textContent;
+      }),
+      lists: Array.prototype.map.call(
+        panel.querySelectorAll(':scope > .dpanel-block > .dpanel-label'), function (n) {
+          return n.textContent;
+        })
+    };
+  }
+
+  // Every model row and cause line of the view, in document order.
   function rows() {
     var body = document.getElementById('body-models');
     var out = [];
@@ -119,21 +235,24 @@
       var cells = tr.children;
       var detail = document.getElementById(tr.id + '-detail');
       out.push({
-        kind: 'lane',
+        kind: 'model',
         table: table,
         id: tr.id,
-        names: Array.prototype.map.call(tr.querySelectorAll('.models-link'), function (a) {
+        upstream: textIn(cells[2], '.models-upstream'),
+        names: Array.prototype.map.call(cells[2].querySelectorAll('.models-link'), function (a) {
           return { text: a.textContent, href: a.getAttribute('href') };
         }),
-        provider: cells[3].textContent,
-        state: cells[1].textContent,
-        refuses: d.shownText(cells[6]),
-        refuses_name: d.accessibleName(cells[6]),
-        transit: d.shownText(cells[7]),
-        transit_name: d.accessibleName(cells[7]),
+        lane_count: cells[3].textContent,
+        state: d.shownText(cells[1]),
+        state_lines: Array.prototype.map.call(cells[1].querySelectorAll('.models-state'), function (n) {
+          return d.shownText(n);
+        }),
+        refuses: d.shownText(cells[4]),
+        refuses_name: d.accessibleName(cells[4]),
+        transit: d.shownText(cells[5]),
+        transit_name: d.accessibleName(cells[5]),
         toggle_name: document.getElementById(tr.id + '-toggle').getAttribute('aria-label'),
-        detail_labels: Array.prototype.map.call(detail.querySelectorAll('dt, .dpanel-label'),
-          function (n) { return n.textContent; })
+        lanes: Array.prototype.map.call(detail.querySelectorAll('.models-lane'), laneOf)
       });
     });
     return out;
@@ -167,7 +286,7 @@
   // A nickname link's computed weight and underline at rest, then with
   // keyboard focus.
   function linkLook() {
-    var link = document.querySelector('#models-lanes .models-link');
+    var link = document.querySelector('#models-lanes tr.exp-row .models-link');
     if (!link) { throw new Error('no nickname link in the lane table'); }
     var rest = getComputedStyle(link);
     var out = { weight: rest.fontWeight, decoration: rest.textDecorationLine };
@@ -217,14 +336,24 @@
     });
   }
 
-  function panelBlocks(detail) {
-    return Array.prototype.map.call(detail.querySelectorAll('.dpanel-block'), function (b) {
-      var label = b.querySelector('.dpanel-label');
-      return {
-        label: label ? label.textContent : null,
-        label_box: label ? box(label) : null,
-        body_box: box(b.querySelector('.dpanel-body'))
-      };
+  function blockBoxes(b) {
+    var label = b.querySelector(':scope > .dpanel-label');
+    return {
+      label: label ? label.textContent : null,
+      label_box: label ? box(label) : null,
+      body_box: box(b.querySelector(':scope > .dpanel-body'))
+    };
+  }
+
+  // Each lane block of an opened model, with where its own pairs' keys and
+  // its own lists draw.
+  function panelLanes(detail) {
+    return Array.prototype.map.call(detail.querySelectorAll('.models-lane'), function (lane) {
+      var inner = lane.querySelector(':scope > .dpanel-body > .dpanel');
+      var out = blockBoxes(lane);
+      out.blocks = Array.prototype.map.call(inner.querySelectorAll(':scope > .dpanel-block'), blockBoxes);
+      out.keys = Array.prototype.map.call(inner.querySelectorAll(':scope > .deflist dt'), box);
+      return out;
     });
   }
 
@@ -237,6 +366,7 @@
         var fold = document.getElementById('models-unused');
         if (fold) { fold.open = true; }
         var rows = document.querySelectorAll('#body-models tr.exp-row');
+        if (!rows.length) { throw new Error('no model row drawn'); }
         Array.prototype.forEach.call(rows, function (tr) {
           document.getElementById(tr.id + '-toggle').click();
         });
@@ -253,7 +383,7 @@
           root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
           page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth,
           wrap_client_right: wrap.getBoundingClientRect().left + wrap.clientWidth,
-          headers: { lanes: headerBoxes('models-lanes'), unused: headerBoxes('models-unused-lanes') },
+          headers: { lanes: headerBoxes('models-lanes'), unused: headerBoxes('models-unused-models') },
           panels: Array.prototype.map.call(rows, function (tr) {
             var detail = document.getElementById(tr.id + '-detail');
             var panel = detail.querySelector('.dpanel');
@@ -261,7 +391,7 @@
               id: tr.id,
               table: tr.closest('table').id,
               panel_box: panel ? box(panel) : null,
-              blocks: panelBlocks(detail)
+              lanes: panelLanes(detail)
             };
           })
         };
@@ -319,9 +449,9 @@
   function reach() {
     var wrap = document.getElementById('models-lanes-wrap');
     var ths = document.querySelectorAll('#models-lanes thead th');
-    var refuses = ths[6];
-    var transit = ths[7];
-    var absent = document.querySelectorAll('#models-lanes .models-absent');
+    var refuses = ths[4];
+    var transit = ths[5];
+    var absent = document.querySelectorAll('#models-lanes tr.exp-row .models-absent');
     return {
       inner_width: window.innerWidth,
       wrap: edges(wrap),
@@ -333,7 +463,7 @@
       transit: edges(transit),
       transit_cells: Array.prototype.map.call(
         document.querySelectorAll('#models-lanes tr.exp-row'), function (tr) {
-          return edges(tr.children[7]);
+          return edges(tr.children[5]);
         }),
       faint: faintColor(),
       absent_colors: Array.prototype.map.call(absent, function (n) {
@@ -362,7 +492,8 @@
       .then(linkLook);
   });
 
-  // A lane row expanded, then two changed rounds of its transit count.
+  // A model row expanded, then two changed rounds of one lane's transit
+  // count.
   d.scenario('models-kept', function () {
     var lane = 'anthropic#claude-sonnet-4-5';
     d.rewrite(function (url, text, n) {
@@ -376,9 +507,9 @@
     var node = null;
     return d.waitUntil('the lane table', lanesDrawn).then(function () {
       node = Array.prototype.filter.call(document.querySelectorAll('#models-lanes tr.exp-row'), function (tr) {
-        return tr.children[4].textContent === 'claude-sonnet-4-5' && tr.children[3].textContent === 'anthropic';
+        return textIn(tr, '.models-upstream') === 'claude-sonnet-4-5';
       })[0];
-      if (!node) { throw new Error('no sonnet lane row'); }
+      if (!node) { throw new Error('no sonnet model row'); }
       document.getElementById(node.id + '-toggle').click();
       return d.acrossRounds('/status', 2, function () {
         var live = document.getElementById(node.id);
@@ -388,7 +519,7 @@
           connected: node.isConnected,
           open: !!detail && !detail.hidden,
           detail: detail ? detail.textContent : null,
-          figure: live ? live.children[7].textContent : null
+          figure: live ? live.children[5].textContent : null
         };
       });
     });
@@ -417,7 +548,7 @@
     }
     return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered).then(function () {
       return d.waitUntil('the collapsed lanes', function () {
-        return document.querySelector('#models-unused-lanes tr.exp-row');
+        return document.querySelector('#models-unused-models tr.exp-row');
       });
     }).then(function (row) {
       fold = document.getElementById('models-unused');
@@ -448,11 +579,18 @@
   d.scenario('models-link', function () {
     var href = null;
     var out = {};
+    var link = null;
     return d.waitUntil('the lane table', lanesDrawn).then(function () {
-      var link = Array.prototype.filter.call(document.querySelectorAll('#models-lanes .models-link'), function (a) {
+      link = Array.prototype.filter.call(document.querySelectorAll('#models-lanes .models-link'), function (a) {
         return a.textContent === 'sonnet';
       })[0];
       if (!link) { throw new Error('no sonnet link'); }
+      var detail = link.closest('tr.detail-row');
+      if (detail && detail.hidden) {
+        document.getElementById(detail.id.replace(/-detail$/, '') + '-toggle').click();
+      }
+      return d.waitUntil('the sonnet link shown', function () { return link.getClientRects().length > 0; });
+    }).then(function () {
       href = link.getAttribute('href');
       link.focus();
       out.focused_before = focusedId();
@@ -501,6 +639,89 @@
       return lanesQueryAnswered();
     }).then(function () {
       return { models_hash: location.hash };
+    });
+  });
+  // ---- the fleet: one row per model ------------------------------------
+
+  // Every model row of both tables opened, the fold opened, then the Models
+  // badge and Doctor's model-problem line.
+  d.scenario('models-fleet', function () {
+    var out = null;
+    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
+      .then(function () { return d.sleep(300); })
+      .then(function () {
+        var fold = document.getElementById('models-unused');
+        if (fold) { fold.open = true; }
+        Array.prototype.forEach.call(document.querySelectorAll('#body-models tr.exp-row'), function (tr) {
+          document.getElementById(tr.id + '-toggle').click();
+        });
+        return d.sleep(300);
+      })
+      .then(function () {
+        out = seen();
+        var badge = document.getElementById('badge-models');
+        out.models_badge = badge.hidden ? null : badge.textContent;
+        out.detail_ids = Array.prototype.map.call(
+          document.querySelectorAll('#body-models .detail-row [id]'), function (n) { return n.id; });
+        document.getElementById('tab-doctor').click();
+        return d.waitUntil('the doctor model-problem count', function () {
+          return document.querySelector('#body-doctor .docmodels-count');
+        });
+      })
+      .then(function () {
+        out.doctor_count = document.querySelector('#body-doctor .docmodels-count').textContent;
+        out.doctor_lanes = textIn(document, '#body-doctor .docmodels-lanes');
+        return out;
+      });
+  });
+
+  // The opus row opened, then one of its seats served as
+  // credential_unusable from the next answer on, read across two refreshes.
+  d.scenario('models-fleet-moves', function () {
+    var node = null;
+    function modelIds() {
+      return Array.prototype.map.call(document.querySelectorAll('#models-lanes tr.exp-row'), function (tr) {
+        return tr.id;
+      });
+    }
+    function observe() {
+      var live = document.getElementById(node.id);
+      var detail = document.getElementById(node.id + '-detail');
+      return {
+        same_node: live === node,
+        connected: node.isConnected,
+        open: !!detail && !detail.hidden,
+        index: modelIds().indexOf(node.id),
+        order: modelIds(),
+        state: live ? d.shownText(live.children[1]) : null
+      };
+    }
+    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
+      .then(function () { return d.sleep(300); })
+      .then(function () {
+        node = Array.prototype.filter.call(document.querySelectorAll('#models-lanes tr.exp-row'), function (tr) {
+          return textIn(tr, '.models-upstream') === 'claude-opus-5-5';
+        })[0];
+        if (!node) { throw new Error('no opus model row'); }
+        document.getElementById(node.id + '-toggle').click();
+        var rounds = d.acrossRounds('/status', 2, observe);
+        fleetMoved = true;
+        return rounds;
+      });
+  });
+
+  // The section once it drew its card or its table.
+  d.scenario('models-fault', function () {
+    return d.waitUntil('the section drawn', function () {
+      var body = document.getElementById('body-models');
+      return !body.querySelector('.skeleton') &&
+        (body.querySelector('.unavailable-msg') || document.getElementById('models-lanes'));
+    }).then(function () {
+      var body = document.getElementById('body-models');
+      return {
+        error_cards: body.querySelectorAll('.unavailable-msg').length,
+        tables: body.querySelectorAll('table').length
+      };
     });
   });
 })(window.routectlDriver);

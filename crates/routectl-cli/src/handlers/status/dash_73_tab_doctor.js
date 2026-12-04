@@ -162,12 +162,13 @@
 
   // ---- doctor: model problems ------------------------------------------
 
-  // How many model problems the Models view lists: one per cause line it
-  // draws over its lanes, grouped by the same rule, so the two views read one
-  // number from one models payload. Problem lanes never collapse into the
-  // unused table, so every cause line sits in the main one. One cause can
-  // cover several lanes, and the Models tab badge counts lanes, so the lanes
-  // ride beside the problems in the badge's own count.
+  // How many model problems the Models view lists: one per distinct cause
+  // key over the raw lanes, which is one per cause line Models draws, so the
+  // two views read one number from one models payload. A model with a
+  // problem lane never collapses into the unused table, so every cause line
+  // sits in the main one. One cause can cover several lanes and one model
+  // several causes, and the Models tab badge counts lanes, so the lanes ride
+  // beside the problems in the badge's own count.
   function doctorModelProblemsSection(rec) {
     var rows = rec.data.rows;
     if (!Array.isArray(rows)) { throw new Error('models payload carries no rows'); }

@@ -40,12 +40,15 @@ has not verified the failure that matters most.
   focusable fix, windows named from their length with level, reset, age and
   stale mark, the poll line and its raw token line, the drivers, and a row
   kept across a refresh).
-- **The Models lanes** (`dash_63_view_models.js`):
-  `page_browser_models_tests.rs` (problems first, one cause line per
-  attention item, the seven-day fold and its survival of a failed refresh,
-  a row kept across a refresh, transit wording, the nickname link to
-  scoped Traffic, and the shared detail panel's key column and the two
-  tables' column positions).
+- **The Models rows** (`dash_63_view_models.js`):
+  `page_browser_models_tests.rs` (one row per upstream model with every
+  lane under it, worst state first, every lane not ok named on the closed
+  row, badge and Doctor counting raw lanes, one cause line per attention
+  item, the seven-day fold of whole models and its survival of a failed
+  refresh, a row kept across a refresh and a lane changing state, row and
+  lane key uniqueness, transit wording, the nickname link to scoped
+  Traffic, and the shared detail panel's key column and the two tables'
+  column positions).
 - **The Doctor view** (`dash_73_tab_doctor.js`):
   `page_browser_doctor_tests.rs` (the same attention items as Now under
   their own ids, the "Needs attention" head's count equal to the tab badge
@@ -225,9 +228,10 @@ banner, no retry signal -- silently mislabeled data.
   pushing the page sideways. Open two Traffic rows where only one had errors:
   the other leaves its `errors` pair out and its `cache write` value starts
   at the same x. Hovering the `cache write` key shows `already in input`.
-  On Models the lists sit under their labels (`changed fields`, then
-  `capabilities`) on the same left edge, and the lanes table and the
-  folded no-request table put every column at the same x; on Traffic
+  On Models each lane sits under its entry name and its lists under their
+  labels (`changed fields`, then `capabilities`) on the same left edge, and
+  the models table and the folded no-request table put every column at the
+  same x; on Traffic
   by alias a glob step such as `via alias claude-sonnet*` adds a faint
   `(matches any model name starting with claude-sonnet)` and a plain step
   adds nothing. The Now EST. COST, TIME TO FIRST TOKEN (P50) and CACHE HIT
@@ -260,17 +264,26 @@ banner, no retry signal -- silently mislabeled data.
   zero on a healthy daemon. The Doctor tab shows no capability matrix: what
   each lane has learned is on the Models tab.
 
-## 6. Models tab: one row per lane
+## 6. Models tab: one row per model
 
+- Serve a pool of several seats and a passthrough entry sending one upstream
+  model, plus a model on one entry alone. The Models table shows ONE row per
+  upstream id (the row title), with the lane count beside it; opening the
+  pooled row lists each seat and the passthrough entry as its own block
+  under its entry name, with state, nickname links, account, refusals and
+  changed in transit. The single-entry row keeps its nickname link on the
+  row and its block repeats none of the row's cells.
+- Log one seat out and open another lane's breaker on that model: the closed
+  row reads each of the two as `<entry>: <state>`, worst first, and the
+  Models tab badge and Doctor's lane figure count both lanes. Opened rows
+  stay open across refreshes while the row moves up by severity.
 - Serve a config with two nicknames on ONE upstream of one provider entry and
   a third nickname on a different upstream, against a learned store holding a
   `broken` row for the shared `<provider>#<upstream>` lane and nothing for the
-  other. The Models table shows ONE row for the shared lane, naming both
-  nicknames, and one row for the third. The shared row's Refuses cell carries
-  the capability chip; the other row shows a faint `-`, which a screen reader
-  reads as `none`. Two rows for the shared lane, or a dash on it, means the
-  rows are no longer keyed by the learned lane. The Refuses column is only as
-  wide as its content.
+  other. The shared model's lane names both nicknames and its row's Refuses
+  cell carries the capability chip; the other row shows a faint `-`, which a
+  screen reader reads as `none`. The Refuses column is only as wide as its
+  content.
 - Seed a learned output ceiling (`ceiling:<n>`) on a lane. Hover its chip:
   the tooltip ends in `value ceiling:<n>`; a chip for a capability whose
   verdict writes no value ends in `value -`. The chip reads the capability
@@ -288,8 +301,9 @@ banner, no retry signal -- silently mislabeled data.
   entry with the same last outcome: their rows sit together under ONE cause
   line carrying the needs-attention item's own words (`Circuit open on <n>
   routes, last outcome ...`) and, when the item has one, its fix command,
-  with the lane count beside it. A lane under that line reads `circuit open`
-  with no duration of its own: the line already says how long. While the
+  with the lane count beside it. A model under that line names its lane as
+  `<entry>: circuit open` with no duration of its own: the line already says
+  how long. While the
   attention panel answers unavailable, every row keeps its raw state followed
   by `for <n> min` in the same words the cause line would use, and the cause
   line reads `cause not available - <key>`, never an error card.
@@ -299,10 +313,10 @@ banner, no retry signal -- silently mislabeled data.
   age. Only when a request succeeds does the row read `ok` followed by
   `recovered <n> min ago`; a lane that never had a problem shows no recovered
   text.
-- Lanes none of whose nicknames carried a request in the last seven days fold
-  into one `<n> lanes with no request in the last 7 days` line under the
-  table; opening it lists their rows. A lane with a problem, or one that
-  recovered recently, never folds. Before the seven-day read first answers,
+- Models none of whose lanes' nicknames carried a request in the last seven
+  days fold into one `<n> models with no request in the last 7 days` line
+  under the table; opening it lists their rows. A model with a lane that has
+  a problem, recovered recently, or carried a request never folds. Before the seven-day read first answers,
   nothing folds. Open the fold and expand a row in it, then block
   `/status/query` in devtools for two polls: the fold stays open, the row
   stays expanded, and nothing moves back into the main table.
@@ -313,15 +327,15 @@ banner, no retry signal -- silently mislabeled data.
   the expanded row of a sampled lane lists its changed field paths, and no
   open row repeats the transit count. No wording on the tab says error, loss or rate for transit.
 - With a screen reader's button list open on Models or Traffic, each row's
-  expand button is named `Details for <row>` (on Models `<nickname> on
-  <provider>` as the row shows them, never the `#`-joined lane key; on
-  Traffic the group), never one shared name.
+  expand button is named `Details for <row>` (on Models the upstream id the
+  row shows, never a `#`-joined lane key; on Traffic the group), never one
+  shared name.
 - The Models table sits in a card titled `Model lanes`, with the collapsed
-  lanes line inside it, and State is its first column after the row toggle:
+  models line inside it, and State is its first column after the row toggle:
   at 720 px the State cell shows without scrolling the table.
-- Each nickname in the Model column is a link: regular weight and not
-  underlined at rest, underlined on hover and keyboard focus, with the focus
-  ring on focus. With the range on Today,
+- Each nickname (on a single-lane row, or in each opened lane) is a link:
+  regular weight and not underlined at rest, underlined on hover and
+  keyboard focus, with the focus ring on focus. With the range on Today,
   following it opens Traffic with the address
   `#traffic?range=last7d&scope=<provider entry>&model=<nickname>`; with any
   other range picked first (Week, say) the link keeps that range. The strip

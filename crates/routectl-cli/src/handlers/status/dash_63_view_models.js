@@ -1,26 +1,28 @@
   // ---- view:models -----------------------------------------------------
 
-  // The Models view: one row per model lane from the models panel, in the
-  // panel's order (problems first). Rows the needs-attention list names under
-  // one cause sit under one cause line carrying that item's words; a row
-  // whose problem has cleared shows how long ago, from the list's recovered
-  // item that named it. Once the seven-day per-model read has answered
-  // (live, or kept as stale), lanes none of whose nicknames carried a request
-  // collapse to one line. Every string is set as text.
+  // The Models view: one row per upstream model, its lanes (one per
+  // provider entry that sends it) inside the row's panel. The row rolls its
+  // lanes up: every lane that is not ok, worst first, by entry and state;
+  // how many lanes; changed-in-transit summed. Rows sort worst state first,
+  // then by upstream. Lanes the needs-attention list names under one cause
+  // sit under one cause line carrying that item's words, counted in lanes; a
+  // lane whose problem has cleared shows how long ago, from the list's
+  // recovered item that named it. Once the seven-day per-model read has
+  // answered (live, or kept as stale), a model none of whose lanes' nicknames
+  // carried a request collapses to one line. Every string is set as text.
   //
   // The attention list and the seven-day read are each guarded the way
   // acctPoolCounts guards health: either one missing costs its own facts
   // (the cause words, the collapse), never the rows and their raw state.
+  // The Models badge and Doctor count the raw lanes, never these rows.
 
   function buildModels() {
     return viewSection('models', modelsSection, 'Model lanes');
   }
 
   // State leads so a narrow window still shows it before the table
-  // scrolls. The Model column links each nickname to Traffic narrowed to it
-  // on the lane's own provider entry.
-  var MODELS_COLUMNS = [C('State'), R('Model'), C('Provider'), C('Upstream'), C('Account'),
-    C('Refuses'), C('Changed in transit')];
+  // scrolls.
+  var MODELS_COLUMNS = [C('State'), R('Model'), N('Lanes'), C('Refuses'), C('Changed in transit')];
 
   function modelsSection(rec) {
     var rows = rec.data.rows;
@@ -32,8 +34,8 @@
       wrap.className = 'ovsection';
       wrap.appendChild(sectionHead('Model lanes', modelsHint(startText)));
       wrap.appendChild(emptyCard('No model lane yet',
-        'Each configured model appears here, one row per provider entry and upstream it ' +
-        'dispatches to, with its state and what it has learned to refuse.', ['current state']));
+        'Each configured model appears here, one row per upstream model, with its state ' +
+        'and what it has learned to refuse.', ['current state']));
       return wrap;
     }
     var ctx = {
@@ -42,16 +44,17 @@
       items: modelsAttentionItems(SOURCES.attention),
       used: modelsUsedNicknames(SOURCES[QUERY_MODELS_SOURCE])
     };
-    return modelsCard(rows, ctx);
+    return modelsCard(modelsGroups(rows), ctx);
   }
 
-  // The lanes in one card, as Traffic shows its table: the lanes still in
-  // use in the table, the rest folded into one line under it.
-  function modelsCard(rows, ctx) {
+  // The models in one card, as Traffic shows its table: the models still in
+  // use in the table, the rest folded into one line under it. A model folds
+  // whole or not at all, so no model is in both.
+  function modelsCard(groups, ctx) {
     var kept = [];
     var unused = [];
-    rows.forEach(function (row) {
-      (modelsIsUnused(row, ctx) ? unused : kept).push(row);
+    groups.forEach(function (group) {
+      (modelsGroupIsUnused(group, ctx) ? unused : kept).push(group);
     });
     var body = document.createDocumentFragment();
     body.appendChild(modelsTable(mkTable('models-lanes', 'Model lanes', MODELS_COLUMNS,
@@ -64,14 +67,77 @@
     return 'current state - changed-in-transit counts responses since ' + startText;
   }
 
-  // The fields every row must carry before any of it is drawn.
+  // The fields every row must carry before any of it is drawn. Transit
+  // counts are summed per model, so a count that is not a whole number, or
+  // a changed count past its checked one, fails the section rather than
+  // draw a smaller figure.
   function modelsCheckRow(row) {
     if (!isPlainObject(row) || typeof row.lane !== 'string' || typeof row.provider !== 'string' ||
+        typeof row.upstream !== 'string' || row.upstream === '' ||
         !Array.isArray(row.nicknames) || typeof row.state !== 'string' ||
         !Array.isArray(row.refusals) || !Array.isArray(row.capabilities) ||
-        !isPlainObject(row.transit) || !Array.isArray(row.transit.top_paths)) {
+        !isPlainObject(row.transit) || !Array.isArray(row.transit.top_paths) ||
+        !modelsIsCount(row.transit.checked) || !modelsIsCount(row.transit.changed) ||
+        row.transit.changed > row.transit.checked) {
       throw new Error('models payload carries a malformed row');
     }
+  }
+
+  function modelsIsCount(n) {
+    return Number.isSafeInteger(n) && n >= 0;
+  }
+
+  // How bad a lane state is, as admission ranks refusals (routectl-core's
+  // EligibilityReason priority, with breaker_retrying just under
+  // breaker_open). A token this build does not know ranks worst, so a new
+  // failure never reads as ok.
+  var MODELS_STATE_RANK = {
+    ok: 0,
+    rate_limited: 1,
+    breaker_retrying: 2,
+    breaker_open: 3,
+    account_parked: 4,
+    credential_unusable: 5
+  };
+  var MODELS_UNKNOWN_RANK = 6;
+
+  function modelsStateRank(state) {
+    return Object.prototype.hasOwnProperty.call(MODELS_STATE_RANK, state) ?
+      MODELS_STATE_RANK[state] : MODELS_UNKNOWN_RANK;
+  }
+
+  function modelsByLane(a, b) {
+    return a.lane < b.lane ? -1 : (a.lane > b.lane ? 1 : 0);
+  }
+
+  // Worst state first, then by lane.
+  function modelsByRank(a, b) {
+    return (modelsStateRank(b.state) - modelsStateRank(a.state)) || modelsByLane(a, b);
+  }
+
+  // The lanes grouped by their exact upstream model id: [{ key, lanes, rank }],
+  // lanes by lane, models worst state first and then by upstream.
+  function modelsGroups(rows) {
+    var groups = [];
+    var byKey = Object.create(null);
+    rows.forEach(function (row) {
+      if (!byKey[row.upstream]) {
+        byKey[row.upstream] = { key: row.upstream, lanes: [], rank: 0 };
+        groups.push(byKey[row.upstream]);
+      }
+      var group = byKey[row.upstream];
+      group.lanes.push(row);
+      group.rank = Math.max(group.rank, modelsStateRank(row.state));
+    });
+    groups.forEach(function (group) { group.lanes.sort(modelsByLane); });
+    return groups.sort(function (a, b) {
+      return (b.rank - a.rank) || (a.key < b.key ? -1 : (a.key > b.key ? 1 : 0));
+    });
+  }
+
+  // The lanes that are not ok, worst first.
+  function modelsNotOk(group) {
+    return group.lanes.filter(function (row) { return row.state !== 'ok'; }).sort(modelsByRank);
   }
 
   function modelsIsProblem(row) {
@@ -95,7 +161,7 @@
 
   // The nicknames the seven-day per-model read saw a request for, or null
   // while that read holds no answer. The answer a failed refresh kept still
-  // decides the fold: dropping it would unfold every collapsed lane, replace
+  // decides the fold: dropping it would unfold every collapsed model, replace
   // their rows and lose what the operator had open.
   function modelsUsedNicknames(rec) {
     var view = queryViewOf(rec.name);
@@ -108,13 +174,17 @@
     return used;
   }
 
-  // A lane collapses when the seven-day read holds an answer and none of its
-  // nicknames carried a request in it. A pooled nickname's seat lanes share
-  // the nickname, so they collapse or stay together. A problem, or a problem
-  // that cleared recently, always stays a row of its own.
+  // A lane would collapse when the seven-day read holds an answer and none
+  // of its nicknames carried a request in it. A problem, or a problem that
+  // cleared recently, always stays.
   function modelsIsUnused(row, ctx) {
     if (!ctx.used || modelsIsProblem(row) || modelsRecovered(row, ctx.items)) { return false; }
     return !row.nicknames.some(function (n) { return !!ctx.used[n]; });
+  }
+
+  // A model collapses only when every one of its lanes would.
+  function modelsGroupIsUnused(group, ctx) {
+    return group.lanes.every(function (row) { return modelsIsUnused(row, ctx); });
   }
 
   // The runtime state keys a lane's targets can carry: a nickname, or a
@@ -163,8 +233,8 @@
     return null;
   }
 
-  // Rows in server order, each cause's rows gathered under its first row's
-  // position: [{ key, rows }] with key null for a row no item names.
+  // Lanes in the order given, each cause's lanes gathered under its first
+  // lane's position: [{ key, rows }] with key null for a lane no item names.
   function modelsCauseGroups(rows) {
     var groups = [];
     var byKey = Object.create(null);
@@ -180,23 +250,62 @@
     return groups;
   }
 
-  // Fill `tbl` with `rows` and wrap it in its scroller. Two rows on one lane
-  // would share a row id, so that throws and the section draws its card.
-  // Both lane tables carry one class, so their columns sit at one set of
-  // positions.
-  function modelsTable(tbl, rows, ctx) {
-    checkRowKeys(tbl.id, rows.map(function (row) { return { row: row, key: row.lane }; }));
+  // The distinct cause keys of a model's lanes, its worst lane's first.
+  function modelsGroupCauseKeys(group) {
+    var keys = [];
+    group.lanes.slice().sort(modelsByRank).forEach(function (row) {
+      if (typeof row.cause_key === 'string' && keys.indexOf(row.cause_key) < 0) {
+        keys.push(row.cause_key);
+      }
+    });
+    return keys;
+  }
+
+  // The models in their order, each gathered under the cause of its worst
+  // named lane: [{ keys, groups }]. A model opens a block at its place
+  // unless that cause already has a line, and a block draws a line for each
+  // cause its models name that no earlier block drew. So each cause draws
+  // one line, before the first model it affects, and a model whose lanes
+  // carry two causes sits under the first.
+  function modelsCauseLayout(groups) {
+    var blocks = [];
+    var blockOf = Object.create(null);
+    groups.forEach(function (group) {
+      var keys = modelsGroupCauseKeys(group);
+      var block = keys.length ? blockOf[keys[0]] : undefined;
+      if (!block) {
+        block = { keys: [], groups: [] };
+        blocks.push(block);
+      }
+      block.groups.push(group);
+      keys.forEach(function (key) {
+        if (!blockOf[key]) { blockOf[key] = block; block.keys.push(key); }
+      });
+    });
+    return blocks;
+  }
+
+  // Fill `tbl` with one row per model and wrap it in its scroller. Two rows
+  // on one model would share a row id, so that throws and the section draws
+  // its card. Both tables carry one class, so their columns sit at one set
+  // of positions.
+  function modelsTable(tbl, groups, ctx) {
+    checkRowKeys(tbl.id, groups.map(function (group) { return { row: group, key: group.key }; }));
     tbl.t.classList.add('models-table');
-    modelsCauseGroups(rows).forEach(function (group) {
-      if (group.key !== null) { tbl.tb.appendChild(modelsCauseLine(group, ctx)); }
-      group.rows.forEach(function (row) { modelsRow(tbl, row, ctx); });
+    var lanes = [];
+    groups.forEach(function (group) { lanes = lanes.concat(group.lanes); });
+    var causes = Object.create(null);
+    modelsCauseGroups(lanes).forEach(function (c) { if (c.key !== null) { causes[c.key] = c; } });
+    modelsCauseLayout(groups).forEach(function (block) {
+      block.keys.forEach(function (key) { tbl.tb.appendChild(modelsCauseLine(causes[key], ctx)); });
+      block.groups.forEach(function (group) { modelsRow(tbl, group, ctx); });
     });
     return tableScroll(tbl);
   }
 
-  // One line over the rows a cause names: the attention item's own words and
-  // the command that fixes it, or the bare key while the list is not
-  // available.
+  // One line over the models a cause names: the attention item's own words
+  // and the command that fixes it, or the bare key while the list is not
+  // available, beside how many lanes it names.
   function modelsCauseLine(group, ctx) {
     var tr = document.createElement('tr');
     tr.id = 'models-cause-' + idKey(group.key);
@@ -221,21 +330,124 @@
     return tr;
   }
 
-  function modelsRow(tbl, row, ctx) {
-    xrow(tbl, row.lane, [
-      modelsStateCell(row, ctx),
-      modelsNicknameLinks(row),
-      row.provider,
-      row.upstream,
-      modelsAccountText(row),
-      modelsRefusals(row),
-      modelsTransitCell(row)
-    ], modelsDetail(row), null, modelsRowName(row));
+  function modelsRow(tbl, group, ctx) {
+    var rid = rowDomId(tbl.id, group.key);
+    xrow(tbl, group.key, [
+      modelsGroupState(group, ctx),
+      modelsTitle(group),
+      group.lanes.length,
+      modelsRefusals(modelsGroupRefusals(group)),
+      modelsTransitCell(modelsTransitSum(group))
+    ], modelsDetail(group, ctx, rid));
   }
 
-  // The row as its cells read it: the nicknames, then the provider entry.
-  function modelsRowName(row) {
-    return row.nicknames.map(String).join(', ') + ' on ' + row.provider;
+  // The upstream id, as data. A model on one lane keeps its nickname links
+  // on the row; a model on several has them on each lane inside.
+  function modelsTitle(group) {
+    var wrap = document.createElement('span');
+    wrap.className = 'models-title';
+    wrap.appendChild(attentionText('span', 'models-upstream', group.key));
+    if (group.lanes.length === 1) { wrap.appendChild(modelsNicknameLinks(group.lanes[0])); }
+    return wrap;
+  }
+
+  // `ok` (with how long ago a lane's problem cleared), or every lane that is
+  // not ok, worst first, as its entry and state.
+  function modelsGroupState(group, ctx) {
+    var notOk = modelsNotOk(group);
+    if (!notOk.length) { return modelsOkState(group.lanes, ctx); }
+    var wrap = document.createElement('span');
+    wrap.className = 'models-lanes-state';
+    notOk.forEach(function (row) {
+      var line = document.createElement('span');
+      line.className = 'models-state';
+      line.appendChild(attentionText('span', 'models-lane-name', row.provider + ':'));
+      line.appendChild(tokLabeled('elig', 'elig', row.state));
+      var since = modelsSinceText(row, ctx);
+      if (since) { line.appendChild(attentionText('span', 'models-since', since)); }
+      wrap.appendChild(line);
+    });
+    return wrap;
+  }
+
+  // `ok`, and how long ago the latest cleared problem among `lanes` cleared.
+  function modelsOkState(lanes, ctx) {
+    var wrap = document.createElement('span');
+    wrap.className = 'models-state';
+    wrap.appendChild(attentionText('span', 'models-ok', 'ok'));
+    var latest = null;
+    lanes.forEach(function (row) {
+      var item = modelsIsProblem(row) ? null : modelsRecovered(row, ctx.items);
+      if (item && (!latest || num0(item.recovered_at_ms) > num0(latest.recovered_at_ms))) { latest = item; }
+    });
+    if (latest) {
+      wrap.appendChild(attentionText('span', 'models-recovered',
+        recoveredText(latest.recovered_at_ms, ctx.nowMs)));
+    }
+    return wrap;
+  }
+
+  // The model's refusals, each capability and verdict once whichever lanes
+  // learned it.
+  function modelsGroupRefusals(group) {
+    var seen = Object.create(null);
+    var out = [];
+    group.lanes.forEach(function (row) {
+      row.refusals.forEach(function (refusal) {
+        var key = JSON.stringify([String(refusal.capability), String(refusal.verdict)]);
+        if (!seen[key]) { seen[key] = true; out.push(refusal); }
+      });
+    });
+    return out;
+  }
+
+  // The model's transit counts, summed over its lanes.
+  function modelsTransitSum(group) {
+    var sum = { checked: 0, changed: 0 };
+    group.lanes.forEach(function (row) {
+      sum.checked += row.transit.checked;
+      sum.changed += row.transit.changed;
+    });
+    if (!Number.isSafeInteger(sum.checked)) { throw new Error('models transit counts overflow'); }
+    return sum;
+  }
+
+  // One block per lane, under its provider entry, so every opened model
+  // draws its lanes the same way. Two lanes on one key would share an id,
+  // so that throws and the section draws its card.
+  function modelsDetail(group, ctx, rid) {
+    checkRowKeys(rid, group.lanes.map(function (row) { return { row: row, key: row.lane }; }));
+    var isOnly = group.lanes.length === 1;
+    return {
+      pairs: [],
+      blocks: group.lanes.map(function (row) {
+        var panel = detailPanel(modelsLaneDetail(row, ctx, isOnly));
+        panel.id = rid + '-lane-' + idKey(row.lane);
+        return { label: row.provider, node: panel, cls: 'models-lane' };
+      })
+    };
+  }
+
+  // One lane's pairs and lists. A model's only lane leaves out what its row
+  // already shows (state, nicknames, refusals, transit).
+  function modelsLaneDetail(row, ctx, isOnly) {
+    var pairs = isOnly ? [] : [
+      ['state', modelsStateCell(row, ctx)],
+      ['model', modelsNicknameLinks(row)]
+    ];
+    pairs.push(['account', modelsAccountText(row)]);
+    if (!isOnly) {
+      pairs.push(['refuses', modelsRefusals(row.refusals)]);
+      pairs.push(['changed in transit', modelsTransitCell(row.transit)]);
+    }
+    return {
+      pairs: pairs,
+      blocks: [
+        row.transit.top_paths.length ?
+          { label: 'changed fields', node: modelsPaths(row.transit.top_paths) } : null,
+        { label: 'capabilities', node: modelsCapabilities(row.capabilities) }
+      ]
+    };
   }
 
   // One link per nickname, each to Traffic narrowed to that nickname on this
@@ -279,20 +491,12 @@
   // carries the attention item's words leaves the duration to that line,
   // which already says it.
   function modelsStateCell(row, ctx) {
+    if (row.state === 'ok') { return modelsOkState([row], ctx); }
     var wrap = document.createElement('span');
     wrap.className = 'models-state';
-    if (row.state === 'ok') {
-      wrap.appendChild(attentionText('span', 'models-ok', 'ok'));
-    } else {
-      wrap.appendChild(tokLabeled('elig', 'elig', row.state));
-      var since = modelsSinceText(row, ctx);
-      if (since) { wrap.appendChild(attentionText('span', 'models-since', since)); }
-    }
-    var recovered = modelsIsProblem(row) ? null : modelsRecovered(row, ctx.items);
-    if (recovered) {
-      wrap.appendChild(attentionText('span', 'models-recovered',
-        recoveredText(recovered.recovered_at_ms, ctx.nowMs)));
-    }
+    wrap.appendChild(tokLabeled('elig', 'elig', row.state));
+    var since = modelsSinceText(row, ctx);
+    if (since) { wrap.appendChild(attentionText('span', 'models-since', since)); }
     return wrap;
   }
 
@@ -307,10 +511,10 @@
     return 'for ' + spanText(Math.max(0, ctx.nowMs - at));
   }
 
-  function modelsRefusals(row) {
+  function modelsRefusals(refusals) {
     var wrap = document.createElement('span');
     wrap.className = 'hchips';
-    row.refusals.forEach(function (refusal) { wrap.appendChild(modelsRefusalChip(refusal)); });
+    refusals.forEach(function (refusal) { wrap.appendChild(modelsRefusalChip(refusal)); });
     if (!wrap.childNodes.length) { wrap.appendChild(modelsAbsent('none')); }
     return wrap;
   }
@@ -373,13 +577,12 @@
   // Exact counts beside the number of responses checked. A lane nothing was
   // checked on reads "unmeasured" (drawn as a faint dash), never zero.
   function modelsTransitText(transit) {
-    var checked = num0(transit.checked);
-    if (checked <= 0) { return 'unmeasured'; }
-    return String(num0(transit.changed)) + ' of ' + String(checked) + ' responses changed';
+    if (transit.checked <= 0) { return 'unmeasured'; }
+    return String(transit.changed) + ' of ' + String(transit.checked) + ' responses changed';
   }
 
-  function modelsTransitCell(row) {
-    var text = modelsTransitText(row.transit);
+  function modelsTransitCell(transit) {
+    var text = modelsTransitText(transit);
     if (text === 'unmeasured') {
       var absent = modelsAbsent(text);
       absent.classList.add('models-transit');
@@ -389,20 +592,6 @@
     span.className = 'models-transit';
     span.textContent = text;
     return span;
-  }
-
-  // The lane's row and the card hint already say which lane it is and how
-  // many responses changed, so the panel holds only the lists: the fields
-  // that changed, when any did, then the capabilities.
-  function modelsDetail(row) {
-    return {
-      pairs: [],
-      blocks: [
-        row.transit.top_paths.length ?
-          { label: 'changed fields', node: modelsPaths(row.transit.top_paths) } : null,
-        { label: 'capabilities', node: modelsCapabilities(row.capabilities) }
-      ]
-    };
   }
 
   function modelsPaths(paths) {
@@ -440,14 +629,14 @@
     return wrap;
   }
 
-  // The lanes with no request in the last seven days, as one line that
+  // The models with no request in the last seven days, as one line that
   // opens onto their rows.
-  function modelsUnusedLine(rows, ctx) {
-    var summary = rows.length + phrase(rows.length, ' lane', ' lanes') +
+  function modelsUnusedLine(groups, ctx) {
+    var summary = groups.length + phrase(groups.length, ' model', ' models') +
       ' with no request in the last 7 days';
     var det = buildExpander('models-unused', summary,
-      modelsTable(mkTable('models-unused-lanes', 'Model lanes with no request in the last 7 days',
-        MODELS_COLUMNS, { expandable: true }), rows, ctx));
+      modelsTable(mkTable('models-unused-models', 'Models with no request in the last 7 days',
+        MODELS_COLUMNS, { expandable: true }), groups, ctx));
     det.className = 'models-unused';
     return det;
   }

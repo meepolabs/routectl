@@ -90,10 +90,11 @@
   font-family: var(--font-ui);
   font-size: var(--fs-xs);
 }
-/* ---- models: one row per model lane ----
+/* ---- models: one row per model, its lanes inside ----
 
-   Every lane is a row of one reading. A cause line spans the rows it names,
-   on the hairline above them, so one failure reads once. A refusal or a
+   Every model is a row of one reading; its lanes are blocks in its panel. A
+   cause line spans the rows it names, on the hairline above them, so one
+   failure reads once. A refusal or a
    capability is a chip; an unsupported one carries a dashed edge besides its
    word, never a state color alone. */
 .models-cause-row > th {
@@ -144,24 +145,39 @@
 }
 .models-since,
 .models-recovered { font-size: var(--fs-xs); color: var(--faint); }
+/* A model with several lanes not ok lists one per line. */
+.models-lanes-state {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.models-lane-name { color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.models-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--sp-2);
+}
+.models-upstream { font-family: var(--font-mono); overflow-wrap: anywhere; }
+/* A lane's own panel sits in its block's value column, a hairline above. */
+.models-lane .dpanel { border-top: 1px solid var(--border); padding-top: var(--sp-2); }
 .models-transit { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .models-absent { position: relative; }
-/* The two lane tables (lanes with traffic, lanes with no request) share
+/* The two model tables (models with traffic, models with no request) share
    their column widths, so a column sits at one x in both whatever each
    holds; a cell wraps inside its column rather than widening it. Below the
-   minimum width the table scrolls inside its card. The leading toggle
-   column takes the rest. */
+   minimum width the table scrolls inside its card. Changed in transit
+   takes the rest. */
 .models-table {
   table-layout: fixed;
-  min-width: 50rem;
+  min-width: 40rem;
 }
 .models-table thead th:nth-child(1) { width: 2.75rem; }
-.models-table thead th:nth-child(2) { width: 11%; }
-.models-table thead th:nth-child(3) { width: 15%; }
-.models-table thead th:nth-child(4) { width: 14%; }
-.models-table thead th:nth-child(5) { width: 14%; }
-.models-table thead th:nth-child(6) { width: 12%; }
-.models-table thead th:nth-child(7) { width: 11%; }
+.models-table thead th:nth-child(2) { width: 26%; }
+.models-table thead th:nth-child(3) { width: 24%; }
+.models-table thead th:nth-child(4) { width: 4.5rem; }
+.models-table thead th:nth-child(5) { width: 18%; }
 .models-table thead th { white-space: normal; }
 .models-table tbody th,
 .models-table tbody td {
