@@ -198,6 +198,11 @@ fn page_browser_a_late_aggregate_after_a_query_403_keeps_the_page_terminal() {
             .is_some_and(|c| c.contains("banner--terminal")),
         "the 403 put up the terminal banner: {at_terminal:#}"
     );
+    assert_eq!(
+        at_terminal["banner_text"],
+        "Polling stopped: open this page on the daemon's bound address."
+    );
+    assert_eq!(at_terminal["verdict"], "Polling stopped");
 
     let late = &result["late_aggregate"];
     assert_eq!(late["status"], 200, "the late aggregate was a good answer");

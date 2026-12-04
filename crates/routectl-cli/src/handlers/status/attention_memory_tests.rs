@@ -791,3 +791,47 @@ fn a_route_listed_alone_then_folded_is_never_stamped_recovered() {
     assert_eq!(item.state, ItemState::Active);
     assert_eq!(item.since_ms, Some(START - MIN));
 }
+
+/// A circuit item last seen retrying, then cleared, is recovered with the
+/// cause it was listed with minus the retrying words: a cleared circuit no
+/// longer retries. A route alone and a provider fold take different builder
+/// paths, so each is a row.
+#[test]
+fn a_recovered_circuit_item_no_longer_says_it_retries() {
+    let rows: [(&str, &[&str], &str, &str); 2] = [
+        (
+            "route alone",
+            &["pt-a"],
+            "route_circuit_open:pt-a",
+            "Circuit open, for 1 min",
+        ),
+        (
+            "provider fold",
+            &["pt-a", "pt-b"],
+            "provider_failing:relay/http_5xx",
+            "Circuit open on 2 routes, last outcome server error (5xx), for 1 min",
+        ),
+    ];
+    for (name, keys, key, recovered_cause) in rows {
+        let memory = AttentionMemory::new();
+        let mut retrying = with_relay_routes(START, keys);
+        for route in &mut retrying.routes {
+            route.retrying = true;
+        }
+        let listed = read(&memory, retrying);
+        let cleared_at = START + READ_EVERY;
+
+        let after = read(&memory, at(cleared_at));
+
+        assert!(
+            expect_item(&listed, key)
+                .cause
+                .ends_with(", retrying on the next request"),
+            "{name}: premise: {listed:#?}"
+        );
+        let item = expect_item(&after, key);
+        assert_eq!(item.state, ItemState::Recovered, "{name}");
+        assert_eq!(item.recovered_at_ms, Some(cleared_at), "{name}");
+        assert_eq!(item.cause, recovered_cause, "{name}");
+    }
+}

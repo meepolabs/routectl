@@ -449,12 +449,18 @@ pub struct AttentionItem {
 }
 
 impl AttentionItem {
-    /// The same item, marked cleared at `at_ms`.
+    /// The same item, marked cleared at `at_ms`. A cleared circuit no
+    /// longer retries, so its cause drops the retrying words.
     #[must_use]
     pub fn into_recovered(self, at_ms: i64) -> Self {
+        let cause = match self.cause.strip_suffix(RETRYING_SUFFIX) {
+            Some(settled) => settled.to_string(),
+            None => self.cause,
+        };
         Self {
             state: ItemState::Recovered,
             recovered_at_ms: Some(at_ms),
+            cause,
             ..self
         }
     }
@@ -876,8 +882,9 @@ const fn credential_kind(state: &CredentialState) -> Option<AttentionKind> {
     }
 }
 
-/// The wording added to a circuit's cause once its window has lapsed.
-const RETRYING_WORDS: &str = "retrying on the next request";
+/// The wording added to a circuit's cause once its window has lapsed, and
+/// only while its item is active.
+const RETRYING_SUFFIX: &str = ", retrying on the next request";
 
 /// "Circuit open", with the age since `open_since_ms` when known, and the
 /// retrying words when the window has lapsed.
@@ -887,8 +894,7 @@ fn circuit_cause(prefix: &str, open_since_ms: Option<i64>, retrying: bool, now: 
         |since| format!("{prefix}, for {}", span(now - since)),
     );
     if retrying {
-        cause.push_str(", ");
-        cause.push_str(RETRYING_WORDS);
+        cause.push_str(RETRYING_SUFFIX);
     }
     cause
 }

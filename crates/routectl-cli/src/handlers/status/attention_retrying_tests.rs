@@ -21,6 +21,7 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use super::super::{DaemonMeta, StatusState, status_router};
+use crate::commands::doctor::daemon_attention::{DaemonAttention, parse, render};
 use crate::server::AppState;
 
 const COOLDOWN: Duration = Duration::from_millis(100);
@@ -276,4 +277,49 @@ async fn a_failed_probe_keeps_one_item_dated_from_the_first_opening() {
     assert_eq!(item["state"], "active", "{item:#}");
     assert_eq!(item["since_ms"], first_since, "{item:#}");
     assert_eq!(reopened["data"]["counts"]["recovered"], 0, "{reopened:#}");
+}
+
+/// Once a request succeeds, the recovered item and the line `routectl
+/// doctor` prints for it say what the circuit was, never that it retries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovered_item_and_its_doctor_line_never_say_retrying() {
+    // Arrange
+    let rig = Rig::new();
+    rig.tripped().await;
+    tokio::time::sleep(PAST_COOLDOWN).await;
+    let lapsed = rig.read().await;
+    rig.answers.store(true, Ordering::SeqCst);
+    assert!(rig.dispatch().await, "premise: the probe succeeds");
+
+    // Act
+    let closed = rig.read().await;
+    let body = serde_json::to_vec(&closed).expect("serializes");
+    let parsed = parse(&body).expect("the served list reads");
+    let lines = render(&DaemonAttention {
+        address: "http://127.0.0.1:1/status/attention".to_string(),
+        schema_version: parsed.schema_version,
+        as_of: parsed.as_of,
+        data: parsed.data,
+        list: parsed.list,
+    });
+
+    // Assert
+    let was = route_item(&lapsed).expect("premise: listed")["cause"].clone();
+    assert!(
+        was.as_str()
+            .expect("cause")
+            .ends_with(", retrying on the next request"),
+        "premise: {lapsed:#}"
+    );
+    let item = route_item(&closed).unwrap_or_else(|| panic!("listed: {closed:#}"));
+    assert_eq!(item["state"], "recovered", "{item:#}");
+    assert_eq!(item["cause"], "Circuit open, for under 1 min", "{item:#}");
+    let line = lines
+        .iter()
+        .find(|line| line.contains("route_circuit_open (recovered): m:"))
+        .unwrap_or_else(|| panic!("no recovered route line: {lines:#?}"));
+    assert_eq!(
+        line,
+        "  degraded route_circuit_open (recovered): m: Circuit open, for under 1 min"
+    );
 }

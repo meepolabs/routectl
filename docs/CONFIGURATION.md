@@ -6035,7 +6035,8 @@ lane that gets no further traffic stays listed until a request succeeds or
 the daemon restarts. The one exception: with the breaker turned off
 (`circuit_failures = 0`), a circuit left open by an earlier trip or an
 upstream reset closes when its retry fails, and its item is then
-`recovered`.
+`recovered`. A recovered breaker item keeps the cause it was last listed
+with, age included, without the retrying words.
 
 A condition that clears stays listed as `recovered` for 60 minutes after the
 first read that saw it gone, and is listed `active` again if it returns. An
