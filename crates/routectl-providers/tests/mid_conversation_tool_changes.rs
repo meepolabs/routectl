@@ -16,60 +16,22 @@
 //!   with its text and drops the block, counted once; the Responses and
 //!   Gemini egresses deliver the text without the block.
 
-#![cfg(feature = "bedrock")]
+#![cfg(any(
+    feature = "bedrock",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
 
 use routectl_core::{
     ChatRequest, Message, MessageContent, Provider, Role, content_part::ContentPart,
     system_content::SystemContent,
-};
-use routectl_providers::anthropic_api::{
-    AnthropicApiConfig, AnthropicApiProvider, AuthKind, CloakConfig,
-};
-use routectl_providers::bedrock::{
-    BedrockApiShape, BedrockConfig, BedrockCreds, BedrockProvider, auth::ResolvedCreds,
 };
 use serde_json::{Value, json};
 
 const TOP_LEVEL_SYSTEM: &str = "you are a coding assistant";
 const TOOL_CHANGE_TEXT: &str = "the lookup_weather tool is now available";
 const ADDED_TOOL_NAME: &str = "lookup_weather";
-
-fn anthropic_api_provider() -> AnthropicApiProvider {
-    AnthropicApiProvider::new(AnthropicApiConfig {
-        id: "tool-change-anthropic".into(),
-        auth: std::sync::Arc::new(routectl_core::StaticToken::new("test-key")),
-        base_url: "https://api.anthropic.com".into(),
-        anthropic_version: "2023-06-01".into(),
-        auth_kind: AuthKind::ApiKey,
-        header_extras: Vec::new(),
-        user_agent: None,
-        forward_client_headers: Vec::new(),
-        context_management: false,
-        session_id: None,
-        cloak: CloakConfig::default(),
-        use_forwarded_bearer: false,
-        client_identity: false,
-        mantle: None,
-    })
-}
-
-fn bedrock_invoke_provider() -> BedrockProvider {
-    let cfg = BedrockConfig {
-        id: "tool-change-invoke".into(),
-        region: "us-east-1".into(),
-        model_id: "anthropic.claude-3-opus-20240229-v1:0".into(),
-        api_shape: BedrockApiShape::Invoke,
-        creds: BedrockCreds::BearerKey {
-            key: "test-key".into(),
-        },
-        user_agent: None,
-        header_extras: Vec::new(),
-    };
-    let resolved = ResolvedCreds::Bearer {
-        key: "test-key".into(),
-    };
-    BedrockProvider::new(cfg, resolved).expect("canonical region")
-}
 
 fn message(role: Role, content: MessageContent) -> Message {
     Message {
@@ -118,6 +80,7 @@ fn request_with_tool_change_turn() -> ChatRequest {
     }
 }
 
+#[cfg(any(feature = "bedrock", feature = "openai-compat"))]
 fn wire_roles(body: &Value) -> Vec<&str> {
     body["messages"]
         .as_array()
@@ -127,82 +90,130 @@ fn wire_roles(body: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// anthropic-api carries the tool change: the system turn stays at its
-/// original position with the `tool_addition` block and the text, in order
-/// and verbatim. Also the positive control for the Invoke loss below: the
-/// same request does put both on a wire body.
-#[test]
-fn anthropic_api_carries_the_tool_change_turn_in_place() {
-    // Arrange
-    let req = request_with_tool_change_turn();
+#[cfg(feature = "bedrock")]
+mod anthropic_shape_lanes {
+    use super::*;
+    use routectl_providers::anthropic_api::{
+        AnthropicApiConfig, AnthropicApiProvider, AuthKind, CloakConfig,
+    };
+    use routectl_providers::bedrock::{
+        BedrockApiShape, BedrockConfig, BedrockCreds, BedrockProvider, auth::ResolvedCreds,
+    };
 
-    // Act
-    let body = anthropic_api_provider()
-        .normalize_request(&req)
-        .expect("anthropic-api normalize");
+    fn anthropic_api_provider() -> AnthropicApiProvider {
+        AnthropicApiProvider::new(AnthropicApiConfig {
+            id: "tool-change-anthropic".into(),
+            auth: std::sync::Arc::new(routectl_core::StaticToken::new("test-key")),
+            base_url: "https://api.anthropic.com".into(),
+            anthropic_version: "2023-06-01".into(),
+            auth_kind: AuthKind::ApiKey,
+            header_extras: Vec::new(),
+            user_agent: None,
+            forward_client_headers: Vec::new(),
+            context_management: false,
+            session_id: None,
+            cloak: CloakConfig::default(),
+            use_forwarded_bearer: false,
+            client_identity: false,
+            mantle: None,
+        })
+    }
 
-    // Assert
-    assert_eq!(body["system"], TOP_LEVEL_SYSTEM);
-    assert_eq!(
-        wire_roles(&body),
-        ["user", "system", "assistant", "user"],
-        "got: {body}"
-    );
-    assert_eq!(
-        body["messages"][1]["content"],
-        json!([
-            {"type": "tool_addition", "tools": [{"name": ADDED_TOOL_NAME}]},
-            {"type": "text", "text": TOOL_CHANGE_TEXT},
-        ])
-    );
-}
+    fn bedrock_invoke_provider() -> BedrockProvider {
+        let cfg = BedrockConfig {
+            id: "tool-change-invoke".into(),
+            region: "us-east-1".into(),
+            model_id: "anthropic.claude-3-opus-20240229-v1:0".into(),
+            api_shape: BedrockApiShape::Invoke,
+            creds: BedrockCreds::BearerKey {
+                key: "test-key".into(),
+            },
+            user_agent: None,
+            header_extras: Vec::new(),
+        };
+        let resolved = ResolvedCreds::Bearer {
+            key: "test-key".into(),
+        };
+        BedrockProvider::new(cfg, resolved).expect("canonical region")
+    }
 
-/// The `(bedrock-invoke, system_part_unrepresentable)` drop counter. No other
-/// test in this binary reaches the key.
-fn invoke_system_part_drops() -> u64 {
-    routectl_providers::translation_drop_metrics::translation_drop_snapshot()
-        .into_iter()
-        .find(|e| e.lane == "bedrock-invoke" && e.drop_class == "system_part_unrepresentable")
-        .map_or(0, |e| e.drop_count)
-}
+    /// anthropic-api carries the tool change: the system turn stays at its
+    /// original position with the `tool_addition` block and the text, in order
+    /// and verbatim. Also the positive control for the Invoke loss below: the
+    /// same request does put both on a wire body.
+    #[test]
+    fn anthropic_api_carries_the_tool_change_turn_in_place() {
+        // Arrange
+        let req = request_with_tool_change_turn();
 
-/// Counted LOSS on Bedrock Invoke: the tool-change turn's text is appended to
-/// the top-level system, the `tool_addition` block has no home there and is
-/// dropped, and the drop is counted once. The rest of the history keeps its
-/// order, with no in-band system turn.
-#[test]
-#[serial_test::serial(translation_drop_globals)]
-fn the_tool_change_turn_is_a_loss_on_bedrock_invoke() {
-    // Arrange
-    let req = request_with_tool_change_turn();
+        // Act
+        let body = anthropic_api_provider()
+            .normalize_request(&req)
+            .expect("anthropic-api normalize");
 
-    // Act
-    let before = invoke_system_part_drops();
-    let body = bedrock_invoke_provider()
-        .normalize_request(&req)
-        .expect("bedrock invoke normalize");
-    let after = invoke_system_part_drops();
-
-    // Assert
-    assert_eq!(
-        body["system"],
-        json!([
-            {"type": "text", "text": TOP_LEVEL_SYSTEM},
-            {"type": "text", "text": TOOL_CHANGE_TEXT},
-        ])
-    );
-    assert_eq!(after - before, 1);
-    assert_eq!(
-        wire_roles(&body),
-        ["user", "assistant", "user"],
-        "got: {body}"
-    );
-    let wire = body.to_string();
-    for lost in ["tool_addition", "\"tools\""] {
-        assert!(
-            !wire.contains(lost),
-            "the Invoke body unexpectedly carries {lost:?}: {body}"
+        // Assert
+        assert_eq!(body["system"], TOP_LEVEL_SYSTEM);
+        assert_eq!(
+            wire_roles(&body),
+            ["user", "system", "assistant", "user"],
+            "got: {body}"
         );
+        assert_eq!(
+            body["messages"][1]["content"],
+            json!([
+                {"type": "tool_addition", "tools": [{"name": ADDED_TOOL_NAME}]},
+                {"type": "text", "text": TOOL_CHANGE_TEXT},
+            ])
+        );
+    }
+
+    /// The `(bedrock-invoke, system_part_unrepresentable)` drop counter. No other
+    /// test in this binary reaches the key.
+    fn invoke_system_part_drops() -> u64 {
+        routectl_providers::translation_drop_metrics::translation_drop_snapshot()
+            .into_iter()
+            .find(|e| e.lane == "bedrock-invoke" && e.drop_class == "system_part_unrepresentable")
+            .map_or(0, |e| e.drop_count)
+    }
+
+    /// Counted LOSS on Bedrock Invoke: the tool-change turn's text is appended to
+    /// the top-level system, the `tool_addition` block has no home there and is
+    /// dropped, and the drop is counted once. The rest of the history keeps its
+    /// order, with no in-band system turn.
+    #[test]
+    #[serial_test::serial(translation_drop_globals)]
+    fn the_tool_change_turn_is_a_loss_on_bedrock_invoke() {
+        // Arrange
+        let req = request_with_tool_change_turn();
+
+        // Act
+        let before = invoke_system_part_drops();
+        let body = bedrock_invoke_provider()
+            .normalize_request(&req)
+            .expect("bedrock invoke normalize");
+        let after = invoke_system_part_drops();
+
+        // Assert
+        assert_eq!(
+            body["system"],
+            json!([
+                {"type": "text", "text": TOP_LEVEL_SYSTEM},
+                {"type": "text", "text": TOOL_CHANGE_TEXT},
+            ])
+        );
+        assert_eq!(after - before, 1);
+        assert_eq!(
+            wire_roles(&body),
+            ["user", "assistant", "user"],
+            "got: {body}"
+        );
+        let wire = body.to_string();
+        for lost in ["tool_addition", "\"tools\""] {
+            assert!(
+                !wire.contains(lost),
+                "the Invoke body unexpectedly carries {lost:?}: {body}"
+            );
+        }
     }
 }
 

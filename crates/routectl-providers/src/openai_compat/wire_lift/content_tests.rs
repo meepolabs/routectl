@@ -48,6 +48,21 @@ fn library_widget_block() -> Value {
     })
 }
 
+fn document() -> Value {
+    json!({
+        "type": "document",
+        "source": {"type": "base64", "media_type": "application/pdf", "data": "AA=="}
+    })
+}
+
+fn image_url_part() -> Value {
+    json!({"type": "image_url", "image_url": {"url": "https://example.com/a.png"}})
+}
+
+fn file_part() -> Value {
+    json!({"type": "file", "file": {"file_id": "file-abc"}})
+}
+
 fn text(body: &str) -> Value {
     json!({"type": "text", "text": body})
 }
@@ -86,11 +101,13 @@ fn drop_count() -> u64 {
 }
 
 /// What one translation produced: the wire `messages`, the drop delta, the
-/// declared removals of a content part, and the WARN events.
+/// declared removals of a content part and of a whole message, and the WARN
+/// events.
 struct Run {
     messages: Value,
     drop_delta: u64,
     declared_part_removals: usize,
+    declared_message_removals: Vec<String>,
     warns: Vec<routectl_testkit::CapturedEvent>,
 }
 
@@ -118,20 +135,29 @@ fn translate(provenance: RequestProvenance, messages: Vec<Message>) -> Run {
     });
     let drop_delta = drop_count() - before;
 
-    let declared_part_removals = tap
+    let removals: Vec<String> = tap
         .take_request()
         .edits(Leg::Request)
         .iter()
-        .filter(|e| {
-            e.site() == EditSite::DialectFieldStrip
-                && e.path() == "/messages/*/content/*"
-                && e.kind() == EditKind::Remove
-        })
+        .filter(|e| e.site() == EditSite::DialectFieldStrip && e.kind() == EditKind::Remove)
+        .map(|e| e.path().to_owned())
+        .collect();
+    let declared_part_removals = removals
+        .iter()
+        .filter(|path| *path == "/messages/*/content/*")
         .count();
+    let declared_message_removals = removals
+        .into_iter()
+        .filter(|path| {
+            path.strip_prefix("/messages/")
+                .is_some_and(|rest| !rest.contains('/'))
+        })
+        .collect();
     Run {
         messages: body["messages"].clone(),
         drop_delta,
         declared_part_removals,
+        declared_message_removals,
         warns: events
             .into_iter()
             .filter(|e| e.level == tracing::Level::WARN)
@@ -144,15 +170,18 @@ struct Row {
     provenance: RequestProvenance,
     input: Vec<Message>,
     wire: Value,
-    dropped: &'static [&'static str],
+    /// Tag named by each dropped block's WARN, paired with that WARN's
+    /// `context`, in emission order.
+    dropped: &'static [(&'static str, &'static str)],
     drop_delta: u64,
+    removed_messages: &'static [&'static str],
 }
 
 fn user_turn_row(
     name: &'static str,
     provenance: RequestProvenance,
     block: Value,
-    dropped: &'static [&'static str],
+    dropped: &'static [(&'static str, &'static str)],
 ) -> Row {
     let kept = if dropped.is_empty() {
         json!([text("keep me"), block])
@@ -166,6 +195,7 @@ fn user_turn_row(
         wire: json!([{"role": "user", "content": kept}]),
         dropped,
         drop_delta: u64::from(!dropped.is_empty()),
+        removed_messages: &[],
     }
 }
 
@@ -176,25 +206,25 @@ fn rows() -> Vec<Row> {
             "anthropic tool_addition drops",
             P::AnthropicIngress,
             tool_addition(),
-            &["tool_addition"],
+            &[("tool_addition", "message 0")],
         ),
         user_turn_row(
             "anthropic tool_removal drops",
             P::AnthropicIngress,
             tool_removal(),
-            &["tool_removal"],
+            &[("tool_removal", "message 0")],
         ),
         user_turn_row(
             "anthropic tool_reference drops",
             P::AnthropicIngress,
             tool_reference(),
-            &["tool_reference"],
+            &[("tool_reference", "message 0")],
         ),
         user_turn_row(
             "responses input_audio_x drops",
             P::ResponsesIngress,
             responses_audio_part(),
-            &["input_audio_x"],
+            &[("input_audio_x", "message 0")],
         ),
         user_turn_row(
             "chat input_audio forwards",
@@ -230,8 +260,13 @@ fn rows() -> Vec<Row> {
                 {"role": "assistant", "content": "ok"},
                 {"role": "user", "content": [text("two")]},
             ]),
-            dropped: &["tool_addition", "tool_removal", "tool_reference"],
+            dropped: &[
+                ("tool_addition", "message 0"),
+                ("tool_removal", "message 2"),
+                ("tool_reference", "message 2"),
+            ],
             drop_delta: 1,
+            removed_messages: &[],
         },
         Row {
             name: "block-only system turn is removed",
@@ -247,8 +282,72 @@ fn rows() -> Vec<Row> {
                 {"role": "assistant", "content": "noted"},
                 {"role": "user", "content": "second"},
             ]),
-            dropped: &["tool_addition"],
+            dropped: &[("tool_addition", "message 1")],
             drop_delta: 1,
+            removed_messages: &["/messages/1"],
+        },
+        Row {
+            name: "later drops name the index before a removal",
+            provenance: P::AnthropicIngress,
+            input: vec![
+                turn(Role::System, vec![tool_addition()]),
+                turn(Role::User, vec![text("hi"), tool_removal()]),
+            ],
+            wire: json!([{"role": "user", "content": [text("hi")]}]),
+            dropped: &[
+                ("tool_addition", "message 0"),
+                ("tool_removal", "message 1"),
+            ],
+            drop_delta: 1,
+            removed_messages: &["/messages/0"],
+        },
+        Row {
+            name: "library document-only system turn is removed",
+            provenance: P::Library,
+            input: vec![
+                plain(Role::User, "first"),
+                turn(Role::System, vec![document()]),
+                plain(Role::Assistant, "ok"),
+            ],
+            wire: json!([
+                {"role": "user", "content": "first"},
+                {"role": "assistant", "content": "ok"},
+            ]),
+            dropped: &[("document", "message 1")],
+            drop_delta: 0,
+            removed_messages: &["/messages/1"],
+        },
+        Row {
+            name: "already empty system turn is kept",
+            provenance: P::AnthropicIngress,
+            input: vec![
+                plain(Role::User, "first"),
+                turn(Role::System, vec![]),
+                plain(Role::Assistant, "ok"),
+            ],
+            wire: json!([
+                {"role": "user", "content": "first"},
+                {"role": "system", "content": []},
+                {"role": "assistant", "content": "ok"},
+            ]),
+            dropped: &[],
+            drop_delta: 0,
+            removed_messages: &[],
+        },
+        Row {
+            name: "anthropic known non-text blocks pass",
+            provenance: P::AnthropicIngress,
+            input: vec![turn(
+                Role::User,
+                vec![text("look"), image_url_part(), file_part()],
+            )],
+            wire: json!([{
+                "role": "user",
+                "content": [text("look"), image_url_part(), file_part()],
+            }]),
+            dropped: &[],
+            drop_delta: 0,
+            removed_messages: &[],
         },
     ]
 }
@@ -269,17 +368,29 @@ fn mismatches(row: &Row, run: &Run) -> Vec<String> {
             run.declared_part_removals
         ));
     }
-    if run.warns.len() != row.dropped.len() {
-        out.push(format!("{name}: {} WARN events", run.warns.len()));
+    if run.declared_message_removals != row.removed_messages {
+        out.push(format!(
+            "{name}: declared message removals {:?}",
+            run.declared_message_removals
+        ));
     }
-    for tag in row.dropped {
-        let named = run
-            .warns
+    let warned: Vec<(String, String)> = run
+        .warns
+        .iter()
+        .map(|w| {
+            (
+                w.field("what").unwrap_or_default().to_owned(),
+                w.field("context").unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    let matches_row = warned.len() == row.dropped.len()
+        && warned
             .iter()
-            .any(|w| w.field("what").is_some_and(|what| what.contains(tag)));
-        if !named {
-            out.push(format!("{name}: no WARN names {tag}"));
-        }
+            .zip(row.dropped)
+            .all(|((what, context), (tag, expected))| what.contains(tag) && context == expected);
+    if !matches_row {
+        out.push(format!("{name}: WARN (what, context) {warned:?}"));
     }
     out
 }

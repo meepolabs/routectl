@@ -17,8 +17,14 @@
 //!   {"type":"tool_addition", ...}   (any tag no canonical content part has)
 //!     -> forwarded unchanged when the request was written for this wire
 //!        (a Chat Completions client or a library caller); otherwise
-//!        warn + drop, counted once per request. A `role: "system"` turn
-//!        left with no blocks by that drop is removed.
+//!        warn + drop, counted once per request.
+//!
+//! A `role: "system"` turn whose every block this lift dropped (an
+//! unmodeled block, a document, an image with an unsupported source) is
+//! removed rather than shipped as `content: []`, whatever the request's
+//! provenance, and the removal is declared. A turn whose parts array was
+//! already empty is left alone. Logs and declarations name a message by
+//! its index in the array this lift receives, before any removal.
 //!
 //! Every other block (text, tool_use, tool_result, image_url, thinking,
 //! redacted_thinking, and a known tag whose members failed to decode)
@@ -133,9 +139,7 @@ fn rewrite_messages(
     let mut msg_idx = 0;
     messages.retain_mut(|msg| {
         let keep = rewrite_message(ctx, msg_idx, msg, tally);
-        if keep {
-            msg_idx += 1;
-        }
+        msg_idx += 1;
         keep
     });
 }
@@ -171,6 +175,14 @@ fn rewrite_message(
     // dropped above is removed rather than shipped as `content: []`; the
     // loss is the blocks, already counted at their arm.
     if is_system_turn && had_parts && parts.is_empty() {
+        if let Some(tap) = ctx.tap {
+            crate::wire_declare::declare(
+                tap,
+                EditSite::DialectFieldStrip,
+                format!("/messages/{msg_idx}"),
+                EditKind::Remove,
+            );
+        }
         return false;
     }
     // Strip Anthropic-only per-block `cache_control` from every
@@ -252,7 +264,7 @@ fn rewrite_parts(
                     debug!(
                         provider = id,
                         message_index = msg_idx,
-                        block_type = %sanitize_for_log(&tag),
+                        block_type = %sanitize_for_log(tag),
                         "openai-compat egress: forwarding an unmodeled content block",
                     );
                     parts.push(part);
@@ -270,7 +282,7 @@ fn rewrite_parts(
                         &format!("message {msg_idx}"),
                         &format!(
                             "unmodeled `{}` content block (no OpenAI equivalent)",
-                            sanitize_for_log(&tag)
+                            sanitize_for_log(tag)
                         ),
                     );
                 }
@@ -282,27 +294,38 @@ fn rewrite_parts(
     }
 }
 
-enum PartKind {
+enum PartKind<'a> {
     AnthropicImage,
     Document,
-    /// A `type` tag no canonical content part has, carried as the tag.
-    Unmodeled(String),
+    /// A `type` tag no canonical content part has.
+    Unmodeled(&'a str),
     Other,
 }
 
-fn part_kind(part: &Value) -> PartKind {
+fn part_kind(part: &Value) -> PartKind<'_> {
     let Some(obj) = part.as_object() else {
         return PartKind::Other;
     };
     let Some(t) = obj.get("type").and_then(|v| v.as_str()) else {
         return PartKind::Other;
     };
-    match t {
+    tag_kind(t)
+}
+
+fn tag_kind(tag: &str) -> PartKind<'_> {
+    match tag {
         "image" => PartKind::AnthropicImage,
         "document" => PartKind::Document,
         known if is_known_part_tag(known) => PartKind::Other,
-        unmodeled => PartKind::Unmodeled(unmodeled.to_owned()),
+        unmodeled => PartKind::Unmodeled(unmodeled),
     }
+}
+
+/// Whether this lift passes a part tagged `tag` through unchanged because
+/// the tag is a canonical one it neither rewrites nor drops. A part that
+/// failed to decode under such a tag reaches the upstream as written.
+pub(in crate::openai_compat) fn passes_known_tag_through(tag: &str) -> bool {
+    matches!(tag_kind(tag), PartKind::Other)
 }
 
 /// Translate a single Anthropic-shape image block to OpenAI-shape.

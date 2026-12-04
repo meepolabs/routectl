@@ -18,6 +18,10 @@
 //!   - `content` runs BEFORE `tool_use` so image rewriting sees the
 //!     original assistant content array. `tool_use` may strip blocks
 //!     and collapse `content` to a string or null after the lift.
+//!   - `content` must see only canonical-serialized parts: it drops a
+//!     part whose type no canonical content part has as one the client
+//!     wrote for another wire. A step before it that writes a
+//!     non-canonical part type must run after it instead.
 //!   - `thinking` runs BEFORE `tool_use`: pulls Anthropic-shape
 //!     `thinking` / `redacted_thinking` content blocks out of
 //!     assistant content into the message-envelope `reasoning_details`
@@ -35,7 +39,7 @@
 //!     first keeps message indices stable for tool_use's per-message
 //!     edits; tool_result then reshapes the array shape.
 
-mod content;
+pub(super) mod content;
 mod response_format;
 mod thinking;
 mod tool_choice;

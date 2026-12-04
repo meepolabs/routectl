@@ -140,8 +140,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `forwards_unknowns`). From any other ingress it drops the block, keeps
   the rest of the turn, logs one WARN per block, and counts it once per
   request as `unknown_content_block_unrepresentable`. A `role: "system"`
-  turn left with no blocks is removed rather than shipped as
-  `content: []`. Blocks nested inside a `tool_result` are not covered.
+  turn whose every block the lift dropped (this drop, a `document`, or an
+  image with an unsupported source) is removed rather than shipped as
+  `content: []`, for every client, and declared as a removal; a system
+  turn sent with no blocks is left alone. Blocks nested inside a
+  `tool_result` are not covered.
 
 ## Anthropic API surface
 

@@ -760,9 +760,12 @@ fn declare_member(tap: Option<&WireTap>, site: EditSite, key: &str, kind: EditKi
 /// represent and drops from the outbound body: `cache_control` on the
 /// request, system, tools, or content blocks, and `anthropic_beta`.
 ///
-/// `ContentPart::Other` blocks are not handled here. The content lift
-/// forwards one when the request was written for this wire and drops and
-/// counts it otherwise (`wire_lift::content`), and logs it there.
+/// An unmodeled `ContentPart::Other` block is not handled here. The content
+/// lift forwards one when the request was written for this wire and drops
+/// and counts it otherwise (`wire_lift::content`), and logs it there. A
+/// block whose known type failed to decode reaches the wire as written and
+/// is logged here once at DEBUG, unless the content lift rewrites or drops
+/// that type itself.
 ///
 /// Returns the request's drop tally for the caller to flush once.
 fn check_dropped_anthropic_fields(id: &str, req: &ChatRequest) -> CanonicalFieldDropTally {
@@ -831,17 +834,29 @@ fn check_dropped_anthropic_fields(id: &str, req: &ChatRequest) -> CanonicalField
     for (i, m) in req.messages.iter().enumerate() {
         if let routectl_core::MessageContent::Parts(parts) = &m.content {
             for p in parts {
-                // TRANSLATION-DROP: lane=openai-compat class=cache_control_unsupported test=a_message_part_cache_control_is_absent_from_the_openai_compat_wire_and_counted
-                if let routectl_core::ContentPart::Known(k) = p
-                    && k.cache_control().is_some()
-                {
-                    tally.cache_control = true;
-                    debug!(
-                        provider = id,
-                        message_index = i,
-                        block_type = k.type_tag(),
-                        "openai-compat egress: per-block cache_control dropped",
-                    );
+                match p {
+                    // TRANSLATION-DROP: lane=openai-compat class=cache_control_unsupported test=a_message_part_cache_control_is_absent_from_the_openai_compat_wire_and_counted
+                    routectl_core::ContentPart::Known(k) if k.cache_control().is_some() => {
+                        tally.cache_control = true;
+                        debug!(
+                            provider = id,
+                            message_index = i,
+                            block_type = k.type_tag(),
+                            "openai-compat egress: per-block cache_control dropped",
+                        );
+                    }
+                    routectl_core::ContentPart::Other { type_tag, .. }
+                        if super::wire_lift::content::passes_known_tag_through(type_tag) =>
+                    {
+                        debug!(
+                            provider = id,
+                            message_index = i,
+                            block_type = %sanitize_for_log(type_tag),
+                            "openai-compat egress: forwarding a known-type content block that failed to decode",
+                        );
+                    }
+                    routectl_core::ContentPart::Known(_)
+                    | routectl_core::ContentPart::Other { .. } => {}
                 }
             }
         }
@@ -2150,35 +2165,74 @@ mod tests {
         req
     }
 
-    #[tracing_test::traced_test]
+    /// `req_with_unknown_block`'s request with its block replaced by a
+    /// `text` block whose `text` is not a string, so it deserializes to
+    /// `ContentPart::Other` under a known tag.
+    fn req_with_malformed_known_block() -> ChatRequest {
+        let part: ContentPart = serde_json::from_value(json!({"type": "text", "text": 5}))
+            .expect("a malformed known block deserializes");
+        assert!(
+            matches!(&part, ContentPart::Other { type_tag, .. } if type_tag == "text"),
+            "fixture must exercise a known tag on the catchall, got {part:?}"
+        );
+        let mut req = req_with_unknown_block();
+        let mut msgs = req.messages.to_vec();
+        let last = msgs.last_mut().expect("the block's turn");
+        last.content = MessageContent::Parts(vec![part]);
+        req.messages = msgs.into();
+        req
+    }
+
+    struct CatchallLogRow {
+        name: &'static str,
+        request: fn() -> ChatRequest,
+        message: &'static str,
+    }
+
     #[test]
-    fn lenient_mode_logs_a_forwarded_unknown_content_block_once_at_debug_without_claiming_a_drop() {
-        // Arrange
-        let req = req_with_unknown_block();
+    fn lenient_mode_logs_each_forwarded_catchall_block_once_at_debug_without_claiming_a_drop() {
+        let rows = [
+            CatchallLogRow {
+                name: "unmodeled tag",
+                request: req_with_unknown_block,
+                message: "forwarding an unmodeled content block",
+            },
+            CatchallLogRow {
+                name: "known tag that failed to decode",
+                request: req_with_malformed_known_block,
+                message: "forwarding a known-type content block that failed to decode",
+            },
+        ];
+        for CatchallLogRow {
+            name,
+            request,
+            message,
+        } in rows
+        {
+            // Arrange
+            let req = request();
 
-        // Act
-        let _ = lenient_normalize(&req);
+            // Act
+            let events = routectl_testkit::capture_events(|| {
+                let _ = lenient_normalize(&req);
+            });
 
-        // Assert
-        logs_assert(|lines: &[&str]| {
-            let logged: Vec<&&str> = lines
+            // Assert
+            let about_block: Vec<_> = events
                 .iter()
-                .filter(|line| line.contains("future_widget_block"))
+                .filter(|e| e.field("message_index") == Some("1"))
+                .filter(|e| e.message.contains("content block"))
                 .collect();
-            match logged.as_slice() {
-                [line]
-                    if line.contains("DEBUG")
-                        && line.contains("forwarding an unmodeled content block")
-                        && !line.contains("dropp") =>
-                {
-                    Ok(())
-                }
-                _ => Err(format!(
-                    "expected one DEBUG line saying the block is forwarded and not dropped, \
-                     since lenient mode forwards it: {logged:?}"
-                )),
-            }
-        });
+            assert!(
+                matches!(
+                    about_block.as_slice(),
+                    [e] if e.level == tracing::Level::DEBUG
+                        && e.message.contains(message)
+                        && !e.message.contains("dropp")
+                ),
+                "{name}: expected one DEBUG saying the block is forwarded: {about_block:?}"
+            );
+        }
     }
 
     #[test]
