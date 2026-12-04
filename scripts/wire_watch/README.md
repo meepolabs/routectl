@@ -12,6 +12,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `matrix.py` | Validates `cells.tsv`, expands it into cells, preflights them |
 | `paid_lanes.tsv`, `paid_lanes.py` | Which lanes bill per token and at what price; the loader and the dollar function (see Paid lanes) |
 | `ledger.py` | Cell vocabulary, state machine, atomic `run.json` |
+| `budget.py` | The `--token-budget` flags and paid-lane launch admission: one paid cell in flight per lane, and the budget stop (see Token budgets) |
 | `lane_use.py` | Per lane: cells planned, cells exited with and without usage, requests and tokens summed, billed tokens, per-cell averages (see Use per lane) |
 | `evidence.py` | Reads a cell's `.cell-evidence/` into a typed result or INCOMPLETE |
 | `run.py` | Runs the matrix, one capture container per cell, under bounds |
@@ -132,6 +133,7 @@ python3 scripts/wire_watch/run.py --report-dir <dir> \
     --commit <40 hex> --binary-sha256 <64 hex> [--seat-label <label>] [--key-dir <dir>] \
     [--image <tag>] [--concurrency 2] [--cell-timeout <s>] [--deadline <s>] \
     [--cell-cap-bytes <n>] [--run-cap-bytes <n>] [--seat <file>] [--only <glob>]... \
+    [--paid-lanes <file>] [--token-budget <lane>=<tokens>]... \
     [--aws-profile <name> --aws-config <file> --aws-credential-file <file>]
 ```
 
@@ -150,6 +152,29 @@ goes when the run dir is pruned. `--seat-label <label>`
 (`[A-Za-z0-9._-]+`) makes every cell read the Claude login seat
 `anthropic#<label>` instead of the default one. `run.json`'s `identity`
 records the commit, the hash and the label (`null` without one).
+
+## Token budgets
+
+A paid lane (a row in `paid_lanes.tsv`; `--paid-lanes <file>` reads another
+table) never runs without a budget for this run:
+`--token-budget <lane>=<tokens>`, repeatable, one per lane, `<tokens>` a
+positive integer of billed tokens (input + output + cache read, as
+`lane_use` counts them). The run exits 2 before `run.json` when a paid lane
+it plans has no budget, a budget names a lane that is not paid, a flag is
+not `<lane>=<positive integer>`, a lane is given twice, or the table is
+refused. A paid lane that `--only` leaves out needs no budget.
+`run.json`'s `token_budgets` records the budgets with `identity`, before
+the first cell.
+
+A paid lane runs one cell at a time: its next cell waits while one is in
+flight, and free lanes keep `--concurrency`. Right before a paid cell
+launches, `run.py` reads the lane's billed use so far from `lane_use`. At
+or over the budget, that cell and every unstarted cell of the lane are
+`NOT_RUN(token-budget)` with detail `budget-reached`. When an exited cell of
+the lane has no usage record, the lane's use is unknown, never zero, and
+they are stopped the same way with detail `lane-use-unknown`. The budget
+stops launches; it is not a ceiling: a lane spends at most its budget plus
+the one cell that crossed it.
 
 ## AWS profile (Bedrock and Mantle lanes)
 
@@ -285,7 +310,8 @@ Otherwise the exit is 0 only when every cell is terminal and none was
 stopped by a bound (a cell with detail `run-size` marks a run that
 crossed the aggregate cap with nothing left unstarted); 1 when the run finished with a bound-stopped cell; 2
 usage (a missing or malformed `--commit`, `--binary-sha256` or
-`--seat-label` included); 3 another run holds the lock; 4 a refused report
+`--seat-label`, and a refused `--token-budget` or paid-lanes table,
+included); 3 another run holds the lock; 4 a refused report
 dir; 5 a refused binary (its sha256 is not `--binary-sha256`, or it cannot
 be snapshot), before `run.json` and before any cell.
 

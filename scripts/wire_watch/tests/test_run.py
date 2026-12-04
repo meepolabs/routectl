@@ -1648,7 +1648,7 @@ __import__(sys.argv[2])
 prefixes = tuple(sys.argv[3:])
 print(json.dumps(sorted(m for m in sys.modules if m.split(".")[0] in prefixes)))
 """
-RUNNER_MODULES = ("run.py", "cell_process.py", "scratch_size.py", "launch_key.py", "paid_lanes.py", "binary_snapshot.py")
+RUNNER_MODULES = ("run.py", "cell_process.py", "scratch_size.py", "launch_key.py", "paid_lanes.py", "binary_snapshot.py", "budget.py")
 
 
 def loaded_network_modules(directory: str, module: str) -> List[str]:
@@ -1667,7 +1667,7 @@ class SourceHygieneTests(unittest.TestCase):
         return [p for p in self.PORTS if p in text]
 
     def test_importing_the_runner_loads_no_network_module(self) -> None:
-        for module in ("run", "paid_lanes", "binary_snapshot"):
+        for module in ("run", "paid_lanes", "binary_snapshot", "budget"):
             with self.subTest(module):
                 self.assertEqual(loaded_network_modules(WIRE_WATCH, module), [])
 

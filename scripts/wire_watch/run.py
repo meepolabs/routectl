@@ -14,6 +14,7 @@ Usage
          [--run-cap-bytes N] [--seat FILE] [--only GLOB]...
          [--run-capture PATH] [--kill-grace S] [--poll-seconds S]
          [--size-poll-seconds S]
+         [--paid-lanes FILE] [--token-budget LANE=TOKENS]...
          [--aws-profile NAME --aws-config FILE --aws-credential-file FILE]
 
   --report-dir   where run.json, run.lock and cells/<cell-id>/ go. Created
@@ -47,6 +48,13 @@ Usage
                  none; passed to run_capture.sh for cells whose providers
                  include bedrock and for no other cell. Without them every
                  such cell is NOT_RUN(credential), detail no-aws-profile
+  --paid-lanes   the paid-lanes table (default: the committed
+                 paid_lanes.tsv); a lane with a row is paid
+  --token-budget billed tokens (input + output + cache read) after which a
+                 paid lane launches no further cell; LANE=TOKENS, TOKENS a
+                 positive integer, repeatable, one per lane. Every paid
+                 lane the run plans needs one, and each must name a paid
+                 lane; otherwise the run exits 2 before run.json
   --run-capture  the runner to launch per cell (self-test seam)
   --kill-grace, --poll-seconds, --size-poll-seconds
                  tuning: the SIGTERM -> SIGKILL grace, and how often the
@@ -63,6 +71,16 @@ ROUTECTL_BIN=<report-dir>/routectl.bin, never the caller's ROUTECTL_BIN, so
 a rebuild during the run cannot reach a cell; with --seat-label it also
 gets ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL=<label>. run.json's identity
 records the commit, the hash and the label.
+
+Paid lanes. run.json records token_budgets with identity before the first
+cell. A paid lane runs one cell at a time (its next cell waits while one
+is in flight; free lanes keep --concurrency). Right before a paid cell
+launches, its lane's billed use so far (lane_use.py) is read: at or over
+the budget, that cell and the lane's other unstarted cells are
+NOT_RUN(token-budget) with detail budget-reached; when an exited cell of
+the lane has no usage record they are stopped with detail
+lane-use-unknown. The budget stops launches, it is not a ceiling: a lane
+overshoots it by at most the one cell that crossed it (budget.py).
 
 Per cell. The cell gets its own scratch directory, <report-dir>/cells/<id>,
 created 0700 here and passed as run_capture.sh's --scratch (the runner's
@@ -139,18 +157,21 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, replace
-from typing import Dict, List, Optional, Sequence, Tuple
+from types import MappingProxyType
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, HERE)
 
 import binary_snapshot  # noqa: E402
+import budget  # noqa: E402
 import cell_process  # noqa: E402
 import evidence  # noqa: E402
 import launch_key  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
+import paid_lanes  # noqa: E402
 import scratch_size  # noqa: E402
 from ledger import CapReason, CellSpec, CellState, NotRunReason, RunIdentity, RunLedger  # noqa: E402
 
@@ -260,6 +281,8 @@ class Options:
     size_poll: float
     identity: RunIdentity
     aws: Optional[AwsProfile] = None
+    paid_lanes: str = paid_lanes.DEFAULT_PATH
+    token_budgets: Mapping[str, int] = MappingProxyType({})
 
 
 @dataclass
@@ -432,6 +455,7 @@ class Run:
     ) -> None:
         self.opts = opts
         self.cell_vars = cell_vars(binary, opts.identity.seat_label)
+        self.admission = budget.Admission(opts.token_budgets)
         self.led = led
         self.run_id = run_id
         self.environ = environ
@@ -650,8 +674,37 @@ class Run:
             if self.note_run_size():
                 self.cap_pending(CapReason.RUN_SIZE)
                 return
-            spec = self.led.entry(self.pending.pop(0)).spec
+            spec = self.next_admissible()
+            if spec is None:
+                return
+            if self.stop_paid_lane(spec):
+                continue
             self.launch(spec, deadline)
+
+    def next_admissible(self) -> Optional[CellSpec]:
+        """The first pending cell whose lane is not held, taken out of
+        pending; a held cell keeps its place. While a cell is held its lane
+        has one running, so the loop still ends once that one finishes."""
+        running_lanes = {r.spec.lane for r in self.running.values()}
+        for i, cell_id in enumerate(self.pending):
+            spec = self.led.entry(cell_id).spec
+            if not self.admission.held(spec.lane, running_lanes):
+                del self.pending[i]
+                return spec
+        return None
+
+    def stop_paid_lane(self, spec: CellSpec) -> bool:
+        """Stop the cell's lane when its budget says so: this cell and
+        every unstarted cell of the lane become NOT_RUN(token-budget)."""
+        detail = self.admission.stop_detail(self.led, spec.lane)
+        if detail is None:
+            return False
+        LOG.info("event=lane-stopped lane=%s detail=%s", spec.lane, detail)
+        stopped = [spec.id] + [c for c in self.pending if self.led.entry(c).spec.lane == spec.lane]
+        self.pending = [c for c in self.pending if c not in stopped]
+        for cell_id in stopped:
+            self.move(cell_id, Verdict(CellState.NOT_RUN, reason=NotRunReason.TOKEN_BUDGET.value, detail=detail))
+        return True
 
     def interrupt(self) -> None:
         for run in list(self.running.values()):
@@ -773,7 +826,21 @@ def plan(opts: Options) -> RunLedger:
         if not specs:
             raise Refused(EXIT_USAGE, "--only matches no cell")
     led = RunLedger.new(matrix.run_inputs(paths), specs)
+    check_budgets(opts, paths, specs)
+    led = led.with_token_budgets(opts.token_budgets)
     return refuse_without_aws_profile(matrix.preflight(led, paths, opts.key_dir), opts.aws)
+
+
+def check_budgets(opts: Options, paths: matrix.Paths, specs: Sequence[CellSpec]) -> None:
+    try:
+        paid = paid_lanes.load(opts.paid_lanes, paths.cells_tsv)
+        budget.check((s.lane for s in specs), frozenset(paid), opts.token_budgets)
+    except paid_lanes.PaidLanesError as exc:
+        raise Refused(EXIT_USAGE, "the paid-lanes table is refused: " + "; ".join(exc.failures)) from None
+    except OSError as exc:
+        raise Refused(EXIT_USAGE, f"the paid-lanes table cannot be read: {exc.strerror}") from None
+    except budget.BudgetError as exc:
+        raise Refused(EXIT_USAGE, str(exc)) from None
 
 
 def snapshot_binary(opts: Options, environ: Dict[str, str]) -> str:
@@ -843,7 +910,13 @@ def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
     p.add_argument("--aws-profile", default=None)
     p.add_argument("--aws-config", default=None)
     p.add_argument("--aws-credential-file", default=None)
+    p.add_argument("--paid-lanes", default=paid_lanes.DEFAULT_PATH)
+    p.add_argument("--token-budget", action="append", default=[])
     ns = p.parse_args(list(argv))
+    try:
+        token_budgets = budget.parse_flags(ns.token_budget)
+    except budget.BudgetError as exc:
+        p.error(str(exc))
     if not ledger.COMMIT_RE.fullmatch(ns.commit):
         p.error("--commit must be 40 lowercase hex digits")
     if not ledger.SHA256_RE.fullmatch(ns.binary_sha256):
@@ -878,6 +951,8 @@ def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
         size_poll=ns.size_poll_seconds,
         identity=RunIdentity(commit=ns.commit, binary_sha256=ns.binary_sha256, seat_label=ns.seat_label),
         aws=aws,
+        paid_lanes=os.path.abspath(ns.paid_lanes),
+        token_budgets=MappingProxyType(token_budgets),
     )
 
 
