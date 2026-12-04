@@ -405,3 +405,208 @@ fn page_browser_doctor_model_problems_equal_the_models_cause_lines_and_badge() {
     );
     assert_eq!(out["link_action"], "models", "{out:#}");
 }
+
+fn check(section: &str, name: &str, status: &str, detail: &str) -> Value {
+    json!({
+        "section": section,
+        "name": name,
+        "status": status,
+        "detail": detail,
+        "remediation": if status == "Pass" { Value::Null } else { json!("fix it") },
+    })
+}
+
+const SHARED_LIMIT: &str = "sends 64000 when the client sets no limit";
+const OWN_LIMIT: &str = "no default limit";
+/// A sentence in the long form that names its own subject: grouping never
+/// cuts it apart, so it stays one entry under its one name.
+const SUBJECT_IN_SENTENCE: &str =
+    "max_output_tokens 32000 (model-config) -- kind openai-compat upstream big-model";
+
+/// A report in the server's order (section, then name): four sections of
+/// passes, one sentence shared by three output-limit checks and by both
+/// logins, unique sentences beside them (one in the long form that names its
+/// own subject), a section this build has no name
+/// for, and a warning and a failure, one of which repeats a pass sentence.
+fn pass_kind_rows() -> Vec<Value> {
+    vec![
+        check(
+            "alpha",
+            "new check",
+            "Pass",
+            "a section this build does not name",
+        ),
+        check("auth", "anthropic#a", "Pass", "logged in"),
+        check("auth", "anthropic#b", "Pass", "logged in"),
+        check("auth", "expired-seat", "Warn", "access token expired"),
+        check(
+            "inventory",
+            "gemini",
+            "Pass",
+            "credential present and usable (gemini)",
+        ),
+        check("knobs", "big", "Pass", SUBJECT_IN_SENTENCE),
+        check("knobs", "fast", "Pass", SHARED_LIMIT),
+        check("knobs", "local", "Pass", OWN_LIMIT),
+        check("knobs", "mid", "Pass", SHARED_LIMIT),
+        check("knobs", "slow", "Pass", SHARED_LIMIT),
+        check("knobs", "warned-model", "Fail", SHARED_LIMIT),
+    ]
+}
+
+/// The passed checks read as one closed line per kind, its plain name and
+/// count, in the order `routectl doctor` prints its sections (a section the
+/// page has no name for last, under its own token), totalling "N checks
+/// passed". Opened, a kind lists one entry per sentence: a sentence several
+/// checks share is shown once, ahead of the names that share it, and a
+/// unique one under its check's name. A warning or a failure is never in
+/// the list, even one whose sentence a pass shares. Every entry of an open
+/// kind sits on one left edge in a column no wider than 46rem at 1440 px.
+/// The disclosure starts closed with every kind closed; with two kinds
+/// opened, both and the disclosure stay open across two refreshes.
+///
+/// Mutation checks: key passKindGroups' sentences by name instead of detail
+/// -> red (the shared sentence is drawn three times); drop the Pass filter
+/// (pass report.findings to doctorPasses) -> red (warned-model is listed,
+/// the knobs count reads 4); drop keepOpenState's assignment -> red (the
+/// opened kinds close); swap two PASS_KINDS rows -> red (order); remove the
+/// `.docpass-list` max-width -> red (the column is wider than 46rem).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_once() {
+    let open_ids = [
+        format!("doctor-passes-{}", id_key("knobs")),
+        format!("doctor-passes-{}", id_key("auth")),
+    ];
+    let row = json!({ "findings": pass_kind_rows(), "open": open_ids });
+    let set: &'static str =
+        Box::leak(format!("window.routectlDoctorRow = {row};").into_boxed_str());
+    let snippets: &'static [&'static str] = Box::leak(vec![set, DOCTOR_DRIVER].into_boxed_slice());
+    let out = browser::run_scenario_with(
+        &browser::Scenario {
+            name: "doctor-pass-kinds",
+            hash: "doctor",
+            snippets,
+            budget_ms: DOCTOR_BUDGET_MS,
+        },
+        &["--window-size=1440,900"],
+    )
+    .result;
+    assert_eq!(out["inner_width"], 1440, "{out:#}");
+
+    let rows = pass_kind_rows();
+    let passes: Vec<&Value> = rows.iter().filter(|f| f["status"] == "Pass").collect();
+    assert_eq!(
+        out["summary"],
+        format!("{} checks passed", passes.len()),
+        "{out:#}"
+    );
+
+    let closed = &out["closed"];
+    assert_eq!(closed["open"], false, "{out:#}");
+    let kinds = closed["kinds"].as_array().expect("kinds");
+    let read: Vec<(String, String)> = kinds
+        .iter()
+        .map(|k| {
+            assert_eq!(k["open"], false, "every kind starts closed: {k:#}");
+            (
+                k["summary"].as_str().expect("summary").to_string(),
+                k["count"].as_str().expect("count").to_string(),
+            )
+        })
+        .collect();
+    let want: Vec<(String, String)> = [
+        ("Providers", "inventory"),
+        ("Logins", "auth"),
+        ("Output limits", "knobs"),
+        ("alpha", "alpha"),
+    ]
+    .iter()
+    .map(|(label, section)| {
+        let n = passes.iter().filter(|f| f["section"] == *section).count();
+        (format!("{label} {n}"), n.to_string())
+    })
+    .collect();
+    assert_eq!(read, want, "{out:#}");
+
+    let passes_text = out["passes_text"].as_str().expect("passes text");
+    let findings = out["findings_text"].as_array().expect("finding cards");
+    for name in ["warned-model", "expired-seat"] {
+        assert!(
+            findings
+                .iter()
+                .any(|card| card.as_str().is_some_and(|t| t.contains(name))),
+            "positive control: `{name}` is drawn as a finding: {out:#}"
+        );
+        assert!(
+            !passes_text.contains(name),
+            "`{name}` in the passed list: {out:#}"
+        );
+    }
+    assert!(!passes_text.contains("access token expired"), "{out:#}");
+
+    let opened = out["opened"].as_array().expect("opened kinds");
+    let kind = |section: &str| {
+        let id = format!("doctor-passes-{}", id_key(section));
+        opened
+            .iter()
+            .find(|k| k["id"] == id)
+            .unwrap_or_else(|| panic!("no kind {id}: {out:#}"))
+    };
+    let knobs = kind("knobs")["entries"].as_array().expect("knob entries");
+    let shared: Vec<&Value> = knobs
+        .iter()
+        .filter(|e| e["detail"] == SHARED_LIMIT)
+        .collect();
+    assert_eq!(shared.len(), 1, "the shared sentence once: {out:#}");
+    assert_eq!(shared[0]["names"], "fast, mid, slow", "{out:#}");
+    assert_eq!(shared[0]["detail_first"], true, "{out:#}");
+    let own: Vec<&Value> = knobs.iter().filter(|e| e["detail"] == OWN_LIMIT).collect();
+    assert_eq!(own.len(), 1, "{out:#}");
+    assert_eq!(own[0]["names"], "local", "{out:#}");
+    assert_eq!(
+        own[0]["detail_first"], false,
+        "a unique sentence sits under its name: {out:#}"
+    );
+    let long: Vec<&Value> = knobs
+        .iter()
+        .filter(|e| e["detail"] == SUBJECT_IN_SENTENCE)
+        .collect();
+    assert_eq!(long.len(), 1, "{out:#}");
+    assert_eq!(long[0]["names"], "big", "{out:#}");
+    assert_eq!(knobs.len(), 3, "{out:#}");
+    let auth = kind("auth")["entries"].as_array().expect("auth entries");
+    assert_eq!(auth.len(), 1, "{out:#}");
+    assert_eq!(auth[0]["names"], "anthropic#a, anthropic#b", "{out:#}");
+
+    for section in ["knobs", "auth"] {
+        let k = kind(section);
+        assert_eq!(k["open"], true, "{k:#}");
+        let width = k["list_width"].as_f64().expect("an open list's width");
+        assert!(
+            width > 0.0 && width <= 46.0 * 16.0,
+            "{section} column {width}px: {out:#}"
+        );
+        let lefts: std::collections::BTreeSet<i64> = k["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .map(|e| e["left"].as_i64().expect("left"))
+            .collect();
+        assert_eq!(lefts.len(), 1, "one column: {k:#}");
+    }
+
+    let after = &out["after"];
+    assert_eq!(after["open"], true, "the disclosure stays open: {out:#}");
+    let still: Vec<(&str, bool)> = after["kinds"]
+        .as_array()
+        .expect("kinds after")
+        .iter()
+        .map(|k| (k["id"].as_str().expect("id"), k["open"] == true))
+        .collect();
+    for (id, open) in &still {
+        let want_open = open_ids.iter().any(|o| o == id);
+        assert_eq!(*open, want_open, "{id} after two refreshes: {out:#}");
+    }
+    assert_eq!(still.len(), 4, "{out:#}");
+}

@@ -443,22 +443,24 @@ fn row_ids_derive_only_from_table_id_and_row_key() {
 
 /// Items of a list that reorders carry an id from their own identity, so the
 /// morph matches a card to the same record rather than to whatever now sits
-/// at its position: Doctor checks (section, name, detail, remediation), Usage
-/// groups (label, as a sortable table's row key) and the Models cause
+/// at its position: Doctor findings (section, name, detail, remediation),
+/// Doctor passed-check kinds (section) and their entries (section, sentence),
+/// Usage groups (label, as a sortable table's row key) and the Models cause
 /// lines (their attention item's key).
 ///
 /// Mutation check: drop `cardEl.id = id;` from doctorFinding -> red.
 #[test]
 fn reordering_list_items_carry_an_identity_id() {
     let finding = function_body("doctorFinding");
-    let pass = function_body("doctorPass");
+    let pass = function_body("doctorPassEntry");
+    let kind = function_body("doctorPassKind");
     let item_id = compact(&function_body("doctorItemId"));
     let findings = function_body("doctorFindings");
     let passes = function_body("doctorPasses");
     let traffic = function_body("trafficTable");
 
     assert!(finding.contains("cardEl.id = id;"));
-    assert!(pass.contains("row.id = id;"));
+    assert!(pass.contains("entry.id = id;"));
     assert_eq!(
         item_id,
         "varbase=prefix+'-'+idkey(f.section)+'-'+idkey(f.name)+'-'+idkey(f.detail);\
@@ -466,7 +468,12 @@ fn reordering_list_items_carry_an_identity_id() {
          returnuniqueitemid(base,seen);"
     );
     assert!(findings.contains("doctorFinding(f, doctorItemId('doctor-finding', f, seen))"));
-    assert!(passes.contains("doctorPass(p, doctorItemId('doctor-pass', p, seen))"));
+    assert!(passes.contains("doctorPassKind(group)"));
+    assert!(kind.contains("buildExpander('doctor-passes-' + idKey(group.section),"));
+    assert!(kind.contains(
+        "var base = 'doctor-pass-' + idKey(group.section) + '-' + idKey(sentence.detail);"
+    ));
+    assert!(kind.contains("doctorPassEntry(sentence, uniqueItemId(base, seen))"));
     assert!(traffic.contains("rowKey: function (g) { return g.label; }"));
     assert!(
         function_body("modelsCauseLine").contains("tr.id = 'models-cause-' + idKey(group.key);")

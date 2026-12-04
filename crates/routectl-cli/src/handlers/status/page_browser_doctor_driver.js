@@ -232,6 +232,66 @@
       return { cards: cards, served: served.findings, fixes: fixes };
     });
   });
+  // The doctor report's findings replaced by the row's list on every answer.
+  // The passed checks are read closed, then the disclosure and the row's
+  // two kinds are opened and read again after two more answers.
+  d.scenario('doctor-pass-kinds', function () {
+    var row = window.routectlDoctorRow;
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      agg.panels.doctor.data.report.findings = row.findings;
+      return JSON.stringify(agg);
+    });
+    function kinds() {
+      return Array.prototype.map.call(
+        document.querySelectorAll('#doctor-passes .docpass-kind'), function (kind) {
+          var list = kind.querySelector('.docpass-list');
+          var entries = Array.prototype.map.call(kind.querySelectorAll('.docpass'),
+            function (entry) {
+              var names = entry.querySelector('.docpass-names');
+              var detail = entry.querySelector('.docpass-detail');
+              return {
+                id: entry.id,
+                names: names.textContent,
+                detail: detail.textContent,
+                detail_first: entry.firstChild === detail,
+                left: Math.round(entry.getBoundingClientRect().left)
+              };
+            });
+          return {
+            id: kind.id,
+            open: kind.open,
+            summary: kind.querySelector('summary').textContent,
+            count: kind.querySelector('.docpass-count').textContent,
+            list_width: kind.open ? list.getBoundingClientRect().width : null,
+            entries: entries
+          };
+        });
+    }
+    var out = {};
+    return d.waitUntil('the passed checks', function () {
+      return document.querySelector('#doctor-passes .docpass-kind') &&
+        document.querySelectorAll('#body-doctor .docfinding').length > 0;
+    }).then(function () {
+      var passes = document.getElementById('doctor-passes');
+      out.inner_width = window.innerWidth;
+      out.summary = passes.querySelector(':scope > summary').textContent;
+      out.closed = { open: passes.open, kinds: kinds() };
+      out.passes_text = passes.textContent;
+      out.findings_text = Array.prototype.map.call(
+        document.querySelectorAll('#body-doctor .docfinding'),
+        function (card) { return card.textContent; });
+      passes.open = true;
+      row.open.forEach(function (id) { document.getElementById(id).open = true; });
+      out.opened = kinds();
+      return d.waitFor('/status', 2);
+    }).then(function () {
+      out.after = { open: document.getElementById('doctor-passes').open, kinds: kinds() };
+      return out;
+    });
+  });
+
   // The Models view is drawn first, then the Doctor tab; both stay in the
   // document. Every models payload served is kept, so the test can check
   // the premise that its lanes outnumber its causes.

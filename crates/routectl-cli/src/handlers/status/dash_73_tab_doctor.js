@@ -272,32 +272,118 @@
 
   // The passing checks stay reachable (data floor) behind a default-closed
   // disclosure: they are the report's bulk and none of them is something to
-  // act on, so they must not push the findings off the screen.
+  // act on, so they must not push the findings off the screen. Inside, one
+  // closed line per check kind with its count; a kind opens to its checks.
   function doctorPasses(passes) {
     var wrap = markRefreshUnit(document.createElement('div'), 'passes');
     wrap.className = 'card';
-    var grid = document.createElement('div');
-    grid.className = 'docpassgrid';
-    var seen = Object.create(null);
-    passes.forEach(function (p) {
-      grid.appendChild(doctorPass(p, doctorItemId('doctor-pass', p, seen)));
+    var kinds = document.createElement('div');
+    kinds.className = 'docpass-kinds';
+    passKindGroups(passes).forEach(function (group) {
+      kinds.appendChild(doctorPassKind(group));
     });
     wrap.appendChild(buildExpander('doctor-passes',
-      countText(passes.length, ' check passed', ' checks passed'), grid));
+      countText(passes.length, ' check passed', ' checks passed'), kinds));
     return wrap;
   }
 
-  function doctorPass(p, id) {
-    var row = document.createElement('div');
-    row.id = id;
-    row.className = 'docpass';
-    var dot = document.createElement('span');
-    dot.className = 'docpass-dot';
-    dot.setAttribute('aria-hidden', 'true');
-    row.appendChild(dot);
-    row.appendChild(docText('docpass-name', p.name));
-    row.appendChild(docText('docpass-detail', p.detail));
-    return row;
+  // Each report section's name on the page, in the order the kinds are
+  // listed: the order `routectl doctor` prints its sections in. A section
+  // this table does not name is listed after these under its own token.
+  var PASS_KINDS = [
+    ['inventory', 'Providers'],
+    ['version', 'Config version'],
+    ['config', 'Config'],
+    ['auth', 'Logins'],
+    ['pools', 'Seat pools'],
+    ['seats', 'Stored seats'],
+    ['secrets', 'Stored secrets'],
+    ['probe', 'Reachability'],
+    ['capability', 'Capabilities'],
+    ['pricing', 'Prices'],
+    ['knobs', 'Output limits'],
+    ['tuning', 'Tuning'],
+    ['cache', 'Prompt cache']
+  ];
+
+  function passKindRank(section) {
+    for (var i = 0; i < PASS_KINDS.length; i++) {
+      if (PASS_KINDS[i][0] === section) { return i; }
+    }
+    return PASS_KINDS.length;
+  }
+
+  function passKindLabel(section) {
+    var rank = passKindRank(section);
+    return rank < PASS_KINDS.length ? PASS_KINDS[rank][1] : String(section);
+  }
+
+  // The passes by section, each section's checks by sentence: a sentence
+  // several checks share is one entry naming them all. A finding carries no
+  // message key, so a sentence is its exact detail text and the subject is
+  // its separate name; the detail is never cut apart, so a sentence that
+  // names its own subject stays one entry per check. Sentences and names keep
+  // the report's order; sections sort by PASS_KINDS, unknown ones after in
+  // the report's order.
+  function passKindGroups(passes) {
+    var bySection = Object.create(null);
+    var groups = [];
+    passes.forEach(function (p) {
+      var key = String(p.section);
+      var group = bySection[key];
+      if (!group) {
+        group = { section: key, count: 0, sentences: [], bySentence: Object.create(null) };
+        bySection[key] = group;
+        groups.push(group);
+      }
+      group.count += 1;
+      var detail = String(p.detail);
+      var sentence = group.bySentence[detail];
+      if (!sentence) {
+        sentence = { detail: detail, names: [] };
+        group.bySentence[detail] = sentence;
+        group.sentences.push(sentence);
+      }
+      sentence.names.push(String(p.name));
+    });
+    return groups.map(function (g, i) { return { group: g, at: i }; }).sort(function (a, b) {
+      return (passKindRank(a.group.section) - passKindRank(b.group.section)) || (a.at - b.at);
+    }).map(function (x) { return x.group; });
+  }
+
+  function doctorPassKind(group) {
+    var list = document.createElement('div');
+    list.className = 'docpass-list';
+    var seen = Object.create(null);
+    group.sentences.forEach(function (sentence) {
+      var base = 'doctor-pass-' + idKey(group.section) + '-' + idKey(sentence.detail);
+      list.appendChild(doctorPassEntry(sentence, uniqueItemId(base, seen)));
+    });
+    var det = buildExpander('doctor-passes-' + idKey(group.section),
+      passKindLabel(group.section), list);
+    det.className = 'docpass-kind';
+    var sum = det.querySelector('summary');
+    sum.appendChild(document.createTextNode(' '));
+    sum.appendChild(docText('docpass-count', String(group.count)));
+    return det;
+  }
+
+  // One check reads as its name over its sentence; a sentence several
+  // checks share is said once, with their names under it.
+  function doctorPassEntry(sentence, id) {
+    var entry = document.createElement('div');
+    entry.id = id;
+    entry.className = 'docpass';
+    var names = docText('docpass-names', sentence.names.join(', '));
+    var detail = docText('docpass-detail', sentence.detail);
+    if (sentence.names.length > 1) {
+      entry.appendChild(detail);
+      entry.appendChild(names);
+    } else {
+      entry.appendChild(names);
+      entry.appendChild(detail);
+    }
+    return entry;
   }
 
   // No check to act on. Explicit that the passing checks below are what this

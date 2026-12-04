@@ -50,8 +50,9 @@ has not verified the failure that matters most.
   their own ids, the "Needs attention" head's count equal to the tab badge
   with and without active items, the "Every check passed" card shrunk to one
   line while anything needs attention, the reachability line's plain words
-  with `unknown` read as "not used yet", and quoted remediation commands
-  drawn as bare focusable code).
+  with `unknown` read as "not used yet", quoted remediation commands
+  drawn as bare focusable code, and the passed checks grouped by kind with
+  a shared sentence shown once).
 - **The address and the views** (`dash_90_chrome.js`):
   `page_browser_url_tests.rs` and `page_browser_views_tests.rs`.
 - **Figures read in full at each text size** (`dash_*.css`):
@@ -236,6 +237,11 @@ banner, no retry signal -- silently mislabeled data.
   dialed).`, not as the large "Every check passed" card.
 - On a healthy daemon the head reads `Needs attention` with a green dot and a
   faint `0` and nothing under it; the full "Every check passed" card shows.
+- Opening `N checks passed` shows one closed line per kind (Providers,
+  Config, Logins, Prices, Output limits, ...) with its count. Opening Output
+  limits shows each shared sentence once, above the model names that share
+  it, in one column of text; no warning or failure is listed. Two kinds left
+  open stay open across several refreshes.
 - The reachability line reads `Lanes, from real traffic since the daemon
   started (Doctor sends no test requests): ...`. Right after a restart every
   lane reads `not used yet`; a lane whose request succeeds moves

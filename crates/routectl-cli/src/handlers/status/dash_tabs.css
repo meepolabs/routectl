@@ -469,39 +469,46 @@ td > .hchips { max-width: 24rem; }
 }
 .docfix-code:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.docpassgrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--col-state)), 1fr));
-  gap: var(--sp-1) var(--sp-5);
+/* ---- doctor: passed checks by kind ----
+   One closed line per kind; an open kind is one column of checks, never
+   wider than a line of prose, each check its name over its sentence (or a
+   shared sentence over the names that share it). */
+.docpass-kinds {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
   padding-top: var(--sp-2);
   border-top: 1px solid var(--border);
   min-width: 0;
 }
-.docpass {
+.docpass-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.docpass-list {
   display: flex;
-  align-items: baseline;
-  gap: var(--sp-2);
+  flex-direction: column;
+  gap: var(--sp-3);
+  max-width: 46rem;
+  padding: var(--sp-1) 0 var(--sp-3) var(--sp-4);
   min-width: 0;
 }
-.docpass-dot {
-  width: var(--dot-size);
-  height: var(--dot-size);
-  border-radius: 50%;
-  flex: none;
-  background: var(--ok);
+.docpass {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
-.docpass-name {
+.docpass-names {
   font-size: var(--fs-sm);
-  color: var(--muted);
-  flex: 0 0 9rem;
+  color: var(--fg);
   overflow-wrap: anywhere;
 }
 .docpass-detail {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  color: var(--faint);
-  flex: 1 1 auto;
-  min-width: 0;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 
@@ -515,7 +522,6 @@ td > .hchips { max-width: 24rem; }
   .card { padding: var(--sp-3) var(--sp-4) var(--sp-4); }
   .tablewrap { margin: 0 calc(-1 * var(--sp-4)); padding: 0 var(--sp-4); }
   .doccounts { gap: var(--sp-4); }
-  .docpass-name { flex: 0 0 7rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
