@@ -43,41 +43,57 @@ def spec(lane: str, n: int) -> CellSpec:
     )
 
 
-# (lane, final state, tokens) per cell; tokens only on an EXITED cell.
-Cell = Tuple[str, CellState, Optional[Tokens]]
+# (lane, final state, tokens) per cell; tokens only on an EXITED cell. A
+# state with a suffix names how the cell got there (see _PATHS).
+Cell = Tuple[str, str, Optional[Tokens]]
+EXITED = CellState.EXITED.value
+TIMEOUT = CellState.TIMEOUT.value
+NOT_RUN = CellState.NOT_RUN.value
+CAP_SIZE = "CAP_REACHED(size)"
+CAP_DEADLINE = "CAP_REACHED(deadline)"
+INTERRUPTED_RUNNING = "INTERRUPTED(running)"
+INTERRUPTED_UNSTARTED = "INTERRUPTED(unstarted)"
 DENSE: List[Cell] = [
-    ("anthropic-api", CellState.EXITED, tokens(100, 20, 7, 300, 2)),
-    ("anthropic-api", CellState.EXITED, None),
-    ("anthropic-api", CellState.NOT_RUN, None),
-    ("anthropic-api", CellState.EXITED, tokens(40, 9, 0, 0, 1)),
-    ("anthropic-api", CellState.TIMEOUT, None),
-    ("openai-compat.ollama", CellState.CAP_REACHED, None),
-    ("openai-compat.ollama", CellState.EXITED, tokens(5, 3, 2, 1, 4)),
-    ("openai-compat.ollama", CellState.EXITED, None),
-    ("openai-compat.ollama", CellState.EXITED, None),
-    ("openai-responses", CellState.NOT_RUN, None),
-    ("openai-responses", CellState.TIMEOUT, None),
-    ("openai-responses", CellState.CAP_REACHED, None),
-    ("openai-responses", CellState.EXITED, None),
-    ("bedrock-converse", CellState.EXITED, tokens(11, 13, 5, 17, 3)),
-    ("bedrock-converse", CellState.EXITED, tokens(19, 23, 0, 29, 1)),
-    ("bedrock-converse", CellState.NOT_RUN, None),
-    ("bedrock-converse", CellState.EXITED, tokens(31, 37, 8, 41, 5)),
+    ("anthropic-api", EXITED, tokens(100, 20, 7, 300, 2)),
+    ("anthropic-api", EXITED, None),
+    ("anthropic-api", NOT_RUN, None),
+    ("anthropic-api", EXITED, tokens(40, 9, 0, 0, 1)),
+    ("anthropic-api", TIMEOUT, None),
+    ("openai-compat.ollama", CAP_DEADLINE, None),
+    ("openai-compat.ollama", EXITED, tokens(5, 3, 2, 1, 4)),
+    ("openai-compat.ollama", EXITED, None),
+    ("openai-compat.ollama", EXITED, None),
+    ("openai-compat.ollama", INTERRUPTED_UNSTARTED, None),
+    ("openai-responses", NOT_RUN, None),
+    ("openai-responses", TIMEOUT, None),
+    ("openai-responses", CAP_SIZE, None),
+    ("openai-responses", EXITED, None),
+    ("openai-responses", INTERRUPTED_RUNNING, None),
+    ("bedrock-converse", EXITED, tokens(11, 13, 5, 17, 3)),
+    ("bedrock-converse", EXITED, tokens(19, 23, 0, 29, 1)),
+    ("bedrock-converse", NOT_RUN, None),
+    ("bedrock-converse", EXITED, tokens(31, 37, 8, 41, 5)),
+    ("bedrock-converse", CAP_DEADLINE, None),
 ]
 
 # lane -> (planned, with_usage, without_usage, requests, input, output, reasoning, cache_read), by hand.
+# without_usage counts every started cell that ended with no usage: EXITED
+# without tokens, TIMEOUT, CAP_REACHED(size) and a started INTERRUPTED.
 DENSE_EXPECTED = {
-    "anthropic-api": (5, 2, 1, 3, 140, 29, 7, 300),
-    "openai-compat.ollama": (4, 1, 2, 4, 5, 3, 2, 1),
-    "openai-responses": (4, 0, 1, 0, 0, 0, 0, 0),
-    "bedrock-converse": (4, 3, 0, 9, 61, 73, 13, 87),
+    "anthropic-api": (5, 2, 2, 3, 140, 29, 7, 300),
+    "openai-compat.ollama": (5, 1, 2, 4, 5, 3, 2, 1),
+    "openai-responses": (5, 0, 4, 0, 0, 0, 0, 0),
+    "bedrock-converse": (5, 3, 0, 9, 61, 73, 13, 87),
 }
 
 _PATHS = {
-    CellState.EXITED: [(CellState.RUNNING, {}), (CellState.EXITED, {"rc": 0})],
-    CellState.TIMEOUT: [(CellState.RUNNING, {}), (CellState.TIMEOUT, {})],
-    CellState.CAP_REACHED: [(CellState.CAP_REACHED, {"reason": "deadline"})],
-    CellState.NOT_RUN: [(CellState.NOT_RUN, {"reason": "token-budget", "detail": "budget-reached"})],
+    EXITED: [(CellState.RUNNING, {}), (CellState.EXITED, {"rc": 0})],
+    TIMEOUT: [(CellState.RUNNING, {}), (CellState.TIMEOUT, {})],
+    CAP_SIZE: [(CellState.RUNNING, {}), (CellState.CAP_REACHED, {"reason": "size"})],
+    CAP_DEADLINE: [(CellState.CAP_REACHED, {"reason": "deadline"})],
+    INTERRUPTED_RUNNING: [(CellState.RUNNING, {}), (CellState.INTERRUPTED, {"detail": "rc-130"})],
+    INTERRUPTED_UNSTARTED: [(CellState.INTERRUPTED, {"detail": ledger.UNSTARTED})],
+    NOT_RUN: [(CellState.NOT_RUN, {"reason": "token-budget", "detail": "budget-reached"})],
 }
 
 
@@ -134,6 +150,25 @@ class DenseLedgerTests(unittest.TestCase):
 
         with self.assertRaises(TypeError):
             by_lane["gemini"] = by_lane["anthropic-api"]  # type: ignore[index]
+
+
+class OneCellTests(unittest.TestCase):
+    def test_each_end_state_alone_counts_as_with_without_or_neither(self) -> None:
+        rows = [
+            ("exited with usage", EXITED, tokens(1, 1, 0, 0, 1), (1, 0)),
+            ("exited without usage", EXITED, None, (0, 1)),
+            ("timed out", TIMEOUT, None, (0, 1)),
+            ("stopped at its size cap", CAP_SIZE, None, (0, 1)),
+            ("interrupted while running", INTERRUPTED_RUNNING, None, (0, 1)),
+            ("interrupted before it started", INTERRUPTED_UNSTARTED, None, (0, 0)),
+            ("capped by the deadline before it started", CAP_DEADLINE, None, (0, 0)),
+            ("not run", NOT_RUN, None, (0, 0)),
+        ]
+        for name, state, used, expected in rows:
+            with self.subTest(name):
+                use = lane_use.lane_use(build([("anthropic-api", state, used)]), "anthropic-api")
+
+                self.assertEqual((use.with_usage, use.without_usage), expected)
 
 
 class Schema1Tests(unittest.TestCase):

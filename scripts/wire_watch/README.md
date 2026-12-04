@@ -14,7 +14,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `ledger.py` | Cell vocabulary, state machine, atomic `run.json` |
 | `budget.py` | The `--token-budget` flags and paid-lane launch admission: one paid cell in flight per lane, and the budget stop (see Token budgets) |
 | `estimate.py` | Renders `run.py --plan`: cells per lane and, from an earlier `run.json`, each lane's estimated requests, tokens and paid-lane dollars (see Plan) |
-| `lane_use.py` | Per lane: cells planned, cells exited with and without usage, requests and tokens summed, billed tokens, per-cell averages (see Use per lane) |
+| `lane_use.py` | Per lane: cells planned, cells exited with usage, cells that ran without usage, requests and tokens summed, billed tokens, per-cell averages (see Use per lane) |
 | `evidence.py` | Reads a cell's `.cell-evidence/` into a typed result or INCOMPLETE |
 | `run.py` | Runs the matrix, one capture container per cell, under bounds |
 | `cell_process.py` | Stops and reaps one cell's process group and removes its container |
@@ -80,9 +80,11 @@ a cell that used that dimension has no dollar figure (`None`), never `$0`.
 ## Use per lane
 
 `lane_use.use_by_lane(ledger)` returns, for every lane the ledger plans,
-the cells planned, the cells that exited with usage, the cells that exited
-without usage (their usage snapshot could not be read; counted apart,
-never as zero use), and the request and token counts of the cells with
+the cells planned, the cells that exited with usage, the cells that ran
+without usage (counted apart, never as zero use: a cell that exited but
+whose usage snapshot could not be read, or one that started and then timed
+out, reached its size cap or was interrupted; a cell that never started is
+in neither count), and the request and token counts of the cells with
 usage, summed. `lane_use.lane_use(ledger, lane)` returns one lane. This is
 the only place the rig sums request or token counts.
 
@@ -171,9 +173,11 @@ A paid lane runs one cell at a time: its next cell waits while one is in
 flight, and free lanes keep `--concurrency`. Right before a paid cell
 launches, `run.py` reads the lane's billed use so far from `lane_use`. At
 or over the budget, that cell and every unstarted cell of the lane are
-`NOT_RUN(token-budget)` with detail `budget-reached`. When an exited cell of
-the lane has no usage record, the lane's use is unknown, never zero, and
-they are stopped the same way with detail `lane-use-unknown`. The budget
+`NOT_RUN(token-budget)` with detail `budget-reached`. When a cell of the
+lane started and ended with no usage record (it exited without one, timed
+out, reached its size cap or was interrupted), the lane's use is unknown,
+never zero, and they are stopped the same way with detail
+`lane-use-unknown`. The budget
 stops launches; it is not a ceiling: a lane spends at most its budget plus
 the one cell that crossed it.
 
@@ -338,7 +342,7 @@ counts and its `requests` count, or null when its evidence is incomplete. Nothin
 
 SIGHUP, SIGINT, SIGQUIT, SIGUSR1, SIGUSR2, SIGALRM or SIGTERM stops every
 running cell the same way, marks it and every unstarted cell
-`INTERRUPTED`, sweeps, leaves `run.json` valid, and exits 128 + the signal
+`INTERRUPTED` (an unstarted one with detail `unstarted`), sweeps, leaves `run.json` valid, and exits 128 + the signal
 number (e.g. 129 / 130 / 131 / 143).
 Otherwise the exit is 0 only when every cell is terminal and none was
 stopped by a bound (a cell with detail `run-size` marks a run that
@@ -428,7 +432,7 @@ egress that traces no body) reads as `no`, never as clean. A
 detail and, like any `NOT_RUN`, does not make the run INCOMPLETE.
 
 The "Use per lane" table is `lane_use.use_by_lane` over `run.json`, one row
-per lane: cells planned, exited with usage, exited without usage, requests
+per lane: cells planned, exited with usage, ran without usage, requests
 (`unknown` when the run did not record it, never 0) and input, output,
 reasoning and cache-read tokens. A lane with a row in `--root`'s
 `scripts/wire_watch/paid_lanes.tsv` also shows its budget from

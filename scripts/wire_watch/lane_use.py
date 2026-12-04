@@ -4,9 +4,12 @@ Stdlib only. This is the one place a ledger's request and token counts
 are summed; the budget gate, the plan's estimate and the report all read
 it, so there is no second sum to drift.
 
-A cell is counted when it EXITED with usage (its `tokens` is set). An
-EXITED cell whose usage snapshot could not be read is counted apart, never
-as zero use. A count that is unknown stays None, never 0: `requests` is
+A cell is counted when it EXITED with usage (its `tokens` is set). A cell
+that started and ended without usage is counted apart, never as zero use:
+one that EXITED but whose usage snapshot could not be read, or one that
+timed out, reached its size cap or was interrupted, whatever it spent
+before it stopped (ledger.ran). A cell that never started counts in
+neither. A count that is unknown stays None, never 0: `requests` is
 None for every lane of a ledger loaded from schema 1, which did not record
 it.
 
@@ -37,7 +40,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ledger import CellState, Entry, RunLedger  # noqa: E402
+from ledger import Entry, RunLedger, ran  # noqa: E402
 
 AVERAGE_FIELDS: Tuple[str, ...] = (
     "requests",
@@ -79,7 +82,7 @@ def _sum_lane(lane: str, entries: List[Entry], requests_recorded: bool) -> LaneU
     requests: Optional[int] = 0 if requests_recorded else None
     input_tokens = output_tokens = reasoning_tokens = cache_read_billed = 0
     for entry in entries:
-        if entry.state is not CellState.EXITED:
+        if not ran(entry):
             continue
         tokens = entry.tokens
         if tokens is None:

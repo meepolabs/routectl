@@ -871,6 +871,11 @@ class LockAndSignalTests(RunTestCase):
         self.assertEqual(first.returncode, 130)
         states = self.states()
         self.assertEqual({states[c].state for c in cells}, {CellState.INTERRUPTED})
+        started = self.rig.records("start")
+        self.assertEqual(
+            {c: states[c].detail for c in cells},
+            {c: None if c in started else ledger.UNSTARTED for c in cells},
+        )
         for record in self.rig.records("start").values():
             with self.subTest(name=record["name"]):
                 self.assertIn(f"rm -f {record['name']}", self.rig.docker_log())

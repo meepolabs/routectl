@@ -169,6 +169,19 @@ class UseTableTests(RunCase):
                 self.assertEqual(rows[lane][:8], expected)
                 self.assertEqual(from_lane_use, expected)
 
+    def test_a_cell_stopped_before_it_exited_shows_as_ran_without_usage(self) -> None:
+        plans = [
+            cell(PAID_LANE, "a1", tokens=toks(7, 11, 0, 13, 2)),
+            cell(PAID_LANE, "a2", state=CellState.TIMEOUT, rc=None),
+            cell(PAID_LANE, "a3", state=CellState.NOT_RUN, reason="token-budget", detail="lane-use-unknown"),
+        ]
+
+        built = self.build_at(rc.PATHS, plans)
+
+        text = built.files[report.REPORT_MD]
+        self.assertIn("| Ran without usage |", text)
+        self.assertEqual(self.use_rows(built)[PAID_LANE][:4], ["3", "1", "1", "2"])
+
     def test_an_unrecorded_request_count_reads_unknown_never_zero(self) -> None:
         led = ledger.load(os.path.join(rc.TESTDATA, "run-schema1.json"))
         text = "\n".join(report.use_table(lane_use.use_by_lane(led), led.token_budgets, {}))

@@ -87,6 +87,10 @@ Public API
                                            run INCOMPLETE)
   STOP_DETAILS                             the detail tokens that make an
                                            EXITED cell bound-stopped
+  UNSTARTED                                the detail of an INTERRUPTED cell
+                                           whose runner never started
+  ran(entry)                               whether the cell's runner started
+                                           and the cell has ended
 """
 
 from __future__ import annotations
@@ -382,6 +386,22 @@ def bound_stopped(entry: Entry) -> bool:
     if entry.state in _BOUND_STATES:
         return True
     return entry.state is CellState.EXITED and entry.detail in STOP_DETAILS
+
+
+UNSTARTED = "unstarted"
+
+
+def ran(entry: Entry) -> bool:
+    """A cell is never started when the deadline or the run cap caps it
+    (CAP_REACHED other than size) or a signal stops the run first
+    (INTERRUPTED, detail UNSTARTED); a NOT_RUN cell reached no provider."""
+    if entry.state in (CellState.EXITED, CellState.TIMEOUT):
+        return True
+    if entry.state is CellState.CAP_REACHED:
+        return entry.reason == CapReason.SIZE.value
+    if entry.state is CellState.INTERRUPTED:
+        return entry.detail != UNSTARTED
+    return False
 
 
 @dataclass(frozen=True)

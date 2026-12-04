@@ -335,7 +335,7 @@ def _findings_table(rows: Sequence[FindingRow]) -> List[Md]:
 
 
 USE_HEADINGS = (
-    "Lane", "Cells planned", "Exited with usage", "Exited without usage", "Requests",
+    "Lane", "Cells planned", "Exited with usage", "Ran without usage", "Requests",
     "Input", "Output", "Reasoning", "Cache read", "Budget", "Billed use", "Overshoot", "Dollars (USD)",
 )
 

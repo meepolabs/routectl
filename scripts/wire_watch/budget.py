@@ -6,8 +6,10 @@ is a stop-launching threshold, not a ceiling: a paid lane runs one cell at
 a time, and before each of its launches the lane's billed use so far
 (lane_use, never a sum of its own) is compared with the budget. At or over
 it, the lane's unstarted cells are NOT_RUN(token-budget) with detail
-`budget-reached`; when an exited cell of the lane has no usage record, its
-use is unknown and they are stopped with detail `lane-use-unknown`. So a
+`budget-reached`; when a started cell of the lane ended with no usage
+record (it exited without one, timed out, reached its size cap or was
+interrupted), the lane's use is unknown and they are stopped with detail
+`lane-use-unknown`. So a
 lane overshoots its budget by at most the one cell that crossed it.
 
 Public API

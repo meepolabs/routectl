@@ -83,8 +83,9 @@ cell. A paid lane runs one cell at a time (its next cell waits while one
 is in flight; free lanes keep --concurrency). Right before a paid cell
 launches, its lane's billed use so far (lane_use.py) is read: at or over
 the budget, that cell and the lane's other unstarted cells are
-NOT_RUN(token-budget) with detail budget-reached; when an exited cell of
-the lane has no usage record they are stopped with detail
+NOT_RUN(token-budget) with detail budget-reached; when a started cell of
+the lane ended with no usage record (exited without one, timed out, hit
+its size cap or was interrupted) they are stopped with detail
 lane-use-unknown. The budget stops launches, it is not a ceiling: a lane
 overshoots it by at most the one cell that crossed it (budget.py).
 
@@ -732,7 +733,7 @@ class Run:
         for run in list(self.running.values()):
             self.finish(run, STOP_INTERRUPT)
         for cell_id in self.pending:
-            self.move(cell_id, Verdict(CellState.INTERRUPTED))
+            self.move(cell_id, Verdict(CellState.INTERRUPTED, detail=ledger.UNSTARTED))
         self.pending = []
 
     def execute(self) -> int:

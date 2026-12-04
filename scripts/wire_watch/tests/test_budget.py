@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import unittest
 from typing import Dict, List
 
@@ -21,7 +22,9 @@ sys.path.insert(0, WIRE_WATCH)
 import budget  # noqa: E402
 import run  # noqa: E402
 from ledger import CellState, NotRunReason  # noqa: E402
-from test_run import IDENTITY_ARGS, KEYED_PAIRING, PLANTED_KEY, SEAT_PAIRING, RunTestCase, ids_matching  # noqa: E402
+from test_run import (  # noqa: E402
+    IDENTITY_ARGS, KEYED_PAIRING, PLANTED_KEY, SEAT_PAIRING, Rig, RunTestCase, ids_matching,
+)
 
 PAID_LANE = "openai-compat.ollama"
 FREE_LANE = "anthropic-api"
@@ -46,6 +49,15 @@ def peak_overlap(starts: Dict[str, dict], ends: Dict[str, dict], cells: List[str
 class BudgetRunCase(RunTestCase):
     def setUp(self) -> None:
         super().setUp()
+        self.plant()
+
+    def fresh(self) -> None:
+        """A new rig for the next row of a table test, in its own directory."""
+        self.rig.kill_leftovers()
+        self.rig = Rig(tempfile.mkdtemp(dir=self._tmp.name))
+        self.plant()
+
+    def plant(self) -> None:
         self.rig.key("ollama-api-key", PLANTED_KEY)
         self.table = os.path.join(self.rig.root, "paid_lanes.tsv")
         with open(self.table, "w", encoding="utf-8") as handle:
@@ -115,6 +127,41 @@ class BudgetStopTests(BudgetRunCase):
         self.assertIsNone(first.tokens)
         expected = (CellState.NOT_RUN, NotRunReason.TOKEN_BUDGET.value, budget.LANE_USE_UNKNOWN)
         self.assertEqual(self.not_run_details(self.paid[1:4]), [expected] * 3)
+
+    def test_a_paid_cell_stopped_before_it_exits_stops_its_lane(self) -> None:
+        # Each first cell writes a full usage snapshot, so only its end state
+        # can be what stops the lane.
+        rows = [
+            ("timeout", {"sleep": 300}, ("--cell-timeout", "1"), (CellState.TIMEOUT, None)),
+            ("size cap", {"bytes": 200_000, "sleep": 300}, ("--cell-cap-bytes", "100000"),
+             (CellState.CAP_REACHED, "size")),
+            ("interrupted from outside", {"rc": 130}, (), (CellState.INTERRUPTED, None)),
+        ]
+        for name, behavior, flags, (state, reason) in rows:
+            with self.subTest(name):
+                self.fresh()
+                self.rig.behave({}, default={"full_evidence": CELL_USAGE, **behavior})
+
+                done = self.run_budgeted(
+                    self.paid[:3], "--concurrency", "1", "--token-budget", f"{PAID_LANE}=1000000", *flags
+                )
+
+                self.assertIn(done.returncode, (0, 1), done.stderr)
+                self.assertEqual(sorted(self.rig.records("start")), [self.paid[0]])
+                first = self.states()[self.paid[0]]
+                self.assertEqual((first.state, first.reason), (state, reason))
+                expected = (CellState.NOT_RUN, NotRunReason.TOKEN_BUDGET.value, budget.LANE_USE_UNKNOWN)
+                self.assertEqual(self.not_run_details(self.paid[1:3]), [expected] * 2)
+
+    def test_a_free_lane_cell_that_times_out_stops_nothing(self) -> None:
+        free = ids_matching(SEAT_PAIRING)[:2]
+        self.rig.behave({}, default={"sleep": 300})
+
+        done = self.run_budgeted(free, "--concurrency", "1", "--cell-timeout", "1")
+
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(sorted(self.rig.records("start")), sorted(free))
+        self.assertEqual([self.states()[c].state for c in free], [CellState.TIMEOUT] * 2)
 
 
 class RefusalTests(BudgetRunCase):
