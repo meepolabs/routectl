@@ -10000,7 +10000,8 @@ new section or a second doc.
   verbatim `--` passthrough of the runner's own argv. The one owner of the
   `ROUTECTL_DRIVER_<PROVIDER>_API_KEY` credential convention: per-provider
   resolution from the seat or the environment, with the chatgpt-oauth
-  account-id variable; `bedrock` instead takes
+  account-id variable, and `ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL` selecting
+  the labelled anthropic seat; `bedrock` instead takes
   `--aws-profile` / `--aws-config` / `--aws-credential-file` and mounts a
   generated one-profile config plus the credential file read-only
 - `container/aws_profile.py` -- host-side strict extractor of ONE AWS
@@ -10052,13 +10053,29 @@ new section or a second doc.
   against the closed vocabularies, expands it into cells, preflights key files
   (`open_key_file`, `preflight`, `build_ledger`)
 - `wire_watch/ledger.py` -- the run ledger: `CellState` / `Outcome` /
-  reason vocabularies, the `advance` state machine, `RunLedger`, atomic
-  `run.json` (`write_atomic`, `load`)
+  reason vocabularies, the `advance` state machine, `ran`, `RunLedger` with
+  its run identity and token budgets, atomic `run.json` (schema 2 written,
+  schema 1 read; `write_atomic`, `load`)
 - `wire_watch/evidence.py` -- reader of one cell's `.cell-evidence/` into
   `CellEvidence` or `Incomplete(IncompleteReason)` (`read_dir`, `read_cell`)
 - `wire_watch/run.py` -- the matrix runner: one `container/run_capture.sh`
-  per cell under the concurrency, timeout, deadline and size bounds, with
-  `run.json` written after every transition
+  per cell under the concurrency, timeout, deadline, size and paid-lane
+  token-budget bounds, with `run.json` written after every transition;
+  `--commit` / `--binary-sha256` / `--seat-label` identity flags, the
+  binary hash gate, and `--plan` (with `--estimate-from`), which starts no cell
+- `wire_watch/binary_snapshot.py` -- `resolve` / `digest` / `snapshot`: the
+  routectl binary a run tests, hashed and copied into the run dir every cell
+  mounts
+- `wire_watch/lane_use.py` -- `use_by_lane` / `lane_use` / `LaneUse`: the
+  one per-lane sum of a ledger's requests and tokens
+- `wire_watch/paid_lanes.py` -- `load` / `dollars`: the paid-lanes table
+  loader and its per-token dollar pricing
+- `wire_watch/paid_lanes.tsv` -- the paid-lanes table: one row per paid
+  lane with its input, output and cache-read prices, source and date
+- `wire_watch/budget.py` -- `parse_flags` / `check` / `Admission`: the
+  `--token-budget` flags and paid-lane launch admission
+- `wire_watch/estimate.py` -- `render`: the text `run.py --plan` prints, with
+  the `--estimate-from` per-lane use estimate (`load_source`)
 - `wire_watch/cell_process.py` -- stops and reaps one cell's process group
   and removes its container (`stop`, `remove_container`, `sweep`, `close_out`,
   `spawn_runner`)
@@ -10066,8 +10083,9 @@ new section or a second doc.
   from the descriptor `matrix.open_key_file` checked
 - `wire_watch/scratch_size.py` -- `tree_size` / `runner_log_bytes`: a
   cell's scratch size, measured by descriptor without following links
-- `wire_watch/report.py` -- turns a run dir into a dated `report.md` +
-  `findings.jsonl`, published only after a scrub check
+- `wire_watch/report.py` -- turns a run dir into a dated `report.md` (run
+  identity header, use per lane) + `findings.jsonl`, published only after a
+  scrub check
 - `wire_watch/classify.py` -- `classify`: one final outcome per cell from
   `run.json` and the cell's evidence
 - `wire_watch/legs.py` -- `landing_leaf` / `legs_captured`: a cell's fixture
@@ -10088,6 +10106,8 @@ new section or a second doc.
   report tests, written through the real ledger and evidence writers
 - `wire_watch/tests/test_report.py` -- unit tests of `report.py` and
   `classify.py` over those run directories
+- `wire_watch/testdata/run-schema1.json` -- a schema 1 `run.json` sample
+  the ledger, lane-use, plan and report tests read back
 - `wire_watch/testdata/clean-control.health.json` -- recorded `/status/health`
   snapshot of the planted-drop clean-control cell
 - `wire_watch/testdata/request-leg-plant.health.json` -- recorded
