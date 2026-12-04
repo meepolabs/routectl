@@ -907,7 +907,7 @@ class HostileTextTests(RunCase):
             plant("clean-control", model="a", driver_rc=1),
             plant("clean-control", model="b", trace_ingress="x"),
             plant("clean-control", model="c", health_status="http 500"),
-            plant("clean-control", model="d", tokens=Tokens(1, 2, 3, 4)),
+            plant("clean-control", model="d", tokens=Tokens(1, 2, 3, 4, 5)),
             converse(errors=(rc.error_line("bedrock-converse", 403, bedrock_403()),)),
             CellPlan(driver="codex.sh", ingress="openai-responses", lane="anthropic-api", state=CellState.TIMEOUT),
         ]
@@ -1096,7 +1096,7 @@ class RunnerSurfaceTests(RunCase):
         self.assertNotIn("run stopped", built.files[report.REPORT_MD])
 
     def test_a_cells_tokens_render_in_its_row(self) -> None:
-        tokens = Tokens(input_tokens=1200, output_tokens=34, reasoning_tokens=5, cache_read_billed=678)
+        tokens = Tokens(input_tokens=1200, output_tokens=34, reasoning_tokens=5, cache_read_billed=678, requests=3)
         built = self.build([plant("clean-control", tokens=tokens)])
 
         row = next(line for line in built.files[report.REPORT_MD].splitlines() if "| PASS |" in line)

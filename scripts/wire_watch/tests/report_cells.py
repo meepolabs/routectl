@@ -28,7 +28,7 @@ sys.path.insert(0, WIRE_WATCH)
 import evidence  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
-from ledger import CapReason, CellSpec, CellState, ModelTier, RunLedger, RunStop, Tokens  # noqa: E402
+from ledger import CapReason, CellSpec, CellState, ModelTier, RunIdentity, RunLedger, RunStop, Tokens  # noqa: E402
 
 PATHS = matrix.Paths.from_root(REPO)
 CASE = "plain-turn-01"
@@ -212,8 +212,11 @@ def build_run(
     plans: Sequence[CellPlan],
     inputs: Optional[ledger.RunInputs] = None,
     run_stop: Optional[RunStop] = None,
+    identity: Optional[RunIdentity] = None,
 ) -> RunLedger:
     led = RunLedger.new(inputs or matrix.run_inputs(PATHS), [p.spec() for p in plans])
+    if identity is not None:
+        led = led.with_identity(identity)
     if run_stop is not None:
         led = led.with_run_stop(run_stop)
     for plan in plans:

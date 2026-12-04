@@ -85,6 +85,20 @@ exited cell's outcome comes from its evidence. `run.json` is replaced
 atomically (temp file, fsync, rename), and its bytes depend only on its
 content, so the same inputs give the same file.
 
+`run.json` is schema `routectl-wire-watch-run/2`. Beside `inputs`, `cells`
+and `run_stop` it carries:
+
+| Field | Meaning |
+|---|---|
+| `identity` | `{commit, binary_sha256, seat_label}`: the commit under test (40 lowercase hex), the sha256 of the binary its cells ran (64 lowercase hex), and the named login seat (`[A-Za-z0-9._-]+`) or `null` for the default seat. The whole object is `null` when nothing recorded which binary ran, as in `matrix.py expand` output. |
+| `token_budgets` | `{lane: tokens}`, a positive token count per lane; `{}` when none |
+
+`NOT_RUN` reasons are `driver`, `credential`, `ingress`, `model-access` and
+`token-budget`. The ledger writes only schema 2. It still loads a schema 1
+`run.json` (no `identity`, no `token_budgets`, no `requests`): such a ledger
+reports version 1, no identity, no budgets and every request count unknown,
+and cannot be written back.
+
 ## Evidence
 
 `evidence.py` reads the `.cell-evidence/` directory the driver runner
@@ -223,7 +237,7 @@ leader that cannot be reaped is logged and left; its cell is
 its expected ingress marks the unstarted cells of the same (driver, lane,
 connection mode) `NOT_RUN(ingress)`. An exited cell's `tokens` in run.json
 are its usage snapshot's input, output, reasoning and billed cache-read
-counts, or null when its evidence is incomplete. Nothing is retried.
+counts and its `requests` count, or null when its evidence is incomplete. Nothing is retried.
 
 SIGHUP, SIGINT, SIGQUIT, SIGUSR1, SIGUSR2, SIGALRM or SIGTERM stops every
 running cell the same way, marks it and every unstarted cell

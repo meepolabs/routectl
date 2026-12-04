@@ -303,6 +303,15 @@ class ExpansionTests(MatrixTestCase):
         self.assertEqual(outs[0], outs[1])
         self.assertTrue(outs[0])
 
+    def test_the_cli_prints_a_schema_2_ledger_with_no_identity(self) -> None:
+        argv = [sys.executable, "-I", MATRIX, "expand", "--root", self.root, "--key-dir", self.key_dir]
+        out = subprocess.run(argv, capture_output=True, check=True, text=True).stdout
+
+        loaded = ledger.RunLedger.from_json(out)
+        self.assertEqual(loaded.schema_version, 2)
+        self.assertIsNone(loaded.identity)
+        self.assertEqual(dict(loaded.token_budgets), {})
+
     def test_a_case_change_changes_the_run(self) -> None:
         before = matrix.build_ledger(self.paths, self.key_dir).to_json()
         os.remove(os.path.join(self.paths.cases_dir, "large-context-01.json"))

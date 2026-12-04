@@ -10,7 +10,7 @@ Vocabulary
   Outcome      what a cell ended as in the report: PASS, FINDING,
                NOT_RUN(reason), FAILED, TIMEOUT, CAP_REACHED, INTERRUPTED,
                INCOMPLETE. NOT_RUN is never PASS.
-  NotRunReason driver | credential | ingress | model-access.
+  NotRunReason driver | credential | ingress | model-access | token-budget.
   CapReason    deadline | size | run-size.
 
 State machine (anything else raises LedgerError):
@@ -21,8 +21,18 @@ EXITED carries an integer rc; CAP_REACHED a CapReason; NOT_RUN a
 NotRunReason; every other state carries neither. `detail` is an optional
 short token (lowercase letters, digits, `-`), never free text, so nothing
 a caller passes through it can carry a credential into run.json. An EXITED
-cell may also carry `tokens`, the token counts its usage snapshot reported
-(null when the snapshot could not be read); no other state carries them.
+cell may also carry `tokens`, the request and token counts its usage
+snapshot reported (null when the snapshot could not be read); no other
+state carries them.
+
+Schema
+  to_json writes only schema 2 (SCHEMA). Beside the cells it carries
+  `identity` ({commit, binary_sha256, seat_label}, or null when nothing
+  recorded which binary ran, as in `matrix.py expand` output) and
+  `token_budgets` ({lane: positive int}, `{}` when none). from_json also
+  reads schema 1 (SCHEMA_V1), which has neither and whose tokens have no
+  `requests`: it loads with identity None, empty budgets and every
+  tokens.requests None, and such a ledger cannot be written back.
 
 run.json is written by `write_atomic` (a fresh mkstemp temp file in the
 same directory, fsync, rename, directory fsync; the temp is removed on any
@@ -35,9 +45,13 @@ that each load, transition and write lose one update. Callers must hold
 the run lock across load -> transition -> write_atomic.
 
 Public API
-  CellSpec, Entry, RunInputs, RunLedger, Tokens   frozen dataclasses
+  CellSpec, Entry, RunIdentity, RunInputs, RunLedger, Tokens
+                                           frozen dataclasses
   CellState, Outcome, NotRunReason, CapReason, ModelTier, RunStop   enums
   LedgerError                              illegal transition / bad file
+  SCHEMA, SCHEMA_V1                        the written and the readable
+                                           older schema string
+  COMMIT_RE, SHA256_RE, SEAT_LABEL_RE      the identity field rules
   DRIVER_RE, LANE_RE, KEY_FILE_RE, TOKEN_RE, CONNECTION_MODES
                                            the cell-field rules matrix.py
                                            validates cells.tsv with and
@@ -50,6 +64,9 @@ Public API
   RunLedger.with_run_stop(run_stop)        new ledger with run_stop set
   RunLedger.with_tokens(cell_id, tokens)   new ledger with an EXITED cell's
                                            token counts set
+  RunLedger.with_identity(identity)        new ledger with identity set
+  RunLedger.with_token_budgets(budgets)    new ledger with budgets set
+  RunLedger.schema_version                 2, or 1 for a loaded schema 1 file
   tokens_from_totals(totals)               Tokens from a usage snapshot's
                                            totals, or None when any field is
                                            absent or not a non-negative int
@@ -80,14 +97,16 @@ import os
 import re
 import sys
 import tempfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
 from typing import Dict, FrozenSet, Iterable, Mapping, Optional, Tuple, Type, TypeVar
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import strict_json  # noqa: E402
 
-SCHEMA = "routectl-wire-watch-run/1"
+SCHEMA = "routectl-wire-watch-run/2"
+SCHEMA_V1 = "routectl-wire-watch-run/1"
 
 # Cell ids name per-cell directories and container names downstream, so
 # they are restricted to a charset that cannot spell a path separator, a
@@ -104,6 +123,9 @@ TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 CONNECTION_MODES = ("base-url", "front-proxy")
 DETAIL_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 DETAIL_MAX = 64
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+SEAT_LABEL_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 class LedgerError(Exception):
@@ -136,6 +158,7 @@ class NotRunReason(str, enum.Enum):
     CREDENTIAL = "credential"
     INGRESS = "ingress"
     MODEL_ACCESS = "model-access"
+    TOKEN_BUDGET = "token-budget"
 
 
 class CapReason(str, enum.Enum):
@@ -214,31 +237,74 @@ class CellSpec:
 
 @dataclass(frozen=True)
 class Tokens:
-    """A cell's token counts, from its usage snapshot's totals."""
+    """A cell's request and token counts, from its usage snapshot's totals.
+    `requests` is None only in a ledger loaded from schema 1, which did not
+    record it."""
 
     input_tokens: int
     output_tokens: int
     reasoning_tokens: int
     cache_read_billed: int
+    requests: Optional[int]
 
 
-TOKEN_FIELDS: Tuple[str, ...] = ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_billed")
+TOKEN_FIELDS: Tuple[str, ...] = ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_billed", "requests")
+_TOKEN_FIELDS_V1: Tuple[str, ...] = TOKEN_FIELDS[:-1]
 
 
 def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def tokens_from_totals(totals: Mapping[str, object]) -> Optional[Tokens]:
-    """Tokens from a usage `totals` object, or None unless every field is a
-    non-negative integer."""
+def _counts(totals: Mapping[str, object], fields: Tuple[str, ...]) -> Optional[Dict[str, int]]:
     counts: Dict[str, int] = {}
-    for name in TOKEN_FIELDS:
+    for name in fields:
         value = totals.get(name)
         if not isinstance(value, int) or not _is_count(value):
             return None
         counts[name] = value
-    return Tokens(**counts)
+    return counts
+
+
+def tokens_from_totals(totals: Mapping[str, object]) -> Optional[Tokens]:
+    """Tokens from a usage `totals` object, or None unless every field,
+    `requests` included, is a non-negative integer."""
+    counts = _counts(totals, TOKEN_FIELDS)
+    return None if counts is None else Tokens(**counts)
+
+
+@dataclass(frozen=True)
+class RunIdentity:
+    """Which code a run tested: the commit, the sha256 of the binary its
+    cells ran, and the named login seat (None for the default seat)."""
+
+    commit: str
+    binary_sha256: str
+    seat_label: Optional[str]
+
+
+def _check_identity(identity: RunIdentity, where: str) -> None:
+    if not (isinstance(identity.commit, str) and COMMIT_RE.fullmatch(identity.commit)):
+        raise LedgerError(f"{where}.commit must be 40 lowercase hex digits")
+    if not (isinstance(identity.binary_sha256, str) and SHA256_RE.fullmatch(identity.binary_sha256)):
+        raise LedgerError(f"{where}.binary_sha256 must be 64 lowercase hex digits")
+    label = identity.seat_label
+    if label is not None and not (isinstance(label, str) and SEAT_LABEL_RE.fullmatch(label)):
+        raise LedgerError(f"{where}.seat_label must be null or match {SEAT_LABEL_RE.pattern}")
+
+
+def _frozen_budgets(budgets: Mapping[str, object], where: str) -> Mapping[str, int]:
+    if not isinstance(budgets, Mapping):
+        raise LedgerError(f"{where} must be an object")
+    for lane, tokens in budgets.items():
+        if not (isinstance(lane, str) and LANE_RE.fullmatch(lane)):
+            raise LedgerError(f"{where} lane {lane!r} must match {LANE_RE.pattern}")
+        if not (_is_count(tokens) and tokens > 0):
+            raise LedgerError(f"{where}.{lane} must be a positive integer")
+    return MappingProxyType(dict(sorted(budgets.items())))  # type: ignore[arg-type]
+
+
+_NO_BUDGETS: Mapping[str, int] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -323,6 +389,9 @@ class RunLedger:
     inputs: RunInputs
     entries: Tuple[Entry, ...]
     run_stop: Optional[RunStop] = None
+    identity: Optional[RunIdentity] = None
+    token_budgets: Mapping[str, int] = field(default=_NO_BUDGETS, hash=False)
+    schema_version: int = 2
 
     @staticmethod
     def new(inputs: RunInputs, specs: Iterable[CellSpec]) -> "RunLedger":
@@ -364,7 +433,7 @@ class RunLedger:
         if entry.state is not CellState.EXITED:
             raise LedgerError(f"cell {cell_id}: only an EXITED cell carries tokens")
         if not isinstance(tokens, Tokens) or not all(_is_count(getattr(tokens, f)) for f in TOKEN_FIELDS):
-            raise LedgerError(f"cell {cell_id}: tokens must be non-negative integers")
+            raise LedgerError(f"cell {cell_id}: tokens and requests must be non-negative integers")
         moved = replace(entry, tokens=tokens)
         return replace(self, entries=self.entries[:i] + (moved,) + self.entries[i + 1:])
 
@@ -373,9 +442,27 @@ class RunLedger:
             raise LedgerError(f"run_stop must be one of {[m.value for m in RunStop]}")
         return replace(self, run_stop=run_stop)
 
+    def with_identity(self, identity: RunIdentity) -> "RunLedger":
+        if not isinstance(identity, RunIdentity):
+            raise LedgerError("identity must be a RunIdentity")
+        _check_identity(identity, "identity")
+        return replace(self, identity=identity)
+
+    def with_token_budgets(self, budgets: Mapping[str, int]) -> "RunLedger":
+        return replace(self, token_budgets=_frozen_budgets(budgets, "token_budgets"))
+
     def to_json(self) -> str:
+        if self.schema_version != 2:
+            raise LedgerError(f"a ledger loaded from {SCHEMA_V1} cannot be written as {SCHEMA}")
+        identity = self.identity
         doc = {
             "schema": SCHEMA,
+            "identity": None if identity is None else {
+                "commit": identity.commit,
+                "binary_sha256": identity.binary_sha256,
+                "seat_label": identity.seat_label,
+            },
+            "token_budgets": dict(self.token_budgets),
             "run_stop": None if self.run_stop is None else self.run_stop.value,
             "inputs": {
                 "cells_sha256": self.inputs.cells_sha256,
@@ -389,22 +476,35 @@ class RunLedger:
     @staticmethod
     def from_json(text: str) -> "RunLedger":
         """Parse run.json strictly: every field must already have the type
-        and vocabulary to_json writes; nothing is coerced."""
+        and vocabulary its schema's writer wrote; nothing is coerced."""
         try:
             doc = strict_json.loads(text)
         except strict_json.StrictJsonError as exc:
             raise LedgerError(f"run.json document: {exc.detail}") from None
-        doc = _object(doc, _DOC_KEYS, "run.json")
-        if doc["schema"] != SCHEMA:
-            raise LedgerError(f"schema is {doc['schema']!r}, want {SCHEMA}")
+        if not isinstance(doc, dict):
+            raise LedgerError("run.json must be an object")
+        schema = doc.get("schema")
+        version = _SCHEMA_VERSIONS.get(schema) if isinstance(schema, str) else None
+        if version is None:
+            raise LedgerError(f"schema is {doc.get('schema')!r}, want {SCHEMA} or {SCHEMA_V1}")
+        doc = _object(doc, _DOC_KEYS[version], "run.json")
         inputs = _inputs_from_dict(doc["inputs"])
         cells = doc["cells"]
         if not isinstance(cells, list):
             raise LedgerError("cells must be a list")
-        entries = tuple(_entry_from_dict(raw, f"cells[{i}]") for i, raw in enumerate(cells))
+        entries = tuple(_entry_from_dict(raw, f"cells[{i}]", version) for i, raw in enumerate(cells))
         run_stop = None if doc["run_stop"] is None else _member(RunStop, doc, "run_stop", "run.json")
-        ledger = RunLedger.new(inputs, (e.spec for e in entries))
-        return replace(ledger, entries=entries, run_stop=run_stop)
+        ledger = replace(
+            RunLedger.new(inputs, (e.spec for e in entries)),
+            entries=entries, run_stop=run_stop, schema_version=version,
+        )
+        if version == 1:
+            return ledger
+        return replace(
+            ledger,
+            identity=_identity_from_dict(doc["identity"]),
+            token_budgets=_frozen_budgets(doc["token_budgets"], "token_budgets"),
+        )
 
 
 def _entry_to_dict(entry: Entry) -> dict:
@@ -428,14 +528,16 @@ def _entry_to_dict(entry: Entry) -> dict:
     }
 
 
-_DOC_KEYS = frozenset({"schema", "inputs", "cells", "run_stop"})
+_SCHEMA_VERSIONS = {SCHEMA: 2, SCHEMA_V1: 1}
+_DOC_KEYS_V1 = frozenset({"schema", "inputs", "cells", "run_stop"})
+_DOC_KEYS = {1: _DOC_KEYS_V1, 2: _DOC_KEYS_V1 | {"identity", "token_budgets"}}
+_IDENTITY_KEYS = frozenset({"commit", "binary_sha256", "seat_label"})
 _INPUTS_KEYS = frozenset({"cells_sha256", "models_sha256", "cases"})
 _SPEC_STR_KEYS = ("driver", "expected_ingress", "lane", "connection_mode", "model", "case")
 _ENTRY_KEYS = frozenset(
     {"id", "providers", "key_file", "tier", "state", "rc", "reason", "detail", "tokens", *_SPEC_STR_KEYS}
 )
-_TOKENS_KEYS = frozenset(TOKEN_FIELDS)
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_TOKENS_KEYS = {1: frozenset(_TOKEN_FIELDS_V1), 2: frozenset(TOKEN_FIELDS)}
 
 
 def _object(raw: object, keys: FrozenSet[str], where: str) -> dict:
@@ -513,7 +615,16 @@ def _check_names(fields: Mapping[str, str], raw: dict, where: str) -> None:
         raise LedgerError(f"{where}.key_file must be null or match {KEY_FILE_RE.pattern}")
 
 
-def _entry_from_dict(raw: object, where: str) -> Entry:
+def _identity_from_dict(raw: object) -> Optional[RunIdentity]:
+    if raw is None:
+        return None
+    raw = _object(raw, _IDENTITY_KEYS, "identity")
+    identity = RunIdentity(commit=raw["commit"], binary_sha256=raw["binary_sha256"], seat_label=raw["seat_label"])
+    _check_identity(identity, "identity")
+    return identity
+
+
+def _entry_from_dict(raw: object, where: str, version: int) -> Entry:
     raw = _object(raw, _ENTRY_KEYS, where)
     cell_id = _str(raw, "id", where)
     if len(cell_id) > CELL_ID_MAX or not CELL_ID_RE.fullmatch(cell_id):
@@ -538,22 +649,24 @@ def _entry_from_dict(raw: object, where: str) -> Entry:
             _check_payload(state, rc, reason, detail)
         elif (rc, reason, detail) != (None, None, None):
             raise LedgerError("PENDING carries rc/reason/detail")
+        if version == 1 and reason == NotRunReason.TOKEN_BUDGET.value:
+            raise LedgerError(f"reason {reason!r} is not in {SCHEMA_V1}")
     except LedgerError as exc:
         raise LedgerError(f"{where} ({cell_id}): {exc}") from None
-    tokens = _tokens_from_dict(raw["tokens"], f"{where}.tokens")
+    tokens = _tokens_from_dict(raw["tokens"], f"{where}.tokens", version)
     if tokens is not None and state is not CellState.EXITED:
         raise LedgerError(f"{where}.tokens: only an EXITED cell carries tokens")
     return Entry(spec=spec, state=state, rc=rc, reason=reason, detail=detail, tokens=tokens)
 
 
-def _tokens_from_dict(raw: object, where: str) -> Optional[Tokens]:
+def _tokens_from_dict(raw: object, where: str, version: int) -> Optional[Tokens]:
     if raw is None:
         return None
-    raw = _object(raw, _TOKENS_KEYS, where)
-    tokens = tokens_from_totals(raw)
-    if tokens is None:
+    raw = _object(raw, _TOKENS_KEYS[version], where)
+    counts = _counts(raw, TOKEN_FIELDS if version == 2 else _TOKEN_FIELDS_V1)
+    if counts is None:
         raise LedgerError(f"{where} values must be non-negative integers")
-    return tokens
+    return Tokens(**{"requests": None, **counts})
 
 
 def write_atomic(path: str, ledger: RunLedger) -> None:

@@ -10,10 +10,11 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIRE_WATCH = os.path.dirname(HERE)
+SCHEMA1_SAMPLE = os.path.join(WIRE_WATCH, "testdata", "run-schema1.json")
 sys.path.insert(0, WIRE_WATCH)
 
 import ledger  # noqa: E402
-from ledger import CellSpec, CellState, LedgerError, ModelTier, Outcome, RunInputs, RunLedger  # noqa: E402
+from ledger import CellSpec, CellState, LedgerError, ModelTier, Outcome, RunIdentity, RunInputs, RunLedger  # noqa: E402
 
 INPUTS = RunInputs(cells_sha256="a" * 64, models_sha256="b" * 64, cases=("plain-turn-01",))
 
@@ -172,7 +173,9 @@ def _drop(path: tuple):
 
 
 # (row name, field the error must name, mutation of a valid EXITED doc)
-TOKENS_DOC = {"input_tokens": 17, "output_tokens": 5, "reasoning_tokens": 0, "cache_read_billed": 3}
+TOKENS_DOC = {"input_tokens": 17, "output_tokens": 5, "reasoning_tokens": 0, "cache_read_billed": 3, "requests": 2}
+IDENTITY = RunIdentity(commit="0123456789abcdef0123456789abcdef01234567", binary_sha256="c" * 64, seat_label="b")
+IDENTITY_DOC = {"commit": IDENTITY.commit, "binary_sha256": IDENTITY.binary_sha256, "seat_label": "b"}
 
 STRICT_ROWS = [
     ("schema absent", "schema", _drop(("schema",))),
@@ -223,6 +226,31 @@ STRICT_ROWS = [
     ("tokens value negative", "cells[0].tokens", _set(("cells", 0, "tokens"), dict(TOKENS_DOC, input_tokens=-1))),
     ("tokens value a bool", "cells[0].tokens", _set(("cells", 0, "tokens"), dict(TOKENS_DOC, output_tokens=True))),
     ("tokens value a string", "cells[0].tokens", _set(("cells", 0, "tokens"), dict(TOKENS_DOC, reasoning_tokens="1"))),
+    ("tokens missing requests", "cells[0].tokens",
+     _set(("cells", 0, "tokens"), {k: v for k, v in TOKENS_DOC.items() if k != "requests"})),
+    ("requests null", "cells[0].tokens", _set(("cells", 0, "tokens"), dict(TOKENS_DOC, requests=None))),
+    ("requests negative", "cells[0].tokens", _set(("cells", 0, "tokens"), dict(TOKENS_DOC, requests=-1))),
+    ("identity absent", "run.json", _drop(("identity",))),
+    ("identity is a list", "identity", _set(("identity",), [])),
+    ("identity key missing", "identity", _drop(("identity", "seat_label"))),
+    ("unknown identity key", "identity", _set(("identity", "extra"), 1)),
+    ("commit is short", "identity.commit", _set(("identity", "commit"), "0" * 39)),
+    ("commit is uppercase hex", "identity.commit", _set(("identity", "commit"), "A" * 40)),
+    ("commit with a trailing newline", "identity.commit", _set(("identity", "commit"), "0" * 40 + "\n")),
+    ("commit is null", "identity.commit", _set(("identity", "commit"), None)),
+    ("binary_sha256 is a commit", "identity.binary_sha256", _set(("identity", "binary_sha256"), "0" * 40)),
+    ("binary_sha256 is not hex", "identity.binary_sha256", _set(("identity", "binary_sha256"), "g" * 64)),
+    ("seat_label is empty", "identity.seat_label", _set(("identity", "seat_label"), "")),
+    ("seat_label has a slash", "identity.seat_label", _set(("identity", "seat_label"), "a/b")),
+    ("seat_label is a number", "identity.seat_label", _set(("identity", "seat_label"), 1)),
+    ("token_budgets absent", "run.json", _drop(("token_budgets",))),
+    ("token_budgets is a list", "token_budgets", _set(("token_budgets",), [])),
+    ("budget is zero", "token_budgets", _set(("token_budgets",), {"openai-compat.ollama": 0})),
+    ("budget is negative", "token_budgets", _set(("token_budgets",), {"openai-compat.ollama": -5})),
+    ("budget is a float", "token_budgets", _set(("token_budgets",), {"openai-compat.ollama": 1.5})),
+    ("budget is a bool", "token_budgets", _set(("token_budgets",), {"openai-compat.ollama": True})),
+    ("budget is a string", "token_budgets", _set(("token_budgets",), {"openai-compat.ollama": "10"})),
+    ("budget lane fails the lane rule", "token_budgets", _set(("token_budgets",), {"../x": 10})),
 ]
 
 
@@ -303,9 +331,12 @@ class StrictParseTests(unittest.TestCase):
         self.assertEqual(RunLedger.from_json(led.to_json()), led)
 
     def test_each_malformed_field_is_refused_by_name(self) -> None:
+        full = reach(CellState.EXITED).with_tokens(CELL, ledger.Tokens(**TOKENS_DOC)).with_identity(IDENTITY)
+        full = full.with_token_budgets({"openai-compat.ollama": 1000})
+        self.assertEqual(RunLedger.from_json(full.to_json()), full, "the unplanted document must load")
         for name, field, plant in STRICT_ROWS:
             with self.subTest(name):
-                doc = json.loads(reach(CellState.EXITED).to_json())
+                doc = json.loads(full.to_json())
                 plant(doc)
 
                 with self.assertRaises(LedgerError) as caught:
@@ -425,9 +456,13 @@ class TokensTests(unittest.TestCase):
                 self.assertIn("cells[0].tokens", str(caught.exception))
 
     def test_tokens_from_totals_needs_every_field_as_a_count(self) -> None:
-        self.assertEqual(ledger.tokens_from_totals(dict(TOKENS_DOC, requests=2)), ledger.Tokens(**TOKENS_DOC))
+        self.assertEqual(ledger.tokens_from_totals(dict(TOKENS_DOC, ok=2)), ledger.Tokens(**TOKENS_DOC))
+        self.assertEqual(ledger.tokens_from_totals(dict(TOKENS_DOC, requests=0)).requests, 0)
         rows = [
             ("field absent", {k: v for k, v in TOKENS_DOC.items() if k != "cache_read_billed"}),
+            ("requests absent", {k: v for k, v in TOKENS_DOC.items() if k != "requests"}),
+            ("requests a bool", dict(TOKENS_DOC, requests=True)),
+            ("requests a string", dict(TOKENS_DOC, requests="2")),
             ("negative", dict(TOKENS_DOC, input_tokens=-1)),
             ("bool", dict(TOKENS_DOC, input_tokens=True)),
             ("float", dict(TOKENS_DOC, input_tokens=1.0)),
@@ -547,3 +582,116 @@ class AtomicWriteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def schema2_full() -> RunLedger:
+    """Every schema 2 addition set: identity, budgets, requests, and a
+    NOT_RUN(token-budget) cell."""
+    second = spec("codex.openai-responses.base-url.fixture-codex.plain-turn-02")
+    led = RunLedger.new(INPUTS, [spec(), second])
+    led = led.transition(CELL, CellState.RUNNING).transition(CELL, CellState.EXITED, rc=0)
+    led = led.with_tokens(CELL, ledger.Tokens(**TOKENS_DOC))
+    led = led.transition(second.id, CellState.NOT_RUN, reason="token-budget", detail="budget-reached")
+    return led.with_identity(IDENTITY).with_token_budgets({"openai-responses": 40, "openai-compat.ollama": 7})
+
+
+def read_sample() -> str:
+    with open(SCHEMA1_SAMPLE, encoding="utf-8") as handle:
+        return handle.read()
+
+
+class Schema2Tests(unittest.TestCase):
+    def test_a_full_schema_2_ledger_survives_load_and_redump_byte_for_byte(self) -> None:
+        text = schema2_full().to_json()
+
+        loaded = RunLedger.from_json(text)
+
+        self.assertEqual(loaded.to_json(), text)
+        self.assertEqual(loaded.schema_version, 2)
+        self.assertEqual(loaded.identity, IDENTITY)
+        self.assertEqual(dict(loaded.token_budgets), {"openai-responses": 40, "openai-compat.ollama": 7})
+        self.assertEqual(loaded.entry(CELL).tokens.requests, 2)
+        self.assertEqual(loaded.entries[1].reason, "token-budget")
+
+    def test_written_document_carries_the_schema_2_fields(self) -> None:
+        doc = json.loads(schema2_full().to_json())
+
+        self.assertEqual(doc["schema"], "routectl-wire-watch-run/2")
+        self.assertEqual(doc["identity"], IDENTITY_DOC)
+        self.assertEqual(doc["token_budgets"], {"openai-compat.ollama": 7, "openai-responses": 40})
+        self.assertEqual(doc["cells"][0]["tokens"]["requests"], 2)
+
+    def test_a_ledger_with_no_identity_or_budget_writes_null_and_an_empty_object(self) -> None:
+        doc = json.loads(one_cell().to_json())
+
+        self.assertIsNone(doc["identity"])
+        self.assertEqual(doc["token_budgets"], {})
+        loaded = RunLedger.from_json(one_cell().to_json())
+        self.assertIsNone(loaded.identity)
+        self.assertEqual(dict(loaded.token_budgets), {})
+
+    def test_a_default_seat_identity_round_trips_a_null_label(self) -> None:
+        identity = RunIdentity(commit=IDENTITY.commit, binary_sha256=IDENTITY.binary_sha256, seat_label=None)
+        led = one_cell().with_identity(identity)
+
+        self.assertEqual(json.loads(led.to_json())["identity"]["seat_label"], None)
+        self.assertEqual(RunLedger.from_json(led.to_json()).identity, identity)
+
+    def test_the_setters_refuse_what_from_json_refuses(self) -> None:
+        rows = [
+            ("short commit", lambda: one_cell().with_identity(RunIdentity("0" * 39, "c" * 64, None))),
+            ("bad hash", lambda: one_cell().with_identity(RunIdentity("0" * 40, "C" * 64, None))),
+            ("bad label", lambda: one_cell().with_identity(RunIdentity("0" * 40, "c" * 64, "a b"))),
+            ("not an identity", lambda: one_cell().with_identity(IDENTITY_DOC)),
+            ("zero budget", lambda: one_cell().with_token_budgets({"openai-responses": 0})),
+            ("bad lane", lambda: one_cell().with_token_budgets({"Open AI": 1})),
+            ("requests negative", lambda: reach(CellState.EXITED).with_tokens(
+                CELL, ledger.Tokens(**dict(TOKENS_DOC, requests=-1)))),
+            ("requests unknown", lambda: reach(CellState.EXITED).with_tokens(
+                CELL, ledger.Tokens(**dict(TOKENS_DOC, requests=None)))),
+        ]
+        for name, call in rows:
+            with self.subTest(name):
+                with self.assertRaises(LedgerError):
+                    call()
+
+    def test_token_budget_is_a_not_run_reason(self) -> None:
+        led = one_cell().transition(CELL, CellState.NOT_RUN, reason="token-budget", detail="lane-use-unknown")
+
+        self.assertEqual(ledger.terminal_outcome(led.entry(CELL)), Outcome.NOT_RUN)
+
+
+class Schema1Tests(unittest.TestCase):
+    def test_the_recorded_schema_1_run_loads_as_version_1(self) -> None:
+        loaded = RunLedger.from_json(read_sample())
+
+        self.assertEqual(loaded.schema_version, 1)
+        self.assertIsNone(loaded.identity)
+        self.assertEqual(dict(loaded.token_budgets), {})
+        with_tokens = [e.tokens for e in loaded.entries if e.tokens is not None]
+        self.assertTrue(with_tokens, "the sample must hold a cell with tokens")
+        self.assertEqual(with_tokens[0].input_tokens, 17)
+        self.assertTrue(all(t.requests is None for t in with_tokens))
+
+    def test_a_schema_1_ledger_is_not_written_back(self) -> None:
+        with self.assertRaises(LedgerError):
+            RunLedger.from_json(read_sample()).to_json()
+
+    def test_schema_1_refuses_the_schema_2_fields(self) -> None:
+        tokens_cell = next(i for i, c in enumerate(json.loads(read_sample())["cells"]) if c["tokens"] is not None)
+        rows = [
+            ("tokens carrying requests", f"cells[{tokens_cell}].tokens",
+             lambda doc: doc["cells"][tokens_cell]["tokens"].update(requests=2)),
+            ("identity present", "run.json", lambda doc: doc.update(identity=IDENTITY_DOC)),
+            ("identity null", "run.json", lambda doc: doc.update(identity=None)),
+            ("token_budgets present", "run.json", lambda doc: doc.update(token_budgets={})),
+            ("token-budget reason", "cells[2]", lambda doc: doc["cells"][2].update(reason="token-budget")),
+        ]
+        for name, field, plant in rows:
+            with self.subTest(name):
+                doc = json.loads(read_sample())
+                plant(doc)
+
+                with self.assertRaises(LedgerError) as caught:
+                    RunLedger.from_json(json.dumps(doc))
+                self.assertIn(field, str(caught.exception))

@@ -1,0 +1,82 @@
+{
+  "cells": [
+    {
+      "case": "cache-breakpoints-01",
+      "connection_mode": "base-url",
+      "detail": null,
+      "driver": "claude-code-print.sh",
+      "expected_ingress": "anthropic",
+      "id": "claude-code-print.anthropic-api.base-url.fixture-sonnet.cache-breakpoints-01",
+      "key_file": null,
+      "lane": "anthropic-api",
+      "model": "fixture-sonnet",
+      "providers": [
+        "anthropic"
+      ],
+      "rc": 0,
+      "reason": null,
+      "state": "EXITED",
+      "tier": "lane-default",
+      "tokens": {
+        "cache_read_billed": 11,
+        "input_tokens": 17,
+        "output_tokens": 5,
+        "reasoning_tokens": 3
+      }
+    },
+    {
+      "case": "large-context-01",
+      "connection_mode": "base-url",
+      "detail": null,
+      "driver": "claude-code-print.sh",
+      "expected_ingress": "anthropic",
+      "id": "claude-code-print.anthropic-api.base-url.fixture-sonnet.large-context-01",
+      "key_file": null,
+      "lane": "anthropic-api",
+      "model": "fixture-sonnet",
+      "providers": [
+        "anthropic"
+      ],
+      "rc": 0,
+      "reason": null,
+      "state": "EXITED",
+      "tier": "lane-default",
+      "tokens": null
+    },
+    {
+      "case": "cache-breakpoints-01",
+      "connection_mode": "base-url",
+      "detail": "missing",
+      "driver": "claude-code-print.sh",
+      "expected_ingress": "anthropic",
+      "id": "claude-code-print.openai-compat.ollama.base-url.ollama-gemma4-31b.cache-breakpoints-01",
+      "key_file": "ollama-api-key",
+      "lane": "openai-compat.ollama",
+      "model": "ollama-gemma4-31b",
+      "providers": [
+        "ollama"
+      ],
+      "rc": null,
+      "reason": "credential",
+      "state": "NOT_RUN",
+      "tier": "lane-default",
+      "tokens": null
+    }
+  ],
+  "inputs": {
+    "cases": [
+      "cache-breakpoints-01",
+      "large-context-01",
+      "mcp-tools-01",
+      "plain-turn-01",
+      "plain-turn-01-fp",
+      "thinking-01",
+      "thinking-tools-01",
+      "tools-multiturn-01"
+    ],
+    "cells_sha256": "ca8920a8d7a6ab14bb77cbb37f0c25839525948327f30b26b348028fa5a0bfa7",
+    "models_sha256": "fe91891063287309d8630ecb0f70b263018397ef34411fa7c388b02a785ce66b"
+  },
+  "run_stop": null,
+  "schema": "routectl-wire-watch-run/1"
+}

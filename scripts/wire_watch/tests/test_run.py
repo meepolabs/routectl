@@ -1068,7 +1068,10 @@ class LaunchShapeTests(RunTestCase):
 
         entry = self.states()[cell]
         self.assertIs(entry.state, CellState.EXITED)
-        self.assertEqual(entry.tokens, ledger.Tokens(input_tokens=17, output_tokens=5, reasoning_tokens=3, cache_read_billed=11))
+        self.assertEqual(
+            entry.tokens,
+            ledger.Tokens(input_tokens=17, output_tokens=5, reasoning_tokens=3, cache_read_billed=11, requests=2),
+        )
 
     def test_an_exited_cell_without_evidence_has_null_tokens(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
