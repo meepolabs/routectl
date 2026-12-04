@@ -1050,20 +1050,27 @@ The runner boots every lane's daemon with
 `ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN=1`, so a driven run checks every attempt;
 no lane config sets it. The Bedrock lanes (`bedrock-invoke`,
 `bedrock-converse` in us-west-2; `bedrock-mantle` in us-east-1) carry one
-`[models.<nick>]` entry per candidate model, and
+`[models.<nick>]` entry per model the lane runs, and
 `scripts/wire_watch/models.tsv` lists the same nicknames with a tier
-(`primary` runs every case, `extra` a small set), a family (the vendor's
+(`primary` runs every case, `extra` a small set, at most
+`MAX_EXTRAS_PER_LANE` = 6 per lane; `listed` is in the account's window
+but not run and has no `[models.<nick>]` entry), a family (the vendor's
 product line as a lowercase token: `claude` for opus, sonnet and haiku
 alike, `gpt`, `gpt-oss`, `nova`, `llama`, ...), a thinking flag, and the
 AWS doc each upstream id came from. `scripts/drivers/config/lane_configs.test.sh`
 (stdlib Python checker `lane_configs.py`) enforces all of it with a planted
 failing copy per rule: the runner's daemon sampling rate and no lane
 config carrying `[wire_check]`, the anthropic-api twins, the
-models.tsv weld in both directions, the six-column header, a known tier
-and a well-formed family on every row, one primary per lane that `default`
+models.tsv weld in both directions (and no `listed` row in a lane config),
+the six-column header, a known tier and a well-formed family on every row,
+no nickname twice and no run upstream twice on a lane, at most six extras
+per lane, a family taking a second extra only once every family among the
+lane's rows (listed included) has the primary or an extra, one primary per
+lane that `default`
 points at, no alias glob shadowing a nickname, a doc citation per id, and
-each Bedrock lane naming only its key's region. Add or drop a candidate in
-the lane config AND models.tsv together.
+each Bedrock lane naming only its key's region. Add or drop a run model in
+the lane config AND models.tsv together; the header of models.tsv states
+how the extras are chosen.
 
 **The variant is the config stem, recorded twice and nowhere else.** It is
 the third token of the landing leaf (`<case-id>__<driver>__<lane config

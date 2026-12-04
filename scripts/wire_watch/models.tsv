@@ -6,7 +6,9 @@
 #              the model name
 #   upstream   the provider-side model or inference-profile id
 #   tier       primary = the one model per lane that runs every case;
-#              extra = runs the small sweep case set
+#              extra = runs the small sweep case set (at most six per
+#              lane); listed = in the account's window but not run, and
+#              has no [models.*] table in the lane config
 #   family     the vendor's product line, a lowercase token ([a-z0-9-]+):
 #              claude (opus, sonnet and haiku alike), gpt, gpt-oss, nova,
 #              llama, gemma, mistral, qwen, deepseek, ...
@@ -25,9 +27,26 @@
 # mantle rows are bare ids served in-Region on bedrock-mantle in us-east-1.
 #
 # Lane configs and this file are welded by
-# scripts/drivers/config/lane_configs.test.sh: nicknames match per lane in
-# both directions, exactly one primary per lane, every tier and family is
-# well formed, and every upstream id is cited here.
+# scripts/drivers/config/lane_configs.test.sh: primary and extra nicknames
+# match the lane config's [models.*] tables in both directions, no listed
+# nickname has one, exactly one primary per lane, no nickname twice and no
+# primary/extra upstream twice on a lane, every tier and family is well
+# formed, and every upstream id is cited here. It also holds the extra
+# cap and the family rule: at most six extras per lane, and a family
+# holds a second extra only once every family among the lane's rows
+# (listed included) has the primary or an extra.
+#
+# Choosing the extras (rerun on every refresh of a lane's list): keep the
+# primary; order the lane's families by row count, most rows first, ties
+# by family token ascending; then go round by round over that order, each
+# family taking its newest model not yet picked, until six are picked.
+# Newest is the highest version in the id (claude-x-5-5 over x-5-1 over
+# x-5; gpt-6.1 over gpt-6 over gpt-5.6; llama4 over llama3-3); models of
+# the same version go in nickname order, ascending. The primary's family
+# takes part in round one unless the primary is its only model. Every row
+# not picked is `listed`. A picked row keeps its thinking value, and a
+# lane provider table that a cells.tsv row sweeps must keep at least one
+# extra.
 #
 # doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-2-lite.html us.amazon.nova-2-lite-v1:0
 # doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html amazon.nova-lite-v1:0
@@ -124,159 +143,159 @@ bedrock-invoke	invoke-claude-sonnet-5-5	us.anthropic.claude-sonnet-5-5	primary	c
 bedrock-invoke	invoke-claude-opus-5-5	us.anthropic.claude-opus-5-5	extra	claude	yes
 bedrock-invoke	invoke-claude-fable-5-1	us.anthropic.claude-fable-5-1	extra	claude	yes
 bedrock-invoke	invoke-claude-mythos-5-1	us.anthropic.claude-mythos-5-1	extra	claude	yes
-bedrock-invoke	invoke-claude-opus-5	us.anthropic.claude-opus-5	extra	claude	yes
-bedrock-invoke	invoke-claude-sonnet-5	us.anthropic.claude-sonnet-5	extra	claude	yes
-bedrock-invoke	invoke-claude-fable-5	us.anthropic.claude-fable-5	extra	claude	yes
-bedrock-invoke	invoke-claude-opus-4-8	us.anthropic.claude-opus-4-8	extra	claude	yes
-bedrock-invoke	invoke-claude-opus-4-7	us.anthropic.claude-opus-4-7	extra	claude	yes
-bedrock-invoke	invoke-claude-opus-4-6	us.anthropic.claude-opus-4-6-v1	extra	claude	yes
-bedrock-invoke	invoke-claude-sonnet-4-6	us.anthropic.claude-sonnet-4-6	extra	claude	yes
-bedrock-invoke	invoke-claude-opus-4-5	us.anthropic.claude-opus-4-5-20251101-v1:0	extra	claude	yes
-bedrock-invoke	invoke-claude-haiku-4-5	us.anthropic.claude-haiku-4-5-20251001-v1:0	extra	claude	yes
-bedrock-invoke	invoke-claude-sonnet-4-5	us.anthropic.claude-sonnet-4-5-20250929-v1:0	extra	claude	yes
-bedrock-invoke	invoke-claude-opus-4-1	us.anthropic.claude-opus-4-1-20250805-v1:0	extra	claude	yes
-bedrock-invoke	invoke-claude-fable-5-global	global.anthropic.claude-fable-5	extra	claude	yes
+bedrock-invoke	invoke-claude-opus-5	us.anthropic.claude-opus-5	listed	claude	yes
+bedrock-invoke	invoke-claude-sonnet-5	us.anthropic.claude-sonnet-5	listed	claude	yes
+bedrock-invoke	invoke-claude-fable-5	us.anthropic.claude-fable-5	listed	claude	yes
+bedrock-invoke	invoke-claude-opus-4-8	us.anthropic.claude-opus-4-8	listed	claude	yes
+bedrock-invoke	invoke-claude-opus-4-7	us.anthropic.claude-opus-4-7	listed	claude	yes
+bedrock-invoke	invoke-claude-opus-4-6	us.anthropic.claude-opus-4-6-v1	listed	claude	yes
+bedrock-invoke	invoke-claude-sonnet-4-6	us.anthropic.claude-sonnet-4-6	listed	claude	yes
+bedrock-invoke	invoke-claude-opus-4-5	us.anthropic.claude-opus-4-5-20251101-v1:0	listed	claude	yes
+bedrock-invoke	invoke-claude-haiku-4-5	us.anthropic.claude-haiku-4-5-20251001-v1:0	listed	claude	yes
+bedrock-invoke	invoke-claude-sonnet-4-5	us.anthropic.claude-sonnet-4-5-20250929-v1:0	listed	claude	yes
+bedrock-invoke	invoke-claude-opus-4-1	us.anthropic.claude-opus-4-1-20250805-v1:0	listed	claude	yes
+bedrock-invoke	invoke-claude-fable-5-global	global.anthropic.claude-fable-5	listed	claude	yes
 bedrock-invoke	invoke-claude-opus-5-5-global	global.anthropic.claude-opus-5-5	extra	claude	yes
-bedrock-invoke	invoke-claude-opus-4-8-global	global.anthropic.claude-opus-4-8	extra	claude	yes
+bedrock-invoke	invoke-claude-opus-4-8-global	global.anthropic.claude-opus-4-8	listed	claude	yes
 bedrock-invoke	invoke-claude-sonnet-5-5-global	global.anthropic.claude-sonnet-5-5	extra	claude	yes
-bedrock-invoke	invoke-claude-haiku-4-5-global	global.anthropic.claude-haiku-4-5-20251001-v1:0	extra	claude	yes
+bedrock-invoke	invoke-claude-haiku-4-5-global	global.anthropic.claude-haiku-4-5-20251001-v1:0	listed	claude	yes
 bedrock-converse	converse-claude-haiku-5-5	us.anthropic.claude-haiku-5-5	extra	claude	yes
 bedrock-converse	converse-claude-sonnet-5-5	us.anthropic.claude-sonnet-5-5	primary	claude	yes
-bedrock-converse	converse-claude-opus-5-5	us.anthropic.claude-opus-5-5	extra	claude	yes
-bedrock-converse	converse-claude-fable-5-1	us.anthropic.claude-fable-5-1	extra	claude	yes
-bedrock-converse	converse-claude-mythos-5-1	us.anthropic.claude-mythos-5-1	extra	claude	yes
-bedrock-converse	converse-claude-opus-5	us.anthropic.claude-opus-5	extra	claude	yes
-bedrock-converse	converse-claude-sonnet-5	us.anthropic.claude-sonnet-5	extra	claude	yes
-bedrock-converse	converse-claude-fable-5	us.anthropic.claude-fable-5	extra	claude	yes
-bedrock-converse	converse-claude-opus-4-8	us.anthropic.claude-opus-4-8	extra	claude	yes
-bedrock-converse	converse-claude-opus-4-7	us.anthropic.claude-opus-4-7	extra	claude	yes
-bedrock-converse	converse-claude-opus-4-6	us.anthropic.claude-opus-4-6-v1	extra	claude	yes
-bedrock-converse	converse-claude-sonnet-4-6	us.anthropic.claude-sonnet-4-6	extra	claude	yes
-bedrock-converse	converse-claude-opus-4-5	us.anthropic.claude-opus-4-5-20251101-v1:0	extra	claude	yes
-bedrock-converse	converse-claude-haiku-4-5	us.anthropic.claude-haiku-4-5-20251001-v1:0	extra	claude	yes
-bedrock-converse	converse-claude-sonnet-4-5	us.anthropic.claude-sonnet-4-5-20250929-v1:0	extra	claude	yes
-bedrock-converse	converse-claude-opus-4-1	us.anthropic.claude-opus-4-1-20250805-v1:0	extra	claude	yes
-bedrock-converse	converse-claude-fable-5-global	global.anthropic.claude-fable-5	extra	claude	yes
-bedrock-converse	converse-claude-opus-5-5-global	global.anthropic.claude-opus-5-5	extra	claude	yes
-bedrock-converse	converse-claude-opus-4-8-global	global.anthropic.claude-opus-4-8	extra	claude	yes
-bedrock-converse	converse-claude-sonnet-5-5-global	global.anthropic.claude-sonnet-5-5	extra	claude	yes
-bedrock-converse	converse-claude-haiku-4-5-global	global.anthropic.claude-haiku-4-5-20251001-v1:0	extra	claude	yes
+bedrock-converse	converse-claude-opus-5-5	us.anthropic.claude-opus-5-5	listed	claude	yes
+bedrock-converse	converse-claude-fable-5-1	us.anthropic.claude-fable-5-1	listed	claude	yes
+bedrock-converse	converse-claude-mythos-5-1	us.anthropic.claude-mythos-5-1	listed	claude	yes
+bedrock-converse	converse-claude-opus-5	us.anthropic.claude-opus-5	listed	claude	yes
+bedrock-converse	converse-claude-sonnet-5	us.anthropic.claude-sonnet-5	listed	claude	yes
+bedrock-converse	converse-claude-fable-5	us.anthropic.claude-fable-5	listed	claude	yes
+bedrock-converse	converse-claude-opus-4-8	us.anthropic.claude-opus-4-8	listed	claude	yes
+bedrock-converse	converse-claude-opus-4-7	us.anthropic.claude-opus-4-7	listed	claude	yes
+bedrock-converse	converse-claude-opus-4-6	us.anthropic.claude-opus-4-6-v1	listed	claude	yes
+bedrock-converse	converse-claude-sonnet-4-6	us.anthropic.claude-sonnet-4-6	listed	claude	yes
+bedrock-converse	converse-claude-opus-4-5	us.anthropic.claude-opus-4-5-20251101-v1:0	listed	claude	yes
+bedrock-converse	converse-claude-haiku-4-5	us.anthropic.claude-haiku-4-5-20251001-v1:0	listed	claude	yes
+bedrock-converse	converse-claude-sonnet-4-5	us.anthropic.claude-sonnet-4-5-20250929-v1:0	listed	claude	yes
+bedrock-converse	converse-claude-opus-4-1	us.anthropic.claude-opus-4-1-20250805-v1:0	listed	claude	yes
+bedrock-converse	converse-claude-fable-5-global	global.anthropic.claude-fable-5	listed	claude	yes
+bedrock-converse	converse-claude-opus-5-5-global	global.anthropic.claude-opus-5-5	listed	claude	yes
+bedrock-converse	converse-claude-opus-4-8-global	global.anthropic.claude-opus-4-8	listed	claude	yes
+bedrock-converse	converse-claude-sonnet-5-5-global	global.anthropic.claude-sonnet-5-5	listed	claude	yes
+bedrock-converse	converse-claude-haiku-4-5-global	global.anthropic.claude-haiku-4-5-20251001-v1:0	listed	claude	yes
 bedrock-converse	converse-gpt-6-1-sol	us.openai.gpt-6.1-sol	extra	gpt	yes
-bedrock-converse	converse-gpt-6-astra	us.openai.gpt-6-astra	extra	gpt	yes
-bedrock-converse	converse-gpt-6-sol	us.openai.gpt-6-sol	extra	gpt	yes
-bedrock-converse	converse-gpt-6-luna	us.openai.gpt-6-luna	extra	gpt	yes
-bedrock-converse	converse-gpt-5-6-sol	us.openai.gpt-5.6-sol	extra	gpt	yes
-bedrock-converse	converse-gpt-5-6-terra	us.openai.gpt-5.6-terra	extra	gpt	yes
-bedrock-converse	converse-gpt-5-6-luna	us.openai.gpt-5.6-luna	extra	gpt	yes
-bedrock-converse	converse-gpt-oss-120b	openai.gpt-oss-120b-1:0	extra	gpt-oss	no
-bedrock-converse	converse-gpt-oss-20b	openai.gpt-oss-20b-1:0	extra	gpt-oss	no
-bedrock-converse	converse-gpt-oss-safeguard-120b	openai.gpt-oss-safeguard-120b	extra	gpt-oss	no
-bedrock-converse	converse-gpt-oss-safeguard-20b	openai.gpt-oss-safeguard-20b	extra	gpt-oss	no
-bedrock-converse	converse-deepseek-v3-2	deepseek.v3.2	extra	deepseek	no
-bedrock-converse	converse-deepseek-v3-1	deepseek.v3-v1:0	extra	deepseek	no
-bedrock-converse	converse-deepseek-r1	us.deepseek.r1-v1:0	extra	deepseek	yes
-bedrock-converse	converse-gemma-3-27b	google.gemma-3-27b-it	extra	gemma	no
-bedrock-converse	converse-gemma-3-12b	google.gemma-3-12b-it	extra	gemma	no
-bedrock-converse	converse-gemma-3-4b	google.gemma-3-4b-it	extra	gemma	no
+bedrock-converse	converse-gpt-6-astra	us.openai.gpt-6-astra	listed	gpt	yes
+bedrock-converse	converse-gpt-6-sol	us.openai.gpt-6-sol	listed	gpt	yes
+bedrock-converse	converse-gpt-6-luna	us.openai.gpt-6-luna	listed	gpt	yes
+bedrock-converse	converse-gpt-5-6-sol	us.openai.gpt-5.6-sol	listed	gpt	yes
+bedrock-converse	converse-gpt-5-6-terra	us.openai.gpt-5.6-terra	listed	gpt	yes
+bedrock-converse	converse-gpt-5-6-luna	us.openai.gpt-5.6-luna	listed	gpt	yes
+bedrock-converse	converse-gpt-oss-120b	openai.gpt-oss-120b-1:0	listed	gpt-oss	no
+bedrock-converse	converse-gpt-oss-20b	openai.gpt-oss-20b-1:0	listed	gpt-oss	no
+bedrock-converse	converse-gpt-oss-safeguard-120b	openai.gpt-oss-safeguard-120b	listed	gpt-oss	no
+bedrock-converse	converse-gpt-oss-safeguard-20b	openai.gpt-oss-safeguard-20b	listed	gpt-oss	no
+bedrock-converse	converse-deepseek-v3-2	deepseek.v3.2	listed	deepseek	no
+bedrock-converse	converse-deepseek-v3-1	deepseek.v3-v1:0	listed	deepseek	no
+bedrock-converse	converse-deepseek-r1	us.deepseek.r1-v1:0	listed	deepseek	yes
+bedrock-converse	converse-gemma-3-27b	google.gemma-3-27b-it	listed	gemma	no
+bedrock-converse	converse-gemma-3-12b	google.gemma-3-12b-it	listed	gemma	no
+bedrock-converse	converse-gemma-3-4b	google.gemma-3-4b-it	listed	gemma	no
 bedrock-converse	converse-llama-4-maverick	us.meta.llama4-maverick-17b-instruct-v1:0	extra	llama	no
-bedrock-converse	converse-llama-4-scout	us.meta.llama4-scout-17b-instruct-v1:0	extra	llama	no
-bedrock-converse	converse-llama-3-3-70b	us.meta.llama3-3-70b-instruct-v1:0	extra	llama	no
-bedrock-converse	converse-llama-3-1-70b	meta.llama3-1-70b-instruct-v1:0	extra	llama	no
-bedrock-converse	converse-llama-3-1-8b	meta.llama3-1-8b-instruct-v1:0	extra	llama	no
-bedrock-converse	converse-llama-3-70b	meta.llama3-70b-instruct-v1:0	extra	llama	no
-bedrock-converse	converse-llama-3-8b	meta.llama3-8b-instruct-v1:0	extra	llama	no
-bedrock-converse	converse-minimax-m2-5	minimax.minimax-m2.5	extra	minimax	no
-bedrock-converse	converse-minimax-m2-1	minimax.minimax-m2.1	extra	minimax	no
-bedrock-converse	converse-minimax-m2	minimax.minimax-m2	extra	minimax	no
-bedrock-converse	converse-devstral-2-123b	mistral.devstral-2-123b	extra	mistral	no
-bedrock-converse	converse-magistral-small-2509	mistral.magistral-small-2509	extra	mistral	yes
+bedrock-converse	converse-llama-4-scout	us.meta.llama4-scout-17b-instruct-v1:0	listed	llama	no
+bedrock-converse	converse-llama-3-3-70b	us.meta.llama3-3-70b-instruct-v1:0	listed	llama	no
+bedrock-converse	converse-llama-3-1-70b	meta.llama3-1-70b-instruct-v1:0	listed	llama	no
+bedrock-converse	converse-llama-3-1-8b	meta.llama3-1-8b-instruct-v1:0	listed	llama	no
+bedrock-converse	converse-llama-3-70b	meta.llama3-70b-instruct-v1:0	listed	llama	no
+bedrock-converse	converse-llama-3-8b	meta.llama3-8b-instruct-v1:0	listed	llama	no
+bedrock-converse	converse-minimax-m2-5	minimax.minimax-m2.5	listed	minimax	no
+bedrock-converse	converse-minimax-m2-1	minimax.minimax-m2.1	listed	minimax	no
+bedrock-converse	converse-minimax-m2	minimax.minimax-m2	listed	minimax	no
+bedrock-converse	converse-devstral-2-123b	mistral.devstral-2-123b	listed	mistral	no
+bedrock-converse	converse-magistral-small-2509	mistral.magistral-small-2509	listed	mistral	yes
 bedrock-converse	converse-ministral-3-14b	mistral.ministral-3-14b-instruct	extra	mistral	no
-bedrock-converse	converse-ministral-3-8b	mistral.ministral-3-8b-instruct	extra	mistral	no
-bedrock-converse	converse-ministral-3-3b	mistral.ministral-3-3b-instruct	extra	mistral	no
-bedrock-converse	converse-mistral-large-3	mistral.mistral-large-3-675b-instruct	extra	mistral	no
-bedrock-converse	converse-mistral-large-2402	mistral.mistral-large-2402-v1:0	extra	mistral	no
-bedrock-converse	converse-mistral-7b	mistral.mistral-7b-instruct-v0:2	extra	mistral	no
-bedrock-converse	converse-mixtral-8x7b	mistral.mixtral-8x7b-instruct-v0:1	extra	mistral	no
-bedrock-converse	converse-pixtral-large	us.mistral.pixtral-large-2502-v1:0	extra	mistral	no
-bedrock-converse	converse-voxtral-small-24b	mistral.voxtral-small-24b-2507	extra	mistral	no
-bedrock-converse	converse-voxtral-mini-3b	mistral.voxtral-mini-3b-2507	extra	mistral	no
-bedrock-converse	converse-kimi-k3	us.moonshotai.kimi-k3	extra	kimi	yes
-bedrock-converse	converse-kimi-k2-5	moonshotai.kimi-k2.5	extra	kimi	no
-bedrock-converse	converse-nemotron-super-3-120b	nvidia.nemotron-super-3-120b	extra	nemotron	no
-bedrock-converse	converse-nemotron-nano-3-30b	nvidia.nemotron-nano-3-30b	extra	nemotron	no
-bedrock-converse	converse-nemotron-nano-12b-v2	nvidia.nemotron-nano-12b-v2	extra	nemotron	no
-bedrock-converse	converse-nemotron-nano-9b-v2	nvidia.nemotron-nano-9b-v2	extra	nemotron	no
+bedrock-converse	converse-ministral-3-8b	mistral.ministral-3-8b-instruct	listed	mistral	no
+bedrock-converse	converse-ministral-3-3b	mistral.ministral-3-3b-instruct	listed	mistral	no
+bedrock-converse	converse-mistral-large-3	mistral.mistral-large-3-675b-instruct	listed	mistral	no
+bedrock-converse	converse-mistral-large-2402	mistral.mistral-large-2402-v1:0	listed	mistral	no
+bedrock-converse	converse-mistral-7b	mistral.mistral-7b-instruct-v0:2	listed	mistral	no
+bedrock-converse	converse-mixtral-8x7b	mistral.mixtral-8x7b-instruct-v0:1	listed	mistral	no
+bedrock-converse	converse-pixtral-large	us.mistral.pixtral-large-2502-v1:0	listed	mistral	no
+bedrock-converse	converse-voxtral-small-24b	mistral.voxtral-small-24b-2507	listed	mistral	no
+bedrock-converse	converse-voxtral-mini-3b	mistral.voxtral-mini-3b-2507	listed	mistral	no
+bedrock-converse	converse-kimi-k3	us.moonshotai.kimi-k3	listed	kimi	yes
+bedrock-converse	converse-kimi-k2-5	moonshotai.kimi-k2.5	listed	kimi	no
+bedrock-converse	converse-nemotron-super-3-120b	nvidia.nemotron-super-3-120b	listed	nemotron	no
+bedrock-converse	converse-nemotron-nano-3-30b	nvidia.nemotron-nano-3-30b	listed	nemotron	no
+bedrock-converse	converse-nemotron-nano-12b-v2	nvidia.nemotron-nano-12b-v2	listed	nemotron	no
+bedrock-converse	converse-nemotron-nano-9b-v2	nvidia.nemotron-nano-9b-v2	listed	nemotron	no
 bedrock-converse	converse-qwen3-235b	qwen.qwen3-235b-a22b-2507-v1:0	extra	qwen	yes
-bedrock-converse	converse-qwen3-32b	qwen.qwen3-32b-v1:0	extra	qwen	yes
-bedrock-converse	converse-qwen3-next-80b	qwen.qwen3-next-80b-a3b	extra	qwen	yes
-bedrock-converse	converse-qwen3-vl-235b	qwen.qwen3-vl-235b-a22b	extra	qwen	no
-bedrock-converse	converse-qwen3-coder-480b	qwen.qwen3-coder-480b-a35b-v1:0	extra	qwen	no
-bedrock-converse	converse-qwen3-coder-30b	qwen.qwen3-coder-30b-a3b-v1:0	extra	qwen	no
-bedrock-converse	converse-palmyra-x5	us.writer.palmyra-x5-v1:0	extra	palmyra	no
-bedrock-converse	converse-palmyra-x4	us.writer.palmyra-x4-v1:0	extra	palmyra	no
-bedrock-converse	converse-palmyra-vision-7b	writer.palmyra-vision-7b	extra	palmyra	no
-bedrock-converse	converse-grok-4-7	us.xai.grok-4.7	extra	grok	yes
-bedrock-converse	converse-grok-4-6	us.xai.grok-4.6	extra	grok	yes
+bedrock-converse	converse-qwen3-32b	qwen.qwen3-32b-v1:0	listed	qwen	yes
+bedrock-converse	converse-qwen3-next-80b	qwen.qwen3-next-80b-a3b	listed	qwen	yes
+bedrock-converse	converse-qwen3-vl-235b	qwen.qwen3-vl-235b-a22b	listed	qwen	no
+bedrock-converse	converse-qwen3-coder-480b	qwen.qwen3-coder-480b-a35b-v1:0	listed	qwen	no
+bedrock-converse	converse-qwen3-coder-30b	qwen.qwen3-coder-30b-a3b-v1:0	listed	qwen	no
+bedrock-converse	converse-palmyra-x5	us.writer.palmyra-x5-v1:0	listed	palmyra	no
+bedrock-converse	converse-palmyra-x4	us.writer.palmyra-x4-v1:0	listed	palmyra	no
+bedrock-converse	converse-palmyra-vision-7b	writer.palmyra-vision-7b	listed	palmyra	no
+bedrock-converse	converse-grok-4-7	us.xai.grok-4.7	listed	grok	yes
+bedrock-converse	converse-grok-4-6	us.xai.grok-4.6	listed	grok	yes
 bedrock-converse	converse-glm-5-3	us.zai.glm-5.3	extra	glm	yes
-bedrock-converse	converse-glm-5	zai.glm-5	extra	glm	no
-bedrock-converse	converse-glm-4-7	zai.glm-4.7	extra	glm	no
-bedrock-converse	converse-glm-4-7-flash	zai.glm-4.7-flash	extra	glm	no
-bedrock-converse	converse-nova-2-lite	us.amazon.nova-2-lite-v1:0	extra	nova	no
-bedrock-converse	converse-nova-pro	us.amazon.nova-pro-v1:0	extra	nova	no
-bedrock-converse	converse-nova-lite	amazon.nova-lite-v1:0	extra	nova	no
-bedrock-converse	converse-nova-micro	us.amazon.nova-micro-v1:0	extra	nova	no
+bedrock-converse	converse-glm-5	zai.glm-5	listed	glm	no
+bedrock-converse	converse-glm-4-7	zai.glm-4.7	listed	glm	no
+bedrock-converse	converse-glm-4-7-flash	zai.glm-4.7-flash	listed	glm	no
+bedrock-converse	converse-nova-2-lite	us.amazon.nova-2-lite-v1:0	listed	nova	no
+bedrock-converse	converse-nova-pro	us.amazon.nova-pro-v1:0	listed	nova	no
+bedrock-converse	converse-nova-lite	amazon.nova-lite-v1:0	listed	nova	no
+bedrock-converse	converse-nova-micro	us.amazon.nova-micro-v1:0	listed	nova	no
 bedrock-mantle	mantle-claude-opus-5-5	anthropic.claude-opus-5-5	extra	claude	yes
-bedrock-mantle	mantle-claude-opus-5	anthropic.claude-opus-5	extra	claude	yes
-bedrock-mantle	mantle-claude-sonnet-5	anthropic.claude-sonnet-5	extra	claude	yes
-bedrock-mantle	mantle-claude-mythos-5	anthropic.claude-mythos-5	extra	claude	yes
-bedrock-mantle	mantle-claude-fable-5	anthropic.claude-fable-5	extra	claude	yes
-bedrock-mantle	mantle-claude-opus-4-8	anthropic.claude-opus-4-8	extra	claude	yes
-bedrock-mantle	mantle-claude-opus-4-7	anthropic.claude-opus-4-7	extra	claude	yes
-bedrock-mantle	mantle-claude-haiku-4-5	anthropic.claude-haiku-4-5	extra	claude	yes
+bedrock-mantle	mantle-claude-opus-5	anthropic.claude-opus-5	listed	claude	yes
+bedrock-mantle	mantle-claude-sonnet-5	anthropic.claude-sonnet-5	listed	claude	yes
+bedrock-mantle	mantle-claude-mythos-5	anthropic.claude-mythos-5	listed	claude	yes
+bedrock-mantle	mantle-claude-fable-5	anthropic.claude-fable-5	listed	claude	yes
+bedrock-mantle	mantle-claude-opus-4-8	anthropic.claude-opus-4-8	listed	claude	yes
+bedrock-mantle	mantle-claude-opus-4-7	anthropic.claude-opus-4-7	listed	claude	yes
+bedrock-mantle	mantle-claude-haiku-4-5	anthropic.claude-haiku-4-5	listed	claude	yes
 bedrock-mantle	mantle-gpt-6-sol	openai.gpt-6-sol	primary	gpt	yes
 bedrock-mantle	mantle-gpt-6-1-sol	openai.gpt-6.1-sol	extra	gpt	yes
-bedrock-mantle	mantle-gpt-6-astra	openai.gpt-6-astra	extra	gpt	yes
-bedrock-mantle	mantle-gpt-6-luna	openai.gpt-6-luna	extra	gpt	yes
-bedrock-mantle	mantle-gpt-5-6-sol	openai.gpt-5.6-sol	extra	gpt	yes
-bedrock-mantle	mantle-gpt-5-6-terra	openai.gpt-5.6-terra	extra	gpt	yes
-bedrock-mantle	mantle-gpt-5-6-luna	openai.gpt-5.6-luna	extra	gpt	yes
-bedrock-mantle	mantle-gpt-5-5	openai.gpt-5.5	extra	gpt	yes
-bedrock-mantle	mantle-gpt-5-4	openai.gpt-5.4	extra	gpt	yes
-bedrock-mantle	mantle-chat-gpt-6-sol	openai.gpt-6-sol	extra	gpt	yes
+bedrock-mantle	mantle-gpt-6-astra	openai.gpt-6-astra	listed	gpt	yes
+bedrock-mantle	mantle-gpt-6-luna	openai.gpt-6-luna	listed	gpt	yes
+bedrock-mantle	mantle-gpt-5-6-sol	openai.gpt-5.6-sol	listed	gpt	yes
+bedrock-mantle	mantle-gpt-5-6-terra	openai.gpt-5.6-terra	listed	gpt	yes
+bedrock-mantle	mantle-gpt-5-6-luna	openai.gpt-5.6-luna	listed	gpt	yes
+bedrock-mantle	mantle-gpt-5-5	openai.gpt-5.5	listed	gpt	yes
+bedrock-mantle	mantle-gpt-5-4	openai.gpt-5.4	listed	gpt	yes
+bedrock-mantle	mantle-chat-gpt-6-sol	openai.gpt-6-sol	listed	gpt	yes
 bedrock-mantle	mantle-gpt-oss-120b	openai.gpt-oss-120b	extra	gpt-oss	no
-bedrock-mantle	mantle-gpt-oss-20b	openai.gpt-oss-20b	extra	gpt-oss	no
-bedrock-mantle	mantle-gpt-oss-safeguard-120b	openai.gpt-oss-safeguard-120b	extra	gpt-oss	no
-bedrock-mantle	mantle-gpt-oss-safeguard-20b	openai.gpt-oss-safeguard-20b	extra	gpt-oss	no
-bedrock-mantle	mantle-deepseek-v3-2	deepseek.v3.2	extra	deepseek	no
-bedrock-mantle	mantle-gemma-4-31b	google.gemma-4-31b	extra	gemma	yes
+bedrock-mantle	mantle-gpt-oss-20b	openai.gpt-oss-20b	listed	gpt-oss	no
+bedrock-mantle	mantle-gpt-oss-safeguard-120b	openai.gpt-oss-safeguard-120b	listed	gpt-oss	no
+bedrock-mantle	mantle-gpt-oss-safeguard-20b	openai.gpt-oss-safeguard-20b	listed	gpt-oss	no
+bedrock-mantle	mantle-deepseek-v3-2	deepseek.v3.2	listed	deepseek	no
+bedrock-mantle	mantle-gemma-4-31b	google.gemma-4-31b	listed	gemma	yes
 bedrock-mantle	mantle-gemma-4-26b-a4b	google.gemma-4-26b-a4b	extra	gemma	yes
-bedrock-mantle	mantle-gemma-4-e2b	google.gemma-4-e2b	extra	gemma	yes
-bedrock-mantle	mantle-gemma-3-27b	google.gemma-3-27b-it	extra	gemma	no
-bedrock-mantle	mantle-gemma-3-12b	google.gemma-3-12b-it	extra	gemma	no
-bedrock-mantle	mantle-gemma-3-4b	google.gemma-3-4b-it	extra	gemma	no
-bedrock-mantle	mantle-minimax-m2-5	minimax.minimax-m2.5	extra	minimax	no
-bedrock-mantle	mantle-minimax-m2-1	minimax.minimax-m2.1	extra	minimax	no
-bedrock-mantle	mantle-minimax-m2	minimax.minimax-m2	extra	minimax	no
-bedrock-mantle	mantle-devstral-2-123b	mistral.devstral-2-123b	extra	mistral	no
-bedrock-mantle	mantle-magistral-small-2509	mistral.magistral-small-2509	extra	mistral	yes
+bedrock-mantle	mantle-gemma-4-e2b	google.gemma-4-e2b	listed	gemma	yes
+bedrock-mantle	mantle-gemma-3-27b	google.gemma-3-27b-it	listed	gemma	no
+bedrock-mantle	mantle-gemma-3-12b	google.gemma-3-12b-it	listed	gemma	no
+bedrock-mantle	mantle-gemma-3-4b	google.gemma-3-4b-it	listed	gemma	no
+bedrock-mantle	mantle-minimax-m2-5	minimax.minimax-m2.5	listed	minimax	no
+bedrock-mantle	mantle-minimax-m2-1	minimax.minimax-m2.1	listed	minimax	no
+bedrock-mantle	mantle-minimax-m2	minimax.minimax-m2	listed	minimax	no
+bedrock-mantle	mantle-devstral-2-123b	mistral.devstral-2-123b	listed	mistral	no
+bedrock-mantle	mantle-magistral-small-2509	mistral.magistral-small-2509	listed	mistral	yes
 bedrock-mantle	mantle-ministral-3-14b	mistral.ministral-3-14b-instruct	extra	mistral	no
-bedrock-mantle	mantle-ministral-3-8b	mistral.ministral-3-8b-instruct	extra	mistral	no
-bedrock-mantle	mantle-ministral-3-3b	mistral.ministral-3-3b-instruct	extra	mistral	no
-bedrock-mantle	mantle-mistral-large-3	mistral.mistral-large-3-675b-instruct	extra	mistral	no
-bedrock-mantle	mantle-voxtral-small-24b	mistral.voxtral-small-24b-2507	extra	mistral	no
-bedrock-mantle	mantle-voxtral-mini-3b	mistral.voxtral-mini-3b-2507	extra	mistral	no
-bedrock-mantle	mantle-kimi-k2-5	moonshotai.kimi-k2.5	extra	kimi	no
-bedrock-mantle	mantle-nemotron-super-3-120b	nvidia.nemotron-super-3-120b	extra	nemotron	no
-bedrock-mantle	mantle-nemotron-nano-3-30b	nvidia.nemotron-nano-3-30b	extra	nemotron	no
-bedrock-mantle	mantle-nemotron-nano-12b-v2	nvidia.nemotron-nano-12b-v2	extra	nemotron	no
-bedrock-mantle	mantle-nemotron-nano-9b-v2	nvidia.nemotron-nano-9b-v2	extra	nemotron	no
+bedrock-mantle	mantle-ministral-3-8b	mistral.ministral-3-8b-instruct	listed	mistral	no
+bedrock-mantle	mantle-ministral-3-3b	mistral.ministral-3-3b-instruct	listed	mistral	no
+bedrock-mantle	mantle-mistral-large-3	mistral.mistral-large-3-675b-instruct	listed	mistral	no
+bedrock-mantle	mantle-voxtral-small-24b	mistral.voxtral-small-24b-2507	listed	mistral	no
+bedrock-mantle	mantle-voxtral-mini-3b	mistral.voxtral-mini-3b-2507	listed	mistral	no
+bedrock-mantle	mantle-kimi-k2-5	moonshotai.kimi-k2.5	listed	kimi	no
+bedrock-mantle	mantle-nemotron-super-3-120b	nvidia.nemotron-super-3-120b	listed	nemotron	no
+bedrock-mantle	mantle-nemotron-nano-3-30b	nvidia.nemotron-nano-3-30b	listed	nemotron	no
+bedrock-mantle	mantle-nemotron-nano-12b-v2	nvidia.nemotron-nano-12b-v2	listed	nemotron	no
+bedrock-mantle	mantle-nemotron-nano-9b-v2	nvidia.nemotron-nano-9b-v2	listed	nemotron	no
 bedrock-mantle	mantle-qwen3-32b	qwen.qwen3-32b	extra	qwen	yes
-bedrock-mantle	mantle-qwen3-next-80b	qwen.qwen3-next-80b-a3b-instruct	extra	qwen	yes
-bedrock-mantle	mantle-qwen3-vl-235b	qwen.qwen3-vl-235b-a22b-instruct	extra	qwen	no
-bedrock-mantle	mantle-qwen3-coder-next	qwen.qwen3-coder-next	extra	qwen	no
-bedrock-mantle	mantle-qwen3-coder-30b	qwen.qwen3-coder-30b-a3b-instruct	extra	qwen	no
-bedrock-mantle	mantle-palmyra-vision-7b	writer.palmyra-vision-7b	extra	palmyra	no
-bedrock-mantle	mantle-grok-4-3	xai.grok-4.3	extra	grok	yes
-bedrock-mantle	mantle-glm-5	zai.glm-5	extra	glm	no
-bedrock-mantle	mantle-glm-4-7	zai.glm-4.7	extra	glm	no
-bedrock-mantle	mantle-glm-4-7-flash	zai.glm-4.7-flash	extra	glm	no
+bedrock-mantle	mantle-qwen3-next-80b	qwen.qwen3-next-80b-a3b-instruct	listed	qwen	yes
+bedrock-mantle	mantle-qwen3-vl-235b	qwen.qwen3-vl-235b-a22b-instruct	listed	qwen	no
+bedrock-mantle	mantle-qwen3-coder-next	qwen.qwen3-coder-next	listed	qwen	no
+bedrock-mantle	mantle-qwen3-coder-30b	qwen.qwen3-coder-30b-a3b-instruct	listed	qwen	no
+bedrock-mantle	mantle-palmyra-vision-7b	writer.palmyra-vision-7b	listed	palmyra	no
+bedrock-mantle	mantle-grok-4-3	xai.grok-4.3	listed	grok	yes
+bedrock-mantle	mantle-glm-5	zai.glm-5	listed	glm	no
+bedrock-mantle	mantle-glm-4-7	zai.glm-4.7	listed	glm	no
+bedrock-mantle	mantle-glm-4-7-flash	zai.glm-4.7-flash	listed	glm	no

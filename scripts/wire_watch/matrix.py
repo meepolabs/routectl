@@ -26,7 +26,8 @@ runs the lane's primary model on every case, and the ONE row naming a
 provider table in `sweep` runs each extra-tier model of that table on the
 sweep set -- the first baseline case, the first tool-use-multiturn case,
 and (only where models.tsv says thinking=yes) the first thinking case
-without tools. Every other lane runs its [aliases] default on every case.
+without tools. A listed-tier model is never expanded. Every other lane
+runs its [aliases] default on every case.
 Each provider table of a Bedrock lane that has extra-tier models must be
 swept by exactly one row, so the candidate list is covered once and never
 multiplied by the harness count.
@@ -374,6 +375,8 @@ def _candidates_by_lane(paths: Paths) -> Dict[str, List[Candidate]]:
     out: Dict[str, List[Candidate]] = {}
     for number, row in rows:
         lane = row["lane"]
+        if row["tier"] == "listed":
+            continue
         if lane not in configs:
             configs[lane] = lane_configs.model_tables(
                 lane_configs.read_config(os.path.join(paths.config_dir, lane + ".toml"))
@@ -382,7 +385,7 @@ def _candidates_by_lane(paths: Paths) -> Dict[str, List[Candidate]]:
         provider = lane_configs.string_value(model.get("provider", "")) if model else None
         if provider is None:
             raise MatrixError([f"{paths.models_tsv}:{number}: {row['nickname']} has no provider in its lane config"])
-        if row["tier"] not in lane_configs.TIERS:
+        if row["tier"] not in lane_configs.RUN_TIERS:
             raise MatrixError([f"{paths.models_tsv}:{number}: tier {row['tier']!r} not in {sorted(lane_configs.TIERS)}"])
         out.setdefault(lane, []).append(
             Candidate(

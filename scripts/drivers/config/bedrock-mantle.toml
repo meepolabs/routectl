@@ -2,11 +2,10 @@
 # endpoint's Anthropic Messages, OpenAI Responses, and OpenAI Chat
 # Completions vocabularies.
 #
-# The candidates are the models the AWS docs list as served in-Region on
-# bedrock-mantle in us-east-1, each on the vocabulary its doc page names:
-# Claude on Messages, the GPT-5.x/6.x family on Responses, and the
-# open-weight models on Chat Completions (one GPT-6 model also rides Chat
-# Completions so that vocabulary is exercised on a reasoning model).
+# The candidates are drawn from the models the AWS docs list as served
+# in-Region on bedrock-mantle in us-east-1, each on the vocabulary its doc
+# page names: Claude on Messages, the GPT-5.x/6.x family on Responses, and
+# the open-weight models on Chat Completions.
 #
 # COMMITTED ON PURPOSE. `scripts/capture_driver.sh` hashes THIS FILE and
 # records the digest as `meta.config_sha` on every fixture the lane
@@ -29,10 +28,12 @@
 # operator's own state -- no path in this file names it.
 #
 # Model is a matrix dimension on this lane: every `[models.<nick>]` entry
-# below is one candidate, and `scripts/wire_watch/models.tsv` lists the
-# same nicknames with their tier and the doc each upstream id came from.
-# The two are welded by `scripts/drivers/config/lane_configs.test.sh`, so a
-# model is added or removed in BOTH files or neither. A candidate this
+# below is one candidate the lane runs (its primary and up to six extras),
+# and `scripts/wire_watch/models.tsv` lists the same nicknames with their
+# tier and the doc each upstream id came from, plus the lane's `listed`
+# models, which are not run and have no entry here. The two are welded by
+# `scripts/drivers/config/lane_configs.test.sh`, so a model is added or
+# removed in BOTH files or neither. A candidate this
 # account cannot use is expected: the upstream's access-denied answer is
 # recorded as not-run, never as a wire finding.
 
@@ -75,34 +76,6 @@ auth       = "aws-sigv4"
 provider = "mantle-anthropic"
 upstream = "anthropic.claude-opus-5-5"
 
-[models.mantle-claude-opus-5]
-provider = "mantle-anthropic"
-upstream = "anthropic.claude-opus-5"
-
-[models.mantle-claude-sonnet-5]
-provider = "mantle-anthropic"
-upstream = "anthropic.claude-sonnet-5"
-
-[models.mantle-claude-mythos-5]
-provider = "mantle-anthropic"
-upstream = "anthropic.claude-mythos-5"
-
-[models.mantle-claude-fable-5]
-provider = "mantle-anthropic"
-upstream = "anthropic.claude-fable-5"
-
-[models.mantle-claude-opus-4-8]
-provider = "mantle-anthropic"
-upstream = "anthropic.claude-opus-4-8"
-
-[models.mantle-claude-opus-4-7]
-provider = "mantle-anthropic"
-upstream = "anthropic.claude-opus-4-7"
-
-[models.mantle-claude-haiku-4-5]
-provider = "mantle-anthropic"
-upstream = "anthropic.claude-haiku-4-5"
-
 [models.mantle-gpt-6-sol]
 provider = "mantle-responses"
 upstream = "openai.gpt-6-sol"
@@ -111,185 +84,21 @@ upstream = "openai.gpt-6-sol"
 provider = "mantle-responses"
 upstream = "openai.gpt-6.1-sol"
 
-[models.mantle-gpt-6-astra]
-provider = "mantle-responses"
-upstream = "openai.gpt-6-astra"
-
-[models.mantle-gpt-6-luna]
-provider = "mantle-responses"
-upstream = "openai.gpt-6-luna"
-
-[models.mantle-gpt-5-6-sol]
-provider = "mantle-responses"
-upstream = "openai.gpt-5.6-sol"
-
-[models.mantle-gpt-5-6-terra]
-provider = "mantle-responses"
-upstream = "openai.gpt-5.6-terra"
-
-[models.mantle-gpt-5-6-luna]
-provider = "mantle-responses"
-upstream = "openai.gpt-5.6-luna"
-
-[models.mantle-gpt-5-5]
-provider = "mantle-responses"
-upstream = "openai.gpt-5.5"
-
-[models.mantle-gpt-5-4]
-provider = "mantle-responses"
-upstream = "openai.gpt-5.4"
-
-[models.mantle-chat-gpt-6-sol]
-provider = "mantle-chat"
-upstream = "openai.gpt-6-sol"
-
 [models.mantle-gpt-oss-120b]
 provider = "mantle-chat"
 upstream = "openai.gpt-oss-120b"
-
-[models.mantle-gpt-oss-20b]
-provider = "mantle-chat"
-upstream = "openai.gpt-oss-20b"
-
-[models.mantle-gpt-oss-safeguard-120b]
-provider = "mantle-chat"
-upstream = "openai.gpt-oss-safeguard-120b"
-
-[models.mantle-gpt-oss-safeguard-20b]
-provider = "mantle-chat"
-upstream = "openai.gpt-oss-safeguard-20b"
-
-[models.mantle-deepseek-v3-2]
-provider = "mantle-chat"
-upstream = "deepseek.v3.2"
-
-[models.mantle-gemma-4-31b]
-provider = "mantle-chat"
-upstream = "google.gemma-4-31b"
 
 [models.mantle-gemma-4-26b-a4b]
 provider = "mantle-chat"
 upstream = "google.gemma-4-26b-a4b"
 
-[models.mantle-gemma-4-e2b]
-provider = "mantle-chat"
-upstream = "google.gemma-4-e2b"
-
-[models.mantle-gemma-3-27b]
-provider = "mantle-chat"
-upstream = "google.gemma-3-27b-it"
-
-[models.mantle-gemma-3-12b]
-provider = "mantle-chat"
-upstream = "google.gemma-3-12b-it"
-
-[models.mantle-gemma-3-4b]
-provider = "mantle-chat"
-upstream = "google.gemma-3-4b-it"
-
-[models.mantle-minimax-m2-5]
-provider = "mantle-chat"
-upstream = "minimax.minimax-m2.5"
-
-[models.mantle-minimax-m2-1]
-provider = "mantle-chat"
-upstream = "minimax.minimax-m2.1"
-
-[models.mantle-minimax-m2]
-provider = "mantle-chat"
-upstream = "minimax.minimax-m2"
-
-[models.mantle-devstral-2-123b]
-provider = "mantle-chat"
-upstream = "mistral.devstral-2-123b"
-
-[models.mantle-magistral-small-2509]
-provider = "mantle-chat"
-upstream = "mistral.magistral-small-2509"
-
 [models.mantle-ministral-3-14b]
 provider = "mantle-chat"
 upstream = "mistral.ministral-3-14b-instruct"
 
-[models.mantle-ministral-3-8b]
-provider = "mantle-chat"
-upstream = "mistral.ministral-3-8b-instruct"
-
-[models.mantle-ministral-3-3b]
-provider = "mantle-chat"
-upstream = "mistral.ministral-3-3b-instruct"
-
-[models.mantle-mistral-large-3]
-provider = "mantle-chat"
-upstream = "mistral.mistral-large-3-675b-instruct"
-
-[models.mantle-voxtral-small-24b]
-provider = "mantle-chat"
-upstream = "mistral.voxtral-small-24b-2507"
-
-[models.mantle-voxtral-mini-3b]
-provider = "mantle-chat"
-upstream = "mistral.voxtral-mini-3b-2507"
-
-[models.mantle-kimi-k2-5]
-provider = "mantle-chat"
-upstream = "moonshotai.kimi-k2.5"
-
-[models.mantle-nemotron-super-3-120b]
-provider = "mantle-chat"
-upstream = "nvidia.nemotron-super-3-120b"
-
-[models.mantle-nemotron-nano-3-30b]
-provider = "mantle-chat"
-upstream = "nvidia.nemotron-nano-3-30b"
-
-[models.mantle-nemotron-nano-12b-v2]
-provider = "mantle-chat"
-upstream = "nvidia.nemotron-nano-12b-v2"
-
-[models.mantle-nemotron-nano-9b-v2]
-provider = "mantle-chat"
-upstream = "nvidia.nemotron-nano-9b-v2"
-
 [models.mantle-qwen3-32b]
 provider = "mantle-chat"
 upstream = "qwen.qwen3-32b"
-
-[models.mantle-qwen3-next-80b]
-provider = "mantle-chat"
-upstream = "qwen.qwen3-next-80b-a3b-instruct"
-
-[models.mantle-qwen3-vl-235b]
-provider = "mantle-chat"
-upstream = "qwen.qwen3-vl-235b-a22b-instruct"
-
-[models.mantle-qwen3-coder-next]
-provider = "mantle-chat"
-upstream = "qwen.qwen3-coder-next"
-
-[models.mantle-qwen3-coder-30b]
-provider = "mantle-chat"
-upstream = "qwen.qwen3-coder-30b-a3b-instruct"
-
-[models.mantle-palmyra-vision-7b]
-provider = "mantle-chat"
-upstream = "writer.palmyra-vision-7b"
-
-[models.mantle-grok-4-3]
-provider = "mantle-chat"
-upstream = "xai.grok-4.3"
-
-[models.mantle-glm-5]
-provider = "mantle-chat"
-upstream = "zai.glm-5"
-
-[models.mantle-glm-4-7]
-provider = "mantle-chat"
-upstream = "zai.glm-4.7"
-
-[models.mantle-glm-4-7-flash]
-provider = "mantle-chat"
-upstream = "zai.glm-4.7-flash"
 
 # A driver selects a candidate by passing its nickname as the model, so no
 # glob below may prefix a nickname: a glob outranks a direct nickname and

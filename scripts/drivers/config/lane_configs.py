@@ -40,7 +40,11 @@ LANE_REGIONS = {
 }
 
 TSV_COLUMNS = ["lane", "nickname", "upstream", "tier", "family", "thinking"]
-TIERS = {"primary", "extra"}
+TIERS = {"primary", "extra", "listed"}
+# The tiers a lane runs, each backed by a [models.*] table; a `listed` row
+# is in the account's window but not run and has no table.
+RUN_TIERS = {"primary", "extra"}
+MAX_EXTRAS_PER_LANE = 6
 FAMILY_RE = re.compile(r"^[a-z0-9-]+$")
 THINKING = {"yes", "no"}
 
@@ -162,24 +166,65 @@ def glob_shadows(pattern: str, nickname: str) -> bool:
     return pattern.endswith("*") and nickname.startswith(pattern[:-1])
 
 
-def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row], cited: Set[str]) -> List[str]:
+def check_lane_rows(lane: str, lane_rows: List[Row]) -> List[str]:
+    """The per-lane selection rules over one lane's models.tsv rows: no
+    nickname twice, no upstream run twice, at most MAX_EXTRAS_PER_LANE
+    extras, and a family holds a second extra only once every family in
+    the lane's rows (listed included) has the primary or an extra."""
     failures: List[str] = []
+    nick_lines: Dict[str, int] = {}
+    upstream_lines: Dict[str, int] = {}
+    for number, row in lane_rows:
+        nick = row["nickname"]
+        if nick in nick_lines:
+            failures.append(f"models.tsv:{number}: duplicate nickname {nick} on lane {lane} (line {nick_lines[nick]})")
+        nick_lines.setdefault(nick, number)
+        upstream = row["upstream"]
+        if row["tier"] in RUN_TIERS and upstream in upstream_lines:
+            failures.append(
+                f"models.tsv:{number}: duplicate upstream {upstream} on lane {lane} (line {upstream_lines[upstream]})"
+            )
+        if row["tier"] in RUN_TIERS:
+            upstream_lines.setdefault(upstream, number)
+
+    extras: Dict[str, int] = {}
+    for _, row in lane_rows:
+        if row["tier"] == "extra":
+            extras[row["family"]] = extras.get(row["family"], 0) + 1
+    total = sum(extras.values())
+    if total > MAX_EXTRAS_PER_LANE:
+        failures.append(f"lane {lane}: {total} extras, at most {MAX_EXTRAS_PER_LANE}")
+
+    covered = {row["family"] for _, row in lane_rows if row["tier"] in RUN_TIERS}
+    uncovered = sorted({row["family"] for _, row in lane_rows} - covered)
+    for family, count in sorted(extras.items()):
+        if count > 1 and uncovered:
+            failures.append(
+                f"lane {lane}: family {family} holds {count} extras while {uncovered} have no primary or extra"
+            )
+    return failures
+
+
+def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row], cited: Set[str]) -> List[str]:
+    failures = check_lane_rows(lane, lane_rows)
     tables = read_config(config_path)
     models = model_tables(tables)
     tsv_by_nick: Dict[str, Row] = {}
     for number, row in lane_rows:
-        nick = row["nickname"]
-        if nick in tsv_by_nick:
-            failures.append(f"models.tsv:{number}: duplicate nickname {nick} on lane {lane}")
-        tsv_by_nick[nick] = (number, row)
+        tsv_by_nick.setdefault(row["nickname"], (number, row))
+    run_nicks = {nick for nick, (_, row) in tsv_by_nick.items() if row["tier"] in RUN_TIERS}
 
     for nick in sorted(set(models) - set(tsv_by_nick)):
         failures.append(f"{config_path}: [models.{nick}] has no models.tsv row on lane {lane}")
-    for nick in sorted(set(tsv_by_nick) - set(models)):
+    for nick in sorted(run_nicks - set(models)):
         number = tsv_by_nick[nick][0]
         failures.append(f"models.tsv:{number}: {nick} has no [models.{nick}] in {config_path}")
+    listed_nicks = {nick for nick, (_, row) in tsv_by_nick.items() if row["tier"] == "listed"}
+    for nick in sorted(listed_nicks & set(models)):
+        number = tsv_by_nick[nick][0]
+        failures.append(f"models.tsv:{number}: {nick} is listed but has [models.{nick}] in {config_path}")
 
-    for nick in sorted(set(models) & set(tsv_by_nick)):
+    for nick in sorted(set(models) & run_nicks):
         number, row = tsv_by_nick[nick]
         configured = string_value(models[nick].get("upstream", ""))
         if configured != row["upstream"]:

@@ -1,8 +1,8 @@
 # Hermetic driver config for the `bedrock-invoke` lane: Bedrock
 # InvokeModel (the Anthropic Messages body) on bedrock-runtime.
 #
-# Invoke shapes only the Anthropic body, so the candidates are the Claude
-# models the AWS docs list for bedrock-runtime from us-west-2.
+# Invoke shapes only the Anthropic body, so the candidates are drawn from
+# the Claude models the AWS docs list for bedrock-runtime from us-west-2.
 #
 # COMMITTED ON PURPOSE. `scripts/capture_driver.sh` hashes THIS FILE and
 # records the digest as `meta.config_sha` on every fixture the lane
@@ -25,10 +25,12 @@
 # operator's own state -- no path in this file names it.
 #
 # Model is a matrix dimension on this lane: every `[models.<nick>]` entry
-# below is one candidate, and `scripts/wire_watch/models.tsv` lists the
-# same nicknames with their tier and the doc each upstream id came from.
-# The two are welded by `scripts/drivers/config/lane_configs.test.sh`, so a
-# model is added or removed in BOTH files or neither. A candidate this
+# below is one candidate the lane runs (its primary and up to six extras),
+# and `scripts/wire_watch/models.tsv` lists the same nicknames with their
+# tier and the doc each upstream id came from, plus the lane's `listed`
+# models, which are not run and have no entry here. The two are welded by
+# `scripts/drivers/config/lane_configs.test.sh`, so a model is added or
+# removed in BOTH files or neither. A candidate this
 # account cannot use is expected: the upstream's access-denied answer is
 # recorded as not-run, never as a wire finding.
 
@@ -73,69 +75,13 @@ upstream = "us.anthropic.claude-fable-5-1"
 provider = "bedrock"
 upstream = "us.anthropic.claude-mythos-5-1"
 
-[models.invoke-claude-opus-5]
-provider = "bedrock"
-upstream = "us.anthropic.claude-opus-5"
-
-[models.invoke-claude-sonnet-5]
-provider = "bedrock"
-upstream = "us.anthropic.claude-sonnet-5"
-
-[models.invoke-claude-fable-5]
-provider = "bedrock"
-upstream = "us.anthropic.claude-fable-5"
-
-[models.invoke-claude-opus-4-8]
-provider = "bedrock"
-upstream = "us.anthropic.claude-opus-4-8"
-
-[models.invoke-claude-opus-4-7]
-provider = "bedrock"
-upstream = "us.anthropic.claude-opus-4-7"
-
-[models.invoke-claude-opus-4-6]
-provider = "bedrock"
-upstream = "us.anthropic.claude-opus-4-6-v1"
-
-[models.invoke-claude-sonnet-4-6]
-provider = "bedrock"
-upstream = "us.anthropic.claude-sonnet-4-6"
-
-[models.invoke-claude-opus-4-5]
-provider = "bedrock"
-upstream = "us.anthropic.claude-opus-4-5-20251101-v1:0"
-
-[models.invoke-claude-haiku-4-5]
-provider = "bedrock"
-upstream = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
-
-[models.invoke-claude-sonnet-4-5]
-provider = "bedrock"
-upstream = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
-
-[models.invoke-claude-opus-4-1]
-provider = "bedrock"
-upstream = "us.anthropic.claude-opus-4-1-20250805-v1:0"
-
-[models.invoke-claude-fable-5-global]
-provider = "bedrock"
-upstream = "global.anthropic.claude-fable-5"
-
 [models.invoke-claude-opus-5-5-global]
 provider = "bedrock"
 upstream = "global.anthropic.claude-opus-5-5"
 
-[models.invoke-claude-opus-4-8-global]
-provider = "bedrock"
-upstream = "global.anthropic.claude-opus-4-8"
-
 [models.invoke-claude-sonnet-5-5-global]
 provider = "bedrock"
 upstream = "global.anthropic.claude-sonnet-5-5"
-
-[models.invoke-claude-haiku-4-5-global]
-provider = "bedrock"
-upstream = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 # A driver selects a candidate by passing its nickname as the model, so no
 # glob below may prefix a nickname: a glob outranks a direct nickname and

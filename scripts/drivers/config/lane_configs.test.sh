@@ -63,6 +63,58 @@ fresh_copy() {
     cp "$MODELS_TSV" "$WORK/models.tsv"
 }
 
+# set_tier NICKNAME TIER -- in the scratch models.tsv, the one row with
+# that nickname takes TIER.
+set_tier() {
+    python3 -I - "$WORK/models.tsv" "$1" "$2" <<'PY'
+import sys
+path, nick, tier = sys.argv[1:]
+with open(path, encoding="utf-8") as handle:
+    lines = handle.read().split("\n")
+hits = [i for i, line in enumerate(lines) if line.split("\t")[1:2] == [nick]]
+if len(hits) != 1:
+    sys.exit(f"set_tier: want one row for {nick}, found {len(hits)}")
+fields = lines[hits[0]].split("\t")
+fields[3] = tier
+lines[hits[0]] = "\t".join(fields)
+with open(path, "w", encoding="utf-8") as handle:
+    handle.write("\n".join(lines))
+PY
+}
+
+# add_model LANE NICKNAME PROVIDER UPSTREAM -- the scratch lane config
+# gains [models.NICKNAME] just above the comment that heads [aliases].
+add_model() {
+    python3 -I - "$WORK/cfg/$1.toml" "$2" "$3" "$4" <<'PY'
+import sys
+path, nick, provider, upstream = sys.argv[1:]
+anchor = "# A driver selects a candidate"
+with open(path, encoding="utf-8") as handle:
+    text = handle.read()
+if text.count(anchor) != 1:
+    sys.exit(f"add_model: no single aliases comment in {path}")
+block = f'[models.{nick}]\nprovider = "{provider}"\nupstream = "{upstream}"\n\n'
+with open(path, "w", encoding="utf-8") as handle:
+    handle.write(text.replace(anchor, block + anchor, 1))
+PY
+}
+
+# drop_model LANE NICKNAME -- the scratch lane config loses [models.NICKNAME].
+drop_model() {
+    python3 -I - "$WORK/cfg/$1.toml" "$2" <<'PY'
+import re, sys
+path, nick = sys.argv[1:]
+with open(path, encoding="utf-8") as handle:
+    text = handle.read()
+block = re.compile(r"^\[models\." + re.escape(nick) + r"\]\nprovider = \"[^\"]+\"\nupstream = \"[^\"]+\"\n\n", re.M)
+text, count = block.subn("", text)
+if count != 1:
+    sys.exit(f"drop_model: want one [models.{nick}] in {path}, found {count}")
+with open(path, "w", encoding="utf-8") as handle:
+    handle.write(text)
+PY
+}
+
 lane_configs=("$HERE"/*.toml)
 RUNNER="$REPO_ROOT/scripts/capture_driver.sh"
 
@@ -141,10 +193,56 @@ expect_rc "a config model with no models.tsv row fails" 1 \
 expect_output "the failure names the unlisted model" "[models.converse-unlisted] has no models.tsv row"
 
 fresh_copy
-printf 'bedrock-mantle\tmantle-unconfigured\topenai.gpt-6-sol\textra\tgpt\tyes\n' >>"$WORK/models.tsv"
-expect_rc "a models.tsv row with no config model fails" 1 \
+drop_model bedrock-mantle mantle-gpt-6-1-sol
+expect_rc "an extra row with no config model fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
-expect_output "the failure names the unconfigured nickname" "mantle-unconfigured has no [models.mantle-unconfigured]"
+expect_output "the failure names the unconfigured nickname" "mantle-gpt-6-1-sol has no [models.mantle-gpt-6-1-sol]"
+
+fresh_copy
+add_model bedrock-converse converse-nova-pro bedrock us.amazon.nova-pro-v1:0
+expect_rc "a listed row that has a config model fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+expect_output "the failure names the listed nickname" "converse-nova-pro is listed but has [models.converse-nova-pro]"
+
+# --- six extras per lane, one per family before a second -----------------
+fresh_copy
+set_tier invoke-claude-sonnet-5 extra
+add_model bedrock-invoke invoke-claude-sonnet-5 bedrock us.anthropic.claude-sonnet-5
+expect_rc "a lane with seven extras fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+expect_output "the failure names the extra count" "lane bedrock-invoke: 7 extras, at most 6"
+
+fresh_copy
+set_tier converse-ministral-3-14b listed
+drop_model bedrock-converse converse-ministral-3-14b
+set_tier converse-claude-opus-5-5 extra
+add_model bedrock-converse converse-claude-opus-5-5 bedrock us.anthropic.claude-opus-5-5
+expect_rc "a second extra in a family while another family has none fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+expect_output "the failure names the doubled family" "lane bedrock-converse: family claude holds 2 extras while"
+
+fresh_copy
+set_tier converse-glm-5-3 listed
+drop_model bedrock-converse converse-glm-5-3
+set_tier converse-nova-2-lite extra
+add_model bedrock-converse converse-nova-2-lite bedrock us.amazon.nova-2-lite-v1:0
+expect_rc "six extras over six distinct families pass" 0 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+
+fresh_copy
+grep -P '^bedrock-converse\tconverse-nova-pro\t' "$MODELS_TSV" >>"$WORK/models.tsv"
+expect_rc "a nickname twice on a lane fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+expect_output "the failure names the duplicate nickname" "duplicate nickname converse-nova-pro on lane bedrock-converse"
+
+fresh_copy
+sed 's/\tinvoke-claude-opus-5-5-global\tglobal\.anthropic\.claude-opus-5-5\t/\tinvoke-claude-opus-5-5-global\tus.anthropic.claude-opus-5-5\t/' \
+    "$MODELS_TSV" >"$WORK/models.tsv"
+sed 's/^upstream = "global\.anthropic\.claude-opus-5-5"$/upstream = "us.anthropic.claude-opus-5-5"/' \
+    "$HERE/bedrock-invoke.toml" >"$WORK/cfg/bedrock-invoke.toml"
+expect_rc "an upstream run twice on a lane fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+expect_output "the failure names the duplicate upstream" "duplicate upstream us.anthropic.claude-opus-5-5 on lane bedrock-invoke"
 
 fresh_copy
 sed 's/\tinvoke-claude-haiku-5-5\t\([^\t]*\)\textra\t/\tinvoke-claude-haiku-5-5\t\1\tprimary\t/' \
@@ -166,7 +264,7 @@ sed 's/\tinvoke-claude-haiku-5-5\t\([^\t]*\)\textra\t/\tinvoke-claude-haiku-5-5\
     "$MODELS_TSV" >"$WORK/models.tsv"
 expect_rc "a row with an unknown tier fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
-expect_output "the failure names the unknown tier" "tier 'sweep' not in ['extra', 'primary']"
+expect_output "the failure names the unknown tier" "tier 'sweep' not in ['extra', 'listed', 'primary']"
 
 fresh_copy
 sed 's/\tinvoke-claude-haiku-5-5\t\([^\t]*\)\textra\tclaude\t/\tinvoke-claude-haiku-5-5\t\1\textra\t\t/' \
@@ -203,10 +301,11 @@ expect_rc "an alias glob that prefixes a nickname fails" 1 \
 expect_output "the failure names the shadowing glob" "alias glob 'invoke-claude-*' shadows nickname"
 
 fresh_copy
-sed 's/^upstream = "openai.gpt-6-luna"$/upstream = "openai.gpt-6-lunar"/' \
+sed 's/^upstream = "openai.gpt-6.1-sol"$/upstream = "openai.gpt-6.1-solar"/' \
     "$HERE/bedrock-mantle.toml" >"$WORK/cfg/bedrock-mantle.toml"
 expect_rc "a config upstream that differs from models.tsv fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+expect_output "the failure names the mismatched upstream" "mantle-gpt-6-1-sol upstream 'openai.gpt-6.1-sol' != config 'openai.gpt-6.1-solar'"
 
 # --- every upstream id is cited ------------------------------------------
 fresh_copy

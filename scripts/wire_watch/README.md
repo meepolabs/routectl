@@ -8,7 +8,7 @@ it needs a routectl binary, a network, or a credential to test.
 | File | Role |
 |---|---|
 | `cells.tsv` | The committed denominator: one row per (driver, lane, connection mode) the run owes a result for |
-| `models.tsv` | Bedrock candidate models per lane: `lane, nickname, upstream, tier, family, thinking`, tier `primary` or `extra`, family the vendor's product line (welded to the lane configs by `scripts/drivers/config/lane_configs.test.sh`) |
+| `models.tsv` | Bedrock candidate models per lane: `lane, nickname, upstream, tier, family, thinking`, tier `primary`, `extra` (at most six per lane) or `listed` (not run), family the vendor's product line (welded to the lane configs by `scripts/drivers/config/lane_configs.test.sh`) |
 | `matrix.py` | Validates `cells.tsv`, expands it into cells, preflights them |
 | `paid_lanes.tsv`, `paid_lanes.py` | Which lanes bill per token and at what price; the loader and the dollar function (see Paid lanes) |
 | `ledger.py` | Cell vocabulary, state machine, atomic `run.json` |
@@ -43,8 +43,8 @@ sweep set -- plain turn, one tool case, and a thinking case where the
 model supports it -- on ONE row per lane provider table (the cells.tsv
 `sweep` column), so each candidate is covered once instead of once per
 harness; its cells carry tier `extra` in `run.json` (a schema 1 run.json
-spelled it `sweep`, which still loads there). Every other lane runs its
-`[aliases] default` on every case.
+spelled it `sweep`, which still loads there). A `listed` model is never
+expanded. Every other lane runs its `[aliases] default` on every case.
 
 ```
 python3 scripts/wire_watch/matrix.py validate

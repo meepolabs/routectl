@@ -225,19 +225,62 @@ class ModelsTierTests(MatrixTestCase):
         with open(self.paths.models_tsv, "w", encoding="utf-8") as handle:
             handle.write("\n".join(lines))
 
-    def test_a_models_row_outside_primary_and_extra_is_refused(self) -> None:
+    def test_a_models_row_outside_the_known_tiers_is_refused(self) -> None:
         for tier in ("sweep", "lane-default", "gold"):
             with self.subTest(tier):
                 self.set_tier("invoke-claude-haiku-5-5", tier)
 
                 failures = self.refusals()
 
-                self.assertTrue(any(f"tier {tier!r} not in ['extra', 'primary']" in f for f in failures), failures)
+                self.assertTrue(
+                    any(f"tier {tier!r} not in ['extra', 'listed', 'primary']" in f for f in failures), failures
+                )
 
-    def test_the_committed_models_carry_only_primary_and_extra(self) -> None:
+    def test_the_committed_models_carry_primary_extra_and_listed(self) -> None:
         tiers = {m["tier"] for m in data_rows(self.paths.models_tsv)}
 
-        self.assertEqual(tiers, {"primary", "extra"})
+        self.assertEqual(tiers, {"primary", "extra", "listed"})
+
+    def test_listed_rows_are_not_candidates(self) -> None:
+        listed = {(m["lane"], m["nickname"]) for m in data_rows(self.paths.models_tsv) if m["tier"] == "listed"}
+
+        by_lane = matrix._candidates_by_lane(self.paths)
+
+        self.assertTrue(listed)
+        got = {(lane, c.nickname) for lane, cands in by_lane.items() for c in cands}
+        self.assertEqual(got & listed, set())
+        self.assertEqual(len(got), sum(1 for m in data_rows(self.paths.models_tsv) if m["tier"] != "listed"))
+
+    def test_no_expanded_cell_uses_a_listed_nickname(self) -> None:
+        models = data_rows(self.paths.models_tsv)
+        listed = {(m["lane"], m["nickname"]) for m in models if m["tier"] == "listed"}
+        extra = {(m["lane"], m["nickname"]) for m in models if m["tier"] == "extra"}
+
+        used = {(s.lane, s.model) for s in matrix.expand(self.paths, matrix.load_rows(self.paths))}
+
+        self.assertTrue(listed)
+        self.assertEqual(used & listed, set())
+        self.assertEqual(used & extra, extra)
+
+    def test_an_extra_turned_listed_leaves_the_expansion(self) -> None:
+        self.set_tier("invoke-claude-haiku-5-5", "listed")
+
+        used = {(s.lane, s.model) for s in matrix.expand(self.paths, matrix.load_rows(self.paths))}
+
+        self.assertNotIn(("bedrock-invoke", "invoke-claude-haiku-5-5"), used)
+        self.assertIn(("bedrock-invoke", "invoke-claude-opus-5-5"), used)
+
+    def test_each_committed_bedrock_lane_runs_one_primary_and_at_most_six_extras(self) -> None:
+        models = data_rows(self.paths.models_tsv)
+        lanes = sorted({m["lane"] for m in models})
+        for lane in lanes:
+            with self.subTest(lane):
+                tiers = [m["tier"] for m in models if m["lane"] == lane]
+                self.assertEqual(tiers.count("primary"), 1)
+                self.assertLessEqual(tiers.count("extra"), 6)
+        counts = [sum(1 for m in models if m["lane"] == lane) for lane in
+                  ("bedrock-invoke", "bedrock-converse", "bedrock-mantle")]
+        self.assertEqual(counts, [21, 85, 55])
 
 
 def expected_counts(paths: matrix.Paths) -> dict:
@@ -252,7 +295,7 @@ def expected_counts(paths: matrix.Paths) -> dict:
             providers[(lane, nick)] = provider
     bedrock, other = 0, 0
     for row in data_rows(paths.cells_tsv):
-        lane_models = [m for m in models if m["lane"] == row["lane"]]
+        lane_models = [m for m in models if m["lane"] == row["lane"] and m["tier"] != "listed"]
         if not lane_models:
             other += len(cases)
             continue
