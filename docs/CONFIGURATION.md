@@ -1939,7 +1939,9 @@ accounting is per-attempt (not per-request).
 `rpm_limit` is unlimited when no tier sets it. The circuit breaker is
 on for every provider and pool seat: with nothing configured, 5
 consecutive failed attempts open it for 60s, after which one request
-re-tests the seat. Only rate-limit, server-error, overload, timeout and
+re-tests the seat. A failed re-test opens it for another window; only a
+successful request closes it, so the status surfaces list the seat as
+retrying, not recovered, until one does. Only rate-limit, server-error, overload, timeout and
 network-error failures count, and every retry is its own attempt, so a
 request that spends its `max_attempts - 1` retries on one seat can
 debit it several times. Set `circuit_failures = 0` on a provider or pool
@@ -5999,7 +6001,8 @@ The kinds form a closed set: `pool_empty` (a pool with seats configured and
 none usable; the only `broken` kind), `provider_failing` (two or more
 routes dispatching through one `[providers]` entry with open circuits after
 the same last outcome; its key names the entry and the outcome, e.g.
-`provider_failing:relay/http_5xx`), `route_circuit_open`,
+`provider_failing:relay/http_5xx`), `route_circuit_open` (a route whose
+circuit has opened and has not closed on a success since),
 `account_unusable`, `account_parked`, `account_refresh_failing`,
 `driver_stopped` (the token refresh or usage poll driver not running while
 managed logins exist), `account_near_limit` (a non-stale window more than
@@ -6018,8 +6021,23 @@ and a route with no settled outcome is never folded. When a
 is named in that item's `raw_token`. Every kind but `pool_empty`
 is `degraded`.
 
+A breaker's condition holds from the trip until a request succeeds through
+it. Once its window lapses with no success, the route (or `provider_failing`)
+item stays listed as `active` and `degraded`, with the same key, its age from
+the first opening, and its cause ending ", retrying on the next request" (a
+`provider_failing` item says so only when every route it names is retrying);
+it counts in `degraded` and moves the verdict like any other active item. A
+failed retry keeps it the same item with the same `since_ms`. So a tripped
+lane that gets no further traffic stays listed until a request succeeds or
+the daemon restarts. The one exception: with the breaker turned off
+(`circuit_failures = 0`), a circuit left open by an earlier trip or an
+upstream reset closes when its retry fails, and its item is then
+`recovered`.
+
 A condition that clears stays listed as `recovered` for 60 minutes after the
-first read that saw it gone, and is listed `active` again if it returns. A
+first read that saw it gone, and is listed `active` again if it returns. An
+item listed `active` keeps the `since_ms` it was first listed with for as long
+as it stays listed. A
 condition named by a worse item, as above, has not cleared: it is not
 listed as `recovered`, and is listed `active` again if the worse item
 clears while it still holds.
@@ -6056,10 +6074,17 @@ database read and no doctor gather.
   - `account` (null for a forwarded credential) and `login_label` (null
     unless the credential is a labeled `oauth://` login).
   - `state`, closed: `ok`, `credential_unusable`, `account_parked`,
-    `breaker_open` or `rate_limited`, the same tokens as `/status/health`
-    `eligibility.reason`. With several nicknames on the lane it is the worst
-    of their targets. `since_ms` is when it began, where known (an unusable
-    login's first mark, a breaker's opening), else null.
+    `breaker_open`, `breaker_retrying` or `rate_limited`. All but
+    `breaker_retrying` are the same tokens as `/status/health`
+    `eligibility.reason`; `breaker_retrying` is a lane whose breaker window
+    has lapsed with no request succeeding since it opened, so the next
+    request (or the one already in flight) retries it. It never reads `ok`
+    until a request succeeds. With several nicknames on the lane it is the
+    worst of their targets, ranked `credential_unusable`, `account_parked`,
+    `breaker_open`, `breaker_retrying`, `rate_limited`, `ok`. `since_ms` is
+    when it began, where known (an unusable login's first mark; for both
+    breaker states the breaker's first opening, which a failed retry does
+    not move), else null.
   - `cause_key`: the `key` of the `/status/attention` item that names the
     lane's problem, so rows with one cause (for example every route of one
     failing `provider_failing` entry) share one key; null when no item names

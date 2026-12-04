@@ -354,7 +354,7 @@ fn a_provider_fold_serializes_its_kind_and_targets_at_schema_one() {
         .unwrap_or_else(|| panic!("no provider fold: {payload}"));
     let route = items
         .iter()
-        .find(|item| item["kind"] == "route_circuit_open")
+        .find(|item| item["key"] == "route_circuit_open:glm")
         .unwrap_or_else(|| panic!("no route item: {payload}"));
 
     assert_eq!(payload["schema_version"], 1);

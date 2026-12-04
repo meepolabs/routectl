@@ -141,16 +141,20 @@ impl Store {
         items
     }
 
-    /// Stores an active item, keeping its first-seen time across reads while
-    /// every other field follows this read, and returns it with `since_ms`.
+    /// Stores an active item, keeping its first-seen time and its start
+    /// across reads while every other field follows this read, and returns it
+    /// with `since_ms`. An item still unrecovered keeps the start it was
+    /// first listed with, so a native start that a later read reports a
+    /// millisecond off, or re-dated, never moves it.
     fn remember_active(&mut self, mut item: AttentionItem, now: i64) -> AttentionItem {
-        let first_seen_ms = self
+        let held = self
             .entries
             .get(&item.key)
-            .filter(|entry| entry.recovered_at_ms.is_none())
-            .map_or(now, |entry| entry.first_seen_ms);
+            .filter(|entry| entry.recovered_at_ms.is_none());
+        let first_seen_ms = held.map_or(now, |entry| entry.first_seen_ms);
+        let held_since = held.and_then(|entry| entry.item.since_ms);
         item.since_ms = if has_native_since(item.kind) {
-            item.since_ms.or(Some(first_seen_ms))
+            held_since.or(item.since_ms).or(Some(first_seen_ms))
         } else {
             Some(first_seen_ms)
         };

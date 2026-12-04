@@ -216,16 +216,18 @@ fn pool_snapshot(pool: PoolEligibility) -> PoolSnapshot {
     }
 }
 
-/// A target's circuit as the list reads it. The router's `Open` phase covers
-/// both the cooldown and a half-open probe in flight: either way every request
-/// but the probe is refused, so both are open. `HalfOpenReady` admits the
-/// next request as the probe, so it is not.
+/// A target's circuit as the list reads it. A circuit is open from the trip
+/// until a request succeeds through it: a lapsed window (`HalfOpenReady`) and
+/// a half-open probe in flight have served nothing yet, so both stay open and
+/// read as retrying. The open time is the first opening, which a failed probe
+/// does not move.
 fn route_snapshot(target: RouteTargetStatus, now_ms: i64) -> RouteSnapshot {
-    let circuit_open = target.gate.circuit == CircuitPhase::Open;
+    let gate = &target.gate;
+    let circuit_open = gate.circuit != CircuitPhase::Closed;
+    let retrying = gate.circuit == CircuitPhase::HalfOpenReady || gate.half_open_probe_in_flight;
     RouteSnapshot {
-        open_since_ms: target
-            .gate
-            .circuit_open_elapsed
+        open_since_ms: gate
+            .first_opened_elapsed
             .filter(|_| circuit_open)
             .map(|elapsed| now_ms.saturating_sub(duration_ms(elapsed))),
         state_key: target.state_key,
@@ -233,6 +235,7 @@ fn route_snapshot(target: RouteTargetStatus, now_ms: i64) -> RouteSnapshot {
         account: target.account,
         last_outcome: target.gate.last_outcome,
         circuit_open,
+        retrying: circuit_open && retrying,
     }
 }
 
@@ -468,3 +471,7 @@ mod tests;
 #[cfg(test)]
 #[path = "attention_wire_tests.rs"]
 mod wire_tests;
+
+#[cfg(test)]
+#[path = "attention_retrying_tests.rs"]
+mod retrying_tests;

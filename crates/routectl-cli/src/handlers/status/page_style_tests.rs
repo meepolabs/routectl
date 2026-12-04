@@ -536,6 +536,33 @@ fn the_active_group_by_button_text_keeps_four_and_a_half_to_one() {
     }
 }
 
+/// A lane retrying its breaker reads degraded, as a rate limit does, and its
+/// pill text keeps 4.5:1 on its fill over every reading background in both
+/// themes.
+#[test]
+fn the_retrying_state_pill_is_degraded_and_keeps_four_and_a_half_to_one() {
+    let css = style();
+    let rule = decls_naming(&css, ".elig-breaker_retrying");
+    assert_eq!(
+        rule.iter()
+            .map(|(_, prop, value)| (prop.as_str(), value.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("background", "var(--pill-warn-bg)"),
+            ("color", "var(--pill-warn-fg)")
+        ]
+    );
+    for light in [false, true] {
+        let tokens = theme_tokens(&css, light);
+        for page in ["--surface", "--bg"] {
+            let base = srgba(resolve(&tokens, page));
+            let fill = over(srgba(resolve(&tokens, "--pill-warn-bg")), base);
+            let ratio = contrast(srgba(resolve(&tokens, "--pill-warn-fg")), fill);
+            assert!(ratio >= 4.5, "on {page}: {ratio:.2}:1 (light: {light})");
+        }
+    }
+}
+
 /// The pressed range button is marked by more than its fill: accent text
 /// and an underline, as the pressed Group by button is, so a hovered button
 /// (a fill alone) never reads as a second selection. The text keeps 4.5:1 on

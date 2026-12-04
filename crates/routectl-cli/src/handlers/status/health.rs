@@ -232,7 +232,7 @@ fn last_outcome_wire(circuit: CircuitPhase, stored: Option<LastOutcome>) -> Opti
 /// Convert a monotonic elapsed age into an epoch-ms instant relative to
 /// `now_ms`. The caller keeps the `Option`, so a `None` age (closed /
 /// never-seen) stays `None` -- never a `0`/epoch sentinel.
-fn epoch_ms_of(now_ms: i64, elapsed: Duration) -> i64 {
+pub(super) fn epoch_ms_of(now_ms: i64, elapsed: Duration) -> i64 {
     now_ms - i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
 }
 

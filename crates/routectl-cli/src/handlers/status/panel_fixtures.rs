@@ -129,8 +129,9 @@ pub fn fixture_router() -> Router {
 /// - `seat-sonnet`: an OAuth seat whose credential is unusable;
 /// - `glm`: breaker open after a transport error, unlimited RPM, a probe
 ///   claimed;
-/// - `bedclaude`: parked, half-open, nothing settled yet, no learned lane, and
-///   the client's own credential forwarded (no account).
+/// - `bedclaude`: parked, its breaker window lapsed with no success since it
+///   first opened (half-open, retrying), nothing settled yet, no learned lane,
+///   and the client's own credential forwarded (no account).
 pub fn fixture_targets() -> Vec<RouteTargetStatus> {
     let target = |nickname: &str, provider: &str, upstream: &str, gate| RouteTargetStatus {
         state_key: nickname.to_string(),
@@ -149,6 +150,7 @@ pub fn fixture_targets() -> Vec<RouteTargetStatus> {
         circuit: CircuitPhase::Closed,
         half_open_probe_in_flight: false,
         circuit_open_elapsed: None,
+        first_opened_elapsed: None,
         last_outcome: Some(LastOutcome::Ok),
         last_outcome_elapsed: Some(Duration::from_secs(4)),
         credential_park: None,
@@ -182,6 +184,7 @@ pub fn fixture_targets() -> Vec<RouteTargetStatus> {
             circuit: CircuitPhase::Open,
             half_open_probe_in_flight: true,
             circuit_open_elapsed: Some(Duration::from_secs(20)),
+            first_opened_elapsed: Some(Duration::from_secs(20)),
             last_outcome: Some(LastOutcome::TransportError),
             ..closed
         },
@@ -196,6 +199,8 @@ pub fn fixture_targets() -> Vec<RouteTargetStatus> {
             ProviderGateStatus {
                 reason: Some(EligibilityReason::AccountParked),
                 circuit: CircuitPhase::HalfOpenReady,
+                circuit_open_elapsed: Some(Duration::from_mins(3)),
+                first_opened_elapsed: Some(Duration::from_mins(8)),
                 last_outcome: None,
                 last_outcome_elapsed: None,
                 credential_park: Some(CredentialParkStatus {

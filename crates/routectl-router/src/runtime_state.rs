@@ -335,6 +335,11 @@ pub struct ProviderState {
     forced_cooldown: Option<Duration>,
     consecutive_failures: u32,
     circuit_opened_at: Option<Instant>,
+    /// When the circuit opened from closed, kept across failed probes and
+    /// re-trips (which move `circuit_opened_at`) and cleared with it, so a
+    /// status view can date one outage from its start. Observation only: no
+    /// admission or settlement decision reads it.
+    first_opened_at: Option<Instant>,
     /// True once `try_dispatch` has authorized a half-open probe and
     /// before the result is recorded. Forces other concurrent callers
     /// to wait (return CircuitOpen) so the breaker only sees ONE
@@ -498,6 +503,7 @@ impl ProviderState {
             forced_cooldown: None,
             consecutive_failures: 0,
             circuit_opened_at: None,
+            first_opened_at: None,
             half_open_in_flight: false,
             epoch: 0,
             last_outcome: None,
@@ -654,6 +660,7 @@ impl ProviderState {
         }
         self.consecutive_failures = 0;
         self.circuit_opened_at = None;
+        self.first_opened_at = None;
         self.half_open_in_flight = false;
         self.forced_cooldown = None;
         self.last_outcome = Some(LastOutcome::Ok);
@@ -710,6 +717,9 @@ impl ProviderState {
             // counter), or if the counter just crossed the threshold for
             // the first time.
             Some(threshold) if was_half_open_probe || self.consecutive_failures >= threshold => {
+                if was_closed {
+                    self.first_opened_at = Some(now);
+                }
                 self.circuit_opened_at = Some(now);
                 // A normal failure-driven trip always uses the baseline
                 // cooldown, discarding any custom park set by force_open.
@@ -720,6 +730,7 @@ impl ProviderState {
             // so a straggler failure inside a live window never lands here.
             None if was_half_open_probe => {
                 self.circuit_opened_at = None;
+                self.first_opened_at = None;
                 self.forced_cooldown = None;
                 false
             }
@@ -764,6 +775,9 @@ impl ProviderState {
     ) -> bool {
         if epoch != self.epoch {
             return false;
+        }
+        if self.first_opened_at.is_none() {
+            self.first_opened_at = Some(now);
         }
         self.circuit_opened_at = Some(now);
         self.forced_cooldown = Some(cooldown);
@@ -970,6 +984,9 @@ impl ProviderState {
             circuit_open_elapsed: self
                 .circuit_opened_at
                 .map(|opened_at| now.duration_since(opened_at)),
+            first_opened_elapsed: self
+                .first_opened_at
+                .map(|opened_at| now.duration_since(opened_at)),
             last_outcome: self.last_outcome,
             last_outcome_elapsed: self.last_outcome_at.map(|at| now.duration_since(at)),
             credential_park: park.map(|park| CredentialParkStatus {
@@ -1038,6 +1055,10 @@ pub struct ProviderGateStatus {
     /// is closed (never tripped, or closed by a successful probe). Monotonic
     /// -- the DTO layer converts it to an epoch-ms `open_since` downstream.
     pub circuit_open_elapsed: Option<Duration>,
+    /// Elapsed time since the circuit opened from closed; unlike
+    /// `circuit_open_elapsed` a failed half-open probe does not restart it.
+    /// `None` when the circuit is closed.
+    pub first_opened_elapsed: Option<Duration>,
     /// Kind of the most recent settled outcome; `None` when no dispatch has
     /// settled yet (fresh state / post-restart). Never `CircuitOpen` -- that
     /// variant is derived from the circuit phase at DTO-build time.
@@ -1144,6 +1165,10 @@ mod default_breaker_tests;
 #[cfg(test)]
 #[path = "runtime_state_epoch_tests.rs"]
 mod epoch_tests;
+
+#[cfg(test)]
+#[path = "runtime_state_first_opened_tests.rs"]
+mod first_opened_tests;
 
 #[cfg(test)]
 #[path = "runtime_state_outage_tests.rs"]

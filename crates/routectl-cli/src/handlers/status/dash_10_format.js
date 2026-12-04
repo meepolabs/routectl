@@ -158,6 +158,7 @@
       credential_unusable: { label: 'credential unusable', title: 'credential_unusable - the seat cannot authenticate until it is fixed' },
       account_parked: { label: 'account parked', title: 'account_parked - the account is resting after an upstream rejection' },
       breaker_open: { label: 'circuit open', title: 'breaker_open - the circuit is open and failing fast' },
+      breaker_retrying: { label: 'retrying', title: 'breaker_retrying - the circuit is open; the next request retries it' },
       rate_limited: { label: 'rate limited', title: 'rate_limited - the local request-rate limit has no capacity left' }
     },
     reach: {

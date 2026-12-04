@@ -414,13 +414,19 @@ fn target(account: &str, gate: ProviderGateStatus) -> RouteTargetStatus {
     }
 }
 
-fn gate(circuit: CircuitPhase, probe: bool, elapsed: Option<Duration>) -> ProviderGateStatus {
+fn gate(
+    circuit: CircuitPhase,
+    probe: bool,
+    elapsed: Option<Duration>,
+    first_opened: Option<Duration>,
+) -> ProviderGateStatus {
     ProviderGateStatus {
         reason: None,
         rpm_available: None,
         circuit,
         half_open_probe_in_flight: probe,
         circuit_open_elapsed: elapsed,
+        first_opened_elapsed: first_opened,
         last_outcome: Some(LastOutcome::TransportError),
         last_outcome_elapsed: None,
         credential_park: None,
@@ -428,43 +434,49 @@ fn gate(circuit: CircuitPhase, probe: bool, elapsed: Option<Duration>) -> Provid
     }
 }
 
-/// The breaker phases as the list reads them: open within the cooldown and
-/// while a half-open probe is in flight (every other request is refused),
-/// not open once half-open-ready or closed. The open time is the elapsed
-/// age against the read's own epoch anchor.
+/// The breaker phases as the list reads them: open from the trip until a
+/// request succeeds, so a lapsed window and a probe in flight are open and
+/// retrying, and only a closed circuit is not. The open time is the first
+/// opening against the read's own epoch anchor, not the latest re-trip.
 #[test]
-fn a_route_is_open_in_cooldown_and_with_a_probe_in_flight_only() {
+fn a_route_is_open_until_it_closes_and_retrying_once_its_window_lapses() {
     const NOW_MS: i64 = 1_000_000_000;
-    let twenty = Some(Duration::from_secs(20));
+    let window = Some(Duration::from_secs(20));
+    let first = Some(Duration::from_secs(90));
     let rows = [
         (
             "cooldown",
-            gate(CircuitPhase::Open, false, twenty),
+            gate(CircuitPhase::Open, false, window, first),
             true,
-            Some(NOW_MS - 20_000),
+            false,
+            Some(NOW_MS - 90_000),
         ),
         (
             "half-open in flight",
-            gate(CircuitPhase::Open, true, twenty),
+            gate(CircuitPhase::Open, true, window, first),
             true,
-            Some(NOW_MS - 20_000),
+            true,
+            Some(NOW_MS - 90_000),
         ),
         (
             "half-open ready",
-            gate(CircuitPhase::HalfOpenReady, false, twenty),
-            false,
-            None,
+            gate(CircuitPhase::HalfOpenReady, false, window, first),
+            true,
+            true,
+            Some(NOW_MS - 90_000),
         ),
         (
             "closed",
-            gate(CircuitPhase::Closed, false, None),
+            gate(CircuitPhase::Closed, false, None, None),
+            false,
             false,
             None,
         ),
     ];
-    for (name, gate, open, since) in rows {
+    for (name, gate, open, retrying, since) in rows {
         let route = route_snapshot(target("#p", gate), NOW_MS);
         assert_eq!(route.circuit_open, open, "{name}");
+        assert_eq!(route.retrying, retrying, "{name}");
         assert_eq!(route.open_since_ms, since, "{name}");
         assert_eq!(route.account.as_deref(), Some("#p"), "{name}");
     }

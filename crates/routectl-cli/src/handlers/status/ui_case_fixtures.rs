@@ -307,6 +307,7 @@ fn hop_targets() -> Vec<RouteTargetStatus> {
         reason: Some(EligibilityReason::BreakerOpen),
         circuit: CircuitPhase::Open,
         circuit_open_elapsed: Some(Duration::from_mins(HOP_OPEN_MIN)),
+        first_opened_elapsed: Some(Duration::from_mins(HOP_OPEN_MIN)),
         last_outcome: Some(LastOutcome::Http5xx),
         last_outcome_elapsed: Some(Duration::from_mins(HOP_OPEN_MIN)),
         ..closed(true)
@@ -648,6 +649,7 @@ fn closed(served: bool) -> ProviderGateStatus {
         circuit: CircuitPhase::Closed,
         half_open_probe_in_flight: false,
         circuit_open_elapsed: None,
+        first_opened_elapsed: None,
         last_outcome: served.then_some(LastOutcome::Ok),
         last_outcome_elapsed: served.then_some(Duration::from_mins(1)),
         credential_park: None,

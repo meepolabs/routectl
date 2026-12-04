@@ -204,11 +204,12 @@ tr.exp-row { cursor: pointer; }
   background: var(--pill-warn-bg); color: var(--pill-warn-fg);
 }
 /* Eligibility reasons. A seat that cannot authenticate, is parked, or sits
-   behind an open breaker is broken; a rate limit is degraded. */
+   behind an open breaker is broken; a breaker retrying on the next request
+   and a rate limit are degraded. */
 .elig-credential_unusable, .elig-account_parked, .elig-breaker_open {
   background: var(--pill-err-bg); color: var(--pill-err-fg);
 }
-.elig-rate_limited {
+.elig-breaker_retrying, .elig-rate_limited {
   background: var(--pill-warn-bg); color: var(--pill-warn-fg);
 }
 .verdict-force-supported, .tier-self-identifying {

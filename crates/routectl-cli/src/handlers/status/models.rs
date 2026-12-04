@@ -18,11 +18,12 @@ use axum::Json;
 use axum::extract::State;
 use routectl_core::EligibilityReason;
 use routectl_router::router::RouteTargetStatus;
+use routectl_router::runtime_state::{CircuitPhase, ProviderGateStatus};
 use routectl_router::wire_check_state::{LaneTransitRow, TransitLane, WireTransitSnapshot};
 use serde::Serialize;
 
 use super::attention::route_cause_keys;
-use super::health::eligibility_reading;
+use super::health::{eligibility_reading, epoch_ms_of};
 use super::router_view::{AccountCredential, StatusRouterView};
 use super::vocabulary::codes;
 use super::{Panel, StatusState, guard_panel, utc_rfc3339};
@@ -153,7 +154,8 @@ struct PathCount {
 
 /// A lane's live state. Closed: a new refusal reason is a compile error in
 /// [`Self::of`], never a silent new token. Each refusal state spells the
-/// eligibility reason's own token.
+/// eligibility reason's own token; `BreakerRetrying` is the one state no
+/// reason names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ModelState {
     /// Dispatchable.
@@ -161,25 +163,31 @@ pub(super) enum ModelState {
     CredentialUnusable,
     AccountParked,
     BreakerOpen,
+    /// The breaker's window lapsed with no request succeeding since it
+    /// opened: the next request (or the one in flight) is its retry.
+    BreakerRetrying,
     RateLimited,
 }
 
 impl ModelState {
     /// Every state, in token order of the wire contract.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::Ok,
         Self::CredentialUnusable,
         Self::AccountParked,
         Self::BreakerOpen,
+        Self::BreakerRetrying,
         Self::RateLimited,
     ];
 
-    /// The state a gate eligibility reading names. A request-only reason
-    /// describes one request's needs, not the lane, and a gate reading
-    /// never carries one, so it reads as `Ok`.
-    pub(super) const fn of(reason: Option<EligibilityReason>) -> Self {
-        match reason {
+    /// The state a gate names. An open circuit whose window has lapsed (its
+    /// retry ready or in flight) reads retrying, never `Ok`, until a request
+    /// succeeds through it; a credential refusal still names the lane. A request-only reason
+    /// describes one request's needs, not the lane, and a gate reading never
+    /// carries one, so it reads as `Ok`.
+    pub(super) const fn of(gate: &ProviderGateStatus) -> Self {
+        let state = match gate.reason {
             None | Some(EligibilityReason::Capability | EligibilityReason::ContextWindow) => {
                 Self::Ok
             }
@@ -187,6 +195,25 @@ impl ModelState {
             Some(EligibilityReason::AccountParked) => Self::AccountParked,
             Some(EligibilityReason::BreakerOpen) => Self::BreakerOpen,
             Some(EligibilityReason::RateLimited) => Self::RateLimited,
+        };
+        let retrying = matches!(gate.circuit, CircuitPhase::HalfOpenReady)
+            || (matches!(gate.circuit, CircuitPhase::Open) && gate.half_open_probe_in_flight);
+        if retrying && state.rank() <= Self::BreakerOpen.rank() {
+            Self::BreakerRetrying
+        } else {
+            state
+        }
+    }
+
+    /// How bad the state is: the worst one names a lane.
+    pub(super) const fn rank(self) -> u8 {
+        match self {
+            Self::Ok => 0,
+            Self::RateLimited => 1,
+            Self::BreakerRetrying => 2,
+            Self::BreakerOpen => 3,
+            Self::AccountParked => 4,
+            Self::CredentialUnusable => 5,
         }
     }
 
@@ -197,6 +224,7 @@ impl ModelState {
             Self::CredentialUnusable => "credential_unusable",
             Self::AccountParked => "account_parked",
             Self::BreakerOpen => "breaker_open",
+            Self::BreakerRetrying => "breaker_retrying",
             Self::RateLimited => "rate_limited",
         }
     }
@@ -278,9 +306,9 @@ struct LaneParts {
 }
 
 /// One lane's row from its dispatch targets. The lane's state, its start and
-/// its cause come from its worst target (highest refusal priority, then
-/// state key); when that target is named by no item, the cause is the first
-/// one another target on the lane is named under.
+/// its cause come from its worst target (worst [`ModelState`], then state
+/// key); when that target is named by no item, the cause is the first one
+/// another target on the lane is named under.
 fn lane_row(
     lane: String,
     mut targets: Vec<RouteTargetStatus>,
@@ -289,12 +317,12 @@ fn lane_row(
     now_ms: i64,
 ) -> ModelRow {
     targets.sort_by(|a, b| {
-        priority(b)
-            .cmp(&priority(a))
+        rank(b)
+            .cmp(&rank(a))
             .then_with(|| a.state_key.cmp(&b.state_key))
     });
     let worst = &targets[0];
-    let reading = eligibility_reading(worst, now_ms);
+    let state = ModelState::of(&worst.gate);
     let cause_key = targets
         .iter()
         .find_map(|target| causes.get(&target.state_key).cloned());
@@ -312,8 +340,8 @@ fn lane_row(
         nicknames,
         account: worst.account.clone(),
         login_label: worst.login_label.clone(),
-        state: ModelState::of(reading.reason).as_str(),
-        since_ms: reading.since_ms,
+        state: state.as_str(),
+        since_ms: state_since(state, worst, now_ms),
         cause_key,
         refusals: parts.cells.iter().filter_map(refusal).collect(),
         capabilities: parts.cells.iter().map(capability_cell).collect(),
@@ -321,8 +349,21 @@ fn lane_row(
     }
 }
 
-fn priority(target: &RouteTargetStatus) -> u8 {
-    target.gate.reason.map_or(0, EligibilityReason::priority)
+const fn rank(target: &RouteTargetStatus) -> u8 {
+    ModelState::of(&target.gate).rank()
+}
+
+/// Epoch-ms `state` began on `target`, where the router knows it: a breaker
+/// state dates from the circuit's first opening, which a failed retry does
+/// not move; an unusable credential from its first mark.
+fn state_since(state: ModelState, target: &RouteTargetStatus, now_ms: i64) -> Option<i64> {
+    match state {
+        ModelState::BreakerOpen | ModelState::BreakerRetrying => target
+            .gate
+            .first_opened_elapsed
+            .map(|elapsed| epoch_ms_of(now_ms, elapsed)),
+        _ => eligibility_reading(target, now_ms).since_ms,
+    }
 }
 
 /// The cell as a learned refusal, when its shown signal is the learned

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use axum::body::{Body, to_bytes};
@@ -29,6 +29,8 @@ use routectl_router::{
 use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageWriter};
 use serde_json::Value;
 use tower::ServiceExt;
+
+use routectl_router::runtime_state::{CircuitPhase, ProviderGateStatus};
 
 use super::fixture::{learned_entry, populated_models, resolved_lanes};
 use super::*;
@@ -627,7 +629,8 @@ async fn every_passthrough_hop_row_carries_the_attention_items_key() {
 // -------------------------------------------------------------- the contract
 
 /// The closed `state` tokens. Each refusal state spells its eligibility
-/// reason's token, and every gate reason maps onto a listed state.
+/// reason's token, every gate reason maps onto a listed state, and a lapsed
+/// breaker window is the one state no eligibility reason names.
 #[test]
 fn the_state_tokens_are_closed_and_spell_the_eligibility_reasons() {
     let tokens: Vec<&str> = ModelState::ALL.iter().map(|s| s.as_str()).collect();
@@ -638,11 +641,12 @@ fn the_state_tokens_are_closed_and_spell_the_eligibility_reasons() {
             "credential_unusable",
             "account_parked",
             "breaker_open",
+            "breaker_retrying",
             "rate_limited",
         ]
     );
     for reason in EligibilityReason::ALL {
-        let state = ModelState::of(Some(reason));
+        let state = ModelState::of(&gate_of(Some(reason), CircuitPhase::Closed, false));
         assert!(ModelState::ALL.contains(&state), "{reason:?}");
         if reason.is_request_only() {
             assert_eq!(state, ModelState::Ok, "{reason:?}");
@@ -650,7 +654,101 @@ fn the_state_tokens_are_closed_and_spell_the_eligibility_reasons() {
             assert_eq!(state.as_str(), reason.as_str(), "{reason:?}");
         }
     }
-    assert_eq!(ModelState::of(None), ModelState::Ok);
+    assert_eq!(
+        ModelState::of(&gate_of(None, CircuitPhase::Closed, false)),
+        ModelState::Ok
+    );
+}
+
+fn gate_of(
+    reason: Option<EligibilityReason>,
+    circuit: CircuitPhase,
+    probe: bool,
+) -> ProviderGateStatus {
+    let open = (circuit != CircuitPhase::Closed).then_some(Duration::from_secs(20));
+    ProviderGateStatus {
+        reason,
+        rpm_available: None,
+        circuit,
+        half_open_probe_in_flight: probe,
+        circuit_open_elapsed: open,
+        first_opened_elapsed: open.map(|_| Duration::from_mins(5)),
+        last_outcome: None,
+        last_outcome_elapsed: None,
+        credential_park: None,
+        credential_unusable: None,
+    }
+}
+
+/// A lane's breaker reads `breaker_retrying` once its window has lapsed with
+/// no success (half-open ready, or its one probe in flight), and a refusal
+/// that outranks the breaker still names the row.
+#[test]
+fn a_lapsed_breaker_window_reads_retrying_never_ok() {
+    let rows = [
+        ("closed", gate_of(None, CircuitPhase::Closed, false), "ok"),
+        (
+            "in its window",
+            gate_of(
+                Some(EligibilityReason::BreakerOpen),
+                CircuitPhase::Open,
+                false,
+            ),
+            "breaker_open",
+        ),
+        (
+            "half-open ready",
+            gate_of(None, CircuitPhase::HalfOpenReady, false),
+            "breaker_retrying",
+        ),
+        (
+            "probe in flight",
+            gate_of(
+                Some(EligibilityReason::BreakerOpen),
+                CircuitPhase::Open,
+                true,
+            ),
+            "breaker_retrying",
+        ),
+        (
+            "half-open ready, rate limited",
+            gate_of(
+                Some(EligibilityReason::RateLimited),
+                CircuitPhase::HalfOpenReady,
+                false,
+            ),
+            "breaker_retrying",
+        ),
+        (
+            "half-open ready behind a park",
+            gate_of(
+                Some(EligibilityReason::AccountParked),
+                CircuitPhase::HalfOpenReady,
+                false,
+            ),
+            "account_parked",
+        ),
+    ];
+    for (name, gate, state) in rows {
+        assert_eq!(ModelState::of(&gate).as_str(), state, "{name}");
+    }
+}
+
+/// The worst state names a lane: unusable > parked > open > retrying >
+/// rate limited > ok.
+#[test]
+fn the_state_ranking_places_retrying_just_below_breaker_open() {
+    let ranked = [
+        ModelState::CredentialUnusable,
+        ModelState::AccountParked,
+        ModelState::BreakerOpen,
+        ModelState::BreakerRetrying,
+        ModelState::RateLimited,
+        ModelState::Ok,
+    ];
+    for pair in ranked.windows(2) {
+        assert!(pair[0].rank() > pair[1].rank(), "{pair:?}");
+    }
 }
 
 /// What a read of the usage ledger or a doctor gather has to spell: the
@@ -792,4 +890,48 @@ async fn the_aggregate_member_serializes_the_standalone_payload() {
         serde_json::to_string(&member).expect("member serializes"),
         serde_json::to_string(&route).expect("route serializes"),
     );
+}
+
+// ------------------------------------------------- a lapsed breaker cooldown
+
+/// A lane whose breaker opened and whose cooldown has since lapsed, with no
+/// request succeeding on it, has not served anything since it failed: its
+/// row does not read `ok`.
+#[tokio::test]
+async fn a_lane_past_its_cooldown_without_a_success_does_not_read_ok() {
+    // Arrange
+    let config: Config = toml::from_str(&format!(
+        "version = {CURRENT_CONFIG_VERSION}\n[retry]\nmax_attempts = 1\n\n\
+         [providers.hop]\nformat = \"openai-chat\"\nbase_url = \"https://hop.example.invalid/v1\"\n\
+         credential = \"env://MODELS_LAPSE_TEST_KEY\"\nauth = \"bearer\"\n\
+         circuit_failures = 1\ncircuit_cooldown_ms = 100\n"
+    ))
+    .expect("fixture config parses");
+    let failing: Arc<dyn Provider> = Arc::new(ServerError);
+    let mut router = Router::new(Arc::new(config));
+    router.install_resolved_models(BTreeMap::from([(
+        "lapse".to_string(),
+        Arc::new(ResolvedModel::new("lapse", "hop", failing, "up-lapse")),
+    )]));
+    let dispatched = router
+        .complete_with_options(request("lapse"), Default::default())
+        .await;
+    assert!(dispatched.result.is_err(), "premise: the request fails");
+    let state = status_state(router);
+    let open = get(&state, "/status/models").await;
+    assert_eq!(
+        row(&open, "hop#up-lapse")["state"],
+        "breaker_open",
+        "premise"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+
+    // Act
+    let lapsed = get(&state, "/status/models").await;
+
+    // Assert
+    let lane = row(&lapsed, "hop#up-lapse");
+    assert_ne!(lane["state"], "ok", "no request has succeeded: {lane}");
+    assert_eq!(lane["state"], "breaker_retrying", "{lane}");
+    assert!(lane["since_ms"].is_i64(), "dated from the opening: {lane}");
 }

@@ -92,6 +92,7 @@ fn sample_target(last_outcome: Option<LastOutcome>) -> RouteTargetStatus {
             circuit: CircuitPhase::Closed,
             half_open_probe_in_flight: false,
             circuit_open_elapsed: None,
+            first_opened_elapsed: None,
             last_outcome,
             last_outcome_elapsed: None,
             credential_park: None,

@@ -58,6 +58,7 @@ fn with_open_route(now_ms: i64, open_since_ms: i64) -> AttentionInputs {
             account: None,
             last_outcome: Some(LastOutcome::Http5xx),
             circuit_open: true,
+            retrying: false,
             open_since_ms: Some(open_since_ms),
         }],
         ..at(now_ms)
@@ -199,6 +200,20 @@ fn an_item_with_a_native_since_keeps_it() {
     assert_eq!(expect_item(&items, ROUTE_KEY).since_ms, Some(opened));
 }
 
+/// A listed item's start never moves while it stays listed, whatever a later
+/// read reports as its native start (a reading 1 ms apart, or a source that
+/// re-dated it).
+#[test]
+fn a_listed_item_keeps_its_first_since_while_it_stays_unrecovered() {
+    let memory = AttentionMemory::new();
+    let opened = START - 30 * MIN;
+
+    read(&memory, with_open_route(START, opened));
+    let items = read(&memory, with_open_route(START + MIN, START + MIN - SEC));
+
+    assert_eq!(expect_item(&items, ROUTE_KEY).since_ms, Some(opened));
+}
+
 #[test]
 fn a_counter_rise_raises_records_dropped_until_five_minutes_after_the_last_rise() {
     let memory = AttentionMemory::new();
@@ -326,6 +341,7 @@ fn with_seat(now_ms: i64, account: AccountSnapshot, route_open: bool) -> Attenti
             account: Some(ACCOUNT.to_string()),
             last_outcome: Some(LastOutcome::Http5xx),
             circuit_open: route_open,
+            retrying: false,
             open_since_ms: route_open.then_some(START - MIN),
         }],
         ..at(now_ms)
@@ -708,6 +724,7 @@ fn with_relay_routes(now_ms: i64, keys: &[&str]) -> AttentionInputs {
                 account: None,
                 last_outcome: Some(LastOutcome::Http5xx),
                 circuit_open: true,
+                retrying: false,
                 open_since_ms: Some(START - MIN),
             })
             .collect(),

@@ -287,8 +287,12 @@ banner, no retry signal -- silently mislabeled data.
   attention panel answers unavailable, every row keeps its raw state followed
   by `for <n> min` in the same words the cause line would use, and the cause
   line reads `cause not available - <key>`, never an error card.
-- When the breaker closes, the row's state reads `ok` followed by `recovered
-  <n> min ago`; a lane that never had a problem shows no recovered text.
+- Once the breaker's cooldown lapses with no request succeeding, the row's
+  state reads `retrying` (amber, not `ok`), its cause line ends `retrying on
+  the next request`, and it stays listed through a failed retry with the same
+  age. Only when a request succeeds does the row read `ok` followed by
+  `recovered <n> min ago`; a lane that never had a problem shows no recovered
+  text.
 - Lanes none of whose nicknames carried a request in the last seven days fold
   into one `<n> lanes with no request in the last 7 days` line under the
   table; opening it lists their rows. A lane with a problem, or one that

@@ -74,6 +74,7 @@ fn route(state_key: &str, account: Option<&str>, open: bool) -> RouteSnapshot {
         account: account.map(str::to_string),
         last_outcome: Some(LastOutcome::Http5xx),
         circuit_open: open,
+        retrying: false,
         open_since_ms: open.then_some(NOW - 2 * MIN),
     }
 }
@@ -1546,6 +1547,77 @@ fn open_routes_on_one_entry_with_one_outcome_fold_into_one_provider_item() {
     assert_eq!(alone[0].targets, None);
 }
 
+fn retrying(route: RouteSnapshot) -> RouteSnapshot {
+    RouteSnapshot {
+        retrying: true,
+        ..route
+    }
+}
+
+/// A route whose window lapsed with no success keeps its item, kind, key and
+/// raw token, and its cause says it retries on the next request; one still
+/// inside its window does not.
+#[test]
+fn a_retrying_route_keeps_its_item_and_says_it_retries() {
+    let rows = [
+        (
+            "in its window",
+            route("fast", None, true),
+            "Circuit open, for 2 min",
+        ),
+        (
+            "window lapsed",
+            retrying(route("fast", None, true)),
+            "Circuit open, for 2 min, retrying on the next request",
+        ),
+    ];
+    for (name, route, cause) in rows {
+        let items = active_items(&AttentionInputs {
+            routes: vec![route],
+            ..inputs()
+        });
+
+        assert_eq!(keys_of(&items), ["route_circuit_open:fast"], "{name}");
+        assert_eq!(items[0].state, ItemState::Active, "{name}");
+        assert_eq!(items[0].severity, Severity::Degraded, "{name}");
+        assert_eq!(items[0].raw_token, "breaker_open", "{name}");
+        assert_eq!(items[0].cause, cause, "{name}");
+    }
+}
+
+/// A provider item says it retries only when every route it names does.
+#[test]
+fn a_provider_item_says_it_retries_only_when_every_route_does() {
+    let rows = [
+        ("none retrying", [false, false], false),
+        ("one of two retrying", [true, false], false),
+        ("both retrying", [true, true], true),
+    ];
+    for (name, flags, says) in rows {
+        let routes = ["pt-a", "pt-b"]
+            .into_iter()
+            .zip(flags)
+            .map(|(key, flag)| RouteSnapshot {
+                retrying: flag,
+                ..on_entry(key, "relay", LastOutcome::Http5xx)
+            })
+            .collect();
+        let items = active_items(&AttentionInputs { routes, ..inputs() });
+
+        assert_eq!(
+            keys_of(&items),
+            ["provider_failing:relay/http_5xx"],
+            "{name}"
+        );
+        assert_eq!(
+            items[0].cause.ends_with(", retrying on the next request"),
+            says,
+            "{name}: {}",
+            items[0].cause
+        );
+    }
+}
+
 /// A row name, its routes, its accounts and the item keys it lists.
 type FoldRow = (
     &'static str,
@@ -1568,6 +1640,7 @@ fn only_open_unblocked_routes_sharing_entry_and_outcome_fold() {
     };
     let closed = RouteSnapshot {
         circuit_open: false,
+        retrying: false,
         open_since_ms: None,
         ..on_entry("pt-c", "relay", LastOutcome::Http5xx)
     };
@@ -1735,6 +1808,7 @@ fn cause_key_for_route_is_the_key_of_the_item_that_lists_the_route() {
             RouteSnapshot {
                 account: Some(ACCOUNT.to_string()),
                 circuit_open: false,
+                retrying: false,
                 open_since_ms: None,
                 ..on_entry("seat-closed", "relay", LastOutcome::Ok)
             },

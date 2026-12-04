@@ -74,6 +74,7 @@ fn closed() -> ProviderGateStatus {
         circuit: CircuitPhase::Closed,
         half_open_probe_in_flight: false,
         circuit_open_elapsed: None,
+        first_opened_elapsed: None,
         last_outcome: Some(LastOutcome::Ok),
         last_outcome_elapsed: Some(Duration::from_mins(1)),
         credential_park: None,
@@ -86,6 +87,7 @@ fn open_after(outcome: LastOutcome) -> ProviderGateStatus {
         reason: Some(EligibilityReason::BreakerOpen),
         circuit: CircuitPhase::Open,
         circuit_open_elapsed: Some(Duration::from_mins(5)),
+        first_opened_elapsed: Some(Duration::from_mins(5)),
         last_outcome: Some(outcome),
         last_outcome_elapsed: Some(Duration::from_mins(5)),
         ..closed()

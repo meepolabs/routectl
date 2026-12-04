@@ -314,7 +314,10 @@ fn page_browser_models_rows_keep_their_raw_state_without_the_attention_list() {
         state_of("claude-seat").starts_with("credential unusable"),
         "{result:#}"
     );
-    assert!(state_of("compat").starts_with("circuit open"), "{result:#}");
+    assert!(
+        state_of("compat").starts_with("retrying"),
+        "a breaker with its retry in flight: {result:#}"
+    );
     assert_eq!(state_of("anthropic"), "ok");
     let causes: Vec<&Value> = drawn(&result)
         .iter()

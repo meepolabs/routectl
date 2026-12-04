@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::super::attention::fixture::{
     populated_attention, populated_attention_doctor_unavailable,
 };
-use crate::commands::doctor::daemon_attention::{SCHEMA_VERSION, parse};
+use crate::commands::doctor::daemon_attention::{DaemonAttention, SCHEMA_VERSION, parse, render};
 
 fn served_keys(envelope: &Value) -> Vec<String> {
     envelope["data"]["items"]
@@ -61,4 +61,33 @@ fn the_populated_panel_reads_back_through_the_cli_reader() {
         assert_eq!(parsed.schema_version, SCHEMA_VERSION, "{name}");
         assert_eq!(parsed.data, envelope["data"], "{name}");
     }
+}
+
+/// A breaker whose window lapsed with no success reaches `routectl doctor`
+/// as an active item whose cause says it retries, with no state suffix.
+#[test]
+fn a_retrying_route_prints_as_active_with_the_retrying_cause() {
+    // Arrange
+    let body = serde_json::to_vec(&populated_attention()).expect("serializes");
+    let parsed = parse(&body).expect("the populated panel reads");
+    let attention = DaemonAttention {
+        address: "http://127.0.0.1:1/status/attention".to_string(),
+        schema_version: parsed.schema_version,
+        as_of: parsed.as_of,
+        data: parsed.data,
+        list: parsed.list,
+    };
+
+    // Act
+    let lines = render(&attention);
+
+    // Assert
+    let line = lines
+        .iter()
+        .find(|line| line.contains("route_circuit_open: bedclaude:"))
+        .unwrap_or_else(|| panic!("no retrying route line: {lines:#?}"));
+    assert_eq!(
+        line,
+        "  degraded route_circuit_open: bedclaude: Circuit open, for 8 min, retrying on the next request"
+    );
 }

@@ -99,9 +99,14 @@ pub struct RouteSnapshot {
     /// settled. Open routes on one provider entry share a cause only when
     /// this agrees.
     pub last_outcome: Option<LastOutcome>,
-    /// Whether the target's circuit is open (not half-open).
+    /// Whether the target's circuit is open: anything but closed, including
+    /// a lapsed window no request has yet succeeded through.
     pub circuit_open: bool,
-    /// When the circuit last opened, in epoch ms.
+    /// Whether the open circuit's window has lapsed, so the next request (or
+    /// one already in flight) is its retry.
+    pub retrying: bool,
+    /// When the circuit opened from closed, in epoch ms; a failed retry
+    /// does not move it.
     pub open_since_ms: Option<i64>,
 }
 
@@ -871,19 +876,28 @@ const fn credential_kind(state: &CredentialState) -> Option<AttentionKind> {
     }
 }
 
-/// "Circuit open", with the age since `open_since_ms` when known.
-fn circuit_cause(prefix: &str, open_since_ms: Option<i64>, now: i64) -> String {
-    open_since_ms.map_or_else(
+/// The wording added to a circuit's cause once its window has lapsed.
+const RETRYING_WORDS: &str = "retrying on the next request";
+
+/// "Circuit open", with the age since `open_since_ms` when known, and the
+/// retrying words when the window has lapsed.
+fn circuit_cause(prefix: &str, open_since_ms: Option<i64>, retrying: bool, now: i64) -> String {
+    let mut cause = open_since_ms.map_or_else(
         || prefix.to_string(),
         |since| format!("{prefix}, for {}", span(now - since)),
-    )
+    );
+    if retrying {
+        cause.push_str(", ");
+        cause.push_str(RETRYING_WORDS);
+    }
+    cause
 }
 
 /// Expects `route` open.
 fn route_item(route: &RouteSnapshot, now: i64) -> AttentionItem {
     Draft {
         account: route.account.clone(),
-        cause: circuit_cause("Circuit open", route.open_since_ms, now),
+        cause: circuit_cause("Circuit open", route.open_since_ms, route.retrying, now),
         raw_token: EligibilityReason::BreakerOpen.as_str().to_string(),
         since_ms: route.open_since_ms,
         ..Draft::for_subject(
@@ -897,7 +911,8 @@ fn route_item(route: &RouteSnapshot, now: i64) -> AttentionItem {
 
 /// One item for the open `routes` of provider entry `entry` whose last
 /// outcome reads `token`. It carries their account only when they all share
-/// it, and dates from the earliest open circuit.
+/// it, and dates from the earliest open circuit; it reads retrying only
+/// when every one of them is.
 fn provider_item(entry: &str, token: &str, routes: &[&RouteSnapshot], now: i64) -> AttentionItem {
     let mut targets: Vec<String> = routes.iter().map(|route| route.state_key.clone()).collect();
     targets.sort();
@@ -914,7 +929,12 @@ fn provider_item(entry: &str, token: &str, routes: &[&RouteSnapshot], now: i64) 
     );
     Draft {
         account,
-        cause: circuit_cause(&prefix, since_ms, now),
+        cause: circuit_cause(
+            &prefix,
+            since_ms,
+            routes.iter().all(|route| route.retrying),
+            now,
+        ),
         raw_token: format!(
             "{} (last_outcome={token}, routes={})",
             EligibilityReason::BreakerOpen.as_str(),

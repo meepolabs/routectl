@@ -129,6 +129,7 @@ impl Router {
                 circuit: CircuitPhase::Open,
                 half_open_probe_in_flight: false,
                 circuit_open_elapsed: None,
+                first_opened_elapsed: None,
                 last_outcome: None,
                 last_outcome_elapsed: None,
                 credential_park: None,
