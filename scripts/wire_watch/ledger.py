@@ -38,14 +38,16 @@ Schema
   row as an object of its five columns, in file order, one per models
   lane) and `image` (the capture image tag the cells ran, or null until a
   run sets it, as in `matrix.py expand` output). Each is required and
-  checked on load. from_json also reads schema 1 (SCHEMA_V1), which has
-  none of these and whose tokens have no `requests`: it loads with
-  identity None, empty budgets, every tokens.requests None and every
-  inputs addition None, and such a ledger cannot be written back. Schema 1
-  also spelled the `extra` cell tier `sweep` and had a `lane-default` tier
-  (a lane's `[aliases] default` run on every case, which is the lane's
-  primary): they load as EXTRA and PRIMARY there, and schema 2 refuses
-  both.
+  checked on load; a models or model_sources row's values follow the same
+  lane_configs rules as the committed file's (one primary per lane
+  included, the per-lane extras rules not). from_json also reads schema 1
+  (SCHEMA_V1), which has none of these and whose tokens have no
+  `requests`: it loads with identity None, empty budgets, every
+  tokens.requests None and every inputs addition None, and such a ledger
+  cannot be written back. Schema 1 also spelled the `extra` cell tier
+  `sweep` and had a `lane-default` tier (a lane's `[aliases] default` run
+  on every case, which is the lane's primary): they load as EXTRA and
+  PRIMARY there, and schema 2 refuses both.
 
 run.json is written by `write_atomic` (a fresh mkstemp temp file in the
 same directory, fsync, rename, directory fsync; the temp is removed on any
@@ -110,7 +112,6 @@ Public API
 
 from __future__ import annotations
 
-import datetime
 import enum
 import json
 import os
@@ -119,10 +120,13 @@ import sys
 import tempfile
 from dataclasses import asdict, dataclass, field, fields, replace
 from types import MappingProxyType
-from typing import Dict, FrozenSet, Iterable, Mapping, Optional, Tuple, Type, TypeVar
+from typing import Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Tuple, Type, TypeVar
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+sys.path.insert(0, os.path.join(_HERE, "..", "drivers", "config"))
 
+import lane_configs  # noqa: E402
 import strict_json  # noqa: E402
 
 SCHEMA = "routectl-wire-watch-run/2"
@@ -147,7 +151,6 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SEAT_LABEL_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
-DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 TSV_CELL_RE = re.compile(r"^[^\x00-\x1f\x7f]+$")
 # A docker image reference: repository[:tag], as build.sh derives it
 # (`routectl-capture:claude<v>_codex<v>_...`) or as passed to --image.
@@ -418,21 +421,11 @@ def _check_text(value: object, pattern: "re.Pattern[str]", where: str, rule: str
         raise LedgerError(f"{where} must be {rule}")
 
 
-def _is_date(value: object) -> bool:
-    if not (isinstance(value, str) and DATE_RE.fullmatch(value)):
-        return False
-    try:
-        datetime.date.fromisoformat(value)
-    except ValueError:
-        return False
-    return True
-
-
 def _check_harness(harness: HarnessPins, where: str) -> None:
     for name in ("claude", "codex", "pi", "hermes"):
         _check_text(getattr(harness, name), VERSION_RE, f"{where}.{name}", f"a version matching {VERSION_RE.pattern}")
     _check_text(harness.hermes_commit, COMMIT_RE, f"{where}.hermes_commit", "40 lowercase hex digits")
-    if not _is_date(harness.as_of):
+    if not (isinstance(harness.as_of, str) and lane_configs.is_date(harness.as_of)):
         raise LedgerError(f"{where}.as_of must be a YYYY-MM-DD date")
 
 
@@ -441,11 +434,15 @@ def _check_compiled(compiled: CompiledClients, where: str) -> None:
         _check_text(getattr(compiled, name), VERSION_RE, f"{where}.{name}", f"a version matching {VERSION_RE.pattern}")
 
 
-def _check_rows(rows: Tuple[object, ...], row_type: type, where: str) -> FrozenSet[str]:
-    """The lanes of `rows`, each a nonempty tuple of `row_type` whose
-    fields are TSV cells and whose lane matches LANE_RE."""
+_Row = TypeVar("_Row", ModelRow, ModelSourceRow)
+
+
+def _checked_rows(rows: object, row_type: Type[_Row], where: str) -> Tuple[_Row, ...]:
+    """`rows` as a nonempty tuple of `row_type` whose fields are TSV cells
+    and whose lane matches LANE_RE."""
     if not isinstance(rows, tuple) or not rows:
         raise LedgerError(f"{where} must be a nonempty list")
+    checked: List[_Row] = []
     for i, row in enumerate(rows):
         if not isinstance(row, row_type):
             raise LedgerError(f"{where}[{i}] must be a {row_type.__name__}")
@@ -453,11 +450,36 @@ def _check_rows(rows: Tuple[object, ...], row_type: type, where: str) -> FrozenS
             _check_text(getattr(row, column.name), TSV_CELL_RE, f"{where}[{i}].{column.name}",
                         "a nonempty string with no control character")
         _check_text(row.lane, LANE_RE, f"{where}[{i}].lane", f"a lane matching {LANE_RE.pattern}")
-    return frozenset(row.lane for row in rows)
+        checked.append(row)
+    return tuple(checked)
 
 
-def _check_sources(sources: Tuple[ModelSourceRow, ...], model_lanes: FrozenSet[str], where: str) -> None:
-    lanes = _check_rows(sources, ModelSourceRow, where)
+def _check_models(rows: object, where: str) -> Tuple[ModelRow, ...]:
+    """The models.tsv value rules (lane_configs') over the recorded rows.
+    The per-lane selection rules (extras cap, family spread) are not
+    re-checked: they bound what a refresh may commit, and a run recorded
+    under an earlier bound must still load."""
+    models = _checked_rows(rows, ModelRow, where)
+    by_lane: Dict[str, List[Dict[str, str]]] = {}
+    for i, row in enumerate(models):
+        failures = lane_configs.model_row_failures(asdict(row))
+        if failures:
+            raise LedgerError(f"{where}[{i}]: {'; '.join(failures)}")
+        by_lane.setdefault(row.lane, []).append(asdict(row))
+    for lane, lane_rows in by_lane.items():
+        failures = lane_configs.primary_failures(lane, lane_rows)
+        if failures:
+            raise LedgerError(f"{where}: {'; '.join(failures)}")
+    return models
+
+
+def _check_sources(rows: object, model_lanes: FrozenSet[str], where: str) -> Tuple[ModelSourceRow, ...]:
+    sources = _checked_rows(rows, ModelSourceRow, where)
+    for i, row in enumerate(sources):
+        failures = lane_configs.source_row_failures(asdict(row))
+        if failures:
+            raise LedgerError(f"{where}[{i}]: {'; '.join(failures)}")
+    lanes = frozenset(row.lane for row in sources)
     if len(lanes) != len(sources):
         raise LedgerError(f"{where} names a lane more than once")
     if lanes != model_lanes:
@@ -465,19 +487,32 @@ def _check_sources(sources: Tuple[ModelSourceRow, ...], model_lanes: FrozenSet[s
             f"{where} lanes must be the models lanes: missing {sorted(model_lanes - lanes)}, "
             f"unexpected {sorted(lanes - model_lanes)}"
         )
+    return sources
 
 
-def _check_inputs(inputs: RunInputs, where: str) -> None:
+class _Recorded(NamedTuple):
+    """A schema 2 RunInputs' recorded fields, checked and non-null."""
+
+    harness: HarnessPins
+    compiled_clients: CompiledClients
+    models: Tuple[ModelRow, ...]
+    model_sources: Tuple[ModelSourceRow, ...]
+
+
+def _check_inputs(inputs: RunInputs, where: str) -> _Recorded:
     """The schema 2 rules for what inputs records beside the digests."""
-    for name, kind in (("harness", HarnessPins), ("compiled_clients", CompiledClients)):
-        if not isinstance(getattr(inputs, name), kind):
-            raise LedgerError(f"{where}.{name} must be recorded")
-    _check_harness(inputs.harness, f"{where}.harness")
-    _check_compiled(inputs.compiled_clients, f"{where}.compiled_clients")
-    model_lanes = _check_rows(inputs.models, ModelRow, f"{where}.models")
-    _check_sources(inputs.model_sources, model_lanes, f"{where}.model_sources")
+    harness, compiled = inputs.harness, inputs.compiled_clients
+    if not isinstance(harness, HarnessPins):
+        raise LedgerError(f"{where}.harness must be recorded")
+    if not isinstance(compiled, CompiledClients):
+        raise LedgerError(f"{where}.compiled_clients must be recorded")
+    _check_harness(harness, f"{where}.harness")
+    _check_compiled(compiled, f"{where}.compiled_clients")
+    models = _check_models(inputs.models, f"{where}.models")
+    sources = _check_sources(inputs.model_sources, frozenset(row.lane for row in models), f"{where}.model_sources")
     if inputs.image is not None:
         _check_text(inputs.image, IMAGE_RE, f"{where}.image", f"null or an image tag matching {IMAGE_RE.pattern}")
+    return _Recorded(harness, compiled, models, sources)
 
 
 def _check_payload(to: CellState, rc: Optional[int], reason: Optional[str], detail: Optional[str]) -> None:
@@ -628,7 +663,7 @@ class RunLedger:
     def to_json(self) -> str:
         if self.schema_version != 2:
             raise LedgerError(f"a ledger loaded from {SCHEMA_V1} cannot be written as {SCHEMA}")
-        _check_inputs(self.inputs, "inputs")
+        recorded = _check_inputs(self.inputs, "inputs")
         identity = self.identity
         doc = {
             "schema": SCHEMA,
@@ -639,7 +674,7 @@ class RunLedger:
             },
             "token_budgets": dict(self.token_budgets),
             "run_stop": None if self.run_stop is None else self.run_stop.value,
-            "inputs": _inputs_to_dict(self.inputs),
+            "inputs": _inputs_to_dict(self.inputs, recorded),
             "cells": [_entry_to_dict(e) for e in self.entries],
         }
         return json.dumps(doc, indent=2, sort_keys=True) + "\n"
@@ -762,15 +797,15 @@ def _tier(raw: dict, where: str, version: int) -> ModelTier:
     return _member(ModelTier, raw, "tier", where)
 
 
-def _inputs_to_dict(inputs: RunInputs) -> dict:
+def _inputs_to_dict(inputs: RunInputs, recorded: _Recorded) -> dict:
     return {
         "cells_sha256": inputs.cells_sha256,
         "models_sha256": inputs.models_sha256,
         "cases": list(inputs.cases),
-        "harness": asdict(inputs.harness),
-        "compiled_clients": asdict(inputs.compiled_clients),
-        "models": [asdict(row) for row in inputs.models],
-        "model_sources": [asdict(row) for row in inputs.model_sources],
+        "harness": asdict(recorded.harness),
+        "compiled_clients": asdict(recorded.compiled_clients),
+        "models": [asdict(row) for row in recorded.models],
+        "model_sources": [asdict(row) for row in recorded.model_sources],
         "image": inputs.image,
     }
 

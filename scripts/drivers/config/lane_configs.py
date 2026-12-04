@@ -189,7 +189,7 @@ def read_models_tsv(path: str) -> List[Row]:
     return read_tsv_rows(path, TSV_COLUMNS)
 
 
-def _is_date(value: str) -> bool:
+def is_date(value: str) -> bool:
     if not AS_OF_RE.fullmatch(value):
         return False
     try:
@@ -199,12 +199,14 @@ def _is_date(value: str) -> bool:
     return True
 
 
-def _source_row_failures(row: Dict[str, str]) -> List[str]:
+def source_row_failures(row: Dict[str, str]) -> List[str]:
+    """What is wrong with one model_sources.tsv row's values, each
+    failure starting with the column it names."""
     failures: List[str] = []
     state, window, source = row["state"], row["window"], row["source"]
     if state not in STATES:
         failures.append(f"state {state!r} not in {sorted(STATES)}")
-    if not _is_date(row["as_of"]):
+    if not is_date(row["as_of"]):
         failures.append(f"as_of {row['as_of']!r} is not a YYYY-MM-DD date")
     if not source:
         failures.append("source is empty")
@@ -231,7 +233,7 @@ def read_model_sources(path: str, model_lanes: Iterable[str]) -> Dict[str, Model
     lines: Dict[str, int] = {}
     for number, row in read_tsv_rows(path, SOURCES_COLUMNS):
         lane = row["lane"]
-        problems = _source_row_failures(row)
+        problems = source_row_failures(row)
         if lane in lines:
             problems.append(f"duplicate lane {lane} (line {lines[lane]})")
         elif lane not in wanted:
@@ -328,6 +330,27 @@ def check_lane_rows(lane: str, lane_rows: List[Row]) -> List[str]:
     return failures
 
 
+def model_row_failures(row: Dict[str, str]) -> List[str]:
+    """What is wrong with one models.tsv row's tier, family and thinking,
+    each failure starting with the column it names."""
+    failures: List[str] = []
+    if row["tier"] not in TIERS:
+        failures.append(f"tier {row['tier']!r} not in {sorted(TIERS)}")
+    if not FAMILY_RE.fullmatch(row["family"]):
+        failures.append(f"family {row['family']!r} must match {FAMILY_RE.pattern}")
+    if row["thinking"] not in THINKING:
+        failures.append(f"thinking {row['thinking']!r} not in {sorted(THINKING)}")
+    return failures
+
+
+def primary_failures(lane: str, rows: Iterable[Dict[str, str]]) -> List[str]:
+    """`lane`'s models.tsv rows hold exactly one primary."""
+    primaries = sorted(row["nickname"] for row in rows if row["tier"] == "primary")
+    if len(primaries) == 1:
+        return []
+    return [f"lane {lane}: want exactly one primary, got {primaries}"]
+
+
 def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row]) -> List[str]:
     failures = check_lane_rows(lane, lane_rows)
     tables = read_config(config_path)
@@ -356,16 +379,10 @@ def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row]) -> List[s
             )
 
     for nick, (number, row) in sorted(tsv_by_nick.items()):
-        if row["tier"] not in TIERS:
-            failures.append(f"models.tsv:{number}: tier {row['tier']!r} not in {sorted(TIERS)}")
-        if not FAMILY_RE.fullmatch(row["family"]):
-            failures.append(f"models.tsv:{number}: family {row['family']!r} must match {FAMILY_RE.pattern}")
-        if row["thinking"] not in THINKING:
-            failures.append(f"models.tsv:{number}: thinking {row['thinking']!r} not in {sorted(THINKING)}")
+        failures.extend(f"models.tsv:{number}: {failure}" for failure in model_row_failures(row))
 
+    failures.extend(primary_failures(lane, (row for _, row in tsv_by_nick.values())))
     primaries = sorted(n for n, (_, r) in tsv_by_nick.items() if r["tier"] == "primary")
-    if len(primaries) != 1:
-        failures.append(f"lane {lane}: want exactly one primary, got {primaries}")
 
     aliases = tables.get("aliases", {})
     default = string_value(aliases.get("default", ""))

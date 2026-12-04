@@ -221,6 +221,28 @@ STRICT_ROWS = [
     ("models row column is empty", "inputs.models[1].nickname", _set(("inputs", "models", 1, "nickname"), "")),
     ("models row column holds a tab", "inputs.models[0].upstream", _set(("inputs", "models", 0, "upstream"), "a\tb")),
     ("models row lane fails the lane rule", "inputs.models[0].lane", _set(("inputs", "models", 0, "lane"), "../x")),
+    ("models row tier outside its vocabulary", "inputs.models[1]: tier",
+     _set(("inputs", "models", 1, "tier"), "retired")),
+    ("models row thinking outside its vocabulary", "inputs.models[0]: thinking",
+     _set(("inputs", "models", 0, "thinking"), "maybe")),
+    ("models row family not a lowercase token", "inputs.models[0]: family",
+     _set(("inputs", "models", 0, "family"), "GPT 6")),
+    ("models lane with two primaries", "inputs.models: lane openai-responses: want exactly one primary",
+     _set(("inputs", "models", 1, "tier"), "primary")),
+    ("models lane with no primary", "inputs.models: lane openai-responses: want exactly one primary",
+     _set(("inputs", "models", 0, "tier"), "extra")),
+    ("model_sources state outside its vocabulary", "inputs.model_sources[0]: state",
+     _set(("inputs", "model_sources", 0, "state"), "recent")),
+    ("model_sources window outside its vocabulary", "inputs.model_sources[0]: window",
+     _set(("inputs", "model_sources", 0, "window"), "forever")),
+    ("model_sources hand row claims a lookup window", "inputs.model_sources[0]: a hand list",
+     _set(("inputs", "model_sources", 0, "window"), "vendor-list")),
+    ("model_sources refreshed row claims the hand window", "inputs.model_sources[0]: a refreshed list",
+     _set(("inputs", "model_sources", 0, "state"), "refreshed")),
+    ("model_sources as_of is not a date", "inputs.model_sources[0]: as_of",
+     _set(("inputs", "model_sources", 0, "as_of"), "2026-02-30")),
+    ("model_sources source is a URL", "inputs.model_sources[0]: source",
+     _set(("inputs", "model_sources", 0, "source"), "https://example.com/models")),
     ("model_sources is empty", "inputs.model_sources", _set(("inputs", "model_sources"), [])),
     ("model_sources row column missing", "inputs.model_sources[0]", _drop(("inputs", "model_sources", 0, "window"))),
     ("model_sources lane has no models", "inputs.model_sources",
@@ -364,10 +386,42 @@ class TrailingNewlineTests(unittest.TestCase):
             one_cell().transition(CELL, CellState.NOT_RUN, reason="credential", detail="missing\n")
 
 
+def _every_recorded_value() -> ledger.RunInputs:
+    """Recorded inputs holding every tier, thinking value and window, a hand
+    lane and a refreshed lane per lookup window, and one lane over the
+    extras cap."""
+    lane_configs = ledger.lane_configs
+    lookup_windows = sorted(lane_configs.WINDOWS - {lane_configs.HAND_WINDOW})
+    lanes = [f"lane-{i}" for i in range(len(lookup_windows) + 1)]
+    models = [ledger.ModelRow(lane, "first", "up-first", "primary", "fam", "yes") for lane in lanes]
+    models += [
+        ledger.ModelRow(lanes[0], f"extra-{i}", f"up-{i}", "extra", f"fam-{i}", "no")
+        for i in range(lane_configs.MAX_EXTRAS_PER_LANE + 1)
+    ]
+    models.append(ledger.ModelRow(lanes[0], "shelved", "up-shelved", "listed", "fam", "no"))
+    sources = [ledger.ModelSourceRow(lanes[0], "hand", "2026-10-15", "hand-picked", lane_configs.HAND_WINDOW)]
+    sources += [
+        ledger.ModelSourceRow(lane, "refreshed", "2026-12-01", "vendor.example list", window)
+        for lane, window in zip(lanes[1:], lookup_windows)
+    ]
+    return replace(INPUTS, models=tuple(models), model_sources=tuple(sources))
+
+
 class StrictParseTests(unittest.TestCase):
     def test_a_valid_document_parses(self) -> None:
         led = reach(CellState.EXITED)
         self.assertEqual(RunLedger.from_json(led.to_json()), led)
+
+    def test_recorded_inputs_load_with_every_allowed_value_and_past_the_extras_cap(self) -> None:
+        inputs = _every_recorded_value()
+        led = RunLedger.new(inputs, [spec()])
+
+        loaded = RunLedger.from_json(led.to_json())
+
+        self.assertEqual(loaded, led)
+        self.assertEqual({row.tier for row in inputs.models}, ledger.lane_configs.TIERS)
+        self.assertEqual({row.thinking for row in inputs.models}, ledger.lane_configs.THINKING)
+        self.assertEqual({row.window for row in inputs.model_sources}, ledger.lane_configs.WINDOWS)
 
     def test_each_malformed_field_is_refused_by_name(self) -> None:
         full = reach(CellState.EXITED).with_tokens(CELL, ledger.Tokens(**TOKENS_DOC)).with_identity(IDENTITY)

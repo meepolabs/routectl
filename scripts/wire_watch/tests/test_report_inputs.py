@@ -186,8 +186,8 @@ class SourcesTableTests(RunCase):
         self.assertIn(f"\nmodels refreshed: 0 of {lanes} lanes\n", text)
 
     def test_a_recorded_string_reaches_the_table_through_the_escaper(self) -> None:
-        sources = (replace(TWO_LANE_SOURCES[0], source="x|`[a](b)` www.example.com"), TWO_LANE_SOURCES[1])
-        inputs = committed_inputs(models=TWO_LANE_MODELS, model_sources=sources)
+        models = (replace(TWO_LANE_MODELS[0], nickname="x|`[a](b)` www.example.com"),) + TWO_LANE_MODELS[1:]
+        inputs = committed_inputs(models=models, model_sources=TWO_LANE_SOURCES)
 
         text = self.build([plant("clean-control")], inputs=inputs).files[report.REPORT_MD]
 
