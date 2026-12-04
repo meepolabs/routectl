@@ -59,8 +59,8 @@ td.wrap {
    the leading space in their content collapses, so only a right anchor keeps
    one gap before the label. */
 .sort-btn {
-  --sort-mark-room: 1.6em;
-  --sort-mark-gap: 0.25em;
+  --sort-mark-room: 2em;
+  --sort-mark-gap: 0.5em;
   position: relative;
   font: inherit;
   color: inherit;

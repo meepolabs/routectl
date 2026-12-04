@@ -481,7 +481,8 @@ banner, no retry signal -- silently mislabeled data.
   the mark sits before the label, and the label ends on the same right edge
   as the figures under it, at rest, focused and sorted. The space between
   the mark and the label is the same for the `^v` hint as for a sorted
-  `^` or `v`, at default text and at 200% text.
+  `^` or `v`, about a word space (the mark never reads as part of the
+  label), at default text and at 200% text.
 
 ## UI review cases
 

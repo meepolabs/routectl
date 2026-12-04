@@ -224,8 +224,9 @@
 
   // A header button's box, the box its focus ring is drawn around (the
   // button grown by the outline's offset and width), where its label's text
-  // starts and ends, and the box of the mark beside the label, from the
-  // mark's used position and size.
+  // starts and ends, the box of the mark beside the label, from the mark's
+  // used position and size, the header cell's box, and the button's font
+  // size (the em the mark's room and gap are set in).
   function markGeometry(btn) {
     var b = btn.getBoundingClientRect();
     var cs = getComputedStyle(btn);
@@ -235,6 +236,7 @@
     var label = document.createRange();
     label.selectNodeContents(btn);
     var text = label.getBoundingClientRect();
+    var cell = btn.closest('th').getBoundingClientRect();
     return {
       label_left: text.left,
       label_right: text.right,
@@ -243,6 +245,8 @@
       ring: { left: b.left - ring, right: b.right + ring, style: cs.outlineStyle },
       mark: { left: left, right: left + parseFloat(after.width), width: parseFloat(after.width) },
       header_width: btn.closest('th').getBoundingClientRect().width,
+      cell: { left: cell.left, right: cell.right },
+      font_px: parseFloat(cs.fontSize),
       focus_visible: btn.matches(':focus-visible')
     };
   }

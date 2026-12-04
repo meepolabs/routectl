@@ -423,16 +423,30 @@ fn assert_numeric_label_on_figures_edge(setup: &str, out: &Value) {
     }
 }
 
+/// A mark drawn inside its header cell: the widest mark and its gap fit the
+/// room the header keeps, so neither spills into the next column.
+fn assert_mark_inside_cell(at: &str, o: &Value, out: &Value) {
+    assert!(
+        edge(o, "mark", "left") >= edge(o, "cell", "left") - SUBPIXEL,
+        "{at}: the mark starts before its header cell: {out:#}"
+    );
+    assert!(
+        edge(o, "mark", "right") <= edge(o, "cell", "right") + SUBPIXEL,
+        "{at}: the mark ends past its header cell: {out:#}"
+    );
+}
+
 /// A right-aligned (numeric) sortable header, Traffic REQUESTS, ends its
 /// label on the right edge its figures share, at rest, keyboard-focused,
 /// sorted, and sorted and focused, at 720, 1024 and 1440 px; its hint and
-/// sorted mark sit inside its focus ring, and the header keeps one width
-/// through all four states.
+/// sorted mark sit inside its focus ring and its header cell, and the
+/// header keeps one width through all four states.
 ///
 /// Mutation checks: put the trailing `--sort-mark-room` padding back on
 /// `th.num .sort-btn` -> red (the label ends short of its figures); drop
 /// the `th.num .sort-btn::after` rule -> red (the mark lands over the
-/// label).
+/// label); set `--sort-mark-room` to `0.5em` -> red (the hint leaves its
+/// focus ring, and with the ring check off, its header cell at 720 px).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_numeric_sort_header_ends_on_its_figures_edge() {
@@ -452,6 +466,7 @@ fn page_browser_a_numeric_sort_header_ends_on_its_figures_edge() {
         assert_numeric_label_on_figures_edge(&width.to_string(), &out);
         for at in ["focused", "pressed_focused"] {
             assert_mark_inside_ring(&format!("{width} {at}"), &out[at], &out);
+            assert_mark_inside_cell(&format!("{width} {at}"), &out[at], &out);
         }
         assert_eq!(out["rest"]["content"], "none", "{width}: {out:#}");
         assert_eq!(
@@ -466,6 +481,11 @@ fn page_browser_a_numeric_sort_header_ends_on_its_figures_edge() {
 /// How far apart two drawn gaps may be and still read as one: a pixel.
 const GAP_SLACK: f64 = 1.0;
 
+/// The space kept between a right-aligned header's mark and its label, in
+/// the header's own em: about a word space, so the mark never reads as part
+/// of the label.
+const MARK_GAP_EM: f64 = 0.5;
+
 /// The space between a right-aligned header's mark and its label: from the
 /// right edge of the drawn mark to the start of the label's text.
 fn mark_to_label_gap(o: &Value) -> f64 {
@@ -475,13 +495,15 @@ fn mark_to_label_gap(o: &Value) -> f64 {
 /// On a right-aligned (numeric) sortable header, Traffic REQUESTS at 1440 px,
 /// the neutral hint shown on keyboard focus sits as far from the label as
 /// the sorted mark does, at rest and focused, at the default text size and
-/// with the text doubled; the label still ends on its figures' edge and the
-/// header keeps one width. Positive control: the page ran at the setup's
-/// root font size, and both marks are drawn clear of the label.
+/// with the text doubled, and that gap is half the header's em; both marks
+/// stay inside the header cell, the label still ends on its figures' edge
+/// and the header keeps one width. Positive control: the page ran at the
+/// setup's root font size, and both marks are drawn clear of the label.
 ///
-/// Mutation check: anchor `th.num .sort-btn::after` by its left edge again
+/// Mutation checks: anchor `th.num .sort-btn::after` by its left edge again
 /// (`left: 0`, no `right`) -> red at both sizes (the wider hint sits closer
-/// to the label than the sorted mark).
+/// to the label than the sorted mark); set `--sort-mark-gap` to `0.25em`
+/// -> red (the gap is a quarter em).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_numeric_sort_header_keeps_one_mark_gap() {
@@ -504,8 +526,18 @@ fn page_browser_a_numeric_sort_header_keeps_one_mark_gap() {
         );
         for state in ["focused", "pressed_focused"] {
             assert_mark_inside_ring(&format!("{at} {state}"), &out[state], &out);
+            assert_mark_inside_cell(&format!("{at} {state}"), &out[state], &out);
         }
         assert_numeric_label_on_figures_edge(&at, &out);
+        for state in ["focused", "pressed", "pressed_focused"] {
+            let o = &out[state];
+            let want = MARK_GAP_EM * o["font_px"].as_f64().expect("header font size");
+            let gap = mark_to_label_gap(o);
+            assert!(
+                (gap - want).abs() <= GAP_SLACK,
+                "{at} {state}: the mark sits {gap} px from the label, want {want}: {out:#}"
+            );
+        }
 
         let hint = mark_to_label_gap(&out["focused"]);
         for state in ["pressed", "pressed_focused"] {
