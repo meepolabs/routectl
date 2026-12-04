@@ -132,9 +132,9 @@ pub(super) fn normalize_for_upstream(
     let withholds_user = withholds_client_user(id, req, upstream, &mut fingerprint);
     flush_fingerprint_tally(&fingerprint);
 
-    // Seams the OpenAI-compat wire can't represent: Anthropic-only
-    // fields dropped from the body, plus unmodeled content blocks that
-    // are forwarded verbatim. The tally is flushed here, ahead of every
+    // Anthropic-only fields the OpenAI-compat wire can't represent,
+    // dropped from the body. Unmodeled content blocks are decided later,
+    // in the content lift. The tally is flushed here, ahead of every
     // later fallible step, so a request that dropped a field and then
     // failed translation still counts.
     check_dropped_anthropic_fields(id, req).flush();
@@ -756,16 +756,13 @@ fn declare_member(tap: Option<&WireTap>, site: EditSite, key: &str, kind: EditKi
     }
 }
 
-/// Log each canonical field or block the openai-compat wire cannot
-/// represent: the designed Anthropic-only drops at DEBUG, unmodeled
-/// forward-compat blocks at WARN. Two kinds of finding:
+/// Log, at DEBUG, each Anthropic-only field the openai-compat wire cannot
+/// represent and drops from the outbound body: `cache_control` on the
+/// request, system, tools, or content blocks, and `anthropic_beta`.
 ///
-/// - Anthropic-only fields (`cache_control` on the request, system,
-///   tools, or content blocks; `anthropic_beta`) that are dropped
-///   from the outbound body.
-/// - `ContentPart::Other` blocks routectl does not model. These are
-///   NOT dropped: they are forwarded verbatim for the upstream to
-///   accept or reject.
+/// `ContentPart::Other` blocks are not handled here. The content lift
+/// forwards one when the request was written for this wire and drops and
+/// counts it otherwise (`wire_lift::content`), and logs it there.
 ///
 /// Returns the request's drop tally for the caller to flush once.
 fn check_dropped_anthropic_fields(id: &str, req: &ChatRequest) -> CanonicalFieldDropTally {
@@ -834,27 +831,17 @@ fn check_dropped_anthropic_fields(id: &str, req: &ChatRequest) -> CanonicalField
     for (i, m) in req.messages.iter().enumerate() {
         if let routectl_core::MessageContent::Parts(parts) = &m.content {
             for p in parts {
-                match p {
-                    routectl_core::ContentPart::Other { type_tag, .. } => {
-                        warn!(
-                            provider = id,
-                            message_index = i,
-                            block_type = %sanitize_for_log(type_tag),
-                            "openai-compat egress: forward-compat content block is unmodeled",
-                        );
-                    }
-                    routectl_core::ContentPart::Known(k) => {
-                        // TRANSLATION-DROP: lane=openai-compat class=cache_control_unsupported test=a_message_part_cache_control_is_absent_from_the_openai_compat_wire_and_counted
-                        if k.cache_control().is_some() {
-                            tally.cache_control = true;
-                            debug!(
-                                provider = id,
-                                message_index = i,
-                                block_type = k.type_tag(),
-                                "openai-compat egress: per-block cache_control dropped",
-                            );
-                        }
-                    }
+                // TRANSLATION-DROP: lane=openai-compat class=cache_control_unsupported test=a_message_part_cache_control_is_absent_from_the_openai_compat_wire_and_counted
+                if let routectl_core::ContentPart::Known(k) = p
+                    && k.cache_control().is_some()
+                {
+                    tally.cache_control = true;
+                    debug!(
+                        provider = id,
+                        message_index = i,
+                        block_type = k.type_tag(),
+                        "openai-compat egress: per-block cache_control dropped",
+                    );
                 }
             }
         }
@@ -2165,7 +2152,7 @@ mod tests {
 
     #[tracing_test::traced_test]
     #[test]
-    fn lenient_mode_warns_that_an_unknown_content_block_is_unmodeled_without_claiming_a_drop() {
+    fn lenient_mode_logs_a_forwarded_unknown_content_block_once_at_debug_without_claiming_a_drop() {
         // Arrange
         let req = req_with_unknown_block();
 
@@ -2174,20 +2161,21 @@ mod tests {
 
         // Assert
         logs_assert(|lines: &[&str]| {
-            let warned: Vec<&&str> = lines
+            let logged: Vec<&&str> = lines
                 .iter()
                 .filter(|line| line.contains("future_widget_block"))
                 .collect();
-            match warned.as_slice() {
+            match logged.as_slice() {
                 [line]
-                    if line.contains("forward-compat content block is unmodeled")
-                        && !line.contains("dropped") =>
+                    if line.contains("DEBUG")
+                        && line.contains("forwarding an unmodeled content block")
+                        && !line.contains("dropp") =>
                 {
                     Ok(())
                 }
                 _ => Err(format!(
-                    "expected one warning calling the block unmodeled and not dropped, since \
-                     lenient mode forwards it: {warned:?}"
+                    "expected one DEBUG line saying the block is forwarded and not dropped, \
+                     since lenient mode forwards it: {logged:?}"
                 )),
             }
         });

@@ -14,17 +14,25 @@
 //!   {"type":"document", ...}
 //!     -> warn + drop (no OpenAI chat-completions equivalent)
 //!
-//! Other block types (text, tool_use, tool_result, image_url,
-//! thinking, redacted_thinking, forward-compat Other) pass through
-//! verbatim. tool_use and tool_result are fixed up by the dedicated
-//! lifts that run AFTER content (see wire_lift/mod.rs).
+//!   {"type":"tool_addition", ...}   (any tag no canonical content part has)
+//!     -> forwarded unchanged when the request was written for this wire
+//!        (a Chat Completions client or a library caller); otherwise
+//!        warn + drop, counted once per request. A `role: "system"` turn
+//!        left with no blocks by that drop is removed.
+//!
+//! Every other block (text, tool_use, tool_result, image_url, thinking,
+//! redacted_thinking, and a known tag whose members failed to decode)
+//! passes through unchanged. tool_use and tool_result are fixed up by the
+//! dedicated lifts that run AFTER content (see wire_lift/mod.rs).
 //!
 //! When `content` is a string (legacy shape), no-op.
 
 use serde_json::{Map, Value};
+use tracing::debug;
 
-use routectl_core::wire_check::{EditKind, EditSite};
-use routectl_core::{ChatRequest, Result};
+use routectl_core::content_part::is_known_part_tag;
+use routectl_core::wire_check::{EditKind, EditSite, WireTap};
+use routectl_core::{ChatRequest, Result, sanitize_for_log};
 
 use super::drop_unrepresentable;
 
@@ -36,13 +44,14 @@ use super::drop_unrepresentable;
 struct ContentDropTally {
     document: bool,
     image_source: bool,
+    unmodeled_block: bool,
 }
 
 impl ContentDropTally {
     /// Bump the `(openai-compat, class)` counters for whatever fired.
     /// Called exactly once per request from `lift`, which `lift_all`
     /// itself runs exactly once.
-    fn flush(&self) {
+    fn flush(&self, tap: Option<&WireTap>) {
         if self.document {
             crate::translation_drop_metrics::record_translation_drop(
                 super::super::LANE,
@@ -55,63 +64,16 @@ impl ContentDropTally {
                 "image_source_unrepresentable",
             );
         }
-    }
-}
-
-/// Rewrite every message's content blocks, then bump the per-request drop
-/// counters once for whatever classes fired.
-pub fn lift(id: &str, obj: &mut Map<String, Value>, req: &ChatRequest) -> Result<()> {
-    let mut tally = ContentDropTally::default();
-    rewrite_messages(id, obj, req, &mut tally);
-    tally.flush();
-    Ok(())
-}
-
-fn rewrite_messages(
-    id: &str,
-    obj: &mut Map<String, Value>,
-    req: &ChatRequest,
-    tally: &mut ContentDropTally,
-) {
-    let Some(messages) = obj.get_mut("messages").and_then(|m| m.as_array_mut()) else {
-        return;
-    };
-    for (msg_idx, msg) in messages.iter_mut().enumerate() {
-        // TRANSLATION-DROP: structural -- a non-object messages entry has no
-        // content array to walk; the entry itself rides on untouched.
-        let Some(msg_obj) = msg.as_object_mut() else {
-            continue;
-        };
-        // TRANSLATION-DROP: structural -- a message with no content key has no
-        // blocks to rewrite; the message rides on untouched.
-        let Some(content_val) = msg_obj.get_mut("content") else {
-            continue;
-        };
-        // String / null / non-array content -- nothing to do.
-        // TRANSLATION-DROP: structural -- legacy string / null content carries no
-        // blocks to rewrite and is emitted verbatim.
-        let Some(parts) = content_val.as_array_mut() else {
-            continue;
-        };
-        rewrite_parts(id, msg_idx, parts, tally);
-        // Strip Anthropic-only per-block `cache_control` from every
-        // surviving part. The block-level warn path in
-        // `request::check_dropped_anthropic_fields` was informational
-        // only; the strip itself never happened, so a canonical
-        // request with `cache_control` on any text / tool_use /
-        // tool_result / thinking content block would emit the field
-        // into the openai-compat wire body and 400 strict hosts.
-        // Caught by `contract_egress::scenario_5_cache_control_positions::openai_compat_egress`.
-        let tap = crate::wire_declare::tap(req);
-        for (part_idx, part) in parts.iter_mut().enumerate() {
-            if let Some(obj) = part.as_object_mut()
-                && obj.remove("cache_control").is_some()
-                && let Some(tap) = tap
-            {
+        if self.unmodeled_block {
+            crate::translation_drop_metrics::record_translation_drop(
+                super::super::LANE,
+                "unknown_content_block_unrepresentable",
+            );
+            if let Some(tap) = tap {
                 crate::wire_declare::declare(
                     tap,
-                    EditSite::CacheMarkerStrip,
-                    format!("/messages/{msg_idx}/content/{part_idx}/cache_control"),
+                    EditSite::DialectFieldStrip,
+                    "/messages/*/content/*",
                     EditKind::Remove,
                 );
             }
@@ -119,7 +81,129 @@ fn rewrite_messages(
     }
 }
 
-fn rewrite_parts(id: &str, msg_idx: usize, parts: &mut Vec<Value>, tally: &mut ContentDropTally) {
+/// What this egress does with a content block whose tag no canonical part
+/// has. Decided by `forwards_unknowns`, the same rule that gates carried
+/// members on this lane: a library caller keeps forwarding here, while the
+/// Responses egress drops a library caller's unmodeled parts.
+#[derive(Clone, Copy)]
+enum UnmodeledBlocks {
+    Forward,
+    Drop,
+}
+
+impl UnmodeledBlocks {
+    fn for_request(req: &ChatRequest) -> Self {
+        if super::super::carriers::emits_carriers(req) {
+            Self::Forward
+        } else {
+            Self::Drop
+        }
+    }
+}
+
+/// What one pass over the messages needs besides the message itself.
+struct LiftContext<'a> {
+    id: &'a str,
+    unmodeled: UnmodeledBlocks,
+    tap: Option<&'a WireTap>,
+}
+
+/// Rewrite every message's content blocks, then bump the per-request drop
+/// counters once for whatever classes fired.
+pub fn lift(id: &str, obj: &mut Map<String, Value>, req: &ChatRequest) -> Result<()> {
+    let ctx = LiftContext {
+        id,
+        unmodeled: UnmodeledBlocks::for_request(req),
+        tap: crate::wire_declare::tap(req),
+    };
+    let mut tally = ContentDropTally::default();
+    rewrite_messages(&ctx, obj, &mut tally);
+    tally.flush(ctx.tap);
+    Ok(())
+}
+
+fn rewrite_messages(
+    ctx: &LiftContext<'_>,
+    obj: &mut Map<String, Value>,
+    tally: &mut ContentDropTally,
+) {
+    let Some(messages) = obj.get_mut("messages").and_then(|m| m.as_array_mut()) else {
+        return;
+    };
+    let mut msg_idx = 0;
+    messages.retain_mut(|msg| {
+        let keep = rewrite_message(ctx, msg_idx, msg, tally);
+        if keep {
+            msg_idx += 1;
+        }
+        keep
+    });
+}
+
+/// Rewrite one message's content blocks in place. Returns whether the
+/// message stays in the body.
+fn rewrite_message(
+    ctx: &LiftContext<'_>,
+    msg_idx: usize,
+    msg: &mut Value,
+    tally: &mut ContentDropTally,
+) -> bool {
+    // TRANSLATION-DROP: structural -- a non-object messages entry has no
+    // content array to walk; the entry itself rides on untouched.
+    let Some(msg_obj) = msg.as_object_mut() else {
+        return true;
+    };
+    let is_system_turn = msg_obj.get("role").and_then(Value::as_str) == Some("system");
+    // TRANSLATION-DROP: structural -- a message with no content key has no
+    // blocks to rewrite; the message rides on untouched.
+    let Some(content_val) = msg_obj.get_mut("content") else {
+        return true;
+    };
+    // String / null / non-array content -- nothing to do.
+    // TRANSLATION-DROP: structural -- legacy string / null content carries no
+    // blocks to rewrite and is emitted verbatim.
+    let Some(parts) = content_val.as_array_mut() else {
+        return true;
+    };
+    let had_parts = !parts.is_empty();
+    rewrite_parts(ctx, msg_idx, parts, tally);
+    // TRANSLATION-DROP: structural -- a system turn whose every block was
+    // dropped above is removed rather than shipped as `content: []`; the
+    // loss is the blocks, already counted at their arm.
+    if is_system_turn && had_parts && parts.is_empty() {
+        return false;
+    }
+    // Strip Anthropic-only per-block `cache_control` from every
+    // surviving part. The block-level warn path in
+    // `request::check_dropped_anthropic_fields` was informational
+    // only; the strip itself never happened, so a canonical
+    // request with `cache_control` on any text / tool_use /
+    // tool_result / thinking content block would emit the field
+    // into the openai-compat wire body and 400 strict hosts.
+    // Caught by `contract_egress::scenario_5_cache_control_positions::openai_compat_egress`.
+    for (part_idx, part) in parts.iter_mut().enumerate() {
+        if let Some(obj) = part.as_object_mut()
+            && obj.remove("cache_control").is_some()
+            && let Some(tap) = ctx.tap
+        {
+            crate::wire_declare::declare(
+                tap,
+                EditSite::CacheMarkerStrip,
+                format!("/messages/{msg_idx}/content/{part_idx}/cache_control"),
+                EditKind::Remove,
+            );
+        }
+    }
+    true
+}
+
+fn rewrite_parts(
+    ctx: &LiftContext<'_>,
+    msg_idx: usize,
+    parts: &mut Vec<Value>,
+    tally: &mut ContentDropTally,
+) {
+    let id = ctx.id;
     // Build a new vec; drop document blocks; rewrite image blocks.
     let original = std::mem::take(parts);
     for part in original {
@@ -163,6 +247,34 @@ fn rewrite_parts(id: &str, msg_idx: usize, parts: &mut Vec<Value>, tally: &mut C
                     "document content block (no OpenAI equivalent)",
                 );
             }
+            PartKind::Unmodeled(tag) => match ctx.unmodeled {
+                UnmodeledBlocks::Forward => {
+                    debug!(
+                        provider = id,
+                        message_index = msg_idx,
+                        block_type = %sanitize_for_log(&tag),
+                        "openai-compat egress: forwarding an unmodeled content block",
+                    );
+                    parts.push(part);
+                }
+                // A block written for another wire (an Anthropic client's
+                // `tool_addition`, a Responses client's own part types) has
+                // no Chat Completions content type, and a strict host
+                // rejects the whole request over it. The rest of the turn
+                // still ships.
+                // TRANSLATION-DROP: lane=openai-compat class=unknown_content_block_unrepresentable test=unmodeled_blocks_forward_on_their_own_wire_and_drop_counted_elsewhere
+                UnmodeledBlocks::Drop => {
+                    tally.unmodeled_block = true;
+                    drop_unrepresentable(
+                        id,
+                        &format!("message {msg_idx}"),
+                        &format!(
+                            "unmodeled `{}` content block (no OpenAI equivalent)",
+                            sanitize_for_log(&tag)
+                        ),
+                    );
+                }
+            },
             PartKind::Other => {
                 parts.push(part);
             }
@@ -173,6 +285,8 @@ fn rewrite_parts(id: &str, msg_idx: usize, parts: &mut Vec<Value>, tally: &mut C
 enum PartKind {
     AnthropicImage,
     Document,
+    /// A `type` tag no canonical content part has, carried as the tag.
+    Unmodeled(String),
     Other,
 }
 
@@ -186,7 +300,8 @@ fn part_kind(part: &Value) -> PartKind {
     match t {
         "image" => PartKind::AnthropicImage,
         "document" => PartKind::Document,
-        _ => PartKind::Other,
+        known if is_known_part_tag(known) => PartKind::Other,
+        unmodeled => PartKind::Unmodeled(unmodeled.to_owned()),
     }
 }
 
@@ -216,6 +331,10 @@ fn rewrite_image_part(part: &Value) -> Option<Value> {
         "image_url": {"url": url}
     }))
 }
+
+#[cfg(test)]
+#[path = "content_tests.rs"]
+mod unmodeled_block_tests;
 
 #[cfg(test)]
 mod tests {
@@ -537,8 +656,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_blocks_pass_through_verbatim() {
-        // Arrange -- text + an unknown forward-compat block.
+    fn known_blocks_this_lift_does_not_rewrite_pass_through() {
+        // Arrange -- text + a tool_use block, which a later lift owns.
         let messages = json!([{
             "role": "user",
             "content": [

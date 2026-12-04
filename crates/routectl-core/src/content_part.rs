@@ -36,8 +36,10 @@ pub enum ContentPart {
     /// Anthropic egress re-emits this verbatim; the Bedrock Converse
     /// egress re-wraps it as the AWS single-key union (`{type: {extras}}`)
     /// and passes it through, so an unmodeled block preserved on a prior
-    /// response turn replays losslessly. Other non-Anthropic egresses
-    /// still drop it with a tracing diagnostic.
+    /// response turn replays losslessly. The openai-compat and Responses
+    /// egresses forward it only when the request was written in their own
+    /// dialect (openai-compat also for a library caller), and otherwise
+    /// drop and count it; the Gemini egress always drops and counts it.
     ///
     /// `extras` contract: when the Other originated from a Converse
     /// response deserialization, `extras` is the inner fields of the
@@ -227,6 +229,16 @@ pub enum KnownContentPart {
         #[serde(skip)]
         extras: Map<String, Value>,
     },
+}
+
+/// Whether `tag` is the wire `type` of a [`KnownContentPart`] shape. A
+/// block with any other tag deserializes as [`ContentPart::Other`]; a block
+/// with a known tag can still land there when its typed members are
+/// malformed.
+pub fn is_known_part_tag(tag: &str) -> bool {
+    crate::content_part_de::SHAPES
+        .iter()
+        .any(|(known, _)| *known == tag)
 }
 
 impl ContentPart {
@@ -468,6 +480,28 @@ mod tests {
         }
         // Round-trip preserves the original JSON.
         assert_eq!(serde_json::to_value(&part).unwrap(), v);
+    }
+
+    #[test]
+    fn is_known_part_tag_accepts_exactly_the_typed_shapes() {
+        let rows = [
+            ("text", true),
+            ("image", true),
+            ("image_url", true),
+            ("file", true),
+            ("document", true),
+            ("tool_use", true),
+            ("tool_result", true),
+            ("thinking", true),
+            ("redacted_thinking", true),
+            ("tool_addition", false),
+            ("input_audio", false),
+            ("Text", false),
+            ("", false),
+        ];
+        for (tag, expected) in rows {
+            assert_eq!(is_known_part_tag(tag), expected, "tag {tag:?}");
+        }
     }
 
     #[test]

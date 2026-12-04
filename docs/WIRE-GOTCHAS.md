@@ -128,6 +128,21 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   0). DeepSeek's `prompt_cache_miss_tokens` counts uncached input, not
   writes, and is never read as one.
 
+- **A content block no OpenAI chat type matches is dropped on a
+  translated request.** A client that is not a Chat Completions client
+  can send blocks this wire has no type for: Claude Code announces a tool
+  added or removed mid-conversation with `tool_addition` / `tool_removal`
+  blocks in an in-band `role: "system"` turn, and a strict host such as
+  Ollama answers the whole request with `400 invalid message format`.
+  The content lift (`openai_compat/wire_lift/content.rs`) forwards a block
+  whose `type` no canonical content part has only when the request was
+  written for this wire (a Chat Completions client or a library caller,
+  `forwards_unknowns`). From any other ingress it drops the block, keeps
+  the rest of the turn, logs one WARN per block, and counts it once per
+  request as `unknown_content_block_unrepresentable`. A `role: "system"`
+  turn left with no blocks is removed rather than shipped as
+  `content: []`. Blocks nested inside a `tool_result` are not covered.
+
 ## Anthropic API surface
 
 - **A mispaired tool transcript is forwarded; of its pairing defects only

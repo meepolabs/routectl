@@ -100,7 +100,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("gemini/request.rs", 22),
     ("gemini/schema.rs", 7),
     ("openai_compat/request.rs", 16),
-    ("openai_compat/wire_lift/content.rs", 6),
+    ("openai_compat/wire_lift/content.rs", 8),
     ("openai_compat/wire_lift/response_format.rs", 4),
     ("openai_compat/wire_lift/thinking.rs", 3),
     ("openai_compat/wire_lift/tool_choice.rs", 5),
@@ -121,9 +121,9 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 104;
+const EXPECTED_LANE_MARKERS: usize = 105;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 26;
-const EXPECTED_STRUCTURAL_MARKERS: usize = 51;
+const EXPECTED_STRUCTURAL_MARKERS: usize = 52;
 
 /// The `fidelity-risk` register: a same-dialect-reachable candidate, which is
 /// a worse defect to be FILED rather than an accepted drop. Pinned by CONTENT
@@ -180,6 +180,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "gemini/request_fingerprint_tests.rs",
     "gemini/sse_tests.rs",
     "gemini/wire_tap_tests.rs",
+    "openai_compat/wire_lift/content_tests.rs",
     "openai_compat/wire_lift/tool_result_tests.rs",
     "openai_responses/auth_wiring_tests.rs",
     "openai_responses/client_identity_wire_tests.rs",

@@ -1,10 +1,10 @@
-//! Mid-conversation tool changes on the two Anthropic-shape egresses.
+//! Mid-conversation tool changes on each egress.
 //!
 //! A client announces a tool added or removed mid-conversation as a
 //! `tool_addition` / `tool_removal` block inside an in-band `role: "system"`
 //! turn. The canonical model has no type for it: the block deserializes as
-//! `ContentPart::Other` and rides inside a `Role::System` message. Both lanes
-//! below receive the identical request (a top-level system plus that turn).
+//! `ContentPart::Other` and rides inside a `Role::System` message. Every lane
+//! below receives the same request (a top-level system plus that turn).
 //!
 //! - anthropic-api forwards the turn in place, block and text verbatim, and
 //!   leaves the upstream to accept or refuse the block.
@@ -12,6 +12,9 @@
 //!   appended to the top-level system, which carries text only, so the
 //!   `tool_addition` block is LOST from the Invoke body and counted as a
 //!   translation drop on that lane. Nothing refuses locally.
+//! - From the Anthropic ingress, openai-compat keeps the system turn in place
+//!   with its text and drops the block, counted once; the Responses and
+//!   Gemini egresses deliver the text without the block.
 
 #![cfg(feature = "bedrock")]
 
@@ -200,5 +203,148 @@ fn the_tool_change_turn_is_a_loss_on_bedrock_invoke() {
             !wire.contains(lost),
             "the Invoke body unexpectedly carries {lost:?}: {body}"
         );
+    }
+}
+
+/// The same request as it reaches a translation lane from the Anthropic
+/// ingress, which is where a Claude Code session switched to another model
+/// sends it.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+fn anthropic_ingress_request_with_tool_change_turn() -> ChatRequest {
+    let mut req = request_with_tool_change_turn();
+    req.routectl_internal.provenance = routectl_core::RequestProvenance::AnthropicIngress;
+    req
+}
+
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+fn assert_no_tool_change_block(body: &Value) {
+    let wire = body.to_string();
+    for lost in ["tool_addition", "\"tools\""] {
+        assert!(
+            !wire.contains(lost),
+            "the body unexpectedly carries {lost:?}: {body}"
+        );
+    }
+}
+
+#[cfg(feature = "openai-compat")]
+mod openai_compat_lane {
+    use super::*;
+    use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
+
+    /// The `(lane, unknown_content_block_unrepresentable)` drop counter.
+    fn unknown_block_drops(lane: &str) -> u64 {
+        routectl_providers::translation_drop_metrics::translation_drop_snapshot()
+            .into_iter()
+            .find(|e| e.lane == lane && e.drop_class == "unknown_content_block_unrepresentable")
+            .map_or(0, |e| e.drop_count)
+    }
+
+    fn provider() -> OpenAiCompatProvider {
+        OpenAiCompatProvider::new(OpenAiCompatConfig::new(
+            "tool-change-openai-compat",
+            "https://api.openai.com/v1",
+            "test-key",
+        ))
+    }
+
+    /// Counted LOSS on openai-compat from the Anthropic ingress: the
+    /// `tool_addition` block has no Chat Completions content type and is
+    /// dropped once; the in-band system turn keeps its position and its text.
+    #[test]
+    #[serial_test::serial(translation_drop_globals)]
+    fn the_tool_change_block_is_a_counted_loss_on_openai_compat() {
+        // Arrange
+        let req = anthropic_ingress_request_with_tool_change_turn();
+
+        // Act
+        let before = unknown_block_drops("openai-compat");
+        let body = provider()
+            .normalize_request(&req)
+            .expect("openai-compat normalize");
+        let after = unknown_block_drops("openai-compat");
+
+        // Assert
+        assert_no_tool_change_block(&body);
+        assert_eq!(
+            wire_roles(&body),
+            ["system", "user", "system", "assistant", "user"],
+            "got: {body}"
+        );
+        assert_eq!(body["messages"][0]["content"], TOP_LEVEL_SYSTEM);
+        assert_eq!(
+            body["messages"][2]["content"],
+            json!([{"type": "text", "text": TOOL_CHANGE_TEXT}])
+        );
+        assert_eq!(after - before, 1);
+    }
+}
+
+/// Whether `text` appears as a string anywhere in `body`.
+#[cfg(any(feature = "openai-responses", feature = "gemini"))]
+fn delivers_text(body: &Value, text: &str) -> bool {
+    match body {
+        Value::String(s) => s == text,
+        Value::Array(items) => items.iter().any(|v| delivers_text(v, text)),
+        Value::Object(members) => members.values().any(|v| delivers_text(v, text)),
+        _ => false,
+    }
+}
+
+#[cfg(feature = "openai-responses")]
+mod openai_responses_lane {
+    use super::*;
+    use routectl_providers::openai_responses::{
+        AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
+    };
+
+    /// The Responses egress drops the `tool_addition` block from the
+    /// Anthropic ingress and still delivers the turn's text.
+    #[test]
+    fn the_tool_change_block_never_reaches_openai_responses() {
+        // Arrange
+        let mut cfg = OpenAiResponsesConfig::new("tool-change-responses", "test-key");
+        cfg.auth_kind = AuthKind::ApiKey;
+        let req = anthropic_ingress_request_with_tool_change_turn();
+
+        // Act
+        let body = OpenAiResponsesProvider::new(cfg)
+            .normalize_request(&req)
+            .expect("openai-responses normalize");
+
+        // Assert
+        assert_no_tool_change_block(&body);
+        assert!(delivers_text(&body, TOOL_CHANGE_TEXT), "got: {body}");
+    }
+}
+
+#[cfg(feature = "gemini")]
+mod gemini_lane {
+    use super::*;
+    use routectl_providers::gemini::{GeminiConfig, GeminiProvider};
+
+    /// The Gemini egress drops the `tool_addition` block from the Anthropic
+    /// ingress and still delivers the turn's text.
+    #[test]
+    fn the_tool_change_block_never_reaches_gemini() {
+        // Arrange
+        let req = anthropic_ingress_request_with_tool_change_turn();
+
+        // Act
+        let body = GeminiProvider::new(GeminiConfig::new("tool-change-gemini", "test-key"))
+            .normalize_request(&req)
+            .expect("gemini normalize");
+
+        // Assert
+        assert_no_tool_change_block(&body);
+        assert!(delivers_text(&body, TOOL_CHANGE_TEXT), "got: {body}");
     }
 }
