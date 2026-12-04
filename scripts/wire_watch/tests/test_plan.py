@@ -14,7 +14,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from collections import Counter
+from dataclasses import dataclass
 from fractions import Fraction
 from typing import Dict, List, Optional, Tuple
 
@@ -24,13 +26,19 @@ SCHEMA1_SAMPLE = os.path.join(WIRE_WATCH, "testdata", "run-schema1.json")
 sys.path.insert(0, HERE)
 sys.path.insert(0, WIRE_WATCH)
 
+import estimate  # noqa: E402
+import harness_summary  # noqa: E402
 import inputs_fixture  # noqa: E402
 import ledger  # noqa: E402
+import matrix  # noqa: E402
+import mdtext  # noqa: E402
+import report  # noqa: E402
 import run  # noqa: E402
+import sources_summary  # noqa: E402
 from ledger import CellSpec, CellState, ModelTier, RunLedger, Tokens  # noqa: E402
 from test_run import (  # noqa: E402
-    BEDROCK_PAIRING, KEYED_PAIRING, OTHER_SEAT_PAIRING, PLANTED_KEY, RIG_COMMIT, RUN_PY, SEAT_PAIRING, Rig, all_specs, ids_matching,
-    sha256_of,
+    BEDROCK_PAIRING, KEYED_PAIRING, OTHER_SEAT_PAIRING, PLANTED_KEY, REPO, RIG_COMMIT, RUN_PY, SEAT_PAIRING, Rig, all_specs,
+    ids_matching, sha256_of,
 )
 
 SEAT_LANE = "anthropic-api"
@@ -331,6 +339,94 @@ class PaidLaneTests(PlanCase):
         self.assertEqual(done.returncode, run.EXIT_USAGE, done.stderr)
         self.assertEqual(done.stdout, "")
         self.assertIn("without a --token-budget", done.stderr)
+
+
+class RecordedInputsTests(PlanCase):
+    def test_the_plan_prints_the_committed_pins_image_compiled_lines_and_sources_before_the_counts(self) -> None:
+        pins = matrix.harness_pins.read(REPO)
+        compiled = matrix.compiled_clients.read(REPO)
+        lanes = [row.lane for row in matrix.run_inputs(matrix.Paths.from_root(REPO)).model_sources]
+
+        done = self.plan([SEAT_PAIRING], "--image", "routectl-capture:planned")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = done.stdout.splitlines()
+        before = lines[: next(i for i, line in enumerate(lines) if line.startswith("Plan: "))]
+        self.assertIn("Image: routectl-capture:planned", before)
+        self.assertIn(
+            f"Harness pins (as of {pins['as_of']}): claude {pins['claude']}, codex {pins['codex']}, "
+            f"pi {pins['pi']}, hermes {pins['hermes']}, hermes commit {pins['hermes_commit']}", before,
+        )
+        for key, label in (("claude", "Claude Code"), ("codex", "Codex")):
+            shown = [line for line in before if line.startswith(f"routectl presents {label} ")]
+            self.assertEqual(len(shown), 1, before)
+            self.assertTrue(shown[0].startswith(f"routectl presents {label} {compiled[key]} / harness {pins[key]} ("))
+        rows = [line for line in before if line.startswith("sources ")]
+        self.assertEqual(len(lanes), 7)
+        self.assertEqual([row.split(":", 1)[0] for row in rows], [f"sources {lane}" for lane in lanes])
+        self.assertTrue(all(f": hand {sources_summary.NOT_REFRESHED}; " in row for row in rows), rows)
+        self.assertIn("models refreshed: 0 of 7 lanes", before)
+
+
+@dataclass(frozen=True)
+class FlaggedLane(sources_summary.LaneSources):
+    """A lane whose refreshed flag is set apart from its state string, so a
+    renderer that re-derives the flag from the state shows a different
+    count and different markers than one that reads the flag."""
+
+    flag: bool = False
+
+    @property
+    def refreshed(self) -> bool:
+        return self.flag
+
+
+FAKE_SOURCES = sources_summary.SourcesSummary((
+    FlaggedLane("lane-a", "refreshed", "2026-12-02", "vendor list", "w1", ("p1",), ("x1", "x2"), 3, flag=False),
+    FlaggedLane("lane-b", "hand", "2026-10-01", "by hand", "w2", ("p2",), (), 0, flag=True),
+    FlaggedLane("lane-c", "hand", "2026-12-03", "by hand", "w3", ("p3",), (), 1, flag=True),
+))
+FAKE_PRESENTED = (
+    harness_summary.Presented("Claude Code", "9.9.9", "1.1.1", "gapword-a"),
+    harness_summary.Presented("Codex", "8.8.8", "2.2.2", "gapword-b"),
+)
+
+
+class SharedDefinitionTests(unittest.TestCase):
+    """The plan and the report show the count, the per-lane state and the
+    compiled-vs-harness gap that sources_summary and harness_summary return,
+    so a value those functions never produce shows in both or in neither."""
+
+    def setUp(self) -> None:
+        self.inputs = inputs_fixture.run_inputs(image="routectl-capture:shared")
+
+    def plan_text(self) -> str:
+        return estimate.render(RunLedger.new(self.inputs, ()), None, {}, {})
+
+    def report_text(self) -> str:
+        return mdtext.lines_text(report._recorded_inputs(self.inputs) + report.sources_table(self.inputs))
+
+    def test_both_render_the_refreshed_count_and_lane_states_summarize_returns(self) -> None:
+        with mock.patch.object(sources_summary, "summarize", return_value=FAKE_SOURCES) as summarize:
+            plan, rendered = self.plan_text(), self.report_text()
+
+        self.assertEqual(summarize.call_count, 2)
+        for text in (plan, rendered):
+            self.assertIn("models refreshed: 2 of 3 lanes", text)
+            self.assertEqual(text.count(sources_summary.NOT_REFRESHED), 1)
+        self.assertIn(f"sources lane-a: refreshed {sources_summary.NOT_REFRESHED}; as of 2026-12-02; vendor list; "
+                      "window w1; primary p1; extras x1, x2; listed 3", plan)
+        self.assertIn("sources lane-b: hand; ", plan)
+
+    def test_both_render_the_gap_presents_returns(self) -> None:
+        with mock.patch.object(harness_summary, "presents", return_value=FAKE_PRESENTED) as presents:
+            plan, rendered = self.plan_text(), self.report_text()
+
+        self.assertEqual(presents.call_count, 2)
+        self.assertIn("routectl presents Claude Code 9.9.9 / harness 1.1.1 (gapword-a)", plan)
+        self.assertIn("routectl presents Codex 8.8.8 / harness 2.2.2 (gapword-b)", plan)
+        for word in ("(gapword-a)", "(gapword-b)"):
+            self.assertIn(word, rendered)
 
 
 if __name__ == "__main__":

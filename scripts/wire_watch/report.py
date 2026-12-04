@@ -10,9 +10,9 @@ landed fixture legs) -- gives every cell exactly one final outcome
   report.md       header COMPLETE or INCOMPLETE with every reason, and
                   the commit, binary sha256, seat label, image, harness
                   pins (with their as_of) and the compiled-vs-harness
-                  client lines the run recorded; the per-lane model
-                  sources table and "models refreshed: N of M lanes"
-                  (sources_summary, over run.json inputs); the
+                  client lines the run recorded (harness_summary); the
+                  per-lane model sources table and "models refreshed: N
+                  of M lanes" (sources_summary, over run.json inputs); the
                   harness x ingress coverage table from
                   cells.tsv; the findings table; the use per lane
                   (lane_use; paid lanes from the root's paid_lanes.tsv
@@ -85,7 +85,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import classify  # noqa: E402
-import compiled_clients  # noqa: E402
+import harness_summary  # noqa: E402
 import lane_use  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
@@ -95,7 +95,7 @@ import refusal  # noqa: E402
 import sources_summary  # noqa: E402
 from classify import CellResult, Context  # noqa: E402
 from lane_use import LaneUse  # noqa: E402
-from ledger import CompiledClients, HarnessPins, Outcome, RunIdentity, RunInputs, RunLedger  # noqa: E402
+from ledger import Outcome, RunIdentity, RunInputs, RunLedger  # noqa: E402
 from paid_lanes import PaidLane  # noqa: E402
 from mdtext import Md, cat, esc, join, lit, num  # noqa: E402
 
@@ -318,18 +318,9 @@ def _identity(identity: Optional[RunIdentity]) -> List[Md]:
     ]
 
 
-HARNESS_LABELS = (("claude", "claude"), ("codex", "codex"), ("pi", "pi"), ("hermes", "hermes"),
-                  ("hermes_commit", "hermes commit"))
-PRESENTED_CLIENTS = (("claude", "Claude Code"), ("codex", "Codex"))
-
-
-def _presents(compiled: CompiledClients, harness: HarnessPins, client: str, label: str) -> Md:
-    shown, tested = getattr(compiled, client), getattr(harness, client)
-    if shown == compiled_clients.UNKNOWN:
-        gap = lit(" (not compared)")
-    else:
-        gap = lit(" (same)") if shown == tested else lit(" (differs)")
-    return cat(lit("routectl presents "), lit(label), lit(" "), esc(shown), lit(" / harness "), esc(tested), gap)
+def _presents(line: harness_summary.Presented) -> Md:
+    return cat(lit("routectl presents "), lit(line.label), lit(" "), esc(line.compiled), lit(" / harness "),
+               esc(line.harness), lit(" (" + line.gap + ")"))
 
 
 def _recorded_inputs(inputs: Optional[RunInputs]) -> List[Md]:
@@ -338,12 +329,12 @@ def _recorded_inputs(inputs: Optional[RunInputs]) -> List[Md]:
     if inputs is None or inputs.image is None or inputs.harness is None or inputs.compiled_clients is None:
         return []
     harness = inputs.harness
-    pins = join([cat(lit(label + " "), esc(getattr(harness, key))) for key, label in HARNESS_LABELS])
+    pins = join([cat(lit(label + " "), esc(value)) for label, value in harness_summary.pins(harness)])
     lines = [
         cat(lit("Image: "), esc(inputs.image)),
         cat(lit("Harness pins (as of "), esc(harness.as_of), lit("): "), pins),
     ]
-    lines += [_presents(inputs.compiled_clients, harness, client, label) for client, label in PRESENTED_CLIENTS]
+    lines += [_presents(line) for line in harness_summary.presents(inputs.compiled_clients, harness)]
     return lines + [lit("")]
 
 

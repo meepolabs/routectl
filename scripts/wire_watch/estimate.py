@@ -1,9 +1,17 @@
-"""The plan run.py --plan prints: cells per lane, and an estimate of use.
+"""The plan run.py --plan prints: the recorded inputs, cells per lane, and
+an estimate of use.
 
 Stdlib only. Nothing here starts a cell or writes a file. render() takes
 the ledger run.py's plan() built, and optionally an earlier run's ledger
 (--estimate-from, schema 1 or 2), and returns plain text for an operator
 to read before a run starts.
+
+Before the cell counts it prints what the run would record: the image,
+the harness pins with their as_of, the compiled-vs-harness line per
+client (harness_summary), "models refreshed: N of M lanes" and one
+sources row per lane, NOT REFRESHED on a lane that is not refreshed
+(sources_summary). The report renders the same values from the same two
+modules; this text is plain, not markdown.
 
 The estimate, per lane: the earlier run's per-cell average (lane_use, over
 its cells that exited with usage) times the cells this plan holds for the
@@ -39,10 +47,12 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import harness_summary  # noqa: E402
 import ledger  # noqa: E402
 import paid_lanes  # noqa: E402
+import sources_summary  # noqa: E402
 from lane_use import LaneUse, use_by_lane  # noqa: E402
-from ledger import CellState, RunLedger  # noqa: E402
+from ledger import CellState, RunInputs, RunLedger  # noqa: E402
 from paid_lanes import PaidLane  # noqa: E402
 
 DOLLAR_PLACES = 4
@@ -171,11 +181,34 @@ def _header(plan: RunLedger, counts: Mapping[str, Tuple[int, int]], source: Opti
     return lines
 
 
+def _names(nicknames: Tuple[str, ...]) -> str:
+    return ", ".join(nicknames) if nicknames else "-"
+
+
+def _sources_line(lane: sources_summary.LaneSources) -> str:
+    state = lane.state if lane.refreshed else f"{lane.state} {sources_summary.NOT_REFRESHED}"
+    return (f"sources {lane.lane}: {state}; as of {lane.as_of}; {lane.source}; window {lane.window}; "
+            f"primary {_names(lane.primaries)}; extras {_names(lane.extras)}; listed {lane.listed}")
+
+
+def _inputs_lines(inputs: RunInputs) -> List[str]:
+    """The image, harness pins, compiled-vs-harness lines and per-lane model
+    sources the run would record, as the report shows them."""
+    harness = inputs.harness
+    pins = ", ".join(f"{label} {value}" for label, value in harness_summary.pins(harness))
+    lines = [f"Image: {inputs.image}", f"Harness pins (as of {harness.as_of}): {pins}"]
+    lines += [f"routectl presents {p.label} {p.compiled} / harness {p.harness} ({p.gap})"
+              for p in harness_summary.presents(inputs.compiled_clients, harness)]
+    summary = sources_summary.summarize(inputs.models, inputs.model_sources)
+    lines += ["", sources_summary.refreshed_line(summary)]
+    return lines + [_sources_line(lane) for lane in summary.lanes] + [""]
+
+
 def render(plan: RunLedger, source: Optional[RunLedger], paid: Mapping[str, PaidLane],
            budgets: Mapping[str, int]) -> str:
     counts = _lane_counts(plan)
     source_use = None if source is None else use_by_lane(source)
-    lines = _header(plan, counts, source)
+    lines = _inputs_lines(plan.inputs) + _header(plan, counts, source)
     for lane, (planned, pending) in counts.items():
         lines.append("")
         lines += _lane_lines(lane, planned, pending, source_use, paid, budgets)

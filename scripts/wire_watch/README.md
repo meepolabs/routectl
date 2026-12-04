@@ -14,7 +14,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `paid_lanes.tsv`, `paid_lanes.py` | Which lanes bill per token and at what price; the loader and the dollar function (see Paid lanes) |
 | `ledger.py` | Cell vocabulary, state machine, atomic `run.json` and the inputs it records |
 | `budget.py` | The `--token-budget` flags and paid-lane launch admission: one paid cell in flight per lane, and the budget stop (see Token budgets) |
-| `estimate.py` | Renders `run.py --plan`: cells per lane and, from an earlier `run.json`, each lane's estimated requests, tokens and paid-lane dollars (see Plan) |
+| `estimate.py` | Renders `run.py --plan`: the recorded inputs (image, harness pins, compiled lines, model sources), cells per lane and, from an earlier `run.json`, each lane's estimated requests, tokens and paid-lane dollars (see Plan) |
 | `lane_use.py` | Per lane: cells planned, cells exited with usage, cells that ran without usage, requests and tokens summed, billed tokens, per-cell averages (see Use per lane) |
 | `evidence.py` | Reads a cell's `.cell-evidence/` into a typed result or INCOMPLETE |
 | `run.py` | Runs the matrix, one capture container per cell, under bounds |
@@ -24,6 +24,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `launch_key.py` | Reads one cell's key at launch from the descriptor `matrix.open_key_file` checked |
 | `scratch_size.py` | Measures a cell's scratch tree without trusting it: walked by descriptor, never through a link, each inode once, by allocated blocks |
 | `report.py` | Turns a run into a dated `report.md` + `findings.jsonl` (see Report) |
+| `harness_summary.py` | The five harness pins with labels, and per client routectl presents (Claude Code, Codex) the compiled version, the harness version and the gap (`same`, `differs`, `not compared`); the one definition the report header and the plan both render |
 | `sources_summary.py` | Per lane: model list state, as_of, source, window, primary, extras, listed count, and "models refreshed: N of M lanes"; the one definition the report's sources table and the plan both render |
 | `classify.py`, `legs.py`, `refusal.py`, `refusal_rules.tsv`, `mdtext.py` | The report's per-cell outcome, leg coverage, upstream refusal rules, and Markdown escaper |
 | `wire_watch.test.sh` | Self-test (`python3 -m unittest` over `tests/`), run in CI |
@@ -224,8 +225,15 @@ builds the run exactly as a run would (`--only`, preflight, the AWS
 profile and token-budget refusals, each exiting 2 as a run does) and
 hashes the binary (`ROUTECTL_BIN`, else `target/release/routectl`)
 without copying it: a hash other than `--binary-sha256` exits 5 and prints
-no plan. It then prints, on stdout, each lane's cells planned and cells to
-launch (those preflight did not already mark `NOT_RUN`), and exits 0. It
+no plan. It then prints, on stdout, what the run would record and the
+report would show, as plain text: the image, the harness pins with their
+as_of, one "routectl presents <client> X / harness Y (same|differs|not
+compared)" line each for Claude Code and Codex (`harness_summary.py`),
+"models refreshed: N of M lanes" and one `sources <lane>:` row per lane
+with its state (`NOT REFRESHED` on a lane that is not refreshed), as_of,
+source, window, primary, extras and listed count (`sources_summary.py`).
+After those, each lane's cells planned and cells to launch (those
+preflight did not already mark `NOT_RUN`), and it exits 0. It
 creates nothing: no report dir, no `run.lock`, no `run.json`, no
 `routectl.bin`, and no cell starts.
 

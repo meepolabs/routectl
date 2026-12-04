@@ -93,8 +93,11 @@ overshoots it by at most the one cell that crossed it (budget.py).
 Plan. --plan builds the run exactly as a run would (--only, preflight, the
 AWS and budget refusals, the same exit 2 for each), hashes the binary
 without copying it (a hash other than --binary-sha256 exits 5 and prints
-no plan), prints the cells planned and to launch per lane on stdout, and
-exits 0. It creates nothing (no report dir, run.lock, run.json or
+no plan), prints on stdout the image, the harness pins with their as_of,
+the compiled-vs-harness line per client, "models refreshed: N of M lanes"
+and one model-sources row per lane (NOT REFRESHED on a lane that is not
+refreshed), the same values the report shows, then the cells planned and
+to launch per lane, and exits 0. It creates nothing (no report dir, run.lock, run.json or
 routectl.bin) and starts no cell. With --estimate-from, each lane also
 shows the earlier run's per-cell average times the cells planned here,
 rounded half up, for requests and each token field (requests unknown
