@@ -268,8 +268,10 @@ class_is_accounted() {
 #   run happens to start with a vendor key prefix;
 #   the cloud vendor's own documented example access key id, quoted in
 #   its SDK's API docs;
-#   placeholder keys made of a prefix and `x` filler, in a skill reference;
+#   an SDK passing a secret-key parameter through by its own name;
 #   the example token in a JWT library's README;
+#   a plugin catalog entry naming a token variable after `bearer`, and
+#   one whose upstream repository name contains `-home-`;
 #   a CSS class name, and a doc's example worktree path.
 #
 # The narrowing is per FILE CONTENT and per CLASS, never per tree or per
@@ -287,17 +289,20 @@ class_is_accounted() {
 VENDORED_FINDINGS="$(cat <<'LIST'
 1b8fa2e4e50e4f5774dde59855f0d34d112ef9900caf97aea4b2e6ec4ca9e3f1 /opt/node/lib/node_modules/npm/node_modules/undici/lib/llhttp/llhttp_simd-wasm.js provider-key
 f6e22d23d57d86c1e613ce26ef1eb4e997e81663987a8127eef758ce5f20a655 /opt/node/lib/node_modules/npm/node_modules/undici/lib/llhttp/llhttp-wasm.js provider-key
-d6b5f96e31cdfcf6955ca63778db40cbf392b87934b6c0db399b5b71206ff609 /opt/pi/node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleCommand.d.ts provider-key
-93271217ff1125ad4250d78a14941f3cc59aa477eb10207bc72c709e82790bbe /opt/pi/node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleWithWebIdentityCommand.d.ts provider-key
-463db439b55a9c580d4c153492dcdd4e215fe4709ee71a876d4edff1074cdb8f /opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/chunk-OIM2DMFI.js provider-key
+3d7ab66995737862524d4d9d43da48e60a915fc673042f644dc24db5b0cd03fe /opt/pi/node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleCommand.d.ts provider-key
+fcd637ca89b240cc3a7271fcffdbf58c33c87489d92348135d8147649f3bc0b7 /opt/pi/node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleWithWebIdentityCommand.d.ts provider-key
+4120cb71e00fc51c29cadc41933984f8db9b524c87e21954d5d27c9d01f494b0 /opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/chunk-F5RK6SS3.js provider-key
+ece090d1e2e962e0de7428bf542b900b373876e5cf1d7eda43e5cd08a92bf9b7 /opt/pi/node_modules/undici/lib/milo/no-simd.js provider-key
+3bc5b7120aa8732d6a1fb2692714d549d4025aa27482ba3b47e7b80ff74f23cc /opt/pi/node_modules/undici/lib/milo/simd.js provider-key
 a3f30f3307ab3c191720cb636d570febb3610c420bc7077f2e225dacfcad3295 /opt/pi/node_modules/undici/lib/llhttp/llhttp_simd-wasm.js provider-key
+07e47b813ca1c6fa58b8566e2d5c2185621646314b6a536aa427579621729e20 /opt/hermes/src/plugin-catalog/home-3d-workshop.yaml home-prefix-encoded
 c316f2e7155b288de8dd709fd8975e9dbc3af6d59a255c74039ce401fd121a3a /opt/hermes/src/plugins/kanban/dashboard/dist/index.js home-prefix-encoded
 4fec2b7a06c80dedacce78a63b05dffaaa44afe20e4288693d0d13f06a1977a4 /opt/hermes/src/plugins/kanban/dashboard/dist/style.css home-prefix-encoded
-9cf9b448e9272335d90dc8552126b4d82022ae0cdc783a6d206a657c7254ae54 /opt/hermes/src/skills/autonomous-ai-agents/claude-code/SKILL.md scratch-worktree-path
-ded08718d2eb141262a31b323f8e66eeb40f35e074e1f0e70abb76860891ec92 /opt/hermes/src/skills/autonomous-ai-agents/hermes-agent/references/native-mcp.md bearer-token
-ded08718d2eb141262a31b323f8e66eeb40f35e074e1f0e70abb76860891ec92 /opt/hermes/src/skills/autonomous-ai-agents/hermes-agent/references/native-mcp.md provider-key
-24fa5feeb91b4bf63eaad0ebba08a8161e9c889d9fd056a37c928134097b9649 /opt/hermes/venv/lib/python3.14/site-packages/PIL/ImageFont.py provider-key
-0d1b1321a5a688caacd763e006fbbe11f60110e9fe27ff8d23a679863d01a63c /opt/hermes/venv/lib/python3.14/site-packages/pyjwt-2.13.0.dist-info/METADATA jwt
+52845aabed7031261cc3cf2b369d8ec4743d00ffca16892b7fd0df9ee18e88c8 /opt/hermes/src/plugin-catalog/voice-unleashed.yaml bearer-token
+5a5cc2dca7d600700c7c182c5b54a2e427c5d1ec37f70ca84a28d28c83cb44ac /opt/hermes/src/skills/autonomous-ai-agents/claude-code/SKILL.md scratch-worktree-path
+f7b969c6192bda4786742aada8abfd1b6de00619225f44dd3fd55568f1b6b007 /opt/hermes/venv/lib/python3.14/site-packages/openai/lib/bedrock.py aws-credential-assignment
+9182befa0e4047e8df244ca9e8534fdb52312bcf10219629c608c91efe8a6821 /opt/hermes/venv/lib/python3.14/site-packages/PIL/ImageFont.py provider-key
+1ea0c9f139b8c928276b3628af165955f6f764491448a6ad8f103cdcbb382da3 /opt/hermes/venv/lib/python3.14/site-packages/pyjwt-2.15.1.dist-info/METADATA jwt
 LIST
 )"
 
