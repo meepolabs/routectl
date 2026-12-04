@@ -18,6 +18,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `evidence.py` | Reads a cell's `.cell-evidence/` into a typed result or INCOMPLETE |
 | `run.py` | Runs the matrix, one capture container per cell, under bounds |
 | `cell_process.py` | Stops and reaps one cell's process group and removes its container |
+| `compiled_clients.py` | Reads the Claude Code and Codex CLI versions routectl presents, from the identity constants in a routectl source tree (`unknown` with a warning when a constant is not found; two declarations refuse) |
 | `launch_key.py` | Reads one cell's key at launch from the descriptor `matrix.open_key_file` checked |
 | `scratch_size.py` | Measures a cell's scratch tree without trusting it: walked by descriptor, never through a link, each inode once, by allocated blocks |
 | `report.py` | Turns a run into a dated `report.md` + `findings.jsonl` (see Report) |
