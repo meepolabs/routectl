@@ -234,7 +234,7 @@ fn block_lines<'a>(out: &'a Value, block: &str) -> &'a Vec<Value> {
 }
 
 /// Fourteen groups at 1440 x 900 are fourteen rows of one table, every one
-/// inside the first screen, under the eight columns in order.
+/// inside the first screen, under the seven columns in order.
 ///
 /// Mutation check: give `#traffic-groups tbody tr` a 4rem height -> red
 /// (rows fall below the fold).
@@ -268,7 +268,6 @@ fn page_browser_traffic_fourteen_groups_fit_one_screen() {
             "TTFT p50",
             "latency p50",
             "cost",
-            "At API prices",
             "cache hit"
         ]),
         "{out:#}"
@@ -821,11 +820,11 @@ fn page_browser_traffic_a_share_that_rounds_to_nothing_reads_under_one_percent()
 
 /// An opened row groups its missing prices per model in a block of their
 /// own: one line per model in the server's order, naming each missing
-/// dimension, and each configuration key on screen is the server's
-/// `config_key` text exactly, in the server's order.
+/// dimension, and the pricing table shown is the one the server's
+/// `config_key` text names, once per table.
 ///
-/// Mutation check: draw `'models.' + p.model` in place of `p.config_key` ->
-/// red.
+/// Mutation check: draw `'models.' + p.model` in place of the table read
+/// off `p.config_key` -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_missing_prices_group_per_model_with_the_server_keys() {
@@ -863,13 +862,21 @@ fn page_browser_traffic_missing_prices_group_per_model_with_the_server_keys() {
             let dim = p["dimension"].as_str().expect("a dimension");
             assert!(text.contains(dim), "`{dim}` missing from {line:#}");
         }
-        let served_keys: Vec<&Value> = own
+        let mut served_tables: Vec<String> = Vec::new();
+        for key in own.iter().filter_map(|p| p["config_key"].as_str()) {
+            let model = key.split_once(".pricing.").map_or(key, |(table, _)| table);
+            let table = format!("[{model}.pricing]");
+            if !served_tables.contains(&table) {
+                served_tables.push(table);
+            }
+        }
+        let shown_keys: Vec<&str> = line["keys"]
+            .as_array()
+            .expect("keys")
             .iter()
-            .map(|p| &p["config_key"])
-            .filter(|k| k.is_string())
+            .filter_map(Value::as_str)
             .collect();
-        let shown_keys: Vec<&Value> = line["keys"].as_array().expect("keys").iter().collect();
-        assert_eq!(shown_keys, served_keys, "{line:#}");
+        assert_eq!(shown_keys, served_tables, "{line:#}");
     }
 }
 
@@ -1027,253 +1034,174 @@ fn row<'a>(out: &'a Value, label: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("a `{label}` row in {out:#}"))
 }
 
-/// A cost the server could not total is never drawn as a dollar zero: a
-/// partial group with no priced row (`cost_usd` null) reads the word
-/// `partial`, with no `$`; a partial group with a priced subtotal carries a
-/// visible `partial` mark beside its figure; a priced group carries no mark;
-/// a subscription group reads its word.
+use super::browser_tiles::{API_PRICE_NOTE, assert_cost_figure, cost_rows};
+
+/// `observe` with the API-price note handed to the driver, so it can count
+/// the times the card says it.
+fn observe_costs(hash: &'static str, answer: Value, open: &[&str]) -> Value {
+    let keys: Vec<String> = open.iter().map(|l| id_key(l)).collect();
+    browser::run_scenario(&traffic_scenario(
+        "traffic-observe",
+        hash,
+        &[
+            ("routectlTrafficAnswers", json!({ "model": answer })),
+            ("routectlTrafficOpen", json!(keys)),
+            ("routectlApiPriceNote", json!(API_PRICE_NOTE)),
+        ],
+    ))
+    .result
+}
+
+/// Each Traffic row draws its cost as one estimated figure in one cost
+/// column, by the same table of rows the Now tile is checked against: the
+/// priced cost plus the API-price value, starred when any of it is
+/// API-price value, a faint dash when nothing was priced or valued, and the
+/// gap on hover, never a word in place of the figure. The card says what the
+/// star means exactly once.
 ///
-/// Mutation checks: costFigure handing `m.cost_usd` to money() whenever the
-/// status is priced or partial -> red (`$-`); that and money(null)
-/// returning '0.00' -> red (`$0.00`); the mark appended by
-/// trafficCostFigure removed -> red; costMark's hidden space moved back
-/// inside the titled mark -> red (`$0.250partial` in the accessible name).
+/// Mutation checks: the cost column handed the old priced-only figure -> red
+/// (subscription only reads `-`); the star note drawn per starred row -> red
+/// (five notes); leftOutText dropped -> red (the unknown-lifetime title).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_traffic_an_unknown_cost_never_reads_as_zero() {
-    let answer = dense_with(&[
-        (
-            "model-01",
-            json!({"cost_status": "partial", "cost_usd": null}),
-        ),
-        (
-            "model-02",
-            json!({"cost_status": "partial", "cost_usd": 0.25}),
-        ),
-        (
-            "model-03",
-            json!({"cost_status": "priced", "cost_usd": 1.5}),
-        ),
-        (
-            "model-04",
-            json!({"cost_status": "subscription", "cost_usd": null}),
-        ),
-    ]);
+fn page_browser_traffic_cost_is_one_estimated_figure_per_row() {
+    let rows = cost_rows();
+    let labels: Vec<String> = (1..=rows.len()).map(|n| format!("model-{n:02}")).collect();
+    let set: Vec<(&str, Value)> = labels
+        .iter()
+        .zip(&rows)
+        .map(|(label, row)| (label.as_str(), row.metrics.clone()))
+        .collect();
 
-    let out = observe("traffic", answer, &[]);
+    let out = observe_costs("traffic", dense_with(&set), &[]);
 
-    let unpriced = row(&out, "model-01");
-    assert_eq!(unpriced["cost"], "partial", "{unpriced:#}");
-    assert_eq!(unpriced["cost_mark"], Value::Null, "{unpriced:#}");
-    let subtotal = row(&out, "model-02");
-    assert_eq!(subtotal["cost"], "$0.250partial", "{subtotal:#}");
-    assert_eq!(subtotal["cost_mark"], "partial", "{subtotal:#}");
-    assert_eq!(
-        subtotal["cost_name"], "$0.250 partial (priced subtotal only)",
-        "the accessible name keeps the word apart from the figure: {subtotal:#}"
-    );
-    assert_eq!(
-        subtotal["cost_mark_spoken"],
-        json!({"text": "partial (priced subtotal only)", "hidden_part_hidden": true}),
-        "the mark's reason reaches a keyboard and a screen reader: {subtotal:#}"
-    );
-    let priced = row(&out, "model-03");
-    assert_eq!(priced["cost"], "$1.50", "positive control: {priced:#}");
-    assert_eq!(priced["cost_mark"], Value::Null, "{priced:#}");
-    assert_eq!(
-        priced["cost_approx"],
-        Value::Null,
-        "a real cost has no tilde: {priced:#}"
-    );
-    assert_eq!(row(&out, "model-04")["cost"], "subscription", "{out:#}");
+    for (label, cost_row) in labels.iter().zip(&rows) {
+        assert_cost_figure(&row(&out, label)["cost"], cost_row, label);
+    }
+    assert_eq!(out["star_notes"], 1, "{out:#}");
     for r in out["rows"].as_array().expect("rows") {
-        assert_ne!(r["cost"], "$0.00", "{r:#}");
+        let cell = r["cost_cell"].as_str().expect("a cost cell");
+        for word in ["partial", "subscription", "unpriced"] {
+            assert!(!cell.contains(word), "`{word}` in {r:#}");
+        }
     }
 }
 
-const UNKNOWN_LIFETIME: &str = "cache write (unknown lifetime)";
-
-/// The "At API prices" cell never reads as the value of all of a group's
-/// subscription traffic when it is not: an equivalent the server calls
-/// `partial` carries the `partial` mark, whose title says what it leaves
-/// out; a `complete` one carries no mark, even beside a listed missing price
-/// (that gap belongs to another kind of row); subscription traffic with no
-/// equivalent reads the faint word `unpriced`, as does a mix with no priced
-/// row (only subscription and unpriced rows remain); a group that may hold
-/// no subscription traffic keeps its `-`.
+/// With no API-price value on any row, the card does not explain a star it
+/// never draws. Positive control: the same table with one subscription row
+/// draws the note.
 ///
-/// Mutation checks: the mark appended by equivalentFigure removed -> red;
-/// equivalentCoverage ignoring `equivalent_status` (reading every present
-/// equivalent as full) -> red (model-01 unmarked); equivalentCoverage reading
-/// a listed missing price as partial -> red (model-07 marked); the
-/// `unpriced` branch dropped -> red (model-03 reads `-`); the partial clause
-/// of holdsSubscription dropped -> red (model-05 reads `-`); costMark's
-/// hidden space moved back inside the titled mark -> red (the accessible
-/// name reads `~$268.29partial`).
+/// Mutation check: trafficNotes always drawing the note -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_traffic_an_equivalent_that_leaves_rows_out_says_so() {
-    let gap = json!([{"model": "opus", "dimension": UNKNOWN_LIFETIME, "config_key": null}]);
-    let sub = |equivalent: Value, status: &str, missing: &Value| {
-        let dims: Vec<Value> = missing
-            .as_array()
-            .expect("a list")
-            .iter()
-            .map(|p| p["dimension"].clone())
-            .collect();
+fn page_browser_traffic_the_star_note_shows_only_beside_a_star() {
+    let rows = cost_rows();
+    let priced = &rows[0].metrics;
+    let all_priced: Vec<(String, Value)> = (1..=14)
+        .map(|n| (format!("model-{n:02}"), priced.clone()))
+        .collect();
+    let set: Vec<(&str, Value)> = all_priced
+        .iter()
+        .map(|(l, m)| (l.as_str(), m.clone()))
+        .collect();
+
+    let plain = observe_costs("traffic", dense_with(&set), &[]);
+    let mut starred_set = set.clone();
+    starred_set[0].1 = rows[1].metrics.clone();
+    let starred = observe_costs("traffic", dense_with(&starred_set), &[]);
+
+    assert_eq!(plain["star_notes"], 0, "{plain:#}");
+    assert_eq!(starred["star_notes"], 1, "positive control: {starred:#}");
+}
+
+/// Sorting by cost orders by the figure shown: a row whose priced cost is
+/// the smallest but whose API-price value makes its figure the largest sorts
+/// last ascending and first descending, and a row with no figure sorts last
+/// both ways.
+///
+/// Mutation check: the cost column's sort value back on `cost_usd` -> red
+/// (the starred row sorts first ascending).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_sorting_by_cost_orders_by_the_shown_figure() {
+    let fields = |cost: Option<f64>, equivalent: Option<f64>| {
         json!({
-            "cost_status": "subscription",
-            "cost_usd": null,
+            "cost_status": if equivalent.is_some() { "partial" } else { "priced" },
+            "cost_usd": cost,
             "equivalent_cost_usd": equivalent,
-            "equivalent_status": status,
-            "missing_prices": missing,
-            "missing_price_dimensions": dims,
+            "equivalent_status": if equivalent.is_some() { "complete" } else { "none" },
+            "missing_prices": [],
+            "missing_price_dimensions": [],
         })
     };
-    let mut beside_unpriced_row = sub(json!(12.5), "complete", &gap);
-    beside_unpriced_row["cost_status"] = json!("partial");
-    let answer = dense_with(&[
-        ("model-01", sub(json!(268.29), "partial", &gap)),
-        ("model-02", sub(json!(40.25), "complete", &json!([]))),
-        ("model-03", sub(Value::Null, "partial", &gap)),
-        (
-            "model-04",
-            json!({"cost_status": "priced", "cost_usd": 1.5, "equivalent_cost_usd": null}),
-        ),
-        (
-            "model-05",
-            json!({"cost_status": "partial", "cost_usd": null, "equivalent_cost_usd": null}),
-        ),
-        (
-            "model-06",
-            json!({"cost_status": "partial", "cost_usd": 0.25, "equivalent_cost_usd": null}),
-        ),
-        ("model-07", beside_unpriced_row),
-    ]);
+    let mut set: Vec<(String, Value)> = (1..=14)
+        .map(|n| (format!("model-{n:02}"), fields(Some(f64::from(n)), None)))
+        .collect();
+    set[0].1 = fields(Some(0.01), Some(500.0));
+    set[1].1 = fields(None, None);
+    let set: Vec<(&str, Value)> = set.iter().map(|(l, m)| (l.as_str(), m.clone())).collect();
+    let order = |hash: &'static str| -> Vec<String> {
+        observe_costs(hash, dense_with(&set), &[])["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| r["label"].as_str().expect("a label").to_owned())
+            .collect()
+    };
 
-    let out = observe("traffic", answer, &[]);
+    let asc = order("traffic?sort=traffic-groups.cost.asc");
+    let desc = order("traffic?sort=traffic-groups.cost.desc");
 
-    let partial = row(&out, "model-01");
-    assert_eq!(partial["equivalent"], "~$268.29partial", "{partial:#}");
-    assert_eq!(partial["equivalent_mark"], "partial", "{partial:#}");
+    assert_eq!(asc.first().map(String::as_str), Some("model-03"), "{asc:?}");
+    assert_eq!(&asc[asc.len() - 2..], ["model-01", "model-02"], "{asc:?}");
+    assert_eq!(&desc[..2], ["model-01", "model-14"], "{desc:?}");
     assert_eq!(
-        partial["equivalent_mark_title"], EQUIVALENT_PARTIAL_TITLE,
-        "{partial:#}"
+        desc.last().map(String::as_str),
+        Some("model-02"),
+        "{desc:?}"
     );
-    assert_eq!(
-        partial["equivalent_name"],
-        format!("~$268.29 partial ({EQUIVALENT_PARTIAL_TITLE})"),
-        "the accessible name keeps the word apart from the figure: {partial:#}"
-    );
-    assert_eq!(
-        partial["equivalent_mark_spoken"],
-        json!({
-            "text": format!("partial ({EQUIVALENT_PARTIAL_TITLE})"),
-            "hidden_part_hidden": true
-        }),
-        "the mark's reason reaches a keyboard and a screen reader: {partial:#}"
-    );
-    let full = row(&out, "model-02");
-    assert_eq!(full["equivalent"], "~$40.25", "positive control: {full:#}");
-    let approx = &full["equivalent_approx"];
-    assert_eq!(approx["text"], "~", "{full:#}");
-    assert_eq!(
-        approx["tilde"], approx["number"],
-        "the tilde is drawn like its number: {full:#}"
-    );
-    assert_eq!(full["equivalent_mark"], Value::Null, "{full:#}");
-    let complete_beside_gap = row(&out, "model-07");
-    assert_eq!(
-        complete_beside_gap["equivalent"], "~$12.50",
-        "{complete_beside_gap:#}"
-    );
-    assert_eq!(
-        complete_beside_gap["equivalent_mark"],
-        Value::Null,
-        "{complete_beside_gap:#}"
-    );
-    let unpriced = row(&out, "model-03");
-    assert_eq!(unpriced["equivalent"], "unpriced", "{unpriced:#}");
-    assert_eq!(unpriced["equivalent_faint"], true, "{unpriced:#}");
-    let priced = row(&out, "model-04");
-    assert_eq!(priced["equivalent"], "-", "{priced:#}");
-    assert_eq!(priced["equivalent_mark"], Value::Null, "{priced:#}");
-    let mixed_unpriced = row(&out, "model-05");
-    assert_eq!(
-        mixed_unpriced["equivalent"], "unpriced",
-        "{mixed_unpriced:#}"
-    );
-    let mixed_priced = row(&out, "model-06");
-    assert_eq!(mixed_priced["equivalent"], "-", "{mixed_priced:#}");
 }
 
-/// The title of the `partial` mark on an "At API prices" figure, on every
-/// view that draws one.
-const EQUIVALENT_PARTIAL_TITLE: &str = "priced subtotal only: leaves out usage that has no price";
-
-/// An opened row whose group wrote cache tokens of unknown lifetime says in
-/// one plain sentence that those tokens have no price and that the dollar
-/// figures leave them out, with the group's own count; a group with none
-/// draws no sentence. The count reads the way the cache-write pair beside it
-/// reads it, and one token reads in the singular.
+/// An address saved while the API-price column existed still opens Traffic
+/// sorted: `sort=traffic-groups.equivalent.<dir>` reads as the cost column
+/// in the same direction, and the address is rewritten to say so.
 ///
-/// Mutation checks: unpricedRemainderLine dropped from trafficRow -> red
-/// (model-01 has no sentence); its `unknown <= 0` guard removed -> red
-/// (model-02 draws one).
+/// Mutation check: RETIRED_SORT_COLUMNS emptied -> red (the address drops
+/// the sort).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_traffic_an_unknown_lifetime_remainder_is_explained_as_unpriced() {
-    let writes = |unknown: i64| {
-        json!({
-            "cache_write_present": 1,
-            "cache_write_tokens": 2_000_000,
-            "cache_write_unknown_tokens": unknown,
-        })
-    };
-    let answer = dense_with(&[
-        ("model-01", writes(1_234_567)),
-        ("model-02", writes(0)),
-        ("model-03", writes(1)),
-    ]);
+fn page_browser_traffic_a_saved_api_price_sort_falls_back_to_cost() {
+    let out = observe_costs(
+        "traffic?sort=traffic-groups.equivalent.desc",
+        dense_answer(),
+        &[],
+    );
 
-    let out = observe("traffic", answer, &["model-01", "model-02", "model-03"]);
-
-    let details = &out["details"];
-    let remainder = |label: &str| details[id_key(label)]["remainder"].clone();
     assert_eq!(
-        remainder("model-01"),
-        "1.2M cache-write tokens of unknown lifetime have no price; the cost and \
-         At API prices figures leave them out.",
+        out["hash"], "#traffic?sort=traffic-groups.cost.desc",
         "{out:#}"
     );
-    assert_eq!(remainder("model-02"), Value::Null, "{out:#}");
-    assert!(
-        details[id_key("model-02")]["pairs"]
-            .as_array()
-            .is_some_and(|p| !p.is_empty()),
-        "positive control: model-02's detail is open: {out:#}"
-    );
-    assert_eq!(
-        remainder("model-03"),
-        "1 cache-write token of unknown lifetime has no price; the cost and \
-         At API prices figures leave it out.",
-        "{out:#}"
-    );
+    let cost_title = out["titles"]
+        .as_array()
+        .expect("titles")
+        .iter()
+        .any(|t| t[0] == "cost");
+    assert!(cost_title, "{out:#}");
 }
 
-/// The remainder sentence is the one place an opened row explains writes of
-/// unknown lifetime: where it is drawn, the No price block leaves that
-/// dimension out (and drops the block when it was the only gap) while still
-/// listing any other one, and the cache-write pair keeps its share. With no
-/// sentence the dimension stays listed, with no "no configuration key" tail
-/// naming it again; another unkeyed dimension keeps its tail (control).
+/// Written cache tokens of unknown lifetime are named, with their count, on
+/// the cost figure's hover alone: the opened row draws no sentence about
+/// them, and its No price block leaves that dimension out while it still
+/// lists any other. A row with no such writes keeps the dimension listed
+/// (with no "no configuration key" tail naming it again); another unkeyed
+/// dimension keeps its tail (control).
 ///
 /// Mutation checks: trafficMissingPrices returning `m.missing_prices` ->
 /// red (model-01 draws a No price block); the dimension test dropped from
 /// the unkeyed filter in missingPriceLine -> red (model-04's tail).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_traffic_the_remainder_sentence_replaces_its_no_price_line() {
+fn page_browser_traffic_unknown_lifetime_writes_are_named_on_the_cost_hover() {
     let unknown = crate::commands::usage::UNKNOWN_LIFETIME_LABEL;
     let gap = |dims: &[(&str, Option<&str>)]| -> Value {
         dims.iter()
@@ -1282,6 +1210,10 @@ fn page_browser_traffic_the_remainder_sentence_replaces_its_no_price_line() {
     };
     let writes = |unknown_tokens: i64, missing: Value| {
         json!({
+            "cost_status": "subscription",
+            "cost_usd": null,
+            "equivalent_cost_usd": 3.5,
+            "equivalent_status": "partial",
             "cache_write_present": 1,
             "cache_write_tokens": 16_017,
             "cache_write_unknown_tokens": unknown_tokens,
@@ -1289,14 +1221,14 @@ fn page_browser_traffic_the_remainder_sentence_replaces_its_no_price_line() {
         })
     };
     let answer = dense_with(&[
-        ("model-01", writes(8_572, gap(&[(unknown, None)]))),
+        ("model-01", writes(1_234_567, gap(&[(unknown, None)]))),
         (
             "model-02",
             writes(
-                8_572,
+                1,
                 gap(&[
                     (unknown, None),
-                    ("output", Some("models.opus.pricing.output")),
+                    ("output", Some("models.opus.pricing.output_per_mtok")),
                 ]),
             ),
         ),
@@ -1304,12 +1236,23 @@ fn page_browser_traffic_the_remainder_sentence_replaces_its_no_price_line() {
         ("model-04", writes(0, gap(&[(unknown, None)]))),
     ]);
 
-    let out = observe(
+    let out = observe_costs(
         "traffic",
         answer,
         &["model-01", "model-02", "model-03", "model-04"],
     );
 
+    let title = |label: &str| row(&out, label)["cost"]["title"].clone();
+    assert_eq!(
+        title("model-01"),
+        "leaves out 1.2M cache-write tokens of unknown lifetime (no price)",
+        "{out:#}"
+    );
+    assert_eq!(
+        title("model-02"),
+        "leaves out 1 cache-write token of unknown lifetime and opus requests (no price)",
+        "{out:#}"
+    );
     let detail = |label: &str| out["details"][id_key(label)].clone();
     let price_texts = |label: &str| -> Vec<String> {
         detail(label)["prices"]["lines"]
@@ -1324,36 +1267,70 @@ fn page_browser_traffic_the_remainder_sentence_replaces_its_no_price_line() {
     };
     for label in ["model-01", "model-02"] {
         let d = detail(label);
-        assert_eq!(d["remainders"], 1, "{label}: {d:#}");
-        let write = d["pairs"]
-            .as_array()
-            .expect("pairs")
-            .iter()
-            .find(|p| p["term"] == "cache write")
-            .expect("a cache write pair");
+        let text = d.to_string();
         assert!(
-            write["text"]
-                .as_str()
-                .is_some_and(|t| t.ends_with("of unknown lifetime (54%)")),
+            !text.contains("have no price") && !text.contains("has no price"),
             "{label}: {d:#}"
         );
     }
     assert_eq!(detail("model-01")["prices"], Value::Null, "{out:#}");
     assert_eq!(
         price_texts("model-02"),
-        ["opus: output - set models.opus.pricing.output"],
+        ["opus: output - set in [models.opus.pricing]"],
         "{out:#}"
     );
-    assert_eq!(detail("model-03")["remainders"], 0, "{out:#}");
     assert_eq!(
         price_texts("model-03"),
         ["opus: input - no configuration key prices input"],
         "control: another unkeyed dimension keeps its tail: {out:#}"
     );
-    assert_eq!(detail("model-04")["remainders"], 0, "{out:#}");
     assert_eq!(
         price_texts("model-04"),
         [format!("opus: {unknown}")],
+        "{out:#}"
+    );
+    assert_eq!(
+        title("model-04"),
+        "leaves out opus requests (no price)",
+        "{out:#}"
+    );
+}
+
+/// A No price line names a model's missing dimensions in the order a price
+/// table lists them, then the one pricing table the server's keys sit in.
+///
+/// Mutation checks: dimensionRank returning 0 -> red (the server's order,
+/// cache read first); pricingTables returning each key whole -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_no_price_line_names_its_pricing_table_once() {
+    let key = |field: &str| json!(format!("models.pt-codex-sol.pricing.{field}"));
+    let missing = json!([
+        {"model": "pt-codex-sol", "dimension": "cache read", "config_key": key("cache_read_per_mtok")},
+        {"model": "pt-codex-sol", "dimension": "input", "config_key": key("input_per_mtok")},
+        {"model": "pt-codex-sol", "dimension": "output", "config_key": key("output_per_mtok")},
+    ]);
+    let answer = dense_with(&[("model-01", json!({"missing_prices": missing}))]);
+
+    let out = observe_costs("traffic", answer, &["model-01"]);
+
+    let lines = out["details"][id_key("model-01")]["prices"]["lines"]
+        .as_array()
+        .expect("a No price block")
+        .clone();
+    assert_eq!(
+        out["details"][id_key("model-01")]["prices"]["head"],
+        "No price"
+    );
+    assert_eq!(lines.len(), 1, "{out:#}");
+    assert_eq!(
+        lines[0]["text"],
+        "pt-codex-sol: input, output, cache read - set in [models.pt-codex-sol.pricing]",
+        "{out:#}"
+    );
+    assert_eq!(
+        lines[0]["keys"],
+        json!(["[models.pt-codex-sol.pricing]"]),
         "{out:#}"
     );
 }
@@ -1404,12 +1381,11 @@ fn page_browser_traffic_error_rate_colors_only_past_its_thresholds() {
     }
 }
 
-/// The table says what its "At API prices" column is, in the Now tile's own
-/// line, and which requests each timing is read over, on the card and in
-/// the column titles; an opened row's tail percentiles keep short keys,
+/// The table says which requests each timing is read over, on the card and
+/// in the column titles; an opened row's tail percentiles keep short keys,
 /// leaving the population to the card's note.
 ///
-/// Mutation checks: the API-price line dropped from trafficNotes -> red; the
+/// Mutation checks: the timing line dropped from trafficNotes -> red; the
 /// TTFT column title dropped -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -1417,12 +1393,6 @@ fn page_browser_traffic_columns_say_what_they_measure() {
     let out = observe("traffic", dense_answer(), &["model-01"]);
 
     let notes = out["notes"].as_array().expect("notes");
-    assert!(
-        notes.contains(&json!(
-            "At API prices: what this traffic would cost on pay-as-you-go API pricing"
-        )),
-        "{out:#}"
-    );
     assert!(
         notes.contains(&json!(
             "Latency over every request, failures included; time to first token over streamed \
@@ -1439,10 +1409,6 @@ fn page_browser_traffic_columns_say_what_they_measure() {
             .unwrap_or_else(|| panic!("a `{label}` column in {out:#}"))[1]
             .clone()
     };
-    assert_eq!(
-        title("At API prices"),
-        "what this traffic would cost on pay-as-you-go API pricing"
-    );
     assert_eq!(
         title("TTFT p50"),
         "median time to first token over streamed successes"
@@ -1563,7 +1529,7 @@ const PANEL_SETUPS: [PanelSetup; 3] = [
 ];
 
 /// Three groups whose opened rows differ in what they hold: `model-01` has
-/// errors, an unknown-lifetime cache write and so the remainder sentence;
+/// errors and an unknown-lifetime cache write;
 /// `model-02` has no errors and a plain write; `model-03` reported no
 /// write and observed no timing at all.
 fn mixed_panels_answer() -> Value {

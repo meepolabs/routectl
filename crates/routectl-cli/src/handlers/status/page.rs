@@ -54,6 +54,7 @@ const SCRIPT_PARTS: &[&str] = &[
     include_str!("dash_40_render.js"),
     include_str!("dash_50_dom.js"),
     include_str!("dash_55_attention.js"),
+    include_str!("dash_56_cost.js"),
     include_str!("dash_60_tab_overview.js"),
     include_str!("dash_61_view_traffic.js"),
     include_str!("dash_62_view_accounts.js"),
@@ -812,9 +813,8 @@ mod tests {
         assert_eq!(&script[start..end], routectl_usage::UNATTRIBUTED);
     }
 
-    /// The dimension the Traffic view folds into its remainder sentence is
-    /// the label the server puts in `missing_prices` for writes of unknown
-    /// lifetime.
+    /// The dimension the cost figure counts in tokens on hover is the label
+    /// the server puts in `missing_prices` for writes of unknown lifetime.
     ///
     /// Mutation check: spell UNKNOWN_LIFETIME_DIMENSION `'cache write'` ->
     /// red.

@@ -155,16 +155,6 @@
     return found ? found.textContent : null;
   }
 
-  function titleOr(node, selector) {
-    var found = node.querySelector(selector);
-    return found ? found.title : null;
-  }
-
-  // The totals and groups of the last series answer handed to the page, as
-  // rewritten.
-  var lastTotals = {};
-  var lastGroups = [];
-
   // `round.totals` is merged into the totals; `round.groups[i]` into the
   // i-th group's metrics (cycling, so every group gets one).
   function rewriteCosts(rounds) {
@@ -179,8 +169,6 @@
       panel.data.groups.forEach(function (g, i) {
         merge(g.metrics, round.groups[i % round.groups.length]);
       });
-      lastTotals = panel.data.totals;
-      lastGroups = panel.data.groups;
       return JSON.stringify(panel);
     });
   }
@@ -197,51 +185,38 @@
     return null;
   }
 
-  // The cost tile's reading, and every drawn provider card's cost with the
-  // cost status the round gave it: its group's, or the totals' for the
-  // all-providers card. A card whose name matches no group reports
-  // `unmatched`, so a test cannot mistake it for an unqualified one.
-  function costObservation() {
-    var tile = costTile();
-    if (!tile) { throw new Error('no ' + COST_TILE + ' tile'); }
-    var statusOf = {};
-    lastGroups.forEach(function (g) { statusOf[g.label] = g.metrics.cost_status; });
-    var cards = Array.prototype.map.call(
-      document.querySelectorAll('#body-now .provcard-scope[aria-pressed]'),
-      function (btn) {
-        var name = textOr(btn, '.provcard-name');
-        return {
-          id: btn.id,
-          status: btn.id === 'overview-provider-all'
-            ? lastTotals.cost_status
-            : (statusOf[name] || 'unmatched'),
-          cost: textOr(btn, '.provcard-cost'),
-          qual: textOr(btn, '.provcard-qual')
-        };
-      });
+  // What one estimated-cost figure shows and says: its visible text, whether
+  // it carries the API-price star and is faint, its hover title and the name
+  // a screen reader is handed.
+  function costFigureSeen(fig) {
+    if (!fig) { return null; }
     return {
-      value: textOr(tile, '.kpi-value'),
-      alt_label: textOr(tile, '.kpi-alt-label'),
-      alt_value: d.shownText(tile.querySelector('.kpi-alt-value')),
-      alt_approx: d.approxType(tile.querySelector('.kpi-alt-value')),
-      alt_note: textOr(tile, '.kpi-alt-note'),
-      alt_mark: d.shownText(tile.querySelector('.kpi-alt-value .cost-mark')),
-      alt_mark_spoken: d.spokenMark(tile.querySelector('.kpi-alt-value .cost-mark')),
-      alt_value_name: d.accessibleName(tile.querySelector('.kpi-alt-value')),
-      alt_mark_title: titleOr(tile, '.kpi-alt-value .cost-mark'),
-      alt_faint: !!tile.querySelector('.kpi-alt-value.mag-zero'),
-      requests: lastTotals.requests,
-      sub: textOr(tile, '.kpi-sub'),
-      caption: textOr(tile, '.kpi-caption'),
-      caption_before_spark: captionPrecedesSpark(tile),
-      cards: cards
+      shown: d.shownText(fig),
+      star: !!fig.querySelector('.cost-star'),
+      faint: fig.classList.contains('mag-zero'),
+      title: fig.title || null,
+      name: d.accessibleName(fig)
     };
   }
 
-  function captionPrecedesSpark(tile) {
-    var caption = tile.querySelector('.kpi-caption');
-    var spark = tile.querySelector('svg.spark');
-    return !!(caption && spark && caption.nextElementSibling === spark);
+  // The cost tile's figure and note, every drawn provider card's figure, and
+  // how many times Now says what the star means.
+  function costObservation() {
+    var tile = costTile();
+    if (!tile) { throw new Error('no ' + COST_TILE + ' tile'); }
+    var body = document.getElementById('body-now');
+    return {
+      tile: costFigureSeen(tile.querySelector('.kpi-value .cost-fig')),
+      sub: textOr(tile, '.kpi-sub'),
+      cards: Array.prototype.map.call(
+        body.querySelectorAll('.provcard-scope[aria-pressed]'),
+        function (btn) {
+          return { id: btn.id, cost: costFigureSeen(btn.querySelector('.provcard-cost .cost-fig')) };
+        }),
+      star_notes: Array.prototype.filter.call(body.querySelectorAll('*'), function (n) {
+        return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;
+      }).length
+    };
   }
 
   function costAcrossRounds(rounds) {
@@ -257,76 +232,17 @@
     });
   }
 
-  // Each equivalent covers every subscription row: no price is missing.
-  d.scenario('tiles-cost-equivalent', function () {
-    var group = { cost_status: 'priced', cost_usd: 1.25, equivalent_cost_usd: null };
-    return costAcrossRounds([
-      { totals: { cost_status: 'priced', cost_usd: 12.5, equivalent_cost_usd: 40.25,
-        equivalent_status: 'complete', missing_prices: [], missing_price_dimensions: [] },
-        groups: [group] },
-      { totals: { cost_status: 'subscription', cost_usd: null, equivalent_cost_usd: 40.25,
-        equivalent_status: 'complete', missing_prices: [], missing_price_dimensions: [] },
-        groups: [group] },
-      { totals: { cost_status: 'priced', cost_usd: 12.5, equivalent_cost_usd: null },
-        groups: [group] }
-    ]);
+  // The rounds of `window.routectlCostRounds` ([{totals, groups}]) as given.
+  d.scenario('tiles-cost-rounds', function () {
+    return costAcrossRounds(window.routectlCostRounds);
   });
 
-  d.scenario('tiles-cost-partial', function () {
-    return costAcrossRounds([
-      {
-        totals: { cost_status: 'partial', cost_usd: 30.85, equivalent_cost_usd: null },
-        groups: [
-          { cost_status: 'partial', cost_usd: 27.39 },
-          { cost_status: 'priced', cost_usd: 3.46 }
-        ]
-      },
-      {
-        totals: { cost_status: 'priced', cost_usd: 30.85, equivalent_cost_usd: null },
-        groups: [{ cost_status: 'priced', cost_usd: 10.0 }]
-      }
-    ]);
-  });
-
-  // The window's API-price equivalent: a subtotal the server calls partial,
-  // one it calls complete, subscription traffic with no row priced at all,
-  // and a complete equivalent in a window whose listed gap belongs to an
-  // unpriced API-key row.
-  d.scenario('tiles-equivalent-coverage', function () {
-    var group = { cost_status: 'priced', cost_usd: 1.25, equivalent_cost_usd: null };
-    var gap = [{ model: 'opus', dimension: 'cache write (unknown lifetime)', config_key: null }];
-    return costAcrossRounds([
-      { totals: { cost_status: 'subscription', cost_usd: null, equivalent_cost_usd: 617.54,
-        equivalent_status: 'partial',
-        missing_prices: gap, missing_price_dimensions: [gap[0].dimension] },
-        groups: [group] },
-      { totals: { cost_status: 'subscription', cost_usd: null, equivalent_cost_usd: 40.25,
-        equivalent_status: 'complete',
-        missing_prices: [], missing_price_dimensions: [] },
-        groups: [group] },
-      { totals: { cost_status: 'subscription', cost_usd: null, equivalent_cost_usd: null,
-        equivalent_status: 'partial',
-        missing_prices: gap, missing_price_dimensions: [gap[0].dimension] },
-        groups: [group] },
-      { totals: { cost_status: 'partial', cost_usd: null, equivalent_cost_usd: 40.25,
-        equivalent_status: 'complete',
-        missing_prices: gap, missing_price_dimensions: [gap[0].dimension] },
-        groups: [group] }
-    ]);
-  });
-
-  // A partial window and partial provider whose mix holds no priced row: the
-  // server sends no dollar figure for either.
-  d.scenario('tiles-cost-partial-unpriced', function () {
-    return costAcrossRounds([
-      {
-        totals: { cost_status: 'partial', cost_usd: null, equivalent_cost_usd: null },
-        groups: [
-          { cost_status: 'partial', cost_usd: null },
-          { cost_status: 'priced', cost_usd: 3.46 }
-        ]
-      }
-    ]);
+  // One round per row of `window.routectlCostRows` ([{name, metrics}]): the
+  // row's cost fields on the totals and on every provider group alike.
+  d.scenario('tiles-cost-figure', function () {
+    return costAcrossRounds(window.routectlCostRows.map(function (row) {
+      return { totals: row.metrics, groups: [row.metrics] };
+    }));
   });
 
   // The series answer reports no request in the window, and the ledger's

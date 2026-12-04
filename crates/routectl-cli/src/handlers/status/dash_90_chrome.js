@@ -131,8 +131,14 @@
   var SORT_TABLES = {
     'config-models': ['model', 'provider', 'upstream'],
     'traffic-groups': [
-      'group', 'requests', 'errors', 'ttft', 'latency', 'cost', 'equivalent', 'cache'
+      'group', 'requests', 'errors', 'ttft', 'latency', 'cost', 'cache'
     ]
+  };
+  // A column an older address may still name, by `<table>.<column>`, and the
+  // column that took its place: Traffic's API-price column became part of
+  // its cost.
+  var RETIRED_SORT_COLUMNS = {
+    'traffic-groups.equivalent': 'cost'
   };
   var selectedSort = null;         // `<table>.<column>.<dir>`, null = unsorted
   // The address of the scoped Traffic link just activated, until the
@@ -330,7 +336,17 @@
   }
 
   function sortParam(token) {
-    return isSortKey(token) ? token : null;
+    var key = token === null ? null : replacedSortKey(token);
+    return isSortKey(key) ? key : null;
+  }
+
+  // `<table>.<column>.<dir>` with a retired column read as its successor.
+  function replacedSortKey(token) {
+    var parts = token.split('.');
+    if (parts.length !== 3) { return token; }
+    var retired = parts[0] + '.' + parts[1];
+    if (!Object.prototype.hasOwnProperty.call(RETIRED_SORT_COLUMNS, retired)) { return token; }
+    return parts[0] + '.' + RETIRED_SORT_COLUMNS[retired] + '.' + parts[2];
   }
 
   function formatViewHash(state) {

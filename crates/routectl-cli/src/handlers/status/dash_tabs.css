@@ -27,11 +27,6 @@
   font-size: var(--fs-xs);
   color: var(--faint);
 }
-.traffic-remainder {
-  margin: 0;
-  font-size: var(--fs-sm);
-  color: var(--muted);
-}
 .traffic-lines {
   display: flex;
   flex-direction: column;
@@ -743,22 +738,14 @@ td > .hchips { max-width: 24rem; }
   min-width: 0;
 }
 .acct-traffic-req,
-.acct-traffic-cost,
-.acct-traffic-alt {
+.acct-traffic-cost {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--fg);
   white-space: nowrap;
 }
-.acct-traffic-alt { color: var(--muted); }
 .acct-traffic--stale .acct-traffic-req,
 .acct-traffic--stale .acct-traffic-cost { color: var(--muted); }
-.acct-traffic-qual {
-  margin-left: var(--sp-1);
-  font-family: var(--font-ui);
-  font-size: var(--fs-xs);
-  color: var(--faint);
-}
 .acct-traffic-note { color: var(--faint); }
 .acct-drivers {
   display: grid;

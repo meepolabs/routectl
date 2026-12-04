@@ -204,20 +204,25 @@ banner, no retry signal -- silently mislabeled data.
   and the second's `0`; scoped to a provider with no
   reported write, the Now WRITE tile reads `-` and its note says no cache
   write was reported.
-- An "At API prices" figure never reads as covering traffic it leaves out.
-  In a ledger copy, give one subscription model some rows with a cache write
-  of unknown lifetime and some fully priced rows, and give another
-  subscription model only rows with a reasoning count and no persisted
-  provider kind. On Traffic by model, the first reads `~$<n> partial` (the
-  `~` as large and bright as the number), a screen reader saying the word
-  apart from the figure, the mark's tooltip saying `priced subtotal only:
-  leaves out usage that has no price`; the second reads a faint `unpriced`,
-  never `-`; a priced API-key model keeps `-`. The Now EST. COST tile's `At
-  API prices` and each Accounts `traffic` line read the same way. Opening
-  the first model's row shows one sentence saying how many cache-write
-  tokens of unknown lifetime have no price and that the cost and At API
-  prices figures leave them out; a model with no such writes shows no
-  sentence.
+- Every cost is one estimated dollar figure, never a word. In a ledger
+  copy, give one subscription model some rows with a cache write of unknown
+  lifetime and some fully priced rows, give another subscription model only
+  rows with a reasoning count and no persisted provider kind, and keep a
+  priced API-key model. On Traffic by model there is one Cost column: the
+  first reads `$<n>*`, its hover saying `leaves out <count> cache-write
+  tokens of unknown lifetime (no price)`; the second reads a faint `-`,
+  its hover naming its requests as having no price; the API-key model reads
+  `$<n>` with no star. A screen reader reads a starred figure as `$<n> at
+  API prices` followed by the hover text. `* at API prices` appears once,
+  under the table, and not at all when no figure is starred. Opening the
+  first model's row shows no sentence about unknown-lifetime tokens. The
+  Now EST. COST tile, each provider card and each Accounts `traffic` line
+  read the same way, with `* at API prices` once per view (on Now, under
+  the tile; on Accounts, under the pools). Sort Traffic by cost: a row
+  whose total is larger sorts after one whose priced cost alone is larger.
+  Open `#traffic?sort=traffic-groups.equivalent.desc`: the address becomes
+  `sort=traffic-groups.cost.desc` and the table is sorted by cost. Check
+  the star and the faint dash at 4.5:1 in both themes.
 - Check the next item at 720, 1024 and 1440 px wide and at 1440 px with
   200% text, in both the dark and the light theme, and once more with the
   OS reduced-motion preference on (no value animates, nothing is lost).
@@ -404,8 +409,8 @@ banner, no retry signal -- silently mislabeled data.
   cloud entry no pool ranks shows no placement line at all, never `rank 0`.
 - Send a few requests through one pool seat. On Accounts the heading above
   the pools reads `Traffic today - requests and cost per account`, and that
-  seat's `traffic` line shows its request count and `~$<n> At API prices`
-  (never a bare dollar figure for subscription traffic). A configured seat
+  seat's `traffic` line shows its request count and `$<n>*`, with
+  `* at API prices` once under the pools. A configured seat
   that carried nothing reads `no traffic today`, never `0 req`. Send a
   request through an API-key entry: its row shows its own request count and
   cost; an API-key or cloud entry that carried nothing reads `no traffic

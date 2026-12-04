@@ -4599,8 +4599,10 @@ four states:
   or a priced row that used a dimension with no rate. Never shown as `$0`.
 - `$X.XX partial` -- the priced subtotal only: the group (or the `total`
   row) also holds requests that are unpriced, subscription, or priced
-  only in part, so the figure leaves their cost out. It reads the same
-  as the dashboard's `partial` mark ("priced subtotal only").
+  only in part, so the figure leaves their cost out. (The dashboard draws
+  one estimated figure instead: the priced cost plus the `~$` value
+  below, starred when any of it is at API prices, with what has no price
+  named on hover.)
 
 **Subscription-equivalent value.** Where the effective rates cover every
 dimension a subscription row actually used, the cell also reports what
@@ -4615,8 +4617,7 @@ reads, either cache-write bucket) has no price, the cell falls back to the
 plain `n/a (subscription)` / `+sub` string instead of showing a partial
 figure. The one exception is cache writes with no lifetime (below): they
 are never valued, and the rest of the row is, so the `~$` figure is then
-a subtotal and reads `~$X.XX partial` (the dashboard's "At API prices"
-figure carries the same mark). A known `$0` price counts as a price: that dimension adds nothing
+a subtotal and reads `~$X.XX partial`. A known `$0` price counts as a price: that dimension adds nothing
 and the figure stays complete. A model no source prices shows no
 equivalent, never `~$0.00`. A group
 whose subscription rows recorded no tokens at all resolves a measured
@@ -4630,9 +4631,10 @@ provider, upstream, alias and provider kind in the window. When those
 tokens are such a group's only gap, everything else it used is priced
 (input, output, cache reads and the writes whose lifetime was
 reported) and the group still names `cache write (unknown lifetime)`:
-the figure is a priced subtotal, not the group's whole cost. On the
-dashboard an API-key view holding such a group reads `partial`, and a
-subscription group's `~$` value covers the same priced part. When any
+the figure is a priced subtotal, not the group's whole cost; a
+subscription group's `~$` value covers the same priced part. The
+dashboard's cost figure leaves those tokens out and names their count on
+hover. When any
 other dimension it used has no price, or its lifetime split sums above
 its total, the group has no price or API-equivalent value at all. The
 tokens still count in `cache_wr` and the dashboard's cache-write

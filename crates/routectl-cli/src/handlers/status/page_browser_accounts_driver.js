@@ -362,18 +362,24 @@
     return { label: account, account: account, provider_entry: null, login_label: null, metrics: copy };
   }
 
+  // What one estimated-cost figure shows and says (see the tiles driver).
+  function costFigureSeen(fig) {
+    if (!fig) { return null; }
+    return {
+      shown: d.shownText(fig),
+      star: !!fig.querySelector('.cost-star'),
+      faint: fig.classList.contains('mag-zero'),
+      title: fig.title || null,
+      name: d.accessibleName(fig)
+    };
+  }
+
   function trafficSeen(id) {
     var line = byId(id);
     return {
       text: d.shownText(line),
       req: textIn(line, '.acct-traffic-req'),
-      cost: textIn(line, '.acct-traffic-cost'),
-      alt: d.shownText(line.querySelector('.acct-traffic-alt')),
-      alt_approx: d.approxType(line.querySelector('.acct-traffic-alt > span')),
-      alt_mark: d.shownText(line.querySelector('.acct-traffic-alt .cost-mark')),
-      alt_mark_spoken: d.spokenMark(line.querySelector('.acct-traffic-alt .cost-mark')),
-      alt_name: d.accessibleName(line.querySelector('.acct-traffic-alt')),
-      alt_faint: !!line.querySelector('.acct-traffic-alt .mag-zero'),
+      cost: costFigureSeen(line.querySelector('.acct-traffic-cost .cost-fig')),
       note: textIn(line, '.acct-traffic-note')
     };
   }
@@ -439,37 +445,35 @@
     });
   });
 
-  // The labeled seat's equivalent leaves out rows with an unpriced
-  // dimension; the API-key entry's group is subscription traffic none of
-  // which could be priced; the compat entry's equivalent covers every row.
-  d.scenario('accounts-traffic-equivalent', function () {
-    var gap = [{ model: 'opus', dimension: 'cache write (unknown lifetime)', config_key: null }];
+  // One answer per row of `window.routectlCostRows` ([{name, metrics}]): the
+  // row's cost fields on the labeled seat's group. Every row is read off
+  // the seat's traffic line once its answer lands, with the count of notes
+  // saying what the star means.
+  d.scenario('accounts-traffic-cost-rows', function () {
+    var rows = window.routectlCostRows;
+    var served = 0;
     rewriteSeatAnswers(function (data) {
-      setMetrics(data, 'anthropic#a', {
-        cost_status: 'subscription', cost_usd: null, equivalent_cost_usd: 1.234,
-        equivalent_status: 'partial',
-        missing_prices: gap, missing_price_dimensions: [gap[0].dimension]
-      });
-      setMetrics(data, '#anthropic', {
-        cost_status: 'subscription', cost_usd: null, equivalent_cost_usd: null,
-        equivalent_status: 'partial',
-        missing_prices: gap, missing_price_dimensions: [gap[0].dimension]
-      });
-      setMetrics(data, '#compat', {
-        cost_status: 'subscription', cost_usd: null, equivalent_cost_usd: 2,
-        equivalent_status: 'complete',
-        missing_prices: [], missing_price_dimensions: []
+      setMetrics(data, 'anthropic#a', rows[Math.min(served, rows.length - 1)].metrics);
+      served += 1;
+    });
+    var out = [];
+    var step = trafficSettled(SEAT_TRAFFIC);
+    rows.forEach(function (_, i) {
+      step = step.then(function () {
+        return d.waitUntil('the seat answer for row ' + i, function () { return served > i; });
+      }).then(function () {
+        return d.sleep(200);
+      }).then(function () {
+        var body = byId(BODY);
+        out.push({
+          seat: trafficSeen(SEAT_TRAFFIC),
+          star_notes: Array.prototype.filter.call(body.querySelectorAll('*'), function (n) {
+            return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;
+          }).length
+        });
       });
     });
-    return trafficSettled(SEAT_TRAFFIC).then(function () {
-      var answer = lastSeatAnswer();
-      return {
-        api_key_requests: requestsOf(answer, '#anthropic'),
-        seat: trafficSeen(SEAT_TRAFFIC),
-        api_key: trafficSeen(API_KEY_ROW + '-traffic'),
-        compat: trafficSeen(COMPAT_ROW + '-traffic')
-      };
-    });
+    return step.then(function () { return out; });
   });
 
   // The seat answer as the endpoint serves it, less the compat entry's

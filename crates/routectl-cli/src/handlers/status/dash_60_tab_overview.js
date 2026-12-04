@@ -16,24 +16,9 @@
   // grid off the first screen.
   var PROVIDER_CARD_CAP = 3;
 
-  // A partial cost is the sum of the priced rows only; the qualifier rides
-  // every figure that is one, so no partial dollar amount reads as the total.
-  var PARTIAL_COST_NOTE = 'priced subtotal only';
-
-  // What an "At API prices" figure is, said once wherever one is drawn.
-  var API_PRICE_NOTE = 'what this traffic would cost on pay-as-you-go API pricing';
-
   // The two timing columns are read over different requests, so a failing
   // group's latency can sit under its time to first token.
   var TTFT_POPULATION = 'over streamed successes';
-
-  // A partial group with no priced row at all mixes subscription and
-  // unpriced rows: there is no subtotal to show.
-  var PARTIAL_UNPRICED_TITLE = 'mixed cost kinds with no priced row: no dollar cost to show';
-
-  // Why an "At API prices" figure is a subtotal, and why there is none.
-  var EQUIVALENT_PARTIAL_TITLE = PARTIAL_COST_NOTE + ': leaves out usage that has no price';
-  var EQUIVALENT_UNPRICED_TITLE = 'no subscription request had every dimension priced';
 
   // Whether the overflow list under the provider row is open. View state only:
   // it survives the per-poll rebuild and reaches no fetch.
@@ -287,8 +272,9 @@
     }
     var row = providerRowWindow === selectedWindow ? providerRowView : null;
     var stack = tabStack();
-    stack.appendChild(providerRowSection(row || view));
-    stack.appendChild(kpiSection(view));
+    var providers = providerRowSection(row || view);
+    stack.appendChild(providers);
+    stack.appendChild(kpiSection(view, hasApiPriceStar(providers)));
     return stack;
   }
 
@@ -506,14 +492,8 @@
 
     var cost = document.createElement('span');
     cost.className = 'provcard-cost';
-    cost.appendChild(costFigure(m));
+    cost.appendChild(estimatedCostFigure(m));
     btn.appendChild(cost);
-    if (isPricedSubtotal(m)) {
-      var qual = document.createElement('span');
-      qual.className = 'provcard-qual';
-      qual.textContent = PARTIAL_COST_NOTE;
-      btn.appendChild(qual);
-    }
 
     var facts = document.createElement('span');
     facts.className = 'provcard-facts';
@@ -582,7 +562,7 @@
   // The provider scope is labeled HERE, directly above the grid, because these
   // are the figures the scope moves: a label further up the page would leave the
   // reader to remember which block it governs.
-  function kpiSection(view) {
+  function kpiSection(view, isStarredAbove) {
     var t = view.totals;
     var series = view.series;
     var gap = num0(series.bucket_ms) * SERIES_GAP_FACTOR;
@@ -604,7 +584,7 @@
       tokensTile(t, series, gap),
       cacheTrafficTile(t, series, gap),
       cacheHitTile(t, series, gap),
-      costTile(t, series, gap)
+      costTile(t, series, gap, isStarredAbove)
     ].forEach(function (tile) { grid.appendChild(tile); });
     wrap.appendChild(grid);
     return wrap;
@@ -751,141 +731,16 @@
     return note;
   }
 
-  // The spend figure, then the API-price equivalent of the subscription rows
-  // as a separate figure: the two are different quantities (money spent and
-  // notional replacement value) and are never added together.
-  function costTile(t, series, gap) {
-    var tile = kpiTile('Est. cost',
-      costFigure(t),
-      wrappedNote(costNote(t)),
-      sparkArea(bucketSamples(series, function (m) { return m.cost_usd; }), gap));
-    var spark = tile.lastChild;
-    var alt = apiPriceBlock(t);
-    if (alt) { tile.insertBefore(alt, tile.querySelector('.kpi-sub')); }
-    if (isPricedSubtotal(t)) { tile.insertBefore(costSparkCaption(), spark); }
-    return tile;
-  }
-
-  // Absent when the window holds no subscription traffic to approximate; the
-  // word `unpriced` when it does and none of it could be priced; a subtotal
-  // carries its mark.
-  function apiPriceBlock(t) {
-    var coverage = equivalentCoverage(t);
-    if (coverage === 'none') { return null; }
-    var block = document.createElement('div');
-    block.className = 'kpi-alt';
-    var head = document.createElement('div');
-    head.className = 'kpi-alt-head';
-    var label = document.createElement('span');
-    label.className = 'kpi-alt-label';
-    label.textContent = 'At API prices';
-    var value = coverage === 'unpriced'
-      ? unpricedEquivalentFigure()
-      : figure(money(t.equivalent_cost_usd), null, '~$');
-    if (coverage === 'partial') { value.appendChild(costMark(EQUIVALENT_PARTIAL_TITLE)); }
-    value.classList.add('kpi-alt-value');
-    head.appendChild(label);
-    head.appendChild(value);
-    var note = document.createElement('div');
-    note.className = 'kpi-alt-note';
-    note.textContent = API_PRICE_NOTE;
-    block.appendChild(head);
-    block.appendChild(note);
-    return block;
-  }
-
-  // Each bucket is priced over its own rows, so a row unpriced over the
-  // window can be priced in a bucket, and the buckets can then add up to more
-  // than a partial headline.
-  function costSparkCaption() {
-    var caption = document.createElement('div');
-    caption.className = 'kpi-caption';
-    caption.textContent = 'each bucket priced on its own; buckets need not sum to the subtotal';
-    return caption;
-  }
-
-  // The honest cost read: a dollar figure ONLY where rows were priced. An
-  // unpriced, managed-subscription or never-priced partial window has no
-  // dollar cost to show, so it says which it is rather than claiming a zero;
-  // a real zero renders faint, never as a failure.
-  function costFigure(m) {
-    var lab = labelFor('cost', m.cost_status);
-    var amount = pricedCost(m);
-    var span = amount === null ? faintFigure(lab.label) : figure(money(amount), null, '$');
-    var title = m.cost_status === 'partial' && amount === null ? PARTIAL_UNPRICED_TITLE : lab.title;
-    if (title) { span.title = title; }
-    return span;
-  }
-
-  // The dollar figure of a metric set: present only where rows were priced
-  // and the server sent a number, so an unpriced, subscription or
-  // never-priced partial set reads (and sorts) as absent.
-  function pricedCost(m) {
-    var priced = m.cost_status === 'priced' || m.cost_status === 'partial';
-    return priced && isFiniteNumber(m.cost_usd) ? m.cost_usd : null;
-  }
-
-  // A partial set whose figure is the subtotal of its priced rows.
-  function isPricedSubtotal(m) {
-    return m.cost_status === 'partial' && pricedCost(m) !== null;
-  }
-
-  // How much of a set's subscription traffic its API-price equivalent covers.
-  // Whether a present equivalent is a subtotal is the server's
-  // `equivalent_status`, never the missing-price list: that list also carries
-  // the gaps of non-subscription rows. With no equivalent, the
-  // set is known to hold subscription traffic when it is all subscription,
-  // or when it mixes kinds with no priced row (the only other kinds are
-  // subscription and unpriced). `none` is a set with no equivalent that may
-  // hold no subscription traffic at all.
-  function equivalentCoverage(m) {
-    if (isFiniteNumber(m.equivalent_cost_usd)) {
-      return m.equivalent_status === 'partial' ? 'partial' : 'full';
-    }
-    var holdsSubscription = m.cost_status === 'subscription' ||
-      (m.cost_status === 'partial' && pricedCost(m) === null);
-    return holdsSubscription && num0(m.requests) > 0 ? 'unpriced' : 'none';
-  }
-
-  // The visible word beside a figure that is a subtotal, with why in its
-  // title for a pointer and as visually hidden text for everyone else: the
-  // mark takes no focus, so a title alone never reaches a keyboard or a
-  // screen reader. The visible gap is a margin, which text does not carry, so
-  // a hidden space goes before the word. That space sits outside the titled
-  // span: Chrome drops a leading space inside an element that carries a
-  // title when it builds an accessible name, running the word into the
-  // figure.
-  function costMark(title) {
-    var mark = document.createElement('span');
-    mark.className = 'cost-mark';
-    mark.appendChild(document.createTextNode(labelFor('cost', 'partial').label));
-    mark.appendChild(srOnlyText(' (' + title + ')'));
-    mark.title = title;
-    var wrap = document.createElement('span');
-    wrap.className = 'cost-mark-wrap';
-    wrap.appendChild(srOnlyText(' '));
-    wrap.appendChild(mark);
-    return wrap;
-  }
-
-  // An equivalent no subscription row could be priced into: the word, faint,
-  // never a dollar zero or a bare dash.
-  function unpricedEquivalentFigure() {
-    var fig = faintFigure(labelFor('cost', 'unpriced').label);
-    fig.title = EQUIVALENT_UNPRICED_TITLE;
-    return fig;
-  }
-
-  function costNote(t) {
-    var req = num0(t.requests);
-    if (t.cost_status === 'priced') {
-      return req > 0 ? '$' + (num0(t.cost_usd) / req).toFixed(3) + ' avg/req' : 'priced';
-    }
-    if (isPricedSubtotal(t)) { return PARTIAL_COST_NOTE + ' - some rows have no price'; }
-    if (t.cost_status === 'partial') { return 'no row priced - subscription and unpriced rows only'; }
-    if (t.cost_status === 'subscription') { return 'managed subscription - no per-token cost'; }
-    if (t.cost_status === 'unpriced') { return 'no price resolved - configure pricing'; }
-    return labelFor('cost', t.cost_status).label;
+  // The window's estimated cost, its trend drawn over the same figure per
+  // bucket. The tile's note is the one place Now explains the API-price star,
+  // whether the star is on this figure or on a provider card above it.
+  function costTile(t, series, gap, isStarredAbove) {
+    var fig = estimatedCostFigure(t);
+    var explained = isStarredAbove || estimatedCost(t).atApiPrices;
+    return kpiTile('Est. cost',
+      fig,
+      subNote(explained ? API_PRICE_NOTE : '', false),
+      sparkArea(bucketSamples(series, function (m) { return estimatedCost(m).usd; }), gap));
   }
 
   function kpiTile(label, valueNode, subNode, sparkNode) {

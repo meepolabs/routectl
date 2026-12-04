@@ -1056,3 +1056,34 @@ fn detail_panel_text_keeps_four_and_a_half_to_one_on_the_opened_row() {
         }
     }
 }
+
+/// The API-price star and the faint dash of a cost with nothing priced keep
+/// 4.5:1 in both themes, on every surface a cost figure sits on: the page,
+/// a card, the raised surface, and the accent tint of a selected provider
+/// card over each. Positive control: both rules are found and name tokens.
+///
+/// Mutation checks: paint `.cost-star` with `var(--border-strong)` -> red;
+/// paint `.mag-zero` with `var(--border)` -> red.
+#[test]
+fn the_cost_star_and_the_empty_cost_dash_keep_four_and_a_half_to_one() {
+    let css = style();
+    let decls = css_decls(&css);
+    for sel in [".cost-star", ".mag-zero"] {
+        let token = declared_token(&decls, sel, "color");
+        for light in [false, true] {
+            let tokens = theme_tokens(&css, light);
+            let text = srgba(resolve(&tokens, &token));
+            let tint = srgba(resolve(&tokens, "--accent-soft"));
+            for bg in TEXT_BACKGROUNDS {
+                let base = srgba(resolve(&tokens, bg));
+                for (on, fill) in [("plain", base), ("selected card", over(tint, base))] {
+                    let ratio = contrast(text, fill);
+                    assert!(
+                        ratio >= 4.5,
+                        "{sel} on {bg} ({on}): {ratio:.2}:1 (light: {light})"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -168,7 +168,16 @@
     });
     var loose = rows.filter(function (row) { return !row.pools.length; });
     if (loose.length) { wrap.appendChild(acctLooseGroup(loose, ctx)); }
+    if (hasApiPriceStar(wrap)) { wrap.appendChild(acctApiPriceNote()); }
     return wrap;
+  }
+
+  // The one note under the pools that explains the API-price star on any
+  // traffic line above it.
+  function acctApiPriceNote() {
+    var note = acctText('p', 'footnote', API_PRICE_NOTE);
+    note.id = 'accounts-api-price-note';
+    return note;
   }
 
   // The shape every row must have before any of it is drawn: a row missing
@@ -639,7 +648,7 @@
     req.appendChild(figure(humanCount(m.requests), null, null));
     req.appendChild(document.createTextNode(' req'));
     line.appendChild(req);
-    acctCostNodes(m).forEach(function (node) { line.appendChild(node); });
+    line.appendChild(acctCostNode(m));
     if (traffic.stale) { line.appendChild(acctText('span', 'acct-stale', 'stale')); }
     return line;
   }
@@ -651,34 +660,12 @@
     return 'no traffic' + through + ' ' + WINDOW_SPAN[selectedWindow];
   }
 
-  // Real spend where rows were priced, a partial subtotal saying so, and the
-  // subscription rows' API-price equivalent as a separate figure, never added
-  // to spend. With neither, the cost status in words, never a dollar zero.
-  function acctCostNodes(m) {
-    var nodes = [];
-    if (acctHasNumber(m.cost_usd)) {
-      var spend = document.createElement('span');
-      spend.className = 'acct-traffic-cost';
-      spend.appendChild(figure(money(m.cost_usd), null, '$'));
-      if (m.cost_status === 'partial') {
-        spend.appendChild(acctText('span', 'acct-traffic-qual', PARTIAL_COST_NOTE));
-      }
-      nodes.push(spend);
-    }
-    var coverage = equivalentCoverage(m);
-    if (coverage !== 'none') {
-      var alt = document.createElement('span');
-      alt.className = 'acct-traffic-alt';
-      alt.appendChild(coverage === 'unpriced'
-        ? unpricedEquivalentFigure()
-        : figure(money(m.equivalent_cost_usd), null, '~$'));
-      if (coverage === 'partial') { alt.appendChild(costMark(EQUIVALENT_PARTIAL_TITLE)); }
-      alt.appendChild(acctText('span', 'acct-traffic-qual', 'At API prices'));
-      alt.title = API_PRICE_NOTE;
-      nodes.push(alt);
-    }
-    if (!nodes.length) { nodes.push(faintFigure(labelFor('cost', m.cost_status).label)); }
-    return nodes;
+  // The account's estimated cost, the one figure every view draws.
+  function acctCostNode(m) {
+    var cost = document.createElement('span');
+    cost.className = 'acct-traffic-cost';
+    cost.appendChild(estimatedCostFigure(m));
+    return cost;
   }
 
   // ---- usage poll ----------------------------------------------------------

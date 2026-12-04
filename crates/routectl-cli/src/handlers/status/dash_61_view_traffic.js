@@ -28,12 +28,6 @@
   // The cache-write figure counts tokens the input figure already holds.
   var CACHE_WRITE_HINT = 'already in input';
 
-  // The missing-price dimension the server names for cache writes of unknown
-  // lifetime. No configuration key prices it at any rate, and the remainder
-  // sentence already says so, so the No price block never repeats it there;
-  // a page.rs test pins it to the server's label.
-  var UNKNOWN_LIFETIME_DIMENSION = 'cache write (unknown lifetime)';
-
   // What was served in the selected range: the scope strip and the grouping
   // picker, then one sortable table with a row per group.
   function buildTraffic() {
@@ -96,22 +90,23 @@
       return num0(b.metrics.requests) - num0(a.metrics.requests);
     });
     var body = document.createDocumentFragment();
-    body.appendChild(tableScroll(trafficTable(ranked)));
-    body.appendChild(trafficNotes());
+    var table = trafficTable(ranked);
+    body.appendChild(tableScroll(table));
+    body.appendChild(trafficNotes(hasApiPriceStar(table.t)));
     return card(GROUP_BY_TITLES[selectedGroupBy],
       trafficHint(ranked.length, view.groups.length - live.length),
       body);
   }
 
   // What the columns whose meaning is not in their label measure, on the
-  // card itself rather than only in a hover title.
-  function trafficNotes() {
+  // card itself rather than only in a hover title; the API-price star's
+  // note only when a cell carries the star.
+  function trafficNotes(isStarred) {
     var notes = document.createElement('div');
     notes.className = 'traffic-notes';
-    [
-      'At API prices: ' + API_PRICE_NOTE,
-      'Latency ' + LATENCY_POPULATION + '; time to first token ' + TTFT_POPULATION
-    ].forEach(function (text) {
+    var timing = 'Latency ' + LATENCY_POPULATION + '; time to first token ' + TTFT_POPULATION;
+    var lines = isStarred ? [API_PRICE_NOTE, timing] : [timing];
+    lines.forEach(function (text) {
       var line = document.createElement('p');
       line.className = 'traffic-note';
       line.textContent = text;
@@ -129,9 +124,7 @@
         function (g) { return g.metrics.ttft_p50_ms; }),
       sortBy(titled(N('latency p50'), 'median latency ' + LATENCY_POPULATION), 'latency',
         function (g) { return g.metrics.latency_p50_ms; }),
-      sortBy(N('cost'), 'cost', function (g) { return pricedCost(g.metrics); }),
-      sortBy(titled(N('At API prices'), API_PRICE_NOTE), 'equivalent',
-        function (g) { return g.metrics.equivalent_cost_usd; }),
+      sortBy(N('cost'), 'cost', function (g) { return estimatedCost(g.metrics).usd; }),
       sortBy(N('cache hit'), 'cache', function (g) { return g.metrics.cache_hit_pct; })
     ], { expandable: true, sortable: true, rowKey: function (g) { return g.label; } });
     fillRows(tbl, groups, function (g, key) { trafficRow(tbl, g, key); });
@@ -151,12 +144,11 @@
       errorRateFigure(m),
       msFigure(m.ttft_p50_ms),
       msFigure(m.latency_p50_ms),
-      trafficCostFigure(m),
-      equivalentFigure(m),
+      estimatedCostFigure(m),
       cacheHitFigure(m.cache_hit_pct)
     ], {
       pairs: trafficPairs(m),
-      blocks: [unpricedRemainderLine(m), aliasChainBlock(g), missingPriceBlock(trafficMissingPrices(m))]
+      blocks: [aliasChainBlock(g), missingPriceBlock(trafficMissingPrices(m))]
     });
   }
 
@@ -202,27 +194,6 @@
   function msFigure(ms) {
     var p = msParts(ms);
     return figure(p.v, p.u || null, null);
-  }
-
-  // A subtotal of the priced rows carries its mark in the cell, so it never
-  // reads as the group's whole cost.
-  function trafficCostFigure(m) {
-    var fig = costFigure(m);
-    if (isPricedSubtotal(m)) { fig.appendChild(costMark(PARTIAL_COST_NOTE)); }
-    return fig;
-  }
-
-  // An equivalent is what subscription traffic would have cost at API
-  // prices, never a bill: the tilde says so. One that leaves some of that
-  // traffic out carries the mark a priced subtotal does, and subscription
-  // traffic none of whose requests could be priced says so in a word.
-  function equivalentFigure(m) {
-    var coverage = equivalentCoverage(m);
-    if (coverage === 'unpriced') { return unpricedEquivalentFigure(); }
-    if (coverage === 'none') { return figure('-', null, null); }
-    var fig = figure(money(m.equivalent_cost_usd), null, '~$');
-    if (coverage === 'partial') { fig.appendChild(costMark(EQUIVALENT_PARTIAL_TITLE)); }
-    return fig;
   }
 
   function cacheHitFigure(pct) {
@@ -281,21 +252,9 @@
     return text + ', ' + humanCount(unknown) + ' of unknown lifetime (' + shareText(unknown, written) + '%)';
   }
 
-  // Written tokens of unknown lifetime are never priced at any lifetime's
-  // rate, so every dollar figure of the group leaves them out.
-  function unpricedRemainderLine(m) {
-    var unknown = num0(m.cache_write_unknown_tokens);
-    if (unknown <= 0) { return null; }
-    var line = document.createElement('p');
-    line.className = 'traffic-remainder';
-    line.textContent = humanCount(unknown) +
-      phrase(unknown, ' cache-write token of unknown lifetime has', ' cache-write tokens of unknown lifetime have') +
-      ' no price; the cost and At API prices figures leave ' + phrase(unknown, 'it', 'them') + ' out.';
-    return { label: null, node: line };
-  }
-
-  // The missing prices the No price block lists: the unknown-lifetime
-  // dimension is left out wherever the remainder sentence explains it.
+  // The missing prices the No price block lists: written tokens of unknown
+  // lifetime are counted in the cost figure's hover instead, and no key
+  // prices them.
   function trafficMissingPrices(m) {
     if (num0(m.cache_write_unknown_tokens) <= 0) { return m.missing_prices; }
     return m.missing_prices.filter(function (p) { return p.dimension !== UNKNOWN_LIFETIME_DIMENSION; });
@@ -308,9 +267,9 @@
     return pct > 0 && Math.round(pct) === 0 ? '<1' : String(Math.round(pct));
   }
 
-  // One line per model with no rate for some dimension, in the server's
-  // order: the dimensions, then each configuration key that would price one,
-  // as the server's text.
+  // One line per model with no rate for some dimension: the dimensions in
+  // the order a price table lists them, then the pricing table that would
+  // price them, read off the server's configuration keys.
   function missingPriceBlock(prices) {
     if (!prices.length) { return null; }
     var lines = blockLines();
@@ -340,27 +299,26 @@
   }
 
   function missingPriceLine(model, prices) {
+    var ordered = prices.slice().sort(function (a, b) {
+      return dimensionRank(a.dimension) - dimensionRank(b.dimension);
+    });
     var line = document.createElement('p');
     line.className = 'traffic-line traffic-priceline';
     var name = document.createElement('span');
     name.className = 'traffic-stepname';
     name.textContent = model;
     line.appendChild(name);
-    line.appendChild(document.createTextNode(': ' + prices.map(function (p) {
+    line.appendChild(document.createTextNode(': ' + ordered.map(function (p) {
       return p.dimension;
     }).join(', ')));
-    var keyed = prices.filter(function (p) { return p.config_key !== null; });
-    if (keyed.length) {
-      line.appendChild(document.createTextNode(' - set'));
-      keyed.forEach(function (p) {
-        line.appendChild(document.createTextNode(' '));
-        var key = document.createElement('code');
-        key.className = 'traffic-key';
-        key.textContent = p.config_key;
-        line.appendChild(key);
-      });
-    }
-    var unkeyed = prices.filter(function (p) {
+    pricingTables(ordered).forEach(function (table) {
+      line.appendChild(document.createTextNode(' - set in '));
+      var key = document.createElement('code');
+      key.className = 'traffic-key';
+      key.textContent = '[' + table + ']';
+      line.appendChild(key);
+    });
+    var unkeyed = ordered.filter(function (p) {
       return p.config_key === null && p.dimension !== UNKNOWN_LIFETIME_DIMENSION;
     });
     if (unkeyed.length) {
@@ -368,6 +326,30 @@
         unkeyed.map(function (p) { return p.dimension; }).join(', ')));
     }
     return line;
+  }
+
+  // The order a price table lists its dimensions; any other sorts after
+  // them, in the server's order.
+  var PRICE_DIMENSION_ORDER = ['input', 'output', 'cache read'];
+
+  function dimensionRank(dimension) {
+    var at = PRICE_DIMENSION_ORDER.indexOf(dimension);
+    return at < 0 ? PRICE_DIMENSION_ORDER.length : at;
+  }
+
+  // The distinct tables the server's keys sit in: each key is the table's
+  // dotted path, then the field (a cache-write lifetime adds one more
+  // segment). A model nickname in a key is a bare key, so it holds no dot.
+  var PRICING_TABLE_SEGMENTS = 3;
+
+  function pricingTables(prices) {
+    var tables = [];
+    prices.forEach(function (p) {
+      if (p.config_key === null) { return; }
+      var table = p.config_key.split('.').slice(0, PRICING_TABLE_SEGMENTS).join('.');
+      if (tables.indexOf(table) < 0) { tables.push(table); }
+    });
+    return tables;
   }
 
   // An alias group's chain in order, one line per top-level step with its

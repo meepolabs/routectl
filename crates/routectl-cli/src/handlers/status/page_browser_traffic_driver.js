@@ -77,11 +77,6 @@
     return found ? found.textContent : null;
   }
 
-  function titleIn(node, selector) {
-    var found = node.querySelector(selector);
-    return found ? found.title : null;
-  }
-
   function keysIn(node) {
     return Array.prototype.map.call(node.querySelectorAll('.traffic-key'), function (k) {
       return k.textContent;
@@ -137,8 +132,7 @@
 
   // One row's opened detail: the dt -> dd pairs in order with their boxes
   // (each key as shown, its tooltip, and its text as a screen reader reads
-  // it), the unpriced remainder sentence (null when none is drawn), then the
-  // alias chain and the missing prices, each a block of lines.
+  // it), then the alias chain and the missing prices, each a block of lines.
   function detailOf(rowId) {
     var detail = byId(rowId + '-detail');
     return {
@@ -149,8 +143,6 @@
           text: dd.textContent, term_box: box(dt), value_box: box(dd)
         };
       }),
-      remainder: textIn(detail, '.traffic-remainder'),
-      remainders: detail.querySelectorAll('.traffic-remainder').length,
       chain: blockLines(detail, '.traffic-chain'),
       prices: blockLines(detail, '.traffic-prices')
     };
@@ -348,6 +340,18 @@
 
   // ---- what each cell and note says ------------------------------------------
 
+  // What one estimated-cost figure shows and says (see the tiles driver).
+  function costFigureSeen(fig) {
+    if (!fig) { return null; }
+    return {
+      shown: d.shownText(fig),
+      star: !!fig.querySelector('.cost-star'),
+      faint: fig.classList.contains('mag-zero'),
+      title: fig.title || null,
+      name: d.accessibleName(fig)
+    };
+  }
+
   function cellObservation(tr) {
     var cells = tr.querySelectorAll('td.num');
     var rate = cells[1].firstElementChild;
@@ -359,18 +363,8 @@
         return c.indexOf('traffic-rate--') === 0;
       }) : [],
       rate_color: rate ? getComputedStyle(rate).color : null,
-      cost: d.shownText(cost),
-      cost_approx: d.approxType(cost.firstElementChild),
-      cost_mark: d.shownText(cost.querySelector('.cost-mark')),
-      cost_mark_spoken: d.spokenMark(cost.querySelector('.cost-mark')),
-      cost_name: d.accessibleName(cost),
-      equivalent: d.shownText(cells[5]),
-      equivalent_approx: d.approxType(cells[5].firstElementChild),
-      equivalent_name: d.accessibleName(cells[5]),
-      equivalent_mark: d.shownText(cells[5].querySelector('.cost-mark')),
-      equivalent_mark_spoken: d.spokenMark(cells[5].querySelector('.cost-mark')),
-      equivalent_mark_title: titleIn(cells[5], '.cost-mark'),
-      equivalent_faint: !!cells[5].querySelector('.mag-zero')
+      cost: costFigureSeen(cost.querySelector('.cost-fig')),
+      cost_cell: d.shownText(cost)
     };
   }
 
@@ -397,7 +391,12 @@
           document.querySelectorAll('#body-traffic .traffic-note'), function (n) {
             return n.textContent;
           }),
+        star_notes: Array.prototype.filter.call(
+          document.querySelectorAll('#body-traffic *'), function (n) {
+            return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;
+          }).length,
         scope_hint: strip ? strip.textContent : null,
+        hash: location.hash,
         colors: { fg: colorOf('--fg'), warn: colorOf('--warn'), neg: colorOf('--neg') },
         details: details
       };

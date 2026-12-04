@@ -272,15 +272,6 @@
       overloaded: { label: 'overloaded' },
       'feature-unsupported': { label: 'feature unsupported' },
       unclassified: { label: 'unclassified', title: 'errors with no resolved failure class' }
-    },
-    // Query cost-resolution status (the `cost_status` wire token). Drives the
-    // honest "unpriced" read -- an unpriced or subscription group never
-    // renders a "$0".
-    cost: {
-      priced: { label: 'priced', title: 'every row in this group was priced' },
-      unpriced: { label: 'unpriced', title: 'no row in this group had a usable price' },
-      subscription: { label: 'subscription', title: 'managed-subscription usage: real usage, no per-token cost' },
-      partial: { label: 'partial', title: 'mixed cost kinds: the figure is the priced subtotal only' }
     }
   };
 

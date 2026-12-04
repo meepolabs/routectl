@@ -19,6 +19,7 @@ pub(super) const NAMED_PARTS: &[(&str, &str)] = &[
     ("dash_40_render.js", include_str!("dash_40_render.js")),
     ("dash_50_dom.js", include_str!("dash_50_dom.js")),
     ("dash_55_attention.js", include_str!("dash_55_attention.js")),
+    ("dash_56_cost.js", include_str!("dash_56_cost.js")),
     (
         "dash_60_tab_overview.js",
         include_str!("dash_60_tab_overview.js"),

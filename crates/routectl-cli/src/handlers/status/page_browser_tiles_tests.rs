@@ -1,8 +1,7 @@
 // The Now KPI tiles in a real headless Chrome: a bucket with no reported
 // value draws as a gap, a reported 0 draws on the baseline; the timing tile
-// leads with the p50; the cost tile
-// keeps spend and the API-price equivalent apart and qualifies a partial
-// cost; an empty ledger names the base URL.
+// leads with the p50; the cost tile and the provider cards draw one
+// estimated cost figure; an empty ledger names the base URL.
 // `include!`d into a child module of `page::tests` beside `browser`; the
 // scenarios live in page_browser_tiles_driver.js, which serves a synthetic
 // six-bucket series one bucket width apart.
@@ -168,199 +167,230 @@ fn page_browser_tiles_unreported_cache_write_buckets_draw_no_write_points() {
 /// The fixture's configured listener, as the config panel reports it.
 const FIXTURE_BASE_URL: &str = "http://127.0.0.1:8787";
 
-const PARTIAL_QUALIFIER: &str = "priced subtotal only";
-
 fn text<'a>(obs: &'a Value, key: &str) -> Option<&'a str> {
     obs[key].as_str()
 }
 
-/// Spend and the API-price equivalent are two figures: the spend in the tile
-/// value, the "~$" equivalent labelled "At API prices" with its one-line
-/// explanation beside it. With no spend the tile value never carries the
-/// equivalent, and with no equivalent nothing labelled "At API prices" is
-/// drawn.
-///
-/// Mutation checks: apiPriceBlock dropped from costTile -> red (round 0 has no
-/// "At API prices"); costFigure handed `cost_usd + equivalent_cost_usd` ->
-/// red (round 0 value is $52.75); costFigure reading `equivalent_cost_usd`
-/// when `cost_usd` is null -> red (round 1 value carries 40.25).
-#[test]
-#[ignore = "drives a system headless Chrome"]
-fn page_browser_tiles_cost_tile_keeps_spend_and_api_price_apart() {
-    let rounds = run("tiles-cost-equivalent");
-    let (both, no_spend, no_equiv) = (&rounds[0], &rounds[1], &rounds[2]);
+/// The note that says what the API-price star means, once per view.
+pub(super) const API_PRICE_NOTE: &str = "* at API prices";
 
-    assert_eq!(text(both, "value"), Some("$12.50"), "{both:#}");
-    assert_eq!(text(both, "alt_label"), Some("At API prices"), "{both:#}");
-    assert_eq!(text(both, "alt_value"), Some("~$40.25"), "{both:#}");
-    assert_eq!(
-        text(both, "alt_note"),
-        Some("what this traffic would cost on pay-as-you-go API pricing"),
-        "{both:#}"
-    );
-
-    let spend = text(no_spend, "value").expect("a value");
-    assert!(
-        !spend.contains('$') && !spend.contains("40.25"),
-        "{no_spend:#}"
-    );
-    assert_eq!(text(no_spend, "alt_value"), Some("~$40.25"), "{no_spend:#}");
-
-    assert_eq!(text(no_equiv, "value"), Some("$12.50"), "{no_equiv:#}");
-    assert!(no_equiv["alt_label"].is_null(), "{no_equiv:#}");
-    assert!(no_equiv["alt_value"].is_null(), "{no_equiv:#}");
+/// One row of the estimated-cost table every view is checked against: the
+/// cost fields a metric set carries, the figure a sighted reader sees, the
+/// name a screen reader is handed, and the hover title (what the figure
+/// leaves out).
+pub(super) struct CostRow {
+    pub(super) name: &'static str,
+    pub(super) metrics: Value,
+    pub(super) shown: &'static str,
+    pub(super) star: bool,
+    pub(super) faint: bool,
+    pub(super) spoken: &'static str,
+    pub(super) title: Option<&'static str>,
 }
 
-/// The `~` of the "At API prices" figure qualifies the number, so it is drawn
-/// at the number's size and color, not faint in the unit slot the `$` uses.
-///
-/// Mutation check: the tilde left in the `$` unit slot in figure -> red.
-#[test]
-#[ignore = "drives a system headless Chrome"]
-fn page_browser_tiles_the_api_price_tilde_reads_as_large_as_its_number() {
-    let rounds = run("tiles-cost-equivalent");
-    let both = &rounds[0];
-
-    let approx = &both["alt_approx"];
-    assert_eq!(approx["text"], "~", "{both:#}");
-    assert_eq!(approx["tilde"], approx["number"], "{both:#}");
-    assert!(approx["number"]["size"].is_string(), "{both:#}");
+/// A metric set's cost fields: priced cost, API-price value and its status,
+/// the missing prices and the written tokens of unknown lifetime.
+fn cost_fields(
+    status: &str,
+    cost: Option<f64>,
+    equivalent: Option<f64>,
+    equivalent_status: &str,
+    missing: &[(&str, &str, Option<&str>)],
+    unknown_tokens: i64,
+) -> Value {
+    let missing: Vec<Value> = missing
+        .iter()
+        .map(|(model, dimension, key)| {
+            json!({"model": model, "dimension": dimension, "config_key": key})
+        })
+        .collect();
+    let mut dims: Vec<&str> = missing
+        .iter()
+        .filter_map(|p| p["dimension"].as_str())
+        .collect();
+    dims.sort_unstable();
+    dims.dedup();
+    json!({
+        "cost_status": status,
+        "cost_usd": cost,
+        "equivalent_cost_usd": equivalent,
+        "equivalent_status": equivalent_status,
+        "missing_prices": missing,
+        "missing_price_dimensions": dims,
+        "cache_write_unknown_tokens": unknown_tokens,
+    })
 }
 
-/// The tile's "At API prices" figure says when it leaves some subscription
-/// traffic out, as the server's `equivalent_status` says: a `partial`
-/// equivalent carries the `partial` mark and its title, a `complete` one
-/// carries none (also when the window lists a missing price, which belongs
-/// to another kind of row), and a subscription window with requests but no
-/// equivalent reads the faint word `unpriced` rather than drawing nothing.
-///
-/// Mutation checks: the mark appended in apiPriceBlock removed -> red (round
-/// 0); equivalentCoverage ignoring `equivalent_status` -> red (round 0
-/// unmarked); equivalentCoverage reading a listed missing price as partial
-/// -> red (round 3 marked); apiPriceBlock returning null with no equivalent
-/// -> red (round 2); costMark's hidden space moved back inside the titled
-/// mark -> red (the accessible name reads `~$617.54partial`).
-#[test]
-#[ignore = "drives a system headless Chrome"]
-fn page_browser_tiles_an_equivalent_that_leaves_rows_out_says_so() {
-    let rounds = run("tiles-equivalent-coverage");
-    let (partial, full, unpriced, complete_beside_gap) =
-        (&rounds[0], &rounds[1], &rounds[2], &rounds[3]);
+/// The estimated-cost rows: priced only, subscription only, the two summed,
+/// subscription traffic whose cache writes of unknown lifetime have no
+/// price, subscription traffic beside requests with no price at all, and
+/// nothing priced or valued.
+pub(super) fn cost_rows() -> Vec<CostRow> {
+    let unknown = crate::commands::usage::UNKNOWN_LIFETIME_LABEL;
+    let passthrough = [(
+        "pt-codex-sol",
+        "input",
+        Some("models.pt-codex-sol.pricing.input_per_mtok"),
+    )];
+    vec![
+        CostRow {
+            name: "priced only",
+            metrics: cost_fields("priced", Some(12.5), None, "none", &[], 0),
+            shown: "$12.50",
+            star: false,
+            faint: false,
+            spoken: "$12.50",
+            title: None,
+        },
+        CostRow {
+            name: "subscription only",
+            metrics: cost_fields("subscription", None, Some(40.25), "complete", &[], 0),
+            shown: "$40.25*",
+            star: true,
+            faint: false,
+            spoken: "$40.25 at API prices",
+            title: None,
+        },
+        CostRow {
+            name: "mixed",
+            metrics: cost_fields("partial", Some(2.5), Some(40.25), "complete", &[], 0),
+            shown: "$42.75*",
+            star: true,
+            faint: false,
+            spoken: "$42.75 at API prices",
+            title: None,
+        },
+        CostRow {
+            name: "subscription with unknown-lifetime writes",
+            metrics: cost_fields(
+                "subscription",
+                None,
+                Some(617.54),
+                "partial",
+                &[("opus", unknown, None)],
+                501_100,
+            ),
+            shown: "$617.54*",
+            star: true,
+            faint: false,
+            spoken: "$617.54 at API prices (leaves out 501.1K cache-write tokens of unknown \
+                     lifetime (no price))",
+            title: Some("leaves out 501.1K cache-write tokens of unknown lifetime (no price)"),
+        },
+        CostRow {
+            name: "subscription with unpriced requests",
+            metrics: cost_fields("partial", None, Some(13.21), "complete", &passthrough, 0),
+            shown: "$13.21*",
+            star: true,
+            faint: false,
+            spoken: "$13.21 at API prices (leaves out pt-codex-sol requests (no price))",
+            title: Some("leaves out pt-codex-sol requests (no price)"),
+        },
+        CostRow {
+            name: "nothing valued",
+            metrics: cost_fields("unpriced", None, None, "none", &passthrough, 0),
+            shown: "-",
+            star: false,
+            faint: true,
+            spoken: "- (leaves out pt-codex-sol requests (no price))",
+            title: Some("leaves out pt-codex-sol requests (no price)"),
+        },
+    ]
+}
 
-    assert_eq!(
-        text(partial, "alt_value"),
-        Some("~$617.54partial"),
-        "{partial:#}"
-    );
-    assert_eq!(text(partial, "alt_mark"), Some("partial"), "{partial:#}");
-    assert_eq!(
-        text(partial, "alt_mark_title"),
-        Some("priced subtotal only: leaves out usage that has no price"),
-        "{partial:#}"
-    );
-    assert_eq!(
-        text(partial, "alt_value_name"),
-        Some("~$617.54 partial (priced subtotal only: leaves out usage that has no price)"),
-        "the accessible name keeps the word apart from the figure: {partial:#}"
-    );
-    assert_eq!(
-        partial["alt_mark_spoken"],
-        json!({
-            "text": "partial (priced subtotal only: leaves out usage that has no price)",
-            "hidden_part_hidden": true
-        }),
-        "the mark's reason reaches a keyboard and a screen reader: {partial:#}"
-    );
+/// The rows as the drivers read them: `[{name, metrics}]`.
+pub(super) fn cost_rows_json() -> Value {
+    cost_rows()
+        .iter()
+        .map(|r| json!({"name": r.name, "metrics": r.metrics}))
+        .collect()
+}
 
-    assert_eq!(text(full, "alt_value"), Some("~$40.25"), "{full:#}");
-    assert!(full["alt_mark"].is_null(), "{full:#}");
-
-    assert!(
-        unpriced["requests"].as_u64() > Some(0),
-        "the window carries requests: {unpriced:#}"
-    );
+/// One figure as a driver saw it (`costFigureSeen`), checked against `row`.
+pub(super) fn assert_cost_figure(seen: &Value, row: &CostRow, at: &str) {
+    let name = row.name;
+    assert_eq!(seen["shown"], row.shown, "{name} on {at}: {seen:#}");
+    assert_eq!(seen["star"], row.star, "{name} on {at}: {seen:#}");
+    assert_eq!(seen["faint"], row.faint, "{name} on {at}: {seen:#}");
+    assert_eq!(seen["name"], row.spoken, "{name} on {at}: {seen:#}");
     assert_eq!(
-        text(unpriced, "alt_label"),
-        Some("At API prices"),
-        "{unpriced:#}"
-    );
-    assert_eq!(
-        text(unpriced, "alt_value"),
-        Some("unpriced"),
-        "{unpriced:#}"
-    );
-    assert_eq!(unpriced["alt_faint"], true, "{unpriced:#}");
-    assert!(unpriced["alt_mark"].is_null(), "{unpriced:#}");
-
-    assert_eq!(
-        text(complete_beside_gap, "alt_value"),
-        Some("~$40.25"),
-        "{complete_beside_gap:#}"
-    );
-    assert!(
-        complete_beside_gap["alt_mark"].is_null(),
-        "{complete_beside_gap:#}"
+        seen["title"].as_str(),
+        row.title,
+        "{name} on {at}: {seen:#}"
     );
 }
 
-/// A partial window qualifies its cost on the tile and on every provider card
-/// whose own cost is partial (the all-providers card included, since it reads
-/// the partial totals), and on no other card; the cost sparkline is
-/// captioned directly above it. A priced window carries neither.
+/// A run of `scenario` on `hash` with the cost rows and the star's note set
+/// on the page first.
+pub(super) fn cost_scenario(
+    name: &'static str,
+    hash: &'static str,
+    driver: &'static str,
+    budget_ms: u64,
+) -> Value {
+    let set = format!(
+        "window.routectlCostRows = {};\nwindow.routectlApiPriceNote = {};\n",
+        cost_rows_json(),
+        json!(API_PRICE_NOTE)
+    );
+    let snippets: &'static [&'static str] =
+        Box::leak(vec![&*Box::leak(set.into_boxed_str()), driver].into_boxed_slice());
+    browser::run_scenario(&browser::Scenario {
+        name,
+        hash,
+        snippets,
+        budget_ms,
+    })
+    .result
+}
+
+/// Now draws every cost as one estimated figure, on the tile and on each
+/// provider card alike: the priced cost plus the API-price value, starred
+/// when any of it is API-price value, a faint dash when nothing was priced
+/// or valued, and what it leaves out for want of a price on hover and in
+/// the spoken name, never as a word in its place. The tile's note says what
+/// the star means, and Now says it exactly once whenever a star is drawn.
 ///
-/// Mutation checks: the provider card qualifier branch removed -> red; the
-/// tile's partial note reworded -> red; costSparkCaption not appended -> red.
+/// Mutation checks: estimatedCost returning the priced cost alone -> red
+/// (subscription only reads `-`); the star dropped -> red (mixed); the hover
+/// title dropped -> red (unknown-lifetime row); the API-price note left on
+/// the tile when nothing is starred -> red (priced only counts one note).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_tiles_a_partial_cost_is_qualified_on_the_tile_and_its_cards() {
-    let rounds = run("tiles-cost-partial");
-    let (partial, priced) = (&rounds[0], &rounds[1]);
+fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
+    let rows = cost_rows();
 
-    let sub = text(partial, "sub").expect("a sub line");
-    assert!(sub.contains(PARTIAL_QUALIFIER), "{partial:#}");
-    assert!(
-        text(partial, "caption").is_some_and(|c| c.contains("each bucket priced on its own")),
-        "{partial:#}"
+    let out = cost_scenario(
+        "tiles-cost-figure",
+        "now",
+        TILES_DRIVER,
+        TILES_BUDGET_MS * 2,
     );
-    assert_eq!(partial["caption_before_spark"], true, "{partial:#}");
 
-    let cards = partial["cards"].as_array().expect("cards");
-    assert!(
-        cards.iter().all(|c| c["status"] != "unmatched"),
-        "every card resolves to its group: {partial:#}"
-    );
-    let partial_cards: Vec<&Value> = cards.iter().filter(|c| c["status"] == "partial").collect();
-    let other_cards: Vec<&Value> = cards.iter().filter(|c| c["status"] != "partial").collect();
-    assert!(
-        !partial_cards.is_empty(),
-        "a partial card is drawn: {partial:#}"
-    );
-    assert!(
-        other_cards.iter().any(|c| c["status"] == "priced"),
-        "a priced card is drawn as the control: {partial:#}"
-    );
-    for card in &partial_cards {
-        assert_eq!(text(card, "qual"), Some(PARTIAL_QUALIFIER), "{card:#}");
+    let rounds = out.as_array().expect("one observation per row");
+    assert_eq!(rounds.len(), rows.len(), "{out:#}");
+    for (row, obs) in rows.iter().zip(rounds) {
+        assert_cost_figure(&obs["tile"], row, "the tile");
+        let cards = obs["cards"].as_array().expect("cards");
+        assert!(
+            cards.len() >= 2,
+            "the aggregate and a provider card: {obs:#}"
+        );
+        for card in cards {
+            assert_cost_figure(&card["cost"], row, card["id"].as_str().unwrap_or("a card"));
+        }
+        let explained = usize::from(row.star);
+        assert_eq!(obs["star_notes"], explained, "{}: {obs:#}", row.name);
+        let sub = text(obs, "sub").unwrap_or_default();
+        assert_eq!(sub == API_PRICE_NOTE, row.star, "{}: {obs:#}", row.name);
+        for word in ["partial", "subscription", "unpriced"] {
+            assert!(
+                !obs.to_string().contains(word),
+                "{}: `{word}` in {obs:#}",
+                row.name
+            );
+        }
     }
-    for card in &other_cards {
-        assert!(card["qual"].is_null(), "{card:#}");
-    }
-
-    assert!(
-        !text(priced, "sub")
-            .expect("a sub line")
-            .contains(PARTIAL_QUALIFIER),
-        "{priced:#}"
-    );
-    assert!(priced["caption"].is_null(), "{priced:#}");
-    assert!(
-        priced["cards"]
-            .as_array()
-            .expect("cards")
-            .iter()
-            .all(|c| c["qual"].is_null()),
-        "{priced:#}"
-    );
 }
 
 /// With nothing ever routed (the series answer's `earliest_ms` null), Now
@@ -446,36 +476,43 @@ fn page_browser_tiles_cache_hit_tile_shows_each_row_of_the_shared_table() {
     }
 }
 
-/// A partial window, and a partial provider card, with no priced row at all
-/// (the server sends `cost_usd` null) read the word `partial`, never a
-/// dollar figure, and carry no "priced subtotal only" note, since there is
-/// no subtotal; the sparkline caption about subtotals is absent too. The
-/// priced card beside them keeps its figure.
+/// Scoped to a provider whose cost is priced, the tile carries no star while
+/// the unscoped provider cards above it do: the tile's note still says once
+/// what the star on those cards means.
 ///
-/// Mutation checks: costFigure handing `cost_usd` to money() for any partial
-/// set, with money(null) reading '0.00' -> red; the card qualifier keyed on
-/// `cost_status` alone -> red.
+/// Mutation check: costTile ignoring the cards above (`explained` read from
+/// its own figure only) -> red (no note).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_tiles_a_partial_cost_with_no_priced_row_is_never_a_figure() {
-    let rounds = run("tiles-cost-partial-unpriced");
-    let obs = &rounds[0];
-
-    assert_eq!(text(obs, "value"), Some("partial"), "{obs:#}");
-    let sub = text(obs, "sub").expect("a sub line");
-    assert!(!sub.contains(PARTIAL_QUALIFIER), "{obs:#}");
-    assert!(obs["caption"].is_null(), "{obs:#}");
-    let cards = obs["cards"].as_array().expect("cards");
-    let partial: Vec<&Value> = cards.iter().filter(|c| c["status"] == "partial").collect();
-    assert!(!partial.is_empty(), "a partial card is drawn: {obs:#}");
-    for card in &partial {
-        assert_eq!(text(card, "cost"), Some("partial"), "{card:#}");
-        assert!(card["qual"].is_null(), "{card:#}");
-    }
-    assert!(
-        cards
-            .iter()
-            .any(|c| c["status"] == "priced" && text(c, "cost") == Some("$3.46")),
-        "positive control: the priced card keeps its figure: {obs:#}"
+fn page_browser_tiles_the_star_note_follows_a_starred_card_above_a_plain_tile() {
+    let rows = cost_rows();
+    let priced = &rows[0];
+    let subscription = &rows[1];
+    let set = format!(
+        "window.routectlCostRounds = {};\nwindow.routectlApiPriceNote = {};\n",
+        json!([{"totals": priced.metrics, "groups": [subscription.metrics]}]),
+        json!(API_PRICE_NOTE)
     );
+    let snippets: &'static [&'static str] =
+        Box::leak(vec![&*Box::leak(set.into_boxed_str()), TILES_DRIVER].into_boxed_slice());
+
+    let out = browser::run_scenario(&browser::Scenario {
+        name: "tiles-cost-rounds",
+        hash: "now",
+        snippets,
+        budget_ms: TILES_BUDGET_MS,
+    })
+    .result;
+
+    let obs = &out[0];
+    assert_cost_figure(&obs["tile"], priced, "the tile");
+    let starred = obs["cards"]
+        .as_array()
+        .expect("cards")
+        .iter()
+        .filter(|c| c["cost"]["star"] == true)
+        .count();
+    assert!(starred >= 1, "positive control: a card is starred: {obs:#}");
+    assert_eq!(text(obs, "sub"), Some(API_PRICE_NOTE), "{obs:#}");
+    assert_eq!(obs["star_notes"], 1, "{obs:#}");
 }

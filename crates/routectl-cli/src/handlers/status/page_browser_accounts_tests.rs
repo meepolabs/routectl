@@ -651,7 +651,7 @@ fn page_browser_accounts_an_api_key_row_shows_its_own_traffic() {
         req_text(&out["answered_api_key_requests"]).as_str(),
         "{out:#}"
     );
-    assert!(out["api_key"]["cost"].is_string(), "{out:#}");
+    assert!(out["api_key"]["cost"]["shown"].is_string(), "{out:#}");
     assert_eq!(out["compat"]["note"], "no traffic today", "{out:#}");
     assert_eq!(out["cloud"]["note"], "no traffic today", "{out:#}");
     assert!(
@@ -682,73 +682,48 @@ fn page_browser_accounts_a_payload_not_grouped_by_seat_is_never_read_as_traffic(
     assert_eq!(out["error_cards"], 0, "{out:#}");
 }
 
-/// Subscription traffic shows its API-price equivalent as "~$" with "At API
-/// prices" and no spend figure; a priced group shows its spend; a partial one
-/// says its figure is the priced subtotal only.
+/// Each account's traffic line draws its cost as the one estimated figure,
+/// by the same table of rows the Now tile is checked against, and the view
+/// says what the star means once, only while a line carries it.
 ///
-/// Mutation check: drop the `~$` prefix in acctCostNodes -> red.
+/// Mutation checks: acctCostNode handed the priced cost alone -> red
+/// (subscription only reads `-`); acctApiPriceNote drawn unconditionally ->
+/// red (priced only counts one note).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_accounts_traffic_cost_names_an_equivalent_as_one() {
-    let out = accounts_scenario("accounts-traffic");
+fn page_browser_accounts_traffic_cost_is_one_estimated_figure() {
+    use super::browser_tiles::{assert_cost_figure, cost_rows, cost_scenario};
+    let rows = cost_rows();
 
-    assert_eq!(out["seat"]["cost"], Value::Null, "{out:#}");
-    assert_eq!(out["seat"]["alt"], "~$1.23At API prices", "{out:#}");
-    let approx = &out["seat"]["alt_approx"];
-    assert_eq!(approx["text"], "~", "{out:#}");
-    // Regression guard only: the card styles no `.unit`, so this holds for a unit-slot tilde too.
-    assert_eq!(
-        approx["tilde"], approx["number"],
-        "the tilde is drawn like its number: {out:#}"
+    let out = cost_scenario(
+        "accounts-traffic-cost-rows",
+        "accounts",
+        ACCOUNTS_DRIVER,
+        ACCOUNTS_BUDGET_MS * 2,
     );
-    assert_eq!(out["api_key"]["cost"], "$0.500", "{out:#}");
-    assert_eq!(out["api_key"]["alt"], Value::Null, "{out:#}");
-    assert_eq!(
-        out["compat"]["cost"], "$0.250priced subtotal only",
-        "{out:#}"
-    );
+
+    let seen = out.as_array().expect("one observation per row");
+    assert_eq!(seen.len(), rows.len(), "{out:#}");
+    for (row, obs) in rows.iter().zip(seen) {
+        assert_cost_figure(&obs["seat"]["cost"], row, "the seat line");
+        let notes = obs["star_notes"].as_u64().expect("a count");
+        assert_eq!(notes, u64::from(row.star), "{}: {obs:#}", row.name);
+    }
 }
 
-/// An account's "At API prices" figure says when it leaves some of its
-/// subscription traffic out (the `partial` mark), carries no mark when it
-/// covers every row, and reads the faint word `unpriced` for subscription
-/// traffic none of which could be priced, never a bare status word.
+/// A priced API-key line keeps its dollar figure with no star, beside a
+/// subscription seat's starred one.
 ///
-/// Mutation checks: the mark appended in acctCostNodes removed -> red (seat);
-/// costMark's hidden space moved back inside the titled mark -> red (the
-/// seat's accessible name reads `~$1.23partial`);
-/// the `unpriced` figure dropped from acctCostNodes -> red (api_key reads
-/// `subscription`).
+/// Mutation check: drop the `$` mark in estimatedCostFigure -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_accounts_an_equivalent_that_leaves_rows_out_says_so() {
-    let out = accounts_scenario("accounts-traffic-equivalent");
+fn page_browser_accounts_traffic_cost_marks_only_api_price_value() {
+    let out = accounts_scenario("accounts-traffic");
 
-    assert_eq!(out["seat"]["alt"], "~$1.23partialAt API prices", "{out:#}");
-    assert_eq!(out["seat"]["alt_mark"], "partial", "{out:#}");
-    assert!(
-        text(&out["seat"]["alt_name"], "the seat's accessible name").starts_with(
-            "~$1.23 partial (priced subtotal only: leaves out usage that has no price)"
-        ),
-        "the accessible name keeps the word apart from the figure: {out:#}"
-    );
-    assert_eq!(
-        out["seat"]["alt_mark_spoken"],
-        json!({
-            "text": "partial (priced subtotal only: leaves out usage that has no price)",
-            "hidden_part_hidden": true
-        }),
-        "the mark's reason reaches a keyboard and a screen reader: {out:#}"
-    );
-    assert_eq!(out["compat"]["alt"], "~$2.00At API prices", "{out:#}");
-    assert_eq!(out["compat"]["alt_mark"], Value::Null, "{out:#}");
-    assert!(
-        out["api_key_requests"].as_u64() > Some(0),
-        "the unpriced account carries requests: {out:#}"
-    );
-    assert_eq!(out["api_key"]["alt"], "unpricedAt API prices", "{out:#}");
-    assert_eq!(out["api_key"]["alt_faint"], true, "{out:#}");
-    assert_eq!(out["api_key"]["cost"], Value::Null, "{out:#}");
+    assert_eq!(out["seat"]["cost"]["shown"], "$1.23*", "{out:#}");
+    assert_eq!(out["api_key"]["cost"]["shown"], "$0.500", "{out:#}");
+    assert_eq!(out["api_key"]["cost"]["star"], false, "{out:#}");
+    assert_eq!(out["compat"]["cost"]["shown"], "$0.250", "{out:#}");
 }
 
 /// A provider scope carried in from another view narrows the seat QUERY;
