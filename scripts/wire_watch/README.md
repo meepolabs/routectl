@@ -8,7 +8,7 @@ it needs a routectl binary, a network, or a credential to test.
 | File | Role |
 |---|---|
 | `cells.tsv` | The committed denominator: one row per (driver, lane, connection mode) the run owes a result for |
-| `models.tsv` | Bedrock candidate models per lane, with tier and thinking flag (welded to the lane configs by `scripts/drivers/config/lane_configs.test.sh`) |
+| `models.tsv` | Bedrock candidate models per lane: `lane, nickname, upstream, tier, family, thinking`, tier `primary` or `extra`, family the vendor's product line (welded to the lane configs by `scripts/drivers/config/lane_configs.test.sh`) |
 | `matrix.py` | Validates `cells.tsv`, expands it into cells, preflights them |
 | `paid_lanes.tsv`, `paid_lanes.py` | Which lanes bill per token and at what price; the loader and the dollar function (see Paid lanes) |
 | `ledger.py` | Cell vocabulary, state machine, atomic `run.json` |
@@ -37,10 +37,12 @@ the connection mode disagrees with the config's `[mitm]` block, or the
 providers column disagrees with the config's credential refs.
 
 A lane listed in `models.tsv` is a Bedrock lane. Every row on it runs the
-lane's primary model on every case. The candidate sweep -- plain turn, one
-tool case, and a thinking case where the model supports it -- runs on ONE
-row per lane provider table (the `sweep` column), so each candidate is
-covered once instead of once per harness. Every other lane runs its
+lane's primary model on every case. Each `extra`-tier model runs the
+sweep set -- plain turn, one tool case, and a thinking case where the
+model supports it -- on ONE row per lane provider table (the cells.tsv
+`sweep` column), so each candidate is covered once instead of once per
+harness; its cells carry tier `extra` in `run.json` (a schema 1 run.json
+spelled it `sweep`, which still loads there). Every other lane runs its
 `[aliases] default` on every case.
 
 ```

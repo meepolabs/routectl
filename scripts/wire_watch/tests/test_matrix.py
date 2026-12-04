@@ -213,6 +213,33 @@ class RefusalTests(MatrixTestCase):
         self.assertTrue(any("'mantle-chat' must be swept by exactly one row" in f for f in self.refusals()))
 
 
+class ModelsTierTests(MatrixTestCase):
+    def set_tier(self, nickname: str, tier: str) -> None:
+        with open(self.paths.models_tsv, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+        hits = [i for i, line in enumerate(lines) if line.split("\t")[1:2] == [nickname]]
+        self.assertEqual(len(hits), 1, nickname)
+        fields = lines[hits[0]].split("\t")
+        fields[3] = tier
+        lines[hits[0]] = "\t".join(fields)
+        with open(self.paths.models_tsv, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines))
+
+    def test_a_models_row_outside_primary_and_extra_is_refused(self) -> None:
+        for tier in ("sweep", "lane-default", "gold"):
+            with self.subTest(tier):
+                self.set_tier("invoke-claude-haiku-5-5", tier)
+
+                failures = self.refusals()
+
+                self.assertTrue(any(f"tier {tier!r} not in ['extra', 'primary']" in f for f in failures), failures)
+
+    def test_the_committed_models_carry_only_primary_and_extra(self) -> None:
+        tiers = {m["tier"] for m in data_rows(self.paths.models_tsv)}
+
+        self.assertEqual(tiers, {"primary", "extra"})
+
+
 def expected_counts(paths: matrix.Paths) -> dict:
     """The count formula, computed from the raw files without matrix.py."""
     cases = sorted(n[: -len(".json")] for n in os.listdir(paths.cases_dir) if n.endswith(".json"))
@@ -234,7 +261,7 @@ def expected_counts(paths: matrix.Paths) -> dict:
         bedrock += sum(
             2 + (1 if m["thinking"] == "yes" else 0)
             for m in lane_models
-            if m["tier"] == "sweep" and providers[(row["lane"], m["nickname"])] in swept
+            if m["tier"] == "extra" and providers[(row["lane"], m["nickname"])] in swept
         )
     return {"bedrock": bedrock, "other": other}
 
@@ -255,13 +282,13 @@ class ExpansionTests(MatrixTestCase):
         self.assertGreater(want["bedrock"], 0)
         self.assertGreater(want["other"], 0)
 
-    def test_each_sweep_candidate_runs_on_one_harness_row_only(self) -> None:
+    def test_each_extra_candidate_runs_on_one_harness_row_only(self) -> None:
         models = data_rows(self.paths.models_tsv)
-        sweep_nicks = {(m["lane"], m["nickname"]): m["thinking"] for m in models if m["tier"] == "sweep"}
+        sweep_nicks = {(m["lane"], m["nickname"]): m["thinking"] for m in models if m["tier"] == "extra"}
         rows_per_candidate = {}
         cases_per_candidate = {}
         for s in self.expand():
-            if s.tier is ModelTier.SWEEP:
+            if s.tier is ModelTier.EXTRA:
                 rows_per_candidate.setdefault((s.lane, s.model), set()).add((s.driver, s.connection_mode))
                 cases_per_candidate.setdefault((s.lane, s.model), []).append(s.case)
 

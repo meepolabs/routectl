@@ -61,6 +61,30 @@
       "state": "NOT_RUN",
       "tier": "lane-default",
       "tokens": null
+    },
+    {
+      "case": "plain-turn-01",
+      "connection_mode": "base-url",
+      "detail": null,
+      "driver": "claude-code-print.sh",
+      "expected_ingress": "anthropic",
+      "id": "claude-code-print.bedrock-invoke.base-url.invoke-claude-haiku-5-5.plain-turn-01",
+      "key_file": null,
+      "lane": "bedrock-invoke",
+      "model": "invoke-claude-haiku-5-5",
+      "providers": [
+        "bedrock"
+      ],
+      "rc": 0,
+      "reason": null,
+      "state": "EXITED",
+      "tier": "sweep",
+      "tokens": {
+        "cache_read_billed": 0,
+        "input_tokens": 23,
+        "output_tokens": 7,
+        "reasoning_tokens": 2
+      }
     }
   ],
   "inputs": {

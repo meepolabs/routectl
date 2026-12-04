@@ -39,8 +39,9 @@ LANE_REGIONS = {
     "bedrock-mantle": "us-east-1",
 }
 
-TSV_COLUMNS = ["lane", "nickname", "upstream", "tier", "thinking"]
-TIERS = {"primary", "sweep"}
+TSV_COLUMNS = ["lane", "nickname", "upstream", "tier", "family", "thinking"]
+TIERS = {"primary", "extra"}
+FAMILY_RE = re.compile(r"^[a-z0-9-]+$")
 THINKING = {"yes", "no"}
 
 
@@ -189,6 +190,8 @@ def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row], cited: Se
     for nick, (number, row) in sorted(tsv_by_nick.items()):
         if row["tier"] not in TIERS:
             failures.append(f"models.tsv:{number}: tier {row['tier']!r} not in {sorted(TIERS)}")
+        if not FAMILY_RE.fullmatch(row["family"]):
+            failures.append(f"models.tsv:{number}: family {row['family']!r} must match {FAMILY_RE.pattern}")
         if row["thinking"] not in THINKING:
             failures.append(f"models.tsv:{number}: thinking {row['thinking']!r} not in {sorted(THINKING)}")
         if row["upstream"] not in cited:

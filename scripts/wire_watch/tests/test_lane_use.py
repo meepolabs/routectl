@@ -179,6 +179,7 @@ class Schema1Tests(unittest.TestCase):
             {lane: as_row(use) for lane, use in by_lane.items()},
             {
                 "anthropic-api": (2, 1, 1, None, 17, 5, 3, 11),
+                "bedrock-invoke": (1, 1, 0, None, 23, 7, 2, 0),
                 "openai-compat.ollama": (1, 0, 0, None, 0, 0, 0, 0),
             },
         )

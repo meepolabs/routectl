@@ -19,15 +19,15 @@ cells.tsv (tab-separated, `#` comments, one header row) has one row per
                     provider's API key, or `-` when the credential is a seat
                     or an AWS profile (always `-` for `bedrock`)
   sweep             `-`, or the comma list of the lane config's provider
-                    tables whose sweep-tier models this row runs
+                    tables whose extra-tier models this row runs
 
 Expansion. A lane listed in models.tsv is a Bedrock lane: every row on it
 runs the lane's primary model on every case, and the ONE row naming a
-provider table in `sweep` runs each sweep-tier model of that table on the
+provider table in `sweep` runs each extra-tier model of that table on the
 sweep set -- the first baseline case, the first tool-use-multiturn case,
 and (only where models.tsv says thinking=yes) the first thinking case
 without tools. Every other lane runs its [aliases] default on every case.
-Each provider table of a Bedrock lane that has sweep-tier models must be
+Each provider table of a Bedrock lane that has extra-tier models must be
 swept by exactly one row, so the candidate list is covered once and never
 multiplied by the harness count.
 
@@ -321,7 +321,7 @@ def _sweep_coverage(paths: Paths, rows: List[CellRow]) -> List[str]:
     failures: List[str] = []
     by_lane = _candidates_by_lane(paths)
     for lane in sorted(by_lane):
-        need = sorted({c.provider for c in by_lane[lane] if c.tier is ModelTier.SWEEP})
+        need = sorted({c.provider for c in by_lane[lane] if c.tier is ModelTier.EXTRA})
         for provider in need:
             sweepers = [r.line for r in rows if r.lane == lane and provider in r.sweep]
             if len(sweepers) != 1:
@@ -382,6 +382,8 @@ def _candidates_by_lane(paths: Paths) -> Dict[str, List[Candidate]]:
         provider = lane_configs.string_value(model.get("provider", "")) if model else None
         if provider is None:
             raise MatrixError([f"{paths.models_tsv}:{number}: {row['nickname']} has no provider in its lane config"])
+        if row["tier"] not in lane_configs.TIERS:
+            raise MatrixError([f"{paths.models_tsv}:{number}: tier {row['tier']!r} not in {sorted(lane_configs.TIERS)}"])
         out.setdefault(lane, []).append(
             Candidate(
                 nickname=row["nickname"],
@@ -442,7 +444,7 @@ def _models_for(paths: Paths, row: CellRow, candidates: Optional[List[Candidate]
     picked.extend(
         (c.nickname, c.tier, c.thinking)
         for c in candidates
-        if c.tier is ModelTier.SWEEP and c.provider in row.sweep
+        if c.tier is ModelTier.EXTRA and c.provider in row.sweep
     )
     return picked
 

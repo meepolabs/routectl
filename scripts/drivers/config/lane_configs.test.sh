@@ -141,23 +141,53 @@ expect_rc "a config model with no models.tsv row fails" 1 \
 expect_output "the failure names the unlisted model" "[models.converse-unlisted] has no models.tsv row"
 
 fresh_copy
-printf 'bedrock-mantle\tmantle-unconfigured\topenai.gpt-6-sol\tsweep\tyes\n' >>"$WORK/models.tsv"
+printf 'bedrock-mantle\tmantle-unconfigured\topenai.gpt-6-sol\textra\tgpt\tyes\n' >>"$WORK/models.tsv"
 expect_rc "a models.tsv row with no config model fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
 expect_output "the failure names the unconfigured nickname" "mantle-unconfigured has no [models.mantle-unconfigured]"
 
 fresh_copy
-sed 's/\tinvoke-claude-haiku-5-5\t\(.*\)\tsweep\t/\tinvoke-claude-haiku-5-5\t\1\tprimary\t/' \
+sed 's/\tinvoke-claude-haiku-5-5\t\([^\t]*\)\textra\t/\tinvoke-claude-haiku-5-5\t\1\tprimary\t/' \
     "$MODELS_TSV" >"$WORK/models.tsv"
 expect_rc "a lane with two primaries fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
 expect_output "the failure names the lane's primaries" "lane bedrock-invoke: want exactly one primary"
 
 fresh_copy
-sed 's/\tmantle-gpt-6-sol\t\(.*\)\tprimary\t/\tmantle-gpt-6-sol\t\1\tsweep\t/' \
+sed 's/\tmantle-gpt-6-sol\t\([^\t]*\)\tprimary\t/\tmantle-gpt-6-sol\t\1\textra\t/' \
     "$MODELS_TSV" >"$WORK/models.tsv"
 expect_rc "a lane with no primary fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+expect_output "the failure names the primary-less lane" "lane bedrock-mantle: want exactly one primary, got []"
+
+# --- every row's tier and family are well formed --------------------------
+fresh_copy
+sed 's/\tinvoke-claude-haiku-5-5\t\([^\t]*\)\textra\t/\tinvoke-claude-haiku-5-5\t\1\tsweep\t/' \
+    "$MODELS_TSV" >"$WORK/models.tsv"
+expect_rc "a row with an unknown tier fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+expect_output "the failure names the unknown tier" "tier 'sweep' not in ['extra', 'primary']"
+
+fresh_copy
+sed 's/\tinvoke-claude-haiku-5-5\t\([^\t]*\)\textra\tclaude\t/\tinvoke-claude-haiku-5-5\t\1\textra\t\t/' \
+    "$MODELS_TSV" >"$WORK/models.tsv"
+expect_rc "a row with an empty family fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+expect_output "the failure names the empty family" "family '' must match"
+
+fresh_copy
+sed 's/\tmantle-gpt-6-sol\t\([^\t]*\)\tprimary\tgpt\t/\tmantle-gpt-6-sol\t\1\tprimary\tGPT 6\t/' \
+    "$MODELS_TSV" >"$WORK/models.tsv"
+expect_rc "a family that is not a lowercase token fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+expect_output "the failure names the bad family" "family 'GPT 6' must match"
+
+fresh_copy
+awk -F'\t' 'BEGIN { OFS = "\t" } /^#/ || NF == 0 { print; next } { print $1, $2, $3, $4, $6 }' \
+    "$MODELS_TSV" >"$WORK/models.tsv"
+expect_rc "the old five-column file without family is a parse error" 2 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+expect_output "the error names the wanted header" "header must be ['lane', 'nickname', 'upstream', 'tier', 'family', 'thinking'], got ['lane', 'nickname', 'upstream', 'tier', 'thinking']"
 
 fresh_copy
 sed 's/^default = "converse-claude-sonnet-5-5"$/default = "converse-claude-haiku-5-5"/' \

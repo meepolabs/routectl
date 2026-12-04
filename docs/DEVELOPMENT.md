@@ -1052,12 +1052,15 @@ no lane config sets it. The Bedrock lanes (`bedrock-invoke`,
 `bedrock-converse` in us-west-2; `bedrock-mantle` in us-east-1) carry one
 `[models.<nick>]` entry per candidate model, and
 `scripts/wire_watch/models.tsv` lists the same nicknames with a tier
-(`primary` runs every case, `sweep` a small set), a thinking flag, and the
+(`primary` runs every case, `extra` a small set), a family (the vendor's
+product line as a lowercase token: `claude` for opus, sonnet and haiku
+alike, `gpt`, `gpt-oss`, `nova`, `llama`, ...), a thinking flag, and the
 AWS doc each upstream id came from. `scripts/drivers/config/lane_configs.test.sh`
 (stdlib Python checker `lane_configs.py`) enforces all of it with a planted
 failing copy per rule: the runner's daemon sampling rate and no lane
 config carrying `[wire_check]`, the anthropic-api twins, the
-models.tsv weld in both directions, one primary per lane that `default`
+models.tsv weld in both directions, the six-column header, a known tier
+and a well-formed family on every row, one primary per lane that `default`
 points at, no alias glob shadowing a nickname, a doc citation per id, and
 each Bedrock lane naming only its key's region. Add or drop a candidate in
 the lane config AND models.tsv together.

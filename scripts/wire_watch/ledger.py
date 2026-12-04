@@ -32,7 +32,9 @@ Schema
   `token_budgets` ({lane: positive int}, `{}` when none). from_json also
   reads schema 1 (SCHEMA_V1), which has neither and whose tokens have no
   `requests`: it loads with identity None, empty budgets and every
-  tokens.requests None, and such a ledger cannot be written back.
+  tokens.requests None, and such a ledger cannot be written back. Schema 1
+  also spelled the `extra` cell tier `sweep`: it loads as EXTRA there, and
+  schema 2 refuses it.
 
 run.json is written by `write_atomic` (a fresh mkstemp temp file in the
 same directory, fsync, rename, directory fsync; the temp is removed on any
@@ -188,8 +190,13 @@ class RunStop(str, enum.Enum):
 
 class ModelTier(str, enum.Enum):
     PRIMARY = "primary"
-    SWEEP = "sweep"
+    EXTRA = "extra"
     LANE_DEFAULT = "lane-default"
+
+
+# Schema 1 spelled the extra tier "sweep"; it is read as EXTRA there and
+# refused in schema 2.
+_V1_TIER_NAMES: Mapping[str, ModelTier] = MappingProxyType({"sweep": ModelTier.EXTRA})
 
 
 TERMINAL: FrozenSet[CellState] = frozenset(
@@ -600,6 +607,13 @@ def _member(enum_type: Type[_E], raw: dict, key: str, where: str) -> _E:
         raise LedgerError(f"{where}.{key} {value!r} is not one of {[m.value for m in enum_type]}") from None
 
 
+def _tier(raw: dict, where: str, version: int) -> ModelTier:
+    value = raw["tier"]
+    if version == 1 and isinstance(value, str) and value in _V1_TIER_NAMES:
+        return _V1_TIER_NAMES[value]
+    return _member(ModelTier, raw, "tier", where)
+
+
 def _inputs_from_dict(raw: object) -> RunInputs:
     raw = _object(raw, _INPUTS_KEYS, "inputs")
     for key in ("cells_sha256", "models_sha256"):
@@ -655,7 +669,7 @@ def _entry_from_dict(raw: object, where: str, version: int) -> Entry:
         id=cell_id,
         providers=_str_list(raw, "providers", where),
         key_file=_optional_str(raw, "key_file", where),
-        tier=_member(ModelTier, raw, "tier", where),
+        tier=_tier(raw, where, version),
         **fields,
     )
     state = _member(CellState, raw, "state", where)

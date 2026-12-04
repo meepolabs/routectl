@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -211,6 +212,7 @@ STRICT_ROWS = [
     ("key_file is a number", "cells[0].key_file", _set(("cells", 0, "key_file"), 0)),
     ("key_file is a list", "cells[0].key_file", _set(("cells", 0, "key_file"), ["k"])),
     ("tier is unknown", "cells[0].tier", _set(("cells", 0, "tier"), "gold")),
+    ("tier is the schema 1 name sweep", "cells[0].tier", _set(("cells", 0, "tier"), "sweep")),
     ("tier is a number", "cells[0].tier", _set(("cells", 0, "tier"), 1)),
     ("state is unknown", "cells[0].state", _set(("cells", 0, "state"), "DONE")),
     ("state is a list", "cells[0].state", _set(("cells", 0, "state"), ["EXITED"])),
@@ -672,6 +674,25 @@ class Schema1Tests(unittest.TestCase):
         self.assertTrue(with_tokens, "the sample must hold a cell with tokens")
         self.assertEqual(with_tokens[0].input_tokens, 17)
         self.assertTrue(all(t.requests is None for t in with_tokens))
+
+    def test_a_schema_1_sweep_cell_loads_as_the_extra_tier(self) -> None:
+        raw_tiers = [c["tier"] for c in json.loads(read_sample())["cells"]]
+        self.assertIn("sweep", raw_tiers, "the sample must hold a cell with the schema 1 tier name")
+
+        loaded = RunLedger.from_json(read_sample())
+
+        self.assertEqual(
+            [e.spec.tier for e in loaded.entries],
+            [ModelTier.EXTRA if t == "sweep" else ModelTier(t) for t in raw_tiers],
+        )
+
+    def test_a_schema_2_extra_cell_round_trips(self) -> None:
+        led = RunLedger.new(INPUTS, [replace(spec(), tier=ModelTier.EXTRA)])
+
+        doc = json.loads(led.to_json())
+
+        self.assertEqual(doc["cells"][0]["tier"], "extra")
+        self.assertEqual(RunLedger.from_json(led.to_json()), led)
 
     def test_a_schema_1_ledger_is_not_written_back(self) -> None:
         with self.assertRaises(LedgerError):
