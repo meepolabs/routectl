@@ -232,7 +232,9 @@
     line.appendChild(value);
     var word = level === 'full' ? 'at limit' : (level === 'warn' ? 'nearly used' : '');
     if (word) { line.appendChild(attentionText('span', 'glance-meter-word', word)); }
-    line.appendChild(attentionText('span', 'glance-meter-age', glanceAge(w, nowMs)));
+    var reset = windowResetText(w.started, w.reset_at_ms, nowMs);
+    if (reset !== null) { line.appendChild(attentionText('span', 'glance-meter-reset', reset)); }
+    glanceAppendAge(line, w, nowMs);
     return line;
   }
 
@@ -246,11 +248,22 @@
     return w.scope ? span + ' ' + String(w.scope) : span;
   }
 
-  // The reading's age against the panel's own clock, and its stale mark.
+  // The reading's age against the panel's own clock: shown with its stale
+  // mark when the panel calls the reading stale, otherwise only in the
+  // meter's tooltip and spoken name.
+  function glanceAppendAge(line, w, nowMs) {
+    var text = glanceAge(w, nowMs);
+    if (w.stale) {
+      line.appendChild(attentionText('span', 'glance-meter-age', 'stale, ' + text));
+      return;
+    }
+    line.title = 'read ' + text;
+    line.appendChild(srOnlyText(' - read ' + text));
+  }
+
   function glanceAge(w, nowMs) {
     var age = ageSince(w.observed_at_ms, nowMs);
-    var text = age === '-' ? 'age unknown' : age + ' ago';
-    return w.stale ? 'stale, ' + text : text;
+    return age === '-' ? 'age unknown' : age + ' ago';
   }
 
   // ---- end accounts at a glance ----------------------------------------

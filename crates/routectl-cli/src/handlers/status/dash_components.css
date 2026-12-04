@@ -786,7 +786,8 @@ td.num .unit, th.num .unit {
    meter per window. The meter is the accent until a window is nearly used,
    then amber, then red at its limit; the percentage and a word ride with
    the color. A stale reading is dimmed, never recolored: its fill fades and
-   its figure takes the muted text color. The fill moves to
+   its figure takes the muted text color. The reset rides after the figure;
+   the reading's age is shown only once the reading is stale. The fill moves to
    its new width on a refresh (instant under reduced motion). */
 .glance-link {
   margin-left: auto;
@@ -917,7 +918,8 @@ td.num .unit, th.num .unit {
 }
 .glance-meter--warn .glance-meter-word { color: var(--warn); }
 .glance-meter--full .glance-meter-word { color: var(--neg); }
-.glance-meter-age { color: var(--faint); }
+.glance-meter-reset { color: var(--muted); }
+.glance-meter-age { color: var(--muted); }
 .glance-meter--stale .glance-meter-pct { color: var(--muted); }
 .glance-meter--stale .glance-bar-fill { opacity: var(--stale-mark-opacity); }
 

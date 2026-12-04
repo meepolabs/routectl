@@ -350,11 +350,17 @@ banner, no retry signal -- silently mislabeled data.
   pool" and reads `this provider reports no usage windows`.
 - Each window of a polled seat is named from its reported length (`5 h`,
   `7 days`; a Codex five-hour window reads `5 h`, never `weekly`), with
-  `<n>% used`, `<n>% left`, `resets in <time>`, `read <age> ago` and its
-  source. The meter is the accent color, amber with `nearly used` past 90%
-  and red with `at limit` at 100%. Stop the usage poll (block its vendor
-  endpoint) and wait 7 minutes: the window dims, reads `room unknown` and
-  carries a `stale` mark, and its age keeps advancing. In the dark theme
+  `<n>% used` (no `left`), and beside its bar the reset on this browser's
+  clock: `resets <weekday> <HH:MM> (in <span>)`, with the date added
+  (`resets Thu 26 Nov 03:15 (in 8 days)`) when the reset is six days or more
+  away. A window not started reads `not started` and no time. Hovering the
+  bar shows `read <age> ago - <source>`; no age is on screen while the
+  reading is fresh. The meter is the accent color, amber with `nearly used`
+  past 90% and red with `at limit` at 100%. Stop the usage poll (block its
+  vendor endpoint) and wait 7 minutes: the window dims, a line under the bar
+  reads `read <age> ago - <source>` with a `stale` mark, and its age keeps
+  advancing. On Now each meter shows the same reset after its figure, and
+  `stale, <age> ago` only once the reading is stale. In the dark theme
   the stale meter's fill is plainly dimmer than a fresh one beside it; in
   the light theme the dim is slighter. A seat with no reading yet says
   `no reading yet`, never a meter at zero. A window the vendor's latest
@@ -369,11 +375,13 @@ banner, no retry signal -- silently mislabeled data.
   In the `five-seat-pool` case the stale seat and the never-read seat show
   `usage poll: last poll answered <age> ago (no new reading)`, never `read
   accepted`, and carry no `RAW` line.
-- Each pool seat shows a `placement` line per pool and upstream model that
-  ranks it: `rank <n> of <m> in <pool> for <model>` and the reason in plain
-  words (`ranked on usage pace`), the raw token in the reason's tooltip. Log
-  one pool seat out: within one poll its line reads `not ranked in <pool>
-  for <model> - its login is not usable`, with no number. An API-key or
+- Each pool seat shows one `placement` line per pool when every model ranks
+  it the same: `rank <n> of <m> in <pool>` and the reason in plain words
+  (`ranked on usage pace`), the raw token in the reason's tooltip; a model
+  that ranks it otherwise gets its own line, `... in <pool> for <model>`. A
+  seat alone in its pool and ranked first shows no placement line. Log one
+  pool seat out: within one poll its line reads `not ranked in <pool> - its
+  login is not usable`, with no number. An API-key or
   cloud entry no pool ranks shows no placement line at all, never `rank 0`.
 - Send a few requests through one pool seat. On Accounts the heading above
   the pools reads `Traffic today - requests and cost per account`, and that

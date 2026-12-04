@@ -733,6 +733,11 @@ fn page_browser_now_glance_meters_turn_amber_then_red_with_a_word() {
         str_of(&stale["age"], "an age").starts_with("stale, "),
         "{stale:#}"
     );
+    assert_eq!(
+        calm[0]["age"],
+        Value::Null,
+        "a fresh age is not shown: {calm:#?}"
+    );
     assert_eq!(stale["opacity"], "1", "stale text is not dimmed: {stale:#}");
     assert_eq!(
         stale["pct_color"], served["palette"]["muted"],
@@ -848,4 +853,60 @@ fn now_draws_the_glance_from_the_accounts_panel() {
         .find("viewSection(QUERY_SERIES_SOURCE")
         .expect("the traffic section");
     assert!(attention < traffic && traffic < glance, "{body}");
+}
+
+/// Each Now meter names its reset after its figure, on the browser's clock
+/// (`BROWSER_TIME_ZONE`, where the fixture panel's clock is Wednesday
+/// 17:30): weekday and 24-hour time within six days, the date too beyond,
+/// then the span. A window not started says "not started" and no time. A
+/// fresh reading's age is the meter's tooltip and spoken name, never shown;
+/// a stale one shows "stale, <age> ago".
+///
+/// Mutation checks: drop the reset span in glanceMeter -> red; show the age
+/// for every reading in glanceAppendAge -> red (the fresh meter shows it);
+/// leave out its sr-only text -> red (the spoken name lacks the age).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_now_glance_meter_shows_its_reset_and_hides_a_fresh_age() {
+    let result = now_scenario("now-glance-resets");
+    assert_eq!(
+        result["as_of_ms"],
+        crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS,
+        "{result:#}"
+    );
+    let meters = drawn_seat(&result, "anthropic#a")["meters"]
+        .as_array()
+        .expect("meters")
+        .clone();
+    let (fresh, stale) = (&meters[0], &meters[1]);
+
+    assert_eq!(fresh["reset"], "resets Wed 21:40 (in 4 h)", "{fresh:#}");
+    assert_eq!(fresh["age"], Value::Null, "{fresh:#}");
+    assert!(
+        !str_of(&fresh["shown"], "shown").contains("ago"),
+        "{fresh:#}"
+    );
+    assert_eq!(fresh["title"], "read 1m ago", "{fresh:#}");
+    assert!(
+        str_of(&fresh["name"], "a name").ends_with("resets Wed 21:40 (in 4 h) - read 1m ago"),
+        "{fresh:#}"
+    );
+    assert_eq!(
+        stale["reset"], "resets Thu 26 Nov 17:30 (in 8 days)",
+        "{stale:#}"
+    );
+    assert!(
+        str_of(&stale["age"], "an age").starts_with("stale, "),
+        "{stale:#}"
+    );
+    assert!(
+        str_of(&stale["shown"], "shown").contains("stale, "),
+        "{stale:#}"
+    );
+    let unstarted = &drawn_seat(&result, "codex")["meters"][0];
+    assert_eq!(unstarted["reset"], "not started", "{unstarted:#}");
+    assert!(
+        !str_of(&unstarted["shown"], "shown").contains(':'),
+        "no clock time on an unstarted window: {unstarted:#}"
+    );
 }

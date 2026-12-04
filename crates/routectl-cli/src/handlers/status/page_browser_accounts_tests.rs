@@ -388,7 +388,11 @@ fn page_browser_accounts_codex_five_hour_window_is_labelled_from_its_length() {
 }
 
 /// A meter is calm, then amber with "nearly used" past 90%, then red with
-/// "at limit"; the number and room always show beside the color.
+/// "at limit"; the used share always shows beside the color, and the room
+/// left, its complement, is not repeated (positive control: the used share
+/// is drawn).
+///
+/// Mutation check: append a `<n>% left` span in acctWindow -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_meter_names_its_level_beside_its_color() {
@@ -396,7 +400,13 @@ fn page_browser_accounts_meter_names_its_level_beside_its_color() {
     let (calm, near, full) = (&out["five_hour"], &out["week"], &out["month"]);
 
     assert_eq!(calm["used"], "50% used", "{out:#}");
-    assert_eq!(calm["room"], "50% left", "{out:#}");
+    for seen in [calm, near, full, &out["polled"], &out["stale"]] {
+        let shown = text(&seen["shown"], "a window's shown text");
+        assert!(
+            !shown.contains("left") && !shown.contains("room"),
+            "{seen:#}"
+        );
+    }
     assert_eq!(calm["level"], Value::Null, "{out:#}");
     assert_eq!(near["used"], "95% used", "{out:#}");
     assert_eq!(near["level"], "nearly used", "{out:#}");
@@ -407,32 +417,43 @@ fn page_browser_accounts_meter_names_its_level_beside_its_color() {
     assert_ne!(calm["fill"], full["fill"], "{out:#}");
 }
 
-/// A fresh window resets "in" a relative time and names its age and source;
-/// a stale one shows its age, the stale mark and no room, its text muted at
-/// full opacity rather than recolored or faded.
+/// A fresh window shows its reset beside the bar and no line under it: its
+/// age and source are the tooltip and the spoken name, never shown. A stale
+/// one shows its age and source with the stale mark under the bar, its text
+/// muted at full opacity rather than recolored or faded.
 ///
-/// Mutation checks: drop the stale mark in acctWindowMeta -> red; restore
-/// `.acct-win--stale { opacity: 0.6; }` -> red.
+/// Mutation checks: drop the stale mark in acctWindowMeta -> red; show the
+/// reading line for every window in acctWindowMeta -> red (the fresh window
+/// shows it); restore `.acct-win--stale { opacity: 0.6; }` -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_stale_window_shows_its_age_and_mark() {
     let out = accounts_scenario("accounts-windows");
     let (fresh, stale) = (&out["polled"], &out["stale"]);
 
+    assert_eq!(fresh["meta"], Value::Null, "{out:#}");
+    assert!(
+        !text(&fresh["shown"], "the fresh window").contains("ago"),
+        "{out:#}"
+    );
     assert_eq!(
-        fresh["meta"], "resets in 1 h - read 1 min ago - from the usage poll",
+        fresh["track_title"], "read 1 min ago - from the usage poll",
+        "{out:#}"
+    );
+    assert!(
+        text(&fresh["track_name"], "the fresh name")
+            .ends_with(" - read 1 min ago - from the usage poll"),
         "{out:#}"
     );
     assert_eq!(fresh["stale_mark"], Value::Null, "{out:#}");
     assert_eq!(fresh["opacity"], "1", "{out:#}");
     assert_eq!(stale["label"], "7 days - opus", "{out:#}");
+    assert_eq!(stale["reset"], "reset time not reported", "{out:#}");
     assert!(
-        text(&stale["meta"], "the stale meta")
-            .starts_with("reset time not reported - read 3 h ago - from a response"),
+        text(&stale["meta"], "the stale meta").starts_with("read 3 h ago - from a response"),
         "{out:#}"
     );
     assert_eq!(stale["stale_mark"], "stale", "{out:#}");
-    assert_eq!(stale["room"], "room unknown", "{out:#}");
     assert_eq!(stale["opacity"], "1", "stale text is not dimmed: {out:#}");
     assert_eq!(
         stale["used_color"], stale["label_color"],
@@ -443,6 +464,70 @@ fn page_browser_accounts_stale_window_shows_its_age_and_mark() {
         "control: a fresh figure is brighter than its label: {out:#}"
     );
     assert_eq!(stale["level"], Value::Null, "{out:#}");
+}
+
+/// The fixture panel's clock, which every reset in `accounts-resets` is
+/// placed against; the browser reads it in `BROWSER_TIME_ZONE` (UTC+05:30),
+/// where it is Wednesday 17:30.
+const RESETS_AS_OF_MS: i64 = crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+
+/// Each started window names its reset beside the bar as the weekday and
+/// 24-hour time on the browser's clock, then the span to it: within six
+/// days the weekday alone, from six days on the date too. A window not
+/// started says "not started" and no time, though it carries a provisional
+/// reset; one whose reset is behind the panel's clock says it passed.
+///
+/// Mutation checks, in windowResetText / resetClockText: read the clock with
+/// getUTCHours -> red (`16:10`); drop the `started === 'no'` test -> red (the
+/// unstarted window shows a time); set RESET_DATED_MS to 5 days -> red
+/// (`days` gains a date).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_accounts_window_shows_its_reset_as_local_day_and_time() {
+    let out = accounts_scenario("accounts-resets");
+
+    assert_eq!(out["as_of_ms"], RESETS_AS_OF_MS, "{out:#}");
+    assert_eq!(out["soon"]["reset"], "resets Wed 21:40 (in 4 h)", "{out:#}");
+    assert_eq!(
+        out["days"]["reset"], "resets Tue 13:30 (in 5 days)",
+        "{out:#}"
+    );
+    assert_eq!(
+        out["dated"]["reset"], "resets Thu 26 Nov 17:30 (in 8 days)",
+        "{out:#}"
+    );
+    assert_eq!(out["unstarted"]["reset"], "not started", "{out:#}");
+    assert!(
+        !text(&out["unstarted"]["shown"], "the unstarted window").contains(':'),
+        "no clock time on an unstarted window: {out:#}"
+    );
+    assert_eq!(out["passed"]["reset"], "reset time passed", "{out:#}");
+}
+
+/// A fresh reading's age is in the spoken name and the tooltip and not on
+/// screen; a stale one shows it with its mark, and the reset still reads
+/// beside the bar.
+///
+/// Mutation check: leave the sr-only age out of acctWindowTrack -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_accounts_a_fresh_age_is_spoken_and_a_stale_one_shown() {
+    let out = accounts_scenario("accounts-resets");
+    let (fresh, stale) = (&out["soon"], &out["stale"]);
+
+    assert_eq!(
+        fresh["track_name"], "resets Wed 21:40 (in 4 h) - read 1 min ago - from the usage poll",
+        "{out:#}"
+    );
+    assert!(
+        !text(&fresh["shown"], "the fresh window").contains("read "),
+        "{out:#}"
+    );
+    assert!(
+        text(&stale["shown"], "the stale window").contains("read 3 h ago - from a response"),
+        "{out:#}"
+    );
+    assert_eq!(stale["stale_mark"], "stale", "{out:#}");
 }
 
 /// A stopped driver reads "stopped" in amber while a running one reads
@@ -798,11 +883,12 @@ fn no_page_code_reads_the_usage_quota() {
     }
 }
 
-/// Each pool and model ranking a seat reads "rank N of M in <pool> for
-/// <model>" with its reason in plain words and the token in the title; an
-/// unavailable seat reads "not ranked" with its reason and no number; the
-/// same seat under two pool groups shows the same entries under each; a
-/// reason this build has no words for is shown as sent, in the same color.
+/// A seat standing differently for each model of a pool reads "rank N of M
+/// in <pool> for <model>" per model, with its reason in plain words and the
+/// token in the title; an unavailable seat reads "not ranked" with its
+/// reason and no number; the same seat under two pool groups shows the same
+/// entries under each; a seat one model ranks names no model; a reason this
+/// build has no words for is shown as sent, in the same color.
 ///
 /// Mutation check: print `seat.rank` unguarded in acctPlaceEntry -> red
 /// (the unavailable entry reads `rank null of 1`).
@@ -824,7 +910,7 @@ fn page_browser_accounts_seat_shows_its_rank_and_reason_per_pool_and_model() {
     assert_eq!(out["seat_in_backup"]["entries"], seat_entries, "{out:#}");
     assert_eq!(
         out["codex"]["entries"],
-        serde_json::json!(["rank 2 of 2 in claude-pool for claude-sonnet-4-5 - not_yet_named"]),
+        serde_json::json!(["rank 2 of 2 in claude-pool - not_yet_named"]),
         "{out:#}"
     );
     let colors = out["reason_colors"].as_array().expect("reason colors");
@@ -920,4 +1006,42 @@ fn page_browser_accounts_absent_ranking_draws_no_rank_and_a_malformed_one_errors
         assert_eq!(seen["places"], 0, "{case}: {out:#}");
         assert_eq!(seen["error_cards"], 1, "{case}: {out:#}");
     }
+}
+
+/// A seat a pool ranks the same for several models reads that standing once,
+/// naming no model, and lists by name only the model that stands otherwise.
+/// A pool of one that ranks a seat first draws no line ("rank 1 of 1" tells
+/// nothing), so a row with only that ranking has no placement at all; a pool
+/// of one where the seat is not ranked keeps its line and reason.
+///
+/// Mutation checks: in acctPoolPlaceLines, push every place with its model
+/// -> red (three lines for the seat); make acctAloneFirst return false -> red
+/// (`rank 1 of 1` drawn); drop its rank test -> red (Codex's not-ranked line
+/// is lost).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_accounts_a_shared_standing_reads_once_and_a_lone_first_reads_nothing() {
+    let out = accounts_scenario("accounts-placement-collapsed");
+
+    assert_eq!(
+        out["seat"]["entries"],
+        json!([
+            "rank 2 of 3 in claude-pool - ranked on usage pace",
+            "rank 1 of 3 in claude-pool for claude-haiku-4-5 - ranked on usage pace"
+        ]),
+        "{out:#}"
+    );
+    assert_eq!(
+        out["codex"]["entries"],
+        json!([
+            "rank 1 of 3 in claude-pool - ranked on usage pace",
+            "not ranked in solo-down - breaker open after repeated failures"
+        ]),
+        "{out:#}"
+    );
+    assert_eq!(out["api_key_places"], 0, "{out:#}");
+    assert!(
+        !text(&out["api_key_text"], "the API-key row").contains("rank"),
+        "{out:#}"
+    );
 }

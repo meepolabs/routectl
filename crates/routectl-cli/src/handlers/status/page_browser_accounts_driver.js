@@ -240,12 +240,16 @@
   function windowSeen(id) {
     var node = byId(id);
     var fill = node.querySelector('.sharebar-fill');
+    var track = node.querySelector('.acct-win-track');
     return {
       label: textIn(node, '.acct-win-label'),
       used: textIn(node, '.acct-win-used'),
-      room: textIn(node, '.acct-win-room'),
+      shown: d.shownText(node),
+      reset: textIn(node, '.acct-win-reset'),
+      track_title: track.title,
+      track_name: d.accessibleName(track),
       level: textIn(node, '.acct-win-level'),
-      meta: textIn(node, '.acct-win-meta'),
+      meta: d.shownText(node.querySelector('.acct-win-meta')),
       stale_mark: textIn(node, '.acct-stale'),
       opacity: color(node, 'opacity'),
       fill: fill ? color(fill, 'backgroundColor') : null,
@@ -276,6 +280,47 @@
         week: windowSeen(CODEX_ROW + '-win-k604800_3a_'),
         month: windowSeen(CODEX_ROW + '-win-k2592000_3a_'),
         polled: windowSeen(POLLED_WINDOW),
+        stale: windowSeen(STALE_WINDOW)
+      };
+    });
+  });
+
+  // ---- when each window resets -------------------------------------------
+
+  // The Codex login reports four windows against the panel's clock: one
+  // resetting in 4 h 10 min, one in 5 days 20 h, one 8 days out and one
+  // not started (with the provisional reset an unstarted window carries).
+  // The labeled seat's 5 h window resets one minute before the panel's
+  // clock.
+  d.scenario('accounts-resets', function () {
+    var served = {};
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      var now = Date.parse(agg.panels.accounts.as_of);
+      served.as_of_ms = now;
+      var data = agg.panels.accounts.data;
+      var codex = row(data, 'codex');
+      codex.report = 'windows';
+      codex.windows = [
+        window_(18000, 0.3, { reset_at_ms: now + 250 * 60000 }),
+        window_(604800, 0.2, { reset_at_ms: now + (5 * 24 + 20) * 3600000 }),
+        window_(2592000, 0.1, { reset_at_ms: now + 8 * 24 * 3600000 }),
+        window_(86400, 0, { started: 'no', reset_at_ms: now + 24 * 3600000 })
+      ];
+      var seat = row(data, 'anthropic#a');
+      seat.windows[0].reset_at_ms = now - 60000;
+      seat.windows[1].age_ms = 3 * 3600000;
+      return JSON.stringify(agg);
+    });
+    return settled().then(function () {
+      return {
+        as_of_ms: served.as_of_ms,
+        soon: windowSeen(CODEX_ROW + '-win-k18000_3a_'),
+        days: windowSeen(CODEX_ROW + '-win-k604800_3a_'),
+        dated: windowSeen(CODEX_ROW + '-win-k2592000_3a_'),
+        unstarted: windowSeen(CODEX_ROW + '-win-k86400_3a_'),
+        passed: windowSeen(POLLED_WINDOW),
         stale: windowSeen(STALE_WINDOW)
       };
     });
@@ -636,6 +681,41 @@
           byId(SEAT_ROW).querySelectorAll('.acct-place-reason'),
           function (n) { return color(n, 'color'); }
         ).concat([color(byId(CODEX_ROW).querySelector('.acct-place-reason'), 'color')])
+      };
+    });
+  });
+
+  // A ranking in which the labeled seat stands second of three for two
+  // models and first for a third, and Codex first for all three; a pool of
+  // one ranking the labeled seat first and another the Anthropic API-key
+  // entry first; and a pool of one where Codex is not ranked.
+  d.scenario('accounts-placement-collapsed', function () {
+    rewriteAccounts(function (data) {
+      function seats(seatRank) {
+        return [
+          { account: 'anthropic#a', rank: seatRank, tier: 'roomy', score: 1, reason: 'pace' },
+          { account: 'codex', rank: 1, tier: 'roomy', score: 0.5, reason: 'pace' },
+          { account: 'unconfigured#z', rank: 3, tier: 'roomy', score: 2, reason: 'pace' }
+        ];
+      }
+      function lone(account, rank, reason) {
+        return [{ account: account, rank: rank, tier: 'roomy', score: null, reason: reason }];
+      }
+      data.placement.pools = [
+        { pool: 'claude-pool', model: 'claude-sonnet-4-5', seats: seats(2) },
+        { pool: 'claude-pool', model: 'claude-haiku-4-5', seats: seats(1) },
+        { pool: 'claude-pool', model: 'claude-opus-4-7', seats: seats(2) },
+        { pool: 'solo-seat', model: 'claude-opus-4-7', seats: lone('anthropic#a', 1, 'pace') },
+        { pool: 'solo-key', model: 'claude-opus-4-7', seats: lone('#anthropic', 1, 'pace') },
+        { pool: 'solo-down', model: 'gpt-5', seats: lone('codex', null, 'breaker_open') }
+      ];
+    });
+    return settled().then(function () {
+      return {
+        seat: placeSeen(SEAT_ROW),
+        codex: placeSeen(CODEX_ROW),
+        api_key_places: byId(API_KEY_ROW).querySelectorAll('.acct-place').length,
+        api_key_text: byId(API_KEY_ROW).textContent
       };
     });
   });

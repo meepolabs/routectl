@@ -471,15 +471,22 @@
     return color;
   }
 
+  function textOrNull(node) {
+    return node ? node.textContent : null;
+  }
+
   function meterObservation(meter) {
     var fill = meter.querySelector('.glance-bar-fill');
-    var word = meter.querySelector('.glance-meter-word');
     return {
       class_name: meter.className,
       label: meter.querySelector('.glance-meter-label').textContent,
       pct: meter.querySelector('.glance-meter-pct').textContent,
-      word: word ? word.textContent : null,
-      age: meter.querySelector('.glance-meter-age').textContent,
+      word: textOrNull(meter.querySelector('.glance-meter-word')),
+      reset: textOrNull(meter.querySelector('.glance-meter-reset')),
+      age: textOrNull(meter.querySelector('.glance-meter-age')),
+      shown: d.shownText(meter),
+      title: meter.title,
+      name: d.accessibleName(meter),
       fill: getComputedStyle(fill).backgroundColor,
       opacity: getComputedStyle(meter).opacity,
       fill_opacity: getComputedStyle(fill).opacity,
@@ -555,6 +562,34 @@
       return d.waitFor('/status', 1);
     }).then(function () {
       return { pools: poolsDrawn(), palette: palette() };
+    });
+  });
+
+  // Against the panel's clock: the labelled seat's 5 h window resets in
+  // 4 h 10 min and its stale weekly in 8 days; the Codex login reports one
+  // window not started, carrying the provisional reset an unstarted window
+  // has.
+  d.scenario('now-glance-resets', function () {
+    var served = {};
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      var now = Date.parse(agg.panels.accounts.as_of);
+      served.as_of_ms = now;
+      var rows = agg.panels.accounts.data.accounts;
+      var seat = accountRow(rows, 'anthropic#a');
+      seat.windows[0].reset_at_ms = now + 250 * 60000;
+      seat.windows[1].reset_at_ms = now + 8 * 24 * 3600000;
+      var codex = accountRow(rows, 'codex');
+      codex.report = 'windows';
+      codex.windows = [JSON.parse(JSON.stringify(seat.windows[0]))];
+      codex.windows[0].used = 0;
+      codex.windows[0].started = 'no';
+      codex.windows[0].reset_at_ms = now + 5 * 3600000;
+      return JSON.stringify(agg);
+    });
+    return waitForGlance().then(function () {
+      return { as_of_ms: served.as_of_ms, pools: poolsDrawn() };
     });
   });
 

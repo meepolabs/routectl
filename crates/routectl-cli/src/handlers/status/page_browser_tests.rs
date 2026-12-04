@@ -44,6 +44,11 @@ const RESULT_OPEN: &str = "<pre id=\"browser-driver-result\">";
 /// few seconds; this only bounds a hung browser.
 const CHROME_WALL_LIMIT: Duration = Duration::from_mins(2);
 
+/// The time zone every browser run reads its local clock in. Half an hour
+/// off UTC and with no daylight saving, so a time read in UTC, or a zone
+/// applied on the wrong side, cannot match by chance.
+pub(super) const BROWSER_TIME_ZONE: &str = "Asia/Kolkata";
+
 /// One page load: the view hash to open, the driver scenario to run, any
 /// driver snippets registering it, and the virtual-time budget Chrome runs
 /// the page for before dumping the DOM.
@@ -278,6 +283,7 @@ fn dump_dom(url: &str, budget_ms: u64, extra: &[&str], scratch: &Path) -> String
         .arg(format!("--virtual-time-budget={budget_ms}"))
         .arg("--dump-dom")
         .arg(url)
+        .env("TZ", BROWSER_TIME_ZONE)
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&out_path).expect("create the dom file"))
         .stderr(std::fs::File::create(&err_path).expect("create the chrome log"))

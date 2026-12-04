@@ -111,6 +111,37 @@
     return Math.floor(ms / SPAN_DAY_MS) + ' days';
   }
 
+  // When a usage window resets, on the browser's own clock: the weekday and
+  // the 24-hour time, as the busiest-hour tile writes an hour, then the span
+  // to it. Six days or more ahead a weekday alone could name this week's day,
+  // so the date joins it. A window that has not started has no reset yet,
+  // whatever provisional instant it carries. Null when no reset is reported.
+  var RESET_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var RESET_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct',
+    'Nov', 'Dec'];
+  var RESET_DATED_MS = 6 * SPAN_DAY_MS;
+
+  function windowResetText(started, resetAtMs, nowMs) {
+    if (started === 'no') { return 'not started'; }
+    if (resetAtMs === null || resetAtMs === undefined || !isFinite(Number(resetAtMs))) {
+      return null;
+    }
+    var at = Number(resetAtMs);
+    if (!isFinite(nowMs)) { return 'resets ' + resetClockText(at, NaN); }
+    var left = at - nowMs;
+    if (left <= 0) { return 'reset time passed'; }
+    return 'resets ' + resetClockText(at, left) + ' (in ' + spanText(left) + ')';
+  }
+
+  function resetClockText(atMs, leftMs) {
+    var d = new Date(atMs);
+    var day = RESET_WEEKDAYS[d.getDay()];
+    if (!(leftMs < RESET_DATED_MS)) { day += ' ' + d.getDate() + ' ' + RESET_MONTHS[d.getMonth()]; }
+    return day + ' ' + twoDigits(d.getHours()) + ':' + twoDigits(d.getMinutes());
+  }
+
+  function twoDigits(n) { return (n < 10 ? '0' : '') + n; }
+
   // The window's plain-language span, for the verdict strip's req/span pair.
   var WINDOW_SPAN = {
     today: 'today',

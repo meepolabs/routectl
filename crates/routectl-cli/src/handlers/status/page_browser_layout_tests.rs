@@ -453,3 +453,52 @@ fn page_browser_layout_audit_flags_planted_cut_offs_and_collisions() {
     assert_eq!(list(ctl, "titled_names").len(), 1, "{ctl:#}");
     assert_eq!(list(ctl, "collisions").len(), 1, "{ctl:#}");
 }
+
+/// Every window's reset, at its longest (weekday, date, time and span), sits
+/// beside or below its bar and never over it, inside its card and in full,
+/// and the bar stays inside the card beside it, on
+/// Now and on Accounts, at the 720 px floor and at 200% text, and the page
+/// does not scroll sideways. Positive controls: the page ran at the setup's
+/// size, resets were measured, and a reset planted over a bar is reported.
+///
+/// Mutation checks: give `.acct-win-track > .sharebar` `min-width: 40rem`
+/// -> red (the bar runs past its card at 200% text); shift `.acct-win-reset`
+/// left over the bar with `position: relative` -> red (`overlaps_bar`).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_window_reset_never_overlaps_its_bar() {
+    for setup in [&FLOOR, &TEXT_200] {
+        for view in ["now", "accounts"] {
+            let out = run_in_setup(setup, "layout-resets", view, LAYOUT_BUDGET_MS);
+            let at = format!("{view} at {}", setup.name);
+            assert_eq!(
+                out["root_font_px"].as_f64(),
+                Some(f64::from(setup.font_px)),
+                "{at}: {out:#}"
+            );
+            assert_eq!(
+                out["inner_width"].as_u64(),
+                Some(u64::from(setup.width)),
+                "{at}"
+            );
+            assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+            assert_eq!(out["planted_overlap_seen"], true, "{at}: {out:#}");
+            let fits = list(&out, "fits");
+            assert!(!fits.is_empty(), "{at}: no reset measured: {out:#}");
+            for fit in fits {
+                assert!(
+                    fit["text"].as_str().unwrap_or("").contains("Nov"),
+                    "{at}: not the dated form: {fit:#}"
+                );
+                assert_eq!(fit["overlaps_bar"], false, "{at}: {fit:#}");
+                assert_eq!(fit["inside_card"], true, "{at}: {fit:#}");
+                assert_eq!(fit["bar_inside_card"], true, "{at}: {fit:#}");
+                assert_eq!(fit["hidden"], Value::Null, "{at}: {fit:#}");
+                assert!(
+                    fit["bar_width"].as_u64().unwrap_or(0) > 0,
+                    "{at}: the bar collapsed: {fit:#}"
+                );
+            }
+        }
+    }
+}

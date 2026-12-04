@@ -103,7 +103,7 @@
         nowin: textIn(row, '.acct-nowin'),
         windows: row.querySelectorAll('.acct-win').length,
         stale_windows: row.querySelectorAll('.acct-win--stale').length,
-        resets: texts(row, '.acct-win-meta'),
+        resets: texts(row, '.acct-win-reset'),
         traffic: textIn(row, '.acct-traffic')
       };
     });

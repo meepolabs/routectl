@@ -482,6 +482,87 @@
     });
   });
 
+  // ---- a window's reset beside its bar -------------------------------------
+
+  // Every window resets eight days out, the longest form the reset takes
+  // (weekday, date, time and span), so each reset is as wide as it gets.
+  var RESET_WINDOWS = {
+    now: { row: '.glance-meter', bar: '.glance-bar', reset: '.glance-meter-reset', card: '.glance-pool' },
+    accounts: { row: '.acct-win', bar: '.sharebar', reset: '.acct-win-reset', card: '.acct-row' }
+  };
+
+  function boxOf(node) {
+    var r = node.getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+  }
+
+  function resetFit(row, parts) {
+    var bar = row.querySelector(parts.bar);
+    var reset = row.querySelector(parts.reset);
+    var card = row.closest(parts.card);
+    var resetBox = boxOf(reset);
+    var cardBox = boxOf(card);
+    var barBox = boxOf(bar);
+    return {
+      text: ownText(reset),
+      overlaps_bar: intersects(resetBox, barBox),
+      inside_card: resetBox.left >= cardBox.left - SLACK_PX && resetBox.right <= cardBox.right + SLACK_PX,
+      bar_inside_card: barBox.left >= cardBox.left - SLACK_PX && barBox.right <= cardBox.right + SLACK_PX,
+      bar_width: Math.round(barBox.right - barBox.left),
+      hidden: hiding(reset) || offscreen(reset)
+    };
+  }
+
+  // A reset drawn over a bar, which the overlap test must report.
+  function plantedOverlap(host, parts) {
+    var row = host.querySelector(parts.row);
+    var reset = row.querySelector(parts.reset);
+    var bar = row.querySelector(parts.bar);
+    var copy = reset.cloneNode(true);
+    copy.style.position = 'fixed';
+    var barBox = boxOf(bar);
+    copy.style.left = barBox.left + 'px';
+    copy.style.top = (barBox.top - 4) + 'px';
+    document.body.appendChild(copy);
+    var hit = intersects(boxOf(copy), barBox);
+    copy.remove();
+    return hit;
+  }
+
+  d.scenario('layout-resets', function () {
+    var view = addressView();
+    var parts = RESET_WINDOWS[view];
+    if (!parts) { throw new Error('no reset parts for view ' + view); }
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      var now = Date.parse(agg.panels.accounts.as_of);
+      agg.panels.accounts.data.accounts.forEach(function (row) {
+        (row.windows || []).forEach(function (w) {
+          w.started = 'yes';
+          w.reset_at_ms = now + 8 * 24 * 3600000;
+        });
+      });
+      return JSON.stringify(agg);
+    });
+    return d.waitUntil('the windows', function () {
+      var b = document.getElementById('body-' + view);
+      return !!b && !!b.querySelector(parts.reset);
+    }).then(function () {
+      var body = document.getElementById('body-' + view);
+      var rows = Array.prototype.filter.call(body.querySelectorAll(parts.row), rendered);
+      return {
+        view: view,
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        page_scrolls_sideways:
+          document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        fits: rows.map(function (row) { return resetFit(row, parts); }),
+        planted_overlap_seen: plantedOverlap(body, parts)
+      };
+    });
+  });
+
   d.scenario('layout-check', function () {
     var view = addressView();
     var marker = SETTLED_MARKER[view];

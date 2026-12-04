@@ -3,7 +3,7 @@
   // Every configured credential from /status/accounts, grouped by the pools
   // that dispatch on it, plus the two background drivers that keep the
   // logins fresh and read their usage. Read as the daemon sent it: the
-  // login cause and fix, each window's length, room, reset, age, stale and
+  // login cause and fix, each window's length, use, reset, age, stale and
   // kept flags, and each seat's placement rank and reason are the panel's;
   // the page adds only how far an instant is from the panel's own as_of and
   // how many seats a ranking holds. A pool header's usable count comes from
@@ -268,8 +268,8 @@
     if (cred.fix) { rowEl.appendChild(acctFix(cred.fix)); }
     if (cred.remediation) { rowEl.appendChild(acctRemediation(cred.remediation)); }
     rowEl.appendChild(acctWindows(row, id, ctx.nowMs));
-    var places = ctx.places[row.account];
-    if (places) { rowEl.appendChild(acctPlacement(places)); }
+    var placement = ctx.places[row.account] ? acctPlacement(ctx.places[row.account]) : null;
+    if (placement) { rowEl.appendChild(placement); }
     rowEl.appendChild(acctTrafficLine(row, ctx.traffic, id + '-traffic'));
     rowEl.appendChild(acctPollLine(row, ctx.nowMs));
     var raw = acctPollRawToken(row.poll);
@@ -365,12 +365,12 @@
     winEl.className = 'acct-win acct-win--' + level + (w.stale === true ? ' acct-win--stale' : '');
     winEl.appendChild(acctText('span', 'acct-win-label', acctWindowLabel(w)));
     winEl.appendChild(acctUsedFigure(used));
-    winEl.appendChild(acctRoom(w.remaining));
     if (level !== 'calm') {
       winEl.appendChild(acctText('span', 'acct-win-level', level === 'full' ? 'at limit' : 'nearly used'));
     }
-    if (isFinite(used)) { winEl.appendChild(shareBar(used * 100)); }
-    winEl.appendChild(acctWindowMeta(w, nowMs));
+    winEl.appendChild(acctWindowTrack(w, used, nowMs));
+    var meta = acctWindowMeta(w);
+    if (meta) { winEl.appendChild(meta); }
     return winEl;
   }
 
@@ -398,6 +398,8 @@
 
   function acctUnits(n, one, many) { return n + (n === 1 ? one : many); }
 
+  // The used share alone: the room left is always its complement, so it is
+  // not repeated.
   function acctUsedFigure(used) {
     var wrap = document.createElement('span');
     wrap.className = 'acct-win-used';
@@ -408,43 +410,48 @@
     return wrap;
   }
 
-  // A stale reading gives no room: the panel sends null, and it reads as
-  // unknown rather than as the room an old reading had.
-  function acctRoom(remaining) {
-    var wrap = document.createElement('span');
-    wrap.className = 'acct-win-room';
-    if (!acctHasNumber(remaining)) {
-      wrap.appendChild(faintFigure('room unknown'));
-      return wrap;
+  // The bar with the reset beside it. For a fresh reading, how old it is and
+  // where it came from rides in the tooltip and the spoken name; a stale
+  // one shows them on the line below instead.
+  function acctWindowTrack(w, used, nowMs) {
+    var track = document.createElement('div');
+    track.className = 'acct-win-track';
+    if (isFinite(used)) { track.appendChild(shareBar(used * 100)); }
+    track.appendChild(acctText('span', 'acct-win-reset', acctResetText(w, nowMs)));
+    if (w.stale !== true) {
+      var reading = acctReadingText(w);
+      track.title = reading;
+      track.appendChild(srOnlyText(' - ' + reading));
     }
-    wrap.appendChild(figure(String(Math.round(Number(remaining) * 100)), '%', null));
-    wrap.appendChild(document.createTextNode(' left'));
-    return wrap;
+    return track;
   }
 
-  // When the window resets, how old the reading is and where it came from,
-  // then the stale mark. The age is the panel's own; a reading whose age the
-  // daemon could not order says so.
-  function acctWindowMeta(w, nowMs) {
+  // A line under the bar only when the reading needs a word: a stale one
+  // shows its age and source with the stale mark, and a window kept from an
+  // earlier report says so. Null for a fresh reading.
+  function acctWindowMeta(w) {
+    if (w.stale !== true && w.kept !== true) { return null; }
     var meta = document.createElement('div');
     meta.className = 'acct-win-meta';
-    var parts = [acctResetText(w, nowMs)];
-    parts.push(acctHasNumber(w.age_ms) ? 'read ' + acctSpanText(Number(w.age_ms)) + ' ago' : 'age unknown');
-    parts.push(Object.prototype.hasOwnProperty.call(ACCT_SOURCE_WORDS, w.source)
-      ? ACCT_SOURCE_WORDS[w.source]
-      : 'from ' + w.source);
-    meta.appendChild(document.createTextNode(parts.join(' - ')));
-    if (w.stale === true) { meta.appendChild(acctText('span', 'acct-stale', 'stale')); }
+    if (w.stale === true) {
+      meta.appendChild(acctText('span', 'acct-win-read', acctReadingText(w)));
+      meta.appendChild(acctText('span', 'acct-stale', 'stale'));
+    }
     if (w.kept === true) { meta.appendChild(acctText('span', 'acct-kept', 'kept from an earlier report')); }
     return meta;
   }
 
   function acctResetText(w, nowMs) {
-    if (w.started === 'no') { return 'not started'; }
-    if (!acctHasNumber(w.reset_at_ms)) { return 'reset time not reported'; }
-    if (!isFinite(nowMs)) { return 'resets at ' + fmtTs(Number(w.reset_at_ms)); }
-    var left = Number(w.reset_at_ms) - nowMs;
-    return left <= 0 ? 'reset time passed' : 'resets in ' + acctSpanText(left);
+    var text = windowResetText(w.started, w.reset_at_ms, nowMs);
+    return text === null ? 'reset time not reported' : text;
+  }
+
+  function acctReadingText(w) {
+    var age = acctHasNumber(w.age_ms) ? 'read ' + acctSpanText(Number(w.age_ms)) + ' ago' : 'age unknown';
+    var source = Object.prototype.hasOwnProperty.call(ACCT_SOURCE_WORDS, w.source)
+      ? ACCT_SOURCE_WORDS[w.source]
+      : 'from ' + w.source;
+    return age + ' - ' + source;
   }
 
   // ---- placement rank ------------------------------------------------------
@@ -480,33 +487,101 @@
     return byAccount;
   }
 
+  // The seat's standing, one pool at a time. Where the pool ranks the seat
+  // the same for several models, one line says it without naming them, and
+  // only the models that differ are listed by name. A lone seat ranked first
+  // ("rank 1 of 1") is told nothing, so that standing draws no line; a lone
+  // seat not ranked keeps its line, whose reason says why. Null when no line
+  // is left to show.
   function acctPlacement(places) {
+    var lines = [];
+    acctPlacesByPool(places).forEach(function (poolPlaces) {
+      lines = lines.concat(acctPoolPlaceLines(poolPlaces));
+    });
+    if (!lines.length) { return null; }
     var wrap = document.createElement('div');
     wrap.className = 'acct-place';
     wrap.appendChild(acctText('span', 'acct-label', 'placement'));
     var list = document.createElement('div');
     list.className = 'acct-place-list';
-    places.forEach(function (place) { list.appendChild(acctPlaceEntry(place)); });
+    lines.forEach(function (line) { list.appendChild(line); });
     wrap.appendChild(list);
     return wrap;
   }
 
-  // "rank N of M in <pool> for <model> - <reason>"; an unranked seat says
+  // The places grouped by pool, each pool where its first ranking stood.
+  function acctPlacesByPool(places) {
+    var byPool = Object.create(null);
+    var order = [];
+    places.forEach(function (place) {
+      var pool = String(place.ranking.pool);
+      if (!byPool[pool]) {
+        byPool[pool] = [];
+        order.push(pool);
+      }
+      byPool[pool].push(place);
+    });
+    return order.map(function (pool) { return byPool[pool]; });
+  }
+
+  // One pool's lines: the standing two or more of its models share, said
+  // once, then each model that stands otherwise. With no standing shared,
+  // every model is named.
+  function acctPoolPlaceLines(places) {
+    var common = acctCommonStanding(places);
+    var lines = [];
+    var shared = places.filter(function (place) { return acctStanding(place) === common; });
+    if (shared.length && !acctAloneFirst(shared[0])) { lines.push(acctPlaceEntry(shared[0], false)); }
+    places.forEach(function (place) {
+      if (acctStanding(place) !== common && !acctAloneFirst(place)) {
+        lines.push(acctPlaceEntry(place, true));
+      }
+    });
+    return lines;
+  }
+
+  function acctAloneFirst(place) {
+    return place.ranking.seats.length === 1 && acctHasNumber(place.seat.rank);
+  }
+
+  // The standing most of the pool's models share, the first such in panel
+  // order on a tie; a single ranking is its own. Null when no two share one.
+  function acctCommonStanding(places) {
+    if (places.length === 1) { return acctStanding(places[0]); }
+    var counts = Object.create(null);
+    var best = null;
+    places.forEach(function (place) {
+      var key = acctStanding(place);
+      counts[key] = (counts[key] || 0) + 1;
+      if (best === null || counts[key] > counts[best]) { best = key; }
+    });
+    return counts[best] > 1 ? best : null;
+  }
+
+  function acctStanding(place) {
+    return acctRankText(place) + ' | ' + String(place.seat.reason);
+  }
+
+  function acctRankText(place) {
+    return acctHasNumber(place.seat.rank)
+      ? 'rank ' + Number(place.seat.rank) + ' of ' + place.ranking.seats.length
+      : 'not ranked';
+  }
+
+  // "rank N of M in <pool>[ for <model>] - <reason>"; an unranked seat says
   // so with its reason and no number.
-  function acctPlaceEntry(place) {
-    var ranking = place.ranking;
-    var seat = place.seat;
+  function acctPlaceEntry(place, withModel) {
     var line = document.createElement('div');
     line.className = 'acct-place-entry';
-    line.appendChild(acctText('span', 'acct-place-rank', acctHasNumber(seat.rank)
-      ? 'rank ' + Number(seat.rank) + ' of ' + ranking.seats.length
-      : 'not ranked'));
+    line.appendChild(acctText('span', 'acct-place-rank', acctRankText(place)));
     line.appendChild(document.createTextNode(' in '));
-    line.appendChild(acctText('span', 'acct-place-key', ranking.pool));
-    line.appendChild(document.createTextNode(' for '));
-    line.appendChild(acctText('span', 'acct-place-key', ranking.model));
+    line.appendChild(acctText('span', 'acct-place-key', place.ranking.pool));
+    if (withModel) {
+      line.appendChild(document.createTextNode(' for '));
+      line.appendChild(acctText('span', 'acct-place-key', place.ranking.model));
+    }
     line.appendChild(document.createTextNode(' - '));
-    var token = String(seat.reason);
+    var token = String(place.seat.reason);
     var reason = acctText('span', 'acct-place-reason',
       Object.prototype.hasOwnProperty.call(ACCT_REASON_WORDS, token) ? ACCT_REASON_WORDS[token] : token);
     reason.title = token;
