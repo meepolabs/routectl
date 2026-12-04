@@ -8,6 +8,7 @@ environment. Keys are fake values in throwaway key directories.
 """
 
 import fnmatch
+import hashlib
 import json
 import math
 import os
@@ -42,8 +43,14 @@ KEYED_PAIRING = "claude-code-print.openai-compat.ollama.base-url.*"
 BEDROCK_PAIRING = "claude-code.bedrock-invoke.base-url.*"
 MANTLE_PAIRING = "codex.bedrock-mantle.base-url.*"
 
+# The commit every Rig run passes by default, with its stub binary's hash.
+RIG_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+# For tests that build Options in-process and never reach the hash gate.
+IDENTITY_ARGS = ("--commit", RIG_COMMIT, "--binary-sha256", "f" * 64)
+STUB_BINARY = b"#!/bin/sh\n# stand-in routectl binary\nexit 0\n"
+
 STUB = r'''#!/usr/bin/env python3
-import fnmatch, json, os, signal, subprocess, sys, time
+import fnmatch, hashlib, json, os, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -100,9 +107,19 @@ record = {
     "scratch": scratch,
     "scratch_mode": os.stat(scratch).st_mode & 0o777,
     "sigblk": [l.split()[1] for l in open("/proc/self/status") if l.startswith("SigBlk:")][0],
-    "driver_env": sorted(k for k in os.environ if k.startswith("ROUTECTL_")),
+    "driver_env": sorted(
+        k for k in os.environ
+        if k.startswith("ROUTECTL_") and k not in ("ROUTECTL_BIN", "ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL")
+    ),
     "env": sorted(os.environ),
+    "routectl_bin": os.environ.get("ROUTECTL_BIN"),
+    "seat_label": os.environ.get("ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL"),
 }
+try:
+    with open(os.environ["ROUTECTL_BIN"], "rb") as handle:
+        record["bin_sha256"] = hashlib.sha256(handle.read()).hexdigest()
+except (KeyError, OSError):
+    record["bin_sha256"] = None
 for needle in cfg.get("needles", []):
     record.setdefault("env_holds", {})[needle] = needle in os.environ.values()
     record.setdefault("cmdline_hits", {})[needle] = cmdline_hits(needle)
@@ -127,6 +144,9 @@ if b.get("full_evidence"):
     usage["data"]["totals"].update(b["full_evidence"])
     test_evidence.make_cell(scratch, usage=usage)
 write_json(os.path.join(HERE, "log", cell + ".start.json"), record)
+if b.get("overwrite"):
+    with open(b["overwrite"], "wb") as handle:
+        handle.write(b"rebuilt during the run\n")
 for other in b.get("precreate", []):
     os.mkdir(os.path.join(os.path.dirname(scratch), other))
 if b.get("files"):
@@ -212,8 +232,15 @@ def alive(pid: int) -> bool:
     return text.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
 
 
+def sha256_of(path: str) -> str:
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
 class Rig:
-    """A throwaway report dir, key dir, stub run_capture and docker."""
+    """A throwaway report dir, key dir, stub run_capture and docker, and a
+    stub routectl binary that ROUTECTL_BIN names and every run is told the
+    hash of, so no test needs a release build."""
 
     def __init__(self, root: str) -> None:
         self.root = root
@@ -222,9 +249,15 @@ class Rig:
         self.stub_dir = os.path.join(root, "stub")
         self.bin = os.path.join(root, "bin")
         self.stub = os.path.join(self.stub_dir, "run_capture")
-        for d in (self.keys, self.stub_dir, self.bin, os.path.join(self.stub_dir, "log")):
+        self.binary = os.path.join(root, "build", "routectl")
+        for d in (self.keys, self.stub_dir, self.bin, os.path.join(self.stub_dir, "log"), os.path.dirname(self.binary)):
             os.makedirs(d, mode=0o700)
         self._write_exec(self.stub, STUB)
+        with open(self.binary, "wb") as handle:
+            handle.write(STUB_BINARY)
+        os.chmod(self.binary, 0o700)
+        self.binary_sha256 = sha256_of(self.binary)
+        self.snapshot = os.path.join(self.report, "routectl.bin")
         self._write_exec(os.path.join(self.bin, "docker"), DOCKER_STUB)
         self.behave({})
 
@@ -253,14 +286,21 @@ class Rig:
             "PATH": self.bin + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": self.root,
             "PYTHONDONTWRITEBYTECODE": "1",
+            "ROUTECTL_BIN": self.binary,
         }
         env.update(extra or {})
         return env
 
-    def argv(self, only: List[str], *flags: str, report: Optional[str] = None) -> List[str]:
+    def identity_args(self) -> List[str]:
+        return ["--commit", RIG_COMMIT, "--binary-sha256", self.binary_sha256]
+
+    def argv(
+        self, only: List[str], *flags: str, report: Optional[str] = None, identity: bool = True
+    ) -> List[str]:
         argv = [
             sys.executable, RUN_PY,
             "--report-dir", report or self.report,
+            *(self.identity_args() if identity else []),
             "--key-dir", self.keys,
             "--run-capture", self.stub,
             "--kill-grace", "0.3",
@@ -271,9 +311,13 @@ class Rig:
             argv += ["--only", pattern]
         return argv + list(flags)
 
-    def run(self, only: List[str], *flags: str, extra_env: Optional[Dict[str, str]] = None, timeout: float = 120):
+    def run(
+        self, only: List[str], *flags: str, extra_env: Optional[Dict[str, str]] = None, timeout: float = 120,
+        identity: bool = True,
+    ):
         return subprocess.run(
-            self.argv(only, *flags), env=self.env(extra_env), capture_output=True, text=True, timeout=timeout
+            self.argv(only, *flags, identity=identity), env=self.env(extra_env), capture_output=True, text=True,
+            timeout=timeout,
         )
 
     def start(
@@ -1159,10 +1203,10 @@ class PollTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         report = os.path.join(self._tmp.name, "report")
         os.mkdir(report, 0o700)
-        opts = run.parse_args(["--report-dir", report, "--cell-timeout", "10", "--size-poll-seconds", "1"], {})
+        opts = run.parse_args(["--report-dir", report, *IDENTITY_ARGS, "--cell-timeout", "10", "--size-poll-seconds", "1"], {})
         specs = all_specs()[:2]
         led = ledger.RunLedger.new(ledger.RunInputs("a" * 64, "b" * 64, ()), specs)
-        self.run_ = run.Run(opts, led, "20261012t000000-abcdef", {}, run.Signals())
+        self.run_ = run.Run(opts, led, "20261012t000000-abcdef", {}, run.Signals(), "/nonexistent/routectl.bin")
         self.clock = [100.0]
         self.ids = [s.id for s in specs]
         for spec in specs:
@@ -1220,10 +1264,10 @@ class AdmissionTests(unittest.TestCase):
         report = os.path.join(self._tmp.name, "report")
         os.mkdir(report, 0o700)
         os.mkdir(os.path.join(report, "cells"), 0o700)
-        opts = run.parse_args(["--report-dir", report], {})
+        opts = run.parse_args(["--report-dir", report, *IDENTITY_ARGS], {})
         specs = [s for s in all_specs() if s.key_file is None][:2]
         led = ledger.RunLedger.new(ledger.RunInputs("a" * 64, "b" * 64, ()), specs)
-        self.run_ = run.Run(opts, led, "20261012t000000-abcdef", {}, run.Signals())
+        self.run_ = run.Run(opts, led, "20261012t000000-abcdef", {}, run.Signals(), "/nonexistent/routectl.bin")
         self.ids = [s.id for s in specs]
         self.clock = [100.0]
         self.popen = mock.Mock()
@@ -1259,7 +1303,7 @@ class AdmissionTests(unittest.TestCase):
 
         keyed = [s for s in all_specs() if s.key_file is not None][:1]
         led = ledger.RunLedger.new(ledger.RunInputs("a" * 64, "b" * 64, ()), keyed)
-        self.run_ = run.Run(self.run_.opts, led, "20261012t000000-abcdef", {}, run.Signals())
+        self.run_ = run.Run(self.run_.opts, led, "20261012t000000-abcdef", {}, run.Signals(), "/nonexistent/routectl.bin")
         self.run_.refresh_sizes = lambda: None  # type: ignore[method-assign]
 
         with mock.patch.object(run.launch_key, "read_key", slow_key_read):
@@ -1369,7 +1413,7 @@ class SpawnWindowTests(RunTestCase):
         for sig, handler in saved.items():
             self.addCleanup(signal.signal, sig, handler)
         signals.install()
-        run_ = run.Run(opts, led, run.new_run_id(), self.rig.env(), signals)
+        run_ = run.Run(opts, led, run.new_run_id(), self.rig.env(), signals, self.rig.binary)
         ledger.write_atomic(run_.path, led)
         os.mkdir(run_.cells_dir, 0o700)
         seen: List[tuple] = []
@@ -1409,9 +1453,9 @@ class CloseOutTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         report = os.path.join(self._tmp.name, "report")
         os.mkdir(report, 0o700)
-        opts = run.parse_args(["--report-dir", report], {})
+        opts = run.parse_args(["--report-dir", report, *IDENTITY_ARGS], {})
         led = ledger.RunLedger.new(ledger.RunInputs("a" * 64, "b" * 64, ()), [all_specs()[0]])
-        self.run_ = run.Run(opts, led, "20261012t000000-abcdef", {}, run.Signals())
+        self.run_ = run.Run(opts, led, "20261012t000000-abcdef", {}, run.Signals(), "/nonexistent/routectl.bin")
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -1492,13 +1536,13 @@ class OptionTests(unittest.TestCase):
             for value in ("inf", "-inf", "nan", "Infinity", "NaN"):
                 with self.subTest(option=option, value=value):
                     with self.assertRaises(SystemExit) as caught:
-                        run.parse_args(["--report-dir", "x", option, value], {})
+                        run.parse_args(["--report-dir", "x", *IDENTITY_ARGS, option, value], {})
                     self.assertEqual(caught.exception.code, run.EXIT_USAGE)
 
     def test_finite_positive_floats_are_accepted(self) -> None:
         for option in self.FLOAT_OPTIONS:
             with self.subTest(option=option):
-                opts = run.parse_args(["--report-dir", "x", option, "1.5"], {})
+                opts = run.parse_args(["--report-dir", "x", *IDENTITY_ARGS, option, "1.5"], {})
                 self.assertIn(1.5, (opts.cell_timeout, opts.deadline, opts.kill_grace, opts.poll, opts.size_poll))
 
 
@@ -1604,7 +1648,7 @@ __import__(sys.argv[2])
 prefixes = tuple(sys.argv[3:])
 print(json.dumps(sorted(m for m in sys.modules if m.split(".")[0] in prefixes)))
 """
-RUNNER_MODULES = ("run.py", "cell_process.py", "scratch_size.py", "launch_key.py", "paid_lanes.py")
+RUNNER_MODULES = ("run.py", "cell_process.py", "scratch_size.py", "launch_key.py", "paid_lanes.py", "binary_snapshot.py")
 
 
 def loaded_network_modules(directory: str, module: str) -> List[str]:
@@ -1623,7 +1667,7 @@ class SourceHygieneTests(unittest.TestCase):
         return [p for p in self.PORTS if p in text]
 
     def test_importing_the_runner_loads_no_network_module(self) -> None:
-        for module in ("run", "paid_lanes"):
+        for module in ("run", "paid_lanes", "binary_snapshot"):
             with self.subTest(module):
                 self.assertEqual(loaded_network_modules(WIRE_WATCH, module), [])
 

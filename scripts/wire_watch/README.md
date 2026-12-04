@@ -128,11 +128,28 @@ reason -- never an empty, clean-looking result.
 ## Running
 
 ```
-python3 scripts/wire_watch/run.py --report-dir <dir> [--key-dir <dir>] \
+python3 scripts/wire_watch/run.py --report-dir <dir> \
+    --commit <40 hex> --binary-sha256 <64 hex> [--seat-label <label>] [--key-dir <dir>] \
     [--image <tag>] [--concurrency 2] [--cell-timeout <s>] [--deadline <s>] \
     [--cell-cap-bytes <n>] [--run-cap-bytes <n>] [--seat <file>] [--only <glob>]... \
     [--aws-profile <name> --aws-config <file> --aws-credential-file <file>]
 ```
+
+`--commit` (the commit under test, 40 lowercase hex digits) and
+`--binary-sha256` (the `sha256sum` of the routectl binary built from it, 64
+lowercase hex digits) are required. Before `run.json` is written and before
+any cell starts, `run.py` resolves the binary as `run_capture.sh` does
+(`ROUTECTL_BIN`, else `<repo>/target/release/routectl`), opens it once and
+copies it through that one descriptor to `<report-dir>/routectl.bin` (mode
+0500, at most 256 MiB) while hashing the bytes it copies. A hash other than
+`--binary-sha256`, or a binary that is missing, not a regular file or over
+the cap, exits 5 and leaves no `run.json`, no `cells/` and no
+`routectl.bin`. Every cell mounts that snapshot, so rebuilding the source
+binary during a run does not change what a later cell tests; the snapshot
+goes when the run dir is pruned. `--seat-label <label>`
+(`[A-Za-z0-9._-]+`) makes every cell read the Claude login seat
+`anthropic#<label>` instead of the default one. `run.json`'s `identity`
+records the commit, the hash and the label (`null` without one).
 
 ## AWS profile (Bedrock and Mantle lanes)
 
@@ -191,8 +208,9 @@ that replaces the file by rename reaches the next cell, not a running one.
 
 `run.py` takes a lock on `<report-dir>/run.lock` for the whole run (a
 second run on the same dir exits 3 and touches nothing), refuses a report
-dir that already holds a run (a paid cell is never re-run), expands the
-matrix, and writes `run.json` before the first cell starts. The key
+dir that already holds a run or a `routectl.bin` (a paid cell is never
+re-run), expands the matrix, checks and snapshots the binary, and writes
+`run.json` before the first cell starts. The key
 directory defaults to `$XDG_CONFIG_HOME/routectl-wire-watch` (`~/.config`
 when `XDG_CONFIG_HOME` is unset). `--only` keeps the cells whose id
 matches a glob, e.g. `--only 'codex.openai-responses.*'`.
@@ -213,7 +231,10 @@ container's PID 1, so the cell ends even if `run.py` is killed, while
 A cell with a key file has the key re-checked and read at launch and
 exported to that one child as `ROUTECTL_DRIVER_<PROVIDER>_API_KEY`; the
 child's environment is otherwise an allowlist (PATH, HOME, XDG and docker
-client settings, `ROUTECTL_BIN`), so no other credential reaches it. The key
+client settings), so no other credential reaches it. Every child also gets
+`ROUTECTL_BIN=<report-dir>/routectl.bin` (the caller's own `ROUTECTL_BIN`
+never reaches a cell) and, only when `--seat-label` is given,
+`ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL=<label>`. The key
 is never put on a command line or in `run.py`'s own log output.
 
 `cells/<cell-id>.runner.log` is untrusted container output and may contain
@@ -263,7 +284,10 @@ number (e.g. 129 / 130 / 131 / 143).
 Otherwise the exit is 0 only when every cell is terminal and none was
 stopped by a bound (a cell with detail `run-size` marks a run that
 crossed the aggregate cap with nothing left unstarted); 1 when the run finished with a bound-stopped cell; 2
-usage; 4 a refused report dir.
+usage (a missing or malformed `--commit`, `--binary-sha256` or
+`--seat-label` included); 3 another run holds the lock; 4 a refused report
+dir; 5 a refused binary (its sha256 is not `--binary-sha256`, or it cannot
+be snapshot), before `run.json` and before any cell.
 
 `run.json` carries a top-level `run_stop`: `null`, or the first reason the
 run as a whole is INCOMPLETE whatever its cells say. Later reasons are

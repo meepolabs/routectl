@@ -8,7 +8,8 @@ scripts/container/run_capture.sh and records every move in run.json
 first result is its result.
 
 Usage
-  run.py --report-dir D [--key-dir K] [--image TAG] [--concurrency N]
+  run.py --report-dir D --commit SHA --binary-sha256 HEX [--seat-label L]
+         [--key-dir K] [--image TAG] [--concurrency N]
          [--cell-timeout S] [--deadline S] [--cell-cap-bytes N]
          [--run-cap-bytes N] [--seat FILE] [--only GLOB]...
          [--run-capture PATH] [--kill-grace S] [--poll-seconds S]
@@ -18,6 +19,11 @@ Usage
   --report-dir   where run.json, run.lock and cells/<cell-id>/ go. Created
                  0700 when absent; must be owned by this user, writable by
                  no one else, outside this repo, and hold no earlier run
+  --commit       the commit under test, 40 lowercase hex digits (required)
+  --binary-sha256  sha256 of the routectl binary built from it, 64 lowercase
+                 hex digits (required); a different binary exits 5
+  --seat-label   the labelled Claude login seat the cells read
+                 ([A-Za-z0-9._-]+); default is the unlabelled seat
   --key-dir      the key directory cells.tsv's key_file names resolve in.
                  Default $XDG_CONFIG_HOME/routectl-wire-watch, with
                  ~/.config standing in for an unset XDG_CONFIG_HOME
@@ -45,6 +51,18 @@ Usage
   --kill-grace, --poll-seconds, --size-poll-seconds
                  tuning: the SIGTERM -> SIGKILL grace, and how often the
                  children and the scratch sizes are polled
+
+The binary. Before run.json is written and before any cell, the routectl
+binary is resolved as run_capture.sh resolves it (ROUTECTL_BIN, else
+<repo>/target/release/routectl), opened once, and copied through that one
+descriptor to <report-dir>/routectl.bin (mode 0500, at most 256 MiB) while
+its bytes are hashed. A hash other than --binary-sha256, or a binary that
+is missing, not a regular file or over the cap, exits 5 and leaves no
+run.json, no cells/ and no routectl.bin. Every cell's child gets
+ROUTECTL_BIN=<report-dir>/routectl.bin, never the caller's ROUTECTL_BIN, so
+a rebuild during the run cannot reach a cell; with --seat-label it also
+gets ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL=<label>. run.json's identity
+records the commit, the hash and the label.
 
 Per cell. The cell gets its own scratch directory, <report-dir>/cells/<id>,
 created 0700 here and passed as run_capture.sh's --scratch (the runner's
@@ -98,7 +116,8 @@ crossing sets run.json's top-level run_stop to "run-size".
 
 Exit status: 0 when every cell is terminal, none was stopped by a bound or
 a signal and run_stop is null; 1 otherwise; 2 usage; 3 another run holds
-the lock; 4 the report dir is refused; 128 + signum on SIGHUP, SIGINT,
+the lock; 4 the report dir is refused; 5 the binary is refused (its hash
+is not --binary-sha256, or it cannot be read); 128 + signum on SIGHUP, SIGINT,
 SIGQUIT, SIGUSR1, SIGUSR2, SIGALRM or SIGTERM (e.g. 129 / 130 / 131 / 143),
 each of which stops every running cell and sweeps first.
 """
@@ -126,13 +145,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, HERE)
 
+import binary_snapshot  # noqa: E402
 import cell_process  # noqa: E402
 import evidence  # noqa: E402
 import launch_key  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
 import scratch_size  # noqa: E402
-from ledger import CapReason, CellSpec, CellState, NotRunReason, RunLedger  # noqa: E402
+from ledger import CapReason, CellSpec, CellState, NotRunReason, RunIdentity, RunLedger  # noqa: E402
 
 LOG = logging.getLogger("wire_watch.run")
 
@@ -141,6 +161,7 @@ EXIT_INCOMPLETE = 1
 EXIT_USAGE = 2
 EXIT_LOCKED = 3
 EXIT_REPORT_DIR = 4
+EXIT_BINARY = 5
 # Every signal whose default action would end run.py without its sweep.
 EXIT_FOR_SIGNAL = {
     sig: 128 + int(sig)
@@ -183,8 +204,8 @@ RC_SIGNALLED = frozenset({129, 130, 143})
 RC_CLEAN_EXIT = frozenset({0, *range(2, 21)})
 
 # What the child (run_capture.sh, then docker) may inherit: docker's own
-# client settings and the routectl binary selector. Everything else,
-# credentials included, is dropped.
+# client settings. Everything else, credentials and the caller's
+# ROUTECTL_BIN included, is dropped; a cell gets its binary from cell_vars.
 CHILD_ENV_ALLOW = (
     "PATH",
     "HOME",
@@ -198,9 +219,9 @@ CHILD_ENV_ALLOW = (
     "DOCKER_CONTEXT",
     "DOCKER_CERT_PATH",
     "DOCKER_TLS_VERIFY",
-    "ROUTECTL_BIN",
 )
 SEAT_ENV = "ROUTECTL_CAPTURE_CELL_SEAT"
+SEAT_LABEL_ENV = "ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL"
 AWS_PROFILE_PROVIDER = matrix.AWS_PROFILE_PROVIDER
 AWS_PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 NO_AWS_PROFILE = "no-aws-profile"
@@ -237,6 +258,7 @@ class Options:
     kill_grace: float
     poll: float
     size_poll: float
+    identity: RunIdentity
     aws: Optional[AwsProfile] = None
 
 
@@ -274,12 +296,24 @@ def key_env_name(provider: str) -> str:
     return "ROUTECTL_DRIVER_%s_API_KEY" % provider.upper().replace("-", "_")
 
 
-def child_env(base: Dict[str, str], seat: Optional[str], key: Optional[Tuple[str, str]]) -> Dict[str, str]:
+def child_env(
+    base: Dict[str, str], seat: Optional[str], key: Optional[Tuple[str, str]], extra: Optional[Dict[str, str]] = None
+) -> Dict[str, str]:
     env = {name: base[name] for name in CHILD_ENV_ALLOW if name in base}
     if seat is not None:
         env[SEAT_ENV] = seat
     if key is not None:
         env[key[0]] = key[1]
+    env.update(extra or {})
+    return env
+
+
+def cell_vars(binary: str, seat_label: Optional[str]) -> Dict[str, str]:
+    """What every cell's runner is told beyond the allowlist: the snapshot
+    to mount, and the labelled seat when one was named."""
+    env = {binary_snapshot.BINARY_ENV: binary}
+    if seat_label is not None:
+        env[SEAT_LABEL_ENV] = seat_label
     return env
 
 
@@ -394,9 +428,10 @@ class Signals:
 
 class Run:
     def __init__(
-        self, opts: Options, led: RunLedger, run_id: str, environ: Dict[str, str], signals: Signals
+        self, opts: Options, led: RunLedger, run_id: str, environ: Dict[str, str], signals: Signals, binary: str
     ) -> None:
         self.opts = opts
+        self.cell_vars = cell_vars(binary, opts.identity.seat_label)
         self.led = led
         self.run_id = run_id
         self.environ = environ
@@ -500,7 +535,8 @@ class Run:
         log_fd: Optional[int] = None
         try:
             log_fd = cell_process.open_runner_log(self.cells_dir, spec.id)
-            argv, env = capture_argv(self.opts, spec, name, scratch), child_env(self.environ, self.opts.seat, key)
+            argv = capture_argv(self.opts, spec, name, scratch)
+            env = child_env(self.environ, self.opts.seat, key, self.cell_vars)
             if not self.spawn_admitted(spec, name, scratch, argv, env, log_fd, deadline):
                 return
         except OSError as exc:
@@ -724,7 +760,7 @@ def take_lock(report_dir: str) -> int:
 
 
 def refuse_earlier_run(report_dir: str) -> None:
-    for name in (RUN_JSON, CELLS_DIR):
+    for name in (RUN_JSON, CELLS_DIR, binary_snapshot.SNAPSHOT_NAME):
         if os.path.lexists(os.path.join(report_dir, name)):
             raise Refused(EXIT_REPORT_DIR, f"the report dir already holds {name}; a paid cell is never re-run")
 
@@ -738,6 +774,14 @@ def plan(opts: Options) -> RunLedger:
             raise Refused(EXIT_USAGE, "--only matches no cell")
     led = RunLedger.new(matrix.run_inputs(paths), specs)
     return refuse_without_aws_profile(matrix.preflight(led, paths, opts.key_dir), opts.aws)
+
+
+def snapshot_binary(opts: Options, environ: Dict[str, str]) -> str:
+    source = binary_snapshot.resolve(environ, REPO)
+    try:
+        return binary_snapshot.snapshot(source, opts.report_dir, opts.identity.binary_sha256)
+    except binary_snapshot.BinaryRefused as exc:
+        raise Refused(EXIT_BINARY, str(exc)) from None
 
 
 def refuse_without_aws_profile(led: RunLedger, aws: Optional[AwsProfile]) -> RunLedger:
@@ -780,6 +824,9 @@ def _positive(kind: type):
 def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
     p = argparse.ArgumentParser(prog="run.py", description="Run the wire-watch matrix under bounds.")
     p.add_argument("--report-dir", required=True)
+    p.add_argument("--commit", required=True)
+    p.add_argument("--binary-sha256", required=True)
+    p.add_argument("--seat-label", default=None)
     p.add_argument("--key-dir", default=None)
     p.add_argument("--image", default=DEFAULT_IMAGE)
     p.add_argument("--concurrency", type=_positive(int), default=DEFAULT_CONCURRENCY)
@@ -797,6 +844,12 @@ def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
     p.add_argument("--aws-config", default=None)
     p.add_argument("--aws-credential-file", default=None)
     ns = p.parse_args(list(argv))
+    if not ledger.COMMIT_RE.fullmatch(ns.commit):
+        p.error("--commit must be 40 lowercase hex digits")
+    if not ledger.SHA256_RE.fullmatch(ns.binary_sha256):
+        p.error("--binary-sha256 must be 64 lowercase hex digits")
+    if ns.seat_label is not None and not ledger.SEAT_LABEL_RE.fullmatch(ns.seat_label):
+        p.error("--seat-label must match [A-Za-z0-9._-]+")
     run_capture = os.path.abspath(ns.run_capture)
     if not (os.path.isfile(run_capture) and os.access(run_capture, os.X_OK)):
         p.error("--run-capture is not an executable file")
@@ -823,6 +876,7 @@ def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
         kill_grace=ns.kill_grace,
         poll=ns.poll_seconds,
         size_poll=ns.size_poll_seconds,
+        identity=RunIdentity(commit=ns.commit, binary_sha256=ns.binary_sha256, seat_label=ns.seat_label),
         aws=aws,
     )
 
@@ -842,8 +896,9 @@ def main(argv: Sequence[str]) -> int:
     signals.install()
     try:
         refuse_earlier_run(report_dir)
-        led = plan(opts)
-        run = Run(opts, led, new_run_id(), environ, signals)
+        led = plan(opts).with_identity(opts.identity)
+        binary = snapshot_binary(opts, environ)
+        run = Run(opts, led, new_run_id(), environ, signals, binary)
         ledger.write_atomic(run.path, led)
         os.mkdir(run.cells_dir, 0o700)
         return run.execute()
