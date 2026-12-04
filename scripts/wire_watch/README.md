@@ -10,6 +10,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `cells.tsv` | The committed denominator: one row per (driver, lane, connection mode) the run owes a result for |
 | `models.tsv` | Bedrock candidate models per lane, with tier and thinking flag (welded to the lane configs by `scripts/drivers/config/lane_configs.test.sh`) |
 | `matrix.py` | Validates `cells.tsv`, expands it into cells, preflights them |
+| `paid_lanes.tsv`, `paid_lanes.py` | Which lanes bill per token and at what price; the loader and the dollar function (see Paid lanes) |
 | `ledger.py` | Cell vocabulary, state machine, atomic `run.json` |
 | `evidence.py` | Reads a cell's `.cell-evidence/` into a typed result or INCOMPLETE |
 | `run.py` | Runs the matrix, one capture container per cell, under bounds |
@@ -52,6 +53,26 @@ only `stat`s and opens the file -- it never reads the key -- and marks the
 row's cells `NOT_RUN(credential)` when the file is missing, unreadable,
 empty, not a regular file, or has any group/other permission bit
 (`chmod 600` it). A missing or non-executable driver is `NOT_RUN(driver)`.
+
+## Paid lanes
+
+`paid_lanes.tsv` marks a lane paid and prices it: one row per paid lane,
+keyed by a lane `cells.tsv` names, with US dollars per million input,
+output and cache-read tokens, the `source` the prices were read from, and
+the `as_of` date (`YYYY-MM-DD`) they were read. A lane with no row is free.
+The committed table has no rows yet.
+
+`paid_lanes.load` refuses the table, naming each bad line, when a row names
+a lane `cells.tsv` does not, repeats a lane, has a price that is not a
+plain non-negative decimal (negative, `nan`, `inf`, an exponent) or `-`,
+has an empty `source` or an `as_of` that is not a calendar date, or when
+the header or a column count is wrong.
+
+`paid_lanes.dollars(input_tokens, output_tokens, cache_read_billed, row)` is
+the sum of tokens times price over one million across those three
+dimensions. Reasoning tokens are not priced on their own: they are already
+inside the output count. A price written `-` means the source names none;
+a cell that used that dimension has no dollar figure (`None`), never `$0`.
 
 ## Cell states
 

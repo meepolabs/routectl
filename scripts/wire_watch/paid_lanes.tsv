@@ -1,0 +1,18 @@
+# Paid lanes: every lane here bills per token. A lane listed in this file
+# is paid; any other cells.tsv lane is free. scripts/wire_watch/paid_lanes.py
+# loads it and prices a cell's billed tokens in US dollars.
+#
+# Columns (tab-separated, header row below this comment block):
+#   lane                     a lane cells.tsv names; at most one row per lane
+#   input_usd_per_mtok       USD per million input tokens (cache reads and
+#                            cache writes excluded)
+#   output_usd_per_mtok      USD per million output tokens; reasoning tokens
+#                            are already inside the output count and are
+#                            never priced on their own
+#   cache_read_usd_per_mtok  USD per million billed cache-read tokens
+#   source                   where the prices were read (a pricing page URL)
+#   as_of                    the date they were read, YYYY-MM-DD
+#
+# A price is a non-negative decimal (`3`, `0.28`), or `-` when the source
+# names none; a cell that used a `-` dimension has no dollar figure.
+lane	input_usd_per_mtok	output_usd_per_mtok	cache_read_usd_per_mtok	source	as_of

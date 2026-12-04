@@ -61,6 +61,9 @@ Public API
   CellRow                        one validated cells.tsv row
   MatrixError                    refusal; .failures names each bad row
   load_rows(paths)               validated rows, or MatrixError
+  read_tsv(path, columns)        (line, row) pairs of a `#`-commented TSV
+                                 with exactly that header, or MatrixError
+  cell_lanes(cells_tsv)          the lane names cells.tsv rows name
   expand(paths, rows)            ordered ledger.CellSpec tuple
   open_key_file(key_dir, name)   (fd, None) for a usable key -- caller reads
                                  then closes fd -- or (None, detail token);
@@ -87,7 +90,7 @@ import re
 import stat
 import sys
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -210,7 +213,7 @@ def read_ingress_kinds(path: str) -> Tuple[str, ...]:
     return kinds
 
 
-def _read_tsv(path: str, columns: List[str]) -> List[Tuple[int, Dict[str, str]]]:
+def read_tsv(path: str, columns: List[str]) -> List[Tuple[int, Dict[str, str]]]:
     rows: List[Tuple[int, Dict[str, str]]] = []
     header_seen = False
     with open(path, encoding="utf-8") as handle:
@@ -230,6 +233,12 @@ def _read_tsv(path: str, columns: List[str]) -> List[Tuple[int, Dict[str, str]]]
     if not header_seen:
         raise MatrixError([f"{path}: no header row"])
     return rows
+
+
+def cell_lanes(cells_tsv: str) -> FrozenSet[str]:
+    """Every lane a cells.tsv row names; only the header and column count
+    are checked, not the rows themselves."""
+    return frozenset(raw["lane"] for _, raw in read_tsv(cells_tsv, CELLS_COLUMNS))
 
 
 def _split_list(value: str) -> Tuple[str, ...]:
@@ -329,7 +338,7 @@ def load_rows(paths: Paths) -> Tuple[CellRow, ...]:
     failures: List[str] = []
     rows: List[CellRow] = []
     seen: Dict[Tuple[str, str, str], int] = {}
-    for number, raw in _read_tsv(paths.cells_tsv, CELLS_COLUMNS):
+    for number, raw in read_tsv(paths.cells_tsv, CELLS_COLUMNS):
         where = f"{paths.cells_tsv}:{number}"
         problems = _row_failures(paths, raw, kinds, bedrock)
         key = (raw["driver"], raw["lane"], raw["connection_mode"])
