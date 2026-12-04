@@ -12,6 +12,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `matrix.py` | Validates `cells.tsv`, expands it into cells, preflights them |
 | `paid_lanes.tsv`, `paid_lanes.py` | Which lanes bill per token and at what price; the loader and the dollar function (see Paid lanes) |
 | `ledger.py` | Cell vocabulary, state machine, atomic `run.json` |
+| `lane_use.py` | Per lane: cells planned, cells exited with and without usage, requests and tokens summed, billed tokens, per-cell averages (see Use per lane) |
 | `evidence.py` | Reads a cell's `.cell-evidence/` into a typed result or INCOMPLETE |
 | `run.py` | Runs the matrix, one capture container per cell, under bounds |
 | `cell_process.py` | Stops and reaps one cell's process group and removes its container |
@@ -73,6 +74,22 @@ the sum of tokens times price over one million across those three
 dimensions. Reasoning tokens are not priced on their own: they are already
 inside the output count. A price written `-` means the source names none;
 a cell that used that dimension has no dollar figure (`None`), never `$0`.
+
+## Use per lane
+
+`lane_use.use_by_lane(ledger)` returns, for every lane the ledger plans,
+the cells planned, the cells that exited with usage, the cells that exited
+without usage (their usage snapshot could not be read; counted apart,
+never as zero use), and the request and token counts of the cells with
+usage, summed. `lane_use.lane_use(ledger, lane)` returns one lane. This is
+the only place the rig sums request or token counts.
+
+`requests` is `None` when it is unknown: every lane of a schema 1
+`run.json`, which did not record it. It is never read as zero. Billed
+tokens are input + output + cache-read; reasoning is never added, since it
+is already inside the output count. `per_cell(field)` is the exact
+average (a `Fraction`) over the cells with usage, and `None` when no cell
+has usage or the sum is unknown.
 
 ## Cell states
 
