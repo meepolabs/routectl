@@ -41,6 +41,10 @@ fn hop_case(snippets: &'static [&'static str]) -> Value {
 }
 
 fn hop_case_named(name: &'static str, snippets: &'static [&'static str]) -> Value {
+    case_named(UiCase::PassthroughHop, name, snippets)
+}
+
+fn case_named(case: UiCase, name: &'static str, snippets: &'static [&'static str]) -> Value {
     browser::run_case_scenario(
         &browser::Scenario {
             name,
@@ -49,7 +53,7 @@ fn hop_case_named(name: &'static str, snippets: &'static [&'static str]) -> Valu
             budget_ms: MODELS_BUDGET_MS,
         },
         browser::CaseServed {
-            source: CaseSource::open(UiCase::PassthroughHop, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+            source: CaseSource::open(case, FIXTURE_NOW_MS, "127.0.0.1:8787"),
             now_ms: Some(FIXTURE_NOW_MS),
         },
     )
@@ -107,6 +111,66 @@ fn strs(v: &Value) -> Vec<&str> {
         .iter()
         .map(|x| x.as_str().unwrap_or_else(|| panic!("a string: {x:#}")))
         .collect()
+}
+
+/// The active attention items `case` serves, by key: each item's subject.
+fn case_subjects(case: UiCase) -> std::collections::BTreeMap<String, String> {
+    let agg = CaseSource::open(case, FIXTURE_NOW_MS, "127.0.0.1:8787").aggregate(FIXTURE_NOW_MS);
+    agg["panels"]["attention"]["data"]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter(|item| item["state"] != "recovered")
+        .map(|item| {
+            (
+                item["key"].as_str().expect("a key").to_owned(),
+                item["subject"].as_str().expect("a subject").to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Every cause line over Models rows leads with its attention item's
+/// subject, the field the Now card heads the same item with, ahead of the
+/// lane count and the cause words: the passthrough entry over its broken
+/// routes, the logged-out seat over its lane. With the attention list down
+/// no item names a subject, and no line draws one.
+///
+/// Mutation checks: drop the subject span in modelsCauseLine -> red (no
+/// subject); append it after the count -> red (the count leads).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_cause_line_leads_with_its_subject() {
+    for case in [UiCase::PassthroughHop, UiCase::LoggedOut] {
+        let subjects = case_subjects(case);
+        let result = case_named(case, "models-rows", &[MODELS_DRIVER]);
+        let causes: Vec<&Value> = drawn(&result)
+            .iter()
+            .filter(|r| r["kind"] == "cause")
+            .collect();
+        assert!(!causes.is_empty(), "{case:?}: a cause line: {result:#}");
+        for cause in causes {
+            let (key, subject) = subjects
+                .iter()
+                .find(|(key, _)| cause["id"] == format!("models-cause-{}", id_key(key)))
+                .unwrap_or_else(|| panic!("{case:?}: no item for {cause:#}"));
+            assert!(!subject.is_empty(), "{case:?} {key}");
+            assert_eq!(cause["subject"], subject.as_str(), "{case:?}: {cause:#}");
+            assert_eq!(
+                cause["lead"], "models-cause-subject",
+                "{case:?}: the subject leads: {cause:#}"
+            );
+        }
+    }
+
+    let down = hop_case(&[
+        "window.routectlModels = { attentionDown: true };",
+        MODELS_DRIVER,
+    ]);
+    for cause in drawn(&down).iter().filter(|r| r["kind"] == "cause") {
+        assert_eq!(cause["subject"], Value::Null, "{cause:#}");
+        assert_eq!(cause["lead"], "models-cause-count", "{cause:#}");
+    }
 }
 
 fn hop_item_key() -> String {
@@ -374,8 +438,9 @@ fn page_browser_models_a_cleared_problem_shows_its_age() {
 }
 
 /// Transit reads exact counts beside the responses checked, summed over a
-/// model's lanes on its row and per lane inside, a faint dash for a lane
-/// nothing was checked on, and never says error, loss or rate. A model's
+/// model's lanes on its row and per lane inside, a faint dash on a row
+/// nothing was checked on (a lane block leaves the pair out), and never says
+/// error, loss or rate. A model's
 /// only lane never repeats the count its row already shows. The sonnet model
 /// is a measured lane (2 of 5) and an unmeasured seat; glm one lane, 0 of 1.
 ///
@@ -408,7 +473,11 @@ fn page_browser_models_transit_reads_counts_or_unmeasured_and_never_a_failure_wo
         transit_of(&sonnet_lanes[1]),
         glm_row["transit_name"].as_str().unwrap_or("").to_owned(),
     ];
-    assert_eq!(shown, ["2 of 5", "2 of 5", "-", "0 of 1"], "{result:#}");
+    assert_eq!(
+        shown,
+        ["2 of 5", "2 of 5", "", "0 of 1"],
+        "the unmeasured seat's lane leaves its pair out: {result:#}"
+    );
     assert_eq!(details.len(), 2, "one panel per model: {result:#}");
     let glm = details
         .iter()
@@ -1272,9 +1341,16 @@ fn page_browser_models_a_mixed_model_names_every_lane_not_ok_and_counts_stay_lan
 /// The gemini lane, on its provider entry's own key, names no account: the
 /// block's title already names the entry (codex and pt show the account).
 ///
+/// A lane block leaves out a pair with no value: no refusal, no
+/// `refuses`; nothing checked in transit, no `changed in transit`; so no
+/// pair reads `-`. A lane with a refusal, or with responses checked, keeps
+/// the pair.
+///
 /// Mutation checks: pass `false` for `isOnly` in modelsDetail (always draw
 /// every pair) -> red (codex's lane repeats its state and the rest); make
-/// modelsUsesOwnKey return false -> red (gem lists `#gem`).
+/// modelsUsesOwnKey return false -> red (gem lists `#gem`); push `refuses`
+/// or `changed in transit` unconditionally in modelsLaneDetail -> red (a
+/// `-` pair); never push `refuses` -> red (the fleetRefusal lane has none).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
@@ -1297,9 +1373,24 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
             .keys()
             .map(String::as_str)
             .collect();
-        for key in ["state", "model", "account", "refuses", "changed in transit"] {
+        for key in ["state", "model", "account"] {
             assert!(keys.contains(&key), "`{key}` in {lane:#}");
         }
+        assert!(!keys.contains(&"refuses"), "no refusal, no pair: {lane:#}");
+        let measured = lane["label"] == "anthropic-a" || lane["label"] == "pt";
+        assert_eq!(
+            keys.contains(&"changed in transit"),
+            measured,
+            "transit only where checked: {lane:#}"
+        );
+        assert!(
+            lane["pairs"]
+                .as_object()
+                .expect("pairs")
+                .values()
+                .all(|v| v != "-"),
+            "no dash pair: {lane:#}"
+        );
         assert_eq!(lane["pairs"]["state"], "ok", "{lane:#}");
         assert_eq!(lane["names"].as_array().map(Vec::len), Some(1), "{lane:#}");
     }
@@ -1310,6 +1401,19 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
     assert_eq!(strs(&pt["names"]), ["pt-opus"], "{pt:#}");
     assert_eq!(pt["pairs"]["account"], "client credential", "{pt:#}");
     assert_eq!(pt["pairs"]["changed in transit"], "0 of 4");
+
+    let refused = fleet("window.routectlModels = { fleet: true, fleetRefusal: true };");
+    let refused_opus = model_row(&refused, "models-lanes", "claude-opus-5-5");
+    let refused_pt = refused_opus["lanes"]
+        .as_array()
+        .expect("lanes")
+        .iter()
+        .find(|l| l["label"] == "pt")
+        .expect("the passthrough lane");
+    assert_eq!(
+        refused_pt["pairs"]["refuses"], "web search: refused",
+        "positive control: a lane with a refusal shows it: {refused_pt:#}"
+    );
 
     let codex = model_row(&result, "models-lanes", "gpt-5.6-sol");
     assert_eq!(codex["lane_count"], "1", "{codex:#}");

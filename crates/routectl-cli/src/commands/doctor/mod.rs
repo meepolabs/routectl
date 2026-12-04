@@ -736,6 +736,17 @@ fn build_report_over(ctx: &DoctorContext, sections: &[(&str, SectionFn)]) -> Doc
     }
 }
 
+/// The Prices and Output limits findings `config` yields against the shipped
+/// price table, in report order: the real sentences a page test can show.
+#[cfg(test)]
+pub(crate) fn pricing_and_knob_findings(config: Config) -> Vec<Finding> {
+    let ctx = tests::ctx(config, None, Vec::new(), Vec::new());
+    let mut findings = section_pricing(&ctx);
+    findings.extend(section_knobs(&ctx));
+    findings.sort_by(|a, b| a.section.cmp(b.section).then_with(|| a.name.cmp(&b.name)));
+    findings
+}
+
 const fn status_ord(status: Status) -> u8 {
     match status {
         Status::Fail => 0,

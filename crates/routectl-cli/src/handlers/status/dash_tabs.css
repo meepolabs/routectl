@@ -106,6 +106,7 @@
   gap: var(--sp-1) var(--sp-3);
   min-width: 0;
 }
+.models-cause-subject { font-weight: 600; color: var(--fg); overflow-wrap: anywhere; min-width: 0; }
 .models-cause-count {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);

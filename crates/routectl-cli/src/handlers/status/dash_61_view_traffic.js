@@ -195,12 +195,13 @@
 
   // The tail percentiles (the card's note says which requests each is read
   // over), what went wrong when anything did, and what was written to the
-  // cache. A row with no errors leaves its errors pair out.
+  // cache. A pair with no value (no tail observed, no errors) is left out.
   function trafficPairs(m) {
-    var pairs = [
-      ['TTFT p90 / p99', tailText(m.ttft_p90_ms, m.ttft_p99_ms)],
-      ['latency p90 / p99', tailText(m.latency_p90_ms, m.latency_p99_ms)]
-    ];
+    var pairs = [];
+    var ttft = tailText(m.ttft_p90_ms, m.ttft_p99_ms);
+    if (ttft !== '-') { pairs.push(['TTFT p90 / p99', ttft]); }
+    var latency = tailText(m.latency_p90_ms, m.latency_p99_ms);
+    if (latency !== '-') { pairs.push(['latency p90 / p99', latency]); }
     var errors = errorClassText(m);
     if (errors !== null) { pairs.push(['errors', errors]); }
     pairs.push(['cache write', cacheWriteText(m), CACHE_WRITE_HINT]);

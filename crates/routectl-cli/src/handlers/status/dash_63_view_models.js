@@ -316,9 +316,9 @@
     return tableScroll(tbl);
   }
 
-  // One line over the models a cause names: the attention item's own words
-  // and the command that fixes it, or the bare key while the list is not
-  // available, beside how many lanes it names.
+  // One line over the models a cause names: the attention item's subject,
+  // how many lanes it names, its own words and the command that fixes it, or
+  // the bare key while the list is not available.
   function modelsCauseLine(group, ctx) {
     var tr = document.createElement('tr');
     tr.id = 'models-cause-' + idKey(group.key);
@@ -330,6 +330,7 @@
     line.className = 'models-cause';
     var item = modelsCauseItem(group.key, ctx.items);
     var count = group.rows.length + phrase(group.rows.length, ' lane', ' lanes');
+    if (item) { line.appendChild(attentionText('span', 'models-cause-subject', item.subject)); }
     line.appendChild(attentionText('span', 'models-cause-count', count));
     if (item) {
       line.appendChild(attentionText('span', 'models-cause-text', item.cause));
@@ -442,15 +443,16 @@
   }
 
   // One lane's pairs and lists. A model's only lane leaves out what its row
-  // already shows (state, nicknames, refusals, transit).
+  // already shows (state, nicknames, refusals, transit); a pair with no
+  // value (no refusal, nothing checked in transit) is left out.
   function modelsLaneDetail(row, ctx, isOnly) {
     var pairs = isOnly ? [] : [
       ['state', modelsStateCell(row, ctx)],
       ['model', modelsNicknameLinks(row)]
     ];
     if (!modelsUsesOwnKey(row)) { pairs.push(['account', modelsAccountText(row)]); }
-    if (!isOnly) {
-      pairs.push(['refuses', modelsRefusals(row.refusals)]);
+    if (!isOnly && row.refusals.length) { pairs.push(['refuses', modelsRefusals(row.refusals)]); }
+    if (!isOnly && row.transit.checked > 0) {
       pairs.push(['changed in transit', modelsTransitCell(row.transit)]);
     }
     return {

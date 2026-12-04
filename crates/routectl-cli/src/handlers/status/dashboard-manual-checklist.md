@@ -260,7 +260,10 @@ banner, no retry signal -- silently mislabeled data.
 - Opening `N checks passed` shows one closed line per kind (Providers,
   Config, Logins, Prices, Output limits, ...) with its count. Opening Output
   limits shows each shared sentence once, above the model names that share
-  it, in one column of text; no warning or failure is listed. Two kinds left
+  it, in one column of text; no warning or failure is listed. Opening Prices
+  shows `price tables` first, then each model's prices as `in $.., out $..,
+  cache read $.., write 5m $.. / 1h $..`, a source named only for prices
+  its own `[models.X.pricing]` sets; no sentence shows a backtick. Two kinds left
   open stay open across several refreshes.
 - The reachability line reads `Lanes since start: ...`; hovering it (or a
   screen reader) gives `from real traffic; Doctor sends no test requests`.
@@ -283,8 +286,9 @@ banner, no retry signal -- silently mislabeled data.
   model, plus a model on one entry alone. The Models table shows ONE row per
   upstream id (the row title), with the lane count beside it; opening the
   pooled row lists each seat and the passthrough entry as its own block
-  under its entry name, with state, nickname links, account, refusals and
-  changed in transit. The single-entry row keeps its nickname link on the
+  under its entry name, with state, nickname links, account, and refusals
+  and changed in transit only when they have a value (never a `-` row).
+  The single-entry row keeps its nickname link on the
   row and its block repeats none of the row's cells.
 - Log one seat out and open another lane's breaker on that model: the closed
   row reads each of the two as `<entry>: <state>`, worst first, and the
@@ -367,7 +371,8 @@ banner, no retry signal -- silently mislabeled data.
   one logged in and one never logged in, against a throwaway credentials
   file. Before any request, the never-logged-in seat's lane is a problem row
   at the top of the Models table, in its State cell `credential unusable`,
-  under a cause line reading `Not logged in, for <age>` with the exact
+  under a cause line led by the seat's name, then its lane count, then
+  `Not logged in, for <age>` with the exact
   `routectl login anthropic --label <label>` command, selectable as one unit.
   The lane does not repeat the age the cause line gives. The logged-in seat's
   lane reads `ok`.

@@ -18,6 +18,8 @@
 //   fleetDupLane      with `fleet`, serve one fable lane twice
 //   fleetBadTransit   with `fleet`, serve one lane more changed responses
 //                     than it checked
+//   fleetRefusal      with `fleet`, serve the opus `pt` lane one learned
+//                     refusal
 (function (d) {
   'use strict';
 
@@ -124,6 +126,7 @@
   // Once a scenario sets `fleetMoved`, every later answer serves this lane
   // as credential_unusable.
   var MOVED_LANE = 'anthropic-b#claude-opus-5-5';
+  var REFUSAL_LANE = 'pt#claude-opus-5-5';
   var fleetMoved = false;
 
   // The fleet's lanes, with the changes a scenario asks for.
@@ -132,6 +135,13 @@
     var rows = FLEET.map(function (spec) { return fleetLane(template, spec); });
     if (opts.fleetDupLane) { rows.push(JSON.parse(JSON.stringify(rows[0]))); }
     if (opts.fleetBadTransit) { rows[6].transit.changed = rows[6].transit.checked + 1; }
+    if (opts.fleetRefusal) {
+      rows.forEach(function (row) {
+        if (row.lane === REFUSAL_LANE) {
+          row.refusals = [{ capability: 'web_search', verdict: 'broken', action: 'strip', value: null }];
+        }
+      });
+    }
     rows.forEach(function (row) {
       if (fleetMoved && row.lane === MOVED_LANE) { row.state = 'credential_unusable'; }
     });
@@ -231,6 +241,8 @@
       var table = tr.closest('table').id;
       if (tr.classList.contains('models-cause-row')) {
         out.push({ kind: 'cause', table: table, id: tr.id, text: textIn(tr, '.models-cause-text'),
+          subject: textIn(tr, '.models-cause-subject'),
+          lead: tr.querySelector('.models-cause').firstElementChild.className,
           count: textIn(tr, '.models-cause-count'), fix: textIn(tr, '.models-cause-fix') });
         return;
       }

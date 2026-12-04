@@ -7,8 +7,8 @@ use routectl_auth::oauth::types::TokenRecord;
 use routectl_core::{render_operator_name, sanitize_for_log_with_cap};
 use routectl_router::{
     ActivationEntry, ActivationStatus, CONFIG_VERSION_REMEDIATION, CURRENT_CONFIG_VERSION,
-    ConfigVersionError, FillSource, Finding, PriceDimension, PriceTableDates, PricingConfig,
-    Status, TuningRow, UnresolvedReason, compute_activation, preflight_config_version,
+    ConfigVersionError, FillSource, Finding, PriceDimension, PriceTableDates, Status, TuningRow,
+    UnresolvedReason, compute_activation, preflight_config_version,
 };
 
 use routectl_router::prices::{PriceSource, TableDate};
@@ -775,10 +775,15 @@ pub(super) fn price_tables_finding(tables: PriceTableDates) -> Finding {
     }
 }
 
-/// Pure mapping of one resolved [`PricingRow`] to its finding. The detail
-/// names the model's provider, kind and upstream from the config, then each
-/// price as `<field> <value> (<source>)`; the table dates are the section's
-/// own finding.
+/// Pure mapping of one resolved [`PricingRow`] to its finding. A priced
+/// row reads its known prices as `in <rate>, out <rate>, cache read <rate>,
+/// write <lifetime> <rate> / ...`, the subscription line's shape; the table
+/// dates are the section's own finding.
+///
+/// A price table (`refreshed`, `shipped`, or `derived` from one) is the usual
+/// source, so it goes unnamed; a price the model's own `[models.X.pricing]`
+/// sets is the exception and is named. A dimension no source prices is named
+/// with where to set it, since usage reports no cost for traffic that uses it.
 ///
 /// Nothing from a price table is rendered beyond the prices and the table
 /// dates: sources are fixed tokens, and the table provider that matched is
@@ -788,30 +793,12 @@ pub(super) fn price_tables_finding(tables: PriceTableDates) -> Finding {
 /// usage report's API-equivalent value, so it lists them, and when that
 /// value is incomplete, which prices it lacks.
 pub(super) fn pricing_finding(row: &PricingRow) -> Finding {
-    let selector = format!(
-        "provider {} (kind {}) upstream {}",
-        safe(&row.provider),
-        safe(&row.provider_kind),
-        safe(&row.upstream)
-    );
-    let fields = render_price_fields(&row.fields);
-    let fields = match render_write_conflicts(&row.nickname, &row.write_conflicts) {
-        Some(notes) => format!("{fields}; {notes}"),
-        None => fields,
-    };
-    let unpriced = row.sources.is_unknown();
     let detail = if row.subscription {
-        subscription_detail(row, unpriced)
-    } else if unpriced {
-        format!(
-            "unpriced: no source prices it -- {selector}; {fields}; usage reports no cost for \
-             it"
-        )
+        subscription_detail(row, row.sources.is_unknown())
+    } else if row.sources.is_unknown() {
+        unpriced_detail(row)
     } else {
-        match render_unpriced_dimensions_clause(&row.nickname, &row.pricing) {
-            Some(clause) => format!("priced -- {selector}; {fields}; {clause}"),
-            None => format!("priced -- {selector}; {fields}"),
-        }
+        priced_detail(row)
     };
     Finding {
         section: "pricing",
@@ -819,6 +806,68 @@ pub(super) fn pricing_finding(row: &PricingRow) -> Finding {
         status: Status::Pass,
         detail,
         remediation: None,
+    }
+}
+
+/// The long form of a row no source prices: where it is served, every
+/// price as `unknown (unknown)`, and that usage reports no cost for it.
+fn unpriced_detail(row: &PricingRow) -> String {
+    let fields = render_price_fields(&row.fields);
+    let fields = match render_write_conflicts(&row.nickname, &row.write_conflicts) {
+        Some(notes) => format!("{fields}; {notes}"),
+        None => fields,
+    };
+    format!(
+        "unpriced: no source prices it -- provider {} (kind {}) upstream {}; {fields}; usage \
+         reports no cost for it",
+        safe(&row.provider),
+        safe(&row.provider_kind),
+        safe(&row.upstream)
+    )
+}
+
+/// The known prices, then the ones `[models.X.pricing]` sets when any does,
+/// any double-spelled write lifetime, and the dimensions no source prices.
+fn priced_detail(row: &PricingRow) -> String {
+    let block = format!("[models.{}.pricing]", safe(&row.nickname));
+    let known: Vec<_> = row
+        .fields
+        .iter()
+        .filter(|(_, value, _)| value.is_some())
+        .copied()
+        .collect();
+    let mut detail = render_api_prices(&known);
+    if let Some(own) = own_priced_clause(&known) {
+        let _ = write!(detail, "; {own} from {block}");
+    }
+    if let Some(notes) = render_write_conflicts(&row.nickname, &row.write_conflicts) {
+        let _ = write!(detail, "; {notes}");
+    }
+    let missing = missing_equivalence_dimensions(&row.pricing);
+    if !missing.is_empty() {
+        let _ = write!(
+            detail,
+            "; no price for {} - set in {block}",
+            missing.join(", ")
+        );
+    }
+    detail
+}
+
+/// Which known prices the model's own pricing block sets: `prices` when it
+/// sets every one, else their names; `None` when it sets none.
+fn own_priced_clause(known: &[(PriceDimension, Option<f64>, PriceSource)]) -> Option<String> {
+    let own: Vec<String> = known
+        .iter()
+        .filter(|(_, _, source)| *source == PriceSource::ModelConfig)
+        .map(|(dimension, _, _)| dimension_label(*dimension))
+        .collect();
+    if own.is_empty() {
+        None
+    } else if own.len() == known.len() {
+        Some("prices".to_string())
+    } else {
+        Some(own.join(", "))
     }
 }
 
@@ -929,21 +978,6 @@ fn render_table_dates(tables: PriceTableDates) -> String {
     )
 }
 
-/// The priced row's missing-dimensions clause: usage is complete-or-absent,
-/// so this names the dimensions whose traffic usage reports as unpriced.
-/// `None` when every price resolves.
-fn render_unpriced_dimensions_clause(nickname: &str, pricing: &PricingConfig) -> Option<String> {
-    let missing = missing_equivalence_dimensions(pricing);
-    (!missing.is_empty()).then(|| {
-        format!(
-            "usage reports no cost for traffic that uses unpriced dimensions ({}); set them in \
-             [models.{}.pricing]",
-            missing.join(", "),
-            safe(nickname)
-        )
-    })
-}
-
 /// One per-million price as money: at least two decimals, up to four so a
 /// sub-cent price is not rounded away, or `unknown` when no source gives it.
 fn render_rate(per_mtok: Option<f64>) -> String {
@@ -998,7 +1032,7 @@ fn knob_finding(row: &KnobRow) -> Finding {
             }
         },
         Some(fill) if fill.source == FillSource::Default => format!(
-            "sends {} when the client sets no limit; set `max_output_tokens` on a model whose \
+            "sends {} when the client sets no limit; set max_output_tokens on a model whose \
              ceiling is lower",
             fill.tokens
         ),

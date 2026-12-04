@@ -480,8 +480,8 @@ fn check(section: &str, name: &str, status: &str, detail: &str) -> Value {
 
 /// The exact sentence `routectl doctor` writes for a model on the
 /// Anthropic-shape egress baseline (commands/doctor/sections.rs).
-const SHARED_LIMIT: &str = "sends 64000 when the client sets no limit; set `max_output_tokens` \
-                            on a model whose ceiling is lower";
+const SHARED_LIMIT: &str = "sends 64000 when the client sets no limit; set max_output_tokens on \
+                            a model whose ceiling is lower";
 const OWN_LIMIT: &str = "no default limit";
 /// A sentence in the long form that names its own subject: grouping never
 /// cuts it apart, so it stays one entry under its one name.
@@ -674,6 +674,123 @@ fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_o
         assert_eq!(*open, want_open, "{id} after two refreshes: {out:#}");
     }
     assert_eq!(still.len(), 4, "{out:#}");
+}
+
+/// A config the shipped price table prices, one model of which sets its own
+/// output price and one of which no source prices in full, so the Prices
+/// kind carries a table-only line, an own-price line and a missing price.
+fn prices_config() -> routectl_router::Config {
+    use routectl_router::{ModelEntry, PricingConfig, ProviderEntry};
+    let mut cfg = routectl_router::Config::default();
+    cfg.providers.insert(
+        "anth".to_string(),
+        ProviderEntry::anthropic_api("env://ANTH_KEY"),
+    );
+    cfg.models.insert(
+        "aaa-haiku".to_string(),
+        ModelEntry::new("anth", "claude-haiku-5-5"),
+    );
+    let mut own = ModelEntry::new("anth", "claude-fable-5-2");
+    own.pricing = Some(PricingConfig {
+        output_per_mtok: Some(60.0),
+        ..Default::default()
+    });
+    cfg.models.insert("fable".to_string(), own);
+    let mut partial = ModelEntry::new("anth", "unlisted-model");
+    partial.pricing = Some(PricingConfig {
+        input_per_mtok: Some(1.5),
+        ..Default::default()
+    });
+    cfg.models.insert("stub".to_string(), partial);
+    cfg
+}
+
+/// The Prices kind, served the sentences `routectl doctor` writes for
+/// `prices_config`, leads with `price tables` (the report sorts it among
+/// the model names: `aaa-haiku` sorts before it); each priced model reads
+/// `in $.., out $..` with no `priced --`, no provider, kind or upstream and
+/// no source token, an own price named by its block, a missing one as
+/// `no price for .. - set in [models.<m>.pricing]`. No passed sentence the
+/// page shows carries a backtick (the Output limits default included).
+///
+/// Mutation checks: drop the leads in passKindGroups (iterate `passes`) ->
+/// red (`aaa-haiku` first); restore the old `priced -- {selector}; {fields}`
+/// form in pricing_finding -> red; put the backticks back around
+/// max_output_tokens in knob_finding -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_prices_lead_with_the_tables_and_read_short() {
+    let findings = crate::commands::doctor::pricing_and_knob_findings(prices_config());
+    let pricing: Vec<&routectl_router::Finding> =
+        findings.iter().filter(|f| f.section == "pricing").collect();
+    assert_eq!(
+        pricing.first().map(|f| f.name.as_str()),
+        Some("aaa-haiku"),
+        "premise: the report sorts a model name ahead of the tables: {findings:#?}"
+    );
+    let open_ids = [
+        format!("doctor-passes-{}", id_key("pricing")),
+        format!("doctor-passes-{}", id_key("knobs")),
+    ];
+    let mut served = serde_json::to_value(&findings).expect("findings serialize");
+    served.as_array_mut().expect("a list").push(check(
+        "auth",
+        "expired-seat",
+        "Warn",
+        "access token expired",
+    ));
+    let row = json!({ "findings": served, "open": open_ids });
+    let out = doctor_scenario("doctor-pass-kinds", "doctor", Some(row));
+
+    let opened = out["opened"].as_array().expect("opened kinds");
+    let prices = opened
+        .iter()
+        .find(|k| k["id"] == open_ids[0])
+        .unwrap_or_else(|| panic!("no Prices kind: {out:#}"));
+    let entries = prices["entries"].as_array().expect("entries");
+    assert_eq!(entries[0]["names"], "price tables", "{out:#}");
+    let detail = |name: &str| {
+        entries
+            .iter()
+            .find(|e| e["names"] == name)
+            .and_then(|e| e["detail"].as_str())
+            .unwrap_or_else(|| panic!("no `{name}` entry: {out:#}"))
+            .to_owned()
+    };
+    let haiku = detail("aaa-haiku");
+    assert!(haiku.starts_with("in $"), "{haiku}");
+    for word in [
+        "priced",
+        "provider",
+        "kind",
+        "upstream",
+        "(shipped)",
+        "model-config",
+    ] {
+        assert!(!haiku.contains(word), "`{word}` in `{haiku}`");
+    }
+    let fable = detail("fable");
+    assert!(
+        fable.contains("out $60.00") && fable.ends_with("; output from [models.fable.pricing]"),
+        "{fable}"
+    );
+    let stub = detail("stub");
+    assert!(
+        stub.contains(
+            "no price for output, cache read, cache write 5m, cache write 1h - set in \
+                       [models.stub.pricing]"
+        ),
+        "{stub}"
+    );
+    let passes_text = out["passes_text"].as_str().expect("passes text");
+    assert!(
+        passes_text.contains("max_output_tokens"),
+        "positive control: the Output limits sentence is drawn: {out:#}"
+    );
+    assert!(
+        !passes_text.contains('`'),
+        "a backtick shows: {passes_text}"
+    );
 }
 
 /// Two lines show only when they matter. The model-problem line is left out

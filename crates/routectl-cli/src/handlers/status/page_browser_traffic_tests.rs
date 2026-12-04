@@ -1749,16 +1749,17 @@ fn page_browser_traffic_every_open_row_shares_one_key_column() {
 }
 
 /// An opened row reads short keys and the approved values: two tail
-/// percentiles joined by " / ", one "-" when neither was observed; an errors
-/// pair only on a row with errors, most frequent first; the cache write as
+/// percentiles joined by " / ", the pair left out when neither was observed
+/// (an empty value is omitted, never a "-"); an errors pair only on a row
+/// with errors, most frequent first; the cache write as
 /// "0", "<n> tokens", the unknown-lifetime part only when there is one, or
 /// "not reported". The cache-write key carries "already in input" as its
 /// tooltip and to a screen reader, and shows only its key.
 ///
 /// Mutation checks: errorClassText returning 'none' again for no errors ->
-/// red (`model-02` draws an errors pair); tailText without its both-absent
-/// arm -> red (`- / -`); defKey without its hidden hint -> red (the spoken
-/// key lacks the hint).
+/// red (`model-02` draws an errors pair); push the tail pairs
+/// unconditionally in trafficPairs -> red (`model-03` draws `-` pairs);
+/// defKey without its hidden hint -> red (the spoken key lacks the hint).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_open_row_values_say_only_what_changes_the_number() {
@@ -1813,12 +1814,8 @@ fn page_browser_traffic_open_row_values_say_only_what_changes_the_number() {
     );
     assert_eq!(
         pairs("model-03"),
-        owned(&[
-            ("TTFT p90 / p99", "-"),
-            ("latency p90 / p99", "-"),
-            ("cache write", "not reported"),
-        ]),
-        "{out:#}"
+        owned(&[("cache write", "not reported")]),
+        "no tail observed, no tail pairs: {out:#}"
     );
     assert_eq!(
         pairs("model-04")[2],

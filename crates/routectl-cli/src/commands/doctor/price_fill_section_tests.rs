@@ -116,9 +116,12 @@ fn pricing_context(cfg: Config, prices: &PriceSnapshot) -> DoctorContext {
     context
 }
 
-/// Every priced or unpriced row names each of the five prices with the
-/// source token that gave it, and the section says the date of each price
-/// table read once, ahead of the rows, never on a row.
+/// A priced row reads its known prices in the subscription line's shape and
+/// names a source only where it is the model's own `[models.X.pricing]`, the
+/// exception to the price tables; a dimension no source prices reads as
+/// `no price for <dimensions> - set in [models.X.pricing]`. A row no source
+/// prices keeps every price with its source token, and the section says the
+/// date of each price table read once, ahead of the rows, never on a row.
 ///
 /// `layered` draws one price from each layer: output from its own
 /// `[models.X.pricing]`, input and cache read from the refreshed table (over
@@ -126,19 +129,23 @@ fn pricing_context(cfg: Config, prices: &PriceSnapshot) -> DoctorContext {
 /// 1-hour write derived as twice the input. `own-priced` takes its input from
 /// its own `[models.X.pricing]` with no table row, leaving the rest unknown;
 /// `nothing` is priced by no source and reads unknown, never `$0`.
+///
+/// Mutation checks: name every source in priced_detail (drop the
+/// ModelConfig filter in own_priced_clause) -> red (`layered` names its
+/// table prices); drop the missing-dimensions clause -> red (`own-priced`).
 #[test]
-fn each_pricing_row_names_a_source_per_price_and_the_table_dates() {
+fn each_pricing_row_names_only_an_unusual_source_and_the_table_dates() {
     // Arrange
     let rows: [(&str, &str); 3] = [
         (
             "layered",
-            "input $3.00 (refreshed), output $20.00 (model-config), cache read $0.30 \
-             (refreshed), cache write 5m $3.75 (shipped), cache write 1h $6.00 (derived)",
+            "in $3.00, out $20.00, cache read $0.30, write 5m $3.75 / 1h $6.00; output from \
+             [models.layered.pricing]",
         ),
         (
             "own-priced",
-            "input $1.50 (model-config), output unknown (unknown), cache read unknown (unknown), \
-             cache write 5m unknown (unknown), cache write 1h unknown (unknown)",
+            "in $1.50; prices from [models.own-priced.pricing]; no price for output, cache \
+             read, cache write 5m, cache write 1h - set in [models.own-priced.pricing]",
         ),
         (
             "nothing",
@@ -163,7 +170,11 @@ fn each_pricing_row_names_a_source_per_price_and_the_table_dates() {
     );
     for (nickname, fields) in rows {
         let detail = pricing_detail(&findings, nickname);
-        assert!(detail.contains(fields), "{nickname}: {detail}");
+        if nickname == "nothing" {
+            assert!(detail.contains(fields), "{nickname}: {detail}");
+        } else {
+            assert_eq!(detail, fields, "{nickname}");
+        }
         assert!(!detail.contains("price tables"), "{nickname}: {detail}");
         assert!(!detail.contains("$0.00"), "{nickname}: {detail}");
     }
@@ -185,7 +196,7 @@ fn a_pool_model_prices_through_its_first_member_entry() {
     );
     let prices = PriceSnapshot::from_tables(None, Some(Box::leak(Box::new(shipped))));
     let rows = [
-        ("first member resolves", "seat-a", "input $4.50 (shipped)"),
+        ("first member resolves", "seat-a", "in $4.50"),
         ("no member resolves", "ghost", "input unknown (unknown)"),
     ];
     for (name, first_member, expected) in rows {
@@ -219,7 +230,7 @@ fn an_absent_refreshed_table_reads_none_and_the_shipped_prices_apply() {
     let detail = pricing_detail(&findings, "layered");
 
     assert!(
-        detail.contains("input $9.00 (shipped)"),
+        detail.starts_with("in $9.00, "),
         "the shipped figure applies: {detail}"
     );
     assert_eq!(
@@ -275,7 +286,8 @@ fn a_subscription_row_lists_its_api_prices_and_what_they_lack() {
 
 /// A non-subscription priced row names the dimensions usage reports as
 /// unpriced, whether a table row or a partial `[models.X.pricing]` block
-/// priced it: neither is a statement that a dimension is free.
+/// priced it: neither is a statement that a dimension is free. A row the
+/// tables alone price names no source.
 #[test]
 fn a_priced_row_names_the_dimensions_usage_reports_as_unpriced() {
     // Arrange
@@ -304,13 +316,13 @@ fn a_priced_row_names_the_dimensions_usage_reports_as_unpriced() {
     let rows: [(&str, &str); 2] = [
         (
             "shipped-partial",
-            "usage reports no cost for traffic that uses unpriced dimensions (cache read, \
-             cache write 5m); set them in [models.shipped-partial.pricing]",
+            "in $1.00, out $5.00, write 1h $2.00; no price for cache read, cache write 5m - \
+             set in [models.shipped-partial.pricing]",
         ),
         (
             "own-partial",
-            "usage reports no cost for traffic that uses unpriced dimensions (output, cache \
-             read, cache write 5m, cache write 1h); set them in [models.own-partial.pricing]",
+            "in $1.50; prices from [models.own-partial.pricing]; no price for output, cache \
+             read, cache write 5m, cache write 1h - set in [models.own-partial.pricing]",
         ),
     ];
 
@@ -318,15 +330,9 @@ fn a_priced_row_names_the_dimensions_usage_reports_as_unpriced() {
     let findings = section_pricing(&pricing_context(cfg, &prices));
 
     // Assert
-    for (nickname, clause) in rows {
-        let detail = pricing_detail(&findings, nickname);
-        assert!(detail.starts_with("priced -- "), "{nickname}: {detail}");
-        assert!(detail.contains(clause), "{nickname}: {detail}");
+    for (nickname, detail) in rows {
+        assert_eq!(pricing_detail(&findings, nickname), detail, "{nickname}");
     }
-    assert!(
-        pricing_detail(&findings, "shipped-partial").contains("cache write 1h $2.00 (derived)"),
-        "premise: the derived 1h write resolves and is not named"
-    );
 }
 
 /// A model no table row prices stays unpriced in doctor; the same model with
@@ -341,7 +347,7 @@ fn a_model_with_no_table_row_is_unpriced_until_its_own_pricing_prices_it() {
                 input_per_mtok: Some(1.5),
                 ..Default::default()
             }),
-            "priced -- ",
+            "in $1.50; prices from [models.m.pricing]; no price for ",
         ),
     ];
     for (name, pricing, lead) in rows {
@@ -358,12 +364,12 @@ fn a_model_with_no_table_row_is_unpriced_until_its_own_pricing_prices_it() {
 
         let detail = pricing_detail(&findings, "m");
         assert!(detail.starts_with(lead), "{name}: {detail}");
-        let input = if pricing.is_some() {
-            "input $1.50 (model-config)"
-        } else {
-            "input unknown (unknown)"
-        };
-        assert!(detail.contains(input), "{name}: {detail}");
+        if pricing.is_none() {
+            assert!(
+                detail.contains("input unknown (unknown)"),
+                "{name}: {detail}"
+            );
+        }
     }
 }
 
@@ -445,7 +451,7 @@ async fn the_doctor_renders_no_table_string_beyond_prices_and_date() {
     // Assert
     let detail = pricing_detail(&report.findings, "sentinel");
     assert!(
-        detail.contains("input $7.00 (refreshed), output $11.00 (refreshed)"),
+        detail.starts_with("in $7.00, out $11.00; no price for "),
         "premise: the foreign table prices the model: {detail}"
     );
     assert!(
@@ -642,8 +648,8 @@ fn each_knobs_row_names_model_config_learned_or_default() {
 
 /// What a model on the Anthropic-shape egress baseline reads, whatever its
 /// kind or upstream.
-const DEFAULT_FILL: &str = "sends 64000 when the client sets no limit; set `max_output_tokens` \
-                            on a model whose ceiling is lower";
+const DEFAULT_FILL: &str = "sends 64000 when the client sets no limit; set max_output_tokens on \
+                            a model whose ceiling is lower";
 
 fn lifetime_map(entries: &[(&str, f64)]) -> Option<std::collections::BTreeMap<String, f64>> {
     Some(
@@ -684,21 +690,20 @@ fn each_priced_write_lifetime_gets_its_own_segment_in_duration_order() {
     )]);
     let rows = [(
         "lifetimes",
-        "input $3.00 (model-config), output unknown (unknown), cache read unknown \
-             (unknown), cache write 5m $3.75 (model-config), cache write 30m $4.50 \
-             (model-config), cache write 1h $6.00 (model-config); ",
+        "in $3.00, write 5m $3.75 / 30m $4.50 / 1h $6.00; prices from \
+         [models.lifetimes.pricing]; no price for output, cache read - set in \
+         [models.lifetimes.pricing]",
     )];
 
     let findings = section_pricing(&pricing_context(cfg, &PriceSnapshot::default()));
 
     for (nickname, fields) in rows {
-        let detail = pricing_detail(&findings, nickname);
-        assert!(detail.contains(fields), "{nickname}: {detail}");
+        assert_eq!(pricing_detail(&findings, nickname), fields, "{nickname}");
     }
 }
 
-/// A model with legacy prices only renders the exact row it rendered before
-/// lifetime-keyed prices existed: five segments, no conflict note.
+/// A model with legacy prices only renders its five prices, no conflict
+/// note.
 #[test]
 fn a_legacy_only_pricing_row_renders_unchanged() {
     let cfg = own_pricing_config(&[(
@@ -717,9 +722,8 @@ fn a_legacy_only_pricing_row_renders_unchanged() {
 
     assert_eq!(
         pricing_detail(&findings, "legacy"),
-        "priced -- provider anth (kind anthropic-api) upstream unlisted-model; input $3.00 \
-         (model-config), output $15.00 (model-config), cache read $0.30 (model-config), \
-         cache write 5m $3.75 (model-config), cache write 1h $6.00 (model-config)"
+        "in $3.00, out $15.00, cache read $0.30, write 5m $3.75 / 1h $6.00; prices from \
+         [models.legacy.pricing]"
     );
 }
 
@@ -782,11 +786,11 @@ fn a_double_spelled_write_lifetime_notes_that_the_legacy_key_wins() {
         }
         let legacy = pricing
             .cache_write_5m_per_mtok
-            .map(|rate| format!("cache write 5m ${rate:.2} (model-config)"))
+            .map(|rate| format!("write 5m ${rate:.2}"))
             .or_else(|| {
                 pricing
                     .cache_write_1h_per_mtok
-                    .map(|rate| format!("cache write 1h ${rate:.2} (model-config)"))
+                    .map(|rate| format!("write 1h ${rate:.2}"))
             })
             .expect("each row sets a legacy key");
         assert!(detail.contains(&legacy), "{nickname}: {detail}");
