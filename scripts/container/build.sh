@@ -19,10 +19,11 @@
 #
 #   --claude-version, --codex-version, --hermes-version
 #               Per-client pin, passed as that client's build ARG. Each
-#               defaults to the Dockerfile's own committed ARG default, which
-#               is CONVENIENCE ONLY: the sole record of what a fixture was
-#               captured with is `meta.client.version` read off the RUNNING
-#               binary.
+#               defaults to the Dockerfile's own committed ARG default; those
+#               defaults are the committed record of the client versions, and
+#               the image build fails when an installed client reports any
+#               version other than its pin. An override builds a one-off image
+#               under its own derived tag.
 #               pi has no flag: `npm ci` installs whatever the committed
 #               pi/package-lock.json resolves, so its pin is read from that
 #               lock and passed to the build only for the image to check.
@@ -34,9 +35,11 @@
 #               pins and the hermes commit, so a change to any pin builds a
 #               different tag -- never a bare `:latest`, which would let a
 #               rebuild at another client version silently replace the
-#               image a fixture was captured under. A build at the committed defaults with no
-#               --tag also tags `routectl-capture:default`, the image the
-#               run wrapper and the self-tests use when given none.
+#               image a fixture was captured under. A build at the committed
+#               defaults with no --tag also tags `routectl-capture:default`,
+#               the image run_capture.sh, wire_watch/run.py, and the
+#               container self-tests use when given no --image. With --tag
+#               only that one tag is applied.
 #   --dry-run   Print the resolved pins, the tag(s), and the build command,
 #               then exit 0 without building. Needs no docker.
 #
@@ -62,7 +65,7 @@ REPORT_USER="65534:65534"
 CLIENTS="claude codex pi hermes"
 
 usage() {
-    sed -n '2,47p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,50p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
 }
 
 die_usage() {
@@ -238,10 +241,10 @@ echo "build: building ${TAGS[*]}" >&2
 "${build_cmd[@]}" || exit 1
 
 # Report what the image ACTUALLY carries, read off each running binary rather
-# than echoed back from the ARG. A mismatch between a requested pin and the
-# observed version is information, not an error -- the observed value is the
-# one a fixture records. Only the first line is kept: hermes prints install
-# details after its version line.
+# than echoed back from the ARG. Each install step already failed the build on
+# a version other than its pin; this is the record of what the finished image
+# runs as the unprivileged uid. Only the first line is kept: hermes prints
+# install details after its version line.
 echo "build: built ${TAGS[*]}" >&2
 for client in $CLIENTS; do
     observed="$(docker run --rm --user "$REPORT_USER" "${TAGS[0]}" "$client" --version 2>/dev/null | head -n 1)" || true

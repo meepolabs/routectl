@@ -1502,29 +1502,37 @@ The image carries four clients -- claude, codex, pi (npm package
 `@earendil-works/pi-coding-agent`, installed with `npm ci` from the committed
 `scripts/container/pi/package-lock.json`, on an official Node tarball
 verified against its pinned sha256), and hermes (the upstream release tag, checked
-against a pinned commit, dependencies from its own `uv.lock`). The claude,
-codex, and hermes pins are build ARGs whose committed defaults live in the
-Dockerfile; override one with `--claude-version`, `--codex-version`, or
-`--hermes-version <tag> --hermes-commit <sha>` (the two hermes flags go
-together, because the build refuses a tag that does not resolve to the
-commit). pi has no flag: its version is whatever the committed lock
-resolves, so `build.sh` reads it from that lock, and the image refuses to
-build unless `pi --version` prints exactly that version. Re-pin pi by
-regenerating the lock.
+against a pinned commit, dependencies from its own `uv.lock`). The pins are
+the committed record of which client versions the tree builds: the claude,
+codex, and hermes pins are build ARG defaults in the Dockerfile, pi's is its
+committed lock, and `ARG PINS_AS_OF` records the date they were last
+refreshed. Every pin is enforced at build time: each install step fails the
+build when its client reports a version other than its pin (claude, codex,
+and pi by exact `--version` output, hermes by its tag resolving to the pinned
+commit and its version line). Re-pin by editing the ARG defaults and
+`PINS_AS_OF` and committing. A one-off build can override one with
+`--claude-version`, `--codex-version`, or `--hermes-version <tag>
+--hermes-commit <sha>` (the two hermes flags go together, because the build
+refuses a tag that does not resolve to the commit); it gets its own derived
+tag. pi has no flag: its version is whatever the committed lock resolves, so
+`build.sh` reads it from that lock and passes it to the build (the Dockerfile
+carries no second copy). Re-pin pi by regenerating the lock.
 
 The tag is derived from all four pins and the hermes commit
 (`routectl-capture:claude<v>_codex<v>_pi<v>_hermes<v>_commit<sha>`), so
 changing any one pin builds a different tag, and each pin is also recorded as
 a `routectl.capture.*` image label; a build at the committed defaults also tags
-`routectl-capture:default`, which is what the run wrapper and the self-tests
-use when given no `--image`. `--tag <repo>:<tag>` names the tag outright.
+`routectl-capture:default`, which is what `run_capture.sh`,
+`scripts/wire_watch/run.py`, and the container self-tests use when given no
+`--image`. `--tag <repo>:<tag>` names the tag outright and is the only tag
+applied.
 Never a bare `:latest`, which would let a rebuild replace the image a fixture
 was captured under. `--dry-run` prints the resolved pins, the tags, and the
 build command without touching docker. Exit codes: 0 built (or dry run
 printed), 1 build failed, 2 usage, 3 docker missing. After a build the
 script reports the version every client prints in the finished image, run as
-an unprivileged uid, because that observed value -- not the requested ARG --
-is what a fixture records.
+an unprivileged uid; a fixture still records the version read off the running
+binary.
 
 The image carries the client and its runtime dependencies. It carries NO
 routectl binary and no Rust toolchain: build routectl on the host first

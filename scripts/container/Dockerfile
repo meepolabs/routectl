@@ -66,11 +66,21 @@ RUN apt-get update \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Client version is a build ARG so two tags can be built from one Dockerfile
-# (that is how the cross-cell version pin is satisfied later). The committed
-# default is CONVENIENCE ONLY: the sole record of what a fixture was captured
-# with is `meta.client.version` read off the RUNNING binary, and a mismatch
-# between this pin and the observed version is a captured fact, not an error.
+# The harness pins: the CLAUDE_VERSION, CODEX_VERSION, HERMES_VERSION and
+# HERMES_COMMIT defaults below, plus pi's committed package.json and lock, are
+# the committed record of which client versions this tree builds and tests.
+# Each install step fails the build when the installed client reports a
+# version other than its pin, so an image built from this file carries
+# exactly the recorded versions. build.sh reads these defaults; a build ARG
+# can still override one for a one-off image under a different derived tag.
+#
+# PINS_AS_OF is the date the pins were last refreshed. It selects nothing in
+# the build; it is read alongside the pins so a report can say how old they
+# are.
+ARG PINS_AS_OF=2026-10-12
+
+# The install step below fails the build unless `claude --version` prints
+# exactly the pin in the client's own format (`<version> (Claude Code)`).
 ARG CLAUDE_VERSION=2.1.246
 
 # The official installer takes the version as its first argument and lands the
@@ -101,7 +111,10 @@ RUN mkdir -p /opt/claude \
     && ln -s /opt/claude/.local/bin/claude /usr/local/bin/claude \
     && rm -rf /opt/claude/.claude.json /opt/claude/.claude /opt/claude/.cache \
     && chmod -R a+rX /opt/claude \
-    && su -s /bin/sh -c 'claude --version' nobody
+    && su -s /bin/sh -c 'claude --version' nobody >/tmp/claude-version \
+    && cat /tmp/claude-version \
+    && test "$(cat /tmp/claude-version)" = "$CLAUDE_VERSION (Claude Code)" \
+    && rm -f /tmp/claude-version
 
 # Codex ships a single static-musl binary with no install script, so there is
 # no per-build machine-identity state to remove, unlike the Claude installer
@@ -109,8 +122,8 @@ RUN mkdir -p /opt/claude \
 # other layer -- and what makes the tree usable by the unprivileged runtime
 # uid is the mode bits (`chmod -R a+rX`), verified by the smoke test below.
 #
-# Same shape as CLAUDE_VERSION otherwise: build ARG for convenience only (the
-# fixture record is `meta.client.version` off the running binary), 0755 on
+# Same shape as CLAUDE_VERSION otherwise: a committed pin the install step
+# enforces (`codex --version` must print exactly `codex-cli <pin>`), 0755 on
 # the install root so the unprivileged run-time uid can traverse and execute,
 # and an absolute symlink into /usr/local/bin so the binary is reachable
 # regardless of HOME.
@@ -146,7 +159,10 @@ RUN mkdir -p /opt/codex \
     && mv /opt/codex/codex-code-mode-host-x86_64-unknown-linux-musl /opt/codex/codex-code-mode-host \
     && ln -s /opt/codex/codex-x86_64-unknown-linux-musl /usr/local/bin/codex \
     && chmod -R a+rX /opt/codex \
-    && su -s /bin/sh -c 'codex --version' nobody \
+    && su -s /bin/sh -c 'codex --version' nobody >/tmp/codex-version \
+    && cat /tmp/codex-version \
+    && test "$(cat /tmp/codex-version)" = "codex-cli $CODEX_VERSION" \
+    && rm -f /tmp/codex-version \
     && su -s /bin/sh -c '/opt/codex/codex-code-mode-host --help' nobody >/dev/null
 
 # Node is the runtime pi needs (its package declares node >= 22.19). The
@@ -185,8 +201,9 @@ RUN mkdir -p /opt/node \
 # registry install of the bare package would resolve its ranged transitive
 # dependencies live, so two builds of one pin could carry different code.
 # build.sh reads PI_VERSION out of that lock and passes it here only so the
-# smoke test below can check what the lock installed; it selects nothing. The
-# fixture record is still `meta.client.version` off the running binary.
+# smoke test below can check what the lock installed; it selects nothing. It
+# has no default here: the lock is its one record, and a build that does not
+# pass it fails the check below rather than checking against a second copy.
 #
 # The npm cache and HOME are pointed at throwaway paths for this layer only
 # and removed in it: npm writes its cache, debug logs, and update-notifier
@@ -199,7 +216,7 @@ RUN mkdir -p /opt/node \
 # print exactly PI_VERSION, so a lock at a different version fails here.
 # node writes a compile cache under /tmp on that first run; it is per-build
 # state like the npm cache and goes with it.
-ARG PI_VERSION=1.1.0
+ARG PI_VERSION
 
 COPY pi/package.json pi/package-lock.json /opt/pi/
 
