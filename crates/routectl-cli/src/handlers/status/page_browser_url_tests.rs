@@ -804,24 +804,27 @@ fn page_browser_a_reload_keeps_a_trailing_range_selected() {
     }
 }
 
-/// What each range covers, as the line beside the picker shows it.
+/// What each range covers, as its button's title says it.
 const COVERS: &[(&str, &str)] = &[
-    ("last24h", "Last 24 hours: the 24 hours up to now"),
-    ("week", "Week: since Monday 00:00 local time"),
-    ("last7d", "Last 7 days: the 168 hours up to now"),
-    ("month", "Month: since the 1st at 00:00 local time"),
-    ("all", "All: every request on record"),
-    ("today", "Today: since 00:00 local time"),
+    ("last24h", "the 24 hours up to now"),
+    ("week", "since Monday 00:00 local time"),
+    ("last7d", "the 168 hours up to now"),
+    ("month", "since the 1st at 00:00 local time"),
+    ("all", "every request on record"),
+    ("today", "since 00:00 local time"),
 ];
 
-/// Each of the six ranges, once picked, shows its own covers line beside the
-/// picker; on a view the picker does not apply to the line is gone, which is
-/// the control that the check sees it hidden.
+/// Each range button carries what it covers as its title, and the pressed
+/// range's text is the picker's spoken description, never a drawn line;
+/// on a view the picker does not apply to the description is gone, which
+/// is the control that the check sees it hidden.
 ///
-/// Mutation check: return early from syncWindowCovers -> red.
+/// Mutation checks: return early from syncWindowCovers -> red (the
+/// description stays on the first range); drop the title assignment in
+/// updateWindowSel -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_each_range_says_what_it_covers_beside_the_picker() {
+fn page_browser_each_range_says_what_it_covers_in_its_title() {
     let rows: Vec<String> = COVERS
         .iter()
         .map(|(range, _)| (*range).to_owned())
@@ -833,13 +836,19 @@ fn page_browser_each_range_says_what_it_covers_beside_the_picker() {
     assert_eq!(seen.len(), COVERS.len());
     for (report, (range, text)) in seen.iter().zip(COVERS) {
         assert_eq!(report["range"], *range, "{report:#}");
+        assert_eq!(report["title"], *text, "`{range}`");
         assert_eq!(report["text"], *text, "`{range}`");
-        assert_eq!(report["shown"], true, "`{range}`: {report:#}");
-        assert_eq!(report["beside_picker"], true, "`{range}`");
+        assert_eq!(report["described"], true, "`{range}`: {report:#}");
+        assert_eq!(report["drawn"], false, "`{range}` draws a line: {report:#}");
     }
     let windowless = &out["windowless"];
-    assert_eq!(windowless["shown"], false, "{windowless:#}");
+    assert_eq!(windowless["described"], false, "{windowless:#}");
     assert_eq!(windowless["text"], "", "{windowless:#}");
+    assert_eq!(
+        windowless["titles"].as_array().map(Vec::len),
+        Some(6),
+        "{windowless:#}"
+    );
 }
 
 /// Range, scope, view and group each push one entry; a control that leaves

@@ -17,7 +17,7 @@ use super::*;
 /// Every tier supplies at least one cell: a provider key on `tuned`, a pool
 /// key inherited by its untuned member `seat-b`, an explicit `[retry]`
 /// global, a model's own first-content override, and the shipped defaults
-/// for whatever nothing sets.
+/// for whatever nothing sets; `plain` sets nothing of its own.
 fn every_tier_config() -> Config {
     toml::from_str(
         r#"
@@ -34,6 +34,12 @@ rpm_limit = 30
 [providers.seat-b]
 format = "openai-chat"
 base_url = "https://seat.example/v1"
+credential = "env://K"
+auth = "bearer"
+
+[providers.plain]
+format = "openai-chat"
+base_url = "https://plain.example/v1"
 credential = "env://K"
 auth = "bearer"
 
@@ -59,8 +65,10 @@ fn tuning_findings(findings: &[Finding]) -> Vec<&Finding> {
 }
 
 /// The CLI report carries one tuning finding per provider entry and per
-/// model override, each naming all five cells with the tier that supplied
-/// it, and none of them can move the exit code.
+/// model override, each naming only the cells its own model, provider or
+/// pool tier sets, with that tier; a `[retry]` global or a shipped default
+/// is never listed, and a target with nothing of its own says so. None of
+/// them can move the exit code.
 ///
 /// Mutation check: drop the `tuning` row from `SECTIONS` -> red here.
 #[test]
@@ -83,21 +91,17 @@ fn the_report_names_each_tuning_cell_with_its_value_and_source() {
         [
             (
                 "model slow#seat-b",
-                "circuit_failures=5(default) circuit_cooldown_ms=45000(pool) \
-                 rpm_limit=12(pool) request_timeout_ms=900000(global) \
-                 stream_first_byte_timeout_ms=70000(model)"
+                "circuit_cooldown_ms=45000 (pool), rpm_limit=12 (pool), \
+                 stream_first_byte_timeout_ms=70000 (model)"
             ),
+            ("provider plain", "no tuning of its own"),
             (
                 "provider seat-b",
-                "circuit_failures=5(default) circuit_cooldown_ms=45000(pool) \
-                 rpm_limit=12(pool) request_timeout_ms=900000(global) \
-                 stream_first_byte_timeout_ms=300000(default)"
+                "circuit_cooldown_ms=45000 (pool), rpm_limit=12 (pool)"
             ),
             (
                 "provider tuned",
-                "circuit_failures=off(provider) circuit_cooldown_ms=60000(default) \
-                 rpm_limit=30(provider) request_timeout_ms=900000(global) \
-                 stream_first_byte_timeout_ms=300000(default)"
+                "circuit_failures=off (provider), rpm_limit=30 (provider)"
             ),
         ]
     );
@@ -124,7 +128,7 @@ fn the_human_render_titles_the_tuning_section() {
         .position(|l| l == "[Resolved tuning]")
         .unwrap_or_else(|| panic!("no tuning title: {lines:?}"));
     assert!(
-        lines[at + 1].starts_with("  PASS model slow#seat-b: circuit_failures="),
+        lines[at + 1].starts_with("  PASS model slow#seat-b: circuit_cooldown_ms="),
         "{lines:?}"
     );
 }
@@ -195,6 +199,11 @@ async fn the_served_no_network_report_carries_the_tuning_section() {
         .collect();
     assert_eq!(
         names,
-        ["model slow#seat-b", "provider seat-b", "provider tuned"]
+        [
+            "model slow#seat-b",
+            "provider plain",
+            "provider seat-b",
+            "provider tuned"
+        ]
     );
 }

@@ -29,7 +29,8 @@ use crate::server::LoadedConfig;
 use routectl_router::prices::{PriceSource, PriceTable};
 use routectl_router::{
     BreakerThreshold, ClassPolicyCell, ClassPolicySource, ModelCell, OverrideRow, OverrideVerdict,
-    PriceTableDates, Resolved, ResolvedTuning, TuningRow, TuningTargetKind, derive_effective_view,
+    PriceTableDates, Resolved, ResolvedTuning, TuningRow, TuningSource, TuningTargetKind,
+    derive_effective_view,
 };
 
 /// Print the plain redacted config dump, then the provenance-annotated
@@ -214,6 +215,31 @@ pub(crate) fn tuning_cells(t: &ResolvedTuning) -> [String; 5] {
             &t.stream_first_byte_timeout_ms,
         ),
     ]
+}
+
+/// The cells a target's own model, provider or pool tier sets, each as
+/// `key=value (source)`, in render order. A `[retry]` value or a shipped
+/// default applies to every target alike, so it is not one of them.
+pub(crate) fn tuning_overrides(t: &ResolvedTuning) -> Vec<String> {
+    let sources = [
+        t.circuit_failures.source,
+        t.circuit_cooldown_ms.source,
+        t.rpm_limit.source,
+        t.request_timeout_ms.source,
+        t.stream_first_byte_timeout_ms.source,
+    ];
+    tuning_cells(t)
+        .into_iter()
+        .zip(sources)
+        .filter(|(_, source)| {
+            !matches!(source, TuningSource::Global | TuningSource::ShippedDefault)
+        })
+        .map(|(cell, source)| {
+            let suffix = format!("({})", source.as_str());
+            let bare = cell.strip_suffix(&suffix).unwrap_or(&cell);
+            format!("{bare} {suffix}")
+        })
+        .collect()
 }
 
 /// `key=value(source)` for one resolved cell.

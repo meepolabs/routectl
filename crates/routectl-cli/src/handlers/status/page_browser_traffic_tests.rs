@@ -342,11 +342,10 @@ fn page_browser_traffic_range_change_is_pending_before_it_relabels() {
 
     let before = &out["before"];
     assert_eq!(before["table"], true, "{out:#}");
-    assert!(
-        before["hint"]
-            .as_str()
-            .is_some_and(|h| h.ends_with("today")),
-        "{out:#}"
+    assert_eq!(
+        before["hint"],
+        Value::Null,
+        "no hint repeats the range: {out:#}"
     );
     let height = before["height"].as_f64().expect("a height");
     let samples = out["samples"].as_array().expect("samples");
@@ -369,27 +368,21 @@ fn page_browser_traffic_range_change_is_pending_before_it_relabels() {
         );
     }
     assert_eq!(settled["busy"], Value::Null, "{out:#}");
-    assert!(
-        settled["hint"]
-            .as_str()
-            .is_some_and(|h| h.ends_with("this week")),
-        "the first repaint that is not pending carries the new label: {out:#}"
+    assert_eq!(
+        settled["table"], true,
+        "the first repaint that is not pending draws the new table: {out:#}"
     );
     let after = &out["after"];
     assert_eq!(after["busy"], Value::Null, "{out:#}");
     assert_eq!(after["section_pending"], false, "{out:#}");
-    assert!(
-        after["hint"]
-            .as_str()
-            .is_some_and(|h| h.ends_with("this week")),
-        "positive control: the new range's table is labelled: {out:#}"
-    );
+    assert_eq!(after["table"], true, "{out:#}");
 }
 
 /// An opened alias row draws its chain as a block of its own, outside the
 /// label:value grid: one line per chain step in chain order, top to bottom,
 /// labelled "Step <n>", a step that is another alias reading "via alias
-/// mid", then the off-chain and never-dispatched lines. The step counts plus
+/// mid", then the off-chain and never-dispatched lines, which carry
+/// requests here. The step counts plus
 /// the two remainders equal the row's requests, all read off the screen.
 ///
 /// Mutation check: drop the `via alias ` prefix in aliasChainBlock -> red.
@@ -718,6 +711,43 @@ fn page_browser_traffic_every_chain_step_value_sits_beside_its_label() {
             );
         }
     }
+}
+
+/// The off-chain and never-dispatched lines show only when they hold a
+/// request: with both at zero the chain is its steps alone, which still add
+/// up to the row (the shown case is the chain test above).
+///
+/// Mutation check: drop the `num0(g.off_chain) > 0` test in aliasChainBlock
+/// -> red (an `off chain` line at 0 req).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_zero_chain_tails_draw_no_line() {
+    let mut answer = nested_alias_answer();
+    let groups = answer["data"]["groups"].as_array_mut().expect("groups");
+    let top = groups
+        .iter_mut()
+        .find(|g| g["label"] == "top")
+        .expect("a `top` group");
+    let tails =
+        top["off_chain"].as_i64().unwrap_or(0) + top["not_dispatched"].as_i64().unwrap_or(0);
+    let first = top["steps"][0]["requests"].as_i64().expect("step requests");
+    top["steps"][0]["requests"] = json!(first + tails);
+    top["off_chain"] = json!(0);
+    top["not_dispatched"] = json!(0);
+
+    let out = detail_run("traffic?group=alias", "alias", answer, "top");
+
+    let lines = block_lines(&out, "chain");
+    let labels: Vec<&str> = lines
+        .iter()
+        .map(|l| l["label"].as_str().expect("a line label"))
+        .collect();
+    assert_eq!(labels, ["Step 1", "Step 2", "Step 3"], "{out:#}");
+    let on_screen: i64 = lines
+        .iter()
+        .map(|l| l["req"].as_i64().expect("a count"))
+        .sum();
+    assert_eq!(on_screen, out["requests"].as_i64().unwrap(), "{out:#}");
 }
 
 /// An alias that resolves to no chain draws one unlabeled line saying so,
@@ -1386,7 +1416,8 @@ fn page_browser_traffic_error_rate_colors_only_past_its_thresholds() {
 /// leaving the population to the card's note.
 ///
 /// Mutation checks: the timing line dropped from trafficNotes -> red; the
-/// TTFT column title dropped -> red.
+/// TTFT column title dropped -> red; the cache hit column title dropped ->
+/// red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_columns_say_what_they_measure() {
@@ -1417,6 +1448,7 @@ fn page_browser_traffic_columns_say_what_they_measure() {
         title("latency p50"),
         "median latency over every request, failures included"
     );
+    assert_eq!(title("cache hit"), "weighted by prompt tokens");
     let terms: Vec<&str> = out["details"][id_key("model-01")]["pairs"]
         .as_array()
         .expect("pairs")
@@ -1430,31 +1462,50 @@ fn page_browser_traffic_columns_say_what_they_measure() {
     );
 }
 
-/// The scope strip's subline names what the scope holds: a model on a
-/// provider, a provider alone, a model alone.
+/// The card's hint is there only when groups with no requests are left
+/// out, and then says how many; the row count and the range are already on
+/// screen, so a table with every group listed carries no hint.
 ///
-/// Mutation check: trafficScopeHint returning the provider line always ->
-/// red (the model rows).
+/// Mutation check: return a hint for `omitted === 0` in trafficHint -> red
+/// (the dense table carries one).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_traffic_scope_subline_names_the_scope() {
+fn page_browser_traffic_hint_names_only_the_hidden_groups() {
+    let listed = observe("traffic", dense_answer(), &[]);
+    let mut answer = dense_answer();
+    let groups = answer["data"]["groups"].as_array_mut().expect("groups");
+    for g in groups.iter_mut().take(2) {
+        g["metrics"]["requests"] = json!(0);
+    }
+
+    let hidden = observe("traffic", answer, &[]);
+
+    assert_eq!(listed["card_hint"], Value::Null, "{listed:#}");
+    assert_eq!(
+        hidden["card_hint"], "2 groups with no requests hidden",
+        "{hidden:#}"
+    );
+}
+
+/// The scope strip's heading names what the scope holds (a model on a
+/// provider, a provider alone, a model alone), and no subline repeats it.
+///
+/// Mutation check: pass a hint to scopeStrip in trafficControls -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_scope_strip_says_its_scope_once() {
     let rows = [
         (
             "traffic?scope=anthropic&model=sonnet",
-            "every figure below is this model on this provider only",
+            "Scoped to model sonnet on provider anthropic",
         ),
-        (
-            "traffic?scope=anthropic",
-            "every figure below is this provider only",
-        ),
-        (
-            "traffic?model=sonnet",
-            "every figure below is this model only",
-        ),
+        ("traffic?scope=anthropic", "Scoped to anthropic"),
+        ("traffic?model=sonnet", "Scoped to model sonnet"),
     ];
     for (hash, want) in rows {
         let out = observe(hash, dense_answer(), &[]);
-        assert_eq!(out["scope_hint"], want, "`{hash}`: {out:#}");
+        assert_eq!(out["scope_title"], want, "`{hash}`: {out:#}");
+        assert_eq!(out["scope_hint"], Value::Null, "`{hash}`: {out:#}");
     }
 }
 
@@ -1479,26 +1530,21 @@ fn page_browser_traffic_a_failed_read_says_what_failed_in_plain_words() {
 
     let cold = run("network");
     assert_eq!(
-        cold["card"]["lead"], "Couldn't read traffic from routectl; retrying automatically",
+        cold["card"]["lead"], "Couldn't read traffic from routectl; retrying",
         "{cold:#}"
     );
-    assert_eq!(
-        cold["card"]["code"], "unavailable: transport failure",
-        "{cold:#}"
-    );
+    assert_eq!(cold["card"]["code"], "transport failure", "{cold:#}");
 
     let warm = run("unavailable-after-first");
     let lead = warm["card"]["lead"].as_str().expect("a lead sentence");
     assert!(
-        lead.starts_with(
-            "Couldn't read traffic from routectl; retrying automatically - last good read at "
-        ),
+        lead.starts_with("Couldn't read traffic from routectl; retrying - last good read "),
         "{warm:#}"
     );
     assert!(
         warm["card"]["code"]
             .as_str()
-            .is_some_and(|c| c.starts_with("unavailable: db_unavailable")),
+            .is_some_and(|c| c == "db_unavailable"),
         "{warm:#}"
     );
 }

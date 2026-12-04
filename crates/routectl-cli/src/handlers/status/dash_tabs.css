@@ -186,6 +186,14 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* The capabilities with no result yet, named once as a faint line beside
+   the chips of the known ones. */
+.models-unseen {
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
 /* Field paths and their counts, as wide as the longest path. */
 .models-paths {
   display: flex;
@@ -346,7 +354,7 @@ td > .hchips { max-width: 24rem; }
   color: var(--faint);
   overflow-wrap: anywhere;
 }
-.docreach, .docchecks {
+.docreach, .docchecks, .doccapwrites {
   margin: 0;
   font-family: var(--font-ui);
 }
@@ -724,11 +732,6 @@ td > .hchips { max-width: 24rem; }
 .acct-place-rank { color: var(--fg); font-variant-numeric: tabular-nums; }
 .acct-place-key { font-family: var(--font-mono); font-size: var(--fs-xs); }
 .acct-poll { font-size: var(--fs-xs); color: var(--faint); overflow-wrap: anywhere; }
-.acct-traffic-range {
-  font-size: var(--fs-sm);
-  color: var(--muted);
-  margin-bottom: var(--sp-2);
-}
 .acct-traffic {
   display: flex;
   flex-wrap: wrap;

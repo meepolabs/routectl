@@ -152,16 +152,16 @@
     all: 'all time'
   };
 
-  // What each range covers, shown beside the picker. The calendar ranges
-  // start at a local midnight; the trailing ranges are exact durations ending
-  // now and never read the time zone.
+  // What each range covers, as its picker button's title. The calendar
+  // ranges start at a local midnight; the trailing ranges are exact
+  // durations ending now and never read the time zone.
   var WINDOW_COVERS = {
-    today: 'Today: since 00:00 local time',
-    last24h: 'Last 24 hours: the 24 hours up to now',
-    week: 'Week: since Monday 00:00 local time',
-    last7d: 'Last 7 days: the 168 hours up to now',
-    month: 'Month: since the 1st at 00:00 local time',
-    all: 'All: every request on record'
+    today: 'since 00:00 local time',
+    last24h: 'the 24 hours up to now',
+    week: 'since Monday 00:00 local time',
+    last7d: 'the 168 hours up to now',
+    month: 'since the 1st at 00:00 local time',
+    all: 'every request on record'
   };
 
   // ---- label maps ------------------------------------------------------

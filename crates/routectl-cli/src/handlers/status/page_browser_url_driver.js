@@ -195,15 +195,21 @@
     return node;
   }
 
+  // What the picker says each range covers: the pressed button's title, the
+  // picker's spoken description, and whether that description is drawn.
   function coversReport() {
     var covers = document.getElementById('window-covers');
-    var rect = covers.getBoundingClientRect();
-    var pressedRange = document.querySelector('#windowsel [aria-pressed="true"]');
+    var picker = document.getElementById('windowsel');
+    var pressedRange = picker.querySelector('[aria-pressed="true"]');
     return {
       range: pressedRange ? pressedRange.getAttribute('data-window') : null,
+      title: pressedRange ? pressedRange.title : null,
       text: covers.textContent,
-      shown: !covers.hidden && rect.width > 0 && rect.height > 0,
-      beside_picker: covers.parentNode === document.getElementById('windowsel').parentNode
+      described: picker.getAttribute('aria-describedby') === covers.id && !covers.hidden,
+      drawn: covers.getBoundingClientRect().width > 1,
+      titles: Array.prototype.map.call(picker.querySelectorAll('button'), function (b) {
+        return b.title;
+      })
     };
   }
 

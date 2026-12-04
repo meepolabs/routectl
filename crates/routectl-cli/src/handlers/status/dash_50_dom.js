@@ -492,7 +492,8 @@
     return span;
   }
 
-  // A welcoming empty / not-yet-populated state. Never a grid of zeros.
+  // A welcoming empty / not-yet-populated state. Never a grid of zeros. A
+  // title that says it all takes no body.
   function emptyCard(title, bodyText, facts) {
     var card = document.createElement('div');
     card.className = 'card empty';
@@ -501,11 +502,13 @@
     var h = document.createElement('div');
     h.className = 'empty-title';
     h.textContent = title;
-    var p = document.createElement('div');
-    p.className = 'empty-body';
-    p.textContent = bodyText;
     inner.appendChild(h);
-    inner.appendChild(p);
+    if (bodyText) {
+      var p = document.createElement('div');
+      p.className = 'empty-body';
+      p.textContent = bodyText;
+      inner.appendChild(p);
+    }
     if (facts && facts.length) {
       var row = document.createElement('div');
       row.className = 'empty-facts';

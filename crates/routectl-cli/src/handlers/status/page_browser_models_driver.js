@@ -96,6 +96,9 @@
   ];
   var FLEET_USED = ['pt-opus', 'codex-sol'];
 
+  // The fleet's one lane on its provider entry's own key.
+  var OWN_KEY_ENTRY = 'gem';
+
   // One fleet lane, every other field as the served `template` row has it.
   function fleetLane(template, spec) {
     var row = JSON.parse(JSON.stringify(template));
@@ -107,7 +110,7 @@
     row.cause_key = spec[4];
     row.since_ms = null;
     var seat = spec[1].indexOf('anthropic-') === 0 ? spec[1].slice('anthropic-'.length) : null;
-    row.account = seat ? 'anthropic#' + seat : null;
+    row.account = seat ? 'anthropic#' + seat : (spec[1] === OWN_KEY_ENTRY ? '#' + spec[1] : null);
     row.login_label = seat;
     row.refusals = [];
     row.transit = {
@@ -276,6 +279,11 @@
     } : null;
   }
 
+  function cardHint() {
+    var card = document.getElementById('models-lanes').closest('.card');
+    return card ? textIn(card, ':scope > .card-head .card-hint') : null;
+  }
+
   // Every refusal and capability chip, open or not, with its tooltip.
   function chips(body) {
     return Array.prototype.map.call(body.querySelectorAll('.hchip'), function (chip) {
@@ -307,7 +315,11 @@
     return {
       headers: headers(),
       card: cardOf(),
+      hint: cardHint(),
       chips: chips(body),
+      unseen: Array.prototype.map.call(body.querySelectorAll('.models-unseen'), function (n) {
+        return n.textContent;
+      }),
       rows: rows(),
       unused: unused ? textIn(unused, 'summary') : null,
       error_cards: body.querySelectorAll('.unavailable-msg, .incompatible-msg').length,

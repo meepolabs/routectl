@@ -125,12 +125,12 @@ fn page_browser_the_host_draws_every_state_of_an_unguarded_section() {
     assert_eq!(throwing["probe"], Value::Null, "{throwing:#}");
     assert_eq!(throwing["head"], "Probe", "{throwing:#}");
     assert_eq!(throwing["heads"], 1, "{throwing:#}");
-    assert!(
-        text(&throwing["card"], "the error card").starts_with("unavailable: invalid_payload"),
+    assert_eq!(
+        throwing["card"], "Could not read this section's data (invalid_payload)",
         "{throwing:#}"
     );
-    assert!(
-        text(&throwing["status"], "the status line").starts_with("invalid payload"),
+    assert_eq!(
+        throwing["status"], "Could not read this section's data (invalid_payload)",
         "the throw did not fault its source: {throwing:#}"
     );
 
@@ -145,9 +145,11 @@ fn page_browser_the_host_draws_every_state_of_an_unguarded_section() {
     let unavailable = at("unavailable");
     assert_eq!(unavailable["cards"], 1, "{unavailable:#}");
     assert_eq!(unavailable["head"], "Probe", "{unavailable:#}");
+    let card = text(&unavailable["card"], "the unavailable card");
     assert!(
-        text(&unavailable["card"], "the unavailable card").starts_with("unavailable: probe_down"),
-        "{unavailable:#}"
+        card.starts_with("Not answering; retrying - last good read ")
+            && card.ends_with("probe_down"),
+        "the plain lead, then the faint code line: {unavailable:#}"
     );
     assert_eq!(
         calls(unavailable).len(),
@@ -162,7 +164,7 @@ fn page_browser_the_host_draws_every_state_of_an_unguarded_section() {
         "a double-guarded throw drew two cards: {inner:#}"
     );
     assert!(
-        text(&inner["status"], "the status line").starts_with("invalid payload"),
+        text(&inner["status"], "the status line").ends_with("(invalid_payload)"),
         "the host's attempt mark undid the section's own fault: {inner:#}"
     );
 

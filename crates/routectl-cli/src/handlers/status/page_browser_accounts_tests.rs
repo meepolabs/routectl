@@ -79,6 +79,10 @@ fn page_browser_accounts_lists_every_credential_by_pool() {
         "{out:#}"
     );
     assert_eq!(out["seat_in_both_pools"], true, "{out:#}");
+    assert_eq!(
+        out["pools_hint"], "listed under each of its pools",
+        "a seat in two pools says why it shows twice: {out:#}"
+    );
 }
 
 /// A logged-out seat says so in plain words with the daemon's cause, and its
@@ -110,7 +114,7 @@ fn page_browser_accounts_row_shows_the_login_cause_and_a_focusable_fix() {
     assert_eq!(out["codex_cause"], codex["credential"]["cause"], "{out:#}");
     assert_eq!(out["api_key_login"], "usable", "{out:#}");
     assert_eq!(
-        out["cloud_cause"], "its provider did not build, so the router has no state for it",
+        out["cloud_cause"], "provider failed to build; no router state",
         "{out:#}"
     );
 }
@@ -221,18 +225,23 @@ fn page_browser_accounts_a_correction_is_plain_text_not_a_fix_command() {
 fn page_browser_accounts_api_key_row_reports_no_usage_windows() {
     let out = accounts_scenario("accounts-rows");
 
-    let words = "this provider reports no usage windows";
+    let words = "no usage windows";
     assert_eq!(out["api_key_nowin"], words, "{out:#}");
     assert_eq!(out["cloud_nowin"], words, "{out:#}");
     assert_eq!(
-        out["codex_nowin"], "its last reading carried no usage windows",
+        out["codex_nowin"], "last reading had no usage windows",
         "positive control: a subscription row with no windows reads differently: {out:#}"
     );
 }
 
 /// The poll line: a polled seat names its last result and its failing run,
 /// `off` reads "usage poll off", and a token this build does not know is
-/// shown as sent, all in the same neutral color as a row the poll skips.
+/// shown as sent, both in one neutral color. An API-key row the poll does
+/// not read draws no poll line: its card already says it has no usage
+/// windows.
+///
+/// Mutation check: put `not_polled` back in ACCT_POLL_WORDS and drop the
+/// ACCT_POLL_UNREAD return -> red (the API-key row draws a line).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_poll_state_reads_neutrally_for_every_token() {
@@ -240,104 +249,87 @@ fn page_browser_accounts_poll_state_reads_neutrally_for_every_token() {
 
     let seat_poll = text(&out["seat_poll"], "the seat poll line");
     assert!(
-        seat_poll.starts_with(
-            "usage poll: last attempt failed (timed out) 1 min ago - failing since 2 min ago"
-        ),
+        seat_poll.starts_with("usage poll failed (timed out) 1 min ago - failing for 2 min"),
         "{out:#}"
     );
     assert_eq!(out["compat_poll"], "usage poll off", "{out:#}");
-    assert_eq!(out["cloud_poll"], "usage poll: not_yet_named", "{out:#}");
+    assert_eq!(out["cloud_poll"], "usage poll not_yet_named", "{out:#}");
     let colors = out["poll_colors"].as_array().expect("poll colors");
-    assert_eq!(colors.len(), 3, "{out:#}");
-    assert!(
-        colors.iter().all(|c| *c == colors[2]),
-        "an unknown or off poll token is colored apart from a skipped row: {out:#}"
+    assert_eq!(colors.len(), 2, "{out:#}");
+    assert_eq!(
+        colors[0], colors[1],
+        "an unknown token is colored apart: {out:#}"
     );
+    assert_eq!(out["api_key_poll"], Value::Null, "{out:#}");
 }
 
-/// A failed poll reads in words, and its raw token sits on a line of its
-/// own under the poll line, drawn as Now draws a raw token: a `raw` label
-/// and a code element Tab reaches, where Ctrl+A selects the token alone. A
-/// result token this build does not know is shown as sent, with its raw
-/// line too.
+/// A failed poll reads in words, and its raw token is the line's title and
+/// visually hidden text, as Now carries an attention item's raw token: no
+/// visible line of its own, and a screen reader hears it. A result token
+/// this build does not know is shown as sent, with its token too.
 ///
 /// Mutation checks: print `poll.last_result` as sent in acctPollText -> red
-/// (the seat line reads "last timeout"); drop the raw line from acctRow ->
-/// red (`raw` is null); set the poll line's title to the result token in
-/// acctPollLine -> red (the line carries no tooltip).
+/// (the seat line reads "usage poll timeout"); drop the title in
+/// acctPollLine -> red (`raw` is null); drop rawTokenText -> red (nothing
+/// hidden).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_accounts_failed_poll_reads_in_words_with_a_copyable_raw_line() {
+fn page_browser_accounts_failed_poll_reads_in_words_with_its_token_in_the_title() {
     let out = accounts_scenario("accounts-poll-result");
     let (seat, codex) = (&out["seat"], &out["codex"]);
 
     assert_eq!(
-        seat["text"],
-        "usage poll: last attempt failed (timed out) 1 min ago - failing since 2 min ago - next in 4 min",
+        seat["text"], "usage poll failed (timed out) 1 min ago - failing for 2 min - next in 4 min",
         "{out:#}"
     );
-    assert_eq!(
-        seat["title"], "",
-        "the poll line carries no tooltip: {out:#}"
-    );
     let raw = &seat["raw"];
-    assert_eq!(raw["count"], 1, "{out:#}");
-    assert_eq!(raw["after_poll_line"], true, "{out:#}");
-    assert_eq!(raw["label"], "raw", "{out:#}");
-    assert_eq!(raw["label_shown"], "RAW", "{out:#}");
-    assert_eq!(raw["tag"], "code", "{out:#}");
-    assert_eq!(raw["tab_index"], 0, "{out:#}");
     assert_eq!(raw["text"], "timeout", "{out:#}");
-    assert_eq!(raw["select_all"]["focused"], true, "{out:#}");
-    assert_eq!(raw["select_all"]["prevented"], true, "{out:#}");
-    assert_eq!(raw["select_all"]["selection"], "timeout", "{out:#}");
+    assert_eq!(raw["hidden"], serde_json::json!([" (timeout)"]), "{out:#}");
     assert!(
-        text(&codex["text"], "the Codex line")
-            .starts_with("usage poll: last not_yet_named 1 min ago"),
+        text(&raw["name"], "the spoken line").ends_with("(timeout)"),
+        "{out:#}"
+    );
+    assert!(
+        text(&codex["text"], "the Codex line").starts_with("usage poll not_yet_named 1 min ago"),
         "{out:#}"
     );
     assert_eq!(codex["raw"]["text"], "not_yet_named", "{out:#}");
 }
 
-/// A poll that brought the reading the row shows reads "last read
-/// accepted", with no raw line: an accepted read has no token to report.
+/// A poll that brought the reading the row shows, with no failing run,
+/// draws no poll line: the windows already say how old the reading is.
 ///
-/// Mutation check: make acctPollBroughtNoReading return true for every
-/// accepted poll -> red (the line reads "last poll answered").
+/// Mutation check: make acctPollIsCalm return false -> red (the line reads
+/// "usage poll read accepted").
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_accounts_healthy_poll_reads_last_read_accepted() {
+fn page_browser_accounts_a_healthy_poll_draws_no_line() {
     let out = accounts_scenario("accounts-poll-healthy");
 
-    assert_eq!(
-        out["seat"]["text"], "usage poll: last read accepted under 1 min ago - next in 4 min",
-        "{out:#}"
-    );
-    assert_eq!(out["seat"]["raw"], Value::Null, "{out:#}");
+    assert_eq!(out["seat"], Value::Null, "{out:#}");
 }
 
 /// A poll that answered after the reading the row shows says so instead of
 /// claiming a fresh read: the seat whose newest window predates the
 /// accepted poll, and the Codex row that shows no reading after a poll that
-/// reported no windows. The Codex row keeps its `no_windows` raw line; the
-/// seat, accepted, has none.
+/// reported no windows. The Codex row keeps its `no_windows` token; the
+/// seat, accepted, has none. These lines show because something is off,
+/// which is the shown case of the healthy poll's hidden line.
 ///
 /// Mutation check: make acctPollBroughtNoReading return false -> red (the
-/// seat reads "last read accepted", Codex "last attempt read, no usage
-/// windows reported").
+/// seat draws no line, Codex reads "usage poll read, no usage windows").
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_poll_without_a_new_reading_says_so() {
     let out = accounts_scenario("accounts-poll-no-new-reading");
 
     assert_eq!(
-        out["seat"]["text"],
-        "usage poll: last poll answered under 1 min ago (no new reading) - next in 4 min",
+        out["seat"]["text"], "usage poll answered under 1 min ago, no new reading - next in 4 min",
         "{out:#}"
     );
     assert_eq!(out["seat"]["raw"], Value::Null, "{out:#}");
     assert_eq!(
-        out["codex"]["text"], "usage poll: last poll answered under 1 min ago (no new reading)",
+        out["codex"]["text"], "usage poll answered under 1 min ago, no new reading",
         "{out:#}"
     );
     assert_eq!(out["codex"]["raw"]["text"], "no_windows", "{out:#}");
@@ -541,12 +533,51 @@ fn page_browser_accounts_stopped_driver_reads_amber() {
     let out = accounts_scenario("accounts-drivers");
     let (running, stopped) = (&out["refresh"], &out["poll"]);
 
+    assert_eq!(out["title"], "Background jobs", "{out:#}");
+    assert_eq!(out["hint"], "since restart", "{out:#}");
+
     assert_eq!(running["state"], "running", "{out:#}");
     assert_eq!(running["stopped_class"], false, "{out:#}");
     assert_eq!(stopped["state"], "stopped", "{out:#}");
     assert_eq!(stopped["stopped_class"], true, "{out:#}");
     assert_ne!(running["state_color"], stopped["state_color"], "{out:#}");
     assert_ne!(running["border"], stopped["border"], "{out:#}");
+}
+
+/// A driver's keys: "last clean sweep" only when it differs from the last
+/// sweep (shown on the poll driver, hidden on the refresh driver), the
+/// sweep count as the last sweep's title and spoken text, and the failures
+/// as retryable and permanent.
+///
+/// Mutation checks: push "last clean sweep" unconditionally in
+/// acctDriverCard -> red (the refresh driver lists it); drop the sweeps
+/// hint -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_accounts_driver_keys_say_only_what_differs() {
+    let out = accounts_scenario("accounts-drivers");
+    let (clean, unclean) = (&out["refresh"], &out["poll"]);
+
+    assert_eq!(
+        clean["keys"],
+        serde_json::json!(["last sweep", "retryable failures", "permanent failures"]),
+        "{out:#}"
+    );
+    assert_eq!(
+        unclean["keys"],
+        serde_json::json!([
+            "last sweep",
+            "last clean sweep",
+            "retryable failures",
+            "permanent failures"
+        ]),
+        "{out:#}"
+    );
+    assert_eq!(clean["sweep_title"], "1392 sweeps since restart", "{out:#}");
+    assert!(
+        text(&clean["sweep_name"], "the spoken key").contains("1392 sweeps since restart"),
+        "{out:#}"
+    );
 }
 
 /// "<n> req" for an answer's request count, as a traffic line shows it.
@@ -727,8 +758,9 @@ fn page_browser_accounts_traffic_cost_marks_only_api_price_value() {
 }
 
 /// A provider scope carried in from another view narrows the seat QUERY;
-/// Accounts names it in the heading and the no-traffic words and offers the
-/// control that lifts it, while every row still lists.
+/// Accounts says so once, on the scope strip with the control that lifts it,
+/// and in the no-traffic words, while every row still lists. No other
+/// heading repeats the scope.
 ///
 /// Mutation check: drop the scope strip in buildAccounts -> red.
 #[test]
@@ -746,8 +778,10 @@ fn page_browser_accounts_a_provider_scope_is_named_and_can_be_lifted() {
         .find(|b| b["group_by"] == "seat")
         .unwrap_or_else(|| panic!("a seat QUERY: {:#?}", report.requests));
     assert_eq!(seat_query["provider"], "claude-seat", "{seat_query}");
+    assert!(out["head"].is_null(), "no traffic heading: {out:#}");
+    assert_eq!(out["scope_title"], "Scoped to claude-seat", "{out:#}");
     assert_eq!(
-        out["head"], "Traffic today - requests and cost per account, through claude-seat only",
+        out["scope_hint"], "the traffic lines count this provider only",
         "{out:#}"
     );
     assert_eq!(
@@ -758,35 +792,27 @@ fn page_browser_accounts_a_provider_scope_is_named_and_can_be_lifted() {
     assert_eq!(out["rows"], 6, "{out:#}");
 }
 
-/// The traffic heading names the selected range and moves with the picker,
-/// which is live on Accounts with its covers text. While the new range's
-/// answer is out the lines say so; every login, window and poll line reads
-/// the same before, during and after, in the same nodes, and the account
-/// section is never marked pending.
+/// The traffic lines move with the picker, which is live on Accounts and
+/// names what each range covers; no heading of its own repeats the range.
+/// While the new range's answer is out the lines say so; every login, window
+/// and poll line reads the same before, during and after, in the same
+/// nodes, and the account section is never marked pending.
 ///
-/// Mutation checks: give `accounts` the span `'current state'` in VIEWS ->
-/// red (the picker is dimmed and Week never applies); name a fixed range in
-/// acctTrafficHeadText -> red (the heading stays on today).
+/// Mutation check: give `accounts` the span `'current state'` in VIEWS ->
+/// red (the picker is dimmed and Week never applies).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_traffic_follows_the_range_and_nothing_else_does() {
     let out = accounts_scenario("accounts-traffic-range");
     let (today, held, week) = (&out["today"], &out["held"], &out["week"]);
 
-    let heading = "Traffic {} - requests and cost per account";
-    assert_eq!(today["head"], heading.replace("{}", "today"), "{out:#}");
-    assert_eq!(held["head"], heading.replace("{}", "this week"), "{out:#}");
-    assert_eq!(week["head"], held["head"], "{out:#}");
+    for seen in [today, held, week] {
+        assert!(seen["head"].is_null(), "no traffic heading: {out:#}");
+    }
     assert_eq!(today["windowless"], "false", "{out:#}");
     assert_eq!(today["covers_hidden"], false, "{out:#}");
-    assert!(
-        text(&today["covers"], "covers").starts_with("Today:"),
-        "{out:#}"
-    );
-    assert!(
-        text(&week["covers"], "covers").starts_with("Week:"),
-        "{out:#}"
-    );
+    assert_eq!(today["covers"], "since 00:00 local time", "{out:#}");
+    assert_eq!(week["covers"], "since Monday 00:00 local time", "{out:#}");
     assert_eq!(week["week_pressed"], "true", "{out:#}");
 
     assert_eq!(
@@ -925,7 +951,7 @@ fn page_browser_accounts_rank_joins_on_the_exact_account_key() {
     );
 }
 
-/// A window a complete report omitted reads "kept from an earlier report"
+/// A window a complete report omitted reads "from an earlier report"
 /// beside its meter, in the stale mark's neutral color; a window not kept
 /// carries no such label. A window both kept and stale shows both marks.
 ///
@@ -938,7 +964,7 @@ fn page_browser_accounts_kept_window_is_labelled_and_keeps_its_meter() {
     let out = accounts_scenario("accounts-placement");
     let kept = &out["kept"];
 
-    assert_eq!(kept["mark"], "kept from an earlier report", "{out:#}");
+    assert_eq!(kept["mark"], "from an earlier report", "{out:#}");
     assert_eq!(kept["stale"], "stale", "{out:#}");
     assert_eq!(kept["meter"], true, "{out:#}");
     assert_eq!(kept["used"], "42% used", "{out:#}");

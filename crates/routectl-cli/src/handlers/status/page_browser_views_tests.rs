@@ -47,7 +47,7 @@ const VIEW_CASES: &[ViewCase] = &[
     },
     ViewCase {
         id: "accounts",
-        shows: &["Accounts by pool", "Background seat drivers"],
+        shows: &["Accounts by pool", "Background jobs"],
         omits: &["Model lanes", "Fallback chains"],
         windowed: true,
     },
@@ -129,6 +129,10 @@ fn assert_picker(case: &ViewCase, report: &Value) {
             "`{id}` disables a window: {picker:#}"
         );
         assert_eq!(picker["label"], Value::Null, "`{id}` shows a span label");
+        assert!(
+            picker["stats"].as_str().is_some_and(|s| !s.is_empty()),
+            "positive control: `{id}` names its range on the strip: {picker:#}"
+        );
     } else {
         assert_eq!(
             picker["windowless"], "true",
@@ -141,6 +145,14 @@ fn assert_picker(case: &ViewCase, report: &Value) {
         assert_eq!(
             picker["label"], "Current state",
             "`{id}` names its span beside the picker"
+        );
+        assert_eq!(
+            picker["stats"], "",
+            "`{id}`: the strip does not say the span again: {picker:#}"
+        );
+        assert_eq!(
+            picker["group_title"], "",
+            "`{id}`: no tooltip repeats the label: {picker:#}"
         );
         assert_eq!(
             picker["pressed"],

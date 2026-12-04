@@ -183,6 +183,7 @@
         ui_font: getComputedStyle(document.body).fontFamily,
         cards: Array.prototype.map.call(doctor.querySelectorAll('.card.empty .empty-title'),
           function (n) { return n.textContent; }),
+        card_text: doctor.querySelector('.card.empty') ? doctor.querySelector('.card.empty').textContent : null,
         findings: doctor.querySelectorAll('.docfinding').length,
         passes: textOrNull('#doctor-passes summary')
       };
@@ -217,7 +218,9 @@
     return d.waitUntil('the reachability line', function () {
       return document.querySelector('#body-doctor .docreach');
     }).then(function (line) {
-      out.line = line.textContent;
+      out.line = d.shownText(line);
+      out.title = line.title;
+      out.name = d.accessibleName(line);
       out.line_font = getComputedStyle(line).fontFamily;
       out.ui_font = getComputedStyle(document.body).fontFamily;
       state.list = row.next;
@@ -250,10 +253,12 @@
       return document.querySelectorAll('#body-doctor .docfinding').length === row.findings.length &&
         itemsIn('body-doctor').length > 0;
     }).then(function () {
+      var findings = document.querySelector('#body-doctor [data-unit="findings"]');
       var cards = Array.prototype.map.call(
         document.querySelectorAll('#body-doctor .docfinding'), function (card) {
           var text = card.querySelector('.docfix-text');
           return {
+            label: card.querySelector('.docfix-label') ? card.querySelector('.docfix-label').textContent : null,
             detail: card.querySelector('.docfinding-detail').textContent,
             text: text ? text.textContent : null,
             codes: Array.prototype.map.call(card.querySelectorAll('.docfix code'), function (c) {
@@ -265,7 +270,14 @@
         document.querySelectorAll('#body-doctor .attn-fix-code'), function (c) {
           return { tag: c.tagName.toLowerCase(), text: c.textContent, tab_index: c.tabIndex };
         });
-      return { cards: cards, served: served.findings, fixes: fixes };
+      var head = findings.querySelector(':scope > .card-head');
+      return {
+        cards: cards,
+        served: served.findings,
+        fixes: fixes,
+        findings_title: head.querySelector('.card-title').textContent,
+        findings_hint: head.querySelector('.card-hint') ? head.querySelector('.card-hint').textContent : null
+      };
     });
   });
   // The doctor report's findings replaced by the row's list on every answer.
@@ -357,6 +369,54 @@
         link_action: link ? link.getAttribute('data-arg') : null,
         served_rows: served.rows
       };
+    });
+  });
+
+  // Calm: every models row ok with no cause, and every capability-write
+  // counter at zero. Then one write counter goes nonzero and one lane
+  // carries a cause. Each state's quiet lines are read.
+  d.scenario('doctor-quiet-lines', function () {
+    var state = { calm: true };
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      var rows = agg.panels.models.data.rows;
+      rows.forEach(function (row) { row.state = 'ok'; row.cause_key = null; });
+      var writes = agg.panels.doctor.data.capability_writes;
+      Object.keys(writes).forEach(function (k) { writes[k] = 0; });
+      if (!state.calm) {
+        rows[0].state = 'breaker_open';
+        rows[0].cause_key = 'route_circuit_open:' + rows[0].provider;
+        writes.write_errors = 2;
+      }
+      return JSON.stringify(agg);
+    });
+    function quiet() {
+      var body = document.getElementById('body-doctor');
+      var writesCard = Array.prototype.filter.call(body.querySelectorAll('.card'), function (c) {
+        var t = c.querySelector(':scope > .card-head .card-title');
+        return t && t.textContent === 'Capability writes';
+      })[0];
+      return {
+        model_line: textOrNull('#body-doctor .docmodels'),
+        writes_line: textOrNull('#body-doctor .doccapwrites'),
+        writes_hint: writesCard ? writesCard.querySelector('.card-hint').textContent : null,
+        writes_counters: writesCard ? writesCard.querySelectorAll('.doccount').length : 0
+      };
+    }
+    var out = {};
+    return d.waitUntil('the calm doctor lines', function () {
+      return document.querySelector('#body-doctor .doccapwrites');
+    }).then(function () {
+      out.calm = quiet();
+      state.calm = false;
+      return d.waitUntil('the doctor lines after a failure', function () {
+        return document.querySelector('#body-doctor .docmodels') &&
+          !document.querySelector('#body-doctor .doccapwrites');
+      });
+    }).then(function () {
+      out.failing = quiet();
+      return out;
     });
   });
 })(window.routectlDriver);

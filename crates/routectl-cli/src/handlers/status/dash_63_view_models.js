@@ -28,14 +28,13 @@
     var rows = rec.data.rows;
     if (!Array.isArray(rows)) { throw new Error('models payload carries no rows'); }
     rows.forEach(modelsCheckRow);
-    var startText = fmtTs(rec.data.started_ms);
+    var startText = modelsStartText(rec.data.started_ms, panelNowMs(rec));
     if (!rows.length) {
       var wrap = markRefreshUnit(document.createElement('div'), 'models-lanes');
       wrap.className = 'ovsection';
       wrap.appendChild(sectionHead('Model lanes', modelsHint(startText)));
       wrap.appendChild(emptyCard('No model lane yet',
-        'Each configured model appears here, one row per upstream model, with its state ' +
-        'and what it has learned to refuse.', ['current state']));
+        'Each configured model shows here with its state and what it has learned to refuse.'));
       return wrap;
     }
     var ctx = {
@@ -64,7 +63,21 @@
   }
 
   function modelsHint(startText) {
-    return 'current state - changed-in-transit counts responses since ' + startText;
+    var hint = 'changed in transit since daemon start';
+    return startText ? hint + ', ' + startText : hint;
+  }
+
+  // When the daemon started, as the 24-hour time, with its date only when
+  // that is not the panel's own day; null with no start to read.
+  function modelsStartText(startedMs, nowMs) {
+    var at = Number(startedMs);
+    if (startedMs === null || startedMs === undefined || !isFinite(at)) { return null; }
+    var d = new Date(at);
+    var clock = twoDigits(d.getHours()) + ':' + twoDigits(d.getMinutes());
+    var today = isFinite(nowMs) ? new Date(nowMs) : null;
+    var sameDay = today !== null && today.getFullYear() === d.getFullYear() &&
+      today.getMonth() === d.getMonth() && today.getDate() === d.getDate();
+    return sameDay ? clock : d.getDate() + ' ' + RESET_MONTHS[d.getMonth()] + ' ' + clock;
   }
 
   // The fields every row must carry before any of it is drawn. Transit
@@ -435,7 +448,7 @@
       ['state', modelsStateCell(row, ctx)],
       ['model', modelsNicknameLinks(row)]
     ];
-    pairs.push(['account', modelsAccountText(row)]);
+    if (!modelsUsesOwnKey(row)) { pairs.push(['account', modelsAccountText(row)]); }
     if (!isOnly) {
       pairs.push(['refuses', modelsRefusals(row.refusals)]);
       pairs.push(['changed in transit', modelsTransitCell(row.transit)]);
@@ -479,6 +492,12 @@
   // The range the seven-day per-model read asks for.
   function modelsFoldRange() {
     return shapeAt(QUERY_MODELS_SOURCE, {}).window;
+  }
+
+  // A lane on its provider entry's own key: the account would only repeat
+  // the entry the lane block is titled with.
+  function modelsUsesOwnKey(row) {
+    return typeof row.account === 'string' && row.account === '#' + row.provider;
   }
 
   function modelsAccountText(row) {
@@ -574,11 +593,12 @@
     return chip;
   }
 
-  // Exact counts beside the number of responses checked. A lane nothing was
-  // checked on reads "unmeasured" (drawn as a faint dash), never zero.
+  // Exact counts beside the number of responses checked; the column or key
+  // says what they count. A lane nothing was checked on reads "unmeasured"
+  // (drawn as a faint dash), never zero.
   function modelsTransitText(transit) {
     if (transit.checked <= 0) { return 'unmeasured'; }
-    return String(transit.changed) + ' of ' + String(transit.checked) + ' responses changed';
+    return String(transit.changed) + ' of ' + String(transit.checked);
   }
 
   function modelsTransitCell(transit) {
@@ -609,22 +629,33 @@
     return wrap;
   }
 
-  // Every resolved capability cell: its capability and display verdict in
-  // plain words, the raw tokens, tier and routing action in its tooltip. A
-  // cell resolved as unsupported is marked; a verdict reads as text, never
-  // as a color alone.
+  // Every capability cell with a known result: its capability and display
+  // verdict in plain words, the raw tokens, tier and routing action (left
+  // out when it is none) in its tooltip. A cell resolved as unsupported is
+  // marked; a verdict reads as text, never as a color alone. The cells with
+  // no result yet are one faint line naming them.
+  var MODELS_UNKNOWN_VERDICT = 'unknown';
+  var MODELS_NO_ACTION = 'none';
+
   function modelsCapabilities(cells) {
+    var known = cells.filter(function (cell) { return String(cell.verdict) !== MODELS_UNKNOWN_VERDICT; });
+    var unseen = cells.filter(function (cell) { return String(cell.verdict) === MODELS_UNKNOWN_VERDICT; });
     var wrap = document.createElement('span');
     wrap.className = 'hchips';
-    cells.forEach(function (cell) {
+    known.forEach(function (cell) {
       var chip = document.createElement('span');
       chip.className = 'hchip' + (cell.supported === false ? ' models-refusal' : '');
       chip.textContent = modelsChipText(cell.capability, cell.verdict);
-      chip.title = cell.capability + ' - ' + cell.verdict + ', ' + cell.action +
+      chip.title = cell.capability + ' - ' + cell.verdict +
+        (cell.action && cell.action !== MODELS_NO_ACTION ? ', ' + cell.action : '') +
         (cell.layer ? ', decided by ' + cell.layer : '') +
         (cell.source ? ', ' + cell.source + ' evidence' : '');
       wrap.appendChild(chip);
     });
+    if (unseen.length) {
+      wrap.appendChild(attentionText('span', 'models-unseen', 'not yet seen: ' +
+        unseen.map(function (cell) { return modelsSpacedToken(cell.capability); }).join(', ')));
+    }
     if (!wrap.childNodes.length) { wrap.appendChild(modelsAbsent('none')); }
     return wrap;
   }

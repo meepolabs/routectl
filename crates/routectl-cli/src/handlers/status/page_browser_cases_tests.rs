@@ -135,7 +135,9 @@ fn page_browser_case_empty_shows_no_requests_yet_and_every_credential() {
 }
 
 /// One seat: Now shows one pool holding one seat, and Accounts one pool of
-/// one, usable, with its windows and its own traffic.
+/// one, usable, with its windows and its own traffic. No account sits in
+/// two pools, so the pools heading carries no hint (the hidden case of the
+/// one the fixture's shared seat shows).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_case_one_seat_shows_one_pool_of_one() {
@@ -153,6 +155,7 @@ fn page_browser_case_one_seat_shows_one_pool_of_one() {
         json!(["1 of 1 usable"]),
         "{accounts:#}"
     );
+    assert_eq!(accounts["pools_hint"], Value::Null, "{accounts:#}");
     assert_eq!(rows(&accounts).len(), 1, "{accounts:#}");
     let seat = row(&accounts, "claude (main)");
     assert_eq!(seat["login"], "logged in", "{accounts:#}");

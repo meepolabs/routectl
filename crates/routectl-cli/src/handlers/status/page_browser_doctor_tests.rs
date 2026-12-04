@@ -145,7 +145,7 @@ fn page_browser_doctor_lists_now_items_under_its_own_ids_and_heads_them_with_the
 /// Doctor's attention list draws a recovered item as Now does: one line of
 /// subject, cause and age with no fix command and no raw token, spoken the
 /// same, though the daemon sent both; an active item beside it keeps its
-/// fix and raw token as code (positive control).
+/// fix as code (positive control).
 ///
 /// Mutation check: draw the recovered item through the active card path in
 /// attentionItem -> red (its fix and raw token are drawn).
@@ -188,16 +188,16 @@ fn page_browser_doctor_draws_a_recovered_item_as_one_line() {
     assert!(
         items
             .iter()
-            .any(|i| i["codes"].as_array().is_some_and(|c| c.len() >= 2)),
-        "positive control: an active item keeps its fix and raw token: {out:#}"
+            .any(|i| i["codes"].as_array().is_some_and(|c| !c.is_empty())),
+        "positive control: an active item keeps its fix: {out:#}"
     );
 }
 
 /// While the attention list has items and every check passed, the checks'
 /// all-clear is one line about Doctor's own checks and no all-clear card is
-/// drawn; once nothing needs attention, the full "Every check passed" card
-/// is back and the line is gone. The passing checks stay behind their
-/// disclosure in both states.
+/// drawn; once nothing needs attention, the "Every check passed" card is
+/// back, its title alone, and the line is gone. The passing checks stay
+/// behind their disclosure in both states.
 ///
 /// The line is prose, so it is set in the page's UI sans, not monospace.
 ///
@@ -215,10 +215,7 @@ fn page_browser_doctor_shrinks_the_checks_all_clear_while_anything_needs_attenti
         "premise: something needs attention: {out:#}"
     );
     assert_eq!(active["findings"], 0, "premise: no failing check: {out:#}");
-    assert_eq!(
-        active["line"], "Doctor's own checks: none reported a problem (no upstream was dialed).",
-        "{out:#}"
-    );
+    assert_eq!(active["line"], "No check reported a problem.", "{out:#}");
     assert_prose_font(active);
     assert_eq!(active["cards"], json!([]), "{out:#}");
     assert_eq!(active["passes"], "1 check passed", "{out:#}");
@@ -231,6 +228,7 @@ fn page_browser_doctor_shrinks_the_checks_all_clear_while_anything_needs_attenti
     );
     assert_eq!(healthy["line"], Value::Null, "{out:#}");
     assert_eq!(healthy["cards"], json!(["Every check passed"]), "{out:#}");
+    assert_eq!(healthy["card_text"], "Every check passed", "{out:#}");
     assert_eq!(healthy["passes"], "1 check passed", "{out:#}");
 }
 
@@ -249,8 +247,9 @@ fn reach(state_key: &str, verdict: &str) -> Value {
     json!({ "state_key": state_key, "reachability": verdict })
 }
 
-/// The reachability line says what it reports in words: lanes, read from
-/// real traffic, with no test request sent. The `unknown` verdict reads "not
+/// The reachability line says what it reports in words: lanes since start;
+/// that the verdicts come from real traffic, with no test request sent, is
+/// its title and is spoken with it. The `unknown` verdict reads "not
 /// used yet" while `reachable` and `degraded`, which have no other word,
 /// read as themselves, in the line's fixed order with each count. A verdict
 /// this build does not know is not dropped from the count: the doctor
@@ -280,16 +279,22 @@ fn page_browser_doctor_reachability_line_reads_in_plain_words() {
         })),
     );
 
+    let source = "from real traffic; Doctor sends no test requests";
     assert_eq!(
-        out["line"],
-        "Lanes, from real traffic since the daemon started (Doctor sends no test \
-         requests): 1 reachable, 1 degraded, 2 not used yet",
+        out["line"], "Lanes since start: 1 reachable, 1 degraded, 2 not used yet",
+        "{out:#}"
+    );
+    assert_eq!(out["title"], source, "{out:#}");
+    assert!(
+        out["name"]
+            .as_str()
+            .is_some_and(|n| n.ends_with(&format!("({source})"))),
         "{out:#}"
     );
     assert_prose_font(&out);
     assert_eq!(out["after_error"], true, "{out:#}");
     let after = out["after"].as_str().expect("section text");
-    assert!(!after.contains("from real traffic"), "{out:#}");
+    assert!(!after.contains("Lanes since start"), "{out:#}");
 }
 
 fn warn(detail: &str, remediation: &str) -> Value {
@@ -357,9 +362,15 @@ fn page_browser_doctor_remediations_show_quoted_commands_bare() {
         Some(json!({ "findings": rows })),
     );
 
+    assert_eq!(out["findings_title"], "Findings", "{out:#}");
+    assert_eq!(out["findings_hint"], Value::Null, "{out:#}");
     for (detail, spans) in [("one quoted command", 1), ("two quoted tokens", 2)] {
         let served = served_remediation(&out, detail);
         let shown = card(&out, detail);
+        assert_eq!(
+            shown["label"], "fix",
+            "one word with Now and Accounts: {shown:#}"
+        );
         assert!(
             served.contains('`'),
             "the payload keeps its backticks: {served}"
@@ -451,7 +462,7 @@ fn page_browser_doctor_model_problems_equal_the_models_cause_lines_and_badge() {
     assert_eq!(out["doctor_lanes"], out["models_badge"], "{out:#}");
     assert_eq!(
         out["doctor_line"],
-        format!("{lines} model problem ({not_ok} lanes) on the Models view - see Models"),
+        format!("{lines} model problem ({not_ok} lanes) - see Models"),
         "{out:#}"
     );
     assert_eq!(out["link_action"], "models", "{out:#}");
@@ -467,7 +478,10 @@ fn check(section: &str, name: &str, status: &str, detail: &str) -> Value {
     })
 }
 
-const SHARED_LIMIT: &str = "sends 64000 when the client sets no limit";
+/// The exact sentence `routectl doctor` writes for a model on the
+/// Anthropic-shape egress baseline (commands/doctor/sections.rs).
+const SHARED_LIMIT: &str = "sends 64000 when the client sets no limit; set `max_output_tokens` \
+                            on a model whose ceiling is lower";
 const OWN_LIMIT: &str = "no default limit";
 /// A sentence in the long form that names its own subject: grouping never
 /// cuts it apart, so it stays one entry under its one name.
@@ -660,4 +674,39 @@ fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_o
         assert_eq!(*open, want_open, "{id} after two refreshes: {out:#}");
     }
     assert_eq!(still.len(), 4, "{out:#}");
+}
+
+/// Two lines show only when they matter. The model-problem line is left out
+/// at zero (the empty Models badge already says so) and back, "N model
+/// problem (N lanes) - see Models", once a lane carries a cause. The
+/// capability-write counters are one line, "Capability writes: no failures
+/// since start", while all are zero, and the three counters with what a
+/// failure means once any is not.
+///
+/// Mutation checks: drop the zero test in doctorModelProblemsSection -> red
+/// (a "0 model problems" line when calm); drop the `failed` test in
+/// doctorCapWrites -> red (the calm state draws the counters).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_quiet_lines_show_only_when_they_matter() {
+    let out = doctor_scenario("doctor-quiet-lines", "doctor", None);
+    let (calm, failing) = (&out["calm"], &out["failing"]);
+
+    assert_eq!(calm["model_line"], Value::Null, "{out:#}");
+    assert_eq!(
+        calm["writes_line"], "Capability writes: no failures since start",
+        "{out:#}"
+    );
+    assert_eq!(calm["writes_counters"], 0, "{out:#}");
+
+    assert_eq!(
+        failing["model_line"], "1 model problem (1 lane) - see Models",
+        "{out:#}"
+    );
+    assert_eq!(failing["writes_line"], Value::Null, "{out:#}");
+    assert_eq!(
+        failing["writes_hint"], "a learned verdict may not survive a restart",
+        "{out:#}"
+    );
+    assert_eq!(failing["writes_counters"], 3, "{out:#}");
 }

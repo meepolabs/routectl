@@ -30,30 +30,33 @@
     not_built: 'not built'
   };
 
-  // The usage poll's applicability, in words. Every one is neutral: the
-  // needs-attention list, not this line, says when a poll is a problem.
+  // The usage poll's applicability, in words, for the states worth a line.
+  // Every one is neutral: the needs-attention list, not this line, says
+  // when a poll is a problem. An account the poll does not read draws no
+  // line: its card already says it has no usage windows.
   var ACCT_POLL_WORDS = {
     awaiting_login: 'usage poll waits for a fresh login',
-    not_polled: 'not read by the usage poll',
     off: 'usage poll off'
   };
+  var ACCT_POLL_UNREAD = 'not_polled';
 
   // The last poll's result, in words: what the attempt did, and for a
   // failure, why. A token this build does not know is shown as sent; any
-  // result but a plain accepted read also gets its token on a raw line.
+  // result but a plain accepted read also carries its token as the line's
+  // title.
   var ACCT_POLL_RESULT_WORDS = {
     accepted: 'read accepted',
-    no_windows: 'attempt read, no usage windows reported',
-    token_not_ready: 'attempt skipped, no usable access token',
-    paused: 'attempt deferred, the provider asked to wait',
-    redirect: 'attempt failed (redirected)',
-    auth: 'attempt failed (access refused)',
-    http: 'attempt failed (HTTP error)',
-    timeout: 'attempt failed (timed out)',
-    transport: 'attempt failed (connection error)',
-    too_large: 'attempt failed (answer too large)',
-    malformed: 'attempt failed (answer not understood)',
-    superseded: 'attempt dropped, the login changed meanwhile'
+    no_windows: 'read, no usage windows',
+    token_not_ready: 'skipped (no usable access token)',
+    paused: 'deferred (provider asked to wait)',
+    redirect: 'failed (redirected)',
+    auth: 'failed (access refused)',
+    http: 'failed (HTTP error)',
+    timeout: 'failed (timed out)',
+    transport: 'failed (connection error)',
+    too_large: 'failed (answer too large)',
+    malformed: 'failed (answer not understood)',
+    superseded: 'dropped (login changed)'
   };
 
   var ACCT_SOURCE_WORDS = {
@@ -89,8 +92,7 @@
     var nowMs = panelNowMs(rec);
     var wrap = markRefreshUnit(document.createElement('div'), 'accounts-drivers');
     wrap.className = 'ovsection';
-    wrap.appendChild(sectionHead('Background seat drivers',
-      'memory only - a restart starts them from zero'));
+    wrap.appendChild(sectionHead('Background jobs', 'since restart'));
     var list = document.createElement('div');
     list.className = 'acct-drivers';
     list.appendChild(acctDriverCard('refresh', 'Credential refresh', data.refresh_driver, nowMs));
@@ -111,14 +113,20 @@
     head.appendChild(acctText('span', 'acct-driver-name', name));
     head.appendChild(acctText('span', 'acct-driver-state', running ? 'running' : 'stopped'));
     cardEl.appendChild(head);
-    cardEl.appendChild(buildDefList([
-      ['last sweep', acctStamp(driver.last_sweep_ms, nowMs)],
-      ['last clean sweep', acctStamp(driver.last_good_sweep_ms, nowMs)],
-      ['sweeps', acctCountNode(driver.sweeps)],
-      ['transient failures', acctCountNode(driver.transient)],
-      ['definitive failures', acctCountNode(driver.definitive)]
-    ]));
+    var pairs = [['last sweep', acctStamp(driver.last_sweep_ms, nowMs), acctSweepsText(driver.sweeps)]];
+    if (driver.last_good_sweep_ms !== driver.last_sweep_ms) {
+      pairs.push(['last clean sweep', acctStamp(driver.last_good_sweep_ms, nowMs)]);
+    }
+    pairs.push(['retryable failures', acctCountNode(driver.transient)]);
+    pairs.push(['permanent failures', acctCountNode(driver.definitive)]);
+    cardEl.appendChild(buildDefList(pairs));
     return cardEl;
+  }
+
+  // The running total of sweeps, as the last sweep's hint.
+  function acctSweepsText(sweeps) {
+    var text = acctCountText(sweeps);
+    return text === '-' ? null : text + (text === '1' ? ' sweep' : ' sweeps') + ' since restart';
   }
 
   function acctStamp(ms, nowMs) {
@@ -144,17 +152,13 @@
     rows.forEach(acctCheckRow);
     var wrap = markRefreshUnit(document.createElement('div'), 'accounts-pools');
     wrap.className = 'ovsection';
-    wrap.appendChild(sectionHead('Accounts by pool',
-      'every configured credential - an account in several pools is listed under each'));
+    wrap.appendChild(sectionHead('Accounts by pool', acctPoolsHint(rows)));
     if (!rows.length) {
       wrap.appendChild(emptyCard('No credential configured',
         'Every account a provider entry names appears here with its login state and ' +
-        'its usage windows.', ['current state']));
+        'its usage windows.'));
       return wrap;
     }
-    var head = acctText('div', 'acct-traffic-range', acctTrafficHeadText());
-    head.id = 'accounts-traffic-range';
-    wrap.appendChild(head);
     var ctx = {
       nowMs: panelNowMs(rec),
       traffic: acctSeatTraffic(SOURCES[QUERY_SEATS_SOURCE]),
@@ -170,6 +174,12 @@
     if (loose.length) { wrap.appendChild(acctLooseGroup(loose, ctx)); }
     if (hasApiPriceStar(wrap)) { wrap.appendChild(acctApiPriceNote()); }
     return wrap;
+  }
+
+  // Why an account shows twice, said only when one does.
+  function acctPoolsHint(rows) {
+    var shared = rows.some(function (row) { return Array.isArray(row.pools) && row.pools.length > 1; });
+    return shared ? 'listed under each of its pools' : null;
   }
 
   // The one note under the pools that explains the API-price star on any
@@ -280,9 +290,8 @@
     var placement = ctx.places[row.account] ? acctPlacement(ctx.places[row.account]) : null;
     if (placement) { rowEl.appendChild(placement); }
     rowEl.appendChild(acctTrafficLine(row, ctx.traffic, id + '-traffic'));
-    rowEl.appendChild(acctPollLine(row, ctx.nowMs));
-    var raw = acctPollRawToken(row.poll);
-    if (raw !== null) { rowEl.appendChild(attentionRaw(raw)); }
+    var poll = acctPollLine(row, ctx.nowMs);
+    if (poll) { rowEl.appendChild(poll); }
     return rowEl;
   }
 
@@ -313,7 +322,7 @@
   // at all, which is said rather than left blank.
   function acctCauseText(cred) {
     if (cred.state === 'not_built') {
-      return 'its provider did not build, so the router has no state for it';
+      return 'provider failed to build; no router state';
     }
     var parts = [];
     if (cred.cause) { parts.push(String(cred.cause)); }
@@ -361,8 +370,8 @@
   }
 
   function acctNoWindowText(row) {
-    if (row.subscription !== true) { return 'this provider reports no usage windows'; }
-    if (row.report === 'no_windows') { return 'its last reading carried no usage windows'; }
+    if (row.subscription !== true) { return 'no usage windows'; }
+    if (row.report === 'no_windows') { return 'last reading had no usage windows'; }
     return 'no reading yet';
   }
 
@@ -446,7 +455,7 @@
       meta.appendChild(acctText('span', 'acct-win-read', acctReadingText(w)));
       meta.appendChild(acctText('span', 'acct-stale', 'stale'));
     }
-    if (w.kept === true) { meta.appendChild(acctText('span', 'acct-kept', 'kept from an earlier report')); }
+    if (w.kept === true) { meta.appendChild(acctText('span', 'acct-kept', 'from an earlier report')); }
     return meta;
   }
 
@@ -600,14 +609,6 @@
 
   // ---- traffic in the selected range --------------------------------------
 
-  // What the traffic lines count, named for the range the picker selects
-  // (and the provider scope, when one is set): the one heading that moves
-  // with the picker on this view.
-  function acctTrafficHeadText() {
-    var text = 'Traffic ' + WINDOW_SPAN[selectedWindow] + ' - requests and cost per account';
-    return selectedProvider ? text + ', through ' + selectedProvider + ' only' : text;
-  }
-
   // The seat-grouped answer as metrics by exact account key, or the reason
   // there is none. A group whose account is null (the unattributed rows) or
   // names no configured account (a retired login) has no row to land on.
@@ -670,15 +671,27 @@
 
   // ---- usage poll ----------------------------------------------------------
 
+  // The poll line, only when it says something the windows do not: a poll
+  // that brought the reading shown, with no failing run, draws none, since
+  // the windows already carry the read's age. The last result's token, for
+  // any result but a plain accepted read, is the line's title and visually
+  // hidden text, as Now carries an attention item's raw token.
   function acctPollLine(row, nowMs) {
+    var text = acctPollText(row, nowMs);
+    if (text === null) { return null; }
     var line = document.createElement('div');
     line.className = 'acct-poll';
-    line.textContent = acctPollText(row, nowMs);
+    line.textContent = text;
+    var raw = acctPollRawToken(row.poll);
+    if (raw !== null) {
+      line.title = raw;
+      line.appendChild(rawTokenText(raw));
+    }
     return line;
   }
 
-  // The last result's token, shown as Now shows a raw token, for any result
-  // but a plain accepted read; null when there is none to show.
+  // The last result's token for any result but a plain accepted read; null
+  // when there is none to show.
   function acctPollRawToken(poll) {
     if (poll.applicability !== 'polled' || !poll.last_result) { return null; }
     var token = String(poll.last_result);
@@ -686,10 +699,18 @@
   }
 
   function acctPollResultText(token) {
-    if (!token) { return 'attempt'; }
+    if (!token) { return 'attempted'; }
     return Object.prototype.hasOwnProperty.call(ACCT_POLL_RESULT_WORDS, token)
       ? ACCT_POLL_RESULT_WORDS[token]
       : String(token);
+  }
+
+  // A poll whose last read brought the reading the row shows, with no
+  // failing run: the windows say all the line would.
+  function acctPollIsCalm(row) {
+    var poll = row.poll;
+    return poll.last_result === 'accepted' && !acctHasNumber(poll.failure_since_ms) &&
+      !acctPollBroughtNoReading(row);
   }
 
   // A poll answered without a new reading when it was accepted (with or
@@ -719,25 +740,29 @@
     return newest;
   }
 
+  // The line's text, or null when the row draws no poll line.
   function acctPollText(row, nowMs) {
     var poll = row.poll;
     var token = poll.applicability;
+    if (token === ACCT_POLL_UNREAD) { return null; }
     if (token !== 'polled') {
       return Object.prototype.hasOwnProperty.call(ACCT_POLL_WORDS, token)
         ? ACCT_POLL_WORDS[token]
-        : 'usage poll: ' + token;
+        : 'usage poll ' + token;
     }
-    var parts = [];
     var last = acctAgo(poll.last_attempt_ms, nowMs);
+    if (last !== null && acctPollIsCalm(row)) { return null; }
+    var parts = [];
     if (last === null) {
-      parts.push('usage poll: not attempted yet');
+      parts.push('usage poll not attempted yet');
     } else if (acctPollBroughtNoReading(row)) {
-      parts.push('usage poll: last poll answered ' + last + ' (no new reading)');
+      parts.push('usage poll answered ' + last + ', no new reading');
     } else {
-      parts.push('usage poll: last ' + acctPollResultText(poll.last_result) + ' ' + last);
+      parts.push('usage poll ' + acctPollResultText(poll.last_result) + ' ' + last);
     }
-    var failing = acctAgo(poll.failure_since_ms, nowMs);
-    if (failing !== null) { parts.push('failing since ' + failing); }
+    var failing = acctHasNumber(poll.failure_since_ms) && isFinite(nowMs)
+      ? acctSpanText(Math.max(0, nowMs - Number(poll.failure_since_ms))) : null;
+    if (failing !== null) { parts.push('failing for ' + failing); }
     if (acctHasNumber(poll.next_due_ms) && isFinite(nowMs)) {
       var due = Number(poll.next_due_ms) - nowMs;
       parts.push(due <= 0 ? 'due now' : 'next in ' + acctSpanText(due));

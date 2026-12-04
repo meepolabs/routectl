@@ -20,6 +20,9 @@
   // group's latency can sit under its time to first token.
   var TTFT_POPULATION = 'over streamed successes';
 
+  // How the cache hit share is computed, said on its tile and its column.
+  var CACHE_HIT_METHOD = 'weighted by prompt tokens';
+
   // Whether the overflow list under the provider row is open. View state only:
   // it survives the per-poll rebuild and reaches no fetch.
   var providerOverflowOpen = false;
@@ -77,7 +80,7 @@
     }
     var wrap = document.createElement('div');
     wrap.className = 'ovsection glance';
-    var head = sectionHead('Accounts', 'subscription logins by pool');
+    var head = sectionHead('Accounts', 'subscription logins');
     var detail = viewFor('accounts');
     if (detail) {
       var link = viewLink(detail);
@@ -151,27 +154,35 @@
     return seat;
   }
 
-  // The login state as one word. The daemon's cause and fix for a login
+  // The login state: a dot, and a word only for a problem, so a calm row of
+  // seats is dots alone and every bad state still names itself. A usable
+  // login's word is visually hidden, Accounts' "logged in", so a screen
+  // reader still hears the state. The daemon's cause and fix for a login
   // that needs one are the attention item's and the Accounts view's to show:
   // on Now one cause appears once.
   var GLANCE_LOGIN_WORDS = {
-    usable: 'usable',
     unusable: 'unusable',
     parked: 'parked',
     not_built: 'not built'
   };
+  var GLANCE_LOGGED_IN = 'logged in';
 
   function glanceLogin(credential, poolHasUsable) {
     var c = isPlainObject(credential) ? credential : {};
-    var state = Object.prototype.hasOwnProperty.call(GLANCE_LOGIN_WORDS, c.state)
-      ? c.state : 'unknown';
     var span = document.createElement('span');
     span.className = 'glance-login glance-login--' + loginKind(c.state, poolHasUsable);
     var dot = document.createElement('span');
     dot.className = 'glance-login-dot';
     dot.setAttribute('aria-hidden', 'true');
     span.appendChild(dot);
-    var words = state === 'unknown' ? 'login state unknown' : GLANCE_LOGIN_WORDS[state];
+    if (c.state === 'usable') {
+      var spoken = srOnlyText(GLANCE_LOGGED_IN);
+      spoken.classList.add('glance-login-text');
+      span.appendChild(spoken);
+      return span;
+    }
+    var words = Object.prototype.hasOwnProperty.call(GLANCE_LOGIN_WORDS, c.state)
+      ? GLANCE_LOGIN_WORDS[c.state] : 'login state unknown';
     span.appendChild(attentionText('span', 'glance-login-text', words));
     return span;
   }
@@ -187,7 +198,7 @@
       windows.forEach(function (w) { list.appendChild(glanceMeter(w, nowMs)); });
       return list;
     }
-    var text = row.report === 'no_windows' ? 'reports no usage windows' : 'no reading';
+    var text = row.report === 'no_windows' ? 'reports no usage windows' : 'no reading yet';
     return attentionText('div', 'glance-noreading', text);
   }
 
@@ -283,8 +294,7 @@
   function overviewEmpty() {
     return emptyCard('No requests in this window',
       'Nothing was routed ' + WINDOW_SPAN[selectedWindow] +
-      '. Pick a wider window, or send a request through the proxy.',
-      ['polling every 5s', WINDOW_SPAN[selectedWindow]]);
+      '. Pick a wider window, or send a request through the proxy.');
   }
 
   // Whether the ledger holds no request at all, as opposed to none in the
@@ -302,9 +312,7 @@
   // panel has no live answer the line is left out rather than guessed.
   function firstRunEmpty() {
     var card = emptyCard('No requests yet',
-      'Nothing has been routed through this daemon. Point a client at the base URL ' +
-      'below and its requests appear here.',
-      ['polling every 5s']);
+      'Point a client at this base URL; its requests show up here.');
     var url = clientBaseAddress();
     if (url) { card.querySelector('.empty-inner').appendChild(baseUrlLine(url)); }
     return card;
@@ -383,7 +391,7 @@
   // then carries no provider card, so without it the scope would be
   // irreversible.
   function scopeRecovery() {
-    return scopeStrip('overview', 'this provider scope has no renderable data');
+    return scopeStrip('overview', 'no data for this scope');
   }
 
   // A scoped header naming the provider and model scope, carrying the
@@ -433,7 +441,7 @@
   function providerRowSection(view) {
     var wrap = markRefreshUnit(document.createElement('div'), 'providers');
     wrap.className = 'ovsection';
-    wrap.appendChild(sectionHead('Providers', 'pick one to scope the whole page'));
+    wrap.appendChild(sectionHead('Providers', 'click to scope'));
     var totalReq = num0(view.totals.requests);
     var ranked = view.groups.slice().sort(function (a, b) {
       return num0(b.metrics.requests) - num0(a.metrics.requests);
@@ -497,7 +505,7 @@
 
     var facts = document.createElement('span');
     facts.className = 'provcard-facts';
-    facts.textContent = reqFact + ' - ' + Math.round(share) + '% of traffic';
+    facts.textContent = reqFact + ' - ' + Math.round(share) + '%';
     btn.appendChild(facts);
 
     btn.appendChild(shareBar(share));
@@ -561,7 +569,8 @@
   //
   // The provider scope is labeled HERE, directly above the grid, because these
   // are the figures the scope moves: a label further up the page would leave the
-  // reader to remember which block it governs.
+  // reader to remember which block it governs. The heading names the scope,
+  // so it carries no hint.
   function kpiSection(view, isStarredAbove) {
     var t = view.totals;
     var series = view.series;
@@ -569,11 +578,7 @@
     var reqSpark = bucketSamples(series, function (m) { return m.requests; });
     var wrap = markRefreshUnit(document.createElement('div'), 'kpis');
     wrap.className = 'ovsection';
-    if (hasQueryScope()) {
-      wrap.appendChild(sectionHead(scopeTitle(),
-        selectedModel ? 'every number below is scoped to this model'
-          : 'every number below is scoped to this provider'));
-    }
+    if (hasQueryScope()) { wrap.appendChild(sectionHead(scopeTitle(), null)); }
     var grid = document.createElement('div');
     grid.className = 'kpigrid';
     [
@@ -607,13 +612,16 @@
   }
 
   // Time to first token at p50 over streamed successes, each bucket's own p50
-  // under it.
+  // under it. Which requests count is the label's tooltip; the line under
+  // the figure is the tail, p90, when one was observed.
   function ttftTile(t, series, gap) {
     var p50 = msParts(t.ttft_p50_ms);
     var observed = num0(t.ttft_p50_ms) > 0;
-    return kpiTile('Time to first token (p50)',
+    var p90 = msText(t.ttft_p90_ms);
+    var note = !observed ? 'no streamed response' : (p90 === '-' ? '' : 'p90 ' + p90);
+    return kpiTile(methodLabel('Time to first token (p50)', 'median ' + TTFT_POPULATION),
       figure(p50.v, p50.u, null),
-      wrappedNote(observed ? 'median ' + TTFT_POPULATION : 'no streamed response in this window'),
+      subNote(note, false),
       sparkArea(bucketSamples(series, function (m) { return m.ttft_p50_ms; }), gap));
   }
 
@@ -622,9 +630,7 @@
     var pct = req > 0 ? Math.round(served / req * 100) : 0;
     return kpiTile('Served by fallback',
       figure(String(pct), '%', null),
-      subNote(served === 0
-        ? 'primary held for every request'
-        : humanCount(served) + ' of ' + humanCount(req) + ' took a later step', false),
+      subNote(served === 0 ? '' : humanCount(served) + ' of ' + humanCount(req) + ' req', false),
       sparkArea(bucketSamples(series, function (m) { return m.fallback_served; }), gap));
   }
 
@@ -638,9 +644,8 @@
     return kpiTile('Busiest ' + (bucketMs <= HOUR_MS ? 'hour' : 'day'),
       figure(peak ? bucketLabel(peak.start_ms, bucketMs) : '-', null, null),
       subNote(peak
-        ? humanCount(peakReq) + ' req - ' + (req > 0 ? Math.round(peakReq / req * 100) : 0) +
-          '% of the window'
-        : 'no bucketed traffic in this window', false),
+        ? humanCount(peakReq) + ' req - ' + (req > 0 ? Math.round(peakReq / req * 100) : 0) + '%'
+        : 'no traffic', false),
       sparkArea(reqSpark, gap));
   }
 
@@ -670,10 +675,8 @@
     var outSpark = bucketSamples(series, function (m) { return m.output_tokens; });
     return kpiSplitTile('Tokens',
       [['in', magSpan(t.input_tokens), false], ['out', magSpan(t.output_tokens), true]],
-      subNote(req > 0
-        ? humanCount(Math.round(num0(t.input_tokens) / req)) + ' in / ' +
-          humanCount(Math.round(num0(t.output_tokens) / req)) + ' out avg/req'
-        : 'no requests to average over', false),
+      subNote(humanCount(Math.round(num0(t.input_tokens) / req)) + ' in / ' +
+        humanCount(Math.round(num0(t.output_tokens) / req)) + ' out avg/req', false),
       sparklinePair(inSpark, outSpark, gap));
   }
 
@@ -709,26 +712,29 @@
     return (read / written).toFixed(1) + 'x read amplification';
   }
 
+  // How the share is computed is the label's tooltip. The line under the
+  // figure stays empty while there are hits: the prompt tokens behind the
+  // share are the Tokens tile's "in" figure beside it.
   function cacheHitTile(t, series, gap) {
     var hit = num0(t.cache_hit_pct);
     var text = cacheHitText(t.cache_hit_pct);
     var shown = text === '-' ? figure('-', null, null)
       : figure(text.slice(0, text.length - 1), '%', null);
-    return kpiTile('Cache hit',
+    return kpiTile(methodLabel('Cache hit', CACHE_HIT_METHOD),
       shown,
-      wrappedNote(hit > 0
-        ? 'weighted by prompt tokens'
-        : 'nothing served warm yet'),
+      subNote(hit > 0 ? '' : 'no cache hits yet', false),
       sparkArea(bucketSamples(series, function (m) { return m.cache_hit_pct; }), gap));
   }
 
-  // A note that qualifies what its figure means: it wraps rather than
-  // truncating, and carries its full text as a title as well.
-  function wrappedNote(text) {
-    var note = subNote(text, false);
-    note.classList.add('kpi-sub-wrap');
-    note.title = text;
-    return note;
+  // A tile label whose method is its title and visually hidden text, so the
+  // method reaches a keyboard and a screen reader as well as a pointer.
+  function methodLabel(label, method) {
+    var node = document.createElement('span');
+    node.className = 'kpi-method';
+    node.title = method;
+    node.appendChild(document.createTextNode(label));
+    node.appendChild(srOnlyText(' (' + method + ')'));
+    return node;
   }
 
   // The window's estimated cost, its trend drawn over the same figure per
@@ -748,7 +754,7 @@
     tile.className = 'kpi';
     var l = document.createElement('div');
     l.className = 'kpi-label';
-    l.textContent = label;
+    if (label instanceof Node) { l.appendChild(label); } else { l.textContent = label; }
     var v = document.createElement('div');
     v.className = 'kpi-value';
     v.appendChild(valueNode);

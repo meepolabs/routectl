@@ -38,7 +38,8 @@ has not verified the failure that matters most.
 - **The Accounts rows** (`dash_62_view_accounts.js`):
   `page_browser_accounts_tests.rs` (grouping and names, the login cause and
   focusable fix, windows named from their length with level, reset, age and
-  stale mark, the poll line and its raw token line, the drivers, and a row
+  stale mark, the poll line only when it says something and its raw token
+  as the line's tooltip, the drivers, and a row
   kept across a refresh).
 - **The Models rows** (`dash_63_view_models.js`):
   `page_browser_models_tests.rs` (one row per upstream model with every
@@ -54,7 +55,8 @@ has not verified the failure that matters most.
   their own ids, the "Needs attention" head's count equal to the tab badge
   with and without active items, the "Every check passed" card shrunk to one
   line while anything needs attention, the reachability line's plain words
-  with `unknown` read as "not used yet", quoted remediation commands
+  with `unknown` read as "not used yet", the model-problem and
+  capability-write lines shown only when they matter, quoted fix commands
   drawn as bare focusable code, and the passed checks grouped by kind with
   a shared sentence shown once).
 - **The address and the views** (`dash_90_chrome.js`):
@@ -151,10 +153,11 @@ banner, no retry signal -- silently mislabeled data.
 ## 4. Window and visual truthfulness
 
 - Models, Config, and Doctor must **disable** the window picker (dimmed,
-  inert, labeled "Current state") with no range shown pressed, in both
-  themes; back on a windowed view the range picked before reads pressed
-  again. Now, Accounts and Traffic keep it live; on Accounts it moves the
-  traffic lines only.
+  inert, labeled "Current state") with no range shown pressed and no span
+  repeated on the status strip, in both themes; back on a windowed view the
+  range picked before reads pressed again. Now, Accounts and Traffic keep it
+  live, and hovering a range button says what it covers (`since Monday 00:00
+  local time`); on Accounts it moves the traffic lines only.
 - A **sparse series draws gaps as BREAKS, never bridged**: produce traffic
   with an idle stretch in the middle of the window and confirm the sparkline
   and segment charts leave a hole instead of interpolating across it.
@@ -239,35 +242,40 @@ banner, no retry signal -- silently mislabeled data.
   same x; on Traffic
   by alias a glob step such as `via alias claude-sonnet*` adds a faint
   `(matches any model name starting with claude-sonnet)` and a plain step
-  adds nothing. The Now EST. COST, TIME TO FIRST TOKEN (P50) and CACHE HIT
-  notes wrap instead of truncating, and hovering each shows the full
-  sentence.
+  adds nothing. On Now, hovering the TIME TO FIRST TOKEN (P50) and CACHE HIT
+  labels shows how each is computed; the line under TTFT is its p90, and
+  under CACHE HIT nothing while there are hits.
 
 ## 5. Doctor tab
 
 - With a logged-out seat (one degraded item), the Doctor tab opens on the
   "Needs attention" head with an amber dot and `1`, the same number as the
   tab badge, and no separate count card above it. The doctor checks read as
-  one line, `Doctor's own checks: none reported a problem (no upstream was
-  dialed).`, not as the large "Every check passed" card.
+  one line, `No check reported a problem.`, not as the large "Every check
+  passed" card. A finding's fix reads under the label `fix`, as on Now and
+  Accounts.
 - On a healthy daemon the head reads `Needs attention` with a green dot and a
-  faint `0` and nothing under it; the full "Every check passed" card shows.
+  faint `0` and nothing under it; the "Every check passed" card shows, its
+  title alone. No model-problem line shows while the Models badge is empty.
 - Opening `N checks passed` shows one closed line per kind (Providers,
   Config, Logins, Prices, Output limits, ...) with its count. Opening Output
   limits shows each shared sentence once, above the model names that share
   it, in one column of text; no warning or failure is listed. Two kinds left
   open stay open across several refreshes.
-- The reachability line reads `Lanes, from real traffic since the daemon
-  started (Doctor sends no test requests): ...`. Right after a restart every
+- The reachability line reads `Lanes since start: ...`; hovering it (or a
+  screen reader) gives `from real traffic; Doctor sends no test requests`.
+  Right after a restart every
   lane reads `not used yet`; a lane whose request succeeds moves
   to `reachable`. This line and the one-line checks all-clear are set in
   the page's sans text font, not monospace.
 
 ### Capability writes
 
-- The capability-writes card shows three separate counters, all faint at
-  zero on a healthy daemon. The Doctor tab shows no capability matrix: what
-  each lane has learned is on the Models tab.
+- On a healthy daemon capability writes are one line, `Capability writes: no
+  failures since start`. Once any counter is not zero the card shows its
+  three separate counters with `a learned verdict may not survive a
+  restart`. The Doctor tab shows no capability matrix: what each lane has
+  learned is on the Models tab.
 
 ## 6. Models tab: one row per model
 
@@ -325,7 +333,7 @@ banner, no retry signal -- silently mislabeled data.
   nothing folds. Open the fold and expand a row in it, then block
   `/status/query` in devtools for two polls: the fold stays open, the row
   stays expanded, and nothing moves back into the main table.
-- Changed in transit reads `<changed> of <checked> responses changed` for a
+- Changed in transit reads `<changed> of <checked>` for a
   lane the wire check sampled and a faint `-` for one it never did (a screen
   reader reads it as `unmeasured`); at 1024 px on the `passthrough-hop` review
   case the column sits inside the card with no sideways scroll;
@@ -353,7 +361,7 @@ banner, no retry signal -- silently mislabeled data.
   `all models and providers` and press Enter: both scopes clear and focus
   lands on the pressed Group by button, never on the page body.
 
-## 7. Models and Accounts tabs: lane state, accounts by pool and the seat drivers
+## 7. Models and Accounts tabs: lane state, accounts by pool and the background jobs
 
 - Serve a config with a pool of two `oauth://anthropic#<label>` members,
   one logged in and one never logged in, against a throwaway credentials
@@ -371,7 +379,7 @@ banner, no retry signal -- silently mislabeled data.
   file); within one poll the header reads `2 of 2 usable`, the row reads
   `logged in` and the fix is gone, with no restart. A seat named by two pools
   is listed under each; an API-key or cloud entry is listed under "Not in a
-  pool" and reads `this provider reports no usage windows`.
+  pool" and reads `no usage windows`, with no poll line.
 - Each window of a polled seat is named from its reported length (`5 h`,
   `7 days`; a Codex five-hour window reads `5 h`, never `weekly`), with
   `<n>% used` (no `left`), and beside its bar the reset on this browser's
@@ -389,16 +397,16 @@ banner, no retry signal -- silently mislabeled data.
   the light theme the dim is slighter. A seat with no reading yet says
   `no reading yet`, never a meter at zero. A window the vendor's latest
   complete report left out while it still binds keeps its meter and reads
-  `kept from an earlier report` in the same neutral mark as `stale`, never
+  `from an earlier report` in the same neutral mark as `stale`, never
   amber or red.
-- A polled seat's poll line reads `usage poll: last read accepted <age> ago`
-  right after a poll that brought its reading. Block the vendor's usage
-  endpoint so the next poll fails: the line reads `usage poll: last attempt
-  failed (<reason>) <age> ago`, and a `RAW` line under it shows the result
-  token in a code box Tab reaches (Ctrl+A on it selects the token alone).
-  In the `five-seat-pool` case the stale seat and the never-read seat show
-  `usage poll: last poll answered <age> ago (no new reading)`, never `read
-  accepted`, and carry no `RAW` line.
+- A polled seat shows no poll line right after a poll that brought its
+  reading: the windows already carry its age. Block the vendor's usage
+  endpoint so the next poll fails: the line reads `usage poll failed
+  (<reason>) <age> ago - failing for <span>`, and hovering it shows the
+  result token (a screen reader reads it with the line). In the
+  `five-seat-pool` case the stale seat and the never-read seat show `usage
+  poll answered <age> ago, no new reading`, never `read accepted`, with no
+  token.
 - Each pool seat shows one `placement` line per pool when every model ranks
   it the same: `rank <n> of <m> in <pool>` and the reason in plain words
   (`ranked on usage pace`), the raw token in the reason's tooltip; a model
@@ -407,23 +415,24 @@ banner, no retry signal -- silently mislabeled data.
   pool seat out: within one poll its line reads `not ranked in <pool> - its
   login is not usable`, with no number. An API-key or
   cloud entry no pool ranks shows no placement line at all, never `rank 0`.
-- Send a few requests through one pool seat. On Accounts the heading above
-  the pools reads `Traffic today - requests and cost per account`, and that
-  seat's `traffic` line shows its request count and `$<n>*`, with
+- Send a few requests through one pool seat. On Accounts that seat's
+  `traffic` line shows its request count and `$<n>*`, with
   `* at API prices` once under the pools. A configured seat
   that carried nothing reads `no traffic today`, never `0 req`. Send a
   request through an API-key entry: its row shows its own request count and
   cost; an API-key or cloud entry that carried nothing reads `no traffic
   today`.
-  Pick Week: the heading and the counts move to this week, while every
+  Pick Week: the counts move to this week, while every
   login state, window, reset time and poll line stays exactly as it was.
   Remove a seat from the config and reload: its traffic does not appear as
   a row.
-- The "Background seat drivers" section shows the credential refresh and
-  usage poll drivers, each `running` on a daemon with a credential store,
-  `never` for the sweep stamps before the first sweep, and `0` (not `-`) for
-  zero counts. After a minute the last sweep age appears and `sweeps` reads
-  `1`. On a daemon with no credential store both read `stopped` in amber.
+- The "Background jobs" section (`since restart`) shows the credential
+  refresh and usage poll drivers, each `running` on a daemon with a
+  credential store, `never` for the sweep stamps before the first sweep, and
+  `0` (not `-`) for the retryable and permanent failure counts. After a
+  minute the last sweep age appears and hovering `last sweep` reads `1 sweep
+  since restart`; `last clean sweep` shows only when it differs from the last
+  sweep. On a daemon with no credential store both read `stopped` in amber.
 - With both pool seats logged out, the status line at the top reads the
   daemon's sentence naming the empty pool in red, with a `see Accounts`
   link, and the tab icon is red. With one of two seats out it reads the
@@ -478,7 +487,8 @@ banner, no retry signal -- silently mislabeled data.
   entry `work` with `credential = "oauth://anthropic#a"` in pool `main`)
   against a ledger copy holding traffic for that seat and for a seat the
   config no longer names. On Now the Accounts glance shows `pool main` with
-  one seat, `work (a)`, its login state and a meter per window; on Accounts
+  one seat, `work (a)`, its login dot (a word only for a problem) and a
+  meter per window; on Accounts
   the same seat is the one row under `main`. No glance seat and no Accounts
   row names the retired seat. Drop the entry from the config and reload:
   within one poll the seat is gone from both, and the Traffic figures are

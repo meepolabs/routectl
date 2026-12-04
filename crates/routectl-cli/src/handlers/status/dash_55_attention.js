@@ -77,8 +77,8 @@
     return list;
   }
 
-  // One item, its own refresh unit: a selection inside its fix or raw token
-  // holds this item alone while the rest of the list keeps updating. A
+  // One item, its own refresh unit: a selection inside its fix holds this
+  // item alone while the rest of the list keeps updating. A
   // recovered item keeps the same node and id, so a card that recovers
   // changes form in place rather than leaving the list and entering again.
   function attentionItem(item, id, nowMs) {
@@ -87,11 +87,32 @@
     if (item.state === 'recovered') { return recoveredLine(row, item, nowMs); }
     row.className = 'attn-item attn-item--' + String(item.severity);
     row.appendChild(attentionHead(item));
-    row.appendChild(attentionText('div', 'attn-cause', item.cause));
+    row.appendChild(attentionCause(item.cause, item.raw_token));
+    if (hasRawToken(item.raw_token)) { row.appendChild(rawTokenText(item.raw_token)); }
     if (item.fix) { row.appendChild(attentionFix(item.fix)); }
     if (item.remediation) { row.appendChild(attentionRemediation(item.remediation)); }
-    row.appendChild(attentionRaw(item.raw_token));
     return row;
+  }
+
+  // The cause in words. Its raw token (the same cause in machine form, kept
+  // for a grep of the logs) is the line's title, and the item carries it as
+  // visually hidden text right after the line, so it reaches a screen
+  // reader and a copy of the item too.
+  function attentionCause(cause, rawToken) {
+    var line = attentionText('div', 'attn-cause', cause);
+    if (hasRawToken(rawToken)) { line.title = String(rawToken); }
+    return line;
+  }
+
+  function hasRawToken(token) {
+    return token !== null && token !== undefined && token !== '';
+  }
+
+  // A raw token as visually hidden text, beside the line whose title it is.
+  function rawTokenText(token) {
+    var span = srOnlyText(' (' + token + ')');
+    span.classList.add('raw-token');
+    return span;
   }
 
   // Subject, what it was, and when it cleared, as one line of text: the
@@ -137,14 +158,6 @@
     wrap.className = 'attn-fix attn-remediation';
     wrap.appendChild(attentionText('span', 'attn-label', 'fix'));
     wrap.appendChild(attentionText('span', 'attn-remediation-text', text));
-    return wrap;
-  }
-
-  function attentionRaw(token) {
-    var wrap = document.createElement('div');
-    wrap.className = 'attn-raw';
-    wrap.appendChild(attentionText('span', 'attn-label', 'raw'));
-    wrap.appendChild(copyableCode('attn-raw-code', token));
     return wrap;
   }
 

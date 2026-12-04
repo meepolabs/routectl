@@ -77,7 +77,7 @@
     var stack = tabStack();
     stack.appendChild(doctorReach(rec.data.reachability));
     if (attention.length) { stack.appendChild(doctorFindings(attention)); }
-    else if (passes.length) { stack.appendChild(doctorAllClear(passes.length, attentionAllClear() === false)); }
+    else if (passes.length) { stack.appendChild(doctorAllClear(attentionAllClear() === false)); }
     else { stack.appendChild(doctorNoChecks()); }
     if (passes.length) { stack.appendChild(doctorPasses(passes)); }
     stack.appendChild(doctorCapWrites(rec.data.capability_writes));
@@ -123,18 +123,22 @@
   // started: the doctor dials nothing, and background capability probes
   // neither credit nor debit a lane. A lane stays `unknown` until a request
   // ends in success or in a failure that counts against its circuit, so a
-  // lane that only ever saw a 400 still reads "not used yet".
-  var REACH_LEAD = 'Lanes, from real traffic since the daemon started (Doctor sends no test requests): ';
+  // lane that only ever saw a 400 still reads "not used yet". Where the
+  // verdicts come from is the line's title and visually hidden text.
+  var REACH_LEAD = 'Lanes since start: ';
+  var REACH_SOURCE = 'from real traffic; Doctor sends no test requests';
 
   function doctorReach(reachability) {
     var line = markRefreshUnit(document.createElement('p'), 'reach');
     line.className = 'docverdict-sub docreach';
     line.textContent = REACH_LEAD + reachSummary(reachability);
+    line.title = REACH_SOURCE;
+    line.appendChild(srOnlyText(' (' + REACH_SOURCE + ')'));
     return line;
   }
 
   function reachSummary(reachability) {
-    if (!reachability.length) { return 'none resolved yet'; }
+    if (!reachability.length) { return 'no lanes yet'; }
     var parts = [];
     REACHABILITY_TOKENS.forEach(function (token) {
       var n = reachability.filter(function (t) { return t.reachability === token; }).length;
@@ -168,7 +172,8 @@
   // problem lane never collapses into the unused table, so every cause line
   // sits in the main one. One cause can cover several lanes and one model
   // several causes, and the Models tab badge counts lanes, so the lanes ride
-  // beside the problems in the badge's own count.
+  // beside the problems in the badge's own count. With no problem the line
+  // is left out: the empty Models badge already says so.
   function doctorModelProblemsSection(rec) {
     var rows = rec.data.rows;
     if (!Array.isArray(rows)) { throw new Error('models payload carries no rows'); }
@@ -176,6 +181,7 @@
       return group.key !== null;
     }).length;
     var lanes = modelProblemLanes(rows);
+    if (count === 0 && lanes === 0) { return document.createDocumentFragment(); }
     var line = markRefreshUnit(document.createElement('div'), 'model-problems');
     line.className = 'docverdict-sub docmodels';
     line.appendChild(docText('docmodels-count', String(count)));
@@ -185,7 +191,7 @@
       line.appendChild(docText('docmodels-lanes', String(lanes)));
       line.appendChild(document.createTextNode(phrase(lanes, ' lane)', ' lanes)')));
     }
-    line.appendChild(document.createTextNode(' on the Models view - '));
+    line.appendChild(document.createTextNode(' - '));
     line.appendChild(viewLink(viewFor('models')));
     return line;
   }
@@ -195,7 +201,7 @@
   function doctorFindings(findings) {
     var wrap = markRefreshUnit(document.createElement('div'), 'findings');
     wrap.className = 'ovsection';
-    wrap.appendChild(sectionHead('Findings', 'failed and warning checks, failures first'));
+    wrap.appendChild(sectionHead('Findings', null));
     var list = document.createElement('div');
     list.className = 'doclist';
     var seen = Object.create(null);
@@ -244,7 +250,7 @@
   function doctorFix(remediation) {
     var wrap = document.createElement('div');
     wrap.className = 'docfix';
-    wrap.appendChild(docText('docfix-label', 'remediation'));
+    wrap.appendChild(docText('docfix-label', 'fix'));
     wrap.appendChild(remediationText(remediation));
     return wrap;
   }
@@ -387,23 +393,19 @@
     return entry;
   }
 
-  // No check to act on. Explicit that the passing checks below are what this
-  // rests on, and titled for the checks alone: the needs-attention list
-  // above can still carry items the checks do not cover. While it does, the
-  // checks' all-clear is one quiet line, so it never outweighs that list.
-  function doctorAllClear(passCount, isAttentionActive) {
+  // No check to act on, titled for the checks alone: the needs-attention
+  // list above can still carry items the checks do not cover. While it
+  // does, the checks' all-clear is one quiet line, so it never outweighs
+  // that list. The count is left to the passes disclosure right below.
+  function doctorAllClear(isAttentionActive) {
     if (isAttentionActive) { return doctorChecksLine(); }
-    return emptyCard('Every check passed',
-      countText(passCount, ' check ran', ' checks ran') + ' and none of them reported a ' +
-      'problem. A warning or a failure appears here the moment one does.',
-      ['current state', 'no upstream was dialed']);
+    return emptyCard('Every check passed', null);
   }
 
-  // The count is left to the passes disclosure right below it.
   function doctorChecksLine() {
     var line = document.createElement('p');
     line.className = 'docverdict-sub docchecks';
-    line.textContent = 'Doctor\'s own checks: none reported a problem (no upstream was dialed).';
+    line.textContent = 'No check reported a problem.';
     return line;
   }
 
@@ -411,18 +413,17 @@
   // has been verified either. Said in those words rather than as an all-clear.
   function doctorNoChecks() {
     return emptyCard('No checks reported',
-      'The report came back without a single check. Nothing is known to be wrong here, ' +
-      'and nothing has been confirmed healthy either.',
-      ['current state']);
+      'Nothing is known to be wrong, and nothing is confirmed healthy.');
   }
 
   // ---- doctor: capability-write counters -------------------------------
 
   // Three counters, never summed: a full channel is load, a write error is a
   // store fault, an unavailable writer is teardown -- each sends an operator
-  // somewhere different. A zero reads faint; a nonzero one carries the
-  // attention tone, because any of them means a learned verdict may not
-  // survive a restart.
+  // somewhere different. All three at zero is one quiet line; once any is
+  // not, the counters show with what that means. A zero reads faint; a
+  // nonzero one carries the attention tone, because any of them means a
+  // learned verdict may not survive a restart.
   var CAP_WRITE_COUNTERS = [
     ['capability_events_dropped_full', 'dropped (channel full)'],
     ['write_errors', 'write errors'],
@@ -431,14 +432,19 @@
 
   function doctorCapWrites(writes) {
     var w = writes || {};
+    var failed = CAP_WRITE_COUNTERS.some(function (c) { return num0(w[c[0]]) > 0; });
+    if (!failed) {
+      var line = markRefreshUnit(document.createElement('p'), 'Capability writes');
+      line.className = 'docverdict-sub doccapwrites';
+      line.textContent = 'Capability writes: no failures since start';
+      return line;
+    }
     var row = document.createElement('div');
     row.className = 'doccounts';
     CAP_WRITE_COUNTERS.forEach(function (c) {
       row.appendChild(doctorCount(c[1], num0(w[c[0]]), 'bad'));
     });
-    return card('Capability writes',
-      'since this daemon started - nonzero means a learned verdict may not survive a restart',
-      row);
+    return card('Capability writes', 'a learned verdict may not survive a restart', row);
   }
 
   function docText(cls, value) {

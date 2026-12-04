@@ -408,23 +408,14 @@ fn page_browser_models_transit_reads_counts_or_unmeasured_and_never_a_failure_wo
         transit_of(&sonnet_lanes[1]),
         glm_row["transit_name"].as_str().unwrap_or("").to_owned(),
     ];
-    assert_eq!(
-        shown,
-        [
-            "2 of 5 responses changed",
-            "2 of 5 responses changed",
-            "-",
-            "0 of 1 responses changed"
-        ],
-        "{result:#}"
-    );
+    assert_eq!(shown, ["2 of 5", "2 of 5", "-", "0 of 1"], "{result:#}");
     assert_eq!(details.len(), 2, "one panel per model: {result:#}");
     let glm = details
         .iter()
         .find(|t| t.contains("compat"))
         .expect("the glm panel");
     assert!(
-        !glm.contains("responses changed"),
+        !glm.contains("0 of 1"),
         "a single lane repeats its row's count: {glm}"
     );
     assert!(
@@ -712,6 +703,12 @@ fn page_browser_models_the_models_sit_in_a_card() {
         serde_json::json!({ "title": "Model lanes", "holds_unused": true }),
         "{result:#}"
     );
+    let hint = result["hint"].as_str().expect("the card hint");
+    assert!(
+        hint.starts_with("changed in transit since daemon start, "),
+        "{result:#}"
+    );
+    assert!(!hint.contains("current state"), "{result:#}");
 }
 
 /// A chip reads plain words for the capability and verdict tokens the panel
@@ -721,8 +718,13 @@ fn page_browser_models_the_models_sit_in_a_card() {
 /// (a `field` path, a `beta` flag) keeps its prefix. The raw tokens stay at
 /// the head of the tooltip, and a refusal keeps its own mark.
 ///
+/// A capability with no result yet is no chip: the lane names those once on
+/// a faint "not yet seen" line, spaced the same way. A tooltip leaves out a
+/// routing action of `none`.
+///
 /// Mutation checks: render `cell.capability + ' ' + cell.verdict` again in
-/// modelsCapabilities -> red (`forced_tool_choice unknown`); drop the
+/// modelsCapabilities -> red (`next_gen_tool half_known`); draw every cell
+/// as a chip again -> red (a `: unknown` chip); drop the
 /// underscore replacement from modelsSpacedToken -> red (the unknown token
 /// keeps its underscores); drop `broken` from MODELS_VERDICT_WORDS -> red
 /// (`web search: broken`); drop `String` from modelsSpacedToken -> red (no
@@ -754,41 +756,28 @@ fn page_browser_models_chips_read_plain_words() {
             .find(|c| c["text"] == text)
             .unwrap_or_else(|| panic!("a `{text}` chip: {chips:#?}"))
     };
-    let known = chip("forced tool choice: unknown");
-    assert!(
-        known["title"]
-            .as_str()
-            .is_some_and(|t| t.starts_with("forced_tool_choice - unknown, ")),
-        "{known:#}"
-    );
-    for (case, text, title_head) in [
+    for (case, text, title) in [
         (
             "an unknown token",
             "next gen tool: half known",
-            "next_gen_tool - half_known, ".to_owned(),
+            "next_gen_tool - half_known".to_owned(),
         ),
-        (
-            "a non-string token",
-            "7: works",
-            "7 - verified, ".to_owned(),
-        ),
+        ("a non-string token", "7: works", "7 - verified".to_owned()),
         (
             "a field path",
             field_text.as_str(),
-            format!("{field_token} - verified, "),
+            format!("{field_token} - verified"),
         ),
         (
             "a beta flag",
             "beta:context-1m-2025-08-07: maybe ignored",
-            "beta:context-1m-2025-08-07 - suspect, ".to_owned(),
+            "beta:context-1m-2025-08-07 - suspect".to_owned(),
         ),
     ] {
         let found = chip(text);
-        assert!(
-            found["title"]
-                .as_str()
-                .is_some_and(|t| t.starts_with(&title_head)),
-            "{case}: {found:#}"
+        assert_eq!(
+            found["title"], title,
+            "{case}: the action `none` is left out"
         );
     }
     let refusal = chips
@@ -804,7 +793,27 @@ fn page_browser_models_chips_read_plain_words() {
     for c in chips {
         let text = c["text"].as_str().expect("chip text");
         assert!(!text.contains('_'), "a raw token on a chip: {text}");
+        assert!(
+            !text.ends_with(": unknown"),
+            "an unknown result is a chip: {text}"
+        );
     }
+    let unseen = result["unseen"].as_array().expect("unseen lines");
+    assert!(
+        !unseen.is_empty(),
+        "positive control: unknown cells served: {result:#}"
+    );
+    for line in unseen {
+        let line = line.as_str().expect("a line");
+        assert!(line.starts_with("not yet seen: "), "{line}");
+        assert!(!line.contains('_'), "{line}");
+    }
+    assert!(
+        unseen
+            .iter()
+            .any(|l| l.as_str().is_some_and(|l| l.contains("forced tool choice"))),
+        "{result:#}"
+    );
 }
 
 /// A nickname link reads at regular weight with no underline at rest,
@@ -852,12 +861,9 @@ fn page_browser_models_an_absent_value_draws_a_dash_and_reads_its_word() {
     let measured = populated("models-rows", &[MODELS_DRIVER]);
     let counted = models_of(&measured)
         .into_iter()
-        .find(|r| r["transit"] == "2 of 5 responses changed")
+        .find(|r| r["transit"] == "2 of 5")
         .unwrap_or_else(|| panic!("a measured lane: {measured:#}"));
-    assert_eq!(
-        counted["transit_name"], "2 of 5 responses changed",
-        "{counted:#}"
-    );
+    assert_eq!(counted["transit_name"], "2 of 5", "{counted:#}");
 }
 
 const HOP_SCREEN: &str = "--window-size=1024,900";
@@ -1246,7 +1252,7 @@ fn page_browser_models_a_mixed_model_names_every_lane_not_ok_and_counts_stay_lan
         "{fable:#}"
     );
     assert_eq!(fable["lane_count"], "6", "{fable:#}");
-    assert_eq!(fable["transit"], "9 of 10 responses changed", "{fable:#}");
+    assert_eq!(fable["transit"], "9 of 10", "{fable:#}");
     let not_ok = FLEET_LANES.iter().filter(|l| l.2 != "ok").count();
     assert_eq!(not_ok, 7, "premise: the fleet's lanes not ok");
     assert_eq!(result["models_badge"], "7", "{result:#}");
@@ -1263,9 +1269,12 @@ fn page_browser_models_a_mixed_model_names_every_lane_not_ok_and_counts_stay_lan
 /// transit; its row is `ok`. The one-lane codex model keeps its nickname
 /// link on the row, and its one lane block repeats none of what the row
 /// shows. Haiku's row names its broken passthrough lane and nothing else.
+/// The gemini lane, on its provider entry's own key, names no account: the
+/// block's title already names the entry (codex and pt show the account).
 ///
-/// Mutation check: pass `false` for `isOnly` in modelsDetail (always draw
-/// every pair) -> red (codex's lane repeats its state and the rest).
+/// Mutation checks: pass `false` for `isOnly` in modelsDetail (always draw
+/// every pair) -> red (codex's lane repeats its state and the rest); make
+/// modelsUsesOwnKey return false -> red (gem lists `#gem`).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
@@ -1274,7 +1283,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
     let opus = model_row(&result, "models-lanes", "claude-opus-5-5");
     assert_eq!(opus["state"], "ok", "{opus:#}");
     assert_eq!(opus["lane_count"], "5", "{opus:#}");
-    assert_eq!(opus["transit"], "1 of 7 responses changed", "{opus:#}");
+    assert_eq!(opus["transit"], "1 of 7", "{opus:#}");
     assert!(
         opus["names"].as_array().is_some_and(Vec::is_empty),
         "the links sit on each lane: {opus:#}"
@@ -1300,10 +1309,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
         .expect("the passthrough lane");
     assert_eq!(strs(&pt["names"]), ["pt-opus"], "{pt:#}");
     assert_eq!(pt["pairs"]["account"], "client credential", "{pt:#}");
-    assert_eq!(
-        pt["pairs"]["changed in transit"],
-        "0 of 4 responses changed"
-    );
+    assert_eq!(pt["pairs"]["changed in transit"], "0 of 4");
 
     let codex = model_row(&result, "models-lanes", "gpt-5.6-sol");
     assert_eq!(codex["lane_count"], "1", "{codex:#}");
@@ -1324,6 +1330,16 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
         strs(&haiku["state_lines"]),
         ["pt:circuit open"],
         "{haiku:#}"
+    );
+
+    let gem = model_row(&result, "models-unused-models", "gemini-3-pro");
+    let own = &gem["lanes"][0];
+    assert_eq!(own["label"], "gem", "{gem:#}");
+    assert!(
+        own["pairs"]
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty),
+        "a lane on its entry's own key names no account: {gem:#}"
     );
 }
 

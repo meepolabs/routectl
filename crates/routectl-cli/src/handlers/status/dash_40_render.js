@@ -151,9 +151,9 @@
     aggregateFailureKind = kind;
     GET_SOURCES.forEach(function (n) { markSourceTransport(n); });
     if (kind === 'overloaded') {
-      setBanner('warn', 'status overloaded: showing last known values, backing off');
+      setBanner('warn', 'Daemon overloaded: showing last known values, retrying');
     } else if (kind === 'timeout') {
-      setBanner('error', 'status request timed out, backing off');
+      setBanner('error', 'Status request timed out: retrying');
     } else {
       clearBanner();
     }
@@ -243,8 +243,7 @@
     } catch (e) {
       pass.faults[primary.name] = true;
       pass.touched[primary.name] = true;
-      morphPanel(body, errorCard('invalid_payload',
-        'this section could not be rendered from the payload it received'));
+      morphPanel(body, invalidPayloadCard());
     } finally {
       renderPass = null;
     }
@@ -427,8 +426,7 @@
       return { node: node, isCard: false };
     } catch (e) {
       recordRenderFault(rec.name);
-      var fault = errorCard('invalid_payload', 'this section could not be rendered from the payload it received');
-      return { node: fault, isCard: true };
+      return { node: invalidPayloadCard(), isCard: true };
     }
   }
 
@@ -478,19 +476,22 @@
       return;
     }
     if (state === 'stale' || state === 'dead') {
-      var note = rec.liveAt
-        ? 'last success at ' + rec.liveAt.toLocaleTimeString()
-        : 'no successful poll yet';
-      var lead = state === 'stale' ? 'stale: ' : 'no current data: ';
       status.appendChild(makeLiveDot());
-      status.appendChild(document.createTextNode(lead + note));
+      status.appendChild(document.createTextNode(notCurrentText(state, rec.liveAt)));
       return;
     }
     if (state === 'invalid_payload') {
       status.appendChild(makeLiveDot());
-      status.appendChild(document.createTextNode(
-        'invalid payload: a section could not be rendered'));
+      status.appendChild(document.createTextNode(INVALID_PAYLOAD_TEXT));
     }
+  }
+
+  // A stale source still shows what it last read, so its line says when
+  // that was; a dead one shows nothing.
+  function notCurrentText(state, liveAt) {
+    var success = liveAt ? 'last success at ' + liveAt.toLocaleTimeString() : null;
+    if (state === 'stale') { return 'stale' + (success ? ': ' + success : ''); }
+    return success ? 'no data: ' + success : 'no data yet';
   }
 
   // The small round indicator beside a not-current status line.
@@ -506,19 +507,29 @@
   // The state a builder must render instead of content, or null when the
   // source is live. Every buildX starts by consulting this, so no tab has to
   // reinvent its loading / empty / failure shapes. `failedText`, when given,
-  // leads the card of a read that failed.
+  // leads the card of a read that failed; without it the card leads with
+  // FAILED_READ_TEXT.
   function stateCard(rec, failedText) {
     var state = rec.state;
     if (state === 'loading') { return skeletonCard(); }
-    if (state === 'unavailable') {
-      return failedReadCard(failedText, rec, rec.code, 'this source is not answering right now');
-    }
+    if (state === 'unavailable') { return failedReadCard(failedText, rec, rec.code); }
     if (state === 'incompatible') { return incompatibleCard(rec.code); }
-    if (state === 'invalid_payload') {
-      return errorCard('invalid_payload', 'the payload did not match its declared shape');
-    }
-    if (state === 'dead') { return failedReadCard(failedText, rec, 'transport failure', null); }
+    if (state === 'invalid_payload') { return invalidPayloadCard(); }
+    if (state === 'dead') { return failedReadCard(failedText, rec, 'transport failure'); }
     return null;
+  }
+
+  var FAILED_READ_TEXT = 'Not answering';
+
+  // The one wording for a payload the page could not draw, on the card and
+  // on the section's status line alike.
+  var INVALID_PAYLOAD_TEXT = 'Could not read this section\'s data (invalid_payload)';
+
+  function invalidPayloadCard() {
+    var div = document.createElement('div');
+    div.className = 'unavailable-msg';
+    div.textContent = INVALID_PAYLOAD_TEXT;
+    return div;
   }
 
   // The plain sentence, what happens next, and the time of the source's last
@@ -526,13 +537,12 @@
   // faint second line. A failing read backs off rather than keeping the 5 s
   // cadence, so the card promises a retry, not its interval; a page that
   // stopped polling promises none.
-  function failedReadCard(failedText, rec, code, extra) {
-    if (!failedText) { return errorCard(code, extra); }
-    var lead = failedText + (terminal ? '; polling has stopped' : '; retrying automatically');
-    if (rec.liveAt) { lead += ' - last good read at ' + rec.liveAt.toLocaleTimeString(); }
+  function failedReadCard(failedText, rec, code) {
+    var lead = (failedText || FAILED_READ_TEXT) + (terminal ? '; polling has stopped' : '; retrying');
+    if (rec.liveAt) { lead += ' - last good read ' + rec.liveAt.toLocaleTimeString(); }
     var codeLine = document.createElement('span');
     codeLine.className = 'unavailable-code';
-    codeLine.textContent = unavailableText(code, extra);
+    codeLine.textContent = String(code);
     var div = document.createElement('div');
     div.className = 'unavailable-msg';
     div.appendChild(document.createTextNode(lead));
@@ -550,17 +560,6 @@
     card.appendChild(sk);
     card.appendChild(srOnlyText('Loading'));
     return card;
-  }
-
-  function errorCard(code, extra) {
-    var div = document.createElement('div');
-    div.className = 'unavailable-msg';
-    div.textContent = unavailableText(code, extra);
-    return div;
-  }
-
-  function unavailableText(code, extra) {
-    return 'unavailable: ' + code + (extra ? ' (' + extra + ')' : '');
   }
 
   // A version mismatch is a build / cached-asset fault, not a broken
@@ -583,9 +582,7 @@
     clearTimeout(queryTimer);
     clearInterval(ageTimer);
     invalidateEveryFetch();
-    setBanner('terminal',
-      'This dashboard must be opened via the loopback or bound address ' +
-      '(for example http://127.0.0.1:8787). Polling has stopped.');
+    setBanner('terminal', 'Polling stopped: open this page on the daemon\'s bound address.');
     ALL_SOURCES.forEach(markSourceStopped);
     updateWindowSel();
     syncRefreshBtn();
@@ -657,7 +654,7 @@
   // only before any verdict, the start-up text. A stopped page says so.
   function shownVerdict(current) {
     if (terminal) {
-      return { kind: 'bad', text: 'Polling stopped - open this page on the bound address', target: null, note: null };
+      return { kind: 'bad', text: 'Polling stopped', target: null, note: null };
     }
     var known = current || lastVerdict;
     if (!known) {
@@ -727,14 +724,15 @@
 
   // req/span for the ACTIVE tab. A count is shown only beside the span it
   // covers: a query-backed view's count is its own QUERY's totals, read for
-  // the selection the picker shows. Until that answer applies, and on a view
-  // whose span is not a window (whatever QUERY it reads for its own use), the
-  // span stands alone; no other read stands in for it, since none covers the
-  // same span and scope.
+  // the selection the picker shows. Until that answer applies the span
+  // stands alone; no other read stands in for it, since none covers the
+  // same span and scope. A view whose span is not a window says nothing
+  // here: the label beside the dimmed picker already names its span.
   function verdictStats() {
     var view = viewFor(activeTab);
-    var span = view.span || WINDOW_SPAN[selectedWindow];
-    var source = view.span ? null : viewQuerySource(view);
+    if (view.span) { return ''; }
+    var span = WINDOW_SPAN[selectedWindow];
+    var source = viewQuerySource(view);
     var answer = source ? queryViewOf(source) : null;
     return answer ? humanCount(answer.totals.requests) + ' req ' + span : span;
   }

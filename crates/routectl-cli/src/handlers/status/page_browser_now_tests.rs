@@ -92,10 +92,10 @@ fn page_browser_now_a_selected_fix_command_survives_refreshes_and_takes_focus() 
     assert_eq!(focus["focused"], true, "{focus:#}");
 }
 
-/// Ctrl+A pressed on the focused fix command selects that command alone, as
-/// does Ctrl+A on the focused raw token; a click selects it whole. On the
-/// focused pane, which is no command, the page leaves the key alone
-/// (control: the handler acts on copyable code only).
+/// Ctrl+A pressed on the focused fix command selects that command alone; a
+/// click selects it whole. On the focused pane, which is no command, the
+/// page leaves the key alone (control: the handler acts on copyable code
+/// only).
 ///
 /// Mutation check: drop the keydown listener in initActions -> red (the
 /// selection is empty).
@@ -103,14 +103,13 @@ fn page_browser_now_a_selected_fix_command_survives_refreshes_and_takes_focus() 
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_now_ctrl_a_on_a_focused_fix_selects_only_the_command() {
     let result = now_scenario("now-fix-select-all");
-    let (fix, raw, pane) = (&result["fix"], &result["raw"], &result["pane"]);
+    let (fix, pane) = (&result["fix"], &result["pane"]);
     let command = str_of(&result["fix_text"], "the fix command");
 
     assert!(command.starts_with("routectl "), "{result:#}");
     assert_eq!(fix["focused"], true, "{result:#}");
     assert_eq!(fix["prevented"], true, "{result:#}");
     assert_eq!(fix["selection"], command, "{result:#}");
-    assert_eq!(raw["selection"], result["raw_text"], "{result:#}");
     assert_eq!(result["user_select"], "all", "{result:#}");
     assert_eq!(pane["focused"], true, "{result:#}");
     assert_eq!(pane["prevented"], false, "{result:#}");
@@ -119,8 +118,9 @@ fn page_browser_now_ctrl_a_on_a_focused_fix_selects_only_the_command() {
 
 /// Every fixture item is drawn once, in the panel's order, with its subject
 /// and cause as the daemon sent them; an active item also with its raw
-/// token, its fix and a link to its view that opens it, a recovered one with
-/// none of those. Each cause appears in the Now body exactly once.
+/// token as the cause line's title, its fix and a link to its view that
+/// opens it, a recovered one with none of those. Each cause appears in the
+/// Now body exactly once.
 ///
 /// Mutation check: append the cause to the head as well as the cause line
 /// in attentionItem -> red (the cause appears twice).
@@ -305,11 +305,15 @@ fn assert_recovered_line(case: &Value, item: &Value) {
 /// Nothing listed: the all-clear line alone. One recovered item alone: the
 /// all-clear line, then the recovered line, in one list with no wider gap
 /// than the lines' own spacing, the line at the all-clear's size. One active
-/// item and one recovered: the active card with its fix, raw token, link and
-/// border, then the recovered line, and no all-clear.
+/// item and one recovered: the active card with its fix, link and border,
+/// then the recovered line, and no all-clear. The active card's raw token
+/// is never a visible line: it is the cause line's title and, once, visually
+/// hidden text, so its spoken name carries it and its shown text does not.
 ///
 /// Mutation checks: draw the recovered item through the active card path in
-/// attentionItem -> red (fix and raw token drawn); append `lead` to the
+/// attentionItem -> red (fix and raw token drawn); drop rawTokenText from
+/// attentionItem -> red (the spoken name lacks the token); draw it as a
+/// visible span -> red (the shown text carries it); append `lead` to the
 /// section rather than to the list in attentionSectionWith -> red (two
 /// blocks); drop the `.attn-clear + .attn-item--recovered` spacing rule ->
 /// red (the gap widens to the list gap).
@@ -344,7 +348,21 @@ fn page_browser_now_attention_draws_zero_recovered_and_mixed_cases() {
     let (active, quiet) = (&forms[0], &forms[1]);
     let served = &mixed["served"][0];
     assert_eq!(active["fix"], served["fix"], "{active:#}");
-    assert_eq!(active["raw"], served["raw_token"], "{active:#}");
+    let token = str_of(&served["raw_token"], "the served token");
+    assert_eq!(active["raw"], token, "{active:#}");
+    assert_eq!(
+        active["raw_hidden"],
+        json!([{ "text": format!(" ({token})"), "hidden": true }]),
+        "{active:#}"
+    );
+    assert!(
+        str_of(&active["name"], "the spoken name").contains(token),
+        "{active:#}"
+    );
+    assert!(
+        !str_of(&active["visible"], "the visible text").contains(token),
+        "the raw token is a visible line: {active:#}"
+    );
     assert!(
         item_carries(active, str_of(&served["fix"], "the fix")),
         "positive control: the probe sees an active fix: {active:#}"
@@ -576,7 +594,9 @@ fn drawn_seat<'a>(result: &'a Value, account: &str) -> &'a Value {
 
 /// Every subscription account in the served panel is drawn under each pool
 /// it dispatches in, named "provider_entry (login_label)", with its login
-/// state as one word (the cause is the attention item's); Codex, which
+/// state as its dot and, for a problem state, one word (the cause is the
+/// attention item's; the usable case is the no-reading test below). Codex,
+/// which
 /// carries no traffic in the served ledger, is there too. No API-key or
 /// cloud account is drawn (positive control: the panel served some). The
 /// section links to the Accounts view.
@@ -624,6 +644,10 @@ fn page_browser_now_every_subscription_account_appears_under_its_pool() {
     assert_eq!(seat["name"], "claude-seat (a)", "{seat:#}");
     assert_eq!(served["credential"]["state"], "unusable", "{served:#}");
     assert_eq!(seat["login_text"], "unusable", "{seat:#}");
+    assert_eq!(
+        seat["login_shown"], "unusable",
+        "a problem state shows its word: {seat:#}"
+    );
     assert!(
         str_of(&seat["login"], "a login class").contains("glance-login--broken"),
         "no login in its pools is usable, so it reads red: {seat:#}"
@@ -635,9 +659,14 @@ fn page_browser_now_every_subscription_account_appears_under_its_pool() {
     assert_eq!(result["link_href"], "#accounts", "{result:#}");
 }
 
-/// A seat the meter has never read says "no reading" and draws no meter at
+/// A seat the meter has never read says "no reading yet" and draws no meter at
 /// all, in a pool of its own when it is in no pool. Positive control: the
-/// read seat beside it draws one bar per window.
+/// read seat beside it draws one bar per window. That seat is logged in, so
+/// its login is the dot alone, its word spoken but not shown, while the
+/// unusable seat beside it shows its word.
+///
+/// Mutation check (login): draw the usable word as visible text in
+/// glanceLogin -> red.
 ///
 /// Mutation check: return `glanceMeter({ used: 0, length_secs: 0 }, nowMs)`
 /// in place of the no-reading line in glanceReading -> red (a bar appears
@@ -649,7 +678,7 @@ fn page_browser_now_a_seat_with_no_reading_says_so_never_a_zero_meter() {
     let codex = drawn_seat(&result, "codex");
     let seat = drawn_seat(&result, "anthropic#a");
 
-    assert_eq!(codex["no_reading"], "no reading", "{codex:#}");
+    assert_eq!(codex["no_reading"], "no reading yet", "{codex:#}");
     assert_eq!(codex["bars"], 0, "{codex:#}");
     assert_eq!(codex["meters"], Value::Array(Vec::new()), "{codex:#}");
     assert!(
@@ -658,6 +687,19 @@ fn page_browser_now_a_seat_with_no_reading_says_so_never_a_zero_meter() {
     );
     assert_eq!(seat["bars"], 2, "positive control: {seat:#}");
     assert_eq!(seat["no_reading"], Value::Null, "{seat:#}");
+    assert_eq!(
+        codex["login_shown"], "",
+        "a usable login shows no word: {codex:#}"
+    );
+    assert_eq!(
+        codex["login_text"], "logged in",
+        "it is still spoken: {codex:#}"
+    );
+    assert!(
+        str_of(&codex["login"], "a login class").contains("glance-login--usable"),
+        "the dot stays: {codex:#}"
+    );
+    assert_eq!(seat["login_shown"], "unusable", "control: {seat:#}");
 }
 
 /// A window whose used fraction arrives null draws no meter at all, never a

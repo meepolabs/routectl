@@ -1,6 +1,6 @@
 //! The pricing and knobs sections: a source token for every price and for
-//! the output ceiling, the price-table dates, and that no string from a
-//! price table other than its prices and date reaches doctor output.
+//! the output ceiling, the price-table dates said once, and that no string
+//! from a price table other than its prices and date reaches doctor output.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -96,6 +96,10 @@ fn pricing_config() -> Config {
     cfg
 }
 
+fn tables_detail(findings: &[Finding]) -> String {
+    pricing_detail(findings, "price tables")
+}
+
 fn pricing_detail(findings: &[Finding], nickname: &str) -> String {
     findings
         .iter()
@@ -112,8 +116,9 @@ fn pricing_context(cfg: Config, prices: &PriceSnapshot) -> DoctorContext {
     context
 }
 
-/// Every pricing row names each of the five prices with the source token
-/// that gave it, and the date of each price table read.
+/// Every priced or unpriced row names each of the five prices with the
+/// source token that gave it, and the section says the date of each price
+/// table read once, ahead of the rows, never on a row.
 ///
 /// `layered` draws one price from each layer: output from its own
 /// `[models.X.pricing]`, input and cache read from the refreshed table (over
@@ -146,16 +151,20 @@ fn each_pricing_row_names_a_source_per_price_and_the_table_dates() {
     let findings = section_pricing(&pricing_context(pricing_config(), &snapshot()));
 
     // Assert
-    assert_eq!(findings.len(), 6, "one row per configured model");
+    assert_eq!(
+        findings.len(),
+        7,
+        "the table dates, then one row per configured model"
+    );
+    assert_eq!(findings[0].name, "price tables", "{findings:?}");
+    assert_eq!(
+        tables_detail(&findings),
+        format!("refreshed {REFRESHED_DATE}, shipped {SHIPPED_DATE}")
+    );
     for (nickname, fields) in rows {
         let detail = pricing_detail(&findings, nickname);
         assert!(detail.contains(fields), "{nickname}: {detail}");
-        assert!(
-            detail.ends_with(&format!(
-                "price tables: refreshed {REFRESHED_DATE}, shipped {SHIPPED_DATE}"
-            )),
-            "{nickname}: {detail}"
-        );
+        assert!(!detail.contains("price tables"), "{nickname}: {detail}");
         assert!(!detail.contains("$0.00"), "{nickname}: {detail}");
     }
     assert!(pricing_detail(&findings, "nothing").starts_with("unpriced"));
@@ -213,59 +222,54 @@ fn an_absent_refreshed_table_reads_none_and_the_shipped_prices_apply() {
         detail.contains("input $9.00 (shipped)"),
         "the shipped figure applies: {detail}"
     );
-    assert!(
-        detail.ends_with(&format!(
-            "price tables: refreshed none, shipped {SHIPPED_DATE}"
-        )),
-        "{detail}"
+    assert_eq!(
+        tables_detail(&findings),
+        format!("refreshed none, shipped {SHIPPED_DATE}")
     );
 }
 
-/// A subscription row leads with the billed-by-seat statement and keeps its
-/// API-equivalence clause: complete when every price resolves, naming the
-/// unpriced dimensions when some do not, and saying nothing prices it when
-/// no source does.
+/// A subscription row reads as its API prices alone when every price
+/// resolves, adds the unpriced dimensions when some do not, and says no
+/// source prices it when none does. Two subscriptions on one upstream read
+/// one sentence, so a list grouped by sentence says it once.
 #[test]
-fn a_subscription_row_keeps_its_equivalence_clause() {
+fn a_subscription_row_lists_its_api_prices_and_what_they_lack() {
     // Arrange
-    let rows: [(&str, &str, &[&str]); 3] = [
+    let rows: [(&str, &str); 3] = [
         (
             "seat-complete",
-            "usage values it at API-equivalent rates; every price resolves",
-            &["withholds"],
+            "subscription; API prices in $3.00, out $15.00, cache read $0.30, write 5m $3.75 \
+             / 1h $6.00",
         ),
         (
             "seat-partial",
-            "usage withholds the API-equivalent value for traffic that uses unpriced \
-             dimensions (cache read, cache write 5m); set them in \
+            "subscription; API prices in $1.00, out $5.00, cache read unknown, write 5m \
+             unknown / 1h $2.00; usage withholds the API-equivalent value for traffic that \
+             uses unpriced dimensions (cache read, cache write 5m); set them in \
              [models.seat-partial.pricing]",
-            &["every price resolves", "(input"],
         ),
         (
             "seat-none",
-            "usage reports NO API-equivalent value: no source prices this upstream",
-            &["withholds"],
+            "subscription; no API prices: no source prices this upstream; set them in \
+             [models.seat-none.pricing]",
         ),
     ];
+    let mut cfg = pricing_config();
+    cfg.models.insert(
+        "seat-twin".to_string(),
+        ModelEntry::new("seatprov", "claude-x"),
+    );
 
     // Act
-    let findings = section_pricing(&pricing_context(pricing_config(), &snapshot()));
+    let findings = section_pricing(&pricing_context(cfg, &snapshot()));
 
     // Assert
-    for (nickname, clause, absent) in rows {
-        let detail = pricing_detail(&findings, nickname);
-        assert!(
-            detail.starts_with("billed by subscription; no per-token rate applies"),
-            "{nickname}: {detail}"
-        );
-        assert!(detail.contains(clause), "{nickname}: {detail}");
-        for text in absent {
-            assert!(!detail.contains(text), "{nickname} names {text}: {detail}");
-        }
+    for (nickname, detail) in rows {
+        assert_eq!(pricing_detail(&findings, nickname), detail, "{nickname}");
     }
-    assert!(
-        pricing_detail(&findings, "seat-partial").contains("cache write 1h $2.00 (derived)"),
-        "the partial row still lists its resolved prices"
+    assert_eq!(
+        pricing_detail(&findings, "seat-twin"),
+        pricing_detail(&findings, "seat-complete")
     );
 }
 
@@ -445,7 +449,7 @@ async fn the_doctor_renders_no_table_string_beyond_prices_and_date() {
         "premise: the foreign table prices the model: {detail}"
     );
     assert!(
-        detail.contains(&format!("refreshed {REFRESHED_DATE}")),
+        tables_detail(&report.findings).starts_with(&format!("refreshed {REFRESHED_DATE}")),
         "{detail}"
     );
     for (what, output) in [("text", &text), ("json", &json)] {
@@ -553,9 +557,10 @@ fn knob_config() -> Config {
 
 /// Each knobs row names the fill the model's egress sends and its source:
 /// `model-config` for the configured value, `learned` where a resident
-/// learned ceiling lowers it, else `default` with the egress baseline. On an
-/// egress that forwards an omitted limit it reads unset, or names a
-/// configured value as sizing the window-gate reserve. A learned ceiling that would not lower the value, sits below the
+/// learned ceiling lowers it, else the egress baseline it sends, in words
+/// that name no model so every model on that baseline shares them. On an
+/// egress that forwards an omitted limit it reads "no default limit", or
+/// names a configured value as sizing the window-gate reserve. A learned ceiling that would not lower the value, sits below the
 /// clamp floor, has lapsed, or is masked by a `force_supported` override on
 /// `max_tokens` (model or provider tier) does not apply, as at dispatch.
 #[test]
@@ -596,18 +601,18 @@ fn each_knobs_row_names_model_config_learned_or_default() {
             "max_output_tokens 8192 (learned) -- kind anthropic-api upstream up-lowers-default; \
              learned from an upstream refusal, it lowers 64000",
         ),
-        ("learned-below-floor", "max_output_tokens 64000 (default)"),
-        ("learned-lapsed", "max_output_tokens 64000 (default)"),
-        ("default-fills", "max_output_tokens 64000 (default)"),
-        ("default-forwards", "max_output_tokens unset --"),
+        ("learned-below-floor", DEFAULT_FILL),
+        ("learned-lapsed", DEFAULT_FILL),
+        ("default-fills", DEFAULT_FILL),
+        ("default-forwards", "no default limit"),
         (
             "configured-forwards",
             "max_output_tokens 32000 (model-config) -- kind openai-compat upstream \
              up-vendor-configured; the egress forwards an omitted limit as omitted; this value \
              sizes the window-gate reserve",
         ),
-        ("masked-model", "max_output_tokens 64000 (default)"),
-        ("masked-provider", "max_output_tokens 64000 (default)"),
+        ("masked-model", DEFAULT_FILL),
+        ("masked-provider", DEFAULT_FILL),
     ];
     let mut context = super::tests::ctx(knob_config(), None, Vec::new(), Vec::new());
     let view = derive_effective_view(&context.config, None, None);
@@ -625,12 +630,20 @@ fn each_knobs_row_names_model_config_learned_or_default() {
             .unwrap_or_else(|| panic!("no knobs row {nickname}"))
             .detail;
         assert!(detail.starts_with(expected), "{nickname}: {detail}");
+        if expected == DEFAULT_FILL || expected == "no default limit" {
+            assert_eq!(detail, expected, "{nickname}");
+        }
     }
     for f in &findings {
         assert_eq!(f.status, Status::Pass, "{f:?}");
         assert!(f.remediation.is_none(), "{f:?}");
     }
 }
+
+/// What a model on the Anthropic-shape egress baseline reads, whatever its
+/// kind or upstream.
+const DEFAULT_FILL: &str = "sends 64000 when the client sets no limit; set `max_output_tokens` \
+                            on a model whose ceiling is lower";
 
 fn lifetime_map(entries: &[(&str, f64)]) -> Option<std::collections::BTreeMap<String, f64>> {
     Some(
@@ -706,8 +719,7 @@ fn a_legacy_only_pricing_row_renders_unchanged() {
         pricing_detail(&findings, "legacy"),
         "priced -- provider anth (kind anthropic-api) upstream unlisted-model; input $3.00 \
          (model-config), output $15.00 (model-config), cache read $0.30 (model-config), \
-         cache write 5m $3.75 (model-config), cache write 1h $6.00 (model-config); price \
-         tables: refreshed none, shipped none"
+         cache write 5m $3.75 (model-config), cache write 1h $6.00 (model-config)"
     );
 }
 

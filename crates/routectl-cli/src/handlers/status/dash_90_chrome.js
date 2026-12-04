@@ -464,26 +464,28 @@
   // spans instead of a window, so a live picker would promise a filter that
   // does not reach its figures. There no range reads as pressed; the
   // selection itself is kept and shows again on the next windowed view.
+  // What each range covers is its button's title.
   function updateWindowSel() {
     var group = el('windowsel');
     var span = viewFor(activeTab).span;
     var windowless = !!span;
     group.setAttribute('data-windowless', windowless ? 'true' : 'false');
-    group.title = windowless
-      ? 'this tab is not windowed - it shows ' + span
-      : '';
     var buttons = group.querySelectorAll('button');
     Array.prototype.forEach.call(buttons, function (b) {
-      var active = !windowless && b.getAttribute('data-window') === selectedWindow;
+      var w = b.getAttribute('data-window');
+      var active = !windowless && w === selectedWindow;
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
       b.disabled = terminal || windowless;
+      b.title = WINDOW_COVERS[w] || '';
     });
     syncWindowlessLabel(group, windowless ? spanLabel(span) : null);
     syncWindowCovers(windowless ? null : WINDOW_COVERS[selectedWindow]);
   }
 
-  // The line beside a live picker saying what the selected range covers. A
-  // dimmed picker filters nothing, so it says nothing there.
+  // What the selected range covers, as visually hidden text the picker
+  // names as its description, so the button titles reach a screen reader
+  // and a keyboard user too. A dimmed picker filters nothing, so it says
+  // nothing there.
   function syncWindowCovers(text) {
     var covers = el('window-covers');
     covers.hidden = !text;

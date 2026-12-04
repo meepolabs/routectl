@@ -33,7 +33,9 @@
         return b.disabled;
       }),
       pressed: pressed ? pressed.getAttribute('data-window') : null,
-      label: label && !label.hidden ? label.textContent : null
+      label: label && !label.hidden ? label.textContent : null,
+      group_title: group.title,
+      stats: document.getElementById('verdict-stats').textContent
     };
   }
 

@@ -47,7 +47,7 @@
         subject: textIn(row, '.attn-subject'),
         cause: textIn(row, '.attn-cause'),
         fix: textIn(row, '.attn-fix-code'),
-        raw: textIn(row, '.attn-raw-code')
+        raw: row.querySelector('.attn-cause') ? row.querySelector('.attn-cause').title || null : null
       };
     });
   }
@@ -114,6 +114,7 @@
     return {
       pools: texts(body, '.acct-pool > .card-head .card-title'),
       pool_hints: texts(body, '.acct-pool > .card-head .card-hint'),
+      pools_hint: textIn(body, '[data-unit="accounts-pools"] > .card-head .card-hint'),
       rows: accountRows(),
       colors: stateColors(),
       error_cards: body.querySelectorAll('.unavailable-msg, .incompatible-msg').length

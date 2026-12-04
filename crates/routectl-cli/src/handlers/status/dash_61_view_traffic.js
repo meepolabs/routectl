@@ -47,17 +47,10 @@
   function trafficControls() {
     var controls = document.createDocumentFragment();
     if (hasQueryScope()) {
-      controls.appendChild(scopeStrip('usage', trafficScopeHint()));
+      controls.appendChild(scopeStrip('usage', null));
     }
     controls.appendChild(groupByStrip());
     return controls;
-  }
-
-  function trafficScopeHint() {
-    if (selectedModel && selectedProvider) {
-      return 'every figure below is this model on this provider only';
-    }
-    return selectedModel ? 'every figure below is this model only' : 'every figure below is this provider only';
   }
 
   // Measured on the section the page shows now, before the rebuild replaces
@@ -79,8 +72,9 @@
   }
 
   // Groups with no request in the range are left out rather than listed as
-  // rows of zeroes; the hint says how many. The builder order is busiest
-  // first, which is the order an unsorted table keeps.
+  // rows of zeroes; the hint says how many, and is the card's only hint.
+  // The builder order is busiest first, which is the order an unsorted
+  // table keeps.
   function buildTrafficLive() {
     var view = queryView();
     if (!view) { throw new Error('usage query payload is not live'); }
@@ -125,7 +119,7 @@
       sortBy(titled(N('latency p50'), 'median latency ' + LATENCY_POPULATION), 'latency',
         function (g) { return g.metrics.latency_p50_ms; }),
       sortBy(N('cost'), 'cost', function (g) { return estimatedCost(g.metrics).usd; }),
-      sortBy(N('cache hit'), 'cache', function (g) { return g.metrics.cache_hit_pct; })
+      sortBy(titled(N('cache hit'), CACHE_HIT_METHOD), 'cache', function (g) { return g.metrics.cache_hit_pct; })
     ], { expandable: true, sortable: true, rowKey: function (g) { return g.label; } });
     fillRows(tbl, groups, function (g, key) { trafficRow(tbl, g, key); });
     return tbl;
@@ -153,18 +147,14 @@
   }
 
   function trafficHint(shown, omitted) {
-    var hint = shown + (shown === 1 ? ' group - ' : ' groups - ') + WINDOW_SPAN[selectedWindow];
-    if (omitted > 0) {
-      hint += ' - ' + omitted + (omitted === 1 ? ' group' : ' groups') + ' with no requests not listed';
-    }
-    return hint;
+    if (omitted <= 0) { return null; }
+    return omitted + (omitted === 1 ? ' group' : ' groups') + ' with no requests hidden';
   }
 
   function trafficEmpty() {
     return emptyCard('No requests in this window',
       'Nothing was routed ' + WINDOW_SPAN[selectedWindow] +
-      '. Pick a wider window, or send a request through the proxy.',
-      ['grouped by ' + selectedGroupBy, WINDOW_SPAN[selectedWindow]]);
+      '. Pick a wider window, or send a request through the proxy.');
   }
 
   // ---- traffic: row figures --------------------------------------------
@@ -354,8 +344,8 @@
 
   // An alias group's chain in order, one line per top-level step with its
   // share of the group, then the requests served off the chain and the ones
-  // never dispatched: together they are the group's requests. A step that
-  // names another alias reads as that alias.
+  // never dispatched, each only when there were any: together they are the
+  // group's requests. A step that names another alias reads as that alias.
   function aliasChainBlock(g) {
     if (!g.steps) { return null; }
     var total = num0(g.metrics.requests);
@@ -373,8 +363,10 @@
       }
       block.appendChild(line);
     });
-    block.appendChild(chainLine('off chain', null, g.off_chain, total));
-    block.appendChild(chainLine('not dispatched', null, g.not_dispatched, total));
+    if (num0(g.off_chain) > 0) { block.appendChild(chainLine('off chain', null, g.off_chain, total)); }
+    if (num0(g.not_dispatched) > 0) {
+      block.appendChild(chainLine('not dispatched', null, g.not_dispatched, total));
+    }
     return { label: 'Alias chain', node: block, cls: 'traffic-chain' };
   }
 

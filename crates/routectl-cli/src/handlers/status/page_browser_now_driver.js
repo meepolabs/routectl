@@ -23,10 +23,16 @@
     return Array.prototype.slice.call(section().querySelectorAll('.attn-item'));
   }
 
+  // An active item's raw token: its cause line's title.
+  function rawOf(row) {
+    var cause = row.querySelector('.attn-cause');
+    return cause && cause.title ? cause.title : null;
+  }
+
   function rowWithToken(prefix) {
     var found = rows().filter(function (row) {
-      var raw = row.querySelector('.attn-raw-code');
-      return !!raw && raw.textContent.indexOf(prefix) === 0;
+      var raw = rawOf(row);
+      return raw !== null && raw.indexOf(prefix) === 0;
     });
     if (found.length !== 1) { throw new Error(found.length + ' rows carry ' + prefix); }
     return found[0];
@@ -108,18 +114,15 @@
     });
   });
 
-  // Ctrl+A pressed on the focused fix command, on the focused raw token,
-  // and on the focused pane itself, which carries no command.
+  // Ctrl+A pressed on the focused fix command, and on the focused pane
+  // itself, which carries no command.
   d.scenario('now-fix-select-all', function () {
     return waitForRows().then(function () {
       var row = rowWithToken(FIX_ITEM_TOKEN);
       var fix = row.querySelector('.attn-fix-code');
-      var raw = row.querySelector('.attn-raw-code');
       return {
         fix_text: fix.textContent,
-        raw_text: raw.textContent,
         fix: d.pressSelectAll(fix),
-        raw: d.pressSelectAll(raw),
         pane: d.pressSelectAll(document.getElementById('pane-now')),
         user_select: getComputedStyle(fix).userSelect
       };
@@ -144,7 +147,7 @@
       subject: textIn(row, '.attn-subject'),
       cause: textIn(row, '.attn-cause'),
       recovered: textIn(row, '.attn-recovered'),
-      raw: textIn(row, '.attn-raw-code'),
+      raw: rawOf(row),
       fix: textIn(row, '.attn-fix-code'),
       remediation: textIn(row, '.attn-remediation-text'),
       code_in_remediation: row.querySelectorAll('.attn-remediation code').length,
@@ -167,7 +170,11 @@
         return c.textContent;
       }),
       fix: textIn(row, '.attn-fix-code'),
-      raw: textIn(row, '.attn-raw-code'),
+      raw: rawOf(row),
+      visible: d.shownText(row),
+      raw_hidden: Array.prototype.map.call(row.querySelectorAll('.raw-token'), function (n) {
+        return { text: n.textContent, hidden: n.getBoundingClientRect().width <= 1 };
+      }),
       height: row.getBoundingClientRect().height,
       font_size: getComputedStyle(row).fontSize,
       border_top: getComputedStyle(row).borderTopWidth,
@@ -388,7 +395,7 @@
         markup: markup,
         cause: textIn(row, '.attn-cause'),
         subject: textIn(row, '.attn-subject'),
-        raw: textIn(row, '.attn-raw-code'),
+        raw: rawOf(row),
         b_elements: document.querySelectorAll('#body-now b').length,
         img_elements: document.querySelectorAll('#body-now img').length
       };
@@ -509,6 +516,7 @@
       name: seat.querySelector('.glance-seat-name').textContent,
       login: seat.querySelector('.glance-login').className,
       login_text: seat.querySelector('.glance-login-text').textContent,
+      login_shown: d.shownText(seat.querySelector('.glance-login')),
       no_reading: noReading ? noReading.textContent : null,
       bars: seat.querySelectorAll('.glance-bar').length,
       meters: Array.prototype.map.call(seat.querySelectorAll('.glance-meter'), meterObservation)
@@ -561,6 +569,7 @@
       seat.windows[1].stale = false;
       seat.windows[1].remaining = 0;
       var codex = accountRow(rows, 'codex');
+      codex.credential = { state: 'usable' };
       codex.report = 'no_reading';
       codex.windows = [];
       codex.last_accepted = null;

@@ -252,10 +252,11 @@
     return json;
   }
 
-  function definition(root, term) {
+  // A key's hint: its title, or null when it carries none.
+  function keyHint(root, term) {
     var terms = root ? root.querySelectorAll('dt') : [];
     for (var i = 0; i < terms.length; i++) {
-      if (terms[i].textContent === term) { return terms[i].nextElementSibling.textContent; }
+      if (d.shownText(terms[i]) === term) { return terms[i].title || null; }
     }
     return null;
   }
@@ -270,7 +271,7 @@
     var body = document.getElementById('body-accounts');
     var seat = document.getElementById('accounts-row-kseats-kanthropic_23_a');
     return {
-      sweeps: definition(document.getElementById('accounts-driver-poll'), 'sweeps'),
+      sweeps: keyHint(document.getElementById('accounts-driver-poll'), 'last sweep'),
       seats_pool: poolHint('kseats'),
       backup_pool: poolHint('kbackup'),
       seat_window: seat ? seat.querySelector('.acct-win-used').textContent : null,

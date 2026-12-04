@@ -14,7 +14,7 @@ use routectl_router::{
 use routectl_router::prices::{PriceSource, TableDate};
 
 use crate::commands::config::MAX_REPORTED_LINE_CHARS;
-use crate::commands::config_effective::{tuning_cells, tuning_kind};
+use crate::commands::config_effective::{tuning_kind, tuning_overrides};
 use crate::commands::pricing::{
     CacheWriteSpellingConflict, dimension_label, missing_equivalence_dimensions,
 };
@@ -755,20 +755,38 @@ fn capability_unavailable(redacted: &str) -> Finding {
 /// configuration -- so no row here can Fail and the section can never move
 /// the exit code.
 pub(super) fn section_pricing(ctx: &DoctorContext) -> Vec<Finding> {
-    ctx.pricing.iter().map(pricing_finding).collect()
+    let Some(first) = ctx.pricing.first() else {
+        return Vec::new();
+    };
+    std::iter::once(price_tables_finding(first.tables))
+        .chain(ctx.pricing.iter().map(pricing_finding))
+        .collect()
+}
+
+/// The dates of the price tables every row resolved against, said once for
+/// the section: every row reads the same tables.
+pub(super) fn price_tables_finding(tables: PriceTableDates) -> Finding {
+    Finding {
+        section: "pricing",
+        name: "price tables".to_string(),
+        status: Status::Pass,
+        detail: render_table_dates(tables),
+        remediation: None,
+    }
 }
 
 /// Pure mapping of one resolved [`PricingRow`] to its finding. The detail
 /// names the model's provider, kind and upstream from the config, then each
-/// price as `<field> <value> (<source>)`, then the table dates.
+/// price as `<field> <value> (<source>)`; the table dates are the section's
+/// own finding.
 ///
 /// Nothing from a price table is rendered beyond the prices and the table
 /// dates: sources are fixed tokens, and the table provider that matched is
 /// never named.
 ///
 /// A subscription row is billed by seat; its prices are the basis of the
-/// usage report's API-equivalent value, so it carries a clause saying whether
-/// that value is complete or which prices it lacks.
+/// usage report's API-equivalent value, so it lists them, and when that
+/// value is incomplete, which prices it lacks.
 pub(super) fn pricing_finding(row: &PricingRow) -> Finding {
     let selector = format!(
         "provider {} (kind {}) upstream {}",
@@ -781,23 +799,18 @@ pub(super) fn pricing_finding(row: &PricingRow) -> Finding {
         Some(notes) => format!("{fields}; {notes}"),
         None => fields,
     };
-    let tables = render_table_dates(row.tables);
     let unpriced = row.sources.is_unknown();
     let detail = if row.subscription {
-        format!(
-            "billed by subscription; no per-token rate applies -- {selector}; API-equivalent \
-             prices: {fields}; {}; {tables}",
-            render_equivalence_clause(&row.nickname, &row.pricing, unpriced)
-        )
+        subscription_detail(row, unpriced)
     } else if unpriced {
         format!(
             "unpriced: no source prices it -- {selector}; {fields}; usage reports no cost for \
-             it; {tables}"
+             it"
         )
     } else {
         match render_unpriced_dimensions_clause(&row.nickname, &row.pricing) {
-            Some(clause) => format!("priced -- {selector}; {fields}; {clause}; {tables}"),
-            None => format!("priced -- {selector}; {fields}; {tables}"),
+            Some(clause) => format!("priced -- {selector}; {fields}; {clause}"),
+            None => format!("priced -- {selector}; {fields}"),
         }
     };
     Finding {
@@ -807,6 +820,56 @@ pub(super) fn pricing_finding(row: &PricingRow) -> Finding {
         detail,
         remediation: None,
     }
+}
+
+/// `subscription; API prices <prices>`, then which prices the API-equivalent
+/// value lacks when it lacks any. A subscription no source prices says so
+/// and lists no prices.
+fn subscription_detail(row: &PricingRow, unpriced: bool) -> String {
+    let fix = format!("set them in [models.{}.pricing]", safe(&row.nickname));
+    if unpriced {
+        return format!("subscription; no API prices: no source prices this upstream; {fix}");
+    }
+    let mut detail = format!(
+        "subscription; API prices {}",
+        render_api_prices(&row.fields)
+    );
+    if let Some(notes) = render_write_conflicts(&row.nickname, &row.write_conflicts) {
+        let _ = write!(detail, "; {notes}");
+    }
+    let missing = missing_equivalence_dimensions(&row.pricing);
+    if !missing.is_empty() {
+        let _ = write!(
+            detail,
+            "; usage withholds the API-equivalent value for traffic that uses unpriced \
+             dimensions ({}); {fix}",
+            missing.join(", ")
+        );
+    }
+    detail
+}
+
+/// The prices as `in <rate>, out <rate>, cache read <rate>, write <lifetime>
+/// <rate> / <lifetime> <rate>`, the cache writes in the order given.
+fn render_api_prices(fields: &[(PriceDimension, Option<f64>, PriceSource)]) -> String {
+    let mut parts = Vec::new();
+    let mut writes = Vec::new();
+    for (dimension, value, _) in fields {
+        let rate = render_rate(*value);
+        match dimension {
+            PriceDimension::Input => parts.push(format!("in {rate}")),
+            PriceDimension::Output => parts.push(format!("out {rate}")),
+            PriceDimension::CacheRead => parts.push(format!("cache read {rate}")),
+            PriceDimension::CacheWrite(seconds) => writes.push(format!(
+                "{} {rate}",
+                routectl_core::format_cache_lifetime(*seconds)
+            )),
+        }
+    }
+    if !writes.is_empty() {
+        parts.push(format!("write {}", writes.join(" / ")));
+    }
+    parts.join(", ")
 }
 
 /// The five fixed prices, then one `cache write <duration>` per other priced
@@ -855,36 +918,15 @@ fn render_write_conflicts(
     Some(notes.join("; "))
 }
 
-/// The date of each price table layer, or `none` for an absent layer.
+/// The date of each price table layer, or `none` for an absent layer; the
+/// finding's name says they are the price tables.
 fn render_table_dates(tables: PriceTableDates) -> String {
     let date = |d: Option<TableDate>| d.map_or_else(|| "none".to_string(), |d| d.to_string());
     format!(
-        "price tables: refreshed {}, shipped {}",
+        "refreshed {}, shipped {}",
         date(tables.refreshed),
         date(tables.shipped)
     )
-}
-
-/// The subscription row's equivalence clause: the usage report's
-/// API-equivalent value is complete-or-absent, so this says whether every
-/// price resolves, which ones do not, or that none does.
-fn render_equivalence_clause(nickname: &str, pricing: &PricingConfig, unpriced: bool) -> String {
-    let fix = format!("set them in [models.{}.pricing]", safe(nickname));
-    if unpriced {
-        return format!(
-            "usage reports NO API-equivalent value: no source prices this upstream; {fix}"
-        );
-    }
-    let missing = missing_equivalence_dimensions(pricing);
-    if missing.is_empty() {
-        "usage values it at API-equivalent rates; every price resolves".to_string()
-    } else {
-        format!(
-            "usage withholds the API-equivalent value for traffic that uses unpriced \
-             dimensions ({}); {fix}",
-            missing.join(", ")
-        )
-    }
 }
 
 /// The priced row's missing-dimensions clause: usage is complete-or-absent,
@@ -928,9 +970,12 @@ pub(super) fn section_knobs(ctx: &DoctorContext) -> Vec<Finding> {
     ctx.knobs.iter().map(knob_finding).collect()
 }
 
-/// Pure mapping of one resolved [`KnobRow`] to its finding. The detail leads
-/// with `max_output_tokens <value> (<source>)`, the source a
-/// [`FillSource`] token, then names the model's kind and upstream.
+/// Pure mapping of one resolved [`KnobRow`] to its finding. A default fill
+/// and an egress with no fill read as one short sentence, the same for every
+/// model they share, so a list grouped by sentence says each once. A
+/// configured or learned value leads with `max_output_tokens <value>
+/// (<source>)`, the source a [`FillSource`] token, then names the model's
+/// kind and upstream.
 fn knob_finding(row: &KnobRow) -> Finding {
     let selector = format!(
         "kind {} upstream {}",
@@ -939,10 +984,7 @@ fn knob_finding(row: &KnobRow) -> Finding {
     );
     let detail = match row.fill {
         None => match row.configured {
-            None => format!(
-                "max_output_tokens unset -- {selector}; the egress forwards an omitted limit \
-                 untouched"
-            ),
+            None => "no default limit".to_string(),
             Some(tokens) => {
                 let uses = if row.provider_kind == routectl_core::provider_kind::config::BEDROCK {
                     "the window-gate reserve and the limit Converse sends with legacy thinking"
@@ -955,24 +997,25 @@ fn knob_finding(row: &KnobRow) -> Finding {
                 )
             }
         },
+        Some(fill) if fill.source == FillSource::Default => format!(
+            "sends {} when the client sets no limit; set `max_output_tokens` on a model whose \
+             ceiling is lower",
+            fill.tokens
+        ),
         Some(fill) => {
             let lead = format!(
                 "max_output_tokens {} ({})",
                 fill.tokens,
                 fill.source.as_str()
             );
-            let tail = match (fill.source, row.lowers) {
-                (FillSource::Learned, lowers) => format!(
+            let tail = match row.lowers {
+                _ if fill.source == FillSource::ModelConfig => {
+                    "a ceiling learned from an upstream refusal can lower it".to_string()
+                }
+                lowers => format!(
                     "learned from an upstream refusal, it lowers {} until it decays",
                     lowers.map_or_else(|| "the fill".to_string(), |base| base.to_string())
                 ),
-                (FillSource::ModelConfig, _) => {
-                    "a ceiling learned from an upstream refusal can lower it".to_string()
-                }
-                (FillSource::Default, _) => "the egress sends this baseline when the caller \
-                     omits a limit; set `max_output_tokens` on the model for one whose ceiling \
-                     is lower"
-                    .to_string(),
             };
             format!("{lead} -- {selector}; {tail}")
         }
@@ -987,10 +1030,11 @@ fn knob_finding(row: &KnobRow) -> Finding {
 }
 
 /// Tuning section: one row per resolved-tuning target naming each breaker,
-/// RPM and timeout cell with the tier that supplied it (model, provider,
-/// pool, global or default), in the same `key=value(source)` form
-/// `config show --effective` prints. Purely informational: every row is a
-/// Pass with no remediation, so the section never moves the exit code.
+/// RPM and timeout cell its own model, provider or pool tier sets, as
+/// `key=value (source)`; a value the `[retry]` table or the shipped default
+/// supplies applies to every target alike and is left to
+/// `config show --effective`. Purely informational: every row is a Pass with
+/// no remediation, so the section never moves the exit code.
 pub(super) fn section_tuning(ctx: &DoctorContext) -> Vec<Finding> {
     ctx.tuning.iter().map(tuning_finding).collect()
 }
@@ -1000,7 +1044,17 @@ fn tuning_finding(row: &TuningRow) -> Finding {
         section: "tuning",
         name: format!("{} {}", tuning_kind(row.kind), safe(&row.target)),
         status: Status::Pass,
-        detail: tuning_cells(&row.tuning).join(" "),
+        detail: tuning_detail(&row.tuning),
         remediation: None,
+    }
+}
+
+/// The target's own settings, or the sentence every target with none shares.
+fn tuning_detail(tuning: &routectl_router::ResolvedTuning) -> String {
+    let own = tuning_overrides(tuning);
+    if own.is_empty() {
+        "no tuning of its own".to_string()
+    } else {
+        own.join(", ")
     }
 }

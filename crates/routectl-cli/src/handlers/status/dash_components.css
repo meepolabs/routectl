@@ -696,8 +696,7 @@ td.num .unit, th.num .unit {
   font-size: var(--fs-xs);
   color: var(--faint);
 }
-.attn-fix,
-.attn-raw {
+.attn-fix {
   display: flex;
   align-items: baseline;
   gap: var(--sp-2);
@@ -726,18 +725,9 @@ td.num .unit, th.num .unit {
   overflow-wrap: anywhere;
   min-width: 0;
 }
-.attn-raw-code {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--muted);
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-/* A click selects the whole command, ready to run. A raw token stays
-   selectable in part; Ctrl+A on it when focused still takes all of it. */
+/* A click selects the whole command, ready to run. */
 .attn-fix-code { user-select: all; }
-.attn-fix-code:focus-visible,
-.attn-raw-code:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.attn-fix-code:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* A line of text, not a flex box, so the spaces between subject, cause and
    age show. Consecutive quiet lines sit closer than the list's gap. */
 .attn-item--recovered {

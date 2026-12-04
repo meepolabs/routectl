@@ -41,7 +41,7 @@
     var tiles = document.querySelectorAll('#body-now .kpi');
     for (var i = 0; i < tiles.length; i++) {
       var l = tiles[i].querySelector('.kpi-label');
-      if (l && l.textContent === label) { return tiles[i]; }
+      if (l && d.shownText(l) === label) { return tiles[i]; }
     }
     return null;
   }
@@ -105,6 +105,8 @@
       panel.data.totals.ttft_avg_ms = 9400;
       panel.data.totals.ttft_max_ms = 61000;
       panel.data.totals.ttft_p50_ms = 2500;
+      panel.data.totals.ttft_p90_ms = 8100;
+      panel.data.totals.ttft_p99_ms = 61000;
       return JSON.stringify(panel);
     });
     rewriteSeries([{
@@ -114,11 +116,14 @@
     return d.waitUntil('the ' + TTFT + ' tile', function () { return tileByLabel(TTFT); })
       .then(function () {
         var tile = tileByLabel(TTFT);
+        var label = tile.querySelector('.kpi-label');
         return {
           labels: Array.prototype.map.call(document.querySelectorAll('#body-now .kpi-label'),
-            function (l) { return l.textContent; }),
+            function (l) { return d.shownText(l); }),
           value: tile.querySelector('.kpi-value').textContent,
           sub: tile.querySelector('.kpi-sub').textContent,
+          method_title: label.querySelector('[title]') ? label.querySelector('[title]').title : null,
+          label_name: d.accessibleName(label),
           spark: sparkOf(TTFT)
         };
       });
@@ -266,6 +271,7 @@
     return {
       title: textOr(card, '.empty-title'),
       body: textOr(card, '.empty-body'),
+      facts: card.querySelectorAll('.empty-facts').length,
       base_url: code ? code.textContent : null,
       base_url_focusable: code ? code.tabIndex === 0 : false
     };
@@ -305,7 +311,7 @@
     var tiles = document.querySelectorAll('#body-now .kpi');
     for (var i = 0; i < tiles.length; i++) {
       var label = tiles[i].querySelector('.kpi-label');
-      if (label && label.textContent === CACHE_HIT_TILE) {
+      if (label && d.shownText(label) === CACHE_HIT_TILE) {
         var value = tiles[i].querySelector('.kpi-value');
         return value ? value.textContent : null;
       }
@@ -335,5 +341,62 @@
       });
     });
     return step.then(function () { return out; });
+  });
+})(window.routectlDriver);
+
+// ---- scenario: the small line under each Now tile, and the provider row ---
+//
+// Two series answers in turn, the second with the totals' figures each
+// line shows only when it matters set to the value where it should not show
+// (no fallback, no p90, a cache hit share above zero), so each line is read
+// in both forms.
+(function (d) {
+  'use strict';
+
+  var LINES = [
+    { fallback_served: 3, requests: 40, ttft_p90_ms: 900, cache_hit_pct: 0 },
+    { fallback_served: 0, requests: 40, ttft_p90_ms: null, cache_hit_pct: 62.5 }
+  ];
+
+  function tileLines() {
+    var out = {};
+    Array.prototype.forEach.call(document.querySelectorAll('#body-now .kpi'), function (tile) {
+      out[d.shownText(tile.querySelector('.kpi-label'))] = tile.querySelector('.kpi-sub').textContent;
+    });
+    return out;
+  }
+
+  function providerRow() {
+    var head = document.getElementById('overview-provider-all').closest('.ovsection')
+      .querySelector('.card-hint');
+    return {
+      hint: head ? head.textContent : null,
+      facts: Array.prototype.map.call(document.querySelectorAll('#body-now .provcard-facts'),
+        function (f) { return f.textContent; })
+    };
+  }
+
+  d.scenario('tiles-sub-lines', function () {
+    var served = 0;
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status/query') { return text; }
+      var panel = JSON.parse(text);
+      if (!panel.data || !panel.data.series) { return text; }
+      var round = LINES[Math.min(served, LINES.length - 1)];
+      served += 1;
+      Object.keys(round).forEach(function (k) { panel.data.totals[k] = round[k]; });
+      return JSON.stringify(panel);
+    });
+    var out = [];
+    return d.waitUntil('the Now tiles', function () {
+      return document.querySelectorAll('#body-now .kpi').length > 0 &&
+        document.getElementById('overview-provider-all');
+    }).then(function () {
+      out.push({ tiles: tileLines(), providers: providerRow() });
+      return d.waitFor('/status/query', 1);
+    }).then(function () {
+      out.push({ tiles: tileLines(), providers: providerRow() });
+      return out;
+    });
   });
 })(window.routectlDriver);

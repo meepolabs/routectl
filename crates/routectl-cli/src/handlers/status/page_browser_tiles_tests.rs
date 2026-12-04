@@ -113,11 +113,16 @@ fn page_browser_tiles_a_zero_ttft_bucket_sits_on_the_baseline() {
 
 /// The timing tile leads with the p50 time to first token, as Traffic does:
 /// its title says p50, its headline is the totals' `ttft_p50_ms` where the
-/// mean differs, its note names the population Traffic names, and its
+/// mean differs, its label's tooltip and spoken name carry the population
+/// Traffic names, the line under the figure is the totals' p90, and its
 /// sparkline rises with the buckets' p50 while their mean falls.
 ///
 /// Mutation checks: ttftTile reading `t.ttft_avg_ms` for the headline -> red
-/// (9.4s); its sparkline reading `m.ttft_avg_ms` -> red (the line falls).
+/// (9.4s); its sparkline reading `m.ttft_avg_ms` -> red (the line falls);
+/// its note reading `t.ttft_p99_ms` -> red (61.0s).
+/// The p90 the timing scenario serves (8.1s), as the tile's note draws it.
+const TTFT_P90_LINE: &str = "p90 8.1s";
+
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_tiles_the_timing_tile_leads_with_the_p50() {
@@ -133,7 +138,16 @@ fn page_browser_tiles_the_timing_tile_leads_with_the_p50() {
         "{out:#}"
     );
     assert_eq!(out["value"], "2.5s", "{out:#}");
-    assert_eq!(out["sub"], "median over streamed successes", "{out:#}");
+    assert_eq!(
+        out["method_title"], "median over streamed successes",
+        "{out:#}"
+    );
+    assert_eq!(
+        out["label_name"].as_str().map(str::to_lowercase).as_deref(),
+        Some("time to first token (p50) (median over streamed successes)"),
+        "{out:#}"
+    );
+    assert_eq!(out["sub"], TTFT_P90_LINE, "{out:#}");
     let line = runs(&out["spark"], "a");
     assert_eq!(line.len(), 1, "{out:#}");
     assert_eq!(xs(&line[0]), bucket_xs(&[0, 1, 2, 3, 4, 5]), "{out:#}");
@@ -411,6 +425,12 @@ fn page_browser_tiles_an_empty_ledger_names_the_base_url() {
     .result;
 
     assert_eq!(text(obs, "title"), Some("No requests yet"), "{obs:#}");
+    assert_eq!(
+        text(obs, "body"),
+        Some("Point a client at this base URL; its requests show up here."),
+        "{obs:#}"
+    );
+    assert_eq!(obs["facts"], 0, "no chips repeat the strip: {obs:#}");
     assert_eq!(text(obs, "base_url"), Some(FIXTURE_BASE_URL), "{obs:#}");
     assert_eq!(obs["base_url_focusable"], true, "{obs:#}");
 }
@@ -436,6 +456,7 @@ fn page_browser_tiles_an_empty_window_over_a_used_ledger_is_not_first_run() {
         Some("No requests in this window"),
         "{obs:#}"
     );
+    assert_eq!(obs["facts"], 0, "no chips repeat the strip: {obs:#}");
     assert!(obs["base_url"].is_null(), "{obs:#}");
 }
 
@@ -515,4 +536,63 @@ fn page_browser_tiles_the_star_note_follows_a_starred_card_above_a_plain_tile() 
     assert!(starred >= 1, "positive control: a card is starred: {obs:#}");
     assert_eq!(text(obs, "sub"), Some(API_PRICE_NOTE), "{obs:#}");
     assert_eq!(obs["star_notes"], 1, "{obs:#}");
+}
+
+/// The line under each Now tile is data, or nothing, never a sentence about
+/// method: fallback names its count only when a request fell back, the
+/// timing tile its p90 only when one was observed, and the cache hit tile
+/// says "no cache hits yet" only at zero (the share's method is the label's
+/// tooltip). The provider row's hint is "click to scope" and each card's
+/// facts end at the share. Each conditional line is read in both forms.
+///
+/// Mutation checks: fallbackTile returning the zero sentence again -> red
+/// (round 2); ttftTile drawing `p90 -` -> red (round 2); cacheHitTile
+/// writing the method under the figure -> red (round 2); provCardShell
+/// appending "of traffic" -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_lines_under_the_figures_are_data_or_nothing() {
+    let rounds = run("tiles-sub-lines");
+    let (shown, hidden) = (&rounds[0], &rounds[1]);
+    let line = |round: &Value, tile: &str| {
+        round["tiles"][tile]
+            .as_str()
+            .unwrap_or_else(|| panic!("a `{tile}` tile: {round:#}"))
+            .to_owned()
+    };
+
+    assert_eq!(
+        line(shown, "Served by fallback"),
+        "3 of 40 req",
+        "{shown:#}"
+    );
+    assert_eq!(line(hidden, "Served by fallback"), "", "{hidden:#}");
+    assert_eq!(
+        line(shown, "Time to first token (p50)"),
+        "p90 900ms",
+        "{shown:#}"
+    );
+    assert_eq!(line(hidden, "Time to first token (p50)"), "", "{hidden:#}");
+    assert_eq!(line(shown, "Cache hit"), "no cache hits yet", "{shown:#}");
+    assert_eq!(line(hidden, "Cache hit"), "", "{hidden:#}");
+    assert!(
+        line(shown, "Busiest hour").ends_with('%'),
+        "the busiest line ends at its share: {shown:#}"
+    );
+    for round in [shown, hidden] {
+        assert_eq!(round["providers"]["hint"], "click to scope", "{round:#}");
+        let facts = round["providers"]["facts"].as_array().expect("card facts");
+        assert!(
+            !facts.is_empty(),
+            "positive control: cards drawn: {round:#}"
+        );
+        for fact in facts {
+            let fact = fact.as_str().expect("a fact");
+            assert!(
+                fact.ends_with('%') || fact.ends_with("show all") || fact.ends_with("hide"),
+                "{fact}"
+            );
+            assert!(!fact.contains("of traffic"), "{fact}");
+        }
+    }
 }

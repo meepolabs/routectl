@@ -83,7 +83,8 @@
         compat_login_class: byId(COMPAT_ROW).querySelector('.acct-login').className,
         seat_cause: textIn(seat, '.acct-cause'),
         seat_fix: fix ? { tag: fix.tagName.toLowerCase(), tab_index: fix.tabIndex, text: fix.textContent } : null,
-        seat_poll: textIn(seat, '.acct-poll'),
+        seat_poll: seat.querySelector('.acct-poll') ? d.shownText(seat.querySelector('.acct-poll')) : null,
+        pools_hint: textIn(body, '[data-unit="accounts-pools"] > .card-head .card-hint'),
         codex_login: textIn(byId(CODEX_ROW), '.acct-login'),
         codex_cause: textIn(byId(CODEX_ROW), '.acct-cause'),
         codex_nowin: textIn(byId(CODEX_ROW), '.acct-nowin'),
@@ -98,40 +99,34 @@
         compat_remediation: textIn(byId(COMPAT_ROW), '.acct-remediation-text'),
         seat_remediation: textIn(seat, '.acct-remediation-text'),
         cloud_poll: textIn(byId(CLOUD_ROW), '.acct-poll'),
-        poll_colors: [COMPAT_ROW, CLOUD_ROW, API_KEY_ROW].map(function (id) {
+        poll_colors: [COMPAT_ROW, CLOUD_ROW].map(function (id) {
           return color(byId(id).querySelector('.acct-poll'), 'color');
         }),
+        api_key_poll: textIn(byId(API_KEY_ROW), '.acct-poll'),
         error_cards: body.querySelectorAll('.unavailable-msg, .incompatible-msg').length
       };
     });
   });
 
-  // The raw token line under a row's poll line, as an operator reaches it:
-  // its label, the token, whether Tab stops on it, and what Ctrl+A on it
-  // selects. Null when the row draws none.
-  function pollRaw(rowEl) {
-    var wraps = rowEl.querySelectorAll('.attn-raw');
-    if (!wraps.length) { return null; }
-    var code = wraps[0].querySelector('.attn-raw-code');
+  // The raw token of a row's poll line, as an operator reaches it: the
+  // line's title, and the visually hidden text a screen reader hears. Null
+  // when the line carries none.
+  function pollRaw(line) {
+    if (!line || !line.title) { return null; }
+    var hidden = line.querySelectorAll('.raw-token');
     return {
-      count: wraps.length,
-      after_poll_line: wraps[0].previousElementSibling === rowEl.querySelector('.acct-poll'),
-      label: textIn(wraps[0], '.attn-label'),
-      label_shown: wraps[0].querySelector('.attn-label').innerText,
-      tag: code.tagName.toLowerCase(),
-      tab_index: code.tabIndex,
-      text: code.textContent,
-      select_all: d.pressSelectAll(code)
+      text: line.title,
+      hidden: Array.prototype.map.call(hidden, function (n) { return n.textContent; }),
+      name: d.accessibleName(line)
     };
   }
 
+  // A row's poll line, its shown text, its raw token; null when the row
+  // draws no poll line.
   function pollSeen(id) {
-    var rowEl = byId(id);
-    return {
-      text: textIn(rowEl, '.acct-poll'),
-      title: rowEl.querySelector('.acct-poll').title,
-      raw: pollRaw(rowEl)
-    };
+    var line = byId(id).querySelector('.acct-poll');
+    if (!line) { return null; }
+    return { text: d.shownText(line), raw: pollRaw(line) };
   }
 
   // The seat's last poll as served (a timeout), and Codex polled with a
@@ -440,7 +435,7 @@
         api_key: trafficSeen(API_KEY_ROW + '-traffic'),
         compat: trafficSeen(COMPAT_ROW + '-traffic'),
         cloud: trafficSeen(CLOUD_ROW + '-traffic'),
-        range_head: byId('accounts-traffic-range').textContent
+        range_head: document.getElementById('accounts-traffic-range')
       };
     });
   });
@@ -533,8 +528,11 @@
     rewriteSeatAnswers(null);
     return trafficSettled(SEAT_TRAFFIC).then(function () {
       var reset = document.getElementById('accounts-scope-reset');
+      var strip = reset ? reset.closest('.card-head') : null;
       return {
-        head: byId('accounts-traffic-range').textContent,
+        head: document.getElementById('accounts-traffic-range'),
+        scope_title: strip ? textIn(strip, '.card-title') : null,
+        scope_hint: strip ? textIn(strip, '.card-hint') : null,
         codex_note: textIn(byId(CODEX_ROW), '.acct-traffic-note'),
         reset: reset ? reset.textContent : null,
         rows: byId(BODY).querySelectorAll('.acct-row').length
@@ -573,7 +571,7 @@
     var pools = document.querySelector('#body-accounts [data-source="accounts"]');
     var picker = byId('windowsel');
     return {
-      head: byId('accounts-traffic-range').textContent,
+      head: document.getElementById('accounts-traffic-range'),
       covers: byId('window-covers').textContent,
       covers_hidden: byId('window-covers').hidden,
       windowless: picker.getAttribute('data-windowless'),
@@ -760,7 +758,13 @@
   function driverSeen(key) {
     var card = byId('accounts-driver-' + key);
     var state = card.querySelector('.acct-driver-state');
+    var sweep = card.querySelector('.deflist dt');
     return {
+      keys: Array.prototype.map.call(card.querySelectorAll('.deflist dt'), function (dt) {
+        return d.shownText(dt);
+      }),
+      sweep_title: sweep.title || null,
+      sweep_name: d.accessibleName(sweep),
       state: state.textContent,
       stopped_class: card.classList.contains('acct-driver--stopped'),
       state_color: color(state, 'color'),
@@ -768,10 +772,23 @@
     };
   }
 
+  // The poll driver stopped, its last sweep not a clean one; the refresh
+  // driver's last sweep clean.
   d.scenario('accounts-drivers', function () {
-    rewriteAccounts(function (data) { data.poll_driver.running = false; });
+    rewriteAccounts(function (data) {
+      data.poll_driver.running = false;
+      data.poll_driver.last_good_sweep_ms = data.poll_driver.last_sweep_ms - 60000;
+      data.refresh_driver.last_good_sweep_ms = data.refresh_driver.last_sweep_ms;
+      data.refresh_driver.sweeps = 1392;
+    });
     return settled().then(function () {
-      return { refresh: driverSeen('refresh'), poll: driverSeen('poll') };
+      var head = document.querySelector('[data-unit="accounts-drivers"] > .card-head');
+      return {
+        title: textIn(head, '.card-title'),
+        hint: textIn(head, '.card-hint'),
+        refresh: driverSeen('refresh'),
+        poll: driverSeen('poll')
+      };
     });
   });
 })(window.routectlDriver);

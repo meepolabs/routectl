@@ -380,7 +380,10 @@
     }).then(function () {
       var details = {};
       open.forEach(function (key) { details[key] = detailOf(TABLE + '-' + key); });
-      var strip = document.querySelector('#body-traffic .ovsection .card-hint');
+      var reset = document.getElementById('usage-scope-reset');
+      var strip = reset ? reset.closest('.card-head') : null;
+      var stripHint = strip ? strip.querySelector('.card-hint') : null;
+      var stripTitle = strip ? strip.querySelector('.card-title') : null;
       return {
         rows: rows().map(cellObservation),
         titles: Array.prototype.map.call(
@@ -395,7 +398,12 @@
           document.querySelectorAll('#body-traffic *'), function (n) {
             return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;
           }).length,
-        scope_hint: strip ? strip.textContent : null,
+        card_hint: (function () {
+          var hint = document.querySelector(SECTION + ' .card > .card-head .card-hint');
+          return hint ? hint.textContent : null;
+        })(),
+        scope_hint: stripHint ? stripHint.textContent : null,
+        scope_title: stripTitle ? stripTitle.textContent : null,
         hash: location.hash,
         colors: { fg: colorOf('--fg'), warn: colorOf('--warn'), neg: colorOf('--neg') },
         details: details

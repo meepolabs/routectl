@@ -67,12 +67,12 @@ fn page_browser_a_failure_on_the_first_round_shows_the_error_card() {
     let result = states_scenario("states-failure-on-first-round", "config", 20_000);
 
     assert_eq!(
-        result["card"], "unavailable: transport failure",
-        "{result:#}"
+        result["card"], "Not answering; retryingtransport failure",
+        "the plain lead, then the faint code line: {result:#}"
     );
     assert_eq!(result["error_cards"], 1, "{result:#}");
     assert!(
-        text(&result["status"], "the status line").starts_with("no current data: "),
+        text(&result["status"], "the status line") == "no data yet",
         "{result:#}"
     );
     assert_eq!(result["verdict"], "Checking routing state", "{result:#}");
@@ -107,9 +107,9 @@ fn page_browser_a_failed_refresh_names_its_cause_on_the_strip() {
     }
     const WARN: (&str, &str) = (
         "banner--warn",
-        "status overloaded: showing last known values, backing off",
+        "Daemon overloaded: showing last known values, retrying",
     );
-    const ERROR: (&str, &str) = ("banner--error", "status request timed out, backing off");
+    const ERROR: (&str, &str) = ("banner--error", "Status request timed out: retrying");
     let rows = [
         Row {
             scenario: "states-fails-unreachable",
@@ -306,9 +306,9 @@ fn page_browser_a_superseded_range_ends_pending_on_the_newer_answer() {
     assert!(applied["figures"].is_string(), "{applied:#}");
 }
 
-/// A figure absent from a payload reads as a dash, never a zero: the poll
-/// driver's sweep count and a pool's usable count, while the rest of the
-/// view keeps rendering.
+/// A figure absent from a payload is never a zero: the poll driver's sweep
+/// count (its last sweep's tooltip) is left out, and a pool's usable count
+/// reads a dash, while the rest of the view keeps rendering.
 ///
 /// Mutation check: make acctCountText answer `0` for an absent count -> red.
 #[test]
@@ -317,10 +317,13 @@ fn page_browser_missing_data_reads_as_unavailable_never_zero() {
     let result = states_scenario("states-missing-data", "accounts", 30_000);
     let (present, missing) = (&result["present"], &result["missing"]);
 
-    assert_eq!(present["sweeps"], "7", "positive control: {present:#}");
+    assert_eq!(
+        present["sweeps"], "7 sweeps since restart",
+        "positive control: {present:#}"
+    );
     assert_eq!(present["seats_pool"], "1 of 3 usable", "{present:#}");
 
-    assert_eq!(missing["sweeps"], "-", "{missing:#}");
+    assert_eq!(missing["sweeps"], Value::Null, "{missing:#}");
     assert_eq!(missing["seats_pool"], "- of 3 usable", "{missing:#}");
     assert_eq!(missing["backup_pool"], "1 of 2 usable", "{missing:#}");
     assert_eq!(
@@ -448,9 +451,7 @@ fn page_browser_a_malformed_query_payload_is_an_error_never_a_zero() {
             "`{name}` control renders figures: {present:#}"
         );
         assert_eq!(
-            broken["error_card"],
-            "unavailable: invalid_payload (this section could not be rendered from the \
-             payload it received)",
+            broken["error_card"], "Could not read this section's data (invalid_payload)",
             "`{name}`: {broken:#}"
         );
         assert_eq!(broken["figures"], 0, "`{name}`: {broken:#}");
