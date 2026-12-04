@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Self-test for the committed driver lane configs and the Bedrock model
-# candidate list. Exits 0 when every assertion passes.
+# Self-test for the committed driver lane configs and the per-lane model
+# list. Exits 0 when every assertion passes.
 #
 # Every check runs against the COMMITTED files, and each one is paired
 # with a planted copy that must fail it -- a check that cannot fail on a
@@ -18,6 +18,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
 CHECKER="$HERE/lane_configs.py"
 MODELS_TSV="$REPO_ROOT/scripts/wire_watch/models.tsv"
+CELLS_TSV="$REPO_ROOT/scripts/wire_watch/cells.tsv"
 
 fails=0
 WORK="$(mktemp -d)"
@@ -55,12 +56,14 @@ expect_output() {
     fi
 }
 
-# A scratch copy of the config dir and models.tsv a planted case may edit.
+# A scratch copy of the config dir, models.tsv and cells.tsv a planted
+# case may edit.
 fresh_copy() {
-    rm -rf "$WORK/cfg" "$WORK/models.tsv"
+    rm -rf "$WORK/cfg" "$WORK/models.tsv" "$WORK/cells.tsv"
     mkdir -p "$WORK/cfg"
     cp "$HERE"/*.toml "$WORK/cfg/"
     cp "$MODELS_TSV" "$WORK/models.tsv"
+    cp "$CELLS_TSV" "$WORK/cells.tsv"
 }
 
 # set_tier NICKNAME TIER -- in the scratch models.tsv, the one row with
@@ -174,9 +177,9 @@ else
     pass "the twin comparison catches an upstream drift on one twin"
 fi
 
-# --- models.tsv and the Bedrock lane configs are welded ------------------
-expect_rc "models.tsv and the Bedrock lane configs agree" 0 \
-    python3 -I "$CHECKER" weld "$MODELS_TSV" "$HERE"
+# --- models.tsv and every cells.tsv lane config are welded --------------
+expect_rc "models.tsv, cells.tsv and the lane configs agree" 0 \
+    python3 -I "$CHECKER" weld "$MODELS_TSV" "$CELLS_TSV" "$HERE"
 
 fresh_copy
 python3 -I - "$WORK/cfg/bedrock-converse.toml" <<'PY'
@@ -189,27 +192,71 @@ with open(path, "w", encoding="utf-8") as handle:
     handle.write(text)
 PY
 expect_rc "a config model with no models.tsv row fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the unlisted model" "[models.converse-unlisted] has no models.tsv row"
 
 fresh_copy
 drop_model bedrock-mantle mantle-gpt-6-1-sol
 expect_rc "an extra row with no config model fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the unconfigured nickname" "mantle-gpt-6-1-sol has no [models.mantle-gpt-6-1-sol]"
 
 fresh_copy
 add_model bedrock-converse converse-nova-pro bedrock us.amazon.nova-pro-v1:0
 expect_rc "a listed row that has a config model fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the listed nickname" "converse-nova-pro is listed but has [models.converse-nova-pro]"
+
+# The weld holds on a non-Bedrock lane too, in both directions.
+fresh_copy
+sed 's/^\[models\.ollama-gemma4-31b\]$/[models.ollama-gemma4-31b]\nprovider = "ollama"\nupstream = "gemma4:31b"\n\n[models.ollama-unlisted]/' \
+    "$HERE/openai-compat.ollama.toml" >"$WORK/cfg/openai-compat.ollama.toml"
+expect_rc "a non-Bedrock config model with no models.tsv row fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
+expect_output "the failure names the unlisted non-Bedrock model" \
+    "[models.ollama-unlisted] has no models.tsv row on lane openai-compat.ollama"
+
+fresh_copy
+printf 'openai-responses\tfixture-codex-planted\tgpt-planted\textra\tgpt-planted\tno\n' >>"$WORK/models.tsv"
+expect_rc "a non-Bedrock extra row with no config model fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
+expect_output "the failure names the unconfigured non-Bedrock nickname" \
+    "fixture-codex-planted has no [models.fixture-codex-planted]"
+
+fresh_copy
+sed 's/^anthropic-api\tfixture-sonnet\tclaude-opus-4-8\t/anthropic-api\tfixture-sonnet\tclaude-opus-4-7\t/' \
+    "$MODELS_TSV" >"$WORK/models.tsv"
+expect_rc "a non-Bedrock upstream that differs from the config fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
+expect_output "the failure names the mismatched non-Bedrock upstream" \
+    "fixture-sonnet upstream 'claude-opus-4-7' != config 'claude-opus-4-8'"
+
+fresh_copy
+sed 's/^default  = "fixture-codex"$/default  = "gpt-5-other"/' \
+    "$HERE/openai-responses.toml" >"$WORK/cfg/openai-responses.toml"
+expect_rc "a non-Bedrock default alias not pointing at the primary fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
+expect_output "the failure names the non-Bedrock default" \
+    "openai-responses.toml: [aliases] default is 'gpt-5-other', want primary 'fixture-codex'"
+
+fresh_copy
+grep -vP '^openai-compat\.ollama\t' "$MODELS_TSV" >"$WORK/models.tsv"
+expect_rc "a cells.tsv lane with no models.tsv rows fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
+expect_output "the failure names the lane without rows" "models.tsv: no rows for lane openai-compat.ollama"
+
+fresh_copy
+printf 'openai-compat\tfixture-gpt\tgpt-4o\tprimary\tgpt\tno\n' >>"$WORK/models.tsv"
+expect_rc "a models.tsv lane no cells.tsv row names fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
+expect_output "the failure names the lane outside cells.tsv" "models.tsv: lane 'openai-compat' is not a cells.tsv lane"
 
 # --- six extras per lane, one per family before a second -----------------
 fresh_copy
 set_tier invoke-claude-sonnet-5 extra
 add_model bedrock-invoke invoke-claude-sonnet-5 bedrock us.anthropic.claude-sonnet-5
 expect_rc "a lane with seven extras fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the extra count" "lane bedrock-invoke: 7 extras, at most 6"
 
 fresh_copy
@@ -218,7 +265,7 @@ drop_model bedrock-converse converse-ministral-3-14b
 set_tier converse-claude-opus-5-5 extra
 add_model bedrock-converse converse-claude-opus-5-5 bedrock us.anthropic.claude-opus-5-5
 expect_rc "a second extra in a family while another family has none fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the doubled family" "lane bedrock-converse: family claude holds 2 extras while"
 
 fresh_copy
@@ -227,12 +274,12 @@ drop_model bedrock-converse converse-glm-5-3
 set_tier converse-nova-2-lite extra
 add_model bedrock-converse converse-nova-2-lite bedrock us.amazon.nova-2-lite-v1:0
 expect_rc "six extras over six distinct families pass" 0 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 
 fresh_copy
 grep -P '^bedrock-converse\tconverse-nova-pro\t' "$MODELS_TSV" >>"$WORK/models.tsv"
 expect_rc "a nickname twice on a lane fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the duplicate nickname" "duplicate nickname converse-nova-pro on lane bedrock-converse"
 
 fresh_copy
@@ -241,21 +288,21 @@ sed 's/\tinvoke-claude-opus-5-5-global\tglobal\.anthropic\.claude-opus-5-5\t/\ti
 sed 's/^upstream = "global\.anthropic\.claude-opus-5-5"$/upstream = "us.anthropic.claude-opus-5-5"/' \
     "$HERE/bedrock-invoke.toml" >"$WORK/cfg/bedrock-invoke.toml"
 expect_rc "an upstream run twice on a lane fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the duplicate upstream" "duplicate upstream us.anthropic.claude-opus-5-5 on lane bedrock-invoke"
 
 fresh_copy
 sed 's/\tinvoke-claude-haiku-5-5\t\([^\t]*\)\textra\t/\tinvoke-claude-haiku-5-5\t\1\tprimary\t/' \
     "$MODELS_TSV" >"$WORK/models.tsv"
 expect_rc "a lane with two primaries fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the lane's primaries" "lane bedrock-invoke: want exactly one primary"
 
 fresh_copy
 sed 's/\tmantle-gpt-6-sol\t\([^\t]*\)\tprimary\t/\tmantle-gpt-6-sol\t\1\textra\t/' \
     "$MODELS_TSV" >"$WORK/models.tsv"
 expect_rc "a lane with no primary fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the primary-less lane" "lane bedrock-mantle: want exactly one primary, got []"
 
 # --- every row's tier and family are well formed --------------------------
@@ -263,55 +310,55 @@ fresh_copy
 sed 's/\tinvoke-claude-haiku-5-5\t\([^\t]*\)\textra\t/\tinvoke-claude-haiku-5-5\t\1\tsweep\t/' \
     "$MODELS_TSV" >"$WORK/models.tsv"
 expect_rc "a row with an unknown tier fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the unknown tier" "tier 'sweep' not in ['extra', 'listed', 'primary']"
 
 fresh_copy
 sed 's/\tinvoke-claude-haiku-5-5\t\([^\t]*\)\textra\tclaude\t/\tinvoke-claude-haiku-5-5\t\1\textra\t\t/' \
     "$MODELS_TSV" >"$WORK/models.tsv"
 expect_rc "a row with an empty family fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the empty family" "family '' must match"
 
 fresh_copy
 sed 's/\tmantle-gpt-6-sol\t\([^\t]*\)\tprimary\tgpt\t/\tmantle-gpt-6-sol\t\1\tprimary\tGPT 6\t/' \
     "$MODELS_TSV" >"$WORK/models.tsv"
 expect_rc "a family that is not a lowercase token fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the bad family" "family 'GPT 6' must match"
 
 fresh_copy
 awk -F'\t' 'BEGIN { OFS = "\t" } /^#/ || NF == 0 { print; next } { print $1, $2, $3, $4, $6 }' \
     "$MODELS_TSV" >"$WORK/models.tsv"
 expect_rc "the old five-column file without family is a parse error" 2 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the error names the wanted header" "header must be ['lane', 'nickname', 'upstream', 'tier', 'family', 'thinking'], got ['lane', 'nickname', 'upstream', 'tier', 'thinking']"
 
 fresh_copy
 sed 's/^default = "converse-claude-sonnet-5-5"$/default = "converse-claude-haiku-5-5"/' \
     "$HERE/bedrock-converse.toml" >"$WORK/cfg/bedrock-converse.toml"
 expect_rc "a default alias not pointing at the primary fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the default" "[aliases] default is 'converse-claude-haiku-5-5'"
 
 fresh_copy
 sed 's/^"claude-\*" = /"invoke-claude-*" = /' "$HERE/bedrock-invoke.toml" >"$WORK/cfg/bedrock-invoke.toml"
 expect_rc "an alias glob that prefixes a nickname fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the shadowing glob" "alias glob 'invoke-claude-*' shadows nickname"
 
 fresh_copy
 sed 's/^upstream = "openai.gpt-6.1-sol"$/upstream = "openai.gpt-6.1-solar"/' \
     "$HERE/bedrock-mantle.toml" >"$WORK/cfg/bedrock-mantle.toml"
 expect_rc "a config upstream that differs from models.tsv fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the mismatched upstream" "mantle-gpt-6-1-sol upstream 'openai.gpt-6.1-sol' != config 'openai.gpt-6.1-solar'"
 
-# --- every upstream id is cited ------------------------------------------
+# --- every Bedrock upstream id is cited ----------------------------------
 fresh_copy
 grep -v '^# doc .*model-card-openai-gpt-6-astra\.html' "$MODELS_TSV" >"$WORK/models.tsv"
 expect_rc "an upstream id whose doc citation is removed fails" 1 \
-    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cfg"
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg"
 expect_output "the failure names the uncited id" "upstream openai.gpt-6-astra is not cited"
 
 # --- each Bedrock lane names only its key's region -----------------------

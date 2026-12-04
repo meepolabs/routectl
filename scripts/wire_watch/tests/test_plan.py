@@ -50,7 +50,7 @@ def source_spec(lane: str, n: int) -> CellSpec:
     return CellSpec(
         id=f"codex.{lane}.base-url.fixture.case-{n:02d}", driver="codex.sh", expected_ingress="openai-responses",
         lane=lane, connection_mode="base-url", providers=("openai",), key_file=None, model="fixture",
-        tier=ModelTier.LANE_DEFAULT, case=f"case-{n:02d}",
+        tier=ModelTier.PRIMARY, case=f"case-{n:02d}",
     )
 
 

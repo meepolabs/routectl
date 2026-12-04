@@ -4,9 +4,9 @@
 # more specific row must come before a more general one.
 #
 # Columns (tab-separated, header row below this comment block):
-#   egress    bedrock -- the cell's lane is a Bedrock lane (listed in
-#             models.tsv: Invoke, Converse and the Mantle vocabularies);
-#             other -- any other lane
+#   egress    bedrock -- the cell's lane is a Bedrock lane (its cells.tsv
+#             rows name the `bedrock` provider: Invoke, Converse and the
+#             Mantle vocabularies); other -- any other lane
 #   status    the upstream HTTP status the error row carries, or * for any
 #   match     -              the status alone decides
 #             key-expired    the cell's short-term Bedrock key had passed

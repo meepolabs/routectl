@@ -8,7 +8,7 @@ being silently skipped.
 
 Usage:
   lane_configs.py wire-check RUNNER CONFIG...
-  lane_configs.py weld MODELS_TSV CONFIG_DIR
+  lane_configs.py weld MODELS_TSV CELLS_TSV CONFIG_DIR
   lane_configs.py regions CONFIG_DIR
 
 Each subcommand prints one `FAIL:` line per violation and exits 1 if
@@ -32,7 +32,8 @@ AWS_CLOUD_RE = re.compile(r'^\{\s*name\s*=\s*"aws"\s*,\s*region\s*=\s*"([^"\\]*)
 
 # Region scope per Bedrock lane: each lane is exercised in one region,
 # and a config naming any other region would move the capture somewhere
-# the wire watch never measured.
+# the wire watch never measured. The `# doc` citation rule applies to
+# these lanes only: their upstream ids come from AWS model cards.
 LANE_REGIONS = {
     "bedrock-invoke": "us-west-2",
     "bedrock-converse": "us-west-2",
@@ -93,6 +94,30 @@ def model_tables(tables: Tables) -> Tables:
         for name, body in tables.items()
         if name.startswith(prefix) and "." not in name[len(prefix):]
     }
+
+
+def read_cell_lanes(path: str) -> Set[str]:
+    """The lane column of every cells.tsv row. Only the header's `lane`
+    column and each row's column count are checked here."""
+    lanes: Set[str] = set()
+    header: Optional[List[str]] = None
+    with open(path, encoding="utf-8") as handle:
+        for number, raw in enumerate(handle, start=1):
+            line = raw.rstrip("\n")
+            if line.startswith("#") or not line.strip():
+                continue
+            fields = line.split("\t")
+            if header is None:
+                if "lane" not in fields:
+                    raise ParseError(f"{path}:{number}: header has no lane column: {fields}")
+                header = fields
+                continue
+            if len(fields) != len(header):
+                raise ParseError(f"{path}:{number}: expected {len(header)} columns, got {len(fields)}")
+            lanes.add(fields[header.index("lane")])
+    if header is None:
+        raise ParseError(f"{path}: no header row")
+    return lanes
 
 
 def read_models_tsv(path: str) -> Tuple[List[Row], Set[str]]:
@@ -239,7 +264,7 @@ def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row], cited: Se
             failures.append(f"models.tsv:{number}: family {row['family']!r} must match {FAMILY_RE.pattern}")
         if row["thinking"] not in THINKING:
             failures.append(f"models.tsv:{number}: thinking {row['thinking']!r} not in {sorted(THINKING)}")
-        if row["upstream"] not in cited:
+        if lane in LANE_REGIONS and row["upstream"] not in cited:
             failures.append(f"models.tsv:{number}: upstream {row['upstream']} is not cited on a '# doc' line")
 
     primaries = sorted(n for n, (_, r) in tsv_by_nick.items() if r["tier"] == "primary")
@@ -258,15 +283,18 @@ def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row], cited: Se
     return failures
 
 
-def check_weld(tsv_path: str, config_dir: str) -> List[str]:
+def check_weld(tsv_path: str, cells_path: str, config_dir: str) -> List[str]:
+    """Every cells.tsv lane has models.tsv rows welded to its lane config,
+    and models.tsv names no lane cells.tsv does not."""
     rows, cited = read_models_tsv(tsv_path)
+    lanes = read_cell_lanes(cells_path)
     failures: List[str] = []
     by_lane: Dict[str, List[Row]] = {}
     for number, row in rows:
         by_lane.setdefault(row["lane"], []).append((number, row))
-    for lane in sorted(set(by_lane) - set(LANE_REGIONS)):
-        failures.append(f"models.tsv: lane {lane!r} is not a Bedrock lane ({sorted(LANE_REGIONS)})")
-    for lane in sorted(LANE_REGIONS):
+    for lane in sorted(set(by_lane) - lanes):
+        failures.append(f"models.tsv: lane {lane!r} is not a cells.tsv lane")
+    for lane in sorted(lanes):
         config_path = os.path.join(config_dir, lane + ".toml")
         if not os.path.isfile(config_path):
             failures.append(f"{config_path}: missing")
@@ -316,8 +344,8 @@ def main(argv: List[str]) -> int:
     try:
         if command == "wire-check" and len(args) >= 2:
             failures = check_wire_check(args[0], args[1:])
-        elif command == "weld" and len(args) == 2:
-            failures = check_weld(args[0], args[1])
+        elif command == "weld" and len(args) == 3:
+            failures = check_weld(args[0], args[1], args[2])
         elif command == "regions" and len(args) == 1:
             failures = check_regions(args[0])
         else:

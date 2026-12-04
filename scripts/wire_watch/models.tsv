@@ -1,4 +1,5 @@
-# Candidate models for the Bedrock driver lanes, one row per (lane, model).
+# The models each cells.tsv lane runs, one row per (lane, model). Every
+# lane a cells.tsv row names has rows here, at least its primary.
 #
 # Columns (tab-separated, header row below this comment block):
 #   lane       the lane config: scripts/drivers/config/<lane>.toml
@@ -12,12 +13,14 @@
 #   family     the vendor's product line, a lowercase token ([a-z0-9-]+):
 #              claude (opus, sonnet and haiku alike), gpt, gpt-oss, nova,
 #              llama, gemma, mistral, qwen, deepseek, ...
-#   thinking   yes = the model's AWS doc page lists reasoning support, so
-#              the sweep includes a streaming thinking case
+#   thinking   yes = the model supports reasoning (on a Bedrock lane, its
+#              AWS doc page lists it), so the sweep includes a streaming
+#              thinking case
 #
-# Lines starting with `#` are comments. Every upstream id below appears on
-# a `# doc` line naming the AWS model card it was taken from; the regions
-# and inference options were taken from the per-model tables on
+# Lines starting with `#` are comments. Every Bedrock-lane upstream id
+# below appears on a `# doc` line naming the AWS model card it was taken
+# from; the regions and inference options were taken from the per-model
+# tables on
 # https://docs.aws.amazon.com/bedrock/latest/userguide/models-region-compatibility.html
 # and the endpoint/API support from
 # https://docs.aws.amazon.com/bedrock/latest/userguide/models-endpoint-availability.html
@@ -26,13 +29,18 @@
 # callable from us-west-2 (in-Region, `us.` geo, or `global.` profile);
 # mantle rows are bare ids served in-Region on bedrock-mantle in us-east-1.
 #
-# Lane configs and this file are welded by
-# scripts/drivers/config/lane_configs.test.sh: primary and extra nicknames
-# match the lane config's [models.*] tables in both directions, no listed
+# The non-Bedrock lanes (anthropic-api and its front-proxy twin,
+# openai-responses, openai-compat.ollama) each run the one model their
+# lane config names, as `primary`.
+#
+# Lane configs, cells.tsv and this file are welded by
+# scripts/drivers/config/lane_configs.test.sh: every cells.tsv lane has
+# rows here and no other lane does, primary and extra nicknames match the
+# lane config's [models.*] tables in both directions, no listed
 # nickname has one, exactly one primary per lane, no nickname twice and no
 # primary/extra upstream twice on a lane, every tier and family is well
-# formed, and every upstream id is cited here. It also holds the extra
-# cap and the family rule: at most six extras per lane, and a family
+# formed, and every Bedrock upstream id is cited here. It also holds the
+# extra cap and the family rule: at most six extras per lane, and a family
 # holds a second extra only once every family among the lane's rows
 # (listed included) has the primary or an extra.
 #
@@ -138,6 +146,10 @@
 # doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-3.html us.zai.glm-5.3
 #
 lane	nickname	upstream	tier	family	thinking
+anthropic-api	fixture-sonnet	claude-opus-4-8	primary	claude	yes
+anthropic-api.front-proxy	fixture-sonnet	claude-opus-4-8	primary	claude	yes
+openai-responses	fixture-codex	gpt-5.6-sol	primary	gpt	yes
+openai-compat.ollama	ollama-gemma4-31b	gemma4:31b	primary	gemma	yes
 bedrock-invoke	invoke-claude-haiku-5-5	us.anthropic.claude-haiku-5-5	extra	claude	yes
 bedrock-invoke	invoke-claude-sonnet-5-5	us.anthropic.claude-sonnet-5-5	primary	claude	yes
 bedrock-invoke	invoke-claude-opus-5-5	us.anthropic.claude-opus-5-5	extra	claude	yes

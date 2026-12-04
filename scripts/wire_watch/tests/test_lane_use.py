@@ -38,7 +38,7 @@ def spec(lane: str, n: int) -> CellSpec:
         providers=("openai",),
         key_file=None,
         model="fixture",
-        tier=ModelTier.LANE_DEFAULT,
+        tier=ModelTier.PRIMARY,
         case=f"case-{n:02d}",
     )
 

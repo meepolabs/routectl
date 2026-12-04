@@ -135,7 +135,7 @@ class CellPlan:
         return CellSpec(
             id=self.cell_id, driver=self.driver, expected_ingress=self.ingress, lane=self.lane,
             connection_mode="base-url", providers=("p",), key_file=self.key_file,
-            model=self.model, tier=ModelTier.LANE_DEFAULT, case=CASE,
+            model=self.model, tier=ModelTier.PRIMARY, case=CASE,
         )
 
 

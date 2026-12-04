@@ -21,16 +21,20 @@ cells.tsv (tab-separated, `#` comments, one header row) has one row per
   sweep             `-`, or the comma list of the lane config's provider
                     tables whose extra-tier models this row runs
 
-Expansion. A lane listed in models.tsv is a Bedrock lane: every row on it
-runs the lane's primary model on every case, and the ONE row naming a
-provider table in `sweep` runs each extra-tier model of that table on the
-sweep set -- the first baseline case, the first tool-use-multiturn case,
-and (only where models.tsv says thinking=yes) the first thinking case
-without tools. A listed-tier model is never expanded. Every other lane
-runs its [aliases] default on every case.
-Each provider table of a Bedrock lane that has extra-tier models must be
-swept by exactly one row, so the candidate list is covered once and never
-multiplied by the harness count.
+Expansion. Every lane a cells.tsv row names has its models in models.tsv,
+and a lane with no primary there is refused. Every row runs the lane's
+primary model on every case, and the ONE row naming a provider table in
+`sweep` runs each extra-tier model of that table on the sweep set -- the
+first baseline case, the first tool-use-multiturn case, and (only where
+models.tsv says thinking=yes) the first thinking case without tools. A
+listed-tier model is never expanded. Each provider table of a lane that
+has extra-tier models must be swept by exactly one row, so the candidate
+list is covered once and never multiplied by the harness count, and a
+swept table must have at least one extra-tier model.
+
+A Bedrock lane is one whose cells.tsv rows name the `bedrock` provider
+(the lane config signs with an AWS profile); models.tsv membership says
+nothing about it.
 
 Preflight, per cell, in this order: the driver file is missing or not
 executable -> NOT_RUN(driver); the key file fails `open_key_file` ->
@@ -65,6 +69,8 @@ Public API
   read_tsv(path, columns)        (line, row) pairs of a `#`-commented TSV
                                  with exactly that header, or MatrixError
   cell_lanes(cells_tsv)          the lane names cells.tsv rows name
+  bedrock_lanes(paths)           the lanes whose cells.tsv rows name the
+                                 `bedrock` provider
   expand(paths, rows)            ordered ledger.CellSpec tuple
   open_key_file(key_dir, name)   (fd, None) for a usable key -- caller reads
                                  then closes fd -- or (None, detail token);
@@ -269,11 +275,17 @@ def _provider_tables(tables: lane_configs.Tables) -> Set[str]:
 
 
 def bedrock_lanes(paths: Paths) -> Set[str]:
-    rows, _ = lane_configs.read_models_tsv(paths.models_tsv)
-    return {row["lane"] for _, row in rows}
+    """Lanes whose egress is AWS Bedrock: a cells.tsv row on them names the
+    AWS-profile provider. load_rows holds that column to the lane config's
+    credentials, so this follows the config, never models.tsv."""
+    return {
+        raw["lane"]
+        for _, raw in read_tsv(paths.cells_tsv, CELLS_COLUMNS)
+        if AWS_PROFILE_PROVIDER in _split_list(raw["providers"])
+    }
 
 
-def _row_failures(paths: Paths, raw: Dict[str, str], kinds: Tuple[str, ...], bedrock: Set[str]) -> List[str]:
+def _row_failures(paths: Paths, raw: Dict[str, str], kinds: Tuple[str, ...]) -> List[str]:
     failures: List[str] = []
     if not DRIVER_RE.fullmatch(raw["driver"]):
         failures.append(f"driver {raw['driver']!r} must match {DRIVER_RE.pattern}")
@@ -308,9 +320,7 @@ def _row_failures(paths: Paths, raw: Dict[str, str], kinds: Tuple[str, ...], bed
     if not providers or set(providers) != declared or len(set(providers)) != len(providers):
         failures.append(f"providers {raw['providers']!r} must name exactly {sorted(declared)}")
     sweep = _split_list(raw["sweep"])
-    if sweep and raw["lane"] not in bedrock:
-        failures.append(f"sweep {raw['sweep']!r} on lane {raw['lane']!r}, which has no models.tsv candidates")
-    elif sweep:
+    if sweep:
         tables = _provider_tables(lane_configs.read_config(config))
         for name in sweep:
             if name not in tables:
@@ -318,9 +328,21 @@ def _row_failures(paths: Paths, raw: Dict[str, str], kinds: Tuple[str, ...], bed
     return failures
 
 
-def _sweep_coverage(paths: Paths, rows: List[CellRow]) -> List[str]:
+def _candidate_failures(paths: Paths, rows: List[CellRow]) -> List[str]:
+    """Every row's lane has a primary in models.tsv, every swept provider
+    table has an extra, and every table with extras is swept once."""
     failures: List[str] = []
     by_lane = _candidates_by_lane(paths)
+    for lane in sorted({r.lane for r in rows}):
+        if not any(c.tier is ModelTier.PRIMARY for c in by_lane.get(lane, [])):
+            failures.append(f"lane {lane}: models.tsv has no primary row for it")
+    for row in rows:
+        have = {c.provider for c in by_lane.get(row.lane, []) if c.tier is ModelTier.EXTRA}
+        for name in row.sweep:
+            if name not in have:
+                failures.append(
+                    f"{paths.cells_tsv}:{row.line}: sweep names {name!r}, which has no extra-tier model in models.tsv"
+                )
     for lane in sorted(by_lane):
         need = sorted({c.provider for c in by_lane[lane] if c.tier is ModelTier.EXTRA})
         for provider in need:
@@ -335,13 +357,12 @@ def _sweep_coverage(paths: Paths, rows: List[CellRow]) -> List[str]:
 def load_rows(paths: Paths) -> Tuple[CellRow, ...]:
     """Validated cells.tsv rows. Raises MatrixError naming every bad row."""
     kinds = read_ingress_kinds(paths.ingress_kinds_sh)
-    bedrock = bedrock_lanes(paths)
     failures: List[str] = []
     rows: List[CellRow] = []
     seen: Dict[Tuple[str, str, str], int] = {}
     for number, raw in read_tsv(paths.cells_tsv, CELLS_COLUMNS):
         where = f"{paths.cells_tsv}:{number}"
-        problems = _row_failures(paths, raw, kinds, bedrock)
+        problems = _row_failures(paths, raw, kinds)
         key = (raw["driver"], raw["lane"], raw["connection_mode"])
         if key in seen:
             problems.append(f"duplicates line {seen[key]} (same driver, lane, connection_mode)")
@@ -363,7 +384,7 @@ def load_rows(paths: Paths) -> Tuple[CellRow, ...]:
     if not rows and not failures:
         failures.append(f"{paths.cells_tsv}: no rows")
     if not failures:
-        failures.extend(_sweep_coverage(paths, rows))
+        failures.extend(_candidate_failures(paths, rows))
     if failures:
         raise MatrixError(failures)
     return tuple(rows)
@@ -429,18 +450,10 @@ def sweep_cases(cases: Sequence[Case], thinking: bool) -> Tuple[str, ...]:
     return tuple(picked)
 
 
-def _lane_default(paths: Paths, lane: str) -> str:
-    tables = lane_configs.read_config(os.path.join(paths.config_dir, lane + ".toml"))
-    default = lane_configs.string_value(tables.get("aliases", {}).get("default", ""))
-    if not default or not TOKEN_RE.fullmatch(default):
-        raise MatrixError([f"lane {lane}: [aliases] default is missing or not a plain nickname"])
-    return default
-
-
-def _models_for(paths: Paths, row: CellRow, candidates: Optional[List[Candidate]]) -> List[Tuple[str, ModelTier, Optional[bool]]]:
+def _models_for(row: CellRow, candidates: Sequence[Candidate]) -> List[Tuple[str, ModelTier, Optional[bool]]]:
     """(nickname, tier, thinking) for one row; thinking None = every case."""
-    if candidates is None:
-        return [(_lane_default(paths, row.lane), ModelTier.LANE_DEFAULT, None)]
+    if not any(c.tier is ModelTier.PRIMARY for c in candidates):
+        raise MatrixError([f"lane {row.lane}: models.tsv has no primary row for it"])
     picked: List[Tuple[str, ModelTier, Optional[bool]]] = [
         (c.nickname, c.tier, None) for c in candidates if c.tier is ModelTier.PRIMARY
     ]
@@ -462,7 +475,7 @@ def expand(paths: Paths, rows: Sequence[CellRow]) -> Tuple[CellSpec, ...]:
     by_lane = _candidates_by_lane(paths)
     specs: List[CellSpec] = []
     for row in rows:
-        for model, tier, thinking in _models_for(paths, row, by_lane.get(row.lane)):
+        for model, tier, thinking in _models_for(row, by_lane.get(row.lane, [])):
             if not TOKEN_RE.fullmatch(model):
                 raise MatrixError([f"model nickname {model!r} is not a safe token"])
             chosen = every_case if thinking is None else sweep_cases(cases, thinking)

@@ -130,12 +130,14 @@ The runner boots every lane's daemon with
 `ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN=1` in its environment, so a driven run
 checks every attempt rather than a production sample; no lane config sets
 anything for it (routectl refuses a `[wire_check]` table).
-On the Bedrock lanes (`bedrock-invoke`, `bedrock-converse`,
-`bedrock-mantle`) the model is a matrix dimension: each candidate is a
-`[models.<nick>]` entry, listed with its tier and source doc in
-[../wire_watch/models.tsv](../wire_watch/models.tsv).
+Every lane the wire watch runs lists its models, each a
+`[models.<nick>]` entry, with tier and family in
+[../wire_watch/models.tsv](../wire_watch/models.tsv). On the Bedrock lanes
+(`bedrock-invoke`, `bedrock-converse`, `bedrock-mantle`) the model is a
+matrix dimension, a primary plus extras, each cited to its AWS doc; every
+other lane runs one primary.
 [config/lane_configs.test.sh](config/lane_configs.test.sh) welds those
-together and pins each Bedrock lane to its region. The Bedrock lanes sign
+together for every lane and pins each Bedrock lane to its region. The Bedrock lanes sign
 with the AWS profile `routectl-cell`, which the capture-cell wrapper
 generates from the operator's own profile (see
 `scripts/container/run_capture.sh`, THE AWS PROFILE).

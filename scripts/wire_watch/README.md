@@ -8,7 +8,7 @@ it needs a routectl binary, a network, or a credential to test.
 | File | Role |
 |---|---|
 | `cells.tsv` | The committed denominator: one row per (driver, lane, connection mode) the run owes a result for |
-| `models.tsv` | Bedrock candidate models per lane: `lane, nickname, upstream, tier, family, thinking`, tier `primary`, `extra` (at most six per lane) or `listed` (not run), family the vendor's product line (welded to the lane configs by `scripts/drivers/config/lane_configs.test.sh`) |
+| `models.tsv` | The models each `cells.tsv` lane runs: `lane, nickname, upstream, tier, family, thinking`, tier `primary`, `extra` (at most six per lane) or `listed` (not run), family the vendor's product line (welded to the lane configs by `scripts/drivers/config/lane_configs.test.sh`) |
 | `matrix.py` | Validates `cells.tsv`, expands it into cells, preflights them |
 | `paid_lanes.tsv`, `paid_lanes.py` | Which lanes bill per token and at what price; the loader and the dollar function (see Paid lanes) |
 | `ledger.py` | Cell vocabulary, state machine, atomic `run.json` |
@@ -37,14 +37,17 @@ in `scripts/drivers/lib/ingress_kinds.sh`, the lane config does not exist,
 the connection mode disagrees with the config's `[mitm]` block, or the
 providers column disagrees with the config's credential refs.
 
-A lane listed in `models.tsv` is a Bedrock lane. Every row on it runs the
-lane's primary model on every case. Each `extra`-tier model runs the
-sweep set -- plain turn, one tool case, and a thinking case where the
-model supports it -- on ONE row per lane provider table (the cells.tsv
-`sweep` column), so each candidate is covered once instead of once per
-harness; its cells carry tier `extra` in `run.json` (a schema 1 run.json
-spelled it `sweep`, which still loads there). A `listed` model is never
-expanded. Every other lane runs its `[aliases] default` on every case.
+Every lane a `cells.tsv` row names has its models in `models.tsv`; a lane
+with no primary row there is refused, naming it. Every row runs the lane's
+primary model on every case. Each `extra`-tier model runs the sweep set --
+plain turn, one tool case, and a thinking case where the model supports
+it -- on ONE row per lane provider table (the cells.tsv `sweep` column),
+so each candidate is covered once instead of once per harness. Cells carry
+tier `primary` or `extra` in `run.json`; a schema 1 run.json spelled
+`extra` as `sweep` and had a `lane-default` tier (the lane's `[aliases]
+default`, read as `primary`), and both still load there only. A `listed`
+model is never expanded. Today only the Bedrock lanes have extras; every
+other lane runs its one primary, the model its `[aliases] default` names.
 
 ```
 python3 scripts/wire_watch/matrix.py validate
@@ -404,8 +407,9 @@ the runner's exit code:
 
 `refusal_rules.tsv` is read top to bottom; the first row that matches one of
 the cell's upstream error rows wins, and each row cites where its status or
-message is documented or recorded. On a Bedrock lane (any lane in
-`models.tsv`) a 401 is `FAILED(credential)`. A 403 reaches the evidence as
+message is documented or recorded. On a Bedrock lane (a lane whose
+`cells.tsv` rows name the `bedrock` provider, i.e. whose config signs with
+an AWS profile) a 401 is `FAILED(credential)`. A 403 reaches the evidence as
 routectl's own `bedrock access denied (<AwsType>)[: <reason>]...` string: a
 `credential-expired` or `credential-invalid` reason is `FAILED(credential)`,
 an `AccessDeniedException` without one (an IAM or model-access deny) is

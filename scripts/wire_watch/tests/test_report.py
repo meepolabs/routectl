@@ -560,6 +560,34 @@ class RefusalRuleTests(RunCase):
 
         self.assertEqual(self.one(plan).outcome, Outcome.PASS)
 
+    def planted_models_context(self) -> classify.Context:
+        """report.context over a copy of the inputs whose models.tsv gains
+        a row on the non-Bedrock openai-compat.ollama lane."""
+        planted = matrix.Paths.from_root(os.path.join(self._tmp.name, "planted"))
+        os.makedirs(os.path.dirname(planted.cells_tsv))
+        shutil.copy(rc.PATHS.cells_tsv, planted.cells_tsv)
+        shutil.copy(rc.PATHS.models_tsv, planted.models_tsv)
+        with open(planted.models_tsv, "a", encoding="utf-8") as handle:
+            handle.write("openai-compat.ollama\tollama-planted\tplanted:1b\tlisted\tplanted\tno\n")
+        return report.context(planted, None)
+
+    def test_a_models_row_on_a_non_bedrock_lane_keeps_its_egress_other(self) -> None:
+        ctx = self.planted_models_context()
+        error = rc.error_line("openai-compat", 400, INVALID_MODEL_400)
+        cases = [
+            ("ollama", plant("clean-control", errors=(error,)), Outcome.PASS),
+            ("converse control", converse(errors=(error,)), Outcome.NOT_RUN),
+        ]
+        for name, plan, want in cases:
+            with self.subTest(name):
+                self.fresh()
+                rc.build_run(self.run_dir, [plan])
+
+                result = report.build(self.run_dir, rc.PATHS, ctx, GENERATED).results[0]
+
+                self.assertEqual(result.outcome, want)
+        self.assertNotIn("openai-compat.ollama", ctx.bedrock_lanes)
+
 
 def short_term_key(signed: datetime, seconds: int) -> str:
     query = "&".join([

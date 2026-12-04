@@ -33,8 +33,10 @@ Schema
   reads schema 1 (SCHEMA_V1), which has neither and whose tokens have no
   `requests`: it loads with identity None, empty budgets and every
   tokens.requests None, and such a ledger cannot be written back. Schema 1
-  also spelled the `extra` cell tier `sweep`: it loads as EXTRA there, and
-  schema 2 refuses it.
+  also spelled the `extra` cell tier `sweep` and had a `lane-default` tier
+  (a lane's `[aliases] default` run on every case, which is the lane's
+  primary): they load as EXTRA and PRIMARY there, and schema 2 refuses
+  both.
 
 run.json is written by `write_atomic` (a fresh mkstemp temp file in the
 same directory, fsync, rename, directory fsync; the temp is removed on any
@@ -191,12 +193,12 @@ class RunStop(str, enum.Enum):
 class ModelTier(str, enum.Enum):
     PRIMARY = "primary"
     EXTRA = "extra"
-    LANE_DEFAULT = "lane-default"
 
 
-# Schema 1 spelled the extra tier "sweep"; it is read as EXTRA there and
-# refused in schema 2.
-_V1_TIER_NAMES: Mapping[str, ModelTier] = MappingProxyType({"sweep": ModelTier.EXTRA})
+# Schema 1 tier names schema 2 refuses, and the tier each is read as there.
+_V1_TIER_NAMES: Mapping[str, ModelTier] = MappingProxyType(
+    {"sweep": ModelTier.EXTRA, "lane-default": ModelTier.PRIMARY}
+)
 
 
 TERMINAL: FrozenSet[CellState] = frozenset(

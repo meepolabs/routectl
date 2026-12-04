@@ -114,6 +114,8 @@ class CommittedRowsTests(MatrixTestCase):
 
 
 RUN_CAPTURE = os.path.join(REPO, "scripts", "container", "run_capture.sh")
+BEDROCK_LANES = {"bedrock-invoke", "bedrock-converse", "bedrock-mantle"}
+NON_BEDROCK_LANES = {"anthropic-api", "anthropic-api.front-proxy", "openai-responses", "openai-compat.ollama"}
 
 
 class AwsProfileLaneTests(MatrixTestCase):
@@ -128,7 +130,7 @@ class AwsProfileLaneTests(MatrixTestCase):
     def test_every_bedrock_lane_references_the_wrapper_profile_only(self) -> None:
         want = self.wrapper_profile()
         lanes = matrix.bedrock_lanes(self.paths)
-        self.assertEqual(lanes, {"bedrock-invoke", "bedrock-converse", "bedrock-mantle"})
+        self.assertEqual(lanes, BEDROCK_LANES)
         for lane in sorted(lanes):
             with self.subTest(lane=lane):
                 with open(os.path.join(self.paths.config_dir, lane + ".toml"), encoding="utf-8") as handle:
@@ -145,6 +147,23 @@ class AwsProfileLaneTests(MatrixTestCase):
         self.assertEqual(matrix._config_providers('credential = "aws://profile/x"\n'), {"bedrock"})
         self.assertEqual(matrix._config_providers('credential = "aws://chain"\n'), set())
         self.assertEqual(matrix._config_providers('credential = "aws://profile/a/b"\n'), set())
+
+    def test_bedrock_lanes_are_the_aws_profile_lanes_while_every_lane_has_models(self) -> None:
+        model_lanes = {m["lane"] for m in data_rows(self.paths.models_tsv)}
+
+        lanes = matrix.bedrock_lanes(self.paths)
+
+        self.assertEqual(model_lanes, BEDROCK_LANES | NON_BEDROCK_LANES)
+        self.assertEqual(lanes, BEDROCK_LANES)
+
+    def test_a_models_row_does_not_make_a_lane_bedrock(self) -> None:
+        with open(self.paths.models_tsv, "a", encoding="utf-8") as handle:
+            handle.write("openai-compat.ollama\tollama-planted\tplanted:1b\tlisted\tplanted\tno\n")
+
+        lanes = matrix.bedrock_lanes(self.paths)
+
+        self.assertNotIn("openai-compat.ollama", lanes)
+        self.assertEqual(lanes, BEDROCK_LANES)
 
     def test_every_bedrock_row_uses_no_key_file(self) -> None:
         rows = [r for r in matrix.load_rows(self.paths) if "bedrock" in r.providers]
@@ -193,9 +212,13 @@ class RefusalTests(MatrixTestCase):
         self.edit_cells(1, lane="openai-compat.ollama", providers="ollama", key_file="../ollama-api-key", sweep="-")
         self.assertRefusedNamingRow("plain file name")
 
-    def test_sweep_on_a_lane_without_candidates(self) -> None:
+    def test_sweep_of_a_table_without_extras(self) -> None:
         self.edit_cells(1, lane="anthropic-api", providers="anthropic", key_file="-", sweep="anthropic")
-        self.assertRefusedNamingRow("no models.tsv candidates")
+        self.assertRefusedNamingRow("sweep names 'anthropic', which has no extra-tier model in models.tsv")
+
+    def test_a_cells_lane_without_models_rows(self) -> None:
+        self.edit_cells(1, lane="openai-compat", providers="openai", key_file="openai-api-key", sweep="-")
+        self.assertIn("lane openai-compat: models.tsv has no primary row for it", self.refusals())
 
     def test_a_second_sweeper_for_one_provider_table(self) -> None:
         rows = data_rows(self.paths.cells_tsv)
@@ -283,30 +306,45 @@ class ModelsTierTests(MatrixTestCase):
         self.assertEqual(counts, [21, 85, 55])
 
 
+def case_ids(paths: matrix.Paths) -> list:
+    return sorted(n[: -len(".json")] for n in os.listdir(paths.cases_dir) if n.endswith(".json"))
+
+
+def is_bedrock_row(row: dict) -> bool:
+    return "bedrock" in row["providers"].split(",")
+
+
 def expected_counts(paths: matrix.Paths) -> dict:
-    """The count formula, computed from the raw files without matrix.py."""
-    cases = sorted(n[: -len(".json")] for n in os.listdir(paths.cases_dir) if n.endswith(".json"))
+    """The count formula, computed from the raw files without matrix.py:
+    every cells.tsv row runs its lane's primary on every case, and its
+    swept provider tables' extras on two cases, three with thinking."""
+    cases = case_ids(paths)
     models = data_rows(paths.models_tsv)
     providers = {}
     for lane in {m["lane"] for m in models}:
         with open(os.path.join(paths.config_dir, lane + ".toml"), encoding="utf-8") as handle:
             text = handle.read()
-        for nick, provider in re.findall(r'^\[models\.([^\]]+)\]\nprovider = "([^"]+)"', text, re.MULTILINE):
+        for nick, provider in re.findall(r'^\[models\.([^\]]+)\]\nprovider += "([^"]+)"', text, re.MULTILINE):
             providers[(lane, nick)] = provider
-    bedrock, other = 0, 0
+    counts = {"bedrock": 0, "other": 0}
     for row in data_rows(paths.cells_tsv):
         lane_models = [m for m in models if m["lane"] == row["lane"] and m["tier"] != "listed"]
-        if not lane_models:
-            other += len(cases)
-            continue
-        bedrock += len(cases) * sum(1 for m in lane_models if m["tier"] == "primary")
         swept = set() if row["sweep"] == "-" else set(row["sweep"].split(","))
-        bedrock += sum(
+        n = len(cases) * sum(1 for m in lane_models if m["tier"] == "primary")
+        n += sum(
             2 + (1 if m["thinking"] == "yes" else 0)
             for m in lane_models
             if m["tier"] == "extra" and providers[(row["lane"], m["nickname"])] in swept
         )
-    return {"bedrock": bedrock, "other": other}
+        counts["bedrock" if is_bedrock_row(row) else "other"] += n
+    return counts
+
+
+def aliases_default(paths: matrix.Paths, lane: str) -> str:
+    with open(os.path.join(paths.config_dir, lane + ".toml"), encoding="utf-8") as handle:
+        found = re.findall(r'^default += "([^"]+)"$', handle.read(), re.MULTILINE)
+    assert len(found) == 1, (lane, found)
+    return found[0]
 
 
 class ExpansionTests(MatrixTestCase):
@@ -315,15 +353,36 @@ class ExpansionTests(MatrixTestCase):
 
     def test_count_matches_the_formula(self) -> None:
         specs = self.expand()
-        bedrock_lanes = matrix.bedrock_lanes(self.paths)
         want = expected_counts(self.paths)
 
-        got_bedrock = sum(1 for s in specs if s.lane in bedrock_lanes)
-        got_other = sum(1 for s in specs if s.lane not in bedrock_lanes)
+        got_bedrock = sum(1 for s in specs if s.lane in BEDROCK_LANES)
+        got_other = sum(1 for s in specs if s.lane not in BEDROCK_LANES)
 
         self.assertEqual((got_bedrock, got_other), (want["bedrock"], want["other"]))
         self.assertGreater(want["bedrock"], 0)
         self.assertGreater(want["other"], 0)
+
+    def test_non_bedrock_rows_run_their_lane_default_on_every_case(self) -> None:
+        rows = [r for r in data_rows(self.paths.cells_tsv) if not is_bedrock_row(r)]
+        cases = case_ids(self.paths)
+
+        specs = [s for s in self.expand() if s.lane not in BEDROCK_LANES]
+
+        self.assertEqual({r["lane"] for r in rows}, NON_BEDROCK_LANES)
+        self.assertEqual(len(specs), len(rows) * len(cases))
+        self.assertEqual(expected_counts(self.paths)["other"], len(rows) * len(cases))
+        self.assertEqual(
+            sorted((s.driver, s.lane, s.connection_mode, s.model, s.case) for s in specs),
+            sorted(
+                (r["driver"], r["lane"], r["connection_mode"], aliases_default(self.paths, r["lane"]), case)
+                for r in rows for case in cases
+            ),
+        )
+
+    def test_every_expanded_cell_is_primary_or_extra(self) -> None:
+        tiers = {s.tier for s in self.expand()}
+
+        self.assertEqual(tiers, {ModelTier.PRIMARY, ModelTier.EXTRA})
 
     def test_each_extra_candidate_runs_on_one_harness_row_only(self) -> None:
         models = data_rows(self.paths.models_tsv)
@@ -347,12 +406,9 @@ class ExpansionTests(MatrixTestCase):
         self.assertEqual(matrix.sweep_cases(cases, True), ("plain-turn-01", "tools-multiturn-01", "thinking-01"))
         self.assertEqual(matrix.sweep_cases(cases, False), ("plain-turn-01", "tools-multiturn-01"))
 
-    def test_every_bedrock_row_runs_the_primary_on_every_case(self) -> None:
+    def test_every_row_runs_the_primary_on_every_case(self) -> None:
         cases = {c.case_id for c in matrix.load_cases(self.paths.cases_dir)}
-        bedrock_lanes = matrix.bedrock_lanes(self.paths)
         for row in matrix.load_rows(self.paths):
-            if row.lane not in bedrock_lanes:
-                continue
             with self.subTest(row.driver + " " + row.lane):
                 got = {s.case for s in self.expand() if s.driver == row.driver and s.lane == row.lane and s.tier is ModelTier.PRIMARY}
                 self.assertEqual(got, cases)
