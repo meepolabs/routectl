@@ -24,6 +24,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `launch_key.py` | Reads one cell's key at launch from the descriptor `matrix.open_key_file` checked |
 | `scratch_size.py` | Measures a cell's scratch tree without trusting it: walked by descriptor, never through a link, each inode once, by allocated blocks |
 | `report.py` | Turns a run into a dated `report.md` + `findings.jsonl` (see Report) |
+| `sources_summary.py` | Per lane: model list state, as_of, source, window, primary, extras, listed count, and "models refreshed: N of M lanes"; the one definition the report's sources table and the plan both render |
 | `classify.py`, `legs.py`, `refusal.py`, `refusal_rules.tsv`, `mdtext.py` | The report's per-cell outcome, leg coverage, upstream refusal rules, and Markdown escaper |
 | `wire_watch.test.sh` | Self-test (`python3 -m unittest` over `tests/`), run in CI |
 
@@ -408,11 +409,24 @@ when the report says INCOMPLETE, 2 on a usage error and 3 when nothing could
 be published. A non-null `run_stop` in `run.json` makes the run INCOMPLETE
 and is named in the header. `cells/<cell-id>.runner.log` is never opened.
 
-Only a schema 2 `run.json` with an `identity` is rendered. A schema 1 file,
-or one whose `identity` is null (as `matrix.py expand` writes), publishes
-INCOMPLETE with the reason. The header shows the run's commit, binary
-sha256 and seat label (`default` when the label is null), each through
-`mdtext.esc`.
+Only a schema 2 `run.json` with an `identity` and an `image` is rendered.
+A schema 1 file, or one whose `identity` or `inputs.image` is null (as
+`matrix.py expand` writes), publishes INCOMPLETE with the reason. The
+header shows the run's commit, binary sha256 and seat label (`default`
+when the label is null), the image, the five harness pins with their
+as_of, and one line per client, "routectl presents Claude Code X /
+harness Y" and the same for Codex, marked `(same)`, `(differs)` or, when
+the compiled value is `unknown`, `(not compared)`. The gap is shown only:
+it never changes an outcome or the status.
+
+A "Model sources" table follows: one row per `inputs.model_sources` lane
+with its state, as_of, source, window, primary, extras and listed count;
+a lane whose state is not `refreshed` reads `NOT REFRESHED`, and the line
+"models refreshed: N of M lanes" sits above it. Rows and count come from
+`sources_summary.summarize`. Every header and table value is the string
+`run.json` recorded, rendered through `mdtext.esc` and included in the
+scrub check; nothing is re-read from disk except the `cells.tsv` and
+`models.tsv` digests.
 
 Each cell gets exactly one outcome, decided from its evidence and never from
 the runner's exit code:
@@ -449,7 +463,8 @@ or other writable) exits 2 with the reason logged. Off
 Bedrock, a 401 is `FAILED(credential)` and a 403 is `FAILED(permission)`.
 
 The header is `COMPLETE` only when `run.json`, `cells.tsv` and `paid_lanes.tsv` load, `run.json`
-was expanded from the `cells.tsv` on disk, and no cell is `INCOMPLETE`,
+was expanded from the `cells.tsv` and `models.tsv` on disk (a digest that
+differs is named in the header), and no cell is `INCOMPLETE`,
 `TIMEOUT`, `CAP_REACHED`, `INTERRUPTED` or unfinished; otherwise it lists
 every reason. The coverage table has one row per (harness, ingress) in
 `cells.tsv`; a pairing is covered only by a `PASS` or `FINDING` cell on at

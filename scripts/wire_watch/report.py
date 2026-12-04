@@ -8,8 +8,12 @@ landed fixture legs) -- gives every cell exactly one final outcome
 <report-dir>/report-<UTC stamp>/ holding:
 
   report.md       header COMPLETE or INCOMPLETE with every reason, and
-                  the commit, binary sha256 and seat label the run
-                  recorded; the harness x ingress coverage table from
+                  the commit, binary sha256, seat label, image, harness
+                  pins (with their as_of) and the compiled-vs-harness
+                  client lines the run recorded; the per-lane model
+                  sources table and "models refreshed: N of M lanes"
+                  (sources_summary, over run.json inputs); the
+                  harness x ingress coverage table from
                   cells.tsv; the findings table; the use per lane
                   (lane_use; paid lanes from the root's paid_lanes.tsv
                   add budget, billed use, overshoot and dollars); one row
@@ -32,10 +36,14 @@ document has one canonical shape. findings.jsonl values are the raw
 strings, JSON-escaped; a reader that renders them as Markdown must pass
 them through mdtext.esc itself.
 
-Only a schema 2 run.json with an identity is rendered: a schema 1 file,
-or one whose identity is null, is refused like an unreadable one. The run
-is COMPLETE only when run.json, cells.tsv and paid_lanes.tsv load,
-run.json was expanded from the cells.tsv on disk, run.json records no
+Only a schema 2 run.json with an identity and an image is rendered: a
+schema 1 file, or one whose identity or image is null, is refused like an
+unreadable one. Everything the header and sources table show comes from
+run.json `inputs`; only the cells.tsv and models.tsv digests are checked
+against disk. The compiled-vs-harness gap is shown, never part of the
+status. The run is COMPLETE only when run.json, cells.tsv and
+paid_lanes.tsv load, run.json was expanded from the cells.tsv and
+models.tsv on disk, run.json records no
 run_stop (shown as the reason), and no cell is INCOMPLETE, TIMEOUT,
 CAP_REACHED, INTERRUPTED or non-terminal. FAILED and NOT_RUN cells
 (NOT_RUN(token-budget) included) do not make a run incomplete; they leave
@@ -77,15 +85,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import classify  # noqa: E402
+import compiled_clients  # noqa: E402
 import lane_use  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
 import mdtext  # noqa: E402
 import paid_lanes  # noqa: E402
 import refusal  # noqa: E402
+import sources_summary  # noqa: E402
 from classify import CellResult, Context  # noqa: E402
 from lane_use import LaneUse  # noqa: E402
-from ledger import Outcome, RunIdentity, RunLedger  # noqa: E402
+from ledger import CompiledClients, HarnessPins, Outcome, RunIdentity, RunInputs, RunLedger  # noqa: E402
 from paid_lanes import PaidLane  # noqa: E402
 from mdtext import Md, cat, esc, join, lit, num  # noqa: E402
 
@@ -148,6 +158,8 @@ def _unrenderable(led: RunLedger) -> Optional[Md]:
                    lit(" records no identity (commit, binary sha256)"))
     if led.identity is None:
         return lit("`run.json` refused: identity is null, so nothing records which binary ran")
+    if led.inputs.image is None:
+        return lit("`run.json` refused: image is null, so nothing records which capture image ran")
     return None
 
 
@@ -178,6 +190,16 @@ def _load_paid(paths: matrix.Paths, problems: List[Md]) -> Optional[Mapping[str,
     return None
 
 
+def _digest_drift(path: str, recorded: str, name: str) -> Optional[Md]:
+    try:
+        current: Optional[str] = matrix.file_sha256(path)
+    except OSError:
+        current = None
+    if current == recorded:
+        return None
+    return cat(lit("`run.json` was expanded from a different `"), lit(name), lit("` than the one on disk"))
+
+
 def load_run(run_dir: str, paths: matrix.Paths) -> Run:
     problems: List[Md] = []
     rows: Tuple[matrix.CellRow, ...] = ()
@@ -188,13 +210,14 @@ def load_run(run_dir: str, paths: matrix.Paths) -> Run:
         problems.append(cat(lit("`cells.tsv` refused: "), num(len(exc.failures)), lit(" bad row(s)")))
     except (OSError, matrix.lane_configs.ParseError) as exc:
         problems.append(cat(lit("`cells.tsv` unreadable: "), esc(exc.__class__.__name__)))
-    if led is not None and rows:
-        try:
-            current: Optional[str] = matrix.file_sha256(paths.cells_tsv)
-        except OSError:
-            current = None
-        if current != led.inputs.cells_sha256:
-            problems.append(lit("`run.json` was expanded from a different `cells.tsv` than the one on disk"))
+    if led is not None:
+        checks = [(paths.models_tsv, led.inputs.models_sha256, "models.tsv")]
+        if rows:
+            checks.insert(0, (paths.cells_tsv, led.inputs.cells_sha256, "cells.tsv"))
+        for path, recorded, name in checks:
+            drift = _digest_drift(path, recorded, name)
+            if drift is not None:
+                problems.append(drift)
     paid = _load_paid(paths, problems)
     return Run(led=led, rows=rows, problems=tuple(problems), paid=paid)
 
@@ -295,9 +318,39 @@ def _identity(identity: Optional[RunIdentity]) -> List[Md]:
     ]
 
 
-def _header(complete: bool, why: Sequence[Md], generated: str, identity: Optional[RunIdentity]) -> List[Md]:
+HARNESS_LABELS = (("claude", "claude"), ("codex", "codex"), ("pi", "pi"), ("hermes", "hermes"),
+                  ("hermes_commit", "hermes commit"))
+PRESENTED_CLIENTS = (("claude", "Claude Code"), ("codex", "Codex"))
+
+
+def _presents(compiled: CompiledClients, harness: HarnessPins, client: str, label: str) -> Md:
+    shown, tested = getattr(compiled, client), getattr(harness, client)
+    if shown == compiled_clients.UNKNOWN:
+        gap = lit(" (not compared)")
+    else:
+        gap = lit(" (same)") if shown == tested else lit(" (differs)")
+    return cat(lit("routectl presents "), lit(label), lit(" "), esc(shown), lit(" / harness "), esc(tested), gap)
+
+
+def _recorded_inputs(inputs: Optional[RunInputs]) -> List[Md]:
+    """The image, harness pins and compiled-vs-harness lines run.json
+    recorded. Informational only: nothing here enters the status."""
+    if inputs is None or inputs.image is None or inputs.harness is None or inputs.compiled_clients is None:
+        return []
+    harness = inputs.harness
+    pins = join([cat(lit(label + " "), esc(getattr(harness, key))) for key, label in HARNESS_LABELS])
+    lines = [
+        cat(lit("Image: "), esc(inputs.image)),
+        cat(lit("Harness pins (as of "), esc(harness.as_of), lit("): "), pins),
+    ]
+    lines += [_presents(inputs.compiled_clients, harness, client, label) for client, label in PRESENTED_CLIENTS]
+    return lines + [lit("")]
+
+
+def _header(complete: bool, why: Sequence[Md], generated: str, led: Optional[RunLedger]) -> List[Md]:
     lines = [lit("# Wire watch report"), lit(""), cat(lit("Generated: "), lit(generated)), lit("")]
-    lines += _identity(identity)
+    if led is not None:
+        lines += _identity(led.identity) + _recorded_inputs(led.inputs)
     lines.append(lit("Status: COMPLETE") if complete else lit("Status: INCOMPLETE"))
     lines.append(lit(""))
     lines += [cat(lit("- "), reason) for reason in why]
@@ -308,6 +361,29 @@ def _summary(results: Sequence[CellResult]) -> List[Md]:
     tally = Counter(r.outcome.value for r in results)
     parts = [cat(lit(o.value), lit(" "), num(tally.get(o.value, 0))) for o in Outcome]
     return [cat(lit("Cells: "), num(len(results)), lit(" ("), join(parts), lit(")")), lit("")]
+
+
+SOURCES_HEADINGS = ("Lane", "State", "As of", "Source", "Window", "Primary", "Extras", "Listed")
+
+
+def _sources_row(lane: sources_summary.LaneSources) -> Md:
+    state = esc(lane.state)
+    if not lane.refreshed:
+        state = cat(state, lit(" "), lit(sources_summary.NOT_REFRESHED))
+    primary = join([esc(n) for n in lane.primaries]) if lane.primaries else lit("-")
+    extras = join([esc(n) for n in lane.extras]) if lane.extras else lit("-")
+    return _row([esc(lane.lane), state, esc(lane.as_of), esc(lane.source), esc(lane.window),
+                 primary, extras, num(lane.listed)])
+
+
+def sources_table(inputs: Optional[RunInputs]) -> List[Md]:
+    if inputs is None or inputs.models is None or inputs.model_sources is None:
+        return []
+    summary = sources_summary.summarize(inputs.models, inputs.model_sources)
+    lines = [lit("## Model sources"), lit(""), lit(sources_summary.refreshed_line(summary)), lit("")]
+    lines += [_row([lit(h) for h in SOURCES_HEADINGS]), _rule(len(SOURCES_HEADINGS))]
+    lines += [_sources_row(lane) for lane in summary.lanes]
+    return lines + [lit("")]
 
 
 def _coverage_table(pairings: Sequence[Pairing]) -> List[Md]:
@@ -430,7 +506,8 @@ def _cells_table(results: Sequence[CellResult]) -> List[Md]:
 def render(complete: bool, why: Sequence[Md], generated: str, run: Run, pairings: Sequence[Pairing],
            rows: Sequence[FindingRow], results: Sequence[CellResult]) -> str:
     led = run.led
-    lines = _header(complete, why, generated, None if led is None else led.identity) + _summary(results)
+    lines = _header(complete, why, generated, led) + _summary(results)
+    lines += sources_table(None if led is None else led.inputs)
     lines += _coverage_table(pairings) + _findings_table(rows)
     if led is not None:
         lines += use_table(lane_use.use_by_lane(led), led.token_budgets, run.paid)
@@ -449,6 +526,21 @@ def container_texts(results: Sequence[CellResult]) -> List[str]:
         texts += [f.path or "" for f in r.findings] + [f.lane for f in r.findings]
         if r.refused_by is not None:
             texts += [r.refused_by.provider_kind, r.refused_by.excerpt]
+    return [t for t in texts if t]
+
+
+def recorded_texts(led: Optional[RunLedger]) -> List[str]:
+    """The run.json input strings the report shows, unescaped, for the
+    same scrub check container_texts feeds."""
+    if led is None:
+        return []
+    inputs = led.inputs
+    texts = [inputs.image or ""]
+    for record in (inputs.harness, inputs.compiled_clients):
+        if record is not None:
+            texts += [str(v) for v in vars(record).values()]
+    for row in (inputs.model_sources or ()) + (inputs.models or ()):
+        texts += [str(v) for v in vars(row).values()]
     return [t for t in texts if t]
 
 
@@ -551,7 +643,8 @@ def build(run_dir: str, paths: matrix.Paths, ctx: Context, generated: str) -> Bu
     rows = finding_rows(results)
     text = render(not why, why, generated, run, coverage(run.rows, results), rows, results)
     files = {REPORT_MD: text, FINDINGS_JSONL: jsonl_text(rows)}
-    return Built(not why, files, tuple(container_texts(results)), tuple(results))
+    raw = container_texts(results) + recorded_texts(run.led)
+    return Built(not why, files, tuple(raw), tuple(results))
 
 
 def _parse(argv: Sequence[str]) -> Dict[str, str]:
