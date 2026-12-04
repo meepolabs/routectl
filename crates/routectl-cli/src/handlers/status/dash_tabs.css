@@ -767,6 +767,19 @@ td > .hchips { max-width: 24rem; }
   min-width: 0;
 }
 .acct-driver--stopped { border-color: var(--warn); }
+/* A job card's keys are its own short fixed set: the key column is as wide
+   as the longest of them, so none breaks, and the card's values still share
+   one left edge. */
+.acct-driver .deflist {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: var(--sp-3);
+  row-gap: var(--sp-1);
+}
+.acct-driver .deflist .def {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
 .acct-driver-head {
   display: flex;
   align-items: baseline;

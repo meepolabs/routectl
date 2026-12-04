@@ -490,11 +490,15 @@ td.num .unit, th.num .unit {
 }
 
 /* ---- KPI tile grid (facets of one reading: hairline grid, no card each) ----
-   At most four columns; fewer once a quarter of the row is narrower than a
-   tile's minimum, which is how a larger text size reflows it. */
+   Four columns, then two, then one, as a quarter and then a half of the row
+   grows narrower than a tile's minimum (which is how a larger text size
+   reflows it): the eight tiles always fill whole rows. The track minimum is
+   rounded up to a whole number of quarters, and three quarters leaves room
+   for one column only. A cell with no tile would show the grid's hairline
+   colour across its whole area and read as a tile that never loaded. */
 .kpigrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(var(--col-kpi), calc((100% - 3px) / 4))), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, round(up, max(var(--col-kpi), calc((100% - 3px) / 4)), calc((100% - 3px) / 4))), 1fr));
   gap: 1px;
   background: var(--border);
   border: 1px solid var(--border);

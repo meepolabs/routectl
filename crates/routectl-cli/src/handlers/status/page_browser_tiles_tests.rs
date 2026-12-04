@@ -596,3 +596,76 @@ fn page_browser_tiles_lines_under_the_figures_are_data_or_nothing() {
         }
     }
 }
+
+/// The tile grid as drawn in a window `width` px wide at a `font_px`
+/// default text size.
+fn grid_rows_at(width: u32, font_px: u32) -> Value {
+    let scenario = browser::Scenario {
+        name: "tiles-grid-rows",
+        hash: "now",
+        snippets: &[TILES_DRIVER],
+        budget_ms: TILES_BUDGET_MS,
+    };
+    let window = format!("--window-size={width},900");
+    let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
+    browser::run_scenario_in_profile(&scenario, &[&window], &preferences).result
+}
+
+/// The distinct values of `edge` over the tiles, to the pixel.
+fn distinct_edges(tiles: &[Value], edge: &str) -> Vec<i64> {
+    let mut edges: Vec<i64> = tiles
+        .iter()
+        .map(|t| t[edge].as_f64().expect("a tile edge").round() as i64)
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    edges
+}
+
+/// The eight tiles fill whole rows at every supported size: four columns
+/// at 1440 and 1024 px, two at 720 px and at 1440 px with 200% text, so no
+/// cell is left showing the grid's hairline colour, which reads as a tile
+/// that never loaded. The last column reaches the grid's right edge.
+///
+/// Mutation check: put back the track minimum without `round(up, ...)` in
+/// `.kpigrid` -> red (three columns and an empty ninth cell at 720 px and at
+/// 200% text).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_eight_tiles_fill_whole_rows() {
+    for (width, font_px, columns) in [
+        (1440_u32, 16_u32, 4_usize),
+        (1024, 16, 4),
+        (720, 16, 2),
+        (1440, 32, 2),
+    ] {
+        let out = grid_rows_at(width, font_px);
+        let at = format!("{width} px at {font_px} px text");
+        assert_eq!(out["inner_width"].as_u64(), Some(u64::from(width)), "{at}");
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(font_px)),
+            "{at}: the profile's font size did not apply"
+        );
+        let tiles = out["tiles"].as_array().expect("the tiles");
+        assert_eq!(tiles.len(), 8, "{at}: {out:#}");
+        let lefts = distinct_edges(tiles, "left");
+        let tops = distinct_edges(tiles, "top");
+        assert_eq!(lefts.len(), columns, "{at}: {out:#}");
+        assert_eq!(
+            lefts.len() * tops.len(),
+            tiles.len(),
+            "{at}: a row is not full: {out:#}"
+        );
+        let grid_right = out["grid"]["right"]
+            .as_f64()
+            .expect("the grid's right edge");
+        let rights = distinct_edges(tiles, "right");
+        assert_eq!(rights.len(), columns, "{at}: {out:#}");
+        let last = *rights.last().expect("a right edge") as f64;
+        assert!(
+            (last - grid_right).abs() <= 1.0,
+            "{at}: the last column stops short of the grid: {out:#}"
+        );
+    }
+}

@@ -630,6 +630,14 @@
     };
   }
 
+  // The seat's login served usable, so its placement is the only reason
+  // line the row carries.
+  function usableLogin(data, account) {
+    row(data, account).credential = {
+      state: 'usable', cause: null, since_ms: null, until_ms: null, fix: null, remediation: null
+    };
+  }
+
   // The fixture ranks the labeled seat in one pool for two models: first,
   // then unavailable. This adds the Codex login second to the first ranking
   // with a reason this build has no words for, and a third ranking whose
@@ -639,6 +647,7 @@
   // seat's 5 h window is kept and stale at once.
   d.scenario('accounts-placement', function () {
     rewriteAccounts(function (data) {
+      usableLogin(data, 'anthropic#a');
       var pools = data.placement.pools;
       pools[1].seats.push(
         { account: 'codex', rank: 2, tier: 'roomy', score: 2.5, reason: 'not_yet_named' }
@@ -703,6 +712,7 @@
       function lone(account, rank, reason) {
         return [{ account: account, rank: rank, tier: 'roomy', score: null, reason: reason }];
       }
+      usableLogin(data, 'anthropic#a');
       data.placement.pools = [
         { pool: 'claude-pool', model: 'claude-sonnet-4-5', seats: seats(2) },
         { pool: 'claude-pool', model: 'claude-haiku-4-5', seats: seats(1) },
@@ -719,6 +729,29 @@
         api_key_places: byId(API_KEY_ROW).querySelectorAll('.acct-place').length,
         api_key_text: byId(API_KEY_ROW).textContent
       };
+    });
+  });
+
+  // The fixture's ranking, which stands the labeled seat differently for
+  // two models, served first with the seat logged out (as the fixture
+  // has it) and then with the same seat logged in.
+  d.scenario('accounts-placement-unusable', function () {
+    rewriteAccounts(function (data, n) {
+      if (n > 0) { usableLogin(data, 'anthropic#a'); }
+    });
+    function seen() {
+      var seat = byId(SEAT_ROW);
+      return {
+        login: textIn(seat, '.acct-login'),
+        cause: textIn(seat, '.acct-cause'),
+        places: seat.querySelectorAll('.acct-place').length,
+        entries: texts(seat, '.acct-place-entry')
+      };
+    }
+    return settled().then(function () {
+      return d.acrossRounds('/status', 1, seen);
+    }).then(function (out) {
+      return { unusable: out.baseline, usable: out.rounds[0] };
     });
   });
 
@@ -771,6 +804,42 @@
       border: color(card, 'borderTopColor')
     };
   }
+
+  // The lines a key's own text runs over (its visually hidden hint aside),
+  // and where the key and its value start.
+  function keyLayout(dt) {
+    var range = document.createRange();
+    range.selectNodeContents(dt.firstChild);
+    var tops = [];
+    Array.prototype.forEach.call(range.getClientRects(), function (r) {
+      var top = Math.round(r.top);
+      if (tops.indexOf(top) < 0) { tops.push(top); }
+    });
+    return {
+      key: dt.firstChild.textContent,
+      lines: tops.length,
+      key_left: Math.round(dt.getBoundingClientRect().left),
+      value_left: Math.round(dt.nextElementSibling.getBoundingClientRect().left)
+    };
+  }
+
+  // Every job card's keys as laid out, with the window and text size the
+  // page ran at.
+  d.scenario('accounts-driver-key-lines', function () {
+    rewriteAccounts(function (data) {
+      data.poll_driver.last_good_sweep_ms = data.poll_driver.last_sweep_ms - 60000;
+    });
+    return settled().then(function () {
+      return {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        cards: ['refresh', 'poll'].map(function (key) {
+          var dts = byId('accounts-driver-' + key).querySelectorAll('.deflist dt');
+          return Array.prototype.map.call(dts, keyLayout);
+        })
+      };
+    });
+  });
 
   // The poll driver stopped, its last sweep not a clean one; the refresh
   // driver's last sweep clean.

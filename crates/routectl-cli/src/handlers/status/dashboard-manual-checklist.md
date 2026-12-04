@@ -412,8 +412,8 @@ banner, no retry signal -- silently mislabeled data.
   (`ranked on usage pace`), the raw token in the reason's tooltip; a model
   that ranks it otherwise gets its own line, `... in <pool> for <model>`. A
   seat alone in its pool and ranked first shows no placement line. Log one
-  pool seat out: within one poll its line reads `not ranked in <pool> - its
-  login is not usable`, with no number. An API-key or
+  pool seat out: within one poll its placement line goes, and its cause line
+  says why. An API-key or
   cloud entry no pool ranks shows no placement line at all, never `rank 0`.
 - Send a few requests through one pool seat. On Accounts that seat's
   `traffic` line shows its request count and `$<n>*`, with
@@ -471,7 +471,7 @@ banner, no retry signal -- silently mislabeled data.
   carries no live lane state, which is the Models tab's subject.
 - Let an attention item clear (log a logged-out seat back in) with the
   pointer resting on the Now list: the card turns into one faint line,
-  `<subject> <cause> recovered <n> min ago`, with no fix and no raw token,
+  `<subject> <cause> - recovered <n> min ago`, with no fix and no raw token,
   and nothing above it moves. With nothing else active the line sits under
   `Nothing needs attention now.` as one block. It is gone 60 minutes later.
 - Select a fix command with the mouse and wait through three polls with

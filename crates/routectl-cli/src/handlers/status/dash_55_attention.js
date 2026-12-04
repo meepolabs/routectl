@@ -116,13 +116,14 @@
   }
 
   // Subject, what it was, and when it cleared, as one line of text: the
-  // spaces between the parts are real text, shown and spoken alike.
+  // space and the dash between the parts are real text, shown and spoken
+  // alike, so the age never reads as part of the cause.
   function recoveredLine(row, item, nowMs) {
     row.className = 'attn-item attn-item--recovered';
     row.appendChild(attentionText('span', 'attn-subject', item.subject));
     row.appendChild(document.createTextNode(' '));
     row.appendChild(attentionText('span', 'attn-cause', item.cause));
-    row.appendChild(document.createTextNode(' '));
+    row.appendChild(document.createTextNode(' - '));
     row.appendChild(attentionText('span', 'attn-recovered', recoveredText(item.recovered_at_ms, nowMs)));
     return row;
   }

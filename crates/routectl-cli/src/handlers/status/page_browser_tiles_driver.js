@@ -376,6 +376,26 @@
     };
   }
 
+  // How the tiles sit in their grid: each tile's box, the grid's inner box,
+  // and the window and text size the page ran at.
+  d.scenario('tiles-grid-rows', function () {
+    return d.waitUntil('the Now tiles', function () {
+      return document.querySelectorAll('#body-now .kpigrid .kpi').length > 0;
+    }).then(function () {
+      var grid = document.querySelector('#body-now .kpigrid');
+      var box = grid.getBoundingClientRect();
+      return {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        grid: { left: box.left + grid.clientLeft, right: box.left + grid.clientLeft + grid.clientWidth },
+        tiles: Array.prototype.map.call(grid.querySelectorAll('.kpi'), function (tile) {
+          var r = tile.getBoundingClientRect();
+          return { left: r.left, right: r.right, top: r.top };
+        })
+      };
+    });
+  });
+
   d.scenario('tiles-sub-lines', function () {
     var served = 0;
     d.rewrite(function (url, text) {

@@ -287,12 +287,19 @@
     if (cred.fix) { rowEl.appendChild(acctFix(cred.fix)); }
     if (cred.remediation) { rowEl.appendChild(acctRemediation(cred.remediation)); }
     rowEl.appendChild(acctWindows(row, id, ctx.nowMs));
-    var placement = ctx.places[row.account] ? acctPlacement(ctx.places[row.account]) : null;
+    var placement = acctRowPlacement(row, ctx.places);
     if (placement) { rowEl.appendChild(placement); }
     rowEl.appendChild(acctTrafficLine(row, ctx.traffic, id + '-traffic'));
     var poll = acctPollLine(row, ctx.nowMs);
     if (poll) { rowEl.appendChild(poll); }
     return rowEl;
+  }
+
+  // An unusable seat is unranked for the reason its cause line already
+  // gives, so it draws no placement line.
+  function acctRowPlacement(row, places) {
+    if (row.credential.state === 'unusable' || !places[row.account]) { return null; }
+    return acctPlacement(places[row.account]);
   }
 
   // "provider_entry (login_label)", or the entry alone for an unlabeled

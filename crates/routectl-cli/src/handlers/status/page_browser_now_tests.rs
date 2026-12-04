@@ -269,8 +269,9 @@ fn item_carries(item: &Value, text: &str) -> bool {
 }
 
 /// The recovered item of a drawn case, checked against what was served: one
-/// faint line naming its subject, its cause and "recovered 12 min ago", in
-/// the text shown and in the accessible name, with no fix command, no raw
+/// faint line naming its subject, its cause, then " - recovered 12 min ago"
+/// set apart by a dash, in the text shown and in the accessible name, so the
+/// age never reads as part of the cause; with no fix command, no raw
 /// token and no card border, though the daemon sent both a fix and a token.
 fn assert_recovered_line(case: &Value, item: &Value) {
     let served = case["served"]
@@ -284,7 +285,7 @@ fn assert_recovered_line(case: &Value, item: &Value) {
         str_of(&served["raw_token"], "the served token"),
     );
     let line = format!(
-        "{} {} recovered 12 min ago",
+        "{} {} - recovered 12 min ago",
         str_of(&served["subject"], "the subject"),
         str_of(&served["cause"], "the cause")
     );
@@ -316,7 +317,8 @@ fn assert_recovered_line(case: &Value, item: &Value) {
 /// visible span -> red (the shown text carries it); append `lead` to the
 /// section rather than to the list in attentionSectionWith -> red (two
 /// blocks); drop the `.attn-clear + .attn-item--recovered` spacing rule ->
-/// red (the gap widens to the list gap).
+/// red (the gap widens to the list gap); join the age to the cause with a
+/// bare space in recoveredLine -> red (shown and spoken run together).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_now_attention_draws_zero_recovered_and_mixed_cases() {

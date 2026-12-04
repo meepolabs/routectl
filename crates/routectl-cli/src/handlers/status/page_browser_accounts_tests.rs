@@ -580,6 +580,55 @@ fn page_browser_accounts_driver_keys_say_only_what_differs() {
     );
 }
 
+/// Every job card key reads on one line at 720 px and at 1440 px with 200%
+/// text, "permanent failures" (the longest) included, and within one card
+/// every key starts at one x and every value at another, to the right of
+/// the longest key.
+///
+/// Mutation check: drop the `.acct-driver .deflist` key column rule from
+/// dash_tabs.css -> red at 720 px ("permanent failures" runs over two
+/// lines in the shared fixed key column).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_accounts_job_card_keys_keep_one_line() {
+    for (width, font_px) in [(720_u32, 16_u32), (1440, 32)] {
+        let scenario = browser::Scenario {
+            name: "accounts-driver-key-lines",
+            hash: "accounts",
+            snippets: &[ACCOUNTS_DRIVER],
+            budget_ms: ACCOUNTS_BUDGET_MS,
+        };
+        let window = format!("--window-size={width},900");
+        let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
+        let out = browser::run_scenario_in_profile(&scenario, &[&window], &preferences).result;
+        let at = format!("{width} px at {font_px} px text");
+        assert_eq!(out["inner_width"].as_u64(), Some(u64::from(width)), "{at}");
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(font_px)),
+            "{at}"
+        );
+        let cards = out["cards"].as_array().expect("the job cards");
+        assert_eq!(cards.len(), 2, "{at}: {out:#}");
+        for keys in cards {
+            let keys = keys.as_array().expect("a card's keys");
+            assert!(
+                keys.iter().any(|k| k["key"] == "permanent failures"),
+                "positive control: the longest key is drawn: {at}: {out:#}"
+            );
+            for key in keys {
+                assert_eq!(key["lines"], 1, "{at}: a key wraps: {key:#}");
+            }
+            for edge in ["key_left", "value_left"] {
+                assert!(
+                    keys.iter().all(|k| k[edge] == keys[0][edge]),
+                    "{at}: the {edge} edges differ in one card: {out:#}"
+                );
+            }
+        }
+    }
+}
+
 /// "<n> req" for an answer's request count, as a traffic line shows it.
 fn req_text(answer: &Value) -> String {
     format!(
@@ -974,6 +1023,37 @@ fn page_browser_accounts_kept_window_is_labelled_and_keeps_its_meter() {
     assert_eq!(
         out["plain_meter"], true,
         "positive control: the plain window is drawn: {out:#}"
+    );
+}
+
+/// A logged-out seat draws no placement line: its red tag and cause line
+/// already say why no pool ranks it. Served the same ranking once its login
+/// is usable, the seat keeps the line for the model that does not rank it
+/// (positive control; its lone first place for the other model says
+/// nothing, as before).
+///
+/// Mutation check: drop the unusable test in acctRowPlacement -> red (the
+/// logged-out seat draws "not ranked ... for claude-opus-4-7").
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_accounts_an_unusable_seat_draws_no_placement_line() {
+    let out = accounts_scenario("accounts-placement-unusable");
+    let (unusable, usable) = (&out["unusable"], &out["usable"]);
+
+    assert_eq!(unusable["login"], "unusable", "{out:#}");
+    assert!(
+        unusable["cause"].as_str().is_some_and(|c| !c.is_empty()),
+        "the cause line gives the reason: {out:#}"
+    );
+    assert_eq!(unusable["places"], 0, "{out:#}");
+    assert_eq!(usable["login"], "logged in", "{out:#}");
+    assert_eq!(usable["places"], 1, "{out:#}");
+    assert_eq!(
+        usable["entries"],
+        json!([
+            "not ranked in claude-pool for claude-opus-4-7 - breaker open after repeated failures"
+        ]),
+        "{out:#}"
     );
 }
 
