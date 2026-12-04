@@ -1,5 +1,5 @@
 # The wire-watch denominator: every (driver, lane, connection mode) the
-# weekly run owes a result for. scripts/wire_watch/matrix.py expands each
+# release run owes a result for. scripts/wire_watch/matrix.py expands each
 # row across the cases in scripts/drivers/cases/ (and, on a Bedrock lane,
 # across the candidates in models.tsv) into run.json before anything runs,
 # so a cell missing from a report is a row missing here, never a silent

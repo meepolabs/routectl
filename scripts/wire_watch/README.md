@@ -1,6 +1,6 @@
 # Wire watch
 
-The weekly wire-watch run drives every installed harness on every lane it
+The wire-watch release run drives every installed harness on every lane it
 speaks, through the hermetic driver runner (`scripts/capture_driver.sh`),
 and reports what each cell found. Everything here is stdlib Python; none of
 it needs a routectl binary, a network, or a credential to test.
