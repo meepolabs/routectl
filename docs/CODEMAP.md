@@ -4481,7 +4481,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `is_dispatchable`) for least-loaded seat selection -- it shares the leak
   arithmetic with `refill_tokens` (via `projected_tokens`) so the two cannot
   drift, and never claims the half-open probe slot the way a
-  `try_dispatch`-based read would. A credential park (`CredentialPark`:
+  `try_dispatch`-based read would. `first_opened_at` (observation only,
+  surfaced as `ProviderGateStatus::first_opened_elapsed`) dates an outage
+  from the circuit's opening from closed, unmoved by failed probes. A credential park (`CredentialPark`:
   `UpstreamReason` + deadline, `CREDENTIAL_PARK_BACKSTOP` = 1 h) is NOT held
   by `ProviderState`: it lives on the account's `AccountCredential` (park +
   generation + the `Unusable` mark {`UnusableCause` NotLoggedIn / Unreadable /
@@ -7220,14 +7222,18 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Gathers plain snapshots from one pinned router snapshot, both seat drivers'
   health, the refresh driver's current failures, the usage poll state, the
   request-row loss counters and a no-network doctor report's Fail findings,
-  then runs the pure builder through `AttentionMemory`. Read-only.
+  then runs the pure builder through `AttentionMemory`. Read-only. A
+  route's circuit reads open from the trip until a request succeeds
+  (`HalfOpenReady` and a probe in flight read as retrying), dated from
+  `first_opened_elapsed`.
   `route_cause_keys(now_ms, targets, credentials)` (`pub(super)`, for the
   models panel) maps each route's `state_key` to the attention item key
   covering it, through the builder's `cause_key_for_route`.
 - `src/handlers/status/attention_memory.rs` -- `AttentionMemory`, the
   per-daemon in-process memory behind the needs-attention list: reconciles
   each read's active items by key into active plus recovered (held 60 min from
-  first observed recovery), keeps first-seen ages, detects request-row loss
+  first observed recovery), keeps first-seen ages and an unrecovered item's
+  first start (`since_ms`), detects request-row loss
   counter rises, holds doctor items while the report is unavailable. Bounded
   by count and age; never persisted; the clock is the read's `now_ms`.
 - `src/handlers/status/builder_probe.rs` -- test-only observation seam inside
@@ -7317,7 +7323,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the depth bound) has `steps: []`
 - `src/handlers/status/models.rs` -- `/status/models` (schema_version 1):
   one row per learned lane (`provider#upstream`) the live router dispatches
-  to, with nicknames, account, live state from health's eligibility reading,
+  to, with nicknames, account, live state (`ModelState::of` over the gate
+  reading; `BreakerRetrying` for a lapsed window or a probe in flight),
   the attention item key that names its problem, learned refusals and
   capability cells resolved through `lane_cell`, and changed-in-transit
   counts. Memory reads off one pinned router snapshot; no ledger, no doctor
@@ -7780,7 +7787,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/status/dashboard.html` -- dashboard MARKUP only: the verdict
   strip (state dot + one plain-language sentence + a not-current note with its
   time and reason + a link to the view showing its cause + req/span + window
-  picker with its covered-span hint + poll indicator, which reports the as_of
+  picker with its covered-span description (screen-reader text) + poll indicator, which reports the as_of
   AGE of the active tab's data; carries no cost figure by design), the six-tab
   bar (Now default, then Accounts / Traffic / Models / Config / Doctor, in
   VIEWS order), the banner, and one identical pane shell per view
@@ -7813,7 +7820,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   cards last. Cascade order is load-bearing and is the `STYLE_PARTS`
   declaration order, so these rules land last and may lean on the component
   vocabulary above
-- `src/handlers/status/dash_00_state.js` -- dashboard SCRIPT part 1 of 16: the
+- `src/handlers/status/dash_00_state.js` -- dashboard SCRIPT part 1 of 17: the
   client's shared state. `EXPECTED` (per-source wire versions), the ten DATA
   SOURCES -- `health`/`config`/`doctor`/`attention`/`accounts`/`models` off the
   GET `/status` aggregate (`GET_SOURCES`), plus the four QUERY reads registered
@@ -7832,24 +7839,25 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   state (window / group-by / provider scope / active view; the model scope and
   sort live in `dash_90_chrome.js`), `SOURCES`,
   `RENDER_FAULTS`, `setSource`, and `effectiveState`
-- `src/handlers/status/dash_05_idiomorph.js` -- dashboard SCRIPT part 2 of 16:
+- `src/handlers/status/dash_05_idiomorph.js` -- dashboard SCRIPT part 2 of 17:
   the vendored idiomorph v0.8.0 `dist/idiomorph.js` (0BSD), byte-for-byte
   upstream, sha256
   `4cda2ad0d39c630100957eeb5ec3115f84d57351c6c313579d2441cf48e9880d` (pinned
   by `page::tests::morph`). Declares one name, `Idiomorph`; page code reaches
   it only through `morphPanel` in `dash_40_render.js`, which takes a DOM node
   and never markup, and updates every pane body in place
-- `src/handlers/status/dash_10_format.js` -- dashboard SCRIPT part 3 of 16:
+- `src/handlers/status/dash_10_format.js` -- dashboard SCRIPT part 3 of 17:
   number and time humanizers matched to the CLI's usage formatters
   (`humanCount` mirrors `human_count`, percent / timestamp / relative-age /
   duration text, `cacheHitText` mirroring `cache_hit_text`) plus
-  `seatName` (a seat as "provider_entry (login_label)"),
+  `windowResetText` (a usage window's reset as local weekday and time, then
+  the span to it), `seatName` (a seat as "provider_entry (login_label)"),
   `WINDOW_SPAN`, `WINDOW_COVERS` (what each range
-  covers, shown beside the picker) and the `LABELS` token vocabulary with
+  covers, each range button's title) and the `LABELS` token vocabulary with
   `labelFor`/`labelCell`, so a wire token renders as plain-language text in
   exactly one place
 - `src/handlers/status/dash_20_query_vocab.js` -- dashboard SCRIPT part 4 of
-  16: the payload field vocabulary. `QUERY_METRICS` / `QUERY_NULLABLE_METRICS`
+  17: the payload field vocabulary. `QUERY_METRICS` / `QUERY_NULLABLE_METRICS`
   / `QUERY_TOKENS` name every `/status/query` metric (the nullable list equals
   the DTO's `Option` members; `QUERY_TOKENS` carries `cost_status` and
   `equivalent_status` verbatim), with `QUERY_MISSING_PRICE_LISTS` /
@@ -7870,7 +7878,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `QUERY_SHAPES` is the COMPLETE request vocabulary -- every selectable window
   x every group_by (seat included) x each series mode -- as strict JSON the
   Rust guard feeds to the server's own parser
-- `src/handlers/status/dash_30_transport.js` -- dashboard SCRIPT part 5 of 16:
+- `src/handlers/status/dash_30_transport.js` -- dashboard SCRIPT part 5 of 17:
   every fetch on the page. `safeRequest` is the SOLE fetch call site and the
   shared outcome classifier (`ok`/`overloaded`/`forbidden`/`rejected`/
   `timeout`/`network`). Every independently fetched source (the aggregate GET
@@ -7894,7 +7902,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `provider` and `model` scope, an unscoped one neither.
   Also the aggregate round (`runRound`/`tick`/`scheduleNext`) and the manual
   refresh (`kickRefresh`)
-- `src/handlers/status/dash_40_render.js` -- dashboard SCRIPT part 6 of 16: the
+- `src/handlers/status/dash_40_render.js` -- dashboard SCRIPT part 6 of 17: the
   render host. `renderPanel` validates `schema_version` and the envelope
   invariant per source (`renderPanelGuarded` isolates each); a transport
   failure keeps a rendered source's data marked `stale` and marks a
@@ -7906,8 +7914,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `data-v` figures; scroll is held and restored around it. `viewSection` is the
   host-owned section boundary every view composes through: it draws the
   loading / unavailable / invalid / stale / pending states (a failed read as
-  `failedReadCard`: an optional per-section `failedText` sentence, the retry
-  promise and the last good read's time above the technical code), contains a builder
+  `failedReadCard`: the per-section `failedText` sentence or `FAILED_READ_TEXT`,
+  the retry promise and the last good read's time above the technical code; a
+  malformed payload as `invalidPayloadCard`), contains a builder
   throw in that section's titled error card (`guardedContent`, `safeSection`),
   and records faults in `RENDER_FAULTS` for the badges and status line. Also
   the state cards, the banner (overload and timeout only: an unreachable
@@ -7925,14 +7934,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   model-problems line also reads; the attention badge counts
   broken plus degraded from `attentionTally`, which throws on a missing or
   non-count tally so the payload lands as `invalid_payload`)
-- `src/handlers/status/dash_50_dom.js` -- dashboard SCRIPT part 7 of 16: the
+- `src/handlers/status/dash_50_dom.js` -- dashboard SCRIPT part 7 of 17: the
   DOM construction vocabulary, `textContent` only and never `innerHTML`. Stable
   ids (`idKey`, the id scheme comment) and delegated actions (`setAction`
   writes `data-action`/`data-arg`; no builder attaches a listener), the shared
   table (`mkTable(id, caption, cols, {expandable, sortable, rowKey})` with
   `sortBy` columns, keyed rows that throw on a duplicate key, nulls last and
   ties by key; `xrow` names a row's toggle by an optional `rowName`, ids
-  always from the key), `markRefreshUnit`, the changed-value marks
+  always from the key), the shared detail panel every opened row draws
+  (`detailPanel({pairs, blocks})` over `buildDefList` and `panelBlock`, used by
+  Traffic, Models and Config), `buildExpander`, `markRefreshUnit`, the changed-value marks
   (`markValue`, `markChangedValue`, `clearChangedValue`), the state-dot and
   token pills, the card / section / figure / share-bar primitives (`figure`
   draws a leading `~` as a `fig-approx` span at the numeral's size, never in
@@ -7945,32 +7956,35 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   sparkline family (`sparkSvg` + `drawSegments`, which draws a sparse series as
   breaks). Data-age figures use the as_of of their own record (`panelNowMs`)
 - `src/handlers/status/dash_55_attention.js` -- dashboard SCRIPT part 8 of
-  16: the shared needs-attention renderer. `attentionSection(rec, idPrefix)`
+  17: the shared needs-attention renderer. `attentionSection(rec, idPrefix)`
   (source `attention`) draws the daemon's list as sent: its broken / degraded
   counts, a clear line when nothing is active, then each item, all through
   `attentionSectionWith(rec, idPrefix, head, lead)`, the section shell a view
-  may head its own way (Doctor's tally head). Each item (severity,
-  subject, cause, a link to its target view, the fix as a focusable
-  `copyableCode` or a remediation in words, the raw token) as its own refresh
-  unit with id `<prefix>-attention-<key>`, recovered items grey with their
-  minutes since recovery. Now and Doctor each pass their own prefix, so two
-  views never share an id
-- `src/handlers/status/dash_60_tab_overview.js` -- dashboard SCRIPT part 9 of
-  16: the Now view's sections. `nowAttentionSection` is the shared
-  `attentionSection` under the `now` prefix. The cost-note constants every
-  view reads live here (`PARTIAL_COST_NOTE` "priced subtotal only",
-  `API_PRICE_NOTE`, `EQUIVALENT_PARTIAL_TITLE`, `EQUIVALENT_UNPRICED_TITLE`,
-  `PARTIAL_UNPRICED_TITLE`), so a partial dollar figure never reads as the
-  total, as do `TTFT_POPULATION` (Traffic holds `LATENCY_POPULATION`) and
-  `costMark`, the visible `partial` word with its
-  reason in a title and `sr-only` text, wrapped (`cost-mark-wrap`) after a
-  hidden space so the accessible name keeps it apart from the figure.
+  may head its own way (Doctor's tally head). Each item is its own refresh
+  unit with id `<prefix>-attention-<key>`: an active one a card (severity,
+  subject, cause with the raw token as its title and hidden text, a link to
+  its target view, the fix as a focusable `copyableCode` or a remediation in
+  words), a recovered one a single line (`recoveredLine`). Now and Doctor
+  each pass their own prefix, so two views never share an id
+- `src/handlers/status/dash_56_cost.js` -- dashboard SCRIPT part 9 of 17: the
+  one estimated cost figure every view draws (`estimatedCost`,
+  `estimatedCostFigure`, the `API_PRICE_STAR` / `API_PRICE_NOTE` mark,
+  `leftOutText`, `unpricedModels`, `hasApiPriceStar`) and
+  `UNKNOWN_LIFETIME_DIMENSION`
+- `src/handlers/status/dash_60_tab_overview.js` -- dashboard SCRIPT part 10 of
+  17: the Now view's sections. `nowAttentionSection` is the shared
+  `attentionSection` under the `now` prefix. `TTFT_POPULATION` and
+  `CACHE_HIT_METHOD` live here (Traffic holds `LATENCY_POPULATION`), with
+  `methodLabel` putting a tile's method in its title and hidden text; the cost
+  tile draws the one estimated figure (`dash_56_cost.js`) and its note
+  explains the API-price star for the tile and the provider cards above it.
   `accountsGlanceSection`
   (source `accounts`) lists every subscription account under each pool it
   dispatches in (a pool-less account as a pool of one) with its login dot
   (`loginKind`), each window's meter (accent, amber past
-  `GLANCE_NEAR_FULL` = 0.9, red at its limit, each with a word; stale dimmed)
-  and age, and a link to the Accounts view. Then the provider and KPI block,
+  `GLANCE_NEAR_FULL` = 0.9, red at its limit, each with a word) with its reset
+  beside it, a fresh reading's age in the tooltip and a stale one's shown
+  (`glanceAppendAge`), and a link to the Accounts view. Then the provider and KPI block,
   single-source (`query_series`, the bucketed read whose series feeds the
   sparklines). The provider row leads with an all-providers AGGREGATE card
   built from the query `totals` (the scope reset), then the busiest
@@ -7990,27 +8004,26 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   builder is `providerRowSection`, named for the row rather than its subject
   because the script parts share one function scope with Config's provider
   TABLE builder
-- `src/handlers/status/dash_61_view_traffic.js` -- dashboard SCRIPT part 10 of
-  16: the Traffic view (`buildTraffic`), single-source (`query`; `config`
+- `src/handlers/status/dash_61_view_traffic.js` -- dashboard SCRIPT part 11 of
+  17: the Traffic view (`buildTraffic`), single-source (`query`; `config`
   only repaints the scope strip). Renders the scope strip and the group-by
   picker outside the section boundary, then one sortable expandable table
   (`traffic-groups`) with a row per group with requests in the range:
   requests, error rate, TTFT and latency p50 (latency over every request,
-  `LATENCY_POPULATION`), cost, "At API prices" and cache
-  hit (`cacheHitText`), a partial cost or API-price figure carrying its
-  subtotal mark. An opened row (its pairs marked `traffic-pairs`, each value
-  beside its label) shows the p90/p99 tails, errors by class,
-  the cache-write statement with its unknown-lifetime share, a remainder line
-  saying unknown-lifetime write tokens have no price (that dimension,
-  `UNKNOWN_LIFETIME_DIMENSION`, pinned to the server's label, is then left out
-  of the missing-price list), each missing price with the server's
-  `config_key`, and an alias group's chain steps
+  `LATENCY_POPULATION`), cost (the one estimated figure, its sort key the
+  shown figure) and cache hit (`cacheHitText`); the API-price note shows only
+  beside a starred figure. An opened row is the shared detail panel:
+  `trafficPairs` (the p90/p99 tails, errors by class, the cache write with its
+  unknown-lifetime share), then the alias chain block and the "No price" block
+  (each missing price per model with the server's `config_key`, the
+  unknown-lifetime dimension left to the cost figure's hover), an alias
+  group's chain steps
   ("via alias" for a nested one; `globStepHint` says what a trailing-`*`
   alias key matches; each step a label beside a wrapping value) with the
   off-chain and not-dispatched remainders. A section waiting on a new selection keeps the height it last
   drew at
-- `src/handlers/status/dash_62_view_accounts.js` -- dashboard SCRIPT part 11
-  of 16: the Accounts view sections, MULTI-SOURCE (`accounts`, plus `health`
+- `src/handlers/status/dash_62_view_accounts.js` -- dashboard SCRIPT part 12
+  of 17: the Accounts view sections, MULTI-SOURCE (`accounts`, plus `health`
   for each pool header's usable count, guarded in `acctPoolCounts` so a dark
   health source costs the counts alone, and `query_seats` for each row's
   traffic over the selected range, guarded the same way in
@@ -8019,25 +8032,31 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (sorted; an account in several pools under each, then "Not in a pool"),
   named "provider_entry (login_label)", with the daemon's credential cause
   and its fix in a focusable `<code>`, every window labelled from
-  `length_secs` with used and room, a meter calm / amber past 0.9 / red at
-  1 beside its word, "resets in", the reading's age and source and a stale
-  or kept mark (stale dimmed), each seat's placement rank and reason, the
-  range's traffic line, and the usage-poll line (every applicability token
-  neutral; "last poll answered ... (no new reading)" when the reading the row
-  shows is older than the attempt, `acctPollBroughtNoReading`), with any
-  result but a plain accepted read also on a copyable raw-token line
-  (`attentionRaw`). API-key and cloud rows say "this provider reports no usage
-  windows". `accountsDriverSection` shows the refresh and poll drivers,
-  stopped reading amber
-- `src/handlers/status/dash_63_view_models.js` -- dashboard SCRIPT part 12 of
-  16: the Models view (`buildModels`), one section on `models` that also
+  `length_secs` with its used share, a meter calm / amber past 0.9 / red at
+  1 beside its word with the reset time beside the bar (`windowResetText`),
+  a fresh reading's age and source in its tooltip and a stale or kept one on
+  a line below, each seat's placement rank and reason per pool (a shared
+  standing said once, a lone first seat told nothing), the range's traffic
+  line with its one estimated cost, and the usage-poll line (every
+  applicability token neutral; "last poll answered ... (no new reading)" when
+  the reading the row shows is older than the attempt,
+  `acctPollBroughtNoReading`), with any result but a plain accepted read
+  carrying its token as the line's title and hidden text. API-key and cloud
+  rows say "this provider reports no usage windows". `accountsDriverSection`
+  ("Background jobs") shows the refresh and poll drivers, stopped reading amber
+- `src/handlers/status/dash_63_view_models.js` -- dashboard SCRIPT part 13 of
+  17: the Models view (`buildModels`), one section on `models` that also
   reads `attention` (cause words, recovered ages) and `query_models` (the
   seven-day per-model read, never scoped), each guarded so its loss costs
   only its own facts. One `Model lanes` card holding an expandable
-  `models-lanes` table in server order, State the first column, each row
-  toggle named by its nicknames and provider (`modelsRowName`), with one
-  cause line (`models-cause-<key>`) over the lanes an item names;
-  lanes no nickname of which carried a request fold into the
+  `models-lanes` table with one row per upstream model (`modelsGroups`: its
+  lanes rolled up, rows worst state first by `MODELS_STATE_RANK`, which ranks
+  `breaker_retrying` under `breaker_open`), State the first column, each
+  opened row the shared detail panel with one nested panel per lane; cause
+  lines (`models-cause-<key>`, laid out by `modelsCauseLayout` before the
+  first model a cause names) lead with the attention item's subject, then
+  the lane count, its words and fix;
+  a model none of whose lanes' nicknames carried a request folds into the
   `models-unused` disclosure, and nothing folds while that read is not live.
   Refusal and capability chips read in plain words (`modelsChipText`), the
   raw tokens leading their tooltips; an empty chip list and an unmeasured
@@ -8045,8 +8064,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   reader.
   Transit reads "N of M responses changed" or "unmeasured"; each nickname
   links to Traffic scoped to the lane's entry and that model
-- `src/handlers/status/dash_72_tab_config.js` -- dashboard SCRIPT part 13 of
-  16: the Config tab, single-source (`config`) and FAILS CLOSED for the WHOLE
+- `src/handlers/status/dash_72_tab_config.js` -- dashboard SCRIPT part 14 of
+  17: the Config tab, single-source (`config`) and FAILS CLOSED for the WHOLE
   tab -- the payload is validated in one place before any section is built, so
   a version mismatch or a malformed panel never partially renders config
   vocabulary. Renders a source strip (the config path on a row of its own,
@@ -8054,7 +8073,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   separator so it wraps only after one and copies exactly; then load age,
   resolved alias/provider counts, listen address, version) above the reference tables
   for aliases + their ordered chains, models + their facts (window, output
-  fill and prices with sources, in a detail row),
+  fill and prices with sources, in the shared detail panel, absent pairs
+  omitted),
   the configured ROUTING providers (id / kind / configured endpoint origin /
   auth token / credential-ref scheme / rate limit, where `rpmLimitCell` is the
   ONE formatter for the three non-interchangeable RPM states -- null-checked
@@ -8069,8 +8089,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the capability overrides (default-closed disclosure),
   and the retry-class policy whose columns are exactly retry cap / fallback /
   breaker debit (the wire's `debits_breaker`) / source
-- `src/handlers/status/dash_73_tab_doctor.js` -- dashboard SCRIPT part 14 of
-  16: the Doctor view's sections, on three sources. `doctorAttentionSection`
+- `src/handlers/status/dash_73_tab_doctor.js` -- dashboard SCRIPT part 15 of
+  17: the Doctor view's sections, on three sources. `doctorAttentionSection`
   (source `attention`) is the shared `attentionSectionWith` under the `doctor`
   prefix, headed by `doctorAttentionHead`: the daemon's active tally (broken +
   degraded, the number the tab badge shows) beside a dot in its worst
@@ -8089,7 +8109,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `unknown` reads "not used yet"), one card per failing/warning
   finding (severity pill, name, section, detail, and the remediation only when
   the finding carries one), and the passing checks behind a default-closed
-  `buildExpander`; a report with findings but none needing attention reads as
+  `buildExpander`, grouped by section (`passKindGroups`: sections in
+  `PASS_KINDS` order, a kind's lead check from `PASS_KIND_LEADS` first, a
+  sentence several checks share said once with their names); a report with
+  findings but none needing attention reads as
   a welcoming all-clear, shrunk to the one quiet `doctorChecksLine` while
   `attentionAllClear` says the needs-attention list is active, and a report
   with no check at all says so rather than
@@ -8097,11 +8120,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   counters, never summed). The report's structured panels (the capability
   matrix, the steady-state trim panel) ride the payload for the CLI and draw
   nothing here; what each lane has learned is the Models view's subject
-- `src/handlers/status/dash_80_views.js` -- dashboard SCRIPT part 15 of 16:
+- `src/handlers/status/dash_80_views.js` -- dashboard SCRIPT part 16 of 17:
   `VIEWS`, the one view registry (`{id, label, sources, badge?, span, build}`,
-  array order = tab order): Now (needs attention, accounts at a glance, then
-  the Overview provider and KPI sections), Accounts (accounts by pool and the
-  background seat drivers, with a scope strip when an inherited provider scope
+  array order = tab order): Now (needs attention, then the Overview provider
+  and KPI sections, then accounts at a glance), Accounts (accounts by pool and
+  the background jobs, with a scope strip when an inherited provider scope
   narrows its seat QUERY), Traffic and Models (their builders live in
   their own view parts), Config, and Doctor (sources `attention`, `doctor`,
   `models`: the needs-attention, model-problems and report sections, badged
@@ -8116,12 +8139,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `badge` names another), and the first QUERY source a view lists is the one
   it issues (`viewQuerySource`). `page::tests::views` pins the markup ids to
   the VIEWS ids in order
-- `src/handlers/status/dash_90_chrome.js` -- dashboard SCRIPT part 16 of 16:
+- `src/handlers/status/dash_90_chrome.js` -- dashboard SCRIPT part 17 of 17:
   the page chrome and the load-time wiring. The view-state codec, the only
   code that reads or writes the address:
   `#<view>?range=&scope=&model=&group=&sort=`, each key omitted at its default
   (`parseViewHash`/`formatViewHash`/`writeViewHash`, closed vocabularies for
-  range / group / sort, `SORT_TABLES`; `scope` and `model` taken only when
+  range / group / sort, `SORT_TABLES`, `RETIRED_SORT_COLUMNS` reading a
+  retired sort column as its successor; `scope` and `model` taken only when
   spelled once canonically and a member of a set read from live payloads --
   a configured provider or ledger provider label, a configured nickname --
   and held, unapplied, until that set is known; also owns `selectedModel`
@@ -8154,16 +8178,19 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   enables with `--enable-features=ComputedAccessibilityInfo`) and answers `/status` and `QUERY /status/query` from the
   populated panel fixtures, `run_case_scenario` from one `ui_case_fixtures`
   review case, and `serve_review_case` serves a case for a reviewer to browse.
+  Chrome runs in `BROWSER_TIME_ZONE`, a half-hour-offset zone, so a local-time
+  read cannot match UTC by chance.
   Each topic is a `page_browser_<topic>_tests.rs` + `page_browser_<topic>_driver.js`
   pair attached as `page::tests::browser_<topic>` (`views`, `url`, `sort`,
   `epoch`, `locks`, `states`, `verdict`, `motion`, `host`, `layout`, `tiles`,
-  `sources`, `now`, `accounts`, `models`, `traffic`, `cases`); among them
+  `sources`, `now`, `accounts`, `models`, `traffic`, `cases`, `doctor`); among them
   `now` covers needs attention and accounts at a glance, `accounts` the
-  Accounts view, `models` the Models view's lanes, cause lines, unused fold,
+  Accounts view, `models` the Models view's per-model rows, lanes, cause lines, unused fold,
   transit wording and nickname links, `traffic` the Traffic table's sort,
   opened rows, pending height, alias steps and missing-price keys, `tiles`
-  the KPI tiles' gaps, cost split and empty ledger, `sources` the attention and
-  accounts records applied and refused one at a time, and `cases` each review
+  the KPI tiles' gaps, cost figure and empty ledger, `sources` the attention and
+  accounts records applied and refused one at a time, `doctor` the Doctor
+  view's attention head, grouped passed checks and price sentences, and `cases` each review
   case's signature read back from the drawn page
 - `src/ingress/mod.rs` -- `IngressAdapter` trait (incl. `early_frame`:
   warm-hold first-body-byte SSE events, default no-op; Anthropic emits the
@@ -8502,7 +8529,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/commands/config_effective.rs` -- `routectl config show --effective`
   over one `LoadedConfig`: the redacted dump, the settings block, then the
   `derive_effective_view` sections (model facts, class policy, tuning
-  `tuning_cells` / `tuning_kind` shared with doctor, capability cells)
+  `tuning_cells` / `tuning_kind` / `tuning_overrides` (a target's own tuning
+  cells) shared with doctor, capability cells)
 - `src/commands/config_settings.rs` -- the settings block of `config show
   --effective`: each scalar of `config::redacted_config` tagged `file` /
   `default` / `from <path>`; `CODE_DEFAULTS` resolves unset keys
@@ -8950,7 +8978,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   block prices under both its legacy key and `cache_write_per_mtok` at
   different values (the legacy key wins), for doctor. Reasoning is not among them --
   a disjoint-reasoning row bills thinking at the OUTPUT rate. Consumed by
-  doctor's `render_equivalence_clause` and `render_unpriced_dimensions_clause`
+  doctor's `missing_price_clause` and `subscription_detail`
   (`sections.rs`).
 - `src/commands/usage.rs` -- `routectl usage` read surface over the usage DB
   (read-only). Calendar windows (`--today`/`--this-week` (Monday-start ISO
@@ -9162,7 +9190,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   item (subject `<entry>/<outcome>`, its route keys in `targets`); a route
   behind a blocked account is subsumed by that account's item;
   `cause_key_for_route` names the item key covering a route (for the models
-  panel). `Attention::from_items` folds any item list
+  panel). An open circuit whose window has lapsed reads "retrying"
+  (`RETRYING_SUFFIX`), which `AttentionItem::into_recovered` strips.
+  `Attention::from_items` folds any item list
   (active or recovered) into `{verdict, counts}`; `credential_cause` is the
   shared plain-words credential wording. No I/O, clock or state
 - `src/commands/doctor/daemon_attention.rs` -- the running daemon's
@@ -9339,24 +9369,23 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `[capability] enabled = false` (the override / seed / learned cells are on
   the capability matrix panel); it NEVER emits a `Fail`, so it never flips the
   exit code.
-  `section_pricing`/`pricing_finding` map each `PricingRow` to one
-  informational `Pass` naming the selector (provider, kind, upstream), each of
-  the five prices plus one `cache write <duration>` segment per other priced
-  write lifetime, each with its source token (`render_price_fields`, an unknown
-  price reading `unknown`, never `$0`), the price table dates, and a note per
-  write lifetime double-spelled at different values (`render_write_conflicts`,
-  naming the legacy key in force); a
-  subscription row adds the API-equivalence clause
-  (`render_equivalence_clause`), a priced row names its unpriced dimensions
-  (`render_unpriced_dimensions_clause`), and an unpriced row says usage
-  reports no cost.
+  `section_pricing` leads with one `price tables` Pass naming the table dates
+  (`price_tables_finding`), then `pricing_finding` maps each `PricingRow` to
+  one informational `Pass` named by the model: a subscription row its API
+  prices and what the API-equivalent value lacks (`subscription_detail`,
+  `render_api_prices`), a priced row its known prices, those its own
+  `[models.X.pricing]` sets (`own_priced_clause`) and its unpriced dimensions
+  (`priced_detail`), an unpriced row the dimensions to set
+  (`unpriced_detail`, `missing_price_clause`); each notes a write lifetime
+  double-spelled at different values (`render_write_conflicts`).
   `section_knobs`/`knob_finding` are the fill sibling: one informational
   `Pass` per configured model naming its `max_output_tokens` and the
   `FillSource` (`model-config` / `learned` / `default`), or that the egress
   forwards an omitted limit, naming a configured value as sizing the
   window-gate reserve (and Converse's legacy-thinking fill on `bedrock`).
   Neither section can `Fail`.
-  `section_tuning`/`tuning_finding`: one informational `Pass` per tuning row.
+  `section_tuning`/`tuning_finding`: one informational `Pass` per tuning row,
+  naming only the target's own settings (`tuning_overrides`).
   `legacy_folder_finding` adds one config-section `legacy folder` Warn per old
   folder that still holds files or could not be listed, naming it only by its
   home-free display.
