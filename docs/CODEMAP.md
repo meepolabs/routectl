@@ -204,7 +204,8 @@ license.
   file; planted fixture trees are its positive controls
 - `src/content_part.rs` -- typed `ContentPart` enum
   (text/image/image_url/file/document/tool_use/tool_result/thinking/redacted_thinking
-  (plus the `Other` catchall)) for `MessageContent::Parts`
+  (plus the `Other` catchall)) for `MessageContent::Parts`;
+  `is_known_part_tag` names the typed shapes' wire tags
 - `src/carrier_projection.rs` -- extras-inclusive identity of canonical nodes
   (`projection_bytes`, `write_projection`, `RequestPrefix`): canonical JSON
   with each node's carried members merged, typed and managed names reserved;
@@ -1169,10 +1170,10 @@ license.
   request-volume denominator is bumped in
   `openai_compat/request.rs::normalize`, ahead of its first fallible step
 - `src/openai_compat/wire_lift/content.rs` -- image content blocks (Anthropic
-  base64 source and url source shapes -> `image_url`), drops documents and
-  unrepresentable image sources (each counted once per request via
-  `ContentDropTally`), and strips Anthropic-only per-block `cache_control`
-  from every surviving part
+  base64 source and url source shapes -> `image_url`), drops documents,
+  unrepresentable image sources and unmodeled blocks from other-dialect
+  requests (counted via `ContentDropTally`), removes a system turn left
+  empty, and strips Anthropic-only per-block `cache_control`
 - `src/openai_compat/wire_lift/thinking.rs` -- assistant
   `thinking`/`redacted_thinking` blocks -> message-envelope
   `reasoning_details`
@@ -1680,8 +1681,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `tests/contract_egress_bedrock_converse.rs` -- canonical -> Bedrock-Converse
   vendor-neutral body snapshots
 - `tests/mid_conversation_tool_changes.rs` -- one request (top-level system
-  plus a `tool_addition` system turn) through both Anthropic-shape lanes:
-  anthropic-api carries the turn in place; Bedrock Invoke loses it whole
+  plus a `tool_addition` system turn) through the anthropic-api, Bedrock
+  Invoke, openai-compat, Responses and Gemini egresses, pinning
+  where the turn and its unmodeled block survive or are counted as lost
 - `tests/contract_egress_openai_responses.rs` -- canonical -> OpenAI Responses
   body snapshots; pins flat tool/tool_choice shapes, the api-key
   `max_output_tokens` passthrough, and the bedrock-mantle store lock
