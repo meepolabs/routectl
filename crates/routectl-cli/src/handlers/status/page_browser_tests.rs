@@ -718,16 +718,16 @@ fn config_price_pairs(width: u32) -> Vec<Value> {
 }
 
 /// At 1440 and 1024 the cache-write price labels read as the config writes
-/// the lifetime ("30m", never "30M") in duration order, and every pair in the
-/// detail row stacks its value under its label at the label's left edge,
-/// with the figure on one line.
+/// the lifetime ("30m", never "30M") in duration order, and the detail row
+/// is the shared detail panel: every value starts beside its label, on the
+/// label's line, at one left edge, with the figure on one line.
 ///
-/// Mutation checks: restore the `.deflist dt` upper-casing on the price
-/// labels -> red (the `30m` label); drop the column layout of the scoped
-/// pairs -> red (value beside its label).
+/// Mutation checks: restore `text-transform: uppercase` on `.deflist dt` ->
+/// red (the `30m` label); size the key column to its keys (`max-content`)
+/// -> red (the values start at different x).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_config_price_labels_read_as_written_and_stack_evenly() {
+fn page_browser_config_price_labels_read_as_written_and_share_one_value_edge() {
     for width in [1440, 1024] {
         let pairs = config_price_pairs(width);
         let writes: Vec<&str> = pairs
@@ -747,16 +747,17 @@ fn page_browser_config_price_labels_read_as_written_and_stack_evenly() {
             [],
             "at {width}: labels not reading their lifetime as written, in duration order"
         );
+        let value_left = pairs[0]["value_left"].as_f64().expect("a value edge");
         for pair in &pairs {
             let (label, value) = (
                 pair["label_left"].as_f64().expect("a label edge"),
                 pair["value_left"].as_f64().expect("a value edge"),
             );
             assert!(
-                (label - value).abs() <= 1.0,
-                "at {width}: value not under its label: {pair:#}"
+                value > label && (value - value_left).abs() <= 1.0,
+                "at {width}: value not at the shared edge beside its label: {pair:#}"
             );
-            assert_eq!(pair["value_below_label"], true, "at {width}: {pair:#}");
+            assert_eq!(pair["value_below_label"], false, "at {width}: {pair:#}");
             assert_eq!(
                 pair["figure_lines"], 1,
                 "at {width}: a figure wraps: {pair:#}"

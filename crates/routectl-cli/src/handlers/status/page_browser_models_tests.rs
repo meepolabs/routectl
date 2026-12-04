@@ -7,7 +7,7 @@
 // scoped to it. `include!`d into a child module of `page::tests` beside
 // `browser`; the scenarios live in page_browser_models_driver.js.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
 use crate::handlers::status::ui_case_fixtures::{CaseSource, UiCase};
@@ -271,12 +271,7 @@ fn page_browser_models_a_lane_row_is_kept_across_two_refreshes() {
         assert_ne!(pair[0]["figure"], pair[1]["figure"], "{obs:#?}");
     }
     let detail = obs[2]["detail"].as_str().expect("detail text");
-    for part in [
-        "capabilities",
-        "most-changed fields",
-        "field_00",
-        "other fields",
-    ] {
+    for part in ["capabilities", "changed fields", "field_00", "other fields"] {
         assert!(detail.contains(part), "`{part}` in the detail: {detail}");
     }
 }
@@ -367,8 +362,8 @@ fn page_browser_models_a_cleared_problem_shows_its_age() {
 
 /// Transit reads exact counts beside the responses checked, "unmeasured"
 /// for a lane nothing was checked on, and never says error, loss or rate.
-/// The expansion repeats transit only where it has counts: the two measured
-/// lanes add a line, the unmeasured one does not.
+/// The open row never repeats the count its row cell and the card hint
+/// already show.
 ///
 /// Mutation check: drop the `checked <= 0` arm of modelsTransitText -> red.
 /// Positive control: the transit text nodes exist, one per lane, and a
@@ -384,22 +379,24 @@ fn page_browser_models_transit_reads_counts_or_unmeasured_and_never_a_failure_wo
         .iter()
         .map(|t| t.as_str().expect("text"))
         .collect();
-    let details: Vec<&str> = result["detail_transit"]
+    let details: Vec<&str> = result["detail_texts"]
         .as_array()
-        .expect("detail transit")
+        .expect("detail texts")
         .iter()
         .map(|t| t.as_str().expect("text"))
         .collect();
     assert_eq!(shown.len(), 3, "{result:#}");
-    assert_eq!(details.len(), 2, "{result:#}");
+    assert_eq!(details.len(), 3, "one panel per lane: {result:#}");
     assert!(shown.contains(&"2 of 5 responses changed"), "{shown:?}");
     assert!(shown.contains(&"0 of 1 responses changed"), "{shown:?}");
     assert!(shown.contains(&"unmeasured"), "{shown:?}");
     assert!(
-        details
-            .iter()
-            .any(|t| t.contains("2 of 5 responses changed since ")),
-        "{details:?}"
+        details.iter().all(|t| !t.contains("responses changed")),
+        "an open row repeats the transit count: {details:?}"
+    );
+    assert!(
+        details.iter().any(|t| t.contains("field_00")),
+        "positive control: the measured lane's panel lists its fields: {details:?}"
     );
     let failure = |t: &str| {
         let lower = t.to_ascii_lowercase();
@@ -850,16 +847,13 @@ fn px(v: &Value, part: &str, side: &str) -> f64 {
 /// At 1024 px on the passthrough hop, whose lanes refuse nothing and are
 /// unmeasured, the whole table fits its card: the Changed in transit header
 /// and every lane's transit cell end inside the scroller, which has nothing
-/// to scroll. The Refuses column asks for no more than its header label and
-/// padding (read with the table at its max-content width, so no leftover
-/// card width is shared into it), and each absent value draws in the faint
-/// color. Positive control: the
-/// window is 1024 px and the columns read are the named ones.
+/// to scroll, and each absent value draws in the faint color. Positive
+/// control: the window is 1024 px and the columns read are the named ones.
 ///
 /// Mutation checks: draw `unmeasured` as a word again in modelsTransitCell
-/// -> red (seven faint dashes, not eight); make Refuses a wrapping column again
-/// (`W('Refuses')`) -> red (Refuses wider than its label); drop `mag-zero`
-/// from modelsAbsent -> red (a dash in the cell color).
+/// -> red (seven faint dashes, not eight); raise the `.models-table`
+/// min-width past the card -> red (the lanes scroll sideways); drop
+/// `mag-zero` from modelsAbsent -> red (a dash in the cell color).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_changed_in_transit_fits_the_card_at_1024() {
@@ -886,16 +880,156 @@ fn page_browser_models_changed_in_transit_fits_the_card_at_1024() {
         out["wrap_scroll"].as_f64() <= out["wrap_client"].as_f64().map(|c| c + 1.0),
         "the lanes scroll sideways at 1024 px: {out:#}"
     );
-    let content = out["refuses_label"].as_f64().expect("label width")
-        + out["refuses_padding"].as_f64().expect("padding");
-    let own = out["refuses_own"].as_f64().expect("Refuses own width");
-    assert!(
-        own <= content + 1.0,
-        "Refuses asks for more than its header: {out:#}"
-    );
     let colors = out["absent_colors"].as_array().expect("absent colors");
     assert_eq!(colors.len(), 8, "{out:#}");
     for color in colors {
         assert_eq!(color, &out["faint"], "{out:#}");
+    }
+}
+
+/// A window size and default text size a Models panel check runs at.
+const MODELS_PANEL_SETUPS: [(&str, &str, u32); 3] = [
+    ("1440 px, default text", "--window-size=1440,987", 16),
+    ("720 px, default text", "--window-size=720,987", 16),
+    ("1440 px, 200% text", "--window-size=1440,987", 32),
+];
+
+fn models_panels_at(window: &str, font_px: u32) -> Value {
+    let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
+    let out = browser::run_scenario_in_profile(
+        &browser::Scenario {
+            name: "models-panels",
+            hash: "models",
+            snippets: &[MODELS_DRIVER],
+            budget_ms: MODELS_BUDGET_MS,
+        },
+        &[window],
+        &preferences,
+    )
+    .result;
+    assert_eq!(
+        out["root_font_px"].as_f64(),
+        Some(f64::from(font_px)),
+        "{out:#}"
+    );
+    out
+}
+
+fn edge(b: &Value, k: &str) -> f64 {
+    b[k].as_f64().unwrap_or_else(|| panic!("no `{k}` in {b:#}"))
+}
+
+/// Every opened lane, in either table, draws its panel the same way: each
+/// block's label starts at one x with one key-cell width and each block's
+/// content at one x, whether the lane has changed fields or not, and the
+/// capabilities block of a lane with no changed fields sits at the same x
+/// as that of one with them. At 720 px and at 200% text every panel stays
+/// inside the visible table and the page never scrolls sideways. Positive
+/// control: one lane has a changed-fields block and another has none.
+///
+/// Mutation check: give `.dpanel-block` the column `max-content` in place of
+/// the key width -> red (the label column sizes to "changed fields" in one
+/// panel and to "capabilities" in another).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_every_open_lane_shares_one_key_column() {
+    for (at, window, font_px) in MODELS_PANEL_SETUPS {
+        let out = models_panels_at(window, font_px);
+        assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+        let panels = out["panels"].as_array().expect("panels");
+        let labels = |p: &Value| -> Vec<String> {
+            p["blocks"]
+                .as_array()
+                .expect("blocks")
+                .iter()
+                .map(|b| b["label"].as_str().unwrap_or("").to_string())
+                .collect()
+        };
+        assert!(
+            panels
+                .iter()
+                .any(|p| labels(p) == ["changed fields", "capabilities"])
+                && panels.iter().any(|p| labels(p) == ["capabilities"]),
+            "positive control: lanes with and without changed fields: {at}: {out:#}"
+        );
+        let visible_right = out["wrap_client_right"].as_f64().expect("a scroller edge");
+        let (mut key_lefts, mut key_widths, mut body_lefts) = (vec![], vec![], vec![]);
+        for panel in panels {
+            if panel["table"] == "models-lanes" {
+                assert!(
+                    edge(&panel["panel_box"], "right") <= visible_right + 1.0,
+                    "{at}: a panel runs past the visible table: {panel:#}"
+                );
+            }
+            for block in panel["blocks"].as_array().expect("blocks") {
+                let label = &block["label_box"];
+                key_lefts.push(edge(label, "left"));
+                key_widths.push(edge(label, "right") - edge(label, "left"));
+                body_lefts.push(edge(&block["body_box"], "left"));
+            }
+        }
+        let spread = |xs: &[f64]| {
+            xs.iter().copied().fold(f64::MIN, f64::max)
+                - xs.iter().copied().fold(f64::MAX, f64::min)
+        };
+        assert!(spread(&key_lefts) < 1.0, "{at}: labels at {key_lefts:?}");
+        assert!(spread(&key_widths) < 1.0, "{at}: key widths {key_widths:?}");
+        assert!(
+            spread(&body_lefts) < 1.0,
+            "{at}: contents at {body_lefts:?}"
+        );
+    }
+}
+
+/// The two lane tables (lanes with traffic, lanes with no request) draw
+/// every column at the same x with the same width, whatever each holds, on
+/// the passthrough hop at 1440 px, whose fold holds two lanes. Positive
+/// control: both tables are drawn with the same headers, and each opened a
+/// panel.
+///
+/// Mutation check: drop the `models-table` class modelsTable adds -> red
+/// (each table sizes its columns to its own cells).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_both_lane_tables_share_column_positions() {
+    let out = browser::run_case_scenario_with(
+        &browser::Scenario {
+            name: "models-panels",
+            hash: "models",
+            snippets: &[MODELS_DRIVER],
+            budget_ms: MODELS_BUDGET_MS,
+        },
+        browser::CaseServed {
+            source: CaseSource::open(UiCase::PassthroughHop, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+            now_ms: Some(FIXTURE_NOW_MS),
+        },
+        &["--window-size=1440,987"],
+    )
+    .result;
+    for table in ["models-lanes", "models-unused-lanes"] {
+        assert!(
+            out["panels"]
+                .as_array()
+                .expect("panels")
+                .iter()
+                .any(|p| p["table"] == table && !p["panel_box"].is_null()),
+            "positive control: `{table}` opened a panel: {out:#}"
+        );
+    }
+
+    let lanes = out["headers"]["lanes"].as_array().expect("lane headers");
+    let unused = out["headers"]["unused"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the unused table is drawn: {out:#}"));
+    assert_eq!(lanes.len(), unused.len(), "{out:#}");
+    for (a, b) in lanes.iter().zip(unused) {
+        assert_eq!(a["text"], b["text"], "{out:#}");
+        for k in ["left", "width"] {
+            assert!(
+                (edge(a, k) - edge(b, k)).abs() < 1.0,
+                "`{}` {k} differs: {a:#} vs {b:#}",
+                a["text"]
+            );
+        }
     }
 }

@@ -124,7 +124,7 @@
     var block = detail.querySelector(selector);
     if (!block) { return null; }
     return {
-      head: textIn(block, '.traffic-blockhead'),
+      head: textIn(block, '.dpanel-label'),
       in_grid: !!block.closest('.deflist'),
       lines: Array.prototype.map.call(block.querySelectorAll('.traffic-line'), blockLine)
     };
@@ -135,15 +135,19 @@
     return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
   }
 
-  // One row's opened detail: the dt -> dd pairs in order with their boxes,
-  // the unpriced remainder sentence (null when none is drawn), then the
+  // One row's opened detail: the dt -> dd pairs in order with their boxes
+  // (each key as shown, its tooltip, and its text as a screen reader reads
+  // it), the unpriced remainder sentence (null when none is drawn), then the
   // alias chain and the missing prices, each a block of lines.
   function detailOf(rowId) {
     var detail = byId(rowId + '-detail');
     return {
       pairs: Array.prototype.map.call(detail.querySelectorAll('.def'), function (def) {
         var dt = def.querySelector('dt'), dd = def.querySelector('dd');
-        return { term: dt.textContent, text: dd.textContent, term_box: box(dt), value_box: box(dd) };
+        return {
+          term: d.shownText(dt), term_title: dt.title || null, term_name: dt.textContent,
+          text: dd.textContent, term_box: box(dt), value_box: box(dd)
+        };
       }),
       remainder: textIn(detail, '.traffic-remainder'),
       remainders: detail.querySelectorAll('.traffic-remainder').length,
@@ -280,6 +284,65 @@
         root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
         detail: detailOf(rowId)
       };
+    });
+  });
+
+  // ---- every opened row shares one panel layout ------------------------------
+
+  // Where one opened row's panel draws its keys, values and block labels.
+  function panelGeometry(rowId) {
+    var detail = byId(rowId + '-detail');
+    var panel = detail.querySelector('.dpanel');
+    return {
+      panel_box: box(panel),
+      pairs: Array.prototype.map.call(panel.querySelectorAll('.def'), function (def) {
+        return {
+          term: d.shownText(def.querySelector('dt')),
+          term_box: box(def.querySelector('dt')),
+          value_box: box(def.querySelector('dd'))
+        };
+      }),
+      blocks: Array.prototype.map.call(panel.querySelectorAll('.dpanel-block'), function (b) {
+        var label = b.querySelector('.dpanel-label');
+        return {
+          label: label ? label.textContent : null,
+          label_box: label ? box(label) : null,
+          body_box: box(b.querySelector('.dpanel-body'))
+        };
+      })
+    };
+  }
+
+  // The rows of `window.routectlTrafficOpen` opened, measured, then the first
+  // closed again from its focused toggle (what a keyboard Enter does).
+  d.scenario('traffic-panels', function () {
+    var open = window.routectlTrafficOpen || [];
+    return tableShown().then(function () {
+      return open.reduce(function (step, key) {
+        return step.then(function () { return openRow(TABLE + '-' + key); });
+      }, Promise.resolve());
+    }).then(function () {
+      var panels = {};
+      open.forEach(function (key) { panels[key] = panelGeometry(TABLE + '-' + key); });
+      var wrap = byId(TABLE + '-wrap');
+      var out = {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth,
+        wrap_box: box(wrap),
+        wrap_client_right: wrap.getBoundingClientRect().left + wrap.clientWidth,
+        panels: panels
+      };
+      var first = TABLE + '-' + open[0];
+      var toggle = byId(first + '-toggle');
+      toggle.focus();
+      toggle.click();
+      out.closed = {
+        focused: document.activeElement === toggle,
+        hidden: byId(first + '-detail').hidden,
+        expanded: toggle.getAttribute('aria-expanded')
+      };
+      return out;
     });
   });
 

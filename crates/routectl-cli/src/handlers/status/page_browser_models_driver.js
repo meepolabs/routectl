@@ -132,9 +132,8 @@
         transit: d.shownText(cells[7]),
         transit_name: d.accessibleName(cells[7]),
         toggle_name: document.getElementById(tr.id + '-toggle').getAttribute('aria-label'),
-        detail_labels: Array.prototype.map.call(detail.querySelectorAll('dt'), function (dt) {
-          return dt.textContent;
-        })
+        detail_labels: Array.prototype.map.call(detail.querySelectorAll('dt, .dpanel-label'),
+          function (n) { return n.textContent; })
       });
     });
     return out;
@@ -196,11 +195,78 @@
       transit_nodes: Array.prototype.map.call(body.querySelectorAll('.models-transit'), function (n) {
         return d.accessibleName(n);
       }),
-      detail_transit: Array.prototype.map.call(body.querySelectorAll('.detail-row .def'), function (n) {
+      detail_texts: Array.prototype.map.call(body.querySelectorAll('.detail-row'), function (n) {
         return n.textContent;
-      }).filter(function (t) { return t.indexOf('changed in transit') === 0; })
+      })
     };
   }
+
+  // ---- every opened lane shares one panel layout --------------------------
+
+  function box(node) {
+    var r = node.getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width };
+  }
+
+  function headerBoxes(tableId) {
+    var table = document.getElementById(tableId);
+    if (!table) { return null; }
+    return Array.prototype.map.call(table.querySelectorAll('thead th'), function (th) {
+      return { text: th.textContent, left: th.getBoundingClientRect().left,
+        width: th.getBoundingClientRect().width };
+    });
+  }
+
+  function panelBlocks(detail) {
+    return Array.prototype.map.call(detail.querySelectorAll('.dpanel-block'), function (b) {
+      var label = b.querySelector('.dpanel-label');
+      return {
+        label: label ? label.textContent : null,
+        label_box: label ? box(label) : null,
+        body_box: box(b.querySelector('.dpanel-body'))
+      };
+    });
+  }
+
+  // Opens the fold, then every lane row of both tables, and reads where each
+  // panel draws its blocks and where each table draws its columns.
+  d.scenario('models-panels', function () {
+    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
+      .then(function () { return d.sleep(300); })
+      .then(function () {
+        var fold = document.getElementById('models-unused');
+        if (fold) { fold.open = true; }
+        var rows = document.querySelectorAll('#body-models tr.exp-row');
+        Array.prototype.forEach.call(rows, function (tr) {
+          document.getElementById(tr.id + '-toggle').click();
+        });
+        return d.waitUntil('every lane panel open', function () {
+          return Array.prototype.every.call(rows, function (tr) {
+            return !document.getElementById(tr.id + '-detail').hidden;
+          });
+        }).then(function () { return rows; });
+      })
+      .then(function (rows) {
+        var wrap = document.getElementById('models-lanes-wrap');
+        return {
+          inner_width: window.innerWidth,
+          root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+          page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth,
+          wrap_client_right: wrap.getBoundingClientRect().left + wrap.clientWidth,
+          headers: { lanes: headerBoxes('models-lanes'), unused: headerBoxes('models-unused-lanes') },
+          panels: Array.prototype.map.call(rows, function (tr) {
+            var detail = document.getElementById(tr.id + '-detail');
+            var panel = detail.querySelector('.dpanel');
+            return {
+              id: tr.id,
+              table: tr.closest('table').id,
+              panel_box: panel ? box(panel) : null,
+              blocks: panelBlocks(detail)
+            };
+          })
+        };
+      });
+  });
 
   function lanesDrawn() {
     var body = document.getElementById('body-models');
@@ -248,24 +314,6 @@
     return { left: r.left, right: r.right, width: r.width };
   }
 
-  // The width the main table's Refuses header label draws at, without the
-  // cell's padding.
-  function labelWidth(th) {
-    var range = document.createRange();
-    range.selectNodeContents(th);
-    return range.getBoundingClientRect().width;
-  }
-
-  // The Refuses column's width with the table at its max-content width, so
-  // no leftover card width is shared into it: what its cells ask for.
-  function ownWidth(table, th) {
-    var was = table.style.width;
-    table.style.width = 'max-content';
-    var width = th.getBoundingClientRect().width;
-    table.style.width = was;
-    return width;
-  }
-
   // Where the main table's last two columns sit against the scroller that
   // shows the card's content, and how each absent value draws.
   function reach() {
@@ -273,7 +321,6 @@
     var ths = document.querySelectorAll('#models-lanes thead th');
     var refuses = ths[6];
     var transit = ths[7];
-    var cs = getComputedStyle(refuses);
     var absent = document.querySelectorAll('#models-lanes .models-absent');
     return {
       inner_width: window.innerWidth,
@@ -282,9 +329,6 @@
       wrap_client: wrap.clientWidth,
       refuses_header: refuses.textContent,
       refuses: edges(refuses),
-      refuses_own: ownWidth(document.getElementById('models-lanes'), refuses),
-      refuses_label: labelWidth(refuses),
-      refuses_padding: parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight),
       transit_header: transit.textContent,
       transit: edges(transit),
       transit_cells: Array.prototype.map.call(

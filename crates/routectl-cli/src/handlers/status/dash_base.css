@@ -61,6 +61,11 @@
   --col-kpi: 13.5rem;
   --col-quota: 19rem;
   --col-docpass: 11rem;
+  /* The key column of every detail panel: wide enough for the longest
+     short key on one line, so values share one left edge. */
+  --col-detail-key: 9rem;
+  /* A chain step's label ("Step 3", "not dispatched") inside its block. */
+  --col-chain-step: 6.5rem;
   --h-kpi-spark: 34px;
   --verdict-dot-size: 9px;
 

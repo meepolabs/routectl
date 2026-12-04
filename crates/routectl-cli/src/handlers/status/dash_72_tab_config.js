@@ -231,7 +231,6 @@
       sortBy(C('provider'), 'provider', function (m) { return textSortValue(m.provider); }),
       sortBy(C('upstream'), 'upstream', function (m) { return textSortValue(m.upstream); })
     ], { expandable: true, sortable: true, rowKey: function (m) { return m.nickname; } });
-    tbl.t.classList.add('cfgmodels');
     fillRows(tbl, models, function (m, key) { modelRow(tbl, m, key); });
     return card('Models', 'what each name dispatches to, and where its facts come from',
       tableScroll(tbl));
@@ -245,11 +244,11 @@
     var prices = Array.isArray(m.prices) ? m.prices : [];
     xrow(tbl, key,
       [m.nickname, m.provider, m.upstream],
-      presentPairs([
+      { pairs: presentPairs([
         ['provider kind', m.provider_kind],
         ['context window', windowText(m.context_window)],
         ['output fill', fillText(m.fill)]
-      ]).concat(prices.map(pricePair)));
+      ]).concat(prices.map(pricePair)) });
   }
 
   // The window has one source, the model's own config; an unset one is a fact
@@ -284,7 +283,7 @@
 
   // A model with nothing configured carries none of these figures, and a
   // grid of five dashes is indistinguishable from an expander that failed to
-  // open. Dropping the absent pairs lets `buildDefList` say so explicitly.
+  // open. Dropping the absent pairs lets `detailPanel` say so explicitly.
   function presentPairs(pairs) {
     return pairs.filter(function (p) {
       return p[1] !== null && p[1] !== undefined && p[1] !== '';

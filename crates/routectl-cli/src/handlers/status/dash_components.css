@@ -131,35 +131,46 @@ tr.exp-row { cursor: pointer; }
   color: var(--faint);
   font-style: italic;
 }
-/* A column fits one label and its value side by side; a pair still wider than
-   its column drops the value under the label rather than running into the
-   next column. White-space is reset because a table cell (an expanded detail
-   row) would otherwise hand down its no-wrap. Inside a table the list is
-   capped at the scroller's visible width (the detail cell spans the whole
-   table, which can be wider), so the pairs stack instead of scrolling away. */
-.tablewrap .deflist { max-width: calc(100cqi - 2 * var(--sp-4) - 2px); }
-.deflist {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17.5rem), 1fr));
-  gap: var(--sp-2) var(--sp-5);
-  margin: 0;
+/* ---- the detail panel (every opened row) ----
+   Key and value pairs, one per line, the key in one fixed-width column so
+   every panel on the page shares one left edge for its values and a row
+   whose neighbour has an extra pair draws its own pairs at the same x. A
+   long value wraps inside its column, never under its key. A list, a chip
+   set or a nested table sits under the pairs as a block of its own, its
+   label in the key column and its content in the value column. Inside a table the panel is capped at the
+   scroller's visible width (the detail cell spans the whole table, which
+   can be wider), so it wraps instead of scrolling away. White-space is
+   reset because a table cell would otherwise hand down its no-wrap. */
+.tablewrap .dpanel { max-width: calc(100cqi - 2 * var(--sp-4) - 2px); }
+.dpanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
   white-space: normal;
 }
-.deflist .def {
+.deflist {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  column-gap: var(--sp-3);
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: 0;
   min-width: 0;
-  border-bottom: 1px dotted var(--border);
-  padding-bottom: 2px;
+  white-space: normal;
 }
-.deflist dt {
+.deflist dt, .dpanel-label {
+  margin: 0;
+  padding: 0;
+  border: 0;
   color: var(--faint);
+  font-family: var(--font-ui);
   font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  overflow-wrap: break-word;
 }
+.deflist dt[title] { cursor: help; }
+.deflist dt { position: relative; }
 .deflist dd {
   margin: 0;
   min-width: 0;
@@ -167,6 +178,26 @@ tr.exp-row { cursor: pointer; }
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--fg);
+}
+/* The key column gives way to the value below a narrow panel (720 px at
+   double text), never the other way round. */
+.deflist .def, .dpanel-block {
+  display: grid;
+  grid-template-columns: min(var(--col-detail-key), 35%) minmax(0, 1fr);
+  column-gap: var(--sp-3);
+  align-items: baseline;
+  min-width: 0;
+}
+.dpanel-body {
+  grid-column: 2;
+  min-width: 0;
+}
+/* A chip wider than the value column wraps inside itself. */
+.dpanel .hchip {
+  flex: 0 1 auto;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 /* A zero-traffic group stays in the sorted table but dims (data floor --
    de-emphasis, never collapse). */

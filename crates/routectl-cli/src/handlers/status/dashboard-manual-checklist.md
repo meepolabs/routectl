@@ -43,8 +43,9 @@ has not verified the failure that matters most.
 - **The Models lanes** (`dash_63_view_models.js`):
   `page_browser_models_tests.rs` (problems first, one cause line per
   attention item, the seven-day fold and its survival of a failed refresh,
-  a row kept across a refresh, transit wording, and the nickname link to
-  scoped Traffic).
+  a row kept across a refresh, transit wording, the nickname link to
+  scoped Traffic, and the shared detail panel's key column and the two
+  tables' column positions).
 - **The Doctor view** (`dash_73_tab_doctor.js`):
   `page_browser_doctor_tests.rs` (the same attention items as Now under
   their own ids, the "Needs attention" head's count equal to the tab badge
@@ -196,8 +197,8 @@ banner, no retry signal -- silently mislabeled data.
 - The cache write figure keeps an unreported write apart from a zero. In a
   ledger copy, give one model only rows whose provider sent no write field
   (`cache_write_tokens` NULL) and another a row that reported `0`. On Traffic
-  by model, the first row's expanded CACHE WRITE reads `no cache write
-  reported` and the second's `0 tokens, ...`; scoped to a provider with no
+  by model, the first row's expanded `cache write` reads `not reported`
+  and the second's `0`; scoped to a provider with no
   reported write, the Now WRITE tile reads `-` and its note says no cache
   write was reported.
 - An "At API prices" figure never reads as covering traffic it leaves out.
@@ -217,11 +218,16 @@ banner, no retry signal -- silently mislabeled data.
 - Check the next item at 720, 1024 and 1440 px wide and at 1440 px with
   200% text, in both the dark and the light theme, and once more with the
   OS reduced-motion preference on (no value animates, nothing is lost).
-  Expanded Config model rows stay readable: no label runs into another
-  pair's value, nothing is cut off at the row edge, and a pair too wide for
-  its column drops the value under its label. In an expanded Traffic row
-  every value starts beside its label, on the label's first line, the
-  cache-write statement wrapping beside it rather than under it; on Traffic
+  Every opened row (Traffic, Models, Config) is the same detail panel:
+  keys in one fixed-width column on the left, one pair per line, every value
+  starting at one left edge in every open panel, a long value wrapping beside
+  its key rather than under it, and nothing cut off at the row edge or
+  pushing the page sideways. Open two Traffic rows where only one had errors:
+  the other leaves its `errors` pair out and its `cache write` value starts
+  at the same x. Hovering the `cache write` key shows `already in input`.
+  On Models the lists sit under their labels (`changed fields`, then
+  `capabilities`) on the same left edge, and the lanes table and the
+  folded no-request table put every column at the same x; on Traffic
   by alias a glob step such as `via alias claude-sonnet*` adds a faint
   `(matches any model name starting with claude-sonnet)` and a plain step
   adds nothing. The Now EST. COST, TIME TO FIRST TOKEN (P50) and CACHE HIT
@@ -304,9 +310,8 @@ banner, no retry signal -- silently mislabeled data.
   lane the wire check sampled and a faint `-` for one it never did (a screen
   reader reads it as `unmeasured`); at 1024 px on the `passthrough-hop` review
   case the column sits inside the card with no sideways scroll;
-  the expanded row of a sampled lane adds `since <start>` and the
-  most-changed field paths, and that of an unmeasured lane adds no transit
-  line at all. No wording on the tab says error, loss or rate for transit.
+  the expanded row of a sampled lane lists its changed field paths, and no
+  open row repeats the transit count. No wording on the tab says error, loss or rate for transit.
 - With a screen reader's button list open on Models or Traffic, each row's
   expand button is named `Details for <row>` (on Models `<nickname> on
   <provider>` as the row shows them, never the `#`-joined lane key; on

@@ -2,10 +2,10 @@
 
    Every group is a row of one reading, so twelve or more compare in a glance
    without scrolling card by card. An error rate colors only past the
-   degraded and broken thresholds. An expanded row puts its alias chain and
-   its missing prices in blocks of their own under the pairs, one line each,
-   so a chain reads top to bottom in step order. A glob step's faint hint
-   says what its trailing "*" matches. */
+   degraded and broken thresholds. An opened row's alias chain and missing
+   prices are blocks of its detail panel, one line each, so a chain reads
+   top to bottom in step order. A glob step's faint hint says what its
+   trailing "*" matches. */
 /* A failed read's technical code, a faint line under its plain sentence. */
 .unavailable-code {
   display: block;
@@ -28,28 +28,15 @@
   color: var(--faint);
 }
 .traffic-remainder {
-  margin: var(--sp-2) 0 0;
+  margin: 0;
   font-size: var(--fs-sm);
   color: var(--muted);
-  white-space: normal;
 }
-.traffic-block {
-  margin-top: var(--sp-3);
+.traffic-lines {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
-  white-space: normal;
-}
-/* Capped at the scroller's visible width, as the pairs above are. */
-.tablewrap .traffic-remainder,
-.tablewrap .traffic-block { max-width: calc(100cqi - 2 * var(--sp-4) - 2px); }
-.traffic-blockhead {
-  margin: 0;
-  color: var(--faint);
-  font-size: var(--fs-xs);
-  font-weight: 400;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  min-width: 0;
 }
 .traffic-line {
   margin: 0;
@@ -57,11 +44,12 @@
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
 }
-/* A chain line lays out like a label:value pair: the value (name, hint and
-   count) wraps inside its own column, never under the label. */
+/* A chain line lays out like a label:value pair inside its block: the
+   step labels share one fixed column, and the value (name, hint and count)
+   wraps inside its own column, never under the label. */
 .traffic-step {
   display: grid;
-  grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr);
+  grid-template-columns: var(--col-chain-step) minmax(0, 1fr);
   align-items: baseline;
   column-gap: var(--sp-3);
 }
@@ -77,8 +65,6 @@
   color: var(--faint);
   font-family: var(--font-ui);
   font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 .traffic-stepname {
   font-family: var(--font-mono);
@@ -104,19 +90,6 @@
   font-family: var(--font-ui);
   font-size: var(--fs-xs);
 }
-/* Every value starts beside its label, on the label's first line: a label
-   takes at most 40% of its pair and wraps there, and a long statement wraps
-   in the rest, never dropping under the label. The columns are wider than
-   the shared grid's so a cache-write statement keeps a readable measure. */
-.deflist.traffic-pairs {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
-}
-.deflist.traffic-pairs .def {
-  display: grid;
-  grid-template-columns: fit-content(40%) minmax(0, 1fr);
-  align-items: baseline;
-}
-
 /* ---- models: one row per model lane ----
 
    Every lane is a row of one reading. A cause line spans the rows it names,
@@ -173,10 +146,42 @@
 .models-recovered { font-size: var(--fs-xs); color: var(--faint); }
 .models-transit { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .models-absent { position: relative; }
+/* The two lane tables (lanes with traffic, lanes with no request) share
+   their column widths, so a column sits at one x in both whatever each
+   holds; a cell wraps inside its column rather than widening it. Below the
+   minimum width the table scrolls inside its card. The leading toggle
+   column takes the rest. */
+.models-table {
+  table-layout: fixed;
+  min-width: 50rem;
+}
+.models-table thead th:nth-child(1) { width: 2.75rem; }
+.models-table thead th:nth-child(2) { width: 11%; }
+.models-table thead th:nth-child(3) { width: 15%; }
+.models-table thead th:nth-child(4) { width: 14%; }
+.models-table thead th:nth-child(5) { width: 14%; }
+.models-table thead th:nth-child(6) { width: 12%; }
+.models-table thead th:nth-child(7) { width: 11%; }
+.models-table thead th { white-space: normal; }
+.models-table tbody th,
+.models-table tbody td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.models-table td > .hchips { max-width: 100%; }
+.models-table td > .hchips > .hchip {
+  flex: 0 1 auto;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Field paths and their counts, as wide as the longest path. */
 .models-paths {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  width: fit-content;
+  max-width: 100%;
   min-width: 0;
 }
 .models-path {
@@ -263,23 +268,6 @@ td > .hchips { max-width: 24rem; }
   display: inline-block;
   max-width: 100%;
   overflow-wrap: anywhere;
-}
-
-/* ---- config: model facts ----
-   A price label keeps the config's spelling of a cache lifetime (30m):
-   upper-cased, "30M" (minutes) would read as 30 million beside $/Mtok. Each
-   label sits over its value, so every pair in a detail row takes the same
-   shape at any width instead of some stacking and some not. */
-.cfgmodels .deflist dt {
-  text-transform: none;
-  letter-spacing: normal;
-}
-.cfgmodels .deflist .def {
-  flex-direction: column;
-  flex-wrap: nowrap;
-  justify-content: flex-start;
-  align-items: flex-start;
-  row-gap: 2px;
 }
 
 /* ---- config: seat pools ----

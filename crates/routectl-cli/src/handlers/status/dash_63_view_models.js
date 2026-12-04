@@ -182,8 +182,11 @@
 
   // Fill `tbl` with `rows` and wrap it in its scroller. Two rows on one lane
   // would share a row id, so that throws and the section draws its card.
+  // Both lane tables carry one class, so their columns sit at one set of
+  // positions.
   function modelsTable(tbl, rows, ctx) {
     checkRowKeys(tbl.id, rows.map(function (row) { return { row: row, key: row.lane }; }));
+    tbl.t.classList.add('models-table');
     modelsCauseGroups(rows).forEach(function (group) {
       if (group.key !== null) { tbl.tb.appendChild(modelsCauseLine(group, ctx)); }
       group.rows.forEach(function (row) { modelsRow(tbl, row, ctx); });
@@ -227,7 +230,7 @@
       modelsAccountText(row),
       modelsRefusals(row),
       modelsTransitCell(row)
-    ], modelsDetail(row, ctx), null, modelsRowName(row));
+    ], modelsDetail(row), null, modelsRowName(row));
   }
 
   // The row as its cells read it: the nicknames, then the provider entry.
@@ -388,18 +391,18 @@
     return span;
   }
 
-  // The row's Changed in transit cell already says `unmeasured`, so the
-  // expansion adds transit lines only when it has counts or paths to show.
-  function modelsDetail(row, ctx) {
-    var pairs = [['lane', row.lane]];
-    if (num0(row.transit.checked) > 0) {
-      pairs.push(['changed in transit', modelsTransitText(row.transit) + ' since ' + ctx.startText]);
-    }
-    if (row.transit.top_paths.length) {
-      pairs.push(['most-changed fields', modelsPaths(row.transit.top_paths)]);
-    }
-    pairs.push(['capabilities', modelsCapabilities(row.capabilities)]);
-    return pairs;
+  // The lane's row and the card hint already say which lane it is and how
+  // many responses changed, so the panel holds only the lists: the fields
+  // that changed, when any did, then the capabilities.
+  function modelsDetail(row) {
+    return {
+      pairs: [],
+      blocks: [
+        row.transit.top_paths.length ?
+          { label: 'changed fields', node: modelsPaths(row.transit.top_paths) } : null,
+        { label: 'capabilities', node: modelsCapabilities(row.capabilities) }
+      ]
+    };
   }
 
   function modelsPaths(paths) {

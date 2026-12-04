@@ -814,7 +814,7 @@ fn page_browser_traffic_a_share_that_rounds_to_nothing_reads_under_one_percent()
     assert!(
         write["text"]
             .as_str()
-            .is_some_and(|t| t.ends_with("300 (<1%) of unknown lifetime")),
+            .is_some_and(|t| t.ends_with("300 of unknown lifetime (<1%)")),
         "{out:#}"
     );
 }
@@ -1334,7 +1334,7 @@ fn page_browser_traffic_the_remainder_sentence_replaces_its_no_price_line() {
         assert!(
             write["text"]
                 .as_str()
-                .is_some_and(|t| t.ends_with("(54%) of unknown lifetime")),
+                .is_some_and(|t| t.ends_with("of unknown lifetime (54%)")),
             "{label}: {d:#}"
         );
     }
@@ -1406,8 +1406,8 @@ fn page_browser_traffic_error_rate_colors_only_past_its_thresholds() {
 
 /// The table says what its "At API prices" column is, in the Now tile's own
 /// line, and which requests each timing is read over, on the card and in
-/// the column titles; an opened row names the populations of its tail
-/// percentiles.
+/// the column titles; an opened row's tail percentiles keep short keys,
+/// leaving the population to the card's note.
 ///
 /// Mutation checks: the API-price line dropped from trafficNotes -> red; the
 /// TTFT column title dropped -> red.
@@ -1459,10 +1459,7 @@ fn page_browser_traffic_columns_say_what_they_measure() {
         .collect();
     assert_eq!(
         &terms[..2],
-        [
-            "TTFT p90, p99 over streamed successes",
-            "latency p90, p99 over every request, failures included"
-        ],
+        ["TTFT p90 / p99", "latency p90 / p99"],
         "{out:#}"
     );
 }
@@ -1538,4 +1535,314 @@ fn page_browser_traffic_a_failed_read_says_what_failed_in_plain_words() {
             .is_some_and(|c| c.starts_with("unavailable: db_unavailable")),
         "{warm:#}"
     );
+}
+
+/// One window size and default text size a panel-layout check runs at.
+struct PanelSetup {
+    name: &'static str,
+    window: &'static str,
+    font_px: u32,
+}
+
+const PANEL_SETUPS: [PanelSetup; 3] = [
+    PanelSetup {
+        name: "1440 px, default text",
+        window: "--window-size=1440,987",
+        font_px: 16,
+    },
+    PanelSetup {
+        name: "720 px, default text",
+        window: "--window-size=720,987",
+        font_px: 16,
+    },
+    PanelSetup {
+        name: "1440 px, 200% text",
+        window: "--window-size=1440,987",
+        font_px: 32,
+    },
+];
+
+/// Three groups whose opened rows differ in what they hold: `model-01` has
+/// errors, an unknown-lifetime cache write and so the remainder sentence;
+/// `model-02` has no errors and a plain write; `model-03` reported no
+/// write and observed no timing at all.
+fn mixed_panels_answer() -> Value {
+    let mut answer = dense_with(&[
+        (
+            "model-01",
+            json!({
+                "cache_write_present": 1,
+                "cache_write_tokens": 2_000_000,
+                "cache_write_unknown_tokens": 1_234_567,
+                "errors": 10,
+                "errors_by_class": {"network-error": 3, "rate-limited": 7},
+                "ttft_p90_ms": 4700,
+                "ttft_p99_ms": 9100,
+            }),
+        ),
+        (
+            "model-02",
+            json!({
+                "cache_write_present": 1,
+                "cache_write_tokens": 1_100_000,
+                "cache_write_unknown_tokens": 0,
+                "errors": 0,
+                "errors_by_class": {},
+            }),
+        ),
+        (
+            "model-03",
+            json!({
+                "cache_write_present": 0,
+                "cache_write_tokens": 0,
+                "errors": 0,
+                "errors_by_class": {},
+                "ttft_p90_ms": null,
+                "ttft_p99_ms": null,
+                "latency_p90_ms": null,
+                "latency_p99_ms": null,
+            }),
+        ),
+    ]);
+    answer["data"]["groups"]
+        .as_array_mut()
+        .expect("groups")
+        .iter_mut()
+        .filter(|g| g["label"] == "model-04")
+        .for_each(|g| {
+            g["metrics"]["cache_write_present"] = json!(1);
+            g["metrics"]["cache_write_tokens"] = json!(0);
+        });
+    answer
+}
+
+/// The `traffic-panels` run at `setup` with `labels` opened. Positive
+/// control: the page ran at the setup's text size.
+fn panels_at(setup: &PanelSetup, answer: &Value, labels: &[&str]) -> Value {
+    let preferences = json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+    let keys: Vec<String> = labels.iter().map(|l| id_key(l)).collect();
+    let out = browser::run_scenario_in_profile(
+        &traffic_scenario(
+            "traffic-panels",
+            "traffic",
+            &[
+                ("routectlTrafficAnswers", json!({ "model": answer })),
+                ("routectlTrafficOpen", json!(keys)),
+            ],
+        ),
+        &[setup.window],
+        &preferences,
+    )
+    .result;
+    assert_eq!(
+        out["root_font_px"].as_f64(),
+        Some(f64::from(setup.font_px)),
+        "{}: {out:#}",
+        setup.name
+    );
+    out
+}
+
+fn panel_of<'a>(out: &'a Value, label: &str) -> &'a Value {
+    &out["panels"][id_key(label)]
+}
+
+fn pair_of<'a>(panel: &'a Value, term: &str) -> Option<&'a Value> {
+    panel["pairs"]
+        .as_array()
+        .expect("pairs")
+        .iter()
+        .find(|p| p["term"] == term)
+}
+
+/// Every opened Traffic row draws its panel the same way: every key starts
+/// at one x and every key cell has one width, so every
+/// value starts at one x in every panel, whichever pairs a row has; each
+/// block's label sits in the key column and its content at the values'
+/// edge. A row whose errors pair is left out draws its cache-write pair at
+/// the same x as a row that has one, so a missing value moves nothing
+/// sideways. At 720 px and at 200% text the panel stays inside the table's
+/// visible width and the page never scrolls sideways. Positive control:
+/// `model-01` has the errors pair and `model-02` does not, so the panels
+/// really differ.
+///
+/// Mutation checks: give `.deflist .def` the column
+/// `grid-template-columns: max-content minmax(0, 1fr)` -> red (keys size to
+/// their text, so the value edge moves between panels); drop the
+/// `.tablewrap .dpanel` max-width -> red at 720 (the panel runs past the
+/// visible table).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_every_open_row_shares_one_key_column() {
+    let answer = mixed_panels_answer();
+    for setup in &PANEL_SETUPS {
+        let out = panels_at(setup, &answer, &["model-01", "model-02", "model-03"]);
+        let at = setup.name;
+        assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+        let (one, two) = (panel_of(&out, "model-01"), panel_of(&out, "model-02"));
+        assert!(
+            pair_of(one, "errors").is_some() && pair_of(two, "errors").is_none(),
+            "positive control: the panels differ by an errors pair: {at}: {out:#}"
+        );
+        let f = |b: &Value, k: &str| b[k].as_f64().expect("a box edge");
+        let visible_right = out["wrap_client_right"].as_f64().expect("a scroller edge");
+        let mut value_lefts = Vec::new();
+        let mut key_lefts = Vec::new();
+        let mut key_widths = Vec::new();
+        for label in ["model-01", "model-02", "model-03"] {
+            let panel = panel_of(&out, label);
+            assert!(
+                f(&panel["panel_box"], "right") <= visible_right + 1.0,
+                "{at}: `{label}` panel runs past the visible table: {out:#}"
+            );
+            for pair in panel["pairs"].as_array().expect("pairs") {
+                key_lefts.push(f(&pair["term_box"], "left"));
+                key_widths.push(f(&pair["term_box"], "right") - f(&pair["term_box"], "left"));
+                value_lefts.push(f(&pair["value_box"], "left"));
+            }
+            for block in panel["blocks"].as_array().expect("blocks") {
+                if !block["label_box"].is_null() {
+                    key_lefts.push(f(&block["label_box"], "left"));
+                    key_widths
+                        .push(f(&block["label_box"], "right") - f(&block["label_box"], "left"));
+                }
+                value_lefts.push(f(&block["body_box"], "left"));
+            }
+        }
+        let spread = |xs: &[f64]| {
+            xs.iter().copied().fold(f64::MIN, f64::max)
+                - xs.iter().copied().fold(f64::MAX, f64::min)
+        };
+        assert!(
+            spread(&key_lefts) < 1.0,
+            "{at}: keys start at different x: {key_lefts:?}"
+        );
+        assert!(
+            spread(&key_widths) < 1.0,
+            "{at}: key cells differ in width: {key_widths:?}"
+        );
+        assert!(
+            spread(&value_lefts) < 1.0,
+            "{at}: values start at different x: {value_lefts:?}"
+        );
+        let write_one = pair_of(one, "cache write").expect("a cache write pair");
+        let write_two = pair_of(two, "cache write").expect("a cache write pair");
+        for side in ["left", "right"] {
+            assert!(
+                (f(&write_one["value_box"], side) - f(&write_two["value_box"], side)).abs() < 1.0,
+                "{at}: the missing errors pair moved the cache write {side} edge: {out:#}"
+            );
+        }
+    }
+}
+
+/// An opened row reads short keys and the approved values: two tail
+/// percentiles joined by " / ", one "-" when neither was observed; an errors
+/// pair only on a row with errors, most frequent first; the cache write as
+/// "0", "<n> tokens", the unknown-lifetime part only when there is one, or
+/// "not reported". The cache-write key carries "already in input" as its
+/// tooltip and to a screen reader, and shows only its key.
+///
+/// Mutation checks: errorClassText returning 'none' again for no errors ->
+/// red (`model-02` draws an errors pair); tailText without its both-absent
+/// arm -> red (`- / -`); defKey without its hidden hint -> red (the spoken
+/// key lacks the hint).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_open_row_values_say_only_what_changes_the_number() {
+    let out = observe(
+        "traffic",
+        mixed_panels_answer(),
+        &["model-01", "model-02", "model-03", "model-04"],
+    );
+
+    let pairs = |label: &str| -> Vec<(String, String)> {
+        out["details"][id_key(label)]["pairs"]
+            .as_array()
+            .unwrap_or_else(|| panic!("pairs of {label}: {out:#}"))
+            .iter()
+            .map(|p| {
+                (
+                    p["term"].as_str().expect("a term").to_string(),
+                    p["text"].as_str().expect("a value").to_string(),
+                )
+            })
+            .collect()
+    };
+    let owned = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
+        rows.iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    };
+    let one = pairs("model-01");
+    assert_eq!(
+        one[0],
+        owned(&[("TTFT p90 / p99", "4.7s / 9.1s")])[0],
+        "{out:#}"
+    );
+    assert_eq!(
+        one[2..],
+        owned(&[
+            ("errors", "rate limited 7, network error 3"),
+            ("cache write", "2M tokens, 1.2M of unknown lifetime (62%)"),
+        ])[..],
+        "{out:#}"
+    );
+    let two = pairs("model-02");
+    assert_eq!(
+        two.len(),
+        3,
+        "no errors pair on a row with no errors: {out:#}"
+    );
+    assert_eq!(
+        two[2],
+        owned(&[("cache write", "1.1M tokens")])[0],
+        "{out:#}"
+    );
+    assert_eq!(
+        pairs("model-03"),
+        owned(&[
+            ("TTFT p90 / p99", "-"),
+            ("latency p90 / p99", "-"),
+            ("cache write", "not reported"),
+        ]),
+        "{out:#}"
+    );
+    assert_eq!(
+        pairs("model-04")[2],
+        owned(&[("cache write", "0")])[0],
+        "{out:#}"
+    );
+    let write = out["details"][id_key("model-01")]["pairs"]
+        .as_array()
+        .expect("pairs")
+        .iter()
+        .find(|p| p["term"] == "cache write")
+        .expect("a cache write pair");
+    assert_eq!(write["term_title"], "already in input", "{write:#}");
+    assert_eq!(
+        write["term_name"], "cache write (already in input)",
+        "{write:#}"
+    );
+}
+
+/// The keyboard closes an opened row: with its toggle focused, activating it
+/// hides the panel and reports the row collapsed, and focus stays on the
+/// toggle. Positive control: the panel was open and measured first.
+///
+/// Mutation check: onRowToggle without its `detailRow.hidden` write -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_focused_toggle_closes_its_panel() {
+    let out = panels_at(&PANEL_SETUPS[0], &mixed_panels_answer(), &["model-01"]);
+
+    assert!(
+        panel_of(&out, "model-01")["pairs"]
+            .as_array()
+            .is_some_and(|p| !p.is_empty()),
+        "positive control: the panel opened: {out:#}"
+    );
+    assert_eq!(out["closed"]["hidden"], true, "{out:#}");
+    assert_eq!(out["closed"]["expanded"], "false", "{out:#}");
+    assert_eq!(out["closed"]["focused"], true, "{out:#}");
 }

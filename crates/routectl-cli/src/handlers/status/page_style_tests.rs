@@ -1016,3 +1016,43 @@ fn a_recovered_attention_line_keeps_four_and_a_half_to_one() {
         }
     }
 }
+
+/// The token a `color` or `background` declaration of `selector` names.
+fn declared_token(decls: &[Decl], selector: &str, prop: &str) -> String {
+    let (_, value) = block(decls, "", selector)
+        .into_iter()
+        .rfind(|(p, _)| *p == prop)
+        .unwrap_or_else(|| panic!("{selector} declares {prop}"));
+    value
+        .strip_prefix("var(")
+        .and_then(|v| v.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("{selector} {prop} is a token: {value}"))
+        .to_string()
+}
+
+/// The detail panel's keys, block labels and values keep 4.5:1 against the
+/// opened row's own surface, in both themes. Positive control: the panel
+/// rules and the opened row's background are found.
+///
+/// Mutation check: paint `.deflist dt, .dpanel-label` with
+/// `var(--border-strong)` -> red.
+#[test]
+fn detail_panel_text_keeps_four_and_a_half_to_one_on_the_opened_row() {
+    let css = style();
+    let decls = css_decls(&css);
+    let surface = declared_token(&decls, ".detail-row > td", "background");
+    for sel in [".deflist dt, .dpanel-label", ".deflist dd"] {
+        let token = declared_token(&decls, sel, "color");
+        for light in [false, true] {
+            let tokens = theme_tokens(&css, light);
+            let ratio = contrast(
+                srgba(resolve(&tokens, &token)),
+                srgba(resolve(&tokens, &surface)),
+            );
+            assert!(
+                ratio >= 4.5,
+                "{sel} on {surface}: {ratio:.2}:1 (light: {light})"
+            );
+        }
+    }
+}

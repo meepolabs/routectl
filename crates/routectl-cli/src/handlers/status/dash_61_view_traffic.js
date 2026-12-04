@@ -25,6 +25,9 @@
   // failing group's latency can sit under its time to first token.
   var LATENCY_POPULATION = 'over every request, failures included';
 
+  // The cache-write figure counts tokens the input figure already holds.
+  var CACHE_WRITE_HINT = 'already in input';
+
   // The missing-price dimension the server names for cache writes of unknown
   // lifetime. No configuration key prices it at any rate, and the remainder
   // sentence already says so, so the No price block never repeats it there;
@@ -151,11 +154,10 @@
       trafficCostFigure(m),
       equivalentFigure(m),
       cacheHitFigure(m.cache_hit_pct)
-    ], trafficTimingPairs(m));
-    markTrafficPairs(tbl);
-    appendDetailBlocks(tbl, [
-      unpricedRemainderLine(m), aliasChainBlock(g), missingPriceBlock(trafficMissingPrices(m))
-    ]);
+    ], {
+      pairs: trafficPairs(m),
+      blocks: [unpricedRemainderLine(m), aliasChainBlock(g), missingPriceBlock(trafficMissingPrices(m))]
+    });
   }
 
   function trafficHint(shown, omitted) {
@@ -230,47 +232,35 @@
 
   // ---- traffic: the expanded row ---------------------------------------
 
-  // The tail percentiles, each naming the requests it is read over, then what
-  // went wrong and what the cache-write figure covers.
-  function trafficTimingPairs(m) {
-    return [
-      ['TTFT p90, p99 ' + TTFT_POPULATION, msText(m.ttft_p90_ms) + ', ' + msText(m.ttft_p99_ms)],
-      ['latency p90, p99 ' + LATENCY_POPULATION,
-        msText(m.latency_p90_ms) + ', ' + msText(m.latency_p99_ms)],
-      ['error classes', errorClassText(m)],
-      ['cache write', cacheWriteStatement(m)]
+  // The tail percentiles (the card's note says which requests each is read
+  // over), what went wrong when anything did, and what was written to the
+  // cache. A row with no errors leaves its errors pair out.
+  function trafficPairs(m) {
+    var pairs = [
+      ['TTFT p90 / p99', tailText(m.ttft_p90_ms, m.ttft_p99_ms)],
+      ['latency p90 / p99', tailText(m.latency_p90_ms, m.latency_p99_ms)]
     ];
+    var errors = errorClassText(m);
+    if (errors !== null) { pairs.push(['errors', errors]); }
+    pairs.push(['cache write', cacheWriteText(m), CACHE_WRITE_HINT]);
+    return pairs;
   }
 
-  // Every pair of the expanded row reads its value beside its label, however
-  // long the value; xrow appends a row's detail row last.
-  function markTrafficPairs(tbl) {
-    var list = tbl.tb.lastChild.querySelector('.deflist');
-    if (list) { list.classList.add('traffic-pairs'); }
-  }
+  // " / ", escaped: page.rs reads any string literal that starts with a
+  // slash, once whitespace is dropped, as a fetch path.
+  var TAIL_SEPARATOR = ' \u002f ';
 
-  // The blocks that read as lists rather than label:value pairs sit under the
-  // pairs, each a block of its own.
-  function appendDetailBlocks(tbl, blocks) {
-    var cell = tbl.tb.lastChild.firstChild;
-    blocks.forEach(function (block) { if (block) { cell.appendChild(block); } });
-  }
-
-  function detailBlock(className, title) {
-    var block = document.createElement('div');
-    block.className = 'traffic-block ' + className;
-    var head = document.createElement('h3');
-    head.className = 'traffic-blockhead';
-    head.textContent = title;
-    block.appendChild(head);
-    return block;
+  // Two tail percentiles as one value; neither observed reads as one dash.
+  function tailText(p90, p99) {
+    var a = msText(p90), b = msText(p99);
+    return a === '-' && b === '-' ? '-' : a + TAIL_SEPARATOR + b;
   }
 
   // Most frequent class first, ties by token, each in its humanized words.
   function errorClassText(m) {
     var classes = m.errors_by_class;
     var tokens = Object.keys(classes).filter(function (k) { return num0(classes[k]) > 0; });
-    if (!tokens.length) { return 'none'; }
+    if (!tokens.length) { return null; }
     tokens.sort(function (a, b) {
       return (num0(classes[b]) - num0(classes[a])) || (a < b ? -1 : (a > b ? 1 : 0));
     });
@@ -279,16 +269,16 @@
     }).join(', ');
   }
 
-  // What the write figure covers, in the CLI legend's terms, and how much of
-  // it had no reported lifetime.
-  function cacheWriteStatement(m) {
+  // The tokens written, and how many of them had no reported lifetime when
+  // any did; an unreported write is not a zero.
+  function cacheWriteText(m) {
     var written = cacheWritten(m);
-    if (written === null) { return 'no cache write reported'; }
+    if (written === null) { return 'not reported'; }
+    if (written <= 0) { return '0'; }
     var unknown = num0(m.cache_write_unknown_tokens);
-    var covers = humanCount(written) + ' tokens, every lifetime and both ledger eras, already in input';
-    if (unknown <= 0) { return covers + '; none of unknown lifetime'; }
-    var share = written > 0 ? ' (' + shareText(unknown, written) + '%)' : '';
-    return covers + '; ' + humanCount(unknown) + share + ' of unknown lifetime';
+    var text = humanCount(written) + ' tokens';
+    if (unknown <= 0) { return text; }
+    return text + ', ' + humanCount(unknown) + ' of unknown lifetime (' + shareText(unknown, written) + '%)';
   }
 
   // Written tokens of unknown lifetime are never priced at any lifetime's
@@ -301,7 +291,7 @@
     line.textContent = humanCount(unknown) +
       phrase(unknown, ' cache-write token of unknown lifetime has', ' cache-write tokens of unknown lifetime have') +
       ' no price; the cost and At API prices figures leave ' + phrase(unknown, 'it', 'them') + ' out.';
-    return line;
+    return { label: null, node: line };
   }
 
   // The missing prices the No price block lists: the unknown-lifetime
@@ -323,11 +313,17 @@
   // as the server's text.
   function missingPriceBlock(prices) {
     if (!prices.length) { return null; }
-    var block = detailBlock('traffic-prices', 'No price');
+    var lines = blockLines();
     missingPricesByModel(prices).forEach(function (entry) {
-      block.appendChild(missingPriceLine(entry.model, entry.prices));
+      lines.appendChild(missingPriceLine(entry.model, entry.prices));
     });
-    return block;
+    return { label: 'No price', node: lines, cls: 'traffic-prices' };
+  }
+
+  function blockLines() {
+    var lines = document.createElement('div');
+    lines.className = 'traffic-lines';
+    return lines;
   }
 
   function missingPricesByModel(prices) {
@@ -381,7 +377,7 @@
   function aliasChainBlock(g) {
     if (!g.steps) { return null; }
     var total = num0(g.metrics.requests);
-    var block = detailBlock('traffic-chain', 'Alias chain');
+    var block = blockLines();
     if (!g.steps.length) {
       block.appendChild(chainLine(null, 'this name resolves to no configured chain', null, total));
     }
@@ -397,7 +393,7 @@
     });
     block.appendChild(chainLine('off chain', null, g.off_chain, total));
     block.appendChild(chainLine('not dispatched', null, g.not_dispatched, total));
-    return block;
+    return { label: 'Alias chain', node: block, cls: 'traffic-chain' };
   }
 
   // An alias key ending in "*" is the router's one glob form, a prefix match

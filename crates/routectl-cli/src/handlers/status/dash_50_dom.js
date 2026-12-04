@@ -264,16 +264,17 @@
   }
 
   // Append an expandable row: the primary cells plus a hidden detail row
-  // (a definition grid of the secondary fields) toggled by a keyboard-
-  // accessible disclosure button. The WHOLE primary row is clickable (the
-  // button stays the visible affordance): both carry the `row-toggle` action,
-  // and the delegated dispatch acts on the NEAREST marked ancestor of a
-  // click, so a button click toggles once, never twice. Expansion persists
-  // across poll rebuilds via the `expanded` map keyed by (table id, encoded
-  // row key). An optional `rowClass` de-emphasizes the primary row
-  // (zero-traffic). An optional `rowName` names the row in its toggle's label
-  // when the key is not what the row shows; the ids always come from the key.
-  function xrow(tbl, rowKey, cells, detailPairs, rowClass, rowName) {
+  // holding the row's detail panel (`detail`, see detailPanel) toggled by a
+  // keyboard-accessible disclosure button. The WHOLE primary row is
+  // clickable (the button stays the visible affordance): both carry the
+  // `row-toggle` action, and the delegated dispatch acts on the NEAREST
+  // marked ancestor of a click, so a button click toggles once, never twice.
+  // Expansion persists across poll rebuilds via the `expanded` map keyed by
+  // (table id, encoded row key). An optional `rowClass` de-emphasizes the
+  // primary row (zero-traffic). An optional `rowName` names the row in its
+  // toggle's label when the key is not what the row shows; the ids always
+  // come from the key.
+  function xrow(tbl, rowKey, cells, detail, rowClass, rowName) {
     var rid = rowDomId(tbl.id, rowKey);
     var open = getExpanded(tbl.id, idKey(rowKey));
     var tr = document.createElement('tr');
@@ -286,7 +287,7 @@
     detailRow.id = rid + '-detail';
     var dcell = document.createElement('td');
     dcell.colSpan = tbl.cols.length + 1;
-    dcell.appendChild(buildDefList(detailPairs));
+    dcell.appendChild(detailPanel(detail));
     detailRow.appendChild(dcell);
     detailRow.hidden = !open;
 
@@ -330,10 +331,39 @@
     if (detailRow) { detailRow.hidden = !nowOpen; }
   }
 
-  // A definition grid of label:value pairs. Values may be humanized
-  // strings or Nodes (pills). textContent only. A row whose detail carries no
-  // pairs at all renders an explicit line rather than an empty grid: an
-  // expander that opens onto nothing reads as a click that did not work.
+  // ---- the detail panel ------------------------------------------------
+  //
+  // The one layout of every opened row: key and value pairs, one per line,
+  // the key in a column of one fixed width (--col-detail-key) on every panel
+  // of the page, then the panel's blocks (a list, a chip set, a nested
+  // panel or table), each on its own line under the pairs in the order
+  // given, its label in the key column and its content in the value column.
+  // Every value of every panel starts at one left edge. A caller leaves out
+  // a pair or block that has no value for its row; as the key column never
+  // sizes to its keys, nothing else moves sideways.
+  //
+  //   detail.pairs   [key, value] or [key, value, keyHint]. A value is text
+  //                  or a Node; a keyHint is the key's tooltip, also read
+  //                  by a screen reader.
+  //   detail.blocks  { label, node, cls } in display order; a null entry is
+  //                  skipped and a null label leaves the key cell empty.
+  //                  `cls` is added to the block's own element.
+  //
+  // A panel with nothing at all says so rather than opening onto an empty
+  // box, which reads as a click that did not work.
+  function detailPanel(detail) {
+    var pairs = detail.pairs || [];
+    var blocks = (detail.blocks || []).filter(function (b) { return !!b; });
+    if (!pairs.length && !blocks.length) { return noDetailLine(); }
+    var panel = document.createElement('div');
+    panel.className = 'dpanel';
+    if (pairs.length) { panel.appendChild(buildDefList(pairs)); }
+    blocks.forEach(function (b) { panel.appendChild(panelBlock(b)); });
+    return panel;
+  }
+
+  // The panel's key and value lines, also a card's facts (an Accounts seat
+  // driver). textContent only.
   function buildDefList(pairs) {
     if (!pairs.length) { return noDetailLine(); }
     var dl = document.createElement('dl');
@@ -341,19 +371,47 @@
     pairs.forEach(function (p) {
       var wrap = document.createElement('div');
       wrap.className = 'def';
-      var dt = document.createElement('dt');
-      dt.textContent = p[0];
-      var dd = document.createElement('dd');
-      if (p[1] instanceof Node) {
-        dd.appendChild(p[1]);
-      } else {
-        dd.textContent = (p[1] === null || p[1] === undefined) ? '-' : String(p[1]);
-      }
-      wrap.appendChild(dt);
-      wrap.appendChild(dd);
+      wrap.appendChild(defKey(p[0], p[2]));
+      wrap.appendChild(defValue(p[1]));
       dl.appendChild(wrap);
     });
     return dl;
+  }
+
+  function defKey(text, hint) {
+    var dt = document.createElement('dt');
+    dt.textContent = text;
+    if (hint) {
+      dt.title = hint;
+      dt.appendChild(srOnlyText(' (' + hint + ')'));
+    }
+    return dt;
+  }
+
+  function defValue(value) {
+    var dd = document.createElement('dd');
+    if (value instanceof Node) {
+      dd.appendChild(value);
+    } else {
+      dd.textContent = (value === null || value === undefined) ? '-' : String(value);
+    }
+    return dd;
+  }
+
+  function panelBlock(block) {
+    var wrap = document.createElement('div');
+    wrap.className = 'dpanel-block' + (block.cls ? ' ' + block.cls : '');
+    if (block.label !== null && block.label !== undefined) {
+      var head = document.createElement('h3');
+      head.className = 'dpanel-label';
+      head.textContent = block.label;
+      wrap.appendChild(head);
+    }
+    var body = document.createElement('div');
+    body.className = 'dpanel-body';
+    body.appendChild(block.node);
+    wrap.appendChild(body);
+    return wrap;
   }
 
   function noDetailLine() {
