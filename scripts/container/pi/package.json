@@ -2,11 +2,6 @@
   "name": "routectl-capture-pi",
   "private": true,
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.1.0"
-  },
-  "overrides": {
-    "cross-spawn": "7.1.2",
-    "minimatch": "11.0.8",
-    "undici": "8.12.2"
+    "@earendil-works/pi-coding-agent": "1.8.0"
   }
 }

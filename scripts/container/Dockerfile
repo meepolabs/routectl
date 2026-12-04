@@ -77,11 +77,11 @@ RUN apt-get update \
 # PINS_AS_OF is the date the pins were last refreshed. It selects nothing in
 # the build; it is read alongside the pins so a report can say how old they
 # are.
-ARG PINS_AS_OF=2026-10-12
+ARG PINS_AS_OF=2026-12-04
 
 # The install step below fails the build unless `claude --version` prints
 # exactly the pin in the client's own format (`<version> (Claude Code)`).
-ARG CLAUDE_VERSION=2.1.246
+ARG CLAUDE_VERSION=2.1.332
 
 # The official installer takes the version as its first argument and lands the
 # client under $HOME/.local/bin. HOME is pinned for the duration of THIS layer
@@ -127,7 +127,7 @@ RUN mkdir -p /opt/claude \
 # the install root so the unprivileged run-time uid can traverse and execute,
 # and an absolute symlink into /usr/local/bin so the binary is reachable
 # regardless of HOME.
-ARG CODEX_VERSION=0.151.0
+ARG CODEX_VERSION=0.174.0
 
 # The release asset name encodes the arch, matching this Dockerfile's
 # existing single-arch (x86_64) assumption -- no TARGETARCH here either.
@@ -208,9 +208,9 @@ RUN mkdir -p /opt/node \
 # The npm cache and HOME are pointed at throwaway paths for this layer only
 # and removed in it: npm writes its cache, debug logs, and update-notifier
 # state under them, which is per-build state that would otherwise ride the
-# layer. --ignore-scripts: two locked packages (@google/genai, protobufjs)
-# declare install scripts, and neither is needed for the CLI to run (the
-# smoke test below proves it), so none runs as root at build time.
+# layer. --ignore-scripts: a locked package (protobufjs) declares an install
+# script that the CLI does not need to run (the smoke test below proves it),
+# so none runs as root at build time.
 #
 # The smoke test runs as the unprivileged uid and requires `pi --version` to
 # print exactly PI_VERSION, so a lock at a different version fails here.
@@ -266,8 +266,8 @@ WORKDIR /
 # The uv binary, its cache, and the lock files uv leaves in /tmp and in the
 # venv are removed in the same layer; the smoke test runs as the unprivileged
 # uid and requires the pinned version in the output.
-ARG HERMES_VERSION=v0.21.7
-ARG HERMES_COMMIT=71d34bad1045610252eda02ee79549436896e784
+ARG HERMES_VERSION=v0.23.6
+ARG HERMES_COMMIT=a6d60eda2aa6d0bf59189a79647ca8e35600a141
 
 RUN set -eu \
     && git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$HERMES_VERSION" \
