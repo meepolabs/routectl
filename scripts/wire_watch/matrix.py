@@ -22,7 +22,9 @@ cells.tsv (tab-separated, `#` comments, one header row) has one row per
                     tables whose extra-tier models this row runs
 
 Expansion. Every lane a cells.tsv row names has its models in models.tsv,
-and a lane with no primary there is refused. Every row runs the lane's
+and a lane with no primary there is refused. model_sources.tsv must hold
+one well-formed row per models.tsv lane (lane_configs.read_model_sources,
+the one reader of that file), or load_rows refuses. Every row runs the lane's
 primary model on every case, and the ONE row naming a provider table in
 `sweep` runs each extra-tier model of that table on the sweep set -- the
 first baseline case, the first tool-use-multiturn case, and (only where
@@ -164,6 +166,7 @@ class MatrixError(Exception):
 class Paths:
     cells_tsv: str
     models_tsv: str
+    model_sources_tsv: str
     config_dir: str
     cases_dir: str
     drivers_dir: str
@@ -175,6 +178,7 @@ class Paths:
         return Paths(
             cells_tsv=os.path.join(scripts, "wire_watch", "cells.tsv"),
             models_tsv=os.path.join(scripts, "wire_watch", "models.tsv"),
+            model_sources_tsv=os.path.join(scripts, "wire_watch", "model_sources.tsv"),
             config_dir=os.path.join(scripts, "drivers", "config"),
             cases_dir=os.path.join(scripts, "drivers", "cases"),
             drivers_dir=os.path.join(scripts, "drivers"),
@@ -354,6 +358,16 @@ def _candidate_failures(paths: Paths, rows: List[CellRow]) -> List[str]:
     return failures
 
 
+def _model_source_failures(paths: Paths) -> List[str]:
+    """model_sources.tsv has one well-formed row per models.tsv lane."""
+    lanes = {row["lane"] for _, row in lane_configs.read_models_tsv(paths.models_tsv)}
+    try:
+        lane_configs.read_model_sources(paths.model_sources_tsv, lanes)
+    except lane_configs.ModelSourcesError as exc:
+        return list(exc.failures)
+    return []
+
+
 def load_rows(paths: Paths) -> Tuple[CellRow, ...]:
     """Validated cells.tsv rows. Raises MatrixError naming every bad row."""
     kinds = read_ingress_kinds(paths.ingress_kinds_sh)
@@ -385,13 +399,14 @@ def load_rows(paths: Paths) -> Tuple[CellRow, ...]:
         failures.append(f"{paths.cells_tsv}: no rows")
     if not failures:
         failures.extend(_candidate_failures(paths, rows))
+        failures.extend(_model_source_failures(paths))
     if failures:
         raise MatrixError(failures)
     return tuple(rows)
 
 
 def _candidates_by_lane(paths: Paths) -> Dict[str, List[Candidate]]:
-    rows, _ = lane_configs.read_models_tsv(paths.models_tsv)
+    rows = lane_configs.read_models_tsv(paths.models_tsv)
     configs: Dict[str, lane_configs.Tables] = {}
     out: Dict[str, List[Candidate]] = {}
     for number, row in rows:

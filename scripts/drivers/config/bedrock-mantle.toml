@@ -30,7 +30,7 @@
 # Model is a matrix dimension on this lane: every `[models.<nick>]` entry
 # below is one candidate the lane runs (its primary and up to six extras),
 # and `scripts/wire_watch/models.tsv` lists the same nicknames with their
-# tier and the doc each upstream id came from, plus the lane's `listed`
+# tier, plus the lane's `listed`
 # models, which are not run and have no entry here. The two are welded by
 # `scripts/drivers/config/lane_configs.test.sh`, so a model is added or
 # removed in BOTH files or neither. A candidate this

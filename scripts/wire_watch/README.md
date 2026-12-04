@@ -9,6 +9,7 @@ it needs a routectl binary, a network, or a credential to test.
 |---|---|
 | `cells.tsv` | The committed denominator: one row per (driver, lane, connection mode) the run owes a result for |
 | `models.tsv` | The models each `cells.tsv` lane runs: `lane, nickname, upstream, tier, family, thinking`, tier `primary`, `extra` (at most six per lane) or `listed` (not run), family the vendor's product line (welded to the lane configs by `scripts/drivers/config/lane_configs.test.sh`) |
+| `model_sources.tsv` | Where each `models.tsv` lane's list came from, one row per lane: `lane, state, as_of, source, window`; state `refreshed` (from a lookup) or `hand` (not; shown NOT REFRESHED), window the support-window rule (`bedrock-lifecycle-active`, `vendor-list`, `codex-client-endpoint`, or `hand-unverified` for every `hand` row). Read only by `lane_configs.read_model_sources`; `matrix.py validate` and the lane config weld refuse a missing, extra, duplicate or malformed row |
 | `matrix.py` | Validates `cells.tsv`, expands it into cells, preflights them |
 | `paid_lanes.tsv`, `paid_lanes.py` | Which lanes bill per token and at what price; the loader and the dollar function (see Paid lanes) |
 | `ledger.py` | Cell vocabulary, state machine, atomic `run.json` |

@@ -1058,8 +1058,20 @@ for every such lane, and no other, with a tier
 `MAX_EXTRAS_PER_LANE` = 6 per lane; `listed` is in the account's window
 but not run and has no `[models.<nick>]` entry), a family (the vendor's
 product line as a lowercase token: `claude` for opus, sonnet and haiku
-alike, `gpt`, `gpt-oss`, `nova`, `llama`, ...), a thinking flag, and, on a
-Bedrock lane, the AWS doc each upstream id came from. `scripts/drivers/config/lane_configs.test.sh`
+alike, `gpt`, `gpt-oss`, `nova`, `llama`, ...) and a thinking flag.
+`scripts/wire_watch/model_sources.tsv` says where each lane's list came
+from: one row per models.tsv lane (and none for any other),
+`lane, state, as_of, source, window`. `state` is `refreshed` when the
+list was rewritten from a lookup against the vendor and `hand` when it
+was not (picked by hand or carried over); a run prints a `hand` lane as
+NOT REFRESHED but never refuses it. `as_of` is the date the list was
+taken, `source` the public host and what was read or run there (never a
+key, profile name, account id or local path; `lane_configs.py`
+`SOURCE_RE` fixes its characters), and `window` the support-window rule
+that decided the list: `bedrock-lifecycle-active`, `vendor-list`,
+`codex-client-endpoint`, or `hand-unverified` (no rule applied). A `hand`
+row is always `hand-unverified` and a `refreshed` row never is.
+`lane_configs.read_model_sources` is its one reader. `scripts/drivers/config/lane_configs.test.sh`
 (stdlib Python checker `lane_configs.py`) enforces all of it with a planted
 failing copy per rule: the runner's daemon sampling rate and no lane
 config carrying `[wire_check]`, the anthropic-api twins, the
@@ -1070,8 +1082,10 @@ no nickname twice and no run upstream twice on a lane, at most six extras
 per lane, a family taking a second extra only once every family among the
 lane's rows (listed included) has the primary or an extra, one primary per
 lane that `default`
-points at, no alias glob shadowing a nickname, a doc citation per Bedrock id, and
-each Bedrock lane naming only its key's region. Add or drop a run model in
+points at, no alias glob shadowing a nickname, one well-formed
+model_sources.tsv row per models.tsv lane (with no key, profile, account id
+or path shape in a source), and each Bedrock lane naming only its key's
+region. Add or drop a run model in
 the lane config AND models.tsv together; the header of models.tsv states
 how the extras are chosen.
 

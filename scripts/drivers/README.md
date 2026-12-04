@@ -134,8 +134,9 @@ Every lane the wire watch runs lists its models, each a
 `[models.<nick>]` entry, with tier and family in
 [../wire_watch/models.tsv](../wire_watch/models.tsv). On the Bedrock lanes
 (`bedrock-invoke`, `bedrock-converse`, `bedrock-mantle`) the model is a
-matrix dimension, a primary plus extras, each cited to its AWS doc; every
-other lane runs one primary.
+matrix dimension, a primary plus extras; every other lane runs one
+primary. Where each lane's list came from is one row per lane in
+[../wire_watch/model_sources.tsv](../wire_watch/model_sources.tsv).
 [config/lane_configs.test.sh](config/lane_configs.test.sh) welds those
 together for every lane and pins each Bedrock lane to its region. The Bedrock lanes sign
 with the AWS profile `routectl-cell`, which the capture-cell wrapper

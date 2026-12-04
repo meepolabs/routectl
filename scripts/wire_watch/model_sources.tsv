@@ -1,0 +1,31 @@
+# Where each lane's model list in models.tsv came from, one row per lane
+# that has models.tsv rows and none for any other lane.
+#
+# Columns (tab-separated, header row below this comment block):
+#   lane     a models.tsv lane
+#   state    refreshed = the list was rewritten from a lookup against the
+#            vendor; hand = it was not (picked by hand or carried over),
+#            and the run prints the lane as NOT REFRESHED
+#   as_of    the date the list was taken, YYYY-MM-DD
+#   source   where the list came from: a public host and what was read or
+#            run there. Never a key, profile name, account id or local
+#            path; lane_configs.py SOURCE_RE fixes the allowed characters
+#   window   the support-window rule that decided which models are in the
+#            list: bedrock-lifecycle-active (Bedrock models in the Active
+#            lifecycle state), vendor-list (the vendor's model list),
+#            codex-client-endpoint (the models the Codex client endpoint
+#            offers), or hand-unverified (no rule applied). A hand row is
+#            always hand-unverified and a refreshed row never is
+#
+# Read by lane_configs.read_model_sources; welded to models.tsv by
+# scripts/drivers/config/lane_configs.test.sh and checked by
+# `matrix.py validate`.
+#
+lane	state	as_of	source	window
+anthropic-api	hand	2026-10-08	hand-picked in lane config	hand-unverified
+anthropic-api.front-proxy	hand	2026-10-08	hand-picked in lane config	hand-unverified
+openai-responses	hand	2026-10-15	hand-picked in lane config	hand-unverified
+openai-compat.ollama	hand	2026-10-12	hand-picked in lane config	hand-unverified
+bedrock-invoke	hand	2026-10-12	docs.aws.amazon.com/bedrock model cards	hand-unverified
+bedrock-converse	hand	2026-10-12	docs.aws.amazon.com/bedrock model cards	hand-unverified
+bedrock-mantle	hand	2026-10-12	docs.aws.amazon.com/bedrock model cards	hand-unverified

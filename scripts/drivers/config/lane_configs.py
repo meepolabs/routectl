@@ -8,17 +8,37 @@ being silently skipped.
 
 Usage:
   lane_configs.py wire-check RUNNER CONFIG...
-  lane_configs.py weld MODELS_TSV CELLS_TSV CONFIG_DIR
+  lane_configs.py weld MODELS_TSV CELLS_TSV CONFIG_DIR SOURCES_TSV
   lane_configs.py regions CONFIG_DIR
+
+read_model_sources(path, model_lanes) is the one reader of
+scripts/wire_watch/model_sources.tsv: it returns {lane: ModelSource} or
+raises ModelSourcesError naming every bad row. A row is
+`lane, state, as_of, source, window`, one per models.tsv lane and none
+for any other lane:
+  state   refreshed (the lane's list came from a lookup) or hand (it did
+          not); a hand row's window is hand-unverified, and a refreshed
+          row names one of the other windows
+  as_of   the date the list was taken, YYYY-MM-DD
+  source  where the list came from (a public host and what was read or
+          run there), in SOURCE_RE's characters only: letters, digits,
+          space, `.`, `_`, `/`, `-`, starting with a letter or digit. That
+          refuses a URL scheme, `user@host`, `key=value`, an ARN or
+          `profile:name`, and an absolute or home path; a run of 12
+          digits (an AWS account id) is refused too. The character set
+          cannot tell a bare key from a word, so the lane config self-test
+          also greps the committed file for key, profile and path shapes
+  window  the support-window rule applied, one of WINDOWS
 
 Each subcommand prints one `FAIL:` line per violation and exits 1 if
 there was any, 0 otherwise; 2 is a usage or parse error.
 """
 
+import datetime
 import os
 import re
 import sys
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 Tables = Dict[str, Dict[str, str]]
 Row = Tuple[int, Dict[str, str]]
@@ -32,8 +52,7 @@ AWS_CLOUD_RE = re.compile(r'^\{\s*name\s*=\s*"aws"\s*,\s*region\s*=\s*"([^"\\]*)
 
 # Region scope per Bedrock lane: each lane is exercised in one region,
 # and a config naming any other region would move the capture somewhere
-# the wire watch never measured. The `# doc` citation rule applies to
-# these lanes only: their upstream ids come from AWS model cards.
+# the wire watch never measured.
 LANE_REGIONS = {
     "bedrock-invoke": "us-west-2",
     "bedrock-converse": "us-west-2",
@@ -49,9 +68,31 @@ MAX_EXTRAS_PER_LANE = 6
 FAMILY_RE = re.compile(r"^[a-z0-9-]+$")
 THINKING = {"yes", "no"}
 
+SOURCES_COLUMNS = ["lane", "state", "as_of", "source", "window"]
+STATES = {"refreshed", "hand"}
+HAND_WINDOW = "hand-unverified"
+WINDOWS = {"bedrock-lifecycle-active", "vendor-list", "codex-client-endpoint", HAND_WINDOW}
+AS_OF_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+SOURCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._/-]*$")
+ACCOUNT_ID_RE = re.compile(r"[0-9]{12}")
+
 
 class ParseError(Exception):
     pass
+
+
+class ModelSourcesError(ParseError):
+    def __init__(self, failures: List[str]) -> None:
+        super().__init__("\n".join(failures))
+        self.failures = tuple(failures)
+
+
+class ModelSource(NamedTuple):
+    lane: str
+    state: str
+    as_of: str
+    source: str
+    window: str
 
 
 def read_config(path: str) -> Tables:
@@ -120,33 +161,90 @@ def read_cell_lanes(path: str) -> Set[str]:
     return lanes
 
 
-def read_models_tsv(path: str) -> Tuple[List[Row], Set[str]]:
-    """Return (rows, cited_upstreams). Comment lines carry the citations."""
+def read_tsv_rows(path: str, columns: List[str]) -> List[Row]:
+    """(line, row) for each data row of a `#`-commented TSV whose header is
+    exactly `columns`."""
     rows: List[Row] = []
-    cited: Set[str] = set()
     header_seen = False
     with open(path, encoding="utf-8") as handle:
         for number, raw in enumerate(handle, start=1):
             line = raw.rstrip("\n")
-            if line.startswith("#"):
-                parts = line.split()
-                if len(parts) >= 4 and parts[1] == "doc" and parts[2].startswith("https://"):
-                    cited.update(parts[3:])
-                continue
-            if not line.strip():
+            if line.startswith("#") or not line.strip():
                 continue
             fields = line.split("\t")
             if not header_seen:
-                if fields != TSV_COLUMNS:
-                    raise ParseError(f"{path}:{number}: header must be {TSV_COLUMNS}, got {fields}")
+                if fields != columns:
+                    raise ParseError(f"{path}:{number}: header must be {columns}, got {fields}")
                 header_seen = True
                 continue
-            if len(fields) != len(TSV_COLUMNS):
-                raise ParseError(f"{path}:{number}: expected {len(TSV_COLUMNS)} columns, got {len(fields)}")
-            rows.append((number, dict(zip(TSV_COLUMNS, fields))))
+            if len(fields) != len(columns):
+                raise ParseError(f"{path}:{number}: expected {len(columns)} columns, got {len(fields)}")
+            rows.append((number, dict(zip(columns, fields))))
     if not header_seen:
         raise ParseError(f"{path}: no header row")
-    return rows, cited
+    return rows
+
+
+def read_models_tsv(path: str) -> List[Row]:
+    return read_tsv_rows(path, TSV_COLUMNS)
+
+
+def _is_date(value: str) -> bool:
+    if not AS_OF_RE.fullmatch(value):
+        return False
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _source_row_failures(row: Dict[str, str]) -> List[str]:
+    failures: List[str] = []
+    state, window, source = row["state"], row["window"], row["source"]
+    if state not in STATES:
+        failures.append(f"state {state!r} not in {sorted(STATES)}")
+    if not _is_date(row["as_of"]):
+        failures.append(f"as_of {row['as_of']!r} is not a YYYY-MM-DD date")
+    if not source:
+        failures.append("source is empty")
+    elif not SOURCE_RE.fullmatch(source) or ACCOUNT_ID_RE.search(source):
+        failures.append(f"source {source!r} must match {SOURCE_RE.pattern} and hold no 12-digit run")
+    if not window:
+        failures.append("window is empty")
+    elif window not in WINDOWS:
+        failures.append(f"window {window!r} not in {sorted(WINDOWS)}")
+    elif state == "hand" and window != HAND_WINDOW:
+        failures.append(f"a hand list cannot claim window {window!r}; want {HAND_WINDOW!r}")
+    elif state == "refreshed" and window == HAND_WINDOW:
+        failures.append(f"a refreshed list must name its window, not {HAND_WINDOW!r}")
+    return failures
+
+
+def read_model_sources(path: str, model_lanes: Iterable[str]) -> Dict[str, ModelSource]:
+    """{lane: ModelSource} from model_sources.tsv, exactly one row per lane
+    in model_lanes (the models.tsv lanes). Raises ModelSourcesError naming
+    every bad row, or ParseError for a bad header or column count."""
+    wanted = set(model_lanes)
+    failures: List[str] = []
+    out: Dict[str, ModelSource] = {}
+    lines: Dict[str, int] = {}
+    for number, row in read_tsv_rows(path, SOURCES_COLUMNS):
+        lane = row["lane"]
+        problems = _source_row_failures(row)
+        if lane in lines:
+            problems.append(f"duplicate lane {lane} (line {lines[lane]})")
+        elif lane not in wanted:
+            problems.append(f"lane {lane!r} has no models.tsv rows")
+        lines.setdefault(lane, number)
+        failures.extend(f"{path}:{number}: {p}" for p in problems)
+        if not problems:
+            out[lane] = ModelSource(lane, row["state"], row["as_of"], row["source"], row["window"])
+    for lane in sorted(wanted - set(lines)):
+        failures.append(f"{path}: no row for models.tsv lane {lane}")
+    if failures:
+        raise ModelSourcesError(failures)
+    return out
 
 
 SAMPLE_RATE_VAR = "ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN"
@@ -230,7 +328,7 @@ def check_lane_rows(lane: str, lane_rows: List[Row]) -> List[str]:
     return failures
 
 
-def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row], cited: Set[str]) -> List[str]:
+def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row]) -> List[str]:
     failures = check_lane_rows(lane, lane_rows)
     tables = read_config(config_path)
     models = model_tables(tables)
@@ -264,8 +362,6 @@ def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row], cited: Se
             failures.append(f"models.tsv:{number}: family {row['family']!r} must match {FAMILY_RE.pattern}")
         if row["thinking"] not in THINKING:
             failures.append(f"models.tsv:{number}: thinking {row['thinking']!r} not in {sorted(THINKING)}")
-        if lane in LANE_REGIONS and row["upstream"] not in cited:
-            failures.append(f"models.tsv:{number}: upstream {row['upstream']} is not cited on a '# doc' line")
 
     primaries = sorted(n for n, (_, r) in tsv_by_nick.items() if r["tier"] == "primary")
     if len(primaries) != 1:
@@ -283,10 +379,11 @@ def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row], cited: Se
     return failures
 
 
-def check_weld(tsv_path: str, cells_path: str, config_dir: str) -> List[str]:
+def check_weld(tsv_path: str, cells_path: str, config_dir: str, sources_path: str) -> List[str]:
     """Every cells.tsv lane has models.tsv rows welded to its lane config,
-    and models.tsv names no lane cells.tsv does not."""
-    rows, cited = read_models_tsv(tsv_path)
+    models.tsv names no lane cells.tsv does not, and model_sources.tsv has
+    one well-formed row per models.tsv lane."""
+    rows = read_models_tsv(tsv_path)
     lanes = read_cell_lanes(cells_path)
     failures: List[str] = []
     by_lane: Dict[str, List[Row]] = {}
@@ -301,7 +398,11 @@ def check_weld(tsv_path: str, cells_path: str, config_dir: str) -> List[str]:
             continue
         if lane not in by_lane:
             failures.append(f"models.tsv: no rows for lane {lane}")
-        failures.extend(check_lane_weld(lane, config_path, by_lane.get(lane, []), cited))
+        failures.extend(check_lane_weld(lane, config_path, by_lane.get(lane, [])))
+    try:
+        read_model_sources(sources_path, by_lane)
+    except ModelSourcesError as error:
+        failures.extend(error.failures)
     return failures
 
 
@@ -344,8 +445,8 @@ def main(argv: List[str]) -> int:
     try:
         if command == "wire-check" and len(args) >= 2:
             failures = check_wire_check(args[0], args[1:])
-        elif command == "weld" and len(args) == 3:
-            failures = check_weld(args[0], args[1], args[2])
+        elif command == "weld" and len(args) == 4:
+            failures = check_weld(args[0], args[1], args[2], args[3])
         elif command == "regions" and len(args) == 1:
             failures = check_regions(args[0])
         else:

@@ -109,14 +109,15 @@ class IdentityHeaderTests(RunCase):
 
 
 class PaidRoot:
-    """A temp root: byte copies of cells.tsv and models.tsv, the real
-    drivers dir, and a paid_lanes.tsv holding `paid_rows`."""
+    """A temp root: byte copies of cells.tsv, models.tsv and
+    model_sources.tsv, the real drivers dir, and a paid_lanes.tsv holding
+    `paid_rows`."""
 
     def __init__(self, base: str, paid_rows: str) -> None:
         self.root = tempfile.mkdtemp(prefix="root-", dir=base)
         wire_watch = os.path.join(self.root, "scripts", "wire_watch")
         os.makedirs(wire_watch)
-        for name in ("cells.tsv", "models.tsv"):
+        for name in ("cells.tsv", "models.tsv", "model_sources.tsv"):
             shutil.copyfile(os.path.join(rc.WIRE_WATCH, name), os.path.join(wire_watch, name))
         os.symlink(rc.PATHS.drivers_dir, os.path.join(self.root, "scripts", "drivers"))
         with open(os.path.join(wire_watch, "paid_lanes.tsv"), "w", encoding="utf-8") as handle:

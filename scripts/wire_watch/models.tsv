@@ -17,10 +17,10 @@
 #              AWS doc page lists it), so the sweep includes a streaming
 #              thinking case
 #
-# Lines starting with `#` are comments. Every Bedrock-lane upstream id
-# below appears on a `# doc` line naming the AWS model card it was taken
-# from; the regions and inference options were taken from the per-model
-# tables on
+# Lines starting with `#` are comments. Where each lane's list came from,
+# when, and under which support-window rule is one row per lane in
+# model_sources.tsv. The Bedrock regions and inference options were taken
+# from the per-model tables on
 # https://docs.aws.amazon.com/bedrock/latest/userguide/models-region-compatibility.html
 # and the endpoint/API support from
 # https://docs.aws.amazon.com/bedrock/latest/userguide/models-endpoint-availability.html
@@ -39,7 +39,7 @@
 # lane config's [models.*] tables in both directions, no listed
 # nickname has one, exactly one primary per lane, no nickname twice and no
 # primary/extra upstream twice on a lane, every tier and family is well
-# formed, and every Bedrock upstream id is cited here. It also holds the
+# formed, and model_sources.tsv has one row per lane here. It also holds the
 # extra cap and the family rule: at most six extras per lane, and a family
 # holds a second extra only once every family among the lane's rows
 # (listed included) has the primary or an extra.
@@ -55,95 +55,6 @@
 # not picked is `listed`. A picked row keeps its thinking value, and a
 # lane provider table that a cells.tsv row sweeps must keep at least one
 # extra.
-#
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-2-lite.html us.amazon.nova-2-lite-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html amazon.nova-lite-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-micro.html us.amazon.nova-micro-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-pro.html us.amazon.nova-pro-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5.html us.anthropic.claude-fable-5 global.anthropic.claude-fable-5 anthropic.claude-fable-5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5-1.html us.anthropic.claude-fable-5-1
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html us.anthropic.claude-haiku-4-5-20251001-v1:0 global.anthropic.claude-haiku-4-5-20251001-v1:0 anthropic.claude-haiku-4-5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-5-5.html us.anthropic.claude-haiku-5-5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-mythos-5.html anthropic.claude-mythos-5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-mythos-5-1.html us.anthropic.claude-mythos-5-1
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-4-1.html us.anthropic.claude-opus-4-1-20250805-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-4-5.html us.anthropic.claude-opus-4-5-20251101-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-4-6.html us.anthropic.claude-opus-4-6-v1
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-4-7.html us.anthropic.claude-opus-4-7 anthropic.claude-opus-4-7
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-4-8.html us.anthropic.claude-opus-4-8 global.anthropic.claude-opus-4-8 anthropic.claude-opus-4-8
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5.html us.anthropic.claude-opus-5 anthropic.claude-opus-5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-5.html us.anthropic.claude-opus-5-5 global.anthropic.claude-opus-5-5 anthropic.claude-opus-5-5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-4-5.html us.anthropic.claude-sonnet-4-5-20250929-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-4-6.html us.anthropic.claude-sonnet-4-6
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5.html us.anthropic.claude-sonnet-5 anthropic.claude-sonnet-5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html us.anthropic.claude-sonnet-5-5 global.anthropic.claude-sonnet-5-5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-deepseek-deepseek-r1.html us.deepseek.r1-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-deepseek-deepseek-v3-1.html deepseek.v3-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-deepseek-deepseek-v3-2.html deepseek.v3.2
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-google-gemma-3-12b-it.html google.gemma-3-12b-it
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-google-gemma-3-27b-pt.html google.gemma-3-27b-it
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-google-gemma-3-4b-it.html google.gemma-3-4b-it
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-google-gemma-4-26b-a4b.html google.gemma-4-26b-a4b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-google-gemma-4-31b.html google.gemma-4-31b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-google-gemma-4-e2b.html google.gemma-4-e2b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-meta-llama-3-1-70b-instruct.html meta.llama3-1-70b-instruct-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-meta-llama-3-1-8b-instruct.html meta.llama3-1-8b-instruct-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-meta-llama-3-3-70b-instruct.html us.meta.llama3-3-70b-instruct-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-meta-llama-3-70b-instruct.html meta.llama3-70b-instruct-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-meta-llama-3-8b-instruct.html meta.llama3-8b-instruct-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-meta-llama-4-maverick-17b-instruct.html us.meta.llama4-maverick-17b-instruct-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-meta-llama-4-scout-17b-instruct.html us.meta.llama4-scout-17b-instruct-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-minimax-minimax-m2.html minimax.minimax-m2
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-minimax-minimax-m2-1.html minimax.minimax-m2.1
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-minimax-minimax-m2-5.html minimax.minimax-m2.5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-devstral-2-123b.html mistral.devstral-2-123b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-magistral-small-2509.html mistral.magistral-small-2509
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-ministral-14b-3-0.html mistral.ministral-3-14b-instruct
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-ministral-3-8b.html mistral.ministral-3-8b-instruct
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-ministral-3b.html mistral.ministral-3-3b-instruct
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-mistral-7b-instruct.html mistral.mistral-7b-instruct-v0:2
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-mistral-large.html mistral.mistral-large-2402-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-mistral-large-3.html mistral.mistral-large-3-675b-instruct
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-mixtral-8x7b-instruct.html mistral.mixtral-8x7b-instruct-v0:1
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-pixtral-large.html us.mistral.pixtral-large-2502-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-voxtral-mini-3b-2507.html mistral.voxtral-mini-3b-2507
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-mistral-ai-voxtral-small-24b-2507.html mistral.voxtral-small-24b-2507
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k2-5.html moonshotai.kimi-k2.5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-moonshot-ai-kimi-k3.html us.moonshotai.kimi-k3
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-nvidia-nemotron-nano-3-30b.html nvidia.nemotron-nano-3-30b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-nvidia-nemotron-super-3-120b.html nvidia.nemotron-super-3-120b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-nvidia-nvidia-nemotron-nano-12b-v2-vl-bf16.html nvidia.nemotron-nano-12b-v2
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-nvidia-nvidia-nemotron-nano-9b-v2.html nvidia.nemotron-nano-9b-v2
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-54.html openai.gpt-5.4
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-55.html openai.gpt-5.5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-luna.html us.openai.gpt-5.6-luna openai.gpt-5.6-luna
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-sol.html us.openai.gpt-5.6-sol openai.gpt-5.6-sol
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-terra.html us.openai.gpt-5.6-terra openai.gpt-5.6-terra
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-sol.html us.openai.gpt-6.1-sol openai.gpt-6.1-sol
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-astra.html us.openai.gpt-6-astra openai.gpt-6-astra
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-luna.html us.openai.gpt-6-luna openai.gpt-6-luna
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-sol.html us.openai.gpt-6-sol openai.gpt-6-sol
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-120b.html openai.gpt-oss-120b-1:0 openai.gpt-oss-120b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-20b.html openai.gpt-oss-20b-1:0 openai.gpt-oss-20b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-safeguard-120b.html openai.gpt-oss-safeguard-120b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-oss-safeguard-20b.html openai.gpt-oss-safeguard-20b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-qwen-qwen3-235b-a22b-2507.html qwen.qwen3-235b-a22b-2507-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-qwen-qwen3-32b.html qwen.qwen3-32b-v1:0 qwen.qwen3-32b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-qwen-qwen3-coder-30b-a3b-instruct.html qwen.qwen3-coder-30b-a3b-v1:0 qwen.qwen3-coder-30b-a3b-instruct
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-qwen-qwen3-coder-480b-a35b-instruct.html qwen.qwen3-coder-480b-a35b-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-qwen-qwen3-coder-next.html qwen.qwen3-coder-next
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-qwen-qwen3-next-80b-a3b.html qwen.qwen3-next-80b-a3b qwen.qwen3-next-80b-a3b-instruct
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-qwen-qwen3-vl-235b-a22b.html qwen.qwen3-vl-235b-a22b qwen.qwen3-vl-235b-a22b-instruct
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-writer-palmyra-vision-7b.html writer.palmyra-vision-7b
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-writer-palmyra-x4.html us.writer.palmyra-x4-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-writer-palmyra-x5.html us.writer.palmyra-x5-v1:0
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-3.html xai.grok-4.3
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html us.xai.grok-4.6
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-7.html us.xai.grok-4.7
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-4-7.html zai.glm-4.7
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-4-7-flash.html zai.glm-4.7-flash
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5.html zai.glm-5
-# doc https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-3.html us.zai.glm-5.3
 #
 lane	nickname	upstream	tier	family	thinking
 anthropic-api	fixture-sonnet	claude-opus-4-8	primary	claude	yes

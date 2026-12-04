@@ -37,6 +37,7 @@ def copy_inputs(root: str) -> matrix.Paths:
     os.makedirs(os.path.dirname(paths.cells_tsv))
     shutil.copy(real.cells_tsv, paths.cells_tsv)
     shutil.copy(real.models_tsv, paths.models_tsv)
+    shutil.copy(real.model_sources_tsv, paths.model_sources_tsv)
     shutil.copytree(real.config_dir, paths.config_dir, ignore=shutil.ignore_patterns("*.sh", "*.py"))
     shutil.copytree(real.cases_dir, paths.cases_dir)
     os.makedirs(os.path.dirname(paths.ingress_kinds_sh))
@@ -219,6 +220,29 @@ class RefusalTests(MatrixTestCase):
     def test_a_cells_lane_without_models_rows(self) -> None:
         self.edit_cells(1, lane="openai-compat", providers="openai", key_file="openai-api-key", sweep="-")
         self.assertIn("lane openai-compat: models.tsv has no primary row for it", self.refusals())
+
+    def test_a_models_lane_without_a_model_sources_row(self) -> None:
+        with open(self.paths.model_sources_tsv, encoding="utf-8") as handle:
+            kept = [line for line in handle if not line.startswith("bedrock-mantle\t")]
+        with open(self.paths.model_sources_tsv, "w", encoding="utf-8") as handle:
+            handle.writelines(kept)
+
+        self.assertIn(
+            f"{self.paths.model_sources_tsv}: no row for models.tsv lane bedrock-mantle", self.refusals()
+        )
+
+    def test_the_cli_refuses_a_bad_model_sources_row(self) -> None:
+        with open(self.paths.model_sources_tsv, encoding="utf-8") as handle:
+            text = handle.read()
+        with open(self.paths.model_sources_tsv, "w", encoding="utf-8") as handle:
+            handle.write(text.replace("anthropic-api\thand\t", "anthropic-api\tstale\t", 1))
+
+        proc = subprocess.run(
+            [sys.executable, "-I", MATRIX, "validate", "--root", self.root], capture_output=True, text=True
+        )
+
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("state 'stale' not in ['hand', 'refreshed']", proc.stdout)
 
     def test_a_second_sweeper_for_one_provider_table(self) -> None:
         rows = data_rows(self.paths.cells_tsv)
