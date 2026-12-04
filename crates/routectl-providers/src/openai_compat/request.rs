@@ -763,9 +763,12 @@ fn declare_member(tap: Option<&WireTap>, site: EditSite, key: &str, kind: EditKi
 /// An unmodeled `ContentPart::Other` block is not handled here. The content
 /// lift forwards one when the request was written for this wire and drops
 /// and counts it otherwise (`wire_lift::content`), and logs it there. A
-/// block whose known type failed to decode reaches the wire as written and
-/// is logged here once at DEBUG, unless the content lift rewrites or drops
-/// that type itself.
+/// block whose known type failed to decode, of a type the content lift
+/// neither rewrites nor drops, is logged here once at DEBUG as passed on;
+/// the thinking, tool_use and tool_result lifts may still reshape it.
+///
+/// Every `message_index` logged here is the block's index in the canonical
+/// `req.messages`, not its index in the wire body.
 ///
 /// Returns the request's drop tally for the caller to flush once.
 fn check_dropped_anthropic_fields(id: &str, req: &ChatRequest) -> CanonicalFieldDropTally {
@@ -846,13 +849,13 @@ fn check_dropped_anthropic_fields(id: &str, req: &ChatRequest) -> CanonicalField
                         );
                     }
                     routectl_core::ContentPart::Other { type_tag, .. }
-                        if super::wire_lift::content::passes_known_tag_through(type_tag) =>
+                        if super::wire_lift::passes_known_tag_through(type_tag) =>
                     {
                         debug!(
                             provider = id,
                             message_index = i,
                             block_type = %sanitize_for_log(type_tag),
-                            "openai-compat egress: forwarding a known-type content block that failed to decode",
+                            "openai-compat egress: passing on a known-type content block that failed to decode",
                         );
                     }
                     routectl_core::ContentPart::Known(_)
@@ -2169,10 +2172,17 @@ mod tests {
     /// `text` block whose `text` is not a string, so it deserializes to
     /// `ContentPart::Other` under a known tag.
     fn req_with_malformed_known_block() -> ChatRequest {
-        let part: ContentPart = serde_json::from_value(json!({"type": "text", "text": 5}))
-            .expect("a malformed known block deserializes");
+        req_with_malformed_block(json!({"type": "text", "text": 5}), "text")
+    }
+
+    /// `req_with_unknown_block`'s request with its block replaced by
+    /// `block`, which must deserialize to `ContentPart::Other` under the
+    /// known tag `tag`.
+    fn req_with_malformed_block(block: serde_json::Value, tag: &str) -> ChatRequest {
+        let part: ContentPart =
+            serde_json::from_value(block).expect("a malformed known block deserializes");
         assert!(
-            matches!(&part, ContentPart::Other { type_tag, .. } if type_tag == "text"),
+            matches!(&part, ContentPart::Other { type_tag, .. } if type_tag == tag),
             "fixture must exercise a known tag on the catchall, got {part:?}"
         );
         let mut req = req_with_unknown_block();
@@ -2200,7 +2210,7 @@ mod tests {
             CatchallLogRow {
                 name: "known tag that failed to decode",
                 request: req_with_malformed_known_block,
-                message: "forwarding a known-type content block that failed to decode",
+                message: "passing on a known-type content block that failed to decode",
             },
         ];
         for CatchallLogRow {
@@ -2233,6 +2243,37 @@ mod tests {
                 "{name}: expected one DEBUG saying the block is forwarded: {about_block:?}"
             );
         }
+    }
+
+    /// A malformed `image` is one the content lift drops, so the canonical
+    /// walk must not also log it as passed on.
+    #[test]
+    fn a_malformed_image_logs_only_its_drop() {
+        // Arrange
+        let req = req_with_malformed_block(json!({"type": "image"}), "image");
+
+        // Act
+        let events = routectl_testkit::capture_events(|| {
+            let _ = lenient_normalize(&req);
+        });
+
+        // Assert
+        let passed_on: Vec<_> = events
+            .iter()
+            .filter(|e| e.message.contains("failed to decode"))
+            .collect();
+        assert!(passed_on.is_empty(), "no pass-on DEBUG: {passed_on:?}");
+        let drops: Vec<_> = events
+            .iter()
+            .filter(|e| e.level == tracing::Level::WARN && e.field("context") == Some("message 1"))
+            .collect();
+        assert!(
+            matches!(
+                drops.as_slice(),
+                [w] if w.field("what").is_some_and(|what| what.starts_with("image block"))
+            ),
+            "one image drop WARN: {drops:?}"
+        );
     }
 
     #[test]

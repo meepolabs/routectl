@@ -39,13 +39,15 @@
 //!     first keeps message indices stable for tool_use's per-message
 //!     edits; tool_result then reshapes the array shape.
 
-pub(super) mod content;
+mod content;
 mod response_format;
 mod thinking;
 mod tool_choice;
 mod tool_result;
 mod tool_use;
 mod tools;
+
+pub(super) use content::passes_known_tag_through;
 
 use serde_json::Map;
 use tracing::warn;

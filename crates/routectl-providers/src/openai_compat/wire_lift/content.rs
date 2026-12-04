@@ -24,7 +24,9 @@
 //! removed rather than shipped as `content: []`, whatever the request's
 //! provenance, and the removal is declared. A turn whose parts array was
 //! already empty is left alone. Logs and declarations name a message by
-//! its index in the array this lift receives, before any removal.
+//! its index in the egress wire array this lift receives, before any
+//! removal. That index can differ from the client's own index for the
+//! same message when an ingress lifted system turns out of the body.
 //!
 //! Every other block (text, tool_use, tool_result, image_url, thinking,
 //! redacted_thinking, and a known tag whose members failed to decode)
@@ -321,9 +323,9 @@ fn tag_kind(tag: &str) -> PartKind<'_> {
     }
 }
 
-/// Whether this lift passes a part tagged `tag` through unchanged because
-/// the tag is a canonical one it neither rewrites nor drops. A part that
-/// failed to decode under such a tag reaches the upstream as written.
+/// Whether this lift passes a part tagged `tag` on unchanged because the
+/// tag is a canonical one it neither rewrites nor drops. The thinking,
+/// tool_use and tool_result lifts may still reshape such a part.
 pub(in crate::openai_compat) fn passes_known_tag_through(tag: &str) -> bool {
     matches!(tag_kind(tag), PartKind::Other)
 }

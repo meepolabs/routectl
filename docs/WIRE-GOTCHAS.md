@@ -142,8 +142,10 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   request as `unknown_content_block_unrepresentable`. A `role: "system"`
   turn whose every block the lift dropped (this drop, a `document`, or an
   image with an unsupported source) is removed rather than shipped as
-  `content: []`, for every client, and declared as a removal; a system
-  turn sent with no blocks is left alone. Blocks nested inside a
+  `content: []`, for every client, and declared as a removal at its index
+  in the egress wire body (which can differ from the client's index when
+  an ingress lifted system turns out of the request); a system turn sent
+  with no blocks is left alone. Blocks nested inside a
   `tool_result` are not covered.
 
 ## Anthropic API surface
