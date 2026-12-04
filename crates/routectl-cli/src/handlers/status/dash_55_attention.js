@@ -4,7 +4,8 @@
   // their severity, wording, age, raw token and fix all come from the panel,
   // in the panel's order. The page adds only how long ago a cleared item
   // recovered, read against the panel's own as_of. Every string is set as
-  // text.
+  // text. An item in any state but `recovered` is drawn as a full card; a
+  // recovered one is a single faint line with nothing left to run.
   //
   // More than one view draws this list, so each passes its own id prefix:
   // item ids are `<prefix>-attention-<idKey(key)>`, and two views on one page
@@ -19,15 +20,17 @@
     return attentionSectionWith(rec, idPrefix, head, active.length ? null : attentionClear());
   }
 
-  // The section shell a view heads its own way: `head`, then `lead` when
-  // given, then the list.
+  // The section shell a view heads its own way: `head`, then the list with
+  // `lead`, when given, as its first line, so the lead and the recovered
+  // lines under it share one spacing.
   function attentionSectionWith(rec, idPrefix, head, lead) {
     var items = attentionItems(rec);
     var wrap = document.createElement('div');
     wrap.className = 'ovsection attn';
     wrap.appendChild(head);
-    if (lead) { wrap.appendChild(lead); }
-    if (items.length) { wrap.appendChild(attentionList(items, idPrefix, panelNowMs(rec))); }
+    if (lead || items.length) {
+      wrap.appendChild(attentionList(lead, items, idPrefix, panelNowMs(rec)));
+    }
     return wrap;
   }
 
@@ -63,9 +66,10 @@
     return line;
   }
 
-  function attentionList(items, idPrefix, nowMs) {
+  function attentionList(lead, items, idPrefix, nowMs) {
     var list = document.createElement('div');
     list.className = 'attn-list';
+    if (lead) { list.appendChild(lead); }
     var seen = Object.create(null);
     items.forEach(function (item) {
       list.appendChild(attentionItem(item, uniqueItemId(idPrefix + '-attention-' + idKey(item.key), seen), nowMs));
@@ -74,31 +78,42 @@
   }
 
   // One item, its own refresh unit: a selection inside its fix or raw token
-  // holds this item alone while the rest of the list keeps updating.
+  // holds this item alone while the rest of the list keeps updating. A
+  // recovered item keeps the same node and id, so a card that recovers
+  // changes form in place rather than leaving the list and entering again.
   function attentionItem(item, id, nowMs) {
-    var recovered = item.state === 'recovered';
     var row = markRefreshUnit(document.createElement('div'), id);
     row.id = id;
-    row.className = 'attn-item attn-item--' + (recovered ? 'recovered' : String(item.severity));
-    row.appendChild(attentionHead(item, recovered));
+    if (item.state === 'recovered') { return recoveredLine(row, item, nowMs); }
+    row.className = 'attn-item attn-item--' + String(item.severity);
+    row.appendChild(attentionHead(item));
     row.appendChild(attentionText('div', 'attn-cause', item.cause));
-    if (recovered) {
-      row.appendChild(attentionText('div', 'attn-recovered', recoveredText(item.recovered_at_ms, nowMs)));
-    }
     if (item.fix) { row.appendChild(attentionFix(item.fix)); }
     if (item.remediation) { row.appendChild(attentionRemediation(item.remediation)); }
     row.appendChild(attentionRaw(item.raw_token));
     return row;
   }
 
-  function attentionHead(item, recovered) {
+  // Subject, what it was, and when it cleared, as one line of text: the
+  // spaces between the parts are real text, shown and spoken alike.
+  function recoveredLine(row, item, nowMs) {
+    row.className = 'attn-item attn-item--recovered';
+    row.appendChild(attentionText('span', 'attn-subject', item.subject));
+    row.appendChild(document.createTextNode(' '));
+    row.appendChild(attentionText('span', 'attn-cause', item.cause));
+    row.appendChild(document.createTextNode(' '));
+    row.appendChild(attentionText('span', 'attn-recovered', recoveredText(item.recovered_at_ms, nowMs)));
+    return row;
+  }
+
+  function attentionHead(item) {
     var head = document.createElement('div');
     head.className = 'attn-head';
     var dot = document.createElement('span');
     dot.className = 'attn-dot';
     dot.setAttribute('aria-hidden', 'true');
     head.appendChild(dot);
-    head.appendChild(attentionText('span', 'attn-sev', recovered ? 'recovered' : item.severity));
+    head.appendChild(attentionText('span', 'attn-sev', item.severity));
     head.appendChild(attentionText('span', 'attn-subject', item.subject));
     var link = attentionTargetLink(item.target);
     if (link) { head.appendChild(link); }

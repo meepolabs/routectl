@@ -478,6 +478,8 @@ list with more narrative.
 
 ### Changed
 
+- **The dashboard Now view puts the provider cards and charts above the accounts glance, and a recovered attention item is one faint line.** Now reads needs attention, then the provider cards and the tiles with their charts, then accounts at a glance. A cleared attention item, on Now and in the Doctor list alike, is one faint line of its subject, what it was and `recovered <n> min ago`, with no fix command, raw token or card; with nothing active it sits under `Nothing needs attention now.` as one quiet block. It is still dropped 60 minutes after it recovered, and an item that recovers changes form in place rather than leaving the list and entering again.
+
 - **The dashboard Doctor passed checks are grouped by kind.** The opened "N checks passed" list is one closed line per kind of check (Providers, Logins, Prices, Output limits and so on) with its count, in the order `routectl doctor` prints its sections. An opened kind lists its checks in one column, each name over its sentence; a sentence several checks share is shown once, above the names that share it. The five-column grid of every check is gone. Opened kinds stay open across refreshes.
 
 - **The dashboard's Config tab shows the whole config path and says when pool order matters.** The config file sits on its own row of the version strip and wraps only after a path separator (`/`, or `\` in a Windows path), so a long path is never cut and copies exactly; it no longer carries a tooltip duplicate. The Pools members column is headed `Members`, and only a `fill-first` pool adds `tried in the order listed` under its members (a `sticky-least-loaded` pool lists them without numbering).

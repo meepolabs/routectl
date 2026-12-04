@@ -25,7 +25,8 @@
 
   function rowWithToken(prefix) {
     var found = rows().filter(function (row) {
-      return row.querySelector('.attn-raw-code').textContent.indexOf(prefix) === 0;
+      var raw = row.querySelector('.attn-raw-code');
+      return !!raw && raw.textContent.indexOf(prefix) === 0;
     });
     if (found.length !== 1) { throw new Error(found.length + ' rows carry ' + prefix); }
     return found[0];
@@ -152,6 +153,182 @@
       cause_color: getComputedStyle(row.querySelector('.attn-cause')).color
     };
   }
+
+  // What one drawn item is, read as a sighted reader and as a screen reader
+  // meet it: its form, its shown text and accessible name, every code
+  // element in it, its height, and its color.
+  function itemForm(row) {
+    return {
+      id: row.id,
+      class_name: row.className,
+      shown: row.innerText,
+      name: d.accessibleName(row),
+      codes: Array.prototype.map.call(row.querySelectorAll('code'), function (c) {
+        return c.textContent;
+      }),
+      fix: textIn(row, '.attn-fix-code'),
+      raw: textIn(row, '.attn-raw-code'),
+      height: row.getBoundingClientRect().height,
+      font_size: getComputedStyle(row).fontSize,
+      border_top: getComputedStyle(row).borderTopWidth,
+      color: getComputedStyle(row).color
+    };
+  }
+
+  // The attention section's lines in order, the all-clear line among them,
+  // and the vertical space between each line and the one before it, read
+  // from layout offsets: an item's entrance transform does not count.
+  function sectionForm() {
+    var lists = section().querySelectorAll('.attn-list');
+    var lines = lists.length
+      ? Array.prototype.slice.call(lists[0].children)
+      : Array.prototype.slice.call(section().querySelectorAll('.attn-clear'));
+    var gaps = [];
+    for (var i = 1; i < lines.length; i++) {
+      gaps.push(lines[i].offsetTop - (lines[i - 1].offsetTop + lines[i - 1].offsetHeight));
+    }
+    return {
+      lists: lists.length,
+      lines: lines.map(function (n) {
+        return n.classList.contains('attn-clear') ? 'clear' : n.className;
+      }),
+      gaps: gaps,
+      clear: textIn(section(), '.attn-clear'),
+      clear_font_size: section().querySelector('.attn-clear')
+        ? getComputedStyle(section().querySelector('.attn-clear')).fontSize : null,
+      items: rows().map(itemForm),
+      faint: resolvedColor('var(--faint)')
+    };
+  }
+
+  // The active item with the fix command the selection scenarios use, and
+  // the same condition on another subject served recovered 12 minutes ago:
+  // the recovered one still carries the fix and raw token the daemon sent,
+  // so a line that drew them would show it.
+  function formItems(panel) {
+    var active = itemWithToken(panel, FIX_ITEM_TOKEN);
+    if (!active || !active.fix) { throw new Error('the fixture lacks an active item with a fix'); }
+    active.severity = 'degraded';
+    var recovered = JSON.parse(JSON.stringify(active));
+    recovered.key = active.key + '-earlier';
+    recovered.subject = active.subject + ' (earlier)';
+    recovered.state = 'recovered';
+    recovered.recovered_at_ms = Date.parse(panel.as_of) - 12 * 60000;
+    return { recovered: recovered, active: active };
+  }
+
+  function servedCase(panel, which) {
+    var picked = formItems(panel);
+    var items = {
+      zero: [],
+      recovered: [picked.recovered],
+      mixed: [picked.active, picked.recovered]
+    }[which];
+    panel.data.items = items;
+    panel.data.counts.broken = 0;
+    panel.data.counts.degraded = which === 'mixed' ? 1 : 0;
+    panel.data.counts.recovered = which === 'zero' ? 0 : 1;
+    panel.data.counts.doctor_fail = 0;
+    return items;
+  }
+
+  // The section as drawn from three answers in turn: nothing listed, one
+  // recovered item alone, then one active item with one recovered item. The
+  // served items of each case are reported beside what was drawn.
+  d.scenario('now-attention-forms', function () {
+    var current = { which: 'zero', served: null };
+    rewriteAttention(function (panel) {
+      current.served = servedCase(panel, current.which);
+    });
+    var out = {};
+    var step = d.waitUntil('the attention section', function () {
+      return document.querySelector(SECTION + ' .attn-clear');
+    });
+    ['zero', 'recovered', 'mixed'].forEach(function (which) {
+      step = step.then(function () {
+        current.which = which;
+        return d.waitFor('/status', 1);
+      }).then(function () {
+        out[which] = sectionForm();
+        out[which].served = current.served;
+      });
+    });
+    return step.then(function () { return out; });
+  });
+
+  // One item served active, then the same item served recovered: the node
+  // the list drew it in, its form before and after, where the section head
+  // sits, and which entrance animation the item carries, so a form change
+  // that replaced the item's node (an exit and a fresh entrance) shows.
+  d.scenario('now-attention-recovers-in-place', function () {
+    var current = { recovered: false };
+    rewriteAttention(function (panel) {
+      var picked = formItems(panel);
+      var item = picked.active;
+      if (current.recovered) {
+        item.state = 'recovered';
+        item.recovered_at_ms = Date.parse(panel.as_of) - 3 * 60000;
+      }
+      panel.data.items = [item];
+    });
+    function observe(row) {
+      var head = section().querySelector('.card-head, h2');
+      return {
+        same_node: row === document.getElementById(row.id),
+        connected: row.isConnected,
+        form: itemForm(document.getElementById(row.id)),
+        row_top: document.getElementById(row.id).getBoundingClientRect().top,
+        head_top: head ? head.getBoundingClientRect().top : null,
+        entrance: entranceOf(document.getElementById(row.id))
+      };
+    }
+    // The item's entrance animation object, compared by identity: a node the
+    // list kept keeps its animation, a node drawn anew runs a new one.
+    var entrances = [];
+    function entranceOf(node) {
+      var anims = node.getAnimations().filter(function (a) { return a.animationName === 'attnenter'; });
+      if (anims.length !== 1) { return { count: anims.length, index: null }; }
+      if (entrances.indexOf(anims[0]) < 0) { entrances.push(anims[0]); }
+      return { count: 1, index: entrances.indexOf(anims[0]) };
+    }
+    return d.waitUntil('the active item', function () {
+      if (!document.querySelector(SECTION)) { return null; }
+      var r = rows();
+      return r.length === 1 && r[0].querySelector('.attn-fix-code') ? r[0] : null;
+    }).then(function (row) {
+      var out = { before: observe(row) };
+      current.recovered = true;
+      return d.waitUntil('the item recovered', function () {
+        var now = document.getElementById(row.id);
+        return now && now.classList.contains('attn-item--recovered');
+      }).then(function () {
+        out.after = observe(row);
+        return out;
+      });
+    });
+  });
+
+  // The order the Now view stacks its sections in, by the source each one
+  // reads, and the top of each once every one has drawn.
+  d.scenario('now-section-order', function () {
+    return d.waitUntil('every Now section drawn', function () {
+      var body = document.getElementById('body-now');
+      return body.querySelector('.kpi') && body.querySelector('.glance-pool') &&
+        body.querySelector('.attn-item');
+    }).then(function () {
+      var stack = document.getElementById('body-now').querySelector('.tabstack');
+      var sections = Array.prototype.filter.call(stack.children, function (n) {
+        return n.hasAttribute('data-source');
+      });
+      return {
+        sources: sections.map(function (n) { return n.getAttribute('data-source'); }),
+        tops: sections.map(function (n) { return n.getBoundingClientRect().top; }),
+        providers_in: sections.map(function (n) { return n.querySelectorAll('.provcard').length; }),
+        kpis_in: sections.map(function (n) { return n.querySelectorAll('.kpi').length; }),
+        glance_in: sections.map(function (n) { return n.querySelectorAll('.glance-pool').length; })
+      };
+    });
+  });
 
   // Every row as drawn, the section's count strip, the section text, and the
   // grey a recovered row is drawn in. The envelope's as_of moves 7 minutes

@@ -8,7 +8,7 @@
 // module of `page::tests` beside `browser`; the scenarios live in
 // page_browser_now_driver.js.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const NOW_DRIVER: &str = include_str!("page_browser_now_driver.js");
 
@@ -117,9 +117,10 @@ fn page_browser_now_ctrl_a_on_a_focused_fix_selects_only_the_command() {
     assert_eq!(pane["selection"], "", "{result:#}");
 }
 
-/// Every fixture item is drawn once, in the panel's order, with its subject,
-/// cause, raw token and fix as the daemon sent them, and a link to its view
-/// that opens it. Each cause appears in the Now body exactly once.
+/// Every fixture item is drawn once, in the panel's order, with its subject
+/// and cause as the daemon sent them; an active item also with its raw
+/// token, its fix and a link to its view that opens it, a recovered one with
+/// none of those. Each cause appears in the Now body exactly once.
 ///
 /// Mutation check: append the cause to the head as well as the cause line
 /// in attentionItem -> red (the cause appears twice).
@@ -136,13 +137,19 @@ fn page_browser_now_each_fixture_cause_renders_once_with_its_token_fix_and_link(
         let cause = str_of(&item["cause"], "a cause");
         assert_eq!(row["cause"], item["cause"], "{row:#}");
         assert_eq!(row["subject"], item["subject"], "{row:#}");
-        assert_eq!(row["raw"], item["raw_token"], "{row:#}");
-        assert_eq!(row["fix"], item["fix"], "{row:#}");
         assert_eq!(
             body.matches(cause).count(),
             1,
             "cause `{cause}` is not drawn exactly once"
         );
+        if item["state"] == "recovered" {
+            for part in ["raw", "fix", "href"] {
+                assert!(row[part].is_null(), "a recovered `{part}`: {row:#}");
+            }
+            continue;
+        }
+        assert_eq!(row["raw"], item["raw_token"], "{row:#}");
+        assert_eq!(row["fix"], item["fix"], "{row:#}");
         let target = str_of(&item["target"], "a target");
         assert_eq!(row["href"], format!("#{target}"), "{row:#}");
         assert!(
@@ -160,6 +167,10 @@ fn page_browser_now_each_fixture_cause_renders_once_with_its_token_fix_and_link(
         items.iter().any(|item| item["fix"].is_null())
             && items.iter().any(|i| i["fix"].is_string()),
         "positive control: the fixture has items with and without a fix"
+    );
+    assert!(
+        items.iter().any(|item| item["state"] == "recovered"),
+        "positive control: the fixture has a recovered item"
     );
 }
 
@@ -198,9 +209,9 @@ fn page_browser_now_a_doctor_failure_shows_its_remediation_as_text() {
 }
 
 /// The recovered item renders grey with "recovered N min ago" read against
-/// the panel's as_of, and the section counts are the daemon's active counts:
-/// the recovered broken pool is not among them although an active broken
-/// pool is.
+/// the panel's as_of and no severity word, and the section counts are the
+/// daemon's active counts: the recovered broken pool is not among them
+/// although an active broken pool is.
 ///
 /// Mutation checks: tally broken from every item in attentionSection
 /// (recovered included) -> red ("2 broken"); drop the recovered cause rule
@@ -222,7 +233,7 @@ fn page_browser_now_a_recovered_item_is_grey_and_not_counted() {
 
     assert_eq!(recovered.len(), 1, "{result:#}");
     let row = recovered[0];
-    assert_eq!(row["severity"], "recovered", "{row:#}");
+    assert!(row["severity"].is_null(), "{row:#}");
     assert_eq!(row["recovered"], "recovered 7 min ago", "{row:#}");
     assert_eq!(row["cause_color"], result["faint"], "{row:#}");
     let active = rows
@@ -240,6 +251,174 @@ fn page_browser_now_a_recovered_item_is_grey_and_not_counted() {
         format!("{} degraded", counts["degraded"]),
     ];
     assert_eq!(result["counts"], Value::from(expected), "{result:#}");
+}
+
+fn forms_of(case: &Value) -> &Vec<Value> {
+    case["items"].as_array().expect("items drawn")
+}
+
+/// Whether a drawn item shows or names `text` anywhere a reader meets it:
+/// its shown text, its accessible name, or a code element in it.
+fn item_carries(item: &Value, text: &str) -> bool {
+    let codes = item["codes"].as_array().expect("codes read");
+    str_of(&item["shown"], "the shown text").contains(text)
+        || str_of(&item["name"], "the accessible name").contains(text)
+        || codes
+            .iter()
+            .any(|c| c.as_str().is_some_and(|c| c.contains(text)))
+}
+
+/// The recovered item of a drawn case, checked against what was served: one
+/// faint line naming its subject, its cause and "recovered 12 min ago", in
+/// the text shown and in the accessible name, with no fix command, no raw
+/// token and no card border, though the daemon sent both a fix and a token.
+fn assert_recovered_line(case: &Value, item: &Value) {
+    let served = case["served"]
+        .as_array()
+        .expect("served items")
+        .iter()
+        .find(|s| s["state"] == "recovered")
+        .expect("a recovered item was served");
+    let (fix, raw) = (
+        str_of(&served["fix"], "the served fix"),
+        str_of(&served["raw_token"], "the served token"),
+    );
+    let line = format!(
+        "{} {} recovered 12 min ago",
+        str_of(&served["subject"], "the subject"),
+        str_of(&served["cause"], "the cause")
+    );
+
+    assert!(
+        str_of(&item["class_name"], "a class").contains("attn-item--recovered"),
+        "{item:#}"
+    );
+    assert_eq!(item["shown"], line.as_str(), "{item:#}");
+    assert_eq!(item["name"], line.as_str(), "{item:#}");
+    assert!(!item_carries(item, fix), "the fix is drawn: {item:#}");
+    assert!(!item_carries(item, raw), "the raw token is drawn: {item:#}");
+    assert_eq!(item["codes"], json!([]), "{item:#}");
+    assert_eq!(item["border_top"], "0px", "{item:#}");
+    assert_eq!(item["color"], case["faint"], "{item:#}");
+}
+
+/// Nothing listed: the all-clear line alone. One recovered item alone: the
+/// all-clear line, then the recovered line, in one list with no wider gap
+/// than the lines' own spacing, the line at the all-clear's size. One active
+/// item and one recovered: the active card with its fix, raw token, link and
+/// border, then the recovered line, and no all-clear.
+///
+/// Mutation checks: draw the recovered item through the active card path in
+/// attentionItem -> red (fix and raw token drawn); append `lead` to the
+/// section rather than to the list in attentionSectionWith -> red (two
+/// blocks); drop the `.attn-clear + .attn-item--recovered` spacing rule ->
+/// red (the gap widens to the list gap).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_now_attention_draws_zero_recovered_and_mixed_cases() {
+    let result = now_scenario("now-attention-forms");
+    let (zero, recovered, mixed) = (&result["zero"], &result["recovered"], &result["mixed"]);
+
+    assert_eq!(zero["lines"], json!(["clear"]), "{zero:#}");
+    assert_eq!(zero["clear"], "Nothing needs attention now.", "{zero:#}");
+    assert_eq!(forms_of(zero).len(), 0, "{zero:#}");
+
+    assert_eq!(recovered["lists"], 1, "one block: {recovered:#}");
+    assert_eq!(
+        recovered["lines"],
+        json!(["clear", "attn-item attn-item--recovered"]),
+        "{recovered:#}"
+    );
+    let gap = recovered["gaps"][0].as_f64().expect("a gap");
+    assert!(
+        (0.0..=4.0).contains(&gap),
+        "the lines read as one block: {gap}px apart: {recovered:#}"
+    );
+    let line = &forms_of(recovered)[0];
+    assert_recovered_line(recovered, line);
+    assert_eq!(line["font_size"], recovered["clear_font_size"], "{line:#}");
+
+    assert!(mixed["clear"].is_null(), "{mixed:#}");
+    let forms = forms_of(mixed);
+    assert_eq!(forms.len(), 2, "{mixed:#}");
+    let (active, quiet) = (&forms[0], &forms[1]);
+    let served = &mixed["served"][0];
+    assert_eq!(active["fix"], served["fix"], "{active:#}");
+    assert_eq!(active["raw"], served["raw_token"], "{active:#}");
+    assert!(
+        item_carries(active, str_of(&served["fix"], "the fix")),
+        "positive control: the probe sees an active fix: {active:#}"
+    );
+    assert_ne!(
+        active["border_top"], "0px",
+        "the active item is a card: {active:#}"
+    );
+    assert_recovered_line(mixed, quiet);
+    assert!(
+        active["height"].as_f64() > quiet["height"].as_f64(),
+        "the recovered line is smaller than the card: {mixed:#}"
+    );
+}
+
+/// An item that recovers changes form on the node the list already drew it
+/// in, so it neither leaves the list nor runs its entrance again, and the
+/// section head above it does not move.
+///
+/// Mutation check: give a recovered item its own id prefix in attentionItem
+/// (`row.id = id + '-r'`) -> red (a new node replaces the card).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_now_a_recovering_item_changes_form_in_place() {
+    let result = now_scenario("now-attention-recovers-in-place");
+    let (before, after) = (&result["before"], &result["after"]);
+
+    assert!(
+        before["form"]["fix"].is_string(),
+        "positive control: {before:#}"
+    );
+    assert!(after["form"]["fix"].is_null(), "{after:#}");
+    assert_eq!(after["same_node"], true, "{result:#}");
+    assert_eq!(after["connected"], true, "{result:#}");
+    assert_eq!(after["form"]["id"], before["form"]["id"], "{result:#}");
+    assert_eq!(
+        before["entrance"],
+        json!({ "count": 1, "index": 0 }),
+        "positive control: the probe sees the entrance: {result:#}"
+    );
+    assert_eq!(after["entrance"], before["entrance"], "{result:#}");
+    let moved =
+        after["head_top"].as_f64().expect("a top") - before["head_top"].as_f64().expect("a top");
+    assert!(
+        moved.abs() < 1.0,
+        "the section head moved {moved}px: {result:#}"
+    );
+}
+
+/// Now stacks needs attention, then the provider cards and tiles, then the
+/// accounts glance, on screen in that order from top to bottom.
+///
+/// Mutation check: append the glance section before the traffic section in
+/// buildNow -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_now_sections_run_attention_then_traffic_then_accounts() {
+    let result = now_scenario("now-section-order");
+
+    assert_eq!(
+        result["sources"],
+        json!(["attention", "query_series", "accounts"]),
+        "{result:#}"
+    );
+    assert!(result["providers_in"][1].as_u64() > Some(0), "{result:#}");
+    assert!(result["kpis_in"][1].as_u64() > Some(0), "{result:#}");
+    assert!(result["glance_in"][2].as_u64() > Some(0), "{result:#}");
+    let tops: Vec<f64> = result["tops"]
+        .as_array()
+        .expect("tops")
+        .iter()
+        .map(|t| t.as_f64().expect("a top"))
+        .collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{result:#}");
 }
 
 /// Daemon strings that look like markup are drawn verbatim as text.
@@ -642,8 +821,11 @@ fn the_seat_dialog_and_modal_plumbing_are_gone() {
     );
 }
 
-/// Now composes the glance from the accounts panel, between the attention
+/// Now composes the glance from the accounts panel, after the attention
 /// list and the traffic.
+///
+/// Mutation check: append the glance section before the traffic section in
+/// buildNow -> red.
 #[test]
 fn now_draws_the_glance_from_the_accounts_panel() {
     let body = function_body("buildNow");
@@ -654,7 +836,7 @@ fn now_draws_the_glance_from_the_accounts_panel() {
             .filter(|s| *s == "viewSection")
             .count(),
         3,
-        "attention, the glance, then traffic: {body}"
+        "attention, traffic, then the glance: {body}"
     );
     let attention = body
         .find("viewSection('attention'")
@@ -665,5 +847,5 @@ fn now_draws_the_glance_from_the_accounts_panel() {
     let traffic = body
         .find("viewSection(QUERY_SERIES_SOURCE")
         .expect("the traffic section");
-    assert!(attention < glance && glance < traffic, "{body}");
+    assert!(attention < traffic && traffic < glance, "{body}");
 }

@@ -64,6 +64,42 @@
     return cleared;
   }
 
+  // The Doctor list's items as drawn, from an answer whose recovered item
+  // carries a fix command (the daemon may send one): each item's form, its
+  // shown text and accessible name, and every code element in it.
+  d.scenario('doctor-recovered-form', function () {
+    var served = { recovered: null };
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      agg.panels.attention.data.items.forEach(function (item) {
+        if (item.state === 'recovered') {
+          item.fix = 'routectl check --recovered-probe';
+          served.recovered = item;
+        }
+      });
+      return JSON.stringify(agg);
+    });
+    return d.waitForElement('tab-doctor').then(function (tab) {
+      tab.click();
+      return waitForItems('body-doctor');
+    }).then(function () {
+      return {
+        served: served.recovered,
+        items: itemsIn('body-doctor').map(function (row) {
+          return {
+            class_name: row.className,
+            shown: row.innerText,
+            name: d.accessibleName(row),
+            codes: Array.prototype.map.call(row.querySelectorAll('code'), function (c) {
+              return c.textContent;
+            })
+          };
+        })
+      };
+    });
+  });
+
   // Every /status answer's doctor report carries only its passing checks.
   function passesOnly() {
     d.rewrite(function (url, text) {

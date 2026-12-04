@@ -628,8 +628,9 @@ td.num .unit, th.num .unit {
 /* ---- now: needs attention ----
    One card per item, read top to bottom: severity and subject, the cause in
    plain words, the fix with the item's emphasis, then the raw token for grep
-   and copy. Only the dot and the severity word carry the state hue; a
-   recovered item turns grey whole. */
+   and copy. Only the dot and the severity word carry the state hue. A
+   recovered item is one faint line, with the all-clear line and the other
+   recovered lines as one quiet block. */
 .attn-counts {
   display: inline-flex;
   gap: var(--sp-2);
@@ -759,12 +760,23 @@ td.num .unit, th.num .unit {
 .attn-fix-code { user-select: all; }
 .attn-fix-code:focus-visible,
 .attn-raw-code:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.attn-item--recovered { background: transparent; }
-.attn-item--recovered .attn-subject,
-.attn-item--recovered .attn-cause,
-.attn-item--recovered .attn-fix-code,
-.attn-item--recovered .attn-raw-code { color: var(--faint); }
-.attn-item--recovered .attn-fix-code { font-weight: 400; border-color: var(--border); }
+/* A line of text, not a flex box, so the spaces between subject, cause and
+   age show. Consecutive quiet lines sit closer than the list's gap. */
+.attn-item--recovered {
+  display: block;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font-size: var(--fs-sm);
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+.attn-item--recovered .attn-subject { font-weight: 600; color: inherit; }
+.attn-item--recovered .attn-cause { font-size: inherit; color: inherit; }
+.attn-item--recovered .attn-recovered { font-size: inherit; color: inherit; }
+.attn-clear + .attn-item--recovered,
+.attn-item--recovered + .attn-item--recovered { margin-top: calc(var(--sp-1) - var(--sp-2)); }
 @media (prefers-reduced-motion: reduce) {
   .attn-item { animation: none; }
 }

@@ -969,3 +969,50 @@ fn a_remediation_is_prose_with_only_its_commands_as_code_chips() {
         );
     }
 }
+
+/// A recovered attention line is drawn in the faint token on a transparent
+/// fill, and every part of it inherits that color, so the line keeps 4.5:1
+/// on any surface its section sits on, in both themes.
+///
+/// Mutation checks: color `.attn-item--recovered` with `var(--border)` ->
+/// red (under 4.5:1); give `.attn-item--recovered .attn-cause` its own
+/// color -> red.
+#[test]
+fn a_recovered_attention_line_keeps_four_and_a_half_to_one() {
+    let css = style();
+    let decls = css_decls(&css);
+    let line = block(&decls, "", ".attn-item--recovered");
+    let color = |decls: &[(&str, &str)]| {
+        decls
+            .iter()
+            .rfind(|(prop, _)| *prop == "color")
+            .map(|(_, v)| v.to_string())
+    };
+    assert!(
+        line.contains(&("background", "transparent")),
+        "the line has no fill of its own: {line:?}"
+    );
+    let value = color(&line).expect("the recovered line declares a color");
+    let token = value
+        .strip_prefix("var(")
+        .and_then(|v| v.strip_suffix(')'))
+        .expect("the line color is a token");
+    for part in [
+        ".attn-item--recovered .attn-subject",
+        ".attn-item--recovered .attn-cause",
+        ".attn-item--recovered .attn-recovered",
+    ] {
+        assert_eq!(
+            color(&block(&decls, "", part)).as_deref(),
+            Some("inherit"),
+            "{part} keeps the line's color"
+        );
+    }
+    for light in [false, true] {
+        let tokens = theme_tokens(&css, light);
+        for bg in TEXT_BACKGROUNDS {
+            let ratio = contrast(srgba(resolve(&tokens, token)), srgba(resolve(&tokens, bg)));
+            assert!(ratio >= 4.5, "on {bg}: {ratio:.2}:1 (light: {light})");
+        }
+    }
+}

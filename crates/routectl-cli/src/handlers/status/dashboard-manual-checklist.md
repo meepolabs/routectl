@@ -428,6 +428,11 @@ banner, no retry signal -- silently mislabeled data.
   out and breaker-open counts once. On Traffic, scoped to that seat's
   provider entry, the figures are the ledger's for that entry only; Traffic
   carries no live lane state, which is the Models tab's subject.
+- Let an attention item clear (log a logged-out seat back in) with the
+  pointer resting on the Now list: the card turns into one faint line,
+  `<subject> <cause> recovered <n> min ago`, with no fix and no raw token,
+  and nothing above it moves. With nothing else active the line sits under
+  `Nothing needs attention now.` as one block. It is gone 60 minutes later.
 - Select a fix command with the mouse and wait through three polls with
   nothing changing: the selection stays, and Ctrl+C copies the full command.
   The `since <age> ago` text beside it keeps advancing (ages update every

@@ -142,6 +142,57 @@ fn page_browser_doctor_lists_now_items_under_its_own_ids_and_heads_them_with_the
     );
 }
 
+/// Doctor's attention list draws a recovered item as Now does: one line of
+/// subject, cause and age with no fix command and no raw token, spoken the
+/// same, though the daemon sent both; an active item beside it keeps its
+/// fix and raw token as code (positive control).
+///
+/// Mutation check: draw the recovered item through the active card path in
+/// attentionItem -> red (its fix and raw token are drawn).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_draws_a_recovered_item_as_one_line() {
+    let out = doctor_scenario("doctor-recovered-form", "now", None);
+    let served = &out["served"];
+    let items = out["items"].as_array().expect("doctor items");
+    let fix = served["fix"].as_str().expect("the served fix");
+    let raw = served["raw_token"].as_str().expect("the served token");
+
+    let recovered: Vec<&Value> = items
+        .iter()
+        .filter(|i| {
+            i["class_name"]
+                .as_str()
+                .is_some_and(|c| c.contains("--recovered"))
+        })
+        .collect();
+    assert_eq!(recovered.len(), 1, "{out:#}");
+    let line = recovered[0];
+    for reading in ["shown", "name"] {
+        let text = line[reading].as_str().expect("text read");
+        assert!(
+            text.contains(served["subject"].as_str().expect("a subject")),
+            "{line:#}"
+        );
+        assert!(
+            text.contains(served["cause"].as_str().expect("a cause")),
+            "{line:#}"
+        );
+        assert!(text.contains("recovered "), "{line:#}");
+        assert!(
+            !text.contains(fix) && !text.contains(raw),
+            "{reading}: {line:#}"
+        );
+    }
+    assert_eq!(line["codes"], json!([]), "{line:#}");
+    assert!(
+        items
+            .iter()
+            .any(|i| i["codes"].as_array().is_some_and(|c| c.len() >= 2)),
+        "positive control: an active item keeps its fix and raw token: {out:#}"
+    );
+}
+
 /// While the attention list has items and every check passed, the checks'
 /// all-clear is one line about Doctor's own checks and no all-clear card is
 /// drawn; once nothing needs attention, the full "Every check passed" card
