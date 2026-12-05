@@ -25,6 +25,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `scratch_size.py` | Measures a cell's scratch tree without trusting it: walked by descriptor, never through a link, each inode once, by allocated blocks |
 | `report.py` | Turns a run into a dated `report.md` + `findings.jsonl` (see Report) |
 | `harness_summary.py` | The five harness pins with labels, and per client routectl presents (Claude Code, Codex) the compiled version, the harness version and the gap (`same`, `differs`, `not compared`); the one definition the report header and the plan both render |
+| `compare.py` | What changed between a run and a baseline run: models new, gone, tier changed and upstream changed by (lane, nickname), and each harness pin and compiled client version changed, old -> new; a nickname whose upstream changed gets no baseline |
 | `sources_summary.py` | Per lane: model list state, as_of, source, window, primary, extras, listed count, and "models refreshed: N of M lanes"; the one definition the report's sources table and the plan both render |
 | `classify.py`, `legs.py`, `refusal.py`, `refusal_rules.tsv`, `mdtext.py` | The report's per-cell outcome, leg coverage, upstream refusal rules, and Markdown escaper |
 | `wire_watch.test.sh` | Self-test (`python3 -m unittest` over `tests/`), run in CI |
