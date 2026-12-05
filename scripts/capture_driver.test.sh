@@ -242,6 +242,8 @@ def body_of(var):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    usage_served = 0
+
     def reply(self, code, body):
         self.send_response(code)
         self.send_header("content-type", "application/json")
@@ -262,6 +264,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             sys.stderr.flush()
             self.reply(200, health)
         elif self.path == "/status/usage?window=all" and usage is not None:
+            early = body_of("STUB_USAGE_EARLY_BODY")
+            lag = int(os.environ.get("STUB_USAGE_LAG") or "0")
+            if early is not None and Handler.usage_served < lag:
+                Handler.usage_served += 1
+                self.reply(200, early)
+                return
             self.reply(200, usage)
         else:
             self.send_response(404)
@@ -542,6 +550,8 @@ runner_run() {
         STUB_MITM_MODE="${STUB_MITM_MODE:-ready}" \
         STUB_HEALTH_BODY="${STUB_HEALTH_BODY-}" \
         STUB_USAGE_BODY="${STUB_USAGE_BODY-}" \
+        STUB_USAGE_EARLY_BODY="${STUB_USAGE_EARLY_BODY-}" \
+        STUB_USAGE_LAG="${STUB_USAGE_LAG-}" \
         STUB_STATUS_MODE="${STUB_STATUS_MODE-}" \
         PROBE_OUT="$work/probe.txt" \
         PROBE_CLIENT_VERSION="${PROBE_CLIENT_VERSION-}" \
@@ -2337,12 +2347,19 @@ rm -rf "$work"
 
 # Status bodies the stub serves. Distinct, non-trivial bytes, so a
 # byte-identity check cannot pass against a runner that wrote something of
-# its own.
+# its own. The usage body counts two requests, so the trace the stub emits
+# gets the two `request finished` lines that make the snapshot settled;
+# write the trace first.
+request_finished_line() {
+    printf '2026-08-25T10:00:00.900000Z  INFO request{method=POST path=/v1/messages}: %s request finished request_id="%s" operation=%s outcome=ok http_status=200 harness=other probe=false\n' \
+        "$(styled_target routectl_cli::handlers::request_finished_log)" "$1" "${2:-inference}"
+}
 write_status_bodies() {
     printf '{"schema_version":6,"data":{"wire_check":{"rows":[{"lane":"anthropic-api","path_class":"stub"}]}}}\n' \
         >"$1/status-health.json"
-    printf '{"schema_version":3,"data":{"window":"all","totals":{"requests":2,"input_tokens":17}}}\n' \
+    printf '{"schema_version":3,"data":{"window":"all","totals":{"requests":2,"input_tokens":17},"observation":{"complete":true}}}\n' \
         >"$1/status-usage.json"
+    { request_finished_line req-1; request_finished_line req-2; } >>"$1/canned-trace.log"
 }
 
 # Trace lines for a SECOND request that never completes (so the rig never
@@ -2498,6 +2515,53 @@ check "a failed health fetch still lands client_result.json" "yes" "$([ -f "$ev/
 check "client_result names the missing health snapshot and why" '"http 500"' \
     "$(result_get "$ev/client_result.json" missing/health.json 2>/dev/null)"
 check "the usage snapshot is unaffected by the health failure" "yes" "$([ -f "$ev/usage.json" ] && echo yes || echo no)"
+rm -rf "$work"
+
+# 17n: the usage writer lags the response. The stub's usage total reads one
+# short for its first three GETs; the runner waits for it to equal the
+# trace's two request rows, so usage.json is the settled body and nothing is
+# named missing.
+work="$(make_work)"
+write_status_bodies "$work"
+printf '{"schema_version":3,"data":{"window":"all","totals":{"requests":1,"input_tokens":9},"observation":{"complete":true}}}\n' \
+    >"$work/status-usage-early.json"
+port_ev="$(free_port)"
+rc=0
+STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
+STUB_USAGE_EARLY_BODY="$work/status-usage-early.json" STUB_USAGE_LAG=3 \
+ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-17e || rc=$?
+ev="$(evidence_dir_of "$work")"
+check "a lagging usage total does not change the exit code" "0" "$rc"
+check "usage.json is the body taken once the total caught up" "yes" \
+    "$(cmp -s "$work/status-usage.json" "$ev/usage.json" && echo yes || echo no)"
+check "a settled cell names nothing missing" "{}" "$(result_get "$ev/client_result.json" missing 2>/dev/null)"
+check "a settled cell prints no settle warning" "0" "$(grep -c 'usage snapshot is taken unsettled' "$work/runner.log")"
+rm -rf "$work"
+
+# 17o: a usage total that never reaches the trace's count. The wait gives
+# up at its cap with a warning, the run's exit code is unchanged, the
+# runner's own fetch still takes usage.json, and finalize names it missing
+# so the cell reads as unknown use.
+work="$(make_work)"
+write_status_bodies "$work"
+request_finished_line req-3 >>"$work/canned-trace.log"
+request_finished_line req-4 count_tokens >>"$work/canned-trace.log"
+port_ev="$(free_port)"
+rc=0
+started="$(date +%s)"
+STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
+ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-17e || rc=$?
+elapsed=$(( $(date +%s) - started ))
+ev="$(evidence_dir_of "$work")"
+check "an unsettled usage total does not change the exit code" "0" "$rc"
+check_log "the runner warns the snapshot is unsettled" "usage snapshot is taken unsettled" "$work/runner.log"
+check_log "the warning names both counts" "traced 3, ledger 2" "$work/runner.log"
+check "the wait is bounded by its cap" "yes" "$([ "$elapsed" -lt 40 ] && echo yes || echo no)"
+check "the runner's fetch still takes usage.json" "yes" "$([ -f "$ev/usage.json" ] && echo yes || echo no)"
+check "client_result names usage.json missing as unsettled" '"unsettled 3/2"' \
+    "$(result_get "$ev/client_result.json" missing/usage.json 2>/dev/null)"
 rm -rf "$work"
 
 # 17f: the evidence dir is confined like --out: a symlink in its place is
@@ -3166,6 +3230,37 @@ if [ -f "$LOG_SAFE_SRC" ] && [ -f "$FIDELITY_SRC" ]; then
         "$(grep -A3 'tracing::trace!(' "$LOG_SAFE_SRC" | grep -B1 -A1 '^        ingress,$' | grep -qF 'body = %truncated' && echo yes || echo no)"
 else
     echo "PASS: no crates tree in this checkout; the extractor weld is not asserted"
+fi
+
+# The request-row count's spellings: the `request finished` line's target
+# (its emitting module's path), message, the `operation=` field that
+# follows the request id, and the one operation token /status/usage leaves
+# out of its totals.
+FINISHED_SRC="$HERE/../crates/routectl-cli/src/handlers/request_finished_log.rs"
+HANDLERS_MOD="$HERE/../crates/routectl-cli/src/handlers/mod.rs"
+RECORD_SRC="$HERE/../crates/routectl-usage/src/record.rs"
+USAGE_QUERY_SRC="$HERE/../crates/routectl-usage/src/query/mod.rs"
+evidence_const() {
+    sed -n "s/^$1 = \(\".*\"\)\$/\1/p" "$CELL_EVIDENCE"
+}
+if [ -f "$FINISHED_SRC" ] && [ -f "$RECORD_SRC" ]; then
+    target="$(evidence_const REQUEST_FINISHED_TARGET)"
+    message="$(evidence_const REQUEST_FINISHED_MESSAGE)"
+    uncounted="$(evidence_const UNCOUNTED_OPERATION)"
+    check "the extractor names the request_finished_log module" '"routectl_cli::handlers::request_finished_log"' "$target"
+    check "that module is handlers/request_finished_log.rs" "yes" \
+        "$(grep -qx 'mod request_finished_log;' "$HANDLERS_MOD" && echo yes || echo no)"
+    check "the extractor's message is the emitter's constant" "yes" \
+        "$([ -n "$message" ] && grep -qF "pub const REQUEST_FINISHED: &str = $message;" "$FINISHED_SRC" && echo yes || echo no)"
+    check "the line's first two fields are request_id then operation" "yes" \
+        "$(grep -A2 'tracing::info!(' "$FINISHED_SRC" | sed -n 2,3p | tr -d ' ' | tr '\n' '|' |
+            grep -qxF 'request_id=?quoted(Some(&record.request_id)),|operation=%record.operation.as_str(),|' && echo yes || echo no)"
+    check "the extractor's uncounted operation is the CountTokens token" "yes" \
+        "$([ -n "$uncounted" ] && grep -qF "Self::CountTokens => $uncounted," "$RECORD_SRC" && echo yes || echo no)"
+    check "the usage totals leave out that operation and no other" "yes" \
+        "$(grep -A2 'macro_rules! count_tokens_operation' "$USAGE_QUERY_SRC" | grep -qxF "        $uncounted" && echo yes || echo no)"
+else
+    echo "PASS: no crates tree in this checkout; the request-row weld is not asserted"
 fi
 
 # --- Case 18: the driven client holds no upstream credential -----------

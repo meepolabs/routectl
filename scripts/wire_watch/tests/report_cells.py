@@ -146,11 +146,20 @@ def _row(plan: CellPlan) -> matrix.CellRow:
                           connection_mode=plan.connection_mode, providers=("p",), key_file=None, sweep=())
 
 
+def request_finished_line() -> str:
+    """The one request row usage_text() counts."""
+    return (
+        "2026-10-12T17:52:46.400000Z  INFO request{method=POST path=/v1/x}: "
+        + styled("routectl_cli::handlers::request_finished_log")
+        + ' request finished request_id="r-1" operation=inference outcome=ok\n'
+    )
+
+
 def _trace(plan: CellPlan) -> str:
     token = plan.ingress if plan.trace_ingress == "same" else plan.trace_ingress
     out = ingress_line(token) if token else ""
     out += "".join(plan.errors)
-    return out + fidelity_line(plan.learned, plan.unlocalized)
+    return out + request_finished_line() + fidelity_line(plan.learned, plan.unlocalized)
 
 
 def write_evidence(cell_dir: str, plan: CellPlan) -> None:

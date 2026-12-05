@@ -10,7 +10,15 @@ fetched by the runner itself while the daemon is still up.
 Modes:
   extract-lines <kind> <trace>   print what one extractor reads out of a
                                  trace, one record per line (self-test seam;
-                                 kind is fidelity, ingress or errors)
+                                 kind is fidelity, ingress or errors), or
+                                 with kind requests the request-row count
+  settle --trace T --url BASE --cap-seconds N
+                                 poll BASE/status/usage?window=all until its
+                                 request total equals the trace's count of
+                                 request rows; exit 0 settled, 1 not settled
+                                 within N seconds (one warning line). Writes
+                                 nothing: the runner's own fetch takes
+                                 usage.json afterwards
   finalize [--trace-live] --dir D --trace T [--snapshot NAME=STATUS]... --exit N
            [--driver-rc N] [--rig-rc N] --lane L --case C
            --expected-ingress E --connection-mode M --turns N
@@ -18,7 +26,11 @@ Modes:
                                  client_result.json into D; with
                                  --trace-live (the daemon could not be
                                  stopped) the trace is not read and the
-                                 trace artifacts are reported missing
+                                 trace artifacts are reported missing;
+                                 otherwise usage.json is reported missing
+                                 when its request total differs from the
+                                 trace's count or its observation is not
+                                 complete
 
 Every trace match is anchored on the event boundary the daemon's formatter
 draws: with styling on, an event's target is written dimmed and followed by
@@ -31,7 +43,7 @@ nothing: unstyled text has no boundary a field value cannot forge, which is
 why the runner forces styling on for its daemon. The text after the
 boundary is ANSI-stripped and must begin with the event message.
 
-Exit codes: 0 written, 2 usage error -- including a finalize value over
+Exit codes: 0 written (settle: settled), 1 settle not settled, 2 usage error -- including a finalize value over
 its cap (stderr names it `field-too-long`), refused before anything is
 written so the reader sees the cell as missing its result, never as a
 result it must refuse for size.
@@ -44,6 +56,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterable, Iterator
 
 SCHEMA = "routectl-cell-evidence/1"
@@ -56,6 +69,10 @@ INGRESS_MESSAGE = "ingress request body "
 ERROR_MESSAGE = "upstream error body "
 FIDELITY_TARGET = "routectl_cli::handlers::status::field_verdict_log"
 FIDELITY_MESSAGE = "envelope field verdict snapshot"
+REQUEST_FINISHED_TARGET = "routectl_cli::handlers::request_finished_log"
+REQUEST_FINISHED_MESSAGE = "request finished"
+# The one operation whose row /status/usage leaves out of its totals.
+UNCOUNTED_OPERATION = "count_tokens"
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # The formatter's dimmed target and dimmed separator. The timestamp is also
@@ -67,6 +84,9 @@ STYLED_TARGET = re.compile(
 # One ingress_kinds.txt line; the reader validates each line against it.
 INGRESS_TOKEN = r"[a-z0-9_-]{1,64}"
 INGRESS_FIELD = re.compile(r'ingress="(' + INGRESS_TOKEN + r')"(?: |$)')
+# The request id is the line's first field and may be quoted, so the
+# operation is read only from the field that follows it.
+OPERATION_FIELD = re.compile(r' request_id=(?:"(?:[^"\\]|\\.)*"|\S+) operation=([a-z_]+)(?: |$)')
 ERROR_FIELDS = re.compile(
     r'provider_kind="([^"\\]{1,64})" provider=(?:"(?:[^"\\]|\\.)*"|\S+) status=(\d{3}) body=(.*)$'
 )
@@ -164,6 +184,19 @@ def ingress_token(line: str) -> str | None:
         return None
     m = INGRESS_FIELD.match(rest)
     return m.group(1) if m else None
+
+
+def counts_as_request_row(line: str) -> bool:
+    """True for a `request finished` line whose row /status/usage counts.
+    Every such line is counted, a repeated request id included: the ledger
+    keeps one row per id, so a repeat must read as a disagreement. A line
+    whose operation cannot be read counts, so it can only raise the
+    expected total, never hide a missing row."""
+    rest = _after_target(line, REQUEST_FINISHED_TARGET, REQUEST_FINISHED_MESSAGE)
+    if rest is None or (rest and not rest.startswith(" ")):
+        return False
+    m = OPERATION_FIELD.match(rest)
+    return m is None or m.group(1) != UNCOUNTED_OPERATION
 
 
 def redact_request_ids(body: str) -> str:
@@ -321,12 +354,17 @@ def _trace_lines(path: str) -> Iterator[str]:
             yield raw.rstrip("\r\n")
 
 
-def scan(path: str) -> tuple[list[str], list[str], list[tuple[dict, str]], list[str]]:
+def scan(path: str) -> tuple[list[str], list[str], list[tuple[dict, str]], list[str], int]:
     """Read the trace once; return (fidelity lines, ingress tokens, unscrubbed
-    error rows with their bodies, names of truncated artifacts)."""
+    error rows with their bodies, names of truncated artifacts, request rows
+    the ledger should hold)."""
     fidelity, fidelity_bytes = [], 0
     tokens, rows, truncated = set(), [], set()
+    requests = 0
     for line in _trace_lines(path):
+        if counts_as_request_row(line):
+            requests += 1
+            continue
         kept = fidelity_line(line)
         if kept is not None:
             size = len(kept.encode("utf-8")) + 1
@@ -349,7 +387,7 @@ def scan(path: str) -> tuple[list[str], list[str], list[tuple[dict, str]], list[
                 rows.append(row)
             else:
                 truncated.add("upstream_errors.jsonl")
-    return fidelity, sorted(tokens), rows, sorted(truncated)
+    return fidelity, sorted(tokens), rows, sorted(truncated), requests
 
 
 def _write_atomic(directory: str, name: str, text: str) -> None:
@@ -363,13 +401,14 @@ def _lines(items: Iterable[str]) -> str:
     return "".join(item + "\n" for item in items)
 
 
-def write_trace_artifacts(directory: str, trace: str) -> tuple[dict[str, str], list[str]]:
-    """Write the three trace-derived files; return (missing, truncated)."""
+def write_trace_artifacts(directory: str, trace: str) -> tuple[dict[str, str], list[str], int | None]:
+    """Write the three trace-derived files; return (missing, truncated,
+    request rows traced, None when the trace could not be read)."""
     try:
-        fidelity, tokens, rows, truncated = scan(trace)
+        fidelity, tokens, rows, truncated, requests = scan(trace)
     except OSError as exc:
         reason = "trace unreadable: " + exc.__class__.__name__
-        return {name: reason for name in TRACE_ARTIFACTS}, []
+        return {name: reason for name in TRACE_ARTIFACTS}, [], None
     _write_atomic(directory, "fidelity.log", _lines(fidelity))
     _write_atomic(directory, "ingress_kinds.txt", _lines(tokens))
     _write_atomic(
@@ -377,7 +416,59 @@ def write_trace_artifacts(directory: str, trace: str) -> tuple[dict[str, str], l
         "upstream_errors.jsonl",
         _lines(json.dumps(row, sort_keys=True) for row in scrub_excerpts(rows, _trace_dir(trace))),
     )
-    return {}, truncated
+    return {}, truncated, requests
+
+
+# Matches the runner's snapshot cap, so a usage.json it kept is never too
+# large to read here.
+USAGE_MAX_BYTES = 8 << 20
+# A request total past this is not a count any cell produces.
+COUNT_MAX = 10**15
+
+
+def _count(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= COUNT_MAX:
+        return None
+    return value
+
+
+def usage_totals(text: str) -> tuple[int | None, bool]:
+    """(data.totals.requests, data.observation.complete is true) of a
+    /status/usage body; requests is None when the body does not carry a
+    readable count."""
+    try:
+        doc = json.loads(text)
+    except (ValueError, RecursionError):
+        return None, False
+    data = doc.get("data") if isinstance(doc, dict) else None
+    if not isinstance(data, dict):
+        return None, False
+    totals = data.get("totals")
+    observation = data.get("observation")
+    requests = _count(totals.get("requests")) if isinstance(totals, dict) else None
+    complete = isinstance(observation, dict) and observation.get("complete") is True
+    return requests, complete
+
+
+def usage_verdict(path: str, traced: int) -> str | None:
+    """Why the usage.json at `path` cannot stand for the cell's use, or None
+    when its request total equals the `traced` count and its observation is
+    complete."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(USAGE_MAX_BYTES + 1)
+    except OSError as exc:
+        return "usage unreadable: " + exc.__class__.__name__
+    if len(raw) > USAGE_MAX_BYTES:
+        return "usage unreadable: oversize"
+    ledger, complete = usage_totals(raw.decode("utf-8", "replace"))
+    if ledger is None:
+        return "usage unreadable: no request total"
+    if ledger != traced:
+        return f"unsettled {traced}/{ledger}"
+    if not complete:
+        return "usage incomplete"
+    return None
 
 
 def _int_or_none(value: str | None) -> int | None:
@@ -471,19 +562,163 @@ RESULT_MAX_BYTES = _max_result_bytes()
 def finalize(argv: list[str]) -> None:
     opts, statuses = _parse_finalize(argv)
     directory = opts["dir"]
+    traced = None
     if opts.get("trace_live"):
         missing, truncated = {name: "daemon still running" for name in TRACE_ARTIFACTS}, []
     else:
-        missing, truncated = write_trace_artifacts(directory, opts["trace"])
+        missing, truncated, traced = write_trace_artifacts(directory, opts["trace"])
     for name in ("health", "usage"):
         status = statuses.get(name, "not fetched")
         if status != "ok" or not os.path.isfile(os.path.join(directory, name + ".json")):
             missing[name + ".json"] = status if status != "ok" else "absent after fetch"
+    if "usage.json" not in missing and traced is not None:
+        reason = usage_verdict(os.path.join(directory, "usage.json"), traced)
+        if reason is not None:
+            missing["usage.json"] = reason
     _write_atomic(directory, "client_result.json", _result_text(opts, missing, truncated))
 
 
+SETTLE_POLL_SECONDS = 0.05
+SETTLE_GET_SECONDS = 2.0
+SETTLE_CAP_MAX_SECONDS = 600.0
+USAGE_PATH = "/status/usage?window=all"
+
+
+class LiveTraceCount:
+    """The request-row count of a trace the daemon is still writing. Each
+    call reads only what was appended since the last one; a line without
+    its newline yet is held back until it is complete."""
+
+    def __init__(self, path: str) -> None:
+        self._fh = open(path, "rb")
+        self._tail = b""
+        self.count = 0
+
+    def update(self) -> int:
+        chunk = self._fh.read()
+        if chunk:
+            lines = (self._tail + chunk).split(b"\n")
+            self._tail = lines.pop()
+            for raw in lines:
+                if counts_as_request_row(raw.decode("utf-8", "replace").rstrip("\r")):
+                    self.count += 1
+        return self.count
+
+    def close(self) -> None:
+        self._fh.close()
+
+
+def _usage_endpoint(base: str) -> tuple[str, int]:
+    import urllib.parse
+
+    parts = urllib.parse.urlsplit(base)
+    if parts.scheme != "http" or not parts.hostname or parts.path not in ("", "/"):
+        raise ValueError("--url must be http://<host>:<port>")
+    try:
+        port = parts.port or 80
+    except ValueError:
+        raise ValueError("--url must be http://<host>:<port>") from None
+    return parts.hostname, port
+
+
+class UsageUnserved(Exception):
+    """The endpoint gave an answer that waiting will not change."""
+
+
+def fetch_usage_requests(host: str, port: int, deadline: float) -> int | None:
+    """data.totals.requests from one GET, or None when it could not be read
+    before `deadline` (monotonic) within the snapshot size cap. Raises
+    UsageUnserved on a refused connection or a non-200 status."""
+    # Imported here, not at module level: importing this module must load
+    # no network module, since the wire-watch runner imports it.
+    import http.client
+
+    budget = min(SETTLE_GET_SECONDS, deadline - time.monotonic())
+    if budget <= 0:
+        return None
+    conn = http.client.HTTPConnection(host, port, timeout=budget)
+    try:
+        conn.request("GET", USAGE_PATH)
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise UsageUnserved(f"http {resp.status}")
+        body = bytearray()
+        while len(body) <= USAGE_MAX_BYTES:
+            if time.monotonic() >= deadline:
+                return None
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            body += chunk
+        if len(body) > USAGE_MAX_BYTES:
+            return None
+    except ConnectionRefusedError:
+        raise UsageUnserved("connection refused") from None
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        conn.close()
+    return usage_totals(body.decode("utf-8", "replace"))[0]
+
+
+def _parse_settle(argv: list[str]) -> tuple[str, str, float]:
+    opts: dict[str, str] = {}
+    if len(argv) % 2:
+        raise ValueError("settle takes --trace T --url BASE --cap-seconds N")
+    for flag, value in zip(argv[::2], argv[1::2]):
+        if flag not in ("--trace", "--url", "--cap-seconds") or flag in opts:
+            raise ValueError("settle takes --trace T --url BASE --cap-seconds N")
+        opts[flag] = value
+    if len(opts) != 3:
+        raise ValueError("settle takes --trace T --url BASE --cap-seconds N")
+    try:
+        cap = float(opts["--cap-seconds"])
+    except ValueError:
+        cap = -1.0
+    if not 0 < cap <= SETTLE_CAP_MAX_SECONDS:
+        raise ValueError(f"--cap-seconds must be in (0, {SETTLE_CAP_MAX_SECONDS:g}]")
+    return opts["--trace"], opts["--url"], cap
+
+
+def settle(argv: list[str]) -> int:
+    """0 once /status/usage counts every request row the live trace names,
+    1 (with one warning line) when that does not happen within the cap."""
+    trace, url, cap = _parse_settle(argv)
+    host, port = _usage_endpoint(url)
+    deadline = time.monotonic() + cap
+    try:
+        counter = LiveTraceCount(trace)
+    except OSError as exc:
+        print("cell_evidence: usage not settled: trace unreadable: " + exc.__class__.__name__, file=sys.stderr)
+        return 1
+    ledger: int | None = None
+    try:
+        while True:
+            traced = counter.update()
+            read = fetch_usage_requests(host, port, deadline)
+            if read is not None:
+                if read == traced:
+                    return 0
+                ledger = read
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(SETTLE_POLL_SECONDS, remaining))
+    except UsageUnserved as exc:
+        print(f"cell_evidence: usage not settled: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        counter.close()
+    shown = "unread" if ledger is None else str(ledger)
+    print(f"cell_evidence: usage not settled within {cap:g}s: traced {traced}, ledger {shown}", file=sys.stderr)
+    return 1
+
+
 def extract_lines(kind: str, trace: str) -> None:
-    fidelity, tokens, rows, _ = scan(trace)
+    fidelity, tokens, rows, _, requests = scan(trace)
+    if kind == "requests":
+        sys.stdout.write(f"{requests}\n")
+        return
     if kind == "fidelity":
         out = fidelity
     elif kind == "ingress":
@@ -507,6 +742,8 @@ def main(argv: list[str]) -> int:
             extract_lines(argv[1], argv[2])
         elif argv and argv[0] == "finalize":
             finalize(argv[1:])
+        elif argv and argv[0] == "settle":
+            return settle(argv[1:])
         else:
             raise ValueError("usage: see the module docstring")
     except ValueError as exc:

@@ -926,7 +926,7 @@ runner itself).
 | File | Written | Content |
 |---|---|---|
 | `health.json` | after the driver exits, before the daemon stops | `GET /status/health` body, byte for byte |
-| `usage.json` | same | `GET /status/usage?window=all` body, byte for byte |
+| `usage.json` | same, once settled (below) | `GET /status/usage?window=all` body, byte for byte |
 | `fidelity.log` | after the daemon stops, before workspace removal | every `envelope field verdict snapshot` INFO line in the trace, ANSI-stripped, one per line (the `rc_parser_unlocalized_total`, `rc_field_named_no_row_total`, and `rc_field_verdict_rows` fields live only here, not in the health JSON) |
 | `ingress_kinds.txt` | same | the distinct traced ingress dialect tokens (`anthropic`, `openai`, `openai-responses`), sorted, one per line |
 | `upstream_errors.jsonl` | same | one JSON object per `upstream error body` line: `{"excerpt": str, "provider_kind": str, "status": int}`, excerpt capped at 512 bytes and cut after every vendor request id (`req_` plus 16 or more letters and digits, as a whole token) in the body is rewritten to `req_REDACTED`, so an Anthropic-format rejection keeps its reason text; when `scripts/scrub-fixture.sh --check` flags the rewritten error body (a key or token echoed into its text), the body contains the value (16+ chars) of any `ROUTECTL_DRIVER_*_API_KEY`, `*_TOKEN` or `*_ACCOUNT_ID` the run holds, or the check cannot give a verdict, the excerpt is the fixed `[omitted: credential-shaped content]` instead |
@@ -938,6 +938,24 @@ so a snapshot is either the whole 200 body or absent. Serving
 `fidelity.log` is non-empty only when that fetch happened while the daemon
 was up. The three trace files are empty, not absent, when the trace held no
 matching line.
+
+The daemon writes each request's `request finished` line (target
+`routectl_cli::handlers::request_finished_log`) before it queues the
+request's usage row, and a separate writer stores the row a few ms later, so
+a snapshot taken the moment the driver exits can miss the cell's last
+requests. Before taking `usage.json`, the runner therefore waits for the
+snapshot to settle: `cell_evidence.py settle` polls `/status/usage?window=all`
+every 50 ms (each GET bounded in time and size) until `data.totals.requests`
+equals the number of `request finished` lines in the trace whose
+`operation=` is not `count_tokens` (every line counts, a repeated request id
+included; lines are matched on the styled target, as below). It gives up
+after 10 s with a warning and the run goes on. After the daemon stops,
+`finalize` counts the same lines in the complete trace and compares them
+with the `usage.json` it kept: when the counts differ, or
+`data.observation.complete` is not `true`, `usage.json` is named missing
+with the reason `unsettled <traced>/<ledger>` or `usage incomplete` (or
+`usage unreadable: <why>`). The file may still be on disk; a reader takes
+the `missing` entry, so the cell reads as unknown use, never as a lower one.
 
 `client_result.json`:
 
@@ -965,7 +983,9 @@ matching line.
 - `turns` -- the number of turns in the case file.
 - `missing` -- artifact name -> reason, for each of the five files above
   that could not be produced: a snapshot's reason is `http <code>`,
-  `curl exit <n>` (time or size cap, refused connection), or `write failed`;
+  `curl exit <n>` (time or size cap, refused connection), or `write failed`,
+  and for `usage.json` also `unsettled <traced>/<ledger>`, `usage incomplete`
+  or `usage unreadable: <why>` (see above);
   a trace file's is `trace unreadable: <error class>`, or
   `daemon still running` on an exit 9 run, whose trace is never read. `{}` means every file
   is present.

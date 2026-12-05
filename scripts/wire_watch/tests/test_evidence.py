@@ -35,6 +35,19 @@ def styled(target: str) -> str:
     return f"\x1b[2m{target}\x1b[0m\x1b[2m:\x1b[0m"
 
 
+def request_finished(request_id: str, operation: str = "inference", probe: bool = False) -> str:
+    """A `request finished` line in the daemon's styled layout; the layout
+    is pinned to a recorded line in test_usage_settlement."""
+    return (
+        "2026-08-25T10:00:00.900000Z  INFO request{method=POST path=/v1/messages}: "
+        + styled("routectl_cli::handlers::request_finished_log")
+        + f' request finished request_id="{request_id}" operation={operation} outcome=ok http_status=200'
+        + f' harness=other probe={str(probe).lower()} alias="a" model="m" upstream="u" provider="p" seat=-'
+        + " attempt_count=1 fallback_count=0 latency_ms=1 ttfb_ms=1 input_tokens=9 output_tokens=3 cache_read=-"
+        + " wire_losses=0 translation_drops=0 local_refusals=0 field_repairs=0 missing_terminals=0\n"
+    )
+
+
 TRACE = (
     "2026-08-25T10:00:00.600000Z TRACE request{method=POST path=/v1/messages}: "
     + styled("routectl_core::log_safe")
@@ -42,6 +55,8 @@ TRACE = (
     + "2026-08-25T10:00:01.000000Z  INFO request{method=GET path=/status/health}: "
     + styled("routectl_cli::handlers::status::field_verdict_log")
     + " envelope field verdict snapshot rc_field_verdicts_learned_total=0 rc_parser_unlocalized_total=2\n"
+    + request_finished("r-1")
+    + request_finished("r-2")
 )
 
 ERROR_LINE = (
@@ -76,7 +91,11 @@ def usage_body() -> dict:
     return {
         "schema_version": evidence.USAGE_SCHEMA_VERSION,
         "as_of": "2026-08-25T10:00:01Z",
-        "data": {"window": "all", "totals": {"requests": 2, "input_tokens": 17, "output_tokens": 5}},
+        "data": {
+            "window": "all",
+            "totals": {"requests": 2, "input_tokens": 17, "output_tokens": 5},
+            "observation": {"complete": True},
+        },
         "unavailable": None,
     }
 

@@ -220,7 +220,8 @@
 # PER-CELL EVIDENCE. Once the daemon is healthy, every exit path leaves
 # `<out>/.cell-evidence/` beside the fixture: the daemon's /status/health and
 # /status/usage snapshots (read after the driver exits, before the daemon
-# stops), what the trace says about fidelity, ingress dialects and upstream
+# stops; usage once its request total has caught up with the trace, waited
+# for at most 10 s), what the trace says about fidelity, ingress dialects and upstream
 # errors (read after it stops, before the workspace goes), and
 # client_result.json naming the step codes, the exit code, and any artifact
 # that could not be produced. A run that never became healthy leaves none.
@@ -1103,6 +1104,18 @@ fetch_snapshot() {
 }
 HEALTH_SNAPSHOT="$(fetch_snapshot /status/health health.json)" ||
   HEALTH_SNAPSHOT="fetch failed"
+# The daemon writes a request's `request finished` trace line before it
+# queues the request's usage row, and its usage writer persists that row
+# later, so a snapshot taken at once can miss the cell's last requests.
+# Wait (bounded) until the usage total equals the trace's count. A miss is
+# only a warning here: finalize compares the complete trace with the
+# snapshot after the daemon stops and names usage.json missing if they
+# still differ.
+USAGE_SETTLE_CAP_SECONDS=10
+timeout --kill-after=5s "$((USAGE_SETTLE_CAP_SECONDS + 5))s" \
+  python3 "$CELL_EVIDENCE" settle --trace "$TRACE" --url "$BASE_URL" \
+  --cap-seconds "$USAGE_SETTLE_CAP_SECONDS" ||
+  echo "capture_driver: WARN the usage snapshot is taken unsettled" >&2
 USAGE_SNAPSHOT="$(fetch_snapshot '/status/usage?window=all' usage.json)" ||
   USAGE_SNAPSHOT="fetch failed"
 
