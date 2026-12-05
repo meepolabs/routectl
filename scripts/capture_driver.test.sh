@@ -2890,6 +2890,67 @@ check "error excerpt: a non-credential driver variable is ignored" \
     "{\"message\":\"key $X_ENV_KEY is not authorized\"}" \
     "$(env_excerpt ROUTECTL_DRIVER_REQUEST_MODEL="$X_ENV_KEY")"
 
+# An upstream request id (`req_` plus an opaque run) is a correlation id,
+# not a credential: the writer rewrites it to `req_REDACTED` before the
+# credential check and before the cut, so an Anthropic-format rejection
+# keeps its reason. Beside each kept body, the same body carrying a
+# credential is still omitted. The ids are random and built at runtime.
+X_REQ_ID="req_011C$(head -c 400 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 24)"
+check "the run's random request id is 32 chars" "32" "${#X_REQ_ID}"
+anthropic_rejection() {
+    local kind="$1" message="$2" request_id="$3"
+    printf '{"type":"error","error":{"type":"%s","message":"%s"},"request_id":"%s"}' \
+        "$kind" "$message" "$request_id"
+}
+X_BETA_MSG='Unexpected value(s) `x` for the `anthropic-beta` header. Please consult our documentation at docs.anthropic.com or try again without the header.'
+X_NOT_FOUND_MSG='model: claude-x-0'
+req_excerpt() {
+    local body="$1"
+    shift
+    printf '%s\n' "2026-08-25T10:00:00.000000Z DEBUG $X_SPAN: $X_S upstream error body provider_kind=\"anthropic\" provider=p status=400 body=$body" \
+        >"$xwork/trace.log"
+    env "$@" python3 -I "$CELL_EVIDENCE" extract-lines errors "$xwork/trace.log" |
+        python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["excerpt"])' 2>/dev/null
+}
+check "error excerpt: a rejection's request id is shown as req_REDACTED" \
+    "$(anthropic_rejection invalid_request_error "$X_BETA_MSG" req_REDACTED)" \
+    "$(req_excerpt "$(anthropic_rejection invalid_request_error "$X_BETA_MSG" "$X_REQ_ID")")"
+check "error excerpt: a not_found_error's request id is shown as req_REDACTED" \
+    "$(anthropic_rejection not_found_error "$X_NOT_FOUND_MSG" req_REDACTED)" \
+    "$(req_excerpt "$(anthropic_rejection not_found_error "$X_NOT_FOUND_MSG" "$X_REQ_ID")")"
+check "error excerpt: an escaped request_id key is rewritten too" \
+    '{\"request_id\":\"req_REDACTED\"}' \
+    "$(req_excerpt "{\\\"request_id\\\":\\\"$X_REQ_ID\\\"}")"
+# The id starts 8 bytes before the 512-byte cap: the cut is taken from the
+# rewritten body, so the excerpt ends inside the placeholder and holds no
+# run of the original id.
+X_STRADDLE_HEAD='{"type":"error","error":{"type":"invalid_request_error","message":"'
+X_STRADDLE_TAIL='"},"request_id":"'
+X_STRADDLE_PAD="$(printf 'p%.0s' $(seq 1 $((504 - ${#X_STRADDLE_HEAD} - ${#X_STRADDLE_TAIL}))))"
+X_STRADDLE_PREFIX="$X_STRADDLE_HEAD$X_STRADDLE_PAD$X_STRADDLE_TAIL"
+check "the straddling id starts 8 bytes before the cap" "504" "${#X_STRADDLE_PREFIX}"
+X_STRADDLE_KEPT="$(req_excerpt "$X_STRADDLE_PREFIX$X_REQ_ID\"}")"
+check "error excerpt: a request id straddling the cap is cut after the rewrite" \
+    "${X_STRADDLE_PREFIX}req_REDA" "$X_STRADDLE_KEPT"
+check "error excerpt: no fragment of a straddling id survives the cut" "" \
+    "$(printf '%s' "$X_STRADDLE_KEPT" | grep -o "${X_REQ_ID:0:8}" || true)"
+check "error excerpt: a request id beside a key is still omitted" "$X_OMITTED" \
+    "$(req_excerpt "$(anthropic_rejection invalid_request_error "invalid key $X_KEY" "$X_REQ_ID")")"
+check "error excerpt: a request id beside a bearer token is still omitted" "$X_OMITTED" \
+    "$(req_excerpt "$(anthropic_rejection invalid_request_error "rejected Authorization: $X_BEARER" "$X_REQ_ID")")"
+check "error excerpt: a request id beside a held credential is still omitted" "$X_OMITTED" \
+    "$(req_excerpt "$(anthropic_rejection invalid_request_error "key $X_ENV_KEY is not authorized" "$X_REQ_ID")" \
+        ROUTECTL_DRIVER_ANTHROPIC_API_KEY="$X_ENV_KEY")"
+check "error excerpt: the held-credential body is kept when no credential holds it" \
+    "$(anthropic_rejection invalid_request_error "key $X_ENV_KEY is not authorized" req_REDACTED)" \
+    "$(req_excerpt "$(anthropic_rejection invalid_request_error "key $X_ENV_KEY is not authorized" "$X_REQ_ID")" \
+        -u ROUTECTL_DRIVER_ANTHROPIC_API_KEY)"
+# A `req_` run inside a longer token is not a request id: a key whose
+# opaque run is one is left whole for the credential check, which a
+# rewrite would leave too short to flag.
+check "error excerpt: a key whose opaque run is a req_ id is still omitted" "$X_OMITTED" \
+    "$(req_excerpt "invalid key ${X_KEY%%Q*}$X_REQ_ID")"
+
 # The held-credential name pattern is a vocabulary the lane configs must
 # fit: every secret a lane resolves through an `env://` ref is a credential
 # the run holds, and a name the pattern missed would be one whose echo the

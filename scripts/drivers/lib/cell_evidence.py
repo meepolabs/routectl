@@ -72,6 +72,17 @@ ERROR_FIELDS = re.compile(
 )
 
 EXCERPT_MAX_BYTES = 512
+# A vendor request id (`req_` plus an opaque run) in an error body is an
+# opaque correlation id, not a credential, but the fixture scrubber refuses
+# it; it is rewritten to the placeholder that scrubber accepts, so the
+# rejection's reason text survives. Only a whole token is rewritten: a
+# `req_` run inside a longer token (a key whose base64 holds one) is left
+# for the credential check to see intact. The left anchor is the
+# scrubber's own token boundary, escapes and percent-encoding included.
+UPSTREAM_REQUEST_ID = re.compile(
+    r"(^|[^A-Za-z0-9_-]|\\[bfnrt]|\\u[0-9a-fA-F]{4}|%[0-9A-Fa-f]{2})req_[A-Za-z0-9]{16,}(?![A-Za-z0-9_-])"
+)
+REQUEST_ID_PLACEHOLDER = "req_REDACTED"
 # Bounds on what one cell can write. A daemon that logged far more than a
 # driver case produces is itself the finding; the cap keeps a runaway cell
 # from filling the landing root, and the truncation is recorded so an
@@ -155,16 +166,22 @@ def ingress_token(line: str) -> str | None:
     return m.group(1) if m else None
 
 
+def redact_request_ids(body: str) -> str:
+    return UPSTREAM_REQUEST_ID.sub(r"\1" + REQUEST_ID_PLACEHOLDER, body)
+
+
 def error_row(line: str) -> tuple[dict, str] | None:
-    """(row, full body) for an error line; the row's excerpt is not yet
-    checked for credentials (see `scrub_excerpts`)."""
+    """(row, full body) for an error line, request ids already rewritten;
+    the excerpt is cut from the rewritten body, so an id the cap splits
+    leaves no fragment, and is not yet checked for credentials (see
+    `scrub_excerpts`, which checks the rewritten body)."""
     rest = _after_target(line, LOG_SAFE_TARGET, ERROR_MESSAGE)
     if rest is None:
         return None
     m = ERROR_FIELDS.match(rest)
     if not m:
         return None
-    body = m.group(3)
+    body = redact_request_ids(m.group(3))
     excerpt = body.encode("utf-8")[:EXCERPT_MAX_BYTES].decode("utf-8", "ignore")
     return {"provider_kind": m.group(1), "status": int(m.group(2)), "excerpt": excerpt}, body
 

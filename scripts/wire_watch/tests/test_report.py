@@ -1390,6 +1390,30 @@ class PublishTests(RunCase):
 
         self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith((".report-", "report-"))], [])
 
+    def test_an_excerpt_showing_a_redacted_request_id_publishes(self) -> None:
+        def excerpt_plan(request_id: str) -> CellPlan:
+            body = ('{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected value(s) `x` '
+                    'for the `anthropic-beta` header"},"request_id":"' + request_id + '"}')
+            row = json.dumps({"excerpt": body, "provider_kind": "bedrock-converse", "status": 403})
+            return converse(errors=(rc.error_line("bedrock-converse", 403, bedrock_403()),),
+                            extra_files={"upstream_errors.jsonl": row + "\n"})
+
+        for name, request_id, publishes in (("placeholder", "req_REDACTED", True),
+                                            ("raw id", "req_" + "0Ab" * 8, False)):
+            with self.subTest(name):
+                self.fresh()
+                built = self.build([excerpt_plan(request_id)])
+                self.assertTrue(any(request_id in text for text in built.raw_texts))
+
+                if publishes:
+                    final = report.publish(self.run_dir, "20261012T180000Z", built.files, built.raw_texts)
+                    done = subprocess.run(["bash", SCRUB, "--check", final], capture_output=True, text=True,
+                                          check=False)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                else:
+                    with self.assertRaises(report.Unpublishable):
+                        report.publish(self.run_dir, "20261012T180000Z", built.files, built.raw_texts)
+
     def test_the_scrub_check_catches_the_planted_key_in_a_plain_file(self) -> None:
         directory = os.path.join(self._tmp.name, "control")
         os.mkdir(directory)
