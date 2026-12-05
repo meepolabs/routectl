@@ -1,0 +1,226 @@
+# Troubleshooting a failed request
+
+This page is for when a request sent through routectl fails, or routectl will not start. It gives a fixed
+order to look in, then the messages you are most likely to see, each with what it means and what to do.
+Error messages are quoted exactly as routectl prints them, so you can search this page for the text on your
+screen.
+
+## Look in this order
+
+1. **Keep the exact error text.** Copy the message your harness or `curl` showed. The first words tell you
+   who refused the request:
+   - `upstream error (HTTP ...)` means the provider answered and refused.
+   - `no eligible target for this request` means routectl refused before calling a provider.
+   - `alias ... not configured` means routectl has no route for that model name.
+   - A connection error means routectl was not reached at all.
+2. **Run `routectl doctor`.** It checks the config, the credentials and whether each provider answers.
+3. **Open the dashboard** at `http://127.0.0.1:8787/`.
+4. **Read the log** in the terminal where `routectl serve` runs.
+
+## Read the doctor report
+
+```bash
+routectl doctor
+```
+
+Each line of the report starts with `PASS`, `WARN` or `FAIL`. A line that needs action is followed by a
+`fix:` line. The last line counts them:
+
+```
+summary: PASS 14  WARN 1  FAIL 0
+```
+
+- `doctor` exits with an error only when a line says `FAIL`. A `WARN` does not fail it.
+- With only API keys configured, this warning is expected and can be ignored:
+  `WARN oauth credentials: no oauth providers are logged in`.
+- The `[Provider reachability]` section sends one small request to each provider. It needs the network, and
+  it uses the key routectl would use.
+- The `[Needs attention]` block at the top shows what is wrong right now, and it needs a running routectl.
+  When routectl is not running, the block says so:
+
+  ```
+  [Needs attention] unavailable (not_running): the current-conditions list needs the running daemon at http://127.0.0.1:8787/status/attention
+  ```
+
+  What `[Needs attention]` shows does not change the exit status.
+
+The lines you are most likely to act on:
+
+| Line in the report | What it means | What to do |
+|---|---|---|
+| `FAIL <name>: provider rejected the probe credential` | The provider answered and refused the key. | Check the key and the variable or file it is read from. |
+| `FAIL <name>: provider endpoint unreachable` | Nothing answered at the provider's address. | Check the network and the provider's `base_url`. |
+| `FAIL <name>: provider could not be built for probing` | routectl could not read the provider's credential. | See [routectl will not start](#routectl-will-not-start). |
+| `WARN <name>: endpoint answered HTTP 429; reachability not confirmed` | The provider rate-limited the check. | Wait and run `doctor` again. |
+| `WARN <name>: env:// reference does not resolve` | The variable that holds the key is not set in this terminal. | Export it, then run `doctor` again. |
+| `FAIL <name>: not logged in` | A subscription account has no stored login. | Run `routectl login <provider>`. |
+
+## Read the dashboard and the log
+
+The dashboard at `http://127.0.0.1:8787/` has six tabs: Now, Accounts, Traffic, Models, Config and Doctor.
+Now shows what needs attention. Traffic lists recent requests with their outcome.
+
+routectl writes its log to the terminal, on standard error. Every request ends with one line that contains
+`request finished`, the outcome and the HTTP status. A failed request has `WARN` lines above it that name the
+provider and the status it returned.
+
+For more detail, raise the log level for one run:
+
+```bash
+ROUTECTL_LOG=debug,aws_config=warn routectl serve
+```
+
+Keep the `aws_config=warn` part: it holds back one line of the AWS library that names a credential id. When
+routectl runs as a background service, its log is not in a terminal; see
+[Run routectl in the background](RUN-IN-BACKGROUND.md). The log reference, including what is never logged, is in [Logging](LOGGING.md).
+
+## The provider refused the request
+
+The message starts with `upstream error (HTTP <status>)` and then repeats the provider's own reason. routectl
+passes the provider's status on to your harness.
+
+**Wrong or missing key at the provider.**
+
+```
+upstream error (HTTP 401): invalid x-api-key
+```
+
+The text after the colon is the provider's and differs between providers. The key routectl sent was refused.
+Check it with `routectl doctor`; the line to look for is `provider rejected the probe credential`.
+
+**Rate limit.**
+
+```
+upstream error (HTTP 429): This request would exceed your organization's rate limit
+```
+
+The provider is limiting your account. routectl passes on the provider's `retry-after` value when there is
+one. Wait that long. If this happens often, add a second model to an alias as a fallback; see "Model
+routing" in the [configuration reference](CONFIGURATION.md).
+
+**The provider did not accept the request.**
+
+```
+upstream error (HTTP 400): max_tokens: Field required
+```
+
+The provider answered that something in the request is not valid for that model. The part after the colon
+names what. If the same request works when sent to the provider directly, this is worth
+[reporting](#report-a-problem).
+
+**The provider could not be reached.**
+
+```
+upstream error (HTTP 0)
+```
+
+Status 0 means no answer came back at all: the network is down, or the provider's address is wrong.
+
+## routectl refused the request
+
+**A provider is being rested.**
+
+```
+no eligible target for this request (reason: breaker_open); retry after 60s
+```
+
+The status is 503, with a `retry-after` value. After repeated failures routectl stops calling a provider for
+a short time, so one broken provider does not slow every request. The request before this one shows the real
+cause. `routectl doctor` shows the same thing under `[Needs attention]`:
+
+```
+verdict: degraded: anthropic-api: Circuit open, for under 1 min
+```
+
+Fix the cause, then wait for the time in the message.
+
+**No usable credential.**
+
+```
+auth error: server-side credential resolution failed (reason: credential-invalid)
+```
+
+The status is 503. routectl could not get a working credential for the provider, for example because a
+subscription login has expired. Run `routectl doctor`, then sign in again with `routectl login <provider>`
+if it says so.
+
+**No route for the model name.**
+
+```
+alias `claude-opus-4-8` not configured
+```
+
+The status is 404. The harness asked for a model name that is not in your config, and there is no `default`
+alias to catch it. Point one at a model you have:
+
+```bash
+routectl config set aliases.default <model-name>
+```
+
+`curl http://127.0.0.1:8787/v1/models` lists the model names routectl knows.
+
+**A 404 with an empty body.** The harness called an address routectl does not serve, usually `/v1` in the
+wrong place. See [Connect a harness](CONNECT-A-HARNESS.md).
+
+## routectl will not start
+
+**The port is taken.**
+
+```
+error: internal: bind 127.0.0.1:8787: Address already in use (os error 98)
+```
+
+Another program, often another routectl, already listens on port 8787. The words after the last colon come
+from your operating system and differ between systems. Stop the other program, or start routectl on another
+port with `routectl serve --port <port>`.
+
+**A key is missing.**
+
+```
+error: config: 1 model(s) failed to build AND are referenced by routes:
+  - fast: auth: env var DEEPSEEK_API_KEY not set
+affected routes:
+  alias `default` -> model `fast`
+```
+
+A model that an alias routes to cannot get its key. Set the variable in the terminal that runs
+`routectl serve`. `routectl config check` only warns about a missing key; `serve` refuses to start.
+
+**The config uses a key that was removed.**
+
+```
+error: `log` is retired: set ROUTECTL_TRACE_HEADERS / ROUTECTL_TRACE_BODY_BYTES / ROUTECTL_LOG_REDACT_PROMPTS in the environment; delete it
+```
+
+The message names the key and what replaced it. Every retired key has a message like this. Edit the config
+as it says. The full list is under "Retired config keys" in the
+[configuration reference](CONFIGURATION.md).
+
+**The config has no version.**
+
+```
+error: config version missing; v5 required. Move the old file aside, run `routectl init` to write a new one, and see docs/CONFIGURATION.md for the current schema. Nothing was written.
+```
+
+The file was written for an older routectl. Do what the message says: move it aside and run `routectl init`.
+
+**There is no config.**
+
+```
+error: config: cannot read config `<path>`: No such file or directory (os error 2)
+```
+
+Run `routectl init`; see [Getting started](GETTING-STARTED.md).
+
+## Report a problem
+
+If this page did not get you unstuck, open a bug report:
+<https://github.com/meepolabs/routectl/issues/new?template=bug_report.yml>
+
+The form asks for the routectl version, your harness and its version, your system, the exact error text,
+the steps, and the report `routectl doctor` prints. Read the report before you paste it. It leaves out
+secret values, but it shows the names you gave your providers, pools and accounts, and it can show a file
+path. Do not paste your config file or unreviewed logs.
+
+A security problem does not go in a public issue. Report it by email as described in
+[SECURITY.md](../SECURITY.md).
