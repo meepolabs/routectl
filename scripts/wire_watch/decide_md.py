@@ -14,6 +14,31 @@ presents upstream for that family (compiled_clients; Claude and Codex
 only, else `-`), the lane, its verdict, covered N of M, the run commit
 and the date the report was generated.
 
+The comparison sections render compare.py output and decide nothing:
+  `## Changes`          one `###` list each: newly broken cells, newly
+                        fixed cells, new cells, gone cells, models new,
+                        gone and changed (tier or upstream), harness
+                        versions changed, compiled-client versions
+                        changed; an empty list is `- none`. One line gives
+                        the count of baseline-covered cells now NOT_RUN.
+                        With no baseline (inputs_diff None) only newly
+                        broken is listed and every other list reads
+                        NOT_COMPARED.
+  `## New findings`     one row per new finding: each new raw finding or
+                        marker of a newly broken cell, and each cell that
+                        lost coverage. Taken from CellsDiff.newly_broken
+                        only, so a standing key never reaches it.
+  `## Standing findings`
+                        one row per standing item (CellsDiff.cells
+                        standing), the keys the baseline already held.
+A row shows cell, lane, harness family with its pin, model (nickname, and
+the recorded upstream when inputs list it), case, outcome, wire lane /
+leg / path_class / raw path (or the marker), source and what the client
+saw: `exit <driver_rc>` (or NO_EXIT) plus `upstream <status> <kind> -
+<excerpt>` when the cell carries refused_by. A source outside the closed
+set compare.py and cells_record name is escaped, never rewritten; model
+upstreams render as code spans when they match MODEL_ID_RE, else escaped.
+
 Public API
   lane_verdict_section(verdicts)   `## Lane verdict`; verdicts None means
                                    the planned matrix was unavailable
@@ -21,7 +46,15 @@ Public API
                                    `## Tested harness x lane`; rows None, or
                                    no harness, compiled clients or identity,
                                    renders the section as unavailable
-  UNAVAILABLE, HARNESS_UNAVAILABLE, DATE_RE
+  changes_section(inputs_diff, cells)
+                                   `## Changes`; inputs_diff None = no baseline
+  new_findings_section(cells, results, inputs)
+  standing_findings_section(cells, results, inputs)
+                                   results: the current run's CellResults,
+                                   one per cell id the diff names, else
+                                   ValueError; inputs: the current run's
+  UNAVAILABLE, HARNESS_UNAVAILABLE, DATE_RE, NONE_LISTED, NOT_COMPARED,
+  NO_EXIT, EXCERPT_CAP, SOURCES, MODEL_ID_RE
 """
 
 from __future__ import annotations
@@ -29,13 +62,18 @@ from __future__ import annotations
 import os
 import sys
 import re
-from typing import List, Optional, Sequence
+from typing import Dict, FrozenSet, List, Optional, Sequence
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from lane_verdict import HarnessLaneRow, LaneVerdict, Verdicts  # noqa: E402
-from ledger import COMMIT_RE, VERSION_RE, CompiledClients, HarnessPins, RunIdentity, RunInputs  # noqa: E402
+import compare  # noqa: E402
+from cells_record import SOURCE_LOSS, SOURCE_REJECTED  # noqa: E402
+from classify import MARKER_LOCAL_REFUSAL, PROVENANCES, REFUSAL_REASONS, CellResult  # noqa: E402
+from compare import BrokenCell, CellsDiff, InputsDiff, Item, ModelChange, VersionChange  # noqa: E402
+from lane_verdict import HarnessLaneRow, LaneVerdict, Verdicts, family  # noqa: E402
+from ledger import (COMMIT_RE, VERSION_RE, CompiledClients, HarnessPins, ModelRow, Outcome,  # noqa: E402
+                    RunIdentity, RunInputs)
 from mdtext import Md, cat, code, esc, join, lit, num  # noqa: E402
 
 UNAVAILABLE = "Unavailable: the planned matrix could not be expanded, so no lane has a verdict"
@@ -124,3 +162,192 @@ def harness_lane_section(rows: Optional[Sequence[HarnessLaneRow]], inputs: Optio
     date = code(generated[:DATE_CHARS], DATE_RE)
     lines += [_harness_row(row, harness, compiled, commit, date) for row in rows]
     return lines + [lit("")]
+
+
+# --- comparison sections ----------------------------------------------------
+
+NONE_LISTED = "- none"
+NOT_COMPARED = "- not compared: no baseline"
+NO_EXIT = "no driver exit recorded"
+EXCERPT_CAP = 160
+VERSION_FIELDS_COMMIT = frozenset({"hermes_commit"})
+# A model upstream as models.tsv spells it (Bedrock ids hold `.` and `:`);
+# shown as a code span so no autolink pass reads it as a domain or scheme.
+MODEL_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*")
+SOURCES: FrozenSet[str] = frozenset(
+    {SOURCE_LOSS, compare.SOURCE_HARNESS, compare.SOURCE_RIG, compare.SOURCE_UNKNOWN}
+    | {SOURCE_REJECTED.format(p) for p in PROVENANCES}
+    | {compare.SOURCE_LOCAL_REFUSAL.format(r) for r in REFUSAL_REASONS}
+)
+FINDING_HEADINGS = ("Cell", "Lane", "Harness", "Model", "Case", "Outcome", "Wire lane / leg / class / path",
+                    "Source", "Client saw")
+
+
+def _bullets(items: Sequence[Md]) -> List[Md]:
+    return [cat(lit("- "), item) for item in items] or [lit(NONE_LISTED)]
+
+
+def _list(heading: str, body: List[Md]) -> List[Md]:
+    return [lit("### " + heading), lit("")] + body + [lit("")]
+
+
+def _outcome(outcome: Outcome, reason: Optional[str]) -> Md:
+    if reason is None:
+        return lit(outcome.value)
+    return cat(lit(outcome.value), lit("("), esc(reason), lit(")"))
+
+
+def _model_id(text: str) -> Md:
+    try:
+        return code(text, MODEL_ID_RE)
+    except ValueError:
+        return esc(text)
+
+
+def _broken_line(b: BrokenCell) -> Md:
+    was = lit("no baseline") if b.was is None else lit(b.was.value)
+    parts = [cat(esc(b.cell), lit(": "), was, lit(" -> "), _outcome(b.outcome, b.reason))]
+    if b.new:
+        parts.append(cat(num(len(b.new)), lit(" new")))
+    if b.lost_coverage is not None:
+        parts.append(cat(lit("lost coverage, source "), _source(b.lost_coverage)))
+    return join(parts, lit("; "))
+
+
+def _model_row(row: ModelRow) -> Md:
+    return cat(esc(row.lane), lit(" "), esc(row.nickname), lit(" ("), _model_id(row.upstream),
+               lit(", "), esc(row.tier), lit(")"))
+
+
+def _model_change(change: ModelChange, field: str) -> Md:
+    shown = _model_id if field == "upstream" else esc
+    line = cat(esc(change.lane), lit(" "), esc(change.nickname), lit(": " + field + " "),
+               shown(change.old), lit(" -> "), shown(change.new))
+    if field == "upstream":
+        return cat(line, lit(" (a different model: its cells have no baseline)"))
+    return line
+
+
+def _version_change(change: VersionChange) -> Md:
+    pattern = COMMIT_RE if change.name in VERSION_FIELDS_COMMIT else VERSION_RE
+    return cat(lit(change.label), lit(": "), code(change.old, pattern), lit(" -> "), code(change.new, pattern))
+
+
+def _input_lists(diff: Optional[InputsDiff]) -> List[Md]:
+    if diff is None:
+        body = [lit(NOT_COMPARED)]
+        return (_list("Models new", body) + _list("Models gone", body) + _list("Models changed", body)
+                + _list("Harness versions changed", body) + _list("Compiled-client versions changed", body))
+    changed = ([_model_change(c, "tier") for c in diff.tier_changed]
+               + [_model_change(c, "upstream") for c in diff.upstream_changed])
+    return (_list("Models new", _bullets([_model_row(r) for r in diff.models_new]))
+            + _list("Models gone", _bullets([_model_row(r) for r in diff.models_gone]))
+            + _list("Models changed", _bullets(changed))
+            + _list("Harness versions changed", _bullets([_version_change(c) for c in diff.harness]))
+            + _list("Compiled-client versions changed",
+                    _bullets([_version_change(c) for c in diff.compiled_clients])))
+
+
+def changes_section(inputs_diff: Optional[InputsDiff], cells: CellsDiff) -> List[Md]:
+    compared = inputs_diff is not None
+    lines = [lit("## Changes"), lit("")]
+    lines += _list("Newly broken cells", _bullets([_broken_line(b) for b in cells.newly_broken]))
+    if compared:
+        fixed = [cat(esc(f.cell), lit(": "), _outcome(f.was, f.was_reason), lit(" -> PASS"))
+                 for f in cells.newly_fixed]
+        lines += _list("Newly fixed cells", _bullets(fixed))
+        lines += _list("New cells", _bullets([esc(c) for c in cells.cells_new]))
+        lines += _list("Gone cells", _bullets([esc(c) for c in cells.cells_gone]))
+        lines += [cat(lit("Covered in the baseline, now NOT_RUN: "), num(cells.not_run_now)), lit("")]
+    else:
+        for heading in ("Newly fixed cells", "New cells", "Gone cells"):
+            lines += _list(heading, [lit(NOT_COMPARED)])
+    return lines + _input_lists(inputs_diff)
+
+
+def _source(text: str) -> Md:
+    return lit(text) if text in SOURCES else esc(text)
+
+
+def _client_saw(result: CellResult) -> Md:
+    parts = [lit(NO_EXIT) if result.driver_rc is None else cat(lit("exit "), num(result.driver_rc))]
+    error = result.refused_by
+    if error is not None:
+        parts.append(cat(lit("upstream "), num(error.status), lit(" "), esc(error.provider_kind),
+                         lit(" - "), esc(error.excerpt, EXCERPT_CAP)))
+    return join(parts, lit("; "))
+
+
+def _harness(driver: str, harness: Optional[HarnessPins]) -> Md:
+    name = family(driver)
+    if harness is None:
+        return cat(lit(name), lit(" "), lit(NONE_SHOWN))
+    return cat(lit(name), lit(" "), _version(name, harness))
+
+
+def _model(result: CellResult, inputs: Optional[RunInputs]) -> Md:
+    spec = result.entry.spec
+    rows = () if inputs is None or inputs.models is None else inputs.models
+    upstream = next((r.upstream for r in rows if (r.lane, r.nickname) == (spec.lane, spec.model)), None)
+    if upstream is None:
+        return esc(spec.model)
+    return cat(esc(spec.model), lit(" ("), _model_id(upstream), lit(")"))
+
+
+def _what(item: Optional[Item]) -> Md:
+    if item is None:
+        return lit(NONE_SHOWN)
+    f = item.finding
+    if f is None:
+        marker = item.marker or ""
+        if marker.startswith(MARKER_LOCAL_REFUSAL):
+            return cat(lit("marker local-refusal "), esc(marker[len(MARKER_LOCAL_REFUSAL):]))
+        return cat(lit("marker "), esc(marker))
+    path = lit(NONE_SHOWN) if f.path is None else esc(f.path)
+    return join([esc(f.lane), esc(f.leg), esc(f.path_class), path], lit(" / "))
+
+
+def _finding_row(result: CellResult, item: Optional[Item], source: str, inputs: Optional[RunInputs]) -> Md:
+    spec = result.entry.spec
+    return _row([esc(spec.id), esc(spec.lane), _harness(spec.driver, None if inputs is None else inputs.harness),
+                 _model(result, inputs), esc(spec.case), _outcome(result.outcome, result.reason), _what(item),
+                 _source(source), _client_saw(result)])
+
+
+def _by_id(results: Sequence[CellResult]) -> Dict[str, CellResult]:
+    return {r.entry.spec.id: r for r in results}
+
+
+def _result(by_id: Dict[str, CellResult], cell: str) -> CellResult:
+    if cell not in by_id:
+        raise ValueError(f"no cell result for {cell}")
+    return by_id[cell]
+
+
+def _table(heading: str, intro: str, rows: List[Md]) -> List[Md]:
+    lines = [lit("## " + heading), lit(""), lit(intro), lit("")]
+    if not rows:
+        return lines + [lit(NONE_LISTED), lit("")]
+    lines += [_row([lit(h) for h in FINDING_HEADINGS]), _row([lit("---")] * len(FINDING_HEADINGS))]
+    return lines + rows + [lit("")]
+
+
+def new_findings_section(cells: CellsDiff, results: Sequence[CellResult],
+                         inputs: Optional[RunInputs]) -> List[Md]:
+    by_id = _by_id(results)
+    rows: List[Md] = []
+    for b in cells.newly_broken:
+        result = _result(by_id, b.cell)
+        if b.lost_coverage is not None:
+            rows.append(_finding_row(result, None, b.lost_coverage, inputs))
+        rows += [_finding_row(result, item, item.source, inputs) for item in b.new]
+    return _table("New findings", "Findings no baseline cell holds, and cells covered in the baseline that are "
+                  "not covered now", rows)
+
+
+def standing_findings_section(cells: CellsDiff, results: Sequence[CellResult],
+                              inputs: Optional[RunInputs]) -> List[Md]:
+    by_id = _by_id(results)
+    rows = [_finding_row(_result(by_id, k.cell), item, item.source, inputs)
+            for k in cells.cells for item in k.standing]
+    return _table("Standing findings", "Findings the same baseline cell already held", rows)
