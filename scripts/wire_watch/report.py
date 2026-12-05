@@ -10,12 +10,14 @@ landed fixture legs) -- gives every cell exactly one final outcome
   report.md       header COMPLETE or INCOMPLETE with every reason, and
                   the commit, binary sha256, seat label, image, harness
                   pins (with their as_of) and the compiled-vs-harness
-                  client lines the run recorded (harness_summary); the
-                  per-lane model sources table and "models refreshed: N
-                  of M lanes" (sources_summary, over run.json inputs); the
-                  per-lane verdict and the harness x lane table with
-                  exact versions, commit and date (lane_verdict,
-                  rendered by decide_md); the findings table; the use per lane
+                  client lines the run recorded (harness_summary), and
+                  the baseline by stamp and commit; then what changed
+                  against the baseline and one row per new finding
+                  (compare, rendered by decide_md); the per-lane verdict
+                  and the harness x lane table with exact versions,
+                  commit and date (lane_verdict); the standing findings;
+                  the per-lane model sources table and "models refreshed:
+                  N of M lanes" (sources_summary); the use per lane
                   (lane_use; paid lanes from the root's paid_lanes.tsv
                   add budget, billed use, overshoot and dollars); one row
                   per cell with its outcome, tokens and which of the four
@@ -58,6 +60,15 @@ leave their row uncovered in the lane verdict, which is never run health:
 a COMPLETE run can hold a not-tested lane. When the planned matrix does
 not expand the verdict section says so and shows no lane.
 
+--baseline names a kept report dir (a published dir plus the triage
+step's triage.md) and is loaded by baseline.load before anything is
+classified or staged; a refused one exits 2 naming its token and nothing
+is published. An accepted one is compared cell by cell
+(compare.diff_inputs, compare.compare_cells): a FINDING row is new unless
+every key it carries is standing, and the lane verdict and harness x lane
+rows both ask that one predicate. Without --baseline every finding is
+new. No block or pass is computed.
+
 Every driver a cells.tsv row or a run.json entry names must belong to a
 harness family (lane_verdict.family); one that does not is refused with
 exit 2 and nothing is published, so no harness drops out of the table.
@@ -70,15 +81,16 @@ and only a clean check renames the report into place, so a reader never
 sees a half-made report or one carrying a key-shaped string.
 
 Usage
-  report.py --report-dir R [--key-dir K] [--root REPO]
+  report.py --report-dir R [--key-dir K] [--root REPO] [--baseline DIR]
     --key-dir lets a Bedrock 403 be told apart as an expired short-term
     key (refusal.py); without it a Bedrock 403 is NOT_RUN(model-access).
     A --key-dir the key reader would refuse (matrix.key_dir_problem) is a
     usage error.
 
-Exit: 0 COMPLETE, 1 INCOMPLETE (report published), 2 usage or a driver
-with no harness family (nothing published), 3 the report could not be
-published (stdout then carries nothing).
+Exit: 0 COMPLETE, 1 INCOMPLETE (report published), 2 usage, a driver
+with no harness family, a refused baseline or runs that cannot be
+compared (nothing published), 3 the report could not be published
+(stdout then carries nothing).
 """
 
 from __future__ import annotations
@@ -90,16 +102,18 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import baseline as baseline_mod  # noqa: E402
 import cells_record  # noqa: E402
 import classify  # noqa: E402
+import compare  # noqa: E402
 import decide_md  # noqa: E402
 import harness_summary  # noqa: E402
 import lane_use  # noqa: E402
@@ -130,7 +144,6 @@ RULES_TSV = cells_record.RULES_TSV
 SCRUB = os.path.join(HERE, "..", "scrub-fixture.sh")
 SCRUB_TIMEOUT_SECONDS = 60
 REPORT_PREFIX = "report-"
-EXAMPLE_PATHS_MAX = 10
 EXCERPT_CAP = 160
 INCOMPLETE_OUTCOMES = frozenset({Outcome.INCOMPLETE, Outcome.TIMEOUT, Outcome.CAP_REACHED, Outcome.INTERRUPTED})
 LEG_NAMES = ("client request", "upstream request", "upstream response", "client response")
@@ -150,16 +163,6 @@ class Run:
     planned: Optional[Tuple[CellSpec, ...]] = None
     # The run.json bytes as read, ASCII-decoded; None when unreadable.
     run_json: Optional[str] = None
-
-
-@dataclass(frozen=True)
-class FindingRow:
-    lane: str
-    path_class: str
-    leg: str
-    count: int
-    example_paths: Tuple[str, ...]
-    cells: Tuple[str, ...]
 
 
 # --- inputs ----------------------------------------------------------------
@@ -293,16 +296,17 @@ def run_problems(run: Run, results: Sequence[CellResult]) -> List[Md]:
     return why
 
 
-def lane_verdicts(run: Run, results: Sequence[CellResult]) -> Optional[Verdicts]:
+def lane_verdicts(run: Run, results: Sequence[CellResult], cmp: Comparison) -> Optional[Verdicts]:
     if run.planned is None:
         return None
-    return lane_verdict.verdicts(run.planned, results, lane_verdict.no_baseline)
+    return lane_verdict.verdicts(run.planned, results, cmp.has_new_key)
 
 
-def harness_rows(run: Run, results: Sequence[CellResult]) -> Optional[Tuple[lane_verdict.HarnessLaneRow, ...]]:
+def harness_rows(run: Run, results: Sequence[CellResult],
+                 cmp: Comparison) -> Optional[Tuple[lane_verdict.HarnessLaneRow, ...]]:
     if run.planned is None:
         return None
-    return lane_verdict.harness_lane_rows(run.planned, results, lane_verdict.no_baseline)
+    return lane_verdict.harness_lane_rows(run.planned, results, cmp.has_new_key)
 
 
 def check_drivers(run: Run) -> None:
@@ -312,25 +316,40 @@ def check_drivers(run: Run) -> None:
     lane_verdict.check_drivers([r.driver for r in run.rows] + [e.spec.driver for e in entries])
 
 
-def finding_rows(results: Sequence[CellResult]) -> List[FindingRow]:
-    counts: Dict[Tuple[str, str, str], int] = Counter()
-    paths: Dict[Tuple[str, str, str], set] = defaultdict(set)
-    cells: Dict[Tuple[str, str, str], set] = defaultdict(set)
-    for result in results:
-        if result.outcome is not Outcome.FINDING:
-            continue
-        for f in result.findings:
-            key = (f.lane, f.path_class, f.leg)
-            counts[key] += f.count
-            if f.path is not None:
-                paths[key].add(f.path)
-            cells[key].add(result.entry.spec.id)
-    return [
-        FindingRow(lane, cls, leg, counts[(lane, cls, leg)],
-                   tuple(sorted(paths[(lane, cls, leg)])[:EXAMPLE_PATHS_MAX]),
-                   tuple(sorted(cells[(lane, cls, leg)])))
-        for lane, cls, leg in sorted(counts)
-    ]
+@dataclass(frozen=True)
+class Comparison:
+    """The run against its baseline; baseline and inputs None = no
+    baseline, every finding new."""
+
+    baseline: Optional[baseline_mod.Baseline]
+    inputs: Optional[compare.InputsDiff]
+    cells: compare.CellsDiff
+    # Cells whose every key is standing; a FINDING with no key reads new.
+    standing_only: FrozenSet[str]
+
+    def has_new_key(self, result: CellResult) -> bool:
+        return result.entry.spec.id not in self.standing_only
+
+
+def load_baseline(run: Run, directory: str) -> baseline_mod.Baseline:
+    """The named baseline, checked against this run; raises
+    baseline.BaselineRefused. An unreadable run shares no cell with it."""
+    run_json = b"" if run.run_json is None else run.run_json.encode("ascii")
+    ids = () if run.led is None else tuple(e.spec.id for e in run.led.entries)
+    return baseline_mod.load(directory, current=baseline_mod.Current(run_json=run_json, ids=ids))
+
+
+def compare_run(led: Optional[RunLedger], kept: Optional[baseline_mod.Baseline],
+                results: Sequence[CellResult]) -> Comparison:
+    """Raises compare.CompareError on inputs or cells it cannot compare."""
+    current = cells_record.records(results)
+    inputs = None if kept is None or led is None else compare.diff_inputs(kept.ledger.inputs, led.inputs)
+    if kept is None or inputs is None:
+        cells = compare.compare_cells(current, None, frozenset())
+    else:
+        cells = compare.compare_cells(current, kept.records, inputs.baseline_less)
+    standing_only = frozenset(k.cell for k in cells.cells if k.standing and not k.new)
+    return Comparison(None if inputs is None else kept, inputs, cells, standing_only)
 
 
 # --- report.md -------------------------------------------------------------
@@ -375,10 +394,20 @@ def _recorded_inputs(inputs: Optional[RunInputs]) -> List[Md]:
     return lines + [lit("")]
 
 
-def _header(complete: bool, why: Sequence[Md], generated: str, led: Optional[RunLedger]) -> List[Md]:
+def _baseline_line(kept: Optional[baseline_mod.Baseline]) -> List[Md]:
+    """Named by stamp and commit, never by path."""
+    if kept is None:
+        return [lit("Baseline: none (every finding is new)"), lit("")]
+    return [cat(lit("Baseline: " + REPORT_PREFIX), esc(kept.stamp), lit(" (commit "), esc(kept.commit), lit(")")),
+            lit("")]
+
+
+def _header(complete: bool, why: Sequence[Md], generated: str, led: Optional[RunLedger],
+            kept: Optional[baseline_mod.Baseline]) -> List[Md]:
     lines = [lit("# Wire watch report"), lit(""), cat(lit("Generated: "), lit(generated)), lit("")]
     if led is not None:
         lines += _identity(led.identity) + _recorded_inputs(led.inputs)
+    lines += _baseline_line(kept)
     lines.append(lit("Status: COMPLETE") if complete else lit("Status: INCOMPLETE"))
     lines.append(lit(""))
     lines += [cat(lit("- "), reason) for reason in why]
@@ -411,19 +440,6 @@ def sources_table(inputs: Optional[RunInputs]) -> List[Md]:
     lines = [lit("## Model sources"), lit(""), lit(sources_summary.refreshed_line(summary)), lit("")]
     lines += [_row([lit(h) for h in SOURCES_HEADINGS]), _rule(len(SOURCES_HEADINGS))]
     lines += [_sources_row(lane) for lane in summary.lanes]
-    return lines + [lit("")]
-
-
-def _findings_table(rows: Sequence[FindingRow]) -> List[Md]:
-    lines = [lit("## Findings"), lit("")]
-    if not rows:
-        return lines + [lit("No findings"), lit("")]
-    lines += [_row([lit(h) for h in ("Lane", "Path class", "Leg", "Count", "Example paths", "Cells")]), _rule(6)]
-    for f in rows:
-        lines.append(_row([
-            esc(f.lane), esc(f.path_class), esc(f.leg), num(f.count),
-            join([esc(p) for p in f.example_paths]), join([esc(c) for c in f.cells]),
-        ]))
     return lines + [lit("")]
 
 
@@ -520,16 +536,18 @@ def _cells_table(results: Sequence[CellResult]) -> List[Md]:
     return lines + [lit("")]
 
 
-def render(complete: bool, why: Sequence[Md], generated: str, run: Run, verdicts: Optional[Verdicts],
-           harness: Optional[Sequence[lane_verdict.HarnessLaneRow]],
-           rows: Sequence[FindingRow], results: Sequence[CellResult]) -> str:
+def render(complete: bool, why: Sequence[Md], generated: str, run: Run, cmp: Comparison,
+           results: Sequence[CellResult]) -> str:
     led = run.led
-    lines = _header(complete, why, generated, led) + _summary(results)
-    lines += sources_table(None if led is None else led.inputs)
-    lines += decide_md.lane_verdict_section(verdicts)
-    lines += decide_md.harness_lane_section(harness, None if led is None else led.inputs,
+    inputs = None if led is None else led.inputs
+    lines = _header(complete, why, generated, led, cmp.baseline) + _summary(results)
+    lines += decide_md.changes_section(cmp.inputs, cmp.cells)
+    lines += decide_md.new_findings_section(cmp.cells, results, inputs)
+    lines += decide_md.lane_verdict_section(lane_verdicts(run, results, cmp))
+    lines += decide_md.harness_lane_section(harness_rows(run, results, cmp), inputs,
                                             None if led is None else led.identity, generated)
-    lines += _findings_table(rows)
+    lines += decide_md.standing_findings_section(cmp.cells, results, inputs)
+    lines += sources_table(inputs)
     if led is not None:
         lines += use_table(lane_use.use_by_lane(led), led.token_budgets, run.paid)
     lines += _cells_table(results)
@@ -666,22 +684,24 @@ class Built:
     results: Tuple[CellResult, ...]
 
 
-def build(run_dir: str, paths: matrix.Paths, ctx: Context, generated: str) -> Built:
-    """Raises lane_verdict.UnmappedDriver before classifying anything."""
+def build(run_dir: str, paths: matrix.Paths, ctx: Context, generated: str,
+          baseline_dir: Optional[str] = None) -> Built:
+    """Raises lane_verdict.UnmappedDriver or baseline.BaselineRefused
+    before classifying anything, and compare.CompareError after."""
     run = load_run(run_dir, paths)
     check_drivers(run)
+    kept = None if baseline_dir is None else load_baseline(run, baseline_dir)
     results = classify_run(run.led, run_dir, ctx) if run.led is not None else ()
     why = run_problems(run, results)
-    rows = finding_rows(results)
-    text = render(not why, why, generated, run, lane_verdicts(run, results), harness_rows(run, results),
-                  rows, results)
+    cmp = compare_run(run.led, kept, results)
+    text = render(not why, why, generated, run, cmp, results)
     files = published_files(run, not why, results, text)
-    raw = container_texts(results) + recorded_texts(run.led)
+    raw = container_texts(results) + recorded_texts(run.led) + recorded_texts(None if kept is None else kept.ledger)
     return Built(not why, files, tuple(raw), tuple(results))
 
 
 def _parse(argv: Sequence[str]) -> Dict[str, str]:
-    allowed = ("--report-dir", "--key-dir", "--root")
+    allowed = ("--report-dir", "--key-dir", "--root", "--baseline")
     opts: Dict[str, str] = {}
     rest = list(argv)
     while rest:
@@ -712,10 +732,16 @@ def main(argv: Sequence[str]) -> int:
         return EXIT_USAGE
     now = datetime.now(timezone.utc)
     try:
-        built = build(opts["report-dir"], paths, ctx, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        built = build(opts["report-dir"], paths, ctx, now.strftime("%Y-%m-%dT%H:%M:%SZ"), opts.get("baseline"))
         final = publish(opts["report-dir"], now.strftime("%Y%m%dT%H%M%SZ"), built.files, built.raw_texts)
     except lane_verdict.UnmappedDriver as exc:
         LOG.error("event=unmapped-driver drivers=%s", ",".join(exc.drivers))
+        return EXIT_USAGE
+    except baseline_mod.BaselineRefused as refused:
+        LOG.error("event=baseline-refused reason=%s detail=%s", refused.token, refused.detail)
+        return EXIT_USAGE
+    except compare.CompareError as exc:
+        LOG.error("event=compare-refused error=%s", exc)
         return EXIT_USAGE
     except Unpublishable as exc:
         LOG.error("event=publish-refused error=%s", exc)

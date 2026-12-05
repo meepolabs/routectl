@@ -404,10 +404,13 @@ class RingOverflowTests(RunCase):
         self.assertTrue(built.complete)
         text = built.files[report.REPORT_MD]
         self.assertIn("Status: COMPLETE", text)
-        row = next(line for line in text.splitlines() if line.startswith("| " + mdtext.esc(overflow.cell_id) + " |"))
+        cells_table = text[text.index("## Cells\n"):]
+        row = next(line for line in cells_table.splitlines()
+                   if line.startswith("| " + mdtext.esc(overflow.cell_id) + " |"))
         self.assertIn("| FINDING |", row)
         self.assertIn(mdtext.esc("133 of 205 losses detailed (finding ring or status window)"), row)
-        self.assertIn(f"| {mdtext.esc(RING_LANE)} | missing | unknown | 72 |  | ", text)
+        new_findings = text[text.index("## New findings\n"):text.index("## Lane verdict\n")]
+        self.assertIn(f"| {mdtext.esc(RING_LANE)} / unknown / missing / - |", new_findings)
 
     def test_overflow_counter_labels_outside_the_daemon_vocabulary_are_refused_and_shown_nowhere(self) -> None:
         cases = [

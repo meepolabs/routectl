@@ -407,11 +407,37 @@ logged, not recorded.
 ## Report
 
 ```
-python3 scripts/wire_watch/report.py --report-dir <dir> [--key-dir <dir>] [--root <repo>]
+python3 scripts/wire_watch/report.py --report-dir <dir> [--key-dir <dir>] [--root <repo>] [--baseline <kept report dir>]
 ```
 
 `--root` names the checkout whose `cells.tsv` and `models.tsv` the run was expanded
 from; it defaults to the checkout holding the script.
+
+`--baseline` names the kept report dir this run is compared with (see
+Baseline); it is never looked up. It is loaded and checked against the
+run before anything is classified or staged. A refused baseline logs
+`event=baseline-refused reason=<token>`, exits 2 and publishes nothing:
+re-run with a right baseline or none. Without `--baseline` the header
+reads `Baseline: none (every finding is new)`; with one it reads
+`Baseline: report-<stamp> (commit <c>)`, never a path.
+
+`report.md` leads with `## Changes`: newly broken cells (a finding key
+the baseline cell lacks, or covered in the baseline and now `FAILED`,
+`TIMEOUT`, `CAP_REACHED`, `INTERRUPTED` or `INCOMPLETE`), newly fixed
+cells (a baseline `FINDING` or `FAILED` now `PASS`), cells new and gone,
+the count of covered cells now `NOT_RUN`, models new, gone and changed,
+and harness and compiled-client versions changed. A harness pin change
+never splits a cell; a model whose upstream changed under the same
+nickname is a different model, and its cells have no baseline. Cells are
+matched by cell id, and findings by (cell id, wire lane, leg, path class,
+path with array indexes as `N`) plus the row-less FINDING markers, so a
+finding standing in one cell never hides the same finding new in
+another. `## New findings` then has one row per new finding, with the
+cell, lane, harness and version, model, case, outcome, the finding, its
+source and what the client saw. `## Standing findings` (findings the same
+baseline cell held) sits below the verdict tables, never mixed in. No
+block or pass is computed: whether a new finding matters is the
+operator's call.
 
 `report.py` reads the run `run.py` left in `<dir>` (`run.json` and
 `cells/<cell-id>/`) and publishes `<dir>/report-<UTC stamp>/` with
@@ -509,8 +535,10 @@ by exact cell id; a planned cell missing from `run.json` counts as
 `INTERRUPTED`, `INCOMPLETE` and absent never do, and one lane passing never
 covers another lane of the same harness. A lane reads `not-tested` (no row
 covered), `partial` (some rows), `new-findings` (every row, at least one
-finding new) or `clean` (every row, no new finding); until runs are
-compared every finding is new. Each row shows covered N of M, the count
+finding new) or `clean` (every row, no new finding). A `FINDING` row is
+new unless every key it carries is standing in the baseline, so with no
+baseline every finding is new and no lane reads better than
+`new-findings`. Each row shows covered N of M, the count
 per outcome and the new-finding count. A `run.json` cell outside the
 planned matrix (a drifted case or lane config) is listed under the table
 and never counts as coverage. The verdict is not run health: a `COMPLETE`
