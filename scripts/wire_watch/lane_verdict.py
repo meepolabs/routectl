@@ -16,25 +16,39 @@ absent never cover. States, first match wins:
   new-findings  every row covered, at least one carries a new finding key
   clean         every row covered, no new finding key
 Whether a FINDING row's key is new is the caller's predicate
-(`has_new_key`); with no baseline every FINDING row is new (`no_baseline`).
-The verdict is never run health: a COMPLETE run can hold a not-tested lane.
+(`has_new_key`), asked of FINDING rows only; with no baseline every FINDING
+row is new (`no_baseline`). The verdict is never run health: a COMPLETE run
+can hold a not-tested lane.
+
+The harness x lane rows apply the same verdict to the planned cells of one
+(harness family, lane). A driver maps to its family by name: claude-code*
+-> claude, codex -> codex, hermes-* -> hermes, pi-* -> pi. Any other driver
+is refused (UnmappedDriver), never dropped, so no harness can fall out of
+the table unseen.
 
 Public API
   denominator(paths, rows)               planned CellSpecs; raises
                                          DenominatorUnavailable
   verdicts(planned, results, has_new_key) Verdicts
   no_baseline(result)                    the predicate with no baseline
-  LaneState, LaneVerdict, Verdicts, DenominatorUnavailable, COVERING, ABSENT
+  family(driver)                         harness family; raises UnmappedDriver
+  check_drivers(drivers)                 raises UnmappedDriver naming every
+                                         driver with no family
+  harness_lane_rows(planned, results, has_new_key)
+                                         (HarnessLaneRow, ...)
+  LaneState, LaneVerdict, Verdicts, HarnessLaneRow, DenominatorUnavailable,
+  UnmappedDriver, COVERING, ABSENT, FAMILIES
 """
 
 from __future__ import annotations
 
 import enum
 import os
+import re
 import sys
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Mapping, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -45,10 +59,26 @@ from ledger import CellSpec, Outcome  # noqa: E402
 
 COVERING = frozenset({Outcome.PASS, Outcome.FINDING})
 ABSENT = "absent"
+DRIVER_SUFFIX = ".sh"
+# (family, pattern its driver stem fully matches), in table order.
+FAMILIES: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
+    ("claude", re.compile(r"claude-code[a-z0-9-]*")),
+    ("codex", re.compile(r"codex")),
+    ("hermes", re.compile(r"hermes-[a-z0-9-]+")),
+    ("pi", re.compile(r"pi-[a-z0-9-]+")),
+)
 
 
 class DenominatorUnavailable(Exception):
     """The planned matrix could not be expanded; carries the error type."""
+
+
+class UnmappedDriver(Exception):
+    """A driver no harness family claims; carries the sorted driver names."""
+
+    def __init__(self, drivers: Sequence[str]) -> None:
+        super().__init__(", ".join(drivers))
+        self.drivers = tuple(drivers)
 
 
 class LaneState(str, enum.Enum):
@@ -68,6 +98,14 @@ class LaneVerdict:
     outcomes: Tuple[Tuple[str, int], ...]
     # Rows whose result carries a finding key the baseline lacks.
     new_findings: int
+
+
+@dataclass(frozen=True)
+class HarnessLaneRow:
+    family: str
+    # `lane` is the cell lane; covered, planned and new_findings count the
+    # family's planned cells on it.
+    verdict: LaneVerdict
 
 
 @dataclass(frozen=True)
@@ -92,6 +130,25 @@ def no_baseline(result: CellResult) -> bool:
     return result.outcome is Outcome.FINDING
 
 
+def family(driver: str) -> str:
+    stem = driver[: -len(DRIVER_SUFFIX)] if driver.endswith(DRIVER_SUFFIX) else ""
+    for name, pattern in FAMILIES:
+        if pattern.fullmatch(stem):
+            return name
+    raise UnmappedDriver((driver,))
+
+
+def check_drivers(drivers: Iterable[str]) -> None:
+    unmapped = set()
+    for driver in set(drivers):
+        try:
+            family(driver)
+        except UnmappedDriver:
+            unmapped.add(driver)
+    if unmapped:
+        raise UnmappedDriver(sorted(unmapped))
+
+
 def _state(covered: int, planned: int, new_findings: int) -> LaneState:
     if covered == 0:
         return LaneState.NOT_TESTED
@@ -109,8 +166,13 @@ def _lane_verdict(lane: str, ids: Sequence[str], by_id: Mapping[str, CellResult]
     if absent:
         outcomes.append((ABSENT, absent))
     covered = sum(1 for r in mine if r.outcome in COVERING)
-    new = sum(1 for r in mine if r.outcome in COVERING and has_new_key(r))
+    new = sum(1 for r in mine if r.outcome is Outcome.FINDING and has_new_key(r))
     return LaneVerdict(lane, _state(covered, len(ids), new), covered, len(ids), tuple(outcomes), new)
+
+
+def _planned_results(planned: Sequence[CellSpec], results: Sequence[CellResult]) -> Dict[str, CellResult]:
+    planned_ids = {spec.id for spec in planned}
+    return {r.entry.spec.id: r for r in results if r.entry.spec.id in planned_ids}
 
 
 def verdicts(planned: Sequence[CellSpec], results: Sequence[CellResult],
@@ -120,6 +182,21 @@ def verdicts(planned: Sequence[CellSpec], results: Sequence[CellResult],
     for spec in planned:
         lanes.setdefault(spec.lane, []).append(spec.id)
     planned_ids = {spec.id for spec in planned}
-    by_id = {r.entry.spec.id: r for r in results if r.entry.spec.id in planned_ids}
+    by_id = _planned_results(planned, results)
     outside = tuple(sorted(r.entry.spec.id for r in results if r.entry.spec.id not in planned_ids))
     return Verdicts(tuple(_lane_verdict(lane, ids, by_id, has_new_key) for lane, ids in lanes.items()), outside)
+
+
+def harness_lane_rows(planned: Sequence[CellSpec], results: Sequence[CellResult],
+                      has_new_key: Callable[[CellResult], bool]) -> Tuple[HarnessLaneRow, ...]:
+    """One row per (family, lane) of `planned`: families in FAMILIES order,
+    lanes in first-planned order. Raises UnmappedDriver before any row."""
+    check_drivers(spec.driver for spec in planned)
+    groups: Dict[Tuple[str, str], List[str]] = {}
+    for spec in planned:
+        groups.setdefault((family(spec.driver), spec.lane), []).append(spec.id)
+    order = [name for name, _ in FAMILIES]
+    keys = sorted(groups, key=lambda k: order.index(k[0]))
+    by_id = _planned_results(planned, results)
+    return tuple(HarnessLaneRow(fam, _lane_verdict(lane, groups[(fam, lane)], by_id, has_new_key))
+                 for fam, lane in keys)

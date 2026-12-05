@@ -416,8 +416,9 @@ from; it defaults to the checkout holding the script.
 `report.py` reads the run `run.py` left in `<dir>` (`run.json` and
 `cells/<cell-id>/`) and publishes `<dir>/report-<UTC stamp>/` with
 `report.md` and `findings.jsonl`. It exits 0 when the run is COMPLETE, 1
-when the report says INCOMPLETE, 2 on a usage error and 3 when nothing could
-be published. A non-null `run_stop` in `run.json` makes the run INCOMPLETE
+when the report says INCOMPLETE, 2 on a usage error or a driver with no
+harness family (below; nothing is published) and 3 when nothing could be
+published. A non-null `run_stop` in `run.json` makes the run INCOMPLETE
 and is named in the header. `cells/<cell-id>.runner.log` is never opened.
 
 Only a schema 2 `run.json` with an `identity` and an `image` is rendered.
@@ -505,7 +506,21 @@ per outcome and the new-finding count. A `run.json` cell outside the
 planned matrix (a drifted case or lane config) is listed under the table
 and never counts as coverage. The verdict is not run health: a `COMPLETE`
 run can hold a `not-tested` lane. When the planned matrix cannot be
-expanded the section says so with no rows and the run is `INCOMPLETE`. Each
+expanded the section says so with no rows and the run is `INCOMPLETE`.
+
+The "Tested harness x lane" table applies the same verdict to each
+harness family's planned cells on each lane. A driver's family is fixed by
+its name: `claude-code*` is `claude`, `codex` is `codex`, `hermes-*` is
+`hermes` and `pi-*` is `pi`. A `cells.tsv` row or `run.json` cell naming
+any other driver (such as `external-agent-cli.sh`) makes `report.py` exit
+2 with `event=unmapped-driver` and publish nothing, so no harness drops out
+of the table. Each row shows the harness, its pin from `run.json`
+(Hermes with its exact commit), the client version routectl presents
+upstream (`compiled_clients`; Claude Code and Codex only, `-` for pi and
+Hermes), the lane, the verdict, covered N of M, the run commit and the
+date the report was generated. Versions, commits and the date render as
+code spans, and only values the ledger's version and commit rules accept
+reach them. Each
 cell row shows its tokens (from `run.json`) and which of the four legs the
 capture landed -- client request, upstream request, upstream response,
 client response -- so a leg no trace captured (a refused capture, or a stream

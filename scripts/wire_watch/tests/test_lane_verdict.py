@@ -3,13 +3,15 @@
 Run dirs come from report_cells (the real ledger writer and the real
 per-cell evidence writer); cell ids are the committed matrix's own
 (report_cells.planned walks matrix.expand), so every row the verdict
-counts is a real denominator row. Assertions read report.md only.
+counts is a real denominator row. Assertions read report.md, except the
+predicate and family-map units, which call lane_verdict directly.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,15 +21,18 @@ from typing import Dict, List, Optional, Sequence
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import inputs_fixture  # noqa: E402
 import report_cells as rc  # noqa: E402
 from report_cells import CellPlan, planned  # noqa: E402
 from test_report import GENERATED, RunCase  # noqa: E402
 from test_report_use import PAID_HEADER, table_rows  # noqa: E402
 
+import lane_verdict  # noqa: E402
 import matrix  # noqa: E402
 import mdtext  # noqa: E402
 import report  # noqa: E402
 from ledger import CellState  # noqa: E402
+from lane_verdict import LaneState  # noqa: E402
 
 HEADING = "Lane verdict"
 OLLAMA = "openai-compat.ollama"
@@ -134,6 +139,19 @@ class CleanAndNewFindingsTests(VerdictCase):
         self.assertEqual(found, ["new-findings", "16 of 16", "PASS 15, FINDING 1", "1"])
 
 
+class NewKeyPredicateTests(VerdictCase):
+    def test_predicate_is_asked_of_finding_rows_only(self) -> None:
+        results = self.build(front_proxy_passing()).results
+        planned_cells = lane_verdict.denominator(rc.PATHS, matrix.load_rows(rc.PATHS))
+
+        lanes = {v.lane: v for v in lane_verdict.verdicts(planned_cells, results, lambda _r: True).lanes}
+        rows = {(r.family, r.verdict.lane): r.verdict
+                for r in lane_verdict.harness_lane_rows(planned_cells, results, lambda _r: True)}
+
+        for verdict in (lanes[FRONT_PROXY], rows[("claude", FRONT_PROXY)]):
+            self.assertEqual((verdict.state, verdict.covered, verdict.new_findings), (LaneState.CLEAN, 16, 0))
+
+
 class OutsideTheMatrixTests(VerdictCase):
     def test_cell_outside_the_matrix_is_never_coverage(self) -> None:
         stray = CellPlan(driver="claude-code.sh", ingress="anthropic", lane=FRONT_PROXY,
@@ -219,6 +237,148 @@ class DenominatorUnavailableTests(VerdictCase):
         lanes = {mdtext.esc(lane) for lane in matrix.cell_lanes(rc.PATHS.cells_tsv)}
         self.assertEqual(set(self.verdict_rows(built)), lanes)
         self.assertEqual(len(lanes), 7)
+
+
+HARNESS_HEADING = "Tested harness x lane"
+# Differs from the fixture's Claude pin, so the presented-client column is
+# shown to read compiled_clients, not the harness pin.
+PRESENTED_CLAUDE = "1.9.0"
+
+
+def harness_inputs() -> "rc.ledger.RunInputs":
+    """The committed inputs (digests match disk) with the fixture's harness
+    pins and compiled clients."""
+    return replace(matrix.run_inputs(rc.PATHS), harness=inputs_fixture.HARNESS,
+                   compiled_clients=replace(inputs_fixture.COMPILED, claude=PRESENTED_CLAUDE))
+
+
+def harness_table(text: str) -> Dict[tuple, List[str]]:
+    """{(harness, lane): row cells} for the `## Tested harness x lane` table."""
+    lines = text.splitlines()
+    rows: Dict[tuple, List[str]] = {}
+    seen_rule = False
+    for line in lines[lines.index(f"## {HARNESS_HEADING}") + 1:]:
+        if line.startswith("## "):
+            break
+        if not line.startswith("| "):
+            continue
+        cells = [c.strip() for c in line.strip("|").split(" | ")]
+        if cells[0] == "---":
+            seen_rule = True
+        elif seen_rule:
+            rows[(cells[0], cells[3])] = cells
+    return rows
+
+
+class HarnessLaneTableTests(VerdictCase):
+    def table(self, plans: Sequence[CellPlan]) -> Dict[tuple, List[str]]:
+        built = self.build(plans, inputs=harness_inputs())
+        self.assertTrue(built.complete, self.text(built))
+        return harness_table(self.text(built))
+
+    def test_harness_table_versions_as_code_spans(self) -> None:
+        h = inputs_fixture.HARNESS
+        commit, date = f"`{rc.IDENTITY.commit}`", "`2026-10-12`"
+        fp, ol = mdtext.esc(FRONT_PROXY), mdtext.esc(OLLAMA)
+        expected = {
+            ("claude", FRONT_PROXY): ["claude", "`2.0.0`", f"`{PRESENTED_CLAUDE}`", fp, "clean",
+                                      "16 of 16", commit, date],
+            ("codex", OLLAMA): ["codex", "`0.100.0`", "`0.100.0`", ol, "not-tested", "0 of 8", commit, date],
+            ("hermes", OLLAMA): ["hermes", f"`{h.hermes}` (commit `{h.hermes_commit}`)", "-", ol,
+                                 "partial", "8 of 24", commit, date],
+            ("pi", OLLAMA): ["pi", "`0.50.0`", "-", ol, "not-tested", "0 of 24", commit, date],
+        }
+
+        rows = self.table(front_proxy_passing() + passing("hermes-chat.sh", OLLAMA))
+
+        for key, row in expected.items():
+            with self.subTest(key):
+                self.assertEqual(rows.get((key[0], mdtext.esc(key[1]))), row)
+
+    def test_family_groups_drivers(self) -> None:
+        hermes = ("hermes", mdtext.esc(OLLAMA))
+        # (row name, plans, hermes verdict and coverage on the lane)
+        cases = [
+            ("only hermes-chat passed", passing("hermes-chat.sh", OLLAMA), ["partial", "8 of 24"]),
+            ("every hermes driver passed",
+             [p for d in ("hermes-chat.sh", "hermes-anthropic.sh", "hermes-responses.sh") for p in passing(d, OLLAMA)],
+             ["clean", "24 of 24"]),
+        ]
+        for name, plans, verdict in cases:
+            with self.subTest(name):
+                self.fresh()
+
+                rows = self.table(plans)
+
+                self.assertEqual([r[4:6] for k, r in rows.items() if k == hermes], [verdict])
+                self.assertEqual(len([k for k in rows if k[0] == "hermes"]), 6)
+
+    def test_every_committed_driver_has_a_family(self) -> None:
+        drivers = {row.driver for row in matrix.load_rows(rc.PATHS)}
+
+        families = {lane_verdict.family(d) for d in drivers}
+
+        self.assertEqual(families, {"claude", "codex", "hermes", "pi"})
+
+    def test_family_map(self) -> None:
+        mapped = [("claude-code.sh", "claude"), ("claude-code-print.sh", "claude"), ("codex.sh", "codex"),
+                  ("hermes-chat.sh", "hermes"), ("pi-anthropic.sh", "pi")]
+        unmapped = ["external-agent-cli.sh", "codex-cli.sh", "hermes-.sh", "pi.sh", "claude.sh", "codex"]
+        for driver, family in mapped:
+            with self.subTest(driver):
+                self.assertEqual(lane_verdict.family(driver), family)
+        for driver in unmapped:
+            with self.subTest(driver):
+                with self.assertRaises(lane_verdict.UnmappedDriver):
+                    lane_verdict.family(driver)
+
+
+EXTERNAL = "external-agent-cli.sh"
+
+
+def _external_row(root: BrokenRoot) -> None:
+    with open(root.paths.cells_tsv, "a", encoding="utf-8") as handle:
+        handle.write(f"{EXTERNAL}\tanthropic\tanthropic-api\tbase-url\tanthropic\t-\t-\n")
+
+
+class UnmappedDriverTests(VerdictCase):
+    def report_main(self, root: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", os.path.join(rc.WIRE_WATCH, "report.py"),
+                               "--report-dir", self.run_dir, "--root", root],
+                              capture_output=True, text=True, check=False, timeout=120)
+
+    def test_unmapped_driver_refused(self) -> None:
+        stray = CellPlan(driver=EXTERNAL, ingress="anthropic", lane=FRONT_PROXY,
+                         connection_mode="front-proxy", model="m", health=CLEAN)
+        # (row name, plans, how the root is changed)
+        cases = [
+            ("run.json entry", front_proxy_passing() + [stray], None),
+            ("cells.tsv row", front_proxy_passing(), _external_row),
+        ]
+        for name, plans, change in cases:
+            with self.subTest(name):
+                self.fresh()
+                root = BrokenRoot(self._tmp.name)
+                if change is not None:
+                    change(root)
+                rc.build_run(self.run_dir, plans)
+                before = sorted(os.listdir(self.run_dir))
+
+                done = self.report_main(root.root)
+
+                self.assertEqual(done.returncode, report.EXIT_USAGE, done.stderr)
+                self.assertEqual(sorted(os.listdir(self.run_dir)), before)
+                self.assertIn(f"event=unmapped-driver drivers={EXTERNAL}", done.stderr)
+                self.assertEqual(done.stdout, "")
+
+    def test_mapped_drivers_publish(self) -> None:
+        rc.build_run(self.run_dir, front_proxy_passing())
+
+        done = self.report_main(BrokenRoot(self._tmp.name).root)
+
+        self.assertEqual(done.returncode, report.EXIT_COMPLETE, done.stderr)
+        self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith(report.REPORT_PREFIX)],
+                         [os.path.basename(done.stdout.strip())])
 
 
 if __name__ == "__main__":

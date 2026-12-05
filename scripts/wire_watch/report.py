@@ -13,8 +13,9 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   client lines the run recorded (harness_summary); the
                   per-lane model sources table and "models refreshed: N
                   of M lanes" (sources_summary, over run.json inputs); the
-                  per-lane verdict (lane_verdict, rendered by decide_md);
-                  the findings table; the use per lane
+                  per-lane verdict and the harness x lane table with
+                  exact versions, commit and date (lane_verdict,
+                  rendered by decide_md); the findings table; the use per lane
                   (lane_use; paid lanes from the root's paid_lanes.tsv
                   add budget, billed use, overshoot and dollars); one row
                   per cell with its outcome, tokens and which of the four
@@ -52,6 +53,10 @@ leave their row uncovered in the lane verdict, which is never run health:
 a COMPLETE run can hold a not-tested lane. When the planned matrix does
 not expand the verdict section says so and shows no lane.
 
+Every driver a cells.tsv row or a run.json entry names must belong to a
+harness family (lane_verdict.family); one that does not is refused with
+exit 2 and nothing is published, so no harness drops out of the table.
+
 The report is staged under a temp name and checked with
 scripts/scrub-fixture.sh --check, together with a scratch copy of every
 container-sourced string it shows in raw form (escaping can split a
@@ -66,8 +71,9 @@ Usage
     A --key-dir the key reader would refuse (matrix.key_dir_problem) is a
     usage error.
 
-Exit: 0 COMPLETE, 1 INCOMPLETE (report published), 2 usage, 3 the report
-could not be published (stdout then carries nothing).
+Exit: 0 COMPLETE, 1 INCOMPLETE (report published), 2 usage or a driver
+with no harness family (nothing published), 3 the report could not be
+published (stdout then carries nothing).
 """
 
 from __future__ import annotations
@@ -273,6 +279,19 @@ def lane_verdicts(run: Run, results: Sequence[CellResult]) -> Optional[Verdicts]
     if run.planned is None:
         return None
     return lane_verdict.verdicts(run.planned, results, lane_verdict.no_baseline)
+
+
+def harness_rows(run: Run, results: Sequence[CellResult]) -> Optional[Tuple[lane_verdict.HarnessLaneRow, ...]]:
+    if run.planned is None:
+        return None
+    return lane_verdict.harness_lane_rows(run.planned, results, lane_verdict.no_baseline)
+
+
+def check_drivers(run: Run) -> None:
+    """Raise lane_verdict.UnmappedDriver for any cells.tsv or run.json
+    driver with no harness family."""
+    entries = () if run.led is None else run.led.entries
+    lane_verdict.check_drivers([r.driver for r in run.rows] + [e.spec.driver for e in entries])
 
 
 def finding_rows(results: Sequence[CellResult]) -> List[FindingRow]:
@@ -484,11 +503,15 @@ def _cells_table(results: Sequence[CellResult]) -> List[Md]:
 
 
 def render(complete: bool, why: Sequence[Md], generated: str, run: Run, verdicts: Optional[Verdicts],
+           harness: Optional[Sequence[lane_verdict.HarnessLaneRow]],
            rows: Sequence[FindingRow], results: Sequence[CellResult]) -> str:
     led = run.led
     lines = _header(complete, why, generated, led) + _summary(results)
     lines += sources_table(None if led is None else led.inputs)
-    lines += decide_md.lane_verdict_section(verdicts) + _findings_table(rows)
+    lines += decide_md.lane_verdict_section(verdicts)
+    lines += decide_md.harness_lane_section(harness, None if led is None else led.inputs,
+                                            None if led is None else led.identity, generated)
+    lines += _findings_table(rows)
     if led is not None:
         lines += use_table(lane_use.use_by_lane(led), led.token_budgets, run.paid)
     lines += _cells_table(results)
@@ -617,11 +640,14 @@ class Built:
 
 
 def build(run_dir: str, paths: matrix.Paths, ctx: Context, generated: str) -> Built:
+    """Raises lane_verdict.UnmappedDriver before classifying anything."""
     run = load_run(run_dir, paths)
+    check_drivers(run)
     results = classify_run(run.led, run_dir, ctx) if run.led is not None else ()
     why = run_problems(run, results)
     rows = finding_rows(results)
-    text = render(not why, why, generated, run, lane_verdicts(run, results), rows, results)
+    text = render(not why, why, generated, run, lane_verdicts(run, results), harness_rows(run, results),
+                  rows, results)
     files = {REPORT_MD: text, FINDINGS_JSONL: jsonl_text(rows)}
     raw = container_texts(results) + recorded_texts(run.led)
     return Built(not why, files, tuple(raw), tuple(results))
@@ -661,6 +687,9 @@ def main(argv: Sequence[str]) -> int:
     try:
         built = build(opts["report-dir"], paths, ctx, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
         final = publish(opts["report-dir"], now.strftime("%Y%m%dT%H%M%SZ"), built.files, built.raw_texts)
+    except lane_verdict.UnmappedDriver as exc:
+        LOG.error("event=unmapped-driver drivers=%s", ",".join(exc.drivers))
+        return EXIT_USAGE
     except Unpublishable as exc:
         LOG.error("event=publish-refused error=%s", exc)
         return EXIT_PUBLISH
