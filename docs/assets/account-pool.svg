@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 336" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13">
+  <title>How a pool picks an account</title>
+  <desc>A request arrives at a pool of three accounts. Account 1 is unavailable, so the request goes to another account in the pool, account 2, which is picked.</desc>
+  <rect x="0" y="0" width="860" height="336" fill="#ffffff"/>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#59636e"/>
+    </marker>
+  </defs>
+
+  <!-- request -->
+  <rect x="20" y="124" width="150" height="34" rx="6" stroke="#59636e" fill="#f6f8fa"/>
+  <text x="95" y="145" text-anchor="middle" fill="#1f2328">request</text>
+
+  <!-- pool -->
+  <rect x="280" y="40" width="400" height="230" rx="10" stroke="#59636e" fill="#ddf4ff"/>
+  <text x="480" y="258" text-anchor="middle" fill="#59636e" font-size="12">pool</text>
+
+  <!-- accounts -->
+  <rect x="360" y="60" width="180" height="34" rx="6" stroke="#59636e" stroke-dasharray="3 3" fill="#f6f8fa"/>
+  <rect x="360" y="124" width="180" height="34" rx="6" stroke="#116329" stroke-width="2" fill="#f6f8fa"/>
+  <rect x="360" y="188" width="180" height="34" rx="6" stroke="#59636e" fill="#f6f8fa"/>
+  <g fill="#1f2328">
+    <text x="450" y="81" text-anchor="middle">account 1</text>
+    <text x="450" y="145" text-anchor="middle">account 2</text>
+    <text x="450" y="209" text-anchor="middle">account 3</text>
+  </g>
+  <text x="556" y="81" fill="#cf222e" font-size="12">unavailable</text>
+  <text x="556" y="145" fill="#116329" font-size="12" font-weight="bold">picked</text>
+
+  <!-- request -> account 1, then on to account 2 -->
+  <path d="M 170 141 C 250 141, 280 77, 356 77" stroke="#59636e" stroke-dasharray="3 3" fill="none" marker-end="url(#arrow)"/>
+  <path d="M 450 94 L 450 120" stroke="#59636e" fill="none" marker-end="url(#arrow)"/>
+
+  <!-- caption -->
+  <text x="430" y="298" text-anchor="middle" fill="#1f2328" font-size="12">routectl keeps a conversation on one account.</text>
+  <text x="430" y="316" text-anchor="middle" fill="#1f2328" font-size="12">When that account is unavailable, the request goes to another account in the pool.</text>
+</svg>
