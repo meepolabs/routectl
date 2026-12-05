@@ -10118,12 +10118,29 @@ new section or a second doc.
   from the descriptor `matrix.open_key_file` checked
 - `wire_watch/scratch_size.py` -- `tree_size` / `runner_log_bytes`: a
   cell's scratch size, measured by descriptor without following links
-- `wire_watch/report.py` -- turns a run dir into a dated `report.md` (run
-  identity, image, harness pins and compiled-vs-harness header, model
-  sources table, use per lane) + `findings.jsonl`, published only after a
-  scrub check
+- `wire_watch/report.py` -- turns a run dir into a dated `report-<stamp>/`
+  holding `report.md` (run identity, image, harness pins, baseline, changes,
+  new findings, lane verdict, harness x lane table, standing findings, model
+  sources, use per lane), `cells.jsonl` and a byte copy of `run.json`,
+  published only after a scrub check (`--report-dir`, `--key-dir`,
+  `--root`, `--baseline`)
 - `wire_watch/classify.py` -- `classify`: one final outcome per cell from
-  `run.json` and the cell's evidence
+  `run.json` and the cell's evidence, keeping a rejection finding's
+  provenance, the refusal reason, `driver_rc` and the FINDING markers
+- `wire_watch/cells_record.py` -- `records` / `text` / `load`: writer and
+  strict loader of `cells.jsonl`, the per-cell record kept with every
+  report (schema `routectl-wire-watch-cells/1`)
+- `wire_watch/compare.py` -- `diff_inputs` / `compare_cells` /
+  `finding_keys`: the inputs diff and per-cell comparison of two runs
+- `wire_watch/baseline.py` -- `load` / `check`: loads a named kept report
+  dir as the baseline and refuses an ineligible one by token; `--check DIR
+  [--root REPO]` checks it before a run
+- `wire_watch/lane_verdict.py` -- `denominator` / `verdicts` /
+  `harness_lane_rows`: the per-lane verdict over the full planned matrix
+  and the harness x lane rows
+- `wire_watch/decide_md.py` -- renders the lane verdict, the harness x lane
+  table, the changes and the new and standing findings sections of
+  `report.md`
 - `wire_watch/legs.py` -- `landing_leaf` / `legs_captured`: a cell's fixture
   directory name and which of the four wire legs that landed fixture holds
 - `wire_watch/refusal.py` -- `load_rules` / `first_match` over
@@ -10131,7 +10148,7 @@ new section or a second doc.
 - `wire_watch/refusal_rules.tsv` -- the upstream-refusal table that fixes a
   cell's outcome (NOT_RUN or FAILED) before its wire rows are read
 - `wire_watch/mdtext.py` -- the report's Markdown escaper (`Md`, `esc`,
-  `lit`, `num`, `cat`, `lines_text`)
+  `lit`, `num`, `cat`, `code`, `join`, `lines_text`)
 - `wire_watch/strict_json.py` -- `loads`: strict JSON decoding for every
   file the wire-watch scripts read back
 - `wire_watch/nofollow.py` -- `open_dir`: opens a caller-named directory
@@ -10144,6 +10161,14 @@ new section or a second doc.
   `classify.py` over those run directories
 - `wire_watch/tests/test_report_inputs.py` -- unit tests of the report's
   recorded-inputs header and model sources table, and of `sources_summary.py`
+- `wire_watch/tests/test_report_baseline.py` -- unit tests of
+  `report.py --baseline` against kept report dirs
+- `wire_watch/tests/test_baseline.py`, `test_cells_record.py`,
+  `test_compare_cells.py`, `test_compare_inputs.py`, `test_decide_md.py`,
+  `test_lane_verdict.py`, `test_mdtext.py` -- unit tests of the module each
+  names
+- `wire_watch/tests/test_classify_facts.py` -- unit tests of the facts
+  `classify.py` keeps beside an outcome (provenance, driver exit, markers)
 - `wire_watch/tests/inputs_fixture.py` -- a schema 2 `RunInputs` for tests
   that do not test the inputs, plus a copier of the committed files
   `matrix.run_inputs` reads into a throwaway repo root
