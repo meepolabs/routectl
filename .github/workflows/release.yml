@@ -47,9 +47,10 @@ name: release
 # Operators verify SHA256SUMS once, then trust the binaries it lists.
 #
 # Pre-flight: a `validate` job re-runs fmt + clippy + workspace tests
-# from the tag's ref BEFORE any binary is built. This blocks signed
-# attestations being attached to broken binaries -- pre-merge PR CI
-# does not protect against a tag pointing at a different SHA.
+# (on the `test-release` profile, see the validate job) from the tag's
+# ref BEFORE any binary is built. This blocks signed attestations being
+# attached to broken binaries -- pre-merge PR CI does not protect
+# against a tag pointing at a different SHA.
 #
 # Provenance: each binary is published with a SLSA build-provenance
 # attestation via actions/attest-build-provenance. Attestations show
@@ -128,25 +129,32 @@ jobs:
     # Hard cap. PR CI gates the same checks but a tag can be pushed
     # against any SHA, so this is the ONLY pre-build gate at release
     # time -- a hung test must not block the pipeline indefinitely.
+    # GitHub reports a timeout as `cancelled` rather than as a failure,
+    # which reads like an external stop and hides the cause, so the cap
+    # must clear a HEALTHY run with room to spare.
     #
-    # RAISED from 20 on measurement. The old cap could no longer clear a
-    # HEALTHY run: on the same commit, ci.yml's then-current `cargo test
-    # --workspace --release` -- the identical command on the identical
-    # runner class, uncapped -- took 27m22s on its own and passed. ci.yml
-    # has since moved to the test-release profile, so it no longer runs
-    # this command and its timings are no longer a measure of this job.
-    # This job runs that same suite after a 2m19s clippy, so 20m could not
-    # have been enough whatever the suite did. The last two runs to clear
-    # this job took 13m36s and 14m38s, both in June, already within 6
-    # minutes of the cap; the suite has grown since.
+    # The test step runs on the `test-release` profile, not `release`.
+    # Compiling every test target with the full release profile (thin
+    # LTO, codegen-units=1) on this uncached runner took over 40 minutes
+    # on its own, which left no room under the old 45-minute cap for the
+    # tests, the lean check and cargo-audit: a healthy run was cancelled
+    # before most tests had run. test-release is the profile ci.yml's
+    # test job and scripts/test-gate.sh already use.
     #
-    # The cap still exists to stop a HUNG test, which is
-    # minutes-versus-forever, so a larger number costs nothing against
-    # that purpose. A too-small one cancels healthy runs, and GitHub
-    # reports a timeout as `cancelled` rather than as a failure -- which
-    # reads like an external stop and hides the cause. 45 leaves headroom
-    # over the ~30m this job now needs without approaching forever.
-    timeout-minutes: 45
+    # What this gate no longer proves: that the test binaries pass when
+    # built with thin LTO and codegen-units=1. What it keeps: test-release
+    # inherits the release opt-level, debug-assertions off and
+    # overflow-checks off (Cargo.toml [profile.test-release]), so tests
+    # still exercise the arithmetic and assertion behavior that ships.
+    # The shipped binary is still built with `--release` by each build
+    # job below and started by its smoke step before it is attested, and
+    # ci.yml's release-build job builds and starts it on every PR.
+    #
+    # Limits: 60 for the job, 40 for the test step, 15 for cargo-audit.
+    # Every one of these numbers is UNMEASURED: no run on this profile
+    # has reached the end of this job yet. Size them again from the next
+    # dry run's timings.
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -199,8 +207,9 @@ jobs:
       - name: cargo clippy (all features)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      - name: cargo test --workspace --release
-        run: cargo test --workspace --release
+      - name: cargo test --workspace --profile test-release
+        timeout-minutes: 40
+        run: cargo test --workspace --profile test-release --no-fail-fast
 
       - name: cargo check (lean providers build, no aws-* deps)
         run: cargo check -p routectl-providers --no-default-features --features openai-compat,anthropic-api
@@ -226,6 +235,7 @@ jobs:
       # an unpinned `cargo install` lets the tool that decides whether a
       # release ships drift between runs. Bump deliberately.
       - name: install and run cargo-audit
+        timeout-minutes: 15
         run: |
           cargo install cargo-audit --locked --version 0.22.2
           cargo audit
@@ -268,6 +278,10 @@ jobs:
             os: windows-latest
             cross: false
     runs-on: ${{ matrix.os }}
+    # A build that hangs fails in minutes instead of holding the release
+    # for hours. A healthy build leg has taken 3.5 to 6 minutes; 30 is
+    # UNMEASURED on current code, so size it again from the next dry run.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -296,8 +310,12 @@ jobs:
       # lower-privilege workflow runs. The binaries it attests build from
       # the checkout alone.
 
+      # apt-get has hung in this step for six hours before. 10 fails a
+      # hang early; it is UNMEASURED, so size it again from the next dry
+      # run.
       - name: install aarch64 cross toolchain
         if: ${{ matrix.cross }}
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
@@ -400,6 +418,9 @@ jobs:
     name: github release
     runs-on: ubuntu-22.04
     needs: [build]
+    # A healthy run of this job has taken seconds; 15 bounds a hung
+    # upload or signing call. UNMEASURED on current code.
+    timeout-minutes: 15
     # contents:write to publish the GitHub Release;
     # id-token:write + attestations:write so we can sign the
     # aggregate SHA256SUMS file with cosign + emit a build-provenance
