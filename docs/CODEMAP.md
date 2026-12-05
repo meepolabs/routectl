@@ -9988,12 +9988,16 @@ new section or a second doc.
 
 - `container/Dockerfile` -- the capture-cell image: a digest-pinned base,
   pinned installers for each shipped client (claude, codex, pi, hermes), and
-  the runtime deps the shipped drivers invoke
+  the runtime deps the shipped drivers invoke; its ARG defaults are the
+  committed record of the claude, codex and hermes pins (each enforced at
+  build time) and `ARG PINS_AS_OF` the date they were last refreshed
 - `container/build.sh` -- local build of that image (`--claude-version`,
   `--codex-version`, `--hermes-version` with `--hermes-commit`, `--tag`,
-  `--dry-run`; the pi version is read from `container/pi/package-lock.json`)
+  `--dry-run`, which prints the resolved pins); the pins default to the
+  Dockerfile ARG defaults and the pi version is read from
+  `container/pi/package-lock.json`
 - `container/pi/package.json` -- the npm manifest for the image's pi client:
-  its pinned package plus dependency `overrides`
+  its one pinned package
 - `container/run_capture.sh` -- host wrapper that runs ONE capture inside the
   image; a caller of `capture_driver.sh`, taking `--scratch` / `--image` /
   `--name` / repeatable `--provider` / `--max-seconds` / `--tmp-size` plus a
@@ -10035,34 +10039,52 @@ new section or a second doc.
   from `log_safe.rs`'s emitter, plus the claimed pattern via `verify_pattern.py`
 - `drivers/config/bedrock-invoke.toml` -- committed lane config for Bedrock
   InvokeModel (the Anthropic Messages body) on bedrock-runtime (us-west-2),
-  one `[models.<nick>]` entry per Claude candidate
+  one `[models.<nick>]` entry per Claude model the lane runs (its primary
+  and extras)
 - `drivers/config/bedrock-converse.toml` -- committed lane config for the
   Converse API on bedrock-runtime (us-west-2), one `[models.<nick>]` entry
-  per chat-model candidate
+  per chat model the lane runs (its primary and extras)
 - `drivers/config/bedrock-mantle.toml` -- committed lane config for the
   bedrock-mantle endpoint (us-east-1): its Messages, Responses and Chat
-  Completions vocabularies, one `[models.<nick>]` entry per candidate
+  Completions vocabularies, one `[models.<nick>]` entry per model the lane
+  runs (its primary and extras)
 - `drivers/config/openai-compat.ollama.toml` -- the `openai-compat` lane's
   Ollama Cloud variant: Chat Completions wire shape against ollama.com
+- `drivers/config/lane_configs.py` -- stdlib checker behind
+  `lane_configs.test.sh` (`wire-check`, `weld`, `regions`): `check_weld`,
+  the one definition of the lane config / `models.tsv` /
+  `model_sources.tsv` weld that `matrix.load_rows` also runs, and
+  `read_model_sources`, the one `model_sources.tsv` reader
 - `wire_watch/README.md` -- the wire-watch run's navigation home: the file
   table, the denominator, key files, cell states, evidence, running, report
 - `wire_watch/cells.tsv` -- the committed denominator: one row per (driver,
   lane, connection mode) the run owes a result for, with its expected
   ingress, providers, key file and sweep tables
-- `wire_watch/matrix.py` -- `validate` / `expand`: checks `cells.tsv`
-  against the closed vocabularies, expands it into cells, preflights key files
-  (`open_key_file`, `preflight`, `build_ledger`)
+- `wire_watch/models.tsv` -- the models every `cells.tsv` lane runs or
+  lists: one row per (lane, model) with its upstream id, tier (`primary`,
+  `extra`, `listed`), family and thinking flag
+- `wire_watch/model_sources.tsv` -- where each `models.tsv` lane's list came
+  from: one row per lane with its state (`refreshed` / `hand`), as-of date,
+  public source and support-window rule
+- `wire_watch/matrix.py` -- `validate` / `expand`: runs the lane config weld
+  (`lane_configs.check_weld`) and checks `cells.tsv` against the closed
+  vocabularies in `load_rows`, expands it into cells, records the run's
+  inputs (`run_inputs`), preflights key files (`open_key_file`,
+  `preflight`, `build_ledger`)
 - `wire_watch/ledger.py` -- the run ledger: `CellState` / `Outcome` /
   reason vocabularies, the `advance` state machine, `ran`, `RunLedger` with
   its run identity and token budgets, atomic `run.json` (schema 2 written,
-  schema 1 read; `write_atomic`, `load`)
+  schema 1 read; `write_atomic`, `load`); `RunInputs` records the harness
+  pins, compiled clients, every `models.tsv` and `model_sources.tsv` row
+  and the image
 - `wire_watch/evidence.py` -- reader of one cell's `.cell-evidence/` into
   `CellEvidence` or `Incomplete(IncompleteReason)` (`read_dir`, `read_cell`)
 - `wire_watch/run.py` -- the matrix runner: one `container/run_capture.sh`
   per cell under the concurrency, timeout, deadline, size and paid-lane
   token-budget bounds, with `run.json` written after every transition;
   `--commit` / `--binary-sha256` / `--seat-label` identity flags, the
-  binary hash gate, and `--plan` (with `--estimate-from`), which starts no cell
+  binary hash gate, `--image` recorded in `run.json`, and `--plan` (with
+  `--estimate-from`), which starts no cell
 - `wire_watch/binary_snapshot.py` -- `resolve` / `digest` / `snapshot`: the
   routectl binary a run tests, hashed and copied into the run dir every cell
   mounts
@@ -10074,8 +10096,21 @@ new section or a second doc.
   lane with its input, output and cache-read prices, source and date
 - `wire_watch/budget.py` -- `parse_flags` / `check` / `Admission`: the
   `--token-budget` flags and paid-lane launch admission
-- `wire_watch/estimate.py` -- `render`: the text `run.py --plan` prints, with
-  the `--estimate-from` per-lane use estimate (`load_source`)
+- `wire_watch/estimate.py` -- `render`: the text `run.py --plan` prints (the
+  recorded image, harness pins, compiled-vs-harness lines and model sources,
+  then cells per lane), with the `--estimate-from` per-lane use estimate
+  (`load_source`)
+- `wire_watch/compiled_clients.py` -- `read`: the Claude Code and Codex
+  versions routectl presents upstream, read from the identity sources
+- `wire_watch/harness_pins.py` -- `read`: the harness pins the capture image
+  builds (Dockerfile ARG defaults, pi's lock) and `PINS_AS_OF`, read the way
+  `container/build.sh` reads them
+- `wire_watch/harness_summary.py` -- `pins` / `presents`: the harness pin
+  lines and the compiled-vs-harness gap per presented client, shared by the
+  report and the plan
+- `wire_watch/sources_summary.py` -- `summarize` / `refreshed_line`: the
+  per-lane model sources rows and refreshed count, shared by the report and
+  the plan
 - `wire_watch/cell_process.py` -- stops and reaps one cell's process group
   and removes its container (`stop`, `remove_container`, `sweep`, `close_out`,
   `spawn_runner`)
@@ -10084,7 +10119,8 @@ new section or a second doc.
 - `wire_watch/scratch_size.py` -- `tree_size` / `runner_log_bytes`: a
   cell's scratch size, measured by descriptor without following links
 - `wire_watch/report.py` -- turns a run dir into a dated `report.md` (run
-  identity header, use per lane) + `findings.jsonl`, published only after a
+  identity, image, harness pins and compiled-vs-harness header, model
+  sources table, use per lane) + `findings.jsonl`, published only after a
   scrub check
 - `wire_watch/classify.py` -- `classify`: one final outcome per cell from
   `run.json` and the cell's evidence
@@ -10106,6 +10142,16 @@ new section or a second doc.
   report tests, written through the real ledger and evidence writers
 - `wire_watch/tests/test_report.py` -- unit tests of `report.py` and
   `classify.py` over those run directories
+- `wire_watch/tests/test_report_inputs.py` -- unit tests of the report's
+  recorded-inputs header and model sources table, and of `sources_summary.py`
+- `wire_watch/tests/inputs_fixture.py` -- a schema 2 `RunInputs` for tests
+  that do not test the inputs, plus a copier of the committed files
+  `matrix.run_inputs` reads into a throwaway repo root
+- `wire_watch/tests/test_compiled_clients.py` -- unit tests of
+  `compiled_clients.py` over the committed tree and planted trees
+- `wire_watch/tests/test_harness_pins.py` -- unit tests of `harness_pins.py`,
+  welded to `container/build.sh --dry-run` over the committed tree and a
+  planted copy
 - `wire_watch/testdata/run-schema1.json` -- a schema 1 `run.json` sample
   the ledger, lane-use, plan and report tests read back
 - `wire_watch/testdata/clean-control.health.json` -- recorded `/status/health`
