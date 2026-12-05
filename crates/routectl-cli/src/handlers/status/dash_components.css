@@ -135,8 +135,8 @@ tr.exp-row { cursor: pointer; }
    Key and value pairs, one per line, the key in one fixed-width column so
    every panel on the page shares one left edge for its values and a row
    whose neighbour has an extra pair draws its own pairs at the same x. A
-   long value wraps inside its column, never under its key. A list, a chip
-   set or a nested table sits under the pairs as a block of its own, its
+   long value wraps inside its column, never under its key. A list or a
+   nested table sits under the pairs as a block of its own, its
    label in the key column and its content in the value column. Inside a table the panel is capped at the
    scroller's visible width (the detail cell spans the whole table, which
    can be wider), so it wraps instead of scrolling away. White-space is
@@ -191,13 +191,6 @@ tr.exp-row { cursor: pointer; }
 .dpanel-body {
   grid-column: 2;
   min-width: 0;
-}
-/* A chip wider than the value column wraps inside itself. */
-.dpanel .hchip {
-  flex: 0 1 auto;
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 /* A zero-traffic group stays in the sorted table but dims (data floor --
    de-emphasis, never collapse). */

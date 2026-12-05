@@ -90,8 +90,8 @@
    Every model is a row of one reading; its lanes are blocks in its panel. A
    cause line spans the rows it names, on the hairline above them, so one
    failure reads once. A refusal or a
-   capability is a chip; an unsupported one carries a dashed edge besides its
-   word, never a state color alone. */
+   capability is a row of its own; an unsupported one's verdict reads in the
+   full text color besides its word, never a state color alone. */
 .models-cause-row > th {
   background: var(--surface-2);
   border-left: 2px solid var(--neg);
@@ -229,27 +229,6 @@
 .models-unused > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-sm); }
 .models-unused > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .models-unused[open] > summary { margin-bottom: var(--sp-2); }
-/* A chip list in a table cell is as wide as its chips, up to a measure past
-   which it wraps. */
-td > .hchips { max-width: 24rem; }
-.hchips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-1);
-  align-items: center;
-  min-width: 0;
-}
-.hchip {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  padding: 1px var(--sp-2);
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border-strong);
-  color: var(--muted);
-  white-space: nowrap;
-  flex: none;
-}
-
 /* ---- config: source strip (lowest visual energy on the page) ----
    One card, hairline-free: the facts are facets of ONE reading (which config
    is in effect), so they carry no per-fact border and no color at all. Every

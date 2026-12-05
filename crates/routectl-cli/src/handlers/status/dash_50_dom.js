@@ -335,8 +335,8 @@
   //
   // The one layout of every opened row: key and value pairs, one per line,
   // the key in a column of one fixed width (--col-detail-key) on every panel
-  // of the page, then the panel's blocks (a list, a chip set, a nested
-  // panel or table), each on its own line under the pairs in the order
+  // of the page, then the panel's blocks (a list, a nested panel or
+  // table), each on its own line under the pairs in the order
   // given, its label in the key column and its content in the value column.
   // Every value of every panel starts at one left edge. A caller leaves out
   // a pair or block that has no value for its row; as the key column never
