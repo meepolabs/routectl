@@ -876,6 +876,94 @@
     return track;
   }
 
+  // A usage window this full reads amber, and red once at or over its
+  // limit. The same line the needs-attention list draws for a nearly used
+  // window.
+  var USAGE_NEAR_LIMIT = 0.9;
+  var USAGE_LEVEL_WORDS = { near: 'nearly used', full: 'at limit' };
+
+  function usageLevel(used) {
+    if (!isFinite(used)) { return 'calm'; }
+    if (used >= 1) { return 'full'; }
+    return used > USAGE_NEAR_LIMIT ? 'near' : 'calm';
+  }
+
+  // The list one seat's usage meters share: every meter in it takes the
+  // list's columns, so their labels, bars and figures line up.
+  function usageMeterList(extraClass) {
+    var list = document.createElement('div');
+    list.className = extraClass ? 'meters ' + extraClass : 'meters';
+    return list;
+  }
+
+  // One usage window, the one meter Now and Accounts both draw: its label,
+  // its bar and its used figure on one line, then the reset on a line of
+  // its own under the bar (the level word under the label), then any notes
+  // the view adds. `spec`:
+  //   id      the row's element id, or absent
+  //   label   the window's name
+  //   used    the used fraction; NaN when unread, which draws no bar and a
+  //           faint "-" rather than a measured-looking 0%
+  //   suffix  text after the figure (" used"), or absent
+  //   reset   the reset text, or null for none
+  //   stale   whether the reading is stale (dims the fill, mutes the figure)
+  //   reading the reading's age and source for the tooltip and spoken name,
+  //           or null when a note already shows it
+  //   notes   nodes for the line under the reset, or absent
+  function usageMeter(spec) {
+    var used = isFinite(spec.used) ? Math.max(0, spec.used) : NaN;
+    var level = usageLevel(used);
+    var row = document.createElement('div');
+    if (spec.id) { row.id = spec.id; }
+    row.className = 'meter meter--' + level + (spec.stale ? ' meter--stale' : '');
+    row.appendChild(meterText('meter-label', spec.label));
+    if (isFinite(used)) { row.appendChild(meterBar(used)); }
+    row.appendChild(meterFigure(used, spec.suffix));
+    if (USAGE_LEVEL_WORDS[level]) { row.appendChild(meterText('meter-word', USAGE_LEVEL_WORDS[level])); }
+    if (spec.reset !== null && spec.reset !== undefined) {
+      row.appendChild(meterText('meter-reset', spec.reset));
+    }
+    var notes = spec.notes || [];
+    if (notes.length) {
+      var line = document.createElement('div');
+      line.className = 'meter-notes';
+      notes.forEach(function (n) { line.appendChild(n); });
+      row.appendChild(line);
+    }
+    if (spec.reading) {
+      row.title = spec.reading;
+      row.appendChild(srOnlyText(' - ' + spec.reading));
+    }
+    return row;
+  }
+
+  function meterBar(used) {
+    var track = document.createElement('span');
+    track.className = 'meter-bar';
+    var fill = document.createElement('span');
+    fill.className = 'meter-fill';
+    var pct = Math.min(100, used * 100);
+    fill.style.setProperty('--pct', pct);
+    markValue(fill, pct);
+    track.appendChild(fill);
+    return track;
+  }
+
+  function meterFigure(used, suffix) {
+    var cell = document.createElement('span');
+    cell.className = suffix ? 'meter-pct meter-pct--worded' : 'meter-pct';
+    cell.appendChild(isFinite(used) ? figure(String(Math.round(used * 100)), '%', null) : faintFigure('-'));
+    if (suffix) { cell.appendChild(document.createTextNode(suffix)); }
+    return cell;
+  }
+
+  function meterText(cls, value) {
+    var span = document.createElement('span');
+    span.className = cls;
+    span.textContent = String(value);
+    return span;
+  }
+
   // =====================================================================
   // Per-tab section builders.
   //

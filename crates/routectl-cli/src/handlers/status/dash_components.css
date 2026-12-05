@@ -754,13 +754,10 @@ td.num .unit, th.num .unit {
 }
 
 /* ---- now: accounts at a glance ----
-   One card per pool, each seat a name, its login state and one compact
-   meter per window. The meter is the accent until a window is nearly used,
-   then amber, then red at its limit; the percentage and a word ride with
-   the color. A stale reading is dimmed, never recolored: its fill fades and
-   its figure takes the muted text color. The reset rides after the figure;
-   the reading's age is shown only once the reading is stale. The fill moves to
-   its new width on a refresh (instant under reduced motion). */
+   One card per pool, each seat a name, its login state and one usage meter
+   per window. The card is the meters' grid and each seat and meter list
+   takes its columns, so every bar in the card ends at one edge. The
+   reading's age is shown only once the reading is stale. */
 .glance-link {
   margin-left: auto;
   font-size: var(--fs-xs);
@@ -778,15 +775,17 @@ td.num .unit, th.num .unit {
   gap: var(--sp-2);
 }
 .glance-pool {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
+  display: grid;
+  grid-template-columns: var(--meter-cols);
+  gap: var(--sp-3) var(--sp-2);
+  align-content: start;
   min-width: 0;
   padding: var(--sp-3) var(--sp-4);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
 }
+.glance-pool > * { grid-column: 1 / -1; }
 .glance-pool-name {
   font-size: var(--fs-xs);
   text-transform: uppercase;
@@ -795,11 +794,12 @@ td.num .unit, th.num .unit {
   overflow-wrap: anywhere;
 }
 .glance-seat {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
+  display: grid;
+  grid-template-columns: subgrid;
+  row-gap: var(--sp-1);
   min-width: 0;
 }
+.glance-seat > * { grid-column: 1 / -1; }
 .glance-seat + .glance-seat {
   padding-top: var(--sp-2);
   border-top: 1px solid var(--border);
@@ -843,39 +843,50 @@ td.num .unit, th.num .unit {
   font-size: var(--fs-xs);
   color: var(--faint);
 }
-.glance-meters {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
+.glance-meter-age { color: var(--muted); }
+
+/* ---- a usage meter (usageMeter in dash_50_dom.js), on Now and Accounts ----
+   A list of meters is one grid of label, bar and used figure, each meter
+   taking the list's columns, so every bar in the list runs to the one
+   figure column. The reset is its own muted line under the bar, the level
+   word under the label, and the notes a reading needs under the reset.
+   The meter is the accent until a window is nearly used, then amber, then
+   red at its limit; the figure and a word ride with the color. A stale
+   reading is dimmed, never recolored: its fill fades and its figure takes
+   the muted text color. The fill moves to its new width on a refresh
+   (instant under reduced motion). */
+.meters {
+  display: grid;
+  grid-template-columns: var(--meter-cols);
+  gap: var(--sp-2);
   min-width: 0;
-}
-.glance-meter {
-  --meter-fill: var(--meter);
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--sp-1) var(--sp-2);
-  min-width: 0;
-  font-size: var(--fs-xs);
   color: var(--muted);
 }
-.glance-meter--warn { --meter-fill: var(--meter-warn); }
-.glance-meter--full { --meter-fill: var(--meter-full); }
-.glance-meter-label {
-  flex: 0 0 auto;
-  min-width: 4.5rem;
+.meter {
+  --meter-fill: var(--meter);
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  row-gap: var(--sp-1);
+  min-width: 0;
+}
+.meter--near { --meter-fill: var(--meter-warn); }
+.meter--full { --meter-fill: var(--meter-full); }
+.meter-label {
+  grid-column: 1;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
-.glance-bar {
+.meter-bar {
+  grid-column: 2;
   display: block;
-  flex: 1 1 4rem;
-  min-width: 4rem;
   height: 4px;
   border-radius: 2px;
   background: var(--border);
   overflow: hidden;
 }
-.glance-bar-fill {
+.meter-fill {
   --pct: 0;
   display: block;
   height: 4px;
@@ -883,17 +894,46 @@ td.num .unit, th.num .unit {
   background: var(--meter-fill);
   transition: width var(--dur-change) var(--ease);
 }
-.glance-meter-pct {
+.meter-pct {
+  grid-column: 3;
+  text-align: right;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--fg);
 }
-.glance-meter--warn .glance-meter-word { color: var(--warn); }
-.glance-meter--full .glance-meter-word { color: var(--neg); }
-.glance-meter-reset { color: var(--muted); }
-.glance-meter-age { color: var(--muted); }
-.glance-meter--stale .glance-meter-pct { color: var(--muted); }
-.glance-meter--stale .glance-bar-fill { opacity: var(--stale-mark-opacity); }
+.meter-word {
+  grid-column: 1;
+  font-size: var(--fs-xs);
+}
+.meter--near .meter-word { color: var(--warn); }
+.meter--full .meter-word { color: var(--neg); }
+.meter-reset {
+  grid-column: 2 / -1;
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.meter-notes {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+  min-width: 0;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.meter--stale .meter-pct { color: var(--muted); }
+.meter--stale .meter-fill { opacity: var(--stale-mark-opacity); }
+/* On Now the seat's meters take the pool card's columns, so the bars of
+   every seat in the card end at one edge. */
+.meters.glance-meters {
+  grid-template-columns: subgrid;
+  row-gap: var(--sp-1);
+  font-size: var(--fs-xs);
+}
 
 /* ---- usage: group-by picker + group cards ---- */
 .gbstrip {

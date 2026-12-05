@@ -455,18 +455,19 @@ fn page_browser_layout_audit_flags_planted_cut_offs_and_collisions() {
 }
 
 /// Every window's reset, at its longest (weekday, date, time and span), sits
-/// beside or below its bar and never over it, inside its card and in full,
+/// on its own line under its bar (its top at or below the bar's bottom, its
+/// left edge at the bar's) and never over it, inside its card and in full,
 /// and the bar stays inside the card beside it, on
 /// Now and on Accounts, at the 720 px floor and at 200% text, and the page
 /// does not scroll sideways. Positive controls: the page ran at the setup's
 /// size, resets were measured, and a reset planted over a bar is reported.
 ///
-/// Mutation checks: give `.acct-win-track > .sharebar` `min-width: 40rem`
-/// -> red (the bar runs past its card at 200% text); shift `.acct-win-reset`
-/// left over the bar with `position: relative` -> red (`overlaps_bar`).
+/// Mutation checks: give `.meter-bar` `min-width: 40rem` -> red (the bar
+/// runs past its card at 200% text); put `.meter-reset` in `grid-column: 3`
+/// with `grid-row: 1` -> red (`below_bar`, the reset beside the figure).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_a_window_reset_never_overlaps_its_bar() {
+fn page_browser_a_window_reset_sits_under_its_bar() {
     for setup in [&FLOOR, &TEXT_200] {
         for view in ["now", "accounts"] {
             let out = run_in_setup(setup, "layout-resets", view, LAYOUT_BUDGET_MS);
@@ -491,6 +492,8 @@ fn page_browser_a_window_reset_never_overlaps_its_bar() {
                     "{at}: not the dated form: {fit:#}"
                 );
                 assert_eq!(fit["overlaps_bar"], false, "{at}: {fit:#}");
+                assert_eq!(fit["below_bar"], true, "{at}: {fit:#}");
+                assert_eq!(fit["starts_under_bar"], true, "{at}: {fit:#}");
                 assert_eq!(fit["inside_card"], true, "{at}: {fit:#}");
                 assert_eq!(fit["bar_inside_card"], true, "{at}: {fit:#}");
                 assert_eq!(fit["hidden"], Value::Null, "{at}: {fit:#}");
@@ -499,6 +502,155 @@ fn page_browser_a_window_reset_never_overlaps_its_bar() {
                     "{at}: the bar collapsed: {fit:#}"
                 );
             }
+        }
+    }
+}
+
+const CASES_DRIVER: &str = include_str!("page_browser_cases_driver.js");
+
+const ACCOUNTS_DRIVER: &str = include_str!("page_browser_accounts_driver.js");
+
+/// The widths and text sizes a bar's end is measured at.
+const EDGE_SETUPS: &[Setup] = &[
+    FLOOR,
+    Setup {
+        name: "1024 px, default text",
+        width: 1024,
+        font_px: 16,
+    },
+    DEFAULT_TEXT,
+    TEXT_200,
+];
+
+/// Chrome switches that pin the page's color scheme, with whether it is dark.
+const EDGE_THEMES: &[(&str, bool)] = &[
+    ("--blink-settings=preferredColorScheme=0", true),
+    ("--blink-settings=preferredColorScheme=1", false),
+];
+
+/// The Now glance of the five-seat pool, whose one card holds four meters
+/// with figures of one and two digits, measured in `setup` and `theme`.
+fn now_bar_edges(setup: &Setup, theme: &str) -> Value {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    use crate::handlers::status::ui_case_fixtures::{CaseSource, UiCase};
+    let window = format!("--window-size={},900", setup.width);
+    let preferences = json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+    browser::run_case_scenario_in_profile(
+        &browser::Scenario {
+            name: "case-now-bar-edges",
+            hash: "now",
+            snippets: &[CASES_DRIVER],
+            budget_ms: LAYOUT_BUDGET_MS,
+        },
+        browser::CaseServed {
+            source: CaseSource::open(UiCase::FiveSeatPool, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+            now_ms: Some(FIXTURE_NOW_MS),
+        },
+        &[&window, theme],
+        &preferences,
+    )
+    .result
+}
+
+/// Accounts with the Codex login's three windows (figures of one, two and
+/// three digits) in one card, measured in `setup` and `theme`.
+fn accounts_bar_edges(setup: &Setup, theme: &str) -> Value {
+    let window = format!("--window-size={},900", setup.width);
+    let preferences = json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+    browser::run_scenario_in_profile(
+        &browser::Scenario {
+            name: "accounts-bar-edges",
+            hash: "accounts",
+            snippets: &[ACCOUNTS_DRIVER],
+            budget_ms: LAYOUT_BUDGET_MS,
+        },
+        &[&window, theme],
+        &preferences,
+    )
+    .result
+}
+
+fn edge(meter: &Value, key: &str) -> f64 {
+    meter[key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no {key}: {meter:#}"))
+}
+
+/// The meters of the one card in `out` holding the most of them, checked to
+/// end at one bar edge and one figure column; returns how many it held.
+fn assert_one_edge_per_card(at: &str, out: &Value, setup: &Setup, is_dark: bool) -> usize {
+    assert_eq!(
+        out["root_font_px"].as_f64(),
+        Some(f64::from(setup.font_px)),
+        "{at}: the profile's font size did not apply"
+    );
+    assert_eq!(
+        out["inner_width"].as_u64(),
+        Some(u64::from(setup.width)),
+        "{at}"
+    );
+    assert_eq!(out["dark"], is_dark, "{at}: the theme did not apply");
+    assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+    let cards = list(out, "cards");
+    let busiest = cards
+        .iter()
+        .max_by_key(|c| list(c, "meters").len())
+        .unwrap_or_else(|| panic!("{at}: no card measured: {out:#}"));
+    let meters = list(busiest, "meters");
+    let widths: Vec<f64> = meters.iter().map(|m| edge(m, "pct_text_width")).collect();
+    assert!(
+        widths.iter().any(|w| (w - widths[0]).abs() > 1.0),
+        "{at}: the figures are all one width, so a column sized per meter would pass: {busiest:#}"
+    );
+    for key in ["bar_right", "pct_left", "pct_right", "bar_left"] {
+        for m in meters {
+            assert!(
+                (edge(m, key) - edge(&meters[0], key)).abs() <= 0.5,
+                "{at}: `{key}` differs between meters of one card: {busiest:#}"
+            );
+        }
+    }
+    for m in meters {
+        assert!(edge(m, "bar_right") < edge(m, "pct_left"), "{at}: {m:#}");
+        assert!(
+            edge(m, "bar_right") - edge(m, "bar_left") > 0.0,
+            "{at}: {m:#}"
+        );
+    }
+    meters.len()
+}
+
+/// Every bar in a card ends at the same x, with its used figure in one
+/// fixed column after it, on Now (the five-seat pool's card: four meters,
+/// figures `42%`, `95%`, `10%`, `0%`) and on Accounts (the Codex card:
+/// `5%`, `50%`, `100%`), at 720, 1024 and 1440 px and at 1440 px with 200%
+/// text, dark and light. Positive controls: the setup's width, text size
+/// and theme applied, every card measured holds meters whose figures differ
+/// in drawn width, and Now's card holds four meters, Accounts' three.
+///
+/// Mutation check: give the calm meters their own auto-width figure column
+/// with `.meter--calm { grid-template-columns: minmax(0, max-content)
+/// minmax(4rem, 1fr) auto; column-gap: var(--sp-2); }` -> red (`bar_right`
+/// differs: each calm meter sizes its own figure column).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_every_bar_in_a_card_ends_at_one_edge() {
+    for setup in EDGE_SETUPS {
+        for (theme, is_dark) in EDGE_THEMES {
+            let at = format!("Now at {} (dark: {is_dark})", setup.name);
+            let now = now_bar_edges(setup, theme);
+            assert_eq!(
+                assert_one_edge_per_card(&at, &now, setup, *is_dark),
+                4,
+                "{at}: {now:#}"
+            );
+            let at = format!("Accounts at {} (dark: {is_dark})", setup.name);
+            let accounts = accounts_bar_edges(setup, theme);
+            assert_eq!(
+                assert_one_edge_per_card(&at, &accounts, setup, *is_dark),
+                3,
+                "{at}: {accounts:#}"
+            );
         }
     }
 }

@@ -61,6 +61,10 @@
   --col-kpi: 13.5rem;
   --col-quota: 19rem;
   --col-docpass: 11rem;
+  /* A usage meter list's columns: the window label, the bar (never
+     narrower than 4rem, so a long label wraps before the bar collapses)
+     and the used figure, as wide as the widest figure in the list. */
+  --meter-cols: minmax(0, max-content) minmax(4rem, 1fr) max-content;
   /* The key column of every detail panel: wide enough for the longest
      short key on one line, so values share one left edge. */
   --col-detail-key: 9rem;

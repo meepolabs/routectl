@@ -274,7 +274,7 @@
       sweeps: keyHint(document.getElementById('accounts-driver-poll'), 'last sweep'),
       seats_pool: poolHint('kseats'),
       backup_pool: poolHint('kbackup'),
-      seat_window: seat ? seat.querySelector('.acct-win-used').textContent : null,
+      seat_window: seat ? seat.querySelector('.meter-pct').textContent : null,
       error_cards: errorCards(body)
     };
   }

@@ -168,7 +168,7 @@ fn page_browser_case_one_seat_shows_one_pool_of_one() {
 /// their own state: a stale reading marked stale, a seat never read saying
 /// so, a window not started saying so, and no traffic today in words.
 ///
-/// Mutation check: drop the `acct-win--stale` class in acctWindow -> red
+/// Mutation check: drop the `meter--stale` class in usageMeter -> red
 /// (the stale seat reads fresh).
 #[test]
 #[ignore = "drives a system headless Chrome"]

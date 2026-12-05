@@ -645,8 +645,7 @@ fn the_contrast_formula_matches_the_wcag_reference_points() {
 /// color, never by opacity; an opacity is allowed only on a mark (a meter
 /// fill, the verdict dot).
 const STALE_READING_CLASSES: &[&str] = &[
-    ".glance-meter--stale",
-    ".acct-win--stale",
+    ".meter--stale",
     ".acct-traffic--stale",
     ".verdict--stale",
     ".tab-badge--dimmed",
@@ -738,7 +737,7 @@ fn stale_text_faults(css: &str) -> Vec<String> {
 /// its own pill). Positive control: each stale class recolors some text,
 /// and both badge tones that carry a number are recolored when dimmed.
 ///
-/// Mutation checks: restore `.acct-win--stale { opacity: 0.6; }` -> red;
+/// Mutation checks: restore `.meter--stale { opacity: 0.6; }` -> red;
 /// restore `.verdict--stale .verdict-text { opacity: 0.55; }` -> red;
 /// restore `.tab-badge--dimmed { opacity: 0.55; }` -> red.
 #[test]
@@ -768,17 +767,17 @@ fn stale_reading_text_keeps_four_and_a_half_to_one_in_both_themes() {
 #[test]
 fn the_stale_text_scan_reports_opacity_and_a_low_contrast_color() {
     let css = style();
-    let dimmed = format!("{css}\n.acct-win--stale {{ opacity: 0.6; }}\n");
+    let dimmed = format!("{css}\n.meter--stale {{ opacity: 0.6; }}\n");
     let faded_verdict = format!("{css}\n.verdict--stale .verdict-text {{ opacity: 0.55; }}\n");
     let faded_badge = format!("{css}\n.tab-badge--dimmed {{ opacity: 0.55; }}\n");
-    let faint_fill = format!("{css}\n.glance-meter--stale .glance-bar-fill {{ opacity: 0.5; }}\n");
+    let faint_fill = format!("{css}\n.meter--stale .meter-fill {{ opacity: 0.5; }}\n");
     let low = format!("{css}\n.acct-traffic--stale .x {{ color: var(--border-strong); }}\n");
     let low_badge =
         format!("{css}\n.tab-badge--dimmed.tab-badge--warn {{ color: var(--border-strong); }}\n");
 
     assert_eq!(
         stale_text_faults(&dimmed),
-        vec![".acct-win--stale dims text with opacity 0.6"]
+        vec![".meter--stale dims text with opacity 0.6"]
     );
     assert_eq!(
         stale_text_faults(&faded_verdict),

@@ -21,7 +21,7 @@
 
   // What each checked view shows once its slowest sources have answered.
   var SETTLED_MARKER = {
-    now: ['.kpigrid', '.glance-meter'],
+    now: ['.kpigrid', '.glance .meter'],
     accounts: ['.acct-row'],
     traffic: ['#traffic-groups'],
     models: ['#models-lanes'],
@@ -482,13 +482,13 @@
     });
   });
 
-  // ---- a window's reset beside its bar -------------------------------------
+  // ---- a window's reset under its bar ---------------------------------------
 
   // Every window resets eight days out, the longest form the reset takes
   // (weekday, date, time and span), so each reset is as wide as it gets.
   var RESET_WINDOWS = {
-    now: { row: '.glance-meter', bar: '.glance-bar', reset: '.glance-meter-reset', card: '.glance-pool' },
-    accounts: { row: '.acct-win', bar: '.sharebar', reset: '.acct-win-reset', card: '.acct-row' }
+    now: { row: '.meter', bar: '.meter-bar', reset: '.meter-reset', card: '.glance-pool' },
+    accounts: { row: '.meter', bar: '.meter-bar', reset: '.meter-reset', card: '.acct-row' }
   };
 
   function boxOf(node) {
@@ -506,6 +506,8 @@
     return {
       text: ownText(reset),
       overlaps_bar: intersects(resetBox, barBox),
+      below_bar: resetBox.top >= barBox.bottom - SLACK_PX,
+      starts_under_bar: Math.abs(resetBox.left - barBox.left) <= SLACK_PX,
       inside_card: resetBox.left >= cardBox.left - SLACK_PX && resetBox.right <= cardBox.right + SLACK_PX,
       bar_inside_card: barBox.left >= cardBox.left - SLACK_PX && barBox.right <= cardBox.right + SLACK_PX,
       bar_width: Math.round(barBox.right - barBox.left),
@@ -581,7 +583,7 @@
         strip: audit(document.getElementById('verdict')),
         body: audit(body),
         controls: controls(body),
-        glance_meters: body.querySelectorAll('.glance-meter').length,
+        glance_meters: body.querySelectorAll('.glance .meter').length,
         config_open_details: body.querySelectorAll('#config-models tr.detail-row:not([hidden])').length,
         config_pool_members: body.querySelectorAll('#config-pools .cfgpool-member').length,
         traffic_rows: body.querySelectorAll('#traffic-groups tr.exp-row').length

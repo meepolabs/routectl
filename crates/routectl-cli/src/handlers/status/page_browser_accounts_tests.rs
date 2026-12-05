@@ -409,14 +409,14 @@ fn page_browser_accounts_meter_names_its_level_beside_its_color() {
     assert_ne!(calm["fill"], full["fill"], "{out:#}");
 }
 
-/// A fresh window shows its reset beside the bar and no line under it: its
+/// A fresh window shows its reset under the bar and no notes line: its
 /// age and source are the tooltip and the spoken name, never shown. A stale
 /// one shows its age and source with the stale mark under the bar, its text
 /// muted at full opacity rather than recolored or faded.
 ///
-/// Mutation checks: drop the stale mark in acctWindowMeta -> red; show the
-/// reading line for every window in acctWindowMeta -> red (the fresh window
-/// shows it); restore `.acct-win--stale { opacity: 0.6; }` -> red.
+/// Mutation checks: drop the stale mark in acctWindowNotes -> red; show the
+/// reading line for every window in acctWindowNotes -> red (the fresh window
+/// shows it); restore `.meter--stale { opacity: 0.6; }` -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_stale_window_shows_its_age_and_mark() {
@@ -429,12 +429,11 @@ fn page_browser_accounts_stale_window_shows_its_age_and_mark() {
         "{out:#}"
     );
     assert_eq!(
-        fresh["track_title"], "read 1 min ago - from the usage poll",
+        fresh["title"], "read 1 min ago - from the usage poll",
         "{out:#}"
     );
     assert!(
-        text(&fresh["track_name"], "the fresh name")
-            .ends_with(" - read 1 min ago - from the usage poll"),
+        text(&fresh["name"], "the fresh name").ends_with(" - read 1 min ago - from the usage poll"),
         "{out:#}"
     );
     assert_eq!(fresh["stale_mark"], Value::Null, "{out:#}");
@@ -463,7 +462,7 @@ fn page_browser_accounts_stale_window_shows_its_age_and_mark() {
 /// where it is Wednesday 17:30.
 const RESETS_AS_OF_MS: i64 = crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
 
-/// Each started window names its reset beside the bar as the weekday and
+/// Each started window names its reset under the bar as the weekday and
 /// 24-hour time on the browser's clock, then the span to it: within six
 /// days the weekday alone, from six days on the date too. A window not
 /// started says "not started" and no time, though it carries a provisional
@@ -496,11 +495,13 @@ fn page_browser_accounts_window_shows_its_reset_as_local_day_and_time() {
     assert_eq!(out["passed"]["reset"], "reset time passed", "{out:#}");
 }
 
-/// A fresh reading's age is in the spoken name and the tooltip and not on
-/// screen; a stale one shows it with its mark, and the reset still reads
-/// beside the bar.
+/// A window's spoken name reads its length, its used share, its reset and,
+/// for a fresh reading, its age and source, which are not on screen; a
+/// stale one shows them with its mark, and the reset still reads under the
+/// bar.
 ///
-/// Mutation check: leave the sr-only age out of acctWindowTrack -> red.
+/// Mutation checks: leave the sr-only reading out of usageMeter -> red;
+/// mark the reset line `aria-hidden` in usageMeter -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_a_fresh_age_is_spoken_and_a_stale_one_shown() {
@@ -508,7 +509,8 @@ fn page_browser_accounts_a_fresh_age_is_spoken_and_a_stale_one_shown() {
     let (fresh, stale) = (&out["soon"], &out["stale"]);
 
     assert_eq!(
-        fresh["track_name"], "resets Wed 21:40 (in 4 h) - read 1 min ago - from the usage poll",
+        fresh["name"],
+        "5 h 30% used resets Wed 21:40 (in 4 h) - read 1 min ago - from the usage poll",
         "{out:#}"
     );
     assert!(
@@ -1004,7 +1006,7 @@ fn page_browser_accounts_rank_joins_on_the_exact_account_key() {
 /// beside its meter, in the stale mark's neutral color; a window not kept
 /// carries no such label. A window both kept and stale shows both marks.
 ///
-/// Mutation checks: drop the kept label in acctWindowMeta -> red; draw the
+/// Mutation checks: drop the kept label in acctWindowNotes -> red; draw the
 /// kept label only when the window is not stale -> red (`stale` and `mark`
 /// do not both appear).
 #[test]

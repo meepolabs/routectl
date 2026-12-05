@@ -64,12 +64,8 @@
   // accounts panel alone. API-key and cloud credentials report no usage
   // windows and are left to the Accounts view.
   //
-  // A meter stays the accent until a window is nearly used, then amber, then
-  // red at its limit, and a word rides with each of those colors. The line
-  // is the one the daemon's attention list uses for "near its limit"
-  // (above 90% used). A stale reading is dimmed, never recolored. A seat's
-  // login dot follows loginKind, the same rule as the Accounts tag.
-  var GLANCE_NEAR_FULL = 0.9;
+  // Each window is the shared usage meter (usageMeter). A seat's login dot
+  // follows loginKind, the same rule as the Accounts tag.
   var DAY_SECS = 86400;
   var HOUR_SECS = 3600;
 
@@ -193,8 +189,7 @@
   function glanceReading(row, nowMs) {
     var windows = Array.isArray(row.windows) ? row.windows : [];
     if (row.report === 'windows' && windows.length) {
-      var list = document.createElement('div');
-      list.className = 'glance-meters';
+      var list = usageMeterList('glance-meters');
       windows.forEach(function (w) { list.appendChild(glanceMeter(w, nowMs)); });
       return list;
     }
@@ -204,34 +199,21 @@
 
   // A window's used fraction and length are always sent with it; one missing
   // either throws to the section's invalid_payload card rather than drawing
-  // a measured-looking 0% meter.
+  // a measured-looking 0% meter. A stale reading shows its age under the
+  // reset; a fresh one keeps it to the tooltip and the spoken name.
   function glanceMeter(w, nowMs) {
     if (!isPlainObject(w) || !isFiniteNumber(w.used) || !isFiniteNumber(w.length_secs)) {
       throw new Error('accounts window carries no used fraction or length');
     }
-    var used = Math.max(0, w.used);
-    var level = used >= 1 ? 'full' : (used > GLANCE_NEAR_FULL ? 'warn' : 'calm');
-    var line = document.createElement('div');
-    line.className = 'glance-meter glance-meter--' + level + (w.stale ? ' glance-meter--stale' : '');
-    line.appendChild(attentionText('span', 'glance-meter-label', glanceWindowLabel(w)));
-    var track = document.createElement('span');
-    track.className = 'glance-bar';
-    var fill = document.createElement('span');
-    fill.className = 'glance-bar-fill';
-    var pct = Math.min(100, used * 100);
-    fill.style.setProperty('--pct', pct);
-    markValue(fill, pct);
-    track.appendChild(fill);
-    line.appendChild(track);
-    var value = figure(String(Math.round(used * 100)), '%', null);
-    value.classList.add('glance-meter-pct');
-    line.appendChild(value);
-    var word = level === 'full' ? 'at limit' : (level === 'warn' ? 'nearly used' : '');
-    if (word) { line.appendChild(attentionText('span', 'glance-meter-word', word)); }
-    var reset = windowResetText(w.started, w.reset_at_ms, nowMs);
-    if (reset !== null) { line.appendChild(attentionText('span', 'glance-meter-reset', reset)); }
-    glanceAppendAge(line, w, nowMs);
-    return line;
+    var age = glanceAge(w, nowMs);
+    return usageMeter({
+      label: glanceWindowLabel(w),
+      used: w.used,
+      reset: windowResetText(w.started, w.reset_at_ms, nowMs),
+      stale: !!w.stale,
+      reading: w.stale ? null : 'read ' + age,
+      notes: w.stale ? [attentionText('span', 'glance-meter-age', 'stale, ' + age)] : []
+    });
   }
 
   // The window's length in whole days or hours, then its vendor scope.
@@ -242,19 +224,6 @@
     else if (secs > 0 && secs % HOUR_SECS === 0) { span = (secs / HOUR_SECS) + ' h'; }
     else { span = Math.round(secs / 60) + ' min'; }
     return w.scope ? span + ' ' + String(w.scope) : span;
-  }
-
-  // The reading's age against the panel's own clock: shown with its stale
-  // mark when the panel calls the reading stale, otherwise only in the
-  // meter's tooltip and spoken name.
-  function glanceAppendAge(line, w, nowMs) {
-    var text = glanceAge(w, nowMs);
-    if (w.stale) {
-      line.appendChild(attentionText('span', 'glance-meter-age', 'stale, ' + text));
-      return;
-    }
-    line.title = 'read ' + text;
-    line.appendChild(srOnlyText(' - read ' + text));
   }
 
   function glanceAge(w, nowMs) {

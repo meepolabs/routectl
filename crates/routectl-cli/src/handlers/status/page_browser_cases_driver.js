@@ -88,6 +88,13 @@
     }, 30000).then(nowSeen);
   });
 
+  // Where every meter in each Now pool card ends, once the glance is drawn.
+  d.scenario('case-now-bar-edges', function () {
+    return d.waitUntil('the glance meters', function () {
+      return !!document.querySelector('#body-now .glance-pool .meter-bar');
+    }, 30000).then(function () { return d.barEdges('#body-now .glance-pool'); });
+  });
+
   // ---- Accounts -------------------------------------------------------------
 
   function accountRows() {
@@ -101,9 +108,9 @@
         cause: textIn(row, '.acct-cause'),
         fix: textIn(row, '.acct-fix-code'),
         nowin: textIn(row, '.acct-nowin'),
-        windows: row.querySelectorAll('.acct-win').length,
-        stale_windows: row.querySelectorAll('.acct-win--stale').length,
-        resets: texts(row, '.acct-win-reset'),
+        windows: row.querySelectorAll('.meter').length,
+        stale_windows: row.querySelectorAll('.meter--stale').length,
+        resets: texts(row, '.meter-reset'),
         traffic: textIn(row, '.acct-traffic'),
         places: row.querySelectorAll('.acct-place').length,
         place_entries: texts(row, '.acct-place-entry')

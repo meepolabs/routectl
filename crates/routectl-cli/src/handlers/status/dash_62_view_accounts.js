@@ -12,10 +12,6 @@
   // from the seat-grouped QUERY, read through acctSeatTraffic on the same
   // terms; it is the only part of a row the range picker moves.
 
-  // A window this full reads amber, and red once at or over its limit. The
-  // same line the needs-attention list draws for a nearly used window.
-  var ACCT_NEAR_LIMIT = 0.9;
-
   var ACCT_SECOND_MS = 1000;
   var ACCT_MINUTE_MS = 60000;
   var ACCT_HOUR_MS = 3600000;
@@ -368,8 +364,7 @@
   // a provider that reports no usage windows says so, and a subscription seat
   // with no reading says that, never a meter at zero.
   function acctWindows(row, rowId, nowMs) {
-    var wrap = document.createElement('div');
-    wrap.className = 'acct-wins';
+    var wrap = usageMeterList('acct-wins');
     if (row.windows.length) {
       row.windows.forEach(function (w) {
         var key = String(w.length_secs) + ':' + (w.scope === null || w.scope === undefined ? '' : w.scope);
@@ -387,27 +382,22 @@
     return 'no reading yet';
   }
 
+  // The shared usage meter (usageMeter) with " used" after its figure. For
+  // a fresh reading, how old it is and where it came from rides in the
+  // tooltip and the spoken name; a stale one shows them on the line under
+  // the reset instead, beside its mark.
   function acctWindow(w, id, nowMs) {
-    var used = acctHasNumber(w.used) ? Number(w.used) : NaN;
-    var level = acctLevel(used);
-    var winEl = document.createElement('div');
-    winEl.id = id;
-    winEl.className = 'acct-win acct-win--' + level + (w.stale === true ? ' acct-win--stale' : '');
-    winEl.appendChild(acctText('span', 'acct-win-label', acctWindowLabel(w)));
-    winEl.appendChild(acctUsedFigure(used));
-    if (level !== 'calm') {
-      winEl.appendChild(acctText('span', 'acct-win-level', level === 'full' ? 'at limit' : 'nearly used'));
-    }
-    winEl.appendChild(acctWindowTrack(w, used, nowMs));
-    var meta = acctWindowMeta(w);
-    if (meta) { winEl.appendChild(meta); }
-    return winEl;
-  }
-
-  function acctLevel(used) {
-    if (!isFinite(used)) { return 'calm'; }
-    if (used >= 1) { return 'full'; }
-    return used > ACCT_NEAR_LIMIT ? 'near' : 'calm';
+    var isStale = w.stale === true;
+    return usageMeter({
+      id: id,
+      label: acctWindowLabel(w),
+      used: acctHasNumber(w.used) ? Number(w.used) : NaN,
+      suffix: ' used',
+      reset: acctResetText(w, nowMs),
+      stale: isStale,
+      reading: isStale ? null : acctReadingText(w),
+      notes: acctWindowNotes(w)
+    });
   }
 
   // The window named by its reported length, never by its provider: the
@@ -428,47 +418,17 @@
 
   function acctUnits(n, one, many) { return n + (n === 1 ? one : many); }
 
-  // The used share alone: the room left is always its complement, so it is
-  // not repeated.
-  function acctUsedFigure(used) {
-    var wrap = document.createElement('span');
-    wrap.className = 'acct-win-used';
-    wrap.appendChild(isFinite(used)
-      ? figure(String(Math.round(used * 100)), '%', null)
-      : faintFigure('-'));
-    wrap.appendChild(document.createTextNode(' used'));
-    return wrap;
-  }
-
-  // The bar with the reset beside it. For a fresh reading, how old it is and
-  // where it came from rides in the tooltip and the spoken name; a stale
-  // one shows them on the line below instead.
-  function acctWindowTrack(w, used, nowMs) {
-    var track = document.createElement('div');
-    track.className = 'acct-win-track';
-    if (isFinite(used)) { track.appendChild(shareBar(used * 100)); }
-    track.appendChild(acctText('span', 'acct-win-reset', acctResetText(w, nowMs)));
-    if (w.stale !== true) {
-      var reading = acctReadingText(w);
-      track.title = reading;
-      track.appendChild(srOnlyText(' - ' + reading));
-    }
-    return track;
-  }
-
-  // A line under the bar only when the reading needs a word: a stale one
-  // shows its age and source with the stale mark, and a window kept from an
-  // earlier report says so. Null for a fresh reading.
-  function acctWindowMeta(w) {
-    if (w.stale !== true && w.kept !== true) { return null; }
-    var meta = document.createElement('div');
-    meta.className = 'acct-win-meta';
+  // The notes a reading needs a word for: a stale one shows its age and
+  // source with the stale mark, and a window kept from an earlier report
+  // says so. Empty for a fresh reading.
+  function acctWindowNotes(w) {
+    var notes = [];
     if (w.stale === true) {
-      meta.appendChild(acctText('span', 'acct-win-read', acctReadingText(w)));
-      meta.appendChild(acctText('span', 'acct-stale', 'stale'));
+      notes.push(acctText('span', 'acct-win-read', acctReadingText(w)));
+      notes.push(acctText('span', 'acct-stale', 'stale'));
     }
-    if (w.kept === true) { meta.appendChild(acctText('span', 'acct-kept', 'from an earlier report')); }
-    return meta;
+    if (w.kept === true) { notes.push(acctText('span', 'acct-kept', 'from an earlier report')); }
+    return notes;
   }
 
   function acctResetText(w, nowMs) {

@@ -423,16 +423,19 @@ banner, no retry signal -- silently mislabeled data.
   pool" and reads `no usage windows`, with no poll line.
 - Each window of a polled seat is named from its reported length (`5 h`,
   `7 days`; a Codex five-hour window reads `5 h`, never `weekly`), with
-  `<n>% used` (no `left`), and beside its bar the reset on this browser's
-  clock: `resets <weekday> <HH:MM> (in <span>)`, with the date added
+  `<n>% used` (no `left`) in one right-hand column after its bar, every bar
+  in a card ending at the same edge, and on its own muted line under the
+  bar the reset on this browser's clock: `resets <weekday> <HH:MM> (in
+  <span>)`, with the date added
   (`resets Thu 26 Nov 03:15 (in 8 days)`) when the reset is six days or more
   away. A window not started reads `not started` and no time. Hovering the
   bar shows `read <age> ago - <source>`; no age is on screen while the
   reading is fresh. The meter is the accent color, amber with `nearly used`
   past 90% and red with `at limit` at 100%. Stop the usage poll (block its
-  vendor endpoint) and wait 7 minutes: the window dims, a line under the bar
-  reads `read <age> ago - <source>` with a `stale` mark, and its age keeps
-  advancing. On Now each meter shows the same reset after its figure, and
+  vendor endpoint) and wait 7 minutes: the window dims, a line under the
+  reset reads `read <age> ago - <source>` with a `stale` mark, and its age
+  keeps advancing. On Now each meter shows the same reset on its own line
+  under its bar, every bar in a pool card ending at the same edge, and
   `stale, <age> ago` only once the reading is stale. In the dark theme
   the stale meter's fill is plainly dimmer than a fresh one beside it; in
   the light theme the dim is slighter. A seat with no reading yet says

@@ -223,6 +223,43 @@
     return { text: tilde.textContent, tilde: styleOf(tilde), number: styleOf(fig) };
   }
 
+  // Where each usage meter in every `cardSelector` card ends, in CSS px: its
+  // bar's right edge and its used figure's left and right edges, plus the
+  // drawn width of each figure, so a test can tell the figures differ.
+  function barEdges(cardSelector) {
+    var cards = Array.prototype.map.call(document.querySelectorAll(cardSelector), function (card) {
+      var meters = Array.prototype.filter.call(card.querySelectorAll('.meter'), function (m) {
+        return !!m.querySelector('.meter-bar');
+      });
+      return {
+        id: card.id,
+        meters: meters.map(function (m) {
+          var bar = m.querySelector('.meter-bar').getBoundingClientRect();
+          var pct = m.querySelector('.meter-pct');
+          var pctBox = pct.getBoundingClientRect();
+          var range = document.createRange();
+          range.selectNodeContents(pct);
+          return {
+            pct: pct.textContent,
+            bar_left: bar.left,
+            bar_right: bar.right,
+            pct_left: pctBox.left,
+            pct_right: pctBox.right,
+            pct_text_width: range.getBoundingClientRect().width
+          };
+        })
+      };
+    });
+    return {
+      inner_width: window.innerWidth,
+      root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+      dark: matchMedia('(prefers-color-scheme: dark)').matches,
+      page_scrolls_sideways:
+        document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      cards: cards
+    };
+  }
+
   var api = {
     scenario: function (name, fn) { scenarios[name] = fn; },
     hold: function (rule) { holdRules.push(rule); },
@@ -237,6 +274,7 @@
     shownText: shownText,
     spokenMark: spokenMark,
     accessibleName: accessibleName,
+    barEdges: barEdges,
     approxType: approxType
   };
   window.routectlDriver = api;

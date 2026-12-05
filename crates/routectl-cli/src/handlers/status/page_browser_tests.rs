@@ -380,6 +380,23 @@ pub(super) fn run_case_scenario_with(
     )
 }
 
+/// [`run_case_scenario_with`] in a browser profile whose
+/// `Default/Preferences` starts as `preferences` (the default font size).
+pub(super) fn run_case_scenario_in_profile(
+    scenario: &Scenario,
+    case: CaseServed,
+    chrome_switches: &[&str],
+    preferences: &Value,
+) -> DriverReport {
+    run_page(
+        scenario,
+        page_with_driver(scenario),
+        chrome_switches,
+        Some(preferences),
+        Payloads::Case(Box::new(case)),
+    )
+}
+
 /// [`run_scenario_with`] in a browser profile whose `Default/Preferences`
 /// starts as `preferences`, for a setting only the profile carries (the
 /// default font size).

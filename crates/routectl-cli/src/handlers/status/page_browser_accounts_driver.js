@@ -200,13 +200,13 @@
     });
     return settled().then(function () {
       var kept = byId(SEAT_ROW);
-      var fill = byId(POLLED_WINDOW).querySelector('.sharebar-fill');
+      var fill = byId(POLLED_WINDOW).querySelector('.meter-fill');
       return d.acrossRounds('/status', 2, function () {
         return {
           same_node: document.getElementById(SEAT_ROW) === kept,
-          same_meter: byId(POLLED_WINDOW).querySelector('.sharebar-fill') === fill,
+          same_meter: byId(POLLED_WINDOW).querySelector('.meter-fill') === fill,
           connected: kept.isConnected,
-          figure: textIn(byId(POLLED_WINDOW), '.acct-win-used')
+          figure: textIn(byId(POLLED_WINDOW), '.meter-pct')
         };
       });
     });
@@ -234,23 +234,22 @@
 
   function windowSeen(id) {
     var node = byId(id);
-    var fill = node.querySelector('.sharebar-fill');
-    var track = node.querySelector('.acct-win-track');
+    var fill = node.querySelector('.meter-fill');
     return {
-      label: textIn(node, '.acct-win-label'),
-      used: textIn(node, '.acct-win-used'),
+      label: textIn(node, '.meter-label'),
+      used: textIn(node, '.meter-pct'),
       shown: d.shownText(node),
-      reset: textIn(node, '.acct-win-reset'),
-      track_title: track.title,
-      track_name: d.accessibleName(track),
-      level: textIn(node, '.acct-win-level'),
-      meta: d.shownText(node.querySelector('.acct-win-meta')),
+      reset: textIn(node, '.meter-reset'),
+      title: node.title,
+      name: d.accessibleName(node),
+      level: textIn(node, '.meter-word'),
+      meta: d.shownText(node.querySelector('.meter-notes')),
       stale_mark: textIn(node, '.acct-stale'),
       opacity: color(node, 'opacity'),
       fill: fill ? color(fill, 'backgroundColor') : null,
       fill_opacity: fill ? color(fill, 'opacity') : null,
-      used_color: color(node.querySelector('.acct-win-used'), 'color'),
-      label_color: color(node.querySelector('.acct-win-label'), 'color')
+      used_color: color(node.querySelector('.meter-pct'), 'color'),
+      label_color: color(node.querySelector('.meter-label'), 'color')
     };
   }
 
@@ -278,6 +277,24 @@
         stale: windowSeen(STALE_WINDOW)
       };
     });
+  });
+
+  // The Codex login's three windows of `accounts-windows` (figures one, two
+  // and three digits wide), measured where each meter ends.
+  d.scenario('accounts-bar-edges', function () {
+    rewriteAccounts(function (data) {
+      var codex = row(data, 'codex');
+      codex.report = 'windows';
+      codex.windows = [
+        window_(18000, 0.05),
+        window_(604800, 0.5),
+        window_(2592000, 1)
+      ];
+    });
+    return d.waitUntil('the Codex meters', function () {
+      var node = document.getElementById(CODEX_ROW);
+      return !!node && node.querySelectorAll('.meter-bar').length === 3;
+    }).then(function () { return d.barEdges('#' + BODY + ' .acct-row'); });
   });
 
   // ---- when each window resets -------------------------------------------
@@ -680,15 +697,15 @@
         kept: {
           mark: textIn(kept, '.acct-kept'),
           stale: textIn(kept, '.acct-stale'),
-          meter: !!kept.querySelector('.sharebar-fill'),
-          used: textIn(kept, '.acct-win-used'),
+          meter: !!kept.querySelector('.meter-fill'),
+          used: textIn(kept, '.meter-pct'),
           mark_color: keptMark ? color(keptMark, 'color') : null,
           mark_border: keptMark ? color(keptMark, 'borderTopColor') : null,
           stale_color: color(plain.querySelector('.acct-stale'), 'color'),
           stale_border: color(plain.querySelector('.acct-stale'), 'borderTopColor')
         },
         plain_mark: textIn(plain, '.acct-kept'),
-        plain_meter: !!plain.querySelector('.sharebar-fill'),
+        plain_meter: !!plain.querySelector('.meter-fill'),
         reason_colors: Array.prototype.map.call(
           byId(SEAT_ROW).querySelectorAll('.acct-place-reason'),
           function (n) { return color(n, 'color'); }

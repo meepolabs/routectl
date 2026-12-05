@@ -42,7 +42,7 @@ fn motion_view_switch(home: &'static str, away: &str) -> Value {
 fn is_meter(fig: &Value) -> bool {
     fig["node"]
         .as_str()
-        .is_some_and(|n| n.contains("sharebar-fill"))
+        .is_some_and(|n| n.contains("meter-fill"))
 }
 
 fn seen<'a>(round: &'a Value, side: &str) -> &'a Vec<Value> {

@@ -700,74 +700,16 @@ td > .hchips { max-width: 24rem; }
   min-width: 0;
 }
 .acct-wins {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
+  column-gap: var(--sp-3);
+  row-gap: var(--sp-2);
   padding-top: var(--sp-2);
   border-top: 1px solid var(--border);
-  min-width: 0;
-}
-.acct-nowin { font-size: var(--fs-sm); color: var(--faint); }
-.acct-win {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--sp-1) var(--sp-3);
-  min-width: 0;
-}
-.acct-win-label {
   font-size: var(--fs-sm);
-  color: var(--muted);
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
-.acct-win-used {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--fs-sm);
-  color: var(--fg);
-  white-space: nowrap;
-}
-.acct-win-used .unit { font-size: 0.8em; color: var(--faint); }
-.acct-win-level { font-size: var(--fs-xs); white-space: nowrap; }
-.acct-win--near .acct-win-level { color: var(--warn); }
-.acct-win--full .acct-win-level { color: var(--neg); }
-/* The bar and its reset share a line; with too little room the reset drops
-   below the bar rather than squeezing it. */
-.acct-win-track {
-  flex: 1 1 100%;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-1) var(--sp-3);
-  min-width: 0;
-}
-.acct-win-track > .sharebar { flex: 1 1 6rem; min-width: 6rem; }
-.acct-win-reset {
-  flex: 0 1 auto;
-  min-width: 0;
-  font-size: var(--fs-sm);
-  color: var(--muted);
-}
-.acct-win .sharebar-fill { background: var(--meter); }
-.acct-win--near .sharebar-fill { background: var(--meter-warn); }
-.acct-win--full .sharebar-fill { background: var(--meter-full); }
-.acct-win--stale .acct-win-used { color: var(--muted); }
-.acct-win--stale .sharebar-fill { opacity: var(--stale-mark-opacity); }
-.acct-win-meta {
-  flex: 1 1 100%;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--sp-1) var(--sp-2);
-  font-size: var(--fs-xs);
-  color: var(--muted);
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-.acct-win-meta > .acct-stale,
-.acct-win-meta > .acct-kept { margin-left: 0; }
+.acct-nowin { grid-column: 1 / -1; font-size: var(--fs-sm); color: var(--faint); }
+.acct-wins .meter-pct .unit { font-size: 0.8em; color: var(--faint); }
+.meter-notes > .acct-stale,
+.meter-notes > .acct-kept { margin-left: 0; }
 .acct-stale,
 .acct-kept {
   margin-left: var(--sp-2);

@@ -491,13 +491,13 @@
   }
 
   function meterObservation(meter) {
-    var fill = meter.querySelector('.glance-bar-fill');
+    var fill = meter.querySelector('.meter-fill');
     return {
       class_name: meter.className,
-      label: meter.querySelector('.glance-meter-label').textContent,
-      pct: meter.querySelector('.glance-meter-pct').textContent,
-      word: textOrNull(meter.querySelector('.glance-meter-word')),
-      reset: textOrNull(meter.querySelector('.glance-meter-reset')),
+      label: meter.querySelector('.meter-label').textContent,
+      pct: meter.querySelector('.meter-pct').textContent,
+      word: textOrNull(meter.querySelector('.meter-word')),
+      reset: textOrNull(meter.querySelector('.meter-reset')),
       age: textOrNull(meter.querySelector('.glance-meter-age')),
       shown: d.shownText(meter),
       title: meter.title,
@@ -505,7 +505,7 @@
       fill: getComputedStyle(fill).backgroundColor,
       opacity: getComputedStyle(meter).opacity,
       fill_opacity: getComputedStyle(fill).opacity,
-      pct_color: getComputedStyle(meter.querySelector('.glance-meter-pct')).color
+      pct_color: getComputedStyle(meter.querySelector('.meter-pct')).color
     };
   }
 
@@ -518,8 +518,8 @@
       login_text: seat.querySelector('.glance-login-text').textContent,
       login_shown: d.shownText(seat.querySelector('.glance-login')),
       no_reading: noReading ? noReading.textContent : null,
-      bars: seat.querySelectorAll('.glance-bar').length,
-      meters: Array.prototype.map.call(seat.querySelectorAll('.glance-meter'), meterObservation)
+      bars: seat.querySelectorAll('.meter-bar').length,
+      meters: Array.prototype.map.call(seat.querySelectorAll('.meter'), meterObservation)
     };
   }
 
@@ -626,7 +626,7 @@
       var card = glance().querySelector('.unavailable-msg');
       return {
         card_text: card ? card.textContent : null,
-        meters: Array.prototype.map.call(glance().querySelectorAll('.glance-meter-pct'), function (n) {
+        meters: Array.prototype.map.call(glance().querySelectorAll('.meter-pct'), function (n) {
           return n.textContent;
         }),
         attention_rows: body.querySelectorAll('[data-source="attention"] .attn-item').length,
@@ -641,7 +641,7 @@
     rewriteAccounts(function (rows, n) {
       accountRow(rows, 'anthropic#a').windows[0].used = 0.2 + n * 0.05;
     });
-    var selector = '.glance-seat[data-account="anthropic#a"] .glance-bar-fill';
+    var selector = '.glance-seat[data-account="anthropic#a"] .meter-fill';
     return waitForGlance().then(function () {
       var fill = glance().querySelector(selector);
       return d.acrossRounds('/status', 2, function () {
@@ -651,7 +651,7 @@
           connected: fill.isConnected,
           pct: live.style.getPropertyValue('--pct').trim(),
           transition: getComputedStyle(live).transitionProperty,
-          figure: live.parentNode.parentNode.querySelector('.glance-meter-pct').textContent
+          figure: live.parentNode.parentNode.querySelector('.meter-pct').textContent
         };
       });
     });

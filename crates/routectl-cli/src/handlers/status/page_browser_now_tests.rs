@@ -737,10 +737,10 @@ fn page_browser_now_a_glance_window_with_no_used_fraction_is_an_invalid_payload(
 /// "stale" beside its age. Each meter shows its percentage and is labelled
 /// from its length.
 ///
-/// Mutation checks: drop the `.glance-meter--warn` fill rule -> red (the
+/// Mutation checks: drop the `.meter--near` fill rule -> red (the
 /// 95% fill is the calm color); use `>=` 0.9 as the near-full line -> red
 /// (the stale 90% window turns amber); replace the muted stale figure rule
-/// with `.glance-meter--stale { opacity: 0.55; }` -> red (stale text faded).
+/// with `.meter--stale { opacity: 0.55; }` -> red (stale text faded).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_now_glance_meters_turn_amber_then_red_with_a_word() {
@@ -803,7 +803,7 @@ fn page_browser_now_glance_meters_turn_amber_then_red_with_a_word() {
 /// A refresh that moves a window's use moves the same bar to the new value,
 /// with its width animated; the figure beside it follows.
 ///
-/// Mutation check: drop the width transition from `.glance-bar-fill` -> red.
+/// Mutation check: drop the width transition from `.meter-fill` -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_now_a_glance_meter_moves_on_change() {
@@ -899,16 +899,17 @@ fn now_draws_the_glance_from_the_accounts_panel() {
     assert!(attention < traffic && traffic < glance, "{body}");
 }
 
-/// Each Now meter names its reset after its figure, on the browser's clock
+/// Each Now meter names its reset under its bar, on the browser's clock
 /// (`BROWSER_TIME_ZONE`, where the fixture panel's clock is Wednesday
 /// 17:30): weekday and 24-hour time within six days, the date too beyond,
 /// then the span. A window not started says "not started" and no time. A
 /// fresh reading's age is the meter's tooltip and spoken name, never shown;
 /// a stale one shows "stale, <age> ago".
 ///
-/// Mutation checks: drop the reset span in glanceMeter -> red; show the age
-/// for every reading in glanceAppendAge -> red (the fresh meter shows it);
-/// leave out its sr-only text -> red (the spoken name lacks the age).
+/// Mutation checks: drop the reset line in usageMeter -> red; show the age
+/// note for every reading in glanceMeter -> red (the fresh meter shows it);
+/// leave out the sr-only reading in usageMeter -> red (the spoken name lacks
+/// the age).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_now_glance_meter_shows_its_reset_and_hides_a_fresh_age() {
@@ -934,6 +935,10 @@ fn page_browser_now_glance_meter_shows_its_reset_and_hides_a_fresh_age() {
     assert!(
         str_of(&fresh["name"], "a name").ends_with("resets Wed 21:40 (in 4 h) - read 1m ago"),
         "{fresh:#}"
+    );
+    assert_eq!(
+        fresh["name"], "5 h 42% resets Wed 21:40 (in 4 h) - read 1m ago",
+        "the spoken name reads the window, its share and its reset: {fresh:#}"
     );
     assert_eq!(
         stale["reset"], "resets Thu 26 Nov 17:30 (in 8 days)",
