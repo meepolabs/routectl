@@ -17,8 +17,9 @@
 //! schema drift apart at commit time instead.
 //!
 //! Sources: `docs/CONFIGURATION.md`, `README.md`,
-//! `docs/PROVIDER-QUIRKS.md` and `docs/REMOTE-CONTROL.md` (every fenced
-//! ```toml block) plus `examples/config.toml` (whole file). All are
+//! `docs/PROVIDER-QUIRKS.md`, `docs/REMOTE-CONTROL.md` and every page in
+//! [`DOC_PAGES`] (every fenced ```toml block) plus `examples/config.toml`
+//! (whole file). All are
 //! `include_str!`d, so moving or renaming any of them is a compile error
 //! rather than a silently skipped check.
 
@@ -34,6 +35,25 @@ const README_MD: &str = include_str!("../../../README.md");
 const PROVIDER_QUIRKS_MD: &str = include_str!("../../../docs/PROVIDER-QUIRKS.md");
 const REMOTE_CONTROL_MD: &str = include_str!("../../../docs/REMOTE-CONTROL.md");
 const EXAMPLE_CONFIG: &str = include_str!("../../../examples/config.toml");
+const SETUP_API_KEY_MD: &str = include_str!("../../../docs/SETUP-API-KEY.md");
+
+/// One documentation page held to the config-block bar, with the least it
+/// must yield so a scanner or classifier regression cannot leave it
+/// vacuously green.
+struct DocPage {
+    /// Repo-relative path; every failure message names it.
+    label: &'static str,
+    source: &'static str,
+    min_blocks: usize,
+    min_whole_configs: usize,
+}
+
+const DOC_PAGES: &[DocPage] = &[DocPage {
+    label: "docs/SETUP-API-KEY.md",
+    source: SETUP_API_KEY_MD,
+    min_blocks: 2,
+    min_whole_configs: 1,
+}];
 
 /// Top-level `Config` tables that are MAPS of typed entries, paired with
 /// the keys an entry must carry to be a whole entry rather than a
@@ -410,4 +430,32 @@ fn remote_control_config_blocks_parse() {
         "expected the remote-control doc to populate its config tables, checked only {}",
         checked.units
     );
+}
+
+/// The how-to pages are where a newcomer copies a config from on their
+/// first run, so a block there that does not load is a broken first run.
+/// Every page in [`DOC_PAGES`] gets the same checks as the reference docs,
+/// and must yield at least its floors of checkable blocks and whole
+/// configs. To cover another page, add one `include_str!` const and one
+/// row.
+#[test]
+fn doc_page_config_blocks_parse_and_whole_configs_validate() {
+    for page in DOC_PAGES {
+        let checked = check_markdown_source(page.label, page.source);
+
+        assert!(
+            checked.blocks >= page.min_blocks,
+            "{}: expected at least {} checkable config blocks, checked {}",
+            page.label,
+            page.min_blocks,
+            checked.blocks
+        );
+        assert!(
+            checked.whole_configs >= page.min_whole_configs,
+            "{}: expected at least {} whole configs, checked {}",
+            page.label,
+            page.min_whole_configs,
+            checked.whole_configs
+        );
+    }
 }
