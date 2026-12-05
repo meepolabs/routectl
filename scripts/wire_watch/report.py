@@ -30,8 +30,9 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   driver exit, findings and markers
   run.json        the exact bytes read from <report-dir>/run.json, read
                   once: the ledger, the copy and the header digest all
-                  come from those bytes. A run.json that cannot be read
-                  publishes report.md alone
+                  come from those bytes. A run.json that cannot be
+                  read, or that the ledger refuses (malformed, schema 1,
+                  a null identity or image), publishes report.md alone
 
 cells/<cell-id>.runner.log is never opened: it is the runner's raw
 output and may hold the cell's key. Only the ledger and the files under
@@ -599,7 +600,7 @@ def is_partial(run: Run) -> bool:
 
 
 def published_files(run: Run, complete: bool, results: Sequence[CellResult], report_md: str) -> Dict[str, str]:
-    if run.run_json is None:
+    if run.led is None or run.run_json is None:
         return {REPORT_MD: report_md}
     digest = hashlib.sha256(run.run_json.encode("ascii")).hexdigest()
     header = cells_record.Header(complete=complete, partial=is_partial(run), run_json_sha256=digest)

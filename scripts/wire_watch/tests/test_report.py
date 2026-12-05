@@ -1271,6 +1271,38 @@ class PublishTests(RunCase):
         self.assertEqual(os.listdir(published), [report.REPORT_MD])
         self.assertIn("`run.json` unreadable: UnicodeDecodeError", self.read(os.path.join(published, "report.md")).decode())
 
+    def test_a_run_json_the_ledger_refuses_publishes_the_report_alone(self) -> None:
+        def truncated() -> None:
+            rc.build_run(self.run_dir, [plant("clean-control")])
+            path = os.path.join(self.run_dir, report.RUN_JSON)
+            data = self.read(path)
+            with open(path, "wb") as handle:
+                handle.write(data[:len(data) // 2])
+
+        def schema_1() -> None:
+            rc.build_run(self.run_dir, [plant("clean-control")])
+            shutil.copyfile(os.path.join(rc.TESTDATA, "run-schema1.json"), os.path.join(self.run_dir, "run.json"))
+
+        def null_identity() -> None:
+            rc.build_run(self.run_dir, [plant("clean-control")], identity=None)
+
+        cases = [
+            ("malformed ascii json", truncated, "`run.json` refused: run\\x2ejson document\\x3a not json"),
+            ("schema 1", schema_1, "`run.json` refused: schema 1"),
+            ("null identity", null_identity, "`run.json` refused: identity is null"),
+        ]
+        for name, make, problem in cases:
+            with self.subTest(name):
+                self.fresh()
+                make()
+                self.assertTrue(self.read(os.path.join(self.run_dir, report.RUN_JSON)).isascii())
+
+                code, published = self.run_main()
+
+                self.assertEqual(code, report.EXIT_INCOMPLETE)
+                self.assertEqual(os.listdir(published), [report.REPORT_MD])
+                self.assertIn(problem, self.read(os.path.join(published, report.REPORT_MD)).decode("ascii"))
+
     def test_main_exits_incomplete_for_an_incomplete_run(self) -> None:
         rc.build_run(self.run_dir, [plant("clean-control", health_status="http 500")])
 
