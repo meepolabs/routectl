@@ -38,6 +38,7 @@ const EXAMPLE_CONFIG: &str = include_str!("../../../examples/config.toml");
 const SETUP_API_KEY_MD: &str = include_str!("../../../docs/SETUP-API-KEY.md");
 const SETUP_SUBSCRIPTION_MD: &str = include_str!("../../../docs/SETUP-SUBSCRIPTION.md");
 const SETUP_POOL_MD: &str = include_str!("../../../docs/SETUP-POOL.md");
+const SETUP_BEDROCK_MD: &str = include_str!("../../../docs/SETUP-BEDROCK.md");
 
 /// One documentation page held to the config-block bar, with the least it
 /// must yield so a scanner or classifier regression cannot leave it
@@ -67,6 +68,12 @@ const DOC_PAGES: &[DocPage] = &[
         label: "docs/SETUP-POOL.md",
         source: SETUP_POOL_MD,
         min_blocks: 1,
+        min_whole_configs: 1,
+    },
+    DocPage {
+        label: "docs/SETUP-BEDROCK.md",
+        source: SETUP_BEDROCK_MD,
+        min_blocks: 2,
         min_whole_configs: 1,
     },
 ];
