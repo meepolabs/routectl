@@ -581,6 +581,11 @@ jobs:
       - name: release linkage check self-test
         run: bash scripts/check-release-linkage.test.sh
 
+      # Runs the install script under sh against file:// stages of fake
+      # binaries; no network.
+      - name: install script behavior test
+        run: bash scripts/install/install.test.sh
+
       # The fixture corpus is gitignored, so CI has no fixture to load and
       # a rig regression would otherwise only surface on a contributor's
       # next capture -- against a corpus that cannot be recaptured. The

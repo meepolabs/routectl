@@ -1,0 +1,235 @@
+#!/bin/sh
+# Install the latest routectl release binary for this machine:
+#
+#   curl -fsSL https://github.com/meepolabs/routectl/releases/latest/download/install.sh | sh
+#
+# Environment:
+#   ROUTECTL_INSTALL_DIR       directory to install into (default: $HOME/.local/bin)
+#   ROUTECTL_INSTALL_BASE_URL  where to download the release from; https:// or
+#                              file:// only (default: the latest GitHub release)
+#
+# The downloaded binary runs only after its SHA-256 digest matches the one
+# SHA256SUMS lists for it, and, when cosign is installed, after cosign has
+# verified the signature on SHA256SUMS. Every function is defined before the
+# single call on the last line, so a download cut short runs nothing.
+
+DEFAULT_BASE_URL='https://github.com/meepolabs/routectl/releases/latest/download'
+BIN_NAME='routectl'
+# The identity release.yml signs SHA256SUMS with. install.test.sh checks these
+# against the `cosign verify-blob` example in that workflow's header.
+COSIGN_IDENTITY_REGEXP='^https://github\.com/meepolabs/routectl/\.github/workflows/release\.yml@refs/tags/v[0-9]'
+COSIGN_WORKFLOW_REPOSITORY='meepolabs/routectl'
+COSIGN_OIDC_ISSUER='https://token.actions.githubusercontent.com'
+# The version pattern release.yml accepts for a release.
+SEMVER_ERE='[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?'
+
+work_dir=''
+
+say() {
+    printf '%s\n' "$*"
+}
+
+die() {
+    printf 'error: %s\n' "$*" >&2
+    exit 1
+}
+
+cleanup() {
+    if [ -n "$work_dir" ]; then
+        rm -rf "$work_dir"
+    fi
+}
+
+resolve_base_url() {
+    base="${ROUTECTL_INSTALL_BASE_URL:-}"
+    if [ -z "$base" ]; then
+        base="$DEFAULT_BASE_URL"
+        proto='=https'
+        return
+    fi
+    case "$base" in
+        *[[:space:][:cntrl:]]*)
+            die "ROUTECTL_INSTALL_BASE_URL contains a space or a control character."
+            ;;
+    esac
+    say "Using ROUTECTL_INSTALL_BASE_URL: $base"
+    # curl may only use the base URL's own scheme, for redirects too.
+    case "$base" in
+        https://?*) proto='=https' ;;
+        file://?*) proto='=file' ;;
+        *) die "ROUTECTL_INSTALL_BASE_URL must start with https:// or file://." ;;
+    esac
+    base="${base%/}"
+}
+
+detect_platform() {
+    os="$(uname -s 2>/dev/null)" || os='unknown'
+    arch="$(uname -m 2>/dev/null)" || arch='unknown'
+    case "$os/$arch" in
+        Linux/x86_64 | Linux/amd64) platform='linux-x86_64' ;;
+        Linux/aarch64 | Linux/arm64) platform='linux-aarch64' ;;
+        Darwin/arm64 | Darwin/aarch64) platform='macos-aarch64' ;;
+        *)
+            die "no routectl release binary for $os $arch. This script installs on Linux x86_64, Linux aarch64 and macOS on Apple silicon."
+            ;;
+    esac
+}
+
+require_tools() {
+    command -v curl >/dev/null 2>&1 || die "curl is not installed. Install curl and run this script again."
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha_tool='sha256sum'
+    elif command -v shasum >/dev/null 2>&1; then
+        sha_tool='shasum'
+    else
+        die "neither sha256sum nor shasum is installed, so the download cannot be checked. Nothing was installed."
+    fi
+}
+
+resolve_install_dir() {
+    if [ -n "${ROUTECTL_INSTALL_DIR:-}" ]; then
+        install_dir="$ROUTECTL_INSTALL_DIR"
+    elif [ -n "${HOME:-}" ]; then
+        install_dir="$HOME/.local/bin"
+    else
+        die "HOME is not set. Set ROUTECTL_INSTALL_DIR to the directory to install into."
+    fi
+    case "$install_dir" in
+        /) ;;
+        /*) install_dir="${install_dir%/}" ;;
+        *) die "ROUTECTL_INSTALL_DIR must be an absolute path, not $install_dir." ;;
+    esac
+}
+
+make_work_dir() {
+    mkdir -p "$install_dir" || die "could not create $install_dir."
+    work_dir="$(mktemp -d "$install_dir/.routectl-install.XXXXXX")" ||
+        die "could not create a temporary directory in $install_dir."
+}
+
+fetch() {
+    curl --proto "$proto" --proto-redir "$proto" --tlsv1.2 \
+        --fail --silent --show-error --location \
+        --output "$2" "$1" ||
+        die "could not download $1. Nothing was installed."
+}
+
+# Picks this platform's line out of SHA256SUMS. Exactly one line may name the
+# asset, and that line must be "<64 lowercase hex>  <asset>" after a trailing
+# CR is removed; anything else refuses. Lines for other assets are ignored.
+select_asset() {
+    cr="$(printf '\r')"
+    sed "s/${cr}\$//" "$work_dir/SHA256SUMS" >"$work_dir/SHA256SUMS.lines" ||
+        die "could not read SHA256SUMS."
+    name_ere="${BIN_NAME}-${SEMVER_ERE}-${platform}"
+    named="$(LC_ALL=C grep -c -E -e "[ *]${name_ere}\$" "$work_dir/SHA256SUMS.lines")"
+    case "$named" in
+        0) die "SHA256SUMS has no line for $platform. Nothing was installed." ;;
+        1) ;;
+        *[!0-9]* | '') die "could not read SHA256SUMS." ;;
+        *) die "SHA256SUMS has $named lines for $platform; expected exactly one. Nothing was installed." ;;
+    esac
+    line="$(LC_ALL=C grep -E -e "^[0-9a-f]{64}  ${name_ere}\$" "$work_dir/SHA256SUMS.lines")" ||
+        die "SHA256SUMS has a malformed line for $platform. Nothing was installed."
+    digest="${line%%  *}"
+    asset="${line#*  }"
+    version="${asset#"$BIN_NAME"-}"
+    version="${version%-"$platform"}"
+}
+
+sha256_of() {
+    case "$sha_tool" in
+        sha256sum) sum="$(sha256sum <"$1")" || return 1 ;;
+        shasum) sum="$(shasum -a 256 <"$1")" || return 1 ;;
+        *) return 1 ;;
+    esac
+    printf '%s\n' "${sum%% *}"
+}
+
+verify_checksum() {
+    actual="$(sha256_of "$work_dir/$BIN_NAME")" ||
+        die "could not compute the checksum of $asset. Nothing was installed."
+    if [ "$actual" != "$digest" ]; then
+        die "checksum mismatch for $asset: SHA256SUMS lists $digest, the download has $actual. Nothing was installed."
+    fi
+    say 'checksum: verified'
+}
+
+verify_signature() {
+    if ! command -v cosign >/dev/null 2>&1; then
+        say 'signature: not checked (cosign not installed)'
+        return
+    fi
+    fetch "$base/SHA256SUMS.cosign.bundle" "$work_dir/SHA256SUMS.cosign.bundle"
+    if ! cosign verify-blob \
+        --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP" \
+        --certificate-github-workflow-repository "$COSIGN_WORKFLOW_REPOSITORY" \
+        --certificate-oidc-issuer "$COSIGN_OIDC_ISSUER" \
+        --bundle "$work_dir/SHA256SUMS.cosign.bundle" \
+        "$work_dir/SHA256SUMS" >"$work_dir/cosign.log" 2>&1; then
+        sed -n '1,10p' "$work_dir/cosign.log" >&2
+        die "cosign could not verify the signature on SHA256SUMS. Nothing was installed."
+    fi
+    say 'signature: verified with cosign'
+}
+
+check_binary_starts() {
+    chmod 755 "$work_dir/$BIN_NAME" || die "could not make the download executable."
+    if "$work_dir/$BIN_NAME" --version >"$work_dir/version.log" 2>&1; then
+        return
+    fi
+    sed -n '1,5p' "$work_dir/version.log" >&2
+    case "$platform" in
+        linux-*)
+            die "the downloaded routectl did not start. Release binaries for Linux need glibc 2.35 or later; musl systems such as Alpine are not supported. Nothing was installed."
+            ;;
+        *) die "the downloaded routectl did not start. Nothing was installed." ;;
+    esac
+}
+
+install_binary() {
+    target="$install_dir/$BIN_NAME"
+    if [ -d "$target" ]; then
+        die "$target is a directory. Nothing was installed."
+    fi
+    replaced='no'
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        replaced='yes'
+    fi
+    mv -f "$work_dir/$BIN_NAME" "$target" || die "could not move routectl into $install_dir."
+    say "Installed routectl $version to $target"
+    if [ "$replaced" = 'yes' ]; then
+        say "A routectl that is already running keeps its old version until you restart it."
+    fi
+}
+
+print_path_hint() {
+    case ":${PATH:-}:" in
+        *":$install_dir:"*) return ;;
+    esac
+    say "$install_dir is not on your PATH. To run routectl by name, add this line to your shell startup file:"
+    say "  export PATH=\"$install_dir:\$PATH\""
+}
+
+main() {
+    set -u
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+    resolve_base_url
+    detect_platform
+    require_tools
+    resolve_install_dir
+    say "Installing routectl for $platform"
+    make_work_dir
+    fetch "$base/SHA256SUMS" "$work_dir/SHA256SUMS"
+    select_asset
+    say "version: $version"
+    fetch "$base/$asset" "$work_dir/$BIN_NAME"
+    verify_checksum
+    verify_signature
+    check_binary_starts
+    install_binary
+    print_path_hint
+}
+
+main "$@"

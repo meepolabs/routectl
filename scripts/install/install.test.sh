@@ -1,0 +1,469 @@
+#!/usr/bin/env bash
+# Behavior test for install.sh. Exits 0 when every row passes, non-zero
+# otherwise.
+#
+# No network, no docker. Every row runs the real script under `sh` with a
+# clean environment and a PATH this test builds: stub `uname` and `cosign`,
+# logging wrappers around the host's curl and checksum tools, and nothing
+# else. The release is a file:// stage of fake binaries (shell scripts that
+# record each run in a marker file), so a row can tell whether the script
+# executed a download.
+#
+# Run it from anywhere:
+#   bash scripts/install/install.test.sh
+
+# Row conditions are single-quoted strings that `check` evaluates after the
+# case has run, so their variables expand then, not where they are written.
+# shellcheck disable=SC2016
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$HERE/../.." && pwd)"
+SCRIPT="$HERE/install.sh"
+RELEASE_YML="$REPO_ROOT/.github/workflows/release.yml"
+VERSION='0.9.0'
+EXPECTED_ROWS=58
+
+for tool in sh curl sha256sum shasum mktemp mkdir rm sed grep chmod mv cmp stat; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "FAIL: $tool not found on PATH; the test needs it" >&2
+        exit 1
+    fi
+done
+SH_BIN="$(command -v sh)"
+
+rows=0
+fails=0
+pass() {
+    rows=$((rows + 1))
+    echo "PASS: $*"
+}
+fail() {
+    rows=$((rows + 1))
+    fails=$((fails + 1))
+    echo "FAIL: $*"
+    if [[ -n "${C:-}" && -f "$C/out" ]]; then
+        sed 's/^/    | /' "$C/out"
+    fi
+}
+check() {
+    local name="$1"
+    shift
+    if "$@"; then pass "$name"; else fail "$name"; fi
+}
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+case_no=0
+C=''
+
+# --- fixtures ---------------------------------------------------------------
+
+# A fake routectl: appends to the case's marker file on every run and exits
+# with $2 on --version.
+write_fake_binary() {
+    local path="$1" version_rc="$2"
+    cat >"$path" <<EOF
+#!/bin/sh
+printf 'ran %s\n' "\$*" >>'$C/marker'
+if [ "\${1:-}" = --version ]; then
+    echo "routectl $VERSION"
+    exit $version_rc
+fi
+EOF
+    chmod 644 "$path"
+}
+
+digest_of() {
+    local sum
+    sum="$(sha256sum <"$1")"
+    printf '%s' "${sum%% *}"
+}
+
+# A release stage in the producer's layout: four assets, SHA256SUMS lines
+# "<hex>  <name>" with the windows line ending in CRLF, and a bundle.
+make_stage() {
+    local version_rc="${1:-0}" name p
+    mkdir -p "$C/stage"
+    : >"$C/stage/SHA256SUMS"
+    for p in linux-aarch64 linux-x86_64 macos-aarch64; do
+        name="routectl-$VERSION-$p"
+        write_fake_binary "$C/stage/$name" "$version_rc"
+        printf '%s  %s\n' "$(digest_of "$C/stage/$name")" "$name" >>"$C/stage/SHA256SUMS"
+    done
+    name="routectl-$VERSION-windows-x86_64.exe"
+    printf 'MZ not a unix binary\n' >"$C/stage/$name"
+    printf '%s  %s\r\n' "$(digest_of "$C/stage/$name")" "$name" >>"$C/stage/SHA256SUMS"
+    printf 'bundle\n' >"$C/stage/SHA256SUMS.cosign.bundle"
+}
+
+asset_line() {
+    grep -F "  routectl-$VERSION-$1" "$C/stage/SHA256SUMS" | grep -v '\.exe'
+}
+
+stub_uname() {
+    cat >"$C/bin/uname" <<EOF
+#!/bin/sh
+case "\${1:-}" in
+    -s) echo '$1' ;;
+    -m) echo '$2' ;;
+    *) echo '$1' ;;
+esac
+EOF
+    chmod 755 "$C/bin/uname"
+}
+
+# Wraps a host tool so each call is logged to $C/<name>.log.
+wrap_tool() {
+    local name="$1" real
+    real="$(command -v "$name")"
+    cat >"$C/bin/$name" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>'$C/$name.log'
+exec '$real' "\$@"
+EOF
+    chmod 755 "$C/bin/$name"
+}
+
+# A cosign that records its argv one per line and exits with $1.
+stub_cosign() {
+    cat >"$C/bin/cosign" <<EOF
+#!/bin/sh
+for a in "\$@"; do printf '%s\n' "\$a" >>'$C/cosign.argv'; done
+exit $1
+EOF
+    chmod 755 "$C/bin/cosign"
+}
+
+# A fresh case: its own HOME, TMPDIR, install dir, stage and PATH. The PATH
+# holds only links to the tools the script needs, Linux x86_64 by default,
+# and no cosign.
+new_case() {
+    local tool
+    case_no=$((case_no + 1))
+    C="$TMP/case$case_no"
+    mkdir -p "$C/bin" "$C/home" "$C/tmp" "$C/install"
+    for tool in mktemp mkdir rm sed grep chmod mv; do
+        ln -s "$(command -v "$tool")" "$C/bin/$tool"
+    done
+    wrap_tool curl
+    wrap_tool sha256sum
+    wrap_tool shasum
+    stub_uname Linux x86_64
+}
+
+# Runs the script with the case's environment plus any NAME=value args.
+run_install() {
+    env -i HOME="$C/home" TMPDIR="$C/tmp" PATH="$C/bin" \
+        ROUTECTL_INSTALL_BASE_URL="file://$C/stage" \
+        ROUTECTL_INSTALL_DIR="$C/install" \
+        "$@" "$SH_BIN" "$SCRIPT" >"$C/out" 2>&1
+    RC=$?
+}
+
+out_has() { grep -qF -- "$1" "$C/out"; }
+refused() { [[ "$RC" -ne 0 ]]; }
+installed_ok() { [[ "$RC" -eq 0 ]] && cmp -s "$C/install/routectl" "$C/stage/routectl-$VERSION-$1"; }
+install_dir_empty() { [[ -z "$(ls -A "$C/install")" ]]; }
+never_ran() { [[ ! -e "$C/marker" ]]; }
+no_download() { [[ ! -s "$C/curl.log" ]]; }
+nothing_installed() { install_dir_empty && never_ran; }
+
+# --- tampered binary and its positive control --------------------------------
+
+new_case
+make_stage
+printf 'tampered\n' >>"$C/stage/routectl-$VERSION-linux-x86_64"
+run_install
+check "tampered binary: refused with a checksum message" \
+    eval 'refused && out_has "checksum mismatch for routectl-$VERSION-linux-x86_64"'
+check "tampered binary: install dir is empty" install_dir_empty
+check "tampered binary: the download was never executed" never_ran
+check "tampered binary: no success line printed" eval '! out_has "checksum: verified"'
+
+new_case
+make_stage
+run_install
+check "correct checksum: installs bytes identical to the staged asset" installed_ok linux-x86_64
+check "correct checksum: prints checksum: verified" out_has 'checksum: verified'
+check "correct checksum: installed file is executable" test -x "$C/install/routectl"
+check "correct checksum: uses sha256sum when present" test -s "$C/sha256sum.log"
+check "correct checksum: install dir holds only routectl" eval '[[ "$(ls -A "$C/install")" == routectl ]]'
+
+# --- SHA256SUMS parsing -----------------------------------------------------
+
+# Rewrites SHA256SUMS through sed expression $2, runs, and expects a refusal
+# whose output contains $3, with nothing installed and nothing executed.
+sums_refusal_row() {
+    local name="$1" expr="$2" message="$3"
+    new_case
+    make_stage
+    sed -i -e "$expr" "$C/stage/SHA256SUMS"
+    run_install
+    if refused && out_has "$message" && nothing_installed; then
+        pass "SHA256SUMS refused: $name"
+    else
+        fail "SHA256SUMS refused: $name"
+    fi
+}
+
+sums_refusal_row "no line for the platform" \
+    "/-linux-x86_64\$/d" "has no line for linux-x86_64"
+sums_refusal_row "two lines for the platform" \
+    "/-linux-x86_64\$/{p;s/$VERSION/9.9.9/}" "has 2 lines for linux-x86_64"
+sums_refusal_row "digest of 63 hex" \
+    "/-linux-x86_64\$/s/^./ /;/-linux-x86_64\$/s/^ //" "malformed line for linux-x86_64"
+sums_refusal_row "uppercase digest" \
+    "/-linux-x86_64\$/s/^\\([0-9]*\\)[a-f]/\\1A/" "malformed line for linux-x86_64"
+sums_refusal_row "binary-mode '*' marker" \
+    "/-linux-x86_64\$/s/  / */" "malformed line for linux-x86_64"
+sums_refusal_row "single space separator" \
+    "/-linux-x86_64\$/s/  / /" "malformed line for linux-x86_64"
+sums_refusal_row "name that only prefixes the platform" \
+    "s/-linux-x86_64\$/-linux-x86_64.exe/" "has no line for linux-x86_64"
+sums_refusal_row "name in a subdirectory" \
+    "s#  routectl-$VERSION-linux-x86_64\$#  dist/routectl-$VERSION-linux-x86_64#" "has no line for linux-x86_64"
+
+# Fixture controls: each rewrite above must actually produce its defect.
+new_case
+make_stage
+is_lower_hex_with_letter() { [[ "$1" =~ ^[0-9a-f]{64}$ && "$1" =~ [a-f] ]]; }
+line="$(asset_line linux-x86_64)"
+check "fixture control: the staged digest is 64 lowercase hex with a letter" \
+    is_lower_hex_with_letter "${line%%  *}"
+check "fixture control: the windows line ends in CRLF" \
+    eval 'grep -q $'"'"'\.exe\r$'"'"' "$C/stage/SHA256SUMS"'
+
+new_case
+make_stage
+sed -i -e 's/$/\r/' -e 's/\r\r$/\r/' "$C/stage/SHA256SUMS"
+run_install
+check "SHA256SUMS accepted: CRLF line for the platform" eval 'grep -q $'"'"'x86_64\r$'"'"' "$C/stage/SHA256SUMS" && installed_ok linux-x86_64'
+
+# --- platforms --------------------------------------------------------------
+
+unsupported_row() {
+    new_case
+    make_stage
+    stub_uname "$1" "$2"
+    run_install
+    if refused && out_has "no routectl release binary for $1 $2" && no_download && nothing_installed; then
+        pass "unsupported platform refused before any download: $1 $2"
+    else
+        fail "unsupported platform refused before any download: $1 $2"
+    fi
+}
+unsupported_row Darwin x86_64
+unsupported_row MINGW64_NT-10.0-19045 x86_64
+unsupported_row FreeBSD amd64
+unsupported_row Linux riscv64
+
+supported_row() {
+    local s="$1" m="$2" platform="$3"
+    new_case
+    make_stage
+    stub_uname "$s" "$m"
+    run_install
+    if installed_ok "$platform" && out_has "Installing routectl for $platform" &&
+        out_has "version: $VERSION" && out_has 'checksum: verified' && grep -q '^signature: ' "$C/out"; then
+        pass "supported platform installs: $s $m"
+    else
+        fail "supported platform installs: $s $m"
+    fi
+}
+supported_row Linux x86_64 linux-x86_64
+supported_row Linux aarch64 linux-aarch64
+supported_row Darwin arm64 macos-aarch64
+
+# --- cosign -----------------------------------------------------------------
+
+new_case
+make_stage
+stub_cosign 1
+run_install
+check "cosign failure: refused, nothing installed, never executed" \
+    eval 'refused && out_has "cosign could not verify" && nothing_installed'
+
+new_case
+make_stage
+stub_cosign 0
+run_install
+check "cosign success: prints signature: verified with cosign" \
+    eval 'installed_ok linux-x86_64 && out_has "signature: verified with cosign"'
+
+expected_argv="$TMP/cosign.expected"
+{
+    echo verify-blob
+    echo --certificate-identity-regexp
+    sed -n "s/.*--certificate-identity-regexp '\\([^']*\\)'.*/\\1/p" "$RELEASE_YML" | sed -n 1p
+    echo --certificate-github-workflow-repository
+    sed -n 's/.*--certificate-github-workflow-repository \([^ ]*\).*/\1/p' "$RELEASE_YML" | sed -n 1p
+    echo --certificate-oidc-issuer
+    sed -n 's/.*--certificate-oidc-issuer \([^ ]*\).*/\1/p' "$RELEASE_YML" | sed -n 1p
+    echo --bundle
+} >"$expected_argv"
+check "cosign identity: release.yml header carries the three values read" \
+    eval '[[ "$(grep -c "^[^-]" "$expected_argv")" -eq 4 ]]'
+check "cosign identity: argv equals release.yml's verify-blob identity" \
+    eval '[[ "$(sed -n 1,8p "$C/cosign.argv")" == "$(cat "$expected_argv")" ]] &&
+        [[ "$(sed -n 9,10p "$C/cosign.argv")" == *"/SHA256SUMS.cosign.bundle"$'"'"'\n'"'"'*"/SHA256SUMS" ]]'
+check "cosign identity: each value appears verbatim in release.yml (grep -F)" \
+    eval 'grep -qF -- "--certificate-identity-regexp '"'"'$(sed -n 3p "$C/cosign.argv")'"'"'" "$RELEASE_YML" &&
+        grep -qF -- "--certificate-github-workflow-repository $(sed -n 5p "$C/cosign.argv")" "$RELEASE_YML" &&
+        grep -qF -- "--certificate-oidc-issuer $(sed -n 7p "$C/cosign.argv")" "$RELEASE_YML"'
+
+new_case
+make_stage
+run_install
+check "no cosign on PATH: the test PATH has no cosign" eval '[[ ! -e "$C/bin/cosign" ]]'
+check "no cosign on PATH: prints signature: not checked (cosign not installed)" \
+    eval 'installed_ok linux-x86_64 && out_has "signature: not checked (cosign not installed)"'
+
+# --- checksum tools ---------------------------------------------------------
+
+new_case
+make_stage
+rm "$C/bin/sha256sum"
+run_install
+check "sha256sum absent: uses shasum -a 256" \
+    eval 'installed_ok linux-x86_64 && grep -qx -- "-a 256" "$C/shasum.log" && [[ ! -e "$C/sha256sum.log" ]]'
+
+new_case
+make_stage
+rm "$C/bin/sha256sum" "$C/bin/shasum"
+run_install
+check "sha256sum and shasum absent: refused before any download" \
+    eval 'refused && out_has "neither sha256sum nor shasum" && no_download && nothing_installed'
+
+# --- the pre-install run ----------------------------------------------------
+
+new_case
+make_stage 1
+run_install
+check "failing --version on Linux: not installed, names glibc 2.35 and musl" \
+    eval 'refused && out_has "glibc 2.35" && out_has "musl" && install_dir_empty'
+check "failing --version: ran only after the checksum passed" \
+    eval 'out_has "checksum: verified" && [[ -s "$C/marker" ]]'
+
+new_case
+make_stage 1
+stub_uname Darwin arm64
+run_install
+check "failing --version on macOS: not installed, no glibc text" \
+    eval 'refused && ! out_has "glibc" && install_dir_empty'
+
+# --- existing installs ------------------------------------------------------
+
+new_case
+make_stage
+printf 'previous install\n' >"$C/install/routectl"
+cp "$C/install/routectl" "$C/previous"
+printf 'tampered\n' >>"$C/stage/routectl-$VERSION-linux-x86_64"
+run_install
+check "failure keeps an existing install byte-identical, no temp file left" \
+    eval 'refused && cmp -s "$C/install/routectl" "$C/previous" && [[ "$(ls -A "$C/install")" == routectl ]]'
+
+new_case
+make_stage
+run_install
+first_inode="$(stat -c %i "$C/install/routectl")"
+check "first install: no not-restarted note" eval '[[ "$RC" -eq 0 ]] && ! out_has "keeps its old version"'
+printf 'tampered\n' >>"$C/stage/routectl-$VERSION-linux-x86_64"
+line="$(asset_line linux-x86_64)"
+sed -i "s/^${line%%  *}/$(digest_of "$C/stage/routectl-$VERSION-linux-x86_64")/" "$C/stage/SHA256SUMS"
+run_install
+replaced_by_rename() {
+    installed_ok linux-x86_64 && [[ "$(stat -c %i "$C/install/routectl")" != "$1" ]] &&
+        out_has "A routectl that is already running keeps its old version until you restart it."
+}
+check "rerun: replaces by rename and prints the not-restarted note" replaced_by_rename "$first_inode"
+
+# --- base URL ---------------------------------------------------------------
+
+scheme_row() {
+    new_case
+    make_stage
+    run_install ROUTECTL_INSTALL_BASE_URL="$1"
+    if refused && [[ "$(sed -n 1p "$C/out")" == "Using ROUTECTL_INSTALL_BASE_URL: $1" ]] &&
+        out_has "must start with https:// or file://" && no_download && nothing_installed; then
+        pass "base URL refused: $1"
+    else
+        fail "base URL refused: $1"
+    fi
+}
+scheme_row "http://github.com/meepolabs/routectl/releases/latest/download"
+scheme_row "ftp://example.com/routectl"
+scheme_row "HTTPS://example.com/routectl"
+scheme_row "github.com/meepolabs/routectl/releases/latest/download"
+scheme_row "https://"
+
+new_case
+make_stage
+run_install ROUTECTL_INSTALL_BASE_URL="file://$C/stage/"
+check "set base URL: printed on line 1 of a successful run" \
+    eval 'installed_ok linux-x86_64 && [[ "$(sed -n 1p "$C/out")" == "Using ROUTECTL_INSTALL_BASE_URL: file://$C/stage/" ]]'
+check "file:// base: curl limited to file for requests and redirects" \
+    eval 'grep -q -- "--proto =file --proto-redir =file" "$C/curl.log" && ! grep -v -- "--proto =file --proto-redir =file" "$C/curl.log" | grep -q .'
+
+# The default base is never fetched here: curl is a stub that only logs.
+new_case
+make_stage
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>'"'$C/curl.log'"'\nexit 22\n' >"$C/bin/curl"
+env -i HOME="$C/home" TMPDIR="$C/tmp" PATH="$C/bin" ROUTECTL_INSTALL_DIR="$C/install" \
+    "$SH_BIN" "$SCRIPT" >"$C/out" 2>&1
+RC=$?
+check "default base: https only for requests and redirects, release download address" \
+    eval 'refused && grep -qF -- "--proto =https --proto-redir =https" "$C/curl.log" &&
+        grep -qF "https://github.com/meepolabs/routectl/releases/latest/download/SHA256SUMS" "$C/curl.log" &&
+        ! out_has "ROUTECTL_INSTALL_BASE_URL" && nothing_installed'
+
+# --- footprint, PATH hint, pipe -----------------------------------------------
+
+new_case
+make_stage
+env -i HOME="$C/home" TMPDIR="$C/tmp" PATH="$C/bin" \
+    ROUTECTL_INSTALL_BASE_URL="file://$C/stage" "$SH_BIN" "$SCRIPT" >"$C/out" 2>&1
+RC=$?
+check "default dir: installs into HOME/.local/bin" \
+    eval '[[ "$RC" -eq 0 ]] && cmp -s "$C/home/.local/bin/routectl" "$C/stage/routectl-$VERSION-linux-x86_64"'
+check "default dir: nothing else created under HOME, no startup file" \
+    eval '[[ "$(cd "$C/home" && find . -mindepth 1 | LC_ALL=C sort | tr "\n" " ")" == "./.local ./.local/bin ./.local/bin/routectl " ]]'
+check "default dir: TMPDIR left empty" eval '[[ -z "$(ls -A "$C/tmp")" ]]'
+check "PATH hint: printed when the dir is not on PATH" out_has 'is not on your PATH'
+
+new_case
+make_stage
+run_install PATH="$C/bin:$C/install"
+check "PATH hint: absent when the dir is on PATH" eval 'installed_ok linux-x86_64 && ! out_has "PATH"'
+
+new_case
+make_stage
+env -i HOME="$C/home" TMPDIR="$C/tmp" PATH="$C/bin" ROUTECTL_INSTALL_DIR="$C/install" \
+    ROUTECTL_INSTALL_BASE_URL="file://$C/stage" "$SH_BIN" <"$SCRIPT" >"$C/out" 2>&1
+RC=$?
+check "piped into sh: installs" installed_ok linux-x86_64
+
+new_case
+make_stage
+sed '$d' "$SCRIPT" >"$C/truncated.sh"
+env -i HOME="$C/home" TMPDIR="$C/tmp" PATH="$C/bin" ROUTECTL_INSTALL_DIR="$C/install" \
+    ROUTECTL_INSTALL_BASE_URL="file://$C/stage" "$SH_BIN" <"$C/truncated.sh" >"$C/out" 2>&1
+RC=$?
+check "truncated script: last line is the only call and nothing runs without it" \
+    eval '[[ "$(sed -n "\$p" "$SCRIPT")" == "main \"\$@\"" && "$RC" -eq 0 && ! -s "$C/out" ]] && no_download && install_dir_empty'
+
+C=''
+check "script is ASCII only" eval '! LC_ALL=C grep -q "[^[:print:][:space:]]" "$SCRIPT"'
+
+# --- summary ----------------------------------------------------------------
+
+if [[ "$rows" -ne "$EXPECTED_ROWS" ]]; then
+    echo "FAIL: ran $rows rows, expected $EXPECTED_ROWS"
+    fails=$((fails + 1))
+fi
+if [[ "$fails" -ne 0 ]]; then
+    echo "install.test.sh: $fails of $rows rows failed" >&2
+    exit 1
+fi
+echo "install.test.sh: all $rows rows passed"
