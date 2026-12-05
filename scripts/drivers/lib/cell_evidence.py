@@ -360,8 +360,9 @@ def _flagged_rows(bodies: list[ErrorBody], scratch_parent: str) -> set[int] | No
 def scrub_excerpts(found: list[tuple[dict, ErrorBody]], scratch_parent: str) -> list[dict]:
     """The rows with every excerpt whose body is credential-shaped, carries a
     credential value this run holds, or could not be checked, replaced by
-    EXCERPT_OMITTED. Held values are looked for in the original body, so a
-    request-id rewrite can never hide one or leave a fragment of it."""
+    EXCERPT_OMITTED. Held values are looked for in the original body in
+    their raw form only: an echo the upstream percent- or JSON-escaped is
+    not matched. Credential shapes are checked on both forms of the body."""
     if not found:
         return []
     try:
