@@ -442,14 +442,22 @@ banner, no retry signal -- silently mislabeled data.
   `five-seat-pool` case the stale seat and the never-read seat show `usage
   poll answered <age> ago, no new reading`, never `read accepted`, with no
   token.
-- Each pool seat shows one `placement` line per pool when every model ranks
-  it the same: `rank <n> of <m> in <pool>` and the reason in plain words
-  (`ranked on usage pace`), the raw token in the reason's tooltip; a model
-  that ranks it otherwise gets its own line, `... in <pool> for <model>`. A
-  seat alone in its pool and ranked first shows no placement line. Log one
-  pool seat out: within one poll its placement line goes, and its cause line
-  says why. An API-key or
-  cloud entry no pool ranks shows no placement line at all, never `rank 0`.
+- A pool seat ranked on usage pace (or on windows not yet started, or on an
+  account with no usage limits) shows no `placement` line: on a normal day
+  every seat ties there and the line would say nothing. In the
+  `paced-pool` case no seat has a placement line. A seat the pool holds
+  back or leaves unranked keeps one: `rank <n> of <m> in <pool>` (or `not
+  ranked in <pool>`) and the reason in plain words, the raw token in the
+  reason's tooltip. In the `five-seat-pool` case `seat-2` reads `little
+  room left in a usage window`, `seat-3` `its usage reading is stale` and
+  `seat-4` `no usage reading yet`; `seat-1` and `seat-5` have no line.
+  When every model of a pool holds the seat back the same way, one line
+  says it without naming them and a model that differs gets its own line,
+  `... in <pool> for <model>`; when some models rank it on pace, each model
+  that holds it back gets its own named line. Log one pool seat out:
+  within one poll its placement line goes, and its cause line says why. An
+  API-key or cloud entry no pool ranks shows no placement line at all,
+  never `rank 0`.
 - Send a few requests through one pool seat. On Accounts that seat's
   `traffic` line shows its request count and `$<n>*`, with
   `* at API prices` once under the pools. A configured seat
@@ -550,7 +558,7 @@ banner, no retry signal -- silently mislabeled data.
 
 ## UI review cases
 
-The UI review of Now and Accounts runs over five cases. Each one is a small
+The UI review of Now and Accounts runs over the cases below. Each one is a small
 config, a seeded ledger and the daemon state the case needs, built by the
 panels' own builders in `ui_case_fixtures.rs` (test-only); no real account
 or vendor is involved. `page_browser_cases_tests.rs` pins each case's
@@ -560,7 +568,8 @@ signature in headless Chrome:
 |---|---|
 | `empty` | An empty ledger and no subscription seat: Now reads `No requests yet` with the base URL and `No subscription login in this config.`; Accounts lists the API-key and cloud entries under `Not in a pool`. |
 | `one-seat` | One seat alone in pool `main`, with two windows and traffic today. |
-| `five-seat-pool` | Five seats in pool `seats`: two carry traffic (one window 95% used), three are idle (a stale reading, a seat never read, a window not started). |
+| `five-seat-pool` | Five seats in pool `seats`: two carry traffic (one window 95% used), three are idle (a stale reading, a seat never read, a window not started). The three held-back seats each show a placement line with their reason; the other two show none. |
+| `paced-pool` | Three seats in pool `seats`, every one ranked on usage pace (two tied first): no placement line on any seat. |
 | `logged-out` | Two seats in pool `seats`, `seat-b (b)` logged out for 40 min: its plain cause, its login fix and an `account_unusable` item on Now. |
 | `poll-failing` | One seat whose usage poll has failed for 15 min: a `usage_poll_failing` item on Now. |
 

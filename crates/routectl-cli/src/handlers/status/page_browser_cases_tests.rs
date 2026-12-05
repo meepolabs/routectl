@@ -206,6 +206,62 @@ fn page_browser_case_five_seat_pool_lists_idle_seats_with_their_state() {
     }
 }
 
+/// A pool the pace rule ranks on pace alone, two seats tied first and one
+/// second, draws no placement line on any seat: the standing tells the
+/// reader nothing. Each row still draws its windows (control: the rows are
+/// the pool's seats, drawn in full).
+///
+/// Mutation check: make acctHeldBack return true -> red (each seat gains a
+/// `ranked on usage pace` line).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_case_paced_pool_draws_no_placement_line() {
+    let accounts = on_accounts(UiCase::PacedPool);
+
+    assert_eq!(accounts["pools"], json!(["seats"]), "{accounts:#}");
+    assert_eq!(rows(&accounts).len(), 3, "{accounts:#}");
+    for row in rows(&accounts) {
+        assert_eq!(row["windows"], 1, "control: {accounts:#}");
+        assert_eq!(row["places"], 0, "{accounts:#}");
+    }
+}
+
+/// In the five-seat pool each seat the ranking holds back names why on its
+/// own row (little room, a stale reading, no reading yet), and the seats
+/// ranked on pace or on windows not yet started draw no placement line.
+///
+/// Mutation check: make acctHeldBack test the rank alone -> red (the three
+/// held-back seats lose their lines).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_case_five_seat_pool_names_only_the_held_back_seats() {
+    let accounts = on_accounts(UiCase::FiveSeatPool);
+
+    let entries = |name: &str| row(&accounts, name)["place_entries"].clone();
+    assert_eq!(
+        entries("seat-2 (s2)"),
+        json!(["rank 3 of 5 in seats - little room left in a usage window"]),
+        "{accounts:#}"
+    );
+    assert_eq!(
+        entries("seat-3 (s3)"),
+        json!(["rank 4 of 5 in seats - its usage reading is stale"]),
+        "{accounts:#}"
+    );
+    assert_eq!(
+        entries("seat-4 (s4)"),
+        json!(["rank 4 of 5 in seats - no usage reading yet"]),
+        "{accounts:#}"
+    );
+    for routine in ["seat-1 (s1)", "seat-5 (s5)"] {
+        assert_eq!(
+            row(&accounts, routine)["places"],
+            0,
+            "`{routine}`: {accounts:#}"
+        );
+    }
+}
+
 /// A logged-out seat: Accounts shows the plain cause and the login fix, and
 /// Now lists the daemon's `account_unusable` item for it with the same fix.
 #[test]

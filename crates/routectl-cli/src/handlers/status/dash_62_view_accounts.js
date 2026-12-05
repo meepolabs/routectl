@@ -82,6 +82,11 @@
     rate_limited: 'rate limited'
   };
 
+  // The standing reasons of a seat the pace rule ranks among its roomy
+  // peers. On a normal day every seat reads one of these, usually tied
+  // first, so such a standing carries nothing worth a line.
+  var ACCT_ROUTINE_REASONS = { pace: true, unstarted: true, no_cap: true };
+
   // ---- drivers -----------------------------------------------------------
 
   function accountsDriverSection(rec) {
@@ -512,12 +517,12 @@
     return byAccount;
   }
 
-  // The seat's standing, one pool at a time. Where the pool ranks the seat
-  // the same for several models, one line says it without naming them, and
-  // only the models that differ are listed by name. A lone seat ranked first
-  // ("rank 1 of 1") is told nothing, so that standing draws no line; a lone
-  // seat not ranked keeps its line, whose reason says why. Null when no line
-  // is left to show.
+  // The seat's standing, one pool at a time, told only where the pool holds
+  // it back or leaves it unranked: a routine standing draws no line. Where
+  // every model of a pool holds the seat back, a standing several share is
+  // said once without naming them and only the models that differ are
+  // listed by name; otherwise each model that holds it back is its own line.
+  // Null when no line is left to show.
   function acctPlacement(places) {
     var lines = [];
     acctPlacesByPool(places).forEach(function (poolPlaces) {
@@ -549,24 +554,29 @@
     return order.map(function (pool) { return byPool[pool]; });
   }
 
-  // One pool's lines: the standing two or more of its models share, said
-  // once, then each model that stands otherwise. With no standing shared,
-  // every model is named.
+  // One pool's lines. An unnamed line stands for every model not named
+  // beside it, so it is drawn only when no model of the pool is routine.
   function acctPoolPlaceLines(places) {
+    var held = places.filter(acctHeldBack);
+    if (held.length < places.length) {
+      return held.map(function (place) { return acctPlaceEntry(place, true); });
+    }
     var common = acctCommonStanding(places);
     var lines = [];
     var shared = places.filter(function (place) { return acctStanding(place) === common; });
-    if (shared.length && !acctAloneFirst(shared[0])) { lines.push(acctPlaceEntry(shared[0], false)); }
+    if (shared.length) { lines.push(acctPlaceEntry(shared[0], false)); }
     places.forEach(function (place) {
-      if (acctStanding(place) !== common && !acctAloneFirst(place)) {
-        lines.push(acctPlaceEntry(place, true));
-      }
+      if (acctStanding(place) !== common) { lines.push(acctPlaceEntry(place, true)); }
     });
     return lines;
   }
 
-  function acctAloneFirst(place) {
-    return place.ranking.seats.length === 1 && acctHasNumber(place.seat.rank);
+  // Unranked, or ranked for a reason other than a routine one. A token this
+  // build has no words for is not known to be routine, so it is told.
+  function acctHeldBack(place) {
+    var reason = String(place.seat.reason);
+    return !acctHasNumber(place.seat.rank) ||
+      !Object.prototype.hasOwnProperty.call(ACCT_ROUTINE_REASONS, reason);
   }
 
   // The standing most of the pool's models share, the first such in panel

@@ -933,12 +933,13 @@ fn no_page_code_reads_the_usage_quota() {
     }
 }
 
-/// A seat standing differently for each model of a pool reads "rank N of M
-/// in <pool> for <model>" per model, with its reason in plain words and the
-/// token in the title; an unavailable seat reads "not ranked" with its
-/// reason and no number; the same seat under two pool groups shows the same
-/// entries under each; a seat one model ranks names no model; a reason this
-/// build has no words for is shown as sent, in the same color.
+/// A seat a pool holds back reads "<rank> in <pool> for <model>" for each
+/// model that holds it back, with its reason in plain words and the token in
+/// the title; an unavailable seat reads "not ranked" with its reason and no
+/// number. A model of the same pool that ranks the seat on pace draws no
+/// line. The same seat under two pool groups shows the same entries under
+/// each; a reason this build has no words for is shown as sent, in the same
+/// color, and is told rather than taken for routine.
 ///
 /// Mutation check: print `seat.rank` unguarded in acctPlaceEntry -> red
 /// (the unavailable entry reads `rank null of 1`).
@@ -948,13 +949,12 @@ fn page_browser_accounts_seat_shows_its_rank_and_reason_per_pool_and_model() {
     let out = accounts_scenario("accounts-placement");
 
     let seat_entries = serde_json::json!([
-        "not ranked in claude-pool for claude-opus-4-7 - breaker open after repeated failures",
-        "rank 1 of 2 in claude-pool for claude-sonnet-4-5 - ranked on usage pace"
+        "not ranked in claude-pool for claude-opus-4-7 - breaker open after repeated failures"
     ]);
     assert_eq!(out["seat"]["entries"], seat_entries, "{out:#}");
     assert_eq!(
         out["seat"]["titles"],
-        serde_json::json!(["breaker_open", "pace"]),
+        serde_json::json!(["breaker_open"]),
         "{out:#}"
     );
     assert_eq!(out["seat_in_backup"]["entries"], seat_entries, "{out:#}");
@@ -964,14 +964,14 @@ fn page_browser_accounts_seat_shows_its_rank_and_reason_per_pool_and_model() {
         "{out:#}"
     );
     let colors = out["reason_colors"].as_array().expect("reason colors");
-    assert_eq!(colors.len(), 3, "{out:#}");
+    assert_eq!(colors.len(), 2, "{out:#}");
     assert!(colors.iter().all(|c| *c == colors[0]), "{out:#}");
 }
 
 /// The rank joins on the exact account key: a ranking whose seats are the
-/// labeled seat's key in another case, its provider entry name and a
-/// forwarding member adds no entry to any row, and a row no ranking names
-/// shows no placement and no rank text at all.
+/// labeled seat's key in another case (held back, so a join would draw it),
+/// its provider entry name and a forwarding member adds no entry to any row,
+/// and a row no ranking names shows no placement and no rank text at all.
 ///
 /// Mutation check: key the join on `seat.account.toLowerCase()` in
 /// acctPlacementIndex -> red (the seat gains a `claude-haiku-4-5` entry).
@@ -989,8 +989,8 @@ fn page_browser_accounts_rank_joins_on_the_exact_account_key() {
     );
     assert_eq!(
         seat_entries.len(),
-        2,
-        "positive control: the seat's own rankings are drawn: {out:#}"
+        1,
+        "positive control: the seat's own held-back ranking is drawn: {out:#}"
     );
     assert_eq!(out["api_key_places"], 0, "{out:#}");
     let api_key = text(&out["api_key_text"], "the API-key row");
@@ -1029,8 +1029,8 @@ fn page_browser_accounts_kept_window_is_labelled_and_keeps_its_meter() {
 /// A logged-out seat draws no placement line: its red tag and cause line
 /// already say why no pool ranks it. Served the same ranking once its login
 /// is usable, the seat keeps the line for the model that does not rank it
-/// (positive control; its lone first place for the other model says
-/// nothing, as before).
+/// (positive control; its first place on pace for the other model says
+/// nothing).
 ///
 /// Mutation check: drop the unusable test in acctRowPlacement -> red (the
 /// logged-out seat draws "not ranked ... for claude-opus-4-7").
@@ -1089,34 +1089,39 @@ fn page_browser_accounts_absent_ranking_draws_no_rank_and_a_malformed_one_errors
     }
 }
 
-/// A seat a pool ranks the same for several models reads that standing once,
-/// naming no model, and lists by name only the model that stands otherwise.
-/// A pool of one that ranks a seat first draws no line ("rank 1 of 1" tells
-/// nothing), so a row with only that ranking has no placement at all; a pool
-/// of one where the seat is not ranked keeps its line and reason.
+/// A seat a pool holds back for every model reads the standing two of them
+/// share once, naming no model, and lists by name only the model that stands
+/// otherwise. In a pool that ranks a seat on a routine reason (pace,
+/// unstarted, no limits) for some models, only the models that hold it back
+/// are drawn, each by name; a pool that ranks every model routinely draws
+/// nothing, so the API-key entry ranked only on pace has no placement at
+/// all, nor does a pool of one ranking the seat first. A seat not ranked
+/// keeps its line whatever the reason token.
 ///
-/// Mutation checks: in acctPoolPlaceLines, push every place with its model
-/// -> red (three lines for the seat); make acctAloneFirst return false -> red
-/// (`rank 1 of 1` drawn); drop its rank test -> red (Codex's not-ranked line
-/// is lost).
+/// Mutation checks: make acctHeldBack return true -> red (Codex reads
+/// `rank 1 of 3 in claude-pool - ranked on usage pace` and the API-key row
+/// gains a line); in acctPoolPlaceLines, push every held place with its
+/// model -> red (three lines for the seat); drop the rank test in
+/// acctHeldBack -> red (Codex loses the `solo-gap` line).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_accounts_a_shared_standing_reads_once_and_a_lone_first_reads_nothing() {
+fn page_browser_accounts_only_a_held_back_standing_draws_a_line() {
     let out = accounts_scenario("accounts-placement-collapsed");
 
     assert_eq!(
         out["seat"]["entries"],
         json!([
-            "rank 2 of 3 in claude-pool - ranked on usage pace",
-            "rank 1 of 3 in claude-pool for claude-haiku-4-5 - ranked on usage pace"
+            "rank 3 of 3 in claude-pool - little room left in a usage window",
+            "not ranked in claude-pool for claude-opus-4-7 - rate limited"
         ]),
         "{out:#}"
     );
     assert_eq!(
         out["codex"]["entries"],
         json!([
-            "rank 1 of 3 in claude-pool - ranked on usage pace",
-            "not ranked in solo-down - breaker open after repeated failures"
+            "rank 2 of 3 in claude-pool for claude-opus-4-7 - its usage reading is stale",
+            "not ranked in solo-down - breaker open after repeated failures",
+            "not ranked in solo-gap - its usage windows have not started"
         ]),
         "{out:#}"
     );

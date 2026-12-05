@@ -641,10 +641,11 @@
   // The fixture ranks the labeled seat in one pool for two models: first,
   // then unavailable. This adds the Codex login second to the first ranking
   // with a reason this build has no words for, and a third ranking whose
-  // seats are a key that differs from the labeled seat's only in case, the
-  // labeled seat's provider entry name and a member that forwards the
-  // client's credential: none of them a configured account. The labeled
-  // seat's 5 h window is kept and stale at once.
+  // seats are a key that differs from the labeled seat's only in case (held
+  // back, so a join on it would draw a line), the labeled seat's provider
+  // entry name and a member that forwards the client's credential: none of
+  // them a configured account. The labeled seat's 5 h window is kept and
+  // stale at once.
   d.scenario('accounts-placement', function () {
     rewriteAccounts(function (data) {
       usableLogin(data, 'anthropic#a');
@@ -656,9 +657,9 @@
         pool: 'claude-pool',
         model: 'claude-haiku-4-5',
         seats: [
-          { account: 'ANTHROPIC#a', rank: 1, tier: 'roomy', score: 0.5, reason: 'pace' },
-          { account: 'claude-seat', rank: 2, tier: 'roomy', score: 0.7, reason: 'pace' },
-          { account: null, rank: 3, tier: 'roomy', score: 0.9, reason: 'pace' }
+          { account: 'ANTHROPIC#a', rank: 3, tier: 'low_room', score: 0.05, reason: 'low_room' },
+          { account: 'claude-seat', rank: 1, tier: 'roomy', score: 0.9, reason: 'pace' },
+          { account: null, rank: 2, tier: 'roomy', score: 0.7, reason: 'pace' }
         ]
       });
       var keptWindow = row(data, 'anthropic#a').windows[0];
@@ -696,30 +697,38 @@
     });
   });
 
-  // A ranking in which the labeled seat stands second of three for two
-  // models and first for a third, and Codex first for all three; a pool of
-  // one ranking the labeled seat first and another the Anthropic API-key
-  // entry first; and a pool of one where Codex is not ranked.
+  // A ranking that holds the labeled seat back for every model, low on room
+  // for two and rate limited for the third, and ranks Codex on pace for two
+  // models and stale for the third; a pool every seat of which, the
+  // Anthropic API-key entry among them, stands on a routine reason for two
+  // models; a pool of one ranking the labeled seat first on pace; a pool of
+  // one where Codex is not ranked, and one where it is not ranked under a
+  // routine reason.
   d.scenario('accounts-placement-collapsed', function () {
     rewriteAccounts(function (data) {
-      function seats(seatRank) {
+      function place(account, rank, reason) {
+        return { account: account, rank: rank, tier: 'roomy', score: 1, reason: reason };
+      }
+      function claude(seatRank, seatReason, codexRank, codexReason) {
         return [
-          { account: 'anthropic#a', rank: seatRank, tier: 'roomy', score: 1, reason: 'pace' },
-          { account: 'codex', rank: 1, tier: 'roomy', score: 0.5, reason: 'pace' },
-          { account: 'unconfigured#z', rank: 3, tier: 'roomy', score: 2, reason: 'pace' }
+          place('anthropic#a', seatRank, seatReason),
+          place('codex', codexRank, codexReason),
+          place('unconfigured#z', 1, 'pace')
         ];
       }
-      function lone(account, rank, reason) {
-        return [{ account: account, rank: rank, tier: 'roomy', score: null, reason: reason }];
+      function routine() {
+        return [place('#anthropic', 1, 'pace'), place('anthropic#a', 1, 'no_cap'), place('codex', 2, 'unstarted')];
       }
       usableLogin(data, 'anthropic#a');
       data.placement.pools = [
-        { pool: 'claude-pool', model: 'claude-sonnet-4-5', seats: seats(2) },
-        { pool: 'claude-pool', model: 'claude-haiku-4-5', seats: seats(1) },
-        { pool: 'claude-pool', model: 'claude-opus-4-7', seats: seats(2) },
-        { pool: 'solo-seat', model: 'claude-opus-4-7', seats: lone('anthropic#a', 1, 'pace') },
-        { pool: 'solo-key', model: 'claude-opus-4-7', seats: lone('#anthropic', 1, 'pace') },
-        { pool: 'solo-down', model: 'gpt-5', seats: lone('codex', null, 'breaker_open') }
+        { pool: 'claude-pool', model: 'claude-sonnet-4-5', seats: claude(3, 'low_room', 1, 'pace') },
+        { pool: 'claude-pool', model: 'claude-haiku-4-5', seats: claude(3, 'low_room', 1, 'pace') },
+        { pool: 'claude-pool', model: 'claude-opus-4-7', seats: claude(null, 'rate_limited', 2, 'stale_reading') },
+        { pool: 'paced', model: 'claude-sonnet-4-5', seats: routine() },
+        { pool: 'paced', model: 'claude-opus-4-7', seats: routine() },
+        { pool: 'solo-seat', model: 'claude-opus-4-7', seats: [place('anthropic#a', 1, 'pace')] },
+        { pool: 'solo-down', model: 'gpt-5', seats: [place('codex', null, 'breaker_open')] },
+        { pool: 'solo-gap', model: 'gpt-5', seats: [place('codex', null, 'unstarted')] }
       ];
     });
     return settled().then(function () {

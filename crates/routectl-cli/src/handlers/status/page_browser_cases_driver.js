@@ -104,7 +104,9 @@
         windows: row.querySelectorAll('.acct-win').length,
         stale_windows: row.querySelectorAll('.acct-win--stale').length,
         resets: texts(row, '.acct-win-reset'),
-        traffic: textIn(row, '.acct-traffic')
+        traffic: textIn(row, '.acct-traffic'),
+        places: row.querySelectorAll('.acct-place').length,
+        place_entries: texts(row, '.acct-place-entry')
       };
     });
   }

@@ -22,8 +22,8 @@ use routectl_router::runtime_state::{
 use routectl_router::{
     AccountIdentities, AccountReading, AccountReadings, AccountWindow, Billing, Config,
     LastReading, LengthClass, PlacementBirths, PlacementMoves, PlacementStatus, PoolEligibility,
-    ReadingSource, ReadingWindow, RejectionTotals, ReportState, STALE_AFTER, Started, StateKey,
-    UsageVendor,
+    PoolPlacement, ReadingSource, ReadingWindow, RejectionTotals, ReportState, STALE_AFTER,
+    SeatPlacement, Started, StateKey, UsageVendor,
 };
 use serde_json::Value;
 
@@ -50,8 +50,12 @@ pub enum UiCase {
     Empty,
     /// One subscription seat, alone in its pool, with readings and traffic.
     OneSeat,
-    /// A five-seat pool, two seats carrying traffic and three idle.
+    /// A five-seat pool, two seats carrying traffic and three idle, each
+    /// ranked as its reading stands.
     FiveSeatPool,
+    /// A three-seat pool the pace rule ranks on pace alone, two seats tied
+    /// first.
+    PacedPool,
     /// A two-seat pool with one seat logged out.
     LoggedOut,
     /// One seat whose usage poll has failed for 15 minutes.
@@ -63,10 +67,11 @@ pub enum UiCase {
 }
 
 impl UiCase {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Empty,
         Self::OneSeat,
         Self::FiveSeatPool,
+        Self::PacedPool,
         Self::LoggedOut,
         Self::PollFailing,
         Self::PassthroughHop,
@@ -78,6 +83,7 @@ impl UiCase {
             Self::Empty => "empty",
             Self::OneSeat => "one-seat",
             Self::FiveSeatPool => "five-seat-pool",
+            Self::PacedPool => "paced-pool",
             Self::LoggedOut => "logged-out",
             Self::PollFailing => "poll-failing",
             Self::PassthroughHop => "passthrough-hop",
@@ -112,21 +118,52 @@ impl UiCase {
                     SeatSpec {
                         windows: vec![(FIVE_HOURS, 0.42, 1, false)],
                         requests_hours_ago: vec![1, 2, 3],
+                        standing: Some(ranked(1, "roomy", 1.16, "pace")),
                         ..SeatSpec::new("seat-1", "s1")
                     },
                     SeatSpec {
                         windows: vec![(FIVE_HOURS, 0.95, 1, false)],
                         requests_hours_ago: vec![1, 4],
+                        standing: Some(ranked(3, "low_room", 0.1, "low_room")),
                         ..SeatSpec::new("seat-2", "s2")
                     },
                     SeatSpec {
                         windows: vec![(FIVE_HOURS, 0.10, 20, true)],
+                        standing: Some(unread(4, "stale_reading")),
                         ..SeatSpec::new("seat-3", "s3")
                     },
-                    SeatSpec::new("seat-4", "s4"),
+                    SeatSpec {
+                        standing: Some(unread(4, "no_reading")),
+                        ..SeatSpec::new("seat-4", "s4")
+                    },
                     SeatSpec {
                         windows: vec![(FIVE_HOURS, 0.0, 1, false)],
+                        standing: Some(ranked(2, "roomy", 1.0, "unstarted")),
                         ..SeatSpec::new("seat-5", "s5")
+                    },
+                ],
+                keyed_entries: false,
+                hop: false,
+            },
+            Self::PacedPool => Layout {
+                pool: Some("seats"),
+                seats: vec![
+                    SeatSpec {
+                        windows: vec![(FIVE_HOURS, 0.20, 1, false)],
+                        requests_hours_ago: vec![1],
+                        standing: Some(ranked(1, "roomy", 1.6, "pace")),
+                        ..SeatSpec::new("seat-a", "a")
+                    },
+                    SeatSpec {
+                        windows: vec![(FIVE_HOURS, 0.20, 1, false)],
+                        standing: Some(ranked(1, "roomy", 1.6, "pace")),
+                        ..SeatSpec::new("seat-b", "b")
+                    },
+                    SeatSpec {
+                        windows: vec![(FIVE_HOURS, 0.60, 1, false)],
+                        requests_hours_ago: vec![2],
+                        standing: Some(ranked(2, "roomy", 0.8, "pace")),
+                        ..SeatSpec::new("seat-c", "c")
                     },
                 ],
                 keyed_entries: false,
@@ -192,6 +229,40 @@ struct SeatSpec {
     poll_failing_min: Option<i64>,
     /// One served request per entry, this many hours ago.
     requests_hours_ago: Vec<i64>,
+    /// How the pace rule ranks the seat for the pool's upstream model, as
+    /// its reading stands. A case ranks its pool only when every seat has
+    /// one.
+    standing: Option<Standing>,
+}
+
+/// One seat's place in its pool's ranking: `(rank, tier, score, reason)`
+/// as the router's placement status carries them.
+#[derive(Clone, Copy)]
+struct Standing {
+    rank: Option<usize>,
+    tier: &'static str,
+    score: Option<f64>,
+    reason: &'static str,
+}
+
+/// A seat with a reading to score.
+const fn ranked(rank: usize, tier: &'static str, score: f64, reason: &'static str) -> Standing {
+    Standing {
+        rank: Some(rank),
+        tier,
+        score: Some(score),
+        reason,
+    }
+}
+
+/// A dispatchable seat with no fresh reading: ranked last, with no score.
+const fn unread(rank: usize, reason: &'static str) -> Standing {
+    Standing {
+        rank: Some(rank),
+        tier: "unread",
+        score: None,
+        reason,
+    }
 }
 
 impl SeatSpec {
@@ -203,6 +274,7 @@ impl SeatSpec {
             windows: Vec::new(),
             poll_failing_min: None,
             requests_hours_ago: Vec::new(),
+            standing: None,
         }
     }
 
@@ -569,7 +641,7 @@ impl CaseSource {
             history: AccountReadingHistory::default(),
             poll_driver: running_driver(now_ms),
             refresh_driver: running_driver(now_ms),
-            placement: no_placement(),
+            placement: placement_of(&self.layout),
             pools: state.account_pools.clone(),
             subscriptions,
             credentials: state.credentials.clone(),
@@ -727,13 +799,34 @@ const fn readings(accounts: Vec<AccountReading>) -> AccountReadings {
     }
 }
 
-/// No pool placed on yet: the cases exercise no ranking.
-fn no_placement() -> PlacementStatus {
+/// The case pool's ranking for its upstream model, from each seat's
+/// standing, or no ranking when the case gives its seats none.
+fn placement_of(layout: &Layout) -> PlacementStatus {
+    let standings: Option<Vec<Standing>> = layout.seats.iter().map(|seat| seat.standing).collect();
+    let pools = match (layout.pool, standings) {
+        (Some(pool), Some(standings)) if !standings.is_empty() => vec![PoolPlacement {
+            pool: pool.to_string(),
+            model: UPSTREAM.to_string(),
+            seats: layout
+                .seats
+                .iter()
+                .zip(standings)
+                .map(|(seat, standing)| SeatPlacement {
+                    account: Some(seat.account()),
+                    rank: standing.rank,
+                    tier: standing.tier,
+                    score: standing.score,
+                    reason: standing.reason,
+                })
+                .collect(),
+        }],
+        _ => Vec::new(),
+    };
     PlacementStatus {
         births: PlacementBirths::default(),
         moves: PlacementMoves::default(),
         cap_forced_moves: 0,
-        pools: Vec::new(),
+        pools,
     }
 }
 

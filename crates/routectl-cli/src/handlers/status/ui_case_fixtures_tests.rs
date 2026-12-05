@@ -1,7 +1,7 @@
 //! The review cases are what the panels' own builders make of each case's
 //! state, and each case carries the facts it exists to show.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::super::panel_fixtures::FIXTURE_NOW_MS;
 use super::{CaseSource, UiCase};
@@ -93,6 +93,79 @@ fn the_one_seat_case_is_one_pool_of_one() {
     let groups = seat_query(&source)["data"]["groups"].clone();
     assert_eq!(groups[0]["account"], "anthropic#main", "{groups:#}");
     assert_eq!(groups[0]["metrics"]["requests"], 2, "{groups:#}");
+}
+
+/// Each seat's `(rank, reason)` in the case's one ranking, by account.
+fn standings(aggregate: &Value) -> Vec<(String, Value, String)> {
+    let pools = panel(aggregate, "accounts")["placement"]["pools"]
+        .as_array()
+        .expect("a ranking list")
+        .clone();
+    assert_eq!(pools.len(), 1, "{pools:#?}");
+    pools[0]["seats"]
+        .as_array()
+        .expect("seats")
+        .iter()
+        .map(|seat| {
+            (
+                seat["account"].as_str().expect("an account").to_string(),
+                seat["rank"].clone(),
+                seat["reason"].as_str().expect("a reason").to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The paced case: three seats in one pool, every one ranked on pace, the
+/// two with the same reading tied first.
+#[test]
+fn the_paced_case_ranks_every_seat_on_pace() {
+    let agg = aggregate(UiCase::PacedPool);
+
+    assert_eq!(
+        standings(&agg),
+        [
+            ("anthropic#a".to_string(), json!(1), "pace".to_string()),
+            ("anthropic#b".to_string(), json!(1), "pace".to_string()),
+            ("anthropic#c".to_string(), json!(2), "pace".to_string()),
+        ]
+    );
+    assert!(
+        accounts(&agg)
+            .iter()
+            .all(|r| r["pools"] == json!(["seats"]))
+    );
+}
+
+/// The five-seat case ranks each seat as its reading stands: the roomier
+/// read seat first, the unstarted one second, the nearly used one low on
+/// room, and the stale and never-read seats last.
+#[test]
+fn the_five_seat_case_ranks_each_seat_by_its_reading() {
+    let agg = aggregate(UiCase::FiveSeatPool);
+
+    assert_eq!(
+        standings(&agg),
+        [
+            ("anthropic#s1".to_string(), json!(1), "pace".to_string()),
+            ("anthropic#s2".to_string(), json!(3), "low_room".to_string()),
+            (
+                "anthropic#s3".to_string(),
+                json!(4),
+                "stale_reading".to_string()
+            ),
+            (
+                "anthropic#s4".to_string(),
+                json!(4),
+                "no_reading".to_string()
+            ),
+            (
+                "anthropic#s5".to_string(),
+                json!(2),
+                "unstarted".to_string()
+            ),
+        ]
+    );
 }
 
 /// The five-seat case: five accounts in one pool, two carrying traffic and
