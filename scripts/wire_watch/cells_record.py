@@ -47,14 +47,20 @@ Format (ASCII, one JSON object per line, every line ending in "\\n"):
                     `upstream rejected (<provenance>)` on an unrepaired
                     rejection (classify.PROVENANCES)
 
+      findings and markers are non-empty on a FINDING record (at least one
+      of the two; classify reads a FINDING only from a finding row, a loss
+      counter, which always leaves a row, or a marker) and empty on every
+      other outcome: a comparison trusts every key a baseline record holds.
+
 Keys are sorted on every line; a finding's count is not kept (a comparison
 keys on presence). Raw strings are JSON-escaped, never Markdown-escaped: a
 reader that renders them as Markdown passes them through mdtext.esc.
 
 The loader refuses, naming the line: a non-ASCII byte, a blank line or a
 missing final newline, a line strict_json refuses, a missing or unknown
-key, a value outside its vocabulary or shape, a duplicate cell id, and a
-first line that is not a header. A header whose schema string is not
+key, a value outside its vocabulary or shape, findings or markers off a
+FINDING record or a FINDING record with neither, a duplicate cell id, and
+a first line that is not a header. A header whose schema string is not
 SCHEMA raises SchemaUnknown before anything else on it is read: a change
 to what a record means bumps SCHEMA, and a reader never compares records
 across schemas.
@@ -333,17 +339,26 @@ def _reason(outcome: Outcome, value: object) -> Optional[str]:
     return value
 
 
+def _require_finding_causes(record: Record) -> Record:
+    has_cause = bool(record.findings or record.markers)
+    if record.outcome is Outcome.FINDING and not has_cause:
+        raise CellsRecordError("FINDING record carries no finding and no marker")
+    if record.outcome is not Outcome.FINDING and has_cause:
+        raise CellsRecordError(f"{record.outcome.value} record carries findings or markers")
+    return record
+
+
 def _record(doc: object) -> Record:
     raw = _object(doc, RECORD_KEYS, "record")
     outcome = OUTCOMES[_one_of(raw["outcome"], OUTCOMES, "outcome")]
-    return Record(
+    return _require_finding_causes(Record(
         id=_token(raw["id"], ledger.CELL_ID_RE, ledger.CELL_ID_MAX, "id"),
         outcome=outcome,
         reason=_reason(outcome, raw["reason"]),
         driver_rc=_driver_rc(raw["driver_rc"]),
         findings=_distinct([_finding(f) for f in _list(raw["findings"], "findings")], "findings"),
         markers=_distinct([_one_of(m, MARKERS, "marker") for m in _list(raw["markers"], "markers")], "markers"),
-    )
+    ))
 
 
 def _lines(body: str) -> List[str]:

@@ -304,6 +304,74 @@ class ReasonVocabularyTests(unittest.TestCase):
                 self.assertIn(rule.reason, vocab[rule.outcome])
 
 
+def _transplant(outcome: str, reason: Optional[str], findings_from: Optional[str] = None,
+                markers_from: Optional[str] = None) -> Callable[[dict], None]:
+    """Set the record's outcome and reason, and copy in the writer's
+    findings or markers of another cell."""
+    docs = by_id(writer_text())
+
+    def edit(doc: dict) -> None:
+        doc["outcome"], doc["reason"] = outcome, reason
+        if findings_from is not None:
+            doc["findings"] = docs[cell_id(findings_from)]["findings"]
+        if markers_from is not None:
+            doc["markers"] = docs[cell_id(markers_from)]["markers"]
+
+    return edit
+
+
+def _empty_causes(doc: dict) -> None:
+    doc["findings"], doc["markers"] = [], []
+
+
+# (name, cell edited, edit, message) for findings and markers off their outcome.
+CAUSE_REFUSALS = (
+    ("finding-on-pass", "clean", _transplant("PASS", None, findings_from="loss"),
+     "PASS record carries findings or markers"),
+    ("finding-on-failed", "clean", _transplant("FAILED", "driver", findings_from="loss"),
+     "FAILED record carries findings or markers"),
+    ("finding-on-not-run", "notrun", _transplant("NOT_RUN", "credential", findings_from="loss"),
+     "NOT_RUN record carries findings or markers"),
+    ("finding-on-timeout", "clean", _transplant("TIMEOUT", None, findings_from="loss"),
+     "TIMEOUT record carries findings or markers"),
+    ("marker-on-pass", "clean", _transplant("PASS", None, markers_from="refusal"),
+     "PASS record carries findings or markers"),
+    ("finding-with-both-emptied", "loss", _empty_causes, "FINDING record carries no finding and no marker"),
+    ("findings-only-finding-emptied", "ring", _empty_causes, "FINDING record carries no finding and no marker"),
+    ("marker-only-finding-emptied", "refusal", _empty_causes, "FINDING record carries no finding and no marker"),
+)
+
+
+class FindingCauseTests(unittest.TestCase):
+    def test_the_writer_keeps_causes_on_findings_only(self) -> None:
+        docs = by_id(writer_text())
+
+        causes = {doc["outcome"]: bool(doc["findings"] or doc["markers"]) for doc in docs.values()}
+        shapes = {model: (bool(docs[cell_id(model)]["findings"]), bool(docs[cell_id(model)]["markers"]))
+                  for model in ("loss", "ring", "refusal")}
+
+        self.assertEqual(causes, {"FINDING": True, "PASS": False, "NOT_RUN": False})
+        self.assertEqual(shapes, {"loss": (True, True), "ring": (True, False), "refusal": (False, True)})
+
+    def test_causes_refused_off_their_outcome(self) -> None:
+        text = writer_text()
+        for name, model, edit, message in CAUSE_REFUSALS:
+            with self.subTest(name):
+                edited = edit_line(text, model, edit)
+                self.assertNotEqual(edited, text)
+
+                with self.assertRaisesRegex(CellsRecordError, "line \\d+: " + message):
+                    cells_record.load(edited)
+
+    def test_a_transplant_onto_finding_loads(self) -> None:
+        text = writer_text()
+        edited = edit_line(text, "clean", _transplant("FINDING", None, findings_from="loss"))
+
+        record = next(r for r in cells_record.load(edited).records if r.id == cell_id("clean"))
+
+        self.assertEqual((record.outcome, len(record.findings)), (Outcome.FINDING, 2))
+
+
 class StrictRefusalTests(unittest.TestCase):
     def test_strict_refusals(self) -> None:
         text = writer_text()
