@@ -1,0 +1,96 @@
+name: Bug report
+description: Something routectl did that it should not have, or did not do that it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this.
+
+        **Security problems do not go here.** Report a vulnerability by email as described in
+        [SECURITY.md](https://github.com/meepolabs/routectl/blob/main/SECURITY.md#reporting-a-vulnerability).
+
+        Before you paste anything, read it. Do not paste an API key, a token, your config file or
+        unreviewed logs.
+  - type: input
+    id: version
+    attributes:
+      label: routectl version
+      description: The output of `routectl --version`.
+      placeholder: routectl 0.10.0
+    validations:
+      required: true
+  - type: input
+    id: harness
+    attributes:
+      label: Harness and its version
+      description: The client you pointed at routectl, for example Claude Code 2.1.332, Codex 0.174.0, or the name and version of an SDK.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and architecture
+      placeholder: macOS 15.2, arm64
+    validations:
+      required: true
+  - type: dropdown
+    id: setup
+    attributes:
+      label: Setup
+      description: What the failing request was routed to.
+      options:
+        - An API key
+        - One subscription account
+        - Several accounts in a pool
+        - AWS Bedrock
+        - Other (say which below)
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Exact error text
+      description: Copy the message as your harness or routectl printed it. The exact words make it searchable.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence of commands or actions that shows the problem.
+      placeholder: |
+        1. routectl serve
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: routectl doctor output
+      description: |
+        Run `routectl doctor` and paste the report it prints. Paste the plain report, not the JSON form, and not your config file.
+        The report leaves out secret values, but it shows names you chose for providers, pools and accounts, and it can show a config path. Read it first and replace anything you would not post in public.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: reviewed
+    attributes:
+      label: Before you submit
+      options:
+        - label: I read the doctor output and everything else I pasted, and removed anything private.
+          required: true
