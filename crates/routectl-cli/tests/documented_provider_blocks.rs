@@ -16,12 +16,11 @@
 //! after they copied the block out of the docs; with it, the docs and the
 //! schema drift apart at commit time instead.
 //!
-//! Sources: `docs/CONFIGURATION.md`, `README.md`,
-//! `docs/PROVIDER-QUIRKS.md`, `docs/REMOTE-CONTROL.md` and every page in
-//! [`DOC_PAGES`] (every fenced ```toml block) plus `examples/config.toml`
-//! (whole file). All are
-//! `include_str!`d, so moving or renaming any of them is a compile error
-//! rather than a silently skipped check.
+//! Sources: `docs/CONFIGURATION.md`, `docs/PROVIDER-QUIRKS.md`,
+//! `docs/REMOTE-CONTROL.md` and every page in [`DOC_PAGES`], the README
+//! among them (every fenced ```toml block), plus `examples/config.toml`
+//! (whole file). All are `include_str!`d, so moving or renaming any of
+//! them is a compile error rather than a silently skipped check.
 
 use std::collections::BTreeMap;
 
@@ -52,6 +51,14 @@ struct DocPage {
 }
 
 const DOC_PAGES: &[DocPage] = &[
+    // The landing page carries no config block; it stays scanned so one
+    // added later is held to the same bar.
+    DocPage {
+        label: "README.md",
+        source: README_MD,
+        min_blocks: 0,
+        min_whole_configs: 0,
+    },
     DocPage {
         label: "docs/SETUP-API-KEY.md",
         source: SETUP_API_KEY_MD,
@@ -378,30 +385,6 @@ fn the_example_config_parses_and_validates() {
     assert!(
         shape.whole_config,
         "examples/config.toml must carry a `version` key"
-    );
-}
-
-/// The README quickstart is the FIRST config anyone copies, and it was the
-/// last one nothing checked: it shipped a `reasoning_dialect` on a provider
-/// entry (a `[models.X]` key -- `ProviderEntry` is `deny_unknown_fields`,
-/// so that block never parsed) behind a promise that it was a working
-/// minimal example, and later an alias self-cycle that parsed fine and
-/// still would not load. Held to the same bar as the reference docs here.
-#[test]
-fn readme_config_blocks_parse_and_whole_configs_validate() {
-    let checked = check_markdown_source("README.md", README_MD);
-
-    // The README carries exactly one config block today, and it is a whole
-    // config. Asserting both are non-zero keeps a fence-scanner or
-    // classifier regression from leaving this vacuously green.
-    assert!(
-        checked.blocks >= 1,
-        "expected the README quickstart to carry a config block, checked {}",
-        checked.blocks
-    );
-    assert!(
-        checked.whole_configs >= 1,
-        "expected the README quickstart to publish a whole config"
     );
 }
 

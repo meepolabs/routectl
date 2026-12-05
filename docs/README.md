@@ -1,17 +1,24 @@
 # routectl docs
 
-Deep documentation for [routectl](../README.md). Start with the README
-for what routectl is, install, and quick start; come here when you
-need the full story on a specific surface.
+Documentation for [routectl](../README.md). The README says what routectl is
+and how to install it. The pages here are listed by what you want to do.
 
 ## Using routectl
 
 | Read this... | ...when you want to |
 |---|---|
+| [GETTING-STARTED.md](GETTING-STARTED.md) | Go from an installed routectl to a first answered request. |
+| [CONNECT-A-HARNESS.md](CONNECT-A-HARNESS.md) | Point Claude Code, Codex, opencode or an SDK at routectl. |
+| [SETUP-API-KEY.md](SETUP-API-KEY.md) | Add a provider you pay for with an API key. |
+| [SETUP-SUBSCRIPTION.md](SETUP-SUBSCRIPTION.md) | Sign in to one Claude or ChatGPT subscription account. |
+| [SETUP-POOL.md](SETUP-POOL.md) | Use several accounts of the same provider as one pool. |
+| [SETUP-BEDROCK.md](SETUP-BEDROCK.md) | Add models on AWS Bedrock. |
+| [RUN-IN-BACKGROUND.md](RUN-IN-BACKGROUND.md) | Run routectl as a service that starts at login. |
+| [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Find out why a request failed, or report a problem. |
 | [CONFIGURATION.md](CONFIGURATION.md) | Configure anything: providers, models, aliases, retry policy, prompt-cache knobs, managed OAuth login, CLI config commands. The authoritative TOML reference. |
-| [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md) | Tune a specific upstream (Anthropic, DeepSeek, Bedrock, Gemini, vLLM, ...) or debug a 4xx with the troubleshooting matrix. |
+| [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md) | Tune a specific upstream (Anthropic, DeepSeek, Bedrock, vLLM, ...) or debug a 4xx with the troubleshooting matrix. |
 | [LOGGING.md](LOGGING.md) | Triage a failing request: log levels, body tracing, redaction guarantees, the event catalog. |
-| [REMOTE-CONTROL.md](REMOTE-CONTROL.md) | Run Claude Code through routectl while keeping Remote Control working (the optional front-proxy). |
+| [REMOTE-CONTROL.md](REMOTE-CONTROL.md) | Read about Remote Control for Claude Code through routectl. Under development, not ready to use. |
 | [TESTED_MODELS.md](TESTED_MODELS.md) | See which models are verified against the live integration matrix. |
 
 ## Contributing to routectl
