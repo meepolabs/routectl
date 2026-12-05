@@ -18,6 +18,8 @@
 pub mod attention;
 mod cache_section;
 pub mod daemon_attention;
+#[cfg(test)]
+pub(crate) mod fixture;
 mod gather;
 mod matrix;
 mod render;

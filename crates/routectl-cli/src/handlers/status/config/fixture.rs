@@ -108,7 +108,18 @@ fn price_table(date: &str, sonnet_input: f64) -> routectl_router::prices::PriceT
 /// `config`'s effective view with no price table, served from `listen_addr`
 /// and stamped `as_of`, beside an activation inventory that probes no login.
 pub fn config_panel_for(config: &Config, listen_addr: &str, as_of: String) -> Panel<ConfigPanel> {
-    let effective = derive_effective_view(config, None, None);
+    config_panel_priced(config, None, listen_addr, as_of)
+}
+
+/// [`config_panel_for`] with `shipped` as the shipped price table and no
+/// refreshed one.
+pub fn config_panel_priced(
+    config: &Config,
+    shipped: Option<&routectl_router::prices::PriceTable>,
+    listen_addr: &str,
+    as_of: String,
+) -> Panel<ConfigPanel> {
+    let effective = derive_effective_view(config, None, shipped);
     let activation = compute_activation(&[], config);
     let daemon = DaemonMetaSnapshot {
         listen_addr: listen_addr.to_string(),

@@ -581,6 +581,7 @@ signature in headless Chrome:
 | `paced-pool` | Three seats in pool `seats`, every one ranked on usage pace (two tied first): no placement line on any seat. |
 | `logged-out` | Two seats in pool `seats`, `seat-b (b)` logged out for 40 min: its plain cause, its login fix and an `account_unusable` item on Now. |
 | `poll-failing` | One seat whose usage poll has failed for 15 min: a `usage_poll_failing` item on Now. |
+| `dense` | Every view at daily density. Accounts: five seats in pool `seats`, each with a 5 h and a 7 d window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings) beside eight API-key, cloud and local entries. Models: the pool's upstream on six lanes (five seats and the `relay` entry that forwards the client's credential) reading 2 unusable, 1 retrying, 3 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 30 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, the `cache markers` counts, and warnings and a failure in three sections. Traffic: 12 models on 9 entries, each token column ordering them differently, with errors and priced, subscription and unpriced rows. |
 
 ### Serving a case to a browser
 

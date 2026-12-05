@@ -143,6 +143,41 @@
     }, 30000).then(accountsSeen);
   });
 
+  // ---- every view in turn -------------------------------------------------------
+
+  var TABS = ['now', 'accounts', 'traffic', 'models', 'config', 'doctor'];
+
+  // A view drawn past its loading state: its pane shown and not pending, no
+  // skeleton left in its body, and something drawn there.
+  function viewDrawn(tab) {
+    var pane = document.getElementById('pane-' + tab);
+    var body = document.getElementById('body-' + tab);
+    return !pane.hidden && !pane.hasAttribute('aria-busy') &&
+      !body.querySelector('.skeleton') && body.children.length > 0;
+  }
+
+  function viewSeen(tab) {
+    var body = document.getElementById('body-' + tab);
+    return {
+      tab: tab,
+      error_cards: body.querySelectorAll('.unavailable-msg, .incompatible-msg').length,
+      text_chars: body.textContent.length
+    };
+  }
+
+  // Each view opened by its tab, in tab order, read once it has drawn.
+  d.scenario('case-every-view', function () {
+    var seen = [];
+    var step = Promise.resolve();
+    TABS.forEach(function (tab) {
+      step = step.then(function () {
+        document.getElementById('tab-' + tab).click();
+        return d.waitUntil('the ' + tab + ' view', function () { return viewDrawn(tab); }, 30000);
+      }).then(function () { seen.push(viewSeen(tab)); });
+    });
+    return step.then(function () { return { views: seen }; });
+  });
+
   // ---- an outage on the open view --------------------------------------------
 
   var failing = false;

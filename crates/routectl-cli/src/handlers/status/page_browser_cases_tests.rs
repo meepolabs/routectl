@@ -14,6 +14,9 @@ const CASES_DRIVER: &str = include_str!("page_browser_cases_driver.js");
 
 const CASE_BUDGET_MS: u64 = 40_000;
 
+/// Room for six views to open and draw one after another.
+const DENSE_BUDGET_MS: u64 = 120_000;
+
 /// Room for the failed rounds' backoff steps.
 const OUTAGE_BUDGET_MS: u64 = 150_000;
 
@@ -403,6 +406,37 @@ fn page_browser_case_outage_keeps_the_last_verdict_and_dims_badges() {
             }
             assert_eq!(seen["sections"], live["sections"], "`{view}` {i}: {out:#}");
         }
+    }
+}
+
+/// The dense case: the page loads and every view, opened by its tab,
+/// draws with no error card. Positive control: the populated views carry
+/// text, so an empty body does not pass as an error-free one.
+///
+/// Mutation check: make the models builder throw on a lane with ten or
+/// more changed paths in dash_63_view_models.js -> red (`models` draws an
+/// `invalid_payload` card).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_case_dense_draws_every_view_without_an_error_card() {
+    let out = case_scenario(
+        UiCase::Dense,
+        "case-every-view",
+        "now",
+        &[CASES_DRIVER],
+        DENSE_BUDGET_MS,
+    );
+
+    let views = out["views"].as_array().expect("every view read");
+    let tabs: Vec<&Value> = views.iter().map(|v| &v["tab"]).collect();
+    assert_eq!(
+        tabs,
+        ["now", "accounts", "traffic", "models", "config", "doctor"],
+        "{out:#}"
+    );
+    for view in views {
+        assert_eq!(view["error_cards"], 0, "{out:#}");
+        assert!(view["text_chars"].as_u64().unwrap_or(0) > 200, "{out:#}");
     }
 }
 

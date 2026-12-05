@@ -20,7 +20,7 @@ use routectl_router::runtime_state::{
     CircuitPhase, CredentialUnusableStatus, ProviderGateStatus, UnusableCause,
 };
 use routectl_router::{
-    AccountIdentities, AccountReading, AccountReadings, AccountWindow, Billing, Config,
+    AccountIdentities, AccountReading, AccountReadings, AccountWindow, Billing, Config, Finding,
     LastReading, LengthClass, PlacementBirths, PlacementMoves, PlacementStatus, PoolEligibility,
     PoolPlacement, ReadingSource, ReadingWindow, RejectionTotals, ReportState, STALE_AFTER,
     SeatPlacement, Started, StateKey, UsageVendor,
@@ -64,10 +64,16 @@ pub enum UiCase {
     /// open after a server error; a model on another entry that carried
     /// traffic; and a two-seat pool nothing was sent to.
     PassthroughHop,
+    /// Every view at a daily operator's density: a five-seat pool in mixed
+    /// states beside a passthrough-style twin, thirty more models over
+    /// eight entries, a lane changed in transit on a dozen paths, learned
+    /// capabilities in every verdict, a whole doctor report and a day of
+    /// mixed traffic.
+    Dense,
 }
 
 impl UiCase {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Empty,
         Self::OneSeat,
         Self::FiveSeatPool,
@@ -75,6 +81,7 @@ impl UiCase {
         Self::LoggedOut,
         Self::PollFailing,
         Self::PassthroughHop,
+        Self::Dense,
     ];
 
     /// The case's name on the review server's command line.
@@ -87,6 +94,7 @@ impl UiCase {
             Self::LoggedOut => "logged-out",
             Self::PollFailing => "poll-failing",
             Self::PassthroughHop => "passthrough-hop",
+            Self::Dense => "dense",
         }
     }
 
@@ -101,6 +109,7 @@ impl UiCase {
                 seats: Vec::new(),
                 keyed_entries: true,
                 hop: false,
+                dense: false,
             },
             Self::OneSeat => Layout {
                 pool: Some("main"),
@@ -111,6 +120,7 @@ impl UiCase {
                 }],
                 keyed_entries: false,
                 hop: false,
+                dense: false,
             },
             Self::FiveSeatPool => Layout {
                 pool: Some("seats"),
@@ -144,6 +154,7 @@ impl UiCase {
                 ],
                 keyed_entries: false,
                 hop: false,
+                dense: false,
             },
             Self::PacedPool => Layout {
                 pool: Some("seats"),
@@ -168,6 +179,7 @@ impl UiCase {
                 ],
                 keyed_entries: false,
                 hop: false,
+                dense: false,
             },
             Self::LoggedOut => Layout {
                 pool: Some("seats"),
@@ -178,12 +190,13 @@ impl UiCase {
                         ..SeatSpec::new("seat-a", "a")
                     },
                     SeatSpec {
-                        logged_out_min: Some(40),
+                        unusable_min: Some(40),
                         ..SeatSpec::new("seat-b", "b")
                     },
                 ],
                 keyed_entries: false,
                 hop: false,
+                dense: false,
             },
             Self::PollFailing => Layout {
                 pool: Some("main"),
@@ -195,12 +208,21 @@ impl UiCase {
                 }],
                 keyed_entries: false,
                 hop: false,
+                dense: false,
             },
             Self::PassthroughHop => Layout {
                 pool: Some("seats"),
                 seats: vec![SeatSpec::new("seat-a", "a"), SeatSpec::new("seat-b", "b")],
                 keyed_entries: false,
                 hop: true,
+                dense: false,
+            },
+            Self::Dense => Layout {
+                pool: Some("seats"),
+                seats: dense_seats(),
+                keyed_entries: false,
+                hop: false,
+                dense: true,
             },
         }
     }
@@ -214,6 +236,47 @@ struct Layout {
     keyed_entries: bool,
     /// Whether it also has the passthrough hop and the busy entry.
     hop: bool,
+    /// Whether it also has the dense case's entries, state and report.
+    dense: bool,
+}
+
+/// The dense pool, ranked as the pace rule ranks these readings with each
+/// reset half a window away: `s3` first (its five-hour window not started),
+/// `s1` second, `s2` near its five-hour limit and held back as low on room,
+/// `s4` at its limit with an expired login and `s5` revoked with stale
+/// readings, both unranked.
+fn dense_seats() -> Vec<SeatSpec> {
+    vec![
+        SeatSpec {
+            windows: vec![(FIVE_HOURS, 0.62, 1, false), (SEVEN_DAYS, 0.31, 1, false)],
+            standing: Some(ranked(2, "roomy", 0.76, "pace")),
+            ..SeatSpec::new("seat-1", "s1")
+        },
+        SeatSpec {
+            windows: vec![(FIVE_HOURS, 0.93, 1, false), (SEVEN_DAYS, 0.58, 1, false)],
+            standing: Some(ranked(3, "low_room", 0.14, "low_room")),
+            ..SeatSpec::new("seat-2", "s2")
+        },
+        SeatSpec {
+            windows: vec![(FIVE_HOURS, 0.0, 1, false), (SEVEN_DAYS, 0.22, 1, false)],
+            standing: Some(ranked(1, "roomy", 1.0, "pace")),
+            ..SeatSpec::new("seat-3", "s3")
+        },
+        SeatSpec {
+            windows: vec![(FIVE_HOURS, 1.0, 2, false), (SEVEN_DAYS, 0.71, 2, false)],
+            unusable_min: Some(25),
+            cause: UnusableCause::Expired,
+            standing: Some(unavailable("credential_unusable")),
+            ..SeatSpec::new("seat-4", "s4")
+        },
+        SeatSpec {
+            windows: vec![(FIVE_HOURS, 0.15, 30, true), (SEVEN_DAYS, 0.44, 30, true)],
+            unusable_min: Some(90),
+            cause: UnusableCause::Revoked,
+            standing: Some(unavailable("credential_unusable")),
+            ..SeatSpec::new("seat-5", "s5")
+        },
+    ]
 }
 
 /// One `oauth://anthropic#<label>` seat and the state the daemon holds for
@@ -221,8 +284,9 @@ struct Layout {
 struct SeatSpec {
     entry: &'static str,
     label: &'static str,
-    /// Minutes since the seat was marked not logged in.
-    logged_out_min: Option<i64>,
+    /// Minutes since the seat's credential was marked unusable for `cause`.
+    unusable_min: Option<i64>,
+    cause: UnusableCause,
     /// `(length secs, used, reading age in minutes, stale)` per window.
     windows: Vec<(u64, f64, i64, bool)>,
     /// Minutes the seat's usage polls have been failing.
@@ -255,6 +319,16 @@ const fn ranked(rank: usize, tier: &'static str, score: f64, reason: &'static st
     }
 }
 
+/// A seat no request can be dispatched to, for `reason`: unranked.
+const fn unavailable(reason: &'static str) -> Standing {
+    Standing {
+        rank: None,
+        tier: "unread",
+        score: None,
+        reason,
+    }
+}
+
 /// A dispatchable seat with no fresh reading: ranked last, with no score.
 const fn unread(rank: usize, reason: &'static str) -> Standing {
     Standing {
@@ -270,7 +344,8 @@ impl SeatSpec {
         Self {
             entry,
             label,
-            logged_out_min: None,
+            unusable_min: None,
+            cause: UnusableCause::NotLoggedIn,
             windows: Vec::new(),
             poll_failing_min: None,
             requests_hours_ago: Vec::new(),
@@ -329,6 +404,9 @@ fn config_text(layout: &Layout) -> String {
     }
     if layout.hop {
         text.push_str(&hop_config_text());
+    }
+    if layout.dense {
+        text.push_str(&dense::config_text());
     }
     if layout.keyed_entries {
         for (entry, model, block) in KEYED_ENTRIES {
@@ -408,6 +486,7 @@ fn hop_targets() -> Vec<RouteTargetStatus> {
 pub struct CaseSource {
     layout: Layout,
     config: Config,
+    raw_config: String,
     listen_addr: String,
     db_path: PathBuf,
     _ledger: tempfile::TempDir,
@@ -418,7 +497,8 @@ impl CaseSource {
     /// address the config panel names as the daemon's listener.
     pub fn open(case: UiCase, now_ms: i64, listen_addr: &str) -> Self {
         let layout = case.layout();
-        let config: Config = toml::from_str(&config_text(&layout)).expect("the case config parses");
+        let raw_config = config_text(&layout);
+        let config: Config = toml::from_str(&raw_config).expect("the case config parses");
         let ledger = tempfile::tempdir().expect("a temp dir");
         let db_path = ledger.path().join("usage.db");
         let ids: Vec<String> = layout
@@ -463,9 +543,13 @@ impl CaseSource {
             }
         }
         super::query::fixture::seed_ledger(&db_path, &seeds, now_ms);
+        if layout.dense {
+            super::query::fixture::seed_rows(&db_path, &dense::ledger_rows(now_ms));
+        }
         Self {
             layout,
             config,
+            raw_config,
             listen_addr: listen_addr.to_string(),
             db_path,
             _ledger: ledger,
@@ -476,12 +560,29 @@ impl CaseSource {
     pub fn aggregate(&self, now_ms: i64) -> Value {
         let state = self.state(now_ms);
         let as_of = utc_rfc3339(now_ms);
-        let models = super::models::fixture::models_panel_of(
-            &self.config,
-            state.targets.clone(),
-            state.credentials.clone(),
-            now_ms,
-        );
+        let (models, config, doctor, failing) = if self.layout.dense {
+            self.dense_panels(&state, now_ms)
+        } else {
+            (
+                super::models::fixture::models_panel_of(
+                    &self.config,
+                    state.targets.clone(),
+                    state.credentials.clone(),
+                    now_ms,
+                ),
+                super::config::fixture::config_panel_for(
+                    &self.config,
+                    &self.listen_addr,
+                    as_of.clone(),
+                ),
+                super::doctor::fixture::clean_doctor_panel(
+                    self.config.clone(),
+                    state.targets.clone(),
+                    as_of.clone(),
+                ),
+                Vec::new(),
+            )
+        };
         let aggregate = StatusAggregate {
             panels: AggregatePanels {
                 health: super::health::fixture::health_panel_for(
@@ -491,28 +592,39 @@ impl CaseSource {
                     (running_driver(now_ms), running_driver(now_ms)),
                     now_ms,
                 ),
-                config: super::config::fixture::config_panel_for(
-                    &self.config,
-                    &self.listen_addr,
-                    as_of.clone(),
-                ),
-                doctor: super::doctor::fixture::clean_doctor_panel(
-                    self.config.clone(),
-                    state.targets.clone(),
-                    as_of.clone(),
-                ),
+                config,
+                doctor,
                 accounts: Panel::available(
                     super::accounts::SCHEMA_VERSION,
                     as_of,
                     build_from_sources(self.account_sources(&state, now_ms)),
                 ),
                 attention: super::attention::fixture::attention_panel_of(
-                    self.attention_sources(state, now_ms),
+                    self.attention_sources(state, failing, now_ms),
                 ),
                 models,
             },
         };
         serde_json::to_value(aggregate).expect("the aggregate serializes")
+    }
+
+    /// The dense case's models, config and doctor panels, and the report's
+    /// failing findings.
+    fn dense_panels(&self, state: &CaseState, now_ms: i64) -> DensePanels {
+        let as_of = utc_rfc3339(now_ms);
+        let report = dense::doctor_report(&self.config, &self.raw_config, &self.db_path, now_ms);
+        let failing = dense::failing(&report);
+        (
+            dense::models_panel(&self.config, state, now_ms),
+            super::config::fixture::config_panel_priced(
+                &self.config,
+                routectl_router::prices::shipped_table(),
+                &self.listen_addr,
+                as_of.clone(),
+            ),
+            dense::doctor_panel(report, &self.config, state, as_of),
+            failing,
+        )
     }
 
     /// The route's answer to a QUERY `body` at `now_ms` (windows in UTC), or
@@ -533,7 +645,7 @@ impl CaseSource {
                 .layout
                 .seats
                 .iter()
-                .filter(|seat| seat.logged_out_min.is_some())
+                .filter(|seat| seat.unusable_min.is_some())
                 .count();
             let configured = self.layout.seats.len();
             state.pools.push(PoolEligibility {
@@ -555,6 +667,9 @@ impl CaseSource {
                     .insert(format!("#{entry}"), AccountCredential::usable());
             }
         }
+        if self.layout.dense {
+            dense::add_targets(&mut state);
+        }
         if self.layout.keyed_entries {
             for (entry, model, _) in KEYED_ENTRIES {
                 let account = format!("#{entry}");
@@ -572,12 +687,12 @@ impl CaseSource {
     fn add_seat(&self, state: &mut CaseState, seat: &SeatSpec, now_ms: i64) {
         let account = seat.account();
         let served = !seat.requests_hours_ago.is_empty();
-        let gate = seat.logged_out_min.map_or_else(
+        let gate = seat.unusable_min.map_or_else(
             || closed(served),
             |minutes| ProviderGateStatus {
                 reason: Some(EligibilityReason::CredentialUnusable),
                 credential_unusable: Some(CredentialUnusableStatus {
-                    cause: UnusableCause::NotLoggedIn,
+                    cause: seat.cause,
                     since_elapsed: Duration::from_mins(minutes.unsigned_abs()),
                 }),
                 ..closed(served)
@@ -591,10 +706,10 @@ impl CaseSource {
             gate,
         ));
         let credential = seat
-            .logged_out_min
+            .unusable_min
             .map_or_else(AccountCredential::usable, |minutes| {
                 AccountCredential::unusable(
-                    UnusableCause::NotLoggedIn,
+                    seat.cause,
                     now_ms - minutes * MIN_MS,
                     &SeatFix::of(&self.config, seat.entry),
                 )
@@ -611,9 +726,9 @@ impl CaseSource {
         state.poll.push(SeatPollSnapshot {
             account,
             vendor: UsageVendor::Anthropic,
-            awaiting_login: seat.logged_out_min.is_some(),
-            last_attempt_ms: seat.logged_out_min.is_none().then_some(now_ms - MIN_MS),
-            last_result: match (seat.logged_out_min, seat.poll_failing_min) {
+            awaiting_login: seat.unusable_min.is_some(),
+            last_attempt_ms: seat.unusable_min.is_none().then_some(now_ms - MIN_MS),
+            last_result: match (seat.unusable_min, seat.poll_failing_min) {
                 (Some(_), _) => None,
                 (None, Some(_)) => Some("http"),
                 (None, None) => Some("accepted"),
@@ -649,7 +764,12 @@ impl CaseSource {
         }
     }
 
-    fn attention_sources(&self, state: CaseState, now_ms: i64) -> AttentionSources {
+    fn attention_sources(
+        &self,
+        state: CaseState,
+        doctor_findings: Vec<Finding>,
+        now_ms: i64,
+    ) -> AttentionSources {
         let identities = AccountIdentities::from_config(&self.config);
         let fixes = identities
             .iter()
@@ -675,10 +795,19 @@ impl CaseSource {
             },
             managed_accounts: managed_seats(&self.config).len(),
             record_loss: LedgerHealth::default(),
-            doctor_findings: Some(Vec::new()),
+            doctor_findings: Some(doctor_findings),
         }
     }
 }
+
+/// The dense case's models, config and doctor panels, and the report's
+/// failing findings.
+type DensePanels = (
+    Panel<super::models::ModelsPanel>,
+    Panel<super::config::ConfigPanel>,
+    Panel<super::doctor::DoctorPanel>,
+    Vec<Finding>,
+);
 
 /// The router-side state one read of a case copies out, before either
 /// panel's builder runs.
@@ -849,6 +978,9 @@ const fn running_driver(now_ms: i64) -> SeatDriverHealthSnapshot {
         definitive: 0,
     }
 }
+
+#[path = "ui_case_dense.rs"]
+mod dense;
 
 #[cfg(test)]
 #[path = "ui_case_fixtures_tests.rs"]

@@ -7314,6 +7314,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   failing poll, passthrough hop): a case config, a seeded ledger and daemon state, served as the
   aggregate and QUERY answers through the panels' own builders at any
   instant; the browser case tests and the loopback review server read them
+- `src/handlers/status/ui_case_dense.rs` -- `cfg(test)` the dense review case's
+  entries, state, transit tally, learned capabilities, offline doctor report
+  and day of traffic
 - `src/handlers/status/attention/fixture.rs` -- `cfg(test)`
   `populated_attention()` and its doctor-unavailable twin: two reads through
   the panel's own `AttentionState`, so the list carries a broken, degraded and
@@ -9252,6 +9255,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   carry a client flag, the tier each winner beat) in
   `precedence_matrix_tests.rs`, and the cell value (JSON, grid, and the key
   copied into a `force_supported` override) in `value_matrix_tests.rs`
+- `src/commands/doctor/fixture.rs` -- `cfg(test)` `offline_report`: the
+  no-network sections over a context built from given state, no gather
 - `src/commands/doctor/served.rs` -- the served gather's inputs.
   `GatherSources::{Disk, Served(Box<ServedInputs>)}` selects the layers;
   `ServedInputs` (built only by the status facade's `served_doctor_inputs`)

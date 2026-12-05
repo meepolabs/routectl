@@ -65,13 +65,25 @@ pub fn clean_doctor_panel(
     targets: Vec<RouteTargetStatus>,
     as_of: String,
 ) -> Panel<DoctorPanel> {
+    let report = DoctorReport {
+        schema_version: DOCTOR_SCHEMA_VERSION,
+        findings: vec![finding("version", "binary version", Status::Pass, None)],
+        panels: DoctorPanels::default(),
+    };
+    doctor_panel_of(report, config, targets, as_of)
+}
+
+/// `report` stamped `as_of`, beside the reachability of `targets`, a fresh
+/// router's lane counters over `config` and zero loss counters.
+pub fn doctor_panel_of(
+    report: DoctorReport,
+    config: Config,
+    targets: Vec<RouteTargetStatus>,
+    as_of: String,
+) -> Panel<DoctorPanel> {
     let router = Router::new(std::sync::Arc::new(config));
     let dto = DoctorPanel {
-        report: DoctorReport {
-            schema_version: DOCTOR_SCHEMA_VERSION,
-            findings: vec![finding("version", "binary version", Status::Pass, None)],
-            panels: DoctorPanels::default(),
-        },
+        report,
         reachability: targets.into_iter().map(map_reachability).collect(),
         capability_writes: CapabilityWriteCounters {
             capability_events_dropped_full: 0,

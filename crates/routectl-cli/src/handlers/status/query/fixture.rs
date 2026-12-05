@@ -279,3 +279,67 @@ pub fn seed_ledger(path: &Path, seeds: &[Seed<'_>], now_ms: i64) {
             .expect("seed a fixture row");
     }
 }
+
+/// One ledger row with every figure the Traffic table sorts on given:
+/// a served request on `provider` (an entry of `kind`) for `model`, sending
+/// `upstream`.
+pub struct LedgerRow<'a> {
+    pub id: String,
+    pub ts_ms: i64,
+    pub model: &'a str,
+    pub upstream: &'a str,
+    pub provider: &'a str,
+    pub kind: &'a str,
+    pub seat: Option<&'a str>,
+    pub outcome: &'a str,
+    pub class: Option<&'a str>,
+    /// `(input, output, cache read, 5-minute cache write)` tokens.
+    pub tokens: (i64, i64, i64, i64),
+    pub latency_ms: i64,
+    pub ttfb_ms: i64,
+    /// The session of a turn that carried the caller's own cache markers
+    /// over a stable prefix; `None` for a turn with no session.
+    pub session: Option<&'a str>,
+}
+
+/// Write `rows` into a fresh ledger at `path`. Every row streams.
+pub fn seed_rows(path: &Path, rows: &[LedgerRow<'_>]) {
+    let db = open(path).expect("open the fixture ledger");
+    for row in rows {
+        let (input, output, cache_read, cache_write) = row.tokens;
+        db.conn()
+            .execute(
+                "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
+                 requested_model, alias, model, upstream, provider, provider_kind, stream, \
+                 outcome, resolved_class, latency_ms, ttfb_ms, tool_count, msg_count, \
+                 attempt_count, fallback_count, input_tokens, output_tokens, cache_read, \
+                 cache_write_tokens, cache_write_lifetimes, seat, session_id, \
+                 cache_front_decision, prefix_epoch_event) \
+                 VALUES (?1, ?1 + ?11, ?2, 'anthropic', ?3, ?3, ?3, ?4, ?5, ?6, 1, ?7, ?8, \
+                 ?11, ?12, 1, 4, 1, 0, ?13, ?14, ?15, ?16, ?17, ?9, ?10, ?18, ?19)",
+                rusqlite::params![
+                    row.ts_ms,
+                    row.id,
+                    row.model,
+                    row.upstream,
+                    row.provider,
+                    row.kind,
+                    row.outcome,
+                    row.class,
+                    row.seat,
+                    row.session,
+                    row.latency_ms,
+                    row.ttfb_ms,
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                    format!(r#"{{"300":{cache_write}}}"#),
+                    row.session
+                        .map(|_| routectl_core::cache_decision::CALLER_SUPPLIED),
+                    row.session.map(|_| routectl_usage::PREFIX_EPOCH_STABLE),
+                ],
+            )
+            .expect("seed a fixture row");
+    }
+}

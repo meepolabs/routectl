@@ -297,3 +297,278 @@ fn the_hop_case_names_its_three_lanes_under_one_cause() {
         assert!(row["cause_key"].is_null(), "{row}");
     }
 }
+
+fn rows_of<'a>(data: &'a Value, key: &str) -> &'a Vec<Value> {
+    data[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("no `{key}` list"))
+}
+
+/// The dense case's doctor report, from the real section producers: about
+/// a hundred passes over many sections with the `cache markers` summary
+/// and its evaluated panel, and warnings and a failure in three or more
+/// sections. Mutation check: drop the cache section from the offline
+/// report's sections -> red (no `cache markers` pass, no panel counts).
+#[test]
+fn the_dense_case_doctor_reads_a_whole_report() {
+    let agg = aggregate(UiCase::Dense);
+    let report = &panel(&agg, "doctor")["report"];
+    let findings = rows_of(report, "findings");
+
+    let with = |status: &str| -> Vec<&Value> {
+        findings.iter().filter(|f| f["status"] == status).collect()
+    };
+    assert!(with("Pass").len() >= 90, "{} passes", with("Pass").len());
+    let pass_sections: std::collections::BTreeSet<&str> = with("Pass")
+        .iter()
+        .map(|f| f["section"].as_str().expect("a section"))
+        .collect();
+    for section in [
+        "inventory",
+        "config",
+        "pricing",
+        "knobs",
+        "tuning",
+        "cache",
+        "pools",
+        "auth",
+    ] {
+        assert!(pass_sections.contains(section), "no `{section}` pass");
+    }
+    let flagged: std::collections::BTreeSet<&str> = with("Warn")
+        .iter()
+        .chain(with("Fail").iter())
+        .map(|f| f["section"].as_str().expect("a section"))
+        .collect();
+    assert!(flagged.len() >= 3, "{flagged:?}");
+    assert_eq!(with("Fail").len(), 1, "{:#?}", with("Fail"));
+    let markers = with("Pass")
+        .into_iter()
+        .find(|f| f["section"] == "cache" && f["name"] == "cache markers")
+        .expect("a `cache markers` pass");
+    assert!(
+        markers["detail"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("3 lanes evaluated")),
+        "{markers}"
+    );
+    let counts = &report["panels"]["cache_markers"];
+    assert_eq!(counts["state"], "evaluated", "{counts}");
+    assert_eq!(
+        (
+            &counts["ignoring"],
+            &counts["clear"],
+            &counts["insufficient"]
+        ),
+        (&Value::from(1), &Value::from(1), &Value::from(1)),
+        "{counts}"
+    );
+}
+
+/// The dense case's pool: five seats with a five-hour and a seven-day
+/// window each, one near its limit, one at it, a window not started and a
+/// stale reading; the placement ranks three seats, holds one back as low
+/// on room, and leaves the two unusable seats unranked.
+#[test]
+fn the_dense_case_pool_mixes_usage_and_holds_one_seat_back() {
+    let agg = aggregate(UiCase::Dense);
+    let seats: Vec<&Value> = accounts(&agg)
+        .into_iter()
+        .filter(|r| r["pools"] == serde_json::json!(["seats"]))
+        .collect();
+    let used = |w: &Value| w["used"].as_f64().expect("a used fraction");
+
+    assert_eq!(seats.len(), 5);
+    for seat in &seats {
+        let lengths: Vec<&Value> = rows_of(seat, "windows")
+            .iter()
+            .map(|w| &w["length_secs"])
+            .collect();
+        assert_eq!(
+            lengths,
+            [&Value::from(18_000), &Value::from(604_800)],
+            "{seat}"
+        );
+    }
+    let windows: Vec<&Value> = seats.iter().flat_map(|s| rows_of(s, "windows")).collect();
+    assert!(
+        windows.iter().any(|w| used(w) >= 1.0),
+        "a window at its limit"
+    );
+    assert!(
+        windows.iter().any(|w| used(w) > 0.9 && used(w) < 1.0),
+        "a window near its limit"
+    );
+    assert!(
+        windows.iter().any(|w| used(w) == 0.0),
+        "a window not started"
+    );
+    assert!(
+        windows.iter().any(|w| w["stale"] == true),
+        "a stale reading"
+    );
+    let ranking = &panel(&agg, "accounts")["placement"]["pools"][0]["seats"];
+    let reasons: Vec<(&Value, &str)> = ranking
+        .as_array()
+        .expect("seats")
+        .iter()
+        .map(|s| (&s["rank"], s["reason"].as_str().expect("a reason")))
+        .collect();
+    let ranked_on_pace = reasons.iter().filter(|r| r.1 == "pace").count();
+    assert_eq!(ranked_on_pace, 2, "{reasons:?}");
+    assert!(
+        reasons.contains(&(&Value::from(3), "low_room")),
+        "{reasons:?}"
+    );
+    let unranked = reasons.iter().filter(|r| r.0.is_null()).count();
+    assert_eq!(unranked, 2, "{reasons:?}");
+}
+
+/// The dense case's Models rows: the pool's upstream on six lanes (the
+/// five seats and the relay) in four states, a seat lane changed in
+/// transit on at least ten paths, most first, and learned capabilities on
+/// three seats in every verdict the Models view words.
+#[test]
+fn the_dense_case_models_show_six_lanes_transit_and_capabilities() {
+    let agg = aggregate(UiCase::Dense);
+    let rows = rows_of(panel(&agg, "models"), "rows");
+    let on_pool: Vec<&Value> = rows
+        .iter()
+        .filter(|r| r["upstream"] == "claude-sonnet-4-5")
+        .collect();
+
+    assert_eq!(on_pool.len(), 6, "{on_pool:#?}");
+    let states: std::collections::BTreeSet<&str> = on_pool
+        .iter()
+        .map(|r| r["state"].as_str().expect("a state"))
+        .collect();
+    assert_eq!(
+        states.into_iter().collect::<Vec<_>>(),
+        ["breaker_retrying", "credential_unusable", "ok"]
+    );
+    let unusable = on_pool
+        .iter()
+        .filter(|r| r["state"] == "credential_unusable")
+        .count();
+    assert_eq!(unusable, 2);
+    let transit = &on_pool
+        .iter()
+        .find(|r| r["lane"] == "seat-1#claude-sonnet-4-5")
+        .expect("the transit lane")["transit"];
+    let counts: Vec<u64> = rows_of(transit, "top_paths")
+        .iter()
+        .map(|p| p["count"].as_u64().expect("a count"))
+        .collect();
+    assert!(counts.len() >= 10, "{transit}");
+    assert!(counts.windows(2).all(|w| w[0] > w[1]), "{counts:?}");
+    let verdicts: std::collections::BTreeSet<(&str, &str)> = on_pool
+        .iter()
+        .flat_map(|r| rows_of(r, "capabilities"))
+        .map(|c| {
+            let lane = c["capability"].as_str().expect("a capability");
+            (lane, c["verdict"].as_str().expect("a verdict"))
+        })
+        .collect();
+    for verdict in ["verified", "broken", "unknown", "forced_unsupported"] {
+        assert!(
+            verdicts.iter().any(|v| v.1 == verdict),
+            "no `{verdict}`: {verdicts:?}"
+        );
+    }
+    let learned_seats = on_pool
+        .iter()
+        .filter(|r| {
+            rows_of(r, "capabilities")
+                .iter()
+                .any(|c| c["verdict"] == "verified")
+        })
+        .count();
+    assert_eq!(learned_seats, 3);
+}
+
+/// The dense case's prices: most from the shipped table with its date,
+/// one model's own `[models.X.pricing]`, derived one-hour writes and an
+/// unpriced model.
+#[test]
+fn the_dense_case_prices_name_every_source() {
+    let agg = aggregate(UiCase::Dense);
+    let models = rows_of(panel(&agg, "config"), "models");
+    let prices: Vec<&Value> = models.iter().flat_map(|m| rows_of(m, "prices")).collect();
+    let from = |source: &str| prices.iter().filter(|p| p["source"] == source).count();
+
+    assert!(models.len() >= 25, "{} models", models.len());
+    assert!(from("shipped") > prices.len() / 2, "{prices:#?}");
+    assert!(
+        prices
+            .iter()
+            .filter(|p| p["source"] == "shipped")
+            .all(|p| p["table_date"].is_string()),
+        "every shipped price names its table date"
+    );
+    for source in ["model-config", "derived", "unknown"] {
+        assert!(from(source) > 0, "no `{source}` price");
+    }
+}
+
+/// The dense case's traffic: groups for at least six models on three or
+/// more providers, each token column ordering them its own way, spread
+/// first-token and latency medians, errors, and priced, subscription and
+/// unpriced groups.
+#[test]
+fn the_dense_case_traffic_sorts_differently_by_each_column() {
+    let source = CaseSource::open(UiCase::Dense, FIXTURE_NOW_MS, LISTEN);
+    let by_model = source
+        .query(br#"{"window":"today","group_by":"model"}"#, FIXTURE_NOW_MS)
+        .expect("a model-grouped answer");
+    let by_provider = source
+        .query(
+            br#"{"window":"today","group_by":"provider"}"#,
+            FIXTURE_NOW_MS,
+        )
+        .expect("a provider-grouped answer");
+    let groups = rows_of(&by_model["data"], "groups");
+    let order = |field: &str| -> Vec<&str> {
+        let mut sorted: Vec<&Value> = groups.iter().collect();
+        sorted.sort_by_key(|g| std::cmp::Reverse(g["metrics"][field].as_i64().unwrap_or(0)));
+        sorted
+            .iter()
+            .map(|g| g["label"].as_str().expect("a label"))
+            .collect()
+    };
+    let distinct = |field: &str| -> std::collections::BTreeSet<i64> {
+        groups
+            .iter()
+            .filter_map(|g| g["metrics"][field].as_i64())
+            .collect()
+    };
+
+    assert!(groups.len() >= 6, "{} groups", groups.len());
+    assert!(rows_of(&by_provider["data"], "groups").len() >= 3);
+    let columns = [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_billed",
+        "cache_write_tokens",
+    ];
+    for field in columns {
+        assert_eq!(distinct(field).len(), groups.len(), "`{field}` ties");
+    }
+    let orders: std::collections::BTreeSet<Vec<&str>> =
+        columns.iter().map(|field| order(field)).collect();
+    assert_eq!(orders.len(), columns.len(), "two columns sort alike");
+    for field in ["ttft_p50_ms", "latency_p50_ms"] {
+        assert!(distinct(field).len() >= 6, "`{field}` is not spread");
+    }
+    let errors: i64 = groups
+        .iter()
+        .map(|g| g["metrics"]["errors"].as_i64().unwrap_or(0))
+        .sum();
+    assert!(errors >= 3, "{errors} errors");
+    let statuses: std::collections::BTreeSet<&str> = groups
+        .iter()
+        .map(|g| g["metrics"]["cost_status"].as_str().expect("a status"))
+        .collect();
+    for status in ["priced", "subscription", "unpriced"] {
+        assert!(statuses.contains(status), "no {status} group: {statuses:?}");
+    }
+}

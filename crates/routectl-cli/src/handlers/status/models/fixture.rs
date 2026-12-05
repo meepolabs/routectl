@@ -66,12 +66,42 @@ pub fn models_panel_of(
 ) -> Panel<ModelsPanel> {
     let mut transit = WireCheckState::default().transit_snapshot();
     transit.started_ms = u64::try_from(now_ms).expect("the fixture instant is after the epoch");
+    models_panel_over(
+        config,
+        ModelsState {
+            targets,
+            credentials,
+            learned: &[],
+            transit,
+        },
+        Instant::now(),
+        now_ms,
+    )
+}
+
+/// What one models read is built from, besides the config.
+pub struct ModelsState<'a> {
+    pub targets: Vec<RouteTargetStatus>,
+    pub credentials: BTreeMap<String, AccountCredential>,
+    /// The resident learned entries, read at the `now` the panel is built at.
+    pub learned: &'a [LearnedRegistryEntry],
+    pub transit: WireTransitSnapshot,
+}
+
+/// The models panel over `state` at `now_ms`, built through the panel's own
+/// projection with lane cells resolved over `config` and `state.learned`.
+pub fn models_panel_over(
+    config: &Config,
+    state: ModelsState<'_>,
+    now: Instant,
+    now_ms: i64,
+) -> Panel<ModelsPanel> {
     let dto = models_panel(ModelInputs {
         now_ms,
-        targets,
-        credentials,
-        lanes: resolved_lanes(config, &[], Instant::now()),
-        transit,
+        targets: state.targets,
+        credentials: state.credentials,
+        lanes: resolved_lanes(config, state.learned, now),
+        transit: state.transit,
     });
     Panel::available(SCHEMA_VERSION, utc_rfc3339(now_ms), dto)
 }
