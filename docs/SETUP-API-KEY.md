@@ -171,8 +171,14 @@ To store a key in a file without typing it on the command line, pipe it in:
 
 ```bash
 printf '%s\n' "$DEEPSEEK_API_KEY" | routectl provider add --name deepseek --format openai-chat \
-  --base-url https://api.deepseek.com/v1 --api-key-stdin --yes
+  --base-url https://api.deepseek.com/v1 --api-key-stdin --overwrite --yes
 ```
+
+```
+added provider `deepseek` (format = "openai-chat", auth = "bearer").
+```
+
+`--overwrite` replaces the `deepseek` entry from step 2. Leave it out when the name is new.
 
 A key in a file keeps working when routectl runs as a background service, which does not see the variables
 of your terminal. See [Run routectl in the background](RUN-IN-BACKGROUND.md).
