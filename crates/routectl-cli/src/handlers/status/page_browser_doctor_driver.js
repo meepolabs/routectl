@@ -297,13 +297,19 @@
           var list = kind.querySelector('.docpass-list');
           var entries = Array.prototype.map.call(kind.querySelectorAll('.docpass'),
             function (entry) {
-              var names = entry.querySelector('.docpass-names');
+              var names = Array.prototype.slice.call(entry.querySelectorAll('.docpass-name'));
               var detail = entry.querySelector('.docpass-detail');
               return {
                 id: entry.id,
-                names: names.textContent,
+                names: names.map(function (n) { return n.textContent; }),
+                name_lefts: names.map(function (n) {
+                  return Math.round(n.getBoundingClientRect().left);
+                }),
+                names_display: entry.querySelector('.docpass-names')
+                  ? getComputedStyle(entry.querySelector('.docpass-names')).display : null,
                 detail: detail.textContent,
                 detail_first: entry.firstChild === detail,
+                detail_left: Math.round(detail.getBoundingClientRect().left),
                 left: Math.round(entry.getBoundingClientRect().left)
               };
             });
@@ -330,13 +336,70 @@
       out.findings_text = Array.prototype.map.call(
         document.querySelectorAll('#body-doctor .docfinding'),
         function (card) { return card.textContent; });
+      out.finding_kinds = Array.prototype.map.call(
+        document.querySelectorAll('#body-doctor [data-unit="findings"] .dockind'),
+        function (kind) {
+          return {
+            id: kind.id,
+            title: kind.querySelector('.dockind-title').textContent,
+            names: Array.prototype.map.call(kind.querySelectorAll('.docfinding-name'),
+              function (n) { return n.textContent; })
+          };
+        });
       passes.open = true;
       row.open.forEach(function (id) { document.getElementById(id).open = true; });
       out.opened = kinds();
+      out.subject_texts = Array.prototype.map.call(
+        document.querySelectorAll('#body-doctor .docpass-name, #body-doctor .docpass-names'),
+        function (n) { return n.textContent; });
       return d.waitFor('/status', 2);
     }).then(function () {
       out.after = { open: document.getElementById('doctor-passes').open, kinds: kinds() };
       return out;
+    });
+  });
+
+  // The doctor report's findings replaced by the row's list and its
+  // `cache_markers` panel by the row's `panel` (left out when the row sets
+  // `drop`) on every answer; the Prompt cache kind is opened and its
+  // `cache markers` entry read.
+  d.scenario('doctor-cache-markers', function () {
+    var row = window.routectlDoctorRow;
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      var report = agg.panels.doctor.data.report;
+      report.findings = row.findings;
+      if (row.drop) { delete report.panels.cache_markers; }
+      else { report.panels.cache_markers = row.panel; }
+      return JSON.stringify(agg);
+    });
+    return d.waitUntil('the Prompt cache kind', function () {
+      return document.getElementById(row.kind_id);
+    }).then(function (kind) {
+      document.getElementById('doctor-passes').open = true;
+      kind.open = true;
+      return d.waitFor('/status', 1);
+    }).then(function () {
+      var kind = document.getElementById(row.kind_id);
+      var entry = Array.prototype.filter.call(kind.querySelectorAll('.docpass'), function (e) {
+        var name = e.querySelector('.docpass-name');
+        return name && name.textContent === 'cache markers';
+      })[0];
+      if (!entry) { return { entry: null, kind_text: kind.textContent }; }
+      var detail = entry.querySelector('.docpass-detail');
+      var note = entry.querySelector('.doccache-note');
+      return {
+        entry: true,
+        text: entry.textContent,
+        detail: detail ? detail.textContent : null,
+        labels: Array.prototype.map.call(entry.querySelectorAll('.doccache-label'),
+          function (n) { return n.textContent; }),
+        values: Array.prototype.map.call(entry.querySelectorAll('.doccache-value'),
+          function (n) { return n.textContent; }),
+        zero_values: entry.querySelectorAll('.doccache-value.mag-zero').length,
+        note: note ? note.textContent : null
+      };
     });
   });
 

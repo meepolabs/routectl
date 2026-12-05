@@ -232,8 +232,9 @@ fn keys_at_all_depths(value: &serde_json::Value, out: &mut std::collections::BTr
 }
 
 /// Serialized variants one populated panel cannot carry beside the variant it
-/// does: the doctor matrix is available in the fixture, so its unavailable
-/// `code` comes from the same DTO serialized in that state.
+/// does: the doctor matrix and cache-markers panels are populated in the
+/// fixture, so their unavailable `code` comes from the same DTOs serialized in
+/// that state.
 fn other_variants(panel: &str) -> Vec<serde_json::Value> {
     match panel {
         "doctor" => vec![
@@ -241,6 +242,10 @@ fn other_variants(panel: &str) -> Vec<serde_json::Value> {
                 code: "no_data",
             })
             .expect("the matrix availability serializes"),
+            serde_json::to_value(routectl_router::CacheMarkersPanel::Unavailable {
+                code: "no_data",
+            })
+            .expect("the cache-markers panel serializes"),
         ],
         _ => Vec::new(),
     }

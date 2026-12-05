@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use routectl_router::{Config, Finding, Status};
+use routectl_router::{CacheMarkersPanel, Config, Finding, Status};
 
 use crate::cache_ignore::{
     CACHE_IGNORE_WINDOW, CacheIgnoreLaneReport, CacheIgnoreReport, CacheIgnoreStatus, LaneVerdict,
@@ -141,7 +141,7 @@ fn capability_setting(
 fn status_finding(report: &CacheIgnoreReport) -> Finding {
     let detail = match report.status {
         CacheIgnoreStatus::Unavailable(class) => format!("unavailable: {class}"),
-        CacheIgnoreStatus::Evaluated => evaluated_detail(report),
+        CacheIgnoreStatus::Evaluated => evaluated_detail(&CacheMarkerCounts::fold(report)),
     };
     Finding {
         section: SECTION,
@@ -152,22 +152,64 @@ fn status_finding(report: &CacheIgnoreReport) -> Finding {
     }
 }
 
-fn evaluated_detail(report: &CacheIgnoreReport) -> String {
-    let count = |verdict: LaneVerdict| report.lanes.iter().filter(|l| l.verdict == verdict).count();
-    let truncated = if report.truncated {
+/// The `cache markers` counts as a report panel: `Evaluated` from the same
+/// fold the Pass sentence reads, `Unavailable` with the ledger's class.
+pub(super) fn cache_markers_panel(report: &CacheIgnoreReport) -> CacheMarkersPanel {
+    match report.status {
+        CacheIgnoreStatus::Unavailable(code) => CacheMarkersPanel::Unavailable { code },
+        CacheIgnoreStatus::Evaluated => {
+            let counts = CacheMarkerCounts::fold(report);
+            CacheMarkersPanel::Evaluated {
+                window_hours: window_hours(),
+                lanes_evaluated: counts.lanes,
+                ignoring: counts.ignoring,
+                clear: counts.clear,
+                insufficient: counts.insufficient,
+                truncated: counts.truncated,
+            }
+        }
+    }
+}
+
+/// The lane tally behind both the `cache markers` sentence and its panel.
+struct CacheMarkerCounts {
+    lanes: i64,
+    ignoring: i64,
+    clear: i64,
+    insufficient: i64,
+    truncated: bool,
+}
+
+impl CacheMarkerCounts {
+    fn fold(report: &CacheIgnoreReport) -> Self {
+        let count = |verdict: LaneVerdict| {
+            let n = report.lanes.iter().filter(|l| l.verdict == verdict).count();
+            i64::try_from(n).unwrap_or(i64::MAX)
+        };
+        Self {
+            lanes: i64::try_from(report.lanes.len()).unwrap_or(i64::MAX),
+            ignoring: count(LaneVerdict::Ignoring),
+            clear: count(LaneVerdict::Clear),
+            insufficient: count(LaneVerdict::Insufficient),
+            truncated: report.truncated,
+        }
+    }
+}
+
+fn evaluated_detail(counts: &CacheMarkerCounts) -> String {
+    let truncated = if counts.truncated {
         "; more lanes than listed, the rest not evaluated"
     } else {
         ""
     };
-    let evaluated = i64::try_from(report.lanes.len()).unwrap_or(i64::MAX);
     format!(
         "{} evaluated over the last {} h: {} with markers sent and no cache activity, {} with \
          cache activity, {} with too few turns to judge{truncated}",
-        counted(evaluated, "lane"),
+        counted(counts.lanes, "lane"),
         window_hours(),
-        count(LaneVerdict::Ignoring),
-        count(LaneVerdict::Clear),
-        count(LaneVerdict::Insufficient),
+        counts.ignoring,
+        counts.clear,
+        counts.insufficient,
     )
 }
 
@@ -223,6 +265,47 @@ fn observable_remediation(providers: &[&NotEvaluatedProvider]) -> String {
          supports_top_level_cache_control at its current value: {}",
         settings.join("; ")
     )
+}
+
+/// A cache-ignore report over `ignoring`, `clear` and `insufficient` lanes
+/// of one provider, for tests that need the section's real `cache markers`
+/// output without a ledger.
+#[cfg(test)]
+pub fn sample_report(
+    ignoring: usize,
+    clear: usize,
+    insufficient: usize,
+    truncated: bool,
+) -> CacheIgnoreReport {
+    use crate::cache_ignore::CacheIgnoreWindow;
+    let lane = |i: usize, verdict: LaneVerdict| CacheIgnoreLaneReport {
+        provider: "direct".to_string(),
+        seat: None,
+        model: Some(format!("model-{i}")),
+        provider_kind: "anthropic-api".to_string(),
+        verdict,
+        evidence_turns: 4,
+        active_turns: i64::from(verdict == LaneVerdict::Clear),
+        sessions: 1,
+        supports_top_level_cache_control: true,
+    };
+    let verdicts = std::iter::repeat_n(LaneVerdict::Ignoring, ignoring)
+        .chain(std::iter::repeat_n(LaneVerdict::Clear, clear))
+        .chain(std::iter::repeat_n(LaneVerdict::Insufficient, insufficient));
+    CacheIgnoreReport {
+        window: CacheIgnoreWindow::ending_at(0),
+        status: CacheIgnoreStatus::Evaluated,
+        lanes: verdicts.enumerate().map(|(i, v)| lane(i, v)).collect(),
+        evaluated: vec!["direct".to_string()],
+        not_evaluated: Vec::new(),
+        truncated,
+    }
+}
+
+/// The section's `cache markers` Pass and panel for `report`.
+#[cfg(test)]
+pub fn markers_finding_and_panel(report: &CacheIgnoreReport) -> (Finding, CacheMarkersPanel) {
+    (status_finding(report), cache_markers_panel(report))
 }
 
 #[cfg(test)]

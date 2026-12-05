@@ -59,11 +59,12 @@
   // one source, so its `safeSection` IS that posture -- the whole payload is
   // validated below before any part is built.
   //
-  // The report also carries structured panels, none of which renders here:
-  // the steady-state trim panel is not a check with a verdict, and what each
-  // lane has learned is the Models view's subject. Below the checks sit the
-  // daemon's live capability-write failure counters, which say whether what
-  // it learns can survive a restart.
+  // Of the report's structured panels only the cache-marker counts render
+  // here, as the numbers of their own passed check: the steady-state trim
+  // panel is not a check with a verdict, and what each lane has learned is
+  // the Models view's subject. Below the checks sit the daemon's live
+  // capability-write failure counters, which say whether what it learns can
+  // survive a restart.
   function buildDoctor(rec) {
     return safeSection(rec, buildDoctorLive);
   }
@@ -79,7 +80,7 @@
     if (attention.length) { stack.appendChild(doctorFindings(attention)); }
     else if (passes.length) { stack.appendChild(doctorAllClear(attentionAllClear() === false)); }
     else { stack.appendChild(doctorNoChecks()); }
-    if (passes.length) { stack.appendChild(doctorPasses(passes)); }
+    if (passes.length) { stack.appendChild(doctorPasses(passes, report.panels)); }
     stack.appendChild(doctorCapWrites(rec.data.capability_writes));
     return stack;
   }
@@ -198,18 +199,50 @@
 
   // ---- doctor: findings + passes ---------------------------------------
 
+  // The findings by kind, under the passed checks' kind names and in their
+  // order; inside a kind, failures stay ahead of warnings.
   function doctorFindings(findings) {
     var wrap = markRefreshUnit(document.createElement('div'), 'findings');
     wrap.className = 'ovsection';
     wrap.appendChild(sectionHead('Findings', null));
+    var seen = Object.create(null);
+    findingKindGroups(findings).forEach(function (group) {
+      var list = doctorFindingKind(wrap, group.section);
+      group.findings.forEach(function (f) {
+        list.appendChild(doctorFinding(f, doctorItemId('doctor-finding', f, seen)));
+      });
+    });
+    return wrap;
+  }
+
+  function findingKindGroups(findings) {
+    var bySection = Object.create(null);
+    var groups = [];
+    findings.forEach(function (f) {
+      var key = String(f.section);
+      if (!bySection[key]) {
+        bySection[key] = { section: key, findings: [] };
+        groups.push(bySection[key]);
+      }
+      bySection[key].findings.push(f);
+    });
+    return inKindOrder(groups);
+  }
+
+  // One kind's heading and the list its finding cards go into.
+  function doctorFindingKind(wrap, section) {
+    var kind = document.createElement('section');
+    kind.id = 'doctor-findings-' + idKey(section);
+    kind.className = 'dockind';
+    var head = document.createElement('h3');
+    head.className = 'dockind-title';
+    head.textContent = passKindLabel(section);
+    kind.appendChild(head);
     var list = document.createElement('div');
     list.className = 'doclist';
-    var seen = Object.create(null);
-    findings.forEach(function (f) {
-      list.appendChild(doctorFinding(f, doctorItemId('doctor-finding', f, seen)));
-    });
-    wrap.appendChild(list);
-    return wrap;
+    kind.appendChild(list);
+    wrap.appendChild(kind);
+    return list;
   }
 
   // A check's id comes from its own record, never its position: the lists
@@ -243,7 +276,6 @@
     head.className = 'docfinding-head';
     head.appendChild(tokLabeled('status', 'status', f.status));
     head.appendChild(docText('docfinding-name', f.name));
-    head.appendChild(docText('docfinding-section', f.section));
     return head;
   }
 
@@ -281,22 +313,24 @@
   // disclosure: they are the report's bulk and none of them is something to
   // act on, so they must not push the findings off the screen. Inside, one
   // closed line per check kind with its count; a kind opens to its checks.
-  function doctorPasses(passes) {
+  function doctorPasses(passes, panels) {
     var wrap = markRefreshUnit(document.createElement('div'), 'passes');
     wrap.className = 'card';
     var kinds = document.createElement('div');
     kinds.className = 'docpass-kinds';
+    var cacheCounts = cacheMarkerCounts(panels);
     passKindGroups(passes).forEach(function (group) {
-      kinds.appendChild(doctorPassKind(group));
+      kinds.appendChild(doctorPassKind(group, cacheCounts));
     });
     wrap.appendChild(buildExpander('doctor-passes',
       countText(passes.length, ' check passed', ' checks passed'), kinds));
     return wrap;
   }
 
-  // Each report section's name on the page, in the order the kinds are
-  // listed: the order `routectl doctor` prints its sections in. A section
-  // this table does not name is listed after these under its own token.
+  // Each report section's name on the page, in the order the kinds of
+  // findings and of passed checks are listed: the order `routectl doctor`
+  // prints its sections in. A section this table does not name is listed
+  // after these under its own token.
   var PASS_KINDS = [
     ['inventory', 'Providers'],
     ['version', 'Config version'],
@@ -364,18 +398,27 @@
       }
       sentence.names.push(String(p.name));
     });
+    return inKindOrder(groups);
+  }
+
+  // Groups keyed by `section`, sorted by PASS_KINDS, unknown sections after
+  // in the order they came.
+  function inKindOrder(groups) {
     return groups.map(function (g, i) { return { group: g, at: i }; }).sort(function (a, b) {
       return (passKindRank(a.group.section) - passKindRank(b.group.section)) || (a.at - b.at);
     }).map(function (x) { return x.group; });
   }
 
-  function doctorPassKind(group) {
+  function doctorPassKind(group, cacheCounts) {
     var list = document.createElement('div');
     list.className = 'docpass-list';
     var seen = Object.create(null);
     group.sentences.forEach(function (sentence) {
       var base = 'doctor-pass-' + idKey(group.section) + '-' + idKey(sentence.detail);
-      list.appendChild(doctorPassEntry(sentence, uniqueItemId(base, seen)));
+      var id = uniqueItemId(base, seen);
+      list.appendChild(cacheCounts && isCacheMarkersEntry(group.section, sentence)
+        ? doctorCacheMarkersEntry(sentence, cacheCounts, id)
+        : doctorPassEntry(sentence, id));
     });
     var det = buildExpander('doctor-passes-' + idKey(group.section),
       passKindLabel(group.section), list);
@@ -386,22 +429,91 @@
     return det;
   }
 
-  // One check reads as its name over its sentence; a sentence several
-  // checks share is said once, with their names under it.
+  // One row per sentence in two columns. A sentence several checks share is
+  // the row's label, the names that share it a grid beside it; one check
+  // reads as its name, then its sentence.
   function doctorPassEntry(sentence, id) {
     var entry = document.createElement('div');
     entry.id = id;
     entry.className = 'docpass';
-    var names = docText('docpass-names', sentence.names.join(', '));
     var detail = docText('docpass-detail', sentence.detail);
     if (sentence.names.length > 1) {
+      var names = document.createElement('div');
+      names.className = 'docpass-names';
+      sentence.names.forEach(function (name) {
+        names.appendChild(docText('docpass-name', name));
+      });
       entry.appendChild(detail);
       entry.appendChild(names);
     } else {
-      entry.appendChild(names);
+      entry.appendChild(docText('docpass-name', sentence.names[0]));
       entry.appendChild(detail);
     }
     return entry;
+  }
+
+  // ---- doctor: cache-marker counts -------------------------------------
+
+  // The cache-marker check is found by its section and name, never by its
+  // sentence, and its numbers come from the report's `cache_markers` panel
+  // alone. The panel is used only when it reads as evaluated with whole,
+  // non-negative counts whose verdicts add up to the lanes evaluated;
+  // anything else (an older daemon without it, an unreadable ledger, a
+  // malformed or inconsistent panel) leaves the check as its sentence.
+  var CACHE_MARKERS_CHECK = { section: 'cache', name: 'cache markers' };
+  var CACHE_MARKER_ROWS = [
+    ['ignoring', 'markers sent with no cache activity'],
+    ['clear', 'with cache activity'],
+    ['insufficient', 'too few turns to judge']
+  ];
+  var CACHE_MARKERS_TRUNCATED = 'more lanes were not evaluated';
+
+  function isCacheMarkersEntry(section, sentence) {
+    return section === CACHE_MARKERS_CHECK.section && sentence.names.length === 1 &&
+      sentence.names[0] === CACHE_MARKERS_CHECK.name;
+  }
+
+  function isWholeCount(v) {
+    return typeof v === 'number' && isFinite(v) && v >= 0 && Math.floor(v) === v;
+  }
+
+  function cacheMarkerCounts(panels) {
+    var cm = isPlainObject(panels) ? panels.cache_markers : null;
+    if (!isPlainObject(cm) || cm.state !== 'evaluated') { return null; }
+    var keys = ['window_hours', 'lanes_evaluated'].concat(CACHE_MARKER_ROWS.map(function (r) {
+      return r[0];
+    }));
+    if (!keys.every(function (k) { return isWholeCount(cm[k]); })) { return null; }
+    if (typeof cm.truncated !== 'boolean') { return null; }
+    var sum = CACHE_MARKER_ROWS.reduce(function (acc, r) { return acc + cm[r[0]]; }, 0);
+    return sum === cm.lanes_evaluated ? cm : null;
+  }
+
+  // The check's name, then its counts as a label and number list; the lanes
+  // line carries the window. A muted line says when the window held more
+  // lanes than were evaluated.
+  function doctorCacheMarkersEntry(sentence, cm, id) {
+    var entry = document.createElement('div');
+    entry.id = id;
+    entry.className = 'docpass';
+    entry.appendChild(docText('docpass-name', sentence.names[0]));
+    var counts = document.createElement('div');
+    counts.className = 'doccache';
+    var list = document.createElement('div');
+    list.className = 'doccache-list';
+    cacheMarkerRow(list, 'lanes evaluated, last ' + cm.window_hours + ' h', cm.lanes_evaluated);
+    CACHE_MARKER_ROWS.forEach(function (r) { cacheMarkerRow(list, r[1], cm[r[0]]); });
+    counts.appendChild(list);
+    if (cm.truncated) { counts.appendChild(docText('doccache-note', CACHE_MARKERS_TRUNCATED)); }
+    entry.appendChild(counts);
+    return entry;
+  }
+
+  function cacheMarkerRow(list, label, value) {
+    list.appendChild(docText('doccache-label', label));
+    var v = docText('doccache-value', String(value));
+    if (!value) { v.classList.add('mag-zero'); }
+    list.appendChild(v);
   }
 
   // No check to act on, titled for the checks alone: the needs-attention

@@ -312,6 +312,8 @@ pub(crate) use self::served::{
 /// the `unpriced: the matching [registry] row prices nothing` row is gone,
 /// and a double-spelled cache-write note names only the model's own
 /// `[models.X.pricing]` block, never `the matching [registry] row`.
+///
+/// v32, no bump: `panels.cache_markers` (the `cache markers` counts) joined.
 pub(crate) const SCHEMA_VERSION: u32 = 32;
 
 /// A section-producer: pure mapping of the read-only [`DoctorContext`] to a
@@ -725,9 +727,13 @@ fn build_report_over(ctx: &DoctorContext, sections: &[(&str, SectionFn)]) -> Doc
         panels: DoctorPanels {
             would_trim: ctx.would_trim,
             capability_matrix: Some(matrix::build_capability_matrix_panel(ctx)),
+            cache_markers: Some(cache_section::cache_markers_panel(&ctx.cache_ignore)),
         },
     }
 }
+
+#[cfg(test)]
+pub(crate) use self::cache_section::{markers_finding_and_panel, sample_report};
 
 /// The Prices and Output limits findings `config` yields against the shipped
 /// price table, in report order: the real sentences a page test can show.

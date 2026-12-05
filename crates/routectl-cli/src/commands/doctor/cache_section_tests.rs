@@ -637,3 +637,75 @@ fn each_not_evaluated_reason_is_its_own_pass_line() {
         ]
     );
 }
+
+/// The `cache markers` panel and sentence read one fold: a dense report of
+/// 3 ignoring, 2 clear and 1 insufficient lanes, truncated, carries exactly
+/// those counts as fields, its lane count is their sum, and the sentence
+/// `routectl doctor` prints is unchanged.
+///
+/// Mutation check: swap `clear` and `insufficient` on the panel side of
+/// cache_markers_panel -> red.
+#[test]
+fn the_cache_markers_panel_and_sentence_read_one_fold() {
+    // Arrange
+    let report = super::sample_report(3, 2, 1, true);
+
+    // Act
+    let (finding, panel) = super::markers_finding_and_panel(&report);
+
+    // Assert
+    assert_eq!(
+        panel,
+        routectl_router::CacheMarkersPanel::Evaluated {
+            window_hours: 6,
+            lanes_evaluated: 6,
+            ignoring: 3,
+            clear: 2,
+            insufficient: 1,
+            truncated: true,
+        }
+    );
+    let routectl_router::CacheMarkersPanel::Evaluated {
+        lanes_evaluated,
+        ignoring,
+        clear,
+        insufficient,
+        ..
+    } = panel
+    else {
+        panic!("an evaluated panel: {panel:?}");
+    };
+    assert_eq!(lanes_evaluated, ignoring + clear + insufficient);
+    assert_eq!(finding.name, "cache markers");
+    assert_eq!(finding.status, Status::Pass);
+    assert_eq!(
+        finding.detail,
+        "6 lanes evaluated over the last 6 h: 3 with markers sent and no cache activity, 2 with \
+         cache activity, 1 with too few turns to judge; more lanes than listed, the rest not \
+         evaluated"
+    );
+}
+
+/// A ledger that could not answer is an `unavailable` panel carrying the
+/// class token the sentence names.
+#[test]
+fn an_unavailable_ledger_is_an_unavailable_panel_with_its_class() {
+    // Arrange
+    let mut report = super::sample_report(0, 0, 0, false);
+    report.status = crate::cache_ignore::CacheIgnoreStatus::Unavailable(UNAVAILABLE_QUERY_TIMEOUT);
+
+    // Act
+    let (finding, panel) = super::markers_finding_and_panel(&report);
+
+    // Assert
+    assert_eq!(
+        panel,
+        routectl_router::CacheMarkersPanel::Unavailable {
+            code: UNAVAILABLE_QUERY_TIMEOUT
+        }
+    );
+    assert_eq!(
+        finding.detail,
+        format!("unavailable: {UNAVAILABLE_QUERY_TIMEOUT}")
+    );
+}

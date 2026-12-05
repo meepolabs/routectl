@@ -597,6 +597,36 @@ fn doctor_json_is_valid_and_carries_schema_version() {
     );
 }
 
+/// `doctor --json` carries the cache-marker counts as `panels.cache_markers`
+/// under schema 32: an evaluated panel over the seeded, empty ledger.
+#[test]
+fn doctor_json_carries_the_cache_markers_panel_under_schema_32() {
+    let xdg = tempfile::tempdir().unwrap();
+    seed_credentials(xdg.path(), OAUTH_PROVIDER);
+    seed_overlay(xdg.path());
+    seed_usage_db(xdg.path());
+    let config = write_config(xdg.path(), &mixed_config());
+
+    let run = run_bounded(xdg.path(), &config, &["doctor", "--json"]);
+    let value = parse_json(&run);
+
+    assert_eq!(value["schema_version"], 32, "{}", run.context());
+    assert_eq!(
+        value["panels"]["cache_markers"],
+        serde_json::json!({
+            "state": "evaluated",
+            "window_hours": 6,
+            "lanes_evaluated": 0,
+            "ignoring": 0,
+            "clear": 0,
+            "insufficient": 0,
+            "truncated": false,
+        }),
+        "{}",
+        run.context()
+    );
+}
+
 // ---------------------------------------------------------------------
 // The doctor binary surfaces the read-only capability-matrix panel AND the
 // leftover catalog files line in BOTH renders, driven by a real seeded ledger

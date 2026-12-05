@@ -468,6 +468,16 @@ fn page_browser_doctor_model_problems_equal_the_models_cause_lines_and_badge() {
     assert_eq!(out["link_action"], "models", "{out:#}");
 }
 
+/// Whether `text` holds a word character, a comma, a space and a word
+/// character in a row: the shape of a comma-joined list.
+fn is_comma_list(text: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .windows(4)
+        .any(|w| word(w[0]) && w[1] == ',' && w[2] == ' ' && word(w[3]))
+}
+
 fn check(section: &str, name: &str, status: &str, detail: &str) -> Value {
     json!({
         "section": section,
@@ -492,7 +502,7 @@ const SUBJECT_IN_SENTENCE: &str =
 /// passes, one sentence shared by three output-limit checks and by both
 /// logins, unique sentences beside them (one in the long form that names its
 /// own subject), a section this build has no name
-/// for, and a warning and a failure, one of which repeats a pass sentence.
+/// for, and two warnings and a failure, one of which repeats a pass sentence.
 fn pass_kind_rows() -> Vec<Value> {
     vec![
         check(
@@ -516,26 +526,36 @@ fn pass_kind_rows() -> Vec<Value> {
         check("knobs", "mid", "Pass", SHARED_LIMIT),
         check("knobs", "slow", "Pass", SHARED_LIMIT),
         check("knobs", "warned-model", "Fail", SHARED_LIMIT),
+        check("knobs", "zz-warned", "Warn", "ceiling unknown"),
     ]
 }
 
 /// The passed checks read as one closed line per kind, its plain name and
 /// count, in the order `routectl doctor` prints its sections (a section the
 /// page has no name for last, under its own token), totalling "N checks
-/// passed". Opened, a kind lists one entry per sentence: a sentence several
-/// checks share is shown once, ahead of the names that share it, and a
-/// unique one under its check's name. A warning or a failure is never in
-/// the list, even one whose sentence a pass shares. Every entry of an open
-/// kind sits on one left edge in a column no wider than 46rem at 1440 px.
-/// The disclosure starts closed with every kind closed; with two kinds
-/// opened, both and the disclosure stay open across two refreshes.
+/// passed". Opened, a kind lists one row per sentence: a sentence several
+/// checks share is shown once, as the row's label, with the names that share
+/// it as separate grid items beside it, and a unique one beside its check's
+/// name, which comes first. No subject element anywhere on Doctor reads as a
+/// comma-joined list. A warning or a failure is never in the list, even one
+/// whose sentence a pass shares. Every entry of an open kind sits on one left
+/// edge in a column no wider than 46rem at 1440 px. The disclosure starts
+/// closed with every kind closed; with two kinds opened, both and the
+/// disclosure stay open across two refreshes.
+///
+/// The findings are grouped by kind under the same names and in the same
+/// order as the passed checks (Logins before Output limits, though the
+/// failure sorts first by severity), a failure ahead of a warning in a kind.
 ///
 /// Mutation checks: key passKindGroups' sentences by name instead of detail
 /// -> red (the shared sentence is drawn three times); drop the Pass filter
 /// (pass report.findings to doctorPasses) -> red (warned-model is listed,
 /// the knobs count reads 4); drop keepOpenState's assignment -> red (the
 /// opened kinds close); swap two PASS_KINDS rows -> red (order); remove the
-/// `.docpass-list` max-width -> red (the column is wider than 46rem).
+/// `.docpass-list` max-width -> red (the column is wider than 46rem); join
+/// the shared names into one docpass-name in doctorPassEntry -> red (one
+/// element, a comma list); drop inKindOrder in findingKindGroups -> red
+/// (Output limits heads the findings).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_once() {
@@ -609,6 +629,22 @@ fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_o
         );
     }
     assert!(!passes_text.contains("access token expired"), "{out:#}");
+    assert_eq!(
+        out["finding_kinds"],
+        json!([
+            {
+                "id": format!("doctor-findings-{}", id_key("auth")),
+                "title": "Logins",
+                "names": ["expired-seat"],
+            },
+            {
+                "id": format!("doctor-findings-{}", id_key("knobs")),
+                "title": "Output limits",
+                "names": ["warned-model", "zz-warned"],
+            },
+        ]),
+        "{out:#}"
+    );
 
     let opened = out["opened"].as_array().expect("opened kinds");
     let kind = |section: &str| {
@@ -624,25 +660,50 @@ fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_o
         .filter(|e| e["detail"] == SHARED_LIMIT)
         .collect();
     assert_eq!(shared.len(), 1, "the shared sentence once: {out:#}");
-    assert_eq!(shared[0]["names"], "fast, mid, slow", "{out:#}");
+    assert_eq!(
+        shared[0]["names"],
+        json!(["fast", "mid", "slow"]),
+        "{out:#}"
+    );
     assert_eq!(shared[0]["detail_first"], true, "{out:#}");
+    assert_eq!(shared[0]["names_display"], "grid", "{out:#}");
+    let detail_left = shared[0]["detail_left"].as_i64().expect("detail left");
+    for left in shared[0]["name_lefts"].as_array().expect("name lefts") {
+        assert!(
+            left.as_i64().expect("left") > detail_left,
+            "names sit beside the sentence: {out:#}"
+        );
+    }
     let own: Vec<&Value> = knobs.iter().filter(|e| e["detail"] == OWN_LIMIT).collect();
     assert_eq!(own.len(), 1, "{out:#}");
-    assert_eq!(own[0]["names"], "local", "{out:#}");
+    assert_eq!(own[0]["names"], json!(["local"]), "{out:#}");
     assert_eq!(
         own[0]["detail_first"], false,
-        "a unique sentence sits under its name: {out:#}"
+        "a unique sentence follows its name: {out:#}"
     );
     let long: Vec<&Value> = knobs
         .iter()
         .filter(|e| e["detail"] == SUBJECT_IN_SENTENCE)
         .collect();
     assert_eq!(long.len(), 1, "{out:#}");
-    assert_eq!(long[0]["names"], "big", "{out:#}");
+    assert_eq!(long[0]["names"], json!(["big"]), "{out:#}");
     assert_eq!(knobs.len(), 3, "{out:#}");
     let auth = kind("auth")["entries"].as_array().expect("auth entries");
     assert_eq!(auth.len(), 1, "{out:#}");
-    assert_eq!(auth[0]["names"], "anthropic#a, anthropic#b", "{out:#}");
+    assert_eq!(
+        auth[0]["names"],
+        json!(["anthropic#a", "anthropic#b"]),
+        "{out:#}"
+    );
+    let subjects = out["subject_texts"].as_array().expect("subject texts");
+    assert!(
+        subjects.len() >= 6,
+        "positive control: subjects drawn: {out:#}"
+    );
+    for text in subjects {
+        let text = text.as_str().expect("text");
+        assert!(!is_comma_list(text), "comma list `{text}`: {out:#}");
+    }
 
     for section in ["knobs", "auth"] {
         let k = kind(section);
@@ -754,11 +815,11 @@ fn page_browser_doctor_prices_lead_with_the_tables_and_read_short() {
         .find(|k| k["id"] == open_ids[0])
         .unwrap_or_else(|| panic!("no Prices kind: {out:#}"));
     let entries = prices["entries"].as_array().expect("entries");
-    assert_eq!(entries[0]["names"], "price tables", "{out:#}");
+    assert_eq!(entries[0]["names"], json!(["price tables"]), "{out:#}");
     let detail = |name: &str| {
         entries
             .iter()
-            .find(|e| e["names"] == name)
+            .find(|e| e["names"] == json!([name]))
             .and_then(|e| e["detail"].as_str())
             .unwrap_or_else(|| panic!("no `{name}` entry: {out:#}"))
             .to_owned()
@@ -803,6 +864,121 @@ fn page_browser_doctor_prices_lead_with_the_tables_and_read_short() {
         !passes_text.contains('`'),
         "a backtick shows: {passes_text}"
     );
+}
+
+/// The `cache markers` pass and the panel a served report carries, from the
+/// section's own builders over a report of 3 ignoring, 2 clear and 1
+/// insufficient lanes, or over an unreadable ledger when `unavailable`.
+fn cache_markers_served(unavailable: bool) -> (Value, Value) {
+    let mut report = crate::commands::doctor::sample_report(3, 2, 1, true);
+    if unavailable {
+        report.status = crate::cache_ignore::CacheIgnoreStatus::Unavailable("no_data");
+    }
+    let (finding, panel) = crate::commands::doctor::markers_finding_and_panel(&report);
+    (
+        serde_json::to_value(finding).expect("finding serializes"),
+        serde_json::to_value(panel).expect("panel serializes"),
+    )
+}
+
+fn cache_markers_scenario(finding: &Value, panel: Option<Value>) -> Value {
+    let row = json!({
+        "findings": [finding],
+        "panel": panel.clone().unwrap_or(Value::Null),
+        "drop": panel.is_none(),
+        "kind_id": format!("doctor-passes-{}", id_key("cache")),
+    });
+    doctor_scenario("doctor-cache-markers", "doctor", Some(row))
+}
+
+/// The `cache markers` pass reads its counts from the report's panel as a
+/// label and number list, never from its sentence: served counts that
+/// disagree with the sentence's numbers are the ones shown, the lanes line
+/// carries the window, a zero reads faint, and the truncation note shows.
+///
+/// Mutation checks: render the sentence for every pass (return null from
+/// cacheMarkerCounts) -> red (no counts); read `clear` for the insufficient
+/// row in CACHE_MARKER_ROWS -> red (values).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_cache_markers_read_their_counts_from_the_panel() {
+    let (finding, real_panel) = cache_markers_served(false);
+    let sentence = finding["detail"].as_str().expect("sentence").to_owned();
+    assert!(
+        sentence.starts_with("6 lanes evaluated") && real_panel["lanes_evaluated"] == 6,
+        "premise: the sentence and panel agree on 6 lanes: {sentence} {real_panel}"
+    );
+    let panel = json!({
+        "state": "evaluated",
+        "window_hours": 12,
+        "lanes_evaluated": 9,
+        "ignoring": 5,
+        "clear": 4,
+        "insufficient": 0,
+        "truncated": true,
+    });
+
+    let out = cache_markers_scenario(&finding, Some(panel));
+
+    assert_eq!(out["entry"], true, "{out:#}");
+    assert_eq!(out["detail"], Value::Null, "no sentence: {out:#}");
+    assert_eq!(
+        out["labels"],
+        json!([
+            "lanes evaluated, last 12 h",
+            "markers sent with no cache activity",
+            "with cache activity",
+            "too few turns to judge",
+        ]),
+        "{out:#}"
+    );
+    assert_eq!(out["values"], json!(["9", "5", "4", "0"]), "{out:#}");
+    assert_eq!(out["zero_values"], 1, "{out:#}");
+    assert_eq!(out["note"], "more lanes were not evaluated", "{out:#}");
+    assert!(
+        !out["text"]
+            .as_str()
+            .expect("text")
+            .contains("evaluated over"),
+        "{out:#}"
+    );
+}
+
+/// Without a usable panel the `cache markers` pass reads as its sentence:
+/// the panel left out (an older daemon), null, unavailable, carrying a
+/// non-integer count, or with verdict counts that do not add up to the lanes.
+///
+/// Mutation check: drop the sum test in cacheMarkerCounts -> red (the
+/// inconsistent panel draws counts).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_cache_markers_fall_back_to_the_sentence() {
+    let (evaluated, good) = cache_markers_served(false);
+    let (unavailable, unavailable_panel) = cache_markers_served(true);
+    assert_eq!(unavailable["detail"], "unavailable: no_data", "premise");
+    let with = |key: &str, value: Value| {
+        let mut panel = good.clone();
+        panel[key] = value;
+        Some(panel)
+    };
+    let cases = [
+        ("absent", &evaluated, None),
+        ("null", &evaluated, Some(Value::Null)),
+        ("unavailable", &unavailable, Some(unavailable_panel)),
+        ("fractional", &evaluated, with("clear", json!(1.5))),
+        (
+            "inconsistent",
+            &evaluated,
+            with("lanes_evaluated", json!(7)),
+        ),
+    ];
+    for (case, finding, panel) in cases {
+        let out = cache_markers_scenario(finding, panel);
+
+        assert_eq!(out["entry"], true, "{case}: {out:#}");
+        assert_eq!(out["detail"], finding["detail"], "{case}: {out:#}");
+        assert_eq!(out["labels"], json!([]), "{case}: {out:#}");
+    }
 }
 
 /// Two lines show only when they matter. The model-problem line is left out

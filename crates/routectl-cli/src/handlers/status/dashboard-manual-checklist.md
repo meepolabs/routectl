@@ -277,14 +277,20 @@ banner, no retry signal -- silently mislabeled data.
   tab badge, and no separate count card above it. The doctor checks read as
   one line, `No check reported a problem.`, not as the large "Every check
   passed" card. A finding's fix reads under the label `fix`, as on Now and
-  Accounts.
+  Accounts. Findings sit under their kind's name (Logins, Prices, ...), in
+  the same order as the passed checks' kinds.
 - On a healthy daemon the head reads `Needs attention` with a green dot and a
   faint `0` and nothing under it; the "Every check passed" card shows, its
   title alone. No model-problem line shows while the Models badge is empty.
 - Opening `N checks passed` shows one closed line per kind (Providers,
   Config, Logins, Prices, Output limits, ...) with its count. Opening Output
-  limits shows each shared sentence once, above the model names that share
-  it, in one column of text; no warning or failure is listed. Opening Prices
+  limits shows one row per sentence: a shared sentence once, with the model
+  names that share it in a grid of columns beside it (no comma list), and a
+  single check as its name, then its sentence; no warning or failure is
+  listed. Opening Prompt cache shows `cache markers` as labelled numbers
+  (lanes evaluated with the window, markers sent with no cache activity,
+  with cache activity, too few turns to judge), a zero faint; on a daemon
+  whose ledger could not answer it reads `unavailable: <class>`. Opening Prices
   shows `price tables` first, then each model's prices as `in $.., out $..,
   cache read $.., write 5m $.. / 1h $..`, a source named only for prices
   its own `[models.X.pricing]` sets; no sentence shows a backtick. Two kinds left
