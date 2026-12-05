@@ -446,9 +446,22 @@ the runner's exit code:
 | `INCOMPLETE(reason)` | the cell never finished, or its evidence is missing, truncated, at an unknown schema, or holds a row the report cannot read; or it retains loss findings for a (lane, path_class) whose loss counter is absent, zero or below them, so the rows disagree (`findings-truncated`); or the daemon counted no clean wire check, or a check did not end clean |
 | `NOT_RUN(model-access)`, `FAILED(credential)`, `FAILED(permission)` | an upstream refusal matched `refusal_rules.tsv` (below); its wire rows are not reported |
 | `FAILED(ingress)` | the traced ingress dialect is not the one the row expects |
-| `FINDING` | any loss row or finding, unrepaired rejection, local refusal, learned negative, nonzero `rc_parser_unlocalized_total` or nonzero `rc_field_verdicts_learned_total`; when every (lane, path_class) with retained loss findings has a counter at or above them and at least one counter runs past its retained findings (the daemon's 128-entry finding ring per kind dropped the oldest, or the status window hid them), the cell's findings add one row per short (lane, path_class) at leg `unknown` with no path, counting the difference, and its detail reads `<retained> of <counted> losses detailed (finding ring or status window)` |
+| `FINDING` | any loss row or finding, unrepaired rejection, local refusal (its `reason` one of the daemon's `RefusalReason` tokens), learned negative, nonzero `rc_parser_unlocalized_total` or nonzero `rc_field_verdicts_learned_total`; when every (lane, path_class) with retained loss findings has a counter at or above them and at least one counter runs past its retained findings (the daemon's 128-entry finding ring per kind dropped the oldest, or the status window hid them), the cell's findings add one row per short (lane, path_class) at leg `unknown` with no path, counting the difference, and its detail reads `<retained> of <counted> losses detailed (finding ring or status window)` |
 | `FAILED(driver)` | the driver exited nonzero with nothing else to report |
 | `PASS` | everything above is clean and at least one clean check was counted |
+
+Besides the outcome, each result keeps the driver's exit from
+`client_result.json` (absent on a cell the ledger decided or whose evidence
+was refused). An unrepaired-rejection finding keeps the daemon's
+provenance label (`client_unchanged`, `client_changed`, `routectl_added`,
+`unlocalized`, `n_a`): whether the rejected path came from the client or
+from routectl. A `FINDING` lists its causes that have no finding row as
+markers, on every `FINDING` including a ring overflow: `local-refusal:<reason>`
+for each refusal reason with a positive count, `learned-negative`,
+`parser-unlocalized`, `verdicts-learned` and `check-loss`. A provenance or
+refusal reason outside the daemon's vocabulary is a row the report cannot
+read (`INCOMPLETE(snapshot-shape)`); both replicas are checked against the
+Rust source by the tests.
 
 `refusal_rules.tsv` is read top to bottom; the first row that matches one of
 the cell's upstream error rows wins, and each row cites where its status or

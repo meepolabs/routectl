@@ -46,11 +46,27 @@ Order, first that applies:
 Step 11 is why an empty finding set is never read as clean: a cell whose
 daemon checked nothing proves nothing.
 
+What a result keeps besides its outcome:
+  driver_rc   client_result.json's driver exit, on every cell whose evidence
+              was read; None on a cell the ledger decided or whose evidence
+              the reader refused
+  provenance  on an unrepaired-rejection finding, the daemon's label for
+              where the rejected path came from (PROVENANCES); None on a
+              loss finding
+  markers     on a FINDING, one per cause that carries no finding row,
+              sorted: `local-refusal:<reason>` per refusal reason with a
+              positive count (REFUSAL_REASONS), `learned-negative`,
+              `parser-unlocalized`, `verdicts-learned`, `check-loss`; the
+              overflow FINDING of step 8 carries them too
+A provenance or refusal reason outside its replica is a row this module
+cannot read (step 5).
+
 Public API
   Finding, CellResult, Context    frozen dataclasses
   classify(entry, cell_dir, ctx)  CellResult
   is_wire_path(path)              whether a path has the daemon's pointer shape
   LEGS, LEG_UNKNOWN, PATH_CLASSES, REJECTION_CLASS, PARSER_UNLOCALIZED, VERDICTS_LEARNED
+  PROVENANCES, REFUSAL_REASONS, MARKER_*
 """
 
 from __future__ import annotations
@@ -82,6 +98,14 @@ LEG_UNKNOWN = "unknown"
 # cell INCOMPLETE rather than a finding under a name nobody reads.
 PATH_CLASSES = ("missing", "moved", "changed", "added", "translation_unconsumed")
 REJECTION_CLASS = "unrepaired"
+# RejectionProvenance::label (wire_check/edits.rs).
+PROVENANCES = ("client_unchanged", "client_changed", "routectl_added", "unlocalized", "n_a")
+# RefusalReason::as_str (routectl-core/src/refusal_reason.rs).
+REFUSAL_REASONS = (
+    "cache-breakpoint-cap", "cache-ttl-order", "tool-call-id-missing", "field-type", "previous-response-id",
+    "beta-header-cap", "schema-depth", "schema-size", "translation-accounting", "tool-pairing",
+    "unrepresentable", "forwarded-bearer-missing", "cloak-relocation", "gemini-seed", "unparseable",
+)
 CHECK_CLEAN = "clean"
 FINDINGS_TRUNCATED = "findings-truncated"
 CHECK_LOSS = "loss"
@@ -108,6 +132,12 @@ PARSER_UNLOCALIZED = "rc_parser_unlocalized_total"
 VERDICTS_LEARNED = "rc_field_verdicts_learned_total"
 # The learned_negatives verdict token of a VerifiedWorking positive.
 VERDICT_VERIFIED = "verified"
+# The causes of a FINDING that carry no finding row.
+MARKER_LOCAL_REFUSAL = "local-refusal:"
+MARKER_LEARNED_NEGATIVE = "learned-negative"
+MARKER_PARSER_UNLOCALIZED = "parser-unlocalized"
+MARKER_VERDICTS_LEARNED = "verdicts-learned"
+MARKER_CHECK_LOSS = "check-loss"
 # An EXITED cell carries in its detail the stop the runner made (EXITED(9))
 # or the run cap it was the one to record (run-size). Keys are
 # ledger.STOP_DETAILS.
@@ -128,6 +158,7 @@ class Finding:
     # the daemon's ring dropped.
     path: Optional[str]
     count: int = 1
+    provenance: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +174,8 @@ class CellResult:
     refused_by: Optional[UpstreamError] = None
     ingress_kinds: Tuple[str, ...] = ()
     legs: Tuple[bool, ...] = NONE_CAPTURED
+    driver_rc: Optional[int] = None
+    markers: Tuple[str, ...] = ()
 
 
 def _no_expiry(_key_dir: str, _name: str) -> Optional[datetime]:
@@ -205,7 +238,18 @@ def _loss_finding(row: object) -> Finding:
 
 def _rejection(row: object) -> Finding:
     lane, leg, path = _labelled(row)
-    return Finding(lane, leg, REJECTION_CLASS, path)
+    provenance = _str_field(row, "provenance")
+    if provenance not in PROVENANCES:
+        raise _Shape("provenance")
+    return Finding(lane, leg, REJECTION_CLASS, path, provenance=provenance)
+
+
+def _refusal_reason(row: object) -> Tuple[str, int]:
+    count = _count_field(row, "count")
+    reason = _str_field(row, "reason")
+    if reason not in REFUSAL_REASONS:
+        raise _Shape("reason")
+    return reason, count
 
 
 @dataclass(frozen=True)
@@ -214,7 +258,8 @@ class _Rows:
     losses: int
     # rc_wire_loss_total per (lane, path_class).
     loss_counts: Tuple[Tuple[Tuple[str, str], int], ...]
-    local_refusals: int
+    # The reasons of local_refusals rows with a positive count, sorted.
+    local_refusals: Tuple[str, ...]
     checks: Tuple[Tuple[str, int], ...]
     # learned_negatives rows whose verdict is not VERDICT_VERIFIED.
     learned: int
@@ -232,6 +277,7 @@ def _rows(ev: CellEvidence) -> _Rows:
     findings = [_loss_finding(r) for r in _list(wc, "loss_findings")]
     findings += [_rejection(r) for r in _list(wc, "unrepaired_rejections")]
     verdicts = [_str_field(row, "verdict") for row in _list(ev.health, "learned_negatives")]
+    refusals = [_refusal_reason(r) for r in _list(wc, "local_refusals")]
     loss_counts: Dict[Tuple[str, str], int] = {}
     for row in _list(wc, "loss"):
         key = (_str_field(row, "lane"), _str_field(row, "path_class"))
@@ -242,7 +288,7 @@ def _rows(ev: CellEvidence) -> _Rows:
         findings=tuple(findings),
         losses=sum(loss_counts.values()),
         loss_counts=tuple(sorted(loss_counts.items())),
-        local_refusals=sum(_count_field(r, "count") for r in _list(wc, "local_refusals")),
+        local_refusals=tuple(sorted({reason for reason, count in refusals if count > 0})),
         checks=tuple((_str_field(r, "outcome"), _count_field(r, "count")) for r in _list(wc, "checks")),
         learned=sum(1 for verdict in verdicts if verdict != VERDICT_VERIFIED),
     )
@@ -315,16 +361,20 @@ def _ledger_outcome(entry: Entry) -> Optional[CellResult]:
     return None
 
 
-def _has_finding(rows: _Rows, counters: Mapping[str, int]) -> bool:
-    return bool(
-        rows.findings
-        or rows.losses
-        or rows.local_refusals
-        or rows.learned
-        or counters[PARSER_UNLOCALIZED]
-        or counters[VERDICTS_LEARNED]
-        or any(outcome == CHECK_LOSS for outcome, _ in rows.checks)
+def _markers(rows: _Rows, counters: Mapping[str, int]) -> Tuple[str, ...]:
+    causes = [MARKER_LOCAL_REFUSAL + reason for reason in rows.local_refusals]
+    flagged = (
+        (MARKER_LEARNED_NEGATIVE, rows.learned),
+        (MARKER_PARSER_UNLOCALIZED, counters[PARSER_UNLOCALIZED]),
+        (MARKER_VERDICTS_LEARNED, counters[VERDICTS_LEARNED]),
+        (MARKER_CHECK_LOSS, any(outcome == CHECK_LOSS for outcome, _ in rows.checks)),
     )
+    causes += [marker for marker, present in flagged if present]
+    return tuple(sorted(causes))
+
+
+def _has_finding(rows: _Rows, markers: Sequence[str]) -> bool:
+    return bool(rows.findings or rows.losses or markers)
 
 
 def _retained_losses(rows: _Rows) -> int:
@@ -347,7 +397,8 @@ def _check_summary(checks: Sequence[Tuple[str, int]]) -> str:
 
 def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Context) -> CellResult:
     counters = ev.fidelity_counters
-    base = replace(base, counters=tuple(sorted(counters.items())), ingress_kinds=ev.ingress_kinds)
+    base = replace(base, counters=tuple(sorted(counters.items())), ingress_kinds=ev.ingress_kinds,
+                   driver_rc=ev.driver_rc)
     try:
         rows = _rows(ev)
     except _Shape as shape:
@@ -368,11 +419,12 @@ def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Conte
         return replace(base, reason=IncompleteReason.SNAPSHOT_SHAPE.value, detail=f"health.json {shape}")
     if overflow is None:
         return replace(base, reason=FINDINGS_TRUNCATED, detail=_loss_summary(rows))
+    markers = _markers(rows, counters)
     if overflow:
         return replace(base, outcome=Outcome.FINDING, findings=rows.findings + overflow,
-                       detail=_overflow_summary(rows))
-    if _has_finding(rows, counters):
-        return replace(base, outcome=Outcome.FINDING, findings=rows.findings)
+                       detail=_overflow_summary(rows), markers=markers)
+    if _has_finding(rows, markers):
+        return replace(base, outcome=Outcome.FINDING, findings=rows.findings, markers=markers)
     if ev.driver_rc != 0:
         return replace(base, outcome=Outcome.FAILED, reason="driver")
     clean_runs = sum(count for outcome, count in rows.checks if outcome == CHECK_CLEAN)

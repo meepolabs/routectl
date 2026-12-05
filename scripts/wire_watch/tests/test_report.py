@@ -355,7 +355,7 @@ class RingOverflowTests(RunCase):
             data["wire_check"]["checks"][0]["count"] = 2**32 + 1
 
         def refusal_count(data: dict) -> None:
-            data["wire_check"]["local_refusals"] = [{"lane": RING_LANE, "count": 2**32 + 1,
+            data["wire_check"]["local_refusals"] = [{"lane": RING_LANE, "reason": "tool-pairing", "count": 2**32 + 1,
                                                      "last_seen_unix_secs": 1}]
 
         cases = [
@@ -492,7 +492,8 @@ class FindingTests(RunCase):
 
     def test_a_local_refusal_is_a_finding(self) -> None:
         def refused(data: dict) -> None:
-            data["wire_check"]["local_refusals"] = [{"lane": "chat->openai-compat", "count": 1, "last_seen_unix_secs": 1}]
+            data["wire_check"]["local_refusals"] = [{"lane": "chat->openai-compat", "reason": "tool-pairing", "count": 1,
+                                                     "last_seen_unix_secs": 1}]
 
         self.assertEqual(self.one(plant("clean-control", health=rc.edited_health("clean-control", refused))).outcome,
                          Outcome.FINDING)
@@ -1314,13 +1315,21 @@ class PublishTests(RunCase):
         self.assertEqual(done.returncode, 1)
 
 
-def _rust_labels(path: str, enum: str) -> List[str]:
+def _rust_labels(path: str, enum: str, fn: Optional[str] = None) -> List[str]:
+    """The string arms of `impl <enum>`, or of its `fn <fn>` alone, in
+    source order; labels may be snake_case or kebab-case."""
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
     body = re.search(rf"impl {enum} \{{(.*?)\n\}}", text, re.DOTALL)
     if body is None:
         raise AssertionError(f"impl {enum} not found in {path}")
-    return re.findall(r'Self::[A-Za-z]+ => "([a-z_]+)"', body.group(1))
+    scope = body.group(1)
+    if fn is not None:
+        found = re.search(rf"fn {fn}\(.*?\n    \}}", scope, re.DOTALL)
+        if found is None:
+            raise AssertionError(f"fn {fn} not found in impl {enum}")
+        scope = found.group(0)
+    return re.findall(r'Self::[A-Za-z]+ => "([a-z_-]+)"', scope)
 
 
 @unittest.skipUnless(os.path.isdir(CORE_WIRE_CHECK), "crates/ absent: no source to weld against")
@@ -1348,6 +1357,18 @@ class WeldTests(unittest.TestCase):
 
     def test_path_classes_match_the_daemon(self) -> None:
         self.assertEqual(list(classify.PATH_CLASSES), _rust_labels(os.path.join(CORE_WIRE_CHECK, "edits.rs"), "PathClass"))
+
+    def test_provenance_labels_match_the_daemon(self) -> None:
+        labels = _rust_labels(os.path.join(CORE_WIRE_CHECK, "edits.rs"), "RejectionProvenance", "label")
+
+        self.assertEqual(list(classify.PROVENANCES), labels)
+
+    def test_refusal_reasons_match_the_daemon(self) -> None:
+        source = os.path.join(os.path.dirname(CORE_WIRE_CHECK), "refusal_reason.rs")
+
+        labels = _rust_labels(source, "RefusalReason", "as_str")
+
+        self.assertEqual(list(classify.REFUSAL_REASONS), labels)
 
     def test_legs_match_the_daemon(self) -> None:
         self.assertEqual(list(classify.LEGS), _rust_labels(os.path.join(CORE_WIRE_CHECK, "lane.rs"), "Leg"))

@@ -1,0 +1,188 @@
+"""The facts classify keeps beside a cell's outcome: rejection provenance,
+the driver's exit, and the markers naming FINDING causes without a row.
+
+Run dirs come from report_cells.build_run (ledger.RunLedger and the real
+cell_evidence.py writer); health snapshots are the recorded ones with rows
+edited. The provenance and refusal-reason replicas are welded to the Rust
+source in test_report WeldTests.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from typing import Callable, List, Sequence
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import report_cells as rc  # noqa: E402
+from report_cells import CellPlan, plant  # noqa: E402
+from test_report import LEARNED_ROW  # noqa: E402
+
+import classify  # noqa: E402
+import report  # noqa: E402
+from ledger import CellState, Outcome  # noqa: E402
+
+GENERATED = "2026-10-12T18:00:00Z"
+CHAT_LANE = "chat->openai-compat"
+RING_LANE = "responses->openai-responses"
+
+
+def refusal_row(reason: str, count: int = 1, lane: str = CHAT_LANE) -> dict:
+    return {"lane": lane, "reason": reason, "count": count, "last_seen_unix_secs": 1}
+
+
+def rejection_row(provenance: str) -> dict:
+    return {"lane": CHAT_LANE, "leg": "request", "path": "/tools", "field_repair_outcome": "unrepaired",
+            "provenance": provenance, "ts_unix_secs": 1}
+
+
+def clean_with(edit: Callable[[dict], None]) -> str:
+    return rc.edited_health("clean-control", edit)
+
+
+def refusals(*rows: dict) -> str:
+    def edit(data: dict) -> None:
+        data["wire_check"]["local_refusals"] = list(rows)
+
+    return clean_with(edit)
+
+
+def rejections(*rows: dict) -> str:
+    def edit(data: dict) -> None:
+        data["wire_check"]["unrepaired_rejections"] = list(rows)
+
+    return clean_with(edit)
+
+
+def overflow_health(local_refusals: Sequence[dict] = ()) -> str:
+    """request-leg-plant with 200 counted `missing` losses and 128
+    retained, the shape of a full finding ring, and only clean checks."""
+    def edit(data: dict) -> None:
+        wc = data["wire_check"]
+        template = wc["loss_findings"][0]
+        wc["loss"] = [dict(wc["loss"][0], lane=RING_LANE, path_class="missing", count=200)]
+        wc["loss_findings"] = [dict(template, lane=RING_LANE, path_class="missing", path=f"/input/{i}/name")
+                               for i in range(128)]
+        wc["checks"] = [row for row in wc["checks"] if row["outcome"] == classify.CHECK_CLEAN]
+        wc["local_refusals"] = list(local_refusals)
+
+    return rc.edited_health("request-leg-plant", edit)
+
+
+class FactsCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def classify(self, plans: Sequence[CellPlan]) -> List[classify.CellResult]:
+        run_dir = tempfile.mkdtemp(prefix="run-", dir=self._tmp.name)
+        rc.build_run(run_dir, plans)
+        built = report.build(run_dir, rc.PATHS, report.context(rc.PATHS, None), GENERATED)
+        return list(built.results)
+
+    def one(self, plan: CellPlan) -> classify.CellResult:
+        return self.classify([plan])[0]
+
+
+class RejectionProvenanceTests(FactsCase):
+    def test_rejection_provenance(self) -> None:
+        for provenance in ("client_unchanged", "routectl_added"):
+            with self.subTest(provenance):
+                def edit(data: dict, provenance: str = provenance) -> None:
+                    data["wire_check"]["unrepaired_rejections"] = [rejection_row(provenance)]
+
+                health = rc.edited_health("request-leg-plant", edit)
+
+                result = self.one(plant("request-leg-plant", health=health))
+
+                self.assertEqual(result.outcome, Outcome.FINDING)
+                by_class = {(f.path_class, f.provenance) for f in result.findings}
+                self.assertEqual(by_class, {("changed", None), (classify.REJECTION_CLASS, provenance)})
+
+
+class UnknownLabelTests(FactsCase):
+    def test_unknown_label_is_snapshot_shape(self) -> None:
+        cases = [
+            ("provenance-unknown", rejections(rejection_row("upstream_added")),
+             rejections(rejection_row("client_changed"))),
+            ("provenance-missing", rejections({k: v for k, v in rejection_row("n_a").items() if k != "provenance"}),
+             rejections(rejection_row("n_a"))),
+            ("reason-unknown", refusals(refusal_row("tool_pairing")), refusals(refusal_row("tool-pairing"))),
+            ("reason-missing", refusals({k: v for k, v in refusal_row("gemini-seed").items() if k != "reason"}),
+             refusals(refusal_row("gemini-seed"))),
+        ]
+        for name, hostile, control in cases:
+            with self.subTest(name):
+                refused, accepted = self.classify([plant("clean-control", health=hostile, model="hostile"),
+                                                   plant("clean-control", health=control, model="control")])
+
+                self.assertEqual((refused.outcome, refused.reason), (Outcome.INCOMPLETE, "snapshot-shape"))
+                self.assertEqual((refused.findings, refused.markers), ((), ()))
+                self.assertEqual(accepted.outcome, Outcome.FINDING)
+
+
+class DriverRcTests(FactsCase):
+    def test_driver_rc_kept(self) -> None:
+        cases: List[tuple] = [
+            ("finding-rc-1", plant("request-leg-plant", driver_rc=1), Outcome.FINDING, 1),
+            ("pass-rc-0", plant("clean-control"), Outcome.PASS, 0),
+            ("not-run-no-evidence", plant("clean-control", state=CellState.NOT_RUN, reason="credential",
+                                          detail="missing", health=None), Outcome.NOT_RUN, None),
+        ]
+        for name, plan, outcome, driver_rc in cases:
+            with self.subTest(name):
+                result = self.one(plan)
+
+                self.assertEqual((result.outcome, result.driver_rc), (outcome, driver_rc))
+
+
+def _learned(data: dict) -> None:
+    data["learned_negatives"] = [dict(LEARNED_ROW)]
+
+
+def _check_loss(data: dict) -> None:
+    checks = data["wire_check"]["checks"]
+    checks.append(dict(checks[0], outcome=classify.CHECK_LOSS, count=1))
+
+
+class MarkerTests(FactsCase):
+    def test_markers_single_source(self) -> None:
+        cases: List[tuple] = [
+            ("local-refusal", plant("clean-control", health=refusals(refusal_row("tool-pairing"))),
+             ("local-refusal:tool-pairing",)),
+            ("local-refusal-per-reason-sorted",
+             plant("clean-control", health=refusals(refusal_row("schema-size"), refusal_row("cache-ttl-order"),
+                                                    refusal_row("schema-size", lane=RING_LANE))),
+             ("local-refusal:cache-ttl-order", "local-refusal:schema-size")),
+            ("learned-negative", plant("clean-control", health=clean_with(_learned)), ("learned-negative",)),
+            ("parser-unlocalized", plant("clean-control", unlocalized=2), ("parser-unlocalized",)),
+            ("verdicts-learned", plant("clean-control", learned=1), ("verdicts-learned",)),
+            ("check-loss", plant("clean-control", health=clean_with(_check_loss)), ("check-loss",)),
+            ("local-refusal-on-ring-overflow",
+             plant("request-leg-plant", health=overflow_health([refusal_row("tool-pairing", lane=RING_LANE)])),
+             ("local-refusal:tool-pairing",)),
+            ("ring-overflow-alone", plant("request-leg-plant", health=overflow_health()), ()),
+        ]
+        for name, plan, markers in cases:
+            with self.subTest(name):
+                result = self.one(plan)
+
+                self.assertEqual((result.outcome, result.markers), (Outcome.FINDING, markers))
+
+    def test_a_zero_count_local_refusal_is_no_marker(self) -> None:
+        result = self.one(plant("clean-control", health=refusals(refusal_row("tool-pairing", count=0))))
+
+        self.assertEqual((result.outcome, result.markers), (Outcome.PASS, ()))
+
+    def test_a_marker_is_never_on_a_non_finding(self) -> None:
+        result = self.one(plant("clean-control", unlocalized=2, trace_ingress="anthropic"))
+
+        self.assertEqual((result.outcome, result.reason, result.markers), (Outcome.FAILED, "ingress", ()))
+
+
+if __name__ == "__main__":
+    unittest.main()
