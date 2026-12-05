@@ -36,6 +36,8 @@ const PROVIDER_QUIRKS_MD: &str = include_str!("../../../docs/PROVIDER-QUIRKS.md"
 const REMOTE_CONTROL_MD: &str = include_str!("../../../docs/REMOTE-CONTROL.md");
 const EXAMPLE_CONFIG: &str = include_str!("../../../examples/config.toml");
 const SETUP_API_KEY_MD: &str = include_str!("../../../docs/SETUP-API-KEY.md");
+const SETUP_SUBSCRIPTION_MD: &str = include_str!("../../../docs/SETUP-SUBSCRIPTION.md");
+const SETUP_POOL_MD: &str = include_str!("../../../docs/SETUP-POOL.md");
 
 /// One documentation page held to the config-block bar, with the least it
 /// must yield so a scanner or classifier regression cannot leave it
@@ -48,12 +50,26 @@ struct DocPage {
     min_whole_configs: usize,
 }
 
-const DOC_PAGES: &[DocPage] = &[DocPage {
-    label: "docs/SETUP-API-KEY.md",
-    source: SETUP_API_KEY_MD,
-    min_blocks: 2,
-    min_whole_configs: 1,
-}];
+const DOC_PAGES: &[DocPage] = &[
+    DocPage {
+        label: "docs/SETUP-API-KEY.md",
+        source: SETUP_API_KEY_MD,
+        min_blocks: 2,
+        min_whole_configs: 1,
+    },
+    DocPage {
+        label: "docs/SETUP-SUBSCRIPTION.md",
+        source: SETUP_SUBSCRIPTION_MD,
+        min_blocks: 3,
+        min_whole_configs: 1,
+    },
+    DocPage {
+        label: "docs/SETUP-POOL.md",
+        source: SETUP_POOL_MD,
+        min_blocks: 1,
+        min_whole_configs: 1,
+    },
+];
 
 /// Top-level `Config` tables that are MAPS of typed entries, paired with
 /// the keys an entry must carry to be a whole entry rather than a
