@@ -408,7 +408,7 @@ else
 fi
 TILDE='~'
 for planted in "aws sts profile routectl-cell" "bedrock list for 123456789012" "$TILDE/keys/aws" \
-    "read /home/ops/models.txt" "https://docs.aws.amazon.com" "sk-ant-api03-planted" "ops@host"; do
+    "read /home/user/models.txt" "https://docs.aws.amazon.com" "sk-ant-api03-planted" "ops@host"; do
     fresh_copy
     set_source bedrock-invoke source "$planted"
     if source_leaks "$WORK/sources.tsv" >/dev/null; then
