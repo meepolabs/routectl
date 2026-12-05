@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn a wire-watch run into report.md and findings.jsonl.
+"""Turn a wire-watch run into report.md, cells.jsonl and a run.json copy.
 
 Stdlib only. Reads the run dir run.py wrote -- <report-dir>/run.json
 (through ledger) and each cell's <report-dir>/cells/<cell-id>/ (evidence,
@@ -20,12 +20,16 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   add budget, billed use, overshoot and dollars); one row
                   per cell with its outcome, tokens and which of the four
                   wire legs were captured
-  findings.jsonl  one JSON object per (lane, path_class, leg): count,
-                  up to 10 example paths, the cell ids; ASCII-only
-                  (json.dumps ensure_ascii), one object per line. The
-                  losses a full finding ring dropped count under leg
-                  `unknown` with no example path, so the counts per
-                  (lane, path_class) equal the daemon's loss counters
+  cells.jsonl     one record per cell (cells_record): the header says
+                  whether the report is COMPLETE, whether the run's cell
+                  ids differ from the planned matrix (`partial`, also
+                  true when the matrix does not expand) and the sha256 of
+                  the run.json copy; then each cell's outcome, reason,
+                  driver exit, findings and markers
+  run.json        the exact bytes read from <report-dir>/run.json, read
+                  once: the ledger, the copy and the header digest all
+                  come from those bytes. A run.json that cannot be read
+                  publishes report.md alone
 
 cells/<cell-id>.runner.log is never opened: it is the runner's raw
 output and may hold the cell's key. Only the ledger and the files under
@@ -33,13 +37,14 @@ cells/<cell-id>/ are read.
 
 Every container-sourced string reaches report.md through mdtext.esc, and
 mdtext.lines_text refuses a line that did not come from mdtext, so the
-document has one canonical shape. findings.jsonl values are the raw
+document has one canonical shape. cells.jsonl values are the raw
 strings, JSON-escaped; a reader that renders them as Markdown must pass
 them through mdtext.esc itself.
 
 Only a schema 2 run.json with an identity and an image is rendered: a
 schema 1 file, or one whose identity or image is null, is refused like an
-unreadable one. Everything the header and sources table show comes from
+unreadable one, and so is one that is not ASCII (the ledger writer
+emits only ASCII, and the copy is staged byte for byte). Everything the header and sources table show comes from
 run.json `inputs`; only the cells.tsv and models.tsv digests are checked
 against disk. The compiled-vs-harness gap is shown, never part of the
 status. The run is COMPLETE only when run.json, cells.tsv and
@@ -78,6 +83,7 @@ published (stdout then carries nothing).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -92,6 +98,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import cells_record  # noqa: E402
 import classify  # noqa: E402
 import decide_md  # noqa: E402
 import harness_summary  # noqa: E402
@@ -117,9 +124,9 @@ PAID_LANES_TSV = os.path.basename(paid_lanes.DEFAULT_PATH)
 # The per-cell directory run.py gives each cell: <run-dir>/cells/<cell-id>.
 CELLS_DIR = "cells"
 REPORT_MD = "report.md"
-FINDINGS_JSONL = "findings.jsonl"
+CELLS_JSONL = "cells.jsonl"
 RAW_TEXTS = ".container-texts.jsonl"
-RULES_TSV = os.path.join(HERE, "refusal_rules.tsv")
+RULES_TSV = cells_record.RULES_TSV
 SCRUB = os.path.join(HERE, "..", "scrub-fixture.sh")
 SCRUB_TIMEOUT_SECONDS = 60
 REPORT_PREFIX = "report-"
@@ -141,6 +148,8 @@ class Run:
     paid: Optional[Mapping[str, PaidLane]] = None
     # The planned matrix; None when it could not be expanded.
     planned: Optional[Tuple[CellSpec, ...]] = None
+    # The run.json bytes as read, ASCII-decoded; None when unreadable.
+    run_json: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -166,12 +175,20 @@ def _unrenderable(led: RunLedger) -> Optional[Md]:
     return None
 
 
-def _load_ledger(run_dir: str, problems: List[Md]) -> Optional[RunLedger]:
+def _read_run_json(run_dir: str, problems: List[Md]) -> Optional[str]:
     try:
-        led = ledger.load(os.path.join(run_dir, RUN_JSON))
+        with open(os.path.join(run_dir, RUN_JSON), "rb") as handle:
+            return handle.read().decode("ascii")
     except (OSError, UnicodeDecodeError) as exc:
         problems.append(cat(lit("`run.json` unreadable: "), esc(exc.__class__.__name__)))
         return None
+
+
+def _load_ledger(text: Optional[str], problems: List[Md]) -> Optional[RunLedger]:
+    if text is None:
+        return None
+    try:
+        led = ledger.RunLedger.from_json(text)
     except ledger.LedgerError as exc:
         problems.append(cat(lit("`run.json` refused: "), esc(str(exc))))
         return None
@@ -206,7 +223,8 @@ def _digest_drift(path: str, recorded: str, name: str) -> Optional[Md]:
 def load_run(run_dir: str, paths: matrix.Paths) -> Run:
     problems: List[Md] = []
     rows: Tuple[matrix.CellRow, ...] = ()
-    led = _load_ledger(run_dir, problems)
+    run_json = _read_run_json(run_dir, problems)
+    led = _load_ledger(run_json, problems)
     try:
         rows = matrix.load_rows(paths)
     except matrix.MatrixError as exc:
@@ -223,7 +241,7 @@ def load_run(run_dir: str, paths: matrix.Paths) -> Run:
                 problems.append(drift)
     paid = _load_paid(paths, problems)
     planned = _load_planned(paths, rows, problems)
-    return Run(led=led, rows=rows, problems=tuple(problems), paid=paid, planned=planned)
+    return Run(led=led, rows=rows, problems=tuple(problems), paid=paid, planned=planned, run_json=run_json)
 
 
 def _load_planned(paths: matrix.Paths, rows: Tuple[matrix.CellRow, ...],
@@ -547,19 +565,28 @@ def recorded_texts(led: Optional[RunLedger]) -> List[str]:
     return [t for t in texts if t]
 
 
-# --- findings.jsonl --------------------------------------------------------
+# --- cells.jsonl -----------------------------------------------------------
 
 def jsonl_lines(values: Sequence[object]) -> str:
-    """One ASCII JSON document per line: the only JSON this module writes."""
+    """One ASCII JSON document per line, for the scrub check's raw texts."""
     return "".join(json.dumps(v, ensure_ascii=True, sort_keys=True) + "\n" for v in values)
 
 
-def jsonl_text(rows: Sequence[FindingRow]) -> str:
-    return jsonl_lines([
-        {"lane": f.lane, "path_class": f.path_class, "leg": f.leg, "count": f.count,
-         "example_paths": list(f.example_paths), "cells": list(f.cells)}
-        for f in rows
-    ])
+def is_partial(run: Run) -> bool:
+    """The ledger's cell ids are not exactly the planned matrix's; an
+    unexpanded matrix or an unread ledger cannot show they are."""
+    if run.led is None or run.planned is None:
+        return True
+    return {e.spec.id for e in run.led.entries} != {s.id for s in run.planned}
+
+
+def published_files(run: Run, complete: bool, results: Sequence[CellResult], report_md: str) -> Dict[str, str]:
+    if run.run_json is None:
+        return {REPORT_MD: report_md}
+    digest = hashlib.sha256(run.run_json.encode("ascii")).hexdigest()
+    header = cells_record.Header(complete=complete, partial=is_partial(run), run_json_sha256=digest)
+    return {REPORT_MD: report_md, CELLS_JSONL: cells_record.text(header, cells_record.records(results)),
+            RUN_JSON: run.run_json}
 
 
 # --- publishing ------------------------------------------------------------
@@ -648,7 +675,7 @@ def build(run_dir: str, paths: matrix.Paths, ctx: Context, generated: str) -> Bu
     rows = finding_rows(results)
     text = render(not why, why, generated, run, lane_verdicts(run, results), harness_rows(run, results),
                   rows, results)
-    files = {REPORT_MD: text, FINDINGS_JSONL: jsonl_text(rows)}
+    files = published_files(run, not why, results, text)
     raw = container_texts(results) + recorded_texts(run.led)
     return Built(not why, files, tuple(raw), tuple(results))
 

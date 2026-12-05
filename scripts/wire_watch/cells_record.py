@@ -1,6 +1,8 @@
 """cells.jsonl: one record per cell of a run, kept with its report for good.
 
-Stdlib only, pure: no file, no clock, no logging. A published report keeps
+Stdlib only: no clock, no logging, and the only file read is the
+committed refusal_rules.tsv (the FAILED and NOT_RUN reasons a refusal
+rule can give). A published report keeps
 this record beside report.md and a byte copy of run.json, and a later run
 is compared against it cell by cell, so it is a contract between releases:
 the writer emits exactly one layout and the loader refuses anything else.
@@ -20,7 +22,14 @@ Format (ASCII, one JSON object per line, every line ending in "\\n"):
       id         ledger.CELL_ID_RE, at most ledger.CELL_ID_MAX characters,
                  each id once
       outcome    a ledger.Outcome value
-      reason     the outcome's reason token, or null
+      reason     the outcome's reason token, or null; closed per outcome
+                 (reasons()): null on PASS, FINDING, TIMEOUT and
+                 INTERRUPTED; on NOT_RUN a ledger.NotRunReason; on FAILED
+                 classify's `ingress` or `driver` or a FAILED reason of
+                 refusal_rules.tsv; on CAP_REACHED a ledger.CapReason; on
+                 INCOMPLETE an evidence.IncompleteReason, classify's
+                 FINDINGS_TRUNCATED, `not-terminal`, `bound-stopped` or
+                 `wire-check`
       driver_rc  the driver's exit from the cell's evidence, or null
       markers    classify's FINDING causes that carry no finding row:
                  `local-refusal:<reason>` (classify.REFUSAL_REASONS),
@@ -57,6 +66,8 @@ Public API
   SchemaUnknown                  CellsRecordError: the header's schema is not SCHEMA
   Header, FindingRecord, Record, Cells
                                  frozen dataclasses
+  RULES_TSV                      the refusal table whose reasons a record may carry
+  reasons()                      {Outcome: the reasons it may carry, None for none}
   records(results)               one Record per classify.CellResult
   text(header, records)          the file's text; refuses what load would
   load(text)                     Cells, or CellsRecordError
@@ -64,20 +75,24 @@ Public API
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
 import sys
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import classify  # noqa: E402
+import evidence  # noqa: E402
 import ledger  # noqa: E402
+import refusal  # noqa: E402
 import strict_json  # noqa: E402
 from classify import CellResult, Finding  # noqa: E402
-from ledger import Outcome  # noqa: E402
+from ledger import CapReason, NotRunReason, Outcome  # noqa: E402
 
 SCHEMA = "routectl-wire-watch-cells/1"
 SOURCE_LOSS = "routectl: undeclared change"
@@ -94,10 +109,11 @@ MARKERS: FrozenSet[str] = frozenset(
        classify.MARKER_VERDICTS_LEARNED, classify.MARKER_CHECK_LOSS}
 )
 OUTCOMES: Mapping[str, Outcome] = {o.value: o for o in Outcome}
-# Every reason classify gives (ledger reasons, refusal_rules.tsv reasons,
-# evidence IncompleteReason values, classify's own) is a lowercase token.
-REASON_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
-REASON_MAX = 64
+RULES_TSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "refusal_rules.tsv")
+# Reasons classify writes as literals, with no constant to import;
+# test_cells_record welds them to classify.py.
+CLASSIFY_FAILED_REASONS = ("ingress", "driver")
+CLASSIFY_INCOMPLETE_REASONS = ("not-terminal", "bound-stopped", "wire-check")
 
 
 class CellsRecordError(ValueError):
@@ -138,6 +154,33 @@ class Record:
 class Cells:
     header: Header
     records: Tuple[Record, ...]
+
+
+@functools.lru_cache(maxsize=1)
+def reasons() -> Mapping[Outcome, FrozenSet[Optional[str]]]:
+    """Raises CellsRecordError when refusal_rules.tsv does not load."""
+    try:
+        rules = refusal.load_rules(RULES_TSV)
+    except (refusal.RefusalError, OSError, UnicodeDecodeError) as exc:
+        raise CellsRecordError(f"refusal rules unreadable: {exc.__class__.__name__}") from None
+
+    def ruled(outcome: Outcome) -> FrozenSet[Optional[str]]:
+        return frozenset(r.reason for r in rules if r.outcome is outcome)
+
+    def stopped(outcome: Outcome) -> FrozenSet[Optional[str]]:
+        return frozenset(reason for out, reason in classify.STOP_OUTCOMES.values() if out is outcome)
+
+    return MappingProxyType({
+        Outcome.PASS: frozenset({None}),
+        Outcome.FINDING: frozenset({None}),
+        Outcome.NOT_RUN: frozenset(r.value for r in NotRunReason) | ruled(Outcome.NOT_RUN),
+        Outcome.FAILED: frozenset(CLASSIFY_FAILED_REASONS) | ruled(Outcome.FAILED),
+        Outcome.TIMEOUT: stopped(Outcome.TIMEOUT),
+        Outcome.CAP_REACHED: frozenset(r.value for r in CapReason) | stopped(Outcome.CAP_REACHED),
+        Outcome.INTERRUPTED: stopped(Outcome.INTERRUPTED),
+        Outcome.INCOMPLETE: frozenset(CLASSIFY_INCOMPLETE_REASONS) | {classify.FINDINGS_TRUNCATED}
+        | frozenset(r.value for r in evidence.IncompleteReason),
+    })
 
 
 # --- writer ----------------------------------------------------------------
@@ -282,13 +325,21 @@ def _driver_rc(value: object) -> Optional[int]:
     return value
 
 
+def _reason(outcome: Outcome, value: object) -> Optional[str]:
+    if value is not None and not isinstance(value, str):
+        raise CellsRecordError("reason is not a string or null")
+    if value not in reasons()[outcome]:
+        raise CellsRecordError(f"reason is not one {outcome.value} carries")
+    return value
+
+
 def _record(doc: object) -> Record:
     raw = _object(doc, RECORD_KEYS, "record")
-    reason = raw["reason"]
+    outcome = OUTCOMES[_one_of(raw["outcome"], OUTCOMES, "outcome")]
     return Record(
         id=_token(raw["id"], ledger.CELL_ID_RE, ledger.CELL_ID_MAX, "id"),
-        outcome=OUTCOMES[_one_of(raw["outcome"], OUTCOMES, "outcome")],
-        reason=None if reason is None else _token(reason, REASON_RE, REASON_MAX, "reason"),
+        outcome=outcome,
+        reason=_reason(outcome, raw["reason"]),
         driver_rc=_driver_rc(raw["driver_rc"]),
         findings=_distinct([_finding(f) for f in _list(raw["findings"], "findings")], "findings"),
         markers=_distinct([_one_of(m, MARKERS, "marker") for m in _list(raw["markers"], "markers")], "markers"),
@@ -323,7 +374,7 @@ def _parsed(number: int, line: str, read: Callable[[object], _T]) -> _T:
 def load(body: str) -> Cells:
     lines = _lines(body)
     header = _parsed(1, lines[0], _header)
-    seen: set = set()
+    seen: set[str] = set()
     recs: List[Record] = []
     for number, line in enumerate(lines[1:], 2):
         record = _parsed(number, line, _record)

@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import hashlib
 import json
 import os
 import re
@@ -64,6 +65,7 @@ import report_cells as rc  # noqa: E402
 from test_evidence import _rust_struct_fields  # noqa: E402
 from report_cells import CellPlan, plant  # noqa: E402
 
+import cells_record  # noqa: E402
 import classify  # noqa: E402
 import evidence  # noqa: E402
 import matrix  # noqa: E402
@@ -168,8 +170,12 @@ class RunCase(unittest.TestCase):
     def one(self, plan: CellPlan, key_dir: Optional[str] = None) -> classify.CellResult:
         return self.build([plan], key_dir).results[0]
 
-    def findings(self, built: report.Built) -> List[dict]:
-        return [json.loads(line) for line in built.files[report.FINDINGS_JSONL].splitlines()]
+    def records(self, built: report.Built) -> Tuple[cells_record.Record, ...]:
+        return cells_record.load(built.files[report.CELLS_JSONL]).records
+
+    def findings(self, built: report.Built) -> List[Tuple[str, cells_record.FindingRecord]]:
+        """(cell id, finding) for every finding cells.jsonl records."""
+        return [(r.id, f) for r in self.records(built) for f in r.findings]
 
 
 class RecordedPlantTests(RunCase):
@@ -178,15 +184,15 @@ class RecordedPlantTests(RunCase):
 
         rows = self.findings(built)
 
-        self.assertEqual([(r["lane"], r["leg"], r["path_class"], r["example_paths"]) for r in rows],
-                         [("responses->openai-responses", "request", "changed", ["/input"])])
-        self.assertEqual(rows[0]["count"], 1)
+        self.assertEqual([(f.lane, f.leg, f.path_class, f.path) for _, f in rows],
+                         [("responses->openai-responses", "request", "changed", "/input")])
+        self.assertEqual([f.count for f in built.results[0].findings], [1])
 
     def test_response_leg_plant_yields_one_response_row(self) -> None:
         rows = self.findings(self.build([plant("response-leg-plant")]))
 
-        self.assertEqual([(r["lane"], r["leg"], r["example_paths"]) for r in rows],
-                         [("responses->openai-responses", "response", ["/error"])])
+        self.assertEqual([(f.lane, f.leg, f.path) for _, f in rows],
+                         [("responses->openai-responses", "response", "/error")])
 
     def test_clean_control_passes_with_no_rows(self) -> None:
         built = self.build([plant("clean-control")])
@@ -323,10 +329,12 @@ class RingOverflowTests(RunCase):
         built = self.build([plant("request-leg-plant", health=health)])
 
         self.assertEqual(built.results[0].outcome, Outcome.FINDING)
+        self.assertEqual({(f.lane, f.path_class) for _, f in self.findings(built)},
+                         {(RING_LANE, "missing"), (RING_LANE, "added")})
         totals: Dict[Tuple[str, str], int] = {}
-        for row in self.findings(built):
-            key = (row["lane"], row["path_class"])
-            totals[key] = totals.get(key, 0) + row["count"]
+        for f in built.results[0].findings:
+            key = (f.lane, f.path_class)
+            totals[key] = totals.get(key, 0) + f.count
         self.assertEqual(totals, {(RING_LANE, "missing"): 200, (RING_LANE, "added"): 5})
 
     def test_each_short_counter_gets_one_unknown_leg_row_without_example_paths(self) -> None:
@@ -345,10 +353,13 @@ class RingOverflowTests(RunCase):
             with self.subTest(name):
                 self.fresh()
                 health = ring_health(counters, retained, counter_lane=counter_lane)
-                rows = self.findings(self.build([plant("request-leg-plant", health=health)]))
-                overflow = [(r["lane"], r["path_class"], r["count"], r["example_paths"])
-                            for r in rows if r["leg"] == classify.LEG_UNKNOWN]
-                self.assertEqual(overflow, [(counter_lane, cls, n, []) for cls, n in expected])
+                built = self.build([plant("request-leg-plant", health=health)])
+                recorded = [(f.lane, f.path_class, f.path) for _, f in self.findings(built)
+                            if f.leg == classify.LEG_UNKNOWN]
+                counted = [(f.lane, f.path_class, f.count) for f in built.results[0].findings
+                           if f.leg == classify.LEG_UNKNOWN]
+                self.assertEqual(recorded, [(counter_lane, cls, None) for cls, _ in expected])
+                self.assertEqual(counted, [(counter_lane, cls, n) for cls, n in expected])
 
     def test_a_count_past_the_bound_is_refused(self) -> None:
         def check_count(data: dict) -> None:
@@ -372,14 +383,16 @@ class RingOverflowTests(RunCase):
                 built = self.build([plant("request-leg-plant", health=health)])
                 result = built.results[0]
                 self.assertEqual((result.outcome, result.reason), (Outcome.INCOMPLETE, "snapshot-shape"))
-                self.assertNotIn(absent, built.files[report.FINDINGS_JSONL])
+                self.assertEqual(self.findings(built), [])
+                for text in built.files.values():
+                    self.assertNotIn(absent, text)
 
     def test_counters_matching_the_retained_findings_add_no_overflow_row(self) -> None:
         built = self.build([plant("request-leg-plant", health=ring_health([("missing", 3)], [("missing", 3)]))])
 
         rows = self.findings(built)
 
-        self.assertEqual([(r["leg"], r["count"]) for r in rows], [("request", 3)])
+        self.assertEqual([f.leg for _, f in rows], ["request"] * 3)
         self.assertIsNone(built.results[0].detail)
 
     def test_an_overflow_cell_leaves_the_report_complete_and_names_retained_of_counted(self) -> None:
@@ -488,7 +501,7 @@ class FindingTests(RunCase):
 
         built = self.build([plant("clean-control", health=rc.edited_health("clean-control", rejected))])
 
-        self.assertEqual([(r["path_class"], r["leg"]) for r in self.findings(built)], [("unrepaired", "request")])
+        self.assertEqual([(f.path_class, f.leg) for _, f in self.findings(built)], [("unrepaired", "request")])
 
     def test_a_local_refusal_is_a_finding(self) -> None:
         def refused(data: dict) -> None:
@@ -859,7 +872,8 @@ class HostileTextTests(RunCase):
                 self.assertEqual((built.results[0].outcome, built.results[0].reason),
                                  (Outcome.INCOMPLETE, "snapshot-shape"))
                 self.assert_inert(built.files[report.REPORT_MD], raw)
-                self.assertEqual(built.files[report.FINDINGS_JSONL], "")
+                self.assertEqual(self.findings(built), [])
+                self.assertNotIn(json.dumps(raw)[1:-1], built.files[report.CELLS_JSONL])
 
     def test_link_shaped_excerpts_reach_the_cells_table_hex_escaped(self) -> None:
         for raw, expected in AUTOLINK_ROWS:
@@ -1127,7 +1141,7 @@ class RunnerSurfaceTests(RunCase):
     def test_every_stop_detail_has_its_own_outcome(self) -> None:
         self.assertEqual(set(classify.STOP_OUTCOMES), set(ledger.STOP_DETAILS))
 
-    def test_findings_jsonl_holds_the_raw_values(self) -> None:
+    def test_cells_jsonl_holds_the_raw_values(self) -> None:
         path = "/tools/0/input_schema/$defs/*/$ref"
 
         def punctuated(data: dict) -> None:
@@ -1139,9 +1153,10 @@ class RunnerSurfaceTests(RunCase):
 
         rows = self.findings(built)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["cells"], [plan.cell_id])
-        self.assertEqual(rows[0]["example_paths"], [path])
-        self.assertEqual(rows[0]["lane"], "responses->openai-responses")
+        self.assertEqual(rows[0][0], plan.cell_id)
+        self.assertEqual(rows[0][1].path, path)
+        self.assertEqual(rows[0][1].lane, "responses->openai-responses")
+        self.assertIn(json.dumps(path), built.files[report.CELLS_JSONL])
         self.assertNotEqual(mdtext.esc(plan.cell_id), plan.cell_id, "the escaper must change this id")
 
     def test_the_runner_log_is_never_read_into_the_report(self) -> None:
@@ -1161,9 +1176,27 @@ class RunnerSurfaceTests(RunCase):
         self.assertEqual(sorted(os.listdir(final)), sorted(built.files))
 
 
+def full_matrix_plans(**kw: Any) -> List[CellPlan]:
+    """One NOT_RUN(driver) plan per cell the committed matrix expands, in
+    expansion order: the full expansion without spawning any writer."""
+    return [CellPlan(driver=s.driver, ingress=s.expected_ingress, lane=s.lane, model=s.model, case=s.case,
+                     connection_mode=s.connection_mode, state=CellState.NOT_RUN, reason="driver", health=None, **kw)
+            for s in matrix.expand(rc.PATHS, matrix.load_rows(rc.PATHS))]
+
+
 class PublishTests(RunCase):
-    def test_main_publishes_a_dated_report_and_exits_by_status(self) -> None:
-        rc.build_run(self.run_dir, [plant("clean-control")])
+    def run_main(self) -> Tuple[int, str]:
+        """report.main over the run dir: (exit code, published dir or "")."""
+        with self.assertLogs(report.LOG, "INFO"), mock.patch("builtins.print") as printed:
+            code = report.main(["--report-dir", self.run_dir])
+        return code, printed.call_args.args[0] if printed.call_args else ""
+
+    def read(self, path: str) -> bytes:
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    def test_publishes_three_files(self) -> None:
+        led = rc.build_run(self.run_dir, [plant("clean-control"), plant("request-leg-plant")])
 
         done = subprocess.run([sys.executable, "-I", os.path.join(rc.WIRE_WATCH, "report.py"),
                                "--report-dir", self.run_dir], capture_output=True, text=True, check=False)
@@ -1171,7 +1204,69 @@ class PublishTests(RunCase):
         self.assertEqual(done.returncode, report.EXIT_COMPLETE, done.stderr)
         published = done.stdout.strip()
         self.assertRegex(os.path.basename(published), r"^report-\d{8}T\d{6}Z$")
-        self.assertEqual(sorted(os.listdir(published)), [report.FINDINGS_JSONL, report.REPORT_MD])
+        self.assertEqual(sorted(os.listdir(published)), ["cells.jsonl", "report.md", "run.json"])
+        cells = cells_record.load(self.read(os.path.join(published, "cells.jsonl")).decode("ascii"))
+        self.assertEqual([r.id for r in cells.records], [e.spec.id for e in led.entries])
+
+    def test_run_json_copy_bytes_equal(self) -> None:
+        rc.build_run(self.run_dir, [plant("clean-control")])
+        source = self.read(os.path.join(self.run_dir, report.RUN_JSON))
+
+        _, published = self.run_main()
+
+        self.assertEqual(self.read(os.path.join(published, report.RUN_JSON)), source)
+
+    def test_cells_header_facts(self) -> None:
+        full = full_matrix_plans()
+        cases = [
+            ("full", full, None, report.EXIT_COMPLETE, (True, False)),
+            ("only", full[:3], None, report.EXIT_COMPLETE, (True, True)),
+            ("full-incomplete", full, RunStop.RUN_SIZE, report.EXIT_INCOMPLETE, (False, False)),
+        ]
+        for name, plans, stop, exit_code, (complete, partial) in cases:
+            with self.subTest(name):
+                self.fresh()
+                rc.build_run(self.run_dir, plans, run_stop=stop)
+
+                code, published = self.run_main()
+
+                header = cells_record.load(self.read(os.path.join(published, "cells.jsonl")).decode("ascii")).header
+                self.assertEqual(code, exit_code)
+                self.assertEqual((header.complete, header.partial), (complete, partial))
+                self.assertEqual(header.run_json_sha256,
+                                 hashlib.sha256(self.read(os.path.join(published, report.RUN_JSON))).hexdigest())
+
+    def test_an_unexpanded_matrix_is_partial(self) -> None:
+        run = report.Run(led=rc.build_run(self.run_dir, full_matrix_plans()), rows=(), problems=())
+
+        self.assertTrue(report.is_partial(run))
+        self.assertFalse(report.is_partial(replace(run, planned=tuple(e.spec for e in run.led.entries))))
+
+    def test_scrub_covers_run_json_copy(self) -> None:
+        planted = "sk-" + "ant-api03-" + "Q" * 40
+        rc.build_run(self.run_dir, [plant("clean-control", key_file=planted)])
+        built = report.build(self.run_dir, rc.PATHS, report.context(rc.PATHS, None), GENERATED)
+        self.assertIn(planted, built.files[report.RUN_JSON])
+        self.assertNotIn(planted, built.files[report.REPORT_MD] + built.files[report.CELLS_JSONL])
+        self.assertNotIn(planted, "".join(built.raw_texts))
+
+        with self.assertLogs(report.LOG, "ERROR"):
+            code = report.main(["--report-dir", self.run_dir])
+
+        self.assertEqual(code, report.EXIT_PUBLISH)
+        self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith((".report-", "report-"))], [])
+
+    def test_a_run_json_that_is_not_ascii_publishes_the_report_alone(self) -> None:
+        rc.build_run(self.run_dir, [plant("clean-control")])
+        path = os.path.join(self.run_dir, report.RUN_JSON)
+        with open(path, "ab") as handle:
+            handle.write("\u00e9".encode("utf-8"))
+
+        code, published = self.run_main()
+
+        self.assertEqual(code, report.EXIT_INCOMPLETE)
+        self.assertEqual(os.listdir(published), [report.REPORT_MD])
+        self.assertIn("`run.json` unreadable: UnicodeDecodeError", self.read(os.path.join(published, "report.md")).decode())
 
     def test_main_exits_incomplete_for_an_incomplete_run(self) -> None:
         rc.build_run(self.run_dir, [plant("clean-control", health_status="http 500")])

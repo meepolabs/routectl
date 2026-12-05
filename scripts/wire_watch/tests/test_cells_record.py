@@ -7,13 +7,14 @@ Refusal rows edit that writer output; none is hand-typed.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
 import sys
 import tempfile
 import unittest
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -24,6 +25,7 @@ from test_classify_facts import overflow_health, refusal_row, refusals, rejectio
 
 import cells_record  # noqa: E402
 import classify  # noqa: E402
+import refusal  # noqa: E402
 import report  # noqa: E402
 from cells_record import CellsRecordError, Header, SchemaUnknown  # noqa: E402
 from ledger import CellState, Outcome  # noqa: E402
@@ -194,6 +196,112 @@ def _strict_rows(text: str) -> List[Tuple[str, str, type, str]]:
          "routectl-wire-watch-cells/2"),
         ("missing-header", "".join(lines[1:]), CellsRecordError, "header missing"),
     ]
+
+
+def _outcome_reason(outcome: str, reason: object) -> Callable[[dict], None]:
+    def edit(doc: dict) -> None:
+        doc["outcome"], doc["reason"] = outcome, reason
+
+    return edit
+
+
+# (name, outcome, reason) a producer writes: classify's literals, a
+# refusal_rules.tsv row, a ledger reason, an evidence reason, a stop.
+ACCEPTED_REASONS = (
+    ("failed-driver", "FAILED", "driver"),
+    ("failed-permission-rule", "FAILED", "permission"),
+    ("not-run-token-budget", "NOT_RUN", "token-budget"),
+    ("not-run-model-access-rule", "NOT_RUN", "model-access"),
+    ("cap-run-size", "CAP_REACHED", "run-size"),
+    ("cap-deadline", "CAP_REACHED", "deadline"),
+    ("incomplete-snapshot-shape", "INCOMPLETE", "snapshot-shape"),
+    ("incomplete-findings-truncated", "INCOMPLETE", "findings-truncated"),
+    ("incomplete-bound-stopped", "INCOMPLETE", "bound-stopped"),
+    ("timeout-none", "TIMEOUT", None),
+    ("interrupted-none", "INTERRUPTED", None),
+)
+
+REFUSED_REASONS = (
+    ("unknown-reason", "NOT_RUN", "made-up"),
+    ("pass-with-reason", "PASS", "credential"),
+    ("finding-with-reason", "FINDING", "driver"),
+    ("rule-reason-on-failed", "FAILED", "model-access"),
+    ("cap-reason-on-timeout", "TIMEOUT", "size"),
+    ("incomplete-reason-on-failed", "FAILED", "wire-check"),
+    ("not-run-without-reason", "NOT_RUN", None),
+    ("failed-without-reason", "FAILED", None),
+    ("non-string-reason", "FAILED", 7),
+)
+
+
+def _classify_reason_pairs() -> set:
+    """(outcome, reason) for every reason classify.py writes as a string
+    literal: a `reason=` keyword (outcome from the call's `outcome=`
+    keyword, else INCOMPLETE, the base result's), a CellResult third
+    argument, or an (Outcome.X, "reason") tuple."""
+    with open(classify.__file__, encoding="utf-8") as handle:
+        tree = ast.parse(handle.read())
+
+    def outcome_of(node: ast.AST) -> Optional[str]:
+        return node.attr if isinstance(node, ast.Attribute) and getattr(node.value, "id", None) == "Outcome" else None
+
+    pairs = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            kw = {k.arg: k.value for k in node.keywords}
+            reason = kw.get("reason")
+            if isinstance(reason, ast.Constant) and isinstance(reason.value, str):
+                pairs.add((outcome_of(kw["outcome"]) if "outcome" in kw else "INCOMPLETE", reason.value))
+            if getattr(node.func, "id", None) == "CellResult" and len(node.args) >= 3:
+                arg = node.args[2]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    pairs.add((outcome_of(node.args[1]), arg.value))
+        if isinstance(node, ast.Tuple) and len(node.elts) == 2 and outcome_of(node.elts[0]):
+            arg = node.elts[1]
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                pairs.add((outcome_of(node.elts[0]), arg.value))
+    return pairs
+
+
+class ReasonVocabularyTests(unittest.TestCase):
+    def test_producer_reasons_load(self) -> None:
+        text = writer_text()
+        for name, outcome, reason in ACCEPTED_REASONS:
+            with self.subTest(name):
+                edited = edit_line(text, "clean", _outcome_reason(outcome, reason))
+
+                record = next(r for r in cells_record.load(edited).records if r.id == cell_id("clean"))
+
+                self.assertEqual((record.outcome.value, record.reason), (outcome, reason))
+
+    def test_reason_refused_off_its_outcome(self) -> None:
+        text = writer_text()
+        for name, outcome, reason in REFUSED_REASONS:
+            with self.subTest(name):
+                edited = edit_line(text, "clean", _outcome_reason(outcome, reason))
+                self.assertNotEqual(edited, text)
+
+                with self.assertRaisesRegex(CellsRecordError, "line \\d+: reason is not"):
+                    cells_record.load(edited)
+
+    def test_classify_reason_literals_are_the_replicas(self) -> None:
+        stops = {(o.value, r) for o, r in classify.STOP_OUTCOMES.values() if r is not None}
+        expected = ({("FAILED", r) for r in cells_record.CLASSIFY_FAILED_REASONS}
+                    | {("INCOMPLETE", r) for r in cells_record.CLASSIFY_INCOMPLETE_REASONS} | stops)
+
+        found = _classify_reason_pairs()
+
+        self.assertIn(("FAILED", "ingress"), found, "the scan found no reason literal, so it proves nothing")
+        self.assertEqual(found, expected)
+
+    def test_every_refusal_rule_reason_is_accepted_on_its_outcome(self) -> None:
+        rules = refusal.load_rules(cells_record.RULES_TSV)
+        vocab = cells_record.reasons()
+
+        self.assertTrue(rules)
+        for rule in rules:
+            with self.subTest(rule.line):
+                self.assertIn(rule.reason, vocab[rule.outcome])
 
 
 class StrictRefusalTests(unittest.TestCase):

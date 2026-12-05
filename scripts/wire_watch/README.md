@@ -23,7 +23,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `harness_pins.py` | Reads the harness versions the capture image builds (claude, codex, pi, hermes, hermes commit) and their `PINS_AS_OF` date from a routectl source tree, from the same Dockerfile ARG defaults and pi lock `scripts/container/build.sh` reads (a missing or malformed pin refuses) |
 | `launch_key.py` | Reads one cell's key at launch from the descriptor `matrix.open_key_file` checked |
 | `scratch_size.py` | Measures a cell's scratch tree without trusting it: walked by descriptor, never through a link, each inode once, by allocated blocks |
-| `report.py` | Turns a run into a dated `report.md` + `findings.jsonl` (see Report) |
+| `report.py` | Turns a run into a dated report dir: `report.md`, `cells.jsonl` and a byte copy of `run.json` (see Report) |
 | `harness_summary.py` | The five harness pins with labels, and per client routectl presents (Claude Code, Codex) the compiled version, the harness version and the gap (`same`, `differs`, `not compared`); the one definition the report header and the plan both render |
 | `cells_record.py` | Writes and strictly loads `cells.jsonl`, one record per cell of a run (outcome, reason, driver exit, findings with their source, markers), kept with a report so a later run can be compared cell by cell (see Cells record) |
 | `compare.py` | What changed between a run and a baseline run: models new, gone, tier changed and upstream changed by (lane, nickname), and each harness pin and compiled client version changed, old -> new; a nickname whose upstream changed gets no baseline |
@@ -415,7 +415,16 @@ from; it defaults to the checkout holding the script.
 
 `report.py` reads the run `run.py` left in `<dir>` (`run.json` and
 `cells/<cell-id>/`) and publishes `<dir>/report-<UTC stamp>/` with
-`report.md` and `findings.jsonl`. It exits 0 when the run is COMPLETE, 1
+exactly three files: `report.md`, `cells.jsonl` (see Cells record) and
+`run.json`, the bytes of `<dir>/run.json` as read. Those bytes are read
+once: the ledger is parsed from them, they are staged as the copy, and the
+`cells.jsonl` header's `run_json_sha256` is taken over them, so the copy
+always matches its record. The header's `complete` is the report's own
+status, and `partial` is true when the ledger's cell ids are not exactly
+the cells the matrix plans (an `--only` run), or the matrix cannot be
+expanded. A `run.json` that cannot be read, or holds a non-ASCII byte
+(the ledger writes only ASCII), publishes `report.md` alone, INCOMPLETE
+with the reason. It exits 0 when the run is COMPLETE, 1
 when the report says INCOMPLETE, 2 on a usage error or a driver with no
 harness family (below; nothing is published) and 3 when nothing could be
 published. A non-null `run_stop` in `run.json` makes the run INCOMPLETE
@@ -541,13 +550,6 @@ budget is a stop-launching threshold, not a ceiling: the cell in flight
 when use reaches it runs to its end. A `paid_lanes.tsv` that does not load
 makes the run INCOMPLETE and shows those columns as `unknown`.
 
-`findings.jsonl` has one object per (lane, path_class, leg): `count`, up to
-10 `example_paths`, and the `cells`. Losses a full finding ring dropped
-count under leg `unknown` with empty `example_paths`, so the counts per
-(lane, path_class) equal the daemon's loss counters. It is ASCII (`json.dumps` with
-`ensure_ascii`), one object per line, and holds the raw strings: anything
-that renders them as Markdown escapes them with `mdtext.esc` first.
-
 Everything in `report.md` that a capture container wrote (error excerpts,
 paths, lane labels, ingress tokens, reader details) goes through
 `mdtext.esc`: characters outside printable ASCII and `.`, `:`, `@`, `#`,
@@ -556,8 +558,9 @@ each value is length-capped, so an escape sequence, a pipe, a backtick, a
 newline, a domain, a URL or a mail address in an excerpt renders as inert
 text. `WIRE_WATCH_GH_RENDER=1` runs an opt-in test that renders the hostile
 rows through GitHub's markdown API (`gh api markdown`) and expects no link. The report is staged and checked with `scripts/scrub-fixture.sh
---check` (the raw container strings included) before it is renamed into
-place; a key-shaped string anywhere means nothing is published.
+--check` (the raw container strings and the `run.json` copy included)
+before it is renamed into place; a key-shaped string anywhere means
+nothing is published (exit 3).
 
 ## Cells record
 
@@ -584,7 +587,12 @@ kept beside it. Then one line per ledger cell, in ledger order:
 
 - `id`: a cell id (`ledger.CELL_ID_RE`), each once.
 - `outcome`, `reason`: the cell's outcome (`ledger.Outcome`) and its
-  reason token or null.
+  reason, closed per outcome from the producers' own vocabularies: null on
+  `PASS`, `FINDING`, `TIMEOUT` and `INTERRUPTED`; on `NOT_RUN` a ledger
+  not-run reason; on `FAILED` `ingress`, `driver` or a `FAILED` reason of
+  `refusal_rules.tsv`; on `CAP_REACHED` a ledger cap reason; on
+  `INCOMPLETE` an evidence reason, `findings-truncated`, `not-terminal`,
+  `bound-stopped` or `wire-check`.
 - `driver_rc`: the driver's exit from the cell's evidence, or null when
   the ledger decided the cell or its evidence was refused.
 - `findings`: one object per distinct finding, sorted; the count is not
@@ -599,7 +607,8 @@ Strings are JSON-escaped raw values; anything rendering them as Markdown
 passes them through `mdtext.esc`. The loader (through `strict_json`)
 refuses a non-ASCII byte, a blank line or missing final newline, an
 unknown or missing key, a duplicate cell id, an id, outcome, reason,
-marker, leg, class or source outside its vocabulary, a source that does
+marker, leg, class or source outside its vocabulary, a reason its outcome
+never carries, a source that does
 not fit its class, and a first line that is not a header. A header naming
 any schema other than `routectl-wire-watch-cells/1` is refused before the
 rest is read: a change to what a record means bumps the schema string,

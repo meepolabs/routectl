@@ -125,8 +125,8 @@ _PATH_SEGMENT_RE = re.compile(
     re.ASCII,
 )
 # The largest count read from a health row. The daemon adds one per event
-# within a single cell, far below it, and findings.jsonl readers refuse a
-# count past 2**53.
+# within a single cell, far below it, and a JSON reader loses integer
+# precision past 2**53.
 COUNT_MAX = 2**32
 PARSER_UNLOCALIZED = "rc_parser_unlocalized_total"
 VERDICTS_LEARNED = "rc_field_verdicts_learned_total"
