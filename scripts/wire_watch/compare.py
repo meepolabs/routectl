@@ -14,13 +14,36 @@ never splits a cell: cells still match by cell id. A (lane, nickname)
 whose upstream changed is a different model under the same name, so it is
 put in `baseline_less`: its cells get no baseline.
 
-Cells: what each run's cells did, matched by cell id. A finding is keyed
-per cell, so a finding already present in one baseline cell cannot hide
-the same finding newly present in another, and every key of a cell whose
-(lane, nickname) is in `baseline_less` is new.
+Cells: what each run's cells did, from two sequences of cells_record
+Records matched by cell id. `finding_keys` keys a record by presence:
+one key per distinct (cell id, wire lane label, leg, path_class, path with
+every all-digit segment written `N`) and one per marker (a FINDING cause
+with no row). The cell id is part of the key, so a finding already present
+in one baseline cell cannot hide the same finding newly present in
+another. A finding's count is never part of it. `compare_cells` lists:
+  newly broken  a current cell carrying a key no baseline record has, or
+                a cell covered (PASS or FINDING) in the baseline that is
+                now FAILED, TIMEOUT, CAP_REACHED, INTERRUPTED or INCOMPLETE
+  newly fixed   a baseline FINDING or FAILED cell that is now PASS
+  new, gone     cell ids in only the current or only the baseline run
+  not run now   the count of baseline-covered cells now NOT_RUN
+  per cell      every current cell with a key: its new and standing keys,
+                and one item per raw finding or marker behind them
+A cell whose (lane, nickname) is in `baseline_less` is compared as if the
+baseline did not hold it: every key is new, and it is never newly fixed
+and never counted as lost coverage. With no baseline every key is new,
+only key-carrying cells are newly broken, and no cell is new or gone.
 
-Both inputs must be schema 2 (harness, compiled clients and models
-recorded) and hold each (lane, nickname) once; otherwise CompareError.
+Every new item, and every cell broken by lost coverage, names one closed
+source: a finding's own record source; `routectl refused locally
+(<reason>)` for a local-refusal marker; `routectl: undeclared change` for
+check-loss; `harness failed` for FAILED(driver) and FAILED(ingress); `rig`
+for TIMEOUT, CAP_REACHED, INTERRUPTED and INCOMPLETE; otherwise `unknown`.
+
+The inputs must be schema 2 (harness, compiled clients and models
+recorded) and hold each (lane, nickname) once; the cells must hold each id
+once, and with a non-empty `baseline_less` each id must be a matrix cell
+id; otherwise CompareError.
 
 Public API
   CompareError                 refusal: inputs this module cannot compare
@@ -32,17 +55,32 @@ Public API
                                when nothing changed
   diff_inputs(baseline, current)
                                InputsDiff of current against baseline
+  FindingKey                   one key; marker keys carry only cell and marker
+  Item                         one raw finding or marker under a key, with
+                               its source
+  CellKeys                     one current cell's new and standing keys
+  BrokenCell, FixedCell        one newly broken / newly fixed cell
+  CellsDiff                    the cells half
+  finding_keys(record)         frozenset of FindingKey
+  normalized_path(path)        path with all-digit segments as `N`
+  cell_model(cell_id)          (lane, nickname) of a matrix cell id
+  compare_cells(current, baseline, baseline_less)
+                               CellsDiff; baseline None = every key new
+  SOURCE_* constants           the closed sources this module adds
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
+from cells_record import SOURCE_LOSS, FindingRecord, Record
+from classify import MARKER_CHECK_LOSS, MARKER_LOCAL_REFUSAL
 from harness_summary import HARNESS_LABELS, PRESENTED_CLIENTS
-from ledger import CompiledClients, HarnessPins, ModelRow, RunInputs
+from ledger import CONNECTION_MODES, CompiledClients, HarnessPins, ModelRow, Outcome, RunInputs
 
 ModelKey = Tuple[str, str]
+_X = TypeVar("_X")
 
 
 class CompareError(Exception):
@@ -139,4 +177,226 @@ def diff_inputs(baseline: RunInputs, current: RunInputs) -> InputsDiff:
             _compiled(baseline, "baseline"), _compiled(current, "current"), PRESENTED_CLIENTS,
         ),
         baseline_less=frozenset((change.lane, change.nickname) for change in upstream_changed),
+    )
+
+
+# --- cells -----------------------------------------------------------------
+
+SOURCE_LOCAL_REFUSAL = "routectl refused locally ({})"
+SOURCE_HARNESS = "harness failed"
+SOURCE_RIG = "rig"
+SOURCE_UNKNOWN = "unknown"
+INDEX_SEGMENT = "N"
+
+COVERED = frozenset({Outcome.PASS, Outcome.FINDING})
+BROKEN_NOW = frozenset({Outcome.FAILED, Outcome.TIMEOUT, Outcome.CAP_REACHED, Outcome.INTERRUPTED,
+                        Outcome.INCOMPLETE})
+FIXABLE = frozenset({Outcome.FINDING, Outcome.FAILED})
+RIG_OUTCOMES = frozenset({Outcome.TIMEOUT, Outcome.CAP_REACHED, Outcome.INTERRUPTED, Outcome.INCOMPLETE})
+HARNESS_REASONS = frozenset({"driver", "ingress"})
+
+
+@dataclass(frozen=True)
+class FindingKey:
+    """A finding key carries lane, leg, path_class and the normalized path
+    (None only at leg unknown) and no marker; a marker key carries only
+    cell and marker."""
+
+    cell: str
+    lane: Optional[str] = None
+    leg: Optional[str] = None
+    path_class: Optional[str] = None
+    path: Optional[str] = None
+    marker: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Item:
+    """One raw finding (finding set, marker None) or one marker under its
+    key. Several raw findings can share a key: paths differing only at an
+    array index, or one path with two sources."""
+
+    key: FindingKey
+    finding: Optional[FindingRecord]
+    marker: Optional[str]
+    source: str
+
+
+@dataclass(frozen=True)
+class CellKeys:
+    cell: str
+    outcome: Outcome
+    new: Tuple[Item, ...]
+    standing: Tuple[Item, ...]
+
+    @property
+    def new_keys(self) -> FrozenSet[FindingKey]:
+        return frozenset(item.key for item in self.new)
+
+    @property
+    def standing_keys(self) -> FrozenSet[FindingKey]:
+        return frozenset(item.key for item in self.standing)
+
+
+@dataclass(frozen=True)
+class BrokenCell:
+    """was is the baseline outcome, None when the cell has no baseline.
+    lost_coverage is the cell's source when it was covered in the baseline
+    and now is not (outcome in BROKEN_NOW), else None."""
+
+    cell: str
+    outcome: Outcome
+    reason: Optional[str]
+    was: Optional[Outcome]
+    new: Tuple[Item, ...]
+    lost_coverage: Optional[str]
+
+
+@dataclass(frozen=True)
+class FixedCell:
+    cell: str
+    was: Outcome
+    was_reason: Optional[str]
+
+
+@dataclass(frozen=True)
+class CellsDiff:
+    """Every tuple in current run order (gone: baseline run order)."""
+
+    newly_broken: Tuple[BrokenCell, ...]
+    newly_fixed: Tuple[FixedCell, ...]
+    cells_new: Tuple[str, ...]
+    cells_gone: Tuple[str, ...]
+    not_run_now: int
+    cells: Tuple[CellKeys, ...]
+
+
+def normalized_path(path: str) -> str:
+    return "/".join(INDEX_SEGMENT if seg.isdigit() else seg for seg in path.split("/"))
+
+
+def cell_model(cell_id: str) -> ModelKey:
+    """(lane, nickname) of `driver.lane.mode.nickname.case` (matrix.cell_id).
+    Only the lane may hold a dot, so the mode is found from the right."""
+    parts = cell_id.split(".")
+    if len(parts) not in (5, 6) or parts[-3] not in CONNECTION_MODES or not all(parts):
+        raise CompareError(f"cell id {cell_id!r} is not driver.lane.mode.nickname.case")
+    return ".".join(parts[1:-3]), parts[-2]
+
+
+def _finding_item(cell: str, f: FindingRecord) -> Item:
+    path = None if f.path is None else normalized_path(f.path)
+    key = FindingKey(cell=cell, lane=f.lane, leg=f.leg, path_class=f.path_class, path=path)
+    return Item(key=key, finding=f, marker=None, source=f.source)
+
+
+def marker_source(marker: str) -> str:
+    if marker.startswith(MARKER_LOCAL_REFUSAL):
+        return SOURCE_LOCAL_REFUSAL.format(marker[len(MARKER_LOCAL_REFUSAL):])
+    if marker == MARKER_CHECK_LOSS:
+        return SOURCE_LOSS
+    return SOURCE_UNKNOWN
+
+
+def _marker_item(cell: str, marker: str) -> Item:
+    return Item(key=FindingKey(cell=cell, marker=marker), finding=None, marker=marker,
+                source=marker_source(marker))
+
+
+def cell_source(record: Record) -> str:
+    """The source of a cell that is broken by its outcome, not a finding."""
+    if record.outcome is Outcome.FAILED and record.reason in HARNESS_REASONS:
+        return SOURCE_HARNESS
+    if record.outcome in RIG_OUTCOMES:
+        return SOURCE_RIG
+    return SOURCE_UNKNOWN
+
+
+def _item_order(item: Item) -> Tuple[object, ...]:
+    k, f = item.key, item.finding
+    return (k.marker is not None, k.marker or "", k.lane or "", k.leg or "", k.path_class or "",
+            k.path is None, k.path or "", "" if f is None or f.path is None else f.path, item.source)
+
+
+def _items(record: Record) -> Tuple[Item, ...]:
+    items = [_finding_item(record.id, f) for f in record.findings]
+    items += [_marker_item(record.id, m) for m in record.markers]
+    return tuple(sorted(items, key=_item_order))
+
+
+def finding_keys(record: Record) -> FrozenSet[FindingKey]:
+    return frozenset(item.key for item in _items(record))
+
+
+def _by_id(records: Sequence[Record], side: str) -> Dict[str, Record]:
+    out: Dict[str, Record] = {}
+    for record in records:
+        if record.id in out:
+            raise CompareError(f"{side} cells list {record.id} twice")
+        out[record.id] = record
+    return out
+
+
+def _baselines(
+    current: Sequence[Record], baseline: Optional[Mapping[str, Record]], baseline_less: FrozenSet[ModelKey],
+) -> Dict[str, Record]:
+    """The baseline record each current cell is compared with; a cell with
+    none (no baseline, a new id, a model changed) is absent."""
+    if baseline is None:
+        return {}
+    return {
+        r.id: baseline[r.id] for r in current
+        if r.id in baseline and not (baseline_less and cell_model(r.id) in baseline_less)
+    }
+
+
+def _known_keys(matched: Mapping[str, Record]) -> FrozenSet[FindingKey]:
+    """Every key of the baseline records a current cell is compared with.
+    One set for the whole run: the cell id inside each key is what keeps a
+    key standing in one cell from covering the same finding in another."""
+    return frozenset(key for record in matched.values() for key in finding_keys(record))
+
+
+def _cell_keys(record: Record, known: FrozenSet[FindingKey]) -> CellKeys:
+    items = _items(record)
+    return CellKeys(cell=record.id, outcome=record.outcome,
+                    new=tuple(i for i in items if i.key not in known),
+                    standing=tuple(i for i in items if i.key in known))
+
+
+def _broken(record: Record, was: Optional[Record], keys: CellKeys) -> Optional[BrokenCell]:
+    lost = was is not None and was.outcome in COVERED and record.outcome in BROKEN_NOW
+    if not keys.new and not lost:
+        return None
+    return BrokenCell(cell=record.id, outcome=record.outcome, reason=record.reason,
+                      was=None if was is None else was.outcome, new=keys.new,
+                      lost_coverage=cell_source(record) if lost else None)
+
+
+def _fixed(record: Record, was: Optional[Record]) -> Optional[FixedCell]:
+    if was is None or was.outcome not in FIXABLE or record.outcome is not Outcome.PASS:
+        return None
+    return FixedCell(cell=record.id, was=was.outcome, was_reason=was.reason)
+
+
+def _present(items: Iterable[Optional[_X]]) -> Tuple[_X, ...]:
+    return tuple(item for item in items if item is not None)
+
+
+def compare_cells(
+    current: Sequence[Record], baseline: Optional[Sequence[Record]], baseline_less: FrozenSet[ModelKey],
+) -> CellsDiff:
+    now = _by_id(current, "current")
+    then = None if baseline is None else _by_id(baseline, "baseline")
+    matched = _baselines(current, then, baseline_less)
+    known = _known_keys(matched)
+    keyed: List[CellKeys] = [_cell_keys(r, known) for r in current]
+    return CellsDiff(
+        newly_broken=_present(_broken(r, matched.get(r.id), k) for r, k in zip(current, keyed)),
+        newly_fixed=_present(_fixed(r, matched.get(r.id)) for r in current),
+        cells_new=() if then is None else tuple(r.id for r in current if r.id not in then),
+        cells_gone=() if baseline is None else tuple(r.id for r in baseline if r.id not in now),
+        not_run_now=sum(1 for r in current
+                        if r.outcome is Outcome.NOT_RUN and r.id in matched and matched[r.id].outcome in COVERED),
+        cells=tuple(k for k in keyed if k.new or k.standing),
     )
