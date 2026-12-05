@@ -20,6 +20,9 @@
 //                     than it checked
 //   fleetRefusal      with `fleet`, serve the opus `pt` lane one learned
 //                     refusal
+//   fleetMixed        with `fleet`, add MIXED (below): a six-lane model,
+//                     two breakers retrying and three seats logged out,
+//                     each lane listed by its own active attention item
 (function (d) {
   'use strict';
 
@@ -98,6 +101,39 @@
   ];
   var FLEET_USED = ['pt-opus', 'codex-sol'];
 
+  // A six-lane model in mixed states, in FLEET's shape. Each lane that is
+  // not ok has a cause of its own, which the attention list carries as an
+  // active item: [cause key, kind, subject, cause words].
+  var MIXED = [
+    ['claude-mixed', 'mixed-a', 'mixed', 'breaker_retrying', 'route_circuit_open:mixed-a', 0, 0],
+    ['claude-mixed', 'mixed-b', 'mixed', 'breaker_retrying', 'route_circuit_open:mixed-b', 0, 0],
+    ['claude-mixed', 'mixed-c', 'mixed', 'credential_unusable', 'account_unusable:anthropic#mc', 0, 0],
+    ['claude-mixed', 'mixed-d', 'mixed', 'credential_unusable', 'account_unusable:anthropic#md', 0, 0],
+    ['claude-mixed', 'mixed-e', 'mixed', 'credential_unusable', 'account_unusable:anthropic#me', 0, 0],
+    ['claude-mixed', 'mixed-f', 'mixed', 'ok', null, 0, 0]
+  ];
+
+  function mixedItem(spec, asOfMs) {
+    var isRoute = spec[4].indexOf('route_circuit_open:') === 0;
+    return {
+      key: spec[4],
+      kind: isRoute ? 'route_circuit_open' : 'account_unusable',
+      severity: isRoute ? 'degraded' : 'broken',
+      state: 'active',
+      subject: spec[1],
+      account: isRoute ? null : spec[4].slice('account_unusable:'.length),
+      cause: isRoute ? 'Circuit open, retrying on the next request' : 'Logged out',
+      raw_token: spec[3],
+      since_ms: asOfMs,
+      until_ms: null,
+      recovered_at_ms: null,
+      fix: null,
+      remediation: null,
+      target: 'models',
+      targets: null
+    };
+  }
+
   // The fleet's one lane on its provider entry's own key.
   var OWN_KEY_ENTRY = 'gem';
 
@@ -145,7 +181,17 @@
     rows.forEach(function (row) {
       if (fleetMoved && row.lane === MOVED_LANE) { row.state = 'credential_unusable'; }
     });
+    if (opts.fleetMixed) {
+      rows = rows.concat(MIXED.map(function (spec) { return fleetLane(template, spec); }));
+    }
     models.data.rows = rows;
+  }
+
+  function addMixedItems(attention) {
+    var asOf = Date.parse(attention.as_of);
+    MIXED.forEach(function (spec) {
+      if (spec[4]) { attention.data.items.push(mixedItem(spec, asOf)); }
+    });
   }
 
   // The seven-day per-model read, answering a request for each used
@@ -174,6 +220,7 @@
     if (opts.spanLanes) { addSpanLanes(agg.panels.models); }
     if (opts.extraCapabilities) { addCapabilities(agg.panels.models); }
     var attention = agg.panels.attention;
+    if (opts.fleet && opts.fleetMixed) { addMixedItems(attention); }
     if (opts.attentionDown) {
       agg.panels.attention = {
         schema_version: attention.schema_version,
@@ -296,10 +343,15 @@
     return card ? textIn(card, ':scope > .card-head .card-hint') : null;
   }
 
-  // Every refusal and capability chip, open or not, with its tooltip.
-  function chips(body) {
-    return Array.prototype.map.call(body.querySelectorAll('.hchip'), function (chip) {
-      return { text: chip.textContent, title: chip.title, refusal: chip.classList.contains('models-refusal') };
+  // Every refusal and capability row, open or not, with its tooltip.
+  function caps(body) {
+    return Array.prototype.map.call(body.querySelectorAll('.models-cap'), function (row) {
+      return {
+        name: textIn(row, '.models-cap-name'),
+        verdict: textIn(row, '.models-cap-verdict'),
+        title: row.title,
+        unsupported: row.classList.contains('models-cap--unsupported')
+      };
     });
   }
 
@@ -328,10 +380,8 @@
       headers: headers(),
       card: cardOf(),
       hint: cardHint(),
-      chips: chips(body),
-      unseen: Array.prototype.map.call(body.querySelectorAll('.models-unseen'), function (n) {
-        return n.textContent;
-      }),
+      caps: caps(body),
+      chips: body.querySelectorAll('.hchip').length,
       rows: rows(),
       unused: unused ? textIn(unused, 'summary') : null,
       error_cards: body.querySelectorAll('.unavailable-msg, .incompatible-msg').length,
@@ -343,6 +393,62 @@
       })
     };
   }
+
+  // ---- capability rows ---------------------------------------------------
+
+  // Every opened lane's capabilities block and changed-fields block, by its
+  // lane panel's id: each row's cells' edges and text, the chips inside, and
+  // how many capabilities blocks the lane panel holds.
+  function listRows(block, rowSel, nameSel, valueSel) {
+    if (!block) { return null; }
+    return Array.prototype.map.call(block.querySelectorAll(rowSel), function (row) {
+      var name = row.querySelector(nameSel);
+      var value = row.querySelector(valueSel);
+      return {
+        name: name.textContent,
+        value: value.textContent,
+        title: row.title,
+        name_box: box(name),
+        value_box: box(value),
+        row_box: box(row),
+        font: getComputedStyle(name).fontFamily + ' ' + getComputedStyle(name).fontSize
+      };
+    });
+  }
+
+  function laneLists(panel) {
+    var out = { id: panel.id, cap_blocks: 0, caps: null, paths: null, chips: 0, commas: 0 };
+    Array.prototype.forEach.call(panel.querySelectorAll(':scope > .dpanel-block'), function (b) {
+      var label = b.querySelector(':scope > .dpanel-label').textContent;
+      var body = b.querySelector(':scope > .dpanel-body');
+      if (label === 'capabilities') {
+        out.cap_blocks += 1;
+        out.caps = listRows(body, '.models-cap', '.models-cap-name', '.models-cap-verdict');
+        out.chips = body.querySelectorAll('.hchip, .hchips').length;
+        out.commas = (body.textContent.match(/,/g) || []).length;
+      } else if (label === 'changed fields') {
+        out.paths = listRows(body, '.models-path', '.models-path-name', '.models-path-count');
+      }
+    });
+    return out;
+  }
+
+  d.scenario('models-caps', function () {
+    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
+      .then(function () { return d.sleep(300); })
+      .then(function () {
+        var fold = document.getElementById('models-unused');
+        if (fold) { fold.open = true; }
+        Array.prototype.forEach.call(document.querySelectorAll('#body-models tr.exp-row'), function (tr) {
+          document.getElementById(tr.id + '-toggle').click();
+        });
+        return d.sleep(300);
+      })
+      .then(function () {
+        var lanes = document.querySelectorAll('#body-models .models-lane > .dpanel-body > .dpanel');
+        return { lanes: Array.prototype.map.call(lanes, laneLists) };
+      });
+  });
 
   // ---- every opened lane shares one panel layout --------------------------
 

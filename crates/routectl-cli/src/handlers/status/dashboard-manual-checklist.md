@@ -43,8 +43,10 @@ has not verified the failure that matters most.
   kept across a refresh).
 - **The Models rows** (`dash_63_view_models.js`):
   `page_browser_models_tests.rs` (one row per upstream model with every
-  lane under it, worst state first, every lane not ok named on the closed
-  row, badge and Doctor counting raw lanes, one cause line per attention
+  lane under it, worst state first, a count per state not ok on the closed
+  row with every such lane named by a cause line or under its count, each
+  lane's capabilities one aligned row each, badge and Doctor counting raw
+  lanes, one cause line per attention
   item, the seven-day fold of whole models and its survival of a failed
   refresh, a row kept across a refresh and a lane changing state, row and
   lane key uniqueness, transit wording, the nickname link to scoped
@@ -303,25 +305,31 @@ banner, no retry signal -- silently mislabeled data.
   The single-entry row keeps its nickname link on the
   row and its block repeats none of the row's cells.
 - Log one seat out and open another lane's breaker on that model: the closed
-  row reads each of the two as `<entry>: <state>`, worst first, and the
-  Models tab badge and Doctor's lane figure count both lanes. Opened rows
+  row's State cell reads one count per state, worst first (`1 credential
+  unusable`, then `1 circuit open`), each in its state colour, and each of
+  the two lanes is named by its cause line above the rows without opening
+  the row; a lane in a state no cause line lists is named under its count.
+  The Models tab badge and Doctor's lane figure count both lanes. Opened rows
   stay open across refreshes while the row moves up by severity.
 - Serve a config with two nicknames on ONE upstream of one provider entry and
   a third nickname on a different upstream, against a learned store holding a
   `broken` row for the shared `<provider>#<upstream>` lane and nothing for the
   other. The shared model's lane names both nicknames and its row's Refuses
-  cell carries the capability chip; the other row shows a faint `-`, which a
-  screen reader reads as `none`. The Refuses column is only as wide as its
-  content.
-- Seed a learned output ceiling (`ceiling:<n>`) on a lane. Hover its chip:
-  the tooltip ends in `value ceiling:<n>`; a chip for a capability whose
-  verdict writes no value ends in `value -`. The chip reads the capability
-  and verdict in plain words (`web search: refused`); its tooltip starts with
-  the bare capability key, the one to copy into `force_supported`. Expanding
-  the row lists every resolved capability with its verdict the same way
-  (`forced tool choice: unknown`), the refused ones marked. No chip shows an
+  cell carries the capability as a row (`web search`, then `refused`); the
+  other row shows a faint `-`, which a screen reader reads as `none`.
+- Seed a learned output ceiling (`ceiling:<n>`) on a lane. Hover its
+  Refuses row: the tooltip ends in `value ceiling:<n>`; a row for a
+  capability whose verdict writes no value ends in `value -`. The row reads
+  the capability and verdict in plain words (`web search` beside
+  `refused`); its tooltip starts with the bare capability key, the one to
+  copy into `force_supported`. Expanding the row gives each lane its own
+  `capabilities` block: one capability per row, the name in one column and
+  its verdict (`works`, `not yet seen`, `refused`, ...) in a second column
+  that starts at one left edge, in the type of the `changed fields` list
+  above it. A capability with no result yet is such a row, never a comma
+  list; no chip draws; the refused ones are marked. No row shows an
   underscore.
-- A `verified` row on the same lane must not render as a refusal chip. Seed
+- A `verified` row on the same lane must not render as a refused row. Seed
   it with a recognized `evidence_class` (for example `schema_parse`): replay
   skips a `verified` row whose class is missing or unrecognized, so a row
   seeded without one never reaches the registry and the check passes
@@ -330,11 +338,11 @@ banner, no retry signal -- silently mislabeled data.
   entry with the same last outcome: their rows sit together under ONE cause
   line carrying the needs-attention item's own words (`Circuit open on <n>
   routes, last outcome ...`) and, when the item has one, its fix command,
-  with the lane count beside it. A model under that line names its lane as
-  `<entry>: circuit open` with no duration of its own: the line already says
+  with the lane count beside it. A model under that line counts its lane as
+  `1 circuit open` with no duration of its own: the line already says
   how long. While the
-  attention panel answers unavailable, every row keeps its raw state followed
-  by `for <n> min` in the same words the cause line would use, and the cause
+  attention panel answers unavailable, every row keeps its raw state count
+  followed by `for <n> min` in the same words the cause line would use, and the cause
   line reads `cause not available - <key>`, never an error card.
 - Once the breaker's cooldown lapses with no request succeeding, the row's
   state reads `retrying` (amber, not `ok`), its cause line ends `retrying on

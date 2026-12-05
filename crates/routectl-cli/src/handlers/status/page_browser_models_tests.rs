@@ -385,13 +385,10 @@ fn page_browser_models_rows_keep_their_raw_state_without_the_attention_list() {
         |upstream: &str| strs(&model_row(&result, "models-lanes", upstream)["state_lines"]);
     let sonnet = lines_of("claude-sonnet-4-5");
     assert_eq!(sonnet.len(), 1, "only the seat is not ok: {result:#}");
-    assert!(
-        sonnet[0].starts_with("claude-seat:credential unusable"),
-        "{result:#}"
-    );
+    assert!(sonnet[0].starts_with("1 credential unusable"), "{result:#}");
     let glm = lines_of("glm-5");
     assert!(
-        glm[0].starts_with("compat:retrying"),
+        glm[0].starts_with("1 retrying"),
         "a breaker with its retry in flight: {result:#}"
     );
     let causes: Vec<&Value> = drawn(&result)
@@ -609,7 +606,7 @@ fn page_browser_models_a_nickname_link_keeps_the_range_except_today() {
 
 /// A lane's own duration and the cause line over it read one instant the
 /// same way: with the attention list up, the hop models under the cause line
-/// name their lane with no duration of its own (the line says it); with the
+/// count their lane with no duration of its own (the line says it); with the
 /// list down they carry one, and it is the exact words the attention item uses for the
 /// same `since_ms` (the daemon's own formatter, read from its payload).
 ///
@@ -637,18 +634,11 @@ fn page_browser_models_a_lane_and_its_cause_line_say_one_duration() {
         let state = model_row(&live, "models-lanes", upstream)["state"]
             .as_str()
             .expect("state text");
-        assert_eq!(
-            state, "passthrough:circuit open",
-            "{upstream} under the cause line"
-        );
+        assert_eq!(state, "1 circuit open", "{upstream} under the cause line");
         let state = model_row(&down, "models-lanes", upstream)["state"]
             .as_str()
             .expect("state text");
-        assert_eq!(
-            state,
-            format!("passthrough:circuit openfor {span}"),
-            "{upstream}"
-        );
+        assert_eq!(state, format!("1 circuit open for {span}"), "{upstream}");
     }
 }
 
@@ -780,28 +770,27 @@ fn page_browser_models_the_models_sit_in_a_card() {
     assert!(!hint.contains("current state"), "{result:#}");
 }
 
-/// A chip reads plain words for the capability and verdict tokens the panel
-/// sends: a verdict in the word map reads as its words (`broken` ->
-/// `refused`), and any other token reads as itself with its underscores
-/// spaced: a non-string token reads as its string, and a prefixed token
-/// (a `field` path, a `beta` flag) keeps its prefix. The raw tokens stay at
-/// the head of the tooltip, and a refusal keeps its own mark.
+/// A capability row reads plain words for the capability and verdict
+/// tokens the panel sends: a verdict in the word map reads as its words
+/// (`broken` -> `refused`, `unknown` -> `not yet seen`), and any other token
+/// reads as itself with its underscores spaced: a non-string token reads as
+/// its string, and a prefixed token (a `field` path, a `beta` flag) keeps
+/// its prefix. The raw tokens stay at the head of the row's tooltip, and a
+/// refusal keeps its own mark. A capability with no result yet is a row like
+/// the others. A tooltip leaves out a routing action of `none`. No chip is
+/// drawn anywhere on the view.
 ///
-/// A capability with no result yet is no chip: the lane names those once on
-/// a faint "not yet seen" line, spaced the same way. A tooltip leaves out a
-/// routing action of `none`.
-///
-/// Mutation checks: render `cell.capability + ' ' + cell.verdict` again in
-/// modelsCapabilities -> red (`next_gen_tool half_known`); draw every cell
-/// as a chip again -> red (a `: unknown` chip); drop the
-/// underscore replacement from modelsSpacedToken -> red (the unknown token
-/// keeps its underscores); drop `broken` from MODELS_VERDICT_WORDS -> red
-/// (`web search: broken`); drop `String` from modelsSpacedToken -> red (no
-/// `7: works` chip); strip a leading `<word>:` in modelsSpacedToken -> red
-/// (the prefixed chips lose their prefix).
+/// Mutation checks: drop `unknown` from MODELS_VERDICT_WORDS -> red
+/// (`forced tool choice` reads `unknown`); drop the underscore replacement
+/// from modelsSpacedToken -> red (the unknown token keeps its underscores);
+/// drop `broken` from MODELS_VERDICT_WORDS -> red (`web search` reads
+/// `broken`); drop `String` from modelsSpacedToken -> red (no `7` row);
+/// strip a leading `<word>:` in modelsSpacedToken -> red (the prefixed rows
+/// lose their prefix); pass `false` for `isUnsupported` in modelsRefusalRow
+/// -> red (the refusal is unmarked).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_models_chips_read_plain_words() {
+fn page_browser_models_capability_rows_read_plain_words() {
     // The field prefix is assembled at run time on both sides: the literal
     // is owned by one router module, and a scan forbids it elsewhere.
     let result = populated(
@@ -816,72 +805,149 @@ fn page_browser_models_chips_read_plain_words() {
         ],
     );
     let field_token = ["field", "thinking.budget_tokens"].join(":");
-    let field_text = ["field", "thinking.budget tokens: works"].join(":");
+    let field_name = ["field", "thinking.budget tokens"].join(":");
 
-    let chips = result["chips"].as_array().expect("chips");
-    let chip = |text: &str| {
-        chips
-            .iter()
-            .find(|c| c["text"] == text)
-            .unwrap_or_else(|| panic!("a `{text}` chip: {chips:#?}"))
+    let caps = result["caps"].as_array().expect("capability rows");
+    let cap = |name: &str, verdict: &str| {
+        caps.iter()
+            .find(|c| c["name"] == name && c["verdict"] == verdict)
+            .unwrap_or_else(|| panic!("a `{name}` / `{verdict}` row: {caps:#?}"))
     };
-    for (case, text, title) in [
+    for (case, name, verdict, title) in [
         (
             "an unknown token",
-            "next gen tool: half known",
+            "next gen tool",
+            "half known",
             "next_gen_tool - half_known".to_owned(),
         ),
-        ("a non-string token", "7: works", "7 - verified".to_owned()),
+        (
+            "a non-string token",
+            "7",
+            "works",
+            "7 - verified".to_owned(),
+        ),
         (
             "a field path",
-            field_text.as_str(),
+            field_name.as_str(),
+            "works",
             format!("{field_token} - verified"),
         ),
         (
             "a beta flag",
-            "beta:context-1m-2025-08-07: maybe ignored",
+            "beta:context-1m-2025-08-07",
+            "maybe ignored",
             "beta:context-1m-2025-08-07 - suspect".to_owned(),
         ),
     ] {
-        let found = chip(text);
+        let found = cap(name, verdict);
         assert_eq!(
             found["title"], title,
             "{case}: the action `none` is left out"
         );
     }
-    let refusal = chips
+    let unseen = cap("forced tool choice", "not yet seen");
+    assert!(
+        unseen["title"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("forced_tool_choice - unknown")),
+        "{unseen:#}"
+    );
+    let refusal = caps
         .iter()
         .find(|c| {
-            c["refusal"] == true
-                && c["title"]
-                    .as_str()
-                    .is_some_and(|t| t.starts_with("web_search - broken"))
+            c["title"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("web_search - broken"))
         })
-        .unwrap_or_else(|| panic!("the web_search refusal chip: {chips:#?}"));
-    assert_eq!(refusal["text"], "web search: refused", "{refusal:#}");
-    for c in chips {
-        let text = c["text"].as_str().expect("chip text");
-        assert!(!text.contains('_'), "a raw token on a chip: {text}");
-        assert!(
-            !text.ends_with(": unknown"),
-            "an unknown result is a chip: {text}"
-        );
+        .unwrap_or_else(|| panic!("the web_search refusal row: {caps:#?}"));
+    assert_eq!(refusal["name"], "web search", "{refusal:#}");
+    assert_eq!(refusal["verdict"], "refused", "{refusal:#}");
+    assert_eq!(refusal["unsupported"], true, "{refusal:#}");
+    for c in caps {
+        for part in ["name", "verdict"] {
+            let text = c[part].as_str().expect("row text");
+            assert!(!text.contains('_'), "a raw token on a row: {c:#}");
+            assert_ne!(text, "unknown", "an unknown result reads raw: {c:#}");
+        }
     }
-    let unseen = result["unseen"].as_array().expect("unseen lines");
-    assert!(
-        !unseen.is_empty(),
-        "positive control: unknown cells served: {result:#}"
-    );
-    for line in unseen {
-        let line = line.as_str().expect("a line");
-        assert!(line.starts_with("not yet seen: "), "{line}");
-        assert!(!line.contains('_'), "{line}");
-    }
-    assert!(
-        unseen
+    assert_eq!(result["chips"], 0, "no chip on the view: {result:#}");
+}
+
+const CAPS_EXTRA: &str = "window.routectlModels = { extraCapabilities: [\
+     { capability: 'a_much_longer_capability_name', verdict: 'verified' },\
+     { capability: 'x', verdict: 'broken' }] };";
+
+/// Every opened lane draws its own capabilities block, one capability per
+/// row in two aligned columns: each row on its own line, every row's name
+/// cell ending at one right edge and every verdict starting at one left
+/// edge past it, in the type the changed-fields list of the same panel
+/// uses. Inside the block no chip draws and no comma joins capabilities.
+/// Positive control: the names differ in length (the longest is three times
+/// the shortest), and the multi-lane model's lanes each hold one block.
+///
+/// Mutation checks: give each `.models-cap` its own two columns
+/// (`grid-template-columns: max-content max-content` for `subgrid`) -> red
+/// (the name edges differ); draw the capabilities as `.hchips` again -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
+    let result = populated("models-caps", &[CAPS_EXTRA, MODELS_DRIVER]);
+
+    let lanes = result["lanes"].as_array().expect("lane panels");
+    assert!(lanes.len() >= 3, "several lanes opened: {result:#}");
+    let px = |v: &Value, part: &str, side: &str| {
+        v[part][side]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{part}.{side}: {v:#}"))
+    };
+    let mut saw_paths = false;
+    for lane in lanes {
+        assert_eq!(lane["cap_blocks"], 1, "one block per lane: {lane:#}");
+        assert_eq!(lane["chips"], 0, "{lane:#}");
+        assert_eq!(lane["commas"], 0, "{lane:#}");
+        let rows = lane["caps"].as_array().expect("capability rows");
+        assert!(rows.len() >= 3, "{lane:#}");
+        let lengths: Vec<usize> = rows
             .iter()
-            .any(|l| l.as_str().is_some_and(|l| l.contains("forced tool choice"))),
-        "{result:#}"
+            .map(|r| r["name"].as_str().map_or(0, str::len))
+            .collect();
+        let longest = lengths.iter().copied().max().unwrap_or(0);
+        let shortest = lengths.iter().copied().min().unwrap_or(0);
+        assert!(longest >= 3 * shortest, "positive control: {lane:#}");
+        let name_right = px(&rows[0], "name_box", "right");
+        let value_left = px(&rows[0], "value_box", "left");
+        assert!(value_left > name_right, "two columns: {lane:#}");
+        let mut last_top = f64::MIN;
+        for row in rows {
+            assert!(
+                (px(row, "name_box", "right") - name_right).abs() < 0.5,
+                "name column edge: {lane:#}"
+            );
+            assert!(
+                (px(row, "value_box", "left") - value_left).abs() < 0.5,
+                "verdict column edge: {lane:#}"
+            );
+            let top = px(row, "row_box", "top");
+            assert!(top > last_top, "one row per line: {lane:#}");
+            last_top = px(row, "row_box", "bottom") - 0.5;
+        }
+        if let Some(paths) = lane["paths"].as_array().filter(|p| !p.is_empty()) {
+            saw_paths = true;
+            assert_eq!(rows[0]["font"], paths[0]["font"], "{lane:#}");
+        }
+    }
+    assert!(
+        saw_paths,
+        "positive control: a lane lists changed fields: {result:#}"
+    );
+    let ids: std::collections::BTreeSet<&str> = lanes
+        .iter()
+        .map(|l| l["id"].as_str().expect("a lane id"))
+        .collect();
+    assert_eq!(
+        ids.len(),
+        lanes.len(),
+        "each lane its own panel: {result:#}"
     );
 }
 
@@ -1294,16 +1360,18 @@ fn page_browser_models_one_row_per_model_with_every_lane_under_it() {
 
 /// The six-lane fable model, two ok lanes beside a broken seat, a rate
 /// limit, an unknown state token and an open passthrough breaker: its closed
-/// row names every lane that is not ok, worst first, as `<entry>:<state>`,
-/// the unknown token raw, and no ok lane, and sums its lanes' transit (8 of
-/// 8 and 1 of 2). The Models tab badge and Doctor's lane figure both equal
-/// the fleet's lanes not ok, counted over raw lanes, and Doctor's problem
-/// count is its distinct causes.
+/// row counts each state that is not ok, worst first, the unknown token raw,
+/// and no ok lane; a lane no cause line names (the unknown token, the rate
+/// limit) is named under its state's count. It sums its lanes' transit (8
+/// of 8 and 1 of 2). The Models tab badge and Doctor's lane figure both
+/// equal the fleet's lanes not ok, counted over raw lanes, and Doctor's
+/// problem count is its distinct causes.
 ///
 /// Mutation checks: count the badge over grouped rows (modelProblemLanes
 /// counting modelsGroups(rows) whose rank is above ok) -> red (4, not 7);
-/// show only the worst lane on the closed row (`notOk.slice(0, 1)` in
-/// modelsGroupState) -> red (one line, not four).
+/// show only the worst state on the closed row (`counts.slice(0, 1)` in
+/// modelsGroupState) -> red; never name an unlisted lane (drop the
+/// modelsUnlistedLane append) -> red (no `anthropic-d` line).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_a_mixed_model_names_every_lane_not_ok_and_counts_stay_lanes() {
@@ -1313,10 +1381,12 @@ fn page_browser_models_a_mixed_model_names_every_lane_not_ok_and_counts_stay_lan
     assert_eq!(
         strs(&fable["state_lines"]),
         [
-            "anthropic-d:quantum_parked",
-            "anthropic-b:credential unusable",
-            "pt:circuit open",
-            "anthropic-c:rate limited",
+            "1 quantum_parked",
+            "anthropic-d",
+            "1 credential unusable",
+            "1 circuit open",
+            "1 rate limited",
+            "anthropic-c",
         ],
         "{fable:#}"
     );
@@ -1411,7 +1481,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
         .find(|l| l["label"] == "pt")
         .expect("the passthrough lane");
     assert_eq!(
-        refused_pt["pairs"]["refuses"], "web search: refused",
+        refused_pt["pairs"]["refuses"], "web search refused",
         "positive control: a lane with a refusal shows it: {refused_pt:#}"
     );
 
@@ -1430,11 +1500,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
     assert_eq!(keys, ["account"], "{codex:#}");
 
     let haiku = model_row(&result, "models-lanes", "claude-haiku-5-5");
-    assert_eq!(
-        strs(&haiku["state_lines"]),
-        ["pt:circuit open"],
-        "{haiku:#}"
-    );
+    assert_eq!(strs(&haiku["state_lines"]), ["1 circuit open"], "{haiku:#}");
 
     let gem = model_row(&result, "models-unused-models", "gemini-3-pro");
     let own = &gem["lanes"][0];
@@ -1452,6 +1518,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
 /// lane count over the raw lanes; fable, whose lanes carry both, sits under
 /// them and its closed row names both lanes; haiku, whose broken lane
 /// shares the route cause, gathers under that line ahead of claude-mystery.
+/// Fable's closed row counts both lanes' states.
 ///
 /// Mutation checks: let a model add only its first cause to its block
 /// (`keys.slice(0, 1).forEach` in modelsCauseLayout) -> red (the route
@@ -1503,17 +1570,15 @@ fn page_browser_models_a_model_under_two_causes_draws_both_lines_once() {
     );
     let fable = model_row(&result, "models-lanes", "claude-fable-5-2");
     let lines = strs(&fable["state_lines"]);
-    assert!(
-        lines.contains(&"anthropic-b:credential unusable"),
-        "{fable:#}"
-    );
-    assert!(lines.contains(&"pt:circuit open"), "{fable:#}");
+    assert!(lines.contains(&"1 credential unusable"), "{fable:#}");
+    assert!(lines.contains(&"1 circuit open"), "{fable:#}");
 }
 
 /// The opened opus row is the same node, still open, across two refreshes,
 /// the first of which serves one of its seats as credential_unusable: the
 /// row moves up by severity (from fifth to fourth in the main table, past
-/// claude-next) and names the broken seat.
+/// claude-next), counts the broken seat and, as no cause line lists it,
+/// names it.
 ///
 /// Mutation check: key the model row by its rank plus upstream in modelsRow
 /// -> red (the node is replaced when the state moves).
@@ -1534,7 +1599,7 @@ fn page_browser_models_an_open_model_stays_open_as_a_lane_changes_state() {
     assert_eq!(obs[0]["state"], "ok", "{result:#}");
     for o in &obs[1..] {
         assert_eq!(o["index"], 3, "moved up by severity: {o:#}");
-        assert_eq!(o["state"], "anthropic-b:credential unusable", "{o:#}");
+        assert_eq!(o["state"], "1 credential unusableanthropic-b", "{o:#}");
     }
 }
 
@@ -1586,4 +1651,47 @@ fn page_browser_models_row_and_lane_keys_stay_unique() {
     }
     let control = populated("models-fault", &[FLEET, MODELS_DRIVER]);
     assert_eq!(control["error_cards"], 0, "positive control: {control:#}");
+}
+
+/// A six-lane model, two breakers retrying beside three logged-out seats and
+/// one ok seat, each lane listed by an active attention item of its own: the
+/// closed row's State cell is one count per state, worst first (`3
+/// credential unusable`, then `2 retrying`), naming no lane, and each of the
+/// five lanes is named by its own cause line, one lane each, without
+/// opening the row. Positive control: the retrying lanes come first by lane
+/// key and their token sorts first by name, so only the rank puts the
+/// logged-out seats first.
+///
+/// Mutation checks: drop the rank comparison in modelsStateCounts -> red
+/// (`2 retrying` first); count every lane once per state as one (`1`
+/// instead of `entry.rows.length`) -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_mixed_model_counts_its_states_and_cause_lines_name_its_lanes() {
+    let result = fleet("window.routectlModels = { fleet: true, fleetMixed: true };");
+
+    let mixed = model_row(&result, "models-lanes", "claude-mixed");
+    assert_eq!(mixed["lane_count"], "6", "{mixed:#}");
+    assert_eq!(
+        strs(&mixed["state_lines"]),
+        ["3 credential unusable", "2 retrying"],
+        "{mixed:#}"
+    );
+    assert_eq!(
+        mixed["state"], "3 credential unusable2 retrying",
+        "{mixed:#}"
+    );
+    let subjects: Vec<&str> = drawn(&result)
+        .iter()
+        .filter(|r| r["kind"] == "cause" && r["count"] == "1 lane")
+        .filter_map(|r| r["subject"].as_str())
+        .filter(|s| s.starts_with("mixed-"))
+        .collect();
+    let mut sorted = subjects.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        sorted,
+        ["mixed-a", "mixed-b", "mixed-c", "mixed-d", "mixed-e"],
+        "each lane not ok named by a cause line: {result:#}"
+    );
 }

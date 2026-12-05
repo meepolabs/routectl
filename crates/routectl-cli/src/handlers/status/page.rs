@@ -1878,7 +1878,7 @@ mod tests {
         );
     }
 
-    /// The Models view's refusal chip reads a learned row's `value` in its
+    /// The Models view's refusal row reads a learned row's `value` in its
     /// tooltip. A text scan only: that the tooltip renders is on the manual
     /// checklist.
     ///
@@ -1886,8 +1886,8 @@ mod tests {
     #[test]
     fn the_learned_tooltip_reads_the_value_field() {
         assert!(
-            function_body("modelsRefusalChip").contains("refusal.value"),
-            "`modelsRefusalChip` must render `refusal.value`"
+            function_body("modelsRefusalRow").contains("refusal.value"),
+            "`modelsRefusalRow` must render `refusal.value`"
         );
     }
 

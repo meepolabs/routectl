@@ -2,7 +2,7 @@
 
   // The Models view: one row per upstream model, its lanes (one per
   // provider entry that sends it) inside the row's panel. The row rolls its
-  // lanes up: every lane that is not ok, worst first, by entry and state;
+  // lanes up: how many lanes hold each state that is not ok, worst first;
   // how many lanes; changed-in-transit summed. Rows sort worst state first,
   // then by upstream. Lanes the needs-attention list names under one cause
   // sit under one cause line carrying that item's words, counted in lanes; a
@@ -148,9 +148,23 @@
     });
   }
 
-  // The lanes that are not ok, worst first.
-  function modelsNotOk(group) {
-    return group.lanes.filter(function (row) { return row.state !== 'ok'; }).sort(modelsByRank);
+  // The states other than ok the model's lanes hold, worst first (tokens of
+  // one rank by token), each with its lanes: [{ state, rows }].
+  function modelsStateCounts(group) {
+    var counts = [];
+    var byState = Object.create(null);
+    group.lanes.forEach(function (row) {
+      if (row.state === 'ok') { return; }
+      if (!byState[row.state]) {
+        byState[row.state] = { state: row.state, rows: [] };
+        counts.push(byState[row.state]);
+      }
+      byState[row.state].rows.push(row);
+    });
+    return counts.sort(function (a, b) {
+      return (modelsStateRank(b.state) - modelsStateRank(a.state)) ||
+        (a.state < b.state ? -1 : (a.state > b.state ? 1 : 0));
+    });
   }
 
   function modelsIsProblem(row) {
@@ -365,23 +379,45 @@
     return wrap;
   }
 
-  // `ok` (with how long ago a lane's problem cleared), or every lane that is
-  // not ok, worst first, as its entry and state.
+  // `ok` (with how long ago a lane's problem cleared), or one line per state
+  // that is not ok, worst first: how many lanes hold it, and its words. A
+  // cause line names each lane an attention item lists; a lane no item
+  // lists is named here, under its state's line, with how long it has held
+  // it. A state on one listed lane keeps that duration on its line.
   function modelsGroupState(group, ctx) {
-    var notOk = modelsNotOk(group);
-    if (!notOk.length) { return modelsOkState(group.lanes, ctx); }
+    var counts = modelsStateCounts(group);
+    if (!counts.length) { return modelsOkState(group.lanes, ctx); }
     var wrap = document.createElement('span');
-    wrap.className = 'models-lanes-state';
-    notOk.forEach(function (row) {
+    wrap.className = 'models-state-counts';
+    counts.forEach(function (entry) {
+      var unlisted = entry.rows.filter(function (row) { return typeof row.cause_key !== 'string'; });
       var line = document.createElement('span');
-      line.className = 'models-state';
-      line.appendChild(attentionText('span', 'models-lane-name', row.provider + ':'));
-      line.appendChild(tokLabeled('elig', 'elig', row.state));
-      var since = modelsSinceText(row, ctx);
-      if (since) { line.appendChild(attentionText('span', 'models-since', since)); }
+      line.className = 'models-state models-state-count';
+      line.appendChild(attentionText('span', 'models-state-n', String(entry.rows.length)));
+      line.appendChild(document.createTextNode(' '));
+      line.appendChild(tokLabeled('elig', 'elig', entry.state));
+      if (entry.rows.length === 1 && !unlisted.length) {
+        modelsAppendSince(line, modelsSinceText(entry.rows[0], ctx));
+      }
       wrap.appendChild(line);
+      unlisted.forEach(function (row) { wrap.appendChild(modelsUnlistedLane(row, ctx)); });
     });
     return wrap;
+  }
+
+  function modelsAppendSince(line, since) {
+    if (!since) { return; }
+    line.appendChild(document.createTextNode(' '));
+    line.appendChild(attentionText('span', 'models-since', since));
+  }
+
+  // A lane no cause line names: its entry, and how long its state has held.
+  function modelsUnlistedLane(row, ctx) {
+    var line = document.createElement('span');
+    line.className = 'models-state models-state-lane';
+    line.appendChild(attentionText('span', 'models-lane-name', row.provider));
+    modelsAppendSince(line, modelsSinceText(row, ctx));
+    return line;
   }
 
   // `ok`, and how long ago the latest cleared problem among `lanes` cleared.
@@ -533,10 +569,9 @@
   }
 
   function modelsRefusals(refusals) {
-    var wrap = document.createElement('span');
-    wrap.className = 'hchips';
-    refusals.forEach(function (refusal) { wrap.appendChild(modelsRefusalChip(refusal)); });
-    if (!wrap.childNodes.length) { wrap.appendChild(modelsAbsent('none')); }
+    if (!refusals.length) { return modelsAbsent('none'); }
+    var wrap = modelsCapList();
+    refusals.forEach(function (refusal) { wrap.appendChild(modelsRefusalRow(refusal)); });
     return wrap;
   }
 
@@ -558,8 +593,9 @@
   // differ from the token (routectl-core's verdicts plus the router's
   // panel-only display verdicts). Any other token, and every capability
   // key, reads as itself with its underscores spaced; the raw tokens stay
-  // first in the chip's tooltip.
+  // first in the row's tooltip.
   var MODELS_VERDICT_WORDS = {
+    unknown: 'not yet seen',
     verified: 'works',
     broken: 'refused',
     suspect: 'maybe ignored',
@@ -579,20 +615,34 @@
       MODELS_VERDICT_WORDS[raw] : modelsSpacedToken(raw);
   }
 
-  function modelsChipText(capability, verdict) {
-    return modelsSpacedToken(capability) + ': ' + modelsVerdictWords(verdict);
+  // A list of capabilities, one per row: the capability in one column, its
+  // verdict in the next.
+  function modelsCapList() {
+    var wrap = document.createElement('span');
+    wrap.className = 'models-caps';
+    return wrap;
   }
 
-  // The capability and verdict in plain words; the bare key, the one to
-  // copy into `force_supported`, leads the tooltip with the verdict,
-  // routing action and learned value.
-  function modelsRefusalChip(refusal) {
-    var chip = document.createElement('span');
-    chip.className = 'hchip models-refusal';
-    chip.textContent = modelsChipText(refusal.capability, refusal.verdict);
-    chip.title = refusal.capability + ' - ' + refusal.verdict + ', ' + refusal.action +
-      ', value ' + (refusal.value || '-');
-    return chip;
+  // One capability row in plain words, `title` its tooltip. A capability
+  // the lane cannot use is marked, its verdict words saying why. The space
+  // between the cells draws nothing in the grid; it keeps the two words
+  // apart for a screen reader and a copy.
+  function modelsCapRow(capability, verdict, title, isUnsupported) {
+    var row = document.createElement('span');
+    row.className = 'models-cap' + (isUnsupported ? ' models-cap--unsupported' : '');
+    row.title = title;
+    row.appendChild(attentionText('code', 'models-cap-name', modelsSpacedToken(capability)));
+    row.appendChild(document.createTextNode(' '));
+    row.appendChild(attentionText('span', 'models-cap-verdict', modelsVerdictWords(verdict)));
+    return row;
+  }
+
+  // The bare key, the one to copy into `force_supported`, leads the tooltip
+  // with the verdict, routing action and learned value.
+  function modelsRefusalRow(refusal) {
+    return modelsCapRow(refusal.capability, refusal.verdict,
+      refusal.capability + ' - ' + refusal.verdict + ', ' + refusal.action +
+      ', value ' + (refusal.value || '-'), true);
   }
 
   // Exact counts beside the number of responses checked; the column or key
@@ -631,34 +681,23 @@
     return wrap;
   }
 
-  // Every capability cell with a known result: its capability and display
-  // verdict in plain words, the raw tokens, tier and routing action (left
-  // out when it is none) in its tooltip. A cell resolved as unsupported is
-  // marked; a verdict reads as text, never as a color alone. The cells with
-  // no result yet are one faint line naming them.
-  var MODELS_UNKNOWN_VERDICT = 'unknown';
+  // The lane's capability cells, one row each in the order sent, a cell
+  // with no result yet included: its capability and display verdict in
+  // plain words, the raw tokens, tier and routing action (left out when it
+  // is none) in its tooltip. A cell resolved as unsupported is marked.
   var MODELS_NO_ACTION = 'none';
 
   function modelsCapabilities(cells) {
-    var known = cells.filter(function (cell) { return String(cell.verdict) !== MODELS_UNKNOWN_VERDICT; });
-    var unseen = cells.filter(function (cell) { return String(cell.verdict) === MODELS_UNKNOWN_VERDICT; });
-    var wrap = document.createElement('span');
-    wrap.className = 'hchips';
-    known.forEach(function (cell) {
-      var chip = document.createElement('span');
-      chip.className = 'hchip' + (cell.supported === false ? ' models-refusal' : '');
-      chip.textContent = modelsChipText(cell.capability, cell.verdict);
-      chip.title = cell.capability + ' - ' + cell.verdict +
+    if (!cells.length) { return modelsAbsent('none'); }
+    var wrap = modelsCapList();
+    cells.forEach(function (cell) {
+      wrap.appendChild(modelsCapRow(cell.capability, cell.verdict,
+        cell.capability + ' - ' + cell.verdict +
         (cell.action && cell.action !== MODELS_NO_ACTION ? ', ' + cell.action : '') +
         (cell.layer ? ', decided by ' + cell.layer : '') +
-        (cell.source ? ', ' + cell.source + ' evidence' : '');
-      wrap.appendChild(chip);
+        (cell.source ? ', ' + cell.source + ' evidence' : ''),
+        cell.supported === false));
     });
-    if (unseen.length) {
-      wrap.appendChild(attentionText('span', 'models-unseen', 'not yet seen: ' +
-        unseen.map(function (cell) { return modelsSpacedToken(cell.capability); }).join(', ')));
-    }
-    if (!wrap.childNodes.length) { wrap.appendChild(modelsAbsent('none')); }
     return wrap;
   }
 
