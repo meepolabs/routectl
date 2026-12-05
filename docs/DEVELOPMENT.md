@@ -929,7 +929,7 @@ runner itself).
 | `usage.json` | same, once settled (below) | `GET /status/usage?window=all` body, byte for byte |
 | `fidelity.log` | after the daemon stops, before workspace removal | every `envelope field verdict snapshot` INFO line in the trace, ANSI-stripped, one per line (the `rc_parser_unlocalized_total`, `rc_field_named_no_row_total`, and `rc_field_verdict_rows` fields live only here, not in the health JSON) |
 | `ingress_kinds.txt` | same | the distinct traced ingress dialect tokens (`anthropic`, `openai`, `openai-responses`), sorted, one per line |
-| `upstream_errors.jsonl` | same | one JSON object per `upstream error body` line: `{"excerpt": str, "provider_kind": str, "status": int}`, excerpt capped at 512 bytes and cut after every vendor request id (`req_` plus 16 or more letters and digits, as a whole token) in the body is rewritten to `req_REDACTED`, so an Anthropic-format rejection keeps its reason text; when `scripts/scrub-fixture.sh --check` flags the rewritten error body (a key or token echoed into its text), the body contains the value (16+ chars) of any `ROUTECTL_DRIVER_*_API_KEY`, `*_TOKEN` or `*_ACCOUNT_ID` the run holds, or the check cannot give a verdict, the excerpt is the fixed `[omitted: credential-shaped content]` instead |
+| `upstream_errors.jsonl` | same | one JSON object per `upstream error body` line: `{"excerpt": str, "provider_kind": str, "status": int}`, excerpt capped at 512 bytes and cut after every vendor request id (`req_` plus 16 or more letters and digits, as a whole token) in the body is rewritten to `req_REDACTED`, so an Anthropic-format rejection keeps its reason text; the credential checks are made on the body as traced, never only on its rewrite: when the ORIGINAL body contains the value (16+ chars) of any `ROUTECTL_DRIVER_*_API_KEY`, `*_TOKEN` or `*_ACCOUNT_ID` the run holds, `scripts/scrub-fixture.sh --check` flags the original body for any class but `upstream-request-id` or flags the rewritten body at all (a key or token echoed into its text), or the check cannot give a verdict, the excerpt is the fixed `[omitted: credential-shaped content]` instead |
 | `client_result.json` | last, from the cleanup trap | see below |
 
 Each snapshot fetch is bounded (10 s, 8 MiB) and lands through a temp file,
@@ -954,8 +954,18 @@ after 10 s with a warning and the run goes on. After the daemon stops,
 with the `usage.json` it kept: when the counts differ, or
 `data.observation.complete` is not `true`, `usage.json` is named missing
 with the reason `unsettled <traced>/<ledger>` or `usage incomplete` (or
-`usage unreadable: <why>`). The file may still be on disk; a reader takes
-the `missing` entry, so the cell reads as unknown use, never as a lower one.
+`usage unreadable: <why>`). The counts are trusted only when the daemon
+finished cleanly and the trace is complete: a request still open when the
+daemon is killed has neither a `request finished` line nor a usage row, so
+both counts can agree on a total that misses it. `usage.json` is therefore
+also named missing, whatever it counts, when the runner had to SIGKILL the
+daemon after the SIGTERM grace (`daemon killed after the stop grace`), the
+daemon exited non-zero on SIGTERM (`daemon exited <n>`), it survived
+SIGKILL (`daemon survived SIGKILL`, exit 9), the trace could not be read
+(`trace not read`), or a trace file was truncated
+(`trace artifacts truncated`). The file may still be on disk; a reader
+takes the `missing` entry, so the cell reads as unknown use, never as a
+lower one.
 
 `client_result.json`:
 
@@ -984,8 +994,8 @@ the `missing` entry, so the cell reads as unknown use, never as a lower one.
 - `missing` -- artifact name -> reason, for each of the five files above
   that could not be produced: a snapshot's reason is `http <code>`,
   `curl exit <n>` (time or size cap, refused connection), or `write failed`,
-  and for `usage.json` also `unsettled <traced>/<ledger>`, `usage incomplete`
-  or `usage unreadable: <why>` (see above);
+  and for `usage.json` also `unsettled <traced>/<ledger>`, `usage incomplete`,
+  `usage unreadable: <why>`, or one of the stop and trace reasons above;
   a trace file's is `trace unreadable: <error class>`, or
   `daemon still running` on an exit 9 run, whose trace is never read. `{}` means every file
   is present.

@@ -19,18 +19,20 @@ Modes:
                                  within N seconds (one warning line). Writes
                                  nothing: the runner's own fetch takes
                                  usage.json afterwards
-  finalize [--trace-live] --dir D --trace T [--snapshot NAME=STATUS]... --exit N
+  finalize [--trace-live] [--daemon-stop S] --dir D --trace T
+           [--snapshot NAME=STATUS]... --exit N
            [--driver-rc N] [--rig-rc N] --lane L --case C
            --expected-ingress E --connection-mode M --turns N
                                  write the trace-derived artifacts and
                                  client_result.json into D; with
                                  --trace-live (the daemon could not be
                                  stopped) the trace is not read and the
-                                 trace artifacts are reported missing;
-                                 otherwise usage.json is reported missing
-                                 when its request total differs from the
-                                 trace's count or its observation is not
-                                 complete
+                                 trace artifacts are reported missing.
+                                 usage.json is reported missing unless
+                                 the daemon stop S is `clean`, the trace
+                                 was read whole and nothing was truncated,
+                                 and its request total equals the trace's
+                                 count with its observation complete
 
 Every trace match is anchored on the event boundary the daemon's formatter
 draws: with styling on, an event's target is written dimmed and followed by
@@ -58,6 +60,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterable, Iterator
+from typing import NamedTuple
 
 SCHEMA = "routectl-cell-evidence/1"
 
@@ -103,6 +106,9 @@ UPSTREAM_REQUEST_ID = re.compile(
     r"(^|[^A-Za-z0-9_-]|\\[bfnrt]|\\u[0-9a-fA-F]{4}|%[0-9A-Fa-f]{2})req_[A-Za-z0-9]{16,}(?![A-Za-z0-9_-])"
 )
 REQUEST_ID_PLACEHOLDER = "req_REDACTED"
+# The fixture scrubber's finding class for a raw request id: the one class an
+# original body may carry when its rewrite is what gets written.
+REQUEST_ID_CLASS = "upstream-request-id"
 # Bounds on what one cell can write. A daemon that logged far more than a
 # driver case produces is itself the finding; the cap keeps a runaway cell
 # from filling the landing root, and the truncation is recorded so an
@@ -122,7 +128,7 @@ SCRUB_TIMEOUT_SECONDS = 20
 # A dirty batch is re-checked one body per file to find the dirty rows; past
 # this many rows every excerpt is omitted instead, keeping the cost bounded.
 SCRUB_PER_ROW_MAX = 64
-SCRUB_FINDING = re.compile(r"^  (\S+)  \S+$")
+SCRUB_FINDING = re.compile(r"^  (\S+)  (\S+)$")
 
 # A credential no shape rule knows (a prefix-less key, a new vendor format)
 # is still known by VALUE to the run that holds it: the driver credentials
@@ -203,19 +209,26 @@ def redact_request_ids(body: str) -> str:
     return UPSTREAM_REQUEST_ID.sub(r"\1" + REQUEST_ID_PLACEHOLDER, body)
 
 
-def error_row(line: str) -> tuple[dict, str] | None:
-    """(row, full body) for an error line, request ids already rewritten;
-    the excerpt is cut from the rewritten body, so an id the cap splits
-    leaves no fragment, and is not yet checked for credentials (see
-    `scrub_excerpts`, which checks the rewritten body)."""
+class ErrorBody(NamedTuple):
+    """An error body as traced and as it would be written."""
+
+    original: str
+    rewritten: str
+
+
+def error_row(line: str) -> tuple[dict, ErrorBody] | None:
+    """(row, body) for an error line. The excerpt is cut from the body with
+    its request ids rewritten, so an id the cap splits leaves no fragment,
+    and is not yet checked for credentials (see `scrub_excerpts`, which
+    checks both forms of the body)."""
     rest = _after_target(line, LOG_SAFE_TARGET, ERROR_MESSAGE)
     if rest is None:
         return None
     m = ERROR_FIELDS.match(rest)
     if not m:
         return None
-    body = redact_request_ids(m.group(3))
-    excerpt = body.encode("utf-8")[:EXCERPT_MAX_BYTES].decode("utf-8", "ignore")
+    body = ErrorBody(m.group(3), redact_request_ids(m.group(3)))
+    excerpt = body.rewritten.encode("utf-8")[:EXCERPT_MAX_BYTES].decode("utf-8", "ignore")
     return {"provider_kind": m.group(1), "status": int(m.group(2)), "excerpt": excerpt}, body
 
 
@@ -255,9 +268,9 @@ def _on_terminate(signum: int, _frame: object) -> None:
     sys.exit(128 + signum)
 
 
-def _scrub_check(directory: str) -> set[str] | None:
-    """Names of the files under `directory` the scrubber flags, or None when
-    the check could not give a verdict."""
+def _scrub_check(directory: str) -> dict[str, set[str]] | None:
+    """The finding classes per file name under `directory` the scrubber
+    flags, or None when the check could not give a verdict."""
     global _checker_group
     prior_mask = signal.pthread_sigmask(signal.SIG_BLOCK, TERMINATING)
     try:
@@ -285,48 +298,70 @@ def _scrub_check(directory: str) -> set[str] | None:
     finally:
         _checker_group = None
     if proc.returncode == 0:
-        return set()
+        return {}
     if proc.returncode != 1:
         return None
-    flagged = {
-        os.path.basename(m.group(1))
-        for m in map(SCRUB_FINDING.match, stderr.splitlines())
-        if m
-    }
+    flagged: dict[str, set[str]] = {}
+    for m in map(SCRUB_FINDING.match, stderr.splitlines()):
+        if m:
+            flagged.setdefault(os.path.basename(m.group(1)), set()).add(m.group(2))
     return flagged or None
 
 
-def _flagged_rows(bodies: list[str], scratch_parent: str) -> set[int] | None:
-    """Indexes of the bodies the scrubber flags, or None when it cannot say.
+# Scratch file names: a body as it would be written, and the original of a
+# body the request-id rewrite changed.
+REWRITTEN_SUFFIX = ".txt"
+ORIGINAL_SUFFIX = ".orig.txt"
+
+
+def _dirty(name: str, classes: set[str]) -> bool:
+    """A rewritten body is dirty on any finding. Its original is dirty on any
+    finding but the request id the rewrite replaced: the rewrite only ever
+    shortens a token, so a credential-shaped token it cut below a shape
+    rule's floor is still seen here."""
+    if name.endswith(ORIGINAL_SUFFIX):
+        return bool(classes - {REQUEST_ID_CLASS})
+    return bool(classes)
+
+
+def _flagged_rows(bodies: list[ErrorBody], scratch_parent: str) -> set[int] | None:
+    """Indexes of the bodies the scrubber flags in either form, or None when
+    it cannot say.
 
     The bodies are copied under `scratch_parent` -- the trace's own
     directory, inside the run workspace the runner removes -- so a writer
     killed mid-check leaves them only where the trace already was."""
+    originals = {i: body.original for i, body in enumerate(bodies) if body.original != body.rewritten}
     with tempfile.TemporaryDirectory(prefix=".evidence-scrub.", dir=scratch_parent) as scratch:
         batch = os.path.join(scratch, "batch")
         os.mkdir(batch)
-        with open(os.path.join(batch, "bodies.txt"), "w", encoding="utf-8") as fh:
-            fh.write(_lines(bodies))
+        with open(os.path.join(batch, "bodies" + REWRITTEN_SUFFIX), "w", encoding="utf-8") as fh:
+            fh.write(_lines(body.rewritten for body in bodies))
+        with open(os.path.join(batch, "bodies" + ORIGINAL_SUFFIX), "w", encoding="utf-8") as fh:
+            fh.write(_lines(originals.values()))
         verdict = _scrub_check(batch)
-        if verdict is not None and not verdict:
+        if verdict is not None and not any(_dirty(name, classes) for name, classes in verdict.items()):
             return set()
-        if verdict is None or len(bodies) > SCRUB_PER_ROW_MAX:
+        if verdict is None or len(bodies) + len(originals) > SCRUB_PER_ROW_MAX:
             return None
         rows = os.path.join(scratch, "rows")
         os.mkdir(rows)
         for i, body in enumerate(bodies):
-            with open(os.path.join(rows, f"{i}.txt"), "w", encoding="utf-8") as fh:
-                fh.write(body + "\n")
+            with open(os.path.join(rows, f"{i}{REWRITTEN_SUFFIX}"), "w", encoding="utf-8") as fh:
+                fh.write(body.rewritten + "\n")
+        for i, original in originals.items():
+            with open(os.path.join(rows, f"{i}{ORIGINAL_SUFFIX}"), "w", encoding="utf-8") as fh:
+                fh.write(original + "\n")
         verdict = _scrub_check(rows)
-    if not verdict:
-        return None
-    return {int(name.split(".", 1)[0]) for name in verdict}
+    flagged = {int(name.split(".", 1)[0]) for name, classes in (verdict or {}).items() if _dirty(name, classes)}
+    return flagged or None
 
 
-def scrub_excerpts(found: list[tuple[dict, str]], scratch_parent: str) -> list[dict]:
+def scrub_excerpts(found: list[tuple[dict, ErrorBody]], scratch_parent: str) -> list[dict]:
     """The rows with every excerpt whose body is credential-shaped, carries a
     credential value this run holds, or could not be checked, replaced by
-    EXCERPT_OMITTED."""
+    EXCERPT_OMITTED. Held values are looked for in the original body, so a
+    request-id rewrite can never hide one or leave a fragment of it."""
     if not found:
         return []
     try:
@@ -335,8 +370,8 @@ def scrub_excerpts(found: list[tuple[dict, str]], scratch_parent: str) -> list[d
         flagged = None
     held = _held_credentials()
 
-    def omitted(i: int, body: str) -> bool:
-        return flagged is None or i in flagged or any(value in body for value in held)
+    def omitted(i: int, body: ErrorBody) -> bool:
+        return flagged is None or i in flagged or any(value in body.original for value in held)
 
     return [
         {**row, "excerpt": EXCERPT_OMITTED} if omitted(i, body) else row
@@ -354,7 +389,7 @@ def _trace_lines(path: str) -> Iterator[str]:
             yield raw.rstrip("\r\n")
 
 
-def scan(path: str) -> tuple[list[str], list[str], list[tuple[dict, str]], list[str], int]:
+def scan(path: str) -> tuple[list[str], list[str], list[tuple[dict, ErrorBody]], list[str], int]:
     """Read the trace once; return (fidelity lines, ingress tokens, unscrubbed
     error rows with their bodies, names of truncated artifacts, request rows
     the ledger should hold)."""
@@ -496,6 +531,8 @@ def _check_caps(opts: dict[str, str], snapshots: dict[str, str]) -> None:
     for name, status in snapshots.items():
         if _json_bytes(status) > STATUS_MAX_JSON_BYTES:
             raise ValueError("field-too-long: --snapshot " + name)
+    if _json_bytes(opts.get("daemon_stop", "")) > STATUS_MAX_JSON_BYTES:
+        raise ValueError("field-too-long: --daemon-stop")
 
 
 def _parse_finalize(argv: list[str]) -> tuple[dict[str, str], dict[str, str]]:
@@ -504,7 +541,7 @@ def _parse_finalize(argv: list[str]) -> tuple[dict[str, str], dict[str, str]]:
     snapshots: dict[str, str] = {}
     singles = {
         "--dir", "--trace", "--exit", "--driver-rc", "--rig-rc", "--lane",
-        "--case", "--expected-ingress", "--connection-mode", "--turns",
+        "--case", "--expected-ingress", "--connection-mode", "--turns", "--daemon-stop",
     }
     i = 0
     while i < len(argv):
@@ -559,6 +596,25 @@ def _max_result_bytes() -> int:
 RESULT_MAX_BYTES = _max_result_bytes()
 
 
+DAEMON_STOPPED_CLEAN = "clean"
+
+
+def usage_untrusted(opts: dict[str, str], traced: int | None, truncated: list[str]) -> str | None:
+    """Why no usage snapshot can stand for the cell's use whatever it
+    counts: a request still open when the daemon stopped any other way than
+    a clean exit, or a trace that was not read whole, can be missing from
+    both the trace's count and the snapshot. None when the stop was clean
+    and the trace complete. A stop not stated is not a clean one."""
+    stop = opts.get("daemon_stop", "")
+    if stop != DAEMON_STOPPED_CLEAN:
+        return stop or "daemon stop unknown"
+    if traced is None:
+        return "trace not read"
+    if truncated:
+        return "trace artifacts truncated"
+    return None
+
+
 def finalize(argv: list[str]) -> None:
     opts, statuses = _parse_finalize(argv)
     directory = opts["dir"]
@@ -571,8 +627,10 @@ def finalize(argv: list[str]) -> None:
         status = statuses.get(name, "not fetched")
         if status != "ok" or not os.path.isfile(os.path.join(directory, name + ".json")):
             missing[name + ".json"] = status if status != "ok" else "absent after fetch"
-    if "usage.json" not in missing and traced is not None:
-        reason = usage_verdict(os.path.join(directory, "usage.json"), traced)
+    if "usage.json" not in missing:
+        reason = usage_untrusted(opts, traced, truncated)
+        if reason is None and traced is not None:
+            reason = usage_verdict(os.path.join(directory, "usage.json"), traced)
         if reason is not None:
             missing["usage.json"] = reason
     _write_atomic(directory, "client_result.json", _result_text(opts, missing, truncated))

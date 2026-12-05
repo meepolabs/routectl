@@ -217,6 +217,10 @@ unset replica_fails
 # daemon emits that line from the same handler. The line therefore exists
 # in the trace only if the runner fetched health while the daemon was up.
 # `STUB_STATUS_MODE=health-500` answers health with a 500 and emits nothing.
+#
+# SIGTERM ends the listener with status 0, as it ends the real daemon once
+# its drain completes, or with `STUB_TERM_EXIT` when that is set (a daemon
+# whose shutdown failed). `STUB_MODE=ignores-term` ignores it instead.
 write_listener() {
     cat >"$1" <<'PY'
 import http.server
@@ -280,8 +284,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def stop_on_term(signum, frame):
+    sys.exit(int(os.environ.get("STUB_TERM_EXIT") or "0"))
+
+
 if os.environ.get("STUB_MODE") == "ignores-term":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+else:
+    signal.signal(signal.SIGTERM, stop_on_term)
 
 socketserver.TCPServer.allow_reuse_address = True
 with socketserver.TCPServer(("127.0.0.1", int(sys.argv[1])), Handler) as srv:
@@ -553,6 +563,7 @@ runner_run() {
         STUB_USAGE_EARLY_BODY="${STUB_USAGE_EARLY_BODY-}" \
         STUB_USAGE_LAG="${STUB_USAGE_LAG-}" \
         STUB_STATUS_MODE="${STUB_STATUS_MODE-}" \
+        STUB_TERM_EXIT="${STUB_TERM_EXIT-}" \
         PROBE_OUT="$work/probe.txt" \
         PROBE_CLIENT_VERSION="${PROBE_CLIENT_VERSION-}" \
         PROBE_CLIENT_NAME="${PROBE_CLIENT_NAME-probe}" \
@@ -2583,20 +2594,89 @@ rm -rf "$work"
 # 17i: a daemon that ignores SIGTERM is still stopped, within the grace
 # period, on the normal path: the rig runs and the run exits 0 rather than
 # waiting on the daemon forever. The outer bound turns a hang into exit 124.
+# A killed daemon can end with a request still open, which leaves neither a
+# `request finished` line nor a usage row, so the counts can agree on a
+# total that misses it: the cell's usage.json is named missing even though
+# the stub's trace and usage body agree (the same bodies read as settled in
+# the clean-stop control of case 17p), and the wire-watch reader takes the
+# cell as unknown use.
+cell_use_of() {
+    python3 -B -I - "$HERE/wire_watch" "$1" <<'READ'
+import sys
+sys.path.insert(0, sys.argv[1])
+import evidence, run
+read = evidence.read_cell(sys.argv[2])
+kind = "complete" if isinstance(read, evidence.CellEvidence) else read.reason.value + " " + str(read.artifact)
+print(kind, "tokens" if run.cell_tokens(sys.argv[2]) is not None else "unknown")
+READ
+}
+# Snapshot bodies the reader accepts and reads tokens from, taken from its
+# own test fixtures (whose shape is welded to the daemon's source there),
+# plus the trace's two matching request rows.
+write_reader_bodies() {
+    python3 -B -I - "$HERE/wire_watch" "$1" <<'BODIES'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[1] + "/tests")
+import test_evidence, test_usage_settlement
+for name, body in (("status-health.json", test_evidence.health_body()), ("status-usage.json", test_usage_settlement.usage_with(2))):
+    with open(sys.argv[2] + "/" + name, "w") as fh:
+        fh.write(json.dumps(body) + "\n")
+BODIES
+    { request_finished_line req-1; request_finished_line req-2; } >>"$1/canned-trace.log"
+}
 work="$(make_work)"
+write_reader_bodies "$work"
 port_ev="$(free_port)"
 rc=0
 started="$(date +%s)"
 STUB_MODE=ignores-term RUNNER_BOUND=60 \
+STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
 ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
     runner_run "$work" --lane anthropic-api --case driver-selftest-17f || rc=$?
 elapsed=$(( $(date +%s) - started ))
+ev="$(evidence_dir_of "$work")"
 check "a daemon ignoring SIGTERM does not hang the normal stop path" "0" "$rc"
 check "the stop is bounded by the grace period" "yes" "$([ "$elapsed" -lt 30 ] && echo yes || echo no)"
 stub_pid="$(cat "$work/stub.pid" 2>/dev/null)"
 check "the daemon ignoring SIGTERM is dead after the run" "no" \
     "$([ -n "$stub_pid" ] && kill -0 "$stub_pid" 2>/dev/null && echo yes || echo no)"
 [ -n "$stub_pid" ] && kill -9 "$stub_pid" 2>/dev/null
+check "a killed daemon's usage.json is named missing" '"daemon killed after the stop grace"' \
+    "$(result_get "$ev/client_result.json" missing/usage.json 2>/dev/null)"
+check "a killed daemon's trace artifacts are still written" "yes" \
+    "$([ -f "$ev/fidelity.log" ] && [ -f "$ev/upstream_errors.jsonl" ] && echo yes || echo no)"
+check "a killed daemon's cell reads as unknown use" "artifact-missing usage.json unknown" \
+    "$(cell_use_of "$(default_landing_root "$work")")"
+rm -rf "$work"
+
+# 17p: a daemon whose shutdown fails (it exits non-zero on SIGTERM) can also
+# have dropped an open request, so its usage.json is named missing too. The
+# control is a clean stop over the same bodies, read the same way.
+work="$(make_work)"
+write_reader_bodies "$work"
+port_ev="$(free_port)"
+rc=0
+STUB_TERM_EXIT=3 \
+STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
+ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-17f || rc=$?
+ev="$(evidence_dir_of "$work")"
+check "a daemon exiting non-zero on stop does not change the exit code" "0" "$rc"
+check "a daemon exiting non-zero on stop names usage.json missing" '"daemon exited 3"' \
+    "$(result_get "$ev/client_result.json" missing/usage.json 2>/dev/null)"
+rm -rf "$work"
+work="$(make_work)"
+write_reader_bodies "$work"
+port_ev="$(free_port)"
+rc=0
+STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
+ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-17f || rc=$?
+check "a clean stop over the same bodies names nothing missing" "{}" \
+    "$(result_get "$(evidence_dir_of "$work")/client_result.json" missing 2>/dev/null)"
+check "a clean stop over the same bodies reads the cell's tokens" "complete tokens" \
+    "$(cell_use_of "$(default_landing_root "$work")")"
 rm -rf "$work"
 
 # 17j: a signal to the runner while the driver is still running. The driver
@@ -2955,9 +3035,11 @@ check "error excerpt: a non-credential driver variable is ignored" \
     "$(env_excerpt ROUTECTL_DRIVER_REQUEST_MODEL="$X_ENV_KEY")"
 
 # An upstream request id (`req_` plus an opaque run) is a correlation id,
-# not a credential: the writer rewrites it to `req_REDACTED` before the
-# credential check and before the cut, so an Anthropic-format rejection
-# keeps its reason. Beside each kept body, the same body carrying a
+# not a credential: the writer rewrites it to `req_REDACTED` before the cut,
+# so an Anthropic-format rejection keeps its reason. The credential checks
+# never rely on the rewrite: held values are looked for in the original
+# body, and the scrubber's verdict on the original counts for every class
+# but the request id. Beside each kept body, the same body carrying a
 # credential is still omitted. The ids are random and built at runtime.
 X_REQ_ID="req_011C$(head -c 400 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 24)"
 check "the run's random request id is 32 chars" "32" "${#X_REQ_ID}"
@@ -2966,6 +3048,8 @@ anthropic_rejection() {
     printf '{"type":"error","error":{"type":"%s","message":"%s"},"request_id":"%s"}' \
         "$kind" "$message" "$request_id"
 }
+# The backticks are the upstream's own message text, not a substitution.
+# shellcheck disable=SC2016
 X_BETA_MSG='Unexpected value(s) `x` for the `anthropic-beta` header. Please consult our documentation at docs.anthropic.com or try again without the header.'
 X_NOT_FOUND_MSG='model: claude-x-0'
 req_excerpt() {
@@ -2985,6 +3069,12 @@ check "error excerpt: a not_found_error's request id is shown as req_REDACTED" \
 check "error excerpt: an escaped request_id key is rewritten too" \
     '{\"request_id\":\"req_REDACTED\"}' \
     "$(req_excerpt "{\\\"request_id\\\":\\\"$X_REQ_ID\\\"}")"
+check "error excerpt: a JSON-escaped rejection keeps its reason with req_REDACTED" \
+    '{\"type\":\"error\",\"error\":{\"message\":\"model: claude-x-0\"},\"request_id\":\"req_REDACTED\"}' \
+    "$(req_excerpt "{\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"message\\\":\\\"$X_NOT_FOUND_MSG\\\"},\\\"request_id\\\":\\\"$X_REQ_ID\\\"}")"
+check "error excerpt: a percent-encoded rejection keeps its reason with req_REDACTED" \
+    '%7B%22error%22%3A%22model%3A%20claude-x-0%22%2C%22request_id%22%3A%22req_REDACTED%22%7D' \
+    "$(req_excerpt "%7B%22error%22%3A%22model%3A%20claude-x-0%22%2C%22request_id%22%3A%22$X_REQ_ID%22%7D")"
 # The id starts 8 bytes before the 512-byte cap: the cut is taken from the
 # rewritten body, so the excerpt ends inside the placeholder and holds no
 # run of the original id.
@@ -3014,6 +3104,36 @@ check "error excerpt: the held-credential body is kept when no credential holds 
 # rewrite would leave too short to flag.
 check "error excerpt: a key whose opaque run is a req_ id is still omitted" "$X_OMITTED" \
     "$(req_excerpt "invalid key ${X_KEY%%Q*}$X_REQ_ID")"
+# A held credential the rewrite would change: one whose whole value has the
+# request-id shape, and ones whose value carries a request-id run after a
+# percent-encoded or JSON-escaped separator, which the rewrite treats as a
+# token boundary. Each is omitted whole, so no fragment of it is written;
+# the same body with no credential held is the control.
+X_HELD_PCT="$X_ENV_KEY%2F$X_REQ_ID"
+X_HELD_NL="$X_ENV_KEY\\n$X_REQ_ID"
+check "the escaped held value carries a literal backslash-n" "1" \
+    "$(printf '%s' "$X_HELD_NL" | grep -cF "$X_ENV_KEY\\n")"
+check "error excerpt: a held credential shaped as a request id is omitted" "$X_OMITTED" \
+    "$(req_excerpt "$(anthropic_rejection invalid_request_error "$X_BETA_MSG" "$X_REQ_ID")" \
+        ROUTECTL_DRIVER_ANTHROPIC_API_KEY="$X_REQ_ID")"
+check "error excerpt: a held credential with a %2F request-id run is omitted" "$X_OMITTED" \
+    "$(req_excerpt "$(anthropic_rejection invalid_request_error "invalid key $X_HELD_PCT" "$X_REQ_ID")" \
+        ROUTECTL_DRIVER_ANTHROPIC_API_KEY="$X_HELD_PCT")"
+check "error excerpt: a held credential with an escaped-newline request-id run is omitted" "$X_OMITTED" \
+    "$(req_excerpt "$(anthropic_rejection invalid_request_error "invalid key $X_HELD_NL" "$X_REQ_ID")" \
+        ROUTECTL_DRIVER_ANTHROPIC_API_KEY="$X_HELD_NL")"
+check "error excerpt: the %2F body is kept rewritten when no credential holds it" \
+    "$(anthropic_rejection invalid_request_error "invalid key $X_ENV_KEY%2Freq_REDACTED" req_REDACTED)" \
+    "$(req_excerpt "$(anthropic_rejection invalid_request_error "invalid key $X_HELD_PCT" "$X_REQ_ID")" \
+        -u ROUTECTL_DRIVER_ANTHROPIC_API_KEY)"
+# A shape rule's floor can sit between a token and its rewrite: a bearer
+# token whose run ends in a request id is 16+ characters as traced and 15
+# once rewritten, so only the scrubber's verdict on the original sees it.
+X_SHORT_BEARER="Bearer ab.$X_REQ_ID"
+check "the rewritten bearer run is under the scrubber's 16-char floor" "15" \
+    "$(printf '%s' "ab.req_REDACTED" | wc -c | tr -d ' ')"
+check "error excerpt: a bearer token the rewrite cuts below its floor is omitted" "$X_OMITTED" \
+    "$(req_excerpt "$(anthropic_rejection invalid_request_error "rejected Authorization: $X_SHORT_BEARER" "$X_REQ_ID")")"
 
 # The held-credential name pattern is a vocabulary the lane configs must
 # fit: every secret a lane resolves through an `env://` ref is a credential

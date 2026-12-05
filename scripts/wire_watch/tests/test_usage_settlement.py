@@ -33,7 +33,7 @@ from evidence import CellEvidence, IncompleteReason  # noqa: E402
 from test_evidence import request_finished, styled  # noqa: E402
 
 
-def recorded_lines() -> list:
+def recorded_lines() -> list[str]:
     with open(RECORDED, encoding="utf-8") as handle:
         return handle.read().splitlines(keepends=True)
 
@@ -120,10 +120,10 @@ class FinalizeVerdictTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def cell(self, name: str, lines: int, usage: dict) -> test_evidence.Cell:
-        trace = test_evidence.TRACE.replace(request_finished("r-1") + request_finished("r-2"), "")
-        trace += "".join(request_finished(f"r-{i}") for i in range(lines))
-        return test_evidence.make_cell(os.path.join(self.root, name), trace=trace, usage=usage)
+    def cell(self, name: str, lines: int, usage: dict, extra: tuple = (), trace: str = "") -> test_evidence.Cell:
+        base = test_evidence.TRACE.replace(request_finished("r-1") + request_finished("r-2"), "")
+        base += trace + "".join(request_finished(f"r-{i}") for i in range(lines))
+        return test_evidence.make_cell(os.path.join(self.root, name), trace=base, usage=usage, extra=extra)
 
     def missing(self, cell: test_evidence.Cell) -> dict:
         return json.loads(cell.read("client_result.json"))["missing"]
@@ -164,10 +164,67 @@ class FinalizeVerdictTests(unittest.TestCase):
 
         self.assertEqual(self.missing(cell), {"usage.json": "usage unreadable: no request total"})
 
+    def test_a_stop_other_than_clean_is_unknown_use_even_when_the_counts_agree(self) -> None:
+        for stop in ("daemon killed after the stop grace", "daemon exited 3", ""):
+            with self.subTest(stop or "empty"):
+                cell = self.cell(f"stop-{len(stop)}", 3, usage_with(3), extra=("--daemon-stop", stop))
+
+                self.assertEqual(self.missing(cell), {"usage.json": stop or "daemon stop unknown"})
+                self.assertIsNone(run.cell_tokens(cell.out))
+
+    def test_a_stop_not_stated_is_unknown_use(self) -> None:
+        cell = test_evidence.Cell(os.path.join(self.root, "unstated"))
+        os.makedirs(cell.dir)
+        cell.write("health.json", json.dumps(test_evidence.health_body()))
+        cell.write("usage.json", json.dumps(test_evidence.usage_body()))
+        trace = os.path.join(self.root, "unstated.trace.log")
+        with open(trace, "w", encoding="utf-8") as handle:
+            handle.write(test_evidence.TRACE)
+        argv = test_evidence.finalize_argv(cell.dir, trace)
+        del argv[argv.index("--daemon-stop"):argv.index("--daemon-stop") + 2]
+        subprocess.run(argv + ["--snapshot", "health=ok", "--snapshot", "usage=ok"], check=True, capture_output=True)
+
+        self.assertEqual(self.missing(cell), {"usage.json": "daemon stop unknown"})
+
+    def test_a_clean_stop_with_agreeing_counts_reads_the_cells_tokens(self) -> None:
+        cell = self.cell("clean", 3, usage_with(3))
+
+        self.assertEqual(self.missing(cell), {})
+        self.assertIsNotNone(run.cell_tokens(cell.out))
+
+    def test_a_truncated_trace_names_usage_json_missing_too(self) -> None:
+        tokens = "".join(test_evidence.TRACE.splitlines(keepends=True)[0].replace('"anthropic"', f'"k{i}"')
+                         for i in range(cell_evidence.INGRESS_MAX_TOKENS + 1))
+        cell = self.cell("truncated", 3, usage_with(3), trace=tokens)
+
+        result = json.loads(cell.read("client_result.json"))
+        self.assertEqual(result["truncated"], ["ingress_kinds.txt"])
+        self.assertEqual(result["missing"], {"usage.json": "trace artifacts truncated"})
+
+    def test_a_live_trace_names_usage_json_missing_too(self) -> None:
+        cell = self.cell("live", 3, usage_with(3), extra=("--trace-live", "--daemon-stop", "daemon survived SIGKILL"))
+
+        self.assertEqual(self.missing(cell)["usage.json"], "daemon survived SIGKILL")
+
+    def test_an_unreadable_trace_names_usage_json_missing_too(self) -> None:
+        cell = test_evidence.Cell(os.path.join(self.root, "unread"))
+        os.makedirs(cell.dir)
+        cell.write("health.json", json.dumps(test_evidence.health_body()))
+        cell.write("usage.json", json.dumps(usage_with(0)))
+        subprocess.run(
+            test_evidence.finalize_argv(cell.dir, os.path.join(self.root, "absent-trace"))
+            + ["--snapshot", "health=ok", "--snapshot", "usage=ok"],
+            check=True, capture_output=True,
+        )
+
+        self.assertEqual(self.missing(cell)["usage.json"], "trace not read")
+
     def test_every_verdict_fits_the_status_cap(self) -> None:
         big = cell_evidence.COUNT_MAX
         for reason in (f"unsettled {big}/{big}", "usage incomplete", "usage unreadable: no request total",
-                       "usage unreadable: oversize", "usage unreadable: " + "IsADirectoryError"):
+                       "usage unreadable: oversize", "usage unreadable: " + "IsADirectoryError",
+                       "daemon killed after the stop grace", "daemon survived SIGKILL", "daemon exited 255",
+                       "daemon stop unknown", "trace not read", "trace artifacts truncated"):
             with self.subTest(reason):
                 self.assertLessEqual(len(json.dumps(reason)), cell_evidence.STATUS_MAX_JSON_BYTES)
 
@@ -218,7 +275,7 @@ class SettleTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def settle(self, url: str, cap: str) -> subprocess.CompletedProcess:
+    def settle(self, url: str, cap: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, "-I", WRITER, "settle", "--trace", self.trace, "--url", url, "--cap-seconds", cap],
             capture_output=True, text=True, timeout=60,

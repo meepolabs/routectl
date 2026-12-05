@@ -143,6 +143,7 @@ def make_cell(
         "--exit", "0", "--driver-rc", "0", "--rig-rc", "0",
         "--lane", "anthropic-api", "--case", "plain-turn-01",
         "--expected-ingress", "anthropic", "--connection-mode", "base-url", "--turns", "1",
+        "--daemon-stop", "clean",
         *extra,
     ]
     subprocess.run(argv, check=True, capture_output=True, env={"PATH": os.environ.get("PATH", "")})
@@ -717,6 +718,7 @@ def finalize_argv(directory: str, trace: str, **overrides: str) -> list:
     opts = {
         "--lane": "anthropic-api", "--case": "plain-turn-01", "--expected-ingress": "anthropic",
         "--connection-mode": "base-url", "--turns": "1", "--exit": "0", "--driver-rc": "0", "--rig-rc": "0",
+        "--daemon-stop": "clean",
     }
     opts.update(overrides)
     argv = [sys.executable, "-I", WRITER, "finalize", "--dir", directory, "--trace", trace]

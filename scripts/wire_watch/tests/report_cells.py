@@ -178,7 +178,7 @@ def write_evidence(cell_dir: str, plan: CellPlan) -> None:
         "--snapshot", f"health={plan.health_status}", "--snapshot", "usage=ok",
         "--exit", str(plan.rc if plan.rc is not None else 0), "--driver-rc", str(plan.driver_rc),
         "--rig-rc", "1", "--lane", plan.lane, "--case", plan.case, "--expected-ingress", plan.ingress,
-        "--connection-mode", plan.connection_mode, "--turns", "1",
+        "--connection-mode", plan.connection_mode, "--turns", "1", "--daemon-stop", "clean",
     ]
     subprocess.run(argv, check=True, capture_output=True, env={"PATH": os.environ.get("PATH", "")})
     os.remove(trace)

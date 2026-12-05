@@ -224,7 +224,9 @@
 # for at most 10 s), what the trace says about fidelity, ingress dialects and upstream
 # errors (read after it stops, before the workspace goes), and
 # client_result.json naming the step codes, the exit code, and any artifact
-# that could not be produced. A run that never became healthy leaves none.
+# that could not be produced (usage.json among them whenever the daemon had
+# to be killed or did not exit 0, since a request it dropped is in neither
+# count). A run that never became healthy leaves none.
 # The exit codes above are unaffected by it. Layout: docs/DEVELOPMENT.md
 # "Per-cell evidence". Give each cell its own `--out`: a second run into the
 # same landing root replaces the first run's evidence.
@@ -656,6 +658,7 @@ finalize_evidence() {
   [ "$DAEMON_UNSTOPPABLE" = 0 ] || live=(--trace-live)
   timeout --kill-after="${EVIDENCE_KILL_AFTER_SECONDS}s" "${EVIDENCE_WRITE_SECONDS}s" \
     python3 "$CELL_EVIDENCE" finalize "${live[@]+"${live[@]}"}" \
+    --daemon-stop "$DAEMON_STOP" \
     --dir "$EVIDENCE_DIR" --trace "$TRACE" \
     --snapshot "health=$HEALTH_SNAPSHOT" --snapshot "usage=$USAGE_SNAPSHOT" \
     --exit "$rc" --driver-rc "$DRIVER_RC" --rig-rc "$RIG_RC" \
@@ -671,9 +674,20 @@ finalize_evidence() {
 # once the pid is observed gone: on a process in uninterruptible sleep the
 # SIGKILL stays pending and `wait` would block forever. Returns non-zero,
 # with DAEMON_UNSTOPPABLE set, when the daemon is still alive at the end.
+#
+# DAEMON_STOP records how the stop ended, for finalize: `clean` only when
+# SIGTERM alone ended the daemon and it exited 0. A daemon killed, or one
+# that exited non-zero, can have ended with a request still open, which
+# then has neither a `request finished` line nor a usage row, so finalize
+# names usage.json missing rather than read the counts as settled.
+#
+# The SIGTERM grace stays below the daemon's own 20 s drain deadline: past
+# that deadline the daemon abandons its open requests and still exits 0,
+# which would read here as a clean stop.
 DAEMON_STOP_GRACE_POLLS=40
 DAEMON_KILL_GRACE_POLLS=40
 DAEMON_UNSTOPPABLE=0
+DAEMON_STOP=""
 daemon_gone_within() {
   local i=0
   while [ "$i" -lt "$1" ] && kill -0 "$DAEMON_PID" 2>/dev/null; do
@@ -684,18 +698,28 @@ daemon_gone_within() {
 }
 stop_daemon() {
   [ -n "$DAEMON_PID" ] || return 0
+  local killed=0 status=0
   kill "$DAEMON_PID" 2>/dev/null || true
   if ! daemon_gone_within "$DAEMON_STOP_GRACE_POLLS"; then
     echo "capture_driver: daemon pid $DAEMON_PID ignored SIGTERM; sending SIGKILL" >&2
     kill -9 "$DAEMON_PID" 2>/dev/null || true
+    killed=1
     if ! daemon_gone_within "$DAEMON_KILL_GRACE_POLLS"; then
       echo "capture_driver: daemon pid $DAEMON_PID survived SIGKILL; its trace is not read" >&2
       DAEMON_UNSTOPPABLE=1
+      DAEMON_STOP="daemon survived SIGKILL"
       DAEMON_PID=""
       return 1
     fi
   fi
-  wait "$DAEMON_PID" 2>/dev/null || true
+  wait "$DAEMON_PID" 2>/dev/null || status=$?
+  if [ "$killed" = 1 ]; then
+    DAEMON_STOP="daemon killed after the stop grace"
+  elif [ "$status" != 0 ]; then
+    DAEMON_STOP="daemon exited $status"
+  else
+    DAEMON_STOP="clean"
+  fi
   DAEMON_PID=""
 }
 
