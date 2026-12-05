@@ -107,6 +107,8 @@ class CellPlan:
     ingress: str
     lane: str
     model: str = "m"
+    case: str = CASE
+    connection_mode: str = "base-url"
     state: CellState = CellState.EXITED
     rc: Optional[int] = 5
     reason: Optional[str] = None
@@ -129,19 +131,19 @@ class CellPlan:
 
     @property
     def cell_id(self) -> str:
-        return matrix.cell_id(_row(self), self.model, CASE)
+        return matrix.cell_id(_row(self), self.model, self.case)
 
     def spec(self) -> CellSpec:
         return CellSpec(
             id=self.cell_id, driver=self.driver, expected_ingress=self.ingress, lane=self.lane,
-            connection_mode="base-url", providers=("p",), key_file=self.key_file,
-            model=self.model, tier=ModelTier.PRIMARY, case=CASE,
+            connection_mode=self.connection_mode, providers=("p",), key_file=self.key_file,
+            model=self.model, tier=ModelTier.PRIMARY, case=self.case,
         )
 
 
 def _row(plan: CellPlan) -> matrix.CellRow:
     return matrix.CellRow(line=0, driver=plan.driver, expected_ingress=plan.ingress, lane=plan.lane,
-                          connection_mode="base-url", providers=("p",), key_file=None, sweep=())
+                          connection_mode=plan.connection_mode, providers=("p",), key_file=None, sweep=())
 
 
 def _trace(plan: CellPlan) -> str:
@@ -166,8 +168,8 @@ def write_evidence(cell_dir: str, plan: CellPlan) -> None:
         sys.executable, "-I", WRITER, "finalize", "--dir", ev, "--trace", trace,
         "--snapshot", f"health={plan.health_status}", "--snapshot", "usage=ok",
         "--exit", str(plan.rc if plan.rc is not None else 0), "--driver-rc", str(plan.driver_rc),
-        "--rig-rc", "1", "--lane", plan.lane, "--case", CASE, "--expected-ingress", plan.ingress,
-        "--connection-mode", "base-url", "--turns", "1",
+        "--rig-rc", "1", "--lane", plan.lane, "--case", plan.case, "--expected-ingress", plan.ingress,
+        "--connection-mode", plan.connection_mode, "--turns", "1",
     ]
     subprocess.run(argv, check=True, capture_output=True, env={"PATH": os.environ.get("PATH", "")})
     os.remove(trace)
@@ -179,7 +181,7 @@ def write_evidence(cell_dir: str, plan: CellPlan) -> None:
 def fixture_leaf(plan: CellPlan) -> str:
     """The rig's driver-mode landing leaf, `<case>__<driver>__<config>`;
     welded to capture_driver.sh / capture_fixtures.sh in test_report."""
-    return "__".join((CASE, plan.driver[: -len(".sh")], plan.lane))
+    return "__".join((plan.case, plan.driver[: -len(".sh")], plan.lane))
 
 
 def write_legs(cell_dir: str, plan: CellPlan) -> None:
@@ -240,6 +242,19 @@ def build_run(
                 handle.write(plan.runner_log)
     ledger.write_atomic(os.path.join(run_dir, "run.json"), led)
     return led
+
+
+def planned(driver: str, lane: str, **kw: Any) -> List[CellPlan]:
+    """One plan per cell the committed matrix expands for (driver, lane),
+    in expansion order, with the spec's model, case and connection mode;
+    `kw` sets the same evidence on each."""
+    specs = matrix.expand(PATHS, matrix.load_rows(PATHS))
+    return [
+        CellPlan(driver=s.driver, ingress=s.expected_ingress, lane=s.lane, model=s.model, case=s.case,
+                 connection_mode=s.connection_mode, **kw)
+        for s in specs
+        if s.driver == driver and s.lane == lane
+    ]
 
 
 def plant(name: str, **kw: Any) -> CellPlan:

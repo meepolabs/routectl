@@ -682,50 +682,6 @@ class KeyExpiryTests(RunCase):
                 self.assertIsNone(refusal.decode_expiry(token))
 
 
-class CoverageTests(RunCase):
-    def pairing(self, built: report.Built, harness: str, ingress: str) -> str:
-        for line in built.files[report.REPORT_MD].splitlines():
-            if line.startswith(f"| {harness} | {ingress} |"):
-                return line
-        self.fail(f"no coverage row for {harness} x {ingress}")
-
-    def test_not_run_alone_leaves_a_pairing_uncovered(self) -> None:
-        plans = [
-            CellPlan(driver="pi-chat.sh", ingress="openai", lane="anthropic-api",
-                     state=CellState.NOT_RUN, reason="credential", detail="missing"),
-            CellPlan(driver="pi-chat.sh", ingress="openai", lane="openai-responses",
-                     state=CellState.NOT_RUN, reason="driver", detail="missing"),
-        ]
-
-        line = self.pairing(self.build(plans), "pi-chat", "openai")
-
-        self.assertIn("| no |", line)
-
-    def test_one_passing_egress_covers_the_pairing(self) -> None:
-        plans = [
-            plant("clean-control"),
-            CellPlan(driver="hermes-chat.sh", ingress="openai", lane="anthropic-api",
-                     state=CellState.NOT_RUN, reason="credential", detail="missing"),
-        ]
-
-        line = self.pairing(self.build(plans), "hermes-chat", "openai")
-
-        self.assertIn("| yes | openai\\-compat\\x2eollama |", line)
-
-    def test_failed_alone_leaves_a_pairing_uncovered(self) -> None:
-        line = self.pairing(self.build([plant("clean-control", driver_rc=1)]), "hermes-chat", "openai")
-
-        self.assertIn("| no |", line)
-
-    def test_every_cells_tsv_pairing_has_a_row(self) -> None:
-        built = self.build([plant("clean-control")])
-        pairs = {(r.driver[:-3], r.expected_ingress) for r in rc.matrix.load_rows(rc.PATHS)}
-
-        for harness, ingress in sorted(pairs):
-            with self.subTest(f"{harness} x {ingress}"):
-                self.pairing(built, harness, ingress)
-
-
 class LegCoverageTests(RunCase):
     def test_stream_legs_a_converse_egress_does_not_trace_show_as_not_captured(self) -> None:
         plan = converse(legs=legs.LEG_FILES[:2], fixture_lane="bedrock")

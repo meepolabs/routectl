@@ -13,8 +13,8 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   client lines the run recorded (harness_summary); the
                   per-lane model sources table and "models refreshed: N
                   of M lanes" (sources_summary, over run.json inputs); the
-                  harness x ingress coverage table from
-                  cells.tsv; the findings table; the use per lane
+                  per-lane verdict (lane_verdict, rendered by decide_md);
+                  the findings table; the use per lane
                   (lane_use; paid lanes from the root's paid_lanes.tsv
                   add budget, billed use, overshoot and dollars); one row
                   per cell with its outcome, tokens and which of the four
@@ -43,12 +43,14 @@ run.json `inputs`; only the cells.tsv and models.tsv digests are checked
 against disk. The compiled-vs-harness gap is shown, never part of the
 status. The run is COMPLETE only when run.json, cells.tsv and
 paid_lanes.tsv load, run.json was expanded from the cells.tsv and
-models.tsv on disk, run.json records no
-run_stop (shown as the reason), and no cell is INCOMPLETE, TIMEOUT,
-CAP_REACHED, INTERRUPTED or non-terminal. FAILED and NOT_RUN cells
-(NOT_RUN(token-budget) included) do not make a run incomplete; they leave
-their pairing uncovered. A pairing is
-covered only by a PASS or FINDING cell on at least one egress.
+models.tsv on disk, the planned matrix expands (lane_verdict.denominator
+over the on-disk cells.tsv, models.tsv, lane configs and cases), run.json
+records no run_stop (shown as the reason), and no cell is INCOMPLETE,
+TIMEOUT, CAP_REACHED, INTERRUPTED or non-terminal. FAILED and NOT_RUN
+cells (NOT_RUN(token-budget) included) do not make a run incomplete; they
+leave their row uncovered in the lane verdict, which is never run health:
+a COMPLETE run can hold a not-tested lane. When the planned matrix does
+not expand the verdict section says so and shows no lane.
 
 The report is staged under a temp name and checked with
 scripts/scrub-fixture.sh --check, together with a scratch copy of every
@@ -85,8 +87,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import classify  # noqa: E402
+import decide_md  # noqa: E402
 import harness_summary  # noqa: E402
 import lane_use  # noqa: E402
+import lane_verdict  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
 import mdtext  # noqa: E402
@@ -95,7 +99,8 @@ import refusal  # noqa: E402
 import sources_summary  # noqa: E402
 from classify import CellResult, Context  # noqa: E402
 from lane_use import LaneUse  # noqa: E402
-from ledger import Outcome, RunIdentity, RunInputs, RunLedger  # noqa: E402
+from lane_verdict import Verdicts  # noqa: E402
+from ledger import CellSpec, Outcome, RunIdentity, RunInputs, RunLedger  # noqa: E402
 from paid_lanes import PaidLane  # noqa: E402
 from mdtext import Md, cat, esc, join, lit, num  # noqa: E402
 
@@ -115,7 +120,6 @@ REPORT_PREFIX = "report-"
 EXAMPLE_PATHS_MAX = 10
 EXCERPT_CAP = 160
 INCOMPLETE_OUTCOMES = frozenset({Outcome.INCOMPLETE, Outcome.TIMEOUT, Outcome.CAP_REACHED, Outcome.INTERRUPTED})
-COVERING = frozenset({Outcome.PASS, Outcome.FINDING})
 LEG_NAMES = ("client request", "upstream request", "upstream response", "client response")
 DEFAULT_SEAT = "default"
 DOLLAR_PLACES = 4
@@ -129,15 +133,8 @@ class Run:
     problems: Tuple[Md, ...]
     # None when paid_lanes.tsv did not load: which lanes are paid is unknown.
     paid: Optional[Mapping[str, PaidLane]] = None
-
-
-@dataclass(frozen=True)
-class Pairing:
-    harness: str
-    ingress: str
-    covered: bool
-    egresses: Tuple[str, ...]
-    outcomes: Tuple[Tuple[str, int], ...]
+    # The planned matrix; None when it could not be expanded.
+    planned: Optional[Tuple[CellSpec, ...]] = None
 
 
 @dataclass(frozen=True)
@@ -219,7 +216,19 @@ def load_run(run_dir: str, paths: matrix.Paths) -> Run:
             if drift is not None:
                 problems.append(drift)
     paid = _load_paid(paths, problems)
-    return Run(led=led, rows=rows, problems=tuple(problems), paid=paid)
+    planned = _load_planned(paths, rows, problems)
+    return Run(led=led, rows=rows, problems=tuple(problems), paid=paid, planned=planned)
+
+
+def _load_planned(paths: matrix.Paths, rows: Tuple[matrix.CellRow, ...],
+                  problems: List[Md]) -> Optional[Tuple[CellSpec, ...]]:
+    try:
+        return lane_verdict.denominator(paths, rows)
+    except lane_verdict.DenominatorUnavailable as exc:
+        # No rows: the cells.tsv problem is already listed.
+        if rows:
+            problems.append(cat(lit("planned matrix unavailable: "), esc(str(exc))))
+        return None
 
 
 class KeyDirRefused(Exception):
@@ -260,19 +269,10 @@ def run_problems(run: Run, results: Sequence[CellResult]) -> List[Md]:
     return why
 
 
-def _harness(driver: str) -> str:
-    return driver[: -len(".sh")] if driver.endswith(".sh") else driver
-
-
-def coverage(rows: Sequence[matrix.CellRow], results: Sequence[CellResult]) -> List[Pairing]:
-    pairs = sorted({(r.driver, r.expected_ingress) for r in rows})
-    out: List[Pairing] = []
-    for driver, ingress in pairs:
-        mine = [r for r in results if r.entry.spec.driver == driver and r.entry.spec.expected_ingress == ingress]
-        covering = sorted({r.entry.spec.lane for r in mine if r.outcome in COVERING})
-        tally = Counter(r.outcome.value for r in mine)
-        out.append(Pairing(_harness(driver), ingress, bool(covering), tuple(covering), tuple(sorted(tally.items()))))
-    return out
+def lane_verdicts(run: Run, results: Sequence[CellResult]) -> Optional[Verdicts]:
+    if run.planned is None:
+        return None
+    return lane_verdict.verdicts(run.planned, results, lane_verdict.no_baseline)
 
 
 def finding_rows(results: Sequence[CellResult]) -> List[FindingRow]:
@@ -374,17 +374,6 @@ def sources_table(inputs: Optional[RunInputs]) -> List[Md]:
     lines = [lit("## Model sources"), lit(""), lit(sources_summary.refreshed_line(summary)), lit("")]
     lines += [_row([lit(h) for h in SOURCES_HEADINGS]), _rule(len(SOURCES_HEADINGS))]
     lines += [_sources_row(lane) for lane in summary.lanes]
-    return lines + [lit("")]
-
-
-def _coverage_table(pairings: Sequence[Pairing]) -> List[Md]:
-    lines = [lit("## Coverage: harness x ingress"), lit("")]
-    lines.append(lit("A pairing is covered only by a PASS or FINDING cell on at least one egress"))
-    lines += [lit(""), _row([lit(h) for h in ("Harness", "Ingress", "Covered", "Covering egresses", "Cells")]), _rule(5)]
-    for p in pairings:
-        egresses = join([esc(e) for e in p.egresses]) if p.egresses else lit("-")
-        tally = join([cat(esc(o), lit(" "), num(n)) for o, n in p.outcomes]) if p.outcomes else lit("no cells")
-        lines.append(_row([esc(p.harness), esc(p.ingress), lit("yes" if p.covered else "no"), egresses, tally]))
     return lines + [lit("")]
 
 
@@ -494,12 +483,12 @@ def _cells_table(results: Sequence[CellResult]) -> List[Md]:
     return lines + [lit("")]
 
 
-def render(complete: bool, why: Sequence[Md], generated: str, run: Run, pairings: Sequence[Pairing],
+def render(complete: bool, why: Sequence[Md], generated: str, run: Run, verdicts: Optional[Verdicts],
            rows: Sequence[FindingRow], results: Sequence[CellResult]) -> str:
     led = run.led
     lines = _header(complete, why, generated, led) + _summary(results)
     lines += sources_table(None if led is None else led.inputs)
-    lines += _coverage_table(pairings) + _findings_table(rows)
+    lines += decide_md.lane_verdict_section(verdicts) + _findings_table(rows)
     if led is not None:
         lines += use_table(lane_use.use_by_lane(led), led.token_budgets, run.paid)
     lines += _cells_table(results)
@@ -632,7 +621,7 @@ def build(run_dir: str, paths: matrix.Paths, ctx: Context, generated: str) -> Bu
     results = classify_run(run.led, run_dir, ctx) if run.led is not None else ()
     why = run_problems(run, results)
     rows = finding_rows(results)
-    text = render(not why, why, generated, run, coverage(run.rows, results), rows, results)
+    text = render(not why, why, generated, run, lane_verdicts(run, results), rows, results)
     files = {REPORT_MD: text, FINDINGS_JSONL: jsonl_text(rows)}
     raw = container_texts(results) + recorded_texts(run.led)
     return Built(not why, files, tuple(raw), tuple(results))

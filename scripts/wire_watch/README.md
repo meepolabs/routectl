@@ -27,6 +27,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `harness_summary.py` | The five harness pins with labels, and per client routectl presents (Claude Code, Codex) the compiled version, the harness version and the gap (`same`, `differs`, `not compared`); the one definition the report header and the plan both render |
 | `compare.py` | What changed between a run and a baseline run: models new, gone, tier changed and upstream changed by (lane, nickname), and each harness pin and compiled client version changed, old -> new; a nickname whose upstream changed gets no baseline |
 | `sources_summary.py` | Per lane: model list state, as_of, source, window, primary, extras, listed count, and "models refreshed: N of M lanes"; the one definition the report's sources table and the plan both render |
+| `lane_verdict.py`, `decide_md.py` | The per-lane verdict over the full planned matrix, and its report section |
 | `classify.py`, `legs.py`, `refusal.py`, `refusal_rules.tsv`, `mdtext.py` | The report's per-cell outcome, leg coverage, upstream refusal rules, and Markdown escaper |
 | `wire_watch.test.sh` | Self-test (`python3 -m unittest` over `tests/`), run in CI |
 
@@ -488,9 +489,22 @@ The header is `COMPLETE` only when `run.json`, `cells.tsv` and `paid_lanes.tsv` 
 was expanded from the `cells.tsv` and `models.tsv` on disk (a digest that
 differs is named in the header), and no cell is `INCOMPLETE`,
 `TIMEOUT`, `CAP_REACHED`, `INTERRUPTED` or unfinished; otherwise it lists
-every reason. The coverage table has one row per (harness, ingress) in
-`cells.tsv`; a pairing is covered only by a `PASS` or `FINDING` cell on at
-least one egress, so `NOT_RUN` or `FAILED` alone leaves it uncovered. Each
+every reason. The lane verdict table has one row per `cells.tsv` lane. Its
+rows are every cell `matrix.expand` plans for that lane from the on-disk
+`cells.tsv`, `models.tsv`, lane configs and cases, matched to `run.json`
+by exact cell id; a planned cell missing from `run.json` counts as
+`absent`. Only a `PASS` or `FINDING` cell covers its row: `FAILED`,
+`NOT_RUN` (token-budget included), `TIMEOUT`, `CAP_REACHED`,
+`INTERRUPTED`, `INCOMPLETE` and absent never do, and one lane passing never
+covers another lane of the same harness. A lane reads `not-tested` (no row
+covered), `partial` (some rows), `new-findings` (every row, at least one
+finding new) or `clean` (every row, no new finding); until runs are
+compared every finding is new. Each row shows covered N of M, the count
+per outcome and the new-finding count. A `run.json` cell outside the
+planned matrix (a drifted case or lane config) is listed under the table
+and never counts as coverage. The verdict is not run health: a `COMPLETE`
+run can hold a `not-tested` lane. When the planned matrix cannot be
+expanded the section says so with no rows and the run is `INCOMPLETE`. Each
 cell row shows its tokens (from `run.json`) and which of the four legs the
 capture landed -- client request, upstream request, upstream response,
 client response -- so a leg no trace captured (a refused capture, or a stream
