@@ -604,3 +604,41 @@ not fit its class, and a first line that is not a header. A header naming
 any schema other than `routectl-wire-watch-cells/1` is refused before the
 rest is read: a change to what a record means bumps the schema string,
 and records are never compared across schemas.
+
+## Baseline
+
+```
+python3 -I scripts/wire_watch/baseline.py --check <kept report dir> [--root <repo>]
+```
+
+`baseline.py` loads a kept report dir as the run a later run is compared
+against. The dir is named only by the path given; nothing looks for "the
+latest" report. A kept dir is `report-<UTC stamp>/` holding `cells.jsonl`
+(see Cells record), a byte copy of the run's `run.json`, and `triage.md`,
+which the triage step writes after reading the report. `triage.md` is
+checked for presence only and its content is never read.
+
+A dir is eligible only when every rule below holds. The first rule that
+fails refuses it with its token:
+
+| Token | Refused when |
+|---|---|
+| `baseline-missing` | the dir is not a directory named `report-<YYYYmmddTHHMMSSZ>` (a symlink at the dir included), or `cells.jsonl` or `run.json` is absent, a symlink or unreadable |
+| `baseline-schema` | `cells.jsonl` is refused by its strict loader (an unknown schema included), or `run.json` is refused by the ledger, is not schema 2, or has a null identity or image |
+| `baseline-hash` | the `run_json_sha256` in `cells.jsonl` is not the sha256 of the `run.json` copy |
+| `baseline-incomplete` | the baseline report was not COMPLETE, `run.json` records a `run_stop`, or a cell is `TIMEOUT`, `CAP_REACHED`, `INTERRUPTED` or `INCOMPLETE` |
+| `baseline-partial` | the baseline run was not the full expansion of its matrix (an `--only` run) |
+| `baseline-ids` | the cell ids in `cells.jsonl` are not the cell ids in `run.json` |
+| `baseline-untriaged` | `triage.md` is absent, empty, or not a regular file (a symlink included) |
+| `baseline-self` | the `run.json` copy has the same bytes as the run being reported |
+| `baseline-no-shared-cells` | no cell id is in both runs |
+
+`--check` runs before a run exists. It checks every rule but
+`baseline-self`, and takes the shared cells against the cells
+`matrix.expand` plans from `--root`'s on-disk `cells.tsv`, `models.tsv`,
+lane configs and cases (default: the checkout holding the script). It
+prints `baseline accepted: <stamp> commit <c>` and a line saying
+`baseline-self` was not checked, and exits 0; or prints
+`baseline refused: <token> (<detail>)` and exits 2. A usage error or a
+planned matrix that does not expand also exits 2, with the reason on
+stderr only.
