@@ -10,6 +10,7 @@ bytes differ from the baseline's.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -332,6 +333,75 @@ class RefusalTests(BaselineCase):
                 self.assertEqual(sorted(os.listdir(run_dir)), before)
                 self.assertIn(f"event=baseline-refused reason={token} ", done.stderr)
                 self.assertEqual(done.stdout, "")
+
+    def test_a_finding_transplanted_onto_a_pass_record_is_refused_not_compared(self) -> None:
+        then = front_proxy(c4={"health": FINDING})
+        now = front_proxy(c5={"health": FINDING})
+        kept = self.kept(full_run(then))
+        path = os.path.join(kept, report.CELLS_JSONL)
+        with open(path, encoding="ascii") as handle:
+            lines = handle.read().splitlines(keepends=True)
+        docs = [json.loads(line) for line in lines[1:]]
+        source = next(d for d in docs if d["id"] == then[4].cell_id)
+        target = next(i for i, d in enumerate(docs, 1) if d["id"] == then[5].cell_id)
+        doc = dict(json.loads(lines[target]), findings=source["findings"])
+        self.assertEqual((doc["outcome"], bool(doc["findings"])), ("PASS", True))
+        lines[target] = json.dumps(doc, ensure_ascii=True, sort_keys=True) + "\n"
+        with open(path, "w", encoding="ascii") as handle:
+            handle.write("".join(lines))
+        run_dir = self.current(full_run(now))
+        before = sorted(os.listdir(run_dir))
+
+        done = subprocess.run([sys.executable, "-I", SCRIPT, "--report-dir", run_dir, "--baseline", kept],
+                              capture_output=True, text=True, timeout=300, check=False)
+
+        self.assertEqual(done.returncode, report.EXIT_USAGE, done.stderr)
+        self.assertIn(f"event=baseline-refused reason={baseline.SCHEMA} ", done.stderr)
+        self.assertIn("PASS record carries findings or markers", done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(sorted(os.listdir(run_dir)), before)
+
+    def run_refused(self, kept: str, run_dir: str) -> subprocess.CompletedProcess:
+        """report.py --baseline over `run_dir`, asserting exit 2, empty
+        stdout and the run dir listing unchanged."""
+        before = sorted(os.listdir(run_dir))
+        done = subprocess.run([sys.executable, "-I", SCRIPT, "--report-dir", run_dir, "--baseline", kept],
+                              capture_output=True, text=True, timeout=300, check=False)
+        self.assertEqual(done.returncode, report.EXIT_USAGE, done.stderr)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(sorted(os.listdir(run_dir)), before)
+        return done
+
+    def test_inputs_compare_cannot_read_are_refused_after_the_baseline_is_accepted(self) -> None:
+        inputs = matrix.run_inputs(rc.PATHS)
+        assert inputs.models is not None
+        extra = next(m for m in inputs.models if m.tier == "extra")
+        doubled = replace(inputs, models=inputs.models + (extra,))
+        kept = self.eligible()
+        run_dir = self.current(full_run(front_proxy(c1={"health": FINDING})), doubled)
+
+        done = self.run_refused(kept, run_dir)
+
+        self.assertIn(f"event=compare-refused error=current inputs list lane {extra.lane} "
+                      f"nickname {extra.nickname} twice", done.stderr)
+        self.assertNotIn("event=baseline-refused", done.stderr)
+
+    def test_an_unreadable_current_run_shares_no_cell_with_an_eligible_baseline(self) -> None:
+        def not_ascii(path: str) -> None:
+            _edit(path, lambda b: b + "\u00e9".encode("utf-8"))
+
+        def malformed(path: str) -> None:
+            _edit(path, lambda b: b[:len(b) // 2])
+
+        for name, spoil in (("not ascii", not_ascii), ("malformed json", malformed)):
+            with self.subTest(name):
+                self.fresh()
+                kept, run_dir = self.eligible(), self.plain_current()
+                spoil(os.path.join(run_dir, report.RUN_JSON))
+
+                done = self.run_refused(kept, run_dir)
+
+                self.assertIn(f"event=baseline-refused reason={baseline.NO_SHARED_CELLS} ", done.stderr)
 
     def test_an_eligible_baseline_publishes(self) -> None:
         kept, run_dir = self.eligible(), self.plain_current()

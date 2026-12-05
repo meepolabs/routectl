@@ -448,9 +448,10 @@ once: the ledger is parsed from them, they are staged as the copy, and the
 always matches its record. The header's `complete` is the report's own
 status, and `partial` is true when the ledger's cell ids are not exactly
 the cells the matrix plans (an `--only` run), or the matrix cannot be
-expanded. A `run.json` that cannot be read, or holds a non-ASCII byte
-(the ledger writes only ASCII), publishes `report.md` alone, INCOMPLETE
-with the reason. It exits 0 when the run is COMPLETE, 1
+expanded. A `run.json` that cannot be read, holds a non-ASCII byte (the
+ledger writes only ASCII), or is not rendered (malformed, or refused as
+below) publishes `report.md` alone, INCOMPLETE with the reason, so a
+kept `cells.jsonl` always sits beside a `run.json` that loads. It exits 0 when the run is COMPLETE, 1
 when the report says INCOMPLETE, 2 on a usage error or a driver with no
 harness family (below; nothing is published) and 3 when nothing could be
 published. A non-null `run_stop` in `run.json` makes the run INCOMPLETE
@@ -631,13 +632,18 @@ kept beside it. Then one line per ledger cell, in ledger order:
   (<provenance>)` on an unrepaired rejection.
 - `markers`: the FINDING causes that carry no finding row, as in Report.
 
+A `FINDING` record holds at least one finding or marker, and every other
+outcome holds neither: a comparison trusts every key a baseline record
+holds, so a finding on a `PASS` record would read a new one as standing.
+
 Strings are JSON-escaped raw values; anything rendering them as Markdown
 passes them through `mdtext.esc`. The loader (through `strict_json`)
 refuses a non-ASCII byte, a blank line or missing final newline, an
 unknown or missing key, a duplicate cell id, an id, outcome, reason,
 marker, leg, class or source outside its vocabulary, a reason its outcome
-never carries, a source that does
-not fit its class, and a first line that is not a header. A header naming
+never carries, findings or markers off a `FINDING` record or a `FINDING`
+record with neither, a source that does not fit its class, and a first
+line that is not a header. A header naming
 any schema other than `routectl-wire-watch-cells/1` is refused before the
 rest is read: a change to what a record means bumps the schema string,
 and records are never compared across schemas.
