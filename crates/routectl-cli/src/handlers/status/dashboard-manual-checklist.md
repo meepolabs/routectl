@@ -59,6 +59,12 @@ has not verified the failure that matters most.
   capability-write lines shown only when they matter, quoted fix commands
   drawn as bare focusable code, and the passed checks grouped by kind with
   a shared sentence shown once).
+- **The Config Models price note** (`dash_72_tab_config.js`):
+  `page_browser_config_tests.rs` (one note above the table names the price
+  table most prices come from with the payload's date, the refresh command
+  and the override key as copyable code; a row names its source only where
+  it differs: the other table with its date, `model-config`, `derived`, and
+  `unknown` for an unpriced field; no table at all claims no date).
 - **The address and the views** (`dash_90_chrome.js`):
   `page_browser_url_tests.rs` and `page_browser_views_tests.rs`.
 - **Figures read in full at each text size** (`dash_*.css`):
@@ -195,11 +201,17 @@ banner, no retry signal -- silently mislabeled data.
   with one `anthropic-api` model carrying `context_window`, a
   `[models.X.pricing] output_per_mtok`, and no `max_output_tokens`, plus an
   `openai-compat` model with none of them, with a `prices.json` refreshed into
-  the config folder. Expand both rows: the first reads its window with
-  `(model-config)`, output fill `64K (default)`, input with `refreshed` and the
-  table date, output with `(model-config)`, and the 1h write `(derived)`; the
-  second reads `not configured`, `not filled`, and `unknown` for every price it
-  has no row for, never `0`. No provider id or host from the table appears.
+  the config folder. Above the Models table one note reads `Prices come from
+  the refreshed table, dated <the date routectl prices refresh printed>`, then
+  `routectl prices refresh` and `[models.X.pricing]` as code chips (Tab
+  reaches each; Ctrl+A on one selects it alone). Expand both rows: the first
+  reads its window with `(model-config)`, output fill `64K (default)`, input
+  as a bare figure (no source, no date), output with `(model-config)`, and the
+  1h write `(derived)`; the second reads `not configured`, `not filled`, and
+  `unknown` for every price it has no row for, never `0`. No price row
+  repeats the table date. Remove `prices.json` and wait one refresh: the note
+  names the table shipped with this release and its date instead, and the
+  rows still carry no date. No provider id or host from the table appears.
 - The cache write figure keeps an unreported write apart from a zero. In a
   ledger copy, give one model only rows whose provider sent no write field
   (`cache_write_tokens` NULL) and another a row that reported `0`. On Traffic

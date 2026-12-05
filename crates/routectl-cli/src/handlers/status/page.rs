@@ -1832,6 +1832,10 @@ mod tests {
             "page_browser_models_tests.rs",
             include_str!("page_browser_models_tests.rs"),
         ),
+        (
+            "page_browser_config_tests.rs",
+            include_str!("page_browser_config_tests.rs"),
+        ),
     ];
 
     /// The script points at the manual checklist, and the checklist points
@@ -2403,6 +2407,11 @@ mod tests {
     mod browser_doctor {
         use super::*;
         include!("page_browser_doctor_tests.rs");
+    }
+
+    mod browser_config {
+        use super::*;
+        include!("page_browser_config_tests.rs");
     }
 
     mod payload_keys {

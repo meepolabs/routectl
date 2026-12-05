@@ -226,21 +226,24 @@
   // Sortable by its three visible columns and keyed by nickname, which the
   // config makes unique; a payload breaking that throws in fillRows.
   function modelSection(models) {
+    var table = priceTableInUse(models);
     var tbl = mkTable('config-models', 'Configured models', [
       sortBy(R('model'), 'model', function (m) { return textSortValue(m.nickname); }),
       sortBy(C('provider'), 'provider', function (m) { return textSortValue(m.provider); }),
       sortBy(C('upstream'), 'upstream', function (m) { return textSortValue(m.upstream); })
     ], { expandable: true, sortable: true, rowKey: function (m) { return m.nickname; } });
-    fillRows(tbl, models, function (m, key) { modelRow(tbl, m, key); });
-    return card('Models', 'what each name dispatches to, and where its facts come from',
-      tableScroll(tbl));
+    fillRows(tbl, models, function (m, key) { modelRow(tbl, m, key, table); });
+    var wrap = card('Models', 'what each name dispatches to, and where its facts come from',
+      priceTableNote(table));
+    wrap.appendChild(tableScroll(tbl));
+    return wrap;
   }
 
   function textSortValue(v) {
     return typeof v === 'string' ? v : null;
   }
 
-  function modelRow(tbl, m, key) {
+  function modelRow(tbl, m, key, table) {
     var prices = Array.isArray(m.prices) ? m.prices : [];
     xrow(tbl, key,
       [m.nickname, m.provider, m.upstream],
@@ -248,7 +251,7 @@
         ['provider kind', m.provider_kind],
         ['context window', windowText(m.context_window)],
         ['output fill', fillText(m.fill)]
-      ]).concat(prices.map(pricePair)) });
+      ]).concat(prices.map(function (p) { return pricePair(p, table); })) });
   }
 
   // The window has one source, the model's own config; an unset one is a fact
@@ -264,19 +267,71 @@
     return humanCount(fill.tokens) + ' (' + fill.source + ')';
   }
 
-  // One price field: its figure and source, the table date beside a table
-  // source. An unpriced field reads "unknown", never zero. A lifetime-keyed
-  // field (`cache_write_per_mtok.30m`) reads like the fixed ones
-  // (`cache write 30m`).
+  // ---- config: the price table in use ----------------------------------
+
+  // The wire's price-source tokens for the two price tables, in precedence
+  // order: a refreshed table outranks the shipped one.
+  var PRICE_TABLE_SOURCES = ['refreshed', 'shipped'];
+
+  // The table most priced fields across the models come from, with its date
+  // (null when the payload carries none), or null when no field comes from a
+  // table. A tie goes to the refreshed table, the one that wins per field.
+  function priceTableInUse(models) {
+    var counts = Object.create(null);
+    var dates = Object.create(null);
+    models.forEach(function (m) {
+      (Array.isArray(m.prices) ? m.prices : []).forEach(function (p) {
+        if (PRICE_TABLE_SOURCES.indexOf(p.source) < 0 || p.per_mtok === null ||
+          p.per_mtok === undefined) { return; }
+        counts[p.source] = (counts[p.source] || 0) + 1;
+        if (p.table_date) { dates[p.source] = String(p.table_date); }
+      });
+    });
+    var best = null;
+    PRICE_TABLE_SOURCES.forEach(function (source) {
+      if (counts[source] && (best === null || counts[source] > counts[best])) { best = source; }
+    });
+    return best === null ? null : { source: best, date: dates[best] || null };
+  }
+
+  var PRICE_REFRESH_COMMAND = 'routectl prices refresh';
+  var PRICE_OVERRIDE_KEY = '[models.X.pricing]';
+
+  // Said once above the table, so a row names a source only where it is not
+  // this table.
+  function priceTableNote(table) {
+    var note = document.createElement('p');
+    note.className = 'footnote cfgprice-note';
+    note.id = 'config-price-note';
+    var dated = table && table.date ? ', dated ' + table.date : '';
+    var lead = !table ? 'No model here is priced from a price table. ' :
+      table.source === 'shipped'
+        ? 'Prices come from the table shipped with this release' + dated + '. '
+        : 'Prices come from the refreshed table' + dated + '. ';
+    note.appendChild(document.createTextNode(lead));
+    note.appendChild(copyableCode('docfix-code', PRICE_REFRESH_COMMAND));
+    note.appendChild(document.createTextNode(table
+      ? ' replaces it with the current models.dev list; '
+      : ' fetches the current models.dev list; '));
+    note.appendChild(copyableCode('docfix-code', PRICE_OVERRIDE_KEY));
+    note.appendChild(document.createTextNode(' overrides one model.'));
+    return note;
+  }
+
+  // One price field: its figure, and its source only where it is not the
+  // table in use (the table date beside the other table). An unpriced field
+  // reads "unknown", never zero. A lifetime-keyed field
+  // (`cache_write_per_mtok.30m`) reads like the fixed ones (`cache write 30m`).
   function priceLabel(field) {
     var parts = String(field).split('.');
     var base = parts[0].replace(/_per_mtok$/, '').replace(/_/g, ' ');
     return (parts.length > 1 ? base + ' ' + parts.slice(1).join('.') : base) + ' $/Mtok';
   }
 
-  function pricePair(p) {
+  function pricePair(p, table) {
     var label = priceLabel(p.field);
     if (p.per_mtok === null || p.per_mtok === undefined) { return [label, 'unknown']; }
+    if (table && p.source === table.source) { return [label, String(p.per_mtok)]; }
     var source = p.table_date ? p.source + ' ' + p.table_date : p.source;
     return [label, String(p.per_mtok) + ' (' + source + ')'];
   }

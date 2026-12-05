@@ -290,6 +290,13 @@ td > .hchips { max-width: 24rem; }
   overflow-wrap: anywhere;
 }
 
+/* ---- config: the price table note ----
+   One footnote above the Models table naming the price table in use, so a
+   price row names a source only where it differs. */
+.cfgprice-note {
+  margin-bottom: var(--sp-3);
+}
+
 /* ---- config: seat pools ----
    Members read in configured order, one per line, each named "entry
    (label)" in monospace; an unlabeled entry carries a quieter note, and a
