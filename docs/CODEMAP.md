@@ -10021,6 +10021,11 @@ new section or a second doc.
   driven by the repo's own scrub gate, with a planted positive control
 - `container/isolation.test.sh` -- default-bridge network probe of the image;
   paired negative and control legs through one probe function
+- `drivers/lib/cell_evidence.py` -- per-cell evidence writer the capture
+  driver's cleanup trap runs (`extract-lines`, `settle`, `finalize`): the
+  trace-derived artifacts and `client_result.json`, the request-row count,
+  the post-stop usage verdict (clean daemon stop required), and error
+  excerpts with upstream request ids rewritten
 - `drivers/lib/client_version.py` -- `--compare <binary> <wire>` verdict on a
   fixture's two client-version statements; the one owner of the comparison both
   promotion boundaries run
@@ -10177,6 +10182,9 @@ new section or a second doc.
 - `wire_watch/tests/test_harness_pins.py` -- unit tests of `harness_pins.py`,
   welded to `container/build.sh --dry-run` over the committed tree and a
   planted copy
+- `wire_watch/tests/test_usage_settlement.py` -- unit tests of the
+  request-row count, the usage verdict and `settle`, driven through
+  `cell_evidence.py` against a lagging stub ledger
 - `wire_watch/testdata/run-schema1.json` -- a schema 1 `run.json` sample
   the ledger, lane-use, plan and report tests read back
 - `wire_watch/testdata/clean-control.health.json` -- recorded `/status/health`
@@ -10185,6 +10193,9 @@ new section or a second doc.
   `/status/health` snapshot of the planted-drop request-leg cell
 - `wire_watch/testdata/response-leg-plant.health.json` -- recorded
   `/status/health` snapshot of the planted-drop response-leg cell
+- `wire_watch/testdata/request-finished.trace.log` -- recorded styled
+  `request finished` trace lines the request-row count fixtures are checked
+  against
 - `promote_fixture.sh` -- promotion of one captured fixture from a scratch
   root into the committed driver corpus (`--from`, `--scratch-root`,
   `--expected-ingress`, `--to`); re-runs the landing gates on the staged copy
