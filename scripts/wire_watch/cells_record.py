@@ -1,0 +1,334 @@
+"""cells.jsonl: one record per cell of a run, kept with its report for good.
+
+Stdlib only, pure: no file, no clock, no logging. A published report keeps
+this record beside report.md and a byte copy of run.json, and a later run
+is compared against it cell by cell, so it is a contract between releases:
+the writer emits exactly one layout and the loader refuses anything else.
+
+Format (ASCII, one JSON object per line, every line ending in "\\n"):
+
+  line 1, the header
+    {"complete": bool, "partial": bool, "run_json_sha256": "<64 hex>",
+     "schema": "routectl-wire-watch-cells/1"}
+      complete         the report's own status was COMPLETE
+      partial          the run's cell ids are not the full expansion of the
+                       committed matrix (an --only run)
+      run_json_sha256  sha256 of the run.json bytes kept beside this file
+  one line per ledger cell, in ledger order
+    {"driver_rc": int | null, "findings": [...], "id": "<cell id>",
+     "markers": [...], "outcome": "<Outcome>", "reason": "<token>" | null}
+      id         ledger.CELL_ID_RE, at most ledger.CELL_ID_MAX characters,
+                 each id once
+      outcome    a ledger.Outcome value
+      reason     the outcome's reason token, or null
+      driver_rc  the driver's exit from the cell's evidence, or null
+      markers    classify's FINDING causes that carry no finding row:
+                 `local-refusal:<reason>` (classify.REFUSAL_REASONS),
+                 `learned-negative`, `parser-unlocalized`,
+                 `verdicts-learned`, `check-loss`
+      findings   one object per distinct finding, sorted:
+        {"lane": "<ingress>-><egress>", "leg": "request" | "response" |
+         "unknown", "path": "<wire path>" | null, "path_class": "<class>",
+         "source": "<source>"}
+        path_class  one of classify.PATH_CLASSES (a loss) or `unrepaired`
+        leg/path    `unknown` with a null path is a loss the daemon's
+                    finding ring dropped; every other finding has a leg
+                    and a path in the daemon's pointer shape
+        source      closed: `routectl: undeclared change` on a loss,
+                    `upstream rejected (<provenance>)` on an unrepaired
+                    rejection (classify.PROVENANCES)
+
+Keys are sorted on every line; a finding's count is not kept (a comparison
+keys on presence). Raw strings are JSON-escaped, never Markdown-escaped: a
+reader that renders them as Markdown passes them through mdtext.esc.
+
+The loader refuses, naming the line: a non-ASCII byte, a blank line or a
+missing final newline, a line strict_json refuses, a missing or unknown
+key, a value outside its vocabulary or shape, a duplicate cell id, and a
+first line that is not a header. A header whose schema string is not
+SCHEMA raises SchemaUnknown before anything else on it is read: a change
+to what a record means bumps SCHEMA, and a reader never compares records
+across schemas.
+
+Public API
+  SCHEMA                         "routectl-wire-watch-cells/1"
+  SOURCE_LOSS, SOURCE_REJECTED   the closed finding sources
+  CellsRecordError               ValueError: text the loader refuses
+  SchemaUnknown                  CellsRecordError: the header's schema is not SCHEMA
+  Header, FindingRecord, Record, Cells
+                                 frozen dataclasses
+  records(results)               one Record per classify.CellResult
+  text(header, records)          the file's text; refuses what load would
+  load(text)                     Cells, or CellsRecordError
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass
+from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import classify  # noqa: E402
+import ledger  # noqa: E402
+import strict_json  # noqa: E402
+from classify import CellResult, Finding  # noqa: E402
+from ledger import Outcome  # noqa: E402
+
+SCHEMA = "routectl-wire-watch-cells/1"
+SOURCE_LOSS = "routectl: undeclared change"
+SOURCE_REJECTED = "upstream rejected ({})"
+
+HEADER_KEYS: FrozenSet[str] = frozenset({"schema", "complete", "partial", "run_json_sha256"})
+RECORD_KEYS: FrozenSet[str] = frozenset({"id", "outcome", "reason", "driver_rc", "findings", "markers"})
+FINDING_KEYS: FrozenSet[str] = frozenset({"lane", "leg", "path_class", "path", "source"})
+FINDING_LEGS = classify.LEGS + (classify.LEG_UNKNOWN,)
+FINDING_CLASSES = classify.PATH_CLASSES + (classify.REJECTION_CLASS,)
+MARKERS: FrozenSet[str] = frozenset(
+    {classify.MARKER_LOCAL_REFUSAL + reason for reason in classify.REFUSAL_REASONS}
+    | {classify.MARKER_LEARNED_NEGATIVE, classify.MARKER_PARSER_UNLOCALIZED,
+       classify.MARKER_VERDICTS_LEARNED, classify.MARKER_CHECK_LOSS}
+)
+OUTCOMES: Mapping[str, Outcome] = {o.value: o for o in Outcome}
+# Every reason classify gives (ledger reasons, refusal_rules.tsv reasons,
+# evidence IncompleteReason values, classify's own) is a lowercase token.
+REASON_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+REASON_MAX = 64
+
+
+class CellsRecordError(ValueError):
+    """Text the loader refuses; the message names the line."""
+
+
+class SchemaUnknown(CellsRecordError):
+    """The header names a schema other than SCHEMA."""
+
+
+@dataclass(frozen=True)
+class Header:
+    complete: bool
+    partial: bool
+    run_json_sha256: str
+
+
+@dataclass(frozen=True)
+class FindingRecord:
+    lane: str
+    leg: str
+    path_class: str
+    path: Optional[str]
+    source: str
+
+
+@dataclass(frozen=True)
+class Record:
+    id: str
+    outcome: Outcome
+    reason: Optional[str]
+    driver_rc: Optional[int]
+    findings: Tuple[FindingRecord, ...]
+    markers: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Cells:
+    header: Header
+    records: Tuple[Record, ...]
+
+
+# --- writer ----------------------------------------------------------------
+
+def finding_source(path_class: str, provenance: Optional[str]) -> str:
+    if path_class in classify.PATH_CLASSES:
+        return SOURCE_LOSS
+    if path_class == classify.REJECTION_CLASS and provenance in classify.PROVENANCES:
+        return SOURCE_REJECTED.format(provenance)
+    raise ValueError(f"no source for path_class {path_class!r} with provenance {provenance!r}")
+
+
+def _finding_order(f: FindingRecord) -> Tuple[str, str, str, bool, str, str]:
+    return (f.lane, f.leg, f.path_class, f.path is None, f.path or "", f.source)
+
+
+def _finding_records(findings: Iterable[Finding]) -> Tuple[FindingRecord, ...]:
+    distinct = {
+        FindingRecord(f.lane, f.leg, f.path_class, f.path, finding_source(f.path_class, f.provenance))
+        for f in findings
+    }
+    return tuple(sorted(distinct, key=_finding_order))
+
+
+def records(results: Sequence[CellResult]) -> Tuple[Record, ...]:
+    return tuple(
+        Record(id=r.entry.spec.id, outcome=r.outcome, reason=r.reason, driver_rc=r.driver_rc,
+               findings=_finding_records(r.findings), markers=tuple(r.markers))
+        for r in results
+    )
+
+
+def _header_doc(header: Header) -> Dict[str, object]:
+    return {"schema": SCHEMA, "complete": header.complete, "partial": header.partial,
+            "run_json_sha256": header.run_json_sha256}
+
+
+def _record_doc(record: Record) -> Dict[str, object]:
+    return {
+        "id": record.id, "outcome": record.outcome.value, "reason": record.reason,
+        "driver_rc": record.driver_rc, "markers": list(record.markers),
+        "findings": [{"lane": f.lane, "leg": f.leg, "path_class": f.path_class, "path": f.path,
+                      "source": f.source} for f in record.findings],
+    }
+
+
+def text(header: Header, recs: Sequence[Record]) -> str:
+    """The file's text. Refuses (CellsRecordError) what load would refuse,
+    so nothing is ever written that a later run cannot read back."""
+    docs = [_header_doc(header)] + [_record_doc(r) for r in recs]
+    out = "".join(json.dumps(doc, ensure_ascii=True, sort_keys=True) + "\n" for doc in docs)
+    load(out)
+    return out
+
+
+# --- loader ----------------------------------------------------------------
+
+def _object(value: object, keys: FrozenSet[str], what: str) -> Mapping[str, object]:
+    if not isinstance(value, dict):
+        raise CellsRecordError(f"{what} is not an object")
+    if set(value) != keys:
+        unknown, missing = sorted(set(value) - keys), sorted(keys - set(value))
+        raise CellsRecordError(f"{what} keys: unknown {unknown}, missing {missing}")
+    return value
+
+
+def _bool(value: object, what: str) -> bool:
+    if not isinstance(value, bool):
+        raise CellsRecordError(f"{what} is not a boolean")
+    return value
+
+
+def _token(value: object, pattern: "re.Pattern[str]", limit: int, what: str) -> str:
+    if not isinstance(value, str) or len(value) > limit or not pattern.fullmatch(value):
+        raise CellsRecordError(f"{what} is not a valid token")
+    return value
+
+
+def _one_of(value: object, vocab: Iterable[str], what: str) -> str:
+    if not isinstance(value, str) or value not in vocab:
+        raise CellsRecordError(f"{what} is outside its vocabulary")
+    return value
+
+
+def _list(value: object, what: str) -> List[object]:
+    if not isinstance(value, list):
+        raise CellsRecordError(f"{what} is not a list")
+    return value
+
+
+_T = TypeVar("_T")
+
+
+def _distinct(items: Sequence[_T], what: str) -> Tuple[_T, ...]:
+    if len(set(items)) != len(items):
+        raise CellsRecordError(f"{what} repeats an entry")
+    return tuple(items)
+
+
+def _header(doc: object) -> Header:
+    schema = doc.get("schema") if isinstance(doc, dict) else None
+    if not isinstance(schema, str):
+        raise CellsRecordError("header missing: the first line names no schema")
+    if schema != SCHEMA:
+        raise SchemaUnknown(f"schema {schema!r} is not {SCHEMA}")
+    raw = _object(doc, HEADER_KEYS, "header")
+    return Header(
+        complete=_bool(raw["complete"], "complete"),
+        partial=_bool(raw["partial"], "partial"),
+        run_json_sha256=_token(raw["run_json_sha256"], ledger.SHA256_RE, 64, "run_json_sha256"),
+    )
+
+
+def _path(leg: str, path: object) -> Optional[str]:
+    if leg == classify.LEG_UNKNOWN:
+        if path is not None:
+            raise CellsRecordError("finding at leg unknown carries a path")
+        return None
+    if not isinstance(path, str) or not classify.is_wire_path(path):
+        raise CellsRecordError("finding path is not a wire path")
+    return path
+
+
+def _finding(value: object) -> FindingRecord:
+    raw = _object(value, FINDING_KEYS, "finding")
+    lane = raw["lane"]
+    if not isinstance(lane, str) or not classify.LANE_LABEL_RE.fullmatch(lane):
+        raise CellsRecordError("finding lane is not a lane label")
+    leg = _one_of(raw["leg"], FINDING_LEGS, "finding leg")
+    path_class = _one_of(raw["path_class"], FINDING_CLASSES, "finding path_class")
+    if leg == classify.LEG_UNKNOWN and path_class == classify.REJECTION_CLASS:
+        raise CellsRecordError("rejection finding at leg unknown")
+    sources = (SOURCE_LOSS,) if path_class != classify.REJECTION_CLASS else tuple(
+        SOURCE_REJECTED.format(p) for p in classify.PROVENANCES)
+    source = _one_of(raw["source"], sources, "finding source")
+    return FindingRecord(lane, leg, path_class, _path(leg, raw["path"]), source)
+
+
+def _driver_rc(value: object) -> Optional[int]:
+    if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+        raise CellsRecordError("driver_rc is not an integer or null")
+    return value
+
+
+def _record(doc: object) -> Record:
+    raw = _object(doc, RECORD_KEYS, "record")
+    reason = raw["reason"]
+    return Record(
+        id=_token(raw["id"], ledger.CELL_ID_RE, ledger.CELL_ID_MAX, "id"),
+        outcome=OUTCOMES[_one_of(raw["outcome"], OUTCOMES, "outcome")],
+        reason=None if reason is None else _token(reason, REASON_RE, REASON_MAX, "reason"),
+        driver_rc=_driver_rc(raw["driver_rc"]),
+        findings=_distinct([_finding(f) for f in _list(raw["findings"], "findings")], "findings"),
+        markers=_distinct([_one_of(m, MARKERS, "marker") for m in _list(raw["markers"], "markers")], "markers"),
+    )
+
+
+def _lines(body: str) -> List[str]:
+    if not body.isascii():
+        raise CellsRecordError("not ASCII")
+    if not body:
+        raise CellsRecordError("header missing: empty text")
+    if not body.endswith("\n"):
+        raise CellsRecordError("the last line does not end in a newline")
+    lines = body[:-1].split("\n")
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            raise CellsRecordError(f"line {number}: blank")
+    return lines
+
+
+def _parsed(number: int, line: str, read: Callable[[object], _T]) -> _T:
+    try:
+        return read(strict_json.loads(line))
+    except strict_json.StrictJsonError as exc:
+        raise CellsRecordError(f"line {number}: {exc.detail}") from None
+    except SchemaUnknown as exc:
+        raise SchemaUnknown(f"line {number}: {exc}") from None
+    except CellsRecordError as exc:
+        raise CellsRecordError(f"line {number}: {exc}") from None
+
+
+def load(body: str) -> Cells:
+    lines = _lines(body)
+    header = _parsed(1, lines[0], _header)
+    seen: set = set()
+    recs: List[Record] = []
+    for number, line in enumerate(lines[1:], 2):
+        record = _parsed(number, line, _record)
+        if record.id in seen:
+            raise CellsRecordError(f"line {number}: duplicate id {record.id}")
+        seen.add(record.id)
+        recs.append(record)
+    return Cells(header, tuple(recs))

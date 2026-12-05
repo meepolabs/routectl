@@ -1,0 +1,235 @@
+"""cells_record.py: the cells.jsonl writer and its strict loader.
+
+Every record comes from a real classified run: report_cells.build_run
+(ledger.RunLedger and the real cell_evidence.py writer) then report.build.
+Refusal rows edit that writer output; none is hand-typed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+from typing import Callable, Dict, List, Tuple
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import report_cells as rc  # noqa: E402
+from report_cells import plant  # noqa: E402
+from test_classify_facts import overflow_health, refusal_row, refusals, rejection_row  # noqa: E402
+
+import cells_record  # noqa: E402
+import classify  # noqa: E402
+import report  # noqa: E402
+from cells_record import CellsRecordError, Header, SchemaUnknown  # noqa: E402
+from ledger import CellState, Outcome  # noqa: E402
+
+GENERATED = "2026-10-12T18:00:00Z"
+
+
+def _with_rejection(provenance: str) -> str:
+    def edit(data: dict) -> None:
+        data["wire_check"]["unrepaired_rejections"] = [rejection_row(provenance)]
+
+    return rc.edited_health("request-leg-plant", edit)
+
+
+PLANS = (
+    plant("request-leg-plant", model="loss", health=_with_rejection("client_unchanged"), driver_rc=1),
+    plant("request-leg-plant", model="ring", health=overflow_health()),
+    plant("clean-control", model="refusal", health=refusals(refusal_row("tool-pairing"))),
+    plant("clean-control", model="clean"),
+    plant("clean-control", model="notrun", state=CellState.NOT_RUN, reason="credential", detail="missing",
+          health=None),
+)
+
+
+class _Run:
+    """One classified run shared by every test here: build_run spawns the
+    evidence writer per cell, so it is built once."""
+
+    _tmp: "tempfile.TemporaryDirectory[str]"
+    results: Tuple[classify.CellResult, ...]
+    header: Header
+
+    @classmethod
+    def get(cls) -> "type[_Run]":
+        if not hasattr(cls, "results"):
+            cls._tmp = tempfile.TemporaryDirectory()
+            run_dir = os.path.join(cls._tmp.name, "run")
+            rc.build_run(run_dir, PLANS)
+            built = report.build(run_dir, rc.PATHS, report.context(rc.PATHS, None), GENERATED)
+            with open(os.path.join(run_dir, report.RUN_JSON), "rb") as handle:
+                digest = hashlib.sha256(handle.read()).hexdigest()
+            cls.results = built.results
+            cls.header = Header(complete=built.complete, partial=True, run_json_sha256=digest)
+        return cls
+
+
+def tearDownModule() -> None:
+    if hasattr(_Run, "_tmp"):
+        _Run._tmp.cleanup()
+
+
+def writer_text() -> str:
+    run = _Run.get()
+    return cells_record.text(run.header, cells_record.records(run.results))
+
+
+def by_id(text: str) -> Dict[str, dict]:
+    docs = [json.loads(line) for line in text.splitlines()[1:]]
+    return {doc["id"]: doc for doc in docs}
+
+
+def cell_id(model: str) -> str:
+    return next(p.cell_id for p in PLANS if p.model == model)
+
+
+def edit_line(text: str, model: str, edit: Callable[[dict], None]) -> str:
+    """Re-serialize the record line of `model`'s cell with `edit` applied."""
+    lines = text.splitlines(keepends=True)
+    for i, line in enumerate(lines[1:], 1):
+        doc = json.loads(line)
+        if doc["id"] == cell_id(model):
+            edit(doc)
+            lines[i] = json.dumps(doc, ensure_ascii=False, sort_keys=True) + "\n"
+    return "".join(lines)
+
+
+class RoundTripTests(unittest.TestCase):
+    def test_round_trip(self) -> None:
+        run = _Run.get()
+        recs = cells_record.records(run.results)
+
+        text = cells_record.text(run.header, recs)
+        loaded = cells_record.load(text)
+
+        self.assertEqual(loaded, cells_record.Cells(run.header, recs))
+        self.assertEqual(cells_record.text(loaded.header, loaded.records), text)
+        self.assertEqual([r.id for r in loaded.records], [p.cell_id for p in PLANS])
+        self.assertEqual([(r.outcome, r.reason, r.driver_rc, r.markers) for r in loaded.records],
+                         [(c.outcome, c.reason, c.driver_rc, c.markers) for c in run.results])
+        self.assertEqual([{(f.lane, f.leg, f.path_class, f.path) for f in r.findings} for r in loaded.records],
+                         [{(f.lane, f.leg, f.path_class, f.path) for f in c.findings} for c in run.results])
+        outcomes = {r.id: r.outcome for r in loaded.records}
+        self.assertEqual(outcomes, {cell_id("loss"): Outcome.FINDING, cell_id("ring"): Outcome.FINDING,
+                                    cell_id("refusal"): Outcome.FINDING, cell_id("clean"): Outcome.PASS,
+                                    cell_id("notrun"): Outcome.NOT_RUN})
+
+    def test_header_line_is_the_schema_and_the_run_facts(self) -> None:
+        run = _Run.get()
+
+        first = json.loads(writer_text().splitlines()[0])
+
+        self.assertEqual(first, {"schema": cells_record.SCHEMA, "complete": run.header.complete,
+                                 "partial": True, "run_json_sha256": run.header.run_json_sha256})
+
+    def test_record_keeps_reason_driver_rc_and_markers(self) -> None:
+        docs = by_id(writer_text())
+
+        notrun, loss, refused = docs[cell_id("notrun")], docs[cell_id("loss")], docs[cell_id("refusal")]
+
+        self.assertEqual((notrun["reason"], notrun["driver_rc"], notrun["findings"]), ("credential", None, []))
+        self.assertEqual(loss["driver_rc"], 1)
+        self.assertEqual(refused["markers"], ["local-refusal:tool-pairing"])
+
+    def test_text_refuses_what_load_would(self) -> None:
+        run = _Run.get()
+        recs = cells_record.records(run.results)
+        doubled = recs + recs[:1]
+
+        with self.assertRaisesRegex(CellsRecordError, "duplicate id"):
+            cells_record.text(run.header, doubled)
+
+
+class FindingSourceTests(unittest.TestCase):
+    def test_finding_source(self) -> None:
+        docs = by_id(writer_text())
+
+        loss_cell = {(f["path_class"], f["source"]) for f in docs[cell_id("loss")]["findings"]}
+        ring = docs[cell_id("ring")]["findings"]
+
+        self.assertEqual(loss_cell, {("changed", "routectl: undeclared change"),
+                                     ("unrepaired", "upstream rejected (client_unchanged)")})
+        overflow = [f for f in ring if f["leg"] == classify.LEG_UNKNOWN]
+        self.assertEqual([(f["path"], f["source"]) for f in overflow], [(None, "routectl: undeclared change")])
+
+    def test_a_source_cannot_disagree_with_its_class(self) -> None:
+        def swap(doc: dict) -> None:
+            for f in doc["findings"]:
+                if f["path_class"] == "changed":
+                    f["source"] = "upstream rejected (client_unchanged)"
+
+        with self.assertRaisesRegex(CellsRecordError, "finding source"):
+            cells_record.load(edit_line(writer_text(), "loss", swap))
+
+
+def _set(key: str, value: object) -> Callable[[dict], None]:
+    def edit(doc: dict) -> None:
+        doc[key] = value
+
+    return edit
+
+
+def _rename_marker(doc: dict) -> None:
+    doc["markers"] = ["local-refusal:tool_pairing"]
+
+
+def _strict_rows(text: str) -> List[Tuple[str, str, type, str]]:
+    lines = text.splitlines(keepends=True)
+    loss_line = next(line for line in lines[1:] if json.loads(line)["id"] == cell_id("loss"))
+    return [
+        ("unknown-key", edit_line(text, "clean", _set("count", 1)), CellsRecordError, "unknown \\['count'\\]"),
+        ("duplicate-id", text + loss_line, CellsRecordError, "duplicate id"),
+        ("bad-id", edit_line(text, "clean", _set("id", "Clean/../x")), CellsRecordError, "id is not a valid token"),
+        ("outcome-vocabulary", edit_line(text, "clean", _set("outcome", "SKIPPED")), CellsRecordError,
+         "outcome is outside"),
+        ("marker-vocabulary", edit_line(text, "refusal", _rename_marker), CellsRecordError, "marker is outside"),
+        ("non-ascii", edit_line(text, "notrun", _set("reason", "cr\u00e9dential")), CellsRecordError, "not ASCII"),
+        ("unknown-schema", text.replace(cells_record.SCHEMA, "routectl-wire-watch-cells/2", 1), SchemaUnknown,
+         "routectl-wire-watch-cells/2"),
+        ("missing-header", "".join(lines[1:]), CellsRecordError, "header missing"),
+    ]
+
+
+class StrictRefusalTests(unittest.TestCase):
+    def test_strict_refusals(self) -> None:
+        text = writer_text()
+        self.assertEqual(len(cells_record.load(text).records), len(PLANS))
+        for name, edited, error, message in _strict_rows(text):
+            with self.subTest(name):
+                self.assertNotEqual(edited, text)
+
+                with self.assertRaisesRegex(error, message):
+                    cells_record.load(edited)
+
+    def test_line_shape_refusals(self) -> None:
+        text = writer_text()
+        lines = text.splitlines(keepends=True)
+        rows = [
+            ("no-final-newline", text[:-1], "does not end in a newline"),
+            ("blank-line", lines[0] + "\n" + "".join(lines[1:]), "blank"),
+            ("header-key-missing", text.replace('"partial": true, ', "", 1), "missing \\['partial'\\]"),
+            ("header-sha-shape", text.replace('"run_json_sha256": "', '"run_json_sha256": "x', 1),
+             "run_json_sha256"),
+            ("repeated-key", text.replace('"complete": ', '"partial": false, "complete": ', 1), "duplicate key"),
+            ("leg-unknown-with-path",
+             edit_line(text, "ring", lambda d: [f.update(path="/x") for f in d["findings"]]),
+             "carries a path|not a wire path"),
+            ("repeated-marker", edit_line(text, "refusal", lambda d: d["markers"].append(d["markers"][0])),
+             "markers repeats"),
+        ]
+        for name, edited, message in rows:
+            with self.subTest(name):
+                self.assertNotEqual(edited, text)
+
+                with self.assertRaisesRegex(CellsRecordError, message):
+                    cells_record.load(edited)
+
+
+if __name__ == "__main__":
+    unittest.main()

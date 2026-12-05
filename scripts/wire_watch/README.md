@@ -25,6 +25,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `scratch_size.py` | Measures a cell's scratch tree without trusting it: walked by descriptor, never through a link, each inode once, by allocated blocks |
 | `report.py` | Turns a run into a dated `report.md` + `findings.jsonl` (see Report) |
 | `harness_summary.py` | The five harness pins with labels, and per client routectl presents (Claude Code, Codex) the compiled version, the harness version and the gap (`same`, `differs`, `not compared`); the one definition the report header and the plan both render |
+| `cells_record.py` | Writes and strictly loads `cells.jsonl`, one record per cell of a run (outcome, reason, driver exit, findings with their source, markers), kept with a report so a later run can be compared cell by cell (see Cells record) |
 | `compare.py` | What changed between a run and a baseline run: models new, gone, tier changed and upstream changed by (lane, nickname), and each harness pin and compiled client version changed, old -> new; a nickname whose upstream changed gets no baseline |
 | `sources_summary.py` | Per lane: model list state, as_of, source, window, primary, extras, listed count, and "models refreshed: N of M lanes"; the one definition the report's sources table and the plan both render |
 | `lane_verdict.py`, `decide_md.py` | The per-lane verdict over the full planned matrix, and its report section |
@@ -542,3 +543,49 @@ text. `WIRE_WATCH_GH_RENDER=1` runs an opt-in test that renders the hostile
 rows through GitHub's markdown API (`gh api markdown`) and expects no link. The report is staged and checked with `scripts/scrub-fixture.sh
 --check` (the raw container strings included) before it is renamed into
 place; a key-shaped string anywhere means nothing is published.
+
+## Cells record
+
+`cells_record.py` writes and reads `cells.jsonl`, the record of what every
+cell of a run did. It is kept with a published report for good and read
+back by a later release's run to compare cell by cell, so its layout is a
+versioned contract: the loader accepts exactly what the writer emits.
+
+The file is ASCII, one JSON object per line with sorted keys, every line
+ending in a newline. The first line is the header:
+
+```
+{"complete": true, "partial": false, "run_json_sha256": "<64 hex>", "schema": "routectl-wire-watch-cells/1"}
+```
+
+`complete` is the report's own COMPLETE status, `partial` is true when the
+run's cell ids are not the full expansion of the committed matrix (an
+`--only` run), and `run_json_sha256` is the sha256 of the `run.json` bytes
+kept beside it. Then one line per ledger cell, in ledger order:
+
+```
+{"driver_rc": 1, "findings": [{"lane": "chat->openai-compat", "leg": "request", "path": "/tools", "path_class": "unrepaired", "source": "upstream rejected (client_unchanged)"}], "id": "<cell id>", "markers": ["local-refusal:tool-pairing"], "outcome": "FINDING", "reason": null}
+```
+
+- `id`: a cell id (`ledger.CELL_ID_RE`), each once.
+- `outcome`, `reason`: the cell's outcome (`ledger.Outcome`) and its
+  reason token or null.
+- `driver_rc`: the driver's exit from the cell's evidence, or null when
+  the ledger decided the cell or its evidence was refused.
+- `findings`: one object per distinct finding, sorted; the count is not
+  kept. `path_class` is a loss class (`missing`, `moved`, `changed`,
+  `added`, `translation_unconsumed`) or `unrepaired`; leg `unknown` with a
+  null path is a loss the daemon's finding ring dropped. `source` is
+  closed: `routectl: undeclared change` on a loss, `upstream rejected
+  (<provenance>)` on an unrepaired rejection.
+- `markers`: the FINDING causes that carry no finding row, as in Report.
+
+Strings are JSON-escaped raw values; anything rendering them as Markdown
+passes them through `mdtext.esc`. The loader (through `strict_json`)
+refuses a non-ASCII byte, a blank line or missing final newline, an
+unknown or missing key, a duplicate cell id, an id, outcome, reason,
+marker, leg, class or source outside its vocabulary, a source that does
+not fit its class, and a first line that is not a header. A header naming
+any schema other than `routectl-wire-watch-cells/1` is refused before the
+rest is read: a change to what a record means bumps the schema string,
+and records are never compared across schemas.
