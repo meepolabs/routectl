@@ -20,13 +20,10 @@
 
   var TRAFFIC_READ_FAILED = "Couldn't read traffic from routectl";
 
-  // The latency columns are read over every request while time to first
-  // token (TTFT_POPULATION) is read over streamed successes only, so a
-  // failing group's latency can sit under its time to first token.
+  // Latency is read over every request while time to first token
+  // (TTFT_POPULATION) is read over streamed successes only, so a failing
+  // group's latency can sit under its time to first token.
   var LATENCY_POPULATION = 'over every request, failures included';
-
-  // The cache-write figure counts tokens the input figure already holds.
-  var CACHE_WRITE_HINT = 'already in input';
 
   // What was served in the selected range: the scope strip and the grouping
   // picker, then one sortable table with a row per group.
@@ -114,10 +111,10 @@
       sortBy(R('group'), 'group', function (g) { return g.label; }),
       sortBy(N('requests'), 'requests', function (g) { return num0(g.metrics.requests); }),
       sortBy(N('error rate'), 'errors', function (g) { return errorRate(g.metrics); }),
-      sortBy(titled(N('TTFT p50'), 'median time to first token ' + TTFT_POPULATION), 'ttft',
-        function (g) { return g.metrics.ttft_p50_ms; }),
-      sortBy(titled(N('latency p50'), 'median latency ' + LATENCY_POPULATION), 'latency',
-        function (g) { return g.metrics.latency_p50_ms; }),
+      sortBy(N('input'), 'input', function (g) { return num0(g.metrics.input_tokens); }),
+      sortBy(N('output'), 'output', function (g) { return num0(g.metrics.output_tokens); }),
+      sortBy(N('cache read'), 'cacheread', function (g) { return cacheReadTokens(g.metrics); }),
+      sortBy(N('cache write'), 'cachewrite', function (g) { return cacheWritten(g.metrics); }),
       sortBy(N('cost'), 'cost', function (g) { return estimatedCost(g.metrics).usd; }),
       sortBy(titled(N('cache hit'), CACHE_HIT_METHOD), 'cache', function (g) { return g.metrics.cache_hit_pct; })
     ], { expandable: true, sortable: true, rowKey: function (g) { return g.label; } });
@@ -136,8 +133,10 @@
       g.label,
       magSpan(m.requests),
       errorRateFigure(m),
-      msFigure(m.ttft_p50_ms),
-      msFigure(m.latency_p50_ms),
+      magSpan(m.input_tokens),
+      magSpan(m.output_tokens),
+      magSpan(cacheReadTokens(m)),
+      magSpan(cacheWritten(m)),
       estimatedCostFigure(m),
       cacheHitFigure(m.cache_hit_pct)
     ], {
@@ -181,9 +180,10 @@
     return rate >= ERROR_RATE_DEGRADED_PCT ? 'degraded' : null;
   }
 
-  function msFigure(ms) {
-    var p = msParts(ms);
-    return figure(p.v, p.u || null, null);
+  // The billed cache-read tokens, summed per turn; null when no row in the
+  // group reported a cache read, which is not a read of nothing.
+  function cacheReadTokens(m) {
+    return num0(m.cache_read_present) > 0 ? num0(m.cache_read_billed) : null;
   }
 
   function cacheHitFigure(pct) {
@@ -193,29 +193,30 @@
 
   // ---- traffic: the expanded row ---------------------------------------
 
-  // The tail percentiles (the card's note says which requests each is read
-  // over), what went wrong when anything did, and what was written to the
-  // cache. A pair with no value (no tail observed, no errors) is left out.
+  // Every percentile of both timings (the card's note says which requests
+  // each is read over), what went wrong when anything did, and how much of
+  // the cache write had no reported lifetime when any did. A pair with no
+  // value (a percentile never observed, no errors) is left out.
   function trafficPairs(m) {
-    var pairs = [];
-    var ttft = tailText(m.ttft_p90_ms, m.ttft_p99_ms);
-    if (ttft !== '-') { pairs.push(['TTFT p90 / p99', ttft]); }
-    var latency = tailText(m.latency_p90_ms, m.latency_p99_ms);
-    if (latency !== '-') { pairs.push(['latency p90 / p99', latency]); }
+    var pairs = timingPairs('TTFT', [m.ttft_p50_ms, m.ttft_p90_ms, m.ttft_p99_ms])
+      .concat(timingPairs('latency', [m.latency_p50_ms, m.latency_p90_ms, m.latency_p99_ms]));
     var errors = errorClassText(m);
     if (errors !== null) { pairs.push(['errors', errors]); }
-    pairs.push(['cache write', cacheWriteText(m), CACHE_WRITE_HINT]);
+    var unknown = unknownLifetimeText(m);
+    if (unknown !== null) { pairs.push(['cache write', unknown]); }
     return pairs;
   }
 
-  // " / ", escaped: page.rs reads any string literal that starts with a
-  // slash, once whitespace is dropped, as a fetch path.
-  var TAIL_SEPARATOR = ' \u002f ';
+  var PERCENTILES = ['p50', 'p90', 'p99'];
 
-  // Two tail percentiles as one value; neither observed reads as one dash.
-  function tailText(p90, p99) {
-    var a = msText(p90), b = msText(p99);
-    return a === '-' && b === '-' ? '-' : a + TAIL_SEPARATOR + b;
+  // One pair per observed percentile, keyed by the timing and the percentile.
+  function timingPairs(name, values) {
+    var pairs = [];
+    values.forEach(function (ms, i) {
+      var text = msText(ms);
+      if (text !== '-') { pairs.push([name + ' ' + PERCENTILES[i], text]); }
+    });
+    return pairs;
   }
 
   // Most frequent class first, ties by token, each in its humanized words.
@@ -231,16 +232,13 @@
     }).join(', ');
   }
 
-  // The tokens written, and how many of them had no reported lifetime when
-  // any did; an unreported write is not a zero.
-  function cacheWriteText(m) {
+  // The written tokens with no reported lifetime and their share of the
+  // write column's figure, or null when there are none.
+  function unknownLifetimeText(m) {
     var written = cacheWritten(m);
-    if (written === null) { return 'not reported'; }
-    if (written <= 0) { return '0'; }
     var unknown = num0(m.cache_write_unknown_tokens);
-    var text = humanCount(written) + ' tokens';
-    if (unknown <= 0) { return text; }
-    return text + ', ' + humanCount(unknown) + ' of unknown lifetime (' + shareText(unknown, written) + '%)';
+    if (written === null || written <= 0 || unknown <= 0) { return null; }
+    return humanCount(unknown) + ' of unknown lifetime (' + shareText(unknown, written) + '%)';
   }
 
   // The missing prices the No price block lists: written tokens of unknown

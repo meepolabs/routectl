@@ -131,7 +131,8 @@
   var SORT_TABLES = {
     'config-models': ['model', 'provider', 'upstream'],
     'traffic-groups': [
-      'group', 'requests', 'errors', 'ttft', 'latency', 'cost', 'cache'
+      'group', 'requests', 'errors', 'input', 'output', 'cacheread', 'cachewrite', 'cost',
+      'cache'
     ]
   };
   // A column an older address may still name, by `<table>.<column>`, and the

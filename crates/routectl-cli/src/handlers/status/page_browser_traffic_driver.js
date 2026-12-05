@@ -172,7 +172,11 @@
         below_fold: all.filter(function (tr) {
           return tr.getBoundingClientRect().bottom > window.innerHeight;
         }).map(rowLabel),
-        page_scrolls: document.documentElement.scrollHeight > window.innerHeight
+        page_scrolls: document.documentElement.scrollHeight > window.innerHeight,
+        page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        table_width: byId(TABLE).scrollWidth,
+        wrap_width: byId(TABLE + '-wrap').clientWidth
       };
     });
   });
@@ -352,11 +356,28 @@
     };
   }
 
+  // The token figures as drawn, in column order, each with whether it
+  // reads faint.
+  var TOKEN_CELLS = [2, 3, 4, 5];
+
+  function tokenCells(cells) {
+    return TOKEN_CELLS.map(function (i) {
+      var fig = cells[i].firstElementChild;
+      return {
+        text: d.shownText(cells[i]),
+        faint: !!fig && fig.classList.contains('mag-zero'),
+        unit: textIn(cells[i], '.unit'),
+        right_aligned: getComputedStyle(cells[i]).textAlign === 'right'
+      };
+    });
+  }
+
   function cellObservation(tr) {
     var cells = tr.querySelectorAll('td.num');
     var rate = cells[1].firstElementChild;
-    var cost = cells[4];
+    var cost = cells[6];
     return {
+      tokens: tokenCells(cells),
       label: rowLabel(tr),
       rate: rate ? rate.textContent : cells[1].textContent,
       rate_class: rate ? Array.prototype.filter.call(rate.classList, function (c) {
@@ -390,6 +411,10 @@
           document.querySelectorAll('#' + TABLE + ' thead th'), function (th) {
             return [th.textContent, th.title || null];
           }),
+        sorted_headers: Array.prototype.map.call(
+          document.querySelectorAll('#' + TABLE + ' thead th[aria-sort]'), function (th) {
+            return th.textContent;
+          }),
         notes: Array.prototype.map.call(
           document.querySelectorAll('#body-traffic .traffic-note'), function (n) {
             return n.textContent;
@@ -409,6 +434,44 @@
         details: details
       };
     });
+  });
+
+  // ---- the token columns sort ------------------------------------------------
+
+  // Each column of `window.routectlTrafficSorts` (sort ids) clicked twice:
+  // the row order and every row's token figures after the ascending click
+  // and after the descending one.
+  function sortedState(id, dir) {
+    var btn = byId(TABLE + '-sort-k' + id);
+    return d.waitUntil(id + ' ' + dir, function () {
+      return btn.parentNode.getAttribute('aria-sort') === dir;
+    }).then(function () {
+      return {
+        hash: location.hash,
+        rows: rows().map(function (tr) {
+          return { label: rowLabel(tr), tokens: tokenCells(tr.querySelectorAll('td.num')) };
+        })
+      };
+    });
+  }
+
+  d.scenario('traffic-token-sorts', function () {
+    var ids = window.routectlTrafficSorts || [];
+    var out = {};
+    return tableShown().then(function () {
+      return ids.reduce(function (step, id) {
+        return step.then(function () {
+          byId(TABLE + '-sort-k' + id).click();
+          return sortedState(id, 'ascending');
+        }).then(function (asc) {
+          out[id] = { asc: asc };
+          byId(TABLE + '-sort-k' + id).click();
+          return sortedState(id, 'descending');
+        }).then(function (desc) {
+          out[id].desc = desc;
+        });
+      }, Promise.resolve());
+    }).then(function () { return out; });
   });
 
   // A custom property resolved to the color a node painted in it computes.

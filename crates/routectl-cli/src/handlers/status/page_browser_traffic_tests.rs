@@ -1,8 +1,9 @@
 // The Traffic table in headless Chrome: a dense range fits one screen, a
 // sorted table with an opened row keeps both across refreshes, a range change
 // is pending before it relabels and keeps the section's height, an opened
-// alias row adds up to its group, a missing price shows the server's key, and
-// the first load barely shifts. `include!`d into a child module of
+// alias row adds up to its group, a missing price shows the server's key, the
+// token columns sort by their numbers and fit, and the first load barely
+// shifts. `include!`d into a child module of
 // `page::tests` beside `browser`; every browser test is `#[ignore]` and runs
 // with `cargo test -p routectl-cli page_browser -- --ignored`.
 
@@ -234,7 +235,7 @@ fn block_lines<'a>(out: &'a Value, block: &str) -> &'a Vec<Value> {
 }
 
 /// Fourteen groups at 1440 x 900 are fourteen rows of one table, every one
-/// inside the first screen, under the seven columns in order.
+/// inside the first screen, under the nine columns in order.
 ///
 /// Mutation check: give `#traffic-groups tbody tr` a 4rem height -> red
 /// (rows fall below the fold).
@@ -265,8 +266,10 @@ fn page_browser_traffic_fourteen_groups_fit_one_screen() {
             "group",
             "requests",
             "error rate",
-            "TTFT p50",
-            "latency p50",
+            "input",
+            "output",
+            "cache read",
+            "cache write",
             "cost",
             "cache hit"
         ]),
@@ -515,12 +518,22 @@ fn page_browser_traffic_a_glob_alias_step_explains_its_star() {
     );
 }
 
+/// Every error class the page names, each with its own count, so the
+/// errors value is a list long enough to wrap.
+fn every_error_class() -> Value {
+    json!({
+        "rate-limited": 11, "auth": 10, "bad-request": 9, "content-policy": 8,
+        "context-window": 7, "server-error": 6, "timeout": 5, "network-error": 4,
+        "overloaded": 3, "feature-unsupported": 2, "unclassified": 1,
+    })
+}
+
 /// Every label:value pair of an opened row reads the same way: its value
 /// starts beside its label, on the label's first line, whether the value is
-/// a short pair of timings or a statement that wraps over several lines.
+/// a single timing or a list that wraps over several lines.
 ///
-/// Mutation check: drop the `.deflist.traffic-pairs .def` grid rule -> red
-/// (the long cache-write statement drops under its label).
+/// Mutation check: drop the `.deflist .def` grid rule -> red (the long
+/// errors list drops under its label).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_every_detail_value_sits_beside_its_label() {
@@ -530,8 +543,8 @@ fn page_browser_traffic_every_detail_value_sits_beside_its_label() {
             "cache_write_present": 1,
             "cache_write_tokens": 2_000_000,
             "cache_write_unknown_tokens": 1_234_567,
-            "errors": 3,
-            "errors_by_class": {"rate_limited": 2, "network_error": 1},
+            "errors": 66,
+            "errors_by_class": every_error_class(),
         }),
     )]);
 
@@ -552,13 +565,13 @@ fn page_browser_traffic_every_detail_value_sits_beside_its_label() {
         let pairs = out["details"][id_key("model-01")]["pairs"]
             .as_array()
             .unwrap_or_else(|| panic!("pairs in {out:#}"));
-        assert_eq!(pairs.len(), 4, "{width}: {out:#}");
+        assert_eq!(pairs.len(), 8, "{width}: {out:#}");
         let f = |b: &Value, k: &str| b[k].as_f64().expect("a box edge");
-        let cache = &pairs[3];
+        let errors = &pairs[6];
+        assert_eq!(errors["term"], "errors", "{width}: {out:#}");
         assert!(
-            f(&cache["value_box"], "bottom") > f(&cache["term_box"], "bottom"),
-            "positive control: the cache-write statement runs past its label's line: {width}: \
-             {cache:#}"
+            f(&errors["value_box"], "bottom") > f(&errors["term_box"], "bottom"),
+            "positive control: the errors list runs past its label's line: {width}: {errors:#}"
         );
         for pair in pairs {
             let (term, value) = (&pair["term_box"], &pair["value_box"]);
@@ -1411,13 +1424,12 @@ fn page_browser_traffic_error_rate_colors_only_past_its_thresholds() {
     }
 }
 
-/// The table says which requests each timing is read over, on the card and
-/// in the column titles; an opened row's tail percentiles keep short keys,
-/// leaving the population to the card's note.
+/// The card says once which requests each timing is read over; an opened
+/// row's percentiles keep short keys, leaving the population to the card's
+/// note, and the cache hit column says how it is weighted.
 ///
 /// Mutation checks: the timing line dropped from trafficNotes -> red; the
-/// TTFT column title dropped -> red; the cache hit column title dropped ->
-/// red.
+/// cache hit column title dropped -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_columns_say_what_they_measure() {
@@ -1440,14 +1452,6 @@ fn page_browser_traffic_columns_say_what_they_measure() {
             .unwrap_or_else(|| panic!("a `{label}` column in {out:#}"))[1]
             .clone()
     };
-    assert_eq!(
-        title("TTFT p50"),
-        "median time to first token over streamed successes"
-    );
-    assert_eq!(
-        title("latency p50"),
-        "median latency over every request, failures included"
-    );
     assert_eq!(title("cache hit"), "weighted by prompt tokens");
     let terms: Vec<&str> = out["details"][id_key("model-01")]["pairs"]
         .as_array()
@@ -1456,8 +1460,15 @@ fn page_browser_traffic_columns_say_what_they_measure() {
         .map(|p| p["term"].as_str().expect("a term"))
         .collect();
     assert_eq!(
-        &terms[..2],
-        ["TTFT p90 / p99", "latency p90 / p99"],
+        terms,
+        [
+            "TTFT p50",
+            "TTFT p90",
+            "TTFT p99",
+            "latency p50",
+            "latency p90",
+            "latency p99"
+        ],
         "{out:#}"
     );
 }
@@ -1574,12 +1585,13 @@ const PANEL_SETUPS: [PanelSetup; 3] = [
     },
 ];
 
-/// Three groups whose opened rows differ in what they hold: `model-01` has
-/// errors and an unknown-lifetime cache write;
-/// `model-02` has no errors and a plain write; `model-03` reported no
-/// write and observed no timing at all.
+/// Groups whose opened rows differ in what they hold: `model-01` has errors
+/// and an unknown-lifetime cache write; `model-02` has no errors, a plain
+/// write and every timing percentile, each a different figure; `model-03`
+/// reported no cache read or write and observed only a median latency;
+/// `model-04` reported a cache read and a cache write of zero.
 fn mixed_panels_answer() -> Value {
-    let mut answer = dense_with(&[
+    dense_with(&[
         (
             "model-01",
             json!({
@@ -1600,32 +1612,40 @@ fn mixed_panels_answer() -> Value {
                 "cache_write_unknown_tokens": 0,
                 "errors": 0,
                 "errors_by_class": {},
+                "ttft_p50_ms": 350,
+                "ttft_p90_ms": 1200,
+                "ttft_p99_ms": 4100,
+                "latency_p50_ms": 2100,
+                "latency_p90_ms": 6400,
+                "latency_p99_ms": 15_000,
             }),
         ),
         (
             "model-03",
             json!({
+                "cache_read_present": 0,
+                "cache_read_billed": 0,
                 "cache_write_present": 0,
                 "cache_write_tokens": 0,
                 "errors": 0,
                 "errors_by_class": {},
+                "ttft_p50_ms": null,
                 "ttft_p90_ms": null,
                 "ttft_p99_ms": null,
                 "latency_p90_ms": null,
                 "latency_p99_ms": null,
             }),
         ),
-    ]);
-    answer["data"]["groups"]
-        .as_array_mut()
-        .expect("groups")
-        .iter_mut()
-        .filter(|g| g["label"] == "model-04")
-        .for_each(|g| {
-            g["metrics"]["cache_write_present"] = json!(1);
-            g["metrics"]["cache_write_tokens"] = json!(0);
-        });
-    answer
+        (
+            "model-04",
+            json!({
+                "cache_read_present": 1,
+                "cache_read_billed": 0,
+                "cache_write_present": 1,
+                "cache_write_tokens": 0,
+            }),
+        ),
+    ])
 }
 
 /// The `traffic-panels` run at `setup` with `labels` opened. Positive
@@ -1671,7 +1691,7 @@ fn pair_of<'a>(panel: &'a Value, term: &str) -> Option<&'a Value> {
 /// at one x and every key cell has one width, so every
 /// value starts at one x in every panel, whichever pairs a row has; each
 /// block's label sits in the key column and its content at the values'
-/// edge. A row whose errors pair is left out draws its cache-write pair at
+/// edge. A row whose errors pair is left out draws its latency p99 pair at
 /// the same x as a row that has one, so a missing value moves nothing
 /// sideways. At 720 px and at 200% text the panel stays inside the table's
 /// visible width and the page never scrolls sideways. Positive control:
@@ -1737,29 +1757,28 @@ fn page_browser_traffic_every_open_row_shares_one_key_column() {
             spread(&value_lefts) < 1.0,
             "{at}: values start at different x: {value_lefts:?}"
         );
-        let write_one = pair_of(one, "cache write").expect("a cache write pair");
-        let write_two = pair_of(two, "cache write").expect("a cache write pair");
+        let tail_one = pair_of(one, "latency p99").expect("a latency p99 pair");
+        let tail_two = pair_of(two, "latency p99").expect("a latency p99 pair");
         for side in ["left", "right"] {
             assert!(
-                (f(&write_one["value_box"], side) - f(&write_two["value_box"], side)).abs() < 1.0,
-                "{at}: the missing errors pair moved the cache write {side} edge: {out:#}"
+                (f(&tail_one["value_box"], side) - f(&tail_two["value_box"], side)).abs() < 1.0,
+                "{at}: the missing errors pair moved the latency p99 {side} edge: {out:#}"
             );
         }
     }
 }
 
-/// An opened row reads short keys and the approved values: two tail
-/// percentiles joined by " / ", the pair left out when neither was observed
-/// (an empty value is omitted, never a "-"); an errors pair only on a row
-/// with errors, most frequent first; the cache write as
-/// "0", "<n> tokens", the unknown-lifetime part only when there is one, or
-/// "not reported". The cache-write key carries "already in input" as its
-/// tooltip and to a screen reader, and shows only its key.
+/// An opened row reads short keys and the approved values: one pair per
+/// observed timing percentile, each its own figure, a percentile never
+/// observed left out (never a "-"); an errors pair only on a row with
+/// errors, most frequent first; a cache write pair only for written tokens
+/// of unknown lifetime, with their share of the write column's figure. The
+/// written total itself is the table's column, so no row repeats it.
 ///
 /// Mutation checks: errorClassText returning 'none' again for no errors ->
-/// red (`model-02` draws an errors pair); push the tail pairs
-/// unconditionally in trafficPairs -> red (`model-03` draws `-` pairs);
-/// defKey without its hidden hint -> red (the spoken key lacks the hint).
+/// red (`model-02` draws an errors pair); timingPairs pushing every
+/// percentile unconditionally -> red (`model-03` draws `-` pairs); swap the
+/// p90 and p99 values passed for latency -> red (`model-02`).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_open_row_values_say_only_what_changes_the_number() {
@@ -1789,38 +1808,38 @@ fn page_browser_traffic_open_row_values_say_only_what_changes_the_number() {
     };
     let one = pairs("model-01");
     assert_eq!(
-        one[0],
-        owned(&[("TTFT p90 / p99", "4.7s / 9.1s")])[0],
+        one[1..3],
+        owned(&[("TTFT p90", "4.7s"), ("TTFT p99", "9.1s")])[..],
         "{out:#}"
     );
     assert_eq!(
-        one[2..],
+        one[one.len() - 2..],
         owned(&[
             ("errors", "rate limited 7, network error 3"),
-            ("cache write", "2M tokens, 1.2M of unknown lifetime (62%)"),
+            ("cache write", "1.2M of unknown lifetime (62%)"),
         ])[..],
         "{out:#}"
     );
-    let two = pairs("model-02");
     assert_eq!(
-        two.len(),
-        3,
-        "no errors pair on a row with no errors: {out:#}"
-    );
-    assert_eq!(
-        two[2],
-        owned(&[("cache write", "1.1M tokens")])[0],
-        "{out:#}"
+        pairs("model-02"),
+        owned(&[
+            ("TTFT p50", "350ms"),
+            ("TTFT p90", "1.2s"),
+            ("TTFT p99", "4.1s"),
+            ("latency p50", "2.1s"),
+            ("latency p90", "6.4s"),
+            ("latency p99", "15.0s"),
+        ]),
+        "every percentile, no errors pair, no cache write pair: {out:#}"
     );
     assert_eq!(
         pairs("model-03"),
-        owned(&[("cache write", "not reported")]),
-        "no tail observed, no tail pairs: {out:#}"
+        owned(&[("latency p50", "2.0s")]),
+        "only the observed percentile: {out:#}"
     );
-    assert_eq!(
-        pairs("model-04")[2],
-        owned(&[("cache write", "0")])[0],
-        "{out:#}"
+    assert!(
+        pairs("model-04").iter().all(|(k, _)| k != "cache write"),
+        "a zero write draws no pair: {out:#}"
     );
     let write = out["details"][id_key("model-01")]["pairs"]
         .as_array()
@@ -1828,11 +1847,7 @@ fn page_browser_traffic_open_row_values_say_only_what_changes_the_number() {
         .iter()
         .find(|p| p["term"] == "cache write")
         .expect("a cache write pair");
-    assert_eq!(write["term_title"], "already in input", "{write:#}");
-    assert_eq!(
-        write["term_name"], "cache write (already in input)",
-        "{write:#}"
-    );
+    assert_eq!(write["term_title"], Value::Null, "{write:#}");
 }
 
 /// The keyboard closes an opened row: with its toggle focused, activating it
@@ -1854,4 +1869,333 @@ fn page_browser_traffic_a_focused_toggle_closes_its_panel() {
     assert_eq!(out["closed"]["hidden"], true, "{out:#}");
     assert_eq!(out["closed"]["expanded"], "false", "{out:#}");
     assert_eq!(out["closed"]["focused"], true, "{out:#}");
+}
+
+// ---- the token columns -------------------------------------------------------
+
+/// The token figures a group carries, in column order: input, output, cache
+/// read and cache write, None where no row reported the dimension.
+type TokenRow = [Option<i64>; 4];
+
+/// Fourteen distinct magnitudes, from a plain count to billions, each drawn
+/// as a different text, so text order and number order disagree.
+const TOKEN_MAGNITUDES: [i64; 14] = [
+    3,
+    40,
+    512,
+    9_000,
+    12_000,
+    87_500,
+    140_000,
+    999_000,
+    1_500_000,
+    2_000_000,
+    7_400_000,
+    31_000_000,
+    480_000_000,
+    1_200_000_000,
+];
+
+/// Each column ranks the fourteen groups by its own permutation (a stride
+/// coprime with fourteen), so any two columns order the rows differently.
+const TOKEN_STRIDES: [usize; 4] = [1, 3, 5, 9];
+
+/// Per group, its label and the token figures it carries: every column a
+/// different order, `model-14` with no cache read reported and `model-13`
+/// with no cache write reported.
+fn token_rows() -> Vec<(String, TokenRow)> {
+    (0..14_usize)
+        .map(|i| {
+            let label = format!("model-{:02}", i + 1);
+            let mut row: TokenRow =
+                TOKEN_STRIDES.map(|stride| Some(TOKEN_MAGNITUDES[(i * stride) % 14]));
+            if label == "model-14" {
+                row[2] = None;
+            }
+            if label == "model-13" {
+                row[3] = None;
+            }
+            (label, row)
+        })
+        .collect()
+}
+
+/// The dense answer with each group's token fields set from `token_rows`.
+fn token_answer() -> Value {
+    let rows = token_rows();
+    let set: Vec<(&str, Value)> = rows
+        .iter()
+        .map(|(label, [input, output, read, write])| {
+            (
+                label.as_str(),
+                json!({
+                    "input_tokens": input.unwrap_or(0),
+                    "output_tokens": output.unwrap_or(0),
+                    "cache_read_billed": read.unwrap_or(0),
+                    "cache_read_present": i64::from(read.is_some()),
+                    "cache_write_tokens": write.unwrap_or(0),
+                    "cache_write_present": i64::from(write.is_some()),
+                    "cache_write_unknown_tokens": 0,
+                }),
+            )
+        })
+        .collect();
+    dense_with(&set)
+}
+
+/// The figure a token cell draws: the compact count, or `-` when unreported.
+fn token_text(value: Option<i64>) -> String {
+    value.map_or_else(|| "-".to_owned(), crate::commands::usage::human_count)
+}
+
+/// The sort ids of the four token columns, in column order.
+const TOKEN_SORTS: [&str; 4] = ["input", "output", "cacheread", "cachewrite"];
+
+/// The labels in the order a sort on column `col` gives: by the figure,
+/// ascending or descending, an unreported figure last both ways.
+fn token_order(rows: &[(String, TokenRow)], col: usize, descending: bool) -> Vec<String> {
+    let mut sorted: Vec<&(String, TokenRow)> = rows.iter().collect();
+    sorted.sort_by(|a, b| match (a.1[col], b.1[col]) {
+        (Some(x), Some(y)) if descending => y.cmp(&x),
+        (Some(x), Some(y)) => x.cmp(&y),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.0.cmp(&b.0),
+    });
+    sorted.into_iter().map(|(l, _)| l.clone()).collect()
+}
+
+/// Input, output, cache read and cache write each sort the rows by their own
+/// number, ascending then descending, never by the drawn text, with an
+/// unreported figure last both ways; every row draws, in each sort, the four
+/// figures its group carries in their own columns, right-aligned, the
+/// magnitude in its unit slot, an unreported read or write as a faint `-`.
+/// The address names each sort. Positive control: every column orders the
+/// rows differently, and the drawn texts in magnitude order are not in text
+/// order.
+///
+/// Mutation check: swap the input and output sort accessors in trafficTable
+/// -> red (the input sort follows the output figures).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_token_columns_sort_by_their_own_numbers() {
+    let rows = token_rows();
+    let orders: Vec<Vec<String>> = (0..4).map(|c| token_order(&rows, c, false)).collect();
+    for (a, b) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+        assert_ne!(orders[a], orders[b], "positive control: columns {a}, {b}");
+    }
+    let mut texts: Vec<String> = TOKEN_MAGNITUDES
+        .iter()
+        .map(|n| token_text(Some(*n)))
+        .collect();
+    let in_magnitude_order = texts.clone();
+    texts.sort();
+    assert_ne!(
+        texts, in_magnitude_order,
+        "positive control: text order differs"
+    );
+
+    let out = browser::run_scenario(&traffic_scenario(
+        "traffic-token-sorts",
+        "traffic",
+        &[
+            ("routectlTrafficAnswers", json!({ "model": token_answer() })),
+            ("routectlTrafficSorts", json!(TOKEN_SORTS)),
+        ],
+    ))
+    .result;
+
+    let by_label: std::collections::HashMap<&str, &TokenRow> =
+        rows.iter().map(|(l, r)| (l.as_str(), r)).collect();
+    for (col, id) in TOKEN_SORTS.iter().enumerate() {
+        for (dir, descending) in [("asc", false), ("desc", true)] {
+            let seen = &out[*id][dir];
+            let at = format!("{id} {dir}");
+            assert_eq!(
+                seen["hash"],
+                format!("#traffic?sort=traffic-groups.{id}.{dir}"),
+                "{at}: {seen:#}"
+            );
+            let drawn = seen["rows"].as_array().expect("rows");
+            let labels: Vec<&str> = drawn
+                .iter()
+                .map(|r| r["label"].as_str().expect("a label"))
+                .collect();
+            assert_eq!(labels, token_order(&rows, col, descending), "{at}");
+            for r in drawn {
+                let label = r["label"].as_str().expect("a label");
+                let want = by_label[label];
+                for (c, cell) in r["tokens"]
+                    .as_array()
+                    .expect("token cells")
+                    .iter()
+                    .enumerate()
+                {
+                    assert_eq!(
+                        cell["text"],
+                        token_text(want[c]),
+                        "{at} {label} col {c}: {r:#}"
+                    );
+                    assert_eq!(cell["right_aligned"], true, "{at} {label} col {c}: {r:#}");
+                    assert_eq!(
+                        cell["faint"],
+                        want[c].is_none(),
+                        "{at} {label} col {c}: {r:#}"
+                    );
+                    let has_unit = want[c].is_some_and(|n| n >= 10_000);
+                    assert_eq!(
+                        cell["unit"].is_string(),
+                        has_unit,
+                        "{at} {label} col {c}: {r:#}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A group whose rows reported a cache read or a cache write of zero draws a
+/// faint `0`, kept apart from a group that reported none (a faint `-`).
+///
+/// Mutation check: cacheReadTokens returning the sum without its presence
+/// test -> red (`model-03`'s read reads `0`).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_reported_zero_is_not_an_unreported_figure() {
+    let out = observe("traffic", mixed_panels_answer(), &[]);
+
+    let tokens = |label: &str| row(&out, label)["tokens"].clone();
+    for (label, read, write) in [("model-03", "-", "-"), ("model-04", "0", "0")] {
+        let cells = tokens(label);
+        assert_eq!(cells[2]["text"], read, "{label}: {cells:#}");
+        assert_eq!(cells[3]["text"], write, "{label}: {cells:#}");
+        assert_eq!(cells[2]["faint"], true, "{label}: {cells:#}");
+        assert_eq!(cells[3]["faint"], true, "{label}: {cells:#}");
+    }
+}
+
+/// An address saved while the table had TTFT and latency columns still
+/// opens Traffic: the sort is dropped, the address rewritten without it,
+/// no header reads sorted and the rows keep the builder's busiest-first
+/// order. Positive control: a sort on a column the table has is kept.
+///
+/// Mutation check: put `'latency'` back into SORT_TABLES -> red (the
+/// address keeps the sort).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_saved_timing_sort_falls_back_to_the_unsorted_table() {
+    let busiest_first: Vec<String> = (1..=14).rev().map(|n| format!("model-{n:02}")).collect();
+    let labels = |out: &Value| -> Vec<String> {
+        out["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| r["label"].as_str().expect("a label").to_owned())
+            .collect()
+    };
+
+    for hash in [
+        "traffic?sort=traffic-groups.latency.desc",
+        "traffic?sort=traffic-groups.ttft.asc",
+    ] {
+        let out = observe(hash, dense_answer(), &[]);
+        assert_eq!(out["hash"], "#traffic", "`{hash}`: {out:#}");
+        assert_eq!(out["sorted_headers"], json!([]), "`{hash}`: {out:#}");
+        assert_eq!(labels(&out), busiest_first, "`{hash}`: {out:#}");
+    }
+    let kept = observe(
+        "traffic?sort=traffic-groups.input.desc",
+        dense_answer(),
+        &[],
+    );
+    assert_eq!(
+        kept["hash"], "#traffic?sort=traffic-groups.input.desc",
+        "{kept:#}"
+    );
+    assert_eq!(kept["sorted_headers"], json!(["input"]), "{kept:#}");
+}
+
+/// One window size and default text size a table-width check runs at.
+struct WidthSetup {
+    name: &'static str,
+    window: &'static str,
+    font_px: u32,
+    must_fit: bool,
+}
+
+const WIDTH_SETUPS: [WidthSetup; 4] = [
+    WidthSetup {
+        name: "720 px, default text",
+        window: "--window-size=720,987",
+        font_px: 16,
+        must_fit: false,
+    },
+    WidthSetup {
+        name: "1024 px, default text",
+        window: "--window-size=1024,987",
+        font_px: 16,
+        must_fit: true,
+    },
+    WidthSetup {
+        name: "1440 px, default text",
+        window: "--window-size=1440,987",
+        font_px: 16,
+        must_fit: true,
+    },
+    WidthSetup {
+        name: "1440 px, 200% text",
+        window: "--window-size=1440,987",
+        font_px: 32,
+        must_fit: false,
+    },
+];
+
+/// With the widest figures each token column draws (billions, a decimal
+/// magnitude), the page never scrolls sideways at 720, 1024 or 1440 px nor
+/// at 1440 px with doubled text; at 1024 and 1440 px the whole table fits
+/// its card, so nothing scrolls inside it either. Where it does not fit (720
+/// px, doubled text), the table scrolls inside its card. Positive control:
+/// the page ran at the setup's text size and the card's scroller is
+/// measured.
+///
+/// Mutation check: give `.tablewrap` `overflow-x: visible` -> red at 720
+/// (the table widens the page).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_token_columns_fit_without_page_scroll() {
+    let answer = token_answer();
+    for setup in &WIDTH_SETUPS {
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &traffic_scenario(
+                "traffic-dense",
+                "traffic",
+                &[("routectlTrafficAnswers", json!({ "model": answer.clone() }))],
+            ),
+            &[setup.window],
+            &preferences,
+        )
+        .result;
+        let at = setup.name;
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(setup.font_px)),
+            "{at}: {out:#}"
+        );
+        assert!(
+            out["wrap_width"].as_f64().is_some_and(|w| w > 0.0),
+            "{at}: {out:#}"
+        );
+        assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+        let table = out["table_width"].as_f64().expect("a table width");
+        let wrap = out["wrap_width"].as_f64().expect("a scroller width");
+        eprintln!("{at}: table {table} px in a {wrap} px card");
+        if setup.must_fit {
+            assert!(
+                table <= wrap,
+                "{at}: the table scrolls inside its card: {out:#}"
+            );
+        }
+    }
 }

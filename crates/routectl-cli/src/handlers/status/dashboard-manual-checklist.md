@@ -214,11 +214,12 @@ banner, no retry signal -- silently mislabeled data.
   repeats the table date. Remove `prices.json` and wait one refresh: the note
   names the table shipped with this release and its date instead, and the
   rows still carry no date. No provider id or host from the table appears.
-- The cache write figure keeps an unreported write apart from a zero. In a
-  ledger copy, give one model only rows whose provider sent no write field
-  (`cache_write_tokens` NULL) and another a row that reported `0`. On Traffic
-  by model, the first row's expanded `cache write` reads `not reported`
-  and the second's `0`; scoped to a provider with no
+- The cache read and cache write figures keep an unreported value apart
+  from a zero. In a ledger copy, give one model only rows whose provider
+  sent no cache fields (`cache_read` and `cache_write_tokens` NULL) and
+  another a row that reported `0` for both. On Traffic by model, the first
+  row's CACHE READ and CACHE WRITE columns read a faint `-` and the
+  second's a faint `0`; scoped to a provider with no
   reported write, the Now WRITE tile reads `-` and its note says no cache
   write was reported.
 - Every cost is one estimated dollar figure, never a word. In a ledger
@@ -248,8 +249,17 @@ banner, no retry signal -- silently mislabeled data.
   starting at one left edge in every open panel, a long value wrapping beside
   its key rather than under it, and nothing cut off at the row edge or
   pushing the page sideways. Open two Traffic rows where only one had errors:
-  the other leaves its `errors` pair out and its `cache write` value starts
-  at the same x. Hovering the `cache write` key shows `already in input`.
+  the other leaves its `errors` pair out and its `latency p99` value starts
+  at the same x. An opened Traffic row lists `TTFT p50`, `TTFT p90`,
+  `TTFT p99`, `latency p50`, `latency p90` and `latency p99`, one per line,
+  leaving out a percentile never observed; a `cache write` pair shows only
+  for written tokens of unknown lifetime, as `<n> of unknown lifetime
+  (<share>%)`. The Traffic table's columns are GROUP, REQUESTS, ERROR RATE,
+  INPUT, OUTPUT, CACHE READ, CACHE WRITE, COST and CACHE HIT; each token
+  column sorts by its number (a `1.2B` row after a `999K` row ascending)
+  with an unreported figure last both ways, and at 1024 and 1440 px the
+  whole table fits its card. Open `#traffic?sort=traffic-groups.latency.desc`:
+  the address becomes `#traffic` and the table is unsorted.
   On Models each lane sits under its entry name and its lists under their
   labels (`changed fields`, then `capabilities`) on the same left edge, and
   the models table and the folded no-request table put every column at the
