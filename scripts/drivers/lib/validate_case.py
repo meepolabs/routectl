@@ -11,7 +11,8 @@ mid-session.
 
 Modes:
   --check <case>            validate only; print nothing on success
-  --field <name> <case>     print one scalar top-level or knobs field
+  --field <name> <case>     print one scalar top-level or knobs field;
+                            a null value prints an empty line
   --turns <case>            print each turn's prompt, one per line
 
 Exit codes: 0 valid, 1 invalid (reason on stderr), 2 usage error.
@@ -60,8 +61,15 @@ TOP_KEYS = frozenset(
 )
 REQUIRED_TOP_KEYS = TOP_KEYS - {"notes"}
 
-BOOL_KNOBS = ("tools", "thinking", "cache_breakpoints")
-KNOB_KEYS = frozenset(BOOL_KNOBS) | {"context_padding_bytes"}
+BOOL_KNOBS = ("tools", "thinking", "cache_breakpoints", "switch_model")
+KNOB_KEYS = frozenset(BOOL_KNOBS) | {"context_padding_bytes", "effort"}
+
+# The product's effort vocabulary, copied from VALID_EFFORT_TOKENS in
+# crates/routectl-providers/src/effort.rs. scripts/drivers.test.sh reads
+# that line as text and asserts this set equals it, so a level the product
+# adds or drops turns the self-test red instead of letting a case ask for a
+# level routectl does not know.
+EFFORT_TOKENS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max"})
 
 # One megabyte of context padding already produces a large-context shape.
 # The cap exists so a typo'd knob cannot make a run generate a filler tree
@@ -98,6 +106,11 @@ def _validate_knobs(knobs):
     for key in BOOL_KNOBS:
         if not isinstance(knobs[key], bool):
             raise CaseError(f"knobs.{key} must be a boolean")
+    effort = knobs["effort"]
+    if effort is not None and not (isinstance(effort, str) and effort in EFFORT_TOKENS):
+        raise CaseError(
+            f"knobs.effort must be null or one of: {', '.join(sorted(EFFORT_TOKENS))}"
+        )
     padding = knobs["context_padding_bytes"]
     # `isinstance(True, int)` is true in Python, so a boolean here would
     # otherwise pass as 0 or 1 bytes of padding.
@@ -177,6 +190,10 @@ def _print_field(case, name):
         raise CaseError(f"no scalar field named {name!r}")
     if isinstance(value, bool):
         print("true" if value else "false")
+    elif value is None:
+        # A shell caller tests a knob for emptiness; Python's "None"
+        # would read as a set value.
+        print("")
     else:
         print(value)
 

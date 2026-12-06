@@ -59,7 +59,7 @@ separator.
 | `title` | string | non-empty, single-line; a human summary of the interaction |
 | `wire_pattern` | string | one of `baseline`, `tool-use-multiturn`, `cache-breakpoints`, `thinking`, `large-context`, `mcp-tools` |
 | `turns` | array | at least one object, each with exactly one key `prompt`: a non-empty single-line string |
-| `knobs` | object | exactly the four keys below |
+| `knobs` | object | exactly the six keys below, all required |
 | `notes` | string | OPTIONAL, single-line |
 
 `knobs` is the neutral vocabulary a driver translates into its client's
@@ -75,6 +75,8 @@ client's floor instead of the knob.
 | `thinking` | boolean | true: the client must request extended thinking. false: the request must carry no enabled thinking block |
 | `cache_breakpoints` | boolean | true: the interaction must repeat a long stable prefix so the client sets cache control. false: the request must carry no cache control at all |
 | `context_padding_bytes` | integer | `>= 0`; synthetic filler the driver materializes in the run's throwaway cwd for the client to read, to reach a large-context shape without shipping a large file in git |
+| `effort` | string or null | null: the case asks for no particular reasoning level. A string must be one of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, the product's own effort vocabulary (`VALID_EFFORT_TOKENS` in `crates/routectl-providers/src/effort.rs`, welded by `scripts/drivers.test.sh`) |
+| `switch_model` | boolean | true: the conversation starts on one model and continues on another. false: every turn asks the same model |
 
 ### Case ids are neutral by construction
 
@@ -118,6 +120,7 @@ checks every committed case against it:
 ```
 python3 scripts/drivers/lib/validate_case.py --check scripts/drivers/cases/thinking-01.json
 python3 scripts/drivers/lib/validate_case.py --field wire_pattern <case>
+python3 scripts/drivers/lib/validate_case.py --field effort <case>   # empty line when null
 python3 scripts/drivers/lib/validate_case.py --turns <case>
 ```
 

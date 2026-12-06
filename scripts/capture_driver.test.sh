@@ -463,7 +463,9 @@ write_case() {
     "tools": false,
     "thinking": false,
     "cache_breakpoints": false,
-    "context_padding_bytes": 0
+    "context_padding_bytes": 0,
+    "effort": null,
+    "switch_model": false
   }
 }
 CASE

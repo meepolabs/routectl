@@ -358,6 +358,93 @@ refuses "negative padding is refused" \
 refuses "padding past the cap is refused" \
     "$(mutate 'huge-padding' 'case["knobs"]["context_padding_bytes"] = 1 << 30')" "cap"
 
+# The two knobs every case must carry even when it does not use them, so a
+# case written before they existed fails here, by name, rather than reading
+# as "no effort, no switch" by omission.
+refuses "a case missing the effort knob is refused by name" \
+    "$(mutate 'no-effort' 'del case["knobs"]["effort"]')" "missing knobs: effort"
+refuses "a case missing the switch_model knob is refused by name" \
+    "$(mutate 'no-switch-model' 'del case["knobs"]["switch_model"]')" "missing knobs: switch_model"
+accepts "an effort level from the product's vocabulary is accepted" \
+    "$(mutate 'effort-low' 'case["knobs"]["effort"] = "low"')"
+refuses "an effort level outside the vocabulary is refused" \
+    "$(mutate 'effort-turbo' 'case["knobs"]["effort"] = "turbo"')" "knobs.effort"
+refuses "a numeric effort is refused" \
+    "$(mutate 'effort-number' 'case["knobs"]["effort"] = 1')" "knobs.effort"
+refuses "a boolean effort is refused" \
+    "$(mutate 'effort-bool' 'case["knobs"]["effort"] = True')" "knobs.effort"
+refuses "a list effort is refused, not crashed on" \
+    "$(mutate 'effort-list' 'case["knobs"]["effort"] = ["low"]')" "knobs.effort"
+refuses "a non-boolean switch_model is refused" \
+    "$(mutate 'switch-yes' 'case["knobs"]["switch_model"] = "yes"')" "knobs.switch_model must be a boolean"
+
+# Drivers read knobs through --field, so a null has to print as an empty
+# line; Python's own rendering, "None", would read as a set level. The
+# byte dump makes the newline part of the assertion: $(...) strips it.
+field_bytes() {
+    python3 "$VALIDATOR" --field "$1" "$2" | od -An -c | tr -s ' ' | sed 's/^ //;s/ $//'
+}
+check "--field effort prints an empty line for a null effort" '\n' \
+    "$(field_bytes effort "$(mutate 'effort-null' 'pass')")"
+check "--field effort prints the level for a set effort" 'l o w \n' \
+    "$(field_bytes effort "$(mutate 'effort-low' 'case["knobs"]["effort"] = "low"')")"
+
+# --- The effort vocabulary is welded to the product's -------------------
+# validate_case.py keeps a local copy of VALID_EFFORT_TOKENS so a rig run
+# needs no Rust build. The weld reads the crate's declaration line as TEXT
+# and compares the parsed token list with the Python set. It fails loudly
+# on a missing or reshaped line: a parse that quietly found nothing would
+# make the comparison vacuous.
+EFFORT_RS="$ROOT/crates/routectl-providers/src/effort.rs"
+
+# Prints "match", or a reason; exits non-zero on anything but a match.
+effort_weld() {
+    python3 -B - "$1" "$DRIVERS/lib" <<'PY'
+import re, sys
+
+sys.path.insert(0, sys.argv[2])
+import validate_case
+
+DECL = re.compile(r'^pub const VALID_EFFORT_TOKENS: \[&str; (\d+)\] = \[([^\]]*)\];$')
+with open(sys.argv[1], encoding="utf-8") as handle:
+    hits = [DECL.match(line.strip()) for line in handle if "VALID_EFFORT_TOKENS:" in line]
+hits = [hit for hit in hits if hit]
+if len(hits) != 1:
+    print(f"expected one VALID_EFFORT_TOKENS declaration line, found {len(hits)}")
+    sys.exit(2)
+declared, body = int(hits[0].group(1)), hits[0].group(2)
+tokens = re.findall(r'"([^"]*)"', body)
+if len(tokens) != declared:
+    print(f"parsed {len(tokens)} tokens from an array declared with {declared}")
+    sys.exit(2)
+if set(tokens) != set(validate_case.EFFORT_TOKENS):
+    print(f"crate {sorted(tokens)} != validator {sorted(validate_case.EFFORT_TOKENS)}")
+    sys.exit(1)
+print("match")
+PY
+}
+
+check "the validator's effort tokens equal the crate's VALID_EFFORT_TOKENS" "match" \
+    "$(effort_weld "$EFFORT_RS" 2>&1)"
+
+# PAIRED CONTROLS on planted copies of the crate file: a copy with the
+# declaration line removed must refuse (never a silent empty match), and a
+# copy with one token changed must report the drift.
+weld_mut="$(mktemp -d)"
+grep -v 'pub const VALID_EFFORT_TOKENS' "$EFFORT_RS" >"$weld_mut/no-decl.rs"
+sed 's/"xhigh"/"extra"/' "$EFFORT_RS" >"$weld_mut/drifted.rs"
+check_ne "the drift copy actually changed the declaration" \
+    "$(grep 'pub const VALID_EFFORT_TOKENS' "$EFFORT_RS")" \
+    "$(grep 'pub const VALID_EFFORT_TOKENS' "$weld_mut/drifted.rs")"
+weld_rc=0
+weld_out="$(effort_weld "$weld_mut/no-decl.rs" 2>&1)" || weld_rc=$?
+check "the weld fails loudly when the declaration line is absent" \
+    "2: expected one VALID_EFFORT_TOKENS declaration line, found 0" "$weld_rc: $weld_out"
+weld_rc=0
+weld_out="$(effort_weld "$weld_mut/drifted.rs" 2>&1)" || weld_rc=$?
+check "the weld reports a drifted crate vocabulary" "1" "$weld_rc"
+rm -rf "$weld_mut"
+
 # Malformed JSON, and a non-object document.
 printf '{"schema_version": 1,\n' >"$mut/broken.json"
 refuses "a case that is not valid JSON is refused" "$mut/broken.json" "not valid JSON"

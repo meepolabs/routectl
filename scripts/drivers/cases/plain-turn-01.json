@@ -12,7 +12,9 @@
     "tools": false,
     "thinking": false,
     "cache_breakpoints": false,
-    "context_padding_bytes": 0
+    "context_padding_bytes": 0,
+    "effort": null,
+    "switch_model": false
   },
   "notes": "The baseline every other case diffs against. Without it a structural difference cannot be attributed to the knob that caused it, since the client's floor shape moves between versions too."
 }
