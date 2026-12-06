@@ -20,7 +20,7 @@ What it does:
   to another account in the pool when that one is unavailable.
 - **Fallback between models.** A model name can map to a chain of models. When the first one fails, the
   request goes to the next.
-- **Any supported API format in, any provider out.** A harness that speaks the Anthropic Messages format
+- **Any accepted API format in, any provider out.** A harness that speaks the Anthropic Messages format
   can use an OpenAI-compatible provider, and the other way round. routectl translates the request and the
   answer.
 - **Local by default.** It listens on loopback only unless you say otherwise, so other machines cannot reach
@@ -67,11 +67,11 @@ Other ways to get it:
   the release binary through cargo. This path checks neither a checksum nor a signature.
 - **Windows (x86_64).** Download `routectl-<version>-windows-x86_64.exe` from the
   [releases page](https://github.com/meepolabs/routectl/releases/latest). There is no installer for
-  Windows, and Windows is not part of the release run.
+  Windows, and Windows is not part of the release run (see the [support policy](docs/SUPPORT.md#platforms)).
 - **From source.** With Rust 1.95: `git clone https://github.com/meepolabs/routectl`, then
   `cargo build --release` inside it. The binary is `target/release/routectl`.
 
-The Linux binaries need glibc 2.35 or later. Systems built on musl, such as Alpine, are not supported.
+The Linux binaries need glibc 2.35 or later. There is no binary for systems built on musl, such as Alpine.
 
 Check the install:
 
@@ -105,6 +105,7 @@ routectl serve
 TESTED means the harness runs in routectl's release run at a named version; the versions are in
 [Tested models](docs/TESTED_MODELS.md). SHOULD WORK means the client speaks the Anthropic Messages, OpenAI
 Chat Completions or OpenAI Responses API, so it is expected to work, but it is not part of the release run.
+The [support policy](docs/SUPPORT.md) says what each label covers and what routectl promises.
 
 ## Set up providers
 
@@ -148,11 +149,13 @@ The pages above cover first use. The reference pages:
 | [Provider notes](docs/PROVIDER-QUIRKS.md) | Settings that a specific provider or model needs |
 | [Logging](docs/LOGGING.md) | Log levels, how to follow one request, and what is never logged |
 | [Tested models](docs/TESTED_MODELS.md) | The models and harnesses the release run covered |
+| [Support policy](docs/SUPPORT.md) | What is tested, what can change between releases, and where to report a problem |
 | [ROADMAP.md](ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md) | Where the project is going, and what changed |
 
 [docs/README.md](docs/README.md) lists every page, including the ones for contributors.
 
-Gemini subscription accounts and Remote Control for Claude Code are under development, not ready to use.
+Gemini subscription accounts and Remote Control for Claude Code are under development, not ready to use
+(see the [support policy](docs/SUPPORT.md#under-development)).
 
 ## Responsible use
 

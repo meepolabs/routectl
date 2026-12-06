@@ -1,6 +1,6 @@
 # Claude Code Remote Control (RC) via the MITM front-proxy
 
-**Under development, not ready to use.**
+**Under development, not ready to use.** See the [support policy](SUPPORT.md#under-development).
 
 Claude Code's Remote Control feature only works when Claude Code talks
 directly to `api.anthropic.com`. Pointing Claude Code at routectl as an
@@ -124,7 +124,7 @@ blast radius than intended.
 
 ## Limitation: Remote Control requires listener auth OFF
 
-This feature is unsupported when routectl's own listener auth is
+This feature does not work when routectl's own listener auth is
 enabled (`[server.auth].tokens` set). The proxy re-injects the
 Anthropic inference request into routectl's own listener carrying the
 claude.ai session token, verbatim, as the `Authorization` header --

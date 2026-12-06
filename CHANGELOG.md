@@ -1435,6 +1435,8 @@ list with more narrative.
 
 ### Documentation
 
+- **A support policy page.** `docs/SUPPORT.md` says what TESTED and SHOULD WORK mean, which platforms get a binary and which one the release run covers, the one thing promised before 1.0 (a config key that stops working is named in the error and in the release notes), what is not promised (the command line and its exit codes, `--json` output, the `/status` JSON, log lines, a release schedule), what a stale client version looks like for Claude and ChatGPT accounts, and where to report a problem. The README and the user pages link to it.
+
 - **The reference pages match the code.** `docs/CONFIGURATION.md`, `docs/LOGGING.md`, `docs/PROVIDER-QUIRKS.md` and `docs/REMOTE-CONTROL.md` were checked claim by claim against the code and corrected: among others the Claude Code setup now uses the default address `127.0.0.1:8787` with `ANTHROPIC_API_KEY`, the WARN and ERROR catalog lists the warnings it was missing and moves lines the binary no longer prints into a historical lookup, and Gemini and Remote Control are labelled as under development, not ready to use. The heading "OpenAI chat-lane rule" is now "Which OpenAI-format models drop sampling settings", and every link to it follows. Four config blocks that sat under list items are now checked by the config-block test.
 
 - **The vendored dashboard morph library names its source.** A new `NOTICE` file records that `crates/routectl-cli/src/handlers/status/dash_05_idiomorph.js` is idiomorph 0.8.0, copied unchanged, with its 0BSD licence text.

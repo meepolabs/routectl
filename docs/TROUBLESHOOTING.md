@@ -197,8 +197,8 @@ A model that an alias routes to cannot get its key. Set the variable in the term
 error: `log` is retired: set ROUTECTL_TRACE_HEADERS / ROUTECTL_TRACE_BODY_BYTES / ROUTECTL_LOG_REDACT_PROMPTS in the environment; delete it
 ```
 
-The message names the key and what replaced it. Every retired key has a message like this. Edit the config
-as it says. The full list is under "Retired config keys" in the
+The message names the key and what replaced it. Every key in the retired-key list has a message like this.
+Edit the config as it says. The full list is under "Retired config keys" in the
 [configuration reference](CONFIGURATION.md).
 
 **The config has no version.**
@@ -232,3 +232,5 @@ account id. Do not paste your config file or unreviewed logs.
 
 A security problem does not go in a public issue. Report it by email as described in
 [SECURITY.md](../SECURITY.md).
+
+The [support policy](SUPPORT.md) says what routectl promises, and what it does not.

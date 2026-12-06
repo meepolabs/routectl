@@ -11,6 +11,8 @@ Each section below says how well that harness is covered:
 - **SHOULD WORK** means the client speaks one of the three API formats routectl accepts, so it is expected to
   work, but it is not part of the release run.
 
+The [support policy](SUPPORT.md) says what each label covers.
+
 ## What every harness needs
 
 A harness needs three things: an address, a key and a model name.

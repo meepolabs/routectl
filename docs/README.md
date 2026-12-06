@@ -15,6 +15,7 @@ and how to install it. The pages here are listed by what you want to do.
 | [SETUP-BEDROCK.md](SETUP-BEDROCK.md) | Add models on AWS Bedrock. |
 | [RUN-IN-BACKGROUND.md](RUN-IN-BACKGROUND.md) | Run routectl as a service that starts at login. |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Find out why a request failed, or report a problem. |
+| [SUPPORT.md](SUPPORT.md) | See what is tested, what can change between releases, and what is under development. |
 | [CONFIGURATION.md](CONFIGURATION.md) | Configure anything: providers, models, aliases, retry policy, prompt-cache knobs, managed OAuth login, CLI config commands. The authoritative TOML reference. |
 | [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md) | Tune a specific upstream (Anthropic, DeepSeek, Bedrock, vLLM, ...) or debug a 4xx with the troubleshooting matrix. |
 | [LOGGING.md](LOGGING.md) | Triage a failing request: log levels, body tracing, redaction guarantees, the event catalog. |
