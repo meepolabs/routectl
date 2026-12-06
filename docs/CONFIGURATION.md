@@ -5828,7 +5828,10 @@ does not send it upstream: the request goes out with the credential of the
 provider entry from step 2. Any value works unless the config sets
 `[server.auth] tokens`
 (see [Listener auth + routing](#listener-auth--routing)); then use one of
-those tokens.
+those tokens, and set it for claude-code only (in front of the `claude`
+command, or in the `env` block of a Claude Code settings file that only you
+can read) rather than in your shell profile, so other programs started from
+that shell do not send it to Anthropic.
 
 Check that `~/.claude/settings.json` does not set the same variables to
 something else. Claude Code's documentation says: "When the same variable

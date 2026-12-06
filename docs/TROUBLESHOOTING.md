@@ -207,6 +207,8 @@ as it says. The full list is under "Retired config keys" in the
 error: config version missing; v5 required. Move the old file aside, run `routectl init` to write a new one, and see https://github.com/meepolabs/routectl/blob/v<version>/docs/CONFIGURATION.md#config-schema-version-version for the current schema. Nothing was written.
 ```
 
+`<version>` is your routectl version, so the link opens the page for the release you run.
+
 The file was written for an older routectl. Do what the message says: move it aside and run `routectl init`.
 
 **There is no config.**
