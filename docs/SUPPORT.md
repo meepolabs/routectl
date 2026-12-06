@@ -45,14 +45,13 @@ One thing.
 
 **A config key that stops working is named.** When a release removes or renames a config key, routectl
 refuses a config that still uses it, and the error names the key. The release notes name the same key.
-
-This starts with configs written for 0.10. A config written for 0.9 or earlier has no `version` line.
-routectl refuses that file as a whole, names no key, and tells you to write a new config with
-`routectl init`.
-
-There is no command that converts an old config. You edit the file as the message says.
+You change the config by hand, as the message says; there is no command that converts a config.
 "Retired config keys" in the [configuration reference](CONFIGURATION.md#retired-config-keys) lists the
 retired keys and the message for each.
+
+This starts with configs written for 0.10. A config written for 0.9 or earlier has no `version` line.
+routectl refuses that file as a whole and names no key. Move it aside, run `routectl init` to write a new
+one, and carry your settings over by hand.
 
 ## What is not promised before 1.0
 
