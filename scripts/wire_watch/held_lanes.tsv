@@ -1,0 +1,15 @@
+# Held lanes: lanes the run plans but does not launch. scripts/wire_watch/
+# matrix.py reads this table; every cell of a held lane is NOT_RUN(held)
+# with the row's detail, before the driver, key file and token budget are
+# looked at. Held cells stay in run.json, so a run with a held lane is not
+# partial, and the lane reads not tested in the report.
+#
+# Columns (tab-separated, header row below this comment block):
+#   lane    a lane cells.tsv names; at most one row per lane
+#   detail  the NOT_RUN(held) detail: lowercase letters and digits in
+#           `-`-separated words, at most 64 characters (e.g. account-on-hold)
+#   note    why the lane is held, one line
+#
+# run.py --hold LANE=TOKEN holds a lane for one run without editing this
+# file; it cannot change or lift a hold written here.
+lane	detail	note

@@ -10,7 +10,8 @@ Vocabulary
   Outcome      what a cell ended as in the report: PASS, FINDING,
                NOT_RUN(reason), FAILED, TIMEOUT, CAP_REACHED, INTERRUPTED,
                INCOMPLETE. NOT_RUN is never PASS.
-  NotRunReason driver | credential | ingress | model-access | token-budget.
+  NotRunReason driver | credential | ingress | model-access | token-budget |
+               held.
   CapReason    deadline | size | run-size.
 
 State machine (anything else raises LedgerError):
@@ -47,7 +48,9 @@ Schema
   cannot be written back. Schema 1 also spelled the `extra` cell tier
   `sweep` and had a `lane-default` tier (a lane's `[aliases] default` run
   on every case, which is the lane's primary): they load as EXTRA and
-  PRIMARY there, and schema 2 refuses both.
+  PRIMARY there, and schema 2 refuses both. The NOT_RUN reasons
+  token-budget and held are schema 2 only: a schema 1
+  cell carrying one is refused.
 
 run.json is written by `write_atomic` (a fresh mkstemp temp file in the
 same directory, fsync, rename, directory fsync; the temp is removed on any
@@ -188,6 +191,11 @@ class NotRunReason(str, enum.Enum):
     INGRESS = "ingress"
     MODEL_ACCESS = "model-access"
     TOKEN_BUDGET = "token-budget"
+    HELD = "held"
+
+
+# The NOT_RUN reasons schema 2 added; a schema 1 run.json never carries them.
+_SCHEMA_2_REASONS = frozenset({NotRunReason.TOKEN_BUDGET.value, NotRunReason.HELD.value})
 
 
 class CapReason(str, enum.Enum):
@@ -914,7 +922,7 @@ def _entry_from_dict(raw: object, where: str, version: int) -> Entry:
             _check_payload(state, rc, reason, detail)
         elif (rc, reason, detail) != (None, None, None):
             raise LedgerError("PENDING carries rc/reason/detail")
-        if version == 1 and reason == NotRunReason.TOKEN_BUDGET.value:
+        if version == 1 and reason in _SCHEMA_2_REASONS:
             raise LedgerError(f"reason {reason!r} is not in {SCHEMA_V1}")
     except LedgerError as exc:
         raise LedgerError(f"{where} ({cell_id}): {exc}") from None

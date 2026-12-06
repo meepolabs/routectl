@@ -753,6 +753,15 @@ class Schema2Tests(unittest.TestCase):
 
         self.assertEqual(ledger.terminal_outcome(led.entry(CELL)), Outcome.NOT_RUN)
 
+    def test_held_is_a_not_run_reason_that_round_trips_with_its_detail(self) -> None:
+        led = one_cell().transition(CELL, CellState.NOT_RUN, reason="held", detail="account-on-hold")
+
+        loaded = RunLedger.from_json(led.to_json())
+
+        self.assertEqual(loaded, led)
+        self.assertEqual((loaded.entry(CELL).reason, loaded.entry(CELL).detail), ("held", "account-on-hold"))
+        self.assertEqual(ledger.terminal_outcome(loaded.entry(CELL)), Outcome.NOT_RUN)
+
 
 class InputsTests(unittest.TestCase):
     """What schema 2 `inputs` records beside the digests."""
@@ -860,6 +869,7 @@ class Schema1Tests(unittest.TestCase):
             ("inputs.harness present", "inputs", lambda doc: doc["inputs"].update(harness={})),
             ("inputs.image present", "inputs", lambda doc: doc["inputs"].update(image=None)),
             ("token-budget reason", "cells[2]", lambda doc: doc["cells"][2].update(reason="token-budget")),
+            ("held reason", "cells[2]", lambda doc: doc["cells"][2].update(reason="held")),
         ]
         for name, field, plant in rows:
             with self.subTest(name):

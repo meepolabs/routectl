@@ -450,6 +450,103 @@ class WeldRefusalTests(PlanCase):
         self.assert_refused("lane bedrock-converse: family claude holds 2 extras while")
 
 
+class HoldPlanTests(PlanCase):
+    """Holds in the plan: in-process over a copy of the inputs, so a
+    committed hold can be planted in held_lanes.tsv."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = os.path.join(self.rig.root, "repo")
+        self.paths = copy_inputs(self.repo)
+
+    def commit_hold(self, lane: str, detail: str) -> None:
+        with open(self.paths.held_lanes_tsv, "a", encoding="utf-8") as handle:
+            handle.write(f"{lane}\t{detail}\tplanted for the test\n")
+
+    def planned(self, only: List[str], *flags: str) -> Tuple[int, Optional[RunLedger], str, str]:
+        """(exit code, the plan's ledger or None, printed plan, log) for a
+        --plan built from the copy, as print_plan builds it."""
+        opts = run.parse_args(self.plan_argv(only, *flags)[2:], {})
+        out = io.StringIO()
+        built: List[RunLedger] = []
+        real_plan = run.plan
+
+        def keep(o: run.Options) -> RunLedger:
+            built.append(real_plan(o))
+            return built[-1]
+
+        with mock.patch.object(run, "REPO", self.repo), mock.patch.object(run, "plan", keep), \
+                contextlib.redirect_stdout(out), self.assertLogs(run.LOG, "INFO") as logs:
+            run.LOG.info("event=plan-test")
+            code = run.refusal_code(lambda: run.print_plan(opts, self.rig.env()))
+        return code, (built[0] if built else None), out.getvalue(), "\n".join(logs.output)
+
+    def test_a_committed_hold_marks_the_lane_held_in_the_plan_with_no_key(self) -> None:
+        os.remove(os.path.join(self.rig.keys, "ollama-api-key"))
+        self.commit_hold(PAID_LANE, "account-on-hold")
+        only = [SEAT_PAIRING, KEYED_PAIRING]
+
+        code, led, out, logged = self.planned(only)
+
+        self.assertEqual(code, run.EXIT_OK, logged)
+        assert led is not None
+        held = {(e.state, e.reason, e.detail) for e in led.entries if e.spec.lane == PAID_LANE}
+        self.assertEqual(held, {(CellState.NOT_RUN, "held", "account-on-hold")})
+        lanes = parse_plan(out)
+        self.assertEqual((lanes[PAID_LANE]["planned"], lanes[PAID_LANE]["to_launch"]), (8, 0))
+        self.assertEqual((lanes[SEAT_LANE]["planned"], lanes[SEAT_LANE]["to_launch"]), (8, 8))
+
+    def test_a_flag_cannot_change_or_lift_a_committed_hold(self) -> None:
+        self.commit_hold(PAID_LANE, "account-on-hold")
+
+        code, led, _, logged = self.planned([KEYED_PAIRING], "--hold", f"{PAID_LANE}=smoke-failed")
+
+        self.assertEqual(code, run.EXIT_OK, logged)
+        assert led is not None
+        self.assertEqual({(e.reason, e.detail) for e in led.entries}, {("held", "account-on-hold")})
+
+    def test_a_held_paid_lane_needs_no_budget_and_an_unheld_one_still_does(self) -> None:
+        paid = self.paid_table()
+        rows = [
+            ("held by flag", ["--hold", f"{PAID_LANE}=smoke-failed"], run.EXIT_OK),
+            ("unheld", [], run.EXIT_USAGE),
+        ]
+        for name, flags, want in rows:
+            with self.subTest(name):
+                code, _, out, logged = self.planned([SEAT_PAIRING, KEYED_PAIRING], "--paid-lanes", paid, *flags)
+
+                self.assertEqual(code, want, logged)
+                if want == run.EXIT_USAGE:
+                    self.assertIn("without a --token-budget", logged)
+                    self.assertEqual(out, "")
+                else:
+                    self.assertEqual(parse_plan(out)[PAID_LANE]["to_launch"], 0)
+
+    def test_a_budget_for_a_held_paid_lane_is_still_accepted(self) -> None:
+        code, _, _, logged = self.planned(
+            [KEYED_PAIRING], "--paid-lanes", self.paid_table(), "--hold", f"{PAID_LANE}=smoke-failed",
+            "--token-budget", f"{PAID_LANE}=1000",
+        )
+
+        self.assertEqual(code, run.EXIT_OK, logged)
+
+    def test_a_hold_on_a_lane_cells_tsv_does_not_name_is_refused(self) -> None:
+        code, _, out, logged = self.planned([SEAT_PAIRING], "--hold", "no-such-lane=smoke-failed")
+
+        self.assertEqual(code, run.EXIT_USAGE, logged)
+        self.assertEqual(out, "")
+        self.assertIn("no-such-lane", logged)
+
+    def test_a_refused_committed_row_refuses_the_plan_naming_its_line(self) -> None:
+        self.commit_hold(PAID_LANE, "Not_A_Token")
+
+        code, _, out, logged = self.planned([SEAT_PAIRING])
+
+        self.assertEqual(code, run.EXIT_USAGE, logged)
+        self.assertEqual(out, "")
+        self.assertIn(f"{self.paths.held_lanes_tsv}:", logged)
+
+
 @dataclass(frozen=True)
 class FlaggedLane(sources_summary.LaneSources):
     """A lane whose refreshed flag is set apart from its state string, so a

@@ -31,6 +31,7 @@ sys.path.insert(0, WIRE_WATCH)
 import inputs_fixture  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
+import report  # noqa: E402
 import run  # noqa: E402
 from ledger import CellState  # noqa: E402
 
@@ -1567,6 +1568,80 @@ class RecordedInputsTests(RunTestCase):
         self.assertEqual(done.returncode, run.EXIT_USAGE)
         self.assertIn("--image", done.stderr)
         self.assertFalse(os.path.lexists(os.path.join(self.rig.report, "run.json")))
+
+
+HELD_PAIRING_LANE = "openai-compat.ollama"
+
+
+class HoldTests(RunTestCase):
+    def test_held_cells_are_never_launched_and_stay_in_run_json(self) -> None:
+        keyed = ids_matching(KEYED_PAIRING)[:3]
+        seat = ids_matching(SEAT_PAIRING)[:1]
+        self.rig.key("ollama-api-key", PLANTED_KEY)
+
+        done = self.rig.run(keyed + seat, "--hold", f"{HELD_PAIRING_LANE}=smoke-failed")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(set(self.rig.records("start")), set(seat), "the unheld cell must launch, the held ones never")
+        states = self.states()
+        self.assertEqual(set(states), set(keyed + seat))
+        for cell in keyed:
+            self.assertEqual((states[cell].state, states[cell].reason, states[cell].detail),
+                             (CellState.NOT_RUN, "held", "smoke-failed"))
+
+    def test_a_held_lane_with_no_key_reads_held(self) -> None:
+        keyed = ids_matching(KEYED_PAIRING)[:2]
+
+        done = self.rig.run(keyed, "--hold", f"{HELD_PAIRING_LANE}=smoke-failed")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual({(e.reason, e.detail) for e in self.rig.ledger().entries}, {("held", "smoke-failed")})
+
+    def test_a_run_holding_every_lane_records_the_whole_expansion_and_is_not_partial(self) -> None:
+        paths = matrix.Paths.from_root(REPO)
+        rows = matrix.load_rows(paths)
+        lanes = sorted({r.lane for r in rows})
+        holds = [arg for lane in lanes for arg in ("--hold", f"{lane}=smoke-failed")]
+
+        done = self.rig.run([], *holds)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.rig.records("start"), {})
+        led = self.rig.ledger()
+        self.assertEqual([e.spec for e in led.entries], list(matrix.expand(paths, rows)))
+        self.assertEqual({(e.state, e.reason) for e in led.entries}, {(CellState.NOT_RUN, "held")})
+        self.assertFalse(report.is_partial(report.load_run(self.rig.report, paths)))
+
+    def test_a_hold_on_a_lane_cells_tsv_does_not_name_exits_2_before_run_json(self) -> None:
+        done = self.rig.run(ids_matching(SEAT_PAIRING)[:1], "--hold", "no-such-lane=smoke-failed")
+
+        self.assertEqual(done.returncode, run.EXIT_USAGE)
+        self.assertIn("no-such-lane", done.stderr)
+        self.assertFalse(os.path.lexists(os.path.join(self.rig.report, "run.json")))
+        self.assertEqual(self.rig.records("start"), {})
+
+    def test_a_malformed_or_repeated_hold_flag_is_a_usage_error(self) -> None:
+        rows = [
+            ("no token", ["--hold", "anthropic-api"]),
+            ("empty token", ["--hold", "anthropic-api="]),
+            ("uppercase token", ["--hold", "anthropic-api=Smoke"]),
+            ("token over the cap", ["--hold", "anthropic-api=" + "a" * (ledger.DETAIL_MAX + 1)]),
+            ("bad lane", ["--hold", "Anthropic API=smoke-failed"]),
+            ("lane twice", ["--hold", "anthropic-api=smoke-failed", "--hold", "anthropic-api=other"]),
+        ]
+        for name, flags in rows:
+            with self.subTest(name):
+                with self.assertRaises(SystemExit) as caught:
+                    run.parse_args(["--report-dir", "x", *IDENTITY_ARGS, *flags], {})
+                self.assertEqual(caught.exception.code, run.EXIT_USAGE)
+
+    def test_hold_flags_parse_into_a_lane_to_detail_map(self) -> None:
+        opts = run.parse_args(
+            ["--report-dir", "x", *IDENTITY_ARGS, "--hold", "anthropic-api=smoke-failed",
+             "--hold", f"{HELD_PAIRING_LANE}=account-on-hold"], {},
+        )
+
+        self.assertEqual(dict(opts.holds), {"anthropic-api": "smoke-failed", HELD_PAIRING_LANE: "account-on-hold"})
 
 
 class OptionTests(unittest.TestCase):

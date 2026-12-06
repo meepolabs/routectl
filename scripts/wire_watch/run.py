@@ -15,6 +15,7 @@ Usage
          [--run-capture PATH] [--kill-grace S] [--poll-seconds S]
          [--size-poll-seconds S]
          [--paid-lanes FILE] [--token-budget LANE=TOKENS]...
+         [--hold LANE=TOKEN]...
          [--aws-profile NAME --aws-config FILE --aws-credential-file FILE]
   run.py --plan [--estimate-from RUN_JSON] [--report-dir D] --commit SHA
          --binary-sha256 HEX [the run flags above]
@@ -60,8 +61,17 @@ Usage
   --token-budget billed tokens (input + output + cache read) after which a
                  paid lane launches no further cell; LANE=TOKENS, TOKENS a
                  positive integer, repeatable, one per lane. Every paid
-                 lane the run plans needs one, and each must name a paid
+                 lane with a cell left to launch after holds needs one (a
+                 held paid lane needs none), and each must name a paid
                  lane; otherwise the run exits 2 before run.json
+  --hold         hold a lane for this run: LANE=TOKEN, LANE a cells.tsv
+                 lane, TOKEN a NOT_RUN detail token (lowercase letters
+                 and digits in `-`-separated words, at most 64 chars),
+                 repeatable, one per lane. Every cell of the lane is
+                 NOT_RUN(held) with detail TOKEN. A lane held in the
+                 committed held_lanes.tsv keeps its committed detail
+                 whatever the flag says. A malformed flag, a lane given
+                 twice or a lane cells.tsv does not name exits 2
   --run-capture  the runner to launch per cell (self-test seam)
   --kill-grace, --poll-seconds, --size-poll-seconds
                  tuning: the SIGTERM -> SIGKILL grace, and how often the
@@ -79,6 +89,17 @@ a rebuild during the run cannot reach a cell; with --seat-label it also
 gets ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL=<label>. run.json's identity
 records the commit, the hash and the label.
 
+Before launch. After --only, the cells that will not launch are marked in
+this order, each step over the cells the earlier ones left PENDING:
+  1. holds: every cell of a lane held in held_lanes.tsv or by --hold is
+     NOT_RUN(held) with the hold's detail (matrix.apply_holds)
+  2. the token-budget refusal, over the lanes with a cell still PENDING:
+     a held paid lane needs no --token-budget (budget.check)
+  3. the driver and key file checks (matrix.preflight)
+  4. the AWS profile check for Bedrock cells
+A held cell is never launched and its driver, key file and AWS inputs are
+never looked at. Held cells stay in run.json, so the run is not partial.
+
 Paid lanes. run.json records token_budgets with identity before the first
 cell. A paid lane runs one cell at a time (its next cell waits while one
 is in flight; free lanes keep --concurrency). Right before a paid cell
@@ -90,8 +111,8 @@ its size cap or was interrupted) they are stopped with detail
 lane-use-unknown. The budget stops launches, it is not a ceiling: a lane
 overshoots it by at most the one cell that crossed it (budget.py).
 
-Plan. --plan builds the run exactly as a run would (--only, preflight, the
-AWS and budget refusals, the same exit 2 for each), hashes the binary
+Plan. --plan builds the run exactly as a run would (--only, the steps in
+Before launch, the same exit 2 for each refusal), hashes the binary
 without copying it (a hash other than --binary-sha256 exits 5 and prints
 no plan), prints on stdout the image, the harness pins with their as_of,
 the compiled-vs-harness line per client, "models refreshed: N of M lanes"
@@ -308,6 +329,7 @@ class Options:
     aws: Optional[AwsProfile] = None
     paid_lanes: str = paid_lanes.DEFAULT_PATH
     token_budgets: Mapping[str, int] = MappingProxyType({})
+    holds: Mapping[str, str] = MappingProxyType({})
     plan_only: bool = False
     estimate_from: Optional[str] = None
 
@@ -854,8 +876,9 @@ def plan(opts: Options) -> RunLedger:
         specs = tuple(s for s in specs if any(fnmatch.fnmatchcase(s.id, g) for g in opts.only))
         if not specs:
             raise Refused(EXIT_USAGE, "--only matches no cell")
-    led = RunLedger.new(matrix.run_inputs(paths), specs).with_image(opts.image)
-    check_budgets(opts, paths, specs)
+    holds = matrix.add_flag_holds(paths, matrix.read_holds(paths), opts.holds)
+    led = matrix.apply_holds(RunLedger.new(matrix.run_inputs(paths), specs).with_image(opts.image), holds)
+    check_budgets(opts, paths, [e.spec for e in led.entries if e.state is CellState.PENDING])
     led = led.with_token_budgets(opts.token_budgets)
     return refuse_without_aws_profile(matrix.preflight(led, paths, opts.key_dir), opts.aws)
 
@@ -947,6 +970,22 @@ def _positive(kind: type):
     return parse
 
 
+def parse_holds(values: Sequence[str]) -> Dict[str, str]:
+    """{lane: detail} from --hold LANE=TOKEN strings; ValueError on a
+    malformed one or a lane given twice. Whether the lane is a cells.tsv
+    lane is matrix.add_flag_holds' check."""
+    holds: Dict[str, str] = {}
+    for value in values:
+        lane, sep, token = value.partition("=")
+        if (not sep or not ledger.LANE_RE.fullmatch(lane) or len(token) > ledger.DETAIL_MAX
+                or not ledger.DETAIL_RE.fullmatch(token)):
+            raise ValueError(f"--hold {value!r} is not LANE=TOKEN (TOKEN matching {ledger.DETAIL_RE.pattern})")
+        if lane in holds:
+            raise ValueError(f"--hold names lane {lane!r} twice")
+        holds[lane] = token
+    return holds
+
+
 def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
     p = argparse.ArgumentParser(prog="run.py", description="Run the wire-watch matrix under bounds.")
     p.add_argument("--report-dir", default=None)
@@ -973,6 +1012,7 @@ def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
     p.add_argument("--aws-credential-file", default=None)
     p.add_argument("--paid-lanes", default=paid_lanes.DEFAULT_PATH)
     p.add_argument("--token-budget", action="append", default=[])
+    p.add_argument("--hold", action="append", default=[])
     ns = p.parse_args(list(argv))
     if ns.report_dir is None and not ns.plan:
         p.error("--report-dir is required unless --plan is given")
@@ -981,6 +1021,10 @@ def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
     try:
         token_budgets = budget.parse_flags(ns.token_budget)
     except budget.BudgetError as exc:
+        p.error(str(exc))
+    try:
+        holds = parse_holds(ns.hold)
+    except ValueError as exc:
         p.error(str(exc))
     if not ledger.COMMIT_RE.fullmatch(ns.commit):
         p.error("--commit must be 40 lowercase hex digits")
@@ -1020,6 +1064,7 @@ def parse_args(argv: Sequence[str], environ: Dict[str, str]) -> Options:
         aws=aws,
         paid_lanes=os.path.abspath(ns.paid_lanes),
         token_budgets=MappingProxyType(token_budgets),
+        holds=MappingProxyType(holds),
         plan_only=ns.plan,
         estimate_from=ns.estimate_from,
     )

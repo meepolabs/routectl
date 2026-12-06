@@ -236,17 +236,20 @@ class UseTableTests(RunCase):
 
 
 class TokenBudgetCellTests(RunCase):
-    def test_a_token_budget_cell_shows_its_reason_and_keeps_the_run_complete(self) -> None:
-        stopped = plant("clean-control", model="z", state=CellState.NOT_RUN, reason="token-budget",
-                        detail="budget-reached", rc=None)
+    def test_a_not_run_cell_shows_its_reason_and_detail_and_keeps_the_run_complete(self) -> None:
+        for reason, detail in (("token-budget", "budget-reached"), ("held", "account-on-hold")):
+            with self.subTest(reason):
+                self.fresh()
+                stopped = plant("clean-control", model="z", state=CellState.NOT_RUN, reason=reason,
+                                detail=detail, rc=None)
 
-        built = self.build([plant("clean-control"), stopped])
+                built = self.build([plant("clean-control"), stopped])
 
-        rows = table_rows(built.files[report.REPORT_MD], "Cells")
-        self.assertTrue(built.complete, built.files[report.REPORT_MD])
-        row = rows[mdtext.esc(stopped.cell_id)]
-        self.assertEqual(row[0], "NOT_RUN(token-budget)")
-        self.assertEqual(row[3], "budget-reached")
+                rows = table_rows(built.files[report.REPORT_MD], "Cells")
+                self.assertTrue(built.complete, built.files[report.REPORT_MD])
+                row = rows[mdtext.esc(stopped.cell_id)]
+                self.assertEqual(row[0], f"NOT_RUN({reason})")
+                self.assertEqual(row[3], detail)
 
 
 if __name__ == "__main__":

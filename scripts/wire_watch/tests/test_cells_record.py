@@ -211,6 +211,7 @@ ACCEPTED_REASONS = (
     ("failed-driver", "FAILED", "driver"),
     ("failed-permission-rule", "FAILED", "permission"),
     ("not-run-token-budget", "NOT_RUN", "token-budget"),
+    ("not-run-held", "NOT_RUN", "held"),
     ("not-run-model-access-rule", "NOT_RUN", "model-access"),
     ("cap-run-size", "CAP_REACHED", "run-size"),
     ("cap-deadline", "CAP_REACHED", "deadline"),

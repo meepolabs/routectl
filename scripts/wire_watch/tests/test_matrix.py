@@ -41,6 +41,7 @@ def copy_inputs(root: str) -> matrix.Paths:
     shutil.copy(real.cells_tsv, paths.cells_tsv)
     shutil.copy(real.models_tsv, paths.models_tsv)
     shutil.copy(real.model_sources_tsv, paths.model_sources_tsv)
+    shutil.copy(real.held_lanes_tsv, paths.held_lanes_tsv)
     shutil.copytree(real.config_dir, paths.config_dir, ignore=shutil.ignore_patterns("*.sh", "*.py"))
     shutil.copytree(real.cases_dir, paths.cases_dir)
     os.makedirs(os.path.dirname(paths.ingress_kinds_sh))
@@ -627,6 +628,130 @@ class PreflightTests(MatrixTestCase):
             states = self.states_for(lambda s: s.key_file is not None)
         self.assertEqual(states, {(CellState.PENDING, None, None)})
         self.assertEqual(by_path, [], "key file judged by path, not by its open descriptor")
+
+
+HELD_HEADER = "lane\tdetail\tnote\n"
+HELD_LANE = "openai-compat.ollama"
+
+
+class HoldTests(MatrixTestCase):
+    def write_holds(self, *rows: str) -> None:
+        """Replace held_lanes.tsv with one comment line, the header and
+        `rows`; data row n is on line n + 2."""
+        with open(self.paths.held_lanes_tsv, "w", encoding="utf-8") as handle:
+            handle.write("# planted\n" + HELD_HEADER + "".join(row + "\n" for row in rows))
+
+    def states_by_lane(self, led: ledger.RunLedger) -> dict:
+        out: dict = {}
+        for e in led.entries:
+            out.setdefault(e.spec.lane, set()).add((e.state, e.reason, e.detail))
+        return out
+
+    def test_the_committed_table_loads(self) -> None:
+        real = matrix.Paths.from_root(REPO)
+
+        holds = matrix.read_holds(real)
+
+        self.assertTrue(set(holds) <= matrix.cell_lanes(real.cells_tsv))
+
+    def test_a_held_lane_is_not_run_held_with_its_detail_and_no_other_lane_moves(self) -> None:
+        self.write_holds(f"{HELD_LANE}\taccount-on-hold\tplanted for the test")
+        expected = matrix.expand(self.paths, matrix.load_rows(self.paths))
+
+        led = matrix.build_ledger(self.paths, self.key_dir)
+
+        self.assertEqual([e.spec for e in led.entries], list(expected))
+        lanes = self.states_by_lane(led)
+        self.assertEqual(lanes.pop(HELD_LANE), {(CellState.NOT_RUN, "held", "account-on-hold")})
+        self.assertEqual(set().union(*lanes.values()), {(CellState.PENDING, None, None)})
+
+    def test_a_held_lane_reads_held_whatever_its_key_or_driver(self) -> None:
+        key = os.path.join(self.key_dir, "ollama-api-key")
+        driver = os.path.join(self.paths.drivers_dir, "hermes-chat.sh")
+        driver_mode = stat.S_IMODE(os.stat(driver).st_mode)
+        rows = [
+            ("missing key", lambda: os.remove(key), lambda: write_keys(self.key_dir, {"ollama-api-key"}),
+             (CellState.NOT_RUN, "credential", "missing")),
+            ("missing driver", lambda: os.chmod(driver, 0o644), lambda: os.chmod(driver, driver_mode),
+             (CellState.NOT_RUN, "driver", "missing")),
+        ]
+        for name, plant, restore, unheld_state in rows:
+            with self.subTest(name):
+                plant()
+                try:
+                    self.write_holds()
+                    unheld = self.states_by_lane(matrix.build_ledger(self.paths, self.key_dir))[HELD_LANE]
+                    self.write_holds(f"{HELD_LANE}\tsmoke-failed\tplanted for the test")
+
+                    held = self.states_by_lane(matrix.build_ledger(self.paths, self.key_dir))[HELD_LANE]
+                finally:
+                    restore()
+
+                self.assertIn(unheld_state, unheld)
+                self.assertEqual(held, {(CellState.NOT_RUN, "held", "smoke-failed")})
+
+    def test_a_bad_row_is_refused_naming_its_line(self) -> None:
+        rows = [
+            ("lane not in cells.tsv", "no-such-lane\tsmoke-failed\tx", "is not a cells.tsv lane"),
+            ("uppercase detail", f"{HELD_LANE}\tOn-Hold\tx", "is not a token"),
+            ("detail with a space", f"{HELD_LANE}\ton hold\tx", "is not a token"),
+            ("detail with a trailing dash", f"{HELD_LANE}\ton-hold-\tx", "is not a token"),
+            ("detail over the cap", f"{HELD_LANE}\t{'a' * (ledger.DETAIL_MAX + 1)}\tx", "is not a token"),
+            ("empty detail", f"{HELD_LANE}\t\tx", "is not a token"),
+            ("empty note", f"{HELD_LANE}\tsmoke-failed\t ", "note is empty"),
+        ]
+        for name, row, needle in rows:
+            with self.subTest(name):
+                self.write_holds("anthropic-api\tsmoke-failed\ta good row first", row)
+
+                with self.assertRaises(matrix.MatrixError) as caught:
+                    matrix.read_holds(self.paths)
+
+                self.assertEqual(len(caught.exception.failures), 1, caught.exception.failures)
+                failure = caught.exception.failures[0]
+                self.assertTrue(failure.startswith(f"{self.paths.held_lanes_tsv}:4: "), failure)
+                self.assertIn(needle, failure)
+
+    def test_a_lane_held_twice_is_refused_naming_the_second_line(self) -> None:
+        self.write_holds(f"{HELD_LANE}\tsmoke-failed\tx", f"{HELD_LANE}\taccount-on-hold\ty")
+
+        with self.assertRaises(matrix.MatrixError) as caught:
+            matrix.read_holds(self.paths)
+
+        self.assertEqual(caught.exception.failures, (f"{self.paths.held_lanes_tsv}:4: duplicates line 3 (same lane)",))
+
+    def test_a_refused_table_refuses_the_expansion(self) -> None:
+        self.write_holds("no-such-lane\tsmoke-failed\tx")
+
+        with self.assertRaises(matrix.MatrixError):
+            matrix.build_ledger(self.paths, self.key_dir)
+
+    def test_a_flag_hold_adds_a_lane_and_never_changes_a_committed_one(self) -> None:
+        committed = {HELD_LANE: "account-on-hold"}
+        flags = {HELD_LANE: "smoke-failed", "anthropic-api": "smoke-failed"}
+
+        holds = matrix.add_flag_holds(self.paths, committed, flags)
+
+        self.assertEqual(holds, {HELD_LANE: "account-on-hold", "anthropic-api": "smoke-failed"})
+
+    def test_a_flag_hold_on_a_lane_cells_tsv_does_not_name_is_refused(self) -> None:
+        with self.assertRaises(matrix.MatrixError) as caught:
+            matrix.add_flag_holds(self.paths, {}, {"no-such-lane": "smoke-failed", "anthropic-api": "smoke-failed"})
+
+        self.assertEqual(
+            caught.exception.failures, ("--hold names lane 'no-such-lane', which is not a cells.tsv lane",)
+        )
+
+    def test_holds_leave_an_already_marked_cell_as_it_is(self) -> None:
+        led = ledger.RunLedger.new(
+            matrix.run_inputs(self.paths), matrix.expand(self.paths, matrix.load_rows(self.paths))
+        )
+        first = next(e.spec for e in led.entries if e.spec.lane == HELD_LANE)
+        led = led.transition(first.id, CellState.NOT_RUN, reason="driver", detail="missing")
+
+        held = matrix.apply_holds(led, {HELD_LANE: "smoke-failed"})
+
+        self.assertEqual((held.entry(first.id).reason, held.entry(first.id).detail), ("driver", "missing"))
 
 
 class OpenKeyFileTests(MatrixTestCase):

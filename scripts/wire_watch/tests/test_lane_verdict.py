@@ -104,6 +104,7 @@ class NonCoveringOutcomeTests(VerdictCase):
         ("FAILED", dict(driver_rc=1), "FAILED 1"),
         ("NOT_RUN(token-budget)", dict(state=CellState.NOT_RUN, reason="token-budget", detail="budget-reached"),
          "NOT_RUN 1"),
+        ("NOT_RUN(held)", dict(state=CellState.NOT_RUN, reason="held", detail="account-on-hold"), "NOT_RUN 1"),
         ("TIMEOUT", dict(state=CellState.TIMEOUT), "TIMEOUT 1"),
         ("CAP_REACHED", dict(state=CellState.CAP_REACHED, reason="deadline"), "CAP_REACHED 1"),
         ("INTERRUPTED", dict(state=CellState.INTERRUPTED), "INTERRUPTED 1"),

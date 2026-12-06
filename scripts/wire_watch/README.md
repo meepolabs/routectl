@@ -11,6 +11,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `models.tsv` | The models each `cells.tsv` lane runs: `lane, nickname, upstream, tier, family, thinking`, tier `primary`, `extra` (at most six per lane) or `listed` (not run), family the vendor's product line (welded to the lane configs by `lane_configs.check_weld`, which `scripts/drivers/config/lane_configs.test.sh`, `matrix.py validate` and every plan and run apply) |
 | `model_sources.tsv` | Where each `models.tsv` lane's list came from, one row per lane: `lane, state, as_of, source, window`; state `refreshed` (from a lookup) or `hand` (not; shown NOT REFRESHED), window the support-window rule (`bedrock-lifecycle-active`, `vendor-list`, `codex-client-endpoint`, or `hand-unverified` for every `hand` row). Read only by `lane_configs.read_model_sources`; `matrix.py validate` and the lane config weld refuse a missing, extra, duplicate or malformed row |
 | `matrix.py` | Validates `cells.tsv`, expands it into cells, preflights them |
+| `held_lanes.tsv` | Lanes held out of a run: each is planned and recorded `NOT_RUN(held)` with its detail, never launched (see Holds) |
 | `paid_lanes.tsv`, `paid_lanes.py` | Which lanes bill per token and at what price; the loader and the dollar function (see Paid lanes) |
 | `ledger.py` | Cell vocabulary, state machine, atomic `run.json` and the inputs it records |
 | `budget.py` | The `--token-budget` flags and paid-lane launch admission: one paid cell in flight per lane, and the budget stop (see Token budgets) |
@@ -147,9 +148,9 @@ missing key, a wrong type, an empty version, a source lane without
 models rows), and the ledger refuses to write a schema 2 file without
 them.
 
-`NOT_RUN` reasons are `driver`, `credential`, `ingress`, `model-access` and
-`token-budget`. The ledger writes only schema 2. It still loads a schema 1
-`run.json` (no `identity`, no `token_budgets`, no `requests`, and `inputs`
+`NOT_RUN` reasons are `driver`, `credential`, `ingress`, `model-access`,
+`token-budget` and `held`. The ledger writes only schema 2. It still loads a schema 1
+`run.json` (no `token-budget` or `held` reason, no `identity`, no `token_budgets`, no `requests`, and `inputs`
 holding only the digests and cases): such a ledger reports version 1, no
 identity, no budgets, every request count unknown and no recorded harness,
 compiled clients, models, sources or image, and cannot be written back.
@@ -170,7 +171,7 @@ python3 scripts/wire_watch/run.py --report-dir <dir> \
     --commit <40 hex> --binary-sha256 <64 hex> [--seat-label <label>] [--key-dir <dir>] \
     [--image <tag>] [--concurrency 2] [--cell-timeout <s>] [--deadline <s>] \
     [--cell-cap-bytes <n>] [--run-cap-bytes <n>] [--seat <file>] [--only <glob>]... \
-    [--paid-lanes <file>] [--token-budget <lane>=<tokens>]... \
+    [--paid-lanes <file>] [--token-budget <lane>=<tokens>]... [--hold <lane>=<token>]... \
     [--aws-profile <name> --aws-config <file> --aws-credential-file <file>]
 ```
 
@@ -199,7 +200,9 @@ positive integer of billed tokens (input + output + cache read, as
 `lane_use` counts them). The run exits 2 before `run.json` when a paid lane
 it plans has no budget, a budget names a lane that is not paid, a flag is
 not `<lane>=<positive integer>`, a lane is given twice, or the table is
-refused. A paid lane that `--only` leaves out needs no budget.
+refused. A paid lane that `--only` leaves out, or that is held (see
+Holds), needs no budget; a budget given for a held paid lane is still
+accepted.
 `run.json`'s `token_budgets` records the budgets with `identity`, before
 the first cell.
 
@@ -215,6 +218,47 @@ never zero, and they are stopped the same way with detail
 stops launches; it is not a ceiling: a lane spends at most its budget plus
 the one cell that crossed it.
 
+## Holds
+
+A held lane stays in the plan and in `run.json`, but none of its cells
+launches: every cell of the lane is `NOT_RUN(held)` with the hold's detail
+token. A lane is held by a row in the committed `held_lanes.tsv` or, for
+one run, by `run.py --hold <lane>=<token>` (repeatable, one per lane).
+
+`held_lanes.tsv` is tab-separated with `#` comments and the header
+`lane, detail, note`: `lane` is a `cells.tsv` lane, at most one row each;
+`detail` is the `NOT_RUN` detail, lowercase letters and digits in
+`-`-separated words, at most 64 characters (`account-on-hold`); `note` says
+why, one nonempty line. A row naming a lane `cells.tsv` does not name, a
+repeated lane, a detail that is not such a token, an empty note, or a bad
+header or column count refuses the run (exit 2) naming each bad line, and
+`matrix.py expand` refuses it too. The committed table has no rows yet.
+
+`--hold <lane>=<token>` takes the same detail token. A malformed flag, a
+lane given twice, or a lane `cells.tsv` does not name exits 2 before
+`run.json`. A `--hold` on a lane `held_lanes.tsv` already holds leaves the
+committed detail as it is: no flag changes or lifts a committed hold. The
+release runbook's use is `--hold <lane>=smoke-failed` for a lane whose
+smoke cell failed.
+
+After `--only`, the cells that will not launch are marked in this order,
+each step over the cells the earlier ones left `PENDING`:
+
+1. holds: every cell of a held lane is `NOT_RUN(held)`;
+2. the token-budget refusal, over the lanes that still have a cell to
+   launch, so a held paid lane needs no `--token-budget`;
+3. preflight: a missing driver (`NOT_RUN(driver)`), then a key file that
+   fails its checks (`NOT_RUN(credential)`);
+4. without the AWS profile inputs, the Bedrock cells
+   (`NOT_RUN(credential)`, detail `no-aws-profile`).
+
+So a held lane reads `held` whatever its key, driver or AWS inputs, and
+its driver and key file are never looked at. Held cells are recorded, so a
+run that holds a lane is not partial (its cell ids are the planned
+matrix) and stays usable as a baseline. In the report a held cell shows as
+`NOT_RUN(held)` with its detail, never covers its row, and a lane whose
+every cell is held reads `not-tested`.
+
 ## Plan
 
 ```
@@ -224,8 +268,9 @@ python3 scripts/wire_watch/run.py --plan [--estimate-from <earlier run.json>] \
 
 `--plan` shows what a run with the same flags would do, before any cell
 starts. `--report-dir` is optional with it (a run still requires it). It
-builds the run exactly as a run would (`--only`, preflight, the AWS
-profile and token-budget refusals, each exiting 2 as a run does) and
+builds the run exactly as a run would (`--only`, then the steps in Holds:
+holds, the token-budget refusal, preflight and the AWS profile check, each
+refusal exiting 2 as a run does) and
 hashes the binary (`ROUTECTL_BIN`, else `target/release/routectl`)
 without copying it: a hash other than `--binary-sha256` exits 5 and prints
 no plan. It then prints, on stdout, what the run would record and the
@@ -236,7 +281,8 @@ compared)" line each for Claude Code and Codex (`harness_summary.py`),
 with its state (`NOT REFRESHED` on a lane that is not refreshed), as_of,
 source, window, primary, extras and listed count (`sources_summary.py`).
 After those, each lane's cells planned and cells to launch (those
-preflight did not already mark `NOT_RUN`), and it exits 0. It
+holds and preflight did not already mark `NOT_RUN`; a held lane shows 0
+to launch), and it exits 0. It
 creates nothing: no report dir, no `run.lock`, no `run.json`, no
 `routectl.bin`, and no cell starts.
 
@@ -532,7 +578,7 @@ rows are every cell `matrix.expand` plans for that lane from the on-disk
 `cells.tsv`, `models.tsv`, lane configs and cases, matched to `run.json`
 by exact cell id; a planned cell missing from `run.json` counts as
 `absent`. Only a `PASS` or `FINDING` cell covers its row: `FAILED`,
-`NOT_RUN` (token-budget included), `TIMEOUT`, `CAP_REACHED`,
+`NOT_RUN` (token-budget and held included), `TIMEOUT`, `CAP_REACHED`,
 `INTERRUPTED`, `INCOMPLETE` and absent never do, and one lane passing never
 covers another lane of the same harness. A lane reads `not-tested` (no row
 covered), `partial` (some rows), `new-findings` (every row, at least one
@@ -563,8 +609,9 @@ cell row shows its tokens (from `run.json`) and which of the four legs the
 capture landed -- client request, upstream request, upstream response,
 client response -- so a leg no trace captured (a refused capture, or a stream
 egress that traces no body) reads as `no`, never as clean. A
-`NOT_RUN(token-budget)` cell shows in the cells table with its reason and
-detail and, like any `NOT_RUN`, does not make the run INCOMPLETE.
+`NOT_RUN(token-budget)` or `NOT_RUN(held)` cell shows in the cells table
+with its reason and detail and, like any `NOT_RUN`, does not make the run
+INCOMPLETE.
 
 The "Use per lane" table is `lane_use.use_by_lane` over `run.json`, one row
 per lane: cells planned, exited with usage, ran without usage, requests

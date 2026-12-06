@@ -42,11 +42,25 @@ A Bedrock lane is one whose cells.tsv rows name the `bedrock` provider
 (the lane config signs with an AWS profile); models.tsv membership says
 nothing about it.
 
-Preflight, per cell, in this order: the driver file is missing or not
-executable -> NOT_RUN(driver); the key file fails `open_key_file` ->
-NOT_RUN(credential) with that function's detail token. Preflight opens and
-fstat()s the key file and closes it unread, so no key value can reach the
-ledger or a message.
+Holds. held_lanes.tsv (tab-separated, `#` comments, header
+`lane, detail, note`) is the committed list of lanes the run plans but does
+not launch: `lane` a cells.tsv lane, at most one row each; `detail` the
+NOT_RUN(held) detail token (ledger.DETAIL_RE, at most ledger.DETAIL_MAX
+characters); `note` a nonempty line saying why. read_holds refuses the
+table naming each bad line. A run may add holds (run.py --hold
+LANE=TOKEN); add_flag_holds refuses a flag lane cells.tsv does not name,
+and a committed row always keeps its own detail, so no flag can change or
+lift it.
+
+The steps that mark cells NOT_RUN before anything launches run in this
+order, each over the cells the earlier ones left PENDING: apply_holds
+marks every cell of a held lane NOT_RUN(held) with the hold's detail; then
+preflight, per cell, marks a missing or non-executable driver file
+NOT_RUN(driver), else a key file that fails `open_key_file`
+NOT_RUN(credential) with that function's detail token. So a held cell
+reads held whatever its driver or key file, and preflight never looks at
+it. Preflight opens and fstat()s the key file and closes it unread, so no
+key value can reach the ledger or a message.
 
 Key files. `open_key_file(key_dir, name)` opens the key directory and then
 the key relative to that directory's descriptor, and judges both open
@@ -76,6 +90,13 @@ Public API
   read_tsv(path, columns)        (line, row) pairs of a `#`-commented TSV
                                  with exactly that header, or MatrixError
   cell_lanes(cells_tsv)          the lane names cells.tsv rows name
+  read_holds(paths)              {lane: detail} from held_lanes.tsv, or
+                                 MatrixError naming each bad line
+  add_flag_holds(paths, committed, flags)
+                                 committed holds plus run-flag holds
+                                 ({lane: detail}); MatrixError when a flag
+                                 lane is not a cells.tsv lane; a committed
+                                 lane keeps its committed detail
   bedrock_lanes(paths)           the lanes whose cells.tsv rows name the
                                  `bedrock` provider
   expand(paths, rows)            ordered ledger.CellSpec tuple
@@ -86,8 +107,12 @@ Public API
                                  open_key_file with the descriptor closed
   key_dir_problem(key_dir)       None, or the detail open_key_file would
                                  refuse key_dir itself with
-  preflight(ledger, paths, key_dir)  ledger with unrunnable cells NOT_RUN
-  build_ledger(paths, key_dir)   load_rows + expand + preflight
+  apply_holds(ledger, holds)     ledger with every PENDING cell of a held
+                                 lane ({lane: detail}) NOT_RUN(held, detail)
+  preflight(ledger, paths, key_dir)  ledger with unrunnable PENDING cells
+                                 NOT_RUN; other cells are left as they are
+  build_ledger(paths, key_dir)   load_rows + expand + apply_holds (the
+                                 committed holds) + preflight
   file_sha256(path)              hex sha256 of a file's bytes, the digest
                                  run_inputs records
   run_inputs(paths)              ledger.RunInputs: the cells.tsv and
@@ -113,7 +138,7 @@ import re
 import stat
 import sys
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -127,6 +152,8 @@ import nofollow  # noqa: E402
 import validate_case  # noqa: E402
 from ledger import (  # noqa: E402
     CONNECTION_MODES,
+    DETAIL_MAX,
+    DETAIL_RE,
     DRIVER_RE,
     KEY_FILE_RE,
     LANE_RE,
@@ -153,6 +180,7 @@ CELLS_COLUMNS = [
     "sweep",
 ]
 NONE = "-"
+HELD_COLUMNS = ["lane", "detail", "note"]
 
 PROVIDER_REF_RE = re.compile(r"env://ROUTECTL_DRIVER_([A-Z0-9]+)_(?:API_KEY|ACCOUNT_ID|TOKEN)\b")
 AWS_PROFILE_CREDENTIAL_RE = re.compile(r'^credential\s*=\s*"aws://profile/([^"/]+)"\s*$', re.MULTILINE)
@@ -188,6 +216,7 @@ class Paths:
     cells_tsv: str
     models_tsv: str
     model_sources_tsv: str
+    held_lanes_tsv: str
     config_dir: str
     cases_dir: str
     drivers_dir: str
@@ -201,6 +230,7 @@ class Paths:
             cells_tsv=os.path.join(scripts, "wire_watch", "cells.tsv"),
             models_tsv=os.path.join(scripts, "wire_watch", "models.tsv"),
             model_sources_tsv=os.path.join(scripts, "wire_watch", "model_sources.tsv"),
+            held_lanes_tsv=os.path.join(scripts, "wire_watch", "held_lanes.tsv"),
             config_dir=os.path.join(scripts, "drivers", "config"),
             cases_dir=os.path.join(scripts, "drivers", "cases"),
             drivers_dir=os.path.join(scripts, "drivers"),
@@ -272,6 +302,56 @@ def cell_lanes(cells_tsv: str) -> FrozenSet[str]:
     """Every lane a cells.tsv row names; only the header and column count
     are checked, not the rows themselves."""
     return frozenset(raw["lane"] for _, raw in read_tsv(cells_tsv, CELLS_COLUMNS))
+
+
+def _hold_detail_problem(detail: str) -> Optional[str]:
+    if len(detail) > DETAIL_MAX or not DETAIL_RE.fullmatch(detail):
+        return f"detail {detail!r} is not a token matching {DETAIL_RE.pattern} (at most {DETAIL_MAX} characters)"
+    return None
+
+
+def _hold_row_problems(raw: Dict[str, str], lanes: FrozenSet[str], seen: Dict[str, int]) -> List[str]:
+    problems: List[str] = []
+    if raw["lane"] not in lanes:
+        problems.append(f"lane {raw['lane']!r} is not a cells.tsv lane")
+    elif raw["lane"] in seen:
+        problems.append(f"duplicates line {seen[raw['lane']]} (same lane)")
+    detail = _hold_detail_problem(raw["detail"])
+    if detail is not None:
+        problems.append(detail)
+    if not raw["note"].strip():
+        problems.append("note is empty")
+    return problems
+
+
+def read_holds(paths: Paths) -> Dict[str, str]:
+    """{lane: detail} for every held_lanes.tsv row. Raises MatrixError
+    naming every bad line, or the header or column count that stopped the
+    read."""
+    lanes = cell_lanes(paths.cells_tsv)
+    failures: List[str] = []
+    seen: Dict[str, int] = {}
+    holds: Dict[str, str] = {}
+    for number, raw in read_tsv(paths.held_lanes_tsv, HELD_COLUMNS):
+        problems = _hold_row_problems(raw, lanes, seen)
+        seen.setdefault(raw["lane"], number)
+        failures.extend(f"{paths.held_lanes_tsv}:{number}: {p}" for p in problems)
+        if not problems:
+            holds[raw["lane"]] = raw["detail"]
+    if failures:
+        raise MatrixError(failures)
+    return holds
+
+
+def add_flag_holds(paths: Paths, committed: Mapping[str, str], flags: Mapping[str, str]) -> Dict[str, str]:
+    """The committed holds plus the run's flag holds. A flag naming a lane
+    cells.tsv does not name is refused; one naming a committed lane is
+    dropped, so the committed detail stands."""
+    lanes = cell_lanes(paths.cells_tsv)
+    unknown = sorted(lane for lane in flags if lane not in lanes)
+    if unknown:
+        raise MatrixError([f"--hold names lane {lane!r}, which is not a cells.tsv lane" for lane in unknown])
+    return {**flags, **committed}
 
 
 def _split_list(value: str) -> Tuple[str, ...]:
@@ -656,13 +736,27 @@ def _driver_missing(drivers_dir: str, driver: str) -> bool:
     return not (os.path.isfile(path) and os.access(path, os.X_OK))
 
 
+def apply_holds(ledger: RunLedger, holds: Mapping[str, str]) -> RunLedger:
+    """Mark every PENDING cell of a held lane NOT_RUN(held) with its
+    lane's detail."""
+    out = ledger
+    for entry in ledger.entries:
+        detail = holds.get(entry.spec.lane)
+        if detail is not None and entry.state is CellState.PENDING:
+            out = out.transition(entry.spec.id, CellState.NOT_RUN, reason=NotRunReason.HELD.value, detail=detail)
+    return out
+
+
 def preflight(ledger: RunLedger, paths: Paths, key_dir: str) -> RunLedger:
-    """Mark every cell whose driver or key file cannot serve it NOT_RUN."""
+    """Mark every PENDING cell whose driver or key file cannot serve it
+    NOT_RUN; a cell an earlier step already marked is left as it is."""
     driver_missing: Dict[str, bool] = {}
     key_problem: Dict[str, Optional[str]] = {}
     out = ledger
     for entry in ledger.entries:
         spec = entry.spec
+        if entry.state is not CellState.PENDING:
+            continue
         if spec.driver not in driver_missing:
             driver_missing[spec.driver] = _driver_missing(paths.drivers_dir, spec.driver)
         if driver_missing[spec.driver]:
@@ -710,7 +804,7 @@ INPUT_ERRORS = (
 def build_ledger(paths: Paths, key_dir: str) -> RunLedger:
     rows = load_rows(paths)
     ledger = RunLedger.new(run_inputs(paths), expand(paths, rows))
-    return preflight(ledger, paths, key_dir)
+    return preflight(apply_holds(ledger, read_holds(paths)), paths, key_dir)
 
 
 def _parse_cli(argv: List[str]) -> Tuple[str, Dict[str, str]]:
