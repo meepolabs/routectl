@@ -188,8 +188,8 @@ pub(super) fn normalize_for_upstream(
             provider = id,
             mode = ?history_reasoning,
             "openai-compat egress: assistant reasoning_content stripped from outgoing history. \
-             Set `history_reasoning = \"preserve\"` on the provider if your upstream requires \
-             echo-back (DeepSeek v4+, recent vLLM)."
+             Set `history_reasoning = \"preserve\"` on the model (`[models.<name>]`) if your \
+             upstream requires echo-back (DeepSeek v4+, recent vLLM)."
         );
     }
 
@@ -1844,6 +1844,55 @@ mod tests {
     }
 
     /// Counterpart: a request with NO reasoning in any form must return `false`.
+    #[test]
+    fn history_reasoning_strip_warning_points_at_the_model_table() {
+        // Arrange
+        let mut req = simple_req("deepseek-chat");
+        push_msg(
+            &mut req,
+            Message {
+                refusal: None,
+                role: Role::Assistant,
+                content: MessageContent::Text("a".into()),
+                reasoning: Some("thought".into()),
+                reasoning_details: vec![],
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+                extras: serde_json::Map::new(),
+            },
+        );
+
+        // Act
+        let events = routectl_testkit::capture_events(|| {
+            normalize(
+                "test",
+                &req,
+                ReasoningDialect::OpenRouter,
+                HistoryReasoning::Strip,
+                None,
+            )
+            .expect("normalize ok");
+        });
+
+        // Assert
+        let warns: Vec<_> = events
+            .iter()
+            .filter(|e| e.level == tracing::Level::WARN)
+            .filter(|e| e.message.contains("reasoning_content stripped"))
+            .collect();
+        assert!(
+            matches!(
+                warns.as_slice(),
+                [w] if w.message.starts_with(
+                    "openai-compat egress: assistant reasoning_content stripped from outgoing history."
+                ) && w.message.contains("`[models.<name>]`")
+                    && !w.message.contains("on the provider")
+            ),
+            "one strip WARN naming the model table: {warns:?}"
+        );
+    }
+
     #[test]
     fn request_carries_reasoning_false_when_no_reasoning() {
         let req = simple_req("any-model");
