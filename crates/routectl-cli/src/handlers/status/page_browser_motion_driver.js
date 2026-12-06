@@ -13,9 +13,10 @@
   // Each /status answer moves every account window's used fraction (and so
   // its room and meter) by the answer's round, and nothing else on Accounts:
   // the driver counts and ages hold, so a round has both moved and held
-  // figures.
+  // figures. A scenario run with `routectlMotionHeld` set gets the answers
+  // as served, so a refresh moves nothing.
   d.rewrite(function (url, text, n) {
-    if (url.pathname !== '/status') { return text; }
+    if (url.pathname !== '/status' || window.routectlMotionHeld) { return text; }
     var agg = JSON.parse(text);
     agg.panels.accounts.data.accounts.forEach(function (row) {
       row.windows.forEach(function (w) {
@@ -151,5 +152,75 @@
         return out;
       });
     });
+  });
+
+  // ---- scenarios: a bar grows to its value once ----------------------------
+
+  var BAR_FILLS = '.meter-fill, .sharebar-fill';
+
+  function fills(view) {
+    return Array.prototype.slice.call(body(view).querySelectorAll(BAR_FILLS));
+  }
+
+  // Each of `list`'s fills: whether it is still on the page, its computed
+  // animation, its value, and how much of its track it covers on screen now
+  // (a transform included).
+  function bars(list) {
+    return list.map(function (fill) {
+      var track = fill.parentNode.getBoundingClientRect().width;
+      return {
+        node: describe(fill),
+        connected: fill.isConnected,
+        animation: getComputedStyle(fill).animationName,
+        pct: Number(fill.style.getPropertyValue('--pct')),
+        drawn_pct: track > 0 ? fill.getBoundingClientRect().width / track * 100 : null
+      };
+    });
+  }
+
+  // `view`'s first fills, read in the same poll that finds them, before any
+  // later morph or the settle delay.
+  function firstFills(view) {
+    var seen = null;
+    return d.waitUntil(view + ' bars', function () {
+      if (!seen && body(view) && fills(view).length) { seen = { nodes: fills(view), bars: bars(fills(view)) }; }
+      return seen;
+    }).then(function () { return seen; });
+  }
+
+  function show(view) {
+    document.getElementById('tab-' + view).click();
+  }
+
+  // Accounts is painted first; Now is first painted by a switch to it. The
+  // fills each first paint drew are then read after a refresh that moves
+  // nothing, and on each return to their view after the other was shown.
+  d.scenario('bar-grow-once', function () {
+    var out = {};
+    var acct = null;
+    var now = null;
+    return firstFills('accounts').then(function (first) {
+      acct = first.nodes;
+      out.accounts_first = first.bars;
+      return d.waitFor('/status', 1);
+    }).then(function () {
+      out.accounts_refresh = bars(acct);
+      show('now');
+      now = fills('now');
+      out.now_first = bars(now);
+      return d.waitFor('/status', 1);
+    }).then(function () {
+      out.now_refresh = bars(now);
+      show('accounts');
+      out.accounts_return = bars(acct);
+      show('now');
+      out.now_return = bars(now);
+      return out;
+    });
+  });
+
+  // Under reduced motion the first paint already draws each bar at its value.
+  d.scenario('bar-grow-reduced', function () {
+    return firstFills(addressView()).then(function (first) { return { first: first.bars }; });
   });
 })(window.routectlDriver);

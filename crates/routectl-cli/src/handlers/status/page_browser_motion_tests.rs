@@ -152,3 +152,85 @@ fn page_browser_reduced_motion_shows_the_new_value_without_the_fade() {
         "no moved figure shows its new value as text: {out:#}"
     );
 }
+
+fn motion_bars(name: &'static str, hash: &'static str, switches: &[&str]) -> Value {
+    const HELD: &str = "window.routectlMotionHeld = true;";
+    run_motion(name, hash, &[HELD, MOTION_DRIVER], switches)
+}
+
+fn bars_of<'a>(out: &'a Value, key: &str) -> &'a Vec<Value> {
+    out[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("no `{key}` bars: {out:#}"))
+}
+
+/// Each bar fill a view's first paint draws computes the grow animation;
+/// the same fill computes `none` after a refresh that moves nothing, and on
+/// each return to its view after the other was shown (a pane shown again
+/// after `hidden` would restart any animation still set on it). Accounts is
+/// the page's first paint and Now is first painted by a switch to it.
+/// Positive controls: each read names fills still on the page, and their
+/// values held across the refresh.
+///
+/// Mutation check: drop the `settleGrownBars(parent)` call from morphPanel
+/// -> red, naming every later read, both returns among them.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_bar_grows_once_on_first_paint() {
+    let out = motion_bars("bar-grow-once", "accounts", &[]);
+
+    for first in ["accounts_first", "now_first"] {
+        let bars = bars_of(&out, first);
+        assert!(!bars.is_empty(), "`{first}` drew no bar: {out:#}");
+        for bar in bars {
+            assert_eq!(bar["animation"], "bar-grow", "`{first}`: {bar:#}");
+        }
+    }
+    let mut grew_again = Vec::new();
+    for (first, later) in [
+        ("accounts_first", "accounts_refresh"),
+        ("accounts_first", "accounts_return"),
+        ("now_first", "now_refresh"),
+        ("now_first", "now_return"),
+    ] {
+        let was = bars_of(&out, first);
+        let bars = bars_of(&out, later);
+        assert_eq!(bars.len(), was.len(), "{out:#}");
+        for (bar, before) in bars.iter().zip(was) {
+            assert_eq!(bar["connected"], true, "`{later}` lost a fill: {bar:#}");
+            assert_eq!(bar["pct"], before["pct"], "`{later}` moved: {bar:#}");
+        }
+        if bars.iter().any(|b| b["animation"] != "none") {
+            grew_again.push(later);
+        }
+    }
+    assert_eq!(grew_again, Vec::<&str>::new(), "bars grew again: {out:#}");
+}
+
+/// With the reduced-motion preference forced, the first paint of Accounts
+/// and of Now draws every bar at its value at once: no animation, and the
+/// fill covers its value's share of the track. Positive control: some bar
+/// has a value above zero, so a fill held at zero width would differ.
+///
+/// Mutation check: drop `.bar-grow` from the reduced-motion block in
+/// dash_tabs.css -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_reduced_motion_draws_every_bar_at_its_value_at_once() {
+    for hash in ["accounts", "now"] {
+        let out = motion_bars("bar-grow-reduced", hash, &[REDUCED_MOTION]);
+        let bars = bars_of(&out, "first");
+
+        assert!(
+            bars.iter()
+                .any(|b| b["pct"].as_f64().is_some_and(|p| p > 0.0)),
+            "{hash}: no bar above zero: {out:#}"
+        );
+        for bar in bars {
+            assert_eq!(bar["animation"], "none", "{hash}: {bar:#}");
+            let pct = bar["pct"].as_f64().expect("a value");
+            let drawn = bar["drawn_pct"].as_f64().expect("a track with a width");
+            assert!((drawn - pct).abs() < 1.0, "{hash}: {bar:#}");
+        }
+    }
+}

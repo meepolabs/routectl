@@ -33,8 +33,9 @@ has not verified the failure that matters most.
   an open row and disclosure, and page and table scroll;
   `page_browser_now_tests.rs` and `page_browser_accounts_tests.rs` keep a
   selected fix command and each attention item and account row.
-- **The changed-value mark and reduced motion** (`dash_40_render.js`,
-  `dash_50_dom.js`, `dash_90_chrome.js`): `page_browser_motion_tests.rs`.
+- **The changed-value mark, the bar grow and reduced motion**
+  (`dash_40_render.js`, `dash_50_dom.js`, `dash_90_chrome.js`):
+  `page_browser_motion_tests.rs`.
 - **The Accounts tables** (`dash_62_view_accounts.js`):
   `page_browser_accounts_tests.rs` (grouping and names, the login cause and
   focusable fix, windows named from their length with level, reset, age and
@@ -177,11 +178,16 @@ banner, no retry signal -- silently mislabeled data.
 - A **sparse series draws gaps as BREAKS, never bridged**: produce traffic
   with an idle stretch in the middle of the window and confirm the sparkline
   and segment charts leave a hole instead of interpolating across it.
+- Reload on Accounts: every meter grows from empty to its value once, in
+  about a quarter second; on Now the meters and provider share bars do the
+  same the first time Now is shown. A refresh that moves nothing, and
+  switching away and back, leave every bar still.
 - Watch two healthy rounds on Accounts: a window's used figure that moved
   flashes and fades back within half a second, a meter slides to its new
   width, and a figure that held does not flash. Switching views flashes nothing.
 - Enable the OS reduced-motion preference and reload. Pane transitions, the
-  changed-value flash and the meter slide must be suppressed.
+  bar grow, the changed-value flash and the meter slide must be suppressed:
+  every bar is drawn at its value at once.
 - Config's routing-provider table must distinguish all three rate-limit
   states. Serve a config with one provider at `rpm_limit = 0`, one with no
   `rpm_limit`, and one with a positive cap; the rows must read **0 RPM**

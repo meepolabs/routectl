@@ -848,8 +848,9 @@ td.num .unit, th.num .unit {
    The meter is the accent until a window is nearly used, then amber, then
    red at its limit; the figure and a word ride with the color. A stale
    reading is dimmed, never recolored: its fill fades and its figure takes
-   the muted text color. The fill moves to its new width on a refresh
-   (instant under reduced motion). */
+   the muted text color. The fill grows to its value once, when first
+   drawn, and moves to its new width on a refresh (both instant under
+   reduced motion). */
 .meters {
   display: grid;
   grid-template-columns: var(--meter-cols);
@@ -888,6 +889,17 @@ td.num .unit, th.num .unit {
   width: calc(var(--pct) * 1%);
   background: var(--meter-fill);
   transition: width var(--dur-change) var(--ease);
+}
+/* A bar fill grows from zero to its value on the paint that first draws it
+   (settleGrownBars in dash_50_dom.js takes the class off after that), a
+   transform so the grow is the compositor's alone; it moves to a changed
+   value by its width transition. */
+.bar-grow {
+  transform-origin: left center;
+  animation: bar-grow var(--dur-enter) var(--ease) both;
+}
+@keyframes bar-grow {
+  from { transform: scaleX(0); }
 }
 .meter-pct {
   grid-column: 3;

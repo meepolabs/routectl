@@ -554,7 +554,8 @@
   .skeleton span,
   .poll-dot { animation: none; }
   .pane,
-  .changed { animation: none; }
+  .changed,
+  .bar-grow { animation: none; }
 }
 
 /* ---- Accounts: every configured credential by pool ----

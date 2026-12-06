@@ -57,12 +57,16 @@ const BUILT_IN_MEMBERS: &[&str] = &[
     "some",
     "replace",
     "split",
+    "trim",
     "test",
     "then",
     "catch",
     "resolve",
     "apply",
     "call",
+    // WeakMap
+    "has",
+    "set",
     // Object, Math, JSON, Date
     "create",
     "keys",

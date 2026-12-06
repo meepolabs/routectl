@@ -861,6 +861,41 @@
     return span;
   }
 
+  // Every bar fill is built carrying BAR_GROW_CLASS, whose animation
+  // (dash_components.css) grows it from zero to its value over
+  // BAR_GROW_TOKEN. After every morph (settleGrownBars) the class comes off
+  // each fill that has been on the page longer than that, in the same task
+  // as the morph that copied it back onto the kept fill, so a refresh never
+  // grows a bar again, and neither does a pane shown again after `hidden`,
+  // which restarts any animation still set in it. A fill a later morph keeps
+  // inside its grow keeps the class, so a second source answering right
+  // after the first paint does not cut the grow short. The page's own clock,
+  // not animationend, decides the age.
+  var BAR_GROW_CLASS = 'bar-grow';
+  var BAR_GROW_TOKEN = '--dur-enter';
+  var BAR_FILLS = '.meter-fill, .sharebar-fill';
+  var barDrawnAt = new WeakMap();
+  var barGrowMs = null;
+
+  function settleGrownBars(parent) {
+    var now = performance.now();
+    if (barGrowMs === null) { barGrowMs = tokenMs(BAR_GROW_TOKEN); }
+    var growMs = barGrowMs;
+    Array.prototype.forEach.call(parent.querySelectorAll(BAR_FILLS), function (fill) {
+      if (!barDrawnAt.has(fill)) { barDrawnAt.set(fill, now); }
+      if (now - barDrawnAt.get(fill) >= growMs) { fill.classList.remove(BAR_GROW_CLASS); }
+    });
+  }
+
+  // A duration token's value in milliseconds; one that does not read as a
+  // duration is 0, so a bar is never held growing.
+  function tokenMs(name) {
+    var raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    var n = parseFloat(raw);
+    if (!isFinite(n)) { return 0; }
+    return /ms$/.test(raw) ? n : n * 1000;
+  }
+
   // A thin proportion bar: a hairline track with a fill sized by --pct. Used
   // where the proportion rides UNDER a reading rather than behind a numeric
   // cell (which is barCell's job).
@@ -868,7 +903,7 @@
     var track = document.createElement('span');
     track.className = 'sharebar';
     var fill = document.createElement('span');
-    fill.className = 'sharebar-fill';
+    fill.className = 'sharebar-fill ' + BAR_GROW_CLASS;
     var clamped = Math.max(0, Math.min(100, isFinite(pct) ? pct : 0));
     fill.style.setProperty('--pct', clamped);
     markValue(fill, clamped);
@@ -942,7 +977,7 @@
     var track = document.createElement('span');
     track.className = 'meter-bar';
     var fill = document.createElement('span');
-    fill.className = 'meter-fill';
+    fill.className = 'meter-fill ' + BAR_GROW_CLASS;
     var pct = Math.min(100, used * 100);
     fill.style.setProperty('--pct', pct);
     markValue(fill, pct);

@@ -273,6 +273,8 @@
   // it is (morphGate); it catches up on the first refresh after the selection
   // collapses. Page and table scroll positions are put back after the morph.
   // With `marksChanges`, a figure whose value moved on a kept node is marked.
+  // A bar fill grows to its value on the paint that first draws it, never
+  // again (settleGrownBars).
   function morphPanel(parent, node, marksChanges) {
     if (!(node instanceof Node)) {
       throw new TypeError('morphPanel takes a DOM node, never markup');
@@ -283,6 +285,7 @@
       morphStyle: 'innerHTML',
       callbacks: { beforeNodeMorphed: morphGate(held, marksChanges) }
     });
+    settleGrownBars(parent);
     restoreScroll(parent, scroll);
   }
 
