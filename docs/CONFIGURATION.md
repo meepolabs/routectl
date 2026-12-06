@@ -1792,15 +1792,18 @@ and `cloud` under the same name, keeps that history exactly like a
 
 ## Gemini (`gemini`, `gemini-cloud-code`)
 
-UNTESTED in this release: both formats parse, route and build, but neither
-has been validated against its live upstream for this release. Keep a
-fallback chain entry behind any model you route here.
+Gemini support is under development, not ready to use. This covers both
+formats in this section, `gemini` and `gemini-cloud-code`. routectl still
+accepts the keys below, but neither format was checked against its live
+upstream for this release. Do not route traffic you depend on to either
+one, with or without a fallback behind it.
 
 A `gemini` provider talks to the native Google Gemini REST API
 (`generateContent` / `streamGenerateContent`), NOT the openai-chat
-shim. It wins native fidelity on `systemInstruction`, `contents`/`parts`,
-`functionDeclarations`, `generationConfig` (incl. `thinkingConfig`), and
-the `usageMetadata` cached-content + thoughts token accounting. See
+shim. routectl writes the native request fields itself (`systemInstruction`,
+`contents`/`parts`, `functionDeclarations`, and `generationConfig` including
+`thinkingConfig`) and reads the cached-content and thoughts token counts
+from `usageMetadata`. See
 [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#gemini-native-format--gemini) for
 the per-feature mapping and the before/after fidelity note.
 
@@ -1870,8 +1873,8 @@ OAuth-bearer surface. Its `credential` MUST be a managed
 `oauth://antigravity[#label]` login (a one-time `routectl login
 antigravity`, live Google consent in a browser); any other credential is
 refused. The resolved bearer is sent with `auth = "bearer"` as
-`Authorization: Bearer` (NOT `x-goog-api-key`). This lane is EXPERIMENTAL
-/ best-effort beyond being untested: it speaks an internal surface with no
+`Authorization: Bearer` (NOT `x-goog-api-key`). This format is under
+development, not ready to use. It also speaks an internal surface with no
 published contract, so a change upstream can break it between routectl
 releases. See
 [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#cloud-code-antigravity-egress-mode-format--gemini-cloud-code).
@@ -1898,21 +1901,22 @@ provider = "gemini-cloud-code"
 upstream = "gemini-3.1-flash-lite"
 ```
 
-- `base_url` (required) -- the DAILY Cloud Code host
-  (`https://daily-cloudcode-pa.googleapis.com`), whose `/v1internal:*`
-  methods are what a consumer (non-GCP-ToS) seat is served on, or the
-  PRODUCTION host (`https://cloudcode-pa.googleapis.com`) for a seat
-  served there. The managed `oauth://antigravity` credential is accepted
+- `base_url` (required) -- one of the two hosts routectl accepts for this
+  format: the DAILY Cloud Code host
+  (`https://daily-cloudcode-pa.googleapis.com`) or the PRODUCTION host
+  (`https://cloudcode-pa.googleapis.com`). Which host serves a given
+  account is Google's decision, and routectl does not check it. The
+  managed `oauth://antigravity` credential is accepted
   only on those two hosts over `https://`, and this format takes no static
   credential, so an enterprise mirror or a staging host is not reachable
   (see "Managed token host containment" under
   [Why route claude-code through routectl](#why-route-claude-code-through-routectl)).
-  There is exactly ONE base for the lane, and it moves every Cloud Code
-  call together -- `generateContent`, `loadCodeAssist`, and
-  `onboardUser` -- so a pin can never split inference onto one host and
-  onboarding onto another. The value is forwarded verbatim, never
-  rewritten; `config check` and startup emit a WARNING when an entry pins
-  the production host, since consumer seats are served on the daily one.
+  There is exactly ONE base for the entry, and it moves every Cloud Code
+  call together (`generateContent`, `loadCodeAssist`, and `onboardUser`),
+  so a pin can never split inference onto one host and onboarding onto
+  another. The value is forwarded verbatim, never rewritten; `config
+  check` and startup emit a WARNING when an entry pins the production
+  host.
 - `cloud_project_id` (optional, `gemini-cloud-code` only) -- the Cloud
   Code project id for this seat, as the BARE id (`my-project-1234`), never
   the `projects/`-prefixed resource name. Set it to skip discovery
@@ -1934,12 +1938,12 @@ upstream = "gemini-3.1-flash-lite"
 
 `header_extras`, `payload_extras` and `user_agent` work as on `gemini`.
 
-Cloud-code model ids are the upstream's own, and it churns them; pick one
-verified against the live lane (see
-[TESTED_MODELS.md](TESTED_MODELS.md#cloud-code-gemini-format--gemini-cloud-code-antigravity-oauth))
-rather than reusing a name from the API-key lane. The `gemini-2.5-*` ids
-still resolve here as server-side aliases, but routectl no longer documents
-them and WARNs when one is configured on this lane.
+Cloud Code model ids are the upstream's own. Which ids it serves is not
+verified while this format is under development; see
+[TESTED_MODELS.md](TESTED_MODELS.md#cloud-code-gemini-format--gemini-cloud-code-antigravity-oauth)
+for that format's entry. routectl WARNs when a model on this format sets
+`upstream` to `gemini-2.5-flash` or `gemini-2.5-pro`, and the warning
+names the id to use instead.
 
 Vertex AI / Google service-account ADC is NOT implemented: no format
 reaches Vertex today, and a Vertex `cloud` value is documentation only
@@ -1957,9 +1961,10 @@ carrying it skip that lane (see "Learned capability tempo" below).
 When you already know the answer, declare it under `unsupported` in
 [`[capability.overrides]`](#capabilityoverrides-is-the-durable-decision-surface),
 keyed by the provider (or `"<provider>:<nickname>"` for one model). The
-target is skipped before the first dispatch, so even that one miss per
-lane -- the latency, the 400 in operator dashboards, the failure counted
-against the lane's breaker -- never happens:
+target is skipped before the first dispatch, so even that one miss (the
+added latency and the 400 in your dashboards) never happens. The miss
+does not count against the circuit breaker in either case: a 400 or 422
+returned by the upstream never debits it.
 
 ```toml
 [capability.overrides.bedrock]
@@ -2690,16 +2695,23 @@ otherwise be sent); a model on the egress baseline reads `sends 64000 when
 the client sets no limit`, and one on an egress that sends no limit of its
 own reads `no default limit`.
 
-**Spend note.** Reasoning tokens bill as output, and on the legacy
-`enabled` thinking path a budget routectl translates from canonical
-reasoning tracks the resolved ceiling, because it passes through
-Anthropic's `budget_tokens < max_tokens` window clamp:
-`reasoning.effort = "max"` becomes the ceiling minus one,
-`reasoning.enabled = true` with no effort or budget becomes half the
-ceiling, and a caller `reasoning.max_tokens` above the ceiling is capped
-at `ceiling - 1`. Every other standard effort level (`minimal` through
-`xhigh`) resolves through an exact effort-to-budget table and is
-unaffected.
+**Spend note.** Reasoning tokens add to what a request costs; how they
+are billed is each provider's own rule. On the legacy `enabled` thinking
+path, the budget routectl translates from canonical reasoning depends on
+the resolved ceiling, because every budget is clamped into
+`[1024, ceiling - 1]` (the `budget_tokens < max_tokens` window):
+
+- A caller `reasoning.max_tokens` is taken as given, then clamped: a
+  value below 1024 is raised to 1024, and a value at or above the ceiling
+  is capped at `ceiling - 1`.
+- `reasoning.effort` resolves through an exact table (`minimal` 512,
+  `low` 1024, `medium` 8192, `high` 24576, `xhigh` 32768, `max` 128000),
+  then the same clamp applies. So `minimal` is always raised to 1024,
+  `max` becomes the ceiling minus one on any ceiling up to 128000, and
+  `medium`, `high` or `xhigh` is lowered to `ceiling - 1` when the ceiling
+  is not above its table value.
+- `reasoning.enabled = true` with no effort or budget becomes half the
+  ceiling, then the same clamp applies.
 
 Only the Anthropic-shape egresses (`anthropic-api` and `bedrock-invoke`)
 send this value as `max_tokens` whenever the caller omits one.
@@ -2828,9 +2840,8 @@ upstream          = "gpt-oss-120b"
 reasoning_dialect = "vllm"
 ```
 
-For gpt-5.6 and later, prefer a Responses lane (`format = "openai-responses"`)
-over chat completions. An id outside the rule that refuses a sampling
-parameter is handled by learned field repair instead; see
+An id outside the rule that refuses a sampling parameter is handled by
+learned field repair instead; see
 [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md#openai--o-series--gpt-5).
 
 ## history_reasoning (reasoning echo-back)
@@ -2843,29 +2854,31 @@ model's own prior reasoning back to the upstream on multi-turn replay.
 
 Three values:
 
-- `auto` (the unset default) -- the egress decides. For openai-compat
-  this follows the per-dialect default; for the anthropic-api egress it
-  strips unsigned `thinking` blocks (real-Anthropic-safe: Anthropic
-  signs thinking and 400s an unsigned replay).
+- `auto` (the unset default) -- the provider's API format decides. On an
+  OpenAI-compatible provider this follows the default of the model's
+  `reasoning_dialect`; on an Anthropic Messages provider routectl strips
+  unsigned `thinking` blocks.
 - `strip` -- always drop reasoning from outgoing history.
 - `preserve` -- always keep reasoning on the wire.
 
-`preserve` governs BOTH egresses:
+`preserve` governs BOTH kinds of provider:
 
-- **openai-compat** -- keeps assistant `reasoning_content` in outgoing
-  history (DeepSeek v4+, recent vLLM that 400 without echo-back).
-- **anthropic-api** -- keeps UNSIGNED `thinking` blocks on replay
-  instead of stripping them. DeepSeek's `/anthropic` endpoint
+- **OpenAI-compatible** -- keeps assistant `reasoning_content` in
+  outgoing history, for an upstream that refuses a turn without it.
+- **Anthropic Messages** -- keeps UNSIGNED `thinking` blocks on replay
+  instead of stripping them. Use it for an Anthropic-compatible endpoint
+  that returns thinking without a signature and refuses the next turn
+  unless it is echoed back. DeepSeek's `/anthropic` endpoint
   (`format = "anthropic-messages"`, base_url `https://api.deepseek.com/anthropic`)
-  emits thinking without a signature yet 400s the next turn unless it is
-  echoed back: `The content[].thinking in the thinking mode must be
-  passed back to the API.` Set `preserve` for those models.
+  has been observed to answer such a turn with `The content[].thinking in
+  the thinking mode must be passed back to the API.` That is an
+  observation of the vendor's behavior, not something routectl checks.
 
-Default (`auto` / unset) still strips for the anthropic-api egress,
-which is correct for real Anthropic (`api.anthropic.com`): replayed
-thinking there must carry the signature Anthropic issued. Set `preserve`
-ONLY for Anthropic-compatible endpoints that require echo-back, never
-for real Anthropic. The tool_result / `tool_use_id` validation is
+Default (`auto` / unset) still strips on an Anthropic Messages provider.
+That default is meant for Anthropic's own API (`api.anthropic.com`),
+where routectl only replays thinking that carries a signature. Set
+`preserve` ONLY for Anthropic-compatible endpoints that require
+echo-back, never for Anthropic's own API. The tool_result / `tool_use_id` validation is
 independent of this knob and always applies.
 
 See [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md) for full per-upstream
@@ -2876,14 +2889,14 @@ recipes.
 `context_management` is a tuning key on an `anthropic-messages` entry (any
 other format refuses it). `true` tells routectl to emulate Anthropic's
 context-management-2025-06-27 beta server-side for that provider. Set it
-for non-Anthropic `anthropic-messages` endpoints that do not honor the beta
-natively (e.g. DeepSeek's `/anthropic` surface). Default is `false`:
-routectl forwards the body verbatim and the real Anthropic server handles
-the beta itself.
+for an `anthropic-messages` endpoint that does not apply the beta itself.
+[PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md) records DeepSeek's `/anthropic`
+endpoint as one; that is an observation of the vendor's behavior, not
+something routectl checks. Default is `false`: routectl does not emulate
+the beta and leaves it to the upstream.
 
 ```toml
-# DeepSeek /anthropic provider: routectl emulates context management because
-# DeepSeek does not natively honor the beta header.
+# DeepSeek /anthropic provider, with routectl emulating context management.
 [providers.deepseek-anthropic]
 format             = "anthropic-messages"
 base_url           = "https://api.deepseek.com/anthropic"
@@ -2897,10 +2910,8 @@ context_management = true
 When `context_management = true`, routectl caches thinking blocks observed
 in upstream responses for re-injection on the next turn (see
 [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md) "context_management beta emulation").
-Each cached entry is capped at 1 MiB of serialized JSON, ~3x headroom over
-realistic worst-case Opus 4.6/4.7/4.8 reasoning turns at full 65k
-thinking-token budgets (~328 KB at ~5 bytes/token). The cap is fixed; no
-key changes it. An entry over the cap is not cached and a structured WARN
+Each cached entry is capped at 1 MiB of serialized JSON. The cap is
+fixed; no key changes it. An entry over the cap is not cached and a structured WARN
 is logged; the next turn's cache-miss recovery strips the `thinking` body
 key just as it does for a TTL eviction, so the request still completes
 without a 400.
@@ -2930,7 +2941,7 @@ auth       = "bearer"
 - The entry is accepted only with `format = "anthropic-messages"`,
   `auth = "bearer"` and a `base_url` that is `https://` on exactly
   `api.anthropic.com` (case-insensitive), with no `user:pass@` userinfo
-  and no explicit non-default port. Any other format, auth, scheme, host or port is
+  and no explicit port at all, including `:443`. Any other format, auth, scheme, host or port is
   REJECTED -- a hard containment guarantee: the forwarded credential is
   the client's full-scope claude.ai bearer, which must never be sent to a
   non-Anthropic egress. The error withholds the configured `base_url`.
@@ -2941,7 +2952,8 @@ auth       = "bearer"
   (falling back to that local list on any other request, or a
   proxy-side failure). See
   [REMOTE-CONTROL.md](REMOTE-CONTROL.md#pure-proxy-mode) for the
-  full admission and failure-handling model.
+  full admission and failure-handling model. Remote Control itself is
+  under development, not ready to use.
 
 ## Log knobs (environment only)
 
@@ -2980,7 +2992,8 @@ What each knob does:
 - `ROUTECTL_LOG_REDACT_PROMPTS` -- opt-in for prompt redaction in TRACE-level
   body logs. Strips known user-content fields (text blocks,
   tool_use input, instructions, refusal blocks, image data URIs,
-  Bedrock Converse `toolUse.input`) and replaces them with
+  Bedrock Converse `toolUse.input` and `toolResult.content[*].json`)
+  and replaces them with
   `<redacted len=N>` while preserving structural fields (model,
   tools, sampling params, finish_reason, usage). Default off
   (verbatim bodies in TRACE).
@@ -3016,7 +3029,7 @@ poll = true                             # background usage poll; default true
 | Knob             | Default                          | Reload    |
 |------------------|----------------------------------|-----------|
 | `db_path`        | `<config-dir>/routectl/usage.db` | restart   |
-| `retention_days` | `90`                             | hot       |
+| `retention_days` | `90`                             | restart   |
 | `poll`           | `true`                           | hot       |
 
 - `db_path` -- the SQLite database file. The default resolves the user
@@ -3031,8 +3044,9 @@ poll = true                             # background usage poll; default true
   change is classified restart-required and is reported as
   `usage.db_path` on hot-reload rather than taking effect live.
 - `retention_days` -- on daemon startup, rows older than this many days
-  are pruned from the database. Hot-reloads; the new value applies at
-  the next startup-time prune.
+  are pruned from the database. **Restart-required**: pruning runs only
+  at startup, so a changed value is reported as `usage.retention_days` on
+  reload and applies the next time `routectl serve` starts.
 - `poll` -- whether `routectl serve` runs the
   [background usage poll](#background-usage-poll), a boolean (`config
   check` refuses any other value). With `false` the daemon sends no usage
@@ -3239,8 +3253,9 @@ the network -- it is advice, computed from fixed cache rules per
 K-gate read): `anthropic-api` and `bedrock` write at 1.25x and read at
 0.1x with a 5-minute TTL and a 4096-token floor; `openai-compat` caches
 automatically (1.0x / 0.1x, 5 minutes, 4096 tokens); `openai-responses`
-caches automatically (0.1x reads, 24 hours, 1024 tokens); `gemini` has no
-rules. The model and any per-model prices play no part.
+caches automatically (0.1x reads, 24 hours, 1024 tokens); `gemini` (under
+development, not ready to use) has no rules. The model and any per-model
+prices play no part.
 
 ```sh
 # Just the break-even threshold K* for a 50k-token cut:
@@ -3278,8 +3293,9 @@ conservative C. The projection prints the resolved provider kind and
 model, the `cache rules:` line it priced with (write and read
 multipliers, TTL, prefix floor, and `(auto-cached)` for a provider that
 caches on its own), the break-even K*, and -- when `--hypothetical-k` is
-supplied -- the verdict. A target with no rules (a `gemini` provider, or
-an alias that does not resolve offline) prints `cache rules: unpriced
+supplied -- the verdict. A target with no rules (a
+[`gemini`](#gemini-gemini-gemini-cloud-code) provider, or an alias that
+does not resolve offline) prints `cache rules: unpriced
 (no cache rules for this target)`, `break-even K*: n/a (insufficient
 data)` and a `KEEP (insufficient data)` verdict.
 
@@ -3315,7 +3331,8 @@ segments they share in any position; a tie on both is unknown (whether a
 provider lists the upstream id never breaks it). An operator whose target
 host ties this way prices it through `[models.X.pricing]`. A loopback base URL never
 matches. With no origin match, `anthropic-api`, `openai-responses`,
-`gemini` and `bedrock` fall back to the vendor's own table provider.
+`gemini` and `bedrock` fall back to the vendor's own table provider
+(`gemini` is under development, not ready to use).
 A usage row whose provider entry was since renamed or removed prices a
 first-party upstream (Anthropic, OpenAI, Google, Bedrock) through the
 provider kind recorded with the row.
@@ -3335,8 +3352,9 @@ The fields are in USD per million tokens: `input_per_mtok`, `output_per_mtok`, `
 load, reload and every config edit, naming the dotted
 `models.<nick>.pricing.<field>` path; a known `0` is kept. A field left
 unset is priced by the tables below it, or stays unknown. There is no
-reasoning rate: reasoning tokens are billed as output upstream, so they
-are never a separate cost dimension.
+reasoning rate to set: routectl prices reasoning tokens at the output
+rate when the provider reports them apart from output, and otherwise
+treats them as already counted in output.
 
 `routectl doctor`'s **Cost pricing** section names which source priced
 each field for every configured model. Cost is computed at **query
@@ -3721,6 +3739,9 @@ routectl provider add --format anthropic-messages --name mantle \
   --region us-east-1 --api-key-env AWS_BEARER_TOKEN_BEDROCK
 ```
 
+The `gemini` format named in this list is under development, not ready to
+use (see [Gemini](#gemini-gemini-gemini-cloud-code)).
+
 - **`--format`** is `anthropic-messages`, `openai-chat`,
   `openai-responses`, `bedrock-invoke`, `bedrock-converse` or `gemini`.
   `openai-chat` and `openai-responses` need `--base-url` or `--region`;
@@ -3829,7 +3850,7 @@ omits it gets its format's **conservative** default:
 | `bedrock-invoke` | true -- see below | true |
 | `bedrock-converse` | false -- see below | true |
 | `openai-responses` | false (server-side auto-cache; no explicit breakpoint) | true |
-| `gemini`, `gemini-cloud-code` | false (implicit prefix caching; no explicit breakpoint) | true |
+| `gemini`, `gemini-cloud-code` (under development, not ready to use) | false (implicit prefix caching; no explicit breakpoint) | true |
 | `openai-chat` | false | false |
 
 When `supports_top_level_cache_control` is false, auto-emit of the
@@ -4111,7 +4132,8 @@ essential = ["advisor", "context_management"]
 
 - **Accepted keys** -- any capability key routectl knows: the well-known
   keys (`web_search`, `computer_use`, `structured_output`,
-  `prompt_caching`, `thinking`) plus every key the strip table can act on
+  `prompt_caching`, `thinking`, `forced_tool_choice`) plus every key the
+  strip table can act on
   (`advisor`, `context_management`). An unknown key fails config load
   naming the key, so a typo surfaces instead of sitting inert. Listing a
   key that already routes away is accepted as an idempotent declaration.
@@ -4366,9 +4388,11 @@ What it does and does not do:
 ## Context reduction (`[reduction]`)
 
 routectl can strip insignificant whitespace from JSON-formatted string
-tool content on the dispatch path -- `tool_result.content` and
-`tool_use.input` when they hold a JSON-valued **string** (for example, a
-tool that returns pretty-printed JSON as text). This shrinks the bytes
+tool content before it sends a request. The targets are
+`tool_result.content` and `tool_use.input` when they hold a JSON-valued
+**string** (for example, a tool that returns pretty-printed JSON as
+text), and the `function.arguments` string of each entry in an OpenAI
+Chat Completions message's `tool_calls`. This shrinks the bytes
 sent upstream without changing what the model sees, so it can lower the
 token bill for clients whose tools emit indented JSON text. It is a
 **no-op** for raw-text tool output (nothing to strip).
@@ -4386,8 +4410,8 @@ The transform is **lossless** and **cache-safe**:
   clone, after overlays, never the original request.
 - routectl does NOT touch structured JSON `Value` tool content -- those
   are already reserialized compactly on the wire. Only whitespace held
-  inside a JSON-valued string survives to the model, so that string is
-  the sole target.
+  inside a JSON-valued string survives to the model, so those strings
+  are the only targets.
 
 Reduction is applied to completions and streaming. It is **on by
 default**; an operator opts out globally or per provider.
@@ -4431,13 +4455,19 @@ auth = "bearer"
 reduction_enabled = false
 ```
 
-The per-request decision token is not persisted, and it is only partially
-observable: when reduction actually strips bytes a `context_reduction`
-line is logged at DEBUG (counts only -- no bodies), and that is the only
-outcome that surfaces anywhere. A request whose reduction was skipped
-(disabled, no mutable tail, nothing to strip) logs nothing. The usage DB's
-`reduction_strategy` column is write-stopped (retained in the schema, NULL
-for every row written by this version onward). See
+Each request's reduction decision is recorded in the usage database, in
+the `reduction_decision` column of its row: `applied`,
+`skipped:disabled`, `skipped:no-tail`, `skipped:nothing-to-strip` or
+`skipped:unknown`. It is the decision for the last provider the request
+was sent to. Four counters sit beside it
+(`reduction_strings_compressed`, `reduction_strings_skipped`,
+`reduction_strings_rejected`, `reduction_bytes_saved`), summed over
+every provider the request was prepared for. Counts only are stored,
+never request content. When reduction strips bytes, a
+`context_reduction` line is also logged at DEBUG (counts only, no
+bodies); a request whose reduction was skipped logs nothing. The older
+`reduction_strategy` column is write-stopped (retained in the schema,
+NULL for every row written by this version onward). See
 [LOGGING.md](LOGGING.md).
 
 ### Kill switch: `[reduction] enabled` is the live off switch
@@ -4451,8 +4481,10 @@ running daemon reload turns the reducer off without a restart.
   global switch turns the whole transform off.
 - **Effect on the next request** -- each HTTP handler pins ONE router
   snapshot at request entry and dispatch reads the reduction switch off
-  that snapshot. So the first request admitted after the swap egresses
-  byte-identical passthrough bytes.
+  that snapshot. So the first request admitted after the swap skips the
+  reducer. Other request shaping still runs (config overlays and
+  cache-marker placement, for example), so turning reduction off does not
+  make the outbound request byte-identical to what the client sent.
 - **In-flight requests keep the old state** -- a request admitted BEFORE
   the swap uses its pinned snapshot for its WHOLE fallback chain, so a
   chain entry prepared after the flip still reduces. This is documented
