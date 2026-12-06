@@ -14,9 +14,13 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   client lines the run recorded (harness_summary), and
                   the baseline by stamp and commit; then what changed
                   against the baseline and one row per new finding
-                  (compare, rendered by decide_md); the per-lane verdict
-                  and the harness x lane table with exact versions,
-                  commit and date (lane_verdict); the standing findings;
+                  (compare, rendered by decide_md); the per-lane
+                  verdict; per lane, how many PASS or FINDING cells had
+                  a non-zero rig exit (the capture rig refused the
+                  fixture, so the case's wire shape was not verified;
+                  shown only); the harness x lane table with exact
+                  versions, commit and date (lane_verdict); the
+                  standing findings;
                   the per-lane model sources table and "models refreshed:
                   N of M lanes" (sources_summary); the use per lane
                   (lane_use; paid lanes from the root's paid_lanes.tsv
@@ -556,6 +560,7 @@ def render(complete: bool, why: Sequence[Md], generated: str, run: Run, cmp: Com
     lines += decide_md.changes_section(cmp.inputs, cmp.cells)
     lines += decide_md.new_findings_section(cmp.cells, results, inputs)
     lines += decide_md.lane_verdict_section(lane_verdicts(run, results, cmp))
+    lines += decide_md.rig_refused_section(results)
     lines += decide_md.harness_lane_section(harness_rows(run, results, cmp), inputs,
                                             None if led is None else led.identity, generated)
     lines += decide_md.standing_findings_section(cmp.cells, results, inputs)

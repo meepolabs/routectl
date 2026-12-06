@@ -50,6 +50,9 @@ What a result keeps besides its outcome:
   driver_rc   client_result.json's driver exit, on every cell whose evidence
               was read; None on a cell the ledger decided or whose evidence
               the reader refused
+  rig_rc      client_result.json's capture rig exit, kept the same way;
+              shown only: a non-zero rig_rc (the rig refused the fixture
+              its shape check produced) changes no outcome
   provenance  on an unrepaired-rejection finding, the daemon's label for
               where the rejected path came from (PROVENANCES); None on a
               loss finding
@@ -175,6 +178,7 @@ class CellResult:
     ingress_kinds: Tuple[str, ...] = ()
     legs: Tuple[bool, ...] = NONE_CAPTURED
     driver_rc: Optional[int] = None
+    rig_rc: Optional[int] = None
     markers: Tuple[str, ...] = ()
 
 
@@ -398,7 +402,7 @@ def _check_summary(checks: Sequence[Tuple[str, int]]) -> str:
 def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Context) -> CellResult:
     counters = ev.fidelity_counters
     base = replace(base, counters=tuple(sorted(counters.items())), ingress_kinds=ev.ingress_kinds,
-                   driver_rc=ev.driver_rc)
+                   driver_rc=ev.driver_rc, rig_rc=ev.rig_rc)
     try:
         rows = _rows(ev)
     except _Shape as shape:

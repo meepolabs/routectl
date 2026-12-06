@@ -42,6 +42,10 @@ upstreams render as code spans when they match MODEL_ID_RE, else escaped.
 Public API
   lane_verdict_section(verdicts)   `## Lane verdict`; verdicts None means
                                    the planned matrix was unavailable
+  rig_refused_section(results)     `## Wire shape not verified`: per lane,
+                                   PASS or FINDING cells and how many of
+                                   them carry a non-zero rig_rc
+  rig_refused_by_lane(results)     those counts
   harness_lane_section(rows, inputs, identity, generated)
                                    `## Tested harness x lane`; rows None, or
                                    no harness, compiled clients or identity,
@@ -53,7 +57,7 @@ Public API
                                    results: the current run's CellResults,
                                    one per cell id the diff names, else
                                    ValueError; inputs: the current run's
-  UNAVAILABLE, HARNESS_UNAVAILABLE, DATE_RE, NONE_LISTED, NOT_COMPARED,
+  UNAVAILABLE, HARNESS_UNAVAILABLE, RIG_REFUSED_HEADING, DATE_RE, NONE_LISTED, NOT_COMPARED,
   NO_EXIT, EXCERPT_CAP, SOURCES, MODEL_ID_RE
 """
 
@@ -62,7 +66,7 @@ from __future__ import annotations
 import os
 import sys
 import re
-from typing import Dict, FrozenSet, List, Optional, Sequence
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -71,7 +75,7 @@ import compare  # noqa: E402
 from cells_record import SOURCE_LOSS, SOURCE_REJECTED  # noqa: E402
 from classify import MARKER_LOCAL_REFUSAL, PROVENANCES, REFUSAL_REASONS, CellResult  # noqa: E402
 from compare import BrokenCell, CellsDiff, InputsDiff, Item, ModelChange, VersionChange  # noqa: E402
-from lane_verdict import HarnessLaneRow, LaneVerdict, Verdicts, family  # noqa: E402
+from lane_verdict import COVERING, HarnessLaneRow, LaneVerdict, Verdicts, family  # noqa: E402
 from ledger import (COMMIT_RE, VERSION_RE, CompiledClients, HarnessPins, ModelRow, Outcome,  # noqa: E402
                     RunIdentity, RunInputs)
 from mdtext import Md, cat, code, esc, join, lit, num  # noqa: E402
@@ -80,6 +84,8 @@ UNAVAILABLE = "Unavailable: the planned matrix could not be expanded, so no lane
 HARNESS_UNAVAILABLE = ("Unavailable: the planned matrix or the run's recorded harness versions and "
                        "identity are missing, so no harness has a row")
 VERDICT_HEADINGS = ("Lane", "Verdict", "Covered", "Outcomes", "New findings")
+RIG_REFUSED_HEADING = "Wire shape not verified"
+RIG_REFUSED_HEADINGS = ("Lane", "PASS or FINDING", "Rig refused the fixture")
 HARNESS_HEADINGS = ("Harness", "Version", "Presented client", "Lane", "Verdict", "Covered", "Commit", "Date")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # The generated stamp is `YYYY-MM-DDTHH:MM:SSZ`; the table shows its date.
@@ -120,6 +126,34 @@ def lane_verdict_section(verdicts: Optional[Verdicts]) -> List[Md]:
     ]
     lines += [_verdict_row(v) for v in verdicts.lanes]
     return lines + [lit("")] + _outside(verdicts.outside)
+
+
+def rig_refused_by_lane(results: Sequence[CellResult]) -> Dict[str, Tuple[int, int]]:
+    """Per lane, in first-result order: (PASS or FINDING cells, those of
+    them whose capture rig exited non-zero). A null rig_rc is not counted."""
+    counts: Dict[str, Tuple[int, int]] = {}
+    for r in results:
+        lane = r.entry.spec.lane
+        passed, refused = counts.get(lane, (0, 0))
+        if r.outcome in COVERING:
+            passed += 1
+            refused += int(r.rig_rc is not None and r.rig_rc != 0)
+        counts[lane] = (passed, refused)
+    return counts
+
+
+def rig_refused_section(results: Sequence[CellResult]) -> List[Md]:
+    lines = [lit(f"## {RIG_REFUSED_HEADING}"), lit(""),
+             lit("A counted cell ended PASS or FINDING and that outcome stands, but the capture rig refused "
+                 "the fixture the cell produced (non-zero rig exit), so the case's shape on the wire was "
+                 "not verified"),
+             lit("Shown only: these cells are not failures, and no outcome, verdict or cells.jsonl "
+                 "record changes"),
+             lit(""), _row([lit(h) for h in RIG_REFUSED_HEADINGS]),
+             _row([lit("---")] * len(RIG_REFUSED_HEADINGS))]
+    lines += [_row([esc(lane), num(passed), num(refused)])
+              for lane, (passed, refused) in rig_refused_by_lane(results).items()]
+    return lines + [lit("")]
 
 
 def _version(family: str, harness: HarnessPins) -> Md:

@@ -122,6 +122,8 @@ class CellPlan:
     learned: int = 0
     unlocalized: int = 0
     driver_rc: int = 0
+    # None = no --rig-rc, so client_result.json records null.
+    rig_rc: Optional[int] = 1
     legs: Tuple[str, ...] = ()
     fixture_lane: str = "lane"
     tokens: Optional[Tokens] = None
@@ -177,9 +179,11 @@ def write_evidence(cell_dir: str, plan: CellPlan) -> None:
         sys.executable, "-I", WRITER, "finalize", "--dir", ev, "--trace", trace,
         "--snapshot", f"health={plan.health_status}", "--snapshot", "usage=ok",
         "--exit", str(plan.rc if plan.rc is not None else 0), "--driver-rc", str(plan.driver_rc),
-        "--rig-rc", "1", "--lane", plan.lane, "--case", plan.case, "--expected-ingress", plan.ingress,
+        "--lane", plan.lane, "--case", plan.case, "--expected-ingress", plan.ingress,
         "--connection-mode", plan.connection_mode, "--turns", "1", "--daemon-stop", "clean",
     ]
+    if plan.rig_rc is not None:
+        argv += ["--rig-rc", str(plan.rig_rc)]
     subprocess.run(argv, check=True, capture_output=True, env={"PATH": os.environ.get("PATH", "")})
     os.remove(trace)
     for name, text in plan.extra_files.items():

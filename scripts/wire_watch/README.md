@@ -568,9 +568,10 @@ the runner's exit code:
 | `FAILED(driver)` | the driver exited nonzero with nothing else to report |
 | `PASS` | everything above is clean and at least one clean check was counted |
 
-Besides the outcome, each result keeps the driver's exit from
-`client_result.json` (absent on a cell the ledger decided or whose evidence
-was refused). An unrepaired-rejection finding keeps the daemon's
+Besides the outcome, each result keeps the driver's and the capture
+rig's exits from `client_result.json` (absent on a cell the ledger decided
+or whose evidence was refused); the rig's exit is shown only, below the
+lane verdict, and never decides an outcome. An unrepaired-rejection finding keeps the daemon's
 provenance label (`client_unchanged`, `client_changed`, `routectl_added`,
 `unlocalized`, `n_a`): whether the rejected path came from the client or
 from routectl. A `FINDING` lists its causes that have no finding row as
@@ -624,6 +625,16 @@ planned matrix (a drifted case or lane config) is listed under the table
 and never counts as coverage. The verdict is not run health: a `COMPLETE`
 run can hold a `not-tested` lane. When the planned matrix cannot be
 expanded the section says so with no rows and the run is `INCOMPLETE`.
+
+Below the verdict, "Wire shape not verified" shows, per lane, how many
+cells ended `PASS` or `FINDING` and how many of those carry a non-zero
+`rig_rc` in `client_result.json`: the capture rig refused the fixture
+the cell produced (capture exit 5), so the session ran and its outcome
+stands, but the case's shape on the wire was not checked. These cells
+are not failures and still cover their rows; the count is shown only and
+changes no outcome, verdict, status or `cells.jsonl` byte. A `FAILED`
+or other uncovered cell is never counted, nor is a cell whose `rig_rc`
+is null (the rig never ran).
 
 The "Tested harness x lane" table applies the same verdict to each
 harness family's planned cells on each lane. A driver's family is fixed by
