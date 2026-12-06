@@ -1564,3 +1564,44 @@ fn section_titles_and_table_heads_sit_on_the_scale() {
         assert_eq!(value(sel, prop).as_deref(), Some(expected), "{sel} {prop}");
     }
 }
+
+/// The rules whose font size is the view-title step, as their selectors.
+fn title_size_selectors(css: &str) -> Vec<String> {
+    css_decls(css)
+        .into_iter()
+        .filter(|d| d.prop == "font-size" && d.value == "var(--fs-title)")
+        .map(|d| d.context.join(" "))
+        .collect()
+}
+
+/// Now spends its emphasis in one place: the tile figures are the only text
+/// at the view-title step, and every other figure on Now (the provider cost,
+/// the split-tile halves) sits one step below it, in the value weight.
+/// Positive control: a planted second rule at the title step is reported.
+///
+/// Mutation checks: set `.provcard-cost` to `var(--fs-title)` -> red; put
+/// `font-weight: 600` back on `.kpi-halfvalue` -> red.
+#[test]
+fn now_has_one_figure_at_the_title_step() {
+    let css = style();
+    let planted = format!("{css}\n.title-probe {{ font-size: var(--fs-title); }}");
+    assert_eq!(
+        title_size_selectors(&planted),
+        vec![".kpi-value".to_string(), ".title-probe".to_string()],
+        "positive control: the scan reads every rule of the style"
+    );
+
+    assert_eq!(title_size_selectors(&css), vec![".kpi-value".to_string()]);
+    let decls = css_decls(&css);
+    for sel in [".provcard-cost", ".kpi-halfvalue"] {
+        let rule = block(&decls, "", sel);
+        assert!(
+            rule.contains(&("font-size", "var(--fs-section)")),
+            "{sel}: {rule:?}"
+        );
+        assert!(
+            !rule.iter().any(|(p, _)| *p == "font-weight"),
+            "{sel} sets its own weight: {rule:?}"
+        );
+    }
+}

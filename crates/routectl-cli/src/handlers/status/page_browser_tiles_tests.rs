@@ -671,3 +671,15 @@ fn page_browser_tiles_eight_tiles_fill_whole_rows() {
         );
     }
 }
+
+/// Over a grid of day-wide buckets the busiest tile names its day as the
+/// page dates a day elsewhere, the day of the month and the month's short
+/// name, never in the browser's locale date form.
+///
+/// Mutation check: return `d.toLocaleDateString()` from bucketLabel again ->
+/// red (`3/4/2026` in the test browser's locale).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tiles_the_busiest_day_reads_as_day_and_month() {
+    assert_eq!(run_one("tiles-busiest-day"), "4 Mar");
+}

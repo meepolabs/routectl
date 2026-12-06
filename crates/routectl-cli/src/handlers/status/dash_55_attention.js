@@ -142,8 +142,8 @@
     return head;
   }
 
-  // The fix is the line to run, so it carries the item's emphasis and is a
-  // copyable code element: Tab reaches it, and Ctrl+A then Ctrl+C copy it.
+  // The fix is the line to run, so it is a copyable code element: Tab
+  // reaches it, and Ctrl+A then Ctrl+C copy it.
   function attentionFix(fix) {
     var wrap = document.createElement('div');
     wrap.className = 'attn-fix';

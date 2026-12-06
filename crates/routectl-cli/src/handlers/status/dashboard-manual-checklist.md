@@ -595,10 +595,15 @@ banner, no retry signal -- silently mislabeled data.
   provider entry, the figures are the ledger's for that entry only; Traffic
   carries no live lane state, which is the Models tab's subject.
 - Let an attention item clear (log a logged-out seat back in) with the
-  pointer resting on the Now list: the card turns into one faint line,
+  pointer resting on the Now list: its row turns into one faint line,
   `<subject> <cause> - recovered <n> min ago`, with no fix and no raw token,
-  and nothing above it moves. With nothing else active the line sits under
-  `Nothing needs attention now.` as one block. It is gone 60 minutes later.
+  and nothing above it moves. Active items are rows of one card, divided by
+  hairlines; the recovered lines sit at the end of that card. With nothing
+  else active the line sits under `Nothing needs attention now.` as one
+  block, with no card. It is gone 60 minutes later.
+- Pick the `Week` range on Now: the busiest tile reads `Busiest day` and
+  names its day as `<day> <month>` (`4 Mar`), never a locale date. The tile
+  figures are the only text at the view-title size on Now.
 - Select a fix command with the mouse and wait through three polls with
   nothing changing: the selection stays, and Ctrl+C copies the full command.
   The `since <age> ago` text beside it keeps advancing (ages update every

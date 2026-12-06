@@ -178,6 +178,7 @@
       height: row.getBoundingClientRect().height,
       font_size: getComputedStyle(row).fontSize,
       border_top: getComputedStyle(row).borderTopWidth,
+      border_left: getComputedStyle(row).borderLeftWidth,
       color: getComputedStyle(row).color
     };
   }
@@ -196,6 +197,7 @@
     }
     return {
       lists: lists.length,
+      list_border: lists.length ? getComputedStyle(lists[0]).borderTopWidth : null,
       lines: lines.map(function (n) {
         return n.classList.contains('attn-clear') ? 'clear' : n.className;
       }),
@@ -261,6 +263,11 @@
       });
     });
     return step.then(function () { return out; });
+  });
+
+  // The section as the fixture serves it, every item active or recovered.
+  d.scenario('now-attention-rows', function () {
+    return waitForRows().then(sectionForm);
   });
 
   // One item served active, then the same item served recovered: the node

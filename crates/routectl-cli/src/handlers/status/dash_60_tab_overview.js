@@ -627,15 +627,13 @@
   }
 
   // An hour-grid bucket reads as an hour of its day; anything wider reads as
-  // a date. Both come from the bucket's own start instant.
+  // its day of the month, the form the reset text dates a day in. Both come
+  // from the bucket's own start instant.
   function bucketLabel(startMs, bucketMs) {
     var d = new Date(num0(startMs));
     if (isNaN(d.getTime())) { return '-'; }
-    if (bucketMs > 0 && bucketMs <= HOUR_MS) {
-      var h = d.getHours();
-      return (h < 10 ? '0' : '') + h + ':00';
-    }
-    return d.toLocaleDateString();
+    if (bucketMs > 0 && bucketMs <= HOUR_MS) { return twoDigits(d.getHours()) + ':00'; }
+    return d.getDate() + ' ' + RESET_MONTHS[d.getMonth()];
   }
 
   function tokensTile(t, series, gap) {

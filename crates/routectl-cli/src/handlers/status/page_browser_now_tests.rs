@@ -311,8 +311,13 @@ fn assert_recovered_line(case: &Value, item: &Value) {
 /// is never a visible line: it is the cause line's title and, once, visually
 /// hidden text, so its spoken name carries it and its shown text does not.
 ///
+/// The active item is a row of one card around the list; quiet lines alone
+/// take no card.
+///
 /// Mutation checks: draw the recovered item through the active card path in
-/// attentionItem -> red (fix and raw token drawn); drop rawTokenText from
+/// attentionItem -> red (fix and raw token drawn); drop the `:has` card rule
+/// from `.attn-list` -> red (no card around the active row); give
+/// `.attn-item` its own border again -> red; drop rawTokenText from
 /// attentionItem -> red (the spoken name lacks the token); draw it as a
 /// visible span -> red (the shown text carries it); append `lead` to the
 /// section rather than to the list in attentionSectionWith -> red (two
@@ -330,6 +335,10 @@ fn page_browser_now_attention_draws_zero_recovered_and_mixed_cases() {
     assert_eq!(forms_of(zero).len(), 0, "{zero:#}");
 
     assert_eq!(recovered["lists"], 1, "one block: {recovered:#}");
+    assert_eq!(
+        recovered["list_border"], "0px",
+        "quiet lines alone take no card: {recovered:#}"
+    );
     assert_eq!(
         recovered["lines"],
         json!(["clear", "attn-item attn-item--recovered"]),
@@ -370,14 +379,44 @@ fn page_browser_now_attention_draws_zero_recovered_and_mixed_cases() {
         "positive control: the probe sees an active fix: {active:#}"
     );
     assert_ne!(
-        active["border_top"], "0px",
-        "the active item is a card: {active:#}"
+        mixed["list_border"], "0px",
+        "the active rows sit in one card: {mixed:#}"
+    );
+    assert_eq!(
+        active["border_left"], "0px",
+        "the item is a row of the card, not a card of its own: {active:#}"
     );
     assert_recovered_line(mixed, quiet);
     assert!(
         active["height"].as_f64() > quiet["height"].as_f64(),
         "the recovered line is smaller than the card: {mixed:#}"
     );
+}
+
+/// The active items read as rows of one list: every row after the first
+/// divided from the one above by a hairline and none boxed on its own, and
+/// one card around them all. Positive control: the fixture draws several
+/// active rows.
+///
+/// Mutation checks: drop the divider rule
+/// `.attn-item + .attn-item:not(.attn-item--recovered)` -> red; drop the
+/// `:has` card rule from `.attn-list` -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_now_attention_items_are_rows_of_one_list() {
+    let form = now_scenario("now-attention-rows");
+    let rows: Vec<&Value> = forms_of(&form)
+        .iter()
+        .filter(|r| !str_of(&r["class_name"], "a class").contains("--recovered"))
+        .collect();
+
+    assert!(rows.len() >= 3, "positive control: {form:#}");
+    assert_ne!(form["list_border"], "0px", "one card: {form:#}");
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["border_left"], "0px", "row {i} is boxed: {row:#}");
+        let divider = if i == 0 { "0px" } else { "1px" };
+        assert_eq!(row["border_top"], divider, "row {i}: {row:#}");
+    }
 }
 
 /// An item that recovers changes form on the node the list already drew it

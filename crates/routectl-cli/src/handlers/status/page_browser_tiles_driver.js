@@ -143,6 +143,28 @@
       }
     ]);
   });
+
+  // A day-wide grid whose third bucket is the busiest. Each bucket starts at
+  // noon UTC, so its day of the month is the same in any zone a test runs in
+  // from UTC-11 to UTC+11.
+  var DAY_MS = 86400000;
+  var DAY_GRID_START_MS = Date.UTC(2026, 2, 2, 12);
+  d.scenario('tiles-busiest-day', function () {
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status/query') { return text; }
+      var panel = JSON.parse(text);
+      if (!panel.data || !panel.data.series) { return text; }
+      var series = panel.data.series;
+      series.bucket_ms = DAY_MS;
+      series.buckets[0].start_ms = DAY_GRID_START_MS;
+      series.buckets = syntheticBuckets(series, { requests: [1, 2, 9, 3, 0, 1] });
+      return JSON.stringify(panel);
+    });
+    return d.waitUntil('the Busiest day tile', function () { return tileByLabel('Busiest day'); })
+      .then(function () {
+        return d.shownText(tileByLabel('Busiest day').querySelector('.kpi-value'));
+      });
+  });
 })(window.routectlDriver);
 
 // ---- scenarios: the cost tile, the provider card costs, the first run ----

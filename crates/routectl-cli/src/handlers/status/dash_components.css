@@ -587,7 +587,6 @@ td.num .unit, th.num .unit {
   font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-section);
-  font-weight: 600;
   line-height: 1.15;
   letter-spacing: -0.02em;
   color: var(--fg);
@@ -611,11 +610,11 @@ td.num .unit, th.num .unit {
 }
 
 /* ---- now: needs attention ----
-   One card per item, read top to bottom: severity and subject, the cause in
-   plain words, the fix with the item's emphasis, then the raw token for grep
-   and copy. Only the dot and the severity word carry the state hue. A
-   recovered item is one faint line, with the all-clear line and the other
-   recovered lines as one quiet block. */
+   The active items are rows of one card, read top to bottom: severity and
+   subject, the cause in plain words, then the fix. Only the dot and the
+   severity word carry the state hue. A recovered item is one faint line,
+   with the all-clear line and the other recovered lines as one quiet
+   block; under active rows the recovered lines sit in the same card. */
 .attn-counts {
   display: inline-flex;
   gap: var(--sp-2);
@@ -635,20 +634,22 @@ td.num .unit, th.num .unit {
 .attn-list {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
   min-width: 0;
+}
+.attn-list:has(> .attn-item:not(.attn-item--recovered)) {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
 }
 .attn-item {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: var(--sp-1);
   min-width: 0;
   padding: var(--sp-3) var(--sp-4);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
   animation: attnenter var(--dur-enter-item) var(--ease) both;
 }
+.attn-item + .attn-item:not(.attn-item--recovered) { border-top: 1px solid var(--border); }
 @keyframes attnenter {
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: none; }
@@ -713,12 +714,11 @@ td.num .unit, th.num .unit {
   font-size: var(--fs-small);
   color: var(--faint);
 }
-/* The fix is the line to run: the item's emphasis, kept verbatim, wrapping
-   inside its own box rather than scrolling. */
+/* The fix is the line to run, kept verbatim, wrapping inside its own box
+   rather than scrolling. */
 .attn-fix-code {
   font-family: var(--font-mono);
   font-size: var(--fs-small);
-  font-weight: 600;
   color: var(--fg);
   background: var(--surface-2);
   border: 1px solid var(--border-strong);
@@ -732,7 +732,8 @@ td.num .unit, th.num .unit {
 .attn-fix-code { user-select: all; }
 .attn-fix-code:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
 /* A line of text, not a flex box, so the spaces between subject, cause and
-   age show. Consecutive quiet lines sit closer than the list's gap. */
+   age show. Consecutive quiet lines sit close, one block under the
+   all-clear line; under active rows they take the rows' side inset. */
 .attn-item--recovered {
   display: block;
   padding: 0;
@@ -747,7 +748,10 @@ td.num .unit, th.num .unit {
 .attn-item--recovered .attn-cause { font-size: inherit; color: inherit; }
 .attn-item--recovered .attn-recovered { font-size: inherit; color: inherit; }
 .attn-clear + .attn-item--recovered,
-.attn-item--recovered + .attn-item--recovered { margin-top: calc(var(--sp-1) - var(--sp-2)); }
+.attn-item--recovered + .attn-item--recovered { margin-top: var(--sp-1); }
+.attn-item:not(.attn-item--recovered) ~ .attn-item--recovered { padding: 0 var(--sp-4); }
+.attn-item:not(.attn-item--recovered) + .attn-item--recovered { padding-top: var(--sp-1); }
+.attn-item--recovered:last-child:not(:first-child) { padding-bottom: var(--sp-2); }
 @media (prefers-reduced-motion: reduce) {
   .attn-item { animation: none; }
 }
@@ -811,6 +815,7 @@ td.num .unit, th.num .unit {
 .glance-seat-name {
   font-family: var(--font-ui);
   font-size: var(--fs-small);
+  font-weight: 600;
   color: var(--fg);
   overflow-wrap: anywhere;
   min-width: 0;
