@@ -7017,8 +7017,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `warm_render_task` / `drive_stream` in `stream_evidence_settle_tests.rs`
 - `src/handlers/opening_meter.rs` -- `OpeningMeter`: the Anthropic stream's
   opening context count. `admit` reserves the session-anchor turn BEFORE
-  measuring the request (bounded `AnchorKey`; no key -> unanchored) and reads
-  the route head and publication generation off the request's Router;
+  measuring the request (bounded `AnchorKey`; no key -> unanchored), takes
+  the admission ratio snapshot (an unkeyed turn also a `ModelRatioSlot`) and
+  reads the route head and publication generation off the request's Router;
   `served_opening` (fast path, final) / `provisional_opening` (warm path,
   head lane) run `select_opening`; `observe_opening_chunk` records whether the
   fast winner's own opener replaced the seed (`OpeningOrigin::UpstreamWire`,
@@ -7030,18 +7031,20 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   chunk on (first choice only, as the renderer reads), whose
   `UsageInputSource` is terminal evidence, and freeze once the
   render emits `message_stop` (stragglers are ignored); `settle_completed` is
-  called only on natural EOS and publishes via `PendingAnchor::settle` only
+  called only on natural EOS and publishes the anchor and learned ratios via
+  `PendingAnchor::settle_measured` (or the unkeyed `ModelRatioSlot`) only
   with that input.
-  Raw and calibration inputs come from one `estimate_request` pass.
+  Raw, ratio and calibration inputs come from one `estimate_request` pass.
   `OpeningOrigin` exposes stable source / reason / provisional labels;
   `diagnostics` snapshots them with the rendered cache-inclusive opening
   input, head-vs-served lane switch, the serving attempt's first-event time
   and vendor flag, and the accepted terminal's `UsageInputSource` (any
   variant, or missing) for the usage row. `StreamTurn` bundles session key,
   stream context, meter and the stream-evidence slot.
-  Tests: `opening_meter_tests.rs`; end-to-end through `ingress_handle` in
-  `opening_e2e_tests.rs` (fast/slow openings, fallback, other dialects) and
-  `opening_anchor_e2e_tests.rs` (anchor hits, invalidations, publication),
+  Tests: `opening_meter_tests.rs`, `opening_meter_ratio_tests.rs`; end-to-end
+  through `ingress_handle` in `opening_e2e_tests.rs` (fast/slow openings,
+  fallback, other dialects), `opening_anchor_e2e_tests.rs` (anchor hits,
+  invalidations, publication) and `opening_ratio_e2e_tests.rs` (learned ratios),
   over the scripted loopback upstream in `opening_rig_tests.rs`; the network
   boundary (first body byte, HTTP status, client hangup) in
   `tests/opening_count_network.rs`; persisted diagnostics read back from a
@@ -7052,7 +7055,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/opening_diagnostics.rs` -- the usage-ledger vocabulary of a
   metered stream's opening, stored in the existing `extra` JSON column (no
   schema change): `key` (`opening_present`, `opening_source`,
-  `opening_reason`, `opening_input`, `opening_provisional`,
+  `opening_reason`, `opening_input`, `opening_raw`, `opening_ratio_permille`,
+  `opening_provisional`,
   `opening_lane_switched`, `opening_first_event_ms`, `opening_first_enqueue_ms`,
   `terminal_source`, `terminal_input`, `terminal_vendor_verified`), the
   `source` and `terminal` label sets, `OpeningDiagnostics::extra_entries`
@@ -8311,8 +8315,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `RequestIdentity::measure` (prefix digest + normalized bytes/4), `evaluate`
   (`AnchorVerdict` / `MissReason`), `AnchorLane`, saturating `anchored_input`
 - `src/ingress/anthropic/context_anchor/opening.rs` -- pure opening-tier
-  selector `select_opening`: verified anchor, then the lane's calibrated
-  estimate, then raw; an anchored value is never re-corrected. Stable
+  selector `select_opening`: verified anchor, then the session ratio, then
+  the model ratio (`OpeningRatios` -> `AppliedRatio`), then the lane's
+  calibrated estimate, then raw; an anchored value is never re-corrected. Stable
   `OpeningSource` / `OpeningReason` labels, `provisional` set for every
   pre-dispatch basis (`OpeningLaneBasis::head(..)` -> `Head` /
   `UnresolvedHead`) and cleared post-dispatch (`OpeningLaneBasis::served(..)`
@@ -8320,13 +8325,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `AnchorLane::from(OpeningLane)` / `AnchorLane::served(&DispatchMeta, gen)`
 - `src/ingress/anthropic/context_anchor/digest.rs` -- one-pass streaming
   SHA-256 and byte count over the normalized prompt-affecting request stream
-- `src/ingress/anthropic/context_anchor/ratio.rs` -- learned real/raw
-  input ratio math for the opening count: named constants (sample floor,
-  model band, average weight), `RatioSample::admit`, saturating permille
-  `model_average_step` and `apply_ratio`
+- `src/ingress/anthropic/context_anchor/ratio.rs` -- learned real/raw input
+  ratio math for the opening count: named constants (sample floor, model
+  band, average weight, model capacity), `RatioSample::admit`, saturating
+  permille `model_average_step` and `apply_ratio`
 - `src/ingress/anthropic/context_anchor/store.rs` -- `ContextAnchorStore`:
-  bounded LRU of immutable `AnchorRecord`s; `reserve_turn(key)` ->
-  `TurnTicket::measure` -> consuming `PendingAnchor::settle`; newest turn wins
+  bounded LRUs of `AnchorRecord`s, pair ratios and model ratios;
+  `reserve_turn` -> `TurnTicket::admission` -> `measure` -> consuming
+  `PendingAnchor::settle_measured` (unkeyed: `ModelRatioSlot::settle`)
 - `src/ingress/anthropic/parse.rs` -- `translate_request`,
   `translate_thinking`, `translate_thinking_display`: Anthropic body ->
   canonical `ChatRequest`
