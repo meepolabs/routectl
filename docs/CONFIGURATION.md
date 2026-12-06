@@ -5065,8 +5065,9 @@ data to summarize (its fields are documented under
 `capability_matrix` is always an object, never `null`. When it has nothing
 to show, its `availability.state` is `unavailable` and `availability.code`
 says why: `config_unavailable` when the config could not be loaded,
-`no_data` when there is no usage data to read.
-`cache_markers` holds the numbers behind the `cache markers` check
+`no_data` when there is no usage data to read. `cache_markers` is `null` only
+from a producer that gathered no cache report (current builds always send
+it). It holds the numbers behind the `cache markers` check
 (see the `cache` row under the doctor sections): `state` is `"evaluated"`
 with the window in hours, the lanes evaluated, how many of them read
 `ignoring` (markers sent, no cache activity), `clear` (cache activity) and
