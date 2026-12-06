@@ -272,8 +272,8 @@
 .cfgfact-value {
   font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
-  font-size: var(--fs-small);
-  color: var(--muted);
+  font-size: var(--fs-base);
+  color: var(--fg);
   overflow-wrap: anywhere;
 }
 /* The config path is copied, so it is never cut: it takes the whole row and

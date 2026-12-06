@@ -209,7 +209,12 @@ banner, no retry signal -- silently mislabeled data.
   (a `/`, or a `\` in a Windows path such as `C:\Users\...\config.toml`),
   never inside a folder name, nothing is cut or hidden behind a tooltip,
   and selecting the value and pasting it gives the path exactly. Served
-  with no config file the row reads `none (not loaded from a file)`.
+  with no config file the row reads `none (not loaded from a file)`. The
+  strip counts aliases and providers as two facts, `Aliases` and
+  `Providers`, each a bare figure; no strip value joins two with a comma.
+- A disclosure's summary line (Config's `Show the resolved cells`, Doctor's
+  passed checks) reads in the accent text ink: in the light theme it is
+  readable on the page and on a card, not the lighter accent.
 - Config's Pools table heads the members column `Members`. Serve one
   `fill-first` pool and one `sticky-least-loaded` pool: only the fill-first
   row ends its members with a faint `Tried in the order listed`.

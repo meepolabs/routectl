@@ -76,8 +76,8 @@
     strip.appendChild(configPathFact(source.config_path));
     [
       ['Loaded', loadedAge(source.loaded_age_ms)],
-      ['Resolved', countText(source.alias_count, ' alias', ' aliases') + ', ' +
-        countText(source.provider_count, ' provider', ' providers')],
+      ['Aliases', num0(source.alias_count)],
+      ['Providers', num0(source.provider_count)],
       ['Listening on', source.listen_addr],
       ['Version', source.version]
     ].forEach(function (fact) { strip.appendChild(cfgFact(fact[0], fact[1])); });

@@ -498,22 +498,45 @@
     });
   });
 
-  d.scenario('config-version', function () {
+  // Serves the config source with `plant` applied and reads the strip's
+  // facts, label to value, in drawn order.
+  function servedStrip(plant) {
     d.rewrite(function (url, text) {
       if (url.pathname !== '/status') { return text; }
       var agg = JSON.parse(text);
-      agg.panels.config.data.source.version = SERVED_VERSION;
+      plant(agg.panels.config.data.source);
       return JSON.stringify(agg);
     });
     return d.waitUntil('the source strip', function () {
       return document.querySelector('#body-config .cfgstrip');
     }).then(function (strip) {
-      var facts = {};
-      Array.prototype.forEach.call(strip.querySelectorAll('.cfgfact'), function (f) {
-        facts[f.querySelector('.cfgfact-label').textContent] =
-          f.querySelector('.cfgfact-value').textContent;
+      return Array.prototype.map.call(strip.querySelectorAll('.cfgfact'), function (f) {
+        return [f.querySelector('.cfgfact-label').textContent,
+          f.querySelector('.cfgfact-value').textContent];
       });
-      return { served: SERVED_VERSION, facts: facts };
+    });
+  }
+
+  d.scenario('config-version', function () {
+    return servedStrip(function (source) { source.version = SERVED_VERSION; })
+      .then(function (pairs) {
+        var facts = {};
+        pairs.forEach(function (p) { facts[p[0]] = p[1]; });
+        return { served: SERVED_VERSION, facts: facts };
+      });
+  });
+
+  // Counts no fixture carries, and unequal, so a swapped or dropped field
+  // cannot pass.
+  var PLANTED_ALIASES = 3;
+  var PLANTED_PROVIDERS = 4;
+
+  d.scenario('config-source-counts', function () {
+    return servedStrip(function (source) {
+      source.alias_count = PLANTED_ALIASES;
+      source.provider_count = PLANTED_PROVIDERS;
+    }).then(function (pairs) {
+      return { aliases: PLANTED_ALIASES, providers: PLANTED_PROVIDERS, facts: pairs };
     });
   });
 

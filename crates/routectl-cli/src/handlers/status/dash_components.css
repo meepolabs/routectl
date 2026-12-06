@@ -279,10 +279,12 @@ tr.exp-row { cursor: pointer; }
   vertical-align: 0.04em;
 }
 
-/* Default-collapsed disclosure for list-shaped detail. Native <details>. */
+/* Default-collapsed disclosure for list-shaped detail. Native <details>.
+   The summary is text on the page and on a card, so it takes the accent's
+   text ink (the light --accent is under 4.5:1 on --bg). */
 details > summary {
   cursor: pointer;
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: var(--fs-small);
   padding: var(--sp-1) 0;
 }

@@ -852,6 +852,53 @@ fn page_browser_config_strip_shows_the_served_version() {
     );
 }
 
+/// The strip says each source count once, on a row of its own: aliases and
+/// providers are two facts, each value a bare figure read from the payload,
+/// and no strip value runs two values together with a comma.
+///
+/// Mutation check: join the two counts into one `Resolved` fact again
+/// (`3 aliases, 4 providers`) -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_config_source_counts_are_one_row_each() {
+    let report = run_scenario(&scenario("config-source-counts", "config"));
+
+    let facts: Vec<(&str, &str)> = report.result["facts"]
+        .as_array()
+        .expect("the strip facts")
+        .iter()
+        .map(|f| {
+            (
+                f[0].as_str().expect("a label"),
+                f[1].as_str().expect("a value"),
+            )
+        })
+        .collect();
+    let value_of = |label: &str| {
+        facts
+            .iter()
+            .find(|(l, _)| *l == label)
+            .map_or_else(|| panic!("no `{label}` fact: {facts:?}"), |(_, v)| *v)
+    };
+    assert_eq!(
+        value_of("Aliases"),
+        report.result["aliases"].to_string(),
+        "{facts:?}"
+    );
+    assert_eq!(
+        value_of("Providers"),
+        report.result["providers"].to_string(),
+        "{facts:?}"
+    );
+    assert_eq!(
+        value_of("Listening on"),
+        "127.0.0.1:8787",
+        "positive control: the strip read the served source"
+    );
+    let joined: Vec<&(&str, &str)> = facts.iter().filter(|(_, v)| v.contains(", ")).collect();
+    assert_eq!(joined, Vec::<&(&str, &str)>::new(), "values run together");
+}
+
 /// Whether `label` reads in sentence case: a capital first letter and no
 /// word, the first included, written all in capitals.
 fn reads_in_sentence_case(label: &str) -> bool {

@@ -296,13 +296,17 @@
   }
 
   // Every drawn body row of the drawn tables in `view`, with its height and
-  // line count, and every figure cell. An opened row's detail is not a body
-  // row of the table; it is left out.
+  // line count, every figure cell with its table, and each table's figure
+  // column heads. An opened row's detail is not a body row of the table; it
+  // is left out.
   function tableRows(view) {
     var body = document.getElementById('body-' + view);
     var rows = [];
     var figures = [];
+    var numericHeads = {};
     Array.prototype.forEach.call(body.querySelectorAll('table'), function (t) {
+      numericHeads[t.id] = Array.prototype.map.call(
+        t.querySelectorAll('thead th.num'), flatText);
       Array.prototype.forEach.call(t.tBodies, function (tb) {
         Array.prototype.forEach.call(tb.rows, function (row) {
           if (row.classList.contains('detail-row') || !row.getClientRects().length > 0) { return; }
@@ -313,12 +317,14 @@
             lines: rowLines(row)
           });
           Array.prototype.forEach.call(row.querySelectorAll('td.num'), function (cell) {
-            figures.push(figureCell(cell));
+            var fig = figureCell(cell);
+            fig.table = t.id;
+            figures.push(fig);
           });
         });
       });
     });
-    return { rows: rows, figures: figures };
+    return { rows: rows, figures: figures, numeric_heads: numericHeads };
   }
 
   function tableView(view, ready) {

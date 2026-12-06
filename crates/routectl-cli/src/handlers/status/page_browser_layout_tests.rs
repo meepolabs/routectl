@@ -998,18 +998,34 @@ fn dense_table_rows(theme: &str) -> Value {
 /// size, in CSS px.
 const ROW_PX: (f64, f64) = (44.0, 52.0);
 
+/// The least body rows each view's tables draw on the dense case: Traffic
+/// its ten models, Config its thirty models, fourteen routing providers and
+/// ten retry classes.
+const DENSE_MIN_ROWS: [(&str, usize); 2] = [("traffic", 10), ("config", 50)];
+
+/// The Config tables on the dense case that hold figures, each with its
+/// figure column heads. Every other drawn Config table holds none.
+const CONFIG_FIGURE_COLUMNS: [(&str, &[&str]); 2] = [
+    ("config-providers", &["Rate limit"]),
+    ("config-classes", &["Retry cap"]),
+];
+
 /// Table rows are one roomy pitch and figures read as one column: on the
 /// dense case at 1024 px, dark, default text, every one-line body row of
 /// the Traffic and Config tables is 44-52 px tall and a row of several
 /// lines is at least that, and every figure cell is right-aligned, in the
 /// UI sans with tabular figures, holding no monospace. Positive controls:
 /// the theme, width and text size applied, at least ten one-line rows were
-/// measured, both views drew rows and Traffic drew figures.
+/// measured, each view drew at least its dense row count, Traffic drew
+/// figures, and Config drew exactly its figure columns with one figure per
+/// row in each.
 ///
 /// Mutation checks: drop `height: var(--row-min)` from the body cells ->
 /// red (rows of about 35 px);
 /// set `th.num, td.num` to `text-align: left` -> red; set its
-/// `font-family` to `var(--font-mono)` -> red.
+/// `font-family` to `var(--font-mono)` -> red; author the retry class
+/// `Retry cap` column with `C(` instead of `N(` -> red (Config's figure
+/// columns lose one).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_table_rows_are_44_to_52_px_and_figures_right_aligned() {
@@ -1019,9 +1035,13 @@ fn page_browser_table_rows_are_44_to_52_px_and_figures_right_aligned() {
     assert_eq!(out["inner_width"].as_u64(), Some(1024), "{out:#}");
     assert_eq!(out["dark"], true, "{out:#}");
     let mut one_line = 0;
-    for view in ["traffic", "config"] {
+    for (view, least) in DENSE_MIN_ROWS {
         let rows = list(&out[view], "rows");
-        assert!(!rows.is_empty(), "{view} drew no table row: {out:#}");
+        assert!(
+            rows.len() >= least,
+            "{view} drew {} table rows, fewer than {least}: {out:#}",
+            rows.len()
+        );
         for row in rows {
             let height = edge(row, "height");
             assert!(height >= ROW_PX.0 - 0.5, "{view}: a short row: {row:#}");
@@ -1034,6 +1054,7 @@ fn page_browser_table_rows_are_44_to_52_px_and_figures_right_aligned() {
     assert!(one_line >= 10, "only {one_line} one-line rows: {out:#}");
     let figures = list(&out["traffic"], "figures");
     assert!(figures.len() >= 10, "Traffic drew few figures: {out:#}");
+    assert_config_figure_columns(&out["config"]);
     for view in ["traffic", "config"] {
         for cell in list(&out[view], "figures") {
             assert_eq!(cell["text_align"], "right", "{view}: {cell:#}");
@@ -1042,5 +1063,48 @@ fn page_browser_table_rows_are_44_to_52_px_and_figures_right_aligned() {
             let family = cell["font_family"].as_str().expect("a face");
             assert!(!family.contains("monospace"), "{view}: {cell:#}");
         }
+    }
+}
+
+/// Config drew exactly the figure columns `CONFIG_FIGURE_COLUMNS` names, and
+/// each of those tables drew one figure cell per column on every body row.
+fn assert_config_figure_columns(config: &Value) {
+    let heads = config["numeric_heads"]
+        .as_object()
+        .expect("the figure heads per table");
+    let mut drawn: Vec<(&str, Vec<&str>)> = heads
+        .iter()
+        .filter_map(|(table, names)| {
+            let names: Vec<&str> = names
+                .as_array()
+                .expect("head names")
+                .iter()
+                .map(|n| n.as_str().expect("a head"))
+                .collect();
+            (!names.is_empty()).then_some((table.as_str(), names))
+        })
+        .collect();
+    let mut expected: Vec<(&str, Vec<&str>)> = CONFIG_FIGURE_COLUMNS
+        .iter()
+        .map(|(table, names)| (*table, names.to_vec()))
+        .collect();
+    drawn.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(drawn, expected, "Config figure columns: {config:#}");
+    for (table, names) in CONFIG_FIGURE_COLUMNS {
+        let rows = list(config, "rows")
+            .iter()
+            .filter(|r| r["table"] == table)
+            .count();
+        let cells = list(config, "figures")
+            .iter()
+            .filter(|f| f["table"] == table)
+            .count();
+        assert!(rows > 0, "{table} drew no row: {config:#}");
+        assert_eq!(
+            cells,
+            rows * names.len(),
+            "{table}: one figure per column on every row: {config:#}"
+        );
     }
 }

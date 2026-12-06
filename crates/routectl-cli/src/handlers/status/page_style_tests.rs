@@ -1357,6 +1357,45 @@ fn the_cost_star_and_the_empty_cost_dash_keep_four_and_a_half_to_one() {
     }
 }
 
+/// A disclosure's summary line (Config's resolved cells, Doctor's passes)
+/// keeps 4.5:1 on the page and on a card in both themes: the shared
+/// `details > summary` rule and any rule that recolors a summary after it.
+/// Positive control: the shared rule is among the summary colors read.
+///
+/// Mutation check: paint `details > summary` with `var(--accent)` again ->
+/// red (light on --bg is under 4.5:1).
+#[test]
+fn a_disclosure_summary_keeps_four_and_a_half_to_one_in_both_themes() {
+    let css = style();
+    let decls = css_decls(&css);
+    let painted: Vec<(&str, &str)> = decls
+        .iter()
+        .filter(|d| d.prop == "color")
+        .filter_map(|d| {
+            let sel = d.context.last()?;
+            sel.contains("summary")
+                .then_some((sel.as_str(), d.value.as_str()))
+        })
+        .collect();
+    assert!(
+        painted.iter().any(|(sel, _)| *sel == "details > summary"),
+        "the shared summary rule paints a color: {painted:?}"
+    );
+    for (sel, value) in painted {
+        let token = value
+            .strip_prefix("var(")
+            .and_then(|v| v.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("{sel} color is a token: {value}"));
+        for light in [false, true] {
+            let tokens = theme_tokens(&css, light);
+            for bg in ["--bg", "--surface"] {
+                let ratio = contrast(srgba(resolve(&tokens, token)), srgba(resolve(&tokens, bg)));
+                assert!(ratio >= 4.5, "{sel} on {bg}: {ratio:.2}:1 (light: {light})");
+            }
+        }
+    }
+}
+
 /// The selectors allowed the monospace face: what a reader copies (code,
 /// commands, model ids, paths, config keys and the names a config row is
 /// keyed by).
