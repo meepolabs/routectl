@@ -8320,6 +8320,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `AnchorLane::from(OpeningLane)` / `AnchorLane::served(&DispatchMeta, gen)`
 - `src/ingress/anthropic/context_anchor/digest.rs` -- one-pass streaming
   SHA-256 and byte count over the normalized prompt-affecting request stream
+- `src/ingress/anthropic/context_anchor/ratio.rs` -- learned real/raw
+  input ratio math for the opening count: named constants (sample floor,
+  model band, average weight), `RatioSample::admit`, saturating permille
+  `model_average_step` and `apply_ratio`
 - `src/ingress/anthropic/context_anchor/store.rs` -- `ContextAnchorStore`:
   bounded LRU of immutable `AnchorRecord`s; `reserve_turn(key)` ->
   `TurnTicket::measure` -> consuming `PendingAnchor::settle`; newest turn wins

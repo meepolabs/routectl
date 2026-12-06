@@ -24,7 +24,7 @@ use crate::ingress::anthropic::context_anchor::{
 use crate::ingress::{IngressAdapter, StreamRequestContext};
 
 const SESSION: &str = "meter-session";
-const ALIAS: &str = "claude-opus";
+pub(super) const ALIAS: &str = "claude-opus";
 const NICKNAME: &str = "glm";
 const UPSTREAM: &str = "glm-4.6";
 const PRIOR_ACTUAL: u64 = 40_000;
@@ -32,7 +32,7 @@ const PRIOR_ACTUAL: u64 = 40_000;
 /// A Router built through the real bootstrap, so its route table resolves.
 /// These tests never dispatch; the provider points at a test-owned
 /// loopback listener so no request could reach another service.
-async fn router() -> Router {
+pub(super) async fn router() -> Router {
     let upstream = crate::handlers::ingress_handle::opening_rig::Upstream::start().await;
     let mut providers = BTreeMap::new();
     providers.insert(
@@ -58,7 +58,7 @@ async fn router() -> Router {
         .expect("router builds")
 }
 
-fn served_meta() -> DispatchMeta {
+pub(super) fn served_meta() -> DispatchMeta {
     let mut meta = DispatchMeta::for_alias(ALIAS);
     meta.served_provider_kind = Some("openai-compat".into());
     meta.served_model = Some(NICKNAME.into());
@@ -124,7 +124,7 @@ fn usage_chunk(prompt: u32) -> ChatChunk {
 
 /// A finish chunk, reporting `usage` as the upstream's own closing report
 /// when given.
-fn finish_chunk(usage: Option<u32>) -> ChatChunk {
+pub(super) fn finish_chunk(usage: Option<u32>) -> ChatChunk {
     ChatChunk {
         choices: vec![ChunkChoice {
             index: 0,
@@ -143,7 +143,7 @@ fn finish_chunk(usage: Option<u32>) -> ChatChunk {
 
 /// Drive `chunks` through the real Anthropic renderer and the meter, the
 /// way the stream handler does.
-fn render_through(meter: &mut OpeningMeter, chunks: Vec<ChatChunk>) {
+pub(super) fn render_through(meter: &mut OpeningMeter, chunks: Vec<ChatChunk>) {
     let adapter = AnthropicIngress;
     let mut state = adapter.new_stream_state(&StreamRequestContext::default());
     for chunk in chunks {

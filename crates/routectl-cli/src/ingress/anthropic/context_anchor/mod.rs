@@ -55,16 +55,27 @@
 //! publication moves the generation, so records from before a reload no
 //! longer apply. No prompt body is retained -- a record is counts, a
 //! digest, and a lane.
+//!
+//! The same store also learns real/raw input ratios at settle (see
+//! `ratio`): per key, the latest admitted turn's ratio, turn-ordered like
+//! the records and bounded at `ANCHOR_CAPACITY`; per requested model
+//! (bounded by `MAX_ANCHOR_MODEL_BYTES`), a moving average over at most
+//! `MODEL_RATIO_CAPACITY` models, updated in settle order and fed
+//! by keyed and unkeyed turns alike. Neither is scoped to a publication
+//! generation, both live in memory only, and neither feeds the router's
+//! lane calibration.
 
 mod digest;
 mod opening;
+pub mod ratio;
 mod store;
 
 pub use opening::{
     AnchorProbe, OpeningLaneBasis, OpeningReason, OpeningSelection, OpeningSource, select_opening,
 };
 pub use store::{
-    ANCHOR_CAPACITY, ContextAnchorStore, PendingAnchor, SettleOutcome, TurnOutcome, TurnTicket,
+    ANCHOR_CAPACITY, ContextAnchorStore, ModelRatioSlot, PendingAnchor, RatioOutcome,
+    RatioSnapshot, SettleOutcome, SettledTurn, TurnOutcome, TurnTicket,
 };
 
 use routectl_core::ChatRequest;

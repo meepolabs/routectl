@@ -29,6 +29,12 @@
 //! is never seen. Every other end drops the pending turn, which publishes
 //! nothing.
 //!
+//! The same settle teaches the store the turn's real/raw input ratio, on
+//! `estimate_request(req).total` of the inbound request (the bytes/4 floor;
+//! the meter's one-token minimum only differs from it under four bytes):
+//! a keyed turn through its pending anchor, for its pair and its requested
+//! model; an unkeyed turn through a model-only slot taken at admission.
+//!
 //! [`OpeningMeter::diagnostics`] snapshots what the turn's usage-ledger row
 //! records about the opening (see `opening_diagnostics`).
 
@@ -45,8 +51,9 @@ use crate::handlers::opening_diagnostics::{
 };
 
 use crate::ingress::anthropic::context_anchor::{
-    AnchorKey, AnchorLane, AnchorProbe, AnchorRecord, ContextAnchorStore, OpeningLaneBasis,
-    OpeningSelection, PendingAnchor, SettleOutcome, TurnOutcome, select_opening,
+    AnchorKey, AnchorLane, AnchorProbe, AnchorRecord, ContextAnchorStore, ModelRatioSlot,
+    OpeningLaneBasis, OpeningSelection, PendingAnchor, RatioOutcome, SettleOutcome, SettledTurn,
+    TurnOutcome, select_opening,
 };
 use crate::ingress::{SseEvent, StreamRequestContext};
 
@@ -156,6 +163,7 @@ pub struct OpeningMeter {
     head_lane: Option<AnchorLane>,
     served_lane: Option<AnchorLane>,
     anchor: Option<AnchorTurn>,
+    model_ratio_slot: Option<ModelRatioSlot>,
     opening: OpeningState,
     upstream_opener: Option<UpstreamOpener>,
     finish_seen: bool,
@@ -193,6 +201,11 @@ impl OpeningMeter {
                 record,
             }
         });
+        let model_ratio_slot = if anchor.is_none() {
+            store.model_ratio_slot(&req.model)
+        } else {
+            None
+        };
         let estimate = estimate_request(req);
         Self {
             raw_tokens: estimate.meter,
@@ -201,6 +214,7 @@ impl OpeningMeter {
             head_lane: router.opening_lane(&req.model).map(AnchorLane::from),
             served_lane: None,
             anchor,
+            model_ratio_slot,
             opening: OpeningState::Pending,
             upstream_opener: None,
             finish_seen: false,
@@ -337,8 +351,10 @@ impl OpeningMeter {
         self.terminal_report != before
     }
 
-    /// Settle a naturally completed turn. Publishes only when accepted
-    /// terminal evidence reported a nonzero cache-inclusive input total.
+    /// Settle a naturally completed turn. Publishes the anchor and learns
+    /// the ratios only when accepted terminal evidence reported a nonzero
+    /// cache-inclusive input total on a served lane; returns what happened
+    /// to the anchor.
     pub fn settle_completed(self) -> SettleOutcome {
         let origin = self.opening();
         let terminal = self.terminal_report;
@@ -351,9 +367,12 @@ impl OpeningMeter {
             None => TurnOutcome::Failed,
         };
         let anchored = self.anchor.is_some();
-        let settled = self.anchor.map_or(SettleOutcome::NotPublished, |anchor| {
-            anchor.pending.settle(outcome)
-        });
+        let settled = settle_turn(
+            self.anchor,
+            self.model_ratio_slot,
+            outcome,
+            self.calibration_raw_tokens,
+        );
         log_settled_turn(
             origin,
             SettledTerminal {
@@ -363,7 +382,7 @@ impl OpeningMeter {
             anchored,
             settled,
         );
-        settled
+        settled.anchor
     }
 
     /// What the turn's usage row records about its opening, as of now.
@@ -409,6 +428,28 @@ impl OpeningMeter {
     }
 }
 
+/// Settle the keyed turn, or else feed the unkeyed turn's model slot.
+fn settle_turn(
+    anchor: Option<AnchorTurn>,
+    model_ratio_slot: Option<ModelRatioSlot>,
+    outcome: TurnOutcome,
+    raw_total: u64,
+) -> SettledTurn {
+    if let Some(anchor) = anchor {
+        return anchor.pending.settle_measured(outcome, raw_total);
+    }
+    let model = model_ratio_slot.map_or(SettleOutcome::NotPublished, |slot| {
+        slot.settle(&outcome, raw_total)
+    });
+    SettledTurn {
+        anchor: SettleOutcome::NotPublished,
+        ratios: RatioOutcome {
+            model,
+            ..RatioOutcome::default()
+        },
+    }
+}
+
 /// The terminal-input labels a settled turn logs.
 struct SettledTerminal {
     label: &'static str,
@@ -419,7 +460,7 @@ fn log_settled_turn(
     origin: Option<OpeningOrigin>,
     terminal: SettledTerminal,
     anchored: bool,
-    settled: SettleOutcome,
+    settled: SettledTurn,
 ) {
     let Some(origin) = origin else {
         return;
@@ -431,7 +472,9 @@ fn log_settled_turn(
         terminal_source = terminal.label,
         terminal_vendor_verified = terminal.vendor_verified,
         anchored,
-        anchor_published = matches!(settled, SettleOutcome::Published),
+        anchor_published = matches!(settled.anchor, SettleOutcome::Published),
+        pair_ratio_published = matches!(settled.ratios.pair, SettleOutcome::Published),
+        model_ratio_published = matches!(settled.ratios.model, SettleOutcome::Published),
         "context meter opening settled",
     );
 }
@@ -474,3 +517,7 @@ impl StreamTurn {
 #[cfg(test)]
 #[path = "opening_meter_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "opening_meter_ratio_tests.rs"]
+mod ratio_tests;

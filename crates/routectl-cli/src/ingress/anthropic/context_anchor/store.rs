@@ -9,7 +9,8 @@ use parking_lot::Mutex;
 use routectl_core::ChatRequest;
 use routectl_router::K_SESSION_CAPACITY;
 
-use super::{AnchorKey, AnchorLane, AnchorRecord, RequestIdentity};
+use super::ratio::{MODEL_RATIO_CAPACITY, RatioSample, model_average_step};
+use super::{AnchorKey, AnchorLane, AnchorRecord, MAX_ANCHOR_MODEL_BYTES, RequestIdentity};
 
 /// Bound on the number of anchored (session, requested model) pairs.
 /// Matches the session LRU used for K windows and sticky pins, so a
@@ -105,6 +106,80 @@ impl PendingAnchor {
         };
         ticket.store.publish(ticket.key, record)
     }
+
+    /// [`Self::settle`], then learn the turn's real/raw ratio for its pair
+    /// and its requested model from `raw_total`, the turn's
+    /// `estimate_request(req).total`. A ratio needs a natural completion
+    /// with a nonzero input report over at least
+    /// [`super::ratio::RATIO_SAMPLE_FLOOR_TOKENS`] raw tokens; unlike the
+    /// anchor it does not need the request's digest.
+    pub fn settle_measured(self, outcome: TurnOutcome, raw_total: u64) -> SettledTurn {
+        let sample = admitted_sample(&outcome, raw_total);
+        let store = Arc::clone(&self.ticket.store);
+        let key = self.ticket.key.clone();
+        let turn = self.ticket.turn;
+        let anchor = self.settle(outcome);
+        let ratios = sample.map_or_else(RatioOutcome::default, |sample| {
+            store.publish_ratios(Some((key.clone(), turn)), &key.requested_model, sample)
+        });
+        SettledTurn { anchor, ratios }
+    }
+}
+
+/// The model-ratio update an unkeyed turn may make at settle, bound to the
+/// store that issued it. Dropping it unsettled publishes nothing.
+#[derive(Debug)]
+pub struct ModelRatioSlot {
+    store: Arc<Shared>,
+    requested_model: String,
+}
+
+impl ModelRatioSlot {
+    /// Fold the turn's ratio into its requested model's average, under the
+    /// same admission rule as [`PendingAnchor::settle_measured`].
+    pub fn settle(self, outcome: &TurnOutcome, raw_total: u64) -> SettleOutcome {
+        admitted_sample(outcome, raw_total).map_or(SettleOutcome::NotPublished, |sample| {
+            self.store
+                .publish_ratios(None, &self.requested_model, sample)
+                .model
+        })
+    }
+}
+
+/// What settling a keyed turn did to the anchor and to both ratio maps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettledTurn {
+    /// The anchor record.
+    pub anchor: SettleOutcome,
+    /// The pair and model ratios.
+    pub ratios: RatioOutcome,
+}
+
+/// What settling a turn did to the ratio maps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RatioOutcome {
+    /// The (session, requested model) pair's ratio.
+    pub pair: SettleOutcome,
+    /// The requested model's average.
+    pub model: SettleOutcome,
+}
+
+impl Default for RatioOutcome {
+    fn default() -> Self {
+        Self {
+            pair: SettleOutcome::NotPublished,
+            model: SettleOutcome::NotPublished,
+        }
+    }
+}
+
+/// The ratios an opening may apply, read once at admission.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RatioSnapshot {
+    /// The pair's latest admitted ratio, in permille.
+    pub pair_permille: Option<u64>,
+    /// The requested model's average ratio, in permille.
+    pub model_permille: Option<u64>,
 }
 
 /// How a turn ended.
@@ -134,7 +209,10 @@ pub enum SettleOutcome {
     NotPublished,
 }
 
-/// Bounded LRU of [`AnchorKey`] -> immutable [`AnchorRecord`].
+/// Bounded LRU of [`AnchorKey`] -> immutable [`AnchorRecord`], plus the
+/// learned ratios: an LRU of [`AnchorKey`] -> the pair's latest ratio
+/// (same capacity and turn order, its own eviction mark) and an LRU of
+/// requested model -> average ratio, updated in settle order.
 ///
 /// Turn order is global to the store. `evicted_through` is the newest turn
 /// any evicted record carried: a turn at or below it may be older than a
@@ -159,6 +237,15 @@ struct Shared {
 struct StoreState {
     records: LruCache<AnchorKey, Arc<AnchorRecord>>,
     evicted_through: Option<u64>,
+    pair_ratios: LruCache<AnchorKey, PairRatio>,
+    pair_ratios_evicted_through: Option<u64>,
+    model_ratios: LruCache<String, u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PairRatio {
+    permille: u64,
+    turn: u64,
 }
 
 impl Default for ContextAnchorStore {
@@ -171,11 +258,15 @@ impl ContextAnchorStore {
     /// An empty store bounded at the session LRU capacity.
     pub fn new() -> Self {
         let cap = NonZeroUsize::new(ANCHOR_CAPACITY).expect("ANCHOR_CAPACITY > 0");
+        let model_cap = NonZeroUsize::new(MODEL_RATIO_CAPACITY).expect("MODEL_RATIO_CAPACITY > 0");
         Self {
             shared: Arc::new(Shared {
                 state: Mutex::new(StoreState {
                     records: LruCache::new(cap),
                     evicted_through: None,
+                    pair_ratios: LruCache::new(cap),
+                    pair_ratios_evicted_through: None,
+                    model_ratios: LruCache::new(model_cap),
                 }),
                 next_turn: AtomicU64::new(0),
             }),
@@ -195,6 +286,44 @@ impl ContextAnchorStore {
             store: Arc::clone(&self.shared),
             key,
         }
+    }
+
+    /// The pair ratio for `key` (when the turn is keyed) and the average
+    /// for `requested_model`, read under one lock. A model name past
+    /// [`MAX_ANCHOR_MODEL_BYTES`] has no average.
+    pub fn ratio_snapshot(&self, key: Option<&AnchorKey>, requested_model: &str) -> RatioSnapshot {
+        let mut state = self.shared.state.lock();
+        let pair_permille = key
+            .and_then(|key| state.pair_ratios.get(key))
+            .map(|pair| pair.permille);
+        let model_permille = if requested_model.len() > MAX_ANCHOR_MODEL_BYTES {
+            None
+        } else {
+            state.model_ratios.get(requested_model).copied()
+        };
+        RatioSnapshot {
+            pair_permille,
+            model_permille,
+        }
+    }
+
+    /// The model-ratio update for a turn with no [`AnchorKey`], or `None`
+    /// when `requested_model` is past [`MAX_ANCHOR_MODEL_BYTES`].
+    pub fn model_ratio_slot(&self, requested_model: &str) -> Option<ModelRatioSlot> {
+        (requested_model.len() <= MAX_ANCHOR_MODEL_BYTES).then(|| ModelRatioSlot {
+            store: Arc::clone(&self.shared),
+            requested_model: requested_model.to_owned(),
+        })
+    }
+
+    /// Number of pairs holding a ratio.
+    pub fn pair_ratio_count(&self) -> usize {
+        self.shared.state.lock().pair_ratios.len()
+    }
+
+    /// Number of requested models holding an average.
+    pub fn model_ratio_count(&self) -> usize {
+        self.shared.state.lock().model_ratios.len()
     }
 
     /// Number of anchored sessions.
@@ -239,6 +368,78 @@ impl Shared {
         }
         SettleOutcome::Published
     }
+
+    /// Store an admitted sample: as the pair's ratio when `pair` is given
+    /// and no newer turn could hold it, and into the model's average when
+    /// the sample is inside the model band. `requested_model` is already
+    /// within [`MAX_ANCHOR_MODEL_BYTES`].
+    fn publish_ratios(
+        &self,
+        pair: Option<(AnchorKey, u64)>,
+        requested_model: &str,
+        sample: RatioSample,
+    ) -> RatioOutcome {
+        let model_sample = sample.model_permille();
+        let mut state = self.state.lock();
+        let pair = pair.map_or(SettleOutcome::NotPublished, |(key, turn)| {
+            state.publish_pair_ratio(key, turn, sample.permille())
+        });
+        let model = model_sample.map_or(SettleOutcome::NotPublished, |permille| {
+            state.publish_model_sample(requested_model, permille)
+        });
+        RatioOutcome { pair, model }
+    }
+}
+
+impl StoreState {
+    fn publish_pair_ratio(&mut self, key: AnchorKey, turn: u64, permille: u64) -> SettleOutcome {
+        let newer_held = self
+            .pair_ratios
+            .peek(&key)
+            .is_some_and(|held| held.turn > turn);
+        let maybe_newer_evicted = self
+            .pair_ratios_evicted_through
+            .is_some_and(|through| turn <= through);
+        if newer_held || maybe_newer_evicted {
+            return SettleOutcome::Superseded;
+        }
+        if let Some((evicted_key, evicted)) = self
+            .pair_ratios
+            .push(key.clone(), PairRatio { permille, turn })
+            && evicted_key != key
+        {
+            self.pair_ratios_evicted_through = Some(
+                self.pair_ratios_evicted_through
+                    .map_or(evicted.turn, |through| through.max(evicted.turn)),
+            );
+        }
+        SettleOutcome::Published
+    }
+
+    fn publish_model_sample(&mut self, requested_model: &str, permille: u64) -> SettleOutcome {
+        if let Some(average) = self.model_ratios.get_mut(requested_model) {
+            *average = model_average_step(Some(*average), permille);
+        } else {
+            self.model_ratios.push(
+                requested_model.to_owned(),
+                model_average_step(None, permille),
+            );
+        }
+        SettleOutcome::Published
+    }
+}
+
+/// The ratio sample a turn offers: a natural completion's reported input
+/// over its raw estimate, if admitted.
+fn admitted_sample(outcome: &TurnOutcome, raw_total: u64) -> Option<RatioSample> {
+    let TurnOutcome::Completed {
+        cache_inclusive_input: Some(input),
+        ..
+    } = outcome
+    else {
+        return None;
+    };
+    RatioSample::admit(raw_total, *input)
 }
 
 /// The record a turn would publish: only a natural completion that
@@ -268,3 +469,7 @@ fn measured_record(
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ratio_store_tests.rs"]
+mod ratio_store_tests;
