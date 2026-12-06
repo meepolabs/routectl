@@ -1,8 +1,10 @@
 # Wire watch
 
-The wire-watch release run drives every installed harness on every lane it
-speaks, through the hermetic driver runner (`scripts/capture_driver.sh`),
-and reports what each cell found. Everything here is stdlib Python; none of
+The wire-watch release run drives the installed harnesses on the lanes
+`cells.tsv` names (every harness on a depth lane, the two Claude Code
+drivers on the front-proxy lane, one driver per client family on a
+vendor-set lane), through the hermetic driver runner
+(`scripts/capture_driver.sh`), and reports what each cell found. Everything here is stdlib Python; none of
 it needs a routectl binary, a network, or a credential to test.
 
 | File | Role |

@@ -746,6 +746,92 @@ COMMITTED_LANE_CELLS = {
 }
 
 
+DEPTH_DRIVERS = frozenset({
+    "claude-code.sh",
+    "claude-code-print.sh",
+    "codex.sh",
+    "hermes-anthropic.sh",
+    "hermes-responses.sh",
+    "hermes-chat.sh",
+    "pi-anthropic.sh",
+    "pi-responses.sh",
+    "pi-chat.sh",
+})
+FRONT_PROXY_DRIVERS = frozenset({"claude-code.sh", "claude-code-print.sh"})
+VENDOR_SET_DRIVERS = frozenset({"claude-code-print.sh", "codex.sh", "hermes-chat.sh"})
+# The wanted denominator, written out by hand: every lane the release run
+# owes a result for and the drivers it runs. Not derived from any table.
+WANTED_LANE_DRIVERS = {
+    "anthropic-api": DEPTH_DRIVERS,
+    "openai-responses": DEPTH_DRIVERS,
+    "bedrock-invoke": DEPTH_DRIVERS,
+    "bedrock-converse": DEPTH_DRIVERS,
+    "bedrock-mantle": DEPTH_DRIVERS,
+    "openai-compat.deepseek": DEPTH_DRIVERS,
+    "gemini-cloud-code": DEPTH_DRIVERS,
+    "anthropic-api.front-proxy": FRONT_PROXY_DRIVERS,
+    "openai-compat.ollama": VENDOR_SET_DRIVERS,
+    "openai-compat.opencode": VENDOR_SET_DRIVERS,
+    "openai-compat.nim": VENDOR_SET_DRIVERS,
+    "openai-compat.openrouter": VENDOR_SET_DRIVERS,
+    "openai-compat.openrouter-paid": VENDOR_SET_DRIVERS,
+    "anthropic-api.deepseek": VENDOR_SET_DRIVERS,
+}
+WANTED_SWITCH_LANES = frozenset({"bedrock-mantle", "openai-compat.deepseek", "anthropic-api.deepseek"})
+
+
+def lane_drivers(paths: matrix.Paths) -> dict:
+    drivers: dict = {}
+    for row in matrix.load_rows(paths):
+        drivers.setdefault(row.lane, set()).add(row.driver)
+    return {lane: frozenset(names) for lane, names in drivers.items()}
+
+
+class DenominatorPinTests(MatrixTestCase):
+    """The committed tables plan exactly the wanted lanes, each with its
+    driver set, and switch cells only where wanted."""
+
+    def test_the_committed_rows_are_exactly_the_wanted_lanes_and_drivers(self) -> None:
+        self.assertEqual(len(DEPTH_DRIVERS), 9)
+
+        got = lane_drivers(self.paths)
+
+        self.assertEqual(got, WANTED_LANE_DRIVERS)
+
+    def test_the_committed_expansion_has_switch_cells_only_on_the_wanted_lanes(self) -> None:
+        specs = matrix.expand(self.paths, matrix.load_rows(self.paths))
+
+        got = {s.lane for s in specs if s.case == SWITCH_CASE}
+
+        self.assertEqual(got, WANTED_SWITCH_LANES)
+
+    def lane_tables(self) -> dict:
+        """{path: lane column index} of every table keyed by lane."""
+        tables = (self.paths.models_tsv, self.paths.model_sources_tsv, self.paths.held_lanes_tsv,
+                  os.path.join(os.path.dirname(self.paths.cells_tsv), PAID_LANES_TSV))
+        return {self.paths.cells_tsv: 2, **{path: 0 for path in tables}}
+
+    def drop_lane(self, committed: dict, lane: str) -> None:
+        for path, column in self.lane_tables().items():
+            kept = [line for line in committed[path].split("\n") if line.split("\t")[column:column + 1] != [lane]]
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(kept))
+
+    def test_removing_any_one_lane_rows_breaks_the_pin(self) -> None:
+        committed = {}
+        for path in self.lane_tables():
+            with open(path, encoding="utf-8") as handle:
+                committed[path] = handle.read()
+        for lane in sorted(WANTED_LANE_DRIVERS):
+            with self.subTest(lane):
+                self.drop_lane(committed, lane)
+
+                got = lane_drivers(self.paths)
+
+                self.assertEqual(set(got), set(WANTED_LANE_DRIVERS) - {lane})
+                self.assertNotEqual(got, WANTED_LANE_DRIVERS)
+
+
 def committed_row_cases(paths: matrix.Paths, row: dict) -> list:
     """The cases a committed row runs on its primary: every case but the
     switch case, which only the hand-listed switch rows run."""
