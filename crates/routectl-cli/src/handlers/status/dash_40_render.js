@@ -489,7 +489,7 @@
   // A stale source still shows what it last read, so its line says when
   // that was; a dead one shows nothing.
   function notCurrentText(state, liveAt) {
-    var success = liveAt ? 'last success at ' + liveAt.toLocaleTimeString() : null;
+    var success = liveAt ? 'last success at ' + clockText(liveAt.getTime(), Date.now()) : null;
     if (state === 'stale') { return 'stale' + (success ? ': ' + success : ''); }
     return success ? 'no data: ' + success : 'no data yet';
   }
@@ -539,7 +539,7 @@
   // stopped polling promises none.
   function failedReadCard(failedText, rec, code) {
     var lead = (failedText || FAILED_READ_TEXT) + (terminal ? '; polling has stopped' : '; retrying');
-    if (rec.liveAt) { lead += ' - last good read ' + rec.liveAt.toLocaleTimeString(); }
+    if (rec.liveAt) { lead += ' - last good read ' + clockText(rec.liveAt.getTime(), Date.now()); }
     var codeLine = document.createElement('span');
     codeLine.className = 'unavailable-code';
     codeLine.textContent = String(code);
@@ -698,7 +698,7 @@
 
   function verdictTime(asOf) {
     var then = asOf ? new Date(asOf) : null;
-    return (then && !isNaN(then.getTime())) ? then.toLocaleTimeString() : 'an unknown time';
+    return (then && !isNaN(then.getTime())) ? clockText(then.getTime(), Date.now()) : 'an unknown time';
   }
 
   // The link to the view a verdict points at, labelled from that view. A

@@ -931,13 +931,13 @@ fn page_browser_now_glance_meter_shows_its_reset_and_hides_a_fresh_age() {
         !str_of(&fresh["shown"], "shown").contains("ago"),
         "{fresh:#}"
     );
-    assert_eq!(fresh["title"], "read 1m ago", "{fresh:#}");
+    assert_eq!(fresh["title"], "read 1 min ago", "{fresh:#}");
     assert!(
-        str_of(&fresh["name"], "a name").ends_with("resets Wed 21:40 (in 4 h) - read 1m ago"),
+        str_of(&fresh["name"], "a name").ends_with("resets Wed 21:40 (in 4 h) - read 1 min ago"),
         "{fresh:#}"
     );
     assert_eq!(
-        fresh["name"], "5 h 42% resets Wed 21:40 (in 4 h) - read 1m ago",
+        fresh["name"], "5 h 42% resets Wed 21:40 (in 4 h) - read 1 min ago",
         "the spoken name reads the window, its share and its reset: {fresh:#}"
     );
     assert_eq!(

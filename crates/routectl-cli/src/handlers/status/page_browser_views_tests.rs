@@ -299,3 +299,33 @@ fn page_browser_old_usage_link_with_a_window_opens_traffic_on_that_window() {
         run.requests
     );
 }
+
+/// Times read as one 24-hour clock and durations as spaced units: the poll
+/// label ages the visible figures in seconds, a stale Now meter says its age
+/// in minutes, and the status line of a source the daemon stopped answering
+/// names its last good read as HH:MM.
+///
+/// Mutation checks: return `Math.floor(sec / 60) + 'm'` in humanDuration ->
+/// red (`stale, 12m ago`); write the clock with toLocaleTimeString in
+/// notCurrentText -> red (seconds, and a 12-hour time in some locales).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_times_read_24_hour_and_durations_spaced() {
+    let out = browser::run_scenario(&views_scenario("view-times", "now")).result;
+
+    assert_eq!(out["glance_age"], "stale, 12 min ago", "{out:#}");
+    let poll = out["poll"].as_str().expect("the poll label");
+    let secs = poll
+        .strip_prefix("live - ")
+        .and_then(|rest| rest.strip_suffix(" s ago"))
+        .unwrap_or_else(|| panic!("the poll label reads `live - N s ago`: {poll}"));
+    assert!(secs.parse::<u32>().is_ok_and(|n| n < 60), "{poll}: {out:#}");
+    let clock = out["last_good_clock"]
+        .as_str()
+        .expect("the last good clock");
+    assert_eq!(
+        out["status"],
+        format!("stale: last success at {clock}"),
+        "{out:#}"
+    );
+}

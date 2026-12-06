@@ -53,28 +53,12 @@
     return Math.round(x) + '%';
   }
 
-  // Compact absolute local timestamp for an epoch-ms instant.
-  function fmtTs(ms) {
-    if (ms === null || ms === undefined) { return '-'; }
-    var d = new Date(ms);
-    return isNaN(d.getTime()) ? String(ms) : d.toLocaleString();
-  }
-
-  // Timestamp cell that treats a non-positive epoch as absent ("-").
-  // Guards the quota-reset field (a real reset is always well in the future).
-  function fmtTsPos(ms) {
-    if (ms === null || ms === undefined || Number(ms) <= 0) { return '-'; }
-    return fmtTs(ms);
-  }
-
   // Relative age of an as_of instant in seconds -> humane phrase. Seconds stay
   // exact below a minute: on a 5s cadence the figures are only ever a handful of
   // seconds old, and coarsening that range to a word would make the one label
   // that reports freshness look frozen.
   function relAge(sec) {
-    if (sec < 60) { return sec + 's ago'; }
-    if (sec < 3600) { return Math.floor(sec / 60) + 'm ago'; }
-    return Math.floor(sec / 3600) + 'h ago';
+    return humanDuration(sec * 1000) + ' ago';
   }
 
   // Percentage from a 0..1 fraction (quota utilization), rounded to whole.
@@ -89,9 +73,9 @@
   // whole hours. Negative spans are clamped by the caller.
   function humanDuration(ms) {
     var sec = Math.floor(ms / 1000);
-    if (sec < 60) { return sec + 's'; }
-    if (sec < 3600) { return Math.floor(sec / 60) + 'm'; }
-    return Math.floor(sec / 3600) + 'h';
+    if (sec < 60) { return sec + ' s'; }
+    if (sec < 3600) { return Math.floor(sec / 60) + ' min'; }
+    return Math.floor(sec / 3600) + ' h';
   }
 
   // How long a state has held, in the words the daemon's attention items
@@ -137,8 +121,21 @@
     var d = new Date(atMs);
     var day = RESET_WEEKDAYS[d.getDay()];
     if (!(leftMs < RESET_DATED_MS)) { day += ' ' + d.getDate() + ' ' + RESET_MONTHS[d.getMonth()]; }
-    return day + ' ' + twoDigits(d.getHours()) + ':' + twoDigits(d.getMinutes());
+    return day + ' ' + hourMinute(d);
   }
+
+  // An instant on the browser's clock as 24-hour HH:MM, led by the weekday
+  // (and the date, by resetClockText's rule) when it is not `nowMs`'s day.
+  // With no usable `nowMs` the day cannot be judged, so the date is given.
+  function clockText(atMs, nowMs) {
+    var d = new Date(atMs);
+    var now = new Date(nowMs);
+    var sameDay = isFinite(nowMs) && now.getFullYear() === d.getFullYear() &&
+      now.getMonth() === d.getMonth() && now.getDate() === d.getDate();
+    return sameDay ? hourMinute(d) : resetClockText(atMs, Math.abs(nowMs - atMs));
+  }
+
+  function hourMinute(d) { return twoDigits(d.getHours()) + ':' + twoDigits(d.getMinutes()); }
 
   function twoDigits(n) { return (n < 10 ? '0' : '') + n; }
 

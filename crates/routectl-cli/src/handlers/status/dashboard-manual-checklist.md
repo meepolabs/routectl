@@ -105,7 +105,9 @@ the concatenation for it.
   no font, no CDN, no favicon fetch.
 - The console must be clean: no errors, no warnings.
 - Watch **two full healthy poll rounds**. The poll indicator advances, the
-  as_of age resets each round, and no tab enters a stale or error state.
+  as_of age resets each round (`live - 3 s ago`), and no tab enters a stale
+  or error state. Every clock time on the page reads 24-hour `HH:MM`, with
+  the weekday in front when it is not today; durations read `s`, `min`, `h`.
 - Click through all six tabs (Now, Accounts, Traffic, Models, Config,
   Doctor). Each renders content, not an error card.
 - Load straight to `#now` AND straight to `#traffic`, then switch between
@@ -511,7 +513,7 @@ banner, no retry signal -- silently mislabeled data.
   only the attention panel moves it, and the blocked source shows its
   failure only on its own sections.
 - With a seat logged out, stop the daemon and wait two polls. The status
-  line keeps the same sentence, dimmed, followed by `as of <time> - the
+  line keeps the same sentence, dimmed, followed by `as of <HH:MM> - the
   daemon cannot be reached`; the icon turns grey, even for a broken
   verdict, and no banner repeats it. It never returns to `Checking routing
   state`. Start the daemon again: within a poll the current sentence
@@ -522,10 +524,10 @@ banner, no retry signal -- silently mislabeled data.
   `var f = window.fetch; window.fetch = function (u, o) { return
   String(u).endsWith('/status') ? Promise.resolve(new Response('',
   { status: 503 })) : f(u, o); };`
-  and wait a poll: the line reads `as of <time> - the daemon is overloaded`
+  and wait a poll: the line reads `as of <HH:MM> - the daemon is overloaded`
   beside the amber `status overloaded` banner. Reload, then hold the
   aggregate past 3.5 s instead (devtools network throttling, or a wrapper
-  that never resolves): it reads `as of <time> - the status request timed
+  that never resolves): it reads `as of <HH:MM> - the status request timed
   out` beside the red `timed out` banner. Then stop the daemon: the note
   turns to `the daemon cannot be reached` and the banner goes.
 - The Models tab badge counts the lanes whose state is not `ok`: two
@@ -639,7 +641,7 @@ For each case check, on Now and on Accounts:
 - The outage: with the page showing the case, block the aggregate
   (`agent-browser network route 'http://127.0.0.1:<port>/status' --abort`;
   or stop the server) and wait two polls. The status line keeps the last
-  sentence, dimmed, followed by `as of <time> - the daemon cannot be
+  sentence, dimmed, followed by `as of <HH:MM> - the daemon cannot be
   reached`, and no red banner repeats it; at 200% text the sentence stays
   on its own line and the note wraps below it; tab badges keep their
   numbers dimmed, never an amber `stale`; the open view keeps its sections,

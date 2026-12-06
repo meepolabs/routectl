@@ -283,7 +283,7 @@
     var kind = loginKind(cred.state, pool === null ? null : ctx.usablePools[pool] === true);
     rowEl.className = 'acct-row acct-row--' + kind;
     rowEl.appendChild(acctHead(row, kind));
-    var cause = acctCauseText(cred);
+    var cause = acctCauseText(cred, ctx.nowMs);
     if (cause) { rowEl.appendChild(acctText('div', 'acct-cause', cause)); }
     if (cred.fix) { rowEl.appendChild(acctFix(cred.fix)); }
     if (cred.remediation) { rowEl.appendChild(acctRemediation(cred.remediation)); }
@@ -328,13 +328,13 @@
   // The daemon's plain-words cause (a park's already says when it is tried
   // again), then when it began. An unbuilt account has no router state
   // at all, which is said rather than left blank.
-  function acctCauseText(cred) {
+  function acctCauseText(cred, nowMs) {
     if (cred.state === 'not_built') {
       return 'provider failed to build; no router state';
     }
     var parts = [];
     if (cred.cause) { parts.push(String(cred.cause)); }
-    if (acctHasNumber(cred.since_ms)) { parts.push('since ' + fmtTs(Number(cred.since_ms))); }
+    if (acctHasNumber(cred.since_ms)) { parts.push('since ' + clockText(Number(cred.since_ms), nowMs)); }
     return parts.join(' - ');
   }
 

@@ -487,3 +487,36 @@ fn reordering_list_items_carry_an_identity_id() {
         function_body("modelsCauseLine").contains("tr.id = 'models-cause-' + idKey(group.key);")
     );
 }
+
+/// The locale formatters that write a clock time in the browser's own
+/// convention (12-hour in some locales, with seconds), found in a script's
+/// code with comments stripped.
+fn locale_clock_calls(src: &str) -> Vec<&'static str> {
+    let code = strip_js_comments(src);
+    ["toLocaleTimeString(", "toLocaleString("]
+        .into_iter()
+        .filter(|call| code.contains(call))
+        .collect()
+}
+
+/// Every time the page shows goes through its one 24-hour clock, so no code
+/// asks the browser's locale for a time.
+///
+/// Mutation check: restore `d.toLocaleString()` in a formatter -> red.
+#[test]
+fn the_page_writes_no_locale_clock_time() {
+    assert_eq!(locale_clock_calls(&script()), Vec::<&str>::new());
+}
+
+#[test]
+fn the_locale_clock_scan_flags_code_and_ignores_comments() {
+    let planted = "function t(d) { return d.toLocaleTimeString() + d.toLocaleString(); }";
+    let commented =
+        "// never d.toLocaleTimeString() here\nfunction t(d) { return d.toLocaleDateString(); }";
+
+    assert_eq!(
+        locale_clock_calls(planted),
+        vec!["toLocaleTimeString(", "toLocaleString("]
+    );
+    assert!(locale_clock_calls(commented).is_empty());
+}

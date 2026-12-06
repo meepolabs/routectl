@@ -124,4 +124,64 @@
     };
     return settledReport();
   });
+
+  // ---- the one clock and duration wording ----------------------------------
+
+  function twoDigit(n) { return (n < 10 ? '0' : '') + n; }
+
+  function textOf(selector) {
+    var node = document.querySelector(selector);
+    return node ? node.textContent : null;
+  }
+
+  // Every panel stamped at the page's own clock, so the poll label reads an
+  // age in seconds; the labelled seat's stale window last read 12 minutes
+  // before its panel's stamp. Once `failing` is set the aggregate answers as
+  // an unreachable daemon does, and the Now status line names the time of
+  // the last answer the page took.
+  d.scenario('view-times', function () {
+    var failing = false;
+    var lastGoodAt = null;
+    var inner = window.fetch;
+    window.fetch = function (input, init) {
+      var url = new URL(String(input), location.href);
+      if (failing && url.pathname === '/status') {
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return inner(input, init);
+    };
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      var now = Date.now();
+      Object.keys(agg.panels).forEach(function (k) {
+        agg.panels[k].as_of = new Date(now).toISOString();
+      });
+      agg.panels.accounts.data.accounts.forEach(function (row) {
+        if (row.account !== 'anthropic#a') { return; }
+        row.windows[1].stale = true;
+        row.windows[1].observed_at_ms = now - 12 * 60000;
+      });
+      lastGoodAt = now;
+      return JSON.stringify(agg);
+    });
+    var out = {};
+    return d.waitUntil('the stale glance age', function () {
+      return settled() && document.querySelector('#body-now .glance-meter-age');
+    }).then(function () {
+      out.glance_age = textOf('#body-now .glance-meter-age');
+      return d.sleep(3000);
+    }).then(function () {
+      out.poll = textOf('#poll-label');
+      failing = true;
+      return d.waitUntil('a not-current Now status line', function () {
+        return textOf('#status-now');
+      });
+    }).then(function () {
+      var at = new Date(lastGoodAt);
+      out.status = textOf('#status-now');
+      out.last_good_clock = twoDigit(at.getHours()) + ':' + twoDigit(at.getMinutes());
+      return out;
+    });
+  });
 })(window.routectlDriver);

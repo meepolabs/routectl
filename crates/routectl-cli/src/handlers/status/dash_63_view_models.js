@@ -68,17 +68,12 @@
     return startText ? hint + ', ' + startText : hint;
   }
 
-  // When the daemon started, as the 24-hour time, with its date only when
-  // that is not the panel's own day; null with no start to read.
+  // When the daemon started, on the page's one clock against the panel's
+  // own day; null with no start to read.
   function modelsStartText(startedMs, nowMs) {
     var at = Number(startedMs);
     if (startedMs === null || startedMs === undefined || !isFinite(at)) { return null; }
-    var d = new Date(at);
-    var clock = twoDigits(d.getHours()) + ':' + twoDigits(d.getMinutes());
-    var today = isFinite(nowMs) ? new Date(nowMs) : null;
-    var sameDay = today !== null && today.getFullYear() === d.getFullYear() &&
-      today.getMonth() === d.getMonth() && today.getDate() === d.getDate();
-    return sameDay ? clock : d.getDate() + ' ' + RESET_MONTHS[d.getMonth()] + ' ' + clock;
+    return clockText(at, nowMs);
   }
 
   // The fields every row must carry before any of it is drawn. Transit

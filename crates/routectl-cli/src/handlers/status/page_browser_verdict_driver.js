@@ -82,10 +82,12 @@
     };
   }
 
-  // The time the strip should name for the served verdict, formatted the way
-  // this browser formats a local time.
+  // The time the strip should name for the served verdict: its 24-hour
+  // hour and minute on this browser's clock.
   function servedTime() {
-    return new Date(servedAsOf).toLocaleTimeString();
+    var at = new Date(servedAsOf);
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    return pad(at.getHours()) + ':' + pad(at.getMinutes());
   }
 
   // Every text the strip's sentence takes, in order, from the moment this is
