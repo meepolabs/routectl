@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "case_id": "effort-01",
+  "title": "Single reasoning turn with extended thinking requested at a low effort level and no tools",
+  "wire_pattern": "effort",
+  "turns": [
+    {
+      "prompt": "A shelf holds four boxes in a row. The red box is left of the blue one, and the green box is right of the blue one. Where can the yellow box be?"
+    }
+  ],
+  "knobs": {
+    "tools": false,
+    "thinking": true,
+    "cache_breakpoints": false,
+    "context_padding_bytes": 0,
+    "effort": "low",
+    "switch_model": false
+  },
+  "notes": "Tools are off and the level is one the product maps on every dialect, so the effort carrier is the only addition against the thinking case and a diff stays attributable."
+}

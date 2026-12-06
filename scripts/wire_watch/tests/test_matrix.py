@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from dataclasses import asdict
 from typing import Dict, Optional, Set, Tuple
 from unittest import mock
@@ -531,9 +532,9 @@ def has_switch_aliases(paths: matrix.Paths, lane: str) -> bool:
 def expected_counts(paths: matrix.Paths) -> dict:
     """The count formula, computed from the raw files without matrix.py:
     every cells.tsv row runs its lane's primary on every case except a
-    switch_model case, which only rows other than claude-code.sh on a lane
-    with both switch aliases run, and its swept provider tables' extras on
-    two cases, three with thinking."""
+    switch_model case, which only rows whose driver is outside
+    SWITCH_EXCLUDED on a lane with both switch aliases run, and its swept
+    provider tables' extras on two cases, three with thinking."""
     cases = case_ids(paths)
     switch_cases = switch_case_ids(paths)
     models = data_rows(paths.models_tsv)
@@ -547,7 +548,7 @@ def expected_counts(paths: matrix.Paths) -> dict:
     for row in data_rows(paths.cells_tsv):
         lane_models = [m for m in models if m["lane"] == row["lane"] and m["tier"] != "listed"]
         swept = set() if row["sweep"] == "-" else set(row["sweep"].split(","))
-        runs_switch = row["driver"] != "claude-code.sh" and has_switch_aliases(paths, row["lane"])
+        runs_switch = row["driver"] not in SWITCH_EXCLUDED and has_switch_aliases(paths, row["lane"])
         primary_cases = len(cases) if runs_switch else len(cases) - len(switch_cases)
         n = primary_cases * sum(1 for m in lane_models if m["tier"] == "primary")
         n += sum(
@@ -583,19 +584,23 @@ class ExpansionTests(MatrixTestCase):
 
     def test_non_bedrock_rows_run_their_lane_default_on_every_case(self) -> None:
         rows = [r for r in data_rows(self.paths.cells_tsv) if not is_bedrock_row(r)]
-        cases = case_ids(self.paths)
 
         specs = [s for s in self.expand() if s.lane not in BEDROCK_LANES and s.tier is ModelTier.PRIMARY]
 
         self.assertEqual({r["lane"] for r in rows}, NON_BEDROCK_LANES)
-        self.assertEqual(len(specs), len(rows) * len(cases))
         self.assertEqual(
             sorted((s.driver, s.lane, s.connection_mode, s.model, s.case) for s in specs),
             sorted(
                 (r["driver"], r["lane"], r["connection_mode"], aliases_default(self.paths, r["lane"]), case)
-                for r in rows for case in cases
+                for r in rows for case in committed_row_cases(self.paths, r)
             ),
         )
+
+    def test_the_committed_expansion_has_the_hand_counted_cells_per_lane(self) -> None:
+        got = Counter(s.lane for s in self.expand())
+
+        self.assertEqual(dict(got), COMMITTED_LANE_CELLS)
+        self.assertEqual(sum(got.values()), 745)
 
     def test_every_deepseek_cell_precedes_every_other_cell(self) -> None:
         lanes = [s.lane for s in self.expand()]
@@ -639,11 +644,23 @@ class ExpansionTests(MatrixTestCase):
         self.assertEqual(matrix.sweep_cases(cases, False), ("plain-turn-01", "tools-multiturn-01"))
 
     def test_every_row_runs_the_primary_on_every_case(self) -> None:
-        cases = {c.case_id for c in matrix.load_cases(self.paths.cases_dir)}
-        for row in matrix.load_rows(self.paths):
-            with self.subTest(row.driver + " " + row.lane):
-                got = {s.case for s in self.expand() if s.driver == row.driver and s.lane == row.lane and s.tier is ModelTier.PRIMARY}
-                self.assertEqual(got, cases)
+        specs = self.expand()
+        for row in data_rows(self.paths.cells_tsv):
+            with self.subTest(row["driver"] + " " + row["lane"]):
+                got = {s.case for s in specs
+                       if s.driver == row["driver"] and s.lane == row["lane"] and s.tier is ModelTier.PRIMARY}
+                self.assertEqual(got, set(committed_row_cases(self.paths, row)))
+
+    def test_the_effort_case_runs_on_every_row_and_the_switch_case_only_where_committed(self) -> None:
+        specs = self.expand()
+        rows = data_rows(self.paths.cells_tsv)
+
+        effort_rows = {(s.driver, s.lane) for s in specs if s.case == EFFORT_CASE}
+        switch_rows = {(s.driver, s.lane) for s in specs if s.case == SWITCH_CASE}
+
+        self.assertEqual(effort_rows, {(r["driver"], r["lane"]) for r in rows})
+        self.assertEqual(switch_rows, COMMITTED_SWITCH_ROWS)
+        self.assertEqual({s.tier for s in specs if s.case == SWITCH_CASE}, {ModelTier.PRIMARY})
 
     def test_cell_ids_are_safe_tokens(self) -> None:
         for s in self.expand():
@@ -681,8 +698,41 @@ class ExpansionTests(MatrixTestCase):
 
 
 SWITCH_CASE = "model-switch-01"
+EFFORT_CASE = "effort-01"
 SWITCH_LANE = "bedrock-mantle"
 SWITCH_LANES = {SWITCH_LANE, "openai-compat.deepseek", "anthropic-api.deepseek"}
+SWITCH_EXCLUDED = {"claude-code.sh", "hermes-anthropic.sh", "hermes-responses.sh", "hermes-chat.sh"}
+# By hand from cells.tsv: the rows of the three switch lanes whose driver
+# is outside SWITCH_EXCLUDED.
+COMMITTED_SWITCH_ROWS = {
+    (driver, lane)
+    for lane in ("openai-compat.deepseek", "bedrock-mantle")
+    for driver in ("claude-code-print.sh", "codex.sh", "pi-anthropic.sh", "pi-responses.sh", "pi-chat.sh")
+} | {("claude-code-print.sh", "anthropic-api.deepseek"), ("codex.sh", "anthropic-api.deepseek")}
+# By hand: rows x the 9 non-switch cases, plus the switch rows above, plus
+# each swept extra on 3 cases (2 when models.tsv says thinking=no).
+COMMITTED_LANE_CELLS = {
+    "openai-compat.deepseek": 9 * 9 + 5 + 3,
+    "anthropic-api.deepseek": 3 * 9 + 2 + 3,
+    "openai-compat.opencode": 3 * 9 + 3 + 2,
+    "anthropic-api": 9 * 9,
+    "anthropic-api.front-proxy": 2 * 9,
+    "openai-responses": 9 * 9,
+    "bedrock-invoke": 9 * 9 + 6 * 3,
+    "bedrock-converse": 9 * 9 + 4 * 3 + 2 * 2,
+    "bedrock-mantle": 9 * 9 + 5 + 4 * 3 + 2 * 2,
+    "openai-compat.ollama": 3 * 9,
+    "openai-compat.openrouter": 3 * 9,
+    "openai-compat.openrouter-paid": 3 * 9,
+    "openai-compat.nim": 3 * 9 + 2 * 3,
+}
+
+
+def committed_row_cases(paths: matrix.Paths, row: dict) -> list:
+    """The cases a committed row runs on its primary: every case but the
+    switch case, which only the hand-listed switch rows run."""
+    cases = [c for c in case_ids(paths) if c != SWITCH_CASE]
+    return cases + [SWITCH_CASE] if (row["driver"], row["lane"]) in COMMITTED_SWITCH_ROWS else cases
 
 
 class SwitchExpansionTests(MatrixTestCase):
@@ -733,7 +783,7 @@ class SwitchExpansionTests(MatrixTestCase):
         lanes = {r["lane"] for r in data_rows(self.paths.cells_tsv)}
         self.assertEqual({lane for lane in lanes if has_switch_aliases(self.paths, lane)}, SWITCH_LANES)
 
-    def test_a_switch_lane_runs_it_once_per_primary_row_but_the_excluded_driver(self) -> None:
+    def test_a_switch_lane_runs_it_once_per_primary_row_but_the_excluded_drivers(self) -> None:
         all_cells = self.switch_cells()
         for lane in sorted(SWITCH_LANES):
             with self.subTest(lane):
@@ -742,20 +792,24 @@ class SwitchExpansionTests(MatrixTestCase):
                 cells = [s for s in all_cells if s.lane == lane]
 
                 self.assertEqual(
-                    sorted(s.driver for s in cells), sorted(self.lane_drivers(lane) - {"claude-code.sh"})
+                    sorted(s.driver for s in cells), sorted(self.lane_drivers(lane) - SWITCH_EXCLUDED)
                 )
+                self.assertTrue(cells)
                 self.assertEqual({(s.tier, s.model) for s in cells}, {(ModelTier.PRIMARY, primary)})
                 for s in cells:
                     self.assertEqual(s.id, f"{s.driver[: -len('.sh')]}.{lane}.base-url.{primary}.{SWITCH_CASE}")
 
-    def test_the_interactive_driver_is_excluded_by_name(self) -> None:
-        excluded = f"claude-code.{SWITCH_LANE}.base-url.{aliases_default(self.paths, SWITCH_LANE)}.{SWITCH_CASE}"
+    def test_the_drivers_that_cannot_switch_are_excluded_by_name(self) -> None:
+        primary = aliases_default(self.paths, SWITCH_LANE)
 
         ids = {s.id for s in self.switch_cells()}
 
-        self.assertEqual(matrix.SWITCH_EXCLUDED_DRIVERS, {"claude-code.sh"})
-        self.assertIn("claude-code.sh", self.lane_drivers(SWITCH_LANE))
-        self.assertNotIn(excluded, ids)
+        self.assertEqual(matrix.SWITCH_EXCLUDED_DRIVERS, SWITCH_EXCLUDED)
+        for driver in sorted(SWITCH_EXCLUDED):
+            with self.subTest(driver):
+                self.assertIn(driver, self.lane_drivers(SWITCH_LANE))
+                self.assertNotIn(f"{driver[: -len('.sh')]}.{SWITCH_LANE}.base-url.{primary}.{SWITCH_CASE}", ids)
+        self.assertIn(f"pi-chat.{SWITCH_LANE}.base-url.{primary}.{SWITCH_CASE}", ids)
 
     def test_sweep_sets_never_include_a_switch_case(self) -> None:
         cases = matrix.load_cases(self.paths.cases_dir)

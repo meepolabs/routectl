@@ -170,14 +170,14 @@ for path in "${case_files[@]}"; do
     check "case id '$id' matches its filename stem" "$(basename "$path" .json)" "$id"
 done
 
-# The set covers the five PATTERNS the corpus exists to pin. A set missing
-# one is a corpus that cannot detect drift in that shape at all.
+# The set covers the PATTERNS the corpus exists to pin. A set missing one
+# is a corpus that cannot detect drift in that shape at all.
 patterns="$(
     for path in "${case_files[@]}"; do
         python3 "$VALIDATOR" --field wire_pattern "$path"
     done | sort -u
 )"
-for pattern in tool-use-multiturn cache-breakpoints thinking large-context mcp-tools; do
+for pattern in tool-use-multiturn cache-breakpoints thinking large-context mcp-tools effort model-switch; do
     if printf '%s\n' "$patterns" | grep -qx "$pattern"; then
         echo "PASS: the set covers the $pattern wire pattern"
     else
@@ -1213,6 +1213,17 @@ denies "the committed verifier reads the committed case set" \
     "$(stage_effort effort-committed-null plain-turn-01 openai '{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}')" \
     effort "sets no effort level"
 
+# The committed effort case is accepted off each dialect's own carrier, so
+# a level the case asks for that no dialect can carry turns this red.
+while IFS='|' read -r eff_dialect eff_body; do
+    exhibits "the committed effort-01 is accepted on the $eff_dialect carrier" \
+        "$(stage_effort "effort-committed-$eff_dialect" effort-01 "$eff_dialect" "$eff_body")" effort
+done <<'ROWS'
+anthropic|{"model":"m","output_config":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}
+openai|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}
+openai-responses|{"model":"m","reasoning":{"effort":"low"},"input":[{"type":"message","role":"user","content":"hi"}]}
+ROWS
+
 # --- the budget bands are welded to the product's -----------------------
 # BUDGET_BANDS is a copy of level_from_budget's match arms in effort.rs.
 # The weld reads those arms as TEXT and fails loudly when the function or
@@ -1257,7 +1268,7 @@ band_out="$(budget_weld "$band_mut/renamed.rs" 2>&1)" || band_rc=$?
 check "the band weld fails loudly when the function is absent" \
     "2: no level_from_budget function in the crate file" "$band_rc: $band_out"
 rm -rf "$band_mut"
-unset eff_label eff_case eff_body eff_needle eff_budget band_rc band_out no_case_id
+unset eff_label eff_case eff_dialect eff_body eff_needle eff_budget band_rc band_out no_case_id
 
 # --- model-switch: the target model AND an earlier reply ---------------
 # Either half alone is reachable with no switch at all: any multi-turn case

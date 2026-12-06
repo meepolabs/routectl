@@ -47,7 +47,7 @@ FP = mdtext.esc(FRONT_PROXY)
 
 
 def front_proxy(**cells: Dict[str, object]) -> List[CellPlan]:
-    """The 16 front-proxy cells passing, cell `i` changed by cells[f"c{i}"]."""
+    """The 18 front-proxy cells passing, cell `i` changed by cells[f"c{i}"]."""
     plans = front_proxy_passing()
     return [replace(p, **cells.get(f"c{i}", {})) for i, p in enumerate(plans)]  # type: ignore[arg-type]
 
@@ -152,7 +152,7 @@ class NoBaselineTests(BaselineCase):
         self.assertIn("Baseline: none (every finding is new)", text.splitlines())
         self.assertEqual(ids_in(section(text, "## New findings"), now), [4])
         self.assertEqual(section(text, "## Standing findings").strip().splitlines()[-1], "- none")
-        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["new-findings", "16 of 16", "PASS 15, FINDING 1", "1"])
+        self.assertEqual(table_rows(text, "Lane verdict")[FP], ["new-findings", "18 of 18", "PASS 17, FINDING 1", "1"])
         self.assertEqual(self.harness_verdict(text, FRONT_PROXY), "new-findings")
         self.assertIn("- not compared: no baseline", section(text, "### Newly fixed cells"))
 
@@ -166,7 +166,7 @@ class StandingFindingTests(BaselineCase):
         compared = self.report_md(run_dir, kept)
         alone = self.report_md(run_dir, None)
 
-        self.assertEqual(table_rows(compared, "Lane verdict")[FP], ["clean", "16 of 16", "PASS 15, FINDING 1", "0"])
+        self.assertEqual(table_rows(compared, "Lane verdict")[FP], ["clean", "18 of 18", "PASS 17, FINDING 1", "0"])
         self.assertEqual(self.harness_verdict(compared, FRONT_PROXY), "clean")
         self.assertEqual(ids_in(section(compared, "## Standing findings"), plans), [4])
         self.assertEqual(ids_in(section(compared, "## New findings"), plans), [])

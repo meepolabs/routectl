@@ -201,7 +201,7 @@ class NothingCreatedTests(PlanCase):
         done = self.plan([SEAT_PAIRING], "--estimate-from", self.source, report=report)
 
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn(f"lane {SEAT_LANE}: 8 cells planned", done.stdout)
+        self.assertIn(f"lane {SEAT_LANE}: 9 cells planned", done.stdout)
         self.assertFalse(os.path.lexists(report))
         self.assertEqual(self.rig.records("start"), {})
         with open(self.source, "rb") as handle:
@@ -259,7 +259,7 @@ class NotRunLineTests(PlanCase):
 
         self.assertEqual(done.returncode, 0, done.stderr)
         lanes = parse_plan(done.stdout)
-        self.assertEqual(not_run_lines(lanes[PAID_LANE]), ["not run: 8 credential (missing)"])
+        self.assertEqual(not_run_lines(lanes[PAID_LANE]), ["not run: 9 credential (missing)"])
         self.assertEqual(not_run_lines(lanes[SEAT_LANE]), [])
 
     def test_a_present_key_prints_no_not_run_line(self) -> None:
@@ -267,7 +267,7 @@ class NotRunLineTests(PlanCase):
 
         self.assertEqual(done.returncode, 0, done.stderr)
         lanes = parse_plan(done.stdout)
-        self.assertEqual(lanes[PAID_LANE]["to_launch"], 8)
+        self.assertEqual(lanes[PAID_LANE]["to_launch"], 9)
         self.assertEqual(not_run_lines(lanes[PAID_LANE]), [])
 
 
@@ -293,7 +293,7 @@ class EstimateTests(PlanCase):
 
         self.assertEqual(done.returncode, 0, done.stderr)
         got = estimate_of(parse_plan(done.stdout)[SEAT_LANE])
-        self.assertEqual(got, expected_estimate(used, SEAT_LANE, 8))
+        self.assertEqual(got, expected_estimate(used, SEAT_LANE, 9))
         self.assertIsNone(got["requests"])
         self.assertGreater(got["input"], 0)
         self.assertIn("did not record requests", done.stdout)
@@ -340,7 +340,7 @@ class PaidLaneTests(PlanCase):
         return parse_plan(done.stdout), done
 
     def test_only_the_paid_lane_shows_its_budget_and_estimated_dollars(self) -> None:
-        estimated = expected_estimate(SOURCE, PAID_LANE, 8)
+        estimated = expected_estimate(SOURCE, PAID_LANE, 9)
         dollars = sum(
             Fraction(estimated[k]) * p / 1_000_000 for k, p in zip(("input", "output", "cache read"), PRICES)
         )
@@ -356,7 +356,7 @@ class PaidLaneTests(PlanCase):
         self.assertFalse([line for line in free["lines"] if "dollar" in line or "budget" in line], free)
 
     def test_an_estimate_over_the_budget_warns_and_one_under_it_does_not(self) -> None:
-        billed = expected_estimate(SOURCE, PAID_LANE, 8)["billed"]
+        billed = expected_estimate(SOURCE, PAID_LANE, 9)["billed"]
         for budget, warns in ((billed - 1, True), (billed, False)):
             with self.subTest(budget=budget):
                 lanes, _ = self.paid_block(budget)
@@ -468,7 +468,7 @@ class WeldRefusalTests(PlanCase):
         code, out, logged = self.print_plan()
 
         self.assertEqual(code, run.EXIT_OK, logged)
-        self.assertIn(f"lane {SEAT_LANE}: 8 cells planned", out)
+        self.assertIn(f"lane {SEAT_LANE}: 9 cells planned", out)
 
     def test_an_upstream_that_differs_from_the_lane_config_is_refused(self) -> None:
         self.edit_config(SEAT_LANE, 'upstream = "claude-opus-4-8"', 'upstream = "claude-planted-9"')
@@ -536,16 +536,16 @@ class HoldPlanTests(InProcessPlanCase):
         held = {(e.state, e.reason, e.detail) for e in led.entries if e.spec.lane == PAID_LANE}
         self.assertEqual(held, {(CellState.NOT_RUN, "held", "account-on-hold")})
         lanes = parse_plan(out)
-        self.assertEqual((lanes[PAID_LANE]["planned"], lanes[PAID_LANE]["to_launch"]), (8, 0))
-        self.assertEqual(not_run_lines(lanes[PAID_LANE]), ["not run: 8 held (account-on-hold)"])
-        self.assertEqual((lanes[SEAT_LANE]["planned"], lanes[SEAT_LANE]["to_launch"]), (8, 8))
+        self.assertEqual((lanes[PAID_LANE]["planned"], lanes[PAID_LANE]["to_launch"]), (9, 0))
+        self.assertEqual(not_run_lines(lanes[PAID_LANE]), ["not run: 9 held (account-on-hold)"])
+        self.assertEqual((lanes[SEAT_LANE]["planned"], lanes[SEAT_LANE]["to_launch"]), (9, 9))
         self.assertEqual(not_run_lines(lanes[SEAT_LANE]), [])
 
     def test_a_lane_held_by_flag_reads_its_detail_token(self) -> None:
         code, _, out, logged = self.planned([KEYED_PAIRING], "--hold", f"{PAID_LANE}=smoke-failed")
 
         self.assertEqual(code, run.EXIT_OK, logged)
-        self.assertEqual(not_run_lines(parse_plan(out)[PAID_LANE]), ["not run: 8 held (smoke-failed)"])
+        self.assertEqual(not_run_lines(parse_plan(out)[PAID_LANE]), ["not run: 9 held (smoke-failed)"])
 
     def test_a_lane_with_two_reasons_prints_one_line_each_in_reason_order(self) -> None:
         # codex cells lose their driver; the other two drivers' cells reach the missing key.
@@ -556,8 +556,8 @@ class HoldPlanTests(InProcessPlanCase):
 
         self.assertEqual(code, run.EXIT_OK, logged)
         lane = parse_plan(out)[PAID_LANE]
-        self.assertEqual((lane["planned"], lane["to_launch"]), (24, 0))
-        self.assertEqual(not_run_lines(lane), ["not run: 8 driver (missing)", "not run: 16 credential (missing)"])
+        self.assertEqual((lane["planned"], lane["to_launch"]), (27, 0))
+        self.assertEqual(not_run_lines(lane), ["not run: 9 driver (missing)", "not run: 18 credential (missing)"])
 
     def test_a_flag_cannot_change_or_lift_a_committed_hold(self) -> None:
         self.commit_hold(PAID_LANE, "account-on-hold")
@@ -623,10 +623,10 @@ class AdmissionPlanTests(InProcessPlanCase):
         self.assertEqual(code, run.EXIT_OK, logged)
         self.assertEqual(self.paid_states(led), {(CellState.NOT_RUN, "token-budget", "not-opted-in")})
         lanes = parse_plan(out)
-        self.assertEqual((lanes[PAID_LANE]["planned"], lanes[PAID_LANE]["to_launch"]), (8, 0))
+        self.assertEqual((lanes[PAID_LANE]["planned"], lanes[PAID_LANE]["to_launch"]), (9, 0))
         self.assertIn("paid: admission opt-in, budget none", lanes[PAID_LANE]["lines"])
-        self.assertEqual(not_run_lines(lanes[PAID_LANE]), ["not run: 8 token-budget (not-opted-in)"])
-        self.assertEqual((lanes[SEAT_LANE]["planned"], lanes[SEAT_LANE]["to_launch"]), (8, 8))
+        self.assertEqual(not_run_lines(lanes[PAID_LANE]), ["not run: 9 token-budget (not-opted-in)"])
+        self.assertEqual((lanes[SEAT_LANE]["planned"], lanes[SEAT_LANE]["to_launch"]), (9, 9))
         self.assertEqual(not_run_lines(lanes[SEAT_LANE]), [])
 
     def test_an_opt_in_lane_with_a_budget_is_planned_to_launch(self) -> None:
@@ -637,7 +637,7 @@ class AdmissionPlanTests(InProcessPlanCase):
         self.assertEqual(code, run.EXIT_OK, logged)
         self.assertEqual(self.paid_states(led), {(CellState.PENDING, None, None)})
         lanes = parse_plan(out)
-        self.assertEqual(lanes[PAID_LANE]["to_launch"], 8)
+        self.assertEqual(lanes[PAID_LANE]["to_launch"], 9)
         self.assertIn("paid: admission opt-in, budget 1000 billed tokens", lanes[PAID_LANE]["lines"])
 
     def test_the_committed_opencode_lane_is_not_opted_in_by_default(self) -> None:

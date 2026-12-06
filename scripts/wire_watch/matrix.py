@@ -43,9 +43,9 @@ swept table must have at least one extra-tier model.
 A case with knobs.switch_model true asks `switch-from` on its first turn
 and `switch-target` after, so it runs only where both aliases exist: on
 the primary rows of a lane whose [aliases] defines both, never in a sweep
-set, and never for a driver in SWITCH_EXCLUDED_DRIVERS (a driver that
-keeps one client process across turns cannot change the model between
-them). Its cell id names the primary nickname like every primary cell.
+set, and never for a driver in SWITCH_EXCLUDED_DRIVERS (a driver whose
+client cannot change the model between turns). Its cell id names the
+primary nickname like every primary cell.
 
 A Bedrock lane is one whose cells.tsv rows name the `bedrock` provider
 (the lane config signs with an AWS profile); models.tsv membership says
@@ -212,9 +212,13 @@ SWEEP_BASELINE = "baseline"
 SWEEP_TOOL = "tool-use-multiturn"
 SWEEP_THINKING = "thinking"
 
-# Drivers that hold one interactive client across turns and so never run a
-# switch_model case.
-SWITCH_EXCLUDED_DRIVERS = frozenset({"claude-code.sh"})
+# Drivers that cannot change the model between turns and so never run a
+# switch_model case: claude-code.sh holds one interactive client across
+# turns, and hermes refuses a resumed session whose model differs from the
+# one it was created with.
+SWITCH_EXCLUDED_DRIVERS = frozenset(
+    {"claude-code.sh", "hermes-anthropic.sh", "hermes-responses.sh", "hermes-chat.sh"}
+)
 
 # Any group/other bit: the key must be readable by its owner alone.
 INSECURE_MODE_BITS = 0o077

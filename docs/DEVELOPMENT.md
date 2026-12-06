@@ -1085,7 +1085,7 @@ plus extras on any lane that lists them; the Bedrock lanes are
 in us-east-1), and `scripts/wire_watch/models.tsv` lists the same nicknames
 for every such lane, and no other, with a tier
 (`primary` runs every case (a `switch_model` case only on a lane with
-both switch aliases, and never on `claude-code.sh`), `extra` a small set, at most
+both switch aliases, and never on `claude-code.sh` or a hermes driver), `extra` a small set, at most
 `MAX_EXTRAS_PER_LANE` = 6 per lane; `listed` is in the account's window
 but not run and has no `[models.<nick>]` entry), a family (the vendor's
 product line as a lowercase token: `claude` for opus, sonnet and haiku
@@ -1327,8 +1327,9 @@ scrub gate that could not run at all.
 What a driver run captures is one CASE: a file under
 `scripts/drivers/cases/`, `<case_id>.json`, describing one interaction.
 The set covers wire PATTERNS rather than models -- multi-turn tool loops,
-cache breakpoints, thinking, large contexts, plus a plain-turn baseline to
-diff the others against. A case file names no binary and no flag: mapping
+cache breakpoints, thinking, large contexts, MCP tools, a reasoning effort
+level and a mid-session model switch, plus a plain-turn baseline to diff
+the others against. A case file names no binary and no flag: mapping
 it onto a client's argv is a driver's job, which is what lets the same case
 be replayed through every drivable harness.
 

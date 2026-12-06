@@ -418,7 +418,7 @@ class RunTestCase(unittest.TestCase):
 class ConcurrencyTests(RunTestCase):
     def test_peak_overlap_never_exceeds_concurrency(self) -> None:
         cells = ids_matching(SEAT_PAIRING) + ids_matching(OTHER_SEAT_PAIRING)[:4]
-        self.assertEqual(len(cells), 12)
+        self.assertEqual(len(cells), 13)
         self.rig.behave({}, default={"sleep": 0.3})
 
         done = self.rig.run(cells, "--concurrency", "2")

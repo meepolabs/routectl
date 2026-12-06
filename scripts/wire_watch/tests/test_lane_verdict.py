@@ -83,8 +83,8 @@ class OneLaneDoesNotTestAnotherTests(VerdictCase):
         anthropic, ollama = self.row(built, ANTHROPIC), self.row(built, OLLAMA)
         self.assertEqual(anthropic and anthropic[0], "not-tested", self.evidence(built))
         self.assertEqual(ollama and ollama[0], "partial", self.evidence(built))
-        self.assertEqual(anthropic and anthropic[1], "0 of 72", self.evidence(built))
-        self.assertEqual(ollama and ollama[1], "8 of 24", self.evidence(built))
+        self.assertEqual(anthropic and anthropic[1], "0 of 81", self.evidence(built))
+        self.assertEqual(ollama and ollama[1], "9 of 27", self.evidence(built))
 
     def test_run_health_is_not_a_verdict(self) -> None:
         plans = passing("hermes-chat.sh", OLLAMA) + planned(
@@ -124,9 +124,9 @@ class NonCoveringOutcomeTests(VerdictCase):
                 row = self.row(self.build(plans), FRONT_PROXY)
 
                 self.assertIsNotNone(row)
-                self.assertEqual(row[:2], ["partial", "15 of 16"])  # type: ignore[index]
+                self.assertEqual(row[:2], ["partial", "17 of 18"])  # type: ignore[index]
                 self.assertIn(label, row[2])  # type: ignore[index]
-                self.assertIn("PASS 15", row[2])  # type: ignore[index]
+                self.assertIn("PASS 17", row[2])  # type: ignore[index]
 
 
 class CleanAndNewFindingsTests(VerdictCase):
@@ -138,8 +138,8 @@ class CleanAndNewFindingsTests(VerdictCase):
         self.fresh()
         found = self.row(self.build([finding if p is plans[3] else p for p in plans]), FRONT_PROXY)
 
-        self.assertEqual(clean, ["clean", "16 of 16", "PASS 16", "0"])
-        self.assertEqual(found, ["new-findings", "16 of 16", "PASS 15, FINDING 1", "1"])
+        self.assertEqual(clean, ["clean", "18 of 18", "PASS 18", "0"])
+        self.assertEqual(found, ["new-findings", "18 of 18", "PASS 17, FINDING 1", "1"])
 
 
 class NewKeyPredicateTests(VerdictCase):
@@ -152,7 +152,7 @@ class NewKeyPredicateTests(VerdictCase):
                 for r in lane_verdict.harness_lane_rows(planned_cells, results, lambda _r: True)}
 
         for verdict in (lanes[FRONT_PROXY], rows[("claude", FRONT_PROXY)]):
-            self.assertEqual((verdict.state, verdict.covered, verdict.new_findings), (LaneState.CLEAN, 16, 0))
+            self.assertEqual((verdict.state, verdict.covered, verdict.new_findings), (LaneState.CLEAN, 18, 0))
 
 
 class OutsideTheMatrixTests(VerdictCase):
@@ -162,7 +162,7 @@ class OutsideTheMatrixTests(VerdictCase):
 
         built = self.build([stray])
 
-        self.assertEqual(self.row(built, FRONT_PROXY)[:2], ["not-tested", "0 of 16"])  # type: ignore[index]
+        self.assertEqual(self.row(built, FRONT_PROXY)[:2], ["not-tested", "0 of 18"])  # type: ignore[index]
         self.assertIn("Cells outside the planned matrix (never coverage): 1", self.text(built))
         self.assertIn(mdtext.esc(stray.cell_id), self.text(built))
 
@@ -283,11 +283,11 @@ class HarnessLaneTableTests(VerdictCase):
         fp, ol, an = mdtext.esc(FRONT_PROXY), mdtext.esc(OLLAMA), mdtext.esc(ANTHROPIC)
         expected = {
             ("claude", FRONT_PROXY): ["claude", "`2.0.0`", f"`{PRESENTED_CLAUDE}`", fp, "clean",
-                                      "16 of 16", commit, date],
-            ("codex", OLLAMA): ["codex", "`0.100.0`", "`0.100.0`", ol, "not-tested", "0 of 8", commit, date],
+                                      "18 of 18", commit, date],
+            ("codex", OLLAMA): ["codex", "`0.100.0`", "`0.100.0`", ol, "not-tested", "0 of 9", commit, date],
             ("hermes", OLLAMA): ["hermes", f"`{h.hermes}` (commit `{h.hermes_commit}`)", "-", ol,
-                                 "clean", "8 of 8", commit, date],
-            ("pi", ANTHROPIC): ["pi", "`0.50.0`", "-", an, "not-tested", "0 of 24", commit, date],
+                                 "clean", "9 of 9", commit, date],
+            ("pi", ANTHROPIC): ["pi", "`0.50.0`", "-", an, "not-tested", "0 of 27", commit, date],
         }
 
         rows = self.table(front_proxy_passing() + passing("hermes-chat.sh", OLLAMA))
@@ -300,11 +300,11 @@ class HarnessLaneTableTests(VerdictCase):
         hermes = ("hermes", mdtext.esc(ANTHROPIC))
         # (row name, plans, hermes verdict and coverage on the lane)
         cases = [
-            ("only hermes-chat passed", passing("hermes-chat.sh", ANTHROPIC), ["partial", "8 of 24"]),
+            ("only hermes-chat passed", passing("hermes-chat.sh", ANTHROPIC), ["partial", "9 of 27"]),
             ("every hermes driver passed",
              [p for d in ("hermes-chat.sh", "hermes-anthropic.sh", "hermes-responses.sh")
               for p in passing(d, ANTHROPIC)],
-             ["clean", "24 of 24"]),
+             ["clean", "27 of 27"]),
         ]
         for name, plans, verdict in cases:
             with self.subTest(name):

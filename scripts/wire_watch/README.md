@@ -60,8 +60,9 @@ A case with `switch_model` true is the one exception to "every case": it
 runs only on the primary rows of a lane whose `[aliases]` define both
 `switch-from` and `switch-target`, never in a sweep set, and never for a
 driver in `matrix.SWITCH_EXCLUDED_DRIVERS` (`claude-code.sh`, which keeps
-one interactive client across turns). Its cell id names the primary
-nickname; the second model lives in the lane config. The committed switch
+one interactive client across turns, and the three hermes drivers, whose
+client refuses a resumed session on another model). Its cell id names the
+primary nickname; the second model lives in the lane config. The committed switch
 lanes are `bedrock-mantle` and the two DeepSeek lanes, each switching from
 its primary to a model on the other format.
 

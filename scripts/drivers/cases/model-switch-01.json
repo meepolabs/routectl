@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "case_id": "model-switch-01",
+  "title": "Two-turn tool loop with thinking whose second turn runs on another model over the first turn's history",
+  "wire_pattern": "model-switch",
+  "turns": [
+    {
+      "prompt": "Read notes-alpha.txt and tell me the number written in it."
+    },
+    {
+      "prompt": "Now read notes-beta.txt and tell me the product of that number and the one you found before."
+    }
+  ],
+  "knobs": {
+    "tools": true,
+    "thinking": true,
+    "cache_breakpoints": false,
+    "context_padding_bytes": 0,
+    "effort": null,
+    "switch_model": true
+  },
+  "notes": "Turn 2 can only be answered from turn 1's reply, so the request on the second model must replay the first model's history, tool call and result included. Turn 1 names a file rather than asking for a listing, for the reason tools-multiturn-01 gives."
+}

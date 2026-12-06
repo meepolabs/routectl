@@ -10,8 +10,9 @@ produce comparable fixtures.
 The cases cover wire PATTERNS, not models. A model name is a routing
 detail the lane config already pins (`scripts/drivers/config/<lane>.toml`);
 what a corpus needs pinned is the request SHAPES a client emits --
-multi-turn tool loops, cache breakpoints, thinking blocks, and a context
-large enough to change the client's own framing.
+multi-turn tool loops, cache breakpoints, thinking blocks, a context
+large enough to change the client's own framing, a reasoning effort level,
+and a conversation that moves to another model mid-session.
 
 ## A driver corpus is a snapshot of a client VERSION
 
