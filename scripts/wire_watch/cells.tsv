@@ -1,9 +1,18 @@
 # The wire-watch denominator: every (driver, lane, connection mode) the
 # release run owes a result for. scripts/wire_watch/matrix.py expands each
-# row across the cases in scripts/drivers/cases/ (and, on a Bedrock lane,
-# across the candidates in models.tsv) into run.json before anything runs,
-# so a cell missing from a report is a row missing here, never a silent
-# omission.
+# row across the cases in scripts/drivers/cases/ (and, on a lane with
+# extra-tier models in models.tsv, across those candidates) into run.json
+# before anything runs, so a cell missing from a report is a row missing
+# here, never a silent omission.
+#
+# Row order is launch order: run.py starts pending cells in run.json
+# order, which is the order of the rows here. Rows are grouped by lane:
+# paid lanes (paid_lanes.tsv) first, because a paid lane runs one cell at
+# a time and its serial chain should overlap the free lanes; NVIDIA NIM
+# rows last, so its slow cells start after every other lane has launched
+# and never hold one up. Every other lane sits in between, the lanes
+# that run every harness before the lanes that run the small vendor set
+# (claude-code-print, codex, hermes-chat: one driver per client family).
 #
 # Columns (tab-separated, header row below this comment block):
 #   driver            scripts/drivers/<driver>; a missing one is NOT_RUN(driver)
@@ -18,67 +27,61 @@
 #                     credential is an OAuth seat or, on a Bedrock lane, the
 #                     AWS profile run.py is given (--aws-profile).
 #   sweep             `-`, or the lane config provider tables whose
-#                     sweep-tier candidates this row runs. One row per
-#                     provider table sweeps; every other row on a Bedrock
-#                     lane runs that lane's primary model only.
+#                     extra-tier candidates this row runs. Each provider
+#                     table with extras is swept by exactly one row; every
+#                     row runs the lane's primary model on every case.
 #
 # The plain api.openai.com lane (openai-compat.toml) is absent: no API key
 # for it is held, so Chat Completions egress is covered by the Ollama
 # Cloud variant.
 driver	expected_ingress	lane	connection_mode	providers	key_file	sweep
 claude-code.sh	anthropic	anthropic-api	base-url	anthropic	-	-
-claude-code.sh	anthropic	openai-responses	base-url	openai	-	-
-claude-code.sh	anthropic	openai-compat.ollama	base-url	ollama	ollama-api-key	-
-claude-code.sh	anthropic	bedrock-invoke	base-url	bedrock	-	-
-claude-code.sh	anthropic	bedrock-converse	base-url	bedrock	-	-
-claude-code.sh	anthropic	bedrock-mantle	base-url	bedrock	-	-
-claude-code.sh	anthropic	anthropic-api.front-proxy	front-proxy	anthropic	-	-
 claude-code-print.sh	anthropic	anthropic-api	base-url	anthropic	-	-
-claude-code-print.sh	anthropic	openai-responses	base-url	openai	-	-
-claude-code-print.sh	anthropic	openai-compat.ollama	base-url	ollama	ollama-api-key	-
-claude-code-print.sh	anthropic	bedrock-invoke	base-url	bedrock	-	bedrock
-claude-code-print.sh	anthropic	bedrock-converse	base-url	bedrock	-	bedrock
-claude-code-print.sh	anthropic	bedrock-mantle	base-url	bedrock	-	mantle-anthropic
-claude-code-print.sh	anthropic	anthropic-api.front-proxy	front-proxy	anthropic	-	-
 codex.sh	openai-responses	anthropic-api	base-url	anthropic	-	-
-codex.sh	openai-responses	openai-responses	base-url	openai	-	-
-codex.sh	openai-responses	openai-compat.ollama	base-url	ollama	ollama-api-key	-
-codex.sh	openai-responses	bedrock-invoke	base-url	bedrock	-	-
-codex.sh	openai-responses	bedrock-converse	base-url	bedrock	-	-
-codex.sh	openai-responses	bedrock-mantle	base-url	bedrock	-	mantle-responses
 hermes-anthropic.sh	anthropic	anthropic-api	base-url	anthropic	-	-
-hermes-anthropic.sh	anthropic	openai-responses	base-url	openai	-	-
-hermes-anthropic.sh	anthropic	openai-compat.ollama	base-url	ollama	ollama-api-key	-
-hermes-anthropic.sh	anthropic	bedrock-invoke	base-url	bedrock	-	-
-hermes-anthropic.sh	anthropic	bedrock-converse	base-url	bedrock	-	-
-hermes-anthropic.sh	anthropic	bedrock-mantle	base-url	bedrock	-	-
 hermes-responses.sh	openai-responses	anthropic-api	base-url	anthropic	-	-
-hermes-responses.sh	openai-responses	openai-responses	base-url	openai	-	-
-hermes-responses.sh	openai-responses	openai-compat.ollama	base-url	ollama	ollama-api-key	-
-hermes-responses.sh	openai-responses	bedrock-invoke	base-url	bedrock	-	-
-hermes-responses.sh	openai-responses	bedrock-converse	base-url	bedrock	-	-
-hermes-responses.sh	openai-responses	bedrock-mantle	base-url	bedrock	-	-
 hermes-chat.sh	openai	anthropic-api	base-url	anthropic	-	-
-hermes-chat.sh	openai	openai-responses	base-url	openai	-	-
-hermes-chat.sh	openai	openai-compat.ollama	base-url	ollama	ollama-api-key	-
-hermes-chat.sh	openai	bedrock-invoke	base-url	bedrock	-	-
-hermes-chat.sh	openai	bedrock-converse	base-url	bedrock	-	-
-hermes-chat.sh	openai	bedrock-mantle	base-url	bedrock	-	mantle-chat
 pi-anthropic.sh	anthropic	anthropic-api	base-url	anthropic	-	-
-pi-anthropic.sh	anthropic	openai-responses	base-url	openai	-	-
-pi-anthropic.sh	anthropic	openai-compat.ollama	base-url	ollama	ollama-api-key	-
-pi-anthropic.sh	anthropic	bedrock-invoke	base-url	bedrock	-	-
-pi-anthropic.sh	anthropic	bedrock-converse	base-url	bedrock	-	-
-pi-anthropic.sh	anthropic	bedrock-mantle	base-url	bedrock	-	-
 pi-responses.sh	openai-responses	anthropic-api	base-url	anthropic	-	-
-pi-responses.sh	openai-responses	openai-responses	base-url	openai	-	-
-pi-responses.sh	openai-responses	openai-compat.ollama	base-url	ollama	ollama-api-key	-
-pi-responses.sh	openai-responses	bedrock-invoke	base-url	bedrock	-	-
-pi-responses.sh	openai-responses	bedrock-converse	base-url	bedrock	-	-
-pi-responses.sh	openai-responses	bedrock-mantle	base-url	bedrock	-	-
 pi-chat.sh	openai	anthropic-api	base-url	anthropic	-	-
+claude-code.sh	anthropic	anthropic-api.front-proxy	front-proxy	anthropic	-	-
+claude-code-print.sh	anthropic	anthropic-api.front-proxy	front-proxy	anthropic	-	-
+claude-code.sh	anthropic	openai-responses	base-url	openai	-	-
+claude-code-print.sh	anthropic	openai-responses	base-url	openai	-	-
+codex.sh	openai-responses	openai-responses	base-url	openai	-	-
+hermes-anthropic.sh	anthropic	openai-responses	base-url	openai	-	-
+hermes-responses.sh	openai-responses	openai-responses	base-url	openai	-	-
+hermes-chat.sh	openai	openai-responses	base-url	openai	-	-
+pi-anthropic.sh	anthropic	openai-responses	base-url	openai	-	-
+pi-responses.sh	openai-responses	openai-responses	base-url	openai	-	-
 pi-chat.sh	openai	openai-responses	base-url	openai	-	-
-pi-chat.sh	openai	openai-compat.ollama	base-url	ollama	ollama-api-key	-
+claude-code.sh	anthropic	bedrock-invoke	base-url	bedrock	-	-
+claude-code-print.sh	anthropic	bedrock-invoke	base-url	bedrock	-	bedrock
+codex.sh	openai-responses	bedrock-invoke	base-url	bedrock	-	-
+hermes-anthropic.sh	anthropic	bedrock-invoke	base-url	bedrock	-	-
+hermes-responses.sh	openai-responses	bedrock-invoke	base-url	bedrock	-	-
+hermes-chat.sh	openai	bedrock-invoke	base-url	bedrock	-	-
+pi-anthropic.sh	anthropic	bedrock-invoke	base-url	bedrock	-	-
+pi-responses.sh	openai-responses	bedrock-invoke	base-url	bedrock	-	-
 pi-chat.sh	openai	bedrock-invoke	base-url	bedrock	-	-
+claude-code.sh	anthropic	bedrock-converse	base-url	bedrock	-	-
+claude-code-print.sh	anthropic	bedrock-converse	base-url	bedrock	-	bedrock
+codex.sh	openai-responses	bedrock-converse	base-url	bedrock	-	-
+hermes-anthropic.sh	anthropic	bedrock-converse	base-url	bedrock	-	-
+hermes-responses.sh	openai-responses	bedrock-converse	base-url	bedrock	-	-
+hermes-chat.sh	openai	bedrock-converse	base-url	bedrock	-	-
+pi-anthropic.sh	anthropic	bedrock-converse	base-url	bedrock	-	-
+pi-responses.sh	openai-responses	bedrock-converse	base-url	bedrock	-	-
 pi-chat.sh	openai	bedrock-converse	base-url	bedrock	-	-
+claude-code.sh	anthropic	bedrock-mantle	base-url	bedrock	-	-
+claude-code-print.sh	anthropic	bedrock-mantle	base-url	bedrock	-	mantle-anthropic
+codex.sh	openai-responses	bedrock-mantle	base-url	bedrock	-	mantle-responses
+hermes-anthropic.sh	anthropic	bedrock-mantle	base-url	bedrock	-	-
+hermes-responses.sh	openai-responses	bedrock-mantle	base-url	bedrock	-	-
+hermes-chat.sh	openai	bedrock-mantle	base-url	bedrock	-	mantle-chat
+pi-anthropic.sh	anthropic	bedrock-mantle	base-url	bedrock	-	-
+pi-responses.sh	openai-responses	bedrock-mantle	base-url	bedrock	-	-
 pi-chat.sh	openai	bedrock-mantle	base-url	bedrock	-	-
+claude-code-print.sh	anthropic	openai-compat.ollama	base-url	ollama	ollama-api-key	-
+codex.sh	openai-responses	openai-compat.ollama	base-url	ollama	ollama-api-key	-
+hermes-chat.sh	openai	openai-compat.ollama	base-url	ollama	ollama-api-key	-

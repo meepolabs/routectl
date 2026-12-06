@@ -1079,10 +1079,10 @@ the dotted file's sha, and the hyphenated spelling resolves to neither.
 The runner boots every lane's daemon with
 `ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN=1`, so a driven run checks every attempt;
 no lane config sets it. Every lane `scripts/wire_watch/cells.tsv` names
-carries one `[models.<nick>]` entry per model the lane runs (the Bedrock
-lanes, `bedrock-invoke` and `bedrock-converse` in us-west-2 and
-`bedrock-mantle` in us-east-1, a primary and extras; every other lane its
-one primary), and `scripts/wire_watch/models.tsv` lists the same nicknames
+carries one `[models.<nick>]` entry per model the lane runs (a primary,
+plus extras on any lane that lists them; the Bedrock lanes are
+`bedrock-invoke` and `bedrock-converse` in us-west-2 and `bedrock-mantle`
+in us-east-1), and `scripts/wire_watch/models.tsv` lists the same nicknames
 for every such lane, and no other, with a tier
 (`primary` runs every case, `extra` a small set, at most
 `MAX_EXTRAS_PER_LANE` = 6 per lane; `listed` is in the account's window

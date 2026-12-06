@@ -84,7 +84,7 @@ class OneLaneDoesNotTestAnotherTests(VerdictCase):
         self.assertEqual(anthropic and anthropic[0], "not-tested", self.evidence(built))
         self.assertEqual(ollama and ollama[0], "partial", self.evidence(built))
         self.assertEqual(anthropic and anthropic[1], "0 of 72", self.evidence(built))
-        self.assertEqual(ollama and ollama[1], "8 of 72", self.evidence(built))
+        self.assertEqual(ollama and ollama[1], "8 of 24", self.evidence(built))
 
     def test_run_health_is_not_a_verdict(self) -> None:
         plans = passing("hermes-chat.sh", OLLAMA) + planned(
@@ -279,14 +279,14 @@ class HarnessLaneTableTests(VerdictCase):
     def test_harness_table_versions_as_code_spans(self) -> None:
         h = inputs_fixture.HARNESS
         commit, date = f"`{rc.IDENTITY.commit}`", "`2026-10-12`"
-        fp, ol = mdtext.esc(FRONT_PROXY), mdtext.esc(OLLAMA)
+        fp, ol, an = mdtext.esc(FRONT_PROXY), mdtext.esc(OLLAMA), mdtext.esc(ANTHROPIC)
         expected = {
             ("claude", FRONT_PROXY): ["claude", "`2.0.0`", f"`{PRESENTED_CLAUDE}`", fp, "clean",
                                       "16 of 16", commit, date],
             ("codex", OLLAMA): ["codex", "`0.100.0`", "`0.100.0`", ol, "not-tested", "0 of 8", commit, date],
             ("hermes", OLLAMA): ["hermes", f"`{h.hermes}` (commit `{h.hermes_commit}`)", "-", ol,
-                                 "partial", "8 of 24", commit, date],
-            ("pi", OLLAMA): ["pi", "`0.50.0`", "-", ol, "not-tested", "0 of 24", commit, date],
+                                 "clean", "8 of 8", commit, date],
+            ("pi", ANTHROPIC): ["pi", "`0.50.0`", "-", an, "not-tested", "0 of 24", commit, date],
         }
 
         rows = self.table(front_proxy_passing() + passing("hermes-chat.sh", OLLAMA))
@@ -296,12 +296,13 @@ class HarnessLaneTableTests(VerdictCase):
                 self.assertEqual(rows.get((key[0], mdtext.esc(key[1]))), row)
 
     def test_family_groups_drivers(self) -> None:
-        hermes = ("hermes", mdtext.esc(OLLAMA))
+        hermes = ("hermes", mdtext.esc(ANTHROPIC))
         # (row name, plans, hermes verdict and coverage on the lane)
         cases = [
-            ("only hermes-chat passed", passing("hermes-chat.sh", OLLAMA), ["partial", "8 of 24"]),
+            ("only hermes-chat passed", passing("hermes-chat.sh", ANTHROPIC), ["partial", "8 of 24"]),
             ("every hermes driver passed",
-             [p for d in ("hermes-chat.sh", "hermes-anthropic.sh", "hermes-responses.sh") for p in passing(d, OLLAMA)],
+             [p for d in ("hermes-chat.sh", "hermes-anthropic.sh", "hermes-responses.sh")
+              for p in passing(d, ANTHROPIC)],
              ["clean", "24 of 24"]),
         ]
         for name, plans, verdict in cases:

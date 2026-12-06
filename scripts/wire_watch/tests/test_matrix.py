@@ -116,9 +116,19 @@ class CommittedRowsTests(MatrixTestCase):
         drivers.discard("external-agent-cli.sh")
         self.assertEqual({r.driver for r in matrix.load_rows(self.paths)}, drivers)
 
+    def test_the_ollama_lane_runs_the_vendor_set(self) -> None:
+        drivers = [r.driver for r in matrix.load_rows(self.paths) if r.lane == "openai-compat.ollama"]
+        self.assertEqual(sorted(drivers), sorted(VENDOR_SET))
+
+    def test_each_lane_rows_are_contiguous(self) -> None:
+        lanes = [r.lane for r in matrix.load_rows(self.paths)]
+        runs = [lane for i, lane in enumerate(lanes) if i == 0 or lanes[i - 1] != lane]
+        self.assertEqual(len(runs), len(set(lanes)), runs)
+
 
 RUN_CAPTURE = os.path.join(REPO, "scripts", "container", "run_capture.sh")
 BEDROCK_LANES = {"bedrock-invoke", "bedrock-converse", "bedrock-mantle"}
+VENDOR_SET = ("claude-code-print.sh", "codex.sh", "hermes-chat.sh")
 NON_BEDROCK_LANES = {"anthropic-api", "anthropic-api.front-proxy", "openai-responses", "openai-compat.ollama"}
 
 

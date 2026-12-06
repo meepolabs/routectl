@@ -132,10 +132,10 @@ checks every attempt rather than a production sample; no lane config sets
 anything for it (routectl refuses a `[wire_check]` table).
 Every lane the wire watch runs lists its models, each a
 `[models.<nick>]` entry, with tier and family in
-[../wire_watch/models.tsv](../wire_watch/models.tsv). On the Bedrock lanes
-(`bedrock-invoke`, `bedrock-converse`, `bedrock-mantle`) the model is a
-matrix dimension, a primary plus extras; every other lane runs one
-primary. Where each lane's list came from is one row per lane in
+[../wire_watch/models.tsv](../wire_watch/models.tsv). The model is a
+matrix dimension on any lane: a primary plus extras where the lane lists
+extras, the primary alone where it lists none. Where each lane's list
+came from is one row per lane in
 [../wire_watch/model_sources.tsv](../wire_watch/model_sources.tsv).
 [config/lane_configs.test.sh](config/lane_configs.test.sh) welds those
 together for every lane and pins each Bedrock lane to its region. The Bedrock lanes sign

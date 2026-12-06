@@ -52,8 +52,8 @@ so each candidate is covered once instead of once per harness. Cells carry
 tier `primary` or `extra` in `run.json`; a schema 1 run.json spelled
 `extra` as `sweep` and had a `lane-default` tier (the lane's `[aliases]
 default`, read as `primary`), and both still load there only. A `listed`
-model is never expanded. Today only the Bedrock lanes have extras; every
-other lane runs its one primary, the model its `[aliases] default` names.
+model is never expanded. Any lane may have extras; a lane with none runs
+only its primary, the model its `[aliases] default` names.
 
 ```
 python3 scripts/wire_watch/matrix.py validate

@@ -29,9 +29,8 @@
 # callable from us-west-2 (in-Region, `us.` geo, or `global.` profile);
 # mantle rows are bare ids served in-Region on bedrock-mantle in us-east-1.
 #
-# The non-Bedrock lanes (anthropic-api and its front-proxy twin,
-# openai-responses, openai-compat.ollama) each run the one model their
-# lane config names, as `primary`.
+# Any lane may carry extras; a lane with none runs only the `primary`
+# its lane config's `[aliases] default` names.
 #
 # Lane configs, cells.tsv and this file are welded by
 # scripts/drivers/config/lane_configs.test.sh: every cells.tsv lane has
