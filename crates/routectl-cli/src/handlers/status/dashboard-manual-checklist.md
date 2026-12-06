@@ -41,17 +41,21 @@ has not verified the failure that matters most.
   stale mark, the poll line only when it says something and its raw token
   as the line's tooltip, the drivers, and a row
   kept across a refresh).
-- **The Models rows** (`dash_63_view_models.js`):
-  `page_browser_models_tests.rs` (one row per upstream model with every
-  lane under it, worst state first, a count per state not ok on the closed
-  row with every such lane named by a cause line or under its count, each
-  lane's capabilities one aligned row each, badge and Doctor counting raw
-  lanes, one cause line per attention
-  item, the seven-day fold of whole models and its survival of a failed
-  refresh, a row kept across a refresh and a lane changing state, row and
-  lane key uniqueness, transit wording, the nickname link to scoped
-  Traffic, and the shared detail panel's key column and the two tables'
-  column positions).
+- **The Models list and pane** (`dash_63_view_models.js`,
+  `dash_52_list_pane.js`): `page_browser_models_tests.rs` (one list item
+  per upstream model with every lane in its pane, worst state first, a
+  count per state not ok on the item with every such lane named by a cause
+  line or under its count, each lane's capabilities one aligned row each,
+  badge and Doctor counting raw lanes, one cause line per attention item,
+  the muted section of models with no request in seven days and its
+  survival of a failed refresh, the first item picked on load, arrow keys
+  moving focus only, Enter and Space picking, one tab stop, one
+  announcement per pick and none on a refresh, the pane and focused button
+  kept across refreshes, a re-order and a view switch, the first model
+  shown while the picked one is gone, side by side at 1024 and 1440 px and
+  stacked at 720 px and at 200% text, the fade and its reduced-motion
+  fallback, key uniqueness, transit wording, the nickname link to scoped
+  Traffic, and the shared detail panel's key column).
 - **The Doctor view** (`dash_73_tab_doctor.js`):
   `page_browser_doctor_tests.rs` (the same attention items as Now under
   their own ids, the "Needs attention" head's count equal to the tab badge
@@ -246,7 +250,7 @@ banner, no retry signal -- silently mislabeled data.
 - Check the next item at 720, 1024 and 1440 px wide and at 1440 px with
   200% text, in both the dark and the light theme, and once more with the
   OS reduced-motion preference on (no value animates, nothing is lost).
-  Every opened row (Traffic, Models, Config) is the same detail panel:
+  Every opened row (Traffic, Config) and the Models pane are the same detail panel:
   keys in one fixed-width column on the left, one pair per line, every value
   starting at one left edge in every open panel, a long value wrapping beside
   its key rather than under it, and nothing cut off at the row edge or
@@ -262,10 +266,9 @@ banner, no retry signal -- silently mislabeled data.
   with an unreported figure last both ways, and at 1024 and 1440 px the
   whole table fits its card. Open `#traffic?sort=traffic-groups.latency.desc`:
   the address becomes `#traffic` and the table is unsorted.
-  On Models each lane sits under its entry name and its lists under their
-  labels (`Changed fields`, then `Capabilities`) on the same left edge, and
-  the models table and the folded no-request table put every column at the
-  same x; on Traffic
+  On Models each lane in the pane sits under its entry name and its lists
+  under their labels (`Changed fields`, then `Capabilities`) on the same
+  left edge; on Traffic
   by alias a glob step such as `via alias claude-sonnet*` adds a faint
   `(matches any model name starting with claude-sonnet)` and a plain step
   adds nothing. On Now, hovering the TIME TO FIRST TOKEN (P50) and CACHE HIT
@@ -322,23 +325,32 @@ banner, no retry signal -- silently mislabeled data.
   restart`. The Doctor tab shows no capability matrix: what each lane has
   learned is on the Models tab.
 
-## 6. Models tab: one row per model
+## 6. Models tab: a list of models beside one pane
 
 - Serve a pool of several seats and a passthrough entry sending one upstream
-  model, plus a model on one entry alone. The Models table shows ONE row per
-  upstream id (the row title), with the lane count beside it; opening the
-  pooled row lists each seat and the passthrough entry as its own block
-  under its entry name, with state, nickname links, account, and refusals
-  and changed in transit only when they have a value (never a `-` row).
-  The single-entry row keeps its nickname link on the
-  row and its block repeats none of the row's cells.
-- Log one seat out and open another lane's breaker on that model: the closed
-  row's State cell reads one count per state, worst first (`1 credential
-  unusable`, then `1 circuit open`), each in its state colour, and each of
-  the two lanes is named by its cause line above the rows without opening
-  the row; a lane in a state no cause line lists is named under its count.
-  The Models tab badge and Doctor's lane figure count both lanes. Opened rows
-  stay open across refreshes while the row moves up by severity.
+  model, plus a model on one entry alone. The Models list shows ONE item per
+  upstream id, its state at the end of the line and `<n> lanes` under it;
+  the first item is picked on load and the pane beside it is headed by its
+  id. Picking the pooled model lists each seat and the passthrough entry as
+  its own block under its entry name, with state, nickname links, account,
+  and refusals and changed in transit only when they have a value (never a
+  `-` row). The single-entry model's block has its nickname link, refusals
+  and changed in transit too, and leaves out only the state its item shows.
+- Log one seat out and open another lane's breaker on that model: its item
+  reads one count per state, worst first (`1 credential unusable`, then
+  `1 circuit open`), each in its state colour, and each of the two lanes is
+  named by its cause line above the items without picking the model; a lane
+  in a state no cause line lists is named under its count. The Models tab
+  badge and Doctor's lane figure count both lanes. The picked model stays
+  picked across refreshes while its item moves up by severity.
+- Keyboard only: Tab reaches the list once, on the picked item; Up, Down,
+  Home and End move focus and leave the pane alone; Enter or Space picks.
+  With a screen reader on at 1024 or 1440 px a pick reads `Details for
+  <model id>` once, and the 5 s refresh reads nothing. At 720 px, and at
+  1440 px with 200% text, the pane sits under the list; a pick scrolls it
+  to just under the top bar and moves focus to its heading. A pick fades
+  the pane in (about 200 ms); with the OS reduced-motion preference on, the
+  new model shows at once.
 - Serve a config with two nicknames on ONE upstream of one provider entry and
   a third nickname on a different upstream, against a learned store holding a
   `broken` row for the shared `<provider>#<upstream>` lane and nothing for the
@@ -350,7 +362,7 @@ banner, no retry signal -- silently mislabeled data.
   capability whose verdict writes no value ends in `value -`. The row reads
   the capability and verdict in plain words (`web search` beside
   `refused`); its tooltip starts with the bare capability key, the one to
-  copy into `force_supported`. Expanding the row gives each lane its own
+  copy into `force_supported`. The pane gives each lane its own
   `Capabilities` block: one capability per row, the name in one column and
   its verdict (`works`, `not yet seen`, `refused`, ...) in a second column
   that starts at one left edge, in the type of the `Changed fields` list
@@ -369,45 +381,40 @@ banner, no retry signal -- silently mislabeled data.
   with the lane count beside it. A model under that line counts its lane as
   `1 circuit open` with no duration of its own: the line already says
   how long. While the
-  attention panel answers unavailable, every row keeps its raw state count
+  attention panel answers unavailable, every item keeps its raw state count
   followed by `for <n> min` in the same words the cause line would use, and the cause
   line reads `cause not available - <key>`, never an error card.
-- Once the breaker's cooldown lapses with no request succeeding, the row's
-  state reads `Retrying` (amber, not `OK`), its cause line ends `retrying on
+- Once the breaker's cooldown lapses with no request succeeding, the item's
+  state reads `1 retrying` (amber, not `OK`), its cause line ends `retrying on
   the next request`, and it stays listed through a failed retry with the same
-  age. Only when a request succeeds does the row read `OK` followed by
+  age. Only when a request succeeds does the item read `OK` followed by
   `recovered <n> min ago`; a lane that never had a problem shows no recovered
   text.
 - Models none of whose lanes' nicknames carried a request in the last seven
-  days fold into one `<n> models with no request in the last 7 days` line
-  under the table; opening it lists their rows. A model with a lane that has
-  a problem, recovered recently, or carried a request never folds. Before the seven-day read first answers,
-  nothing folds. Open the fold and expand a row in it, then block
-  `/status/query` in devtools for two polls: the fold stays open, the row
-  stays expanded, and nothing moves back into the main table.
-- Changed in transit reads `<changed> of <checked>` for a
-  lane the wire check sampled and a faint `-` for one it never did (a screen
-  reader reads it as `unmeasured`); at 1024 px on the `passthrough-hop` review
-  case the column sits inside the card with no sideways scroll;
-  the expanded row of a sampled lane lists its changed field paths, and no
-  open row repeats the transit count. No wording on the tab says error, loss or rate for transit.
-- With a screen reader's button list open on Models or Traffic, each row's
-  expand button is named `Details for <row>` (on Models the upstream id the
-  row shows, never a `#`-joined lane key; on Traffic the group), never one
-  shared name.
-- The Models table sits in a card titled `Model lanes`, with the collapsed
-  models line inside it, and State is its first column after the row toggle:
-  at 720 px the State cell shows without scrolling the table.
+  days sit at the end of the list under a muted `No request in the last 7
+  days` label. A model with a lane that has a problem, recovered recently,
+  or carried a request never moves there. Before the seven-day read first
+  answers, nothing moves there. Pick a model in that section, then block
+  `/status/query` in devtools for two polls: it stays in the section and
+  stays picked, and nothing moves back up.
+- Changed in transit reads `<changed> of <checked>` in the pane for a lane
+  the wire check sampled and is left out for one it never did; at 1024 px on
+  the `passthrough-hop` review case each pane sits beside the list with no
+  sideways scroll; a sampled lane lists its changed field paths. No wording
+  on the tab says error, loss or rate for transit.
+- With a screen reader's button list open on Models, each item is named by
+  its upstream id alone (never a `#`-joined lane key); its state and lane
+  count are read as its description. On Traffic each row's expand button is
+  named `Details for <group>`.
+- The Models list sits under the `Model lanes` head; the pane beside it is
+  the one card.
 - On the `dense` case at 720, 1024 and 1440 px and at 1440 px with 200% text,
-  no model id, nickname, capability name, verdict or changed-field path breaks
-  inside a word (`computer use` wraps at most at its space,
-  `claude-sonnet-4-5` stays whole, a Bedrock id moves to a new line only
-  after a `.` or `:`, never at a `-`, and a path only after a `/` or `_`). At
-  1024 and 1440 px every column of both Models tables fits the card with no
-  sideways scroll inside it, not even by a pixel; at 720 px (and at 200% text
-  where it does not fit) the table scrolls inside its card. The page never
-  scrolls sideways.
-- Each nickname (on a single-lane row, or in each opened lane) is a link:
+  picking every model in turn, no model id, nickname, capability name,
+  verdict or changed-field path breaks inside a word (`computer use` wraps at
+  most at its space, `claude-sonnet-4-5` stays whole, a Bedrock id moves to a
+  new line only after a `.` or `:`, never at a `-`, and a path only after a
+  `/` or `_`). The page never scrolls sideways.
+- Each nickname (in each lane of the pane) is a link:
   regular weight and not underlined at rest, underlined on hover and
   keyboard focus, with the focus ring on focus. With the range on Today,
   following it opens Traffic with the address
@@ -427,7 +434,7 @@ banner, no retry signal -- silently mislabeled data.
 - Serve a config with a pool of two `oauth://anthropic#<label>` members,
   one logged in and one never logged in, against a throwaway credentials
   file. Before any request, the never-logged-in seat's lane is a problem row
-  at the top of the Models table, in its State cell `Credential unusable`,
+  at the top of the Models list, its item reading `1 credential unusable`,
   under a cause line led by the seat's name, then its lane count, then
   `Not logged in, for <age>` with the exact
   `routectl login anthropic --label <label>` command, selectable as one unit.
@@ -556,10 +563,9 @@ banner, no retry signal -- silently mislabeled data.
   nothing changing: the selection stays, and Ctrl+C copies the full command.
   The `since <age> ago` text beside it keeps advancing (ages update every
   poll; only the nodes that changed are replaced).
-- At 800 px wide the Models table scrolls sideways inside its own box,
-  which Tab reaches and its caption names; the page itself does not scroll
-  sideways. A cause line's fix command wraps inside its box instead of
-  running out of the row, and a click still selects the whole command.
+- At 800 px wide the Models list and pane stack and the page does not
+  scroll sideways. A cause line's fix command wraps inside its box instead
+  of running out of the list, and a click still selects the whole command.
 - The Now glance and Accounts follow the current config. Serve a config
   whose provider entry name differs from its login's vendor (for example
   entry `work` with `credential = "oauth://anthropic#a"` in pool `main`)

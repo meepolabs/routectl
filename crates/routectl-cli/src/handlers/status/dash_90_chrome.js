@@ -531,6 +531,7 @@
   // names has an entry here and that every entry is named by a builder.
   var ACTIONS = {
     'row-toggle': function (arg) { if (arg) { onRowToggle(arg); } },
+    'pick': function (arg, node) { if (arg) { onListPick(node, arg); } },
     'provider-scope': function (arg, node) { onProviderScope(arg, node); },
     'provider-overflow': function () { onProviderOverflow(); },
     'group-by': function (arg) { if (arg) { onGroupBy(arg); } },
@@ -590,7 +591,11 @@
     var panes = VIEWS.map(function (view) { return el('pane-' + view.id); });
     panes.forEach(function (root) {
       if (!root) { return; }
-      root.addEventListener('keydown', function (e) { selectFocusedCode(root, e); });
+      root.addEventListener('keydown', function (e) {
+        selectFocusedCode(root, e);
+        onListKey(e);
+      });
+      root.addEventListener('keyup', onListKey);
     });
     panes.concat([el('verdict')]).forEach(function (root) {
       if (!root) { return; }

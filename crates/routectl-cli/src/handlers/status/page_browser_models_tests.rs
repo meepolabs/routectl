@@ -1,9 +1,10 @@
-// The Models view in a real headless Chrome: one row per upstream model,
-// its lanes inside, worst state first, with one cause line over the models
-// one attention item names, models no request reached in seven days
-// collapsed to one line (nothing collapsed before that read answers, and
-// the collapse kept when a refresh of it fails), a model row kept across
-// refreshes and a lane changing state, raw state with the attention list
+// The Models view in a real headless Chrome: one list item per upstream
+// model beside one pane with the picked model's lanes, worst state first,
+// with one cause line over the models one attention item names, models no
+// request reached in seven days in a muted section at the end (none before
+// that read answers, and kept when a refresh of it fails), the picked pane
+// kept across refreshes and a lane changing state, the keyboard, the pick's
+// announcement, fade and stacked layout, raw state with the attention list
 // down, transit wording, and a nickname link that lands on Traffic scoped
 // to it. `include!`d into a child module of `page::tests` beside
 // `browser`; the scenarios live in page_browser_models_driver.js.
@@ -26,13 +27,30 @@ const FLEET_MODELS: usize = 8;
 /// The passthrough hop's three models, each one lane on the hop entry.
 const HOP_MODELS: [&str; 3] = ["claude-codex-sol", "claude-codex-terra", "claude-opus-5-5"];
 
+/// A wide window: the list and the pane side by side.
+const WIDE: &str = "--window-size=1440,900";
+
+/// Forces the reduced-motion preference.
+const REDUCED_MOTION: &str = "--force-prefers-reduced-motion";
+
 fn populated(name: &'static str, snippets: &'static [&'static str]) -> Value {
-    browser::run_scenario(&browser::Scenario {
-        name,
-        hash: "models",
-        snippets,
-        budget_ms: MODELS_BUDGET_MS,
-    })
+    populated_with(name, snippets, &[WIDE])
+}
+
+fn populated_with(
+    name: &'static str,
+    snippets: &'static [&'static str],
+    switches: &[&str],
+) -> Value {
+    browser::run_scenario_with(
+        &browser::Scenario {
+            name,
+            hash: "models",
+            snippets,
+            budget_ms: MODELS_BUDGET_MS,
+        },
+        switches,
+    )
     .result
 }
 
@@ -45,7 +63,7 @@ fn hop_case_named(name: &'static str, snippets: &'static [&'static str]) -> Valu
 }
 
 fn case_named(case: UiCase, name: &'static str, snippets: &'static [&'static str]) -> Value {
-    browser::run_case_scenario(
+    browser::run_case_scenario_with(
         &browser::Scenario {
             name,
             hash: "models",
@@ -56,6 +74,7 @@ fn case_named(case: UiCase, name: &'static str, snippets: &'static [&'static str
             source: CaseSource::open(case, FIXTURE_NOW_MS, "127.0.0.1:8787"),
             now_ms: Some(FIXTURE_NOW_MS),
         },
+        &[WIDE],
     )
     .result
 }
@@ -76,28 +95,38 @@ fn id_key(raw: &str) -> String {
     })
 }
 
-/// The page's row id of the model `upstream` in table `table`.
-fn model_id(table: &str, upstream: &str) -> String {
-    format!("{table}-{}", id_key(upstream))
+/// The page's id of the list item of model `upstream`.
+fn model_id(upstream: &str) -> String {
+    format!("models-lanes-item-{}", id_key(upstream))
 }
 
-fn ids_in<'a>(result: &'a Value, table: &str) -> Vec<&'a str> {
+/// The ids of the list's entries in order: cause lines and model items.
+fn ids_in(result: &Value) -> Vec<&str> {
     drawn(result)
         .iter()
-        .filter(|r| r["table"] == table)
         .map(|r| r["id"].as_str().expect("an id"))
         .collect()
 }
 
-fn model_row<'a>(result: &'a Value, table: &str, upstream: &str) -> &'a Value {
-    let id = model_id(table, upstream);
+fn model_row<'a>(result: &'a Value, upstream: &str) -> &'a Value {
+    let id = model_id(upstream);
     drawn(result)
         .iter()
         .find(|r| r["id"] == id.as_str())
-        .unwrap_or_else(|| panic!("no `{upstream}` row in {table}: {result:#}"))
+        .unwrap_or_else(|| panic!("no `{upstream}` item: {result:#}"))
 }
 
-/// The model rows drawn, in both tables.
+/// The pane of model `upstream` among those `models-fleet` read.
+fn pane_of<'a>(result: &'a Value, upstream: &str) -> &'a Value {
+    result["panes"]
+        .as_array()
+        .expect("panes read")
+        .iter()
+        .find(|p| p["upstream"] == upstream)
+        .unwrap_or_else(|| panic!("no `{upstream}` pane: {result:#}"))
+}
+
+/// The model items in the list, both sections.
 fn models_of(result: &Value) -> Vec<&Value> {
     drawn(result)
         .iter()
@@ -189,14 +218,14 @@ fn hop_item_key() -> String {
 /// The passthrough hop: one cause line, carrying the attention item's own
 /// words and the lane count, sits over the three hop models, which come
 /// first by upstream. The busy entry and the two pool seats send one
-/// upstream, so they are one model row of three lanes; the busy lane carried
-/// a request, so the seats nothing reached stay with it in the main table
-/// and nothing folds.
+/// upstream, so they are one model of three lanes; the busy lane carried a
+/// request, so the seats nothing reached stay with it among the models in
+/// use and nothing moves to the muted section.
 ///
-/// Mutation checks: fold a model when any lane would (`some` for `every` in
-/// modelsGroupIsUnused) -> red (the sonnet model folds); give each lane
+/// Mutation checks: move a model when any lane would (`some` for `every` in
+/// modelsGroupIsUnused) -> red (the sonnet model moves); give each lane
 /// after a model's first its own group in modelsGroups -> red (the seat
-/// lanes become rows of their own and fold).
+/// lanes become models of their own and move).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_one_cause_line_over_the_hop_and_a_used_lane_keeps_its_model() {
@@ -204,11 +233,10 @@ fn page_browser_models_one_cause_line_over_the_hop_and_a_used_lane_keeps_its_mod
 
     let result = hop_case(&[MODELS_DRIVER]);
 
-    let main: Vec<&Value> = drawn(&result)
+    let causes: Vec<&Value> = drawn(&result)
         .iter()
-        .filter(|r| r["table"] == "models-lanes")
+        .filter(|r| r["kind"] == "cause")
         .collect();
-    let causes: Vec<&&Value> = main.iter().filter(|r| r["kind"] == "cause").collect();
     assert_eq!(causes.len(), 1, "{result:#}");
     let cause = causes[0];
     assert_eq!(cause["id"], format!("models-cause-{}", id_key(&key)));
@@ -218,54 +246,47 @@ fn page_browser_models_one_cause_line_over_the_hop_and_a_used_lane_keeps_its_mod
         "{text}"
     );
     assert_eq!(cause["count"], "3 lanes");
-    let mut expected: Vec<String> = HOP_MODELS
-        .iter()
-        .map(|upstream| model_id("models-lanes", upstream))
-        .collect();
+    let mut expected: Vec<String> = HOP_MODELS.iter().map(|u| model_id(u)).collect();
     expected.insert(0, cause["id"].as_str().expect("id").to_owned());
-    expected.push(model_id("models-lanes", "claude-sonnet-4-5"));
-    assert_eq!(ids_in(&result, "models-lanes"), expected, "{result:#}");
+    expected.push(model_id("claude-sonnet-4-5"));
+    assert_eq!(ids_in(&result), expected, "{result:#}");
     assert_eq!(result["unused"], Value::Null, "{result:#}");
-    let sonnet = model_row(&result, "models-lanes", "claude-sonnet-4-5");
-    assert_eq!(sonnet["lane_count"], "3", "{sonnet:#}");
-    let labels: Vec<&str> = sonnet["lanes"]
-        .as_array()
-        .expect("lanes")
-        .iter()
-        .map(|l| l["label"].as_str().expect("a lane label"))
-        .collect();
-    assert_eq!(labels, ["busy", "seat-a", "seat-b"], "{sonnet:#}");
+    let sonnet = model_row(&result, "claude-sonnet-4-5");
+    assert_eq!(sonnet["lane_count"], "3 lanes", "{sonnet:#}");
+    assert_eq!(sonnet["section"], "used", "{sonnet:#}");
     assert_eq!(result["error_cards"], 0, "{result:#}");
 }
 
-/// Each model's row toggle is named by its upstream id, the row's title,
-/// never by a `#`-joined lane key.
+/// Each model's list button is named by its upstream id alone, never by a
+/// `#`-joined lane key or its state words, and points at the one pane.
+/// Positive control: the first model's pane is the one drawn, headed by its
+/// id.
 ///
-/// Mutation check: name the row by its first lane in modelsRow's xrow call
-/// -> red (the toggle carries the lane key).
+/// Mutation check: drop the aria-labelledby in listPaneButton -> red (the
+/// name carries the state and the lane count).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_row_toggles_are_named_by_the_upstream() {
     let result = hop_case(&[MODELS_DRIVER]);
 
     for upstream in HOP_MODELS {
-        let row = model_row(&result, "models-lanes", upstream);
+        let row = model_row(&result, upstream);
         assert_eq!(row["upstream"], upstream, "{row:#}");
-        assert_eq!(
-            row["toggle_name"],
-            format!("Details for {upstream}"),
-            "{row:#}"
-        );
+        assert_eq!(row["name"], upstream, "{row:#}");
+        assert_eq!(row["controls"], "models-lanes-detail", "{row:#}");
+        assert_eq!(row["links"], 0, "no link inside a button: {row:#}");
     }
+    assert_eq!(result["pane"]["upstream"], HOP_MODELS[0], "{result:#}");
 }
 
-/// While the seven-day per-model read has not answered, no model collapses:
-/// the fleet draws all its models in the main table and no unused line.
-/// Positive control: once the read answers, two of them fold.
+/// While the seven-day per-model read has not answered, no model moves to
+/// the muted section: the fleet lists all its models among those in use
+/// and draws no section label. Positive control: once the read answers, two
+/// of them sit under `No request in the last 7 days`.
 ///
 /// Mutation check: return an empty set instead of null from
 /// modelsUsedNicknames while the read is not live -> red (the unused models
-/// collapse).
+/// move).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_nothing_collapses_before_the_lanes_query_answers() {
@@ -281,31 +302,36 @@ fn page_browser_models_nothing_collapses_before_the_lanes_query_answers() {
     let held_models = models_of(&held);
     assert_eq!(held_models.len(), FLEET_MODELS, "{held:#}");
     assert!(
-        held_models.iter().all(|r| r["table"] == "models-lanes"),
+        held_models.iter().all(|r| r["section"] == "used"),
         "{held:#}"
     );
     assert_eq!(held["unused"], Value::Null, "{held:#}");
     assert_eq!(
-        answered["unused"], "2 models with no request in the last 7 days",
+        answered["unused"], "No request in the last 7 days",
         "{answered:#}"
     );
+    let moved = models_of(&answered)
+        .into_iter()
+        .filter(|r| r["section"] == "unused")
+        .count();
+    assert_eq!(moved, 2, "{answered:#}");
 }
 
-/// A failed refresh of the seven-day per-model read keeps the fold: the
-/// collapsed line stays the same open node, and an unused model expanded
-/// inside it stays the same open row, after the first failure and after the
-/// next round.
+/// A failed refresh of the seven-day per-model read keeps the muted
+/// section: a model picked there stays there, its pane the same node and
+/// still its pane, after the first failure and after the next round.
 ///
 /// Mutation check: return null from modelsUsedNicknames unless the read is
-/// live -> red (the failure unfolds every lane and replaces the row).
+/// live -> red (the failure moves every model back among those in use).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_a_failed_lanes_refresh_keeps_the_collapsed_models() {
     let result = populated("models-stale-fold", &[FLEET, MODELS_DRIVER]);
 
+    let picked = result["picked"].as_str().expect("a picked model");
     let before = &result["before"];
     assert_eq!(
-        before["unused"], "2 models with no request in the last 7 days",
+        before["unused"], "No request in the last 7 days",
         "{result:#}"
     );
     for (at, obs) in [
@@ -313,33 +339,25 @@ fn page_browser_models_a_failed_lanes_refresh_keeps_the_collapsed_models() {
         ("failed_once", &result["failed_once"]),
         ("next_round", &result["next_round"]),
     ] {
-        for flag in [
-            "same_fold",
-            "fold_open",
-            "same_node",
-            "connected",
-            "in_fold",
-            "open",
-        ] {
-            assert_eq!(obs[flag], true, "`{flag}` broke at {at}: {result:#}");
-        }
+        assert_eq!(obs["section"], "unused", "at {at}: {result:#}");
+        assert_eq!(obs["same_pane"], true, "at {at}: {result:#}");
+        assert_eq!(obs["pane_upstream"], picked, "at {at}: {result:#}");
+        assert_eq!(obs["unused"], before["unused"], "at {at}: {result:#}");
     }
     assert_eq!(before["failed"], 0, "{result:#}");
     assert!(
         result["failed_once"]["failed"].as_u64() >= Some(1),
         "the lanes QUERY failed: {result:#}"
     );
-    assert_eq!(
-        result["next_round"]["unused"], before["unused"],
-        "{result:#}"
-    );
 }
 
-/// An expanded model row is the same node, still open, across two refreshes
-/// whose transit count moved, and the count shows each round's value.
+/// A picked model's pane is the same node, still showing that model,
+/// across two refreshes whose transit count moved, and the count shows each
+/// round's value.
 ///
-/// Mutation check: key a model row by `upstream` plus its checked count in
-/// modelsRow -> red (the node is replaced when the count moves).
+/// Mutation check: give the pane an id from its model in listPaneDetail
+/// (`spec.id + '-detail-' + idKey(...)`) -> red (the node is replaced when
+/// the pick lands, so a later read finds no pane by its id).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_a_lane_row_is_kept_across_two_refreshes() {
@@ -349,25 +367,27 @@ fn page_browser_models_a_lane_row_is_kept_across_two_refreshes() {
     assert_eq!(rounds.len(), 2, "{result:#}");
     let obs: Vec<&Value> = std::iter::once(&result["baseline"]).chain(rounds).collect();
     for (i, o) in obs.iter().enumerate() {
-        for flag in ["same_node", "connected", "open"] {
-            assert_eq!(o[flag], true, "`{flag}` broke at {i}: {o:#}");
-        }
+        assert_eq!(o["same_node"], true, "the pane was replaced at {i}: {o:#}");
+        assert_eq!(o["upstream"], "claude-sonnet-4-5", "{o:#}");
     }
     for pair in obs.windows(2) {
         assert_ne!(pair[0]["figure"], pair[1]["figure"], "{obs:#?}");
     }
-    let detail = obs[2]["detail"].as_str().expect("detail text");
+    let text = obs[2]["text"].as_str().expect("pane text");
     for part in ["Capabilities", "Changed fields", "field_00", "other fields"] {
-        assert!(detail.contains(part), "`{part}` in the detail: {detail}");
+        assert!(text.contains(part), "`{part}` in the pane: {text}");
     }
 }
 
-/// With the attention list unavailable every lane still draws with its raw
+/// With the attention list unavailable every model still lists with its raw
 /// state, each cause line says the cause is not available, and the view
-/// shows no error card.
+/// shows no error card. A state after its lane count reads on as one phrase,
+/// lower case.
 ///
-/// Mutation check: read `SOURCES.attention.data.items` directly in
-/// modelsSection -> red (the section draws its error card).
+/// Mutation checks: read `SOURCES.attention.data.items` directly in
+/// modelsSection -> red (the section draws its error card); draw the state
+/// with tokLabeled in modelsGroupState again -> red (`1 Credential
+/// unusable`).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_rows_keep_their_raw_state_without_the_attention_list() {
@@ -381,14 +401,13 @@ fn page_browser_models_rows_keep_their_raw_state_without_the_attention_list() {
 
     let models = models_of(&result);
     assert_eq!(models.len(), 2, "{result:#}");
-    let lines_of =
-        |upstream: &str| strs(&model_row(&result, "models-lanes", upstream)["state_lines"]);
+    let lines_of = |upstream: &str| strs(&model_row(&result, upstream)["state_lines"]);
     let sonnet = lines_of("claude-sonnet-4-5");
     assert_eq!(sonnet.len(), 1, "only the seat is not ok: {result:#}");
-    assert!(sonnet[0].starts_with("1 Credential unusable"), "{result:#}");
+    assert!(sonnet[0].starts_with("1 credential unusable"), "{result:#}");
     let glm = lines_of("glm-5");
     assert!(
-        glm[0].starts_with("1 Retrying"),
+        glm[0].starts_with("1 retrying"),
         "a breaker with its retry in flight: {result:#}"
     );
     let causes: Vec<&Value> = drawn(&result)
@@ -408,10 +427,10 @@ fn page_browser_models_rows_keep_their_raw_state_without_the_attention_list() {
 }
 
 /// A model all of whose lanes are ok, one of which had its route item
-/// cleared, shows how long ago, read from the attention list's recovered
-/// item; with no recovered item it shows nothing of the kind. The populated
-/// fixture's sonnet model has one ok lane and one whose seat is unusable,
-/// so the read uses the passthrough hop's ok busy model.
+/// cleared, shows how long ago on its list item, read from the attention
+/// list's recovered item; with no recovered item it shows nothing of the
+/// kind. The populated fixture's sonnet model has one ok lane and one whose
+/// seat is unusable, so the read uses the passthrough hop's ok busy model.
 ///
 /// Mutation check: never look up the recovered item in modelsOkState ->
 /// red.
@@ -425,7 +444,7 @@ fn page_browser_models_a_cleared_problem_shows_its_age() {
     let control = hop_case(&[MODELS_DRIVER]);
 
     let busy = |r: &Value| {
-        model_row(r, "models-lanes", "claude-sonnet-4-5")["state"]
+        model_row(r, "claude-sonnet-4-5")["state"]
             .as_str()
             .map(str::to_owned)
             .expect("the busy model")
@@ -434,70 +453,60 @@ fn page_browser_models_a_cleared_problem_shows_its_age() {
     assert_eq!(busy(&control), "OK", "{control:#}");
 }
 
-/// Transit reads exact counts beside the responses checked, summed over a
-/// model's lanes on its row and per lane inside, a faint dash on a row
-/// nothing was checked on (a lane block leaves the pair out), and never says
-/// error, loss or rate. A model's
-/// only lane never repeats the count its row already shows. The sonnet model
-/// is a measured lane (2 of 5) and an unmeasured seat; glm one lane, 0 of 1.
+/// Transit reads exact counts beside the responses checked, per lane in
+/// the pane, and never says error, loss or rate. A lane nothing was checked
+/// on leaves the pair out; a model's only lane shows its count too, as its
+/// list item no longer does. The sonnet model is a measured lane (2 of 5)
+/// and an unmeasured seat; glm one lane, 0 of 1.
 ///
-/// Mutation check: drop the `checked <= 0` arm of modelsTransitText -> red.
-/// Positive control: a measured lane reads its counts, and its panel lists
-/// its fields.
+/// Mutation check: draw the pair only for a model on several lanes
+/// (`!isOnly &&` back on the transit pair in modelsLaneDetail) -> red (glm
+/// has no count). Positive control: a measured lane reads its counts, and
+/// its pane lists its fields.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_transit_reads_counts_or_unmeasured_and_never_a_failure_word() {
-    let result = populated("models-rows", &[MODELS_DRIVER]);
+    let result = populated("models-panes", &[MODELS_DRIVER]);
 
-    let details: Vec<&str> = result["detail_texts"]
-        .as_array()
-        .expect("detail texts")
-        .iter()
-        .map(|t| t.as_str().expect("text"))
-        .collect();
-    let sonnet = model_row(&result, "models-lanes", "claude-sonnet-4-5");
-    let glm_row = model_row(&result, "models-lanes", "glm-5");
     let transit_of = |lane: &Value| {
         lane["pairs"]["Changed in transit"]
             .as_str()
             .unwrap_or("")
             .to_owned()
     };
+    let sonnet = pane_of(&result, "claude-sonnet-4-5");
+    let glm = pane_of(&result, "glm-5");
     let sonnet_lanes = sonnet["lanes"].as_array().expect("lanes");
     let shown = [
-        sonnet["transit_name"].as_str().unwrap_or("").to_owned(),
         transit_of(&sonnet_lanes[0]),
         transit_of(&sonnet_lanes[1]),
-        glm_row["transit_name"].as_str().unwrap_or("").to_owned(),
+        transit_of(&glm["lanes"][0]),
     ];
     assert_eq!(
         shown,
-        ["2 of 5", "2 of 5", "", "0 of 1"],
+        ["2 of 5", "", "0 of 1"],
         "the unmeasured seat's lane leaves its pair out: {result:#}"
     );
-    assert_eq!(details.len(), 2, "one panel per model: {result:#}");
-    let glm = details
+    let texts: Vec<&str> = result["panes"]
+        .as_array()
+        .expect("panes")
         .iter()
-        .find(|t| t.contains("compat"))
-        .expect("the glm panel");
+        .map(|p| p["text"].as_str().expect("pane text"))
+        .collect();
     assert!(
-        !glm.contains("0 of 1"),
-        "a single lane repeats its row's count: {glm}"
-    );
-    assert!(
-        details.iter().any(|t| t.contains("field_00")),
-        "positive control: the measured lane's panel lists its fields: {details:?}"
+        texts.iter().any(|t| t.contains("field_00")),
+        "positive control: the measured lane's pane lists its fields: {texts:?}"
     );
     let failure = |t: &str| {
         let lower = t.to_ascii_lowercase();
         ["error", "loss", "rate"].iter().any(|w| lower.contains(w))
     };
-    for text in shown
-        .iter()
-        .map(String::as_str)
-        .chain(details.iter().copied())
-    {
+    for text in shown.iter().map(String::as_str) {
         assert!(!failure(text), "transit text `{text}` names a failure");
+    }
+    for row in models_of(&result) {
+        let text = row["lane_count"].as_str().unwrap_or("");
+        assert!(!failure(text), "list item `{text}` names a failure");
     }
     assert!(failure("an error rate"), "control: the matcher fires");
 }
@@ -515,12 +524,15 @@ fn page_browser_models_transit_reads_counts_or_unmeasured_and_never_a_failure_wo
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_a_nickname_link_lands_on_traffic_scoped_to_it() {
-    let report = browser::run_scenario(&browser::Scenario {
-        name: "models-link",
-        hash: "models",
-        snippets: &[MODELS_DRIVER],
-        budget_ms: MODELS_BUDGET_MS,
-    });
+    let report = browser::run_scenario_with(
+        &browser::Scenario {
+            name: "models-link",
+            hash: "models",
+            snippets: &[MODELS_DRIVER],
+            budget_ms: MODELS_BUDGET_MS,
+        },
+        &[WIDE],
+    );
     let result = &report.result;
 
     let address = "#traffic?range=last7d&scope=anthropic&model=sonnet";
@@ -566,8 +578,8 @@ fn page_browser_models_a_nickname_link_lands_on_traffic_scoped_to_it() {
 }
 
 /// The range a nickname link carries: Today, which Models cannot show and
-/// which is empty on most mornings, becomes the seven days the fold reads;
-/// any other range the operator picked is kept as it is.
+/// which is empty on most mornings, becomes the seven days the seven-day
+/// read covers; any other range the operator picked is kept as it is.
 ///
 /// Mutation check: drop the `today` check in modelsNicknameLinks so every
 /// range becomes last7d -> red (the Week and All rows).
@@ -580,12 +592,15 @@ fn page_browser_models_a_nickname_link_keeps_the_range_except_today() {
         ("models?range=last24h", "last24h"),
         ("models?range=all", "all"),
     ] {
-        let result = browser::run_scenario(&browser::Scenario {
-            name: "models-link-hrefs",
-            hash,
-            snippets: &[MODELS_DRIVER],
-            budget_ms: MODELS_BUDGET_MS,
-        })
+        let result = browser::run_scenario_with(
+            &browser::Scenario {
+                name: "models-link-hrefs",
+                hash,
+                snippets: &[MODELS_DRIVER],
+                budget_ms: MODELS_BUDGET_MS,
+            },
+            &[WIDE],
+        )
         .result;
 
         let hrefs: Vec<&str> = result["hrefs"]
@@ -594,7 +609,7 @@ fn page_browser_models_a_nickname_link_keeps_the_range_except_today() {
             .iter()
             .map(|h| h.as_str().expect("an href"))
             .collect();
-        assert!(!hrefs.is_empty(), "`{hash}`: {result:#}");
+        assert!(hrefs.len() >= 3, "`{hash}`: {result:#}");
         for href in hrefs {
             assert!(
                 href.starts_with(&format!("#traffic?range={range}&scope=")),
@@ -631,14 +646,14 @@ fn page_browser_models_a_lane_and_its_cause_line_say_one_duration() {
         .rsplit_once(", for ")
         .unwrap_or_else(|| panic!("the cause says how long: {cause}"));
     for upstream in HOP_MODELS {
-        let state = model_row(&live, "models-lanes", upstream)["state"]
+        let state = model_row(&live, upstream)["state"]
             .as_str()
             .expect("state text");
-        assert_eq!(state, "1 Circuit open", "{upstream} under the cause line");
-        let state = model_row(&down, "models-lanes", upstream)["state"]
+        assert_eq!(state, "1 circuit open", "{upstream} under the cause line");
+        let state = model_row(&down, upstream)["state"]
             .as_str()
             .expect("state text");
-        assert_eq!(state, format!("1 Circuit open for {span}"), "{upstream}");
+        assert_eq!(state, format!("1 circuit open for {span}"), "{upstream}");
     }
 }
 
@@ -669,7 +684,7 @@ fn page_browser_models_a_lane_duration_reads_each_span_in_whole_units() {
 
     for (i, (_, words)) in spans.iter().enumerate() {
         let upstream = format!("span-{i}");
-        let state = model_row(&result, "models-lanes", &upstream)["state"]
+        let state = model_row(&result, &upstream)["state"]
             .as_str()
             .expect("state text");
         assert!(
@@ -722,47 +737,52 @@ fn page_browser_models_the_lanes_query_ignores_the_scope() {
     );
 }
 
-/// State is the first data column, after the row toggle, then the model,
-/// its lane count, its refusals and its changed-in-transit sum. Read from
-/// the main table's header row.
+/// Each model's state reads on its list item beside its id, ahead of its
+/// lane count, with no table head anywhere on the view: the problem model
+/// reads its counts and an ok model `OK`.
 ///
-/// Mutation check: move `C('State')` after `R('Model')` in MODELS_COLUMNS
-/// -> red.
+/// Mutation check: put the state in the item's second line (`sub:` for
+/// `side:` in modelsListRow) -> red (no state beside the id).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_state_is_the_first_column() {
     let result = populated("models-rows", &[MODELS_DRIVER]);
 
+    assert_eq!(result["tables"], 0, "{result:#}");
+    let sonnet = model_row(&result, "claude-sonnet-4-5");
+    assert!(
+        sonnet["state"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("1 credential unusable")),
+        "{sonnet:#}"
+    );
+    assert_eq!(sonnet["lane_count"], "2 lanes", "{sonnet:#}");
+    let hop = hop_case(&[MODELS_DRIVER]);
     assert_eq!(
-        result["headers"],
-        serde_json::json!([
-            "Details",
-            "State",
-            "Model",
-            "Lanes",
-            "Refuses",
-            "Changed in transit"
-        ]),
-        "{result:#}"
+        model_row(&hop, "claude-sonnet-4-5")["state"],
+        "OK",
+        "{hop:#}"
     );
 }
 
-/// The models sit in one card titled like the section, and the line the
-/// unused models collapse to sits in that card under the table.
+/// The models sit under one head titled like the section, the changed in
+/// transit hint beside it, and the pane is the one card: the list is not
+/// boxed, and the muted section is in the same list.
 ///
-/// Mutation check: return the bare fragment instead of `card(...)` from
-/// modelsCard -> red (no card around the table).
+/// Mutation check: drop the `card` class from listPaneDetail -> red (the
+/// pane is not a card).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_the_models_sit_in_a_card() {
     let result = populated("models-rows", &[FLEET, MODELS_DRIVER]);
 
+    assert_eq!(result["title"], "Model lanes", "{result:#}");
+    assert_eq!(result["pane_is_card"], true, "{result:#}");
     assert_eq!(
-        result["card"],
-        serde_json::json!({ "title": "Model lanes", "holds_unused": true }),
+        result["unused"], "No request in the last 7 days",
         "{result:#}"
     );
-    let hint = result["hint"].as_str().expect("the card hint");
+    let hint = result["hint"].as_str().expect("the section hint");
     assert!(
         hint.starts_with("Changed in transit since daemon start, "),
         "{result:#}"
@@ -794,7 +814,7 @@ fn page_browser_models_capability_rows_read_plain_words() {
     // The field prefix is assembled at run time on both sides: the literal
     // is owned by one router module, and a scan forbids it elsewhere.
     let result = populated(
-        "models-rows",
+        "models-panes",
         &[
             "window.routectlModels = { extraCapabilities: [\
              { capability: 'next_gen_tool', verdict: 'half_known' },\
@@ -809,7 +829,12 @@ fn page_browser_models_capability_rows_read_plain_words() {
     let beta_key =
         routectl_router::beta_capability_key("context-1m-2025-08-07").expect("a well-formed flag");
 
-    let caps = result["caps"].as_array().expect("capability rows");
+    let caps: Vec<&Value> = result["panes"]
+        .as_array()
+        .expect("panes")
+        .iter()
+        .flat_map(|p| p["caps"].as_array().expect("capability rows"))
+        .collect();
     let cap = |name: &str, verdict: &str| {
         caps.iter()
             .find(|c| c["name"] == name && c["verdict"] == verdict)
@@ -865,7 +890,7 @@ fn page_browser_models_capability_rows_read_plain_words() {
     assert_eq!(refusal["name"], "web search", "{refusal:#}");
     assert_eq!(refusal["verdict"], "refused", "{refusal:#}");
     assert_eq!(refusal["unsupported"], true, "{refusal:#}");
-    for c in caps {
+    for c in &caps {
         for part in ["name", "verdict"] {
             let text = c[part].as_str().expect("row text");
             assert!(!text.contains('_'), "a raw token on a row: {c:#}");
@@ -966,12 +991,11 @@ fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
     );
 }
 
-/// A nickname link reads at regular weight with no underline at rest,
-/// though its row-header cell is bold; keyboard focus underlines it and
-/// draws the 2px focus ring.
+/// A nickname link in the pane reads at regular weight with no underline
+/// at rest; keyboard focus underlines it and draws the 2px focus ring.
 ///
 /// Mutation checks: drop `font-weight: 400;` from `.models-link` -> red
-/// (600, the cell's weight); drop `text-decoration: none;` -> red
+/// (600, the panel value's weight); drop `text-decoration: none;` -> red
 /// (underlined at rest); drop `.models-link:focus-visible` from the
 /// underline rule -> red (no underline on focus).
 #[test]
@@ -979,7 +1003,6 @@ fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
 fn page_browser_models_nickname_links_are_light_at_rest() {
     let link = populated("models-link-look", &[MODELS_DRIVER]);
 
-    assert_eq!(link["cell_weight"], "600", "positive control: {link:#}");
     assert_eq!(link["weight"], "400", "{link:#}");
     assert_eq!(link["decoration"], "none", "{link:#}");
     assert_eq!(link["focus_visible"], true, "{link:#}");
@@ -987,52 +1010,34 @@ fn page_browser_models_nickname_links_are_light_at_rest() {
     assert_eq!(link["focus_outline"], "solid 2px", "{link:#}");
 }
 
-/// A model with no refusal and none of whose lanes was checked draws a
-/// faint dash in Refuses and in Changed in transit, and a screen reader is
-/// handed the word: Chrome's computed name reads `none` and `unmeasured`. A
-/// measured model keeps its counts as drawn. Positive control: the busy
-/// model's cells are the ones read (both absent), and its state reads `OK`.
+/// A lane with no capability cell draws a faint dash in its Capabilities
+/// block, and a screen reader is handed the word: Chrome's computed name
+/// reads `none`. Positive control: the pane read is the first model's, and
+/// it holds one dash per lane.
 ///
 /// Mutation checks: append the word as plain text instead of hidden text in
 /// modelsAbsent -> red (the shown text is the word); drop the hidden word
-/// -> red (the name is `-`).
+/// -> red (the name is `-`); drop `mag-zero` from modelsAbsent -> red (a
+/// dash in the text color).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_an_absent_value_draws_a_dash_and_reads_its_word() {
-    let result = hop_case(&[MODELS_DRIVER]);
+    let result = populated(
+        "models-absent",
+        &[
+            "window.routectlModels = { noCapabilities: true };",
+            MODELS_DRIVER,
+        ],
+    );
 
-    let busy = model_row(&result, "models-lanes", "claude-sonnet-4-5");
-    assert_eq!(busy["state"], "OK", "{busy:#}");
-    assert_eq!(busy["refuses"], "-", "{busy:#}");
-    assert_eq!(busy["refuses_name"], "none", "{busy:#}");
-    assert_eq!(busy["transit"], "-", "{busy:#}");
-    assert_eq!(busy["transit_name"], "unmeasured", "{busy:#}");
-
-    let measured = populated("models-rows", &[MODELS_DRIVER]);
-    let counted = models_of(&measured)
-        .into_iter()
-        .find(|r| r["transit"] == "2 of 5")
-        .unwrap_or_else(|| panic!("a measured lane: {measured:#}"));
-    assert_eq!(counted["transit_name"], "2 of 5", "{counted:#}");
-}
-
-const HOP_SCREEN: &str = "--window-size=1024,900";
-
-fn hop_reach() -> Value {
-    browser::run_case_scenario_with(
-        &browser::Scenario {
-            name: "models-reach",
-            hash: "models",
-            snippets: &[MODELS_DRIVER],
-            budget_ms: MODELS_BUDGET_MS,
-        },
-        browser::CaseServed {
-            source: CaseSource::open(UiCase::PassthroughHop, FIXTURE_NOW_MS, "127.0.0.1:8787"),
-            now_ms: Some(FIXTURE_NOW_MS),
-        },
-        &[HOP_SCREEN],
-    )
-    .result
+    assert_eq!(result["upstream"], "claude-sonnet-4-5", "{result:#}");
+    let absent = result["absent"].as_array().expect("absent values");
+    assert_eq!(absent.len(), 2, "one per lane: {result:#}");
+    for a in absent {
+        assert_eq!(a["shown"], "-", "{a:#}");
+        assert_eq!(a["name"], "none", "{a:#}");
+        assert_eq!(a["color"], result["faint"], "{a:#}");
+    }
 }
 
 fn px(v: &Value, part: &str, side: &str) -> f64 {
@@ -1041,47 +1046,41 @@ fn px(v: &Value, part: &str, side: &str) -> f64 {
         .unwrap_or_else(|| panic!("no {part}.{side}: {v:#}"))
 }
 
-/// At 1024 px on the passthrough hop, whose lanes refuse nothing and are
-/// unmeasured, the whole table fits its card: the Changed in transit header
-/// and every model's transit cell end inside the scroller, which has
-/// nothing to scroll, and each absent value draws in the faint color.
-/// Positive control: the window is 1024 px and the columns read are the
-/// named ones.
+/// At 1024 px on the passthrough hop every model's pane fits beside the
+/// list: it ends inside the window, scrolls nothing sideways, and the page
+/// does not scroll sideways either. Positive control: the window is 1024 px
+/// and all four models' panes were read.
 ///
-/// Mutation checks: draw `unmeasured` as a word again in modelsTransitCell
-/// -> red (four faint dashes, not eight); raise the `.models-table`
-/// min-width past the card -> red (the models scroll sideways); drop
-/// `mag-zero` from modelsAbsent -> red (a dash in the cell color).
+/// Mutation check: give `.lp` the columns `var(--col-list) 60rem` -> red
+/// (the pane runs past the window).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_changed_in_transit_fits_the_card_at_1024() {
-    let out = hop_reach();
+    let out = browser::run_case_scenario_with(
+        &browser::Scenario {
+            name: "models-panels",
+            hash: "models",
+            snippets: &[MODELS_DRIVER],
+            budget_ms: MODELS_BUDGET_MS,
+        },
+        browser::CaseServed {
+            source: CaseSource::open(UiCase::PassthroughHop, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+            now_ms: Some(FIXTURE_NOW_MS),
+        },
+        &["--window-size=1024,900"],
+    )
+    .result;
 
     assert_eq!(out["inner_width"], 1024, "{out:#}");
-    assert_eq!(out["refuses_header"], "Refuses", "{out:#}");
-    assert_eq!(out["transit_header"], "Changed in transit", "{out:#}");
-    let wrap_right = px(&out, "wrap", "right");
-    assert!(
-        px(&out, "transit", "right") <= wrap_right + 1.0,
-        "Changed in transit is past the card: {out:#}"
-    );
-    let cells = out["transit_cells"].as_array().expect("transit cells");
-    assert_eq!(cells.len(), 4, "four models: {out:#}");
-    for cell in cells {
-        let right = cell["right"].as_f64().expect("a cell edge");
+    assert_eq!(out["page_scrolls_sideways"], false, "{out:#}");
+    let panels = out["panels"].as_array().expect("panes");
+    assert_eq!(panels.len(), 4, "four models: {out:#}");
+    for panel in panels {
         assert!(
-            right <= wrap_right + 1.0,
-            "a transit cell is past the card: {out:#}"
+            px(panel, "pane_box", "right") <= 1024.0,
+            "a pane runs past the window: {panel:#}"
         );
-    }
-    assert!(
-        out["wrap_scroll"].as_f64() <= out["wrap_client"].as_f64().map(|c| c + 1.0),
-        "the lanes scroll sideways at 1024 px: {out:#}"
-    );
-    let colors = out["absent_colors"].as_array().expect("absent colors");
-    assert_eq!(colors.len(), 8, "{out:#}");
-    for color in colors {
-        assert_eq!(color, &out["faint"], "{out:#}");
+        assert_eq!(panel["pane_scrolls_sideways"], false, "{panel:#}");
     }
 }
 
@@ -1121,14 +1120,13 @@ fn spread(xs: &[f64]) -> f64 {
     xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min)
 }
 
-/// Every opened model, in either table, draws its lanes the same way: each
-/// lane's provider label starts at one x with one key-cell width and its
-/// panel at one x, and inside every lane each key and each list label starts
-/// at one x, whether the lane has changed fields or not. At 720 px, 1440 px
-/// and 200% text every panel stays inside the visible table (a wide lane
-/// list scrolls inside its card) and the page never scrolls sideways.
-/// Positive control: one lane has a changed-fields list and another has
-/// none, and one model opens onto two lanes.
+/// Every model's pane draws its lanes the same way: each lane's provider
+/// label starts at one x with one key-cell width and its panel at one x,
+/// and inside every lane each key and each list label starts at one x,
+/// whether the lane has changed fields or not. At 720 px, 1440 px and 200%
+/// text every pane stays inside the window without scrolling sideways, and
+/// the page never scrolls sideways. Positive control: one lane has a
+/// changed-fields list and another has none, and one model has two lanes.
 ///
 /// Mutation check: give `.dpanel-block` the column `max-content` in place of
 /// the key width -> red (the label column sizes to each lane's entry name).
@@ -1138,6 +1136,7 @@ fn page_browser_models_every_open_lane_shares_one_key_column() {
     for (at, window, font_px) in MODELS_PANEL_SETUPS {
         let out = models_panels_at(window, font_px);
         assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+        let width = out["inner_width"].as_f64().expect("the window width");
         let panels = out["panels"].as_array().expect("panels");
         let lanes: Vec<&Value> = panels
             .iter()
@@ -1154,24 +1153,24 @@ fn page_browser_models_every_open_lane_shares_one_key_column() {
         assert!(
             lanes
                 .iter()
-                .any(|l| lists(l) == ["Changed fields", "Capabilities"])
-                && lanes.iter().any(|l| lists(l) == ["Capabilities"])
+                .any(|l| lists(l).contains(&"Changed fields".to_string()))
+                && lanes
+                    .iter()
+                    .any(|l| !lists(l).contains(&"Changed fields".to_string()))
                 && panels
                     .iter()
-                    .any(|p| p["lanes"].as_array().is_some_and(|l| l.len() == 2)),
+                    .any(|p| p["lanes"].as_array().is_some_and(|l| l.len() >= 2)),
             "positive control: {at}: {out:#}"
         );
-        let visible_right = out["wrap_client_right"].as_f64().expect("a scroller edge");
+        for panel in panels {
+            assert!(
+                edge(&panel["pane_box"], "right") <= width + 1.0,
+                "{at}: a pane runs past the window: {panel:#}"
+            );
+            assert_eq!(panel["pane_scrolls_sideways"], false, "{at}: {panel:#}");
+        }
         let (mut lane_lefts, mut lane_widths, mut lane_bodies) = (vec![], vec![], vec![]);
         let (mut inner_lefts, mut inner_bodies) = (vec![], vec![]);
-        for panel in panels {
-            if panel["table"] == "models-lanes" {
-                assert!(
-                    edge(&panel["panel_box"], "right") <= visible_right + 1.0,
-                    "{at}: a panel runs past the visible table: {panel:#}"
-                );
-            }
-        }
         for lane in &lanes {
             let label = &lane["label_box"];
             lane_lefts.push(edge(label, "left"));
@@ -1185,150 +1184,54 @@ fn page_browser_models_every_open_lane_shares_one_key_column() {
                 inner_bodies.push(edge(&block["body_box"], "left"));
             }
         }
-        assert!(
-            spread(&lane_lefts) < 1.0,
-            "{at}: lane labels at {lane_lefts:?}"
-        );
-        assert!(
-            spread(&lane_widths) < 1.0,
-            "{at}: lane label widths {lane_widths:?}"
-        );
-        assert!(
-            spread(&lane_bodies) < 1.0,
-            "{at}: lane panels at {lane_bodies:?}"
-        );
-        assert!(
-            spread(&inner_lefts) < 1.0,
-            "{at}: lane keys at {inner_lefts:?}"
-        );
-        assert!(
-            spread(&inner_bodies) < 1.0,
-            "{at}: lane lists at {inner_bodies:?}"
-        );
-    }
-}
-
-/// The two model tables (models with traffic, models with no request) draw
-/// every column at the same x with the same width, whatever each holds, on
-/// the fleet at 1440 px, whose fold holds two models. Positive control: both
-/// tables are drawn with the same headers, and each opened a panel.
-///
-/// Mutation check: drop the `models-table` class modelsTable adds -> red
-/// (each table sizes its columns to its own cells).
-#[test]
-#[ignore = "drives a system headless Chrome"]
-fn page_browser_models_both_lane_tables_share_column_positions() {
-    let out = browser::run_scenario_with(
-        &browser::Scenario {
-            name: "models-panels",
-            hash: "models",
-            snippets: &[FLEET, MODELS_DRIVER],
-            budget_ms: MODELS_BUDGET_MS,
-        },
-        &["--window-size=1440,987"],
-    )
-    .result;
-    for table in ["models-lanes", "models-unused-models"] {
-        assert!(
-            out["panels"]
-                .as_array()
-                .expect("panels")
-                .iter()
-                .any(|p| p["table"] == table && !p["panel_box"].is_null()),
-            "positive control: `{table}` opened a panel: {out:#}"
-        );
-    }
-
-    let lanes = out["headers"]["lanes"].as_array().expect("lane headers");
-    let unused = out["headers"]["unused"]
-        .as_array()
-        .unwrap_or_else(|| panic!("the unused table is drawn: {out:#}"));
-    assert_eq!(lanes.len(), unused.len(), "{out:#}");
-    for (a, b) in lanes.iter().zip(unused) {
-        assert_eq!(a["text"], b["text"], "{out:#}");
-        for k in ["left", "width"] {
-            assert!(
-                (edge(a, k) - edge(b, k)).abs() < 1.0,
-                "`{}` {k} differs: {a:#} vs {b:#}",
-                a["text"]
-            );
+        for (what, xs) in [
+            ("lane labels", &lane_lefts),
+            ("lane label widths", &lane_widths),
+            ("lane panels", &lane_bodies),
+            ("lane keys", &inner_lefts),
+            ("lane lists", &inner_bodies),
+        ] {
+            assert!(spread(xs) < 1.0, "{at}: {what} at {xs:?}");
         }
     }
 }
 
-/// The sizes a Models word check runs at, and whether the dense case's
-/// columns fit the card there: they do at 1024 and 1440 px, not at 720 px,
-/// and at 1440 px with 200% text either may hold.
-const MODELS_WORD_SETUPS: [(&str, &str, u32, Option<bool>); 4] = [
-    (
-        "720 px, default text",
-        "--window-size=720,987",
-        16,
-        Some(false),
-    ),
-    (
-        "1024 px, default text",
-        "--window-size=1024,987",
-        16,
-        Some(true),
-    ),
-    (
-        "1440 px, default text",
-        "--window-size=1440,987",
-        16,
-        Some(true),
-    ),
-    ("1440 px, 200% text", "--window-size=1440,987", 32, None),
+/// The sizes a Models word check runs at.
+const MODELS_WORD_SETUPS: [(&str, &str, u32); 4] = [
+    ("720 px, default text", "--window-size=720,987", 16),
+    ("1024 px, default text", "--window-size=1024,987", 16),
+    ("1440 px, default text", "--window-size=1440,987", 16),
+    ("1440 px, 200% text", "--window-size=1440,987", 32),
 ];
 
-/// The longest model id of the dense case: a Bedrock id, in the fold.
+/// The longest model id of the dense case: a Bedrock id.
 const DENSE_LONGEST_ID: &str = "anthropic.claude-sonnet-4-5-20250929-v1:0";
 
-/// A Models table scroller's content width against the width it shows.
-fn scroller_widths(out: &Value, which: &str, at: &str) -> (u64, u64) {
-    let s = &out[which];
-    let read = |k: &str| {
-        s[k].as_u64()
-            .unwrap_or_else(|| panic!("{at}: no {which}.{k}: {out:#}"))
-    };
-    (read("scroll_width"), read("client_width"))
-}
-
-/// On the dense case, with every model open, no capability name, verdict,
-/// model id, nickname or changed-field path on Models is split across two
-/// lines inside a word, in the closed rows or in the opened lanes: a name
-/// or a verdict moves to a new line only at a space, a model id only after
-/// a dot or a colon (never at a hyphen), a path only after a slash or an
+/// On the dense case, every model picked in turn, no capability name,
+/// verdict, model id, nickname or changed-field path on Models is split
+/// across two lines inside a word, in the list or in the pane: a name or a
+/// verdict moves to a new line only at a space, a model id only after a dot
+/// or a colon (never at a hyphen), a path only after a slash or an
 /// underscore. A split is read per character: two neighbouring characters,
 /// neither a space nor an allowed break, whose boxes sit on different
-/// lines. Both tables scroll inside their card (the scroller's overflow is
-/// auto or scroll) and the page never scrolls sideways; at 1024 and 1440 px
-/// the columns fit, so neither table can scroll at all, and at 720 px the
-/// lane table does, with the longest id drawn whole inside its scroller's
-/// reach. Positive control: every kind is drawn (the closed row of the pool
-/// model refuses three capabilities, the opened lanes list them all, seat-1
-/// lists its changed paths) and the longest id is the Bedrock one.
+/// lines. The longest id ends inside its list item and the page never
+/// scrolls sideways. Positive control: every kind is drawn, and the longest
+/// id is the Bedrock one.
 ///
 /// Mutation checks: drop `white-space: nowrap` from `.models-piece` -> red
-/// (a model id splits at a hyphen); put `overflow-wrap: anywhere` back on
-/// `.models-cap-name` and drop the `.models-col-refuses` width -> red (a
-/// capability splits); size the Model column by the whole id again in
-/// modelsColumnChars -> red (the lane table scrolls at 1024 px); drop the
-/// `- 1px` from the `.models-col-transit` width -> red (the lane table
-/// scrolls by a pixel); set the scroller's `overflow-x` to `hidden` -> red;
-/// draw a path as one text with `overflow-wrap: anywhere` again -> red (a
-/// path splits inside a word at 720 px).
+/// (a model id splits at a hyphen); put `overflow-wrap: anywhere` on
+/// `.models-cap-name` -> red at 200% text (a capability splits).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_words_wrap_only_at_spaces_on_the_dense_case() {
-    for (at, window, font_px, fits) in MODELS_WORD_SETUPS {
+    for (at, window, font_px) in MODELS_WORD_SETUPS {
         let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
         let out = browser::run_case_scenario_in_profile(
             &browser::Scenario {
                 name: "models-words",
                 hash: "models",
                 snippets: &[MODELS_DRIVER],
-                budget_ms: MODELS_BUDGET_MS,
+                budget_ms: 80_000,
             },
             browser::CaseServed {
                 source: CaseSource::open(UiCase::Dense, FIXTURE_NOW_MS, "127.0.0.1:8787"),
@@ -1344,10 +1247,6 @@ fn page_browser_models_words_wrap_only_at_spaces_on_the_dense_case() {
             Some(f64::from(font_px)),
             "{at}: {out:#}"
         );
-        assert!(
-            out["closed_refuses_lists"].as_u64() >= Some(1),
-            "positive control: {at}: a closed row refuses something: {out:#}"
-        );
         for kind in ["capability", "verdict", "model", "nickname", "path"] {
             let read = &out["kinds"][kind];
             assert!(
@@ -1361,35 +1260,14 @@ fn page_browser_models_words_wrap_only_at_spaces_on_the_dense_case() {
             );
         }
         assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
-
         let longest = &out["longest_id"];
         assert_eq!(longest["text"], DENSE_LONGEST_ID, "{at}: {out:#}");
-        let right = longest["right_in_scroller"]
-            .as_f64()
-            .expect("its right edge");
-        let reach = longest["scroller_scroll_width"]
-            .as_f64()
-            .expect("its reach");
+        let right = longest["right"].as_f64().expect("its right edge");
+        let item = longest["item_right"].as_f64().expect("its item's edge");
         assert!(
-            right <= reach + 1.0,
-            "{at}: the longest id is cut at {right} past {reach}: {out:#}"
+            right <= item + 1.0,
+            "{at}: the longest id runs out of its item: {out:#}"
         );
-        for which in ["lanes_scroller", "unused_scroller"] {
-            let overflow = &out[which]["overflow_x"];
-            assert!(
-                overflow == "auto" || overflow == "scroll",
-                "{at}: {which} clips what does not fit: {out:#}"
-            );
-            let (scroll, client) = scroller_widths(&out, which, at);
-            match fits {
-                Some(true) => assert_eq!(scroll, client, "{at}: {which} scrolls: {out:#}"),
-                Some(false) if which == "lanes_scroller" => assert!(
-                    scroll > client,
-                    "premise: {at}: the lane table fits, so in-card scroll is unexercised: {out:#}"
-                ),
-                _ => {}
-            }
-        }
     }
 }
 
@@ -1428,19 +1306,19 @@ const FLEET_LANES: [(&str, &str, &str); 20] = [
     ("gemini-3-pro", "gem", "ok"),
 ];
 
-/// One row per model: no upstream is on two rows of a table nor in both
-/// tables, and every lane is reachable under its model's row, labelled by
-/// its entry, in lane order. Models sort worst lane state first, a token the
-/// page has no words for ranking worst, then by upstream, except that haiku
-/// gathers under the cause line fable opened; the two models no lane of
-/// which carried a request fold, and opus, whose passthrough lane did, stays
-/// whole in the main table though its seats did not.
+/// One item per model: no upstream is on two items, and every lane is in
+/// its model's pane, labelled by its entry, in lane order. Models sort worst
+/// lane state first, a token the page has no words for ranking worst, then
+/// by upstream, except that haiku gathers under the cause line fable
+/// opened; the two models no lane of which carried a request sit under the
+/// muted label at the end, and opus, whose passthrough lane did, stays
+/// whole among the models in use though its seats did not.
 ///
-/// Mutation checks: group by `lane` in modelsGroups -> red (20 rows, not
-/// 8); fold a model when any lane would (`some` for `every` in
-/// modelsGroupIsUnused) -> red (fable, haiku and opus fold); rank an unknown
-/// token as ok (MODELS_UNKNOWN_RANK = 0) -> red (claude-mystery sorts after
-/// claude-next).
+/// Mutation checks: group by `lane` in modelsGroups -> red (20 items, not
+/// 8); move a model when any lane would (`some` for `every` in
+/// modelsGroupIsUnused) -> red (fable, haiku and opus move); rank an
+/// unknown token as ok (MODELS_UNKNOWN_RANK = 0) -> red (claude-mystery
+/// sorts after claude-next).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_one_row_per_model_with_every_lane_under_it() {
@@ -1452,42 +1330,42 @@ fn page_browser_models_one_row_per_model_with_every_lane_under_it() {
         let upstream = row["upstream"].as_str().expect("an upstream");
         assert!(
             seen.insert(upstream),
-            "`{upstream}` on two rows: {result:#}"
+            "`{upstream}` on two items: {result:#}"
         );
     }
     assert_eq!(models.len(), FLEET_MODELS, "{result:#}");
     for (upstream, entry, _) in FLEET_LANES {
-        let row = models
-            .iter()
-            .find(|r| r["upstream"] == upstream)
-            .unwrap_or_else(|| panic!("no `{upstream}` row: {result:#}"));
-        let labels: Vec<&str> = row["lanes"]
+        let pane = pane_of(&result, upstream);
+        let labels: Vec<&str> = pane["lanes"]
             .as_array()
             .expect("lanes")
             .iter()
             .map(|l| l["label"].as_str().expect("a lane label"))
             .collect();
-        assert!(labels.contains(&entry), "{upstream} lacks {entry}: {row:#}");
+        assert!(
+            labels.contains(&entry),
+            "{upstream} lacks {entry}: {pane:#}"
+        );
         let mut sorted = labels.clone();
         sorted.sort_unstable();
-        assert_eq!(labels, sorted, "{upstream}: lanes by lane: {row:#}");
+        assert_eq!(labels, sorted, "{upstream}: lanes by lane: {pane:#}");
+        let n = FLEET_LANES.iter().filter(|l| l.0 == upstream).count();
+        let words = if n == 1 { "lane" } else { "lanes" };
         assert_eq!(
-            row["lane_count"],
-            FLEET_LANES
-                .iter()
-                .filter(|l| l.0 == upstream)
-                .count()
-                .to_string(),
-            "{row:#}"
+            model_row(&result, upstream)["lane_count"],
+            format!("{n} {words}"),
+            "{result:#}"
         );
     }
-    let main: Vec<&str> = models
-        .iter()
-        .filter(|r| r["table"] == "models-lanes")
-        .map(|r| r["upstream"].as_str().expect("an upstream"))
-        .collect();
+    let section = |name: &str| -> Vec<&str> {
+        models
+            .iter()
+            .filter(|r| r["section"] == name)
+            .map(|r| r["upstream"].as_str().expect("an upstream"))
+            .collect()
+    };
     assert_eq!(
-        main,
+        section("used"),
         [
             "claude-fable-5-2",
             "claude-haiku-5-5",
@@ -1498,30 +1376,28 @@ fn page_browser_models_one_row_per_model_with_every_lane_under_it() {
         ],
         "{result:#}"
     );
-    let folded: Vec<&str> = models
-        .iter()
-        .filter(|r| r["table"] == "models-unused-models")
-        .map(|r| r["upstream"].as_str().expect("an upstream"))
-        .collect();
-    assert_eq!(folded, ["claude-sonnet-5", "gemini-3-pro"], "{result:#}");
     assert_eq!(
-        result["unused"], "2 models with no request in the last 7 days",
+        section("unused"),
+        ["claude-sonnet-5", "gemini-3-pro"],
+        "{result:#}"
+    );
+    assert_eq!(
+        result["unused"], "No request in the last 7 days",
         "{result:#}"
     );
 }
 
 /// The six-lane fable model, two ok lanes beside a broken seat, a rate
-/// limit, an unknown state token and an open passthrough breaker: its closed
-/// row counts each state that is not ok, worst first, the unknown token raw,
+/// limit, an unknown state token and an open passthrough breaker: its list
+/// item counts each state that is not ok, worst first, the unknown token raw,
 /// and no ok lane; a lane no cause line names (the unknown token, the rate
-/// limit) is named under its state's count. It sums its lanes' transit (8
-/// of 8 and 1 of 2). The Models tab badge and Doctor's lane figure both
+/// limit) is named under its state's count. The Models tab badge and Doctor's lane figure both
 /// equal the fleet's lanes not ok, counted over raw lanes, and Doctor's
 /// problem count is its distinct causes.
 ///
 /// Mutation checks: count the badge over grouped rows (modelProblemLanes
 /// counting modelsGroups(rows) whose rank is above ok) -> red (4, not 7);
-/// show only the worst state on the closed row (`counts.slice(0, 1)` in
+/// show only the worst state on the list item (`counts.slice(0, 1)` in
 /// modelsGroupState) -> red; never name an unlisted lane (drop the
 /// modelsUnlistedLane append) -> red (no `anthropic-d` line).
 #[test]
@@ -1529,21 +1405,20 @@ fn page_browser_models_one_row_per_model_with_every_lane_under_it() {
 fn page_browser_models_a_mixed_model_names_every_lane_not_ok_and_counts_stay_lanes() {
     let result = fleet(FLEET);
 
-    let fable = model_row(&result, "models-lanes", "claude-fable-5-2");
+    let fable = model_row(&result, "claude-fable-5-2");
     assert_eq!(
         strs(&fable["state_lines"]),
         [
             "1 quantum_parked",
             "anthropic-d",
-            "1 Credential unusable",
-            "1 Circuit open",
-            "1 Rate limited",
+            "1 credential unusable",
+            "1 circuit open",
+            "1 rate limited",
             "anthropic-c",
         ],
         "{fable:#}"
     );
-    assert_eq!(fable["lane_count"], "6", "{fable:#}");
-    assert_eq!(fable["transit"], "9 of 10", "{fable:#}");
+    assert_eq!(fable["lane_count"], "6 lanes", "{fable:#}");
     let not_ok = FLEET_LANES.iter().filter(|l| l.2 != "ok").count();
     assert_eq!(not_ok, 7, "premise: the fleet's lanes not ok");
     assert_eq!(result["models_badge"], "7", "{result:#}");
@@ -1555,39 +1430,37 @@ fn page_browser_models_a_mixed_model_names_every_lane_not_ok_and_counts_stay_lan
 }
 
 /// A model on five lanes, a model on one lane and a model with one broken
-/// lane. The five-lane opus opens onto five lane blocks, each with its own
-/// state, nickname link scoped to its own entry, account, refusals and
-/// transit; its row is `OK`. The one-lane codex model keeps its nickname
-/// link on the row, and its one lane block repeats none of what the row
-/// shows. Haiku's row names its broken passthrough lane and nothing else.
-/// The gemini lane, on its provider entry's own key, names no account: the
-/// block's title already names the entry (codex and pt show the account).
+/// lane. The five-lane opus pane holds five lane blocks, each with its own
+/// state, nickname link scoped to its own entry, account and transit; its
+/// item is `OK`. The one-lane codex model's link is in its pane, with its
+/// account; its block leaves out only the state its item shows. Haiku's
+/// item names its broken passthrough lane and nothing else. The gemini
+/// lane, on its provider entry's own key, names no account: the block's
+/// title already names the entry (codex and pt show the account).
 ///
 /// A lane block leaves out a pair with no value: no refusal, no
-/// `refuses`; nothing checked in transit, no `changed in transit`; so no
+/// `Refuses`; nothing checked in transit, no `Changed in transit`; so no
 /// pair reads `-`. A lane with a refusal, or with responses checked, keeps
 /// the pair.
 ///
 /// Mutation checks: pass `false` for `isOnly` in modelsDetail (always draw
-/// every pair) -> red (codex's lane repeats its state and the rest); make
-/// modelsUsesOwnKey return false -> red (gem lists `#gem`); push `refuses`
-/// or `changed in transit` unconditionally in modelsLaneDetail -> red (a
-/// `-` pair); never push `refuses` -> red (the fleetRefusal lane has none).
+/// every pair) -> red (codex's lane repeats its state); make
+/// modelsUsesOwnKey return false -> red (gem lists `#gem`); push `Refuses`
+/// or `Changed in transit` unconditionally in modelsLaneDetail -> red (a
+/// `-` pair); never push `Refuses` -> red (the fleetRefusal lane has none).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
     let result = fleet(FLEET);
 
-    let opus = model_row(&result, "models-lanes", "claude-opus-5-5");
+    let opus = model_row(&result, "claude-opus-5-5");
     assert_eq!(opus["state"], "OK", "{opus:#}");
-    assert_eq!(opus["lane_count"], "5", "{opus:#}");
-    assert_eq!(opus["transit"], "1 of 7", "{opus:#}");
-    assert!(
-        opus["names"].as_array().is_some_and(Vec::is_empty),
-        "the links sit on each lane: {opus:#}"
-    );
-    let lanes = opus["lanes"].as_array().expect("lanes");
-    assert_eq!(lanes.len(), 5, "{opus:#}");
+    assert_eq!(opus["lane_count"], "5 lanes", "{opus:#}");
+    assert_eq!(opus["links"], 0, "no link in an item: {opus:#}");
+    let lanes = pane_of(&result, "claude-opus-5-5")["lanes"]
+        .as_array()
+        .expect("lanes");
+    assert_eq!(lanes.len(), 5, "{result:#}");
     for lane in lanes {
         let keys: Vec<&str> = lane["pairs"]
             .as_object()
@@ -1625,52 +1498,47 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
     assert_eq!(pt["pairs"]["Changed in transit"], "0 of 4");
 
     let refused = fleet("window.routectlModels = { fleet: true, fleetRefusal: true };");
-    let refused_opus = model_row(&refused, "models-lanes", "claude-opus-5-5");
-    let refused_pt = refused_opus["lanes"]
+    let refused_pt = pane_of(&refused, "claude-opus-5-5")["lanes"]
         .as_array()
         .expect("lanes")
         .iter()
         .find(|l| l["label"] == "pt")
+        .cloned()
         .expect("the passthrough lane");
     assert_eq!(
         refused_pt["pairs"]["Refuses"], "web search refused",
         "positive control: a lane with a refusal shows it: {refused_pt:#}"
     );
 
-    let codex = model_row(&result, "models-lanes", "gpt-5.6-sol");
-    assert_eq!(codex["lane_count"], "1", "{codex:#}");
-    let names: Vec<&str> = codex["names"]
-        .as_array()
-        .expect("names")
-        .iter()
-        .map(|n| n["text"].as_str().expect("a name"))
-        .collect();
-    assert_eq!(names, ["codex-sol"], "{codex:#}");
-    let only = &codex["lanes"][0];
-    assert_eq!(only["label"], "codex", "{codex:#}");
+    let codex = model_row(&result, "gpt-5.6-sol");
+    assert_eq!(codex["lane_count"], "1 lane", "{codex:#}");
+    let only = &pane_of(&result, "gpt-5.6-sol")["lanes"][0];
+    assert_eq!(only["label"], "codex", "{only:#}");
+    assert_eq!(strs(&only["names"]), ["codex-sol"], "{only:#}");
     let keys: Vec<&String> = only["pairs"].as_object().expect("pairs").keys().collect();
-    assert_eq!(keys, ["Account"], "{codex:#}");
+    assert_eq!(keys, ["Account", "Model"], "{only:#}");
 
-    let haiku = model_row(&result, "models-lanes", "claude-haiku-5-5");
-    assert_eq!(strs(&haiku["state_lines"]), ["1 Circuit open"], "{haiku:#}");
+    let haiku = model_row(&result, "claude-haiku-5-5");
+    assert_eq!(strs(&haiku["state_lines"]), ["1 circuit open"], "{haiku:#}");
 
-    let gem = model_row(&result, "models-unused-models", "gemini-3-pro");
-    let own = &gem["lanes"][0];
-    assert_eq!(own["label"], "gem", "{gem:#}");
-    assert!(
-        own["pairs"]
-            .as_object()
-            .is_some_and(serde_json::Map::is_empty),
-        "a lane on its entry's own key names no account: {gem:#}"
+    let gem = model_row(&result, "gemini-3-pro");
+    assert_eq!(gem["section"], "unused", "{gem:#}");
+    let own = &pane_of(&result, "gemini-3-pro")["lanes"][0];
+    assert_eq!(own["label"], "gem", "{own:#}");
+    let keys: Vec<&String> = own["pairs"].as_object().expect("pairs").keys().collect();
+    assert_eq!(
+        keys,
+        ["Model"],
+        "a lane on its entry's own key names no account: {own:#}"
     );
 }
 
 /// Two models share an account cause and a route cause. Each cause draws
 /// one line, before the first model one of its lanes is in, and keeps its
 /// lane count over the raw lanes; fable, whose lanes carry both, sits under
-/// them and its closed row names both lanes; haiku, whose broken lane
+/// them and its list item names both lanes; haiku, whose broken lane
 /// shares the route cause, gathers under that line ahead of claude-mystery.
-/// Fable's closed row counts both lanes' states.
+/// Fable's list item counts both lanes' states.
 ///
 /// Mutation checks: let a model add only its first cause to its block
 /// (`keys.slice(0, 1).forEach` in modelsCauseLayout) -> red (the route
@@ -1684,7 +1552,7 @@ fn page_browser_models_a_model_under_two_causes_draws_both_lines_once() {
 
     let main: Vec<String> = drawn(&result)
         .iter()
-        .filter(|r| r["table"] == "models-lanes")
+        .filter(|r| r["kind"] == "cause" || r["section"] == "used")
         .map(|r| {
             if r["kind"] == "cause" {
                 format!("cause {}", r["count"].as_str().expect("a count"))
@@ -1720,45 +1588,79 @@ fn page_browser_models_a_model_under_two_causes_draws_both_lines_once() {
         ],
         "{result:#}"
     );
-    let fable = model_row(&result, "models-lanes", "claude-fable-5-2");
+    let fable = model_row(&result, "claude-fable-5-2");
     let lines = strs(&fable["state_lines"]);
-    assert!(lines.contains(&"1 Credential unusable"), "{fable:#}");
-    assert!(lines.contains(&"1 Circuit open"), "{fable:#}");
+    assert!(lines.contains(&"1 credential unusable"), "{fable:#}");
+    assert!(lines.contains(&"1 circuit open"), "{fable:#}");
 }
 
-/// The opened opus row is the same node, still open, across two refreshes,
-/// the first of which serves one of its seats as credential_unusable: the
-/// row moves up by severity (from fifth to fourth in the main table, past
-/// claude-next), counts the broken seat and, as no cause line lists it,
-/// names it.
+/// The picked opus model keeps its pane node and its focused button across
+/// two refreshes, a re-order (one of its seats served as
+/// credential_unusable, so it moves up by severity, past claude-next), and
+/// a view switch and back; the pane's own scroll survives the refreshes.
+/// After the switch the pane is still opus's and the button the same; a
+/// pick of another model scrolls the pane to its top.
 ///
-/// Mutation check: key the model row by its rank plus upstream in modelsRow
-/// -> red (the node is replaced when the state moves).
+/// Mutation check: drop `pane.scrollTop = 0` from onListPick -> red (the
+/// pane keeps its scroll on a pick).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_an_open_model_stays_open_as_a_lane_changes_state() {
-    let result = populated("models-fleet-moves", &[FLEET, MODELS_DRIVER]);
+    let result = populated(
+        "models-survive",
+        &[
+            "window.routectlModels = { fleet: true, survivor: 'claude-opus-5-5' };",
+            MODELS_DRIVER,
+        ],
+    );
 
-    let rounds = result["rounds"].as_array().expect("rounds observed");
-    assert_eq!(rounds.len(), 2, "{result:#}");
-    let obs: Vec<&Value> = std::iter::once(&result["baseline"]).chain(rounds).collect();
+    assert_eq!(result["picked"], "claude-opus-5-5", "{result:#}");
+    assert_eq!(result["pane_scrollable"], true, "premise: {result:#}");
+    let set = result["pane_scroll_set"].as_f64().expect("a scroll");
+    assert!(set > 0.0, "premise: the pane scrolled: {result:#}");
+    let rounds = result["refreshes"]["rounds"].as_array().expect("rounds");
+    let obs: Vec<&Value> = std::iter::once(&result["refreshes"]["baseline"])
+        .chain(rounds)
+        .chain([&result["reordered"], &result["after_switch"]])
+        .collect();
+    assert_eq!(obs.len(), 5, "{result:#}");
     for (i, o) in obs.iter().enumerate() {
-        for flag in ["same_node", "connected", "open"] {
-            assert_eq!(o[flag], true, "`{flag}` broke at {i}: {o:#}");
-        }
+        assert_eq!(o["same_pane"], true, "pane replaced at {i}: {o:#}");
+        assert_eq!(o["same_button"], true, "button replaced at {i}: {o:#}");
+        assert_eq!(o["pane_upstream"], "claude-opus-5-5", "{o:#}");
+        assert_eq!(o["current"], json!(["claude-opus-5-5"]), "{o:#}");
     }
-    assert_eq!(obs[0]["index"], 4, "{result:#}");
+    for o in &obs[..4] {
+        assert_eq!(o["button_focused"], true, "focus lost: {o:#}");
+        assert_eq!(o["pane_scroll"].as_f64(), Some(set), "{o:#}");
+    }
+    let order = |o: &Value| -> usize {
+        o["order"]
+            .as_array()
+            .expect("order")
+            .iter()
+            .position(|u| u == "claude-opus-5-5")
+            .expect("opus listed")
+    };
+    assert_eq!(order(obs[0]), 4, "{result:#}");
     assert_eq!(obs[0]["state"], "OK", "{result:#}");
-    for o in &obs[1..] {
-        assert_eq!(o["index"], 3, "moved up by severity: {o:#}");
-        assert_eq!(o["state"], "1 Credential unusableanthropic-b", "{o:#}");
-    }
+    assert_eq!(order(&result["reordered"]), 3, "moved up: {result:#}");
+    assert_eq!(
+        result["reordered"]["state"], "1 credential unusableanthropic-b",
+        "{result:#}"
+    );
+    assert_eq!(result["after_switch_refocus"], true, "{result:#}");
+    assert!(
+        result["scroll_before_pick"].as_f64() > Some(0.0),
+        "{result:#}"
+    );
+    assert_eq!(result["after_pick"]["pane_scroll"], 0.0, "{result:#}");
 }
 
-/// Every id drawn inside the opened model rows is unique, and each lane
-/// panel's id is built from its model's row id and its lane key. A model
-/// served two lanes on one key, or a lane whose changed count passes its
-/// checked count, draws the section's error card in place of a table.
+/// Every id drawn in each model's pane is unique, and each lane panel's id
+/// is built from its model's id and its lane key. A model served two lanes
+/// on one key, or a lane whose changed count passes its checked count,
+/// draws the section's error card in place of the list.
 ///
 /// Mutation checks: drop the lane checkRowKeys call in modelsDetail -> red
 /// (the duplicate lane draws); drop the `changed > checked` test in
@@ -1768,17 +1670,21 @@ fn page_browser_models_an_open_model_stays_open_as_a_lane_changes_state() {
 fn page_browser_models_row_and_lane_keys_stay_unique() {
     let result = fleet(FLEET);
 
-    let ids = strs(&result["detail_ids"]);
-    let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
-    assert_eq!(unique.len(), ids.len(), "{ids:?}");
-    let fable_row = model_id("models-lanes", "claude-fable-5-2");
-    let fable = model_row(&result, "models-lanes", "claude-fable-5-2");
-    for lane in fable["lanes"].as_array().expect("lanes") {
+    for pane in result["panes"].as_array().expect("panes") {
+        let ids = strs(&pane["ids"]);
+        let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    }
+    let fable_id = format!("models-lanes-{}", id_key("claude-fable-5-2"));
+    for lane in pane_of(&result, "claude-fable-5-2")["lanes"]
+        .as_array()
+        .expect("lanes")
+    {
         let entry = lane["label"].as_str().expect("a label");
         assert_eq!(
             lane["id"],
             format!(
-                "{fable_row}-lane-{}",
+                "{fable_id}-lane-{}",
                 id_key(&format!("{entry}#claude-fable-5-2"))
             ),
             "{lane:#}"
@@ -1799,38 +1705,39 @@ fn page_browser_models_row_and_lane_keys_stay_unique() {
             Box::leak(vec![opts, MODELS_DRIVER].into_boxed_slice());
         let out = populated("models-fault", snippets);
         assert_eq!(out["error_cards"], 1, "{case}: {out:#}");
-        assert_eq!(out["tables"], 0, "{case}: {out:#}");
+        assert_eq!(out["lists"], 0, "{case}: {out:#}");
     }
     let control = populated("models-fault", &[FLEET, MODELS_DRIVER]);
     assert_eq!(control["error_cards"], 0, "positive control: {control:#}");
+    assert_eq!(control["lists"], 1, "positive control: {control:#}");
 }
 
 /// A six-lane model, two breakers retrying beside three logged-out seats and
 /// one ok seat, each lane listed by an active attention item of its own: the
-/// closed row's State cell is one count per state, worst first (`3
-/// Credential unusable`, then `2 Retrying`), naming no lane, and each of the
-/// five lanes is named by its own cause line, one lane each, without
-/// opening the row. Positive control: the retrying lanes come first by lane
+/// list item's state is one count per state, worst first (`3 credential
+/// unusable`, then `2 retrying`), naming no lane, and each of the five lanes
+/// is named by its own cause line, one lane each, without picking the
+/// model. Positive control: the retrying lanes come first by lane
 /// key and their token sorts first by name, so only the rank puts the
 /// logged-out seats first.
 ///
 /// Mutation checks: drop the rank comparison in modelsStateCounts -> red
-/// (`2 Retrying` first); count every lane once per state as one (`1`
+/// (`2 retrying` first); count every lane once per state as one (`1`
 /// instead of `entry.rows.length`) -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_a_mixed_model_counts_its_states_and_cause_lines_name_its_lanes() {
     let result = fleet("window.routectlModels = { fleet: true, fleetMixed: true };");
 
-    let mixed = model_row(&result, "models-lanes", "claude-mixed");
-    assert_eq!(mixed["lane_count"], "6", "{mixed:#}");
+    let mixed = model_row(&result, "claude-mixed");
+    assert_eq!(mixed["lane_count"], "6 lanes", "{mixed:#}");
     assert_eq!(
         strs(&mixed["state_lines"]),
-        ["3 Credential unusable", "2 Retrying"],
+        ["3 credential unusable", "2 retrying"],
         "{mixed:#}"
     );
     assert_eq!(
-        mixed["state"], "3 Credential unusable2 Retrying",
+        mixed["state"], "3 credential unusable2 retrying",
         "{mixed:#}"
     );
     let subjects: Vec<&str> = drawn(&result)
@@ -1846,4 +1753,257 @@ fn page_browser_models_a_mixed_model_counts_its_states_and_cause_lines_name_its_
         ["mixed-a", "mixed-b", "mixed-c", "mixed-d", "mixed-e"],
         "each lane not ok named by a cause line: {result:#}"
     );
+}
+
+// ---- the list beside one pane: picking, keys and survival ------------------
+
+/// The picked item, the one tab stop and the pane's model, all the same.
+fn assert_shows(o: &Value, upstream: &str, at: &str) {
+    assert_eq!(o["pane_upstream"], upstream, "{at}: {o:#}");
+    assert_eq!(o["current"], json!([upstream]), "{at}: {o:#}");
+    assert_eq!(o["tab_stops"], json!([upstream]), "{at}: {o:#}");
+}
+
+/// On load the first item is picked: its button alone carries aria-current
+/// and is the list's one tab stop, and its model fills the pane. Up, Down,
+/// Home and End move focus along the list (End to the last item, Home to
+/// the first) and leave the pick, the tab stop and the pane alone. Enter
+/// picks the focused item, and so does Space, each once. Two refreshes
+/// after that write nothing to the announcement region, move no focus and
+/// set no fade.
+///
+/// Keys are dispatched as script events, which trigger no default click, so
+/// the Enter and Space picks read here are the page's own.
+///
+/// Mutation checks: pick on focus (`items[next].click()` after the focus in
+/// onListKey) -> red (the pane follows the arrows); make every button a tab
+/// stop (`btn.tabIndex = 0`) -> red; drop the Enter and Space branch of
+/// onListKey -> red (neither key picks); add the fade class in
+/// listPaneDetail -> red (a refresh fades the pane).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_the_list_is_one_tab_stop_and_keys_move_focus_only() {
+    let out = populated("models-keys", &[FLEET, MODELS_DRIVER]);
+
+    let first = out["first_item"].as_str().expect("the first item");
+    assert!(out["items"].as_u64() >= Some(6), "{out:#}");
+    assert_shows(&out["load"], first, "load");
+    assert_eq!(out["load"]["announce"], "", "{out:#}");
+    let moves = out["moves"].as_array().expect("moves");
+    let focused: Vec<&str> = moves
+        .iter()
+        .map(|m| m["focused"].as_str().expect("focus"))
+        .collect();
+    let ids: Vec<String> = [
+        "claude-haiku-5-5",
+        "claude-mystery",
+        "claude-haiku-5-5",
+        "gemini-3-pro",
+        "claude-fable-5-2",
+        "claude-haiku-5-5",
+    ]
+    .iter()
+    .map(|u| model_id(u))
+    .collect();
+    assert_eq!(focused, ids, "{out:#}");
+    for m in moves {
+        assert_eq!(m["held"], true, "the page took the key: {m:#}");
+        assert_shows(m, first, m["key"].as_str().unwrap_or(""));
+        assert_eq!(m["announce_writes"], 0, "{m:#}");
+    }
+
+    assert_eq!(out["enter_target"], "claude-haiku-5-5", "{out:#}");
+    assert_shows(&out["after_enter"], "claude-haiku-5-5", "Enter");
+    assert_eq!(out["after_enter"]["announce_writes"], 1, "{out:#}");
+    let space = out["space_target"].as_str().expect("the Space target");
+    assert_shows(&out["after_space"], space, "Space");
+    assert_eq!(out["after_space"]["announce_writes"], 2, "{out:#}");
+
+    let refresh = &out["refresh"];
+    let rounds = refresh["rounds"].as_array().expect("rounds");
+    assert_eq!(rounds.len(), 2, "{out:#}");
+    for o in std::iter::once(&refresh["baseline"]).chain(rounds) {
+        assert_shows(o, space, "refresh");
+        assert_eq!(o["announce_writes"], 2, "a refresh wrote: {o:#}");
+        assert_eq!(o["focused"], out["after_space"]["focused"], "{o:#}");
+    }
+    for o in rounds {
+        assert_eq!(o["fading"], false, "a refresh faded the pane: {o:#}");
+    }
+}
+
+/// One pick at a wide window writes `Details for <id>` to the
+/// announcement region once, and fades the pane in from the top: the lp
+/// fade, for the fade token's 200 ms. A refresh before it set no fade.
+/// Under reduced motion the pick sets no animation and the pane shows the
+/// new model at once at full opacity.
+///
+/// Mutation check: drop the `.lp-fade` rule from the reduced-motion block
+/// -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_pick_announces_once_and_fades_unless_motion_is_reduced() {
+    let out = populated("models-motion", &[FLEET, MODELS_DRIVER]);
+    let reduced = populated_with(
+        "models-motion",
+        &[FLEET, MODELS_DRIVER],
+        &[WIDE, REDUCED_MOTION],
+    );
+
+    let target = out["target"].as_str().expect("a target");
+    assert_eq!(out["refresh"]["fading"], false, "{out:#}");
+    assert_eq!(out["refresh"]["announce_writes"], 0, "{out:#}");
+    let pick = &out["at_once"];
+    assert_shows(pick, target, "pick");
+    assert_eq!(pick["announce"], format!("Details for {target}"), "{out:#}");
+    assert_eq!(pick["announce_writes"], 1, "{out:#}");
+    assert_eq!(pick["fading"], true, "{out:#}");
+    assert_eq!(pick["animation"], "lp-fade", "{out:#}");
+    assert_eq!(pick["animation_ms"].as_f64(), Some(200.0), "{out:#}");
+
+    let quiet = &reduced["at_once"];
+    assert_shows(quiet, target, "reduced");
+    assert_eq!(quiet["animation"], "none", "{reduced:#}");
+    assert_eq!(quiet["pane_opacity"], "1", "{reduced:#}");
+}
+
+/// When the picked model leaves the answers, the pane shows the first
+/// model with no announcement, no fade, no focus move and no scroll, and
+/// the pick is kept: when the model comes back, its pane comes back.
+///
+/// Mutation check: store the first key as the pick when the picked item is
+/// gone (a setPicked call in listPaneShown) -> red (the pane stays on the
+/// first model when the picked one returns).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_gone_pick_shows_the_first_model_and_returns_with_it() {
+    let out = populated("models-fallback", &[FLEET, MODELS_DRIVER]);
+
+    let picked = out["picked"].as_str().expect("the pick");
+    let first = out["first"].as_str().expect("the first item");
+    assert_ne!(picked, first, "premise: {out:#}");
+    let before = &out["before"];
+    assert_eq!(before["pane_upstream"], picked, "{out:#}");
+    for at in ["gone", "gone_again"] {
+        let o = &out[at];
+        assert_shows(o, first, at);
+        assert_eq!(
+            o["announce_writes"], before["announce_writes"],
+            "{at}: {o:#}"
+        );
+        assert_eq!(o["fading"], false, "{at}: {o:#}");
+        assert_eq!(o["focused"], before["focused"], "{at}: {o:#}");
+        assert_eq!(o["scroll_y"], before["scroll_y"], "{at}: {o:#}");
+    }
+    assert_shows(&out["back"], picked, "back");
+    assert_eq!(
+        out["back"]["announce_writes"], before["announce_writes"],
+        "{out:#}"
+    );
+}
+
+/// A setup the list and pane are laid out in, and whether they stack there.
+const LAYOUT_SETUPS: [(&str, &str, u32, bool); 4] = [
+    ("720 px", "--window-size=720,900", 16, true),
+    ("1024 px", "--window-size=1024,900", 16, false),
+    ("1440 px", "--window-size=1440,900", 16, false),
+    ("1440 px, 200% text", "--window-size=1440,900", 32, true),
+];
+
+/// The list and the pane sit side by side at 1024 and 1440 px, the pane
+/// held under the top bar while the page scrolls (its top at `--topbar-h`,
+/// the bar's own bottom edge); they stack at 720 px and at 1440 px with 200%
+/// text, the pane under the list, and nothing scrolls sideways. A pick at a
+/// wide window announces and leaves focus on the button; a pick where they
+/// stack scrolls the pane to the top of the view, under the bar, focuses its
+/// heading and writes nothing to the announcement region.
+///
+/// Mutation checks: narrow the 56em query in dash_list_pane.css to 10em ->
+/// red (720 px stays side by side); set `.lp-detail` `top: 0` -> red (the
+/// pane slides under the bar); never take the stacked branch in onListPick
+/// -> red (no focus on the heading, and an announcement).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_list_and_pane_sit_side_by_side_or_stack() {
+    for (at, window, font_px, stacks) in LAYOUT_SETUPS {
+        let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
+        let out = browser::run_scenario_in_profile(
+            &browser::Scenario {
+                name: "models-layout",
+                hash: "models",
+                snippets: &[FLEET, MODELS_DRIVER],
+                budget_ms: MODELS_BUDGET_MS,
+            },
+            &[window],
+            &preferences,
+        )
+        .result;
+
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(font_px)),
+            "{at}: {out:#}"
+        );
+        assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+        let (list, pane) = (&out["list"], &out["pane"]);
+        let target = out["target"].as_str().expect("a target");
+        let after = &out["after_pick"];
+        assert_shows(after, target, at);
+        let bar = out["topbar_h"].as_f64().expect("--topbar-h");
+        assert!(
+            (bar - out["topbar_bottom"].as_f64().expect("the bar")).abs() < 1.0,
+            "{at}: --topbar-h is the bar's height: {out:#}"
+        );
+        if stacks {
+            assert!(
+                edge(pane, "top") >= edge(list, "bottom") - 1.0,
+                "{at}: the pane is under the list: {out:#}"
+            );
+            assert_eq!(out["pane_position"], "static", "{at}: {out:#}");
+            assert_eq!(
+                after["focused"], "models-lanes-detail-title",
+                "{at}: {out:#}"
+            );
+            assert_eq!(after["announce_writes"], 0, "{at}: {out:#}");
+            let top = out["pane_top_after_pick"].as_f64().expect("the pane top");
+            assert!(
+                (top - bar).abs() < 2.0,
+                "{at}: the stacked pane scrolled under the bar: {out:#}"
+            );
+        } else {
+            assert!(
+                edge(pane, "left") >= edge(list, "right") - 1.0,
+                "{at}: side by side: {out:#}"
+            );
+            assert!(
+                (edge(pane, "top") - edge(list, "top")).abs() < 2.0,
+                "{at}: tops level: {out:#}"
+            );
+            assert_eq!(out["pane_position"], "sticky", "{at}: {out:#}");
+            assert!(
+                out["sticky_range"].as_f64() > Some(40.0),
+                "{at}: premise: the list runs past the pane: {out:#}"
+            );
+            assert!(
+                edge(&out["scrolled_list"], "top") < bar - 20.0,
+                "{at}: premise: the list scrolled under the bar: {out:#}"
+            );
+            let scrolled = edge(&out["scrolled_pane"], "top");
+            assert!(
+                (scrolled - bar).abs() < 1.0,
+                "{at}: the pane top {scrolled} is not --topbar-h {bar}: {out:#}"
+            );
+            assert_eq!(
+                after["focused"],
+                model_id(target),
+                "{at}: focus stays on the button: {out:#}"
+            );
+            assert_eq!(after["announce"], format!("Details for {target}"), "{at}");
+            assert_eq!(after["announce_writes"], 1, "{at}: {out:#}");
+            assert_eq!(
+                after["scroll_y"], out["before_pick"]["scroll_y"],
+                "{at}: {out:#}"
+            );
+        }
+    }
 }

@@ -18,6 +18,7 @@ pub(super) const NAMED_PARTS: &[(&str, &str)] = &[
     ("dash_30_transport.js", include_str!("dash_30_transport.js")),
     ("dash_40_render.js", include_str!("dash_40_render.js")),
     ("dash_50_dom.js", include_str!("dash_50_dom.js")),
+    ("dash_52_list_pane.js", include_str!("dash_52_list_pane.js")),
     ("dash_55_attention.js", include_str!("dash_55_attention.js")),
     ("dash_56_cost.js", include_str!("dash_56_cost.js")),
     (
@@ -484,7 +485,7 @@ fn reordering_list_items_carry_an_identity_id() {
     assert!(function_body("doctorCacheMarkersEntry").contains("entry.id = id;"));
     assert!(traffic.contains("rowKey: function (g) { return g.label; }"));
     assert!(
-        function_body("modelsCauseLine").contains("tr.id = 'models-cause-' + idKey(group.key);")
+        function_body("modelsCauseLine").contains("line.id = 'models-cause-' + idKey(group.key);")
     );
 }
 
@@ -519,4 +520,75 @@ fn the_locale_clock_scan_flags_code_and_ignores_comments() {
         vec!["toLocaleTimeString(", "toLocaleString("]
     );
     assert!(locale_clock_calls(commented).is_empty());
+}
+
+/// The names of the functions in `src` (comments stripped) whose bodies name
+/// the pick announcement region, each once however often it names it.
+fn pick_announce_writers(src: &str) -> Vec<String> {
+    let code = strip_js_comments(src);
+    let mut writers = Vec::new();
+    let mut rest = code.as_str();
+    while let Some(at) = rest.find("function ") {
+        let after = &rest[at + "function ".len()..];
+        let name: String = after.chars().take_while(|c| is_ident_char(*c)).collect();
+        let next = after.find("function ").unwrap_or(after.len());
+        if !name.is_empty() && after[..next].contains("pick-announce") {
+            writers.push(name);
+        }
+        rest = &after[next..];
+    }
+    writers
+}
+
+/// Only the pick writes the announcement region: a render or a refresh can
+/// never put words in it. Positive control: a second writer planted in the
+/// script is reported beside the real one.
+///
+/// Mutation check: write the region from listPaneDetail as well -> red.
+#[test]
+fn only_the_pick_writes_the_pick_announcement() {
+    let script = script();
+    let planted = format!(
+        "{script}\nfunction plantedWriter() {{ el('pick-announce').textContent = 'x'; }}\n"
+    );
+
+    assert_eq!(pick_announce_writers(&script), vec!["onListPick"]);
+    assert_eq!(
+        pick_announce_writers(&planted),
+        vec!["onListPick", "plantedWriter"]
+    );
+}
+
+/// Models draws no expandable table row: its models are list items beside
+/// one pane, and the list validates its keys before it builds a node. The
+/// pick is a delegated action, and the selection stays out of the address,
+/// whose keys are unchanged.
+///
+/// Mutation checks: move the checkRowKeys call after the list is created in
+/// listPane -> red; add `'pick'` to VIEW_STATE_KEYS -> red.
+#[test]
+fn models_is_a_list_beside_one_pane_and_the_pick_stays_out_of_the_address() {
+    let models = include_str!("dash_63_view_models.js");
+    let list_pane = function_body("listPane");
+    let chrome = include_str!("dash_90_chrome.js");
+
+    assert!(call_args(models, "xrow").is_empty(), "Models calls xrow");
+    assert!(
+        !call_args(models, "listPane").is_empty(),
+        "positive control: Models calls listPane"
+    );
+    let check = list_pane
+        .find("checkRowKeys(spec.id, keyed);")
+        .expect("listPane checks its keys");
+    let first_node = list_pane
+        .find("document.createElement(")
+        .expect("listPane builds nodes");
+    assert!(
+        check < first_node,
+        "keys are checked before any node is built"
+    );
+    assert!(action_keys(chrome).contains("pick"));
+    assert!(
+        compact(chrome).contains("varview_state_keys=['range','scope','model','group','sort'];")
+    );
 }

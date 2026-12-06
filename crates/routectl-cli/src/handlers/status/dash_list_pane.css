@@ -1,0 +1,95 @@
+/* ---- a list beside one detail pane (dash_52_list_pane.js) ----
+
+   The list in a bounded column, the picked item's detail in the rest. On a
+   wide window the pane stays under the top bar while the page scrolls and
+   scrolls its own content; below 56em (the page's em, so 1440 px at 200%
+   text stacks too) the pane sits under the list and scrolls with the
+   page. The picked item is marked by its surface and a bar at its start,
+   and the pane says which item it shows in its heading. */
+.lp {
+  display: grid;
+  grid-template-columns: var(--col-list) minmax(0, 1fr);
+  gap: var(--sp-5);
+  align-items: start;
+  min-width: 0;
+}
+.lp-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-half);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.lp-entry,
+.lp-head { min-width: 0; }
+.lp-head { padding-top: var(--sp-2); }
+/* The name, its state at the end of the line (under the name when the two
+   do not fit), then the second line. */
+.lp-item {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-3);
+  width: 100%;
+  min-height: var(--row-min);
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-radius: var(--r-md);
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur) var(--ease);
+}
+.lp-item:hover { background: var(--surface); }
+.lp-item[aria-current="true"] {
+  background: var(--surface);
+  box-shadow: inset var(--sp-half) 0 0 var(--accent);
+}
+.lp-item:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
+.lp-name { font-weight: 600; min-width: 0; }
+.lp-side { min-width: 0; }
+.lp-sub {
+  flex-basis: 100%;
+  font-size: var(--fs-small);
+  color: var(--faint);
+  min-width: 0;
+}
+.lp-detail {
+  position: sticky;
+  top: var(--topbar-h);
+  max-height: calc(100vh - var(--topbar-h));
+  overflow-y: auto;
+  min-width: 0;
+}
+.lp-detail:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
+.lp-title {
+  font-size: var(--fs-section);
+  font-weight: 600;
+  color: var(--fg);
+  margin: 0 0 var(--sp-3);
+  padding: 0;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+.lp-title:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
+/* A pick fades the pane in; a refresh never sets the class. */
+.lp-fade { animation: lp-fade var(--dur-fade) var(--ease); }
+@keyframes lp-fade {
+  from { opacity: 0; }
+}
+@media (max-width: 56em) {
+  .lp { grid-template-columns: minmax(0, 1fr); }
+  .lp-detail {
+    position: static;
+    max-height: none;
+    overflow-y: visible;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lp-fade { animation: none; }
+}

@@ -43,6 +43,7 @@ const MARKUP: &str = include_str!("dashboard.html");
 const STYLE_PARTS: &[&str] = &[
     include_str!("dash_base.css"),
     include_str!("dash_components.css"),
+    include_str!("dash_list_pane.css"),
     include_str!("dash_tabs.css"),
 ];
 const SCRIPT_PARTS: &[&str] = &[
@@ -53,6 +54,7 @@ const SCRIPT_PARTS: &[&str] = &[
     include_str!("dash_30_transport.js"),
     include_str!("dash_40_render.js"),
     include_str!("dash_50_dom.js"),
+    include_str!("dash_52_list_pane.js"),
     include_str!("dash_55_attention.js"),
     include_str!("dash_56_cost.js"),
     include_str!("dash_60_tab_overview.js"),

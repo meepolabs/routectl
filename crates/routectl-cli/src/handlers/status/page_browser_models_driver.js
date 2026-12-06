@@ -23,6 +23,8 @@
 //   fleetMixed        with `fleet`, add MIXED (below): a six-lane model,
 //                     two breakers retrying and three seats logged out,
 //                     each lane listed by its own active attention item
+//   noCapabilities    serve every lane with no capability cell
+//   survivor          the upstream `models-survive` picks
 (function (d) {
   'use strict';
 
@@ -208,17 +210,28 @@
     return JSON.stringify(body);
   }
 
+  // The upstreams a scenario has taken out of every later answer.
+  var dropped = [];
+
   d.rewrite(function (url, text) {
     if (opts.fleet && url.pathname === '/status/query') { return fleetQuery(text); }
     if (url.pathname !== '/status' ||
         !(opts.attentionDown || opts.recoveredLane || opts.spanLanes || opts.extraCapabilities ||
-          opts.fleet)) {
+          opts.fleet || opts.noCapabilities || dropped.length)) {
       return text;
     }
     var agg = JSON.parse(text);
     if (opts.fleet) { useFleet(agg.panels.models); }
     if (opts.spanLanes) { addSpanLanes(agg.panels.models); }
     if (opts.extraCapabilities) { addCapabilities(agg.panels.models); }
+    if (opts.noCapabilities) {
+      agg.panels.models.data.rows.forEach(function (row) { row.capabilities = []; });
+    }
+    dropped.forEach(function (upstream) {
+      agg.panels.models.data.rows = agg.panels.models.data.rows.filter(function (row) {
+        return row.upstream !== upstream;
+      });
+    });
     var attention = agg.panels.attention;
     if (opts.fleet && opts.fleetMixed) { addMixedItems(attention); }
     if (opts.attentionDown) {
@@ -252,13 +265,60 @@
     return JSON.stringify(agg);
   });
 
+  var LIST = 'models-lanes';
+  var PANE = 'models-lanes-detail';
+
   function textIn(node, selector) {
     var found = node.querySelector(selector);
     return found ? found.textContent : null;
   }
 
-  // One lane block of an opened model: its provider label, its own panel's
-  // id, its state, and the labels of its pairs and lists.
+  function box(node) {
+    var r = node.getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width };
+  }
+
+  function lanesDrawn() {
+    var body = document.getElementById('body-models');
+    return !!document.getElementById(LIST) && !body.querySelector('.skeleton');
+  }
+
+  function lanesQueryAnswered() {
+    return d.waitUntil('the per-model QUERY answer', function () {
+      return window.routectlModelsAnswered;
+    });
+  }
+
+  function settled() {
+    return d.waitUntil('the model list', lanesDrawn).then(lanesQueryAnswered)
+      .then(function () { return d.sleep(300); });
+  }
+
+  function itemButtons() {
+    return Array.prototype.slice.call(document.querySelectorAll('#' + LIST + ' .lp-item'));
+  }
+
+  function itemOf(upstream) {
+    return itemButtons().filter(function (b) { return textIn(b, '.models-upstream') === upstream; })[0];
+  }
+
+  // Pick `upstream` as a pointer would, and wait for its pane.
+  function pick(upstream) {
+    var btn = itemOf(upstream);
+    if (!btn) { throw new Error('no item for ' + upstream); }
+    btn.click();
+    return d.waitUntil(upstream + ' in the pane', function () {
+      return paneUpstream() === upstream;
+    });
+  }
+
+  function paneUpstream() {
+    var title = document.getElementById(PANE + '-title');
+    return title ? title.textContent : null;
+  }
+
+  // One lane block of the pane: its provider label, its own panel's id, its
+  // pairs and the labels of its lists.
   function laneOf(block) {
     var label = block.querySelector(':scope > .dpanel-label');
     var panel = block.querySelector(':scope > .dpanel-body > .dpanel');
@@ -280,70 +340,75 @@
     };
   }
 
-  // Every model row and cause line of the view, in document order.
+  // The pane as drawn now: which model, its lane blocks, its text and ids.
+  function paneOf() {
+    var pane = document.getElementById(PANE);
+    if (!pane) { return null; }
+    return {
+      upstream: paneUpstream(),
+      text: pane.textContent,
+      lanes: Array.prototype.map.call(pane.querySelectorAll('.models-lane'), laneOf),
+      ids: Array.prototype.map.call(pane.querySelectorAll('[id]'), function (n) { return n.id; }),
+      caps: caps(pane)
+    };
+  }
+
+  // Every entry of the list, in document order: a cause line, the muted
+  // label, or a model item, with where the model's item sits.
   function rows() {
-    var body = document.getElementById('body-models');
     var out = [];
-    Array.prototype.forEach.call(body.querySelectorAll('tbody > tr'), function (tr) {
-      var table = tr.closest('table').id;
-      if (tr.classList.contains('models-cause-row')) {
-        out.push({ kind: 'cause', table: table, id: tr.id, text: textIn(tr, '.models-cause-text'),
-          subject: textIn(tr, '.models-cause-subject'),
-          lead: tr.querySelector('.models-cause').firstElementChild.className,
-          count: textIn(tr, '.models-cause-count'), fix: textIn(tr, '.models-cause-fix') });
+    var section = 'used';
+    Array.prototype.forEach.call(document.querySelectorAll('#' + LIST + ' > li'), function (li) {
+      var cause = li.querySelector(':scope > .models-cause');
+      if (cause) {
+        out.push({ kind: 'cause', id: cause.id, text: textIn(cause, '.models-cause-text'),
+          subject: textIn(cause, '.models-cause-subject'), lead: cause.firstElementChild.className,
+          count: textIn(cause, '.models-cause-count'), fix: textIn(cause, '.models-cause-fix') });
         return;
       }
-      if (!tr.classList.contains('exp-row')) { return; }
-      var cells = tr.children;
-      var detail = document.getElementById(tr.id + '-detail');
+      if (li.querySelector(':scope > .models-unused-label')) { section = 'unused'; return; }
+      var btn = li.querySelector(':scope > .lp-item');
+      var side = btn.querySelector('.lp-side');
       out.push({
         kind: 'model',
-        table: table,
-        id: tr.id,
-        upstream: textIn(cells[2], '.models-upstream'),
-        names: Array.prototype.map.call(cells[2].querySelectorAll('.models-link'), function (a) {
-          return { text: a.textContent, href: a.getAttribute('href') };
-        }),
-        lane_count: cells[3].textContent,
-        state: d.shownText(cells[1]),
-        state_lines: Array.prototype.map.call(cells[1].querySelectorAll('.models-state'), function (n) {
+        section: section,
+        id: btn.id,
+        upstream: textIn(btn, '.models-upstream'),
+        name: btn.computedName,
+        lane_count: textIn(btn, '.lp-sub'),
+        state: d.shownText(side),
+        state_lines: Array.prototype.map.call(side.querySelectorAll('.models-state'), function (n) {
           return d.shownText(n);
         }),
-        refuses: d.shownText(cells[4]),
-        refuses_name: d.accessibleName(cells[4]),
-        transit: d.shownText(cells[5]),
-        transit_name: d.accessibleName(cells[5]),
-        toggle_name: document.getElementById(tr.id + '-toggle').getAttribute('aria-label'),
-        lanes: Array.prototype.map.call(detail.querySelectorAll('.models-lane'), laneOf)
+        links: btn.querySelectorAll('a').length,
+        current: btn.getAttribute('aria-current'),
+        tab_index: btn.tabIndex,
+        controls: btn.getAttribute('aria-controls')
       });
     });
     return out;
   }
 
-  // The main table's column headers, the row toggle's first.
-  function headers() {
-    return Array.prototype.map.call(document.querySelectorAll('#models-lanes thead th'), function (th) {
-      return th.textContent;
-    });
-  }
-
-  // The card the main table sits in: its title, and whether the collapsed
-  // lanes sit in it too.
-  function cardOf() {
-    var card = document.getElementById('models-lanes').closest('.card');
+  function seen() {
+    var body = document.getElementById('body-models');
     var unused = document.getElementById('models-unused');
-    return card ? {
-      title: textIn(card, '.card-title'),
-      holds_unused: !!unused && card.contains(unused)
-    } : null;
+    var head = body.querySelector('[data-unit="models-lanes"] > .card-head');
+    var pane = document.getElementById(PANE);
+    return {
+      title: head ? textIn(head, '.card-title') : null,
+      hint: head ? textIn(head, '.card-hint') : null,
+      pane_is_card: !!pane && pane.classList.contains('card'),
+      chips: body.querySelectorAll('.hchip').length,
+      rows: rows(),
+      pane: paneOf(),
+      unused: unused ? unused.textContent : null,
+      error_cards: body.querySelectorAll('.unavailable-msg, .incompatible-msg').length,
+      tables: body.querySelectorAll('table').length,
+      caps: caps(body)
+    };
   }
 
-  function cardHint() {
-    var card = document.getElementById('models-lanes').closest('.card');
-    return card ? textIn(card, ':scope > .card-head .card-hint') : null;
-  }
-
-  // Every refusal and capability row, open or not, with its tooltip.
+  // Every refusal and capability row in the pane, with its tooltip.
   function caps(body) {
     return Array.prototype.map.call(body.querySelectorAll('.models-cap'), function (row) {
       return {
@@ -355,50 +420,62 @@
     });
   }
 
-  // A nickname link's computed weight and underline at rest, then with
-  // keyboard focus.
-  function linkLook() {
-    var link = document.querySelector('#models-lanes tr.exp-row .models-link');
-    if (!link) { throw new Error('no nickname link in the lane table'); }
-    var rest = getComputedStyle(link);
-    var out = { weight: rest.fontWeight, decoration: rest.textDecorationLine };
-    link.focus();
-    var focused = getComputedStyle(link);
-    out.focus_visible = link.matches(':focus-visible');
-    out.focus_decoration = focused.textDecorationLine;
-    out.focus_outline = focused.outlineStyle + ' ' + focused.outlineWidth;
-    link.blur();
-    var cell = link.closest('th');
-    out.cell_weight = cell ? getComputedStyle(cell).fontWeight : null;
-    return out;
+  d.scenario('models-rows', function () {
+    var ready = d.waitUntil('the model list', lanesDrawn);
+    var waited = opts.holdLanesQuery
+      ? ready.then(function () { return d.sleep(3000); })
+      : ready.then(lanesQueryAnswered).then(function () { return d.sleep(300); });
+    return waited.then(seen);
+  });
+
+  // Every model picked in turn, its pane read each time.
+  function everyPane() {
+    var panes = [];
+    var step = Promise.resolve();
+    itemButtons().forEach(function (b) {
+      var upstream = textIn(b, '.models-upstream');
+      step = step.then(function () { return pick(upstream); }).then(function () {
+        panes.push(paneOf());
+      });
+    });
+    return step.then(function () { return panes; });
   }
 
-  function seen() {
-    var body = document.getElementById('body-models');
-    var unused = document.getElementById('models-unused');
-    return {
-      headers: headers(),
-      card: cardOf(),
-      hint: cardHint(),
-      caps: caps(body),
-      chips: body.querySelectorAll('.hchip').length,
-      rows: rows(),
-      unused: unused ? textIn(unused, 'summary') : null,
-      error_cards: body.querySelectorAll('.unavailable-msg, .incompatible-msg').length,
-      transit_nodes: Array.prototype.map.call(body.querySelectorAll('.models-transit'), function (n) {
-        return d.accessibleName(n);
-      }),
-      detail_texts: Array.prototype.map.call(body.querySelectorAll('.detail-row'), function (n) {
-        return n.textContent;
-      })
-    };
-  }
+  // The view, then every model's pane.
+  d.scenario('models-panes', function () {
+    var out = null;
+    return settled().then(function () {
+      out = seen();
+      return everyPane();
+    }).then(function (panes) {
+      out.panes = panes;
+      return out;
+    });
+  });
+
+  // Every model's pane, then the Models badge and Doctor's model-problem line.
+  d.scenario('models-fleet', function () {
+    var out = null;
+    return settled().then(function () {
+      out = seen();
+      return everyPane();
+    }).then(function (panes) {
+      out.panes = panes;
+      var badge = document.getElementById('badge-models');
+      out.models_badge = badge.hidden ? null : badge.textContent;
+      document.getElementById('tab-doctor').click();
+      return d.waitUntil('the doctor model-problem count', function () {
+        return document.querySelector('#body-doctor .docmodels-count');
+      });
+    }).then(function () {
+      out.doctor_count = document.querySelector('#body-doctor .docmodels-count').textContent;
+      out.doctor_lanes = textIn(document, '#body-doctor .docmodels-lanes');
+      return out;
+    });
+  });
 
   // ---- capability rows ---------------------------------------------------
 
-  // Every opened lane's capabilities block and changed-fields block, by its
-  // lane panel's id: each row's cells' edges and text, the chips inside, and
-  // how many capabilities blocks the lane panel holds.
   function listRows(block, rowSel, nameSel, valueSel) {
     if (!block) { return null; }
     return Array.prototype.map.call(block.querySelectorAll(rowSel), function (row) {
@@ -411,7 +488,6 @@
         name_box: box(name),
         value_box: box(value),
         row_box: box(row),
-        font: getComputedStyle(name).fontFamily + ' ' + getComputedStyle(name).fontSize,
         font_family: getComputedStyle(name).fontFamily,
         font_size: getComputedStyle(name).fontSize
       };
@@ -435,38 +511,23 @@
     return out;
   }
 
+  // Every model picked in turn, each lane's lists read from its pane.
   d.scenario('models-caps', function () {
-    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
-      .then(function () { return d.sleep(300); })
-      .then(function () {
-        var fold = document.getElementById('models-unused');
-        if (fold) { fold.open = true; }
-        Array.prototype.forEach.call(document.querySelectorAll('#body-models tr.exp-row'), function (tr) {
-          document.getElementById(tr.id + '-toggle').click();
+    var lanes = [];
+    return settled().then(function () {
+      var step = Promise.resolve();
+      itemButtons().forEach(function (b) {
+        var upstream = textIn(b, '.models-upstream');
+        step = step.then(function () { return pick(upstream); }).then(function () {
+          var panels = document.querySelectorAll('#' + PANE + ' .models-lane > .dpanel-body > .dpanel');
+          lanes = lanes.concat(Array.prototype.map.call(panels, laneLists));
         });
-        return d.sleep(300);
-      })
-      .then(function () {
-        var lanes = document.querySelectorAll('#body-models .models-lane > .dpanel-body > .dpanel');
-        return { lanes: Array.prototype.map.call(lanes, laneLists) };
       });
+      return step;
+    }).then(function () { return { lanes: lanes }; });
   });
 
-  // ---- every opened lane shares one panel layout --------------------------
-
-  function box(node) {
-    var r = node.getBoundingClientRect();
-    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width };
-  }
-
-  function headerBoxes(tableId) {
-    var table = document.getElementById(tableId);
-    if (!table) { return null; }
-    return Array.prototype.map.call(table.querySelectorAll('thead th'), function (th) {
-      return { text: th.textContent, left: th.getBoundingClientRect().left,
-        width: th.getBoundingClientRect().width };
-    });
-  }
+  // ---- every lane of a pane shares one layout --------------------------------
 
   function blockBoxes(b) {
     var label = b.querySelector(':scope > .dpanel-label');
@@ -477,10 +538,8 @@
     };
   }
 
-  // Each lane block of an opened model, with where its own pairs' keys and
-  // its own lists draw.
-  function panelLanes(detail) {
-    return Array.prototype.map.call(detail.querySelectorAll('.models-lane'), function (lane) {
+  function panelLanes() {
+    return Array.prototype.map.call(document.querySelectorAll('#' + PANE + ' .models-lane'), function (lane) {
       var inner = lane.querySelector(':scope > .dpanel-body > .dpanel');
       var out = blockBoxes(lane);
       out.blocks = Array.prototype.map.call(inner.querySelectorAll(':scope > .dpanel-block'), blockBoxes);
@@ -489,52 +548,35 @@
     });
   }
 
-  // Opens the fold, then every lane row of both tables, and reads where each
-  // panel draws its blocks and where each table draws its columns.
+  // Every model picked in turn, reading where its pane draws each lane.
   d.scenario('models-panels', function () {
-    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
-      .then(function () { return d.sleep(300); })
-      .then(function () {
-        var fold = document.getElementById('models-unused');
-        if (fold) { fold.open = true; }
-        var rows = document.querySelectorAll('#body-models tr.exp-row');
-        if (!rows.length) { throw new Error('no model row drawn'); }
-        Array.prototype.forEach.call(rows, function (tr) {
-          document.getElementById(tr.id + '-toggle').click();
+    var panels = [];
+    return settled().then(function () {
+      var step = Promise.resolve();
+      itemButtons().forEach(function (b) {
+        var upstream = textIn(b, '.models-upstream');
+        step = step.then(function () { return pick(upstream); }).then(function () {
+          var pane = document.getElementById(PANE);
+          panels.push({ upstream: upstream, pane_box: box(pane),
+            pane_scrolls_sideways: pane.scrollWidth > pane.clientWidth + 1,
+            lanes: panelLanes() });
         });
-        return d.waitUntil('every lane panel open', function () {
-          return Array.prototype.every.call(rows, function (tr) {
-            return !document.getElementById(tr.id + '-detail').hidden;
-          });
-        }).then(function () { return rows; });
-      })
-      .then(function (rows) {
-        var wrap = document.getElementById('models-lanes-wrap');
-        return {
-          inner_width: window.innerWidth,
-          root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
-          page_scrolls_sideways: document.documentElement.scrollWidth > window.innerWidth,
-          wrap_client_right: wrap.getBoundingClientRect().left + wrap.clientWidth,
-          headers: { lanes: headerBoxes('models-lanes'), unused: headerBoxes('models-unused-models') },
-          panels: Array.prototype.map.call(rows, function (tr) {
-            var detail = document.getElementById(tr.id + '-detail');
-            var panel = detail.querySelector('.dpanel');
-            return {
-              id: tr.id,
-              table: tr.closest('table').id,
-              panel_box: panel ? box(panel) : null,
-              lanes: panelLanes(detail)
-            };
-          })
-        };
       });
+      return step;
+    }).then(function () {
+      return {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        page_scrolls_sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        panels: panels
+      };
+    });
   });
 
   // ---- no word breaks inside itself ----------------------------------------
 
   // Where `el`'s text moves to a new line between two characters neither of
-  // which is a space, unless the first is one of `after`: each character's
-  // line is the top of its own box.
+  // which is a space, unless the first is one of `after`.
   function midWordBreaks(el, after) {
     var found = [];
     var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -558,98 +600,58 @@
     return found;
   }
 
-  // Each kind of word, and the characters a line may break after inside it.
   var WORD_KINDS = {
     capability: { selector: '.models-cap-name', after: '' },
     verdict: { selector: '.models-cap-verdict', after: '' },
     model: { selector: '.models-upstream', after: '.:' },
-    nickname: { selector: '.models-title .models-link', after: '' },
+    nickname: { selector: '.models-link', after: '' },
     path: { selector: '.models-path-name', after: '_' + String.fromCharCode(47) }
   };
 
-  // A Models table's scroller: how wide its content is against what it
-  // shows, and how it treats what does not fit.
-  function scroller(id) {
-    var wrap = document.getElementById(id);
-    return wrap ? {
-      scroll_width: wrap.scrollWidth,
-      client_width: wrap.clientWidth,
-      overflow_x: getComputedStyle(wrap).overflowX
-    } : null;
+  function wordsNow(kinds) {
+    Object.keys(WORD_KINDS).forEach(function (kind) {
+      var nodes = document.querySelectorAll('#body-models ' + WORD_KINDS[kind].selector);
+      Array.prototype.forEach.call(nodes, function (n) {
+        kinds[kind].drawn += 1;
+        kinds[kind].broken = kinds[kind].broken.concat(midWordBreaks(n, WORD_KINDS[kind].after));
+      });
+    });
   }
 
-  // The longest model id drawn in the lane table or the fold, with its right
-  // edge measured from the start of its scroller's content.
+  // The longest model id in the list, with its right edge against the list's.
   function longestModelId() {
     var best = null;
-    Array.prototype.forEach.call(document.querySelectorAll('#body-models .models-upstream'),
-      function (n) {
-        if (best && best.text.length >= n.textContent.length) { return; }
-        var wrap = n.closest('.tablewrap');
-        best = {
-          text: n.textContent,
-          right_in_scroller: n.getBoundingClientRect().right -
-            wrap.getBoundingClientRect().left + wrap.scrollLeft,
-          scroller_scroll_width: wrap.scrollWidth
-        };
-      });
+    Array.prototype.forEach.call(document.querySelectorAll('#' + LIST + ' .models-upstream'), function (n) {
+      if (best && best.text.length >= n.textContent.length) { return; }
+      best = { text: n.textContent, right: n.getBoundingClientRect().right,
+        item_right: n.closest('.lp-item').getBoundingClientRect().right };
+    });
     return best;
   }
 
-  // Opens the fold and every model row, then reads, per kind of word, how
-  // many elements were drawn and every one split across lines mid-word;
-  // and each table's scroller with every model open.
+  // Every model picked in turn, reading, per kind of word, how many were
+  // drawn and every one split across lines mid-word, in the list and pane.
   d.scenario('models-words', function () {
-    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
-      .then(function () { return d.sleep(300); })
-      .then(function () {
-        var fold = document.getElementById('models-unused');
-        if (fold) { fold.open = true; }
-        var rows = document.querySelectorAll('#body-models tr.exp-row');
-        Array.prototype.forEach.call(rows, function (tr) {
-          document.getElementById(tr.id + '-toggle').click();
-        });
-        return d.waitUntil('every model open', function () {
-          return Array.prototype.every.call(rows, function (tr) {
-            return !document.getElementById(tr.id + '-detail').hidden;
-          });
-        });
-      })
-      .then(function () {
-        var kinds = {};
-        Object.keys(WORD_KINDS).forEach(function (kind) {
-          var nodes = document.querySelectorAll('#body-models ' + WORD_KINDS[kind].selector);
-          var broken = [];
-          Array.prototype.forEach.call(nodes, function (n) {
-            broken = broken.concat(midWordBreaks(n, WORD_KINDS[kind].after));
-          });
-          kinds[kind] = { drawn: nodes.length, broken: broken };
-        });
-        var refuses = document.querySelectorAll('#models-lanes tr.exp-row .models-caps');
-        return {
-          inner_width: window.innerWidth,
-          root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
-          page_scrolls_sideways:
-            document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          closed_refuses_lists: refuses.length,
-          kinds: kinds,
-          lanes_scroller: scroller('models-lanes-wrap'),
-          unused_scroller: scroller('models-unused-models-wrap'),
-          longest_id: longestModelId()
-        };
+    var kinds = {};
+    Object.keys(WORD_KINDS).forEach(function (k) { kinds[k] = { drawn: 0, broken: [] }; });
+    return settled().then(function () {
+      var step = Promise.resolve();
+      itemButtons().forEach(function (b) {
+        var upstream = textIn(b, '.models-upstream');
+        step = step.then(function () { return pick(upstream); }).then(function () { wordsNow(kinds); });
       });
-  });
-
-  function lanesDrawn() {
-    var body = document.getElementById('body-models');
-    return !!document.getElementById('models-lanes') && !body.querySelector('.skeleton');
-  }
-
-  function lanesQueryAnswered() {
-    return d.waitUntil('the per-model QUERY answer', function () {
-      return window.routectlModelsAnswered;
+      return step;
+    }).then(function () {
+      return {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        page_scrolls_sideways:
+          document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        kinds: kinds,
+        longest_id: longestModelId()
+      };
     });
-  }
+  });
 
   // The page's own fetch marks when an answer to the per-model QUERY has
   // been handed over, so a scenario reads the view after it applied. Once a
@@ -671,7 +673,6 @@
     });
   };
 
-  // The computed color `color: var(--faint)` resolves to in the page's theme.
   function faintColor() {
     var probe = document.createElement('span');
     probe.style.color = 'var(--faint)';
@@ -681,133 +682,35 @@
     return color;
   }
 
-  function edges(node) {
-    var r = node.getBoundingClientRect();
-    return { left: r.left, right: r.right, width: r.width };
-  }
-
-  // Where the main table's last two columns sit against the scroller that
-  // shows the card's content, and how each absent value draws.
-  function reach() {
-    var wrap = document.getElementById('models-lanes-wrap');
-    var ths = document.querySelectorAll('#models-lanes thead th');
-    var refuses = ths[4];
-    var transit = ths[5];
-    var absent = document.querySelectorAll('#models-lanes tr.exp-row .models-absent');
-    return {
-      inner_width: window.innerWidth,
-      wrap: edges(wrap),
-      wrap_scroll: wrap.scrollWidth,
-      wrap_client: wrap.clientWidth,
-      refuses_header: refuses.textContent,
-      refuses: edges(refuses),
-      transit_header: transit.textContent,
-      transit: edges(transit),
-      transit_cells: Array.prototype.map.call(
-        document.querySelectorAll('#models-lanes tr.exp-row'), function (tr) {
-          return edges(tr.children[5]);
-        }),
-      faint: faintColor(),
-      absent_colors: Array.prototype.map.call(absent, function (n) {
-        return getComputedStyle(n).color;
-      })
-    };
-  }
-
-  d.scenario('models-reach', function () {
-    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
-      .then(function () { return d.sleep(300); })
-      .then(reach);
+  d.scenario('models-absent', function () {
+    return settled().then(function () {
+      var absent = document.querySelectorAll('#' + PANE + ' .models-absent');
+      return {
+        upstream: paneUpstream(),
+        faint: faintColor(),
+        absent: Array.prototype.map.call(absent, function (n) {
+          return { shown: d.shownText(n), name: d.accessibleName(n), color: getComputedStyle(n).color };
+        })
+      };
+    });
   });
 
-  d.scenario('models-rows', function () {
-    var ready = d.waitUntil('the lane table', lanesDrawn);
-    var settled = opts.holdLanesQuery
-      ? ready.then(function () { return d.sleep(3000); })
-      : ready.then(lanesQueryAnswered).then(function () { return d.sleep(300); });
-    return settled.then(seen);
-  });
+  function linkLook() {
+    var link = document.querySelector('#' + PANE + ' .models-link');
+    if (!link) { throw new Error('no nickname link in the pane'); }
+    var rest = getComputedStyle(link);
+    var out = { weight: rest.fontWeight, decoration: rest.textDecorationLine };
+    link.focus();
+    var focused = getComputedStyle(link);
+    out.focus_visible = link.matches(':focus-visible');
+    out.focus_decoration = focused.textDecorationLine;
+    out.focus_outline = focused.outlineStyle + ' ' + focused.outlineWidth;
+    link.blur();
+    return out;
+  }
 
   d.scenario('models-link-look', function () {
-    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
-      .then(function () { return d.sleep(300); })
-      .then(linkLook);
-  });
-
-  // A model row expanded, then two changed rounds of one lane's transit
-  // count.
-  d.scenario('models-kept', function () {
-    var lane = 'anthropic#claude-sonnet-4-5';
-    d.rewrite(function (url, text, n) {
-      if (url.pathname !== '/status') { return text; }
-      var agg = JSON.parse(text);
-      agg.panels.models.data.rows.forEach(function (row) {
-        if (row.lane === lane) { row.transit.checked += n; }
-      });
-      return JSON.stringify(agg);
-    });
-    var node = null;
-    return d.waitUntil('the lane table', lanesDrawn).then(function () {
-      node = Array.prototype.filter.call(document.querySelectorAll('#models-lanes tr.exp-row'), function (tr) {
-        return textIn(tr, '.models-upstream') === 'claude-sonnet-4-5';
-      })[0];
-      if (!node) { throw new Error('no sonnet model row'); }
-      document.getElementById(node.id + '-toggle').click();
-      return d.acrossRounds('/status', 2, function () {
-        var live = document.getElementById(node.id);
-        var detail = document.getElementById(node.id + '-detail');
-        return {
-          same_node: live === node,
-          connected: node.isConnected,
-          open: !!detail && !detail.hidden,
-          detail: detail ? detail.textContent : null,
-          figure: live ? live.children[5].textContent : null
-        };
-      });
-    });
-  });
-
-  // An unused lane expanded inside its open collapsed line, then every
-  // later per-model QUERY failing: the collapsed line and the row are read
-  // once the first failure applied and again after the next round.
-  d.scenario('models-stale-fold', function () {
-    var fold = null;
-    var node = null;
-    function observe() {
-      var live = node && document.getElementById(node.id);
-      var detail = node && document.getElementById(node.id + '-detail');
-      var nowFold = document.getElementById('models-unused');
-      return {
-        failed: lanesFailed,
-        unused: nowFold ? textIn(nowFold, 'summary') : null,
-        same_fold: !!fold && nowFold === fold,
-        fold_open: !!nowFold && nowFold.open,
-        same_node: !!node && live === node,
-        connected: !!node && node.isConnected,
-        in_fold: !!node && !!fold && fold.contains(node),
-        open: !!detail && !detail.hidden
-      };
-    }
-    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered).then(function () {
-      return d.waitUntil('the collapsed lanes', function () {
-        return document.querySelector('#models-unused-models tr.exp-row');
-      });
-    }).then(function (row) {
-      fold = document.getElementById('models-unused');
-      fold.open = true;
-      node = row;
-      document.getElementById(node.id + '-toggle').click();
-      var before = observe();
-      failLanes = true;
-      return d.waitUntil('a failed per-model QUERY', function () { return lanesFailed > 0; })
-        .then(function () { return d.sleep(300); })
-        .then(function () {
-          var failedOnce = observe();
-          return d.waitFor('/status', 1).then(function () {
-            return { before: before, failed_once: failedOnce, next_round: observe() };
-          });
-        });
-    });
+    return settled().then(linkLook);
   });
 
   function focusedId() {
@@ -815,24 +718,18 @@
     return node === document.body ? 'body' : (node.id || node.tagName.toLowerCase());
   }
 
-  // Follow a nickname's link from the keyboard (focused, then activated:
-  // the click a keyboard Enter on a link dispatches) and read Traffic once
-  // its QUERY answered, then again after the next refresh.
+  // Pick the sonnet model, follow its nickname's link from the keyboard
+  // (focused, then activated) and read Traffic once its QUERY answered,
+  // then again after the next refresh.
   d.scenario('models-link', function () {
     var href = null;
     var out = {};
     var link = null;
-    return d.waitUntil('the lane table', lanesDrawn).then(function () {
-      link = Array.prototype.filter.call(document.querySelectorAll('#models-lanes .models-link'), function (a) {
+    return settled().then(function () { return pick('claude-sonnet-4-5'); }).then(function () {
+      link = Array.prototype.filter.call(document.querySelectorAll('#' + PANE + ' .models-link'), function (a) {
         return a.textContent === 'sonnet';
       })[0];
       if (!link) { throw new Error('no sonnet link'); }
-      var detail = link.closest('tr.detail-row');
-      if (detail && detail.hidden) {
-        document.getElementById(detail.id.replace(/-detail$/, '') + '-toggle').click();
-      }
-      return d.waitUntil('the sonnet link shown', function () { return link.getClientRects().length > 0; });
-    }).then(function () {
       href = link.getAttribute('href');
       link.focus();
       out.focused_before = focusedId();
@@ -860,19 +757,23 @@
     });
   });
 
-  // Every nickname link's address as drawn, read once the lanes drew.
+  // Every nickname link's address, every model picked in turn.
   d.scenario('models-link-hrefs', function () {
-    return d.waitUntil('the lane table', lanesDrawn).then(function () {
-      return {
-        hrefs: Array.prototype.map.call(document.querySelectorAll('#body-models .models-link'), function (a) {
-          return a.getAttribute('href');
-        })
-      };
-    });
+    var hrefs = [];
+    return d.waitUntil('the model list', lanesDrawn).then(function () {
+      var step = Promise.resolve();
+      itemButtons().forEach(function (b) {
+        var upstream = textIn(b, '.models-upstream');
+        step = step.then(function () { return pick(upstream); }).then(function () {
+          Array.prototype.forEach.call(document.querySelectorAll('#' + PANE + ' .models-link'), function (a) {
+            hrefs.push(a.getAttribute('href'));
+          });
+        });
+      });
+      return step;
+    }).then(function () { return { hrefs: hrefs }; });
   });
 
-  // Open Traffic scoped from the address, then switch to Models and read
-  // the address once the per-model QUERY answered.
   d.scenario('models-scope-then-lanes', function () {
     return d.waitUntil('the Traffic table', function () {
       return document.getElementById('traffic-groups');
@@ -883,87 +784,311 @@
       return { models_hash: location.hash };
     });
   });
-  // ---- the fleet: one row per model ------------------------------------
 
-  // Every model row of both tables opened, the fold opened, then the Models
-  // badge and Doctor's model-problem line.
-  d.scenario('models-fleet', function () {
-    var out = null;
-    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
-      .then(function () { return d.sleep(300); })
-      .then(function () {
-        var fold = document.getElementById('models-unused');
-        if (fold) { fold.open = true; }
-        Array.prototype.forEach.call(document.querySelectorAll('#body-models tr.exp-row'), function (tr) {
-          document.getElementById(tr.id + '-toggle').click();
-        });
-        return d.sleep(300);
-      })
-      .then(function () {
-        out = seen();
-        var badge = document.getElementById('badge-models');
-        out.models_badge = badge.hidden ? null : badge.textContent;
-        out.detail_ids = Array.prototype.map.call(
-          document.querySelectorAll('#body-models .detail-row [id]'), function (n) { return n.id; });
-        document.getElementById('tab-doctor').click();
-        return d.waitUntil('the doctor model-problem count', function () {
-          return document.querySelector('#body-doctor .docmodels-count');
-        });
-      })
-      .then(function () {
-        out.doctor_count = document.querySelector('#body-doctor .docmodels-count').textContent;
-        out.doctor_lanes = textIn(document, '#body-doctor .docmodels-lanes');
-        return out;
-      });
-  });
-
-  // The opus row opened, then one of its seats served as
-  // credential_unusable from the next answer on, read across two refreshes.
-  d.scenario('models-fleet-moves', function () {
-    var node = null;
-    function modelIds() {
-      return Array.prototype.map.call(document.querySelectorAll('#models-lanes tr.exp-row'), function (tr) {
-        return tr.id;
-      });
-    }
-    function observe() {
-      var live = document.getElementById(node.id);
-      var detail = document.getElementById(node.id + '-detail');
-      return {
-        same_node: live === node,
-        connected: node.isConnected,
-        open: !!detail && !detail.hidden,
-        index: modelIds().indexOf(node.id),
-        order: modelIds(),
-        state: live ? d.shownText(live.children[1]) : null
-      };
-    }
-    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
-      .then(function () { return d.sleep(300); })
-      .then(function () {
-        node = Array.prototype.filter.call(document.querySelectorAll('#models-lanes tr.exp-row'), function (tr) {
-          return textIn(tr, '.models-upstream') === 'claude-opus-5-5';
-        })[0];
-        if (!node) { throw new Error('no opus model row'); }
-        document.getElementById(node.id + '-toggle').click();
-        var rounds = d.acrossRounds('/status', 2, observe);
-        fleetMoved = true;
-        return rounds;
-      });
-  });
-
-  // The section once it drew its card or its table.
   d.scenario('models-fault', function () {
     return d.waitUntil('the section drawn', function () {
       var body = document.getElementById('body-models');
       return !body.querySelector('.skeleton') &&
-        (body.querySelector('.unavailable-msg') || document.getElementById('models-lanes'));
+        (body.querySelector('.unavailable-msg') || document.getElementById(LIST));
     }).then(function () {
       var body = document.getElementById('body-models');
       return {
         error_cards: body.querySelectorAll('.unavailable-msg').length,
-        tables: body.querySelectorAll('table').length
+        lists: body.querySelectorAll('.lp-list').length
       };
+    });
+  });
+
+  // ---- the pick and its survival -------------------------------------------
+
+  // What a refresh or a pick may leave behind: the announcement region's
+  // text, how often it was written, where focus is, whether the pane fades
+  // and where the page and the pane are scrolled.
+  var announceWrites = 0;
+  new MutationObserver(function (records) { announceWrites += records.length; })
+    .observe(document.getElementById('pick-announce'), { childList: true, characterData: true, subtree: true });
+
+  function picture() {
+    var pane = document.getElementById(PANE);
+    var current = document.querySelectorAll('#' + LIST + ' .lp-item[aria-current="true"]');
+    return {
+      pane_upstream: paneUpstream(),
+      current: Array.prototype.map.call(current, function (b) { return textIn(b, '.models-upstream'); }),
+      tab_stops: itemButtons().filter(function (b) { return b.tabIndex === 0; }).map(function (b) {
+        return textIn(b, '.models-upstream');
+      }),
+      focused: focusedId(),
+      announce: document.getElementById('pick-announce').textContent,
+      announce_writes: announceWrites,
+      fading: !!pane && pane.classList.contains('lp-fade'),
+      animation: pane ? getComputedStyle(pane).animationName : null,
+      animation_ms: pane ? parseFloat(getComputedStyle(pane).animationDuration) * 1000 : null,
+      pane_opacity: pane ? getComputedStyle(pane).opacity : null,
+      scroll_y: window.scrollY,
+      pane_scroll: pane ? pane.scrollTop : null
+    };
+  }
+
+  function key(name) {
+    var target = document.activeElement;
+    var ev = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+    target.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  }
+
+  // Load, then move along the list with the arrow keys and Home and End,
+  // then commit once with Enter and once with Space; then two refreshes.
+  d.scenario('models-keys', function () {
+    var out = {};
+    return settled().then(function () {
+      out.load = picture();
+      out.first_item = textIn(itemButtons()[0], '.models-upstream');
+      out.items = itemButtons().length;
+      itemButtons()[0].focus();
+      var moves = [];
+      ['ArrowDown', 'ArrowDown', 'ArrowUp', 'End', 'Home', 'ArrowDown'].forEach(function (k) {
+        var held = key(k);
+        var p = picture();
+        p.key = k;
+        p.held = held;
+        moves.push(p);
+      });
+      out.moves = moves;
+      out.enter_target = textIn(document.activeElement, '.models-upstream');
+      out.enter_held = key('Enter');
+      return d.sleep(50);
+    }).then(function () {
+      out.after_enter = picture();
+      out.space_target = textIn(itemButtons()[2], '.models-upstream');
+      itemButtons()[2].focus();
+      out.space_held = key(' ');
+      return d.sleep(50);
+    }).then(function () {
+      out.after_space = picture();
+      return d.acrossRounds('/status', 2, picture);
+    }).then(function (rounds) {
+      out.refresh = rounds;
+      return out;
+    });
+  });
+
+  // A pick of the second item, then two refreshes, a re-order, and a view
+  // switch and back, reading the same pane, button and pane scroll each time.
+  d.scenario('models-survive', function () {
+    var out = {};
+    var pane = null;
+    var btn = null;
+    function same() {
+      var p = picture();
+      p.same_pane = document.getElementById(PANE) === pane && pane.isConnected;
+      p.same_button = !!btn && itemOf(out.picked) === btn && btn.isConnected;
+      p.button_focused = document.activeElement === btn;
+      p.order = itemButtons().map(function (b) { return textIn(b, '.models-upstream'); });
+      p.state = btn ? d.shownText(btn.querySelector('.lp-side')) : null;
+      return p;
+    }
+    return settled().then(function () {
+      out.picked = opts.survivor;
+      btn = itemOf(out.picked);
+      btn.focus();
+      btn.click();
+      return d.waitUntil('the pick', function () { return paneUpstream() === out.picked; });
+    }).then(function () {
+      pane = document.getElementById(PANE);
+      pane.scrollTop = 40;
+      out.pane_scroll_set = pane.scrollTop;
+      out.pane_scrollable = pane.scrollHeight > pane.clientHeight;
+      return d.acrossRounds('/status', 2, same);
+    }).then(function (rounds) {
+      out.refreshes = rounds;
+      fleetMoved = true;
+      return d.waitFor('/status', 2).then(function () { out.reordered = same(); });
+    }).then(function () {
+      document.getElementById('tab-traffic').click();
+      return d.waitUntil('Traffic', function () { return document.getElementById('traffic-groups'); });
+    }).then(function () {
+      document.getElementById('tab-models').click();
+      return d.waitUntil('Models again', lanesDrawn).then(function () { return d.sleep(300); });
+    }).then(function () {
+      out.after_switch = same();
+      btn.focus();
+      out.after_switch_refocus = document.activeElement === itemOf(out.picked);
+      var other = itemButtons().filter(function (b) { return b !== btn; })[0];
+      pane = document.getElementById(PANE);
+      pane.scrollTop = 40;
+      out.scroll_before_pick = pane.scrollTop;
+      other.click();
+      return d.sleep(50);
+    }).then(function () {
+      out.after_pick = picture();
+      return out;
+    });
+  });
+
+  // A pick, then the picked model gone from the answers for two rounds,
+  // then back.
+  d.scenario('models-fallback', function () {
+    var out = {};
+    return settled().then(function () {
+      out.picked = textIn(itemButtons()[1], '.models-upstream');
+      out.first = textIn(itemButtons()[0], '.models-upstream');
+      return pick(out.picked);
+    }).then(function () {
+      document.activeElement.blur();
+      window.scrollTo(0, 0);
+      out.before = picture();
+      dropped.push(out.picked);
+      return d.waitFor('/status', 1);
+    }).then(function () {
+      out.gone = picture();
+      return d.waitFor('/status', 1);
+    }).then(function () {
+      out.gone_again = picture();
+      dropped.length = 0;
+      return d.waitFor('/status', 1);
+    }).then(function () {
+      out.back = picture();
+      return out;
+    });
+  });
+
+  // Whether the page has taken the top bar's current height into
+  // --topbar-h, which its observer delivers a frame after the bar settles.
+  function barMeasured() {
+    var bar = document.getElementById('topbar').getBoundingClientRect().height;
+    var token = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h'));
+    return Math.abs(bar - token) < 1;
+  }
+
+  // A pick in the window the test sized, then where the pane and focus are.
+  d.scenario('models-layout', function () {
+    var out = {};
+    return settled().then(function () {
+      return d.waitUntil('the top bar measured', barMeasured);
+    }).then(function () {
+      var list = document.getElementById(LIST);
+      var pane = document.getElementById(PANE);
+      var room = document.createElement('div');
+      room.style.height = '4000px';
+      document.querySelector('main').appendChild(room);
+      out.inner_width = window.innerWidth;
+      out.root_font_px = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      out.page_scrolls_sideways =
+        document.documentElement.scrollWidth > document.documentElement.clientWidth;
+      out.list = box(list);
+      out.pane = box(pane);
+      out.pane_position = getComputedStyle(pane).position;
+      // Scroll the list's top half the sticky range past the bar, so the
+      // pane is held while the list still runs on below it.
+      var bar = document.getElementById('topbar').getBoundingClientRect().bottom;
+      var range = Math.max(0, list.getBoundingClientRect().height - pane.getBoundingClientRect().height);
+      out.sticky_range = range;
+      window.scrollTo(0, window.scrollY + list.getBoundingClientRect().top - bar + range / 2);
+      return d.sleep(100);
+    }).then(function () {
+      out.topbar_h = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h'));
+      out.topbar_bottom = document.getElementById('topbar').getBoundingClientRect().bottom;
+      out.scrolled_pane = box(document.getElementById(PANE));
+      out.scrolled_list = box(document.getElementById(LIST));
+      window.scrollTo(0, 0);
+      return d.sleep(100);
+    }).then(function () {
+      var target = itemButtons()[itemButtons().length - 1];
+      out.target = textIn(target, '.models-upstream');
+      target.focus();
+      out.before_pick = picture();
+      target.click();
+      return d.sleep(100);
+    }).then(function () {
+      var pane = document.getElementById(PANE);
+      out.after_pick = picture();
+      out.pane_top_after_pick = pane.getBoundingClientRect().top;
+
+      out.window_height = window.innerHeight;
+      return out;
+    });
+  });
+
+  // The sonnet model picked, then two changed rounds of one lane's transit
+  // count, reading the pane node and the lane's count each round.
+  d.scenario('models-kept', function () {
+    var lane = 'anthropic#claude-sonnet-4-5';
+    d.rewrite(function (url, text, n) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      agg.panels.models.data.rows.forEach(function (row) {
+        if (row.lane === lane) { row.transit.checked += n; }
+      });
+      return JSON.stringify(agg);
+    });
+    var pane = null;
+    return d.waitUntil('the model list', lanesDrawn).then(function () {
+      return pick('claude-sonnet-4-5');
+    }).then(function () {
+      pane = document.getElementById(PANE);
+      return d.acrossRounds('/status', 2, function () {
+        var now = paneOf();
+        return {
+          same_node: document.getElementById(PANE) === pane && pane.isConnected,
+          upstream: now.upstream,
+          text: now.text,
+          figure: now.lanes.map(function (l) { return l.pairs['Changed in transit'] || ''; }).join('|')
+        };
+      });
+    });
+  });
+
+  // A model of the muted section picked, then every later per-model QUERY
+  // failing: the section and the pane read once the first failure applied
+  // and again after the next round.
+  d.scenario('models-stale-fold', function () {
+    var pane = null;
+    var picked = null;
+    function observe() {
+      var row = rows().filter(function (r) { return r.upstream === picked; })[0];
+      return {
+        failed: lanesFailed,
+        unused: textIn(document, '#models-unused'),
+        section: row ? row.section : null,
+        same_pane: !!pane && document.getElementById(PANE) === pane && pane.isConnected,
+        pane_upstream: paneUpstream()
+      };
+    }
+    return settled().then(function () {
+      var row = rows().filter(function (r) { return r.section === 'unused'; })[0];
+      if (!row) { throw new Error('no model in the muted section'); }
+      picked = row.upstream;
+      return pick(picked);
+    }).then(function () {
+      pane = document.getElementById(PANE);
+      var before = observe();
+      failLanes = true;
+      return d.waitUntil('a failed per-model QUERY', function () { return lanesFailed > 0; })
+        .then(function () { return d.sleep(300); })
+        .then(function () {
+          var failedOnce = observe();
+          return d.waitFor('/status', 1).then(function () {
+            return { picked: picked, before: before, failed_once: failedOnce, next_round: observe() };
+          });
+        });
+    });
+  });
+
+  // A pick, then the pane's fade read at once.
+  d.scenario('models-motion', function () {
+    var out = {};
+    return settled().then(function () {
+      out.load = picture();
+      return d.acrossRounds('/status', 1, picture);
+    }).then(function (rounds) {
+      out.refresh = rounds.rounds[0];
+      var target = itemButtons()[1];
+      out.target = textIn(target, '.models-upstream');
+      target.click();
+      return Promise.resolve().then(function () {
+        out.at_once = picture();
+        return out;
+      });
     });
   });
 })(window.routectlDriver);

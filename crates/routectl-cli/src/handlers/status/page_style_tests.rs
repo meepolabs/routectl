@@ -1359,8 +1359,7 @@ fn the_cost_star_and_the_empty_cost_dash_keep_four_and_a_half_to_one() {
 
 /// The selectors allowed the monospace face: what a reader copies (code,
 /// commands, model ids, paths, config keys and the names a config row is
-/// keyed by), and the Models column whose width is counted in monospace
-/// characters.
+/// keyed by).
 const MONOSPACE_SELECTORS: &[&str] = &[
     ".acct-fix-code",
     ".acct-place-key",
@@ -1371,7 +1370,6 @@ const MONOSPACE_SELECTORS: &[&str] = &[
     ".docfix-code",
     ".models-cause-fix",
     ".models-path-name",
-    ".models-table col",
     ".models-upstream",
     ".traffic-key",
     ".traffic-stepname",

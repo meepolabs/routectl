@@ -323,12 +323,13 @@
     return elem ? elem.closest('[' + REFRESH_UNIT_ATTR + ']') : null;
   }
 
-  // The page scroll and the scroll of every keyed table scroller in `parent`.
-  // A morph that shortens the page for a moment, or rebuilds a scroller,
-  // would otherwise move the operator's reading position.
+  // The page scroll and the scroll of every keyed table scroller and detail
+  // pane in `parent`. A morph that shortens the page for a moment, or
+  // rebuilds a scroller, would otherwise move the operator's reading
+  // position.
   function heldScroll(parent) {
     var tables = [];
-    Array.prototype.forEach.call(parent.querySelectorAll('.tablewrap[id]'), function (wrap) {
+    Array.prototype.forEach.call(parent.querySelectorAll('.tablewrap[id], .lp-detail[id]'), function (wrap) {
       tables.push({ id: wrap.id, left: wrap.scrollLeft, top: wrap.scrollTop });
     });
     return { x: window.scrollX, y: window.scrollY, tables: tables };
@@ -882,5 +883,16 @@
     if (!expanded[tableKey]) { expanded[tableKey] = {}; }
     if (open) { expanded[tableKey][rowKey] = true; }
     else { delete expanded[tableKey][rowKey]; }
+  }
+
+  // ---- list selection --------------------------------------------------
+
+  // The item key picked in list `listId`, or null when none was picked.
+  function getPicked(listId) {
+    return Object.prototype.hasOwnProperty.call(picked, listId) ? picked[listId] : null;
+  }
+
+  function setPicked(listId, key) {
+    picked[listId] = key;
   }
 

@@ -468,7 +468,7 @@
       var link = document.querySelector('#body-doctor .docmodels a');
       var badge = document.getElementById('badge-models');
       return {
-        cause_lines: document.querySelectorAll('#body-models .models-cause-row').length,
+        cause_lines: document.querySelectorAll('#body-models .models-cause').length,
         models_badge: badge.hidden ? null : badge.textContent,
         doctor_count: document.querySelector('#body-doctor .docmodels-count').textContent,
         doctor_lanes: textOrNull('#body-doctor .docmodels-lanes'),

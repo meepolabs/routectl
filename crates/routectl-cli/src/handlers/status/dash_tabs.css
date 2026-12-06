@@ -85,26 +85,23 @@
   font-family: var(--font-ui);
   font-size: var(--fs-small);
 }
-/* ---- models: one row per model, its lanes inside ----
+/* ---- models: a list of models beside the picked model's lanes ----
 
-   Every model is a row of one reading; its lanes are blocks in its panel. A
-   cause line spans the rows it names, on the hairline above them, so one
-   failure reads once. A refusal or a
-   capability is a row of its own; an unsupported one's verdict reads in the
-   full text color besides its word, never a state color alone. */
-.models-cause-row > th {
-  background: var(--surface-2);
-  border-left: 2px solid var(--neg);
-  font-family: inherit;
-  font-weight: 400;
-  white-space: normal;
-}
+   Every model is an item of the list; its lanes are blocks in the pane. A
+   cause line sits over the models it names, so one failure reads once. A
+   refusal or a capability is a row of its own; an unsupported one's
+   verdict reads in the full text color besides its word, never a state
+   color alone. */
 .models-cause {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--sp-1) var(--sp-3);
   min-width: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-left: 2px solid var(--neg);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
 }
 .models-cause-subject { font-weight: 600; color: var(--fg); overflow-wrap: anywhere; min-width: 0; }
 .models-cause-count {
@@ -154,12 +151,6 @@
    the count. */
 .models-state-lane { padding-left: var(--sp-3); }
 .models-lane-name { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
-.models-title {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--sp-half) var(--sp-2);
-}
 .models-upstream { font-family: var(--font-mono); }
 /* A piece of an id or a field path, cut by the page after a dot, colon,
    slash or underscore: it moves to a new line whole, never split at a
@@ -169,43 +160,6 @@
 .models-lane .dpanel { border-top: 1px solid var(--border); padding-top: var(--sp-2); }
 .models-transit { font-family: var(--font-ui); font-variant-numeric: tabular-nums; }
 .models-absent { position: relative; }
-/* The two model tables (models with traffic, models with no request) share
-   their column widths, so a column sits at one x in both whatever each
-   holds; a cell wraps inside its column rather than widening it. A model
-   id, a nickname, a capability word and a verdict word never break inside
-   themselves (an id moves to a new line only after a dot or a colon): the
-   Model and Refuses columns are at least as wide as the longest of them,
-   counted in characters of the monospace face (at the larger of the two
-   cell sizes, so a column widens with the text size). Changed in transit
-   takes the rest less a pixel, so rounding never leaves the table a pixel
-   wider than its card; when the columns cannot fit, the table scrolls
-   inside its card. */
-.models-table {
-  --models-model-w: max(24cqi, calc(var(--models-id-ch) * 1ch + 2 * var(--sp-3)));
-  --models-refuses-w: max(18cqi, calc(var(--models-refuse-ch) * 1ch + 3 * var(--sp-3)));
-  table-layout: fixed;
-  min-width: 40rem;
-}
-.models-table col {
-  font-family: var(--font-mono);
-  font-size: var(--fs-small);
-}
-.models-col-toggle { width: 2.75rem; }
-.models-col-state { width: 26cqi; }
-.models-col-model { width: var(--models-model-w); }
-.models-col-lanes { width: 4.5rem; }
-.models-col-refuses { width: var(--models-refuses-w); }
-.models-col-transit {
-  width: max(var(--col-chain-step),
-    calc(100cqi - 1px - 2.75rem - 26cqi - 4.5rem - var(--models-model-w) - var(--models-refuses-w)));
-}
-.models-table thead th { white-space: normal; }
-.models-table tbody th,
-.models-table tbody td {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.models-title .models-link { white-space: nowrap; }
 /* Field paths and their counts, as wide as the longest path. */
 .models-paths {
   display: flex;
@@ -248,10 +202,15 @@
 .models-cap-name { font-family: var(--font-ui); color: var(--fg); }
 .models-cap-verdict { color: var(--muted); }
 .models-cap--unsupported .models-cap-verdict { color: var(--fg); }
-.models-unused { margin-top: var(--sp-3); }
-.models-unused > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-small); }
-.models-unused > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
-.models-unused[open] > summary { margin-bottom: var(--sp-2); }
+.models-unused-label {
+  font-size: var(--fs-small);
+  font-weight: 400;
+  color: var(--faint);
+  margin: var(--sp-3) 0 0;
+  padding: 0;
+  border: 0;
+}
+.models-item--unused .lp-name { font-weight: 400; color: var(--muted); }
 /* ---- config: source strip (lowest visual energy on the page) ----
    One card, hairline-free: the facts are facets of ONE reading (which config
    is in effect), so they carry no per-fact border and no color at all. Only

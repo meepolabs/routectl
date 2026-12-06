@@ -1,15 +1,16 @@
   // ---- view:models -----------------------------------------------------
 
-  // The Models view: one row per upstream model, its lanes (one per
-  // provider entry that sends it) inside the row's panel. The row rolls its
-  // lanes up: how many lanes hold each state that is not ok, worst first;
-  // how many lanes; changed-in-transit summed. Rows sort worst state first,
-  // then by upstream. Lanes the needs-attention list names under one cause
-  // sit under one cause line carrying that item's words, counted in lanes; a
-  // lane whose problem has cleared shows how long ago, from the list's
-  // recovered item that named it. Once the seven-day per-model read has
-  // answered (live, or kept as stale), a model none of whose lanes' nicknames
-  // carried a request collapses to one line. Every string is set as text.
+  // The Models view: one list item per upstream model beside one pane with
+  // the picked model's lanes (one per provider entry that sends it). The
+  // item rolls its lanes up: how many lanes hold each state that is not ok,
+  // worst first, and how many lanes. Models sort worst state first, then by
+  // upstream. Lanes the needs-attention list names under one cause sit under
+  // one cause line carrying that item's words, counted in lanes; a lane
+  // whose problem has cleared shows how long ago, from the list's recovered
+  // item that named it. Once the seven-day per-model read has answered
+  // (live, or kept as stale), a model none of whose lanes' nicknames carried
+  // a request moves to a muted section at the end of the list. Every string
+  // is set as text.
   //
   // The attention list and the seven-day read are each guarded the way
   // acctPoolCounts guards health: either one missing costs its own facts
@@ -19,10 +20,6 @@
   function buildModels() {
     return viewSection('models', modelsSection, 'Model lanes');
   }
-
-  // State leads so a narrow window still shows it before the table
-  // scrolls.
-  var MODELS_COLUMNS = [C('State'), R('Model'), N('Lanes'), C('Refuses'), C('Changed in transit')];
 
   function modelsSection(rec) {
     var rows = rec.data.rows;
@@ -43,24 +40,81 @@
       items: modelsAttentionItems(SOURCES.attention),
       used: modelsUsedNicknames(SOURCES[QUERY_MODELS_SOURCE])
     };
-    return modelsCard(modelsGroups(rows), ctx);
+    return modelsListSection(modelsGroups(rows), ctx);
   }
 
-  // The models in one card, as Traffic shows its table: the models still in
-  // use in the table, the rest folded into one line under it. A model folds
-  // whole or not at all, so no model is in both.
-  function modelsCard(groups, ctx) {
+  // The models as one list beside the picked model's pane: the models
+  // still in use in the view's order, each cause line over the first model
+  // it names, then the rest under one muted label. A model is in one place
+  // or the other, whole.
+  function modelsListSection(groups, ctx) {
     var kept = [];
     var unused = [];
     groups.forEach(function (group) {
       (modelsGroupIsUnused(group, ctx) ? unused : kept).push(group);
     });
-    var widths = modelsColumnChars(groups);
-    var body = document.createDocumentFragment();
-    body.appendChild(modelsTable(mkTable('models-lanes', 'Model lanes', MODELS_COLUMNS,
-      { expandable: true }), kept, ctx, widths));
-    if (unused.length) { body.appendChild(modelsUnusedLine(unused, ctx, widths)); }
-    return markRefreshUnit(card('Model lanes', modelsHint(ctx.startText), body), 'models-lanes');
+    var placed = modelsCauseLeads(kept, ctx);
+    if (unused.length) { placed.leads[unused[0].key] = [modelsUnusedLabel()]; }
+    var wrap = markRefreshUnit(document.createElement('div'), 'models-lanes');
+    wrap.className = 'ovsection';
+    wrap.appendChild(sectionHead('Model lanes', modelsHint(ctx.startText)));
+    wrap.appendChild(listPane({
+      id: 'models-lanes',
+      label: 'Models',
+      items: placed.order.concat(unused),
+      itemKey: function (group) { return group.key; },
+      itemLabel: function (group) { return group.key; },
+      selectedKey: getPicked('models-lanes'),
+      buildRow: function (group) { return modelsListRow(group, ctx); },
+      buildTitle: modelsUpstream,
+      buildPane: function (group) {
+        return detailPanel(modelsDetail(group, ctx, rowDomId('models-lanes', group.key)));
+      },
+      itemLead: function (group) { return placed.leads[group.key] || []; },
+      itemClass: function (group) { return unused.indexOf(group) >= 0 ? 'models-item--unused' : null; }
+    }));
+    return wrap;
+  }
+
+  // The models in use in list order, and the cause lines each model opens
+  // its block with: { order: [group], leads: { model key: [cause line] } }.
+  function modelsCauseLeads(groups, ctx) {
+    var lanes = [];
+    groups.forEach(function (group) { lanes = lanes.concat(group.lanes); });
+    var causes = Object.create(null);
+    modelsCauseGroups(lanes).forEach(function (c) { if (c.key !== null) { causes[c.key] = c; } });
+    var out = { order: [], leads: Object.create(null) };
+    modelsCauseLayout(groups).forEach(function (block) {
+      if (block.keys.length) {
+        out.leads[block.groups[0].key] = block.keys.map(function (key) {
+          return modelsCauseLine(causes[key], ctx);
+        });
+      }
+      out.order = out.order.concat(block.groups);
+    });
+    return out;
+  }
+
+  function modelsUnusedLabel() {
+    var label = document.createElement('h3');
+    label.id = 'models-unused';
+    label.className = 'models-unused-label';
+    label.textContent = 'No request in the last 7 days';
+    return label;
+  }
+
+  // One model's list item: its upstream id, its state, and its lane count.
+  function modelsListRow(group, ctx) {
+    var n = group.lanes.length;
+    return {
+      name: modelsUpstream(group),
+      side: modelsGroupState(group, ctx),
+      sub: document.createTextNode(n + phrase(n, ' lane', ' lanes'))
+    };
+  }
+
+  function modelsUpstream(group) {
+    return modelsBreakable('span', 'models-upstream', group.key, MODELS_ID_BREAKS);
   }
 
   function modelsHint(startText) {
@@ -350,79 +404,13 @@
     return node;
   }
 
-  // The longest unbreakable run, in characters, of the Model column (a
-  // piece of an upstream id, or a nickname) and of the Refuses column (a
-  // capability word beside a verdict word) over every model of both tables,
-  // so both tables size those columns alike and neither cuts a word.
-  function modelsColumnChars(groups) {
-    var widths = { model: 0, refuses: 0 };
-    var longestWord = function (text) {
-      return String(text).split(' ').reduce(function (n, w) { return Math.max(n, w.length); }, 0);
-    };
-    groups.forEach(function (group) {
-      modelsBreakPieces(String(group.key), MODELS_ID_BREAKS).forEach(function (piece) {
-        widths.model = Math.max(widths.model, piece.length);
-      });
-      if (group.lanes.length === 1) {
-        group.lanes[0].nicknames.forEach(function (n) {
-          widths.model = Math.max(widths.model, String(n).length);
-        });
-      }
-      modelsGroupRefusals(group).forEach(function (refusal) {
-        widths.refuses = Math.max(widths.refuses,
-          longestWord(modelsSpacedToken(refusal.capability)) +
-          longestWord(modelsVerdictWords(refusal.verdict)));
-      });
-    });
-    return widths;
-  }
-
-  // One `col` per column, named for the column it sizes, ahead of the head.
-  var MODELS_COL_CLASSES = ['models-col-toggle', 'models-col-state', 'models-col-model',
-    'models-col-lanes', 'models-col-refuses', 'models-col-transit'];
-
-  function modelsColumnSizes(tbl, widths) {
-    var group = document.createElement('colgroup');
-    MODELS_COL_CLASSES.forEach(function (cls) {
-      var col = document.createElement('col');
-      col.className = cls;
-      group.appendChild(col);
-    });
-    tbl.t.insertBefore(group, tbl.t.querySelector('thead'));
-    tbl.t.style.setProperty('--models-id-ch', String(widths.model));
-    tbl.t.style.setProperty('--models-refuse-ch', String(widths.refuses));
-  }
-
-  // Fill `tbl` with one row per model and wrap it in its scroller. Two rows
-  // on one model would share a row id, so that throws and the section draws
-  // its card. Both tables carry one class and one set of column widths, so
-  // their columns sit at one set of positions.
-  function modelsTable(tbl, groups, ctx, widths) {
-    checkRowKeys(tbl.id, groups.map(function (group) { return { row: group, key: group.key }; }));
-    tbl.t.classList.add('models-table');
-    modelsColumnSizes(tbl, widths);
-    var lanes = [];
-    groups.forEach(function (group) { lanes = lanes.concat(group.lanes); });
-    var causes = Object.create(null);
-    modelsCauseGroups(lanes).forEach(function (c) { if (c.key !== null) { causes[c.key] = c; } });
-    modelsCauseLayout(groups).forEach(function (block) {
-      block.keys.forEach(function (key) { tbl.tb.appendChild(modelsCauseLine(causes[key], ctx)); });
-      block.groups.forEach(function (group) { modelsRow(tbl, group, ctx); });
-    });
-    return tableScroll(tbl);
-  }
-
-  // One line over the models a cause names: the attention item's subject,
-  // how many lanes it names, its own words and the command that fixes it, or
-  // the bare key while the list is not available.
+  // One line over the models a cause names, an entry of the list but not
+  // an item to pick: the attention item's subject, how many lanes it names,
+  // its own words and the command that fixes it, or the bare key while the
+  // list is not available.
   function modelsCauseLine(group, ctx) {
-    var tr = document.createElement('tr');
-    tr.id = 'models-cause-' + idKey(group.key);
-    tr.className = 'models-cause-row';
-    var cell = document.createElement('th');
-    cell.scope = 'rowgroup';
-    cell.colSpan = MODELS_COLUMNS.length + 1;
     var line = document.createElement('div');
+    line.id = 'models-cause-' + idKey(group.key);
     line.className = 'models-cause';
     var item = modelsCauseItem(group.key, ctx.items);
     var count = group.rows.length + phrase(group.rows.length, ' lane', ' lanes');
@@ -435,30 +423,7 @@
       line.appendChild(attentionText('span', 'models-cause-text',
         ctx.items ? 'listed under ' + group.key : 'cause not available - ' + group.key));
     }
-    cell.appendChild(line);
-    tr.appendChild(cell);
-    return tr;
-  }
-
-  function modelsRow(tbl, group, ctx) {
-    var rid = rowDomId(tbl.id, group.key);
-    xrow(tbl, group.key, [
-      modelsGroupState(group, ctx),
-      modelsTitle(group),
-      group.lanes.length,
-      modelsRefusals(modelsGroupRefusals(group)),
-      modelsTransitCell(modelsTransitSum(group))
-    ], modelsDetail(group, ctx, rid));
-  }
-
-  // The upstream id, as data. A model on one lane keeps its nickname links
-  // on the row; a model on several has them on each lane inside.
-  function modelsTitle(group) {
-    var wrap = document.createElement('span');
-    wrap.className = 'models-title';
-    wrap.appendChild(modelsBreakable('span', 'models-upstream', group.key, MODELS_ID_BREAKS));
-    if (group.lanes.length === 1) { wrap.appendChild(modelsNicknameLinks(group.lanes[0])); }
-    return wrap;
+    return line;
   }
 
   // `ok` (with how long ago a lane's problem cleared), or one line per state
@@ -477,7 +442,7 @@
       line.className = 'models-state models-state-count';
       line.appendChild(attentionText('span', 'models-state-n', String(entry.rows.length)));
       line.appendChild(document.createTextNode(' '));
-      line.appendChild(tokLabeled('elig', 'elig', entry.state));
+      line.appendChild(modelsCountedState(entry.state));
       if (entry.rows.length === 1 && !unlisted.length) {
         modelsAppendSince(line, modelsSinceText(entry.rows[0], ctx));
       }
@@ -485,6 +450,16 @@
       unlisted.forEach(function (row) { wrap.appendChild(modelsUnlistedLane(row, ctx)); });
     });
     return wrap;
+  }
+
+  // A state after its lane count reads on as one phrase (`2 retrying`):
+  // its label with the first letter lower-cased, the pill's color and
+  // tooltip kept.
+  function modelsCountedState(state) {
+    var pill = tokLabeled('elig', 'elig', state);
+    var text = pill.textContent;
+    pill.textContent = text.charAt(0).toLowerCase() + text.slice(1);
+    return pill;
   }
 
   function modelsAppendSince(line, since) {
@@ -519,31 +494,6 @@
     return wrap;
   }
 
-  // The model's refusals, each capability and verdict once whichever lanes
-  // learned it.
-  function modelsGroupRefusals(group) {
-    var seen = Object.create(null);
-    var out = [];
-    group.lanes.forEach(function (row) {
-      row.refusals.forEach(function (refusal) {
-        var key = JSON.stringify([String(refusal.capability), String(refusal.verdict)]);
-        if (!seen[key]) { seen[key] = true; out.push(refusal); }
-      });
-    });
-    return out;
-  }
-
-  // The model's transit counts, summed over its lanes.
-  function modelsTransitSum(group) {
-    var sum = { checked: 0, changed: 0 };
-    group.lanes.forEach(function (row) {
-      sum.checked += row.transit.checked;
-      sum.changed += row.transit.changed;
-    });
-    if (!Number.isSafeInteger(sum.checked)) { throw new Error('models transit counts overflow'); }
-    return sum;
-  }
-
   // One block per lane, under its provider entry, so every opened model
   // draws its lanes the same way. Two lanes on one key would share an id,
   // so that throws and the section draws its card.
@@ -560,17 +510,15 @@
     };
   }
 
-  // One lane's pairs and lists. A model's only lane leaves out what its row
-  // already shows (state, nicknames, refusals, transit); a pair with no
-  // value (no refusal, nothing checked in transit) is left out.
+  // One lane's pairs and lists. A model's only lane leaves out the state
+  // its list item already shows; a pair with no value (no refusal, nothing
+  // checked in transit) is left out.
   function modelsLaneDetail(row, ctx, isOnly) {
-    var pairs = isOnly ? [] : [
-      ['State', modelsStateCell(row, ctx)],
-      ['Model', modelsNicknameLinks(row)]
-    ];
+    var pairs = isOnly ? [] : [['State', modelsStateCell(row, ctx)]];
+    pairs.push(['Model', modelsNicknameLinks(row)]);
     if (!modelsUsesOwnKey(row)) { pairs.push(['Account', modelsAccountText(row)]); }
-    if (!isOnly && row.refusals.length) { pairs.push(['Refuses', modelsRefusals(row.refusals)]); }
-    if (!isOnly && row.transit.checked > 0) {
+    if (row.refusals.length) { pairs.push(['Refuses', modelsRefusals(row.refusals)]); }
+    if (row.transit.checked > 0) {
       pairs.push(['Changed in transit', modelsTransitCell(row.transit)]);
     }
     return {
@@ -651,7 +599,6 @@
   }
 
   function modelsRefusals(refusals) {
-    if (!refusals.length) { return modelsAbsent('none'); }
     var wrap = modelsCapList();
     refusals.forEach(function (refusal) { wrap.appendChild(modelsRefusalRow(refusal)); });
     return wrap;
@@ -659,7 +606,7 @@
 
   // An absent value as a faint dash, its word kept for a screen reader.
   // The wrapper is positioned so the visually hidden word stays inside a
-  // table that scrolls in its card instead of widening the page.
+  // pane that scrolls instead of widening the page.
   function modelsAbsent(word) {
     var span = markValue(document.createElement('span'), word);
     span.className = 'models-absent mag-zero';
@@ -727,21 +674,10 @@
       ', value ' + (refusal.value || '-'), true);
   }
 
-  // Exact counts beside the number of responses checked; the column or key
-  // says what they count. A lane nothing was checked on reads "unmeasured"
-  // (drawn as a faint dash), never zero.
-  function modelsTransitText(transit) {
-    if (transit.checked <= 0) { return 'unmeasured'; }
-    return String(transit.changed) + ' of ' + String(transit.checked);
-  }
-
+  // Exact counts beside the number of responses checked, on a lane the
+  // wire check sampled; the key says what they count.
   function modelsTransitCell(transit) {
-    var text = modelsTransitText(transit);
-    if (text === 'unmeasured') {
-      var absent = modelsAbsent(text);
-      absent.classList.add('models-transit');
-      return absent;
-    }
+    var text = String(transit.changed) + ' of ' + String(transit.checked);
     var span = markValue(document.createElement('span'), text);
     span.className = 'models-transit';
     span.textContent = text;
@@ -784,15 +720,4 @@
     return wrap;
   }
 
-  // The models with no request in the last seven days, as one line that
-  // opens onto their rows.
-  function modelsUnusedLine(groups, ctx, widths) {
-    var summary = groups.length + phrase(groups.length, ' model', ' models') +
-      ' with no request in the last 7 days';
-    var det = buildExpander('models-unused', summary,
-      modelsTable(mkTable('models-unused-models', 'Models with no request in the last 7 days',
-        MODELS_COLUMNS, { expandable: true }), groups, ctx, widths));
-    det.className = 'models-unused';
-    return det;
-  }
   // ---- end view:models -------------------------------------------------

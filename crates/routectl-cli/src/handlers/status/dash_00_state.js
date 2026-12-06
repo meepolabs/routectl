@@ -114,6 +114,12 @@
   // refreshes.
   var expanded = {};
 
+  // The picked item of each list beside a detail pane (dash_52_list_pane.js),
+  // keyed by list id -> item key. Kept while the page lives, never in the
+  // address: a reload shows each list's first item. A key whose item has
+  // gone stays here, so the item's pane returns when the item does.
+  var picked = {};
+
   var el = function (id) { return document.getElementById(id); };
 
   // ---- per-source state records ----------------------------------------
