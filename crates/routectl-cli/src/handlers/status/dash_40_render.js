@@ -620,6 +620,9 @@
     strip.classList.remove('verdict--ok', 'verdict--warn', 'verdict--bad', 'verdict--idle');
     strip.classList.add('verdict--' + shown.kind);
     strip.classList.toggle('verdict--stale', !!shown.note);
+    var state = el('verdict-state');
+    state.hidden = !shown.word;
+    state.textContent = shown.word || '';
     el('verdict-text').textContent = shown.text;
     var note = el('verdict-note');
     note.hidden = !shown.note;
@@ -631,6 +634,7 @@
   }
 
   var VERDICT_KIND = { ok: 'ok', degraded: 'warn', broken: 'bad' };
+  var VERDICT_WORD = { ok: 'Healthy', degraded: 'Degraded', broken: 'Broken' };
 
   // The last current verdict the strip showed, kept so an outage or a panel
   // that stops answering never returns the strip to the start-up text.
@@ -652,17 +656,20 @@
   // What the strip shows: the current verdict; else, once one has been
   // shown, that last verdict marked with its time and why it is not current;
   // only before any verdict, the start-up text. A stopped page says so.
+  // Only a verdict carries a state word; the start-up and stopped sentences
+  // already name their state.
   function shownVerdict(current) {
     if (terminal) {
-      return { kind: 'bad', text: 'Polling stopped', target: null, note: null };
+      return { kind: 'bad', word: null, text: 'Polling stopped', target: null, note: null };
     }
     var known = current || lastVerdict;
     if (!known) {
       var why = lastRefreshFailed() ? refreshFailureNote() : null;
-      return { kind: 'idle', text: 'Checking routing state', target: null, note: why };
+      return { kind: 'idle', word: null, text: 'Checking routing state', target: null, note: why };
     }
     return {
       kind: VERDICT_KIND[known.severity],
+      word: VERDICT_WORD[known.severity],
       text: known.text,
       target: known.target,
       note: current ? null : staleVerdictNote(known.as_of)
@@ -748,15 +755,15 @@
     var label;
     if (terminal) {
       poll.classList.add('poll--dead');
-      label = 'polling stopped';
+      label = 'Polling stopped';
     } else if (backingOff) {
       poll.classList.add('poll--warn');
-      label = 'reconnecting - stale ' + activeAgeText();
+      label = 'Reconnecting - stale ' + activeAgeText();
     } else if (lastSuccess === null) {
       poll.classList.add('poll--idle');
-      label = 'polling';
+      label = 'Polling';
     } else {
-      label = 'live - ' + activeAgeText();
+      label = 'Live - ' + activeAgeText();
     }
     el('poll-label').textContent = label;
   }

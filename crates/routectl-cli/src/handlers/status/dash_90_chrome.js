@@ -639,7 +639,20 @@
     });
   }
 
+  // ---- chrome: the top bar's height --------------------------------------
+
+  // The top bar's height follows its content (a verdict that wraps, larger
+  // text), so it is measured into --topbar-h, which the page's
+  // scroll-padding-top reads to keep a focused element out from under it.
+  function trackTopbarHeight() {
+    var root = document.documentElement;
+    new ResizeObserver(function (entries) {
+      root.style.setProperty('--topbar-h', entries[0].borderBoxSize[0].blockSize + 'px');
+    }).observe(el('topbar'));
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
+    trackTopbarHeight();
     initWindowSel();
     initActions();
     initTabs();

@@ -313,3 +313,119 @@ fn the_per_tab_maps_are_retired() {
         assert!(!used, "`{name}` must be gone; read VIEWS instead");
     }
 }
+
+/// What is wrong with the pick announcement region in `markup`: it must be
+/// one element, a polite atomic status, empty in the served page so a
+/// screen reader is already watching it before the first announcement.
+fn pick_announce_faults(markup: &str) -> Vec<String> {
+    let markup = strip_html_comments(markup);
+    let needle = "id=\"pick-announce\"";
+    let found: Vec<usize> = markup.match_indices(needle).map(|(at, _)| at).collect();
+    if found.len() != 1 {
+        return vec![format!("{} regions, not one", found.len())];
+    }
+    let at = found[0];
+    let open = markup[..at].rfind('<').expect("the region's tag opens");
+    let close = at + markup[at..].find('>').expect("the region's tag closes");
+    let tag = &markup[open..=close];
+    let mut faults: Vec<String> = [
+        "role=\"status\"",
+        "aria-live=\"polite\"",
+        "aria-atomic=\"true\"",
+    ]
+    .into_iter()
+    .filter(|attr| !tag.contains(attr))
+    .map(|attr| format!("no {attr}"))
+    .collect();
+    let element = tag[1..]
+        .split(|c: char| c.is_whitespace() || c == '>')
+        .next()
+        .unwrap_or_default();
+    let end = format!("</{element}>");
+    let content = markup[close + 1..]
+        .find(&end)
+        .map(|len| &markup[close + 1..close + 1 + len]);
+    if content.is_none_or(|text| !text.trim().is_empty()) {
+        faults.push(format!("content before {end}: {content:?}"));
+    }
+    faults
+}
+
+/// The page carries one empty static status region for announcing a pick,
+/// polite and atomic, in the markup itself rather than added by script.
+///
+/// Mutation check: drop `aria-atomic="true"` from `#pick-announce` in the
+/// markup -> red.
+#[test]
+fn the_pick_announce_region_is_one_empty_static_status() {
+    assert_eq!(pick_announce_faults(MARKUP), Vec::<String>::new());
+}
+
+#[test]
+fn a_misshapen_pick_announce_region_is_reported() {
+    let good = "<div id=\"pick-announce\" class=\"sr-only\" role=\"status\" \
+                aria-live=\"polite\" aria-atomic=\"true\"></div>";
+    let rows = [
+        ("absent", String::new(), "0 regions, not one"),
+        ("twice", format!("{good}{good}"), "2 regions, not one"),
+        (
+            "assertive",
+            good.replace("polite", "assertive"),
+            "no aria-live=\"polite\"",
+        ),
+        (
+            "not atomic",
+            good.replace(" aria-atomic=\"true\"", ""),
+            "no aria-atomic=\"true\"",
+        ),
+        (
+            "not a status",
+            good.replace("status", "log"),
+            "no role=\"status\"",
+        ),
+        (
+            "prefilled",
+            good.replace("></div>", ">Details for x</div>"),
+            "content before </div>: Some(\"Details for x\")",
+        ),
+    ];
+
+    assert_eq!(pick_announce_faults(good), Vec::<String>::new());
+    assert_eq!(
+        pick_announce_faults(&format!("<!-- {good} -->{good}")),
+        Vec::<String>::new()
+    );
+    for (name, markup, fault) in rows {
+        assert_eq!(
+            pick_announce_faults(&markup),
+            vec![fault.to_string()],
+            "{name}"
+        );
+    }
+}
+
+/// The position of the first `id="<id>"` in `markup` (comments stripped).
+fn markup_id_at(markup: &str, id: &str) -> Option<usize> {
+    markup.find(&format!("id=\"{id}\""))
+}
+
+/// The top bar holds the verdict line and then the tab bar, and the banner
+/// and the views come after it, outside it.
+///
+/// Mutation check: move `</header>` above the tab bar in the markup -> red.
+#[test]
+fn the_top_bar_holds_the_verdict_then_the_tabs() {
+    let markup = strip_html_comments(MARKUP);
+    let at = |id: &str| markup_id_at(&markup, id).unwrap_or_else(|| panic!("#{id} in markup"));
+    let bar = at("topbar");
+    let bar_end = bar + markup[bar..].find("</header>").expect("the top bar closes");
+
+    assert!(bar < at("verdict"), "the verdict sits inside the top bar");
+    assert!(
+        at("verdict") < at("tabbar"),
+        "the verdict comes before the tabs"
+    );
+    assert!(at("tabbar") < bar_end, "the tabs sit inside the top bar");
+    assert!(bar_end < at("banner"), "the banner sits under the top bar");
+    assert!(bar_end < at("pane-now"), "the views sit under the top bar");
+}

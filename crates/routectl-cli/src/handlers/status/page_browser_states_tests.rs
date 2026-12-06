@@ -226,7 +226,7 @@ fn page_browser_an_invalid_health_payload_errors_only_its_own_sections() {
         "the aggregate backed off: {before} -> {after} rounds in 11 s"
     );
     assert!(
-        text(&result["poll"], "the poll label").starts_with("live - "),
+        text(&result["poll"], "the poll label").starts_with("Live - "),
         "{result:#}"
     );
 }

@@ -362,6 +362,90 @@
     });
   });
 
+  // ---- the top bar ----------------------------------------------------------
+
+  // A verdict long enough to wrap onto more lines at every supported width.
+  var WRAPPING_VERDICT = {
+    severity: 'degraded',
+    text: 'pool seats: seat-a (a), seat-b (b), seat-c (c) and seat-d (d) are all ' +
+      'logged out, so requests to every model that names the pool wait for the ' +
+      'one seat left, and the fallback chain sends the rest to the API-key entry ' +
+      'at API prices until a seat logs in again',
+    target: 'accounts'
+  };
+
+  // Room to scroll past, planted under the views so every setup can scroll
+  // as far as the check needs whatever the fixtures draw.
+  var SCROLL_ROOM_PX = 4000;
+  var SCROLL_TO_PX = 2000;
+
+  function box(id) {
+    var r = document.getElementById(id).getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom, height: r.height };
+  }
+
+  // The top bar's height and what scroll-padding-top resolves to, once the
+  // observer has had two frames to answer a change.
+  function barReading() {
+    return new Promise(function (resolve) {
+      requestAnimationFrame(function () { requestAnimationFrame(resolve); });
+    }).then(function () {
+      return {
+        bar_height: box('topbar').height,
+        scroll_padding: parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop),
+        verdict_lines: lineCount(document.getElementById('verdict-text'))
+      };
+    });
+  }
+
+  d.scenario('layout-topbar-scrolled', function () {
+    var view = addressView();
+    return d.waitUntil('the view to settle', settled(view, SETTLED_MARKER[view])).then(function () {
+      var room = document.createElement('div');
+      room.style.height = SCROLL_ROOM_PX + 'px';
+      document.querySelector('main').appendChild(room);
+      window.scrollTo(0, SCROLL_TO_PX);
+      return d.sleep(100);
+    }).then(function () {
+      return {
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        inner_width: window.innerWidth,
+        scroll_y: window.scrollY,
+        topbar: box('topbar'),
+        verdict: box('verdict'),
+        tabbar: box('tabbar'),
+        topbar_position: getComputedStyle(document.getElementById('topbar')).position,
+        tabbar_position: getComputedStyle(document.getElementById('tabbar')).position
+      };
+    });
+  });
+
+  d.scenario('layout-topbar-padding', function () {
+    var wrapping = false;
+    d.rewrite(function (url, text) {
+      if (!wrapping || url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      agg.panels.attention.data.verdict = WRAPPING_VERDICT;
+      return JSON.stringify(agg);
+    });
+    var out = {};
+    var sentence = document.getElementById('verdict-text');
+    return d.waitUntil('the first verdict', function () {
+      return document.getElementById('verdict-state').textContent !== '';
+    }).then(barReading).then(function (first) {
+      out.root_font_px = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      out.inner_width = window.innerWidth;
+      out.first = first;
+      wrapping = true;
+      return d.waitUntil('the wrapping verdict', function () {
+        return sentence.textContent === WRAPPING_VERDICT.text;
+      }, 30000);
+    }).then(barReading).then(function (wrapped) {
+      out.wrapped = wrapped;
+      return out;
+    });
+  });
+
   // ---- the config path at the row's width ---------------------------------
 
   // Longer than one row at 1440 px, with named segments of many lengths.

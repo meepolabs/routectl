@@ -27,7 +27,14 @@
 </head>
 <body>
   <!--
-    The persistent verdict strip: a state dot, ONE plain-language sentence,
+    The top bar stays at the top of the window: the verdict line first, the
+    six tabs under it. Its height is measured into --topbar-h, which keeps a
+    focused element from scrolling in under it.
+  -->
+  <header class="topbar" id="topbar">
+  <!--
+    The persistent verdict strip: a state dot, the state word, ONE
+    plain-language sentence,
     when it is not current the time it was last current and why, a link to
     the view that shows its cause, the window's req/span figures, the window
     picker, and the poll indicator. It carries no cost figure by design -- cost is a
@@ -37,7 +44,10 @@
   <div class="verdict" id="verdict">
     <div class="verdict-lead">
       <span class="verdict-dot" id="verdict-dot" aria-hidden="true"></span>
-      <span class="verdict-text" id="verdict-text" role="status" aria-live="polite"></span>
+      <span class="verdict-said" role="status" aria-live="polite">
+        <span class="verdict-state" id="verdict-state" hidden></span>
+        <span class="verdict-text" id="verdict-text"></span>
+      </span>
       <span class="verdict-note" id="verdict-note" aria-live="polite" hidden></span>
       <span class="verdict-link" id="verdict-link"></span>
       <span class="verdict-stats" id="verdict-stats"></span>
@@ -87,6 +97,9 @@
       Doctor<span class="tab-badge" id="badge-doctor" hidden></span>
     </button>
   </div>
+  </header>
+
+  <div id="pick-announce" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <div id="banner" class="banner" role="status" aria-live="polite" hidden></div>
 

@@ -62,12 +62,47 @@
     return m ? m[1] : href;
   }
 
+  // The color token a computed color resolves to, read through a probe
+  // painted with each candidate, or null for none of them.
+  var TONES = ['ok', 'warn', 'neg', 'muted', 'fg'];
+  function toneOf(color) {
+    var probe = document.createElement('span');
+    document.body.appendChild(probe);
+    var found = TONES.filter(function (tone) {
+      probe.style.color = 'var(--' + tone + ')';
+      return getComputedStyle(probe).color === color;
+    });
+    document.body.removeChild(probe);
+    return found.length ? found[0] : null;
+  }
+
+  // The state word as shown: null while it is hidden, else its text, its
+  // color token and whether it is the first text of the spoken line.
+  function stateWord() {
+    var word = document.getElementById('verdict-state');
+    if (word.hidden || getComputedStyle(word).display === 'none') {
+      return { word: null, word_tone: null, word_first: null };
+    }
+    var said = word.parentNode.textContent.replace(/\s+/g, ' ').trim();
+    return {
+      word: word.textContent,
+      word_tone: toneOf(getComputedStyle(word).color),
+      word_first: said.indexOf(word.textContent + ' ') === 0 &&
+        !!(word.compareDocumentPosition(document.getElementById('verdict-text')) &
+          Node.DOCUMENT_POSITION_FOLLOWING)
+    };
+  }
+
   function strip() {
     var node = document.getElementById('verdict');
     var note = document.getElementById('verdict-note');
     var link = document.getElementById('verdict-link');
     var anchor = link.querySelector('a');
+    var word = stateWord();
     return {
+      word: word.word,
+      word_tone: word.word_tone,
+      word_first: word.word_first,
       text: document.getElementById('verdict-text').textContent,
       kind: ['ok', 'warn', 'bad', 'idle'].filter(function (k) {
         return node.classList.contains('verdict--' + k);

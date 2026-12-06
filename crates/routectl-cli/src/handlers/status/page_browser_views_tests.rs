@@ -321,9 +321,9 @@ fn page_browser_times_read_24_hour_and_durations_spaced() {
     assert_eq!(out["glance_age"], "stale, 12 min ago", "{out:#}");
     let poll = out["poll"].as_str().expect("the poll label");
     let secs = poll
-        .strip_prefix("live - ")
+        .strip_prefix("Live - ")
         .and_then(|rest| rest.strip_suffix(" s ago"))
-        .unwrap_or_else(|| panic!("the poll label reads `live - N s ago`: {poll}"));
+        .unwrap_or_else(|| panic!("the poll label reads `Live - N s ago`: {poll}"));
     assert!(secs.parse::<u32>().is_ok_and(|n| n < 60), "{poll}: {out:#}");
     assert_eq!(out["status"], "stale: last success at 14:30", "{out:#}");
 }

@@ -22,6 +22,11 @@ const ICON_STALE: &str = "9aa5b5";
 const ICON_BAD: &str = "d32f2f";
 
 const CHECKING: &str = "Checking routing state";
+
+/// The state word before a verdict's sentence and the color token it wears.
+const BROKEN_WORD: (&str, &str) = ("Broken", "neg");
+const DEGRADED_WORD: (&str, &str) = ("Degraded", "warn");
+const HEALTHY_WORD: (&str, &str) = ("Healthy", "ok");
 const UNREACHABLE: &str = "the daemon cannot be reached";
 const NOT_CURRENT: &str = "verdict not current";
 
@@ -182,7 +187,11 @@ fn page_browser_a_failing_non_attention_source_leaves_the_verdict_and_favicon() 
 }
 
 /// Until the first attention payload lands the strip reads the start-up
-/// text and the icon is the grey one; the payload then replaces both.
+/// text with no state word and the icon is the grey one; the payload then
+/// replaces both and brings its state word.
+///
+/// Mutation check: give the start-up line `word: 'Checking'` in
+/// shownVerdict -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_verdict_is_checking_before_the_first_verdict() {
@@ -192,10 +201,12 @@ fn page_browser_the_verdict_is_checking_before_the_first_verdict() {
 
     let held = &out["held"];
     assert_eq!(held["text"], CHECKING, "{out:#}");
+    assert_eq!(held["word"], Value::Null, "{out:#}");
     assert_eq!(held["kind"], "idle", "{out:#}");
     assert_eq!(held["favicon"], ICON_STALE, "{out:#}");
     assert_eq!(held["link_children"], 0, "{out:#}");
     assert_eq!(out["answered"]["text"], broken()["text"], "{out:#}");
+    assert_eq!(out["answered"]["word"], BROKEN_WORD.0, "{out:#}");
     assert_eq!(out["answered"]["favicon"], ICON_BAD, "{out:#}");
 }
 
@@ -204,6 +215,7 @@ struct LiveRow {
     name: &'static str,
     verdict: Value,
     kind: &'static str,
+    word: (&'static str, &'static str),
     favicon: &'static str,
     link: Option<(&'static str, &'static str)>,
 }
@@ -215,6 +227,7 @@ fn live_rows() -> Vec<LiveRow> {
             name: "broken, to accounts",
             verdict: broken(),
             kind: "bad",
+            word: BROKEN_WORD,
             favicon: ICON_BAD,
             link: accounts,
         },
@@ -226,6 +239,7 @@ fn live_rows() -> Vec<LiveRow> {
                 Some("accounts"),
             ),
             kind: "warn",
+            word: DEGRADED_WORD,
             favicon: ICON_WARN,
             link: accounts,
         },
@@ -233,6 +247,7 @@ fn live_rows() -> Vec<LiveRow> {
             name: "degraded, to models",
             verdict: verdict("degraded", "fast: circuit open", Some("models")),
             kind: "warn",
+            word: DEGRADED_WORD,
             favicon: ICON_WARN,
             link: Some(("see Models", "#models")),
         },
@@ -240,6 +255,7 @@ fn live_rows() -> Vec<LiveRow> {
             name: "ok, no target",
             verdict: healthy(),
             kind: "ok",
+            word: HEALTHY_WORD,
             favicon: ICON_OK,
             link: None,
         },
@@ -247,6 +263,7 @@ fn live_rows() -> Vec<LiveRow> {
             name: "a target naming no view",
             verdict: verdict("degraded", "seats: Not logged in", Some("billing")),
             kind: "warn",
+            word: DEGRADED_WORD,
             favicon: ICON_WARN,
             link: None,
         },
@@ -258,21 +275,25 @@ fn live_rows() -> Vec<LiveRow> {
                 Some("accounts"),
             ),
             kind: "warn",
+            word: DEGRADED_WORD,
             favicon: ICON_WARN,
             link: accounts,
         },
     ]
 }
 
-/// The served verdict renders as given: its text verbatim as text (a row
-/// carrying markup shows the markup as characters and adds no element), its
-/// severity as the strip's tone and the favicon, and its target as a link
-/// labelled from the view it names. A target naming no registered view
-/// renders no link; the rows with a view are the positive control.
+/// The served verdict renders as given: its state word first, in its
+/// state's color, then its text verbatim as text (a row carrying markup
+/// shows the markup as characters and adds no element), its severity as
+/// the strip's tone and the favicon, and its target as a link labelled from
+/// the view it names. A target naming no registered view renders no link;
+/// the rows with a view are the positive control. The start-up line, the
+/// stale line and the stopped line are pinned by the tests that drive them.
 ///
 /// Mutation checks: map `broken` to the amber icon -> red (broken row);
 /// write the text with innerHTML -> red (markup row); link any target
-/// string -> red (no-view row).
+/// string -> red (no-view row); drop `.verdict--warn .verdict-state` ->
+/// red (degraded rows, the word takes the sentence color).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_served_verdict_renders_as_text_tone_icon_and_link() {
@@ -282,6 +303,9 @@ fn page_browser_the_served_verdict_renders_as_text_tone_icon_and_link() {
 
         let out = verdict_scenario("verdict-live", "now", Some(set));
 
+        assert_eq!(out["word"], row.word.0, "`{name}`: {out:#}");
+        assert_eq!(out["word_tone"], row.word.1, "`{name}`: {out:#}");
+        assert_eq!(out["word_first"], true, "`{name}`: {out:#}");
         assert_eq!(out["text"], row.verdict["text"], "`{name}`: {out:#}");
         assert_eq!(out["marked_up"], 0, "`{name}`: {out:#}");
         assert_eq!(out["kind"], row.kind, "`{name}`: {out:#}");
@@ -300,8 +324,9 @@ fn page_browser_the_served_verdict_renders_as_text_tone_icon_and_link() {
 
 /// A broken verdict is shown, then two aggregate rounds fail as an
 /// unreachable daemon's do: after each the strip keeps the same sentence,
-/// dimmed, with the verdict's time and that the daemon cannot be reached,
-/// and the icon is the grey unreachable one, not the last verdict's red. No
+/// dimmed, its state word muted rather than red, with the verdict's time and
+/// that the daemon cannot be reached, and the icon is the grey unreachable
+/// one, not the last verdict's red. No
 /// sentence it took in between was the start-up text. A valid payload with
 /// another broken verdict then replaces it, and only that current verdict
 /// turns the icon red again.
@@ -309,7 +334,8 @@ fn page_browser_the_served_verdict_renders_as_text_tone_icon_and_link() {
 /// Mutation checks: delete the `lastVerdict = current` assignment in
 /// renderVerdict -> red (the strip falls back to the start-up text); return
 /// 'bad' for a shown bad verdict before the not-current check in
-/// faviconState -> red (the icon stays red through the outage).
+/// faviconState -> red (the icon stays red through the outage); drop
+/// `.verdict--stale .verdict-state` -> red (the word stays red).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_an_outage_keeps_the_last_verdict_with_its_time() {
@@ -324,6 +350,7 @@ fn page_browser_an_outage_keeps_the_last_verdict_with_its_time() {
 
     assert_eq!(out["live"]["text"], broken()["text"], "{out:#}");
     assert_eq!(out["live"]["favicon"], ICON_BAD, "{out:#}");
+    assert_eq!(out["live"]["word_tone"], BROKEN_WORD.1, "{out:#}");
     let served = out["served_time"].as_str().expect("served time");
     let failed = out["failed"].as_array().expect("failed rounds");
     assert_eq!(failed.len(), 2, "{out:#}");
@@ -331,6 +358,8 @@ fn page_browser_an_outage_keeps_the_last_verdict_with_its_time() {
         assert_eq!(seen["text"], broken()["text"], "round {i}: {out:#}");
         assert_eq!(seen["kind"], "bad", "round {i}: {out:#}");
         assert_eq!(seen["dimmed"], true, "round {i}: {out:#}");
+        assert_eq!(seen["word"], BROKEN_WORD.0, "round {i}: {out:#}");
+        assert_eq!(seen["word_tone"], "muted", "round {i}: {out:#}");
         assert_eq!(seen["favicon"], ICON_STALE, "round {i}: {out:#}");
         assert_eq!(seen["link_text"], "see Accounts", "round {i}: {out:#}");
         let note = seen["note"].as_str().expect("a note");
@@ -348,6 +377,7 @@ fn page_browser_an_outage_keeps_the_last_verdict_with_its_time() {
     assert_eq!(recovered["note"], Value::Null, "{out:#}");
     assert_eq!(recovered["kind"], "bad", "{out:#}");
     assert_eq!(recovered["favicon"], ICON_BAD, "{out:#}");
+    assert_eq!(recovered["word_tone"], BROKEN_WORD.1, "{out:#}");
 }
 
 /// The daemon answers but the attention panel is refused: the last verdict

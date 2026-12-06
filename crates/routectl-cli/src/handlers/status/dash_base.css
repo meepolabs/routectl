@@ -65,7 +65,6 @@
   --dur-shimmer: 1.5s;
   --dur-pulse: 2.4s;
 
-  --strip-h: 46px;
   /* The sticky top bar's height before the page measures it. */
   --topbar-h: 5.75rem;
 
@@ -211,6 +210,9 @@
 
 * { box-sizing: border-box; }
 
+/* A focused element scrolled into view stops below the top bar. */
+html { scroll-padding-top: var(--topbar-h); }
+
 body {
   font-family: var(--font-ui);
   margin: 0;
@@ -236,13 +238,21 @@ body {
   border: 0;
 }
 
+/* ---- top bar: the verdict line, then the tabs, held at the top ---- */
+.topbar {
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--surface);
+}
+
 /* ---- verdict strip (persistent; plain-language state, never a cost) ---- */
 .verdict {
   display: flex;
   align-items: center;
   gap: var(--sp-4);
   flex-wrap: wrap;
-  min-height: var(--strip-h);
   padding: var(--sp-3) var(--sp-5);
   border-bottom: 1px solid var(--border);
   background: var(--surface);
@@ -270,16 +280,24 @@ body {
 .verdict--ok .verdict-dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
 .verdict--warn .verdict-dot { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
 .verdict--bad .verdict-dot { background: var(--neg); box-shadow: 0 0 0 3px var(--neg-soft); }
+.verdict-said {
+  min-width: 0;
+  max-width: calc(100% - var(--verdict-dot-size) - var(--sp-2));
+}
+/* The state word leads the sentence in its state's color. */
+.verdict-state { font-weight: 600; }
+.verdict--ok .verdict-state { color: var(--ok); }
+.verdict--warn .verdict-state { color: var(--warn); }
+.verdict--bad .verdict-state { color: var(--neg); }
 .verdict-text {
   letter-spacing: -0.005em;
   color: var(--fg);
-  min-width: 0;
-  max-width: calc(100% - var(--verdict-dot-size) - var(--sp-2));
 }
 /* A last known verdict, shown while no current one is: dimmed, with the
    note saying when it was current and why it is not now. Its sentence is
    dimmed by color, never by opacity, so it keeps 4.5:1. */
 .verdict--stale .verdict-dot { opacity: 0.55; }
+.verdict--stale .verdict-state,
 .verdict--stale .verdict-text { color: var(--muted); }
 .verdict-note {
   font-size: var(--fs-small);
@@ -398,9 +416,6 @@ body {
 
 /* ---- six-tab bar ---- */
 .tabbar {
-  position: sticky;
-  top: 0;
-  z-index: 20;
   display: flex;
   gap: var(--sp-1);
   padding: 0 var(--sp-4);

@@ -105,7 +105,7 @@ the concatenation for it.
   no font, no CDN, no favicon fetch.
 - The console must be clean: no errors, no warnings.
 - Watch **two full healthy poll rounds**. The poll indicator advances, the
-  as_of age resets each round (`live - 3 s ago`), and no tab enters a stale
+  as_of age resets each round (`Live - 3 s ago`), and no tab enters a stale
   or error state. Every clock time on the page reads 24-hour `HH:MM`, with
   the weekday in front when it is not today; durations read `s`, `min`, `h`.
 - Click through all six tabs (Now, Accounts, Traffic, Models, Config,
@@ -506,11 +506,16 @@ banner, no retry signal -- silently mislabeled data.
   minute the last sweep age appears and hovering `Last sweep` reads `1 sweep
   since restart`; `Last clean sweep` shows only when it differs from the last
   sweep. On a daemon with no credential store both read `stopped` in amber.
-- With both pool seats logged out, the status line at the top reads the
-  daemon's sentence naming the empty pool in red, with a `see Accounts`
-  link, and the tab icon is red. With one of two seats out it reads the
-  sentence naming that seat in amber, with an amber icon; with both logged
-  in it reads `All routes healthy` with no link. Clicking `see Accounts`
+- The top bar (the status line, then the six tabs) stays at the top of the
+  window as a view scrolls, at 720, 1024 and 1440 px and at 1440 px with
+  200% text; Tab through a long view and no focused element hides under it.
+- With both pool seats logged out, the status line at the top reads
+  `Broken` in red, then the daemon's sentence naming the empty pool, with
+  a `see Accounts` link, and the tab icon is red. With one of two seats out
+  it reads `Degraded` in amber, then the sentence naming that seat, with
+  an amber icon; with both logged in it reads `Healthy` in green, then `All
+  routes healthy`, with no link. Before the first answer it reads `Checking
+  routing state` with no state word. Clicking `see Accounts`
   opens Accounts and keeps the selected range in the address; on Accounts
   the status line shows no `see Accounts` link, and it returns when Now is
   opened again.
@@ -648,7 +653,8 @@ For each case check, on Now and on Accounts:
 - The outage: with the page showing the case, block the aggregate
   (`agent-browser network route 'http://127.0.0.1:<port>/status' --abort`;
   or stop the server) and wait two polls. The status line keeps the last
-  sentence, dimmed, followed by `as of <HH:MM> - the daemon cannot be
+  state word and sentence, dimmed (the word turns from its state color to
+  the muted gray), followed by `as of <HH:MM> - the daemon cannot be
   reached`, and no red banner repeats it; at 200% text the sentence stays
   on its own line and the note wraps below it; tab badges keep their
   numbers dimmed, never an amber `stale`; the open view keeps its sections,

@@ -262,6 +262,115 @@ fn page_browser_the_outage_strip_keeps_the_sentence_whole_at_double_text_size() 
     );
 }
 
+const MIDDLE: Setup = Setup {
+    name: "1024 px, default text",
+    width: 1024,
+    font_px: 16,
+};
+
+/// The four setups every top bar check runs in.
+const TOP_BAR_SETUPS: [&Setup; 4] = [&FLOOR, &MIDDLE, &DEFAULT_TEXT, &TEXT_200];
+
+/// How far apart two layout readings may sit and still be the same length:
+/// the browser rounds a box to a fraction of a pixel.
+const LAYOUT_SLACK_PX: f64 = 0.5;
+
+fn px(out: &Value, path: &[&str]) -> f64 {
+    path.iter()
+        .fold(out, |v, key| &v[*key])
+        .as_f64()
+        .unwrap_or_else(|| panic!("no number at {path:?}: {out:#}"))
+}
+
+fn assert_ran_in(setup: &Setup, out: &Value) {
+    let at = setup.name;
+    assert_eq!(
+        out["root_font_px"].as_f64(),
+        Some(f64::from(setup.font_px)),
+        "{at}: {out:#}"
+    );
+    assert_eq!(
+        out["inner_width"].as_u64(),
+        Some(u64::from(setup.width)),
+        "{at}"
+    );
+}
+
+/// Scrolled 2000 px down a view, the top bar is still at the top of the
+/// window, with the verdict line above the tab bar inside it, at every
+/// supported width and at 200% text. Positive control: the page did scroll
+/// that far.
+///
+/// Mutation check: drop `position: sticky` from `.topbar` -> red (the bar
+/// scrolls away).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_the_top_bar_stays_on_top_with_the_verdict_above_the_tabs() {
+    for setup in TOP_BAR_SETUPS {
+        let out = run_in_setup(setup, "layout-topbar-scrolled", "doctor", LAYOUT_BUDGET_MS);
+
+        let at = setup.name;
+        assert_ran_in(setup, &out);
+        assert!(
+            px(&out, &["scroll_y"]) >= 2000.0,
+            "{at}: premise, the page scrolled: {out:#}"
+        );
+        assert_eq!(out["topbar_position"], "sticky", "{at}: {out:#}");
+        assert_eq!(out["tabbar_position"], "static", "{at}: {out:#}");
+        assert!(
+            px(&out, &["topbar", "top"]).abs() <= LAYOUT_SLACK_PX,
+            "{at}: {out:#}"
+        );
+        assert!(
+            px(&out, &["verdict", "bottom"]) <= px(&out, &["tabbar", "top"]) + LAYOUT_SLACK_PX,
+            "{at}: the verdict is not above the tabs: {out:#}"
+        );
+        assert!(
+            px(&out, &["tabbar", "bottom"]) <= px(&out, &["topbar", "bottom"]) + LAYOUT_SLACK_PX,
+            "{at}: the tabs are not inside the top bar: {out:#}"
+        );
+    }
+}
+
+/// The page's scroll-padding-top is the top bar's height as drawn, at every
+/// supported width and at 200% text, and it follows the bar when a verdict
+/// long enough to wrap makes the bar taller. Positive control: the long
+/// verdict did wrap and the bar did grow.
+///
+/// Mutation check: replace the measured value in trackTopbarHeight with a
+/// fixed `'92px'` -> red (at 200% text the bar is taller than 92 px).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_the_bar_height_feeds_scroll_padding() {
+    for setup in TOP_BAR_SETUPS {
+        let out = run_in_setup(
+            setup,
+            "layout-topbar-padding",
+            "now",
+            VERDICT_OUTAGE_BUDGET_MS,
+        );
+
+        let at = setup.name;
+        assert_ran_in(setup, &out);
+        for reading in ["first", "wrapped"] {
+            let height = px(&out, &[reading, "bar_height"]);
+            let padding = px(&out, &[reading, "scroll_padding"]);
+            assert!(
+                (height - padding).abs() <= LAYOUT_SLACK_PX,
+                "{at}, {reading} verdict: padding {padding} for a {height} px bar: {out:#}"
+            );
+        }
+        assert!(
+            px(&out, &["wrapped", "verdict_lines"]) > px(&out, &["first", "verdict_lines"]),
+            "{at}: premise, the long verdict wraps: {out:#}"
+        );
+        assert!(
+            px(&out, &["wrapped", "bar_height"]) > px(&out, &["first", "bar_height"]),
+            "{at}: premise, the bar grew: {out:#}"
+        );
+    }
+}
+
 fn run_config_path(name: &'static str, width: u32) -> Value {
     let scenario = browser::Scenario {
         name,
