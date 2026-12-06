@@ -8,7 +8,8 @@ landed fixture legs) -- gives every cell exactly one final outcome
 <report-dir>/report-<UTC stamp>/ holding:
 
   report.md       header COMPLETE or INCOMPLETE with every reason, and
-                  the commit, binary sha256, seat label, image, harness
+                  the commit, binary sha256, seat label, cell time
+                  limit (run.json cell_timeout_s), image, harness
                   pins (with their as_of) and the compiled-vs-harness
                   client lines the run recorded (harness_summary), and
                   the baseline by stamp and commit; then what changed
@@ -32,7 +33,8 @@ landed fixture legs) -- gives every cell exactly one final outcome
                   once: the ledger, the copy and the header digest all
                   come from those bytes. A run.json that cannot be
                   read, or that the ledger refuses (malformed, schema 1,
-                  a null identity or image), publishes report.md alone
+                  a null identity, image or cell_timeout_s), publishes
+                  report.md alone
 
 cells/<cell-id>.runner.log is never opened: it is the runner's raw
 output and may hold the cell's key. Only the ledger and the files under
@@ -44,8 +46,9 @@ document has one canonical shape. cells.jsonl values are the raw
 strings, JSON-escaped; a reader that renders them as Markdown must pass
 them through mdtext.esc itself.
 
-Only a schema 2 run.json with an identity and an image is rendered: a
-schema 1 file, or one whose identity or image is null, is refused like an
+Only a schema 2 run.json with an identity, an image and a cell_timeout_s
+is rendered: a schema 1 file, or one whose identity, image or
+cell_timeout_s is null, is refused like an
 unreadable one, and so is one that is not ASCII (the ledger writer
 emits only ASCII, and the copy is staged byte for byte). Everything the header and sources table show comes from
 run.json `inputs`; only the cells.tsv and models.tsv digests are checked
@@ -176,6 +179,8 @@ def _unrenderable(led: RunLedger) -> Optional[Md]:
         return lit("`run.json` refused: identity is null, so nothing records which binary ran")
     if led.inputs.image is None:
         return lit("`run.json` refused: image is null, so nothing records which capture image ran")
+    if led.cell_timeout_s is None:
+        return lit("`run.json` refused: `cell_timeout_s` is null, so nothing records the cell time limit")
     return None
 
 
@@ -375,6 +380,12 @@ def _identity(identity: Optional[RunIdentity]) -> List[Md]:
     ]
 
 
+def _cell_timeout(seconds: Optional[float]) -> List[Md]:
+    if seconds is None:
+        return []
+    return [cat(lit("Cell time limit: "), lit(str(seconds)), lit(" s")), lit("")]
+
+
 def _presents(line: harness_summary.Presented) -> Md:
     return cat(lit("routectl presents "), lit(line.label), lit(" "), esc(line.compiled), lit(" / harness "),
                esc(line.harness), lit(" (" + line.gap + ")"))
@@ -407,7 +418,7 @@ def _header(complete: bool, why: Sequence[Md], generated: str, led: Optional[Run
             kept: Optional[baseline_mod.Baseline]) -> List[Md]:
     lines = [lit("# Wire watch report"), lit(""), cat(lit("Generated: "), lit(generated)), lit("")]
     if led is not None:
-        lines += _identity(led.identity) + _recorded_inputs(led.inputs)
+        lines += _identity(led.identity) + _cell_timeout(led.cell_timeout_s) + _recorded_inputs(led.inputs)
     lines += _baseline_line(kept)
     lines.append(lit("Status: COMPLETE") if complete else lit("Status: INCOMPLETE"))
     lines.append(lit(""))

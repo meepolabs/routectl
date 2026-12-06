@@ -18,8 +18,9 @@ BaselineRefused naming its token, checked in this order:
                             schema is not cells_record.SCHEMA, or any
                             line is not exactly what the writer emits), or
                             `run.json` is refused by ledger.from_json, is
-                            not schema 2, or records no identity or no
-                            image (report.py renders no other run.json)
+                            not schema 2, or records no identity, no
+                            image or no cell_timeout_s (report.py renders
+                            no other run.json)
   baseline-hash             the header's run_json_sha256 is not the sha256
                             of the `run.json` copy
   baseline-incomplete       the header says the report was not COMPLETE,
@@ -173,6 +174,8 @@ def _ledger(raw: bytes) -> Tuple[RunLedger, str]:
         raise BaselineRefused(SCHEMA, f"{RUN_JSON}: identity is null")
     if led.inputs.image is None:
         raise BaselineRefused(SCHEMA, f"{RUN_JSON}: image is null")
+    if led.cell_timeout_s is None:
+        raise BaselineRefused(SCHEMA, f"{RUN_JSON}: cell_timeout_s is null")
     return led, led.identity.commit
 
 

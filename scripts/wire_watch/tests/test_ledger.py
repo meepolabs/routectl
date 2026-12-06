@@ -678,14 +678,15 @@ if __name__ == "__main__":
 
 
 def schema2_full() -> RunLedger:
-    """Every schema 2 addition set: identity, budgets, requests, and a
-    NOT_RUN(token-budget) cell."""
+    """Every schema 2 addition set: identity, budgets, the cell time limit,
+    requests, and a NOT_RUN(token-budget) cell."""
     second = spec("codex.openai-responses.base-url.fixture-codex.plain-turn-02")
     led = RunLedger.new(INPUTS, [spec(), second])
     led = led.transition(CELL, CellState.RUNNING).transition(CELL, CellState.EXITED, rc=0)
     led = led.with_tokens(CELL, ledger.Tokens(**TOKENS_DOC))
     led = led.transition(second.id, CellState.NOT_RUN, reason="token-budget", detail="budget-reached")
-    return led.with_identity(IDENTITY).with_token_budgets({"openai-responses": 40, "openai-compat.ollama": 7})
+    led = led.with_identity(IDENTITY).with_cell_timeout(45)
+    return led.with_token_budgets({"openai-responses": 40, "openai-compat.ollama": 7})
 
 
 def read_sample() -> str:
@@ -705,6 +706,7 @@ class Schema2Tests(unittest.TestCase):
         self.assertEqual(dict(loaded.token_budgets), {"openai-responses": 40, "openai-compat.ollama": 7})
         self.assertEqual(loaded.entry(CELL).tokens.requests, 2)
         self.assertEqual(loaded.entries[1].reason, "token-budget")
+        self.assertEqual(loaded.cell_timeout_s, 45)
 
     def test_written_document_carries_the_schema_2_fields(self) -> None:
         doc = json.loads(schema2_full().to_json())
@@ -761,6 +763,62 @@ class Schema2Tests(unittest.TestCase):
         self.assertEqual(loaded, led)
         self.assertEqual((loaded.entry(CELL).reason, loaded.entry(CELL).detail), ("held", "account-on-hold"))
         self.assertEqual(ledger.terminal_outcome(loaded.entry(CELL)), Outcome.NOT_RUN)
+
+
+class CellTimeoutTests(unittest.TestCase):
+    """The top-level cell_timeout_s schema 2 records."""
+
+    def test_a_whole_limit_is_written_as_an_integer_and_round_trips(self) -> None:
+        led = one_cell().with_cell_timeout(600.0)
+
+        text = led.to_json()
+
+        self.assertEqual(json.loads(text)["cell_timeout_s"], 600)
+        self.assertIn('"cell_timeout_s": 600,', text)
+        loaded = RunLedger.from_json(text)
+        self.assertEqual(loaded.cell_timeout_s, 600)
+        self.assertEqual(loaded.to_json(), text)
+
+    def test_a_fractional_limit_round_trips(self) -> None:
+        text = one_cell().with_cell_timeout(1.5).to_json()
+
+        self.assertEqual(RunLedger.from_json(text).cell_timeout_s, 1.5)
+
+    def test_an_unset_limit_writes_null_and_loads_as_none(self) -> None:
+        text = one_cell().to_json()
+
+        self.assertIsNone(json.loads(text)["cell_timeout_s"])
+        self.assertIsNone(RunLedger.from_json(text).cell_timeout_s)
+
+    def test_from_json_refuses_a_missing_or_malformed_limit(self) -> None:
+        good = json.loads(one_cell().with_cell_timeout(600).to_json())
+        RunLedger.from_json(json.dumps(good))
+        rows = [
+            ("absent", lambda doc: doc.pop("cell_timeout_s")),
+            ("zero", lambda doc: doc.update(cell_timeout_s=0)),
+            ("negative", lambda doc: doc.update(cell_timeout_s=-5)),
+            ("true", lambda doc: doc.update(cell_timeout_s=True)),
+            ("a string", lambda doc: doc.update(cell_timeout_s="600")),
+            ("a whole float", lambda doc: doc.update(cell_timeout_s=600.0)),
+            ("a list", lambda doc: doc.update(cell_timeout_s=[600])),
+        ]
+        for name, plant in rows:
+            with self.subTest(name):
+                doc = json.loads(json.dumps(good))
+                plant(doc)
+
+                with self.assertRaises(LedgerError) as caught:
+                    RunLedger.from_json(json.dumps(doc))
+                self.assertIn("cell_timeout_s", str(caught.exception))
+
+
+    def test_with_cell_timeout_refuses_what_from_json_refuses(self) -> None:
+        for name, value in (("zero", 0), ("negative", -1.0), ("true", True), ("a string", "600"),
+                            ("infinite", float("inf")), ("nan", float("nan")), ("none", None)):
+            with self.subTest(name):
+                with self.assertRaises(LedgerError) as caught:
+                    one_cell().with_cell_timeout(value)  # type: ignore[arg-type]
+                self.assertIn("cell_timeout_s", str(caught.exception))
 
 
 class InputsTests(unittest.TestCase):
@@ -832,6 +890,7 @@ class Schema1Tests(unittest.TestCase):
                     loaded.inputs.model_sources, loaded.inputs.image)
         self.assertEqual(recorded, (None,) * 5)
         self.assertEqual(dict(loaded.token_budgets), {})
+        self.assertIsNone(loaded.cell_timeout_s)
         with_tokens = [e.tokens for e in loaded.entries if e.tokens is not None]
         self.assertTrue(with_tokens, "the sample must hold a cell with tokens")
         self.assertEqual(with_tokens[0].input_tokens, 17)
@@ -866,6 +925,7 @@ class Schema1Tests(unittest.TestCase):
             ("identity present", "run.json", lambda doc: doc.update(identity=IDENTITY_DOC)),
             ("identity null", "run.json", lambda doc: doc.update(identity=None)),
             ("token_budgets present", "run.json", lambda doc: doc.update(token_budgets={})),
+            ("cell_timeout_s present", "run.json", lambda doc: doc.update(cell_timeout_s=600)),
             ("inputs.harness present", "inputs", lambda doc: doc["inputs"].update(harness={})),
             ("inputs.image present", "inputs", lambda doc: doc["inputs"].update(image=None)),
             ("token-budget reason", "cells[2]", lambda doc: doc["cells"][2].update(reason="token-budget")),

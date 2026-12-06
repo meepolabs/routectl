@@ -372,6 +372,19 @@ class PaidLaneTests(PlanCase):
         self.assertIn("is required and planned without a --token-budget", done.stderr)
 
 
+class CellTimeLimitTests(PlanCase):
+    def test_the_plan_prints_the_default_limit_and_an_override(self) -> None:
+        rows = [("default", (), f"{run.DEFAULT_CELL_TIMEOUT_S}"), ("--cell-timeout 45", ("--cell-timeout", "45"), "45")]
+        self.assertEqual(run.DEFAULT_CELL_TIMEOUT_S, 600)
+        for name, flags, shown in rows:
+            with self.subTest(name):
+                done = self.plan([SEAT_PAIRING], *flags)
+
+                self.assertEqual(done.returncode, 0, done.stderr)
+                limits = [line for line in done.stdout.splitlines() if line.startswith("Cell time limit: ")]
+                self.assertEqual(limits, [f"Cell time limit: {shown} s"])
+
+
 class RecordedInputsTests(PlanCase):
     def test_the_plan_prints_the_committed_pins_image_compiled_lines_and_sources_before_the_counts(self) -> None:
         pins = matrix.harness_pins.read(REPO)

@@ -49,6 +49,7 @@ def unplanned_specs() -> List[CellSpec]:
 
 def ledger_for(specs: Sequence[CellSpec]) -> RunLedger:
     led = RunLedger.new(matrix.run_inputs(rc.PATHS), specs).with_identity(rc.IDENTITY).with_image(rc.IMAGE)
+    led = led.with_cell_timeout(rc.CELL_TIMEOUT_S)
     for spec in specs:
         led = led.transition(spec.id, CellState.RUNNING).transition(spec.id, CellState.EXITED, rc=0)
     return led
@@ -141,6 +142,11 @@ def _null_image(base: str) -> Tuple[Kept, Optional[Current]]:
     return Kept(base, replace(led, inputs=replace(led.inputs, image=None))), None
 
 
+def _null_cell_timeout(base: str) -> Tuple[Kept, Optional[Current]]:
+    led = ledger_for(planned_specs())
+    return Kept(base, replace(led, cell_timeout_s=None)), None
+
+
 def _run_json_not_the_copy(base: str) -> Tuple[Kept, Optional[Current]]:
     kept = eligible(base)
     kept.write(baseline.RUN_JSON, kept.run_json + b"\n")
@@ -195,6 +201,7 @@ ROWS: List[Row] = [
     ("cells.jsonl schema unknown", baseline.SCHEMA, _unknown_cells_schema),
     ("run.json identity null", baseline.SCHEMA, _null_identity),
     ("run.json image null", baseline.SCHEMA, _null_image),
+    ("run.json cell_timeout_s null", baseline.SCHEMA, _null_cell_timeout),
     ("run.json is not the hashed copy", baseline.HASH, _run_json_not_the_copy),
     ("report INCOMPLETE", baseline.INCOMPLETE, _report_incomplete),
     ("run_stop recorded", baseline.INCOMPLETE, _run_stop),

@@ -39,6 +39,7 @@ Usage
                  as run.json inputs.image
   --concurrency  cells running at once (default 2)
   --cell-timeout seconds one cell may run before it is stopped -> TIMEOUT
+                 (default 600); recorded as run.json cell_timeout_s
   --deadline     seconds after the run starts past which no cell starts;
                  every cell still PENDING then is CAP_REACHED(deadline)
   --cell-cap-bytes  a cell whose scratch tree plus cells/<id>.runner.log
@@ -125,8 +126,9 @@ without copying it (a hash other than --binary-sha256 exits 5 and prints
 no plan), prints on stdout the image, the harness pins with their as_of,
 the compiled-vs-harness line per client, "models refreshed: N of M lanes"
 and one model-sources row per lane (NOT REFRESHED on a lane that is not
-refreshed), the same values the report shows, then the cells planned and
-to launch per lane, and exits 0. It creates nothing (no report dir, run.lock, run.json or
+refreshed), the same values the report shows, then the cell time limit
+(--cell-timeout, the value run.json records), the cells planned and to
+launch per lane, and exits 0. It creates nothing (no report dir, run.lock, run.json or
 routectl.bin) and starts no cell. With --estimate-from, each lane also
 shows the earlier run's per-cell average times the cells planned here,
 rounded half up, for requests and each token field (requests unknown
@@ -247,7 +249,12 @@ DEFAULT_RUN_CAPTURE = os.path.join(REPO, "scripts", "container", "run_capture.sh
 DEFAULT_IMAGE = "routectl-capture:default"
 KEY_DIR_NAME = "routectl-wire-watch"
 DEFAULT_CONCURRENCY = 2
-DEFAULT_CELL_TIMEOUT_S = 30 * 60
+# Set from measured cell times: over 2138 completed cells of three earlier
+# full runs, timed from the cell directory's creation to its client result
+# file, p50 4.4 s, p90 29 s, p99 150 s, max 220 s (one codex mcp-tools
+# cell). 600 s is about 2.7x that max and 4x the p99. NVIDIA NIM was not in
+# those runs; a slow lane is re-run with --only and a longer --cell-timeout.
+DEFAULT_CELL_TIMEOUT_S = 600
 DEFAULT_DEADLINE_S = 12 * 60 * 60
 DEFAULT_CELL_CAP_BYTES = 256 * 1024 * 1024
 DEFAULT_RUN_CAP_BYTES = 8 * 1024 * 1024 * 1024
@@ -890,6 +897,7 @@ def plan(opts: Options) -> RunLedger:
     check_budgets(opts, paid, [e.spec for e in led.entries if e.state is CellState.PENDING])
     opt_in = paid_lanes.lanes_admitted(paid, paid_lanes.OPT_IN)
     led = budget.mark_not_opted_in(led, opt_in, opts.token_budgets).with_token_budgets(opts.token_budgets)
+    led = led.with_cell_timeout(opts.cell_timeout)
     return refuse_without_aws_profile(matrix.preflight(led, paths, opts.key_dir), opts.aws)
 
 

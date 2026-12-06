@@ -619,6 +619,8 @@ class ExpansionTests(MatrixTestCase):
         self.assertEqual(dict(loaded.token_budgets), {})
         self.assertIn('"image": null', out)
         self.assertIsNone(loaded.inputs.image)
+        self.assertIn('"cell_timeout_s": null', out)
+        self.assertIsNone(loaded.cell_timeout_s)
 
     def test_a_case_change_changes_the_run(self) -> None:
         before = matrix.build_ledger(self.paths, self.key_dir).to_json()

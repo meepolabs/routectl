@@ -220,6 +220,7 @@ def _advance(led: RunLedger, plan: CellPlan) -> RunLedger:
 
 IDENTITY = RunIdentity(commit="c0ffee" + "0" * 34, binary_sha256="b1" + "0" * 62, seat_label=None)
 IMAGE = "routectl-capture:default"
+CELL_TIMEOUT_S = 600
 
 
 def build_run(
@@ -229,12 +230,16 @@ def build_run(
     run_stop: Optional[RunStop] = None,
     identity: Optional[RunIdentity] = IDENTITY,
     token_budgets: Optional[Dict[str, int]] = None,
+    cell_timeout_s: Optional[float] = CELL_TIMEOUT_S,
 ) -> RunLedger:
-    """run.json as run.py writes it, image included; identity=None writes a
-    null identity and a null image, as `matrix.py expand` does."""
+    """run.json as run.py writes it, image and cell time limit included;
+    identity=None writes a null identity, image and cell_timeout_s, as
+    `matrix.py expand` does; cell_timeout_s=None leaves only the limit null."""
     led = RunLedger.new(inputs or matrix.run_inputs(PATHS), [p.spec() for p in plans])
     if identity is not None:
         led = led.with_identity(identity).with_image(IMAGE)
+        if cell_timeout_s is not None:
+            led = led.with_cell_timeout(cell_timeout_s)
     if token_budgets:
         led = led.with_token_budgets(token_budgets)
     if run_stop is not None:

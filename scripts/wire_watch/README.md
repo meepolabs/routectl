@@ -136,6 +136,7 @@ and `run_stop` it carries:
 |---|---|
 | `identity` | `{commit, binary_sha256, seat_label}`: the commit under test (40 lowercase hex), the sha256 of the binary its cells ran (64 lowercase hex), and the named login seat (`[A-Za-z0-9._-]+`) or `null` for the default seat. The whole object is `null` when nothing recorded which binary ran, as in `matrix.py expand` output. |
 | `token_budgets` | `{lane: tokens}`, a positive token count per lane; `{}` when none |
+| `cell_timeout_s` | the seconds one cell may run before it is stopped (`run.py --cell-timeout`, default 600), a positive number written as an integer when whole; `null` only in `matrix.py expand` output, which runs nothing |
 
 `inputs` records what the cells were expanded from and run with, as
 content rather than digests, so two kept runs can be compared:
@@ -298,7 +299,9 @@ compared)" line each for Claude Code and Codex (`harness_summary.py`),
 "models refreshed: N of M lanes" and one `sources <lane>:` row per lane
 with its state (`NOT REFRESHED` on a lane that is not refreshed), as_of,
 source, window, primary, extras and listed count (`sources_summary.py`).
-After those, each lane's cells planned and cells to launch (those
+After those, the cell totals, the line `Cell time limit: <s> s` (the
+`--cell-timeout` the run would record as `cell_timeout_s`), then each
+lane's cells planned and cells to launch (those
 the steps above did not already mark `NOT_RUN`; a held or not-opted-in
 lane shows 0 to launch). Under each lane, one line per reason and detail
 counts the cells those steps marked `NOT_RUN`, as
@@ -420,7 +423,7 @@ Bounds:
 | Bound | Effect |
 |---|---|
 | `--concurrency` | at most this many cells run at once |
-| `--cell-timeout` | SIGTERM to the cell's process group, a grace period, SIGKILL, `docker rm -f <name>`, then a bounded reap -> `TIMEOUT` |
+| `--cell-timeout` (default 600 s) | SIGTERM to the cell's process group, a grace period, SIGKILL, `docker rm -f <name>`, then a bounded reap -> `TIMEOUT` |
 | `--deadline` | no cell starts after it; the rest are `CAP_REACHED(deadline)` |
 | `--cell-cap-bytes` | a cell whose scratch tree plus `cells/<cell-id>.runner.log` grows past it, or whose tree has more than 20000 entries, is stopped the same way -> `CAP_REACHED(size)` |
 | `--run-cap-bytes` | once every cell's scratch tree plus `runner.log` together reach it (measured afresh before every launch), no cell starts; the rest are `CAP_REACHED(run-size)` |
@@ -527,11 +530,12 @@ harness family (below; nothing is published) and 3 when nothing could be
 published. A non-null `run_stop` in `run.json` makes the run INCOMPLETE
 and is named in the header. `cells/<cell-id>.runner.log` is never opened.
 
-Only a schema 2 `run.json` with an `identity` and an `image` is rendered.
-A schema 1 file, or one whose `identity` or `inputs.image` is null (as
-`matrix.py expand` writes), publishes INCOMPLETE with the reason. The
-header shows the run's commit, binary sha256 and seat label (`default`
-when the label is null), the image, the five harness pins with their
+Only a schema 2 `run.json` with an `identity`, an `image` and a
+`cell_timeout_s` is rendered. A schema 1 file, or one whose `identity`,
+`inputs.image` or `cell_timeout_s` is null (as `matrix.py expand` writes),
+publishes INCOMPLETE with the reason. The header shows the run's commit,
+binary sha256 and seat label (`default` when the label is null), the cell
+time limit (`Cell time limit: <s> s`), the image, the five harness pins with their
 as_of, and one line per client, "routectl presents Claude Code X /
 harness Y" and the same for Codex, marked `(same)`, `(differs)` or, when
 the compiled value is `unknown`, `(not compared)`. The gap is shown only:

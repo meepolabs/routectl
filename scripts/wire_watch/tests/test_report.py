@@ -1286,10 +1286,14 @@ class PublishTests(RunCase):
         def null_identity() -> None:
             rc.build_run(self.run_dir, [plant("clean-control")], identity=None)
 
+        def null_cell_timeout() -> None:
+            rc.build_run(self.run_dir, [plant("clean-control")], cell_timeout_s=None)
+
         cases = [
             ("malformed ascii json", truncated, "`run.json` refused: run\\x2ejson document\\x3a not json"),
             ("schema 1", schema_1, "`run.json` refused: schema 1"),
             ("null identity", null_identity, "`run.json` refused: identity is null"),
+            ("null cell_timeout_s", null_cell_timeout, "`run.json` refused: `cell_timeout_s` is null"),
         ]
         for name, make, problem in cases:
             with self.subTest(name):

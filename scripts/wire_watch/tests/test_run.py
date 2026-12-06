@@ -1091,6 +1091,14 @@ class LaunchShapeTests(RunTestCase):
         own = self.rig.records("start")[cell]["own"]
         self.assertEqual(own.get("--max-seconds"), str(math.ceil(60 + 2.5 + 180)))
 
+    def test_the_default_cell_bound_follows_the_default_limit(self) -> None:
+        cell = ids_matching(SEAT_PAIRING)[0]
+
+        self.rig.run([cell], "--kill-grace", "2.5")
+
+        own = self.rig.records("start")[cell]["own"]
+        self.assertEqual(own.get("--max-seconds"), str(math.ceil(600 + 2.5 + 180)))
+
     def test_runner_output_goes_to_a_private_log_beside_the_scratch(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
         marker = "RUNNEROUTPUT-5b1e8c2d"
@@ -1561,6 +1569,17 @@ class RecordedInputsTests(RunTestCase):
 
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.rig.ledger().inputs.image, run.DEFAULT_IMAGE)
+
+    def test_the_run_records_the_effective_cell_time_limit(self) -> None:
+        cell = ids_matching(SEAT_PAIRING)[0]
+        for name, flags, recorded in (("default", (), run.DEFAULT_CELL_TIMEOUT_S), ("override", ("--cell-timeout", "45"), 45)):
+            with self.subTest(name):
+                self.rig.report = os.path.join(self.rig.root, f"report-{name}")
+
+                done = self.rig.run([cell], *flags)
+
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.rig.ledger().cell_timeout_s, recorded)
 
     def test_an_image_the_ledger_would_refuse_exits_before_run_json(self) -> None:
         done = self.rig.run([ids_matching(SEAT_PAIRING)[0]], "--image", "bad tag")

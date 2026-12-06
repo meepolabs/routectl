@@ -11,7 +11,8 @@ the harness pins with their as_of, the compiled-vs-harness line per
 client (harness_summary), "models refreshed: N of M lanes" and one
 sources row per lane, NOT REFRESHED on a lane that is not refreshed
 (sources_summary). The report renders the same values from the same two
-modules; this text is plain, not markdown.
+modules; this text is plain, not markdown. After the cell totals it prints
+the cell time limit the run would record ("Cell time limit: N s").
 
 The estimate, per lane: the earlier run's per-cell average (lane_use, over
 its cells that exited with usage) times the cells this plan holds for the
@@ -205,6 +206,8 @@ def _group_order(item: Tuple[Tuple[Optional[str], Optional[str]], int]) -> Tuple
 def _header(plan: RunLedger, counts: Mapping[str, Tuple[int, int]], source: Optional[RunLedger]) -> List[str]:
     to_launch = sum(pending for _, pending in counts.values())
     lines = [f"Plan: {len(plan.entries)} cells planned, {to_launch} to launch, on {len(counts)} lanes"]
+    if plan.cell_timeout_s is not None:
+        lines.append(f"Cell time limit: {plan.cell_timeout_s} s")
     if source is None:
         lines.append("No estimate: pass --estimate-from <run.json> of an earlier run")
     else:

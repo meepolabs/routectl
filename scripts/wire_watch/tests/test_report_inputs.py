@@ -101,6 +101,19 @@ class ImageTests(RunCase):
         self.assertNotIn("image is null", built.files[report.REPORT_MD])
 
 
+class CellTimeLimitHeaderTests(RunCase):
+    def test_the_header_shows_the_recorded_limit(self) -> None:
+        for recorded, shown in ((600, "600"), (45, "45"), (2.5, "2.5")):
+            with self.subTest(recorded):
+                self.fresh()
+
+                built = self.build([plant("clean-control")], cell_timeout_s=recorded)
+
+                self.assertTrue(built.complete)
+                limits = [line for line in header(built) if line.startswith("Cell time limit: ")]
+                self.assertEqual(limits, [f"Cell time limit: {shown} s"])
+
+
 class HarnessHeaderTests(RunCase):
     def built_with(self, compiled: CompiledClients) -> report.Built:
         self.fresh()

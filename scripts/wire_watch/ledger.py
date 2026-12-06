@@ -29,8 +29,11 @@ state carries them.
 Schema
   to_json writes only schema 2 (SCHEMA). Beside the cells it carries
   `identity` ({commit, binary_sha256, seat_label}, or null when nothing
-  recorded which binary ran, as in `matrix.py expand` output) and
-  `token_budgets` ({lane: positive int}, `{}` when none). Its `inputs`
+  recorded which binary ran, as in `matrix.py expand` output),
+  `token_budgets` ({lane: positive int}, `{}` when none) and
+  `cell_timeout_s` (the seconds one cell may run before it is stopped, a
+  positive number written as an integer when whole, or null when nothing
+  ran, as in `matrix.py expand` output). Its `inputs`
   record, beside the cells.tsv and models.tsv digests and the case ids,
   `harness` (harness_pins.read: claude, codex, pi, hermes, hermes_commit,
   as_of), `compiled_clients` (compiled_clients.read: claude, codex),
@@ -43,7 +46,8 @@ Schema
   lane_configs rules as the committed file's (one primary per lane
   included, the per-lane extras rules not). from_json also reads schema 1
   (SCHEMA_V1), which has none of these and whose tokens have no
-  `requests`: it loads with identity None, empty budgets, every
+  `requests`: it loads with identity None, empty budgets, cell_timeout_s
+  None, every
   tokens.requests None and every inputs addition None, and such a ledger
   cannot be written back. Schema 1 also spelled the `extra` cell tier
   `sweep` and had a `lane-default` tier (a lane's `[aliases] default` run
@@ -86,6 +90,11 @@ Public API
   RunLedger.with_identity(identity)        new ledger with identity set
   RunLedger.with_image(image)              new ledger with inputs.image set
   RunLedger.with_token_budgets(budgets)    new ledger with budgets set
+  RunLedger.cell_timeout_s                 None, or the per-cell time limit
+                                           in seconds (int when whole)
+  RunLedger.with_cell_timeout(seconds)     new ledger with cell_timeout_s
+                                           set; a whole float is stored as
+                                           an int
   RunLedger.schema_version                 2, or 1 for a loaded schema 1 file
   tokens_from_totals(totals)               Tokens from a usage snapshot's
                                            totals, or None when any field is
@@ -117,6 +126,7 @@ from __future__ import annotations
 
 import enum
 import json
+import math
 import os
 import re
 import sys
@@ -347,6 +357,18 @@ def _frozen_budgets(budgets: Mapping[str, object], where: str) -> Mapping[str, i
 
 
 _NO_BUDGETS: Mapping[str, int] = MappingProxyType({})
+
+
+def _check_cell_timeout(value: object, where: str) -> None:
+    # A whole number is written as an int, so a whole float on load is not
+    # what the writer emitted.
+    is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if not (is_number and math.isfinite(value) and value > 0) or (isinstance(value, float) and value.is_integer()):
+        raise LedgerError(f"{where} must be a positive number of seconds, an integer when whole")
+
+
+def _whole_as_int(value: object) -> object:
+    return int(value) if isinstance(value, float) and math.isfinite(value) and value.is_integer() else value
 
 
 @dataclass(frozen=True)
@@ -604,6 +626,7 @@ class RunLedger:
     run_stop: Optional[RunStop] = None
     identity: Optional[RunIdentity] = None
     token_budgets: Mapping[str, int] = field(default=_NO_BUDGETS, hash=False)
+    cell_timeout_s: Optional[float] = None
     schema_version: int = 2
 
     @staticmethod
@@ -668,10 +691,17 @@ class RunLedger:
     def with_token_budgets(self, budgets: Mapping[str, int]) -> "RunLedger":
         return replace(self, token_budgets=_frozen_budgets(budgets, "token_budgets"))
 
+    def with_cell_timeout(self, seconds: float) -> "RunLedger":
+        value = _whole_as_int(seconds)
+        _check_cell_timeout(value, "cell_timeout_s")
+        return replace(self, cell_timeout_s=value)  # type: ignore[arg-type]
+
     def to_json(self) -> str:
         if self.schema_version != 2:
             raise LedgerError(f"a ledger loaded from {SCHEMA_V1} cannot be written as {SCHEMA}")
         recorded = _check_inputs(self.inputs, "inputs")
+        if self.cell_timeout_s is not None:
+            _check_cell_timeout(self.cell_timeout_s, "cell_timeout_s")
         identity = self.identity
         doc = {
             "schema": SCHEMA,
@@ -681,6 +711,7 @@ class RunLedger:
                 "seat_label": identity.seat_label,
             },
             "token_budgets": dict(self.token_budgets),
+            "cell_timeout_s": self.cell_timeout_s,
             "run_stop": None if self.run_stop is None else self.run_stop.value,
             "inputs": _inputs_to_dict(self.inputs, recorded),
             "cells": [_entry_to_dict(e) for e in self.entries],
@@ -718,6 +749,7 @@ class RunLedger:
             ledger,
             identity=_identity_from_dict(doc["identity"]),
             token_budgets=_frozen_budgets(doc["token_budgets"], "token_budgets"),
+            cell_timeout_s=_cell_timeout_from_doc(doc["cell_timeout_s"]),
         )
 
 
@@ -744,7 +776,7 @@ def _entry_to_dict(entry: Entry) -> dict:
 
 _SCHEMA_VERSIONS = {SCHEMA: 2, SCHEMA_V1: 1}
 _DOC_KEYS_V1 = frozenset({"schema", "inputs", "cells", "run_stop"})
-_DOC_KEYS = {1: _DOC_KEYS_V1, 2: _DOC_KEYS_V1 | {"identity", "token_budgets"}}
+_DOC_KEYS = {1: _DOC_KEYS_V1, 2: _DOC_KEYS_V1 | {"identity", "token_budgets", "cell_timeout_s"}}
 _IDENTITY_KEYS = frozenset({"commit", "binary_sha256", "seat_label"})
 _INPUTS_KEYS_V1 = frozenset({"cells_sha256", "models_sha256", "cases"})
 _INPUTS_KEYS = {
@@ -886,6 +918,13 @@ def _check_names(fields: Mapping[str, str], raw: dict, where: str) -> None:
     key_file = _optional_str(raw, "key_file", where)
     if key_file is not None and not KEY_FILE_RE.fullmatch(key_file):
         raise LedgerError(f"{where}.key_file must be null or match {KEY_FILE_RE.pattern}")
+
+
+def _cell_timeout_from_doc(raw: object) -> Optional[float]:
+    if raw is None:
+        return None
+    _check_cell_timeout(raw, "cell_timeout_s")
+    return raw  # type: ignore[return-value]
 
 
 def _identity_from_dict(raw: object) -> Optional[RunIdentity]:
