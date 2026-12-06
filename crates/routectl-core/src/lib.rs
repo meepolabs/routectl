@@ -18,6 +18,7 @@ pub mod content_part;
 mod content_part_de;
 pub mod context_reduction;
 mod converse_errors;
+mod doc_link;
 pub mod eligibility;
 pub mod error;
 pub mod failure_class;

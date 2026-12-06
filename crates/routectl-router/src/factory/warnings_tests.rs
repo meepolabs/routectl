@@ -297,3 +297,38 @@ fn auth_reserved_header_warnings_skip_a_config_without_reserved_model_headers() 
 
     assert!(super::auth_reserved_header_warnings(&config).is_empty());
 }
+
+/// The context_management warning links the PROVIDER-QUIRKS section for
+/// this release, and stays silent once the model preserves reasoning.
+#[test]
+fn context_management_without_preserve_warns_with_the_quirks_link() {
+    // Arrange
+    let mut entry = crate::config::ProviderEntry::anthropic_api("env://ROUTECTL_TEST_KEY");
+    entry.context_management = Some(true);
+    let warn_for = |history_reasoning| {
+        routectl_testkit::capture_events(|| {
+            super::warn_context_management_needs_preserve("p", "m", &entry, history_reasoning);
+        })
+    };
+
+    // Act
+    let unset = warn_for(None);
+    let preserved = warn_for(Some(crate::config::HistoryReasoning::Preserve));
+
+    // Assert
+    let messages: Vec<&str> = unset.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        vec![concat!(
+            "context_management = true on this anthropic-api provider but history_reasoning is \
+             not 'preserve' on the model; thinking echo-back is required for multi-turn \
+             continuity. See ",
+            routectl_core::doc_link!(
+                "PROVIDER-QUIRKS.md",
+                "deepseek-anthropic-and-similar-context_management-beta-emulation"
+            ),
+            " for the recommended config."
+        )]
+    );
+    assert!(preserved.is_empty(), "{preserved:?}");
+}

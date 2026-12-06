@@ -379,8 +379,7 @@ fn each_unwritable_skip_prints_its_whole_line() {
     let at =
         |version: &str| base().replace(&format!("version = {CURRENT_CONFIG_VERSION}"), version);
     let previous = CURRENT_CONFIG_VERSION - 1;
-    let remediation = "Move the old file aside, run `routectl init` to write a new one, and see \
-                       docs/CONFIGURATION.md for the current schema. Nothing was written.";
+    let remediation = routectl_router::CONFIG_VERSION_REMEDIATION;
     let rows = [
         (
             "previous version",

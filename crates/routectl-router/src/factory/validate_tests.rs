@@ -28,6 +28,27 @@ mod class_policy_validation_tests {
     }
 
     #[test]
+    fn the_reserved_class_refusal_links_the_retry_counts_section() {
+        let cfg: Config = toml::from_str("[retry.classes]\nfeature-unsupported = 1\n")
+            .expect("the count shape parses");
+
+        let err = validate_class_policy(&cfg).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "config: [retry.classes] feature-unsupported: this class is reserved -- the \
+                 built-in default already governs it, so a count here is rejected; delete the \
+                 line. See {} for the classes that accept a count.",
+                routectl_core::doc_link!(
+                    "CONFIGURATION.md",
+                    "same-target-retry-counts-retryclasses"
+                )
+            )
+        );
+    }
+
+    #[test]
     fn every_other_class_count_validates() {
         // Arrange: a count on every class but the reserved one.
         let mut cfg = Config::default();

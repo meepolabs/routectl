@@ -202,6 +202,11 @@ license.
   items by evaluating the predicate with `test` false) and fails when a
   `RefusalReason` variant has no production reference outside the defining
   file; planted fixture trees are its positive controls
+- `src/doc_link.rs` -- `doc_link!(file, anchor)`: the `#[macro_export]`
+  macro every printed pointer at a docs page uses; expands to a literal blob
+  URL at the `v<version>` tag of the calling crate; its test sidecar resolves
+  each call's anchor to one heading and fails on any other production
+  literal naming a `.md` file
 - `src/content_part.rs` -- typed `ContentPart` enum
   (text/image/image_url/file/document/tool_use/tool_result/thinking/redacted_thinking
   (plus the `Other` catchall)) for `MessageContent::Parts`;

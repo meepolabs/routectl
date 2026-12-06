@@ -255,6 +255,14 @@ pub fn validate_bedrock_invoke_model_family(config: &crate::config::Config) -> R
     }
 }
 
+/// The refusal of a `[retry.classes] feature-unsupported` count.
+const RESERVED_CLASS_MESSAGE: &str = concat!(
+    "[retry.classes] feature-unsupported: this class is reserved -- the built-in default \
+     already governs it, so a count here is rejected; delete the line. See ",
+    routectl_core::doc_link!("CONFIGURATION.md", "same-target-retry-counts-retryclasses"),
+    " for the classes that accept a count."
+);
+
 /// Validate the `[retry.classes]` counts for a HARD policy violation the
 /// loader's serde layer cannot catch on its own (syntactically valid TOML,
 /// rejected by policy): a `feature-unsupported` count is present.
@@ -276,13 +284,7 @@ pub fn validate_class_policy(config: &crate::config::Config) -> Result<()> {
         .classes
         .contains_key(&ConfigFailureClass::FeatureUnsupported)
     {
-        return Err(Error::Config(
-            "[retry.classes] feature-unsupported: this class is reserved -- the built-in \
-             default already governs it, so a count here is rejected; delete the line. \
-             See the [retry] section of docs/CONFIGURATION.md for the classes that \
-             accept a count."
-                .into(),
-        ));
+        return Err(Error::Config(RESERVED_CLASS_MESSAGE.into()));
     }
 
     Ok(())

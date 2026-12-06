@@ -944,11 +944,14 @@ fn load_config(
 }
 
 /// What `routectl catalog ...` prints before exiting 2.
-const CATALOG_REMOVED_MESSAGE: &str = "\
-error: `routectl catalog` has been removed.
+const CATALOG_REMOVED_MESSAGE: &str = concat!(
+    "error: `routectl catalog` has been removed.
   Refresh the price table with `routectl prices refresh`.
   Set a model's prices in config.toml under `[models.X.pricing]`.
-  See docs/CONFIGURATION.md, \"Model prices\".";
+  See ",
+    routectl_core::doc_link!("CONFIGURATION.md", "model-prices-modelsxpricing"),
+    "."
+);
 
 fn exit_catalog_removed() -> ! {
     eprintln!("{CATALOG_REMOVED_MESSAGE}");
@@ -1074,6 +1077,20 @@ const fn reads_config(cmd: &Cmd) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_catalog_removal_message_links_the_model_prices_section() {
+        assert_eq!(
+            CATALOG_REMOVED_MESSAGE,
+            format!(
+                "error: `routectl catalog` has been removed.\n  \
+                 Refresh the price table with `routectl prices refresh`.\n  \
+                 Set a model's prices in config.toml under `[models.X.pricing]`.\n  \
+                 See {}.",
+                routectl_core::doc_link!("CONFIGURATION.md", "model-prices-modelsxpricing")
+            )
+        );
+    }
 
     /// Each row is a command line naming a subcommand that no longer
     /// exists; clap must reject it as an unknown subcommand rather than

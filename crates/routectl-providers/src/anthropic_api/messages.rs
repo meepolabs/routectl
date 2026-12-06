@@ -807,7 +807,7 @@ impl<'a> ReasoningSkipTally<'a> {
                 skipped_locations_truncated = self.unsigned_locations.truncated(),
                 "skipping Thinking blocks on replay: signature missing or empty \
                  (multi-block thinking history is now partially echoed; \
-                 see CLAUDE.md \"Anthropic streaming reasoning replay\" residual)"
+                 pin the session to one provider family if it matters)"
             );
         }
         if self.format_count > 0 {

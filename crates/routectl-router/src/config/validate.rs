@@ -42,8 +42,11 @@ pub struct VersionTooNewError {
 /// messages and doctor's matching remediation all read this one string, so
 /// the advice cannot drift between them. The old file has to be moved aside
 /// because `routectl init` refuses to edit a file it cannot load.
-pub const CONFIG_VERSION_REMEDIATION: &str = "Move the old file aside, run `routectl init` to \
-     write a new one, and see docs/CONFIGURATION.md for the current schema. Nothing was written.";
+pub const CONFIG_VERSION_REMEDIATION: &str = concat!(
+    "Move the old file aside, run `routectl init` to write a new one, and see ",
+    routectl_core::doc_link!("CONFIGURATION.md", "config-schema-version-version"),
+    " for the current schema. Nothing was written."
+);
 
 /// Outcome of [`preflight_config_version`] when the file's schema version is
 /// out of bounds either way, or absent. Every case fails closed here, before

@@ -163,6 +163,20 @@ fn unsigned_warn_for(messages: &[Message]) -> CapturedEvent {
     find_unsigned_warn(&events).clone()
 }
 
+/// The unsigned-skip line carries its remedy, not a pointer to a
+/// contributor document.
+#[test]
+fn unsigned_reasoning_warn_names_its_remedy_and_no_document() {
+    let warn = unsigned_warn_for(&[assistant_turn(vec![unsigned_detail(Some(0))])]);
+
+    assert_eq!(
+        warn.message,
+        "skipping Thinking blocks on replay: signature missing or empty (multi-block thinking \
+         history is now partially echoed; pin the session to one provider family if it matters)"
+    );
+    assert!(!warn.message.contains("CLAUDE.md"), "{}", warn.message);
+}
+
 /// More unsigned details than the log cap must still produce ONE WARN
 /// whose `skipped_count` is exact while `skipped_locations` carries only a
 /// capped sample flagged by `skipped_locations_truncated`. A sampled

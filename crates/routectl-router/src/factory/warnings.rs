@@ -13,6 +13,16 @@ fn anthropic_api_uses_context_management(entry: &ProviderEntry) -> bool {
         && entry.context_management == Some(true)
 }
 
+const CONTEXT_MANAGEMENT_NEEDS_PRESERVE: &str = concat!(
+    "context_management = true on this anthropic-api provider but history_reasoning is not \
+     'preserve' on the model; thinking echo-back is required for multi-turn continuity. See ",
+    routectl_core::doc_link!(
+        "PROVIDER-QUIRKS.md",
+        "deepseek-anthropic-and-similar-context_management-beta-emulation"
+    ),
+    " for the recommended config."
+);
+
 /// Emit a structured WARN when an anthropic-api provider declares
 /// `context_management = true` but the model's `history_reasoning`
 /// is missing or set to anything other than `Preserve`. The two
@@ -45,11 +55,7 @@ pub(super) fn warn_context_management_needs_preserve(
     tracing::warn!(
         provider = provider_name,
         model = nickname,
-        "context_management = true on this anthropic-api provider but \
-         history_reasoning is not 'preserve' on the model; thinking \
-         echo-back is required for multi-turn continuity. See \
-         docs/PROVIDER-QUIRKS.md \"context_management beta emulation\" for the \
-         recommended config."
+        "{CONTEXT_MANAGEMENT_NEEDS_PRESERVE}"
     );
 }
 

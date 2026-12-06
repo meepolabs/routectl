@@ -187,17 +187,14 @@ mod config_version_tests {
     /// can actually take, and promises no write happened.
     #[test]
     fn version_remediation_names_init_the_docs_and_no_write() {
-        for needle in [
-            "aside",
-            "`routectl init`",
-            "docs/CONFIGURATION.md",
-            "Nothing was written.",
-        ] {
-            assert!(
-                CONFIG_VERSION_REMEDIATION.contains(needle),
-                "remediation must mention {needle}: {CONFIG_VERSION_REMEDIATION}"
-            );
-        }
+        assert_eq!(
+            CONFIG_VERSION_REMEDIATION,
+            format!(
+                "Move the old file aside, run `routectl init` to write a new one, and see {} \
+                 for the current schema. Nothing was written.",
+                routectl_core::doc_link!("CONFIGURATION.md", "config-schema-version-version")
+            )
+        );
         assert!(
             !CONFIG_VERSION_REMEDIATION.contains("migrate"),
             "remediation must not point at a removed command"
