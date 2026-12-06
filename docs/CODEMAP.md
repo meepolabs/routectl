@@ -10056,8 +10056,9 @@ new section or a second doc.
   `--name` / repeatable `--provider` / `--max-seconds` / `--tmp-size` plus a
   verbatim `--` passthrough of the runner's own argv. The one owner of the
   `ROUTECTL_DRIVER_<PROVIDER>_API_KEY` credential convention: per-provider
-  resolution from the seat or the environment, with the chatgpt-oauth
-  account-id variable, and `ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL` selecting
+  resolution from the seat or the environment for its known providers
+  (anthropic, openai, gemini, ollama, deepseek, opencode, nvidia,
+  openrouter), with the chatgpt-oauth account-id variable, and `ROUTECTL_CAPTURE_ANTHROPIC_SEAT_LABEL` selecting
   the labelled anthropic seat; `bedrock` instead takes
   `--aws-profile` / `--aws-config` / `--aws-credential-file` and mounts a
   generated one-profile config plus the credential file read-only
@@ -10108,11 +10109,29 @@ new section or a second doc.
   runs (its primary and extras)
 - `drivers/config/openai-compat.ollama.toml` -- the `openai-compat` lane's
   Ollama Cloud variant: Chat Completions wire shape against ollama.com
+- `drivers/config/openai-compat.deepseek.toml` -- the `openai-compat` lane's
+  direct DeepSeek variant, on DeepSeek's reasoning dialect (paid, required)
+- `drivers/config/anthropic-api.deepseek.toml` -- the `anthropic-api` lane's
+  direct DeepSeek variant on its Anthropic Messages endpoint (paid, required)
+- `drivers/config/openai-compat.opencode.toml` -- the `openai-compat` lane's
+  opencode Go endpoint variant, billed models only (paid, opt-in)
+- `drivers/config/openai-compat.nim.toml` -- the `openai-compat` lane's
+  NVIDIA NIM variant (integrate.api.nvidia.com)
+- `drivers/config/openai-compat.openrouter.toml` -- the `openai-compat`
+  lane's OpenRouter variant, `:free` models only
+- `drivers/config/openai-compat.openrouter-paid.toml` -- the `openai-compat`
+  lane's one billed OpenRouter model (paid, opt-in)
+- `drivers/config/gemini-cloud-code.toml` -- committed lane config for Gemini
+  on the Cloud Code surface, credentialed by a managed `oauth://antigravity`
+  login (no key file); held in `wire_watch/held_lanes.tsv`
 - `drivers/config/lane_configs.py` -- stdlib checker behind
   `lane_configs.test.sh` (`wire-check`, `weld`, `regions`): `check_weld`,
   the one definition of the lane config / `models.tsv` /
-  `model_sources.tsv` weld that `matrix.load_rows` also runs, and
-  `read_model_sources`, the one `model_sources.tsv` reader
+  `model_sources.tsv` weld that `matrix.load_rows` also runs (including the
+  switch-alias rule, `switch_alias_failures` over `SWITCH_ALIASES`, and the
+  free-only rule for an unpaid OpenRouter lane, `free_only_failures` via
+  `base_url_host`), and `read_model_sources`, the one `model_sources.tsv`
+  reader
 - `wire_watch/README.md` -- the wire-watch run's navigation home: the file
   table, the denominator, key files, cell states, evidence, running, report
 - `wire_watch/cells.tsv` -- the committed denominator: one row per (driver,
@@ -10126,12 +10145,18 @@ new section or a second doc.
   public source and support-window rule
 - `wire_watch/matrix.py` -- `validate` / `expand`: runs the lane config weld
   (`lane_configs.check_weld`) and checks `cells.tsv` against the closed
-  vocabularies in `load_rows`, expands it into cells, records the run's
-  inputs (`run_inputs`), preflights key files (`open_key_file`,
-  `preflight`, `build_ledger`)
+  vocabularies in `load_rows` (keyless providers in `KEYLESS_PROVIDERS`,
+  managed logins in `OAUTH_PROVIDERS`), expands it into cells (a
+  `switch_model` case only on `switch_lanes` and outside
+  `SWITCH_EXCLUDED_DRIVERS`), records the run's inputs (`run_inputs`),
+  applies lane holds (`read_holds`, `add_flag_holds`, `apply_holds`),
+  preflights key files (`open_key_file`, `preflight`, `build_ledger`)
+- `wire_watch/held_lanes.tsv` -- the held-lanes table: one row per lane the
+  run plans but never launches, with its `NOT_RUN(held)` detail and a note
 - `wire_watch/ledger.py` -- the run ledger: `CellState` / `Outcome` /
-  reason vocabularies, the `advance` state machine, `ran`, `RunLedger` with
-  its run identity and token budgets, atomic `run.json` (schema 2 written,
+  reason vocabularies (`held` among the NOT_RUN reasons), the `advance`
+  state machine, `ran`, `RunLedger` with its run identity, token budgets
+  and `cell_timeout_s`, atomic `run.json` (schema 2 written,
   schema 1 read; `write_atomic`, `load`); `RunInputs` records the harness
   pins, compiled clients, every `models.tsv` and `model_sources.tsv` row
   and the image
@@ -10141,22 +10166,29 @@ new section or a second doc.
   per cell under the concurrency, timeout, deadline, size and paid-lane
   token-budget bounds, with `run.json` written after every transition;
   `--commit` / `--binary-sha256` / `--seat-label` identity flags, the
-  binary hash gate, `--image` recorded in `run.json`, and `--plan` (with
-  `--estimate-from`), which starts no cell
+  binary hash gate, `--image` recorded in `run.json`, repeatable `--hold`
+  for a one-run lane hold, a 600 s default cell time limit recorded as
+  `cell_timeout_s`, and `--plan` (with `--estimate-from`), which starts no
+  cell
 - `wire_watch/binary_snapshot.py` -- `resolve` / `digest` / `snapshot`: the
   routectl binary a run tests, hashed and copied into the run dir every cell
   mounts
 - `wire_watch/lane_use.py` -- `use_by_lane` / `lane_use` / `LaneUse`: the
   one per-lane sum of a ledger's requests and tokens
-- `wire_watch/paid_lanes.py` -- `load` / `dollars`: the paid-lanes table
-  loader and its per-token dollar pricing
+- `wire_watch/paid_lanes.py` -- `load` / `dollars` / `lanes_admitted`: the
+  paid-lanes table loader, its per-token dollar pricing, and the lanes of
+  one admission (`required` or `opt-in`)
 - `wire_watch/paid_lanes.tsv` -- the paid-lanes table: one row per paid
-  lane with its input, output and cache-read prices, source and date
-- `wire_watch/budget.py` -- `parse_flags` / `check` / `Admission`: the
-  `--token-budget` flags and paid-lane launch admission
+  lane with its admission, input, output and cache-read prices, source and
+  date
+- `wire_watch/budget.py` -- `parse_flags` / `check` / `mark_not_opted_in` /
+  `Admission`: the `--token-budget` flags, the required-lane refusal, the
+  `NOT_RUN(token-budget)` marking of an opt-in lane given no budget, and
+  paid-lane launch admission
 - `wire_watch/estimate.py` -- `render`: the text `run.py --plan` prints (the
-  recorded image, harness pins, compiled-vs-harness lines and model sources,
-  then cells per lane), with the `--estimate-from` per-lane use estimate
+  recorded image, harness pins, cell time limit, compiled-vs-harness lines
+  and model sources, then cells per lane with their not-run lines by reason),
+  with the `--estimate-from` per-lane use estimate
   (`load_source`)
 - `wire_watch/compiled_clients.py` -- `read`: the Claude Code and Codex
   versions routectl presents upstream, read from the identity sources
@@ -10177,14 +10209,15 @@ new section or a second doc.
 - `wire_watch/scratch_size.py` -- `tree_size` / `runner_log_bytes`: a
   cell's scratch size, measured by descriptor without following links
 - `wire_watch/report.py` -- turns a run dir into a dated `report-<stamp>/`
-  holding `report.md` (run identity, image, harness pins, baseline, changes,
-  new findings, lane verdict, harness x lane table, standing findings, model
-  sources, use per lane), `cells.jsonl` and a byte copy of `run.json`,
+  holding `report.md` (run identity, cell time limit, image, harness pins,
+  baseline, changes, new findings, lane verdict, harness x lane table, wire
+  shape not verified, standing findings, model sources, use per lane), `cells.jsonl` and a byte copy of `run.json`,
   published only after a scrub check (`--report-dir`, `--key-dir`,
   `--root`, `--baseline`)
 - `wire_watch/classify.py` -- `classify`: one final outcome per cell from
   `run.json` and the cell's evidence, keeping a rejection finding's
-  provenance, the refusal reason, `driver_rc` and the FINDING markers
+  provenance, the refusal reason, `driver_rc`, the shown-only `rig_rc` and
+  the FINDING markers
 - `wire_watch/cells_record.py` -- `records` / `text` / `load`: writer and
   strict loader of `cells.jsonl`, the per-cell record kept with every
   report (schema `routectl-wire-watch-cells/1`)
@@ -10197,8 +10230,8 @@ new section or a second doc.
   `harness_lane_rows`: the per-lane verdict over the full planned matrix
   and the harness x lane rows
 - `wire_watch/decide_md.py` -- renders the lane verdict, the harness x lane
-  table, the changes and the new and standing findings sections of
-  `report.md`
+  table, the changes, the new and standing findings, and the wire shape not
+  verified (`rig_refused_section`) sections of `report.md`
 - `wire_watch/legs.py` -- `landing_leaf` / `legs_captured`: a cell's fixture
   directory name and which of the four wire legs that landed fixture holds
 - `wire_watch/refusal.py` -- `load_rules` / `first_match` over
@@ -10221,6 +10254,8 @@ new section or a second doc.
   recorded-inputs header and model sources table, and of `sources_summary.py`
 - `wire_watch/tests/test_report_baseline.py` -- unit tests of
   `report.py --baseline` against kept report dirs
+- `wire_watch/tests/test_report_rig_refused.py` -- unit tests of the
+  report's per-lane wire shape not verified count from each cell's `rig_rc`
 - `wire_watch/tests/test_baseline.py`, `test_cells_record.py`,
   `test_compare_cells.py`, `test_compare_inputs.py`, `test_decide_md.py`,
   `test_lane_verdict.py`, `test_mdtext.py` -- unit tests of the module each
