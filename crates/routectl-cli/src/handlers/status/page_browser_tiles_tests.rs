@@ -118,10 +118,10 @@ fn page_browser_tiles_a_zero_ttft_bucket_sits_on_the_baseline() {
 /// sparkline rises with the buckets' p50 while their mean falls.
 ///
 /// Mutation checks: ttftTile reading `t.ttft_avg_ms` for the headline -> red
-/// (9.4s); its sparkline reading `m.ttft_avg_ms` -> red (the line falls);
-/// its note reading `t.ttft_p99_ms` -> red (61.0s).
-/// The p90 the timing scenario serves (8.1s), as the tile's note draws it.
-const TTFT_P90_LINE: &str = "p90 8.1s";
+/// (9.4 s); its sparkline reading `m.ttft_avg_ms` -> red (the line falls);
+/// its note reading `t.ttft_p99_ms` -> red (61.0 s).
+/// The p90 the timing scenario serves (8.1 s), as the tile's note draws it.
+const TTFT_P90_LINE: &str = "p90 8.1 s";
 
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -137,7 +137,7 @@ fn page_browser_tiles_the_timing_tile_leads_with_the_p50() {
         !labels.contains(&json!("Time to first token (avg)")),
         "{out:#}"
     );
-    assert_eq!(out["value"], "2.5s", "{out:#}");
+    assert_eq!(out["value"], "2.5 s", "{out:#}");
     assert_eq!(
         out["method_title"], "median over streamed successes",
         "{out:#}"
@@ -571,7 +571,7 @@ fn page_browser_tiles_lines_under_the_figures_are_data_or_nothing() {
     assert_eq!(line(hidden, "Served by fallback"), "", "{hidden:#}");
     assert_eq!(
         line(shown, "Time to first token (p50)"),
-        "p90 900ms",
+        "p90 900 ms",
         "{shown:#}"
     );
     assert_eq!(line(hidden, "Time to first token (p50)"), "", "{hidden:#}");

@@ -263,10 +263,17 @@ banner, no retry signal -- silently mislabeled data.
   starting at one left edge in every open panel, a long value wrapping beside
   its key rather than under it, and nothing cut off at the row edge or
   pushing the page sideways. Open two Traffic rows where only one had errors:
-  the other leaves its `Errors` pair out and its `Latency p99` value starts
-  at the same x. An opened Traffic row lists `TTFT p50`, `TTFT p90`,
+  the other leaves its `Errors` block out and its `Latency p99` value starts
+  at the same x; the one with errors lists one class per row (`Rate limited`
+  with its count, then the next), most frequent first, the counts
+  right-aligned in one column. An opened Traffic row lists `TTFT p50`, `TTFT p90`,
   `TTFT p99`, `Latency p50`, `Latency p90` and `Latency p99`, one per line,
-  leaving out a percentile never observed; a `Cache write` pair shows only
+  leaving out a percentile never observed, each value with a spaced unit
+  (`350 ms`, `1.2 s`); hovering a `TTFT` key shows `over streamed successes`
+  and a `Latency` key `over every request, failures included`, and no line
+  under the table repeats either. A `No price` block lists each model, then
+  one missing dimension per row (`no configuration key` beside one no key
+  prices), then `Set in` and the pricing table. A `Cache write` pair shows only
   for written tokens of unknown lifetime, as `<n> of unknown lifetime
   (<share>%)`. The Traffic table's columns are Group, Requests, Error rate,
   Input, Output, Cache read, Cache write, Cost and Cache hit; each token

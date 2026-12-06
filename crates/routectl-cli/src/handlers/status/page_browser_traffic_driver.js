@@ -103,6 +103,7 @@
       share: figures.length > 1 ? figures[1].textContent : null,
       text: line.textContent,
       keys: keysIn(line),
+      rows: tallyRows(line),
       top: line.getBoundingClientRect().top,
       line_box: box(line),
       label_box: boxIn(line, '.traffic-steplabel'),
@@ -112,6 +113,31 @@
         hint: boxIn(line, '.traffic-stephint'),
         count: boxIn(line, '.traffic-count')
       }
+    };
+  }
+
+  // A tally's rows as [name, value] pairs, the value '' when the row has
+  // none, with the boxes of each name and value.
+  function tallyRows(root) {
+    return Array.prototype.map.call(root.querySelectorAll('.traffic-tally-row'), function (row) {
+      var name = row.children[0], value = row.children[1];
+      return {
+        name: name.textContent, value: value.textContent,
+        name_box: box(name), value_box: box(value)
+      };
+    });
+  }
+
+  // A tally block (the error classes): its label, its rows, and the boxes
+  // of its label and its body.
+  function tallyBlock(detail, selector) {
+    var block = detail.querySelector(selector);
+    if (!block) { return null; }
+    return {
+      head: textIn(block, '.dpanel-label'),
+      label_box: boxIn(block, '.dpanel-label'),
+      body_box: boxIn(block, '.dpanel-body'),
+      rows: tallyRows(block)
     };
   }
 
@@ -140,9 +166,11 @@
         var dt = def.querySelector('dt'), dd = def.querySelector('dd');
         return {
           term: d.shownText(dt), term_title: dt.title || null, term_name: dt.textContent,
+          term_spoken: d.accessibleName(dt),
           text: dd.textContent, term_box: box(dt), value_box: box(dd)
         };
       }),
+      errors: tallyBlock(detail, '.traffic-errors'),
       chain: blockLines(detail, '.traffic-chain'),
       prices: blockLines(detail, '.traffic-prices')
     };
@@ -419,6 +447,7 @@
           document.querySelectorAll('#body-traffic .traffic-note'), function (n) {
             return n.textContent;
           }),
+        visible_text: d.shownText(byId('body-traffic')),
         star_notes: Array.prototype.filter.call(
           document.querySelectorAll('#body-traffic *'), function (n) {
             return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;

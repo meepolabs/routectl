@@ -834,8 +834,8 @@
   function msParts(ms) {
     var v = num0(ms);
     if (v <= 0) { return { v: '-', u: '' }; }
-    if (v < 1000) { return { v: String(Math.round(v)), u: 'ms' }; }
-    return { v: (v / 1000).toFixed(1), u: 's' };
+    if (v < 1000) { return { v: String(Math.round(v)), u: ' ms' }; }
+    return { v: (v / 1000).toFixed(1), u: ' s' };
   }
 
   function msText(ms) {

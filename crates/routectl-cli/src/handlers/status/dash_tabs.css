@@ -2,10 +2,10 @@
 
    Every group is a row of one reading, so twelve or more compare in a glance
    without scrolling card by card. An error rate colors only past the
-   degraded and broken thresholds. An opened row's alias chain and missing
-   prices are blocks of its detail panel, one line each, so a chain reads
-   top to bottom in step order. A glob step's faint hint says what its
-   trailing "*" matches. */
+   degraded and broken thresholds. An opened row's error classes, alias
+   chain and missing prices are blocks of its detail panel, one thing per
+   row, so a chain reads top to bottom in step order. A glob step's faint
+   hint says what its trailing "*" matches. */
 /* A failed read's technical code, a faint line under its plain sentence. */
 .unavailable-code {
   display: block;
@@ -16,14 +16,8 @@
 }
 .traffic-rate--degraded { color: var(--warn); }
 .traffic-rate--broken { color: var(--neg); }
-.traffic-notes {
-  margin-top: var(--sp-3);
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-}
 .traffic-note {
-  margin: 0;
+  margin: var(--sp-3) 0 0;
   font-size: var(--fs-small);
   color: var(--faint);
 }
@@ -84,6 +78,46 @@
   color: var(--muted);
   font-family: var(--font-ui);
   font-size: var(--fs-small);
+}
+/* A tally lists one name per row with its value beside it: every name of
+   the list in one column, every value in the next, a count right-aligned
+   in its column so the figures line up by their last digit. */
+.traffic-tally {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  column-gap: var(--sp-5);
+  row-gap: var(--sp-2);
+  min-width: 0;
+}
+.traffic-tally-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  min-width: 0;
+}
+.traffic-tally-name {
+  color: var(--fg);
+  font-family: var(--font-ui);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.traffic-tally-value { min-width: 0; }
+.traffic-tally-count {
+  justify-self: end;
+  font-family: var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.traffic-tally-muted {
+  color: var(--muted);
+  font-family: var(--font-ui);
+}
+.traffic-prices .traffic-lines { gap: var(--sp-4); }
+.traffic-priceline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
 }
 /* ---- models: a list of models beside the picked model's lanes ----
 

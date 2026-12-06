@@ -234,6 +234,29 @@ fn block_lines<'a>(out: &'a Value, block: &str) -> &'a Vec<Value> {
         .unwrap_or_else(|| panic!("a `{block}` block in {out:#}"))
 }
 
+/// The rows of one tally (a No price line, the errors block) as
+/// (name, value) pairs, the value empty when the row has none.
+fn tally_rows(tally: &Value) -> Vec<(String, String)> {
+    tally["rows"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tally rows in {tally:#}"))
+        .iter()
+        .map(|r| {
+            (
+                r["name"].as_str().expect("a row name").to_owned(),
+                r["value"].as_str().expect("a row value").to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// `rows` as owned (name, value) pairs, for comparing with `tally_rows`.
+fn rows_of(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+    rows.iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
 /// Fourteen groups at 1440 x 900 are fourteen rows of one table, every one
 /// inside the first screen, under the nine columns in order.
 ///
@@ -529,12 +552,13 @@ fn every_error_class() -> Value {
 }
 
 /// Every label:value pair of an opened row reads the same way: its value
-/// starts beside its label, on the label's first line, whether the value is
-/// a single timing or a list that wraps over several lines (at 720 px the
-/// errors list wraps; at 1440 px it fits on one line).
+/// starts beside its label, on the label's first line, and the errors
+/// block's rows start beside the block's label the same way, at 720 and
+/// 1440 px.
 ///
-/// Mutation check: drop the `.deflist .def` grid rule -> red (the long
-/// errors list drops under its label).
+/// Mutation checks: drop the `.deflist .def` grid rule -> red (each value
+/// drops under its label); drop the `.dpanel-block` grid -> red (the error
+/// rows drop under `Errors`).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_every_detail_value_sits_beside_its_label() {
@@ -563,19 +587,22 @@ fn page_browser_traffic_every_detail_value_sits_beside_its_label() {
         )
         .result;
 
-        let pairs = out["details"][id_key("model-01")]["pairs"]
+        let detail = &out["details"][id_key("model-01")];
+        let pairs = detail["pairs"]
             .as_array()
             .unwrap_or_else(|| panic!("pairs in {out:#}"));
-        assert_eq!(pairs.len(), 8, "{width}: {out:#}");
+        assert_eq!(pairs.len(), 7, "{width}: {out:#}");
         let f = |b: &Value, k: &str| b[k].as_f64().expect("a box edge");
-        let errors = &pairs[6];
-        assert_eq!(errors["term"], "Errors", "{width}: {out:#}");
-        if width.contains("720") {
-            assert!(
-                f(&errors["value_box"], "bottom") > f(&errors["term_box"], "bottom"),
-                "positive control: the errors list runs past its label's line: {width}: {errors:#}"
-            );
-        }
+        let errors = &detail["errors"];
+        assert_eq!(errors["head"], "Errors", "{width}: {out:#}");
+        assert!(
+            f(&errors["body_box"], "left") >= f(&errors["label_box"], "right"),
+            "{width}: the error rows start left of their label's end: {errors:#}"
+        );
+        assert!(
+            (f(&errors["body_box"], "top") - f(&errors["label_box"], "top")).abs() < 4.0,
+            "{width}: the error rows do not start on their label's line: {errors:#}"
+        );
         for pair in pairs {
             let (term, value) = (&pair["term_box"], &pair["value_box"]);
             assert!(
@@ -907,10 +934,16 @@ fn page_browser_traffic_missing_prices_group_per_model_with_the_server_keys() {
     assert_eq!(shown_models, models, "{out:#}");
     for (line, model) in lines.iter().zip(&models) {
         let own: Vec<&Value> = prices.iter().filter(|p| p["model"] == *model).collect();
-        let text = line["text"].as_str().expect("line text");
+        let names: Vec<String> = tally_rows(line)
+            .into_iter()
+            .map(|(name, _)| name.to_lowercase())
+            .collect();
         for p in &own {
             let dim = p["dimension"].as_str().expect("a dimension");
-            assert!(text.contains(dim), "`{dim}` missing from {line:#}");
+            assert!(
+                names.iter().any(|n| n == dim),
+                "`{dim}` missing from {line:#}"
+            );
         }
         let mut served_tables: Vec<String> = Vec::new();
         for key in own.iter().filter_map(|p| p["config_key"].as_str()) {
@@ -1243,12 +1276,12 @@ fn page_browser_traffic_a_saved_api_price_sort_falls_back_to_cost() {
 /// the cost figure's hover alone: the opened row draws no sentence about
 /// them, and its No price block leaves that dimension out while it still
 /// lists any other. A row with no such writes keeps the dimension listed
-/// (with no "no configuration key" tail naming it again); another unkeyed
-/// dimension keeps its tail (control).
+/// (with no "no configuration key" value on its row); another unkeyed
+/// dimension keeps that value (control).
 ///
 /// Mutation checks: trafficMissingPrices returning `m.missing_prices` ->
 /// red (model-01 draws a No price block); the dimension test dropped from
-/// the unkeyed filter in missingPriceLine -> red (model-04's tail).
+/// `isUnkeyed` in missingPriceLine -> red (model-04's row).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_unknown_lifetime_writes_are_named_on_the_cost_hover() {
@@ -1304,17 +1337,23 @@ fn page_browser_traffic_unknown_lifetime_writes_are_named_on_the_cost_hover() {
         "{out:#}"
     );
     let detail = |label: &str| out["details"][id_key(label)].clone();
-    let price_texts = |label: &str| -> Vec<String> {
+    let price_rows = |label: &str| -> Vec<(String, Vec<(String, String)>)> {
         detail(label)["prices"]["lines"]
             .as_array()
             .map(|lines| {
                 lines
                     .iter()
-                    .map(|l| l["text"].as_str().expect("line text").to_string())
+                    .map(|l| {
+                        (
+                            l["name"].as_str().expect("a model").to_owned(),
+                            tally_rows(l),
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default()
     };
+    let one_model = |rows: &[(&str, &str)]| vec![("opus".to_owned(), rows_of(rows))];
     for label in ["model-01", "model-02"] {
         let d = detail(label);
         let text = d.to_string();
@@ -1325,18 +1364,19 @@ fn page_browser_traffic_unknown_lifetime_writes_are_named_on_the_cost_hover() {
     }
     assert_eq!(detail("model-01")["prices"], Value::Null, "{out:#}");
     assert_eq!(
-        price_texts("model-02"),
-        ["opus: output - set in [models.opus.pricing]"],
+        price_rows("model-02"),
+        one_model(&[("Output", ""), ("Set in", "[models.opus.pricing]")]),
         "{out:#}"
     );
     assert_eq!(
-        price_texts("model-03"),
-        ["opus: input - no configuration key prices input"],
-        "control: another unkeyed dimension keeps its tail: {out:#}"
+        price_rows("model-03"),
+        one_model(&[("Input", "no configuration key")]),
+        "control: another unkeyed dimension says so on its row: {out:#}"
     );
+    let unknown_row = format!("C{}", &unknown[1..]);
     assert_eq!(
-        price_texts("model-04"),
-        [format!("opus: {unknown}")],
+        price_rows("model-04"),
+        one_model(&[(unknown_row.as_str(), "")]),
         "{out:#}"
     );
     assert_eq!(
@@ -1346,8 +1386,9 @@ fn page_browser_traffic_unknown_lifetime_writes_are_named_on_the_cost_hover() {
     );
 }
 
-/// A No price line names a model's missing dimensions in the order a price
-/// table lists them, then the one pricing table the server's keys sit in.
+/// A No price group names a model's missing dimensions one per row in the
+/// order a price table lists them, then the one pricing table the server's
+/// keys sit in, on a row of its own.
 ///
 /// Mutation checks: dimensionRank returning 0 -> red (the server's order,
 /// cache read first); pricingTables returning each key whole -> red.
@@ -1373,9 +1414,15 @@ fn page_browser_traffic_a_no_price_line_names_its_pricing_table_once() {
         "No price"
     );
     assert_eq!(lines.len(), 1, "{out:#}");
+    assert_eq!(lines[0]["name"], "pt-codex-sol", "{out:#}");
     assert_eq!(
-        lines[0]["text"],
-        "pt-codex-sol: input, output, cache read - set in [models.pt-codex-sol.pricing]",
+        tally_rows(&lines[0]),
+        rows_of(&[
+            ("Input", ""),
+            ("Output", ""),
+            ("Cache read", ""),
+            ("Set in", "[models.pt-codex-sol.pricing]"),
+        ]),
         "{out:#}"
     );
     assert_eq!(
@@ -1431,38 +1478,35 @@ fn page_browser_traffic_error_rate_colors_only_past_its_thresholds() {
     }
 }
 
-/// The card says once which requests each timing is read over; an opened
-/// row's percentiles keep short keys, leaving the population to the card's
-/// note, and the cache hit column says how it is weighted.
+/// The population each timing is read over is said once, on its own
+/// keys: no line under the table repeats it, and every latency and time to
+/// first token key of an opened row carries it as its hover and in its
+/// spoken name, the shown key staying short. The cache hit column says how
+/// it is weighted.
 ///
-/// Mutation checks: the timing line dropped from trafficNotes -> red; the
-/// cache hit column title dropped -> red.
+/// Mutation checks: timingPairs dropping the population from its pairs ->
+/// red (no hover, spoken name is the bare key); a note line with
+/// LATENCY_POPULATION drawn under the table -> red; the cache hit column
+/// title dropped -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_traffic_columns_say_what_they_measure() {
+fn page_browser_traffic_timing_population_is_said_once_on_its_labels() {
     let out = observe("traffic", dense_answer(), &["model-01"]);
 
-    let notes = out["notes"].as_array().expect("notes");
-    assert!(
-        notes.contains(&json!(
-            "Latency over every request, failures included; time to first token over streamed \
-             successes"
-        )),
-        "{out:#}"
-    );
-    let title = |label: &str| {
-        out["titles"]
-            .as_array()
-            .expect("titles")
-            .iter()
-            .find(|t| t[0] == label)
-            .unwrap_or_else(|| panic!("a `{label}` column in {out:#}"))[1]
-            .clone()
-    };
-    assert_eq!(title("Cache hit"), "weighted by prompt tokens");
-    let terms: Vec<&str> = out["details"][id_key("model-01")]["pairs"]
+    let latency = "over every request, failures included";
+    let ttft = "over streamed successes";
+    assert_eq!(out["notes"], json!([]), "{out:#}");
+    let visible = out["visible_text"].as_str().expect("the view's text");
+    for population in [latency, ttft] {
+        assert!(
+            !visible.contains(population),
+            "`{population}` is written on the view: {out:#}"
+        );
+    }
+    let pairs = out["details"][id_key("model-01")]["pairs"]
         .as_array()
-        .expect("pairs")
+        .expect("pairs");
+    let terms: Vec<&str> = pairs
         .iter()
         .map(|p| p["term"].as_str().expect("a term"))
         .collect();
@@ -1477,6 +1521,89 @@ fn page_browser_traffic_columns_say_what_they_measure() {
             "Latency p99"
         ],
         "{out:#}"
+    );
+    for pair in pairs {
+        let term = pair["term"].as_str().expect("a term");
+        let population = if term.starts_with("TTFT") {
+            ttft
+        } else {
+            latency
+        };
+        assert_eq!(pair["term_title"], population, "{pair:#}");
+        assert_eq!(
+            pair["term_spoken"],
+            format!("{term} ({population})"),
+            "{pair:#}"
+        );
+    }
+    let cache_hit = out["titles"]
+        .as_array()
+        .expect("titles")
+        .iter()
+        .find(|t| t[0] == "Cache hit")
+        .unwrap_or_else(|| panic!("a `Cache hit` column in {out:#}"))[1]
+        .clone();
+    assert_eq!(cache_hit, "weighted by prompt tokens");
+}
+
+/// An opened row's errors are one class per row, most frequent first, each
+/// count in one right-aligned column: N classes are N rows, no row holds a
+/// list, and every count ends at one x.
+///
+/// Mutation checks: errorClassBlock joining the classes into one row with
+/// `, ` -> red; drop `justify-self: end` from `.traffic-tally-count` -> red
+/// (the counts end at different x).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_detail_lists_one_error_class_per_row() {
+    let classes = every_error_class();
+    let answer = dense_with(&[(
+        "model-01",
+        json!({"errors": 66, "errors_by_class": classes.clone()}),
+    )]);
+
+    let out = observe("traffic", answer, &["model-01"]);
+
+    let errors = &out["details"][id_key("model-01")]["errors"];
+    assert_eq!(errors["head"], "Errors", "{out:#}");
+    let rows = tally_rows(errors);
+    assert_eq!(
+        rows.len(),
+        classes.as_object().expect("classes").len(),
+        "{out:#}"
+    );
+    assert_eq!(
+        rows[..3],
+        rows_of(&[("Rate limited", "11"), ("Auth", "10"), ("Bad request", "9")])[..],
+        "most frequent first: {out:#}"
+    );
+    for (name, count) in &rows {
+        assert!(
+            !name.contains(", ") && !count.contains(", "),
+            "a row holds a list: {name} {count}"
+        );
+    }
+    let rights: Vec<f64> = errors["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|r| r["value_box"]["right"].as_f64().expect("a right edge"))
+        .collect();
+    let spread = rights.iter().copied().fold(f64::MIN, f64::max)
+        - rights.iter().copied().fold(f64::MAX, f64::min);
+    assert!(spread < 1.0, "counts end at different x: {rights:?}");
+    let widths: Vec<f64> = errors["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|r| {
+            r["value_box"]["right"].as_f64().unwrap() - r["value_box"]["left"].as_f64().unwrap()
+        })
+        .collect();
+    assert!(
+        widths.iter().copied().fold(f64::MIN, f64::max)
+            > widths.iter().copied().fold(f64::MAX, f64::min) + 1.0,
+        "positive control: the counts differ in width: {widths:?}"
     );
 }
 
@@ -1686,6 +1813,14 @@ fn panel_of<'a>(out: &'a Value, label: &str) -> &'a Value {
     &out["panels"][id_key(label)]
 }
 
+fn block_of<'a>(panel: &'a Value, label: &str) -> Option<&'a Value> {
+    panel["blocks"]
+        .as_array()
+        .expect("blocks")
+        .iter()
+        .find(|b| b["label"] == label)
+}
+
 fn pair_of<'a>(panel: &'a Value, term: &str) -> Option<&'a Value> {
     panel["pairs"]
         .as_array()
@@ -1698,11 +1833,11 @@ fn pair_of<'a>(panel: &'a Value, term: &str) -> Option<&'a Value> {
 /// at one x and every key cell has one width, so every
 /// value starts at one x in every panel, whichever pairs a row has; each
 /// block's label sits in the key column and its content at the values'
-/// edge. A row whose errors pair is left out draws its latency p99 pair at
+/// edge. A row whose errors block is left out draws its latency p99 pair at
 /// the same x as a row that has one, so a missing value moves nothing
 /// sideways. At 720 px and at 200% text the panel stays inside the table's
 /// visible width and the page never scrolls sideways. Positive control:
-/// `model-01` has the errors pair and `model-02` does not, so the panels
+/// `model-01` has the errors block and `model-02` does not, so the panels
 /// really differ.
 ///
 /// Mutation checks: give `.deflist .def` the column
@@ -1720,8 +1855,8 @@ fn page_browser_traffic_every_open_row_shares_one_key_column() {
         assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
         let (one, two) = (panel_of(&out, "model-01"), panel_of(&out, "model-02"));
         assert!(
-            pair_of(one, "Errors").is_some() && pair_of(two, "Errors").is_none(),
-            "positive control: the panels differ by an errors pair: {at}: {out:#}"
+            block_of(one, "Errors").is_some() && block_of(two, "Errors").is_none(),
+            "positive control: the panels differ by an errors block: {at}: {out:#}"
         );
         let f = |b: &Value, k: &str| b[k].as_f64().expect("a box edge");
         let visible_right = out["wrap_client_right"].as_f64().expect("a scroller edge");
@@ -1769,7 +1904,7 @@ fn page_browser_traffic_every_open_row_shares_one_key_column() {
         for side in ["left", "right"] {
             assert!(
                 (f(&tail_one["value_box"], side) - f(&tail_two["value_box"], side)).abs() < 1.0,
-                "{at}: the missing errors pair moved the latency p99 {side} edge: {out:#}"
+                "{at}: the missing errors block moved the latency p99 {side} edge: {out:#}"
             );
         }
     }
@@ -1777,13 +1912,13 @@ fn page_browser_traffic_every_open_row_shares_one_key_column() {
 
 /// An opened row reads short keys and the approved values: one pair per
 /// observed timing percentile, each its own figure, a percentile never
-/// observed left out (never a "-"); an errors pair only on a row with
-/// errors, most frequent first; a cache write pair only for written tokens
-/// of unknown lifetime, with their share of the write column's figure. The
-/// written total itself is the table's column, so no row repeats it.
+/// observed left out (never a "-"); an errors block only on a row with
+/// errors; a cache write pair only for written tokens of unknown lifetime,
+/// with their share of the write column's figure. The written total itself
+/// is the table's column, so no row repeats it.
 ///
-/// Mutation checks: errorClassText returning 'none' again for no errors ->
-/// red (`model-02` draws an errors pair); timingPairs pushing every
+/// Mutation checks: errorClassBlock drawing an empty block for no errors
+/// -> red (`model-02` draws an errors block); timingPairs pushing every
 /// percentile unconditionally -> red (`model-03` draws `-` pairs); swap the
 /// p90 and p99 values passed for latency -> red (`model-02`).
 #[test]
@@ -1816,32 +1951,39 @@ fn page_browser_traffic_open_row_values_say_only_what_changes_the_number() {
     let one = pairs("model-01");
     assert_eq!(
         one[1..3],
-        owned(&[("TTFT p90", "4.7s"), ("TTFT p99", "9.1s")])[..],
+        owned(&[("TTFT p90", "4.7 s"), ("TTFT p99", "9.1 s")])[..],
         "{out:#}"
     );
     assert_eq!(
-        one[one.len() - 2..],
-        owned(&[
-            ("Errors", "rate limited 7, network error 3"),
-            ("Cache write", "1.2M of unknown lifetime (62%)"),
-        ])[..],
+        one[one.len() - 1..],
+        owned(&[("Cache write", "1.2M of unknown lifetime (62%)")])[..],
+        "{out:#}"
+    );
+    assert_eq!(
+        out["details"][id_key("model-01")]["errors"]["head"],
+        "Errors",
+        "{out:#}"
+    );
+    assert_eq!(
+        out["details"][id_key("model-02")]["errors"],
+        Value::Null,
         "{out:#}"
     );
     assert_eq!(
         pairs("model-02"),
         owned(&[
-            ("TTFT p50", "350ms"),
-            ("TTFT p90", "1.2s"),
-            ("TTFT p99", "4.1s"),
-            ("Latency p50", "2.1s"),
-            ("Latency p90", "6.4s"),
-            ("Latency p99", "15.0s"),
+            ("TTFT p50", "350 ms"),
+            ("TTFT p90", "1.2 s"),
+            ("TTFT p99", "4.1 s"),
+            ("Latency p50", "2.1 s"),
+            ("Latency p90", "6.4 s"),
+            ("Latency p99", "15.0 s"),
         ]),
-        "every percentile, no errors pair, no cache write pair: {out:#}"
+        "every percentile, no cache write pair: {out:#}"
     );
     assert_eq!(
         pairs("model-03"),
-        owned(&[("Latency p50", "2.0s")]),
+        owned(&[("Latency p50", "2.0 s")]),
         "only the observed percentile: {out:#}"
     );
     assert!(

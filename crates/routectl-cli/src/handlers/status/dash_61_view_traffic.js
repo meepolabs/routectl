@@ -83,27 +83,19 @@
     var body = document.createDocumentFragment();
     var table = trafficTable(ranked);
     body.appendChild(tableScroll(table));
-    body.appendChild(trafficNotes(hasApiPriceStar(table.t)));
+    if (hasApiPriceStar(table.t)) { body.appendChild(apiPriceNote()); }
     return card(GROUP_BY_TITLES[selectedGroupBy],
       trafficHint(ranked.length, view.groups.length - live.length),
       body);
   }
 
-  // What the columns whose meaning is not in their label measure, on the
-  // card itself rather than only in a hover title; the API-price star's
-  // note only when a cell carries the star.
-  function trafficNotes(isStarred) {
-    var notes = document.createElement('div');
-    notes.className = 'traffic-notes';
-    var timing = 'Latency ' + LATENCY_POPULATION + '; time to first token ' + TTFT_POPULATION;
-    var lines = isStarred ? [API_PRICE_NOTE, timing] : [timing];
-    lines.forEach(function (text) {
-      var line = document.createElement('p');
-      line.className = 'traffic-note';
-      line.textContent = text;
-      notes.appendChild(line);
-    });
-    return notes;
+  // The API-price star's one explanation, drawn only when a cell carries
+  // the star.
+  function apiPriceNote() {
+    var line = document.createElement('p');
+    line.className = 'traffic-note';
+    line.textContent = API_PRICE_NOTE;
+    return line;
   }
 
   function trafficTable(groups) {
@@ -141,7 +133,7 @@
       cacheHitFigure(m.cache_hit_pct)
     ], {
       pairs: trafficPairs(m),
-      blocks: [aliasChainBlock(g), missingPriceBlock(trafficMissingPrices(m))]
+      blocks: [errorClassBlock(m), aliasChainBlock(g), missingPriceBlock(trafficMissingPrices(m))]
     });
   }
 
@@ -193,15 +185,14 @@
 
   // ---- traffic: the expanded row ---------------------------------------
 
-  // Every percentile of both timings (the card's note says which requests
-  // each is read over), what went wrong when anything did, and how much of
-  // the cache write had no reported lifetime when any did. A pair with no
-  // value (a percentile never observed, no errors) is left out.
+  // Every percentile of both timings, each key carrying which requests it
+  // is read over, and how much of the cache write had no reported lifetime
+  // when any did. A pair with no value (a percentile never observed) is
+  // left out.
   function trafficPairs(m) {
-    var pairs = timingPairs('TTFT', [m.ttft_p50_ms, m.ttft_p90_ms, m.ttft_p99_ms])
-      .concat(timingPairs('Latency', [m.latency_p50_ms, m.latency_p90_ms, m.latency_p99_ms]));
-    var errors = errorClassText(m);
-    if (errors !== null) { pairs.push(['Errors', errors]); }
+    var pairs = timingPairs('TTFT', TTFT_POPULATION, [m.ttft_p50_ms, m.ttft_p90_ms, m.ttft_p99_ms])
+      .concat(timingPairs('Latency', LATENCY_POPULATION,
+        [m.latency_p50_ms, m.latency_p90_ms, m.latency_p99_ms]));
     var unknown = unknownLifetimeText(m);
     if (unknown !== null) { pairs.push(['Cache write', unknown]); }
     return pairs;
@@ -209,27 +200,63 @@
 
   var PERCENTILES = ['p50', 'p90', 'p99'];
 
-  // One pair per observed percentile, keyed by the timing and the percentile.
-  function timingPairs(name, values) {
+  // One pair per observed percentile, keyed by the timing and the
+  // percentile; the population is the key's hover and spoken text.
+  function timingPairs(name, population, values) {
     var pairs = [];
     values.forEach(function (ms, i) {
       var text = msText(ms);
-      if (text !== '-') { pairs.push([name + ' ' + PERCENTILES[i], text]); }
+      if (text !== '-') { pairs.push([name + ' ' + PERCENTILES[i], text, population]); }
     });
     return pairs;
   }
 
-  // Most frequent class first, ties by token, each in its humanized words.
-  function errorClassText(m) {
+  // One row per error class, most frequent first, ties by token, the count
+  // in its own right-aligned column; null when nothing failed.
+  function errorClassBlock(m) {
     var classes = m.errors_by_class;
     var tokens = Object.keys(classes).filter(function (k) { return num0(classes[k]) > 0; });
     if (!tokens.length) { return null; }
     tokens.sort(function (a, b) {
       return (num0(classes[b]) - num0(classes[a])) || (a < b ? -1 : (a > b ? 1 : 0));
     });
-    return tokens.map(function (k) {
-      return labelFor('class', k).label + ' ' + humanCount(classes[k]);
-    }).join(', ');
+    var tally = tallyList();
+    tokens.forEach(function (k) {
+      tally.appendChild(tallyRow(capitalized(labelFor('class', k).label),
+        countCell(humanCount(classes[k]))));
+    });
+    return { label: 'Errors', node: tally, cls: 'traffic-errors' };
+  }
+
+  // Rows of a name and its value, the names in one column and the values
+  // in the next, so every value of the list starts (or, for a count, ends)
+  // at one x.
+  function tallyList() {
+    var list = document.createElement('div');
+    list.className = 'traffic-tally';
+    return list;
+  }
+
+  function tallyRow(name, value) {
+    var row = document.createElement('div');
+    row.className = 'traffic-tally-row';
+    var nameEl = document.createElement('span');
+    nameEl.className = 'traffic-tally-name';
+    nameEl.textContent = name;
+    row.appendChild(nameEl);
+    row.appendChild(value || document.createElement('span'));
+    return row;
+  }
+
+  function countCell(text) {
+    var cell = document.createElement('span');
+    cell.className = 'traffic-tally-value traffic-tally-count';
+    cell.textContent = text;
+    return cell;
+  }
+
+  function capitalized(text) {
+    return text.charAt(0).toUpperCase() + text.slice(1);
   }
 
   // The written tokens with no reported lifetime and their share of the
@@ -256,9 +283,10 @@
     return pct > 0 && Math.round(pct) === 0 ? '<1' : String(Math.round(pct));
   }
 
-  // One line per model with no rate for some dimension: the dimensions in
-  // the order a price table lists them, then the pricing table that would
-  // price them, read off the server's configuration keys.
+  // One group per model with no rate for some dimension: the model, then
+  // one row per dimension in the order a price table lists them, then the
+  // pricing table that would price them, read off the server's
+  // configuration keys.
   function missingPriceBlock(prices) {
     if (!prices.length) { return null; }
     var lines = blockLines();
@@ -287,34 +315,39 @@
     return byModel;
   }
 
+  // A dimension no configuration key prices says so on its own row; the
+  // unknown-lifetime write has no key by nature, so it says nothing more.
   function missingPriceLine(model, prices) {
     var ordered = prices.slice().sort(function (a, b) {
       return dimensionRank(a.dimension) - dimensionRank(b.dimension);
     });
-    var line = document.createElement('p');
+    var line = document.createElement('div');
     line.className = 'traffic-line traffic-priceline';
     var name = document.createElement('span');
     name.className = 'traffic-stepname';
     name.textContent = model;
     line.appendChild(name);
-    line.appendChild(document.createTextNode(': ' + ordered.map(function (p) {
-      return p.dimension;
-    }).join(', ')));
+    var tally = tallyList();
+    ordered.forEach(function (p) {
+      var isUnkeyed = p.config_key === null && p.dimension !== UNKNOWN_LIFETIME_DIMENSION;
+      tally.appendChild(tallyRow(capitalized(p.dimension),
+        isUnkeyed ? mutedCell('no configuration key') : null));
+    });
     pricingTables(ordered).forEach(function (table) {
-      line.appendChild(document.createTextNode(' - set in '));
       var key = document.createElement('code');
-      key.className = 'traffic-key';
+      key.className = 'traffic-tally-value traffic-key';
       key.textContent = '[' + table + ']';
-      line.appendChild(key);
+      tally.appendChild(tallyRow('Set in', key));
     });
-    var unkeyed = ordered.filter(function (p) {
-      return p.config_key === null && p.dimension !== UNKNOWN_LIFETIME_DIMENSION;
-    });
-    if (unkeyed.length) {
-      line.appendChild(document.createTextNode(' - no configuration key prices ' +
-        unkeyed.map(function (p) { return p.dimension; }).join(', ')));
-    }
+    line.appendChild(tally);
     return line;
+  }
+
+  function mutedCell(text) {
+    var cell = document.createElement('span');
+    cell.className = 'traffic-tally-value traffic-tally-muted';
+    cell.textContent = text;
+    return cell;
   }
 
   // The order a price table lists its dimensions; any other sorts after
