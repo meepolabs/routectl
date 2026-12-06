@@ -1820,7 +1820,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   operator-facing, never a token/path/env value), `WouldTrimPanel` +
   `DoctorPanels` (extensible `Option`-field panel bag; router-local mirror of
   the usage crate's would-trim summary since router does not depend on usage),
-  and the capability truth-matrix panel types
+  `CacheMarkersPanel` (the cache section's `cache markers` lane counts,
+  tagged `state`: `Evaluated { window_hours, lanes_evaluated, ignoring,
+  clear, insufficient, truncated }` or `Unavailable { code }`, carried as
+  `DoctorPanels.cache_markers`), and the capability truth-matrix panel types
   `CapabilityMatrixPanel`/`MatrixLane`/`MatrixCell`/`MatrixAvailability`/
   `MatrixReplaySummary` (rows = learned lanes `provider_entry#upstream` with
   their mapped nicknames and provider kind; cells = verdict + source + layer +
@@ -7807,7 +7810,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and mono for data, one accent plus one non-semantic second data hue, semantic
   green/amber/red reserved for good/degraded/broken. Layout dimensions (column
   min-widths, flex bases, the step-card width) are named
-  `--col-*`/`--fb-*`/`--w-*` tokens on the 8px grid; hairlines and control
+  `--col-*`/`--fb-*`/`--w-*` tokens on the 8px grid (`--meter-cols` is the
+  usage meter's label / bar / figure columns); hairlines and control
   details stay at their intentional off-grid values. Also the verdict strip
   (its not-current note and view link), the window picker including its
   windowless dimming, and the tab bar
@@ -7821,11 +7825,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   before the label),
   cards, badges, the `.tok` value-domain token families (mirrored by the label
   maps in `dash_10_format.js` -- a new token is a paired edit in both),
-  figures, notes, and the Now view's needs-attention list and accounts-at-a-
-  glance grid
+  figures, notes, the usage meter Now and Accounts share (`.meters` /
+  `.meter`, one grid on `--meter-cols`), and the Now view's needs-attention
+  list and accounts-at-a-glance grid
 - `src/handlers/status/dash_tabs.css` -- dashboard STYLE part 3 of 3: the
-  per-tab layouts, the Accounts view's pool groups, rows, meters and driver
-  cards last. Cascade order is load-bearing and is the `STYLE_PARTS`
+  per-tab layouts, the Accounts view's pool groups, rows and driver cards,
+  and the Models tables' content-sized columns (`--models-model-w` /
+  `--models-refuses-w`) last. Cascade order is load-bearing and is the `STYLE_PARTS`
   declaration order, so these rules land last and may lean on the component
   vocabulary above
 - `src/handlers/status/dash_00_state.js` -- dashboard SCRIPT part 1 of 17: the
@@ -7960,7 +7966,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `view-link`), the shared login
   color rule (`loginKind`, `poolsWithUsableLogin`), `copyableCode` (a focusable
   `<code>` whose Ctrl+A selects its text alone), `srOnlyText` (a
-  screen-reader-only span), and the SVG
+  screen-reader-only span), the one usage meter Now and Accounts draw
+  (`usageMeter(spec)` inside a `usageMeterList`: label, bar, used figure,
+  the reset under the bar and any notes under it; `usageLevel` reads calm /
+  amber past `USAGE_NEAR_LIMIT` = 0.9 / red at 1, each with a word), and the SVG
   sparkline family (`sparkSvg` + `drawSegments`, which draws a sparse series as
   breaks). Data-age figures use the as_of of their own record (`panelNowMs`)
 - `src/handlers/status/dash_55_attention.js` -- dashboard SCRIPT part 8 of
@@ -7989,10 +7998,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `accountsGlanceSection`
   (source `accounts`) lists every subscription account under each pool it
   dispatches in (a pool-less account as a pool of one) with its login dot
-  (`loginKind`), each window's meter (accent, amber past
-  `GLANCE_NEAR_FULL` = 0.9, red at its limit, each with a word) with its reset
-  beside it, a fresh reading's age in the tooltip and a stale one's shown
-  (`glanceAppendAge`), and a link to the Accounts view. Then the provider and KPI block,
+  (`loginKind`), each window the shared `usageMeter` (`glanceMeter`), a
+  fresh reading's age in the tooltip and a stale one's shown under the
+  reset, and a link to the Accounts view. Then the provider and KPI block,
   single-source (`query_series`, the bucketed read whose series feeds the
   sparklines). The provider row leads with an all-providers AGGREGATE card
   built from the query `totals` (the scope reset), then the busiest
@@ -8006,7 +8014,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   section boundary ONLY when the scoped query is unrenderable (so the scope
   stays reversible with no cards on screen). Eight KPI tiles come from
   `totals`, each carrying a sparkline over `series.buckets[].metrics` (time
-  to first token reads the p50, as Traffic's column does); an empty
+  to first token reads the p50); an empty
   ledger (`ledgerIsEmpty`: an unscoped answer whose `earliest_ms` is null,
   whatever the window) names the client base URL from the config panel. The provider row
   builder is `providerRowSection`, named for the row rather than its subject
@@ -8017,12 +8025,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   only repaints the scope strip). Renders the scope strip and the group-by
   picker outside the section boundary, then one sortable expandable table
   (`traffic-groups`) with a row per group with requests in the range:
-  requests, error rate, TTFT and latency p50 (latency over every request,
-  `LATENCY_POPULATION`), cost (the one estimated figure, its sort key the
-  shown figure) and cache hit (`cacheHitText`); the API-price note shows only
-  beside a starred figure. An opened row is the shared detail panel:
-  `trafficPairs` (the p90/p99 tails, errors by class, the cache write with its
-  unknown-lifetime share), then the alias chain block and the "No price" block
+  requests, error rate, input, output, cache read (`cacheReadTokens`: the
+  billed reads, null when no row reported one) and cache write tokens, cost
+  (the one estimated figure, its sort key the shown figure) and cache hit
+  (`cacheHitText`); the API-price note shows only beside a starred figure.
+  An opened row is the shared detail panel: `trafficPairs` (`timingPairs`:
+  one pair per observed p50 / p90 / p99 of TTFT and of latency, latency over
+  every request per `LATENCY_POPULATION`; errors by class; the cache write's
+  unknown-lifetime share when any), then the alias chain block and the "No price" block
   (each missing price per model with the server's `config_key`, the
   unknown-lifetime dimension left to the cost figure's hover), an alias
   group's chain steps
@@ -8040,11 +8050,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (sorted; an account in several pools under each, then "Not in a pool"),
   named "provider_entry (login_label)", with the daemon's credential cause
   and its fix in a focusable `<code>`, every window labelled from
-  `length_secs` with its used share, a meter calm / amber past 0.9 / red at
-  1 beside its word with the reset time beside the bar (`windowResetText`),
-  a fresh reading's age and source in its tooltip and a stale or kept one on
-  a line below, each seat's placement rank and reason per pool (a shared
-  standing said once, a lone first seat told nothing), the range's traffic
+  `length_secs` as the shared `usageMeter` with " used" after its figure and
+  the reset under the bar (`windowResetText`), a fresh reading's age and
+  source in its tooltip and a stale or kept one in its notes
+  (`acctWindowNotes`), each seat's placement per pool told only where the
+  pool holds it back or leaves it unranked (`acctHeldBack`: a ranked standing
+  whose reason is in `ACCT_ROUTINE_REASONS` draws no line; where every model
+  of the pool holds the seat back, a shared standing is said once), the range's traffic
   line with its one estimated cost, and the usage-poll line (every
   applicability token neutral; "last poll answered ... (no new reading)" when
   the reading the row shows is older than the attempt,
@@ -8059,18 +8071,24 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   only its own facts. One `Model lanes` card holding an expandable
   `models-lanes` table with one row per upstream model (`modelsGroups`: its
   lanes rolled up, rows worst state first by `MODELS_STATE_RANK`, which ranks
-  `breaker_retrying` under `breaker_open`), State the first column, each
-  opened row the shared detail panel with one nested panel per lane; cause
+  `breaker_retrying` under `breaker_open`), State the first column (one line
+  per non-ok state with its lane count, `modelsStateCounts`, a lane no cause
+  line names listed under it), each opened row the shared detail panel with
+  one nested panel per lane; cause
   lines (`models-cause-<key>`, laid out by `modelsCauseLayout` before the
   first model a cause names) lead with the attention item's subject, then
   the lane count, its words and fix;
   a model none of whose lanes' nicknames carried a request folds into the
   `models-unused` disclosure, and nothing folds while that read is not live.
-  Refusal and capability chips read in plain words (`modelsChipText`), the
-  raw tokens leading their tooltips; an empty chip list and an unmeasured
-  transit draw `modelsAbsent`, a faint dash with its word kept for a screen
-  reader.
-  Transit reads "N of M responses changed" or "unmeasured"; each nickname
+  Refusals and capability cells are rows of a two-column list
+  (`modelsCapList`, `modelsCapRow`, `modelsRefusalRow`): capability and
+  verdict in plain words, the raw tokens leading the tooltip; an empty list
+  and an unmeasured transit draw `modelsAbsent`, a faint dash with its word
+  kept for a screen reader. Upstream ids and field paths break only at
+  `modelsBreakPieces` points (`modelsBreakable`), and `modelsColumnChars` /
+  `modelsColumnSizes` size the Model and Refuses columns of both tables to
+  their longest unbreakable run.
+  Transit reads "N of M" (changed of checked responses) or "unmeasured"; each nickname
   links to Traffic scoped to the lane's entry and that model
 - `src/handlers/status/dash_72_tab_config.js` -- dashboard SCRIPT part 14 of
   17: the Config tab, single-source (`config`) and FAILS CLOSED for the WHOLE
@@ -8081,8 +8099,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   separator so it wraps only after one and copies exactly; then load age,
   resolved alias/provider counts, listen address, version) above the reference tables
   for aliases + their ordered chains, models + their facts (window, output
-  fill and prices with sources, in the shared detail panel, absent pairs
-  omitted),
+  fill and prices, in the shared detail panel, absent pairs omitted; a note
+  above the table, `priceTableNote`, names the price table most fields come
+  from per `priceTableInUse` with its date, the refresh command and the
+  override key, so a price row names its source only where it differs),
   the configured ROUTING providers (id / kind / configured endpoint origin /
   auth token / credential-ref scheme / rate limit, where `rpmLimitCell` is the
   ONE formatter for the three non-interchangeable RPM states -- null-checked
@@ -8116,16 +8136,21 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   requests, then each verdict's count in `REACH_WORDS`' plainer word, so
   `unknown` reads "not used yet"), one card per failing/warning
   finding (severity pill, name, section, detail, and the remediation only when
-  the finding carries one), and the passing checks behind a default-closed
-  `buildExpander`, grouped by section (`passKindGroups`: sections in
-  `PASS_KINDS` order, a kind's lead check from `PASS_KIND_LEADS` first, a
-  sentence several checks share said once with their names); a report with
+  the finding carries one) under a heading per kind (`findingKindGroups`,
+  `doctorFindingKind`), and the passing checks behind a default-closed
+  `buildExpander`, grouped by section (`passKindGroups`; both groupings
+  ordered by `inKindOrder` over `PASS_KINDS`, a kind's lead check from
+  `PASS_KIND_LEADS` first, a sentence several checks share said once with
+  their names); the `cache markers` check draws its counts as a list
+  (`doctorCacheMarkersEntry`, rows `CACHE_MARKER_ROWS`) from the report's
+  `cache_markers` panel only when `cacheMarkerCounts` finds it evaluated with
+  whole counts that sum to the lanes, else keeps its sentence; a report with
   findings but none needing attention reads as
   a welcoming all-clear, shrunk to the one quiet `doctorChecksLine` while
   `attentionAllClear` says the needs-attention list is active, and a report
   with no check at all says so rather than
   claiming health. Below the checks: a capability-writes card (the three
-  counters, never summed). The report's structured panels (the capability
+  counters, never summed). The other structured panels (the capability
   matrix, the steady-state trim panel) ride the payload for the CLI and draw
   nothing here; what each lane has learned is the Models view's subject
 - `src/handlers/status/dash_80_views.js` -- dashboard SCRIPT part 16 of 17:
@@ -8191,14 +8216,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Each topic is a `page_browser_<topic>_tests.rs` + `page_browser_<topic>_driver.js`
   pair attached as `page::tests::browser_<topic>` (`views`, `url`, `sort`,
   `epoch`, `locks`, `states`, `verdict`, `motion`, `host`, `layout`, `tiles`,
-  `sources`, `now`, `accounts`, `models`, `traffic`, `cases`, `doctor`); among them
+  `sources`, `now`, `accounts`, `models`, `traffic`, `cases`, `doctor`,
+  `config`); among them
   `now` covers needs attention and accounts at a glance, `accounts` the
   Accounts view, `models` the Models view's per-model rows, lanes, cause lines, unused fold,
   transit wording and nickname links, `traffic` the Traffic table's sort,
   opened rows, pending height, alias steps and missing-price keys, `tiles`
   the KPI tiles' gaps, cost figure and empty ledger, `sources` the attention and
   accounts records applied and refused one at a time, `doctor` the Doctor
-  view's attention head, grouped passed checks and price sentences, and `cases` each review
+  view's attention head, grouped passed checks, price sentences and cache-marker
+  counts, `config` the Config tab's price-table note, and `cases` each review
   case's signature read back from the drawn page
 - `src/ingress/mod.rs` -- `IngressAdapter` trait (incl. `early_frame`:
   warm-hold first-body-byte SSE events, default no-op; Anthropic emits the
@@ -9412,7 +9439,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `ignoring` lane ("markers sent, no cache activity", remediation naming the
   `cache_capability` table), one Pass `cache markers` summary or
   `unavailable: <class>`, one Pass per not-evaluated reason
-  (`unobservable providers`, `converse providers`); never Fails. Tests in the
+  (`unobservable providers`, `converse providers`); never Fails. The summary
+  sentence and `cache_markers_panel` (the report's `panels.cache_markers`,
+  set by `build_report_over`) read one `CacheMarkerCounts::fold` of the lanes,
+  so the two cannot disagree. Tests in the
   `#[path]`-included `cache_section_tests.rs`
 - `src/commands/doctor/report_json.rs` -- the `doctor --json` document:
   the `DoctorReport` flattened beside a top-level `attention` member
