@@ -30,7 +30,8 @@ The first half is for operators (filtering, triage, redaction); the
   [dispatch walk DEBUG lines](#dispatch-walk-debug-lines),
   [circuit-breaker transitions](#circuit-breaker-transition-info-lines),
   [background usage poll](#background-usage-poll-lines),
-  [capability intelligence](#capability-intelligence-events)
+  [capability intelligence](#capability-intelligence-events),
+  [quota readings](#quota-reading-info-lines)
 - [WARN and ERROR catalog](#warn-and-error-catalog)
 - [Visibility moved to DEBUG](#visibility-moved-to-debug)
 
@@ -50,14 +51,15 @@ escaped partial text followed by `[field formatting failed]`.
 
 The default directive is `info,aws_config=warn`: INFO for everything
 except the AWS SDK's `aws_config` crate, which is capped at WARN. On a
-Bedrock lane with `credential = "aws://profile/<name>"` that crate logs the
-resolved credentials at INFO, access key id included (the secret key is
-redacted, the key id is not). A `ROUTECTL_LOG` you set replaces the
+Bedrock provider with `credential = "aws://profile/<name>"` that crate can
+log the resolved credentials at INFO, access key id included. What it prints
+is the AWS SDK's choice and can change with the SDK version, so routectl caps
+the crate instead of relying on it. A `ROUTECTL_LOG` you set replaces the
 default whole and is honored as written, so a plain `ROUTECTL_LOG=info`
 (or `debug` / `trace`) brings that line back into the log and the
 journal. Append `,aws_config=warn` to any directive you run in production.
 A global `trace` filter also needs `,aws_smithy_runtime=debug,aws_sigv4=debug`:
-at TRACE those two crates log the resolved credential identity as well.
+at TRACE those two crates can log the resolved credential identity as well.
 
 Every log line carries the module path
 (`routectl_router::router`, `routectl_providers::bedrock`, etc.) and,
@@ -141,18 +143,20 @@ log lines emitted while processing the request inherit `request_id` as
 a span field, so:
 
 ```bash
-ROUTECTL_LOG=info,aws_config=warn ./routectl serve 2>&1 | grep request_id=probe-1
+ROUTECTL_LOG=info,aws_config=warn ./routectl serve 2>&1 | grep -F probe-1
 ```
 
-shows every event for one specific request: ingress parse, alias
-resolution, fallback hops, retry attempts, upstream calls, response
-shape, errors. The one `request finished` line quotes its value
-(`request_id="probe-1"`), so `grep probe-1` also catches it; see
+shows every event for one specific request (here the one sent with
+`x-request-id: probe-1`): request parsing, alias resolution, fallback hops,
+retry attempts, upstream calls, response shape, errors. Search for the bare
+id. The one `request finished` line quotes its value
+(`request_id="probe-1"`), so `grep request_id=probe-1` misses it; see
 [`request finished` (INFO)](#request-finished-info).
 
 **Polling paths are the exception.** The request span of the read-only
 polling endpoints (`/health`, `/status`, and the declared `/status/*`
-routes: `usage`, `health`, `config`, `doctor`, `query`) is a DEBUG span, so
+routes: `usage`, `health`, `config`, `doctor`, `accounts`, `attention`,
+`models`, `query`) is a DEBUG span, so
 at the default `info` level it is disabled: no span-close access line is
 written, and an event emitted while serving such a request (the
 field-verdict snapshot INFO included) carries NO `request_id` field. Any
@@ -184,8 +188,9 @@ ROUTECTL_LOG=routectl=debug ./routectl serve
 # Also outgoing + ingress bodies (16 KB cap, trace):
 ROUTECTL_LOG=routectl=trace ./routectl serve
 
-# Trace one specific request end-to-end:
-ROUTECTL_LOG=routectl=trace ./routectl serve 2>&1 | grep request_id=<id>
+# Trace one specific request end-to-end (here the one sent with
+# `x-request-id: probe-1`; search for the bare id):
+ROUTECTL_LOG=routectl=trace ./routectl serve 2>&1 | grep -F probe-1
 
 # Which client beta flags a lane is withholding: an `unsupported`
 # override on `beta:<flag>`, or on Bedrock (Invoke or Converse) a seeded
@@ -211,20 +216,20 @@ What you get at debug:
 
 What you get at trace, additionally (full 4-direction visibility):
 - `body=...` TRACE `"ingress request body"` -- the body the client
-  sent on `/v1/chat/completions` or `/v1/messages` (16 KB cap, fields
-  `ingress=openai|anthropic`).
+  sent on `/v1/chat/completions`, `/v1/messages` or `/v1/responses`
+  (16 KB cap, field `ingress=openai|anthropic|openai-responses`).
 - `body=...` TRACE `"outgoing request body"` -- the JSON body routectl
   sent to the upstream (16 KB cap, fields
-  `provider_kind=openai-compat|anthropic|bedrock-invoke|bedrock-converse|openai-responses`,
-  `provider=<id>`).
+  `provider_kind=openai-compat|anthropic|bedrock-invoke|bedrock-converse|openai-responses|gemini`,
+  `provider=<id>`). Gemini is under development, not ready to use.
 - `body=...` TRACE `"upstream success body"` -- the deserialized 2xx
   body the upstream returned, traced BEFORE routectl's normalization
   rewrites it (16 KB cap; same `provider_kind` / `provider` fields).
   4xx/5xx error bodies stay on the existing DEBUG path.
 - `body=...` TRACE `"egress response body"` -- what the client
   actually receives, traced AFTER canonical -> wire serialization
-  (16 KB cap, field `ingress=openai|anthropic`). Single call site in
-  `routectl-cli/src/handlers/ingress_handle.rs` covers both ingresses.
+  (16 KB cap, field `ingress=openai|anthropic|openai-responses`). One
+  call site covers all three API formats.
 - TRACE `"stream summary"` lines on streaming completion: one per
   direction (`direction=upstream` from the provider-side wrapper,
   `direction=egress` from the ingress-side render loop). Carries
@@ -276,7 +281,8 @@ The covered fields:
   the `input` of `tool_use`, `server_tool_use` and `mcp_tool_use`
   blocks, Bedrock Converse `toolUse.input` and
   `toolResult.content[*].json`, and Gemini `functionCall.args` and
-  `functionResponse.response`;
+  `functionResponse.response` (Gemini is under development, not ready to
+  use);
 - Responses hosted-tool items: `local_shell_call` and `shell_call`
   action `command` / `commands` / `working_directory` / `env`,
   `apply_patch_call` operation `diff` and `path`,
@@ -303,8 +309,9 @@ The covered fields:
   a `reasoning` item's `id`), which are redacted with the knob off too.
 
 Best-effort: unknown wire shapes (a new Anthropic content-block type, a
-new OpenAI Responses output kind) can still leak. The env var is read once on first traced body --
-flipping it after the first trace fires has no effect; the server
+new OpenAI Responses output kind) can still leak. `serve` reads the env var
+once at startup, before any request, and keeps that value for the life of
+the process: changing it afterwards has no effect. The server
 emits a one-shot `info` line at boot reporting the resolved value
 (`redact_prompts=true|false`) so operators can confirm the setting
 took effect.
@@ -372,7 +379,8 @@ cap, which also redacts a credential-named query parameter
 renders the upstream `error.message`, or the redacted body when it
 carries none, uncut until the scrub has run. Where a lane carries its
 own client excerpt in place of an error body it will not pass on (512
-characters, or 256 for the Gemini Cloud Code onboarding error), that
+characters, or 256 for the Gemini Cloud Code onboarding error; Gemini is
+under development, not ready to use), that
 excerpt is scrubbed before it is cut, and the text the scrub sees is
 bounded at 65,536 bytes back to the last byte no scrub rule takes, so a
 token the bound splits is dropped rather than shown. A rendered error
@@ -522,7 +530,9 @@ repair allowance bounds the count, so a request never emits more than five.
 The line is content-free by construction. `field_path` is the repair
 table's OWN path literal, not text read out of the rejection, so no
 upstream bytes can reach the line; the rejected field's VALUE, the
-upstream body, and the session key are never carried:
+upstream body, and the session key are never carried. The one field that is
+not a table literal is `member_path`, which names a member and never its
+value:
 
 | Field | Meaning |
 |---|---|
@@ -537,10 +547,12 @@ upstream body, and the session key are never carried:
 | `refused_level` | Effort rewrites only: the refused effort level, a member of the effort rank (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`) |
 | `chosen_level` | Effort rewrites only: the level written in its place, a member of the same rank |
 | `direction` | Effort rewrites only: `lower` or `higher`, where the chosen level sits relative to the refused one |
+| `member_path` | Member repairs only: the path of the member the client carried and the repair removed, with array indexes left out, sanitized because its segments are names the client chose. On such a line `field_path` is the fixed token `carried_member` and `action` is `field_drop_repair` |
 
 The three effort fields are rank tokens, never text read out of the
-rejection. Every other repair carries none of them, so its line holds
-exactly the eight fields above it.
+rejection. A repair that is neither an effort rewrite nor a member repair
+carries none of these four fields, so its line holds exactly the eight
+fields above them.
 
 Two verdict-lifecycle lines accompany it at INFO, both carrying
 normalized keys only: `"field_verdict_commit"` when a repaired retry
@@ -682,7 +694,8 @@ token of the closed refusal vocabulary (`cache-breakpoint-cap`,
 `previous-response-id`, `beta-header-cap`, `schema-depth`, `schema-size`,
 `translation-accounting`, `tool-pairing`, `unrepresentable`,
 `forwarded-bearer-missing`, `cloak-relocation`, `gemini-seed`,
-`unparseable`). The same rows, with a last-seen time, are
+`unparseable`; `gemini-seed` belongs to Gemini, which is under development,
+not ready to use). The same rows, with a last-seen time, are
 listed under `wire_check.local_refusals` in `/status/health`.
 
 `path` is a sanitized RFC 6901 pointer, never a body value. An object
@@ -702,7 +715,8 @@ A stream that answered HTTP 200 but closed before its lane's terminal event
 (anthropic-api and Bedrock Invoke `message_stop`, Converse `messageStop`,
 an openai-responses terminal `response.*` event, openai-compat `data: [DONE]`
 or a `finish_reason`, a Gemini `finishReason` or prompt-level `blockReason`
-other than an empty or `*_UNSPECIFIED` value) ends with the lane's `stream ended without a terminal
+other than an empty or `*_UNSPECIFIED` value; Gemini is under development,
+not ready to use) ends with the lane's `stream ended without a terminal
 event` error and its WARN. Each such stream is counted once, at the point the
 lane decides the stream was cut, in two places: the request's
 `missing_terminals` usage column, and `rc_missing_terminal_total` on the
@@ -711,8 +725,8 @@ process-wide total since start with no labels; the WARN names the lane.
 openai-responses counts on the stream path and on `complete()`, which reads
 the same stream. Not counted: an openai-compat stream that closes mid
 tool-call (it ends with its own truncated tool-call error), a stream the
-client or a caller stops reading before the end, a stream that ends with its
-own upstream or decode error, and gemini, which has no terminal check.
+client or a caller stops reading before the end, and a stream that ends with
+its own upstream or decode error.
 
 ### Rejected routectl edit WARN (`routectl_router::router::learn_revert`)
 
@@ -776,7 +790,7 @@ stored level is one the request already emitted).
 | `state_key` | Sanitized `[providers]` state key of the target the decision was planned for |
 | `field_path` | The closed-table qualified dotted path the decision considered, or `none` when the request carried no grounded field or on the whole-target `unattributable_target` record (an attributable entry whose kind or egress no longer matches the target) |
 | `transform_class` | `envelope` or `prefix_impacting` -- what decided which gates the decision had to clear. `none` only for a decision that considered no row |
-| `reason` | Closed-set token naming why the decision acted or fell open (below) |
+| `reason` | DEBUG only: closed-set token naming why the decision acted or fell open (below). The WARN has no `reason` field; its `action` carries the acting decision's reason token |
 | `chosen_level` | On an acting effort rewrite: the level it wrote, a member of the effort rank (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`), the same tokens as the repair WARN's field of that name. `none` on every other decision. The level it replaced is the last segment of `field_path` |
 | `direction` | On an acting effort rewrite: `lower` or `higher`, where `chosen_level` sits relative to the replaced level, the same tokens as the repair WARN's field of that name. `higher` means the served request may cost more than the one the client sent. `none` on every other decision |
 | `provenance_phase` | Detection phase of the acting verdict the decision rested on (`f1` / `f2` / `f3`), or `none` for a decision no authorization permitted |
@@ -784,6 +798,7 @@ stored level is one the request already emitted).
 | `confirmations` | Acknowledged confirmation cycles backing the verdict at authorization time. `0` for a decision no authorization permitted -- honest rather than a sentinel, since zero confirmations is exactly what authorized it |
 | `canary` | Where that identity's re-verification stood when the decision was authorized (`counting` / `due` / `in_flight`), or `none` |
 | `canary_last_outcome` | The last settled canary outcome for that incarnation (`confirmed` / `regressed` / `inconclusive`), or `none` when none has settled |
+| `member_path` | Both tiers: on a decision about a member the client carried, the sanitized path of that member (its segments are names the client chose; `field_path` is then the fixed token `carried_member`). `none` on every other decision |
 | `decisions_acted` | WARN only: how many decisions rewrote something |
 | `decisions_planned` | WARN only: how many decisions were recorded for the request, including the refusal that ended each effort chain, so it can exceed the number of rows the request carried |
 
@@ -871,8 +886,9 @@ second request's repaired success has corroborated it and that commit's
 durable write has been acknowledged.
 
 Content-free by construction, at BOTH tiers. Every field is a closed-set
-token, a code-authored path literal, a `sanitize_for_log`-sanitized state key,
-or a boolean/count. No request values, no response body, no credential, no
+token, a code-authored path literal, a `sanitize_for_log`-sanitized state key
+or member path, or a boolean/count. The member path is the one field whose
+text the client chose: it names a member, never its value. No request values, no response body, no credential, no
 session key, and no upstream text at any verbosity. That matters most for the
 `prefix_impacting` class, whose dropped value is a system prompt rather than an
 enum token: the line names the path and the class, never the content.
@@ -996,8 +1012,11 @@ the signal that a field verdict is live.
   bearer keys, AWS access/secret keys).
 - The supplied `x-api-key` / `Authorization: Bearer` value on a
   rejected listener auth (we log only header presence).
-- Full upstream request/response bodies. Bodies are only excerpted to
-  256 chars on 4xx/5xx upstream paths, intentionally. Full body
+- Full upstream request/response bodies, at the default level. Bodies are
+  only excerpted on 4xx/5xx upstream paths, intentionally: 256 characters
+  in the `body_excerpt` of the upstream WARN (`upstream auth failed`,
+  `upstream error`), and 512 in the `body_excerpt` inside an error that a
+  fallback line renders as `error=`. Full body
   inspection is available at trace level -- see the Triage recipes
   section above.
 - The inbound per-conversation session key, which is client-supplied and
@@ -1031,17 +1050,22 @@ Operator grep cheat sheet:
 
 | Surface | Direction | Filter |
 |---|---|---|
-| `"ingress request body"`           | 1 client -> routectl     | `ingress=<openai\|anthropic>` |
+| `"ingress request body"`           | 1 client -> routectl     | `ingress=<openai\|anthropic\|openai-responses>` |
 | `"outgoing request body"`          | 2 routectl -> upstream   | `provider_kind=<kind>` |
 | `"upstream success body"`          | 3 upstream -> routectl   | `provider_kind=<kind>` |
-| `"egress response body"`           | 4 routectl -> client     | `ingress=<openai\|anthropic>` |
+| `"egress response body"`           | 4 routectl -> client     | `ingress=<openai\|anthropic\|openai-responses>` |
 | `"structural summary"`             | 1 + 2 (request-side only) | `direction=ingress\|outgoing` |
 | `"stream summary"` `direction=upstream` | provider-side stream end | `chunks=`, `finish_reason=` |
 | `"stream summary"` `direction=egress`   | ingress-side stream end  | `chunks=`, `finish_reason=` |
 
-The `"upstream success body"` line and the `upstream response headers`
-line are faithful to the wire except for the upstream-text scrub's
-`[redacted]` replacements (see "Redaction").
+The `"upstream success body"` line is written before routectl normalizes
+the response, but it is not a byte copy of the wire. Credential-named keys
+and reasoning artifacts are always redacted, prompt fields are redacted
+under `ROUTECTL_LOG_REDACT_PROMPTS=1`, the upstream-text scrub replaces what
+it recognizes with `[redacted]` (see "Redaction"), and the body is cut at
+the trace body cap. The `upstream response headers` line redacts
+secret-bearing headers and applies the same scrub (see the header policy
+below).
 
 The `"structural summary"` line fires on every REQUEST-side body
 (directions 1 and 2 only -- response bodies are not summarized). It
@@ -1092,7 +1116,7 @@ the canonical pipeline for the matching Anthropic ingress to re-emit
 verbatim. The capture is bounded per block at 256 KB total bytes
 and 10000 deltas; once either cap trips, the block degrades to
 sink-drain for the rest of its life and the canonical stream keeps
-flowing. The six log emission sites give operators visibility into
+flowing. The log sites below give operators visibility into
 what's being passed through, dropped, or capped. A typed delta that
 arrives inside an `Unknown` block is captured opaquely (it surfaces
 through `record_delta`'s "captured opaque delta" DEBUG line, like any
@@ -1105,7 +1129,9 @@ log site.
 | Index mismatch (`sse_unknown::index_matches`) | WARN | `provider`, `expected_index`, `got_index`, `event_kind`, `open_block_type` |
 | Per-stream cap exceeded (`sse_unknown`) | WARN | `provider`, `opaque_bytes_total`, `opaque_events_total`, `canonical_chunk_emitted` |
 | Per-delta capture (`sse_opaque::record_delta`) | DEBUG | `provider`, `upstream_index`, `delta_bytes` |
-| Block stop summary (`sse_opaque::record_stop`) | DEBUG | `provider`, `upstream_index`, `block_type`, `captured_bytes`, `delta_count` |
+| Block stop summary (`sse_opaque::record_stop`) | DEBUG | `provider`, `upstream_index`, `block_type`, `captured_bytes`, `delta_count`, `start_emitted` |
+| Re-serialize failure (`sse_opaque::record_start`, `sse_opaque::record_delta`): `anthropic SSE: failed to re-serialize opaque block start; skipping event`, `anthropic SSE: failed to re-serialize opaque delta; skipping event` | WARN | `provider`, `upstream_index`, `error` |
+| Carried event over the caps (`sse_carriage`): `anthropic SSE: carried event over the opaque-capture caps; ending the stream`. The stream then ends with an error | WARN | `provider`, `event_kind`, `event_bytes`, `carried_bytes_total`, `carried_events_total` |
 | Cap exceeded / degrade (`sse_opaque::degrade`) | WARN | `provider`, `upstream_index`, `block_type`, `reason`, `captured_bytes`, `delta_count` |
 
 Opening an unknown block is the forward-compat capture working as designed
@@ -1147,9 +1173,8 @@ string.
 
 DEBUG-level logs are off by default; enable with
 `ROUTECTL_LOG=routectl=debug` to see per-delta opaque-capture
-detail. The INFO block-stop summary fires at the
-default level, so operators routinely see one summary per
-unknown block in production.
+detail and the per-block stop summary. At the default level only the WARN
+rows above are written.
 
 ## Auth-failure log shapes
 
@@ -1169,7 +1194,7 @@ No secret values, ever:
 | Anthropic upstream 401/403 | `WARN routectl_providers::upstream_log provider=<id> status=<401\|403> auth_kind=<ApiKey\|OauthBearer> context=anthropic body_excerpt=... "upstream auth failed"` -- the `auth_kind` log field is `ApiKey` for `auth = "x-api-key"` and `OauthBearer` for `auth = "bearer"` |
 | OpenAI-compat upstream 401/403 | `WARN routectl_providers::upstream_log provider=<id> status=<401\|403> context=openai-compat body_excerpt=... "upstream auth failed"` |
 
-Both rows share the message string `"upstream auth failed"` and the target `routectl_providers::upstream_log` (the openai-responses and gemini egresses log through it too); the `context` field distinguishes the call site.
+Both rows share the message string `"upstream auth failed"` and the target `routectl_providers::upstream_log` (the openai-responses and gemini egresses log through it too; Gemini is under development, not ready to use); the `context` field distinguishes the call site.
 
 ## Rejected authority claims (anti-DNS-rebinding)
 
@@ -1392,11 +1417,15 @@ trail (as it is from every other log surface).
 ## Prompt-cache auto-emission log shapes
 
 The dispatch-path prompt-cache auto-emitter (see CONFIGURATION.md,
-"Prompt-cache auto-emission") emits two lines per request: a per-dispatch
-`cache_auto_decision` at DEBUG, and a `cache_auto_outcome` at DEBUG on the
-healthy path or WARN when a cache thrash is detected (see each section
-below for the exact level). Both carry counts and stable tokens only --
-never bodies, prompt content, or secrets.
+"Prompt-cache auto-emission") emits two kinds of line. A
+`cache_auto_decision` at DEBUG is written for each fallback-chain target the
+request is prepared for, so a request that falls back logs more than one; a
+retry on the same target reuses the prepared request and logs no second
+line. At most one `cache_auto_outcome` follows, and only when the last
+prepared target's `strategy` token was `auto_emitted` and the upstream
+reported a nonzero cache write: DEBUG on the healthy path, WARN when a cache
+thrash is detected (see each section below for the exact level). Both carry
+counts and stable tokens only, never bodies, prompt content, or secrets.
 
 ### `cache_auto_decision` (DEBUG, per dispatch)
 
@@ -1436,6 +1465,7 @@ schema, NULL for every row written by this version onward):
 | `auto_skipped:no_capability`           | The target's egress cannot carry this marker (or its capability is unknown -- fail closed): no top-level support for the terminal marker, no per-block surface for the front marker. |
 | `auto_skipped:breakpoint_cap`          | Injecting would exceed the 4-breakpoint maximum.                        |
 | `auto_skipped:no_placement_region`     | The request offers no slot this marker could occupy -- a front marker on a flat-string system with no typed custom tool. |
+| `auto_skipped:k_below_break_even`      | The session's calibrated per-turn reuse is below this target's break-even for a cache write, so a marker would cost more than the observed reuse recovers. Both markers are withheld, so the token appears on both decisions. |
 | `auto_skipped:validation_rolled_back`  | Injection was attempted but the combined breakpoint sequence failed validation; the whole candidate was discarded. |
 
 ### `cache_auto_outcome` (DEBUG healthy / WARN on thrash)
@@ -1677,7 +1707,7 @@ refresh that keeps every provider activated is silent). Field vocabulary:
 | Field | Meaning |
 |---|---|
 | `provider` | OAuth provider id (`anthropic`, `codex`, `xai`, `antigravity`). |
-| `kind` | The provider's family token, derived from its `format` (`anthropic-api`, `openai-responses`, `openai-compat`, `gemini`). |
+| `kind` | The provider's family token, derived from its `format` (`anthropic-api`, `openai-responses`, `openai-compat`, `gemini`; Gemini is under development, not ready to use). |
 | `trigger` | What caused the recompute: `startup`, `config_change`, or `credentials_change`. |
 | `transition` | `activated` or `deactivated`. |
 | `reason` | Deactivation reason code (deactivated only): `oauth_missing`, `oauth_expired`, `oauth_store_unavailable`, `not_cataloged`, or `unknown`. |
@@ -1708,17 +1738,21 @@ ROUTECTL_LOG=info,aws_config=warn ./routectl serve 2>&1 \
 ## Context-reduction log shapes
 
 The dispatch-path context reducer (see CONFIGURATION.md, "Context
-reduction") emits one line per request, and only when reduction actually
-stripped bytes. The line carries counts and stable tokens only -- never
+reduction") emits one line for each fallback-chain target a request is
+prepared for, and only when reduction actually stripped bytes for that
+target. A request that falls back can therefore log more than one line; a
+retry on the same target reuses the prepared request and logs no second
+line. The line carries counts and stable tokens only, never
 message bodies, tool content, prompt text, or secrets.
 
 ### `context_reduction` (DEBUG, only when applied)
 
-Emitted once per dispatch when the whitespace-only minify pass changed at
-least one JSON-valued string in the mutable tail. A request where
+Emitted once per prepared target when the whitespace-only minify pass
+changed at least one JSON-valued string in the mutable tail. A request where
 reduction is disabled, has no mutable tail, or finds nothing to strip
-logs nothing here -- and its decision is NOT persisted either: the usage
-DB's `reduction_strategy` column is write-stopped (see below).
+logs nothing here. Its decision is still recorded: every dispatched request
+stores the decision token of the last target it was prepared for in the
+usage DB's `reduction_decision` column (see below).
 
 | Field             | Meaning                                                       |
 |-------------------|---------------------------------------------------------------|
@@ -1729,14 +1763,14 @@ DB's `reduction_strategy` column is write-stopped (see below).
 | `bytes_saved`     | Total bytes removed across those strings.                     |
 | `est_tokens_saved`| Estimated tokens saved (a byte-derived approximation).        |
 
-The `strategy` token is a stable contract, but a LOG-ONLY one: the usage
-DB's `reduction_strategy` column is write-stopped (retained in the schema,
-NULL for every row written by this version onward). Observability is
-PARTIAL -- only the `applied` token ever reaches a log line, because
-`context_reduction` is emitted only when reduction actually stripped
-bytes. The `skipped:*` tokens below are the vocabulary of the reducer's
-decision, not of anything observable: they are neither logged nor
-persisted:
+The `strategy` token is a stable contract, shared by this log line and the
+usage DB's `reduction_decision` column. Only the `applied` token ever
+reaches a log line, because `context_reduction` is emitted only when
+reduction actually stripped bytes; the `skipped:*` tokens below appear in
+the column only. `reduction_decision` is NULL when no target was dispatched
+and on rows written before the column existed. The older
+`reduction_strategy` column is write-stopped (retained in the schema, NULL
+for every row written by this version onward):
 
 | Token                       | Meaning                                                                  |
 |-----------------------------|--------------------------------------------------------------------------|
@@ -1747,8 +1781,7 @@ persisted:
 | `skipped:unknown`           | Reduction ran but produced an outcome this build does not map (forward-compat catch-all). |
 
 Only `applied` emits a `context_reduction` log line; the `skipped:*`
-tokens produce no log line and, since the ledger column is write-stopped,
-leave no record at all.
+tokens produce no log line and are read from `reduction_decision`.
 
 ## Config-reload transition fields
 
@@ -2304,7 +2337,8 @@ has no values left. The mutation that hit it is REFUSED, having changed
 nothing: the value is reserved before any entry is touched, so exhaustion
 cannot leave a mutated entry that no event describes.
 
-Carries no fields. Nothing an operator does causes it -- the sequence is
+Carries one field, `event=incarnation_exhausted`, and no key or request
+fields. Nothing an operator does causes it: the sequence is
 64-bit and advances once per learned-capability mutation, so at one
 mutation per nanosecond it outlives the process by centuries. A line here
 means something is driving the registry far outside real traffic, and the
@@ -2483,6 +2517,9 @@ DEBUG routectl_router::router::count_tokens event=count_tokens state_key=haiku
 
 ### Capability replay boundary (INFO / ERROR)
 
+The four reload lines in the first table are historical lookup only. The
+boot lines in the second table are current.
+
 No hot reload moves the replay boundary any more: capability events and
 tombstones are stamped with a fixed catalog version (4) and overlay
 revision (0), so a reload never changes them. The four reload lines below are
@@ -2523,7 +2560,7 @@ A reload writes no boundary and emits none of these lines.
 
 ### `invalidation` (WARN)
 
-No longer emitted, and `rc_invalidations_total` stays 0: no catalog or
+Historical lookup only. No longer emitted, and `rc_invalidations_total` stays 0: no catalog or
 overlay change evicts a learned capability, because every verdict is
 stamped with the same fixed catalog version and overlay revision. The
 section is kept so a line in an older log can be looked up. It was emitted
@@ -2641,26 +2678,51 @@ WARN routectl_router::router::feature_filter event=strip state_key=nick
 
 ### `suppression` (WARN)
 
-Emitted once per request (deduped) when an operator `force_supported`
-override is contradicted: the masked capability was still rejected
-upstream.
+Two variants, each emitted once per request (deduped):
+
+- An operator `force_supported` override is contradicted: the masked
+  capability was still rejected upstream. Message `force_supported override
+  contradicted: masked capability still rejected upstream`.
+- A rejection that names a capability was not learned, because an acting
+  negative for the same capability had already been observed on an earlier
+  target of the same request. Message `f2 feature-naming negative
+  suppressed: same-chain f1 already observed for this capability`. It is
+  deduped on the capability alone, so several targets produce one line.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `event` | string | Always `suppression`. |
 | `state_key` | string | The target's session/target key. |
-| `capability_key` | string | The normalized capability token the operator forced on. |
+| `capability_key` | string | The normalized capability token: the one the operator forced on, or the one that was not learned. |
+| `phase` | string | Second variant only: always `f2`. |
 
 ```
 WARN routectl_router::router::capability_learn event=suppression state_key=m1
   capability_key=unsupported_parameter
   "force_supported override contradicted: masked capability still rejected upstream"
+
+WARN routectl_router::router::capability_learn event=suppression state_key=m1
+  capability_key=structured_output phase=f2
+  "f2 feature-naming negative suppressed: same-chain f1 already observed for this capability"
 ```
+
+## Quota reading INFO lines
+
+Two INFO lines explain how routectl treated an account usage reading. Neither
+is a fault, so neither is in the WARN and ERROR catalog.
+
+| Level | Target | Message prefix | Meaning |
+|---|---|---|---|
+| INFO | `routectl_router::quota::model_scope` | `placement_scope_ignored` (`scope`; once per scope tag per process, at most 64 tags) | A usage window carried a scope routectl does not map to a model family (message: "a usage window with an unrecognized scope does not count for placement"). The window is still listed on `/status/accounts`; placement ignores it. Expected for Codex extra limits (`codex_<limit>`); a new Anthropic scope is worth a bug report so it can be mapped. |
+| INFO | `routectl_router::quota::store` | `quota_correction_confirmed` (`seat`, `window_secs`, `scope` (empty for an account-wide window), `old_used`, `new_used`) | Three consecutive agreeing lower readings replaced a stored window that was still running (message: "consecutive lower quota readings replaced the stored window"). Expected after a vendor resets or recomputes a window early; frequent lines for one seat mean its sources disagree: file a bug. |
 
 ## WARN and ERROR catalog
 
-Every class of line that still logs at WARN or ERROR, grouped by crate, with
-the reason it is actionable and what to do. A row is a CLASS: one row can
+Every class of line that this version can log at WARN or ERROR, grouped by
+crate, with the reason it is actionable and what to do. INFO lines are not
+listed here. A WARN or ERROR that an older version logged and this one
+cannot is in [Lines no longer emitted](#lines-no-longer-emitted), so a line
+from an older log can still be looked up. A row is a CLASS: one row can
 cover several call sites that share a target, a message shape, and a remedy,
 and `{a,b}` in a target lists sibling modules. Messages are prefixes -- grep
 on them, or on the `event` field where one exists. Event-contract details for
@@ -2677,6 +2739,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | WARN | `routectl_cli::handlers::ingress_handle` | `upstream error sanitized in HTTP response` | The upstream refused the request; its verdict was relayed to the client and recorded on the usage row. If one provider or status repeats, check that provider's credential, quota, or reachability. |
 | WARN | `routectl_cli::handlers::ingress_handle` | `upstream stream error -- emitting terminal error event` | An upstream stream failed after the response head (overload and the like); the client got a terminal error event. If one provider repeats, check its status and capacity. |
 | ERROR | `routectl_cli::handlers::ingress_handle` | `{auth,config,internal,I/O,JSON} error suppressed in HTTP response` | A routectl-side failure was hidden from the client behind a generic error. Auth: re-login or fix the provider credential. Config: fix config.toml per the error. I/O: check the disk or filesystem. Internal or JSON: file a bug with the `request_id`. |
+| WARN | `routectl_cli::handlers::ingress_handle` | `credential error suppressed in HTTP response` (every request while the condition lasts); fields `error`, `reason` (`credential-expired` / `credential-invalid`), `parked_until_ms` | routectl already knows the credential is unusable and the request failed on that: an OAuth login can no longer refresh, or every account the request could use is parked after a credential rejection. The client gets a fixed message with the `reason` token. Log in again or fix the credential; the `seat credential rejected; parking the seat` WARN names the account. |
 | ERROR / WARN | `routectl_cli::handlers::ingress_handle` | `request normalization failed; suppressed`, `response normalization failed; suppressed`, `unknown provider suppressed in HTTP response` (ERROR); `capability not implemented; suppressed`, `local refusal before egress sanitized` (WARN) | Normalization failures are translation bugs or an upstream shape routectl does not know: file a bug with `detail`. Unknown provider: routing names an unconfigured provider, fix the config. Capability or local refusal: the request has no legal shape on that egress, route the alias or client to a capable provider; `rc_request_refused_local_total{lane,reason}` and the `wire_check.local_refusals` rows in `/status/health` name the refusing lane and reason. |
 | ERROR | `routectl_cli::handlers::ingress_handle` | `ingress chunk render failed` | An ingress renderer bug ended a stream with a terminal error: file a bug. |
 | WARN | `routectl_cli::handlers::control` | `capability purge refused ...`, `capability purge superseded ...`, `capability purge could not persist its clear ...` | The purge did not happen. A non-loopback caller or a foreign authority means the control route is exposed or a browser page reached it: check the listen address and find the caller. Busy, stale registry, shutting down, or superseded: retry. Could not persist: check usage-writer health (`outcome`). |
@@ -2684,6 +2747,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | WARN | `routectl_cli::handlers::pure_proxy_metrics` | `forwarded-mode ingress request rejected at admission` | A forwarded client failed admission: check its credentials or session per `reason`. |
 | WARN | `routectl_cli::handlers::models` | `failed to build the forwarded /v1/models proxy client` (once) | The TLS backend is unavailable, so forwarded `/v1/models` serves the local list until it is fixed. |
 | WARN | `routectl_cli::ingress{::session_key,::anthropic::parse,::openai_responses::parse}` | malformed or conflicting client input dropped, replaced, or saturated (e.g. `inbound session key mismatch between header and body`, `anthropic-beta header is not valid UTF-8`, `unrecognized thinking.type`, `input_image block missing image_url`) | Client intent was lost or overridden before routing. Fix the client named by the request; the message names the field. `unrecognized thinking.type` is narrower: canonical reasoning cannot represent the type, so the native object is kept only for Anthropic-shape forwarding (anthropic-api and both Bedrock shapes send it as written); a cross-dialect egress loses it and counts that as the `thinking_type_unrepresentable` drop class instead of logging again. |
+| WARN | `routectl_cli::ingress` | `ingress: anthropic-beta values contain a byte outside visible ASCII; dropping` (at most once per request); fields `dialect` (`anthropic` / `openai`), `dropped`, `value_len_max` | The client sent `anthropic-beta` flags holding a space, a control byte or a non-ASCII byte. Those flags were not forwarded; the rest were. The line carries the count and the longest dropped length, never the values. Fix the client's `anthropic-beta` header or body value. |
 | WARN | `routectl_cli::ingress::openai_responses::parse` | `store=true ignored (routectl is stateless ...` (once per process) | routectl does not store responses for retrieval by id. Disable `store` in the client if it expects to fetch responses later. |
 | WARN / ERROR | `routectl_cli::ingress::{anthropic,openai_responses}::stream` | upstream stream protocol violations dropped (`dropping chunk ...`, `dropping second finish_reason`, opaque block start/delta/stop without a matching start, `tool_call index exceeds cap`) (WARN); `anthropic ingress: unknown OpaqueSseEvent variant; skipping` (WARN); `failed to serialize SSE event` (ERROR) | Protocol-violation WARN: the upstream broke its stream protocol and content was dropped from the client; report it with the provider if it recurs. Unknown `OpaqueSseEvent` variant: the ingress renderer does not yet handle an event this build can produce, and that event was skipped; file a bug. ERROR: a serializer bug; file it. |
 | WARN / ERROR | `routectl_cli::proxy::ca` | `MITM cert ... regenerating` (WARN); `failed to generate the MITM CA and leaf certificate` (ERROR) | WARN: the CA was regenerated, so every MITM client must re-trust the new CA. ERROR: the MITM proxy cannot start; fix the cert directory permissions or disk. |
@@ -2697,7 +2761,6 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | WARN | `routectl_cli::server::{calibration_rebuild,k_rebuild,ledger_reader,capability_rebuild}` | `usage ledger read failed during ... startup warm`, `usage ledger not readable during capability startup warm`, `capability event ... read failed after the boundary read` | The usage DB could not be read at boot, so the store starts cold or empty: check the DB file's permissions and integrity (`failure_class` / `reason`). |
 | WARN | `routectl_cli::server::capability_rebuild` | `capability warm rebuild hit the row cap; warm state may be truncated` (once per boot) | The boot replay read only the newest 5000 capability-ledger rows past the replay boundary. Older verdicts were not replayed, and a lost learned NEGATIVE is re-learned only by failing real requests again. Action: shorten the usage `retention_days` (it prunes the capability ledger too) or accept the truncated replay. This differs from the K-estimator and calibration warm caps, which are DEBUG: those stores keep only a short recent window anyway, so a cap there only shortens the warm window and drops nothing an operator would act on. |
 | ERROR | `routectl_cli::server::capability_rebuild` | `capability event slice unreadable after the boundary read`, `capability boot boundary NOT committed`, `capability boot tombstone NOT committed` | A boot-time ledger write or read failed: verdicts learned this session may not survive a restart, or the registry starts empty. Check usage DB writes and disk space. |
-| ERROR / WARN | `routectl_cli::server::capability_boundary` | `capability replay boundary NOT admitted ...`, `... batch not queued`, `... NOT committed ...` (ERROR); `shutdown during a capability boundary write` (WARN) | No longer emitted: no reload writes a replay boundary. A line in an older log meant the reload was refused and the previous router kept. |
 | WARN | `routectl_cli::server::cc_pin_drift` | `client self-reports a Claude Code version this build does not mint` (once per version); `Claude Code version dedup set reached its cap` (once) | The outbound fingerprint no longer matches the client: upgrade routectl. A full dedup set means many distinct versions; check for odd user agents. |
 | WARN | `routectl_cli::server::config_load` | `config reload failed; keeping previous config`, `config file is group/world-readable and carries secrets` | Fix config.toml per the redacted error (`routectl config check`); `chmod 600` the config file. |
 | WARN / ERROR | `routectl_cli::server::file_watch` | `watch target has no parent directory`, `failed to install fs watch on parent directory`, `watched file was removed`, `reload coordinator channel closed` (WARN); `fs watcher backend error` (ERROR) | Hot reload for that file is off or degraded: raise inotify limits or reload with SIGHUP. A removed file should be restored (in-memory state is kept). A closed coordinator outside shutdown means the reload pipeline is dead: restart. |
@@ -2715,8 +2778,12 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | WARN | `routectl::status::gate` | `status surface rejected a request with a disallowed authority claim`, `status surface overloaded; shed a request` (both sampled) | A foreign `Host` on `/status*` suggests DNS rebinding: find the page polling it. Shedding means a poller is hammering `/status`: slow it down. |
 | WARN | `routectl::status` | `status panel became unavailable` (on the edge only; fields `panel`, `code`) | A `/status` panel stopped serving data because its source is degraded: `code` is `db_busy` (another process holds the usage DB, or on `status_query` / `status_query_series` another query is still reading it), `db_unavailable` (the usage DB is unreadable, or the panel build failed), `query_timeout` (the read outran its deadline: narrow the window), `schema_mismatch` (the usage DB was written by a different routectl version: run the matching binary, or `routectl usage downgrade` a newer file), `config_unavailable` or `doctor_unavailable` (check `routectl config check` and `routectl doctor`). Logged once when the panel turns unavailable, never per poll; `no_data` and `no_config_path` (nothing recorded yet, no config file bound) and the return to available log at DEBUG. |
 | WARN | `routectl_cli::local_time` | `local time zone could not be loaded; local usage windows and timestamps use UTC` (once per command or status request) | The `TZ` value or `/etc/localtime` could not be read (`reason`: `tz_unreadable`, `tz_not_utf8`, `localtime_unreadable`). `routectl usage` windows, `/status/usage`, `/status/query` and `/status/doctor` count local days in UTC until it is fixed. Set `TZ` to a zone name such as `Europe/Berlin` or fix the `/etc/localtime` link. |
+| WARN | `routectl_cli::commands::prices` | `price table written but its directory fsync failed; the write may not survive a crash`; field `io_error` | `routectl prices refresh` replaced `prices.json`, but the config folder could not be flushed to disk, so a crash right after may lose the new file. Check the filesystem that holds the config folder, then run `routectl prices refresh` again. |
 
 ### routectl-providers
+
+The rows that name Gemini describe a provider that is under development,
+not ready to use.
 
 | Level | Target | Message prefix | Why actionable / operator action |
 |---|---|---|---|
@@ -2729,7 +2796,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | WARN | `routectl_providers::anthropic_api::tools` | `Responses hosted-MCP tool withheld`, `tool_choice with type="function" but missing name` | The MCP tool cannot run on this lane: route that client to a Responses-capable provider. A malformed `tool_choice` will 400: fix the client. |
 | WARN | `routectl_providers::anthropic_api::{cloak,cloak::identity,cloak::tool_rename}` | `cloak system relocation refused; failing the request`, `cloak system relocation: dropping client system blocks ...`, `cloak tool-name rename skipped: renamed form collides` | Client system content was refused or lost under cloak, or a tool's `mcp__` form collides with another tool the client sent: review the cloak config (`strict_mode`) and the client shape. |
 | WARN | `routectl_providers::anthropic_api::client` | `anthropic-api oauth 4xx beta decision context`, `anthropic-api 4xx on a body carrying mid-conversation system ...`, `anthropic subscription billing flipped to overage` (on transition) | The 4xx companions say which beta or which system turn the upstream rejected: adjust the alias or model. Overage: the seat is now billed as overage; rebalance or pause it. |
-| WARN | `routectl_providers::anthropic_api::{sse_unknown,sse_opaque}` | `anthropic SSE: content-block index mismatch ...`, `... opaque-capture cap exceeded ...` (block and stream), `failed to re-serialize opaque ...` | Index mismatch: an upstream protocol violation, report it with the provider. Cap exceeded: forward-compat content past the cap is lost to the client; check for runaway server-tool output. Re-serialize: file a bug. |
+| WARN | `routectl_providers::anthropic_api::{sse_unknown,sse_opaque}` | `anthropic SSE: content-block index mismatch ...`, `... opaque-capture cap exceeded ...` (block and stream), `anthropic SSE: carried event over the opaque-capture caps; ending the stream` (target `routectl_providers::anthropic_api::sse_carriage`), `failed to re-serialize opaque ...` | Index mismatch: an upstream protocol violation, report it with the provider. Cap exceeded: forward-compat content past the cap is lost to the client; check for runaway server-tool output. Carried event over the caps: the stream ended with an error for the same reason. Re-serialize: file a bug. |
 | WARN | `routectl_providers::anthropic_api::output_schema` | `output_config.format.schema carries an additionalProperties value other than false ...` | The upstream will reject the caller's schema: fix it at the logged `paths`. |
 | WARN / ERROR | `routectl_providers::anthropic_api::context_management` | `thinking-cache entry exceeds per-entry byte cap` (WARN); `thinking cache RwLock poisoned; recovered` (ERROR) | WARN: the next turn misses the thinking cache; the 1 MiB entry cap is fixed, so the request completes without the cached thinking. ERROR: a thread panicked holding the lock; find the earlier panic and file a bug. |
 | WARN | `routectl_providers::anthropic_api::messages` | `cannot translate OpenAI file part ...`, `skipping Thinking blocks on replay: signature missing`, `skipping reasoning blocks on replay: format is not anthropic-claude-v1`, `assistant content assembled empty ...` | File part: expect a 400, the client must send a base64 PDF. Replay skips: reasoning was lost on replay; pin the session to one provider family if it matters. Empty assistant content: a predicate drifted, file a bug. |
@@ -2766,42 +2833,32 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | WARN | `routectl_router::router::dispatch_loop` | `forwarded-token upstream auth failure surfaced verbatim`, `forwarded target has no captured client bearer; refusing` (every surface) | The client's forwarded credential was rejected or absent: the client must re-authenticate, or fix the forwarded-credential config. |
 | WARN | `routectl_router::router::dispatch` | `unknown failure classification on upstream outcome (fail-closed)` | An upstream `status` / `upstream_type` is unclassified: file a bug. |
 | WARN | `routectl_router::router` | `rejecting invalid alias glob pattern; entry ignored`, `refusing resolved model: its runtime state key is ambiguous` (boot / reload) | Fix the `[aliases]` glob, or rename the model or pool member so its state key is unique. |
-| WARN | `routectl_router::router` | `invalidation` event (reload) | No longer emitted: a catalog or overlay change evicts no learned capability. A line in an older log meant the non-field verdicts were evicted and re-learned. |
 | WARN | `routectl_router::router::count_tokens` | `alias chain has no count_tokens-capable provider` | Add a token-count-capable provider to the alias, or expect 501s. |
 | WARN | `routectl_router::router::{field_preflight,field_repair}` | `envelope_field_preflight` (acted), `envelope_field_repaired` (once per repair) | A learned verdict rewrote a client request, or an upstream rejected a field that was then dropped: review `field_path`, `lane` and provenance, and purge the verdict if it is wrong. |
+| WARN | `routectl_router::wire_check` | `wire check found an unexplained difference` (once per `lane`, `path` and `path_class`), `upstream rejected a request field and it was not repaired` (once per `lane` and `path`), `wire check warning dedup is full; new paths are counted but no longer warned` (once per kind, at 1024 entries) | Unexplained difference: routectl changed a body in a way none of its transforms declared; file a bug with `lane`, `leg`, `path` and `path_class`. Not repaired: the client received the upstream's rejection of the field at `path`. `provenance` says where the field came from: on `client_unchanged` fix the client or route the alias to a provider that accepts the field; on `client_changed` or `routectl_added` the rejected field is one routectl wrote, so file a bug. Dedup full: later findings of that `kind` are still listed under `wire_check` in `/status/health`. See [Live wire-check WARNs](#live-wire-check-warns-routectl_routerwire_check). |
 | WARN | `routectl_router::router::prefix_rewrite` | `cache_prefix_rewritten_in_epoch` (once per process) | A client rewrote its cached prefix mid-session, so later turns pay full price: investigate the client. |
 | WARN | `routectl_router::router::{probe_lifecycle,probe_payload_capture}` | `probe_activation_refused`, `probe_payload_retention_refused` (once per router incarnation) | The probe queue is full (check `queued` / `in_flight` / `backing_off` for a stuck upstream), or a client's beta context breached retention bounds (review `payload_refusals_total`). |
 | WARN | `routectl_router::router::window_gate` | `window_gate_skip` (throttled); fields `state_key`, `model`, `estimated_tokens`, `corrected_tokens`, `reserve_tokens`, `window_tokens`, `skips_total` | Requests exceed the target model's context window: add a larger-window target or reduce request size. |
-| WARN | `routectl_router::router::{capability_learn,capability_observe,beta_report_learn,feature_filter,capability_purge}` | capability events `learn`, `observe`, `route_away` (tail-only arm), `strip`, `suppression`, `purge_abandoned` | Learned state changed which target serves traffic or what a request carries: review `capability_key` on `state_key` and `routectl capability purge` it if wrong. `suppression`: remove a contradicted `force_supported` override. `purge_abandoned`: the purge did not persist; check the capability store writer and retry. See [Capability intelligence events](#capability-intelligence-events). |
+| WARN | `routectl_router::router::{capability_learn,capability_observe,beta_report_learn,feature_filter,capability_purge}` | capability events `learn`, `observe`, `route_away` (tail-only arm), `strip`, `suppression`, `purge_abandoned` | Learned state changed which target serves traffic or what a request carries: review `capability_key` on `state_key` and `routectl capability purge` it if wrong. `suppression`: remove a contradicted `force_supported` override; the `phase=f2` variant needs no action, it records that a rejection was not learned because the same request had already seen that capability refused on an earlier target. `purge_abandoned`: the purge did not persist; check the capability store writer and retry. See [Capability intelligence events](#capability-intelligence-events). |
 | WARN | `routectl_router::router::capability_learn` | `bedrock_validation_unmatched` (once per request per target) | A Bedrock validation rejection matched no capability template, which means upstream wording drifted: file a bug with the rejection shape. |
+| WARN | `routectl_router::field_verdict_value` | `persisted field-verdict value refused; the verdict carries no value` (`event=field_verdict_value_malformed`, at startup, once per refused row); fields `reason`, `token` | A stored field verdict's value could not be read back from the usage DB. The verdict still loads, without its value, so the pre-flight step does not apply it as a rewrite; the startup summary counts it in `degraded_value`. No action for one line. If it returns on every start, file a bug with `reason`. |
+| WARN | `routectl_router::capability_rebuild` | `capability rebuild skipped a field-namespace row no field-repair guard could have written` (`event=rebuild_skip`, at startup, once per row); fields `reason` (`normalized_field_namespace` / `non_live_field_namespace`), `state_key`, `provider_kind` | A stored capability row sits under an envelope-field key, but field repair could not have written it, so it was not loaded. The startup summary counts it in `skipped_namespace`. routectl does not write such rows: file a bug with `reason`, and say whether the usage DB was edited or copied from another install. |
 | WARN | `routectl_router::router::feature_filter` | `capability refused on every lane; request excluded before dispatch` | Every target refuses the capability outright, so the request was refused with a 400 before dispatch: purge a wrong negative, add `force_supported` for a lane that does support it, or route the alias to a capable lane. See [`hard_exclusion`](#hard_exclusion-warn). |
 | WARN | `routectl_router::router::feature_filter` | `alias chain filtered to empty by unsupported overrides` | No target supports the requested features per the overrides: add a capable target or relax the `unsupported` override. |
 | WARN | `routectl_router::router::chain` | `alias resolved to empty chain ...` | The alias has no usable target: fix the alias or re-enable a target. |
-| WARN | `routectl_router::catalog` | `cache-pricing override is degenerate; falling back to the baked row` | No longer emitted: `[cache_pricing]` is refused at load and nothing applies it. A line in an older log named a degenerate override that fell back to the baked row. |
-| WARN | `routectl_router::catalog` | `cache-pricing override provider_kind is not a known baked kind` | No longer emitted: `[cache_pricing]` is refused at load. A line in an older log named an override selector whose `provider_kind` matched no baked kind. |
-| WARN | `routectl_router::catalog` | `baked catalog snapshot is stale ...` | No longer emitted: the daemon makes no catalog staleness check. A line in an older log meant the baked catalog snapshot was more than 90 days old. |
-| WARN | `routectl_router::catalog_state` | `catalog_state.json is corrupt, unreadable, or from a newer routectl build` | No longer emitted: the daemon no longer reads or writes `catalog_state.json`. A line in an older log meant the boot drift check rebuilt the file. |
-| WARN | `routectl_router::catalog_state` | `failed to persist catalog_state.json ...` | No longer emitted: the daemon no longer writes `catalog_state.json`. |
-| WARN | `routectl_router::catalog_state` | `catalog baked row changed across a CATALOG_VERSION update` (once per version per in-use selector) | No longer emitted: the daemon runs no cross-version catalog drift check. A line in an older log named a baked row that changed for an in-use `selector`. |
-| WARN | `routectl_router::catalog_import_state` | `catalog_import_state.json is corrupt, unreadable, or from a newer routectl build` | No longer emitted: routectl no longer imports a catalog or reads `catalog_import_state.json`. A line in an older log meant an import's shrink guard fell back to the baked baseline. |
-| WARN | `routectl_router::catalog_import_state` | `failed to persist catalog_import_state.json ...` | No longer emitted: routectl no longer writes `catalog_import_state.json`. |
-| WARN | `routectl_router::catalog_overlay` | `catalog overlay cell has a below-sentinel write multiplier` | No longer emitted: the daemon no longer reads `catalog_overlay.json`, at boot or on reload. A line in an older log named an overlay cell on `selector` with a low write multiplier. |
 | WARN | `routectl_router::learned_capability` | `capability purge lease abandoned without settlement ...` | The purge did not happen and the entry is still acting: re-issue the purge. |
 | ERROR | `routectl_router::learned_capability` | `incarnation_exhausted` | Learned-capability mutations are refused: restart, and file a bug. |
 | ERROR | `routectl_router::learned_capability` | `purge_incarnation_mismatch` | A purge found the entry changed under its lease and removed nothing: file a bug. |
-| WARN | `routectl_router::learned_capability` | `capability boundary rollback ignored ...`, `capability boundary commit ignored ...` | A stale settlement was ignored: file a bug with both receipts if it repeats. |
-| WARN | `routectl_router::learned_capability` | `capability boundary refused: another boundary is admitted ...`, `capability boundary refused: an operator purge holds a key's lease ...` | The reload kept the previous router: retry it once the in-flight boundary or purge settles. |
-| ERROR | `routectl_router::learned_capability` | `capability boundary generation exhausted ...`, `capability boundary receipt counter exhausted`, `pending capability generation did not strictly advance ...` | Reloads that need a boundary are refused: restart, and file a bug. |
 | WARN | `routectl_router::learned_capability` | `evict` event (`registry_cap` / `beta_lane_cap` / `beta_lane_cap_leased`) | A safety valve fired: raise the registry cap or investigate learn churn or beta-flag churn on `state_key`. |
 | WARN | `routectl_router::factory::build` | `invalid codex_version; falling back to the pinned codex identity` | Fix `codex_version` for `provider`. |
 | WARN | `routectl_router::factory::build` | `codex_version changed but requires a daemon restart ...` | Restart the daemon to apply the new `codex_version`. |
-| WARN | `routectl_router::factory::build` | `skipping Bedrock model (...)`, `skipping provider (build failed)` | That provider or model is unavailable: fix its credential or config per `error`. |
+| WARN | `routectl_router::factory::build` | `skipping Bedrock model (...)`, `skipping provider (build failed)`, `skipping provider (refused by its plan)` | That provider or model is unavailable: fix its credential or config per `error`. |
 | WARN | `routectl_router::factory::build` | `[models.X] stream_first_byte_timeout_ms = 0 ...` | Remove the key or set it to a positive value. |
 | WARN | `routectl_router::factory::installation_id` | `installation-id file unreadable ...`, `installation-id could not be written ...` | Egress omits the installation header: fix permissions or disk space in the config directory. |
+| ERROR | `routectl_router::prices::shipped` | `shipped price table refused; no shipped prices` (once per process); field `error` | The price table built into this release failed validation, so a model with no price in `[models.X.pricing]` or in a refreshed table shows an unknown cost. Routing is not affected. File a bug; until it is fixed, run `routectl prices refresh` or set `[models.X.pricing]`. |
+| WARN | `routectl_router::prices::book` | `price table file unreadable; keeping the retained table` (`io_error`), `price table file refused; keeping the retained table` (`error`); both carry `retained_table` and fire once per state of the file | `prices.json` in the config folder could not be read or failed validation. Prices keep coming from the last good table read from that file (`retained_table` is its date, or `none`). Fix the file's permissions, or run `routectl prices refresh` to write it again. |
 | WARN | `routectl_router::factory::warnings` | `context_management = true on this anthropic-api provider but history_reasoning is not 'preserve'` | Set `history_reasoning = "preserve"` on that model. |
 | WARN | `routectl_router::probe_scheduler::schedule` | `probe_tombstone_capacity_saturated` (once per saturation episode) | Probe activations are refused until the next reload republishes the scheduler; the counter carries the volume. |
-| INFO | `routectl_router::quota::model_scope` | `placement_scope_ignored` (`scope`; once per scope tag per process, at most 64 tags) | A usage window carried a scope routectl does not map to a model family (message: "a usage window with an unrecognized scope does not count for placement"). The window is still listed on `/status/accounts`; placement ignores it. Expected for Codex extra limits (`codex_<limit>`); a new Anthropic scope is worth a bug report so it can be mapped. |
-| INFO | `routectl_router::quota::store` | `quota_correction_confirmed` (`seat`, `window_secs`, `scope` (empty for an account-wide window), `old_used`, `new_used`) | Three consecutive agreeing lower readings replaced a stored window that was still running (message: "consecutive lower quota readings replaced the stored window"). Expected after a vendor resets or recomputes a window early; frequent lines for one seat mean its sources disagree: file a bug. |
 | WARN | `routectl_router::quota::store` | `quota_observation_rejected` (throttled, 1 per 300s; `reason` plus a running total per reason: `invalid_utilization`, `expired_reset`, `implausible_reset`, `overflow`, `contradictory`, `unknown_length`, `invalid_started`, `malformed_body`) | An upstream quota observation was rejected (message: "upstream subscription-quota observation rejected; prior accepted state kept"): the seat keeps its earlier accepted reading, which still ages out at its own reset or the age ceiling. A steady rise in one total suggests a format change in the quota headers or the usage body (`malformed_body`, `unknown_length`, `invalid_started`) or disagreeing sources (`contradictory`): file a bug. |
 
 ### routectl-usage, routectl-auth, routectl-core
@@ -2815,6 +2872,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | WARN | `routectl_usage::writer` | `usage retention prune failed -- continuing` | The usage DB is growing past retention: inspect `error` (lock, disk, corruption). |
 | WARN | `routectl_usage::writer` | `capability ledger retention prune failed -- continuing` | The capability ledger is growing past retention: inspect `error`. |
 | WARN | `routectl_usage::writer` | `ledger gap retention prune failed -- continuing` | The ledger gap table is growing past retention: inspect `error`. |
+| WARN | `routectl_usage::writer` | `legacy capability purge failed -- continuing without it`; field `error` | A one-time cleanup of old capability rows failed when the usage DB was opened. Those rows are already ignored, and the cleanup runs again on the next start. Inspect `error` (lock, disk, corruption) if the line returns on every start. |
 | ERROR | `routectl_usage::writer` | `usage writer insert affected unexpected row count` | Should never fire: file a bug with `rows`. |
 | ERROR | `routectl_usage::writer` | `capability boundary batch failed; no row committed` | A capability boundary was not persisted: inspect `error` (disk full, lock, corruption). |
 | ERROR | `routectl_usage::writer` | `usage writer degraded -- dropping rows it cannot persist` (on the healthy-to-degraded edge) | Usage rows are being dropped: fix the DB fault in `error`. |
@@ -2823,10 +2881,36 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | WARN | `routectl_usage::handle` | `usage writer channel closed -- dropping record` (first, then every 1024) | The writer is gone and these rows are not recorded anywhere durable: outside shutdown, look for an earlier writer ERROR. |
 | WARN | `routectl_usage::handle` | `usage writer channel closed -- dropping capability write` (first, then every 1024) | The writer is gone: outside shutdown, look for an earlier writer ERROR. |
 | WARN | `routectl_usage::handle` | `usage channel full -- dropping capability event` (first, then every 1024) | The writer is behind: check disk latency. |
+| WARN | `routectl_usage::handle` | `usage channel refused account reading history -- dropping observation` (first, then every 1024 per `channel_state`); fields `channel_state` (`full` / `closed`), `dropped_total` | One account usage reading was not added to the reading history. The history is best effort and nothing is rebuilt from it. `full`: the writer is behind, check disk latency. `closed`: the writer is gone; outside shutdown, look for an earlier writer ERROR. |
+| WARN | `routectl_usage::account_reading` | `account reading history write failed -- observation dropped` (first, then every 1024); fields `error`, `rows`, `write_errors` | The writer could not store an account usage reading: inspect `error` (lock, disk, corruption). |
+| WARN | `routectl_usage::query` | `usage slice thread could not start; reading the slice on the calling thread`; fields `slice`, `error` | A usage query could not start one of its reader threads. The answer is still complete, only slower. Check the process's thread and resource limits. |
 | WARN | `routectl_auth::memory_store` | `secret resolution failed` (`reason` names the case) | Set the named env var, make the `file://` path absolute and readable, point it at a regular UTF-8 file, or `chmod 600` it. |
 | ERROR | `routectl_auth::oauth::providers::{anthropic,antigravity,codex,xai}` | `<provider> refresh failed` | The seat cannot refresh. Per `error_kind`: `refresh_expired` means the seat needs a fresh login, and the refresh error that follows names the seat (`<provider>#<label>` for a labeled one); re-login that seat (`routectl login <provider> --label <label>`, or `routectl login <provider>` for the default seat). Otherwise wait out the upstream outage; a parse error means the token endpoint changed shape, file a bug. |
 | WARN | `routectl_auth::oauth::store::refresh` | `oauth_refresh_cooldown_entered` | The seat is backing off refresh: if `consecutive_failures` keeps climbing, re-login the seat. |
 | WARN | `routectl_core::tool_def` | `ToolDef::Other carried a malformed cache_control` | A client sent a built-in tool with an unparseable `cache_control`, which the upstream will likely reject: identify the client. |
+
+### Lines no longer emitted
+
+Historical lookup only. This version cannot log any line in this table. Each
+row is kept so a line in a log written by an older version can be
+identified. None of them needs action on this version.
+
+| Level | Target | Message prefix | What it meant |
+|---|---|---|---|
+| ERROR / WARN | `routectl_cli::server::capability_boundary` | `capability replay boundary NOT admitted ...`, `... batch not queued`, `... NOT committed ...` (ERROR); `shutdown during a capability boundary write` (WARN); on `routectl_cli::server::reload`, `config reload failed: capability replay boundary not admitted ...` and `... not durable ...` (WARN) | A config reload that changed the catalog version or overlay revision had to write a replay boundary, and the write was refused, failed, or lost to shutdown; the reload was refused and the previous router kept. Both stamps are now fixed, so no reload writes a boundary. See [Capability replay boundary](#capability-replay-boundary-info--error). |
+| WARN | `routectl_router::learned_capability` | `capability boundary rollback ignored ...`, `capability boundary commit ignored ...` | A stale settlement of a reload boundary was ignored. |
+| WARN | `routectl_router::learned_capability` | `capability boundary refused: another boundary is admitted ...`, `capability boundary refused: an operator purge holds a key's lease ...` | The reload kept the previous router because another boundary or a purge was in flight. |
+| ERROR | `routectl_router::learned_capability` | `capability boundary generation exhausted ...`, `capability boundary receipt counter exhausted`, `pending capability generation did not strictly advance ...` | A reload that needed a boundary was refused because an internal counter ran out or did not advance. |
+| WARN | `routectl_router::router` | `invalidation` event (reload) | A catalog or overlay change across a reload evicted the learned capabilities other than the envelope-field verdicts, which were then learned again. See [`invalidation` (WARN)](#invalidation-warn). |
+| WARN | `routectl_router::catalog` | `cache-pricing override is degenerate; falling back to the baked row` | A `[cache_pricing]` override was unusable and the built-in row was used. `[cache_pricing]` is now refused when the config loads. |
+| WARN | `routectl_router::catalog` | `cache-pricing override provider_kind is not a known baked kind` | A `[cache_pricing]` override named a `provider_kind` that matched no built-in kind. |
+| WARN | `routectl_router::catalog` | `baked catalog snapshot is stale ...` | The built-in catalog snapshot was more than 90 days old. No staleness check runs now. |
+| WARN | `routectl_router::catalog_state` | `catalog_state.json is corrupt, unreadable, or from a newer routectl build` | The startup drift check rebuilt `catalog_state.json`. The file is no longer read or written. |
+| WARN | `routectl_router::catalog_state` | `failed to persist catalog_state.json ...` | `catalog_state.json` could not be written. |
+| WARN | `routectl_router::catalog_state` | `catalog baked row changed across a CATALOG_VERSION update` | A built-in catalog row changed for a `selector` in use. No cross-version drift check runs now. |
+| WARN | `routectl_router::catalog_import_state` | `catalog_import_state.json is corrupt, unreadable, or from a newer routectl build` | A catalog import's shrink guard fell back to the built-in baseline. routectl no longer imports a catalog. |
+| WARN | `routectl_router::catalog_import_state` | `failed to persist catalog_import_state.json ...` | `catalog_import_state.json` could not be written. |
+| WARN | `routectl_router::catalog_overlay` | `catalog overlay cell has a below-sentinel write multiplier` | An overlay cell on `selector` had a low write multiplier. `catalog_overlay.json` is no longer read. |
 
 ## Visibility moved to DEBUG
 
@@ -2844,6 +2928,7 @@ Inside a request's observation scope, a drop count and a lane's request count
 repairs or fallback hops normalize it again; policy-action counts advance once
 per normalize call that took the action, so they also count retries. A request
 with no observation scope counts every counter once per normalize call.
+Gemini, which several rows name, is under development, not ready to use.
 
 | What moved | Still visible via |
 |---|---|
@@ -2882,4 +2967,4 @@ with no observation scope counts every counter once per normalize call.
 | Gemini content-filter finish on a 200 response (`gemini: prompt blocked on 200 surface`, `gemini: candidate blocked on 200 surface`) | The client receives `finish_reason` `content_filter`; `routectl_providers::gemini=debug` for the block reason. |
 | Opaque SSE block stop summary (`anthropic SSE: opaque block closed`) | `routectl_providers::anthropic_api::sse_opaque=debug`. Cap and index-mismatch WARNs are unchanged. |
 | Per-request drop of an auth-reserved `[models.X] header_extras` key (`ignoring auth-reserved header from [models.X] header_extras`) | The `auth-reserved header warning` advisory on `routectl_cli::server::router_build`, once at startup and once per accepted config reload; `routectl_router::router::overlays=debug` for the per-request line. |
-| Boot and shutdown housekeeping: `watch target canonicalize failed (file may not exist yet) ...`, `config reload abandoned at shutdown ...`, the DST spring-forward note in `routectl usage` | `routectl_cli=debug`. The shutdown race is still reported once by `shutdown during a capability boundary write` when a boundary was in flight. |
+| Boot and shutdown housekeeping: `watch target canonicalize failed (file may not exist yet) ...`, `config reload abandoned at shutdown ...`, the DST spring-forward note in `routectl usage` | `routectl_cli=debug`. `config reload abandoned at shutdown ...` belonged to the reload boundary write and is not logged by this version (see [Lines no longer emitted](#lines-no-longer-emitted)). |
