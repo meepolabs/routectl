@@ -72,21 +72,27 @@ pi_clear_inherited_carriers() {
 #       custom provider, which then needs `models` to be selectable.
 #   providers.<id>.apiKey -- "$NAME" is resolved from the environment.
 #   models[].reasoning -- off, pi clamps every thinking level to off.
+# The custom provider lists the ids the case's turns ask for: the request
+# model, or both switch ids for a switch_model case.
 #
 # args: <case-file> <provider-id> <base-url> [api]
 pi_write_models() {
   local case_file="$1" provider="$2" base_url="$3" api="${4:-}"
+  local -a models=("$DRIVER_REQUEST_MODEL")
+  if [ "$(driver_case_switches "$case_file")" = true ]; then
+    models=("$DRIVER_SWITCH_FROM_MODEL" "$DRIVER_SWITCH_TARGET_MODEL")
+  fi
   python3 - "$PI_CODING_AGENT_DIR/models.json" "$provider" "$base_url" "$api" \
-    "$PI_LOCAL_KEY_VAR" "$DRIVER_REQUEST_MODEL" \
-    "$(driver_case_field "$case_file" thinking)" <<'PY'
+    "$PI_LOCAL_KEY_VAR" "$(driver_case_field "$case_file" thinking)" \
+    "${models[@]}" <<'PY'
 import json
 import sys
 
-path, provider, base_url, api, key_var, model, thinking = sys.argv[1:8]
+path, provider, base_url, api, key_var, thinking = sys.argv[1:7]
 entry = {"baseUrl": base_url, "apiKey": "$" + key_var}
 if api:
     entry["api"] = api
-    entry["models"] = [{"id": model, "reasoning": thinking == "true"}]
+    entry["models"] = [{"id": model, "reasoning": thinking == "true"} for model in sys.argv[7:]]
 with open(path, "w", encoding="utf-8") as fh:
     json.dump({"providers": {provider: entry}}, fh, indent=2, sort_keys=True)
     fh.write("\n")
@@ -170,18 +176,19 @@ pi_prepare_custom_provider() {
 #
 # args: <case-file> <client-record-name> <model>
 pi_run_turns() {
-  local case_file="$1" name="$2" model="$3" turn prompt rc effort
+  local case_file="$1" name="$2" model="$3" turn prompt rc effort switches
   local log="$ROUTECTL_DRIVER_RUN/pi-turns.log"
   local -a argv common_argv
 
-  common_argv=(--provider "$PI_PROVIDER_NAME" --model "$model")
+  switches="$(driver_case_switches "$case_file")"
+  common_argv=(--provider "$PI_PROVIDER_NAME")
   effort="$(driver_case_effort "$case_file" "${ROUTECTL_DRIVER_AGENT_REASONING_LEVEL:-high}")"
   [ -z "$effort" ] || common_argv+=(--thinking "$effort")
 
   turn=0
   while IFS= read -r prompt; do
     turn=$((turn + 1))
-    argv=("$PI_BIN" "${common_argv[@]}")
+    argv=("$PI_BIN" "${common_argv[@]}" --model "$(driver_turn_model "$switches" "$turn" "$model")")
     if [ "$turn" -gt 1 ]; then
       pi_has_session ||
         driver_die "turn $((turn - 1)) of case '$ROUTECTL_FIXTURE_CASE_ID' recorded no session, so turn $turn has nothing to resume; independent one-shots are not a multi-turn capture" 1

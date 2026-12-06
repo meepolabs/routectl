@@ -100,10 +100,13 @@ if [ "$turn_count" -gt 1 ] && [ -z "$CONTINUE_FLAG" ]; then
   driver_die "case '$ROUTECTL_FIXTURE_CASE_ID' has $turn_count turns but ROUTECTL_DRIVER_AGENT_CONTINUE_FLAG is unset; independent one-shots are not a multi-turn capture" 2
 fi
 
-common_argv=()
-if [ -n "${ROUTECTL_DRIVER_AGENT_MODEL_FLAG:-}" ]; then
-  common_argv+=("$ROUTECTL_DRIVER_AGENT_MODEL_FLAG" "$DRIVER_REQUEST_MODEL")
+MODEL_FLAG="${ROUTECTL_DRIVER_AGENT_MODEL_FLAG:-}"
+if [ -z "$MODEL_FLAG" ]; then
+  driver_refuse_switch_case "$CASE_FILE" "ROUTECTL_DRIVER_AGENT_MODEL_FLAG is unset, so no turn can name its model"
 fi
+SWITCHES="$(driver_case_switches "$CASE_FILE")"
+
+common_argv=()
 REASONING_LEVEL="$(driver_case_effort "$CASE_FILE" "$REASONING_LEVEL")"
 if [ -n "$REASONING_LEVEL" ] && [ -n "${ROUTECTL_DRIVER_AGENT_REASONING_FLAG:-}" ]; then
   common_argv+=("$ROUTECTL_DRIVER_AGENT_REASONING_FLAG" "$REASONING_LEVEL")
@@ -118,6 +121,9 @@ while IFS= read -r prompt; do
   turn=$((turn + 1))
   argv=("$AGENT_BIN")
   [ "$turn" -gt 1 ] && argv+=("$CONTINUE_FLAG")
+  if [ -n "$MODEL_FLAG" ]; then
+    argv+=("$MODEL_FLAG" "$(driver_turn_model "$SWITCHES" "$turn" "$DRIVER_REQUEST_MODEL")")
+  fi
   [ "${#common_argv[@]}" -gt 0 ] && argv+=("${common_argv[@]}")
   argv+=("$ONESHOT_FLAG" "$prompt")
   rc=0

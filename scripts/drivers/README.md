@@ -82,6 +82,23 @@ null, a thinking case keeps the previous level (`high`, or that variable
 for hermes, pi and external-agent-cli) and codex gets no effort override;
 a null-effort case with thinking off sends no effort flag at all.
 
+## The model-switch case
+
+A case with `switch_model` true asks model `switch-from` on turn 1 and
+`switch-target` on every later turn; a non-switch case asks the request
+model (`ROUTECTL_DRIVER_REQUEST_MODEL`) on every turn. Each later turn
+still carries its resume flag, so the second model receives the first
+model's conversation. `claude-code-print.sh` (`--model` beside `--resume`),
+`codex.sh` (`--model` on `exec resume --last`), the pi drivers (`--model`
+beside `-c`; the custom provider in `models.json` lists both ids) and
+`external-agent-cli.sh` (its model flag on every turn) switch this way.
+
+Three refuse the case by name, exiting 2 before the client runs:
+`claude-code.sh` (one interactive session spans every turn), the hermes
+drivers (hermes refuses a resumed session whose `-m` differs from the one
+it was created with), and `external-agent-cli.sh` with no
+`ROUTECTL_DRIVER_AGENT_MODEL_FLAG`.
+
 ## A turn loop never lends the client its stdin
 
 `claude-code-print.sh`, `external-agent-cli.sh`, `codex.sh` and the hermes

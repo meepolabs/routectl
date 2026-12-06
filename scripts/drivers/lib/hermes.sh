@@ -106,6 +106,15 @@ PY
   fi
 }
 
+# hermes cannot change model on a resumed session: `-c` with a `-m` other
+# than the one the session was created with is refused as a changed launch
+# policy, so every hermes driver refuses a switch_model case up front.
+# args: <case-file>
+hermes_refuse_switch_case() {
+  driver_refuse_switch_case "$1" \
+    "hermes refuses a resumed session whose -m differs from the one it was created with"
+}
+
 # Every step before the client runs, for a dialect whose carrier is the
 # written config. Leaves the validated case path in HERMES_CASE_FILE.
 #
@@ -125,6 +134,7 @@ hermes_prepare_custom_provider() {
 
   driver_require_daemon
   case_file="$(driver_case_file)"
+  hermes_refuse_switch_case "$case_file"
   driver_seed_workspace "$case_file"
   hermes_use_run_home
   hermes_clear_inherited_carriers

@@ -259,6 +259,39 @@ driver_seed_workspace() {
 # vocabulary differs.
 DRIVER_REQUEST_MODEL="${ROUTECTL_DRIVER_REQUEST_MODEL:-claude-opus-4-8}"
 
+# The two ids a switch_model case asks for: the first on turn 1, the second
+# on every later turn. A switch lane's `[aliases]` maps each to a model on a
+# different provider format, and the rig's model-switch check reads the
+# second one back off the ingress body, so both spellings are exact.
+DRIVER_SWITCH_FROM_MODEL="switch-from"
+DRIVER_SWITCH_TARGET_MODEL="switch-target"
+
+# Whether the case asks to change model between turns: `true` or `false`.
+driver_case_switches() {
+  driver_case_field "$1" switch_model
+}
+
+# The model id turn `turn` asks for.
+# args: <driver_case_switches value> <turn, 1-based> <model for a case that does not switch>
+driver_turn_model() {
+  if [ "$1" != true ]; then
+    printf '%s\n' "$3"
+  elif [ "$2" = 1 ]; then
+    printf '%s\n' "$DRIVER_SWITCH_FROM_MODEL"
+  else
+    printf '%s\n' "$DRIVER_SWITCH_TARGET_MODEL"
+  fi
+}
+
+# Fail a switch_model case before any client runs, for a driver whose
+# client cannot change model between turns. Running it on one model would
+# land a fixture claiming a switch that never reached the wire.
+# args: <case-file> <why this client cannot switch>
+driver_refuse_switch_case() {
+  [ "$(driver_case_switches "$1")" != true ] ||
+    driver_die "case '$ROUTECTL_FIXTURE_CASE_ID' sets knobs.switch_model, which this driver refuses: $2" 2
+}
+
 # Anything non-empty satisfies a client's own credential preflight: the
 # client authenticates to the LOCAL daemon, and routectl injects the real
 # upstream credential from the lane config's `api_key_ref`. A caller with

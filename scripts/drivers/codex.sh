@@ -59,6 +59,7 @@ export DISABLE_AUTOUPDATER=1
 # DRIVER_REQUEST_MODEL, which common.sh has already defaulted to
 # claude-opus-4-8 by the time this line runs.
 CODEX_MODEL="${ROUTECTL_DRIVER_REQUEST_MODEL:-gpt-5.6-sol}"
+SWITCHES="$(driver_case_switches "$CASE_FILE")"
 
 # Only a case's own effort knob reaches codex: a thinking case with no
 # level leaves codex's configured default on the wire, as it always has.
@@ -105,7 +106,7 @@ while IFS= read -r prompt; do
     argv=("$CODEX_BIN" exec resume --last)
   fi
   argv+=(--skip-git-repo-check --dangerously-bypass-approvals-and-sandbox
-    --model "$CODEX_MODEL")
+    --model "$(driver_turn_model "$SWITCHES" "$turn" "$CODEX_MODEL")")
   while IFS= read -r arg; do
     argv+=("$arg")
   done < <(codex_config_args)

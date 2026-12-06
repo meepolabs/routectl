@@ -2467,7 +2467,7 @@ driver_run() {
         ROUTECTL_DRIVER_AGENT_BIN="$work/bin/client-stub" \
         ROUTECTL_DRIVER_CODEX_BIN="$work/bin/client-stub" \
         ROUTECTL_DRIVER_AGENT_CONTINUE_FLAG="--continue" \
-        ROUTECTL_DRIVER_AGENT_MODEL_FLAG="-m" \
+        ROUTECTL_DRIVER_AGENT_MODEL_FLAG="${STUB_AGENT_MODEL_FLAG--m}" \
         ROUTECTL_DRIVER_AGENT_REASONING_FLAG="--reasoning" \
         ROUTECTL_DRIVER_SETTLE_SECONDS=0 \
         ROUTECTL_DRIVER_TURN_SECONDS=0 \
@@ -4257,6 +4257,120 @@ while IFS='|' read -r driver lane ingress flag; do
     rm -rf "$work"
 done <<<"$EFFORT_OVERRIDE_ROWS"
 unset argv
+
+# --- switch_model: turn 1 asks switch-from, later turns switch-target ----
+# A planted copy of tools-multiturn-01 with switch_model true, so the
+# committed case set is never the input. A row names the model flag and the
+# resume fragment that driver's turn 2 must still carry.
+
+plant_switch_case() {
+    python3 - "$1/repo/scripts/drivers/cases" <<'PY2'
+import json, sys
+root = sys.argv[1]
+with open(root + "/tools-multiturn-01.json") as fh:
+    case = json.load(fh)
+case["case_id"] = "switch-two-turn"
+case["knobs"]["switch_model"] = True
+with open(root + "/switch-two-turn.json", "w") as fh:
+    json.dump(case, fh)
+PY2
+}
+
+# One invocation's argv carries `flag value` as adjacent words.
+argv_has() {
+    if grep -qF -- " $2 $3 " <<<" $1 "; then echo yes; else echo no; fi
+}
+
+# driver|lane|ingress|model flag|resume fragment|request model
+SWITCH_ROWS='claude-code-print.sh|anthropic-api|anthropic|--model|--resume|claude-opus-4-8
+codex.sh|anthropic-api|openai-responses|--model|exec resume --last|gpt-5.6-sol
+pi-anthropic.sh|anthropic-api|anthropic|--model|-c|claude-opus-4-8
+pi-responses.sh|openai-responses|openai-responses|--model|-c|claude-opus-4-8
+pi-chat.sh|openai-compat|openai|--model|-c|claude-opus-4-8
+external-agent-cli.sh|anthropic-api|anthropic|-m|--continue|claude-opus-4-8'
+
+while IFS='|' read -r driver lane ingress flag resume request; do
+    work="$(make_work)"
+    plant_switch_case "$work"
+    argv="$(effort_argv "$work" "$driver" "$lane" "$ingress" switch-two-turn)"
+    check "$driver: a 2-turn switch case runs the client twice" "2" "$(grep -c . <<<"$argv")"
+    turn1="$(sed -n 1p <<<"$argv")"
+    turn2="$(sed -n 2p <<<"$argv")"
+    check "$driver: switch turn 1 asks switch-from" "yes" "$(argv_has "$turn1" "$flag" switch-from)"
+    check "$driver: switch turn 1 does not ask switch-target" "no" "$(has_fragment "$turn1" switch-target)"
+    check "$driver: switch turn 2 asks switch-target" "yes" "$(argv_has "$turn2" "$flag" switch-target)"
+    check "$driver: switch turn 2 does not ask switch-from" "no" "$(has_fragment "$turn2" switch-from)"
+    check "$driver: switch turn 2 still resumes" "yes" "$(has_fragment " $turn2 " " $resume ")"
+    kept="$(kept_run "$work")"
+    case "$driver" in
+        pi-responses.sh|pi-chat.sh)
+            check "$driver: a switch case lists both ids in models.json" '["switch-from", "switch-target"]' \
+                "$(python3 -c 'import json,sys; print(json.dumps([m["id"] for m in json.load(open(sys.argv[1]))["providers"]["routectl"]["models"]]))' \
+                    "$kept/client-home/.pi/agent/models.json" 2>&1)"
+            ;;
+    esac
+    [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+
+    work="$(make_work)"
+    argv="$(effort_argv "$work" "$driver" "$lane" "$ingress" tools-multiturn-01)"
+    check "$driver: a non-switch 2-turn case runs the client twice" "2" "$(grep -c . <<<"$argv")"
+    check "$driver: a non-switch case asks the request model on every turn" "2" \
+        "$(while IFS= read -r line; do argv_has "$line" "$flag" "$request"; done <<<"$argv" | grep -c yes)"
+    check "$driver: a non-switch case never asks a switch id" "no" "$(has_fragment "$argv" switch-)"
+    kept="$(kept_run "$work")"
+    case "$driver" in
+        pi-responses.sh|pi-chat.sh)
+            check "$driver: a non-switch case lists only the request model in models.json" '["claude-opus-4-8"]' \
+                "$(python3 -c 'import json,sys; print(json.dumps([m["id"] for m in json.load(open(sys.argv[1]))["providers"]["routectl"]["models"]]))' \
+                    "$kept/client-home/.pi/agent/models.json" 2>&1)"
+            ;;
+    esac
+    [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+done <<<"$SWITCH_ROWS"
+
+# Drivers whose client cannot change model between turns refuse a switch
+# case by name before the client runs: interactive claude-code keeps one
+# session across turns, hermes refuses a resumed session whose -m differs,
+# and external-agent-cli with no model flag cannot name a turn's model.
+# The non-switch control on the same row proves the client is reachable.
+# args: <no model flag: yes|no> <work> <driver> <lane> <ingress> <case-id>
+refused_run() {
+    (
+        [ "$1" = no ] || export STUB_AGENT_MODEL_FLAG=
+        DRIVER_LANE="$4" DRIVER_EXPECTED_INGRESS="$5" driver_run "$2" "$3" "$6"
+    ) >/dev/null 2>&1
+}
+
+# driver|lane|ingress|no model flag
+SWITCH_REFUSED_ROWS='claude-code.sh|anthropic-api|anthropic|no
+hermes-anthropic.sh|anthropic-api|anthropic|no
+hermes-responses.sh|openai-responses|openai-responses|no
+hermes-chat.sh|openai-compat|openai|no
+external-agent-cli.sh|anthropic-api|anthropic|yes'
+
+while IFS='|' read -r driver lane ingress nomodel; do
+    work="$(make_work)"
+    plant_switch_case "$work"
+    rc=0
+    refused_run "$nomodel" "$work" "$driver" "$lane" "$ingress" switch-two-turn || rc=$?
+    check_ne "$driver: a switch case exits non-zero" "0" "$rc"
+    check "$driver: the refusal names the switch_model knob" "yes" \
+        "$(grep -qF 'knobs.switch_model' "$work/runner.log" && echo yes || echo no)"
+    check "$driver: a refused switch case never invokes the client" "0" \
+        "$(client_get "$work" argv | grep -c .)"
+    kept="$(kept_run "$work")"; [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+
+    work="$(make_work)"
+    refused_run "$nomodel" "$work" "$driver" "$lane" "$ingress" plain-turn-01 || true
+    check_ne "$driver: control: a non-switch case reaches the client" "0" \
+        "$(client_get "$work" argv | grep -c .)"
+    kept="$(kept_run "$work")"; [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+done <<<"$SWITCH_REFUSED_ROWS"
+unset argv turn1 turn2
 
 # --- mcp-tools: the stdio server reaches the client, and its death is
 # checked rather than assumed ---------------------------------------------

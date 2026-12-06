@@ -28,6 +28,7 @@ driver_require_runner_env
 # The refusal is external-agent-cli.sh's; nothing is written before it.
 if [ "$ROUTECTL_FIXTURE_CONNECTION_MODE" = base-url ]; then
   CASE_FILE="$(driver_case_file)"
+  hermes_refuse_switch_case "$CASE_FILE"
   hermes_use_run_home
   hermes_clear_inherited_carriers
   hermes_write_config "$CASE_FILE"

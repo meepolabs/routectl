@@ -90,6 +90,8 @@ EXIT_GRACE_SECONDS=$((10#$EXIT_GRACE_SECONDS))
 driver_require_runner_env
 driver_require_daemon
 CASE_FILE="$(driver_case_file)"
+driver_refuse_switch_case "$CASE_FILE" \
+  "one interactive session spans every turn, so the model cannot change between them"
 driver_seed_workspace "$CASE_FILE"
 driver_apply_anthropic_connection_mode
 driver_record_client claude-code "$CLAUDE_BIN"

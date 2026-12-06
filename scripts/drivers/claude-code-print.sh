@@ -55,7 +55,8 @@ SESSION_ID="${ROUTECTL_DRIVER_SESSION_ID:-$(
     sed 's/^\(........\)\(....\)\(...\)\(...\)\(............\)$/\1-\2-4\3-8\4-\5/'
 )}"
 
-common_argv=("--print" "--output-format" "text" "--model" "$DRIVER_REQUEST_MODEL")
+common_argv=("--print" "--output-format" "text")
+SWITCHES="$(driver_case_switches "$CASE_FILE")"
 
 # EVERY false knob is FORCED off, never left to a default. The client's own
 # floor has tools, thinking, and prompt caching ON, so an unforced `false`
@@ -104,7 +105,8 @@ fi
 turn=0
 while IFS= read -r prompt; do
   turn=$((turn + 1))
-  argv=("$CLAUDE_BIN" "${common_argv[@]}")
+  argv=("$CLAUDE_BIN" "${common_argv[@]}"
+    --model "$(driver_turn_model "$SWITCHES" "$turn" "$DRIVER_REQUEST_MODEL")")
   if [ "$turn" = 1 ]; then
     argv+=(--session-id "$SESSION_ID")
   else
