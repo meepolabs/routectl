@@ -25,12 +25,11 @@
 .lp-entry,
 .lp-head { min-width: 0; }
 .lp-head { padding-top: var(--sp-2); }
-/* The name, its state at the end of the line (under the name when the two
-   do not fit), then the second line. */
+/* The name in its own column, wrapping there, so the state stays at the
+   end of the name's first line on every row; then the second line. */
 .lp-item {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
   gap: var(--sp-1) var(--sp-3);
   width: 100%;
@@ -52,9 +51,9 @@
 }
 .lp-item:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
 .lp-name { font-weight: 600; min-width: 0; }
-.lp-side { min-width: 0; }
+.lp-side { min-width: 0; justify-self: end; }
 .lp-sub {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
   font-size: var(--fs-small);
   color: var(--faint);
   min-width: 0;

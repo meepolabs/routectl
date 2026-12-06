@@ -318,7 +318,7 @@ body {
   white-space: nowrap;
 }
 .verdict-link a:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
-/* req/span figures ride beside the sentence in tabular figures. */
+/* req/span figures ride beside the range picker in tabular figures. */
 .verdict-stats {
   font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
@@ -326,12 +326,7 @@ body {
   color: var(--faint);
   white-space: nowrap;
 }
-.verdict-side {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-4);
-  flex-wrap: wrap;
-}
+.verdict-stats:empty { display: none; }
 .poll {
   display: flex;
   align-items: center;
@@ -421,16 +416,51 @@ body {
 .refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
 .refresh:disabled { opacity: 0.45; cursor: default; }
 
-/* ---- six-tab bar ---- */
+/* ---- the tabs row: six tabs, then the view controls ----
+   The controls never share a line with the verdict, so its length cannot
+   move them. Below 80em (1280 px at default text, so 1024 px and 1440 px
+   at 200% text too) they take a row of their own under the tabs, at the
+   right. From 80em they sit at the right of the tabs row, the poll label
+   first so its changing length never moves Refresh or the picker; they
+   drop under the tabs only when outage badges and the longest poll label
+   leave them no room. */
+.tabrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
 .tabbar {
   display: flex;
+  flex: 1 0 100%;
   gap: var(--sp-1);
   padding: 0 var(--sp-4);
   align-items: stretch;
+  min-width: 0;
   background: var(--surface);
-  border-bottom: 1px solid var(--border);
   /* The bar itself scrolls at 380px rather than wrapping the page. */
   overflow-x: auto;
+}
+.viewctl {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2) var(--sp-4);
+  margin-left: auto;
+  padding: var(--sp-2) var(--sp-5);
+  border-top: 1px solid var(--border);
+}
+@media (min-width: 80em) {
+  .tabbar { flex: 0 1 auto; }
+  .viewctl {
+    flex: none;
+    flex-wrap: nowrap;
+    padding: 0 var(--sp-5) 0 var(--sp-4);
+    border-top: 0;
+  }
 }
 .tab {
   font: inherit;

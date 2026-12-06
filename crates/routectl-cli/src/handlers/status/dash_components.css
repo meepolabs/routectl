@@ -41,8 +41,8 @@ th.num, td.num {
   text-align: right;
   font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
-  color: var(--fg);
 }
+td.num { color: var(--fg); }
 td.wrap {
   white-space: normal;
   min-width: 12rem;
@@ -647,8 +647,10 @@ td.num .unit, th.num .unit {
   gap: var(--sp-1);
   min-width: 0;
   padding: var(--sp-3) var(--sp-4);
-  animation: attnenter var(--dur-enter-item) var(--ease) both;
 }
+/* An item new to the list slides in once (settleEntrances in dash_50_dom.js
+   takes the class off after that). */
+.attn-enter { animation: attnenter var(--dur-enter-item) var(--ease) both; }
 .attn-item + .attn-item:not(.attn-item--recovered) { border-top: 1px solid var(--border); }
 @keyframes attnenter {
   from { opacity: 0; transform: translateY(calc(-1 * var(--sp-1))); }
@@ -753,7 +755,7 @@ td.num .unit, th.num .unit {
 .attn-item:not(.attn-item--recovered) + .attn-item--recovered { padding-top: var(--sp-1); }
 .attn-item--recovered:last-child:not(:first-child) { padding-bottom: var(--sp-2); }
 @media (prefers-reduced-motion: reduce) {
-  .attn-item { animation: none; }
+  .attn-enter { animation: none; }
 }
 
 /* ---- now: accounts at a glance ----
@@ -898,7 +900,7 @@ td.num .unit, th.num .unit {
   transition: width var(--dur-change) var(--ease);
 }
 /* A bar fill grows from zero to its value on the paint that first draws it
-   (settleGrownBars in dash_50_dom.js takes the class off after that), a
+   (settleEntrances in dash_50_dom.js takes the class off after that), a
    transform so the grow is the compositor's alone; it moves to a changed
    value by its width transition. */
 .bar-grow {

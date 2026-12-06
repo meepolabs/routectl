@@ -864,49 +864,59 @@
     return span;
   }
 
-  // Every bar fill is built carrying BAR_GROW_CLASS, whose animation
-  // (dash_components.css) grows it from zero to its value over
-  // BAR_GROW_TOKEN. The class comes off each fill once it has been on the
-  // page that long, by the page's own clock rather than animationend: after
-  // every morph (settleGrownBars), in the same task as the morph that copied
-  // it back onto the kept fill, so a refresh never grows a bar again, and by
-  // a timer at the end of the grow when no morph comes. A fill a later morph keeps inside its grow keeps the class,
-  // so a second source answering right after the first paint does not cut
-  // the grow short. A pane being hidden ends the grow of every fill in it
-  // for good (stopBarGrow), so the morph that redraws it when it is shown
-  // again cannot carry the class back: showing a pane after `hidden`
-  // restarts any animation still set in it.
+  // An entrance is a class a node is built carrying, whose animation plays
+  // once when the node first appears: a bar fill grows to its value
+  // (BAR_GROW_CLASS), a needs-attention item slides in (ATTN_ENTER_CLASS).
+  // The class comes off each node once it has been on the page as long as
+  // its duration token, by the page's own clock rather than animationend:
+  // after every morph (settleEntrances), in the same task as the morph that
+  // copied it back onto the kept node, so a refresh never plays an entrance
+  // again and only a node the morph did not match (a new id) plays one, and
+  // by a timer at its end when no morph comes. A node a later morph keeps
+  // inside its entrance keeps the class, so a second source answering right
+  // after the first paint does not cut it short. A pane being hidden ends
+  // every entrance in it for good (stopEntrances), so the morph that redraws
+  // it when it is shown again cannot carry the class back: showing a pane
+  // after `hidden` restarts any animation still set in it.
   var BAR_GROW_CLASS = 'bar-grow';
-  var BAR_GROW_TOKEN = '--dur-enter';
-  var BAR_FILLS = '.meter-fill, .sharebar-fill';
-  var barDrawnAt = new WeakMap();
-  var barSettleTimers = new WeakMap();
-  var barGrowMs = null;
+  var ATTN_ENTER_CLASS = 'attn-enter';
+  var ENTRANCES = [
+    { nodes: '.meter-fill, .sharebar-fill', cls: BAR_GROW_CLASS, token: '--dur-enter' },
+    { nodes: '.attn-item', cls: ATTN_ENTER_CLASS, token: '--dur-enter-item' }
+  ];
+  var entranceDrawnAt = new WeakMap();
+  var entranceTimers = new WeakMap();
+  var entranceMs = null;
 
-  function settleGrownBars(parent) {
+  function settleEntrances(parent) {
     var now = performance.now();
-    if (barGrowMs === null) { barGrowMs = tokenMs(BAR_GROW_TOKEN); }
-    var growMs = barGrowMs;
+    if (entranceMs === null) {
+      entranceMs = ENTRANCES.map(function (kind) { return tokenMs(kind.token); });
+    }
     var nextMs = null;
-    Array.prototype.forEach.call(parent.querySelectorAll(BAR_FILLS), function (fill) {
-      if (!barDrawnAt.has(fill)) { barDrawnAt.set(fill, now); }
-      var left = growMs - (now - barDrawnAt.get(fill));
-      if (left <= 0) {
-        fill.classList.remove(BAR_GROW_CLASS);
-      } else if (fill.classList.contains(BAR_GROW_CLASS)) {
-        nextMs = nextMs === null ? left : Math.min(nextMs, left);
-      }
+    ENTRANCES.forEach(function (kind, i) {
+      Array.prototype.forEach.call(parent.querySelectorAll(kind.nodes), function (node) {
+        if (!entranceDrawnAt.has(node)) { entranceDrawnAt.set(node, now); }
+        var left = entranceMs[i] - (now - entranceDrawnAt.get(node));
+        if (left <= 0) {
+          node.classList.remove(kind.cls);
+        } else if (node.classList.contains(kind.cls)) {
+          nextMs = nextMs === null ? left : Math.min(nextMs, left);
+        }
+      });
     });
-    clearTimeout(barSettleTimers.get(parent));
+    clearTimeout(entranceTimers.get(parent));
     if (nextMs !== null) {
-      barSettleTimers.set(parent, setTimeout(function () { settleGrownBars(parent); }, nextMs));
+      entranceTimers.set(parent, setTimeout(function () { settleEntrances(parent); }, nextMs));
     }
   }
 
-  function stopBarGrow(root) {
-    Array.prototype.forEach.call(root.querySelectorAll(BAR_FILLS), function (fill) {
-      barDrawnAt.set(fill, -Infinity);
-      fill.classList.remove(BAR_GROW_CLASS);
+  function stopEntrances(root) {
+    ENTRANCES.forEach(function (kind) {
+      Array.prototype.forEach.call(root.querySelectorAll(kind.nodes), function (node) {
+        entranceDrawnAt.set(node, -Infinity);
+        node.classList.remove(kind.cls);
+      });
     });
   }
 

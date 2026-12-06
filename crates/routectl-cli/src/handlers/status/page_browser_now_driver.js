@@ -199,7 +199,8 @@
       lists: lists.length,
       list_border: lists.length ? getComputedStyle(lists[0]).borderTopWidth : null,
       lines: lines.map(function (n) {
-        return n.classList.contains('attn-clear') ? 'clear' : n.className;
+        if (n.classList.contains('attn-clear')) { return 'clear'; }
+        return Array.prototype.filter.call(n.classList, function (c) { return c !== 'attn-enter'; }).join(' ');
       }),
       gaps: gaps,
       clear: textIn(section(), '.attn-clear'),
@@ -272,8 +273,8 @@
 
   // One item served active, then the same item served recovered: the node
   // the list drew it in, its form before and after, where the section head
-  // sits, and which entrance animation the item carries, so a form change
-  // that replaced the item's node (an exit and a fresh entrance) shows.
+  // sits, and how many entrances the item runs, so a form change that
+  // replaced the item's node (an exit and a fresh entrance) shows.
   d.scenario('now-attention-recovers-in-place', function () {
     var current = { recovered: false };
     rewriteAttention(function (panel) {
@@ -296,14 +297,11 @@
         entrance: entranceOf(document.getElementById(row.id))
       };
     }
-    // The item's entrance animation object, compared by identity: a node the
-    // list kept keeps its animation, a node drawn anew runs a new one.
-    var entrances = [];
+    // How many entrance animations the item runs now: one while a node new
+    // to the list slides in, none once it has, and none on a node the list
+    // kept.
     function entranceOf(node) {
-      var anims = node.getAnimations().filter(function (a) { return a.animationName === 'attnenter'; });
-      if (anims.length !== 1) { return { count: anims.length, index: null }; }
-      if (entrances.indexOf(anims[0]) < 0) { entrances.push(anims[0]); }
-      return { count: 1, index: entrances.indexOf(anims[0]) };
+      return node.getAnimations().filter(function (a) { return a.animationName === 'attnenter'; }).length;
     }
     // The pane's entrance slides it up by a few pixels. Headless Chrome under
     // a virtual-time budget may render no frame of it before the first
@@ -312,13 +310,16 @@
     function endPaneEntrance() {
       section().closest('.pane').getAnimations().forEach(function (a) { a.finish(); });
     }
+    var drawn = null;
     return d.waitUntil('the active item', function () {
       if (!document.querySelector(SECTION)) { return null; }
       var r = rows();
-      return r.length === 1 && r[0].querySelector('.attn-fix-code') ? r[0] : null;
+      if (r.length !== 1) { return null; }
+      if (!drawn) { drawn = { node: r[0], entrance: entranceOf(r[0]) }; }
+      return r[0].querySelector('.attn-fix-code') ? r[0] : null;
     }).then(function (row) {
       endPaneEntrance();
-      var out = { before: observe(row) };
+      var out = { drawn_entrance: drawn.node === row ? drawn.entrance : null, before: observe(row) };
       current.recovered = true;
       return d.waitUntil('the item recovered', function () {
         var now = document.getElementById(row.id);

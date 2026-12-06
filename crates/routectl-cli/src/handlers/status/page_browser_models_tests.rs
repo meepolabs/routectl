@@ -1319,6 +1319,56 @@ fn page_browser_models_words_wrap_only_at_spaces_on_the_dense_case() {
     }
 }
 
+/// On the dense case at 1024 and 1440 px, every list item's state sits in
+/// one column: its right edge at one x for every row, and level with the
+/// first line of the model id, also on a row whose id wraps. Positive
+/// control: at least one id takes more than one line.
+///
+/// Mutation check: lay `.lp-item` out as a wrapping flex row again -> red
+/// (a long id pushes its state onto a line of its own).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_every_state_shares_one_column_on_the_dense_case() {
+    for window in ["--window-size=1024,987", "--window-size=1440,987"] {
+        let out = case_scenario_at(UiCase::Dense, "models-state-column", window);
+        let items = out["items"].as_array().expect("items read");
+        assert!(items.len() >= 10, "{window}: dense items drawn: {out:#}");
+        assert!(
+            items.iter().any(|i| i["name_lines"].as_u64() > Some(1)),
+            "{window}: positive control: no id wraps: {out:#}"
+        );
+        let right = items[0]["side_right"].as_f64().expect("a right edge");
+        for item in items {
+            let f = |k: &str| item[k].as_f64().unwrap_or_else(|| panic!("{k}: {item:#}"));
+            assert!(
+                (f("side_right") - right).abs() < 1.0,
+                "{window}: a state leaves the column: {item:#}"
+            );
+            assert!(
+                f("side_top") < f("name_line_bottom") && f("side_bottom") > f("name_line_top"),
+                "{window}: a state is off the id's first line: {item:#}"
+            );
+        }
+    }
+}
+
+fn case_scenario_at(case: UiCase, name: &'static str, window: &str) -> Value {
+    browser::run_case_scenario_with(
+        &browser::Scenario {
+            name,
+            hash: "models",
+            snippets: &[MODELS_DRIVER],
+            budget_ms: MODELS_BUDGET_MS,
+        },
+        browser::CaseServed {
+            source: CaseSource::open(case, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+            now_ms: Some(FIXTURE_NOW_MS),
+        },
+        &[window],
+    )
+    .result
+}
+
 // ---- the fleet: one row per model -----------------------------------------
 
 fn fleet(extra: &'static str) -> Value {

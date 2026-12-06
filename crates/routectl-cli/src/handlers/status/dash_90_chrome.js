@@ -501,7 +501,7 @@
       label = document.createElement('span');
       label.id = 'windowless-label';
       label.className = 'windowless-label';
-      group.parentNode.insertBefore(label, group.nextSibling);
+      group.parentNode.insertBefore(label, group);
     }
     label.hidden = !text;
     label.textContent = text || '';
@@ -619,7 +619,7 @@
       tab.setAttribute('aria-selected', sel ? 'true' : 'false');
       tab.tabIndex = sel ? 0 : -1;
       var pane = el('pane-' + view.id);
-      if (!sel) { stopBarGrow(pane); }
+      if (!sel) { stopEntrances(pane); }
       pane.hidden = !sel;
     });
   }
@@ -672,7 +672,6 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
-    trackTopbarHeight();
     initWindowSel();
     initActions();
     initTabs();
@@ -681,6 +680,9 @@
     // initial render lands on the requested view and selection.
     syncFromLocation(false);
     syncTabBadges();
+    // Measured once the first render has drawn the start-up verdict: before
+    // it the verdict line is empty and shorter than it ever is again.
+    trackTopbarHeight();
     updateFavicon();
     window.addEventListener('hashchange', function () { syncFromLocation(true); });
     // A hidden tab throttles the poll timer, so re-evaluate staleness (and

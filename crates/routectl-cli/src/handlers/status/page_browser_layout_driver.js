@@ -470,6 +470,108 @@
     });
   }
 
+  // ---- the top bar against the verdict's length --------------------------
+
+  // Two verdicts that each fit on one line at 1024 px: a few words, and a
+  // sentence as long as a busy day's.
+  var SHORT_VERDICT = { severity: 'ok', text: 'All routes healthy', target: null };
+  var LONG_VERDICT = {
+    severity: 'degraded',
+    text: 'sonnet-relay: Circuit open, for 4 min, retrying on the next request, ' +
+      'and 4 more; 1 other item needs attention',
+    target: 'models'
+  };
+
+  function controlsReading() {
+    var sel = document.getElementById('windowsel').getBoundingClientRect();
+    var refresh = document.getElementById('refresh').getBoundingClientRect();
+    return {
+      bar_height: box('topbar').height,
+      verdict_lines: lineCount(document.getElementById('verdict-text')),
+      verdict_width: document.getElementById('verdict-text').getBoundingClientRect().width,
+      picker: { left: sel.left, top: sel.top },
+      refresh: { left: refresh.left, top: refresh.top }
+    };
+  }
+
+  // The bar read under the short verdict, then under the long one.
+  d.scenario('layout-topbar-verdicts', function () {
+    var served = SHORT_VERDICT;
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      agg.panels.attention.data.verdict = served;
+      return JSON.stringify(agg);
+    });
+    var sentence = document.getElementById('verdict-text');
+    function showing(verdict) {
+      return function () { return sentence.textContent === verdict.text; };
+    }
+    var out = {};
+    return d.waitUntil('the short verdict', showing(SHORT_VERDICT)).then(function () {
+      return d.sleep(100);
+    }).then(function () {
+      out.root_font_px = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      out.inner_width = window.innerWidth;
+      out.short = controlsReading();
+      served = LONG_VERDICT;
+      return d.waitUntil('the long verdict', showing(LONG_VERDICT), 30000);
+    }).then(function () {
+      return d.sleep(100);
+    }).then(function () {
+      out.long = controlsReading();
+      return out;
+    });
+  });
+
+  // How long the first /status answer is held: long enough that the page
+  // paints its start-up state first, as a real load does before the daemon
+  // answers.
+  var FIRST_ANSWER_HOLD_MS = 500;
+
+  // Every layout shift from the start of the load, summed once the view has
+  // settled and taken two more /status answers. A shift that moves only
+  // Models list rows is summed apart: the list places its unused models
+  // once the seven-day read answers, after the first paint.
+  d.scenario('layout-shift-on-load', function () {
+    var held = false;
+    d.hold(function (url) {
+      if (held || url.pathname !== '/status') { return 0; }
+      held = true;
+      return FIRST_ANSWER_HOLD_MS;
+    });
+    var shifts = [];
+    new PerformanceObserver(function (list) {
+      list.getEntries().forEach(function (e) {
+        if (!e.hadRecentInput) {
+          var nodes = (e.sources || []).map(function (src) { return src.node; });
+          shifts.push({
+            value: e.value,
+            list_rows_only: nodes.length > 0 && nodes.every(function (n) {
+              return !!n && n.nodeType === 1 && n.classList.contains('lp-entry');
+            }),
+            sources: nodes.map(function (n) { return n ? describe(n) : null; })
+          });
+        }
+      });
+    }).observe({ type: 'layout-shift', buffered: true });
+    var view = addressView();
+    return d.waitUntil('the view to settle', settled(view, SETTLED_MARKER[view])).then(function () {
+      return d.waitFor('/status', 2);
+    }).then(function () {
+      return d.sleep(100);
+    }).then(function () {
+      return {
+        view: view,
+        inner_width: window.innerWidth,
+        observed: PerformanceObserver.supportedEntryTypes.indexOf('layout-shift') >= 0,
+        sum: shifts.reduce(function (a, e) { return e.list_rows_only ? a : a + e.value; }, 0),
+        list_rows_sum: shifts.reduce(function (a, e) { return e.list_rows_only ? a + e.value : a; }, 0),
+        shifts: shifts
+      };
+    });
+  });
+
   // ---- the config path at the row's width ---------------------------------
 
   // Longer than one row at 1440 px, with named segments of many lengths.
@@ -688,7 +790,7 @@
         root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
         page_scrolls_sideways:
           document.documentElement.scrollWidth > document.documentElement.clientWidth,
-        strip: audit(document.getElementById('verdict')),
+        strip: audit(document.getElementById('topbar')),
         body: audit(body),
         controls: controls(body),
         glance_meters: body.querySelectorAll('.glance .meter').length,

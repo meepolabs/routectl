@@ -173,7 +173,7 @@ banner, no retry signal -- silently mislabeled data.
 
 - Models, Config, and Doctor must **disable** the window picker (dimmed,
   inert, labeled "Current state") with no range shown pressed and no span
-  repeated on the status strip, in both themes; back on a windowed view the
+  repeated beside the picker, in both themes; back on a windowed view the
   range picked before reads pressed again. Now, Accounts and Traffic keep it
   live, and hovering a range button says what it covers (`since Monday 00:00
   local time`); on Accounts it moves the traffic lines only.
@@ -559,6 +559,11 @@ banner, no retry signal -- silently mislabeled data.
 - The top bar (the status line, then the six tabs) stays at the top of the
   window as a view scrolls, at 720, 1024 and 1440 px and at 1440 px with
   200% text; Tab through a long view and no focused element hides under it.
+  The range picker (`Today`, `24 h`, `Week`, `7 days`, `Month`, `All`),
+  Refresh and `Live` sit at the right of the tabs row at 1440 px and on a
+  row of their own under the tabs at 1024 px, never beside the status line:
+  a short and a long status sentence give the bar one height, and a first
+  load does not push the page down.
 - With both pool seats logged out, the status line at the top reads
   `Broken` in red, then the daemon's sentence naming the empty pool, with
   a `See Accounts` link, and the tab icon is red. With one of two seats out
@@ -661,7 +666,7 @@ signature in headless Chrome:
 | `paced-pool` | Three seats in pool `seats`, every one ranked on usage pace (two tied first): no placement line on any seat. Only `seat-c (c)` has a 7 day window: the others read `-` in the `7 days used` column. |
 | `logged-out` | Two seats in pool `seats`, `seat-b (b)` logged out for 40 min: its plain cause, its login fix and an `account_unusable` item on Now. |
 | `poll-failing` | One seat whose usage poll has failed for 15 min: a `usage_poll_failing` item on Now. |
-| `dense` | Every view at daily density. Accounts: five seats in pool `seats`, each with a 5 h and a 7 d window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings) beside eight API-key, cloud and local entries. Models: the pool's upstream on six lanes (five seats and the `relay` entry that forwards the client's credential) reading 2 unusable, 1 retrying, 3 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 30 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, the `cache markers` counts, and warnings and a failure in three sections. Traffic: 10 models on 9 entries (`sonnet` on three seats), each token column ordering them differently, with errors and priced, subscription and unpriced rows. |
+| `dense` | Every view at daily density. Accounts: five seats in pool `seats`, each with a 5 h and a 7-day window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings) beside eight API-key, cloud and local entries. Models: the pool's upstream on six lanes (five seats and the `relay` entry that forwards the client's credential) reading 2 unusable, 1 retrying, 3 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 30 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, the `cache markers` counts, and warnings and a failure in three sections. Traffic: 10 models on 9 entries (`sonnet` on three seats), each token column ordering them differently, with errors and priced, subscription and unpriced rows. |
 
 ### Serving a case to a browser
 

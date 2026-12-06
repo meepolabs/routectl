@@ -28,18 +28,22 @@
 <body>
   <!--
     The top bar stays at the top of the window: the verdict line first, the
-    six tabs under it. Its height is measured into --topbar-h, which keeps a
-    focused element from scrolling in under it.
+    six tabs under it, and the range picker, Refresh and the poll indicator
+    in one place that does not depend on the verdict: at the right of the
+    tabs row on a wide window, on a row of their own under the tabs
+    otherwise.
+    Its height is measured into --topbar-h, which keeps a focused element
+    from scrolling in under it.
   -->
   <header class="topbar" id="topbar">
   <!--
     The persistent verdict strip: a state dot, the state word, ONE
     plain-language sentence,
     when it is not current the time it was last current and why, a link to
-    the view that shows its cause, the window's req/span figures, the window
-    picker, and the poll indicator. It carries no cost figure by design -- cost is a
-    Now/Traffic reading, and repeating it here would show the same fact
-    twice.
+    the view that shows its cause. The window's req/span figures sit with
+    the range picker they count over. The strip carries no cost figure by
+    design -- cost is a Now/Traffic reading, and repeating it here would
+    show the same fact twice.
   -->
   <div class="verdict" id="verdict">
     <div class="verdict-lead">
@@ -50,52 +54,59 @@
       </span>
       <span class="verdict-note" id="verdict-note" aria-live="polite" hidden></span>
       <span class="verdict-link" id="verdict-link"></span>
-      <span class="verdict-stats" id="verdict-stats"></span>
     </div>
-    <div class="verdict-side">
-      <div class="windowsel" id="windowsel" role="group" aria-label="Aggregation window"
-        aria-describedby="window-covers" data-windowless="false">
-        <button type="button" data-window="today" aria-pressed="true">Today</button>
-        <button type="button" data-window="last24h" aria-pressed="false">24h</button>
-        <button type="button" data-window="week" aria-pressed="false">Week</button>
-        <button type="button" data-window="last7d" aria-pressed="false">7d</button>
-        <button type="button" data-window="month" aria-pressed="false">Month</button>
-        <button type="button" data-window="all" aria-pressed="false">All</button>
-      </div>
-      <span class="sr-only" id="window-covers"></span>
-      <button type="button" class="refresh" id="refresh">Refresh</button>
+  </div>
+
+  <div class="tabrow">
+    <div class="tabbar" id="tabbar" role="tablist" aria-label="Status views">
+      <button type="button" class="tab" id="tab-now" role="tab" data-tab="now"
+        aria-controls="pane-now" aria-selected="true" tabindex="0">
+        Now<span class="tab-badge" id="badge-now" hidden></span>
+      </button>
+      <button type="button" class="tab" id="tab-accounts" role="tab" data-tab="accounts"
+        aria-controls="pane-accounts" aria-selected="false" tabindex="-1">
+        Accounts<span class="tab-badge" id="badge-accounts" hidden></span>
+      </button>
+      <button type="button" class="tab" id="tab-traffic" role="tab" data-tab="traffic"
+        aria-controls="pane-traffic" aria-selected="false" tabindex="-1">
+        Traffic<span class="tab-badge" id="badge-traffic" hidden></span>
+      </button>
+      <button type="button" class="tab" id="tab-models" role="tab" data-tab="models"
+        aria-controls="pane-models" aria-selected="false" tabindex="-1">
+        Models<span class="tab-badge" id="badge-models" hidden></span>
+      </button>
+      <button type="button" class="tab" id="tab-config" role="tab" data-tab="config"
+        aria-controls="pane-config" aria-selected="false" tabindex="-1">
+        Config<span class="tab-badge" id="badge-config" hidden></span>
+      </button>
+      <button type="button" class="tab" id="tab-doctor" role="tab" data-tab="doctor"
+        aria-controls="pane-doctor" aria-selected="false" tabindex="-1">
+        Doctor<span class="tab-badge" id="badge-doctor" hidden></span>
+      </button>
+    </div>
+    <!--
+      The poll indicator, Refresh, the window's req/span figures, then the
+      range picker. The picker ends the row, so a label or a count that
+      changes length never moves it.
+    -->
+    <div class="viewctl" id="viewctl">
       <div class="poll" id="poll" aria-hidden="true">
         <span class="poll-dot"></span>
         <span class="poll-label" id="poll-label"></span>
       </div>
+      <button type="button" class="refresh" id="refresh">Refresh</button>
+      <span class="verdict-stats" id="verdict-stats"></span>
+      <div class="windowsel" id="windowsel" role="group" aria-label="Aggregation window"
+        aria-describedby="window-covers" data-windowless="false">
+        <button type="button" data-window="today" aria-pressed="true">Today</button>
+        <button type="button" data-window="last24h" aria-pressed="false">24 h</button>
+        <button type="button" data-window="week" aria-pressed="false">Week</button>
+        <button type="button" data-window="last7d" aria-pressed="false">7 days</button>
+        <button type="button" data-window="month" aria-pressed="false">Month</button>
+        <button type="button" data-window="all" aria-pressed="false">All</button>
+      </div>
+      <span class="sr-only" id="window-covers"></span>
     </div>
-  </div>
-
-  <div class="tabbar" id="tabbar" role="tablist" aria-label="Status views">
-    <button type="button" class="tab" id="tab-now" role="tab" data-tab="now"
-      aria-controls="pane-now" aria-selected="true" tabindex="0">
-      Now<span class="tab-badge" id="badge-now" hidden></span>
-    </button>
-    <button type="button" class="tab" id="tab-accounts" role="tab" data-tab="accounts"
-      aria-controls="pane-accounts" aria-selected="false" tabindex="-1">
-      Accounts<span class="tab-badge" id="badge-accounts" hidden></span>
-    </button>
-    <button type="button" class="tab" id="tab-traffic" role="tab" data-tab="traffic"
-      aria-controls="pane-traffic" aria-selected="false" tabindex="-1">
-      Traffic<span class="tab-badge" id="badge-traffic" hidden></span>
-    </button>
-    <button type="button" class="tab" id="tab-models" role="tab" data-tab="models"
-      aria-controls="pane-models" aria-selected="false" tabindex="-1">
-      Models<span class="tab-badge" id="badge-models" hidden></span>
-    </button>
-    <button type="button" class="tab" id="tab-config" role="tab" data-tab="config"
-      aria-controls="pane-config" aria-selected="false" tabindex="-1">
-      Config<span class="tab-badge" id="badge-config" hidden></span>
-    </button>
-    <button type="button" class="tab" id="tab-doctor" role="tab" data-tab="doctor"
-      aria-controls="pane-doctor" aria-selected="false" tabindex="-1">
-      Doctor<span class="tab-badge" id="badge-doctor" hidden></span>
-    </button>
   </div>
   </header>
 

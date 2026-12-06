@@ -355,6 +355,54 @@
     });
   });
 
+  // ---- table heads: one muted color, number heads included -------------------
+
+  function tokenColor(prop) {
+    var probe = document.createElement('span');
+    probe.style.color = 'var(' + prop + ')';
+    document.body.appendChild(probe);
+    var color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  }
+
+  // Every drawn column head of `view`'s tables with its color, and every
+  // body figure cell's color.
+  function headColors(view) {
+    var body = document.getElementById('body-' + view);
+    var heads = Array.prototype.filter.call(body.querySelectorAll('thead th'), function (th) {
+      return th.getClientRects().length > 0;
+    }).map(function (th) {
+      return { view: view, text: flatText(th), num: th.classList.contains('num'), color: getComputedStyle(th).color };
+    });
+    var figures = Array.prototype.map.call(body.querySelectorAll('tbody td.num'), function (td) {
+      return getComputedStyle(td).color;
+    });
+    return { heads: heads, figure_colors: figures };
+  }
+
+  function headView(view, ready) {
+    document.getElementById('tab-' + view).click();
+    return d.waitUntil('the ' + view + ' tables', function () {
+      var b = document.getElementById('body-' + view);
+      return !!b && !b.querySelector('.skeleton') && !!b.querySelector(ready);
+    }, 30000).then(function () { return headColors(view); });
+  }
+
+  d.scenario('case-table-heads', function () {
+    var out = { faint: tokenColor('--faint'), fg: tokenColor('--fg'), views: [] };
+    return headView('accounts', '.acct-table tbody tr').then(function (v) {
+      out.views.push(v);
+      return headView('traffic', '#traffic-groups tbody tr.exp-row');
+    }).then(function (v) {
+      out.views.push(v);
+      return headView('config', '#config-models tbody tr.exp-row');
+    }).then(function (v) {
+      out.views.push(v);
+      return out;
+    });
+  });
+
   // ---- an outage on the open view --------------------------------------------
 
   var failing = false;

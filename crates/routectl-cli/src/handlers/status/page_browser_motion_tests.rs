@@ -172,7 +172,7 @@ fn bars_of<'a>(out: &'a Value, key: &str) -> &'a Vec<Value> {
 /// Positive controls: each read names fills still on the page, and their
 /// values held across the refresh.
 ///
-/// Mutation check: drop the `settleGrownBars(parent)` call from morphPanel
+/// Mutation check: drop the `settleEntrances(parent)` call from morphPanel
 /// -> red, naming every later read, both returns among them.
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -213,7 +213,7 @@ fn page_browser_a_bar_grows_once_on_first_paint() {
 /// were still growing when the switch was made, and they are the same fills
 /// at the same values on the return.
 ///
-/// Mutation check: drop the `stopBarGrow(pane)` call from paintTabs -> red
+/// Mutation check: drop the `stopEntrances(pane)` call from paintTabs -> red
 /// (the return computes `bar-grow`).
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -241,7 +241,7 @@ fn page_browser_a_quick_switch_back_does_not_grow_a_bar_again() {
 /// answer from any source in between, every fill computes `none`. Positive
 /// control: the fills were growing when first read.
 ///
-/// Mutation check: drop the settle timer from settleGrownBars -> red.
+/// Mutation check: drop the settle timer from settleEntrances -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_bar_settles_at_the_end_of_its_grow_without_a_refresh() {
@@ -311,4 +311,51 @@ fn page_browser_reduced_motion_draws_every_bar_at_its_value_at_once() {
             assert!((drawn - pct).abs() < 1.0, "{hash}: {bar:#}");
         }
     }
+}
+
+/// A needs-attention item slides in only when its id enters the list: Now's
+/// and Doctor's first paints run the entrance, a switch from Now to Traffic
+/// and back, from Doctor back to Now, and from Now back to Doctor run none
+/// at 0 ms after the switch, and an item under a key no earlier answer had
+/// runs it when a refresh draws it, while the items already listed do not.
+///
+/// Mutation checks: drop the `.attn-item` row from ENTRANCES in
+/// dash_50_dom.js -> red (every switch back replays it); drop the
+/// `settleEntrances(parent)` call from morphPanel -> red (the switch back
+/// from Traffic replays it).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_an_attention_item_enters_once_not_on_a_switch_back() {
+    let out = run_motion("attn-enter", "now", &[MOTION_DRIVER], &[]);
+
+    assert!(out["now_items"].as_u64() >= Some(1), "{out:#}");
+    for first in ["now_first", "doctor_first"] {
+        assert!(
+            out[first].as_u64() >= Some(1),
+            "positive control: `{first}` ran no entrance: {out:#}"
+        );
+    }
+    for back in ["after_traffic", "after_doctor", "doctor_return"] {
+        assert_eq!(out[back], 0, "`{back}` replayed the entrance: {out:#}");
+    }
+    let refresh = &out["refresh"];
+    assert_eq!(refresh["new_items"], 1, "{out:#}");
+    assert_eq!(refresh["new_entering"], 1, "the new item: {out:#}");
+    assert_eq!(refresh["entering"], 1, "only the new item: {out:#}");
+}
+
+/// With the reduced-motion preference forced, no attention item runs an
+/// entrance: not on first paint and not when a refresh adds one.
+///
+/// Mutation check: drop `.attn-enter` from the reduced-motion block in
+/// dash_components.css -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_reduced_motion_shows_an_attention_item_at_once() {
+    let out = run_motion("attn-enter", "now", &[MOTION_DRIVER], &[REDUCED_MOTION]);
+
+    assert_eq!(out["now_first"], 0, "{out:#}");
+    assert_eq!(out["doctor_first"], 0, "{out:#}");
+    assert_eq!(out["refresh"]["new_items"], 1, "{out:#}");
+    assert_eq!(out["refresh"]["new_entering"], 0, "{out:#}");
 }

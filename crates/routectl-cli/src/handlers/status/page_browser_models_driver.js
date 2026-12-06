@@ -1320,6 +1320,33 @@
     });
   });
 
+  // A list item's state box against the first line of its name.
+  function stateBoxOf(btn) {
+    var name = btn.querySelector('.lp-name');
+    var range = document.createRange();
+    range.selectNodeContents(name);
+    var first = Array.prototype.filter.call(range.getClientRects(), function (r) { return r.width > 0; })[0];
+    var side = btn.querySelector('.lp-side').getBoundingClientRect();
+    return {
+      upstream: textIn(btn, '.models-upstream'),
+      name_lines: linesOf(name),
+      side_right: side.right,
+      side_top: side.top,
+      side_bottom: side.bottom,
+      name_line_top: first.top,
+      name_line_bottom: first.bottom
+    };
+  }
+
+  d.scenario('models-state-column', function () {
+    return settled().then(function () {
+      return {
+        inner_width: window.innerWidth,
+        items: itemButtons().filter(function (b) { return b.querySelector('.lp-side'); }).map(stateBoxOf)
+      };
+    });
+  });
+
   // A pick, then the pane's fade read at once.
   d.scenario('models-motion', function () {
     var out = {};

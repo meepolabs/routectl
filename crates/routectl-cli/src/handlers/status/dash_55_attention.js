@@ -85,7 +85,7 @@
     var row = markRefreshUnit(document.createElement('div'), id);
     row.id = id;
     if (item.state === 'recovered') { return recoveredLine(row, item, nowMs); }
-    row.className = 'attn-item attn-item--' + String(item.severity);
+    row.className = 'attn-item ' + ATTN_ENTER_CLASS + ' attn-item--' + String(item.severity);
     row.appendChild(attentionHead(item));
     row.appendChild(attentionCause(item.cause, item.raw_token));
     if (hasRawToken(item.raw_token)) { row.appendChild(rawTokenText(item.raw_token)); }
@@ -119,7 +119,7 @@
   // space and the dash between the parts are real text, shown and spoken
   // alike, so the age never reads as part of the cause.
   function recoveredLine(row, item, nowMs) {
-    row.className = 'attn-item attn-item--recovered';
+    row.className = 'attn-item ' + ATTN_ENTER_CLASS + ' attn-item--recovered';
     row.appendChild(attentionText('span', 'attn-subject', item.subject));
     row.appendChild(document.createTextNode(' '));
     row.appendChild(attentionText('span', 'attn-cause', item.cause));

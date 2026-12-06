@@ -371,6 +371,120 @@ fn page_browser_the_bar_height_feeds_scroll_padding() {
     }
 }
 
+/// The default-text widths the top bar keeps one height at whatever the
+/// verdict says.
+const VERDICT_LENGTH_SETUPS: [&Setup; 2] = [&MIDDLE, &DEFAULT_TEXT];
+
+/// At 1024 and 1440 px the top bar is as tall under a long verdict as under
+/// a short one, and the range picker and Refresh stay where they were:
+/// they never share a line with the verdict. Positive controls: both
+/// verdicts read on one line and the long one is more than three times as
+/// wide.
+///
+/// Mutation checks: put the range picker, Refresh and the poll indicator
+/// back in the verdict line (`.verdict-side`, with its CSS) -> red at
+/// 1024 px (the bar grows with the verdict); move `#viewctl` into
+/// `.verdict` keeping the new CSS -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_the_top_bar_height_does_not_follow_the_verdict_length() {
+    for setup in VERDICT_LENGTH_SETUPS {
+        let out = run_in_setup(
+            setup,
+            "layout-topbar-verdicts",
+            "now",
+            VERDICT_OUTAGE_BUDGET_MS,
+        );
+
+        let at = setup.name;
+        assert_ran_in(setup, &out);
+        for reading in ["short", "long"] {
+            assert_eq!(
+                out[reading]["verdict_lines"], 1,
+                "{at}: premise, the {reading} verdict is one line: {out:#}"
+            );
+        }
+        assert!(
+            px(&out, &["long", "verdict_width"]) > 3.0 * px(&out, &["short", "verdict_width"]),
+            "{at}: premise, the long verdict is long: {out:#}"
+        );
+        for keys in [
+            &["bar_height"][..],
+            &["picker", "left"],
+            &["picker", "top"],
+            &["refresh", "left"],
+            &["refresh", "top"],
+        ] {
+            let read = |reading: &str| {
+                let path: Vec<&str> = std::iter::once(reading)
+                    .chain(keys.iter().copied())
+                    .collect();
+                px(&out, &path)
+            };
+            assert!(
+                (read("short") - read("long")).abs() <= LAYOUT_SLACK_PX,
+                "{at}: {keys:?} moved with the verdict: {out:#}"
+            );
+        }
+    }
+}
+
+/// The most layout shift a view's first load may add up to (the "good"
+/// cumulative layout shift threshold).
+const LOAD_SHIFT_LIMIT: f64 = 0.1;
+
+/// One layout scenario on the dense case, whose verdict is as long as a
+/// busy day's, in the setup's window and text size.
+fn dense_in_setup(setup: &Setup, name: &'static str, hash: &'static str) -> Value {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    use crate::handlers::status::ui_case_fixtures::{CaseSource, UiCase};
+    let window = format!("--window-size={},900", setup.width);
+    let preferences = json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+    browser::run_case_scenario_in_profile(
+        &browser::Scenario {
+            name,
+            hash,
+            snippets: &[LAYOUT_DRIVER],
+            budget_ms: LAYOUT_BUDGET_MS,
+        },
+        browser::CaseServed {
+            source: CaseSource::open(UiCase::Dense, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+            now_ms: Some(FIXTURE_NOW_MS),
+        },
+        &[&window],
+        &preferences,
+    )
+    .result
+}
+
+/// Loading each of the six views of the dense case at 1024 and 1440 px,
+/// every layout shift from the start of the load until two refreshes after
+/// the view settled sums to under 0.1. Left out of the sum: a shift that
+/// moves only Models list rows, which the list makes when the seven-day
+/// read answers and places the unused models (the Models tests pin that no
+/// model is placed before it answers). Positive control: the browser
+/// reports layout shifts.
+///
+/// Mutation check: put the range picker, Refresh and the poll indicator
+/// back in the verdict line (`.verdict-side`, with its CSS) -> red (1.5 on
+/// Now at 1024 px: the long verdict's arrival pushes them and the page
+/// down).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_first_load_shifts_the_layout_under_the_limit_on_every_view() {
+    for setup in VERDICT_LENGTH_SETUPS {
+        for (view, _) in VIEWS {
+            let out = dense_in_setup(setup, "layout-shift-on-load", view);
+
+            let at = format!("{view} at {}", setup.name);
+            assert_eq!(out["observed"], true, "{at}: {out:#}");
+            assert_eq!(out["view"], *view, "{at}");
+            let sum = px(&out, &["sum"]);
+            assert!(sum < LOAD_SHIFT_LIMIT, "{at}: layout shift {sum}: {out:#}");
+        }
+    }
+}
+
 /// A script that runs before the page's own, so the page starts in a browser
 /// shaped the way the row needs.
 fn with_script_before_the_page(page: String, script: &str) -> String {

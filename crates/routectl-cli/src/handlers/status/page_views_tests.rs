@@ -429,3 +429,48 @@ fn the_top_bar_holds_the_verdict_then_the_tabs() {
     assert!(bar_end < at("banner"), "the banner sits under the top bar");
     assert!(bar_end < at("pane-now"), "the views sit under the top bar");
 }
+
+/// The visible text of each range picker button in `markup`, in order.
+fn markup_range_labels(markup: &str) -> Vec<String> {
+    let markup = strip_html_comments(markup);
+    markup
+        .match_indices("data-window=\"")
+        .map(|(at, _)| {
+            let rest = &markup[at..];
+            let open_end = rest.find('>').expect("the button tag closes") + 1;
+            let text_end = rest.find("</button>").expect("the button closes");
+            rest[open_end..text_end].trim().to_string()
+        })
+        .collect()
+}
+
+/// The range picker names its trailing ranges with a spaced unit, the way
+/// every duration on the page reads ("24 h", "7 days"), never a bare letter
+/// ("7d"), and the calendar ranges by their word.
+///
+/// Mutation check: relabel the last-7-days button `7d` in the markup -> red.
+#[test]
+fn range_labels_read_whole_units() {
+    assert_eq!(
+        markup_range_labels(MARKUP),
+        ["Today", "24 h", "Week", "7 days", "Month", "All"]
+    );
+}
+
+/// The range picker, Refresh and the poll indicator sit in the top bar
+/// after the tabs, never in the verdict line, so the verdict's length
+/// cannot move them.
+///
+/// Mutation check: move `#viewctl` back into `.verdict` in the markup ->
+/// red.
+#[test]
+fn the_view_controls_sit_after_the_tabs_not_in_the_verdict_line() {
+    let markup = strip_html_comments(MARKUP);
+    let at = |id: &str| markup_id_at(&markup, id).unwrap_or_else(|| panic!("#{id} in markup"));
+    let bar_end = at("topbar") + markup[at("topbar")..].find("</header>").expect("closes");
+
+    for id in ["windowsel", "refresh", "poll"] {
+        assert!(at("tabbar") < at(id), "#{id} comes after the tabs");
+        assert!(at(id) < bar_end, "#{id} sits inside the top bar");
+    }
+}

@@ -440,11 +440,10 @@ fn page_browser_now_a_recovering_item_changes_form_in_place() {
     assert_eq!(after["connected"], true, "{result:#}");
     assert_eq!(after["form"]["id"], before["form"]["id"], "{result:#}");
     assert_eq!(
-        before["entrance"],
-        json!({ "count": 1, "index": 0 }),
+        result["drawn_entrance"], 1,
         "positive control: the probe sees the entrance: {result:#}"
     );
-    assert_eq!(after["entrance"], before["entrance"], "{result:#}");
+    assert_eq!(after["entrance"], 0, "{result:#}");
     let moved =
         after["head_top"].as_f64().expect("a top") - before["head_top"].as_f64().expect("a top");
     assert!(
@@ -809,7 +808,7 @@ fn page_browser_now_glance_meters_turn_amber_then_red_with_a_word() {
     assert_eq!(calm[0]["fill"], served["palette"]["meter"], "{calm:#?}");
     assert_eq!(calm[0]["opacity"], "1", "{calm:#?}");
     let stale = &calm[1];
-    assert_eq!(stale["label"], "7 d opus", "{stale:#}");
+    assert_eq!(stale["label"], "7 days - opus", "{stale:#}");
     assert_eq!(stale["pct"], "90%", "{stale:#}");
     assert_eq!(stale["fill"], served["palette"]["meter"], "{stale:#}");
     assert!(

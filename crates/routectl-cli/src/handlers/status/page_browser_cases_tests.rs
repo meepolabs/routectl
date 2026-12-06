@@ -267,7 +267,7 @@ fn page_browser_accounts_a_seat_missing_a_window_reads_a_dash() {
         } else {
             assert_eq!(cells[1]["meter"], false, "{seat:#}");
             assert_eq!(cells[1]["shown"], "-", "{seat:#}");
-            assert_eq!(cells[1]["spoken"], "no 7 days window", "{seat:#}");
+            assert_eq!(cells[1]["spoken"], "no window of 7 days", "{seat:#}");
         }
     }
 }
@@ -477,6 +477,49 @@ fn page_browser_case_dense_draws_every_view_without_an_error_card() {
     for view in views {
         assert_eq!(view["error_cards"], 0, "{out:#}");
         assert!(view["text_chars"].as_u64().unwrap_or(0) > 200, "{out:#}");
+    }
+}
+
+/// On the dense case's Accounts, Traffic and Config tables every column
+/// head draws in the one muted head color, a number head ("Requests",
+/// "Cost", "Rate limit") like a text head beside it, while the figures in
+/// the body keep the bright text color. Positive controls: number and text
+/// heads are both drawn, and the head and figure colors differ.
+///
+/// Mutation check: give `th.num` `color: var(--fg)` again -> red (the
+/// number heads draw bright).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_case_number_column_heads_are_muted_like_the_others() {
+    let out = case_scenario(
+        UiCase::Dense,
+        "case-table-heads",
+        "accounts",
+        &[CASES_DRIVER],
+        DENSE_BUDGET_MS,
+    );
+
+    let (faint, fg) = (&out["faint"], &out["fg"]);
+    assert_ne!(faint, fg, "{out:#}");
+    let views = out["views"].as_array().expect("views read");
+    assert_eq!(views.len(), 3, "{out:#}");
+    for view in views {
+        let heads = view["heads"].as_array().expect("heads");
+        assert!(
+            heads.iter().any(|h| h["num"] == true) && heads.iter().any(|h| h["num"] == false),
+            "positive control: number and text heads: {view:#}"
+        );
+        for head in heads {
+            assert_eq!(
+                &head["color"], faint,
+                "a head off the muted color: {head:#}"
+            );
+        }
+        let figures = view["figure_colors"].as_array().expect("figures");
+        assert!(!figures.is_empty(), "{view:#}");
+        for color in figures {
+            assert_eq!(color, fg, "a figure lost its color: {view:#}");
+        }
     }
 }
 

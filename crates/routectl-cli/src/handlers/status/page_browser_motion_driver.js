@@ -287,4 +287,83 @@
   d.scenario('bar-grow-reduced', function () {
     return firstFills(addressView()).then(function (first) { return { first: first.bars }; });
   });
+
+  // ---- scenarios: an attention item slides in once -------------------------
+
+  var ATTN_ENTER = 'attnenter';
+
+  function attnItems(view) {
+    return Array.prototype.slice.call(body(view).querySelectorAll('.attn-item'));
+  }
+
+  // How many of `view`'s attention items run their entrance now.
+  function entering(view) {
+    return attnItems(view).filter(function (row) {
+      return row.getAnimations().some(function (a) {
+        return a.animationName === ATTN_ENTER && a.playState === 'running';
+      });
+    }).length;
+  }
+
+  // Waits for `view`'s items and reads, in the poll that finds them, how
+  // many run their entrance.
+  function itemsDrawn(view, out, key) {
+    return function () {
+      if (!body(view) || !attnItems(view).length) { return false; }
+      if (!(key in out)) { out[key] = entering(view); }
+      return true;
+    };
+  }
+
+  // Now's first paint, a switch to Traffic and back, a switch to Doctor and
+  // back, each read at 0 ms after the switch, in the same task. Then, from
+  // the next /status answer on, the attention panel carries one more item
+  // under a key no answer had before, read in the poll that finds it.
+  d.scenario('attn-enter', function () {
+    var added = { on: false };
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status' || !added.on) { return text; }
+      var agg = JSON.parse(text);
+      var items = agg.panels.attention.data.items;
+      var extra = JSON.parse(JSON.stringify(items[0]));
+      extra.key = extra.key + '-entering';
+      items.push(extra);
+      return JSON.stringify(agg);
+    });
+    var out = {};
+    return d.waitUntil('Now attention items', itemsDrawn('now', out, 'now_first')).then(function () {
+      out.now_items = attnItems('now').length;
+      return d.waitUntil('a Now settle', function () { return entering('now') === 0; });
+    }).then(function () {
+      show('traffic');
+      show('now');
+      out.after_traffic = entering('now');
+      show('doctor');
+      return d.waitUntil('Doctor attention items', itemsDrawn('doctor', out, 'doctor_first'));
+    }).then(function () {
+      return d.waitUntil('a Doctor settle', function () { return entering('doctor') === 0; });
+    }).then(function () {
+      show('now');
+      out.after_doctor = entering('now');
+      show('doctor');
+      out.doctor_return = entering('doctor');
+      show('now');
+      added.on = true;
+      var before = attnItems('now').map(function (row) { return row.id; });
+      return d.waitUntil('the new item', function () {
+        var fresh = attnItems('now').filter(function (row) { return before.indexOf(row.id) < 0; });
+        if (!fresh.length) { return null; }
+        return {
+          new_items: fresh.length,
+          new_entering: fresh.filter(function (row) {
+            return row.getAnimations().some(function (a) { return a.animationName === ATTN_ENTER; });
+          }).length,
+          entering: entering('now')
+        };
+      });
+    }).then(function (refresh) {
+      out.refresh = refresh;
+      return out;
+    });
+  });
 })(window.routectlDriver);
