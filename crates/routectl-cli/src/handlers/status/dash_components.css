@@ -8,22 +8,20 @@
 table {
   border-collapse: collapse;
   width: 100%;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
 }
 thead th {
   background: var(--surface);
   color: var(--faint);
   font-weight: 600;
-  font-size: 0.6rem;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
+  font-size: var(--fs-small);
   text-align: left;
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2) var(--cell-pad-x);
   border-bottom: 1px solid var(--border-strong);
   white-space: nowrap;
 }
 tbody th, tbody td {
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2) var(--cell-pad-x);
   border-bottom: 1px solid var(--border);
   text-align: left;
   white-space: nowrap;
@@ -61,6 +59,10 @@ td.wrap {
 .sort-btn {
   --sort-mark-room: 2em;
   --sort-mark-gap: 0.5em;
+  /* Where the mark's left edge sits after a text label, and its right edge
+     before a numeric one, both measured from the button's far side. */
+  --sort-mark-after: calc(100% - var(--sort-mark-room));
+  --sort-mark-before: calc(100% - var(--sort-mark-room) + var(--sort-mark-gap));
   position: relative;
   font: inherit;
   color: inherit;
@@ -76,7 +78,7 @@ td.wrap {
 th[aria-sort] .sort-btn { color: var(--fg); }
 .sort-btn::after {
   position: absolute;
-  left: calc(100% - var(--sort-mark-room));
+  left: var(--sort-mark-after);
 }
 /* Only the sorted column carries a mark at rest. An unsorted header shows a
    faint neutral hint while hovered or keyboard-focused; its alternative text
@@ -91,7 +93,7 @@ th[aria-sort="descending"] .sort-btn::after { content: " v"; }
 th.num .sort-btn { padding: 0 0 0 var(--sort-mark-room); }
 th.num .sort-btn::after {
   left: auto;
-  right: calc(100% - var(--sort-mark-room) + var(--sort-mark-gap));
+  right: var(--sort-mark-before);
 }
 
 /* ---- expandable rows ---- */
@@ -99,7 +101,7 @@ th.num .sort-btn::after {
 .exp-btn {
   font: inherit;
   font-family: var(--font-mono);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   width: 1.5rem;
   height: 1.5rem;
   line-height: 1;
@@ -127,7 +129,7 @@ tr.exp-row { cursor: pointer; }
 }
 .nodetail {
   margin: 0;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
   font-style: italic;
 }
@@ -163,7 +165,7 @@ tr.exp-row { cursor: pointer; }
   border: 0;
   color: var(--faint);
   font-family: var(--font-ui);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   font-weight: 400;
   text-transform: none;
   letter-spacing: normal;
@@ -211,10 +213,10 @@ tr.exp-row { cursor: pointer; }
 */
 .tok {
   display: inline-block;
-  padding: 0.05em 0.55em;
+  padding: var(--sp-hair) var(--sp-2);
   border-radius: var(--r-pill);
   font-family: var(--font-mono);
-  font-size: 0.9em;
+  font-size: var(--fs-small);
   background: var(--pill-neutral-bg);
   color: var(--pill-neutral-fg);
 }
@@ -268,9 +270,9 @@ tr.exp-row { cursor: pointer; }
   display: inline-block;
   width: var(--dot-size);
   height: var(--dot-size);
-  border-radius: 50%;
+  border-radius: var(--r-round);
   background: currentColor;
-  margin-right: 0.4em;
+  margin-right: var(--sp-1);
   vertical-align: 0.04em;
 }
 
@@ -278,7 +280,7 @@ tr.exp-row { cursor: pointer; }
 details > summary {
   cursor: pointer;
   color: var(--accent);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   padding: var(--sp-1) 0;
 }
 details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -288,7 +290,7 @@ details > summary:focus-visible { outline: 2px solid var(--accent); outline-offs
   gap: var(--sp-1);
   padding: var(--sp-2) 0;
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--fg);
 }
 
@@ -327,10 +329,10 @@ details > summary:focus-visible { outline: 2px solid var(--accent); outline-offs
 /* Units (K/M/%/$/ms) sit in a faint fixed-width slot beside the numeral so
    columns align. A zero / absent value de-emphasizes whole. */
 td.num .unit, th.num .unit {
-  font-size: 0.62em;
+  font-size: var(--fs-small);
   font-weight: 500;
   color: var(--faint);
-  margin-left: 0.08em;
+  margin-left: var(--sp-hair);
 }
 .mag-zero { color: var(--faint); }
 /* An estimated cost: the star marks API-price value, its view says so once.
@@ -338,7 +340,7 @@ td.num .unit, th.num .unit {
    that keeps that text inside a table that scrolls in its card. */
 .cost-fig { position: relative; }
 .cost-star {
-  margin-left: 0.08em;
+  margin-left: var(--sp-hair);
   color: var(--muted);
 }
 
@@ -349,7 +351,7 @@ td.num .unit, th.num .unit {
   height: 0.9rem;
   border-radius: var(--r-sm);
   background: var(--skel);
-  animation: shimmer 1.5s var(--ease) infinite;
+  animation: shimmer var(--dur-shimmer) var(--ease) infinite;
 }
 .skeleton span:nth-child(1) { width: 80%; }
 .skeleton span:nth-child(2) { width: 55%; }
@@ -378,8 +380,8 @@ td.num .unit, th.num .unit {
 .ovsection > .card-head { margin-bottom: 0; }
 .scope-reset {
   font: inherit;
-  font-size: var(--fs-xs);
-  padding: 2px var(--sp-2);
+  font-size: var(--fs-small);
+  padding: var(--sp-half) var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--r-pill);
   background: var(--surface);
@@ -439,7 +441,7 @@ td.num .unit, th.num .unit {
 .provcard-scope:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .provcard-name {
   font-family: var(--font-mono);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -448,7 +450,7 @@ td.num .unit, th.num .unit {
 .provcard-cost {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: var(--fs-xl);
+  font-size: var(--fs-section);
   line-height: 1.1;
   letter-spacing: -0.02em;
   color: var(--fg);
@@ -457,7 +459,7 @@ td.num .unit, th.num .unit {
 .provcard-facts {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
   overflow-wrap: anywhere;
 }
@@ -469,7 +471,7 @@ td.num .unit, th.num .unit {
   display: block;
   flex: 1 1 auto;
   height: 3px;
-  border-radius: 2px;
+  border-radius: var(--r-xs);
   background: var(--border);
   overflow: hidden;
 }
@@ -491,8 +493,8 @@ td.num .unit, th.num .unit {
    colour across its whole area and read as a tile that never loaded. */
 .kpigrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, round(up, max(var(--col-kpi), calc((100% - 3px) / 4)), calc((100% - 3px) / 4))), 1fr));
-  gap: 1px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, round(up, max(var(--col-kpi), calc((100% - 3 * var(--sp-hair)) / 4)), calc((100% - 3 * var(--sp-hair)) / 4))), 1fr));
+  gap: var(--sp-hair);
   background: var(--border);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
@@ -508,7 +510,7 @@ td.num .unit, th.num .unit {
   overflow: hidden;
 }
 .kpi-label {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   text-transform: uppercase;
   letter-spacing: 0.07em;
   color: var(--faint);
@@ -516,22 +518,22 @@ td.num .unit, th.num .unit {
 .kpi-value {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: var(--fs-stat);
+  font-size: var(--fs-title);
   line-height: 1.1;
   letter-spacing: -0.02em;
   color: var(--fg);
   white-space: nowrap;
 }
 .kpi-value .unit {
-  font-size: 0.5em;
+  font-size: var(--fs-small);
   font-weight: 500;
   color: var(--faint);
-  margin-left: 0.08em;
+  margin-left: var(--sp-hair);
 }
 .kpi-sub {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
   overflow-wrap: anywhere;
   min-height: 1.4em;
@@ -560,7 +562,7 @@ td.num .unit, th.num .unit {
   display: flex;
   align-items: center;
   gap: var(--sp-1);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--faint);
@@ -568,7 +570,7 @@ td.num .unit, th.num .unit {
 .kpi-dot {
   width: var(--dot-size);
   height: var(--dot-size);
-  border-radius: 2px;
+  border-radius: var(--r-xs);
   flex: none;
   background: var(--accent);
 }
@@ -576,7 +578,7 @@ td.num .unit, th.num .unit {
 .kpi-halfvalue {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: var(--fs-lg);
+  font-size: var(--fs-section);
   font-weight: 600;
   line-height: 1.15;
   letter-spacing: -0.02em;
@@ -584,10 +586,10 @@ td.num .unit, th.num .unit {
   white-space: nowrap;
 }
 .kpi-halfvalue .unit {
-  font-size: 0.6em;
+  font-size: var(--fs-small);
   font-weight: 500;
   color: var(--faint);
-  margin-left: 0.08em;
+  margin-left: var(--sp-hair);
 }
 
 /* First run: the base URL a client is pointed at, selectable as one token. */
@@ -597,7 +599,7 @@ td.num .unit, th.num .unit {
   gap: var(--sp-2);
   flex-wrap: wrap;
   color: var(--muted);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
 }
 
 /* ---- now: needs attention ----
@@ -609,17 +611,17 @@ td.num .unit, th.num .unit {
 .attn-counts {
   display: inline-flex;
   gap: var(--sp-2);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
 }
 .attn-count {
-  padding: 0.05em 0.55em;
+  padding: var(--sp-hair) var(--sp-2);
   border-radius: var(--r-pill);
 }
 .attn-count--broken { background: var(--pill-err-bg); color: var(--pill-err-fg); }
 .attn-count--degraded { background: var(--pill-warn-bg); color: var(--pill-warn-fg); }
 .attn-clear {
   margin: 0;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--muted);
 }
 .attn-list {
@@ -637,7 +639,7 @@ td.num .unit, th.num .unit {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  animation: attnenter 280ms var(--ease) both;
+  animation: attnenter var(--dur-enter-item) var(--ease) both;
 }
 @keyframes attnenter {
   from { opacity: 0; transform: translateY(-4px); }
@@ -654,12 +656,12 @@ td.num .unit, th.num .unit {
   flex: none;
   width: var(--dot-size);
   height: var(--dot-size);
-  border-radius: 50%;
+  border-radius: var(--r-round);
   align-self: center;
   background: var(--faint);
 }
 .attn-sev {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--faint);
@@ -680,17 +682,17 @@ td.num .unit, th.num .unit {
 .view-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .attn-target {
   margin-left: auto;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--accent);
 }
 .attn-target:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .attn-cause {
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
   color: var(--fg);
   overflow-wrap: anywhere;
 }
 .attn-recovered {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
 }
 .attn-fix {
@@ -702,7 +704,7 @@ td.num .unit, th.num .unit {
 .attn-label {
   flex: none;
   min-width: 2.5rem;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   text-transform: uppercase;
   letter-spacing: 0.07em;
   color: var(--faint);
@@ -711,7 +713,7 @@ td.num .unit, th.num .unit {
    inside its own box rather than scrolling. */
 .attn-fix-code {
   font-family: var(--font-mono);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   font-weight: 600;
   color: var(--fg);
   background: var(--surface-2);
@@ -733,7 +735,7 @@ td.num .unit, th.num .unit {
   background: transparent;
   border: 0;
   border-radius: 0;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--faint);
   overflow-wrap: anywhere;
 }
@@ -753,13 +755,13 @@ td.num .unit, th.num .unit {
    reading's age is shown only once the reading is stale. */
 .glance-link {
   margin-left: auto;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--accent-ink);
 }
 .glance-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .glance-none {
   margin: 0;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--muted);
 }
 .glance-grid {
@@ -780,7 +782,7 @@ td.num .unit, th.num .unit {
 }
 .glance-pool > * { grid-column: 1 / -1; }
 .glance-pool-name {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--faint);
@@ -806,7 +808,7 @@ td.num .unit, th.num .unit {
 }
 .glance-seat-name {
   font-family: var(--font-mono);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--fg);
   overflow-wrap: anywhere;
   min-width: 0;
@@ -815,7 +817,7 @@ td.num .unit, th.num .unit {
   display: inline-flex;
   align-items: baseline;
   gap: var(--sp-1);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--muted);
   min-width: 0;
   overflow-wrap: anywhere;
@@ -825,7 +827,7 @@ td.num .unit, th.num .unit {
   align-self: center;
   width: var(--dot-size);
   height: var(--dot-size);
-  border-radius: 50%;
+  border-radius: var(--r-round);
   background: var(--faint);
 }
 /* The same rule as the Accounts login tag (loginKind in dash_50_dom.js). */
@@ -833,7 +835,7 @@ td.num .unit, th.num .unit {
 .glance-login--blocked .glance-login-dot { background: var(--warn); }
 .glance-login--broken .glance-login-dot { background: var(--neg); }
 .glance-noreading {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
 }
 .glance-meter-age { color: var(--muted); }
@@ -875,7 +877,7 @@ td.num .unit, th.num .unit {
   grid-column: 2;
   display: block;
   height: 4px;
-  border-radius: 2px;
+  border-radius: var(--r-xs);
   background: var(--border);
   overflow: hidden;
 }
@@ -897,7 +899,7 @@ td.num .unit, th.num .unit {
 }
 .meter-word {
   grid-column: 1;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
 }
 .meter--near .meter-word { color: var(--warn); }
 .meter--full .meter-word { color: var(--neg); }
@@ -914,7 +916,7 @@ td.num .unit, th.num .unit {
   align-items: baseline;
   gap: var(--sp-1) var(--sp-2);
   min-width: 0;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -925,7 +927,7 @@ td.num .unit, th.num .unit {
 .meters.glance-meters {
   grid-template-columns: subgrid;
   row-gap: var(--sp-1);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
 }
 
 /* ---- usage: group-by picker + group cards ---- */
@@ -937,21 +939,21 @@ td.num .unit, th.num .unit {
   min-width: 0;
 }
 .gblabel {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
 }
 .gbseg {
   display: flex;
-  gap: 2px;
-  padding: 2px;
+  gap: var(--sp-half);
+  padding: var(--sp-half);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
 }
 .gbbtn {
   font: inherit;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   padding: var(--sp-1) var(--sp-3);
   border: 0;
   border-radius: var(--r-sm);

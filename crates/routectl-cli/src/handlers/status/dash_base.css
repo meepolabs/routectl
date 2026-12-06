@@ -22,7 +22,11 @@
   --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
-  /* 8px grid. --sp-1 is the half-step used for hairline-adjacent gaps. */
+  /* 8px grid. --sp-1 is the half-step used for hairline-adjacent gaps;
+     --sp-hair and --sp-half are the hairline steps under it (a 1px seam
+     between tiles or before a unit, the 2px between stacked lines). */
+  --sp-hair: 1px;
+  --sp-half: 2px;
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
@@ -30,33 +34,46 @@
   --sp-5: 24px;
   --sp-6: 32px;
 
-  --fs-xs: 0.72rem;
-  --fs-sm: 0.8rem;
-  --fs-md: 0.9rem;
-  --fs-lg: 1.05rem;
-  --fs-xl: 1.3rem;
-  --fs-stat: 1.6rem;
+  /* The four type steps, and no others: small, base, section and view
+     title (12.5, 15, 18 and 26 px at the default 16px). In rem, so a larger
+     browser text size scales every step. */
+  --fs-small: 0.78125rem;
+  --fs-base: 0.9375rem;
+  --fs-section: 1.125rem;
+  --fs-title: 1.625rem;
 
+  --r-xs: 2px;
   --r-sm: 5px;
   --r-md: 9px;
   --r-lg: 11px;
   --r-pill: 999px;
+  --r-round: 50%;
 
   --dur: 160ms;
   --ease: cubic-bezier(0.2, 0.6, 0.2, 1);
   /* How long a value that changed on refresh keeps its highlight. Long
      enough to be seen at a glance, inside the 500ms motion ceiling. */
   --dur-change: 400ms;
+  /* A view's entrance, and a new attention item's slightly longer one. */
+  --dur-enter: 220ms;
+  --dur-enter-item: 280ms;
+  /* A detail pane's cross-fade when another row is picked. */
+  --dur-fade: 200ms;
+  /* The loops of chrome that is not content: the loading skeleton's
+     shimmer and the live poll dot's pulse. */
+  --dur-shimmer: 1.5s;
+  --dur-pulse: 2.4s;
 
   --strip-h: 46px;
+  /* The sticky top bar's height before the page measures it. */
+  --topbar-h: 5.75rem;
 
   /* Layout dimensions. Named rather than inlined so a column min-width is a
      decision with a home, not a number in a rule. Sized in rem so a column
      widens with the text it holds: at a larger text size the grids reflow to
      fewer columns instead of cutting figures off. At the default 16px each
-     is a whole number of 8px steps. The grid stops at layout: hairlines,
-     control padding, and dot sizes stay at their intentional off-grid
-     values. */
+     is a whole number of 8px steps. The grid stops at layout: control
+     padding and dot sizes stay at their intentional off-grid values. */
   --col-provider: 12.5rem;
   --col-kpi: 13.5rem;
   --col-quota: 19rem;
@@ -70,6 +87,12 @@
   --col-detail-key: 9rem;
   /* A chain step's label ("Step 3", "not dispatched") inside its block. */
   --col-chain-step: 6.5rem;
+  /* The list column beside a detail pane. */
+  --col-list: minmax(18.75rem, 23.75rem);
+  /* The least height of a list row at the default text size (44px). */
+  --row-min: 2.75rem;
+  /* A table cell's side padding: half the gap between two columns. */
+  --cell-pad-x: var(--sp-2);
   --h-kpi-spark: 34px;
   --verdict-dot-size: 9px;
 
@@ -194,7 +217,7 @@ body {
   background: var(--bg);
   color: var(--fg);
   line-height: 1.45;
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
   -webkit-font-smoothing: antialiased;
   /* The page never scrolls sideways; a wide table scrolls inside its card. */
   overflow-x: hidden;
@@ -205,7 +228,7 @@ body {
   width: 1px;
   height: 1px;
   padding: 0;
-  margin: -1px;
+  margin: calc(-1 * var(--sp-hair));
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
@@ -237,7 +260,7 @@ body {
 .verdict-dot {
   width: var(--verdict-dot-size);
   height: var(--verdict-dot-size);
-  border-radius: 50%;
+  border-radius: var(--r-round);
   flex: none;
   background: var(--faint);
   box-shadow: 0 0 0 3px transparent;
@@ -258,13 +281,13 @@ body {
 .verdict--stale .verdict-dot { opacity: 0.55; }
 .verdict--stale .verdict-text { color: var(--muted); }
 .verdict-note {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--muted);
   white-space: nowrap;
 }
 .verdict-note[hidden] { display: none; }
 .verdict-link a {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--accent);
   white-space: nowrap;
 }
@@ -273,7 +296,7 @@ body {
 .verdict-stats {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--faint);
   white-space: nowrap;
 }
@@ -292,10 +315,10 @@ body {
 .poll-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  border-radius: var(--r-round);
   flex: none;
   background: var(--ok);
-  animation: pollpulse 2.4s var(--ease) infinite;
+  animation: pollpulse var(--dur-pulse) var(--ease) infinite;
 }
 .poll--warn .poll-dot { background: var(--warn); }
 .poll--dead .poll-dot { background: var(--neg); animation: none; }
@@ -307,7 +330,7 @@ body {
 .poll-label {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
   white-space: nowrap;
 }
@@ -315,8 +338,8 @@ body {
 /* ---- window picker (dimmed + disabled on the windowless tabs) ---- */
 .windowsel {
   display: inline-flex;
-  gap: 2px;
-  padding: 2px;
+  gap: var(--sp-half);
+  padding: var(--sp-half);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--surface);
@@ -324,7 +347,7 @@ body {
 }
 .windowsel button {
   font: inherit;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   padding: var(--sp-1) var(--sp-3);
   border: 0;
   border-radius: var(--r-sm);
@@ -351,7 +374,7 @@ body {
 /* The word beside the dimmed picker: what this tab shows INSTEAD of a window,
    so an inert picker reads as not-applicable rather than broken. */
 .windowless-label {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--faint);
@@ -361,7 +384,7 @@ body {
 
 .refresh {
   font: inherit;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   padding: var(--sp-1) var(--sp-3);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
@@ -390,12 +413,12 @@ body {
 }
 .tab {
   font: inherit;
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
-  padding: var(--sp-3) var(--sp-3) 10px;
-  margin-bottom: -1px;
+  padding: var(--sp-3) var(--sp-3) calc(var(--sp-3) - var(--sp-half));
+  margin-bottom: calc(-1 * var(--sp-hair));
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
@@ -409,9 +432,9 @@ body {
 .tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
 .tab-badge {
   font-family: var(--font-mono);
-  font-size: 0.66rem;
+  font-size: var(--fs-small);
   line-height: 1;
-  padding: 3px 5px;
+  padding: calc(var(--sp-hair) + var(--sp-half)) calc(var(--sp-1) + var(--sp-hair));
   border-radius: var(--r-pill);
   background: var(--pill-neutral-bg);
   color: var(--pill-neutral-fg);
@@ -430,7 +453,7 @@ body {
   margin: var(--sp-3) var(--sp-5) 0;
   padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-md);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   border: 1px solid transparent;
 }
 .banner--warn { background: var(--pill-warn-bg); color: var(--pill-warn-fg); border-color: var(--pill-warn-fg); }
@@ -444,7 +467,7 @@ main { display: block; }
   flex-direction: column;
   gap: var(--sp-6);
   padding: var(--sp-5) var(--sp-5) var(--sp-6);
-  animation: panein 220ms var(--ease) both;
+  animation: panein var(--dur-enter) var(--ease) both;
 }
 .pane[hidden] { display: none; }
 @keyframes panein {
@@ -477,13 +500,13 @@ main { display: block; }
   margin-bottom: var(--sp-3);
 }
 .card-title {
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
   font-weight: 600;
   letter-spacing: -0.005em;
   margin: 0;
 }
 .card-hint {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
 }
 /* Per-pane line for a source that is NOT current (loading / stale / no current
@@ -491,7 +514,7 @@ main { display: block; }
    carries the as_of age. */
 .section-status {
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
   display: flex;
   align-items: center;
@@ -501,7 +524,7 @@ main { display: block; }
 .live-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  border-radius: var(--r-round);
   background: var(--accent);
   flex: 0 0 auto;
 }
@@ -521,12 +544,12 @@ main { display: block; }
   gap: var(--sp-3);
 }
 .empty-title {
-  font-size: var(--fs-xl);
+  font-size: var(--fs-section);
   letter-spacing: -0.01em;
 }
 .empty-body {
   color: var(--muted);
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
 }
 .empty-facts {
   display: flex;
@@ -534,17 +557,17 @@ main { display: block; }
   flex-wrap: wrap;
   margin-top: var(--sp-1);
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
 }
 .code-inline {
   font-family: var(--font-mono);
-  font-size: 0.92em;
+  font-size: inherit;
   color: var(--fg);
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
-  padding: 1px 6px;
+  padding: var(--sp-hair) calc(var(--sp-1) + var(--sp-half));
 }
 
 .unavailable-msg {
@@ -553,7 +576,7 @@ main { display: block; }
   border: 1px solid var(--pill-err-fg);
   border-radius: var(--r-sm);
   padding: var(--sp-2) var(--sp-3);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
 }
 /* A schema mismatch is a build/cache fault, not a broken daemon: it reads
    as a neutral notice with a reload hint, never as a red failure. */
@@ -563,12 +586,12 @@ main { display: block; }
   border: 1px solid var(--pill-warn-fg);
   border-radius: var(--r-sm);
   padding: var(--sp-2) var(--sp-3);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
 }
 .incompatible-msg .hint {
   display: block;
   margin-top: var(--sp-1);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   opacity: 0.85;
 }
 /* Retained values after a failed refresh: still readable, visibly not current. */
@@ -580,17 +603,17 @@ main { display: block; }
 
 .meta {
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--muted);
 }
 .footnote {
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
   margin: 0;
 }
 h3 {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;

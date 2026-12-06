@@ -681,7 +681,7 @@ fn page_browser_config_pools_say_the_order_only_for_fill_first() {
     let heads = report.result["heads"].as_array().expect("heads");
     assert_eq!(
         heads.last().expect("a members head"),
-        "MEMBERS",
+        "members",
         "{heads:?}"
     );
     let rows = report.result["rows"].as_array().expect("pool rows");

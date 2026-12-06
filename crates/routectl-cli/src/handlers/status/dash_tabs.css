@@ -11,7 +11,7 @@
   display: block;
   margin-top: var(--sp-1);
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   opacity: 0.85;
 }
 .traffic-rate--degraded { color: var(--warn); }
@@ -24,7 +24,7 @@
 }
 .traffic-note {
   margin: 0;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
 }
 .traffic-lines {
@@ -59,7 +59,7 @@
 .traffic-steplabel {
   color: var(--faint);
   font-family: var(--font-ui);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
 }
 .traffic-stepname {
   font-family: var(--font-mono);
@@ -83,7 +83,7 @@
 .traffic-stephint {
   color: var(--muted);
   font-family: var(--font-ui);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
 }
 /* ---- models: one row per model, its lanes inside ----
 
@@ -109,13 +109,13 @@
 .models-cause-subject { font-weight: 600; color: var(--fg); overflow-wrap: anywhere; min-width: 0; }
 .models-cause-count {
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
 }
 .models-cause-text { color: var(--fg); overflow-wrap: anywhere; }
 .models-cause-fix {
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--muted);
   border: 1px solid var(--border-strong);
   border-radius: var(--r-sm);
@@ -127,7 +127,7 @@
 .models-names {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 2px var(--sp-2);
+  gap: var(--sp-half) var(--sp-2);
 }
 .models-link { color: var(--accent-ink); font-weight: 400; text-decoration: none; }
 .models-link:hover,
@@ -137,28 +137,28 @@
   display: inline-flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 2px var(--sp-2);
+  gap: var(--sp-half) var(--sp-2);
 }
 .models-since,
-.models-recovered { font-size: var(--fs-xs); color: var(--faint); }
+.models-recovered { font-size: var(--fs-small); color: var(--faint); }
 /* A model's states that are not ok, one per line: the lane count, then the
    state. */
 .models-state-counts {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-half);
   min-width: 0;
 }
 .models-state-n { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 /* A lane no cause line names sits under its state's line, indented past
    the count. */
 .models-state-lane { padding-left: var(--sp-3); }
-.models-lane-name { color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.models-lane-name { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
 .models-title {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 2px var(--sp-2);
+  gap: var(--sp-half) var(--sp-2);
 }
 .models-upstream { font-family: var(--font-mono); }
 /* A piece of an id or a field path, cut by the page after a dot, colon,
@@ -188,7 +188,7 @@
 }
 .models-table col {
   font-family: var(--font-mono);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
 }
 .models-col-toggle { width: 2.75rem; }
 .models-col-state { width: 26cqi; }
@@ -210,7 +210,7 @@
 .models-paths {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-half);
   width: fit-content;
   max-width: 100%;
   min-width: 0;
@@ -220,7 +220,7 @@
   justify-content: space-between;
   gap: var(--sp-3);
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
 }
 .models-path-name { color: var(--fg); }
 .models-path-count { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -232,12 +232,12 @@
   display: grid;
   grid-template-columns: minmax(min-content, max-content) minmax(min-content, max-content);
   column-gap: var(--sp-3);
-  row-gap: 2px;
+  row-gap: var(--sp-half);
   width: fit-content;
   max-width: 100%;
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   overflow-wrap: normal;
 }
 .models-cap {
@@ -249,7 +249,7 @@
 .models-cap-verdict { color: var(--muted); }
 .models-cap--unsupported .models-cap-verdict { color: var(--fg); }
 .models-unused { margin-top: var(--sp-3); }
-.models-unused > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-sm); }
+.models-unused > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-small); }
 .models-unused > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .models-unused[open] > summary { margin-bottom: var(--sp-2); }
 /* ---- config: source strip (lowest visual energy on the page) ----
@@ -269,11 +269,11 @@
 .cfgfact {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-half);
   min-width: 0;
 }
 .cfgfact-label {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--faint);
@@ -281,7 +281,7 @@
 .cfgfact-value {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -337,14 +337,14 @@
   overflow-wrap: anywhere;
 }
 .cfgpool-login {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
 .cfgpool-order {
   display: block;
   margin-top: var(--sp-1);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
 }
 
@@ -362,7 +362,7 @@
 .docdot {
   width: 9px;
   height: 9px;
-  border-radius: 50%;
+  border-radius: var(--r-round);
   flex: none;
   background: var(--faint);
 }
@@ -371,7 +371,7 @@
 .docdot--bad { background: var(--neg); box-shadow: 0 0 0 3px var(--neg-soft); }
 .docverdict-sub {
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
   overflow-wrap: anywhere;
 }
@@ -392,12 +392,12 @@
 .doccount {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-half);
   align-items: flex-end;
   min-width: 0;
 }
 .doccount-label {
-  font-size: 0.6rem;
+  font-size: var(--fs-small);
   text-transform: uppercase;
   letter-spacing: 0.07em;
   color: var(--faint);
@@ -406,7 +406,7 @@
 .doccount-value {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: var(--fs-xl);
+  font-size: var(--fs-section);
   line-height: 1.05;
   letter-spacing: -0.02em;
   color: var(--fg);
@@ -446,12 +446,12 @@
   min-width: 0;
 }
 .docfinding-name {
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
   color: var(--fg);
   min-width: 0;
 }
 .docfinding-detail {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--muted);
   min-width: 0;
 }
@@ -464,7 +464,7 @@
   min-width: 0;
 }
 .docfix-label {
-  font-size: 0.6rem;
+  font-size: var(--fs-small);
   text-transform: uppercase;
   letter-spacing: 0.07em;
   color: var(--faint);
@@ -474,7 +474,7 @@
    running out of it. */
 .docfix-text {
   font-family: var(--font-ui);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--fg);
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -527,7 +527,7 @@
 .docpass {
   display: grid;
   grid-template-columns: minmax(min(100%, var(--col-docpass)), 1fr) minmax(0, 3fr);
-  gap: 2px var(--sp-3);
+  gap: var(--sp-half) var(--sp-3);
   align-items: baseline;
   min-width: 0;
 }
@@ -535,18 +535,18 @@
 .docpass-names {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--col-docpass)), 1fr));
-  gap: 2px var(--sp-3);
+  gap: var(--sp-half) var(--sp-3);
   min-width: 0;
 }
 .docpass-name {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--fg);
   min-width: 0;
   overflow-wrap: anywhere;
 }
 .docpass-detail {
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--muted);
   min-width: 0;
   overflow-wrap: anywhere;
@@ -562,31 +562,30 @@
 .doccache-list {
   display: grid;
   grid-template-columns: minmax(0, max-content) max-content;
-  gap: 2px var(--sp-3);
+  gap: var(--sp-half) var(--sp-3);
   width: fit-content;
   max-width: 100%;
 }
 .doccache-label {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--muted);
   min-width: 0;
   overflow-wrap: anywhere;
 }
 .doccache-value {
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
   color: var(--fg);
   text-align: right;
 }
 .doccache-note {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   color: var(--faint);
 }
 
 /* ---- narrow viewport (down to 380px) ---- */
 @media (max-width: 640px) {
-  :root { --fs-stat: 1.35rem; }
   .verdict { padding: var(--sp-3) var(--sp-4); gap: var(--sp-3); }
   .verdict-text { white-space: normal; }
   .banner { margin: var(--sp-3) var(--sp-4) 0; }
@@ -646,15 +645,15 @@
 }
 .acct-name {
   font-family: var(--font-mono);
-  font-size: var(--fs-md);
+  font-size: var(--fs-base);
   color: var(--fg);
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 .acct-login {
-  font-size: var(--fs-xs);
-  padding: 1px var(--sp-2);
+  font-size: var(--fs-small);
+  padding: var(--sp-hair) var(--sp-2);
   border-radius: var(--r-pill);
   background: var(--pill-neutral-bg);
   color: var(--pill-neutral-fg);
@@ -665,7 +664,7 @@
 .acct-login--blocked { background: var(--pill-warn-bg); color: var(--pill-warn-fg); }
 .acct-login--broken { background: var(--pill-err-bg); color: var(--pill-err-fg); }
 .acct-cause {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -676,7 +675,7 @@
   min-width: 0;
 }
 .acct-label {
-  font-size: var(--fs-xs);
+  font-size: var(--fs-small);
   text-transform: uppercase;
   letter-spacing: 0.07em;
   color: var(--faint);
@@ -684,12 +683,12 @@
 }
 .acct-fix-code {
   font-family: var(--font-mono);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--fg);
   background: var(--surface-2);
   border: 1px solid var(--border-strong);
   border-radius: var(--r-sm);
-  padding: 2px var(--sp-2);
+  padding: var(--sp-half) var(--sp-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   min-width: 0;
@@ -697,7 +696,7 @@
 .acct-fix-code { user-select: all; }
 .acct-fix-code:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .acct-remediation-text {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--fg);
   overflow-wrap: anywhere;
   min-width: 0;
@@ -707,10 +706,10 @@
   row-gap: var(--sp-2);
   padding-top: var(--sp-2);
   border-top: 1px solid var(--border);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
 }
-.acct-nowin { grid-column: 1 / -1; font-size: var(--fs-sm); color: var(--faint); }
-.acct-wins .meter-pct .unit { font-size: 0.8em; color: var(--faint); }
+.acct-nowin { grid-column: 1 / -1; font-size: var(--fs-small); color: var(--faint); }
+.acct-wins .meter-pct .unit { font-size: var(--fs-small); color: var(--faint); }
 .meter-notes > .acct-stale,
 .meter-notes > .acct-kept { margin-left: 0; }
 .acct-stale,
@@ -731,20 +730,20 @@
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   color: var(--muted);
   min-width: 0;
 }
 .acct-place-entry { overflow-wrap: anywhere; }
 .acct-place-rank { color: var(--fg); font-variant-numeric: tabular-nums; }
-.acct-place-key { font-family: var(--font-mono); font-size: var(--fs-xs); }
-.acct-poll { font-size: var(--fs-xs); color: var(--faint); overflow-wrap: anywhere; }
+.acct-place-key { font-family: var(--font-mono); font-size: var(--fs-small); }
+.acct-poll { font-size: var(--fs-small); color: var(--faint); overflow-wrap: anywhere; }
 .acct-traffic {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--sp-1) var(--sp-3);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-small);
   min-width: 0;
 }
 .acct-traffic-req,
@@ -793,10 +792,10 @@
   gap: var(--sp-2);
   flex-wrap: wrap;
 }
-.acct-driver-name { font-size: var(--fs-md); color: var(--fg); flex: 1 1 auto; }
+.acct-driver-name { font-size: var(--fs-base); color: var(--fg); flex: 1 1 auto; }
 .acct-driver-state {
-  font-size: var(--fs-xs);
-  padding: 1px var(--sp-2);
+  font-size: var(--fs-small);
+  padding: var(--sp-hair) var(--sp-2);
   border-radius: var(--r-pill);
   background: var(--pill-ok-bg);
   color: var(--pill-ok-fg);

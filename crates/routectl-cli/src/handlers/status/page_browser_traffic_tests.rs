@@ -676,8 +676,11 @@ fn box_edge(b: &Value, k: &str) -> f64 {
 /// A chain line reads like a label:value pair: at 720 and at 1440, and at
 /// 1440 with the text doubled, a glob step whose hint is long enough to
 /// wrap keeps its name, its hint and its count beside its label, wrapping
-/// inside the value column, never under the label. Positive control: at 720
-/// the glob step's value really spans more than one line.
+/// inside the value column, never under the label. The value's first line
+/// starts above the label's middle: the sans label and the monospace name
+/// sit on one baseline with tops apart by their fonts' ascents, and a part
+/// on the next line starts below the label's bottom. Positive control: at
+/// 720 the glob step's value really spans more than one line.
 ///
 /// Mutation check: give `.traffic-step` `display: flex; flex-wrap: wrap`
 /// again with the parts as its own children (chainLine appending them to
@@ -717,8 +720,9 @@ fn page_browser_traffic_every_chain_step_value_sits_beside_its_label() {
                 );
                 first_top = first_top.min(box_edge(part_box, "top"));
             }
+            let label_middle = f64::midpoint(box_edge(label, "top"), box_edge(label, "bottom"));
             assert!(
-                (first_top - box_edge(label, "top")).abs() < 4.0,
+                first_top < label_middle,
                 "{at}: `{}` value does not start on its label's line: {line:#}",
                 line["label"]
             );

@@ -453,6 +453,257 @@ fn the_font_size_reader_follows_tokens_and_units() {
     }
 }
 
+/// The properties that set a size, a space, an offset or a radius: their
+/// values come from the tokens.
+fn is_size_space_or_radius_prop(prop: &str) -> bool {
+    let prefixed = |name: &str| prop == name || prop.starts_with(&format!("{name}-"));
+    [
+        "font-size",
+        "font",
+        "gap",
+        "row-gap",
+        "column-gap",
+        "top",
+        "right",
+        "bottom",
+        "left",
+    ]
+    .contains(&prop)
+        || [
+            "padding",
+            "margin",
+            "inset",
+            "scroll-padding",
+            "scroll-margin",
+        ]
+        .into_iter()
+        .any(prefixed)
+        || (prop.starts_with("border") && prop.ends_with("-radius"))
+}
+
+const LENGTH_UNITS: &[&str] = &["px", "rem", "em", "%", "ch", "ex", "vh", "vw", "lh"];
+
+/// The first non-zero length or percentage literal in a declaration value
+/// (`2px`, `-1px`, `0.6rem`, `50%`). A digit inside a name (`--sp-2`) is not
+/// a literal.
+fn length_literal(value: &str) -> Option<String> {
+    let chars: Vec<char> = value.chars().collect();
+    let starts_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '#' | '-');
+    let mut i = 0;
+    while i < chars.len() {
+        let after_name = i > 0 && starts_name(chars[i - 1]);
+        let signed = chars[i] == '-'
+            && chars
+                .get(i + 1)
+                .is_some_and(|c| c.is_ascii_digit() || *c == '.');
+        if after_name || !(chars[i].is_ascii_digit() || chars[i] == '.' || signed) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += usize::from(signed);
+        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+            i += 1;
+        }
+        let number: String = chars[start..i].iter().collect();
+        let unit_end = (i..chars.len())
+            .find(|&j| !(chars[j].is_ascii_alphabetic() || chars[j] == '%'))
+            .unwrap_or(chars.len());
+        let unit: String = chars[i..unit_end].iter().collect();
+        let ends_clean = chars
+            .get(unit_end)
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')));
+        let nonzero = number.chars().any(|c| ('1'..='9').contains(&c));
+        if nonzero && ends_clean && LENGTH_UNITS.contains(&unit.as_str()) {
+            return Some(format!("{number}{unit}"));
+        }
+        i = unit_end.max(i + 1);
+    }
+    None
+}
+
+/// The token families only the two `:root` blocks may declare.
+const TOKEN_FAMILIES: &[&str] = &["--fs-", "--sp-", "--r-", "--col-"];
+
+/// What breaks the size rule in `css`: a size, space, offset or radius
+/// literal in any rule but the two `:root` token blocks, and a token of a
+/// size family declared outside them. Empty when the rule holds.
+fn size_literals_outside_tokens(css: &str) -> Vec<String> {
+    css_decls(css)
+        .into_iter()
+        .filter(|d| !is_dark_root(d) && !is_light_root(d))
+        .filter_map(|d| {
+            let where_ = d.context.join(" ");
+            if TOKEN_FAMILIES.iter().any(|f| d.prop.starts_with(f)) {
+                return Some(format!(
+                    "{where_} {{ {}: {} }} declares a token",
+                    d.prop, d.value
+                ));
+            }
+            let literal =
+                length_literal(&d.value).filter(|_| is_size_space_or_radius_prop(&d.prop))?;
+            Some(format!(
+                "{where_} {{ {}: {} }} has `{literal}`",
+                d.prop, d.value
+            ))
+        })
+        .collect()
+}
+
+/// No rule sets a font size, a spacing, an offset or a radius with a
+/// literal, and no rule re-declares a size token: every such value is a
+/// token from the `:root` blocks, so the scale is changed in one place.
+/// Positive control: one rule planted after the real style is the one
+/// reported.
+///
+/// Mutation check: set `.models-paths` `gap` back to `2px` -> red.
+#[test]
+fn no_size_space_or_radius_literal_outside_the_tokens() {
+    let css = style();
+    let planted = format!("{css}\n.size-probe {{ gap: 2px; }}");
+    assert_eq!(
+        size_literals_outside_tokens(&planted),
+        vec![".size-probe { gap: 2px } has `2px`".to_string()],
+        "positive control: the scan reads every rule of the style"
+    );
+
+    assert_eq!(size_literals_outside_tokens(&css), Vec::<String>::new());
+}
+
+#[test]
+fn a_planted_size_literal_is_reported() {
+    let tokens = ":root { --sp-1: 4px; --r-round: 50%; }\n\
+                  @media (prefers-color-scheme: light) { :root { --sp-1: 4px; } }\n\
+                  .ok { gap: var(--sp-1); padding: 0; margin: calc(-1 * var(--sp-1)); \
+                        font-size: inherit; width: 3px; }";
+    let cases = [
+        ("a gap", ".a { gap: 3px; }", "has `3px`"),
+        ("a font size", ".a { font-size: 0.7rem; }", "has `0.7rem`"),
+        ("a radius", ".a { border-radius: 50%; }", "has `50%`"),
+        (
+            "a negative offset inside a calc",
+            "@media (x) { .a { margin-bottom: calc(var(--sp-1) - 1px); } }",
+            "has `1px`",
+        ),
+        (
+            "a per-side padding",
+            ".a { padding: var(--sp-1) 0.5em; }",
+            "has `0.5em`",
+        ),
+        (
+            "a size token declared in a rule",
+            "@media (max-width: 640px) { :root { --fs-title: 1.35rem; } }",
+            "declares a token",
+        ),
+        (
+            "a spacing token declared in a rule",
+            ".a { --sp-1: 3px; }",
+            "declares a token",
+        ),
+    ];
+    for (label, rule, expected) in cases {
+        let found = size_literals_outside_tokens(&format!("{tokens}\n{rule}"));
+
+        assert_eq!(found.len(), 1, "{label}: {found:?}");
+        assert!(found[0].ends_with(expected), "{label}: {found:?}");
+    }
+}
+
+/// The four type steps, in px at the default 16px text size.
+const TYPE_SCALE_PX: &[(&str, f64)] = &[
+    ("--fs-small", 12.5),
+    ("--fs-base", 15.0),
+    ("--fs-section", 18.0),
+    ("--fs-title", 26.0),
+];
+
+/// The page has four text sizes and no others: exactly four `--fs-*` tokens,
+/// each declared once in the top-level `:root`, at 12.5, 15, 18 and 26 px in
+/// both themes; the body reads at the base step; every font size a rule
+/// sets is one of them or `inherit`. Positive control: the font-size scan
+/// reads more than a handful of rules.
+///
+/// Mutation check: add a fifth `--fs-` token to `:root` -> red.
+#[test]
+fn the_type_scale_is_four_tokens_at_12_5_15_18_26_px() {
+    let css = style();
+    let decls = css_decls(&css);
+    let declared: Vec<String> = decls
+        .iter()
+        .filter(|d| d.prop.starts_with("--fs-"))
+        .map(|d| format!("{} in {:?}", d.prop, d.context))
+        .collect();
+    let expected: Vec<String> = TYPE_SCALE_PX
+        .iter()
+        .map(|(name, _)| format!("{name} in [\":root\"]"))
+        .collect();
+    assert_eq!(declared, expected);
+
+    for light in [false, true] {
+        for (name, px) in TYPE_SCALE_PX {
+            let probe = format!("{css}\n.scale-probe {{ font-size: var({name}); }}");
+
+            assert_eq!(
+                font_size_px(&probe, ".scale-probe", light),
+                *px,
+                "{name} (light: {light})"
+            );
+        }
+        assert_eq!(
+            font_size_px(&css, "body", light),
+            15.0,
+            "body (light: {light})"
+        );
+    }
+
+    let allowed: Vec<String> = TYPE_SCALE_PX
+        .iter()
+        .map(|(name, _)| format!("var({name})"))
+        .chain(["inherit".to_string()])
+        .collect();
+    let sizes: Vec<&Decl> = decls.iter().filter(|d| d.prop == "font-size").collect();
+    assert!(
+        sizes.len() > 50,
+        "positive control: {} font sizes read",
+        sizes.len()
+    );
+    let off_scale: Vec<String> = sizes
+        .iter()
+        .filter(|d| !allowed.contains(&d.value))
+        .map(|d| format!("{:?} font-size: {}", d.context, d.value))
+        .collect();
+    assert_eq!(off_scale, Vec::<String>::new());
+}
+
+/// The durations an animation or a transition names come from the motion
+/// tokens: no rule carries a literal time. Positive control: the planted
+/// literal in each form is reported.
+#[test]
+fn no_animation_or_transition_carries_a_literal_duration() {
+    let literal_times = |css: &str| -> Vec<String> {
+        css_decls(css)
+            .into_iter()
+            .filter(|d| d.prop.starts_with("animation") || d.prop.starts_with("transition"))
+            .filter(|d| {
+                d.value.split([' ', ',', '(', ')']).any(|word| {
+                    let digits = word.strip_suffix("ms").or_else(|| word.strip_suffix('s'));
+                    digits.is_some_and(|n| !n.is_empty() && n.parse::<f64>().is_ok())
+                })
+            })
+            .map(|d| format!("{}: {}", d.prop, d.value))
+            .collect()
+    };
+    for planted in [
+        ".a { animation: k 220ms var(--ease) both; }",
+        ".a { transition: opacity var(--dur), width 1.5s; }",
+        ".a { animation-duration: 2s; }",
+    ] {
+        assert_eq!(literal_times(planted).len(), 1, "{planted}");
+    }
+
+    assert_eq!(literal_times(&style()), Vec::<String>::new());
+}
+
 #[test]
 fn reduced_motion_turns_the_change_highlight_off() {
     let decls = css_decls(&style());
