@@ -23,7 +23,7 @@ matching per-model section.
 | **Anthropic + 1M-context beta** | `[providers.X] header_extras = { "anthropic-beta" = "context-1m-2025-08-07" }` |
 | **OAuth bearer to Anthropic** | `[providers.X] auth = "bearer"` on `base_url = "https://api.anthropic.com"`; routectl adds the `oauth-2025-04-20` beta itself |
 | **DeepSeek /anthropic endpoint + claude-code context-management** | `[providers.X] context_management = true` |
-| **Google Gemini (native; under development, not ready to use)** | `[providers.X] format = "gemini"` + `credential = "env://GEMINI_API_KEY"` + `auth = "x-goog-api-key"`; `safetySettings` flows through `payload_extras` (`generationConfig` does not -- it is routectl-managed and dropped with a WARN) |
+| **Google Gemini (native; under development, not ready to use)** | `[providers.X] format = "gemini"` + `credential = "env://GEMINI_API_KEY"` + `auth = "x-goog-api-key"`; `safetySettings` flows through `payload_extras` (`generationConfig` does not: it is routectl-managed and dropped with a WARN) |
 
 ## Per-model config
 
@@ -89,8 +89,8 @@ a turn that had no reasoning.
 
 ```
 WARN openai-compat egress: assistant reasoning_content stripped from outgoing history.
-     Set history_reasoning = "preserve" on the provider if your upstream requires
-     echo-back (DeepSeek v4+, recent vLLM).
+     Set `history_reasoning = "preserve"` on the model (`[models.<name>]`) if your
+     upstream requires echo-back (DeepSeek v4+, recent vLLM).
 ```
 
 ### vLLM (recent versions)
@@ -615,7 +615,7 @@ features:
 | Feature | openai-compat shim (before) | native gemini (after) |
 |---|---|---|
 | **systemInstruction** | system prompt folded into a synthetic `system`-role chat message; the model treats it as a conversation turn, not a system directive | system content lifted into the native top-level `systemInstruction.parts` (no role), the shape Gemini expects |
-| **thinkingConfig** | no native thinking control -- effort / budget either dropped or coerced through an OpenAI-shape field Gemini ignores | `generationConfig.thinkingConfig` with `thinkingBudget` or, on `gemini-3` ids and later, `thinkingLevel` (see the mapping table above), and `includeThoughts` |
+| **thinkingConfig** | no native thinking control; effort / budget either dropped or coerced through an OpenAI-shape field Gemini ignores | `generationConfig.thinkingConfig` with `thinkingBudget` or, on `gemini-3` ids and later, `thinkingLevel` (see the mapping table above), and `includeThoughts` |
 | **functionDeclarations** | tools coerced into OpenAI `{type:"function",function:{...}}` shape, then best-effort re-mapped; schema-drift risk | tools emitted as native `tools[].functionDeclarations[]`, the Gemini-native tool schema |
 | **usageMetadata cache** | `cachedContentTokenCount` lost -- the shim's OpenAI-shape usage parse has no slot for it, so cache-read savings were invisible to usage accounting | `cachedContentTokenCount` surfaced as `cache_read_input_tokens`; `thoughtsTokenCount` surfaced as `reasoning_tokens` |
 

@@ -240,8 +240,8 @@ sign in again.
 ## What commonly goes wrong
 
 **`no config file yet, so nothing was written`** after a sign-in. The login is stored, but there was no
-config file to change. Create the file as under [Before you start](#before-you-start), not with the command
-the message names, then run `routectl login anthropic` again to be offered the change.
+config file to change. Create the file as under [Before you start](#before-you-start), then run
+`routectl login anthropic` again to be offered the change.
 
 **`nothing written. Add it by hand when you are ready:`** You answered no at `apply anyway?`, or the command
 ran where it could not ask. The login is stored. Add the printed entry to the config yourself, or run

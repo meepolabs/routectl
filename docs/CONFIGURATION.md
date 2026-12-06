@@ -419,7 +419,7 @@ upstream needs them.
   credential there, refused anywhere else. See
   [ChatGPT / Codex provider](#chatgpt--codex-provider).
 - `cloud_project_id` (`gemini-cloud-code` only, a format that is under
-  development, not ready to use) -- the Cloud Code project id. See
+  development, not ready to use): the Cloud Code project id. See
   [Gemini](#gemini-gemini-gemini-cloud-code).
 
 ### Which keys apply to which format
@@ -462,15 +462,18 @@ confusing `unknown field` error. Three verdicts fail closed:
 - **Too old** (`version` below 5):
 
   ```text
-  config version 4 is no longer supported; v5 required. Move the old file aside, run `routectl init` to write a new one, and see docs/CONFIGURATION.md for the current schema. Nothing was written.
+  config version 4 is no longer supported; v5 required. Move the old file aside, run `routectl init` to write a new one, and see https://github.com/meepolabs/routectl/blob/v<version>/docs/CONFIGURATION.md#config-schema-version-version for the current schema. Nothing was written.
   ```
 
 - **Missing** (no `version` key at all, which is every config written for
   routectl v0.9.0 or earlier):
 
   ```text
-  config version missing; v5 required. Move the old file aside, run `routectl init` to write a new one, and see docs/CONFIGURATION.md for the current schema. Nothing was written.
+  config version missing; v5 required. Move the old file aside, run `routectl init` to write a new one, and see https://github.com/meepolabs/routectl/blob/v<version>/docs/CONFIGURATION.md#config-schema-version-version for the current schema. Nothing was written.
   ```
+
+`<version>` is the version of the binary that printed the message, so the
+link opens this page as it was in that release.
 
 - **Too new** (`version` above what this build supports): load fails
   naming a binary upgrade, so a config written by a newer routectl is
@@ -1715,7 +1718,7 @@ Validation (build, reload, `config check`) rejects an incoherent entry:
   on the mantle lane).
 - a `region` that is not a canonical AWS region identifier (including an
   empty or whitespace-only value) -- REJECTED.
-- a `store` key in the provider's `payload_extras` -- REJECTED (see
+- a `store` key in the provider's `payload_extras`: REJECTED (see
   above).
 
 ### `openai-chat` mantle lane
@@ -1901,7 +1904,7 @@ provider = "gemini-cloud-code"
 upstream = "gemini-3.1-flash-lite"
 ```
 
-- `base_url` (required) -- one of the two hosts routectl accepts for this
+- `base_url` (required): one of the two hosts routectl accepts for this
   format: the DAILY Cloud Code host
   (`https://daily-cloudcode-pa.googleapis.com`) or the PRODUCTION host
   (`https://cloudcode-pa.googleapis.com`). Which host serves a given
@@ -2854,7 +2857,7 @@ model's own prior reasoning back to the upstream on multi-turn replay.
 
 Three values:
 
-- `auto` (the unset default) -- the provider's API format decides. On an
+- `auto` (the unset default): the provider's API format decides. On an
   OpenAI-compatible provider this follows the default of the model's
   `reasoning_dialect`; on an Anthropic Messages provider routectl strips
   unsigned `thinking` blocks.
@@ -2863,9 +2866,9 @@ Three values:
 
 `preserve` governs BOTH kinds of provider:
 
-- **OpenAI-compatible** -- keeps assistant `reasoning_content` in
+- **OpenAI-compatible**: keeps assistant `reasoning_content` in
   outgoing history, for an upstream that refuses a turn without it.
-- **Anthropic Messages** -- keeps UNSIGNED `thinking` blocks on replay
+- **Anthropic Messages**: keeps UNSIGNED `thinking` blocks on replay
   instead of stripping them. Use it for an Anthropic-compatible endpoint
   that returns thinking without a signature and refuses the next turn
   unless it is echoed back. DeepSeek's `/anthropic` endpoint
@@ -3292,8 +3295,8 @@ cacheable-prefix slice, so the whole prompt-token footprint is the
 conservative C. The projection prints the resolved provider kind and
 model, the `cache rules:` line it priced with (write and read
 multipliers, TTL, prefix floor, and `(auto-cached)` for a provider that
-caches on its own), the break-even K*, and -- when `--hypothetical-k` is
-supplied -- the verdict. A target with no rules (a
+caches on its own), the break-even K*, and the verdict when
+`--hypothetical-k` is supplied. A target with no rules (a
 [`gemini`](#gemini-gemini-gemini-cloud-code) provider, or an alias that
 does not resolve offline) prints `cache rules: unpriced
 (no cache rules for this target)`, `break-even K*: n/a (insufficient
@@ -5696,7 +5699,7 @@ cargo build --release
 
 **routectl-managed OAuth (recommended).** Run
 `routectl login anthropic` once. It opens the browser to the
-claude.ai consent flow, captures the `sk-ant-oat01-...` token, and
+claude.ai consent flow, captures the subscription access token, and
 saves it to `~/.config/routectl/credentials.json`. It then offers
 the config change that makes the new account reachable, prints that exact
 change, and writes it on confirmation:
@@ -5729,7 +5732,7 @@ worth knowing:
   `routectl login anthropic --label <name>` offer to join its new account
   to the same pool; login never flips an existing marker.
 - A re-login for an account the config already reaches proposes nothing.
-- Login never CREATES `config.toml` (that is `routectl config init`),
+- Login never CREATES `config.toml` (that is `routectl init`),
   and never edits one this build must not write: it prints the block
   and exits 0 instead.
 - After the write it names whatever routing is still missing: a

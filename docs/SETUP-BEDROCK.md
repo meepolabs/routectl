@@ -169,8 +169,7 @@ routectl found no AWS credentials. With `aws://chain`, check that the terminal r
 them. With `aws://profile/<profile-name>`, check that a profile of that name exists.
 
 **`routectl doctor` reports `FAIL bedrock: provider could not be built for probing`.** This is the same
-cause: no AWS credentials were found. The `fix:` line under it mentions the address and the network; check
-the credentials first.
+cause: no AWS credentials were found. The `fix:` line under it says to check the credential first.
 
 **`` `--format bedrock-converse` runs on the AWS cloud; pass `--region <REGION>` instead of `--base-url` ``**
 `--region` is missing. A Bedrock provider takes a region, not an address.
