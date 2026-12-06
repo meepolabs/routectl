@@ -1093,10 +1093,17 @@ plant_case effort-low '"low"'
 plant_case effort-null 'null'
 
 # Stage a fixture whose meta.json names `$2` as its case (an empty `$2`
-# writes no meta.json at all) and whose ingress body is `$3`.
+# writes no meta.json at all), whose ingress structural line records the
+# dialect id `$3` (an empty `$3` writes no structural.txt; `-` writes a
+# line with the id token dropped), and whose ingress body is `$4`.
 stage_effort() {
-    local name="$1" case_id="$2" body="$3" dir
-    dir="$(stage "$name" "" "$body")"
+    local name="$1" case_id="$2" dialect="$3" body="$4" dir line=""
+    case "$dialect" in
+    "") ;;
+    -) line="$(s_line ingress 0 disabled 0 | sed 's/ id="anthropic"//')" ;;
+    *) line="$(s_line ingress 0 disabled 0 | sed "s/id=\"anthropic\"/id=\"$dialect\"/")" ;;
+    esac
+    dir="$(stage "$name" "$line" "$body")"
     [ -n "$case_id" ] && printf '{"case_id":"%s","wire_pattern":"effort"}' "$case_id" >"$dir/meta.json"
     printf '%s\n' "$dir"
 }
@@ -1119,38 +1126,58 @@ eff_denies() {
         echo "PASS: $label"
     fi
 }
+eff_slug() {
+    printf '%s' "$1" | tr -c 'a-z' '-'
+}
 
-# One accepted body per carrier routectl's ingress reads.
-while IFS='|' read -r eff_label eff_body; do
+# One accepted body per carrier routectl's ingress reads, each under the
+# dialect id the traced ingress records.
+while IFS='|' read -r eff_label eff_dialect eff_body; do
     eff_exhibits "effort accepts the case level on $eff_label" \
-        "$(stage_effort "effort-ok-$(printf '%s' "$eff_label" | tr -c 'a-z' '-')" effort-low "$eff_body")"
+        "$(stage_effort "effort-ok-$(eff_slug "$eff_label")" effort-low "$eff_dialect" "$eff_body")"
 done <<'ROWS'
-anthropic output_config.effort|{"model":"m","output_config":{"effort":"low"},"thinking":{"type":"adaptive"},"messages":[{"role":"user","content":"hi"}]}
-Responses reasoning.effort|{"model":"m","reasoning":{"effort":"low","summary":"auto"},"input":[{"type":"message","role":"user","content":"hi"}]}
-chat top-level reasoning_effort|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}
-chat nested reasoning.effort|{"model":"m","reasoning":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}
-chat nested reasoning.effort over a different top-level one|{"model":"m","reasoning_effort":"high","reasoning":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}
+anthropic output_config.effort|anthropic|{"model":"m","output_config":{"effort":"low"},"thinking":{"type":"adaptive"},"messages":[{"role":"user","content":"hi"}]}
+Responses reasoning.effort|openai-responses|{"model":"m","reasoning":{"effort":"low","summary":"auto"},"input":[{"type":"message","role":"user","content":"hi"}]}
+chat top-level reasoning_effort|openai|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}
+chat nested reasoning.effort|openai|{"model":"m","reasoning":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}
+chat nested reasoning.effort over a different top-level one|openai|{"model":"m","reasoning_effort":"high","reasoning":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}
+chat top-level reasoning_effort beside a reasoning object with no effort key|openai|{"model":"m","reasoning_effort":"low","reasoning":{"summary":"auto"},"messages":[{"role":"user","content":"hi"}]}
 ROWS
 
 # The refusal half: each row flips one clause of an accepted row above.
-while IFS='|' read -r eff_label eff_case eff_body eff_needle; do
+# The cross-dialect rows put a valid level on a carrier the traced
+# dialect's parser ignores; the dialect's own carrier is absent, so only
+# reading the wrong carrier could accept them.
+while IFS='|' read -r eff_label eff_case eff_dialect eff_body eff_needle; do
     eff_denies "effort refuses $eff_label" \
-        "$(stage_effort "effort-no-$(printf '%s' "$eff_label" | tr -c 'a-z' '-')" "$eff_case" "$eff_body")" \
+        "$(stage_effort "effort-no-$(eff_slug "$eff_label")" "$eff_case" "$eff_dialect" "$eff_body")" \
         "$eff_needle"
 done <<'ROWS'
-another level on output_config.effort|effort-low|{"model":"m","output_config":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}|gives effort 'high'
-another level on Responses reasoning.effort|effort-low|{"model":"m","reasoning":{"effort":"medium"},"input":[{"type":"message","role":"user","content":"hi"}]}|gives effort 'medium'
-another level on chat reasoning_effort|effort-low|{"model":"m","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}]}|gives effort 'high'
-a top-level level the nested one overrides|effort-low|{"model":"m","reasoning_effort":"low","reasoning":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}|gives effort 'high'
-a top-level reasoning_effort on a Responses body|effort-low|{"model":"m","reasoning_effort":"low","input":[{"type":"message","role":"user","content":"hi"}]}|carries no effort
-an absent effort field|effort-low|{"model":"m","messages":[{"role":"user","content":"hi"}]}|carries no effort
-an effort on two dialects' carriers|effort-low|{"model":"m","output_config":{"effort":"low"},"reasoning":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}|more than one dialect
-a fixture with no meta.json||{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|no meta.json
-a case whose effort knob is null|effort-null|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|sets no effort level
-a case id naming no case|effort-absent|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|unreadable
+another level on output_config.effort|effort-low|anthropic|{"model":"m","output_config":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}|gives effort 'high'
+another level on Responses reasoning.effort|effort-low|openai-responses|{"model":"m","reasoning":{"effort":"medium"},"input":[{"type":"message","role":"user","content":"hi"}]}|gives effort 'medium'
+another level on chat reasoning_effort|effort-low|openai|{"model":"m","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}]}|gives effort 'high'
+a top-level level the nested one overrides|effort-low|openai|{"model":"m","reasoning_effort":"low","reasoning":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}|gives effort 'high'
+a nested null beside a matching top-level level|effort-low|openai|{"model":"m","reasoning_effort":"low","reasoning":{"effort":null},"messages":[{"role":"user","content":"hi"}]}|carries no effort
+a nested non-string beside a matching top-level level|effort-low|openai|{"model":"m","reasoning_effort":"low","reasoning":{"effort":1},"messages":[{"role":"user","content":"hi"}]}|carries no effort
+a chat body carrying output_config.effort|effort-low|openai|{"model":"m","output_config":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}|carries no effort
+a chat body carrying an enabled thinking budget|effort-low|openai|{"model":"m","thinking":{"type":"enabled","budget_tokens":1024},"messages":[{"role":"user","content":"hi"}]}|carries no effort
+an anthropic body carrying reasoning.effort|effort-low|anthropic|{"model":"m","reasoning":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}|carries no effort
+an anthropic body carrying reasoning_effort|effort-low|anthropic|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|carries no effort
+a Responses body carrying top-level reasoning_effort|effort-low|openai-responses|{"model":"m","reasoning_effort":"low","input":[{"type":"message","role":"user","content":"hi"}]}|carries no effort
+a Responses body carrying output_config.effort|effort-low|openai-responses|{"model":"m","output_config":{"effort":"low"},"input":[{"type":"message","role":"user","content":"hi"}]}|carries no effort
+an empty-string level|effort-low|openai|{"model":"m","reasoning_effort":"","messages":[{"role":"user","content":"hi"}]}|gives effort ''
+a level in another case|effort-low|anthropic|{"model":"m","output_config":{"effort":"LOW"},"messages":[{"role":"user","content":"hi"}]}|gives effort 'LOW'
+a non-string output_config.effort|effort-low|anthropic|{"model":"m","output_config":{"effort":["low"]},"messages":[{"role":"user","content":"hi"}]}|carries no effort
+an absent effort field|effort-low|openai|{"model":"m","messages":[{"role":"user","content":"hi"}]}|carries no effort
+a fixture with no structural.txt|effort-low||{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|unreadable structural.txt
+an ingress line with no id|effort-low|-|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|carries no id
+an unknown ingress id|effort-low|gemini|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|has no known effort carrier
+a fixture with no meta.json||openai|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|no meta.json
+a case whose effort knob is null|effort-null|openai|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|sets no effort level
+a case id naming no case|effort-absent|openai|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|unreadable
 ROWS
 
-no_case_id="$(stage_effort effort-no-case-id "" '{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}')"
+no_case_id="$(stage_effort effort-no-case-id "" openai '{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}')"
 printf '{"case_id":"","wire_pattern":"effort"}' >"$no_case_id/meta.json"
 eff_denies "effort refuses a meta.json with no case_id" "$no_case_id" "carries no case_id"
 printf '{"case_id":"../cases/effort-low","wire_pattern":"effort"}' >"$no_case_id/meta.json"
@@ -1165,25 +1192,25 @@ budget_body() {
 }
 for eff_budget in 513 1024; do
     eff_exhibits "effort accepts a thinking budget of $eff_budget inside the low band" \
-        "$(stage_effort "effort-budget-$eff_budget" effort-low "$(budget_body "$eff_budget")")"
+        "$(stage_effort "effort-budget-$eff_budget" effort-low anthropic "$(budget_body "$eff_budget")")"
 done
 eff_denies "effort refuses a thinking budget of 512, in the minimal band" \
-    "$(stage_effort effort-budget-512 effort-low "$(budget_body 512)")" "gives effort 'minimal'"
+    "$(stage_effort effort-budget-512 effort-low anthropic "$(budget_body 512)")" "gives effort 'minimal'"
 eff_denies "effort refuses a thinking budget of 1025, in the medium band" \
-    "$(stage_effort effort-budget-1025 effort-low "$(budget_body 1025)")" "gives effort 'medium'"
+    "$(stage_effort effort-budget-1025 effort-low anthropic "$(budget_body 1025)")" "gives effort 'medium'"
 eff_denies "effort refuses a budget on a thinking block that is not enabled" \
-    "$(stage_effort effort-budget-disabled effort-low \
+    "$(stage_effort effort-budget-disabled effort-low anthropic \
         '{"model":"m","thinking":{"type":"disabled","budget_tokens":1024},"messages":[{"role":"user","content":"hi"}]}')" \
     "carries no effort"
 eff_exhibits "an explicit output_config.effort wins over a budget in another band" \
-    "$(stage_effort effort-explicit-over-budget effort-low \
+    "$(stage_effort effort-explicit-over-budget effort-low anthropic \
         '{"model":"m","output_config":{"effort":"low"},"thinking":{"type":"enabled","budget_tokens":24576},"messages":[{"role":"user","content":"hi"}]}')"
 
 # The committed tree resolves its own case set: a fixture naming a
 # committed case with a null effort is refused for that reason, which
 # proves the verifier found the case rather than failing to read it.
 denies "the committed verifier reads the committed case set" \
-    "$(stage_effort effort-committed-null plain-turn-01 '{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}')" \
+    "$(stage_effort effort-committed-null plain-turn-01 openai '{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}')" \
     effort "sets no effort level"
 
 # --- the budget bands are welded to the product's -----------------------

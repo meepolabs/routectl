@@ -35,7 +35,8 @@ Evidence sources, and no others:
                       large-context, mcp-tools, effort, model-switch)
   meta.json + case    `effort` only: the level the body must carry is the
                       `knobs.effort` of the case meta.json's `case_id`
-                      names, read from scripts/drivers/cases/
+                      names, read from scripts/drivers/cases/; the
+                      ingress line's `id` picks the one body carrier
 
 The structural-line predicates are a port of the Rust reference logic in
 crates/routectl-cli/tests/wire_pattern_weld.rs. Two properties of that
@@ -513,20 +514,30 @@ def level_from_budget(budget):
     raise PatternError(f"thinking.budget_tokens={budget} is in no band")
 
 
-def _openai_effort(body):
-    """The effort an OpenAI-dialect ingress reads, and where it was found.
+def _chat_effort(body):
+    """The effort the chat-completions ingress reads, and where it was found.
 
-    Chat accepts a top-level `reasoning_effort` or a nested
-    `reasoning.effort`, and the nested one wins. Responses reads only the
-    nested one, so a top-level `reasoning_effort` beside an `input` list is
-    not an effort routectl sees.
+    A nested `reasoning.effort` KEY is authoritative whatever its value:
+    the ingress fills the nested key from a top-level `reasoning_effort`
+    only when the key is missing, so a nested null or non-string leaves
+    no effort even beside a top-level level.
     """
+    reasoning = body.get("reasoning")
+    if isinstance(reasoning, dict) and "effort" in reasoning:
+        nested = reasoning["effort"]
+        return (nested, "reasoning.effort") if isinstance(nested, str) else None
+    top = body.get("reasoning_effort")
+    if isinstance(top, str):
+        return top, "reasoning_effort"
+    return None
+
+
+def _responses_effort(body):
+    """The effort the Responses ingress reads: the nested `reasoning.effort`
+    string only. A top-level `reasoning_effort` is not a Responses field."""
     reasoning = body.get("reasoning")
     if isinstance(reasoning, dict) and isinstance(reasoning.get("effort"), str):
         return reasoning["effort"], "reasoning.effort"
-    top = body.get("reasoning_effort")
-    if isinstance(top, str) and RESPONSES_TURNS_KEY not in body:
-        return top, "reasoning_effort"
     return None
 
 
@@ -549,28 +560,43 @@ def _anthropic_effort(body):
     return level_from_budget(budget), f"thinking.budget_tokens={budget}"
 
 
+# The one effort carrier each ingress dialect reads, keyed by the dialect
+# id the ingress structural line records. A dialect missing here is
+# refused, never resolved by trying another dialect's carrier: a field
+# routectl's parser for that dialect ignores is not an effort it received.
+EFFORT_CARRIERS = {
+    "anthropic": (_anthropic_effort, "output_config.effort or an enabled thinking.budget_tokens"),
+    "openai": (_chat_effort, "reasoning.effort or reasoning_effort"),
+    "openai-responses": (_responses_effort, "reasoning.effort"),
+}
+
+
+def _ingress_dialect(fixture_dir):
+    dialect = token_value(_read_ingress_line(fixture_dir), "id")
+    if dialect is None:
+        raise PatternError("the ingress structural line carries no id; the dialect is unknown")
+    return dialect.strip('"')
+
+
 def _effort(fixture_dir):
     """The body's effective effort level equals the case's `knobs.effort`.
 
     The level is read from the case the fixture's meta.json names, never
-    from the claim beside it. A body carrying an effort on both dialects'
-    carriers is refused as ambiguous rather than resolved by precedence,
-    for the same reason `_turn_list` refuses two turn lists.
+    from the claim beside it, and off the one carrier of the dialect the
+    traced ingress parsed.
     """
     expected = _expected_effort(fixture_dir)
-    body = _read_ingress_body(fixture_dir)
-    found = [hit for hit in (_openai_effort(body), _anthropic_effort(body)) if hit]
-    if not found:
+    dialect = _ingress_dialect(fixture_dir)
+    carrier = EFFORT_CARRIERS.get(dialect)
+    if carrier is None:
+        raise PatternError(f"ingress dialect {dialect!r} has no known effort carrier")
+    read_effort, carrier_names = carrier
+    found = read_effort(_read_ingress_body(fixture_dir))
+    if found is None:
         raise PatternError(
-            "the ingress body carries no effort (output_config.effort, "
-            "thinking.budget_tokens, reasoning.effort or reasoning_effort)"
+            f"the {dialect} ingress body carries no effort ({carrier_names})"
         )
-    if len(found) > 1:
-        raise PatternError(
-            "the ingress body carries an effort on more than one dialect's carrier "
-            f"({', '.join(source for _, source in found)}); which one applies is ambiguous"
-        )
-    level, source = found[0]
+    level, source = found
     if level != expected:
         raise PatternError(f"{source} gives effort {level!r}, the case asks for {expected!r}")
 

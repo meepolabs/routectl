@@ -1364,9 +1364,12 @@ server-namespaced `mcp__<server>__<tool>` shape, an effort level, and a
 `effort` also reads `meta.json`: the level the body must carry is the
 `knobs.effort` of the case its `case_id` names, and a fixture with no
 `case_id`, or a case whose `effort` is null, is refused. The body's level
-is the one routectl's ingress reads: `output_config.effort` (Anthropic),
-`reasoning.effort` (Responses), or chat's nested `reasoning.effort`, else
-its top-level `reasoning_effort`. An Anthropic body with no
+is read off the one carrier of the dialect the ingress structural line's
+`id` names, never another dialect's field: `output_config.effort`
+(`anthropic`), `reasoning.effort` (`openai-responses`), or for `openai`
+chat a nested `reasoning.effort` key when present (a null or non-string
+value there means no effort), else the top-level `reasoning_effort`. An
+absent or unknown `id` is refused. An Anthropic body with no
 `output_config.effort` passes only when an enabled thinking block's
 `budget_tokens` falls in the level's band of the product's
 budget-to-level table (`level_from_budget` in
