@@ -2,6 +2,7 @@
 //! settle, turn order for the pair, settle order for the model, bounds,
 //! and a hostile fan-out over one store.
 
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
@@ -11,8 +12,8 @@ use routectl_core::test_utils::user_msg;
 use super::super::MAX_ANCHOR_MODEL_BYTES;
 use super::super::ratio::{MODEL_RATIO_CAPACITY, RATIO_SAMPLE_FLOOR_TOKENS};
 use super::{
-    ANCHOR_CAPACITY, AnchorKey, AnchorLane, ContextAnchorStore, RatioSnapshot, SettleOutcome,
-    TurnOutcome,
+    ANCHOR_CAPACITY, AnchorKey, AnchorLane, ContextAnchorStore, PendingAnchor, RatioSnapshot,
+    RequestIdentity, SettleOutcome, TurnOutcome,
 };
 
 const MODEL: &str = "claude-opus";
@@ -71,6 +72,42 @@ fn an_admitted_keyed_turn_stores_the_pair_ratio_and_seeds_the_model() {
     assert_eq!(settled.anchor, SettleOutcome::Published);
     assert_eq!(settled.ratios.pair, SettleOutcome::Published);
     assert_eq!(settled.ratios.model, SettleOutcome::Published);
+    assert_eq!(
+        snapshot(&store, "s"),
+        RatioSnapshot {
+            pair_permille: Some(870),
+            model_permille: Some(870),
+        }
+    );
+}
+
+/// A pending turn whose request could not be fingerprinted: the identity
+/// `digest_request` yields when serialization fails.
+fn undigested_pending(store: &ContextAnchorStore, session: &str) -> PendingAnchor {
+    PendingAnchor {
+        ticket: store.reserve_turn(key(session)),
+        identity: RequestIdentity {
+            message_count: 1,
+            digest: None,
+            prior_prefix: None,
+            normalized_bytes: 0,
+            normalized_estimate: 0,
+        },
+    }
+}
+
+#[test]
+fn an_admitted_keyed_turn_without_a_digest_stores_both_ratios_but_no_anchor() {
+    let store = ContextAnchorStore::new();
+    let pending = undigested_pending(&store, "s");
+    assert_eq!(pending.identity().digest(), None, "premise: no digest");
+
+    let settled = pending.settle_measured(completed(870_000), RAW);
+
+    assert_eq!(settled.anchor, SettleOutcome::NotPublished);
+    assert_eq!(settled.ratios.pair, SettleOutcome::Published);
+    assert_eq!(settled.ratios.model, SettleOutcome::Published);
+    assert!(store.get(&key("s")).is_none());
     assert_eq!(
         snapshot(&store, "s"),
         RatioSnapshot {
@@ -447,5 +484,91 @@ fn concurrent_settles_keep_the_highest_admitted_turn_and_stay_bounded() {
     assert_eq!(
         store.ratio_snapshot(None, SHARED_MODEL).model_permille,
         Some(1_000)
+    );
+}
+
+#[test]
+fn a_reader_never_sees_a_turns_anchor_without_that_turns_ratio() {
+    // Arrange: every turn's anchor input is its index * 1000 and its ratio
+    // is its index in permille, so when one critical section publishes
+    // both, the held anchor and the held pair ratio always name the same
+    // turn. A look counts only once some turn has settled, and writers keep
+    // settling fresh turns until enough looks have counted, so the counted
+    // looks overlap the settles whatever the load.
+    const WRITERS: usize = 8;
+    const MIN_LOOKS: usize = 20_000;
+    let store = Arc::new(ContextAnchorStore::new());
+    let next_index = Arc::new(AtomicU64::new(1));
+    let looks = Arc::new(AtomicUsize::new(0));
+    let settled = Arc::new(AtomicUsize::new(0));
+    let writers_done = Arc::new(AtomicUsize::new(0));
+
+    // Act
+    let reader = {
+        let store = Arc::clone(&store);
+        let looks = Arc::clone(&looks);
+        let settled = Arc::clone(&settled);
+        let writers_done = Arc::clone(&writers_done);
+        thread::spawn(move || {
+            let key = key("s");
+            let mut torn = Vec::new();
+            while writers_done.load(Ordering::Acquire) < WRITERS {
+                let state = store.shared.state.lock();
+                let anchor = state
+                    .records
+                    .peek(&key)
+                    .map(|record| record.actual_input() / 1_000);
+                let pair = state.pair_ratios.peek(&key).map(|pair| pair.permille);
+                drop(state);
+                if anchor != pair {
+                    torn.push((anchor, pair));
+                }
+                if settled.load(Ordering::Acquire) > 0 {
+                    looks.fetch_add(1, Ordering::Release);
+                }
+            }
+            torn
+        })
+    };
+    let writers: Vec<_> = (0..WRITERS)
+        .map(|_| {
+            let store = Arc::clone(&store);
+            let next_index = Arc::clone(&next_index);
+            let looks = Arc::clone(&looks);
+            let settled = Arc::clone(&settled);
+            let writers_done = Arc::clone(&writers_done);
+            thread::spawn(move || {
+                while looks.load(Ordering::Acquire) < MIN_LOOKS {
+                    let index = next_index.fetch_add(1, Ordering::Relaxed);
+                    store
+                        .reserve_turn(key("s"))
+                        .measure(&request(), None)
+                        .settle_measured(completed(index * 1_000), RAW);
+                    settled.fetch_add(1, Ordering::Release);
+                }
+                writers_done.fetch_add(1, Ordering::Release);
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().expect("writer thread");
+    }
+    let torn = reader.join().expect("reader thread");
+
+    // Assert
+    assert!(
+        looks.load(Ordering::Acquire) >= MIN_LOOKS,
+        "premise: the reader looked while writers ran"
+    );
+    assert!(
+        torn.is_empty(),
+        "anchor and ratio from different turns: {torn:?}"
+    );
+    let held = snapshot(&store, "s")
+        .pair_permille
+        .expect("a ratio is held");
+    assert_eq!(
+        store.get(&key("s")).expect("anchored").actual_input(),
+        held * 1_000
     );
 }

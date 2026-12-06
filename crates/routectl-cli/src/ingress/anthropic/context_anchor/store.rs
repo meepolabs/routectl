@@ -104,25 +104,41 @@ impl PendingAnchor {
         let Some(record) = measured_record(&identity, ticket.turn, outcome) else {
             return SettleOutcome::NotPublished;
         };
-        ticket.store.publish(ticket.key, record)
+        let record = Arc::new(record);
+        ticket.store.state.lock().publish_record(ticket.key, record)
     }
 
-    /// [`Self::settle`], then learn the turn's real/raw ratio for its pair
-    /// and its requested model from `raw_total`, the turn's
+    /// [`Self::settle`], and also learn the turn's real/raw ratio for its
+    /// pair and its requested model from `raw_total`, the turn's
     /// `estimate_request(req).total`. A ratio needs a natural completion
     /// with a nonzero input report over at least
     /// [`super::ratio::RATIO_SAMPLE_FLOOR_TOKENS`] raw tokens; unlike the
-    /// anchor it does not need the request's digest.
+    /// anchor it does not need the request's digest. The anchor and both
+    /// ratios change in one critical section, so no reader sees a turn's
+    /// anchor without its ratio.
     pub fn settle_measured(self, outcome: TurnOutcome, raw_total: u64) -> SettledTurn {
+        let Self { ticket, identity } = self;
         let sample = admitted_sample(&outcome, raw_total);
-        let store = Arc::clone(&self.ticket.store);
-        let key = self.ticket.key.clone();
-        let turn = self.ticket.turn;
-        let anchor = self.settle(outcome);
-        let ratios = sample.map_or_else(RatioOutcome::default, |sample| {
-            store.publish_ratios(Some((key.clone(), turn)), &key.requested_model, sample)
+        let record = measured_record(&identity, ticket.turn, outcome).map(Arc::new);
+        let pair_key = sample.map(|_| ticket.key.clone());
+        let model_sample = sample.and_then(RatioSample::model_permille);
+        let mut state = ticket.store.state.lock();
+        let pair = match (pair_key, sample) {
+            (Some(pair_key), Some(sample)) => {
+                state.publish_pair_ratio(pair_key, ticket.turn, sample.permille())
+            }
+            _ => SettleOutcome::NotPublished,
+        };
+        let model = model_sample.map_or(SettleOutcome::NotPublished, |permille| {
+            state.publish_model_sample(&ticket.key.requested_model, permille)
         });
-        SettledTurn { anchor, ratios }
+        let anchor = record.map_or(SettleOutcome::NotPublished, |record| {
+            state.publish_record(ticket.key, record)
+        });
+        SettledTurn {
+            anchor,
+            ratios: RatioOutcome { pair, model },
+        }
     }
 }
 
@@ -138,11 +154,14 @@ impl ModelRatioSlot {
     /// Fold the turn's ratio into its requested model's average, under the
     /// same admission rule as [`PendingAnchor::settle_measured`].
     pub fn settle(self, outcome: &TurnOutcome, raw_total: u64) -> SettleOutcome {
-        admitted_sample(outcome, raw_total).map_or(SettleOutcome::NotPublished, |sample| {
-            self.store
-                .publish_ratios(None, &self.requested_model, sample)
-                .model
-        })
+        admitted_sample(outcome, raw_total)
+            .and_then(RatioSample::model_permille)
+            .map_or(SettleOutcome::NotPublished, |permille| {
+                self.store
+                    .state
+                    .lock()
+                    .publish_model_sample(&self.requested_model, permille)
+            })
     }
 }
 
@@ -341,57 +360,34 @@ impl Shared {
     fn get(&self, key: &AnchorKey) -> Option<Arc<AnchorRecord>> {
         self.state.lock().records.get(key).cloned()
     }
+}
 
-    fn publish(&self, key: AnchorKey, record: AnchorRecord) -> SettleOutcome {
-        let record = Arc::new(record);
-        let mut state = self.state.lock();
-        let newer_held = state
+impl StoreState {
+    fn publish_record(&mut self, key: AnchorKey, record: Arc<AnchorRecord>) -> SettleOutcome {
+        let newer_held = self
             .records
             .peek(&key)
             .is_some_and(|held| held.turn > record.turn);
-        let maybe_newer_evicted = state
+        let maybe_newer_evicted = self
             .evicted_through
             .is_some_and(|through| record.turn <= through);
         if newer_held || maybe_newer_evicted {
             return SettleOutcome::Superseded;
         }
-        // `push` also hands back the entry it replaced for this same key;
-        // only a different key leaving the cache is an eviction.
-        if let Some((evicted_key, evicted)) = state.records.push(key.clone(), record)
-            && evicted_key != key
+        // `push` also hands back the entry it replaces for a held key; only
+        // a push of a new key can evict another one.
+        let replaces = self.records.contains(&key);
+        if let Some((_, evicted)) = self.records.push(key, record)
+            && !replaces
         {
-            state.evicted_through = Some(
-                state
-                    .evicted_through
+            self.evicted_through = Some(
+                self.evicted_through
                     .map_or(evicted.turn, |through| through.max(evicted.turn)),
             );
         }
         SettleOutcome::Published
     }
 
-    /// Store an admitted sample: as the pair's ratio when `pair` is given
-    /// and no newer turn could hold it, and into the model's average when
-    /// the sample is inside the model band. `requested_model` is already
-    /// within [`MAX_ANCHOR_MODEL_BYTES`].
-    fn publish_ratios(
-        &self,
-        pair: Option<(AnchorKey, u64)>,
-        requested_model: &str,
-        sample: RatioSample,
-    ) -> RatioOutcome {
-        let model_sample = sample.model_permille();
-        let mut state = self.state.lock();
-        let pair = pair.map_or(SettleOutcome::NotPublished, |(key, turn)| {
-            state.publish_pair_ratio(key, turn, sample.permille())
-        });
-        let model = model_sample.map_or(SettleOutcome::NotPublished, |permille| {
-            state.publish_model_sample(requested_model, permille)
-        });
-        RatioOutcome { pair, model }
-    }
-}
-
-impl StoreState {
     fn publish_pair_ratio(&mut self, key: AnchorKey, turn: u64, permille: u64) -> SettleOutcome {
         let newer_held = self
             .pair_ratios
@@ -403,10 +399,9 @@ impl StoreState {
         if newer_held || maybe_newer_evicted {
             return SettleOutcome::Superseded;
         }
-        if let Some((evicted_key, evicted)) = self
-            .pair_ratios
-            .push(key.clone(), PairRatio { permille, turn })
-            && evicted_key != key
+        let replaces = self.pair_ratios.contains(&key);
+        if let Some((_, evicted)) = self.pair_ratios.push(key, PairRatio { permille, turn })
+            && !replaces
         {
             self.pair_ratios_evicted_through = Some(
                 self.pair_ratios_evicted_through
