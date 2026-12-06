@@ -34,16 +34,26 @@ What it does:
 On Linux (x86_64 or aarch64) and macOS (Apple silicon):
 
 ```bash
-curl -fsSL https://github.com/meepolabs/routectl/releases/latest/download/install.sh | sh
+curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/meepolabs/routectl/releases/latest/download/install.sh | sh
 ```
 
 The script downloads the binary for your platform, checks it against the release checksums, and installs it
-into `~/.local/bin` without sudo. It also checks the release signature when `cosign` is installed, and it
-prints which checks ran. Without `cosign`, the checksum shows only that the download is intact; the signature
-is what ties the binary to this project.
+into `~/.local/bin` without sudo. It prints which checks ran:
 
-Set `ROUTECTL_INSTALL_DIR` to install somewhere else. Running the script again updates routectl; a routectl
-that is already running keeps its version until you restart it.
+```
+checksum: verified
+signature: not checked (cosign not installed)
+```
+
+When `cosign` v3.1.3 or later is installed (v2.6.5 or later on the 2.x line), the script also checks the
+release signature and prints `signature: verified with cosign`. It does not use an older cosign, because
+older versions have a known flaw in that check; it says so and installs on the checksum alone. Without the
+signature check, the checksum shows only that the download is intact; the signature is what ties the binary to
+this project.
+
+Set `ROUTECTL_INSTALL_DIR` to an absolute path to install somewhere else. When the folder is not on your
+`PATH`, the script prints the line to add; it never edits your shell startup files. Running the script again
+updates routectl; a routectl that is already running keeps its version until you restart it.
 
 With Homebrew, on macOS or Linux:
 
