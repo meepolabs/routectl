@@ -406,10 +406,10 @@ class RecordedInputsTests(PlanCase):
             self.assertEqual(len(shown), 1, before)
             self.assertTrue(shown[0].startswith(f"routectl presents {label} {compiled[key]} / harness {pins[key]} ("))
         rows = [line for line in before if line.startswith("sources ")]
-        self.assertEqual(len(lanes), 7)
+        self.assertEqual(len(lanes), 9)
         self.assertEqual([row.split(":", 1)[0] for row in rows], [f"sources {lane}" for lane in lanes])
         self.assertTrue(all(f": hand {sources_summary.NOT_REFRESHED}; " in row for row in rows), rows)
-        self.assertIn("models refreshed: 0 of 7 lanes", before)
+        self.assertIn("models refreshed: 0 of 9 lanes", before)
 
 
 TABLE_ANCHOR = "# A driver selects a candidate"

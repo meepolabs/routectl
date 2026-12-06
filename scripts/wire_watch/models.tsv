@@ -56,6 +56,10 @@
 # extra.
 #
 lane	nickname	upstream	tier	family	thinking
+openai-compat.deepseek	ds-flash-chat	deepseek-flash	primary	deepseek	yes
+openai-compat.deepseek	ds-v4-pro-anthropic	deepseek-v4-pro	extra	deepseek	yes
+anthropic-api.deepseek	ds-flash-anthropic	deepseek-flash	primary	deepseek	yes
+anthropic-api.deepseek	ds-v4-pro-chat	deepseek-v4-pro	extra	deepseek	yes
 anthropic-api	fixture-sonnet	claude-opus-4-8	primary	claude	yes
 anthropic-api.front-proxy	fixture-sonnet	claude-opus-4-8	primary	claude	yes
 openai-responses	fixture-codex	gpt-5.6-sol	primary	gpt	yes

@@ -21,4 +21,9 @@
 #
 # A price is a non-negative decimal (`3`, `0.28`), or `-` when the source
 # names none; a cell that used a `-` dimension has no dollar figure.
+# A lane that runs models at different prices is priced at its costliest
+# model's highest rate, so its dollar figure is an upper bound. The DeepSeek
+# lanes run deepseek-flash and deepseek-v4-pro and take v4-pro's peak rate.
 lane	admission	input_usd_per_mtok	output_usd_per_mtok	cache_read_usd_per_mtok	source	as_of
+openai-compat.deepseek	required	1.32	3.96	0.044	https://api-docs.deepseek.com/quick_start/pricing	2026-12-06
+anthropic-api.deepseek	required	1.32	3.96	0.044	https://api-docs.deepseek.com/quick_start/pricing	2026-12-06

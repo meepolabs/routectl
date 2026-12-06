@@ -47,8 +47,17 @@ class PaidLanesLoadTests(unittest.TestCase):
                 handle.write("# planted\n" + "".join(line + "\n" for line in lines))
             return paid_lanes.load(path, CELLS_TSV)
 
-    def test_the_committed_table_loads_empty(self) -> None:
-        self.assertEqual(paid_lanes.load(paid_lanes.DEFAULT_PATH, CELLS_TSV), {})
+    def test_the_committed_table_holds_both_deepseek_lanes_as_required(self) -> None:
+        loaded = paid_lanes.load(paid_lanes.DEFAULT_PATH, CELLS_TSV)
+
+        self.assertEqual(
+            {lane: row.admission for lane, row in loaded.items()},
+            {"openai-compat.deepseek": paid_lanes.REQUIRED, "anthropic-api.deepseek": paid_lanes.REQUIRED},
+        )
+        for lane, row in loaded.items():
+            with self.subTest(lane):
+                self.assertTrue(row.source.startswith("https://"), row.source)
+                self.assertNotIn(None, (row.input_usd_per_mtok, row.output_usd_per_mtok, row.cache_read_usd_per_mtok))
 
     def test_a_row_on_a_real_lane_loads_with_its_prices(self) -> None:
         self.assertIn(REAL_LANE, matrix.cell_lanes(CELLS_TSV))

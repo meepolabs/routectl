@@ -61,7 +61,9 @@ runs only on the primary rows of a lane whose `[aliases]` define both
 `switch-from` and `switch-target`, never in a sweep set, and never for a
 driver in `matrix.SWITCH_EXCLUDED_DRIVERS` (`claude-code.sh`, which keeps
 one interactive client across turns). Its cell id names the primary
-nickname; the second model lives in the lane config.
+nickname; the second model lives in the lane config. The committed switch
+lanes are `bedrock-mantle` and the two DeepSeek lanes, each switching from
+its primary to a model on the other format.
 
 ```
 python3 scripts/wire_watch/matrix.py validate
@@ -85,7 +87,10 @@ keyed by a lane `cells.tsv` names, with its `admission` (`required` or
 `opt-in`, see Token budgets), US dollars per million input, output and
 cache-read tokens, the `source` the prices were read from, and the `as_of`
 date (`YYYY-MM-DD`) they were read. A lane with no row is free. The
-committed table has no rows yet.
+committed table holds the two direct DeepSeek lanes, `openai-compat.deepseek`
+and `anthropic-api.deepseek`, both `required`. Each runs two models at
+different prices, so its row carries the costlier model's peak rate and the
+dollar figure is an upper bound.
 
 `paid_lanes.load` refuses the table, naming each bad line, when a row names
 a lane `cells.tsv` does not, repeats a lane, has an `admission` other than

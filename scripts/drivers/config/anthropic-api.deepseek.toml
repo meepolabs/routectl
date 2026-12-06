@@ -1,0 +1,81 @@
+# Hermetic driver config for the `anthropic-api.deepseek` lane: direct
+# DeepSeek on its Anthropic Messages endpoint, which has its own replay
+# rule (docs/CONFIGURATION.md "history_reasoning").
+#
+# COMMITTED ON PURPOSE. `scripts/capture_driver.sh` hashes THIS FILE and
+# records the digest as `meta.config_sha` on every fixture the lane
+# produces, so a rerun of a case under a drifted config reads as a config
+# change rather than as client drift. Editing this file therefore
+# invalidates every prior fixture's comparability -- that is the intent,
+# not a hazard, but it means an edit is a deliberate act.
+#
+# Nothing here is environment-derived: no real path, no account, no
+# credential. The only credential is a REFERENCE to an env var the runner
+# forwards from its caller (the `ROUTECTL_DRIVER_*` passthrough
+# namespace); an unset one keeps the daemon from starting rather than
+# silently routing somewhere else. Both provider tables below read the
+# same DeepSeek key, so the lane has one provider, `deepseek`.
+#
+# The daemon's state (usage database, runtime state) lands under
+# `$XDG_CONFIG_HOME/routectl/`, which the runner points at a throwaway
+# directory. That default resolution is what keeps a driven run off the
+# operator's own state -- no path in this file names it.
+#
+# The model ids are the ones DeepSeek's API docs name
+# (https://api-docs.deepseek.com/guides/anthropic_api, read 2026-12-06).
+
+version = 5
+
+# Placeholder only. The runner ALWAYS overrides the bind port on the
+# command line (`serve --port`), because it selects a free port at boot
+# time. Overriding rather than rewriting this file keeps the hashed bytes
+# identical across runs: a port-patched copy would hash differently every
+# run and `meta.config_sha` would stop distinguishing config drift from
+# noise.
+[server]
+host = "127.0.0.1"
+port = 8787
+
+# DeepSeek's Anthropic-format endpoint. It does not apply Anthropic's
+# context-management beta itself, so routectl emulates it
+# (docs/CONFIGURATION.md "context_management").
+[providers.deepseek-anthropic]
+format             = "anthropic-messages"
+base_url           = "https://api.deepseek.com/anthropic"
+credential         = "env://ROUTECTL_DRIVER_DEEPSEEK_API_KEY"
+auth               = "bearer"
+context_management = true
+
+# DeepSeek's OpenAI-format base URL, here only as the far end of the
+# lane's model switch.
+[providers.deepseek-chat]
+format     = "openai-chat"
+base_url   = "https://api.deepseek.com"
+credential = "env://ROUTECTL_DRIVER_DEEPSEEK_API_KEY"
+auth       = "bearer"
+
+# The endpoint returns thinking without a signature and refuses the next
+# turn unless it is echoed back, so unsigned thinking is kept on replay
+# instead of stripped; the chat end keeps `reasoning_content` likewise.
+[models.ds-flash-anthropic]
+provider          = "deepseek-anthropic"
+upstream          = "deepseek-flash"
+history_reasoning = "preserve"
+
+# A different upstream id from the primary: a lane runs each upstream once.
+[models.ds-v4-pro-chat]
+provider          = "deepseek-chat"
+upstream          = "deepseek-v4-pro"
+reasoning_dialect = "deepseek"
+history_reasoning = "preserve"
+
+# `claude-*` catches the model ids the installed Anthropic clients ask for
+# by name; `default` catches whatever another client was configured with.
+# `switch-from` and `switch-target` are the two ends of a mid-session
+# model switch: the Messages model, then a model on Chat Completions, so
+# history written in one dialect is replayed to the other.
+[aliases]
+"claude-*" = "ds-flash-anthropic"
+default    = "ds-flash-anthropic"
+"switch-from" = "ds-flash-anthropic"
+"switch-target" = "ds-v4-pro-chat"

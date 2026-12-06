@@ -22,6 +22,8 @@
 # `matrix.py validate`.
 #
 lane	state	as_of	source	window
+openai-compat.deepseek	hand	2026-12-06	api-docs.deepseek.com quick_start/pricing model list	hand-unverified
+anthropic-api.deepseek	hand	2026-12-06	api-docs.deepseek.com guides/anthropic_api model list	hand-unverified
 anthropic-api	hand	2026-10-08	hand-picked in lane config	hand-unverified
 anthropic-api.front-proxy	hand	2026-10-08	hand-picked in lane config	hand-unverified
 openai-responses	hand	2026-10-15	hand-picked in lane config	hand-unverified

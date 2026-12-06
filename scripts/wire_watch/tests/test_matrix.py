@@ -101,6 +101,11 @@ class MatrixTestCase(unittest.TestCase):
             handle.write("\n".join(lines))
         self.edited_line = target + 1
 
+    def data_row(self, driver: str, lane: str) -> int:
+        """The 1-based DATA row number of the committed (driver, lane) row."""
+        rows = data_rows(self.paths.cells_tsv)
+        return next(i for i, r in enumerate(rows, start=1) if (r["driver"], r["lane"]) == (driver, lane))
+
     def refusals(self) -> tuple:
         with self.assertRaises(matrix.MatrixError) as caught:
             matrix.load_rows(self.paths)
@@ -125,6 +130,13 @@ class CommittedRowsTests(MatrixTestCase):
         drivers = [r.driver for r in matrix.load_rows(self.paths) if r.lane == "openai-compat.ollama"]
         self.assertEqual(sorted(drivers), sorted(VENDOR_SET))
 
+    def test_the_deepseek_lanes_run_depth_on_chat_and_the_vendor_set_on_messages(self) -> None:
+        rows = matrix.load_rows(self.paths)
+        drivers = {lane: sorted(r.driver for r in rows if r.lane == lane) for lane in DEEPSEEK_LANES}
+
+        self.assertEqual(drivers["openai-compat.deepseek"], sorted(r.driver for r in rows if r.lane == "anthropic-api"))
+        self.assertEqual(drivers["anthropic-api.deepseek"], sorted(VENDOR_SET))
+
     def test_each_lane_rows_are_contiguous(self) -> None:
         lanes = [r.lane for r in matrix.load_rows(self.paths)]
         runs = [lane for i, lane in enumerate(lanes) if i == 0 or lanes[i - 1] != lane]
@@ -134,7 +146,15 @@ class CommittedRowsTests(MatrixTestCase):
 RUN_CAPTURE = os.path.join(REPO, "scripts", "container", "run_capture.sh")
 BEDROCK_LANES = {"bedrock-invoke", "bedrock-converse", "bedrock-mantle"}
 VENDOR_SET = ("claude-code-print.sh", "codex.sh", "hermes-chat.sh")
-NON_BEDROCK_LANES = {"anthropic-api", "anthropic-api.front-proxy", "openai-responses", "openai-compat.ollama"}
+DEEPSEEK_LANES = {"openai-compat.deepseek", "anthropic-api.deepseek"}
+NON_BEDROCK_LANES = {
+    "anthropic-api",
+    "anthropic-api.front-proxy",
+    "openai-responses",
+    "openai-compat.ollama",
+    "openai-compat.deepseek",
+    "anthropic-api.deepseek",
+}
 
 
 class AwsProfileLaneTests(MatrixTestCase):
@@ -232,7 +252,7 @@ class RefusalTests(MatrixTestCase):
         self.assertRefusedNamingRow("plain file name")
 
     def test_sweep_of_a_table_without_extras(self) -> None:
-        self.edit_cells(1, lane="anthropic-api", providers="anthropic", key_file="-", sweep="anthropic")
+        self.edit_cells(self.data_row("claude-code.sh", "anthropic-api"), sweep="anthropic")
         self.assertRefusedNamingRow("sweep names 'anthropic', which has no extra-tier model in models.tsv")
 
     def test_a_cells_lane_without_models_rows(self) -> None:
@@ -546,11 +566,10 @@ class ExpansionTests(MatrixTestCase):
         rows = [r for r in data_rows(self.paths.cells_tsv) if not is_bedrock_row(r)]
         cases = case_ids(self.paths)
 
-        specs = [s for s in self.expand() if s.lane not in BEDROCK_LANES]
+        specs = [s for s in self.expand() if s.lane not in BEDROCK_LANES and s.tier is ModelTier.PRIMARY]
 
         self.assertEqual({r["lane"] for r in rows}, NON_BEDROCK_LANES)
         self.assertEqual(len(specs), len(rows) * len(cases))
-        self.assertEqual(expected_counts(self.paths)["other"], len(rows) * len(cases))
         self.assertEqual(
             sorted((s.driver, s.lane, s.connection_mode, s.model, s.case) for s in specs),
             sorted(
@@ -558,6 +577,13 @@ class ExpansionTests(MatrixTestCase):
                 for r in rows for case in cases
             ),
         )
+
+    def test_every_deepseek_cell_precedes_every_other_cell(self) -> None:
+        lanes = [s.lane for s in self.expand()]
+        deepseek = [i for i, lane in enumerate(lanes) if lane in DEEPSEEK_LANES]
+
+        self.assertEqual({lanes[i] for i in deepseek}, DEEPSEEK_LANES)
+        self.assertEqual(deepseek, list(range(len(deepseek))))
 
     def test_every_expanded_cell_is_primary_or_extra(self) -> None:
         tiers = {s.tier for s in self.expand()}
@@ -630,12 +656,14 @@ class ExpansionTests(MatrixTestCase):
 
 SWITCH_CASE = "model-switch-01"
 SWITCH_LANE = "bedrock-mantle"
+SWITCH_LANES = {SWITCH_LANE, "openai-compat.deepseek", "anthropic-api.deepseek"}
 
 
 class SwitchExpansionTests(MatrixTestCase):
     """A switch_model case runs only on the primary rows of a lane whose
     [aliases] define both switch aliases, never for an excluded driver and
-    never in a sweep set. The committed bedrock-mantle config defines both.
+    never in a sweep set. The committed bedrock-mantle and the two DeepSeek
+    lane configs define both.
     The planted case is a tool-use-multiturn case whose id sorts before
     tools-multiturn-01, so a sweep set that took it would show it."""
 
@@ -648,8 +676,8 @@ class SwitchExpansionTests(MatrixTestCase):
         with open(os.path.join(self.paths.cases_dir, SWITCH_CASE + ".json"), "w", encoding="utf-8") as handle:
             json.dump(case, handle)
 
-    def strip_switch_aliases(self) -> None:
-        config = os.path.join(self.paths.config_dir, SWITCH_LANE + ".toml")
+    def strip_switch_aliases(self, lane: str) -> None:
+        config = os.path.join(self.paths.config_dir, lane + ".toml")
         with open(config, encoding="utf-8") as handle:
             lines = handle.readlines()
         kept = [line for line in lines if not line.startswith(('"switch-from" =', '"switch-target" ='))]
@@ -665,29 +693,34 @@ class SwitchExpansionTests(MatrixTestCase):
         return {r["driver"] for r in data_rows(self.paths.cells_tsv) if r["lane"] == lane}
 
     def test_no_lane_expands_a_switch_cell_without_both_aliases(self) -> None:
-        self.strip_switch_aliases()
+        for lane in sorted(SWITCH_LANES):
+            with self.subTest(lane):
+                self.strip_switch_aliases(lane)
 
+                self.assertNotIn(lane, {s.lane for s in self.switch_cells()})
         self.assertEqual(self.switch_cells(), [])
 
-    def test_only_the_committed_switch_lane_expands_switch_cells(self) -> None:
+    def test_only_the_committed_switch_lanes_expand_switch_cells(self) -> None:
         cells = self.switch_cells()
 
-        self.assertTrue(cells)
-        self.assertEqual({s.lane for s in cells}, {SWITCH_LANE})
+        self.assertEqual({s.lane for s in cells}, SWITCH_LANES)
         lanes = {r["lane"] for r in data_rows(self.paths.cells_tsv)}
-        self.assertEqual({lane for lane in lanes if has_switch_aliases(self.paths, lane)}, {SWITCH_LANE})
+        self.assertEqual({lane for lane in lanes if has_switch_aliases(self.paths, lane)}, SWITCH_LANES)
 
     def test_a_switch_lane_runs_it_once_per_primary_row_but_the_excluded_driver(self) -> None:
-        primary = aliases_default(self.paths, SWITCH_LANE)
+        all_cells = self.switch_cells()
+        for lane in sorted(SWITCH_LANES):
+            with self.subTest(lane):
+                primary = aliases_default(self.paths, lane)
 
-        cells = self.switch_cells()
+                cells = [s for s in all_cells if s.lane == lane]
 
-        self.assertEqual(
-            sorted(s.driver for s in cells), sorted(self.lane_drivers(SWITCH_LANE) - {"claude-code.sh"})
-        )
-        self.assertEqual({(s.tier, s.model) for s in cells}, {(ModelTier.PRIMARY, primary)})
-        for s in cells:
-            self.assertEqual(s.id, f"{s.driver[: -len('.sh')]}.{SWITCH_LANE}.base-url.{primary}.{SWITCH_CASE}")
+                self.assertEqual(
+                    sorted(s.driver for s in cells), sorted(self.lane_drivers(lane) - {"claude-code.sh"})
+                )
+                self.assertEqual({(s.tier, s.model) for s in cells}, {(ModelTier.PRIMARY, primary)})
+                for s in cells:
+                    self.assertEqual(s.id, f"{s.driver[: -len('.sh')]}.{lane}.base-url.{primary}.{SWITCH_CASE}")
 
     def test_the_interactive_driver_is_excluded_by_name(self) -> None:
         excluded = f"claude-code.{SWITCH_LANE}.base-url.{aliases_default(self.paths, SWITCH_LANE)}.{SWITCH_CASE}"

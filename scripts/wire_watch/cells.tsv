@@ -35,6 +35,18 @@
 # for it is held, so Chat Completions egress is covered by the Ollama
 # Cloud variant.
 driver	expected_ingress	lane	connection_mode	providers	key_file	sweep
+claude-code.sh	anthropic	openai-compat.deepseek	base-url	deepseek	deepseek-api-key	-
+claude-code-print.sh	anthropic	openai-compat.deepseek	base-url	deepseek	deepseek-api-key	deepseek-anthropic
+codex.sh	openai-responses	openai-compat.deepseek	base-url	deepseek	deepseek-api-key	-
+hermes-anthropic.sh	anthropic	openai-compat.deepseek	base-url	deepseek	deepseek-api-key	-
+hermes-responses.sh	openai-responses	openai-compat.deepseek	base-url	deepseek	deepseek-api-key	-
+hermes-chat.sh	openai	openai-compat.deepseek	base-url	deepseek	deepseek-api-key	-
+pi-anthropic.sh	anthropic	openai-compat.deepseek	base-url	deepseek	deepseek-api-key	-
+pi-responses.sh	openai-responses	openai-compat.deepseek	base-url	deepseek	deepseek-api-key	-
+pi-chat.sh	openai	openai-compat.deepseek	base-url	deepseek	deepseek-api-key	-
+claude-code-print.sh	anthropic	anthropic-api.deepseek	base-url	deepseek	deepseek-api-key	-
+codex.sh	openai-responses	anthropic-api.deepseek	base-url	deepseek	deepseek-api-key	-
+hermes-chat.sh	openai	anthropic-api.deepseek	base-url	deepseek	deepseek-api-key	deepseek-chat
 claude-code.sh	anthropic	anthropic-api	base-url	anthropic	-	-
 claude-code-print.sh	anthropic	anthropic-api	base-url	anthropic	-	-
 codex.sh	openai-responses	anthropic-api	base-url	anthropic	-	-
