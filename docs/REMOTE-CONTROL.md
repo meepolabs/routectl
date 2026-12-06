@@ -1,5 +1,7 @@
 # Claude Code Remote Control (RC) via the MITM front-proxy
 
+**Under development, not ready to use.**
+
 Claude Code's Remote Control feature only works when Claude Code talks
 directly to `api.anthropic.com`. Pointing Claude Code at routectl as an
 LLM gateway (per [`docs/CONFIGURATION.md`](CONFIGURATION.md) "claude-code
@@ -8,8 +10,9 @@ HTTP traffic never reaches Anthropic's servers. The `[mitm]` front-proxy
 closes that gap: it sits between Claude Code and `api.anthropic.com`,
 reroutes only the inference calls to routectl, and forwards every other
 `api.anthropic.com` request (including whatever Remote Control needs)
-straight through to Anthropic, untouched. The result is routectl-routed
-inference with Remote Control still working.
+straight through to Anthropic, untouched. The intended result is
+routectl-routed inference with Remote Control still working. That result
+is not verified for this release.
 
 Read [Responsible use and fragility](#responsible-use-and-fragility)
 below before enabling this.
@@ -18,9 +21,9 @@ below before enabling this.
 
 1. Add an empty `[mitm]` block to `config.toml` and restart
    `routectl serve`.
-2. Run `routectl rc env` and export the two variables it prints.
-3. Launch Claude Code with the env prefix it suggests; verify with
-   `claude --print "say hi"`.
+2. Run `routectl rc env`. It prints two variable assignments.
+3. Put both assignments in front of the `claude` command, on the same
+   line. Do not `export` them. Verify with `claude --print "say hi"`.
 
 This doc covers two distinct features built on the same `[mitm]`
 plumbing; the difference is which credential authenticates the
@@ -38,6 +41,9 @@ carries no credential knob (see [`docs/CONFIGURATION.md`](CONFIGURATION.md#forwa
 "Forwarded credential").
 
 ## Prerequisites
+
+The two points below describe Claude Code and Anthropic behavior. They
+are not verified for this release.
 
 - Claude Code must be logged in to claude.ai (`claude /login`), so it
   holds a full-scope claude.ai session token. That token is what makes
@@ -94,10 +100,12 @@ This prints:
 
 ```
 HTTPS_PROXY=http://127.0.0.1:8443
-NODE_EXTRA_CA_CERTS=/home/you/.config/routectl/mitm-certs/ca.pem
+NODE_EXTRA_CA_CERTS=/home/user/.config/routectl/mitm-certs/current/mitm-ca-cert.pem
 ```
 
-(the port and path reflect your `[mitm]` config). If `[mitm]` is not
+(the port and path reflect your `[mitm]` config; on Windows the file is
+`mitm-ca-cert.pem` directly inside the certificate folder, with no
+`current` folder). If `[mitm]` is not
 configured, `rc env` prints nothing to stdout and exits non-zero with
 an explanatory message on stderr.
 
@@ -105,7 +113,7 @@ Use the two variables as an **inline prefix** on the `claude` command,
 not `export`:
 
 ```bash
-HTTPS_PROXY=http://127.0.0.1:8443 NODE_EXTRA_CA_CERTS=/home/you/.config/routectl/mitm-certs/ca.pem claude
+HTTPS_PROXY=http://127.0.0.1:8443 NODE_EXTRA_CA_CERTS=/home/user/.config/routectl/mitm-certs/current/mitm-ca-cert.pem claude
 ```
 
 This is deliberate, not a style preference: an inline prefix scopes
@@ -203,7 +211,7 @@ restart required. Launch
 Claude Code through the proxy the same way as Remote Control:
 
 ```bash
-HTTPS_PROXY=http://127.0.0.1:8443 NODE_EXTRA_CA_CERTS=/home/you/.config/routectl/mitm-certs/ca.pem claude
+HTTPS_PROXY=http://127.0.0.1:8443 NODE_EXTRA_CA_CERTS=/home/user/.config/routectl/mitm-certs/current/mitm-ca-cert.pem claude
 ```
 
 ### Transparent identity

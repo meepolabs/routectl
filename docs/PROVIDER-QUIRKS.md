@@ -23,7 +23,7 @@ matching per-model section.
 | **Anthropic + 1M-context beta** | `[providers.X] header_extras = { "anthropic-beta" = "context-1m-2025-08-07" }` |
 | **OAuth bearer to Anthropic** | `[providers.X] auth = "bearer"` on `base_url = "https://api.anthropic.com"`; routectl adds the `oauth-2025-04-20` beta itself |
 | **DeepSeek /anthropic endpoint + claude-code context-management** | `[providers.X] context_management = true` |
-| **Google Gemini (native, untested)** | `[providers.X] format = "gemini"` + `credential = "env://GEMINI_API_KEY"` + `auth = "x-goog-api-key"`; `safetySettings` flows through `payload_extras` (`generationConfig` does not -- it is routectl-managed and dropped with a WARN) |
+| **Google Gemini (native; under development, not ready to use)** | `[providers.X] format = "gemini"` + `credential = "env://GEMINI_API_KEY"` + `auth = "x-goog-api-key"`; `safetySettings` flows through `payload_extras` (`generationConfig` does not -- it is routectl-managed and dropped with a WARN) |
 
 ## Per-model config
 
@@ -41,7 +41,7 @@ Each repair serves a shape the client did not send, so it is recorded as a lossy
 
 No `[models.X]` key changes this: a client that sends `adaptive` thinking itself skips the refused attempt, and an effort with no `thinking` object ships no thinking.
 
-**Recommended when using `reasoning.effort = "high"` / `"xhigh"` / `"max"`:** Opus 4.7 + max-effort regularly takes 60-90 seconds before first SSE byte. Bump the timeouts on the parent provider so every model routing through it inherits:
+**Recommended when using `reasoning.effort = "high"` / `"xhigh"` / `"max"`:** High-effort thinking delays the first SSE byte. If the first-byte timeout fires, raise the timeouts on the parent provider so every model routing through it inherits:
 
 ```toml
 [providers.bedrock]
@@ -60,7 +60,7 @@ Resolution priority:
 
 ### DeepSeek v4 / v4.1 (api.deepseek.com, example-deepseek-host, NIM, vLLM-hosted, anywhere)
 
-DeepSeek v4 inverted v3's contract on multi-turn echo-back. v3: 400 if you echo `reasoning_content` in assistant history. v4: `400 reasoning_content in the thinking mode must be passed back to the API` if you don't.
+routectl's DeepSeek handling is built on this upstream behavior (not re-verified for this release): v3 answers 400 if you echo `reasoning_content` in assistant history, and v4 answers `400 reasoning_content in the thinking mode must be passed back to the API` if you don't.
 
 **Required:**
 
@@ -95,7 +95,7 @@ WARN openai-compat egress: assistant reasoning_content stripped from outgoing hi
 
 ### vLLM (recent versions)
 
-vLLM 0.7+ matches DeepSeek v4's echo-back contract. Same fix:
+A vLLM version that requires reasoning to be echoed back takes the same fix as DeepSeek v4:
 
 ```toml
 [providers.my-vllm]
@@ -111,11 +111,11 @@ reasoning_dialect = "vllm"
 history_reasoning = "preserve"          # for vLLM 0.7+
 ```
 
-For older vLLM (<= 0.6) leave `history_reasoning` unset (defaults to strip).
+For a vLLM version that rejects echoed reasoning, leave `history_reasoning` unset (defaults to strip).
 
 ### NVIDIA NIM (integrate.api.nvidia.com)
 
-NIM's DeepSeek v4 Flash / Pro defaults to **non-thinking mode**. Thinking is enabled per request via top-level `reasoning_effort: "none" | "high" | "max"`. routectl's OpenAI dialect already maps canonical `reasoning.effort` -> `reasoning_effort`; clients that send `reasoning.effort` land thinking on the request.
+NIM's DeepSeek v4 Flash / Pro defaults to **non-thinking mode**, and thinking is enabled per request via top-level `reasoning_effort: "none" | "high" | "max"` (NIM behavior, not re-verified for this release). routectl's OpenAI dialect already maps canonical `reasoning.effort` -> `reasoning_effort`; clients that send `reasoning.effort` land thinking on the request.
 
 **To enable thinking on every NIM request:** routectl does not yet
 inject `reasoning_effort` into the body unconditionally; callers must
@@ -136,7 +136,7 @@ upstream          = "deepseek-ai/deepseek-v4-flash"
 reasoning_dialect = "openai"
 ```
 
-**Heads-up: NIM cold-start latency on streaming.** First-byte timeouts of 60s+ are common on NIM. Set the bump on the provider so every model hitting it inherits:
+**Heads-up: NIM cold-start latency on streaming.** NIM can be slow to send the first byte after a cold start. If the first-byte timeout fires, raise it on the provider so every model routed to it inherits:
 
 ```toml
 [providers.nim]
@@ -148,7 +148,7 @@ Need different timeouts on different routes? Split into separate `[providers.X]`
 
 ### Anthropic (api.anthropic.com)
 
-Default config works for Claude 4.5/4.6 / Haiku 4.5. The two times you need extras:
+The default config is expected to work for Claude 4.5/4.6 / Haiku 4.5 (not re-verified for this release). The two times you need extras:
 
 **1M-context beta** (Sonnet 4.5 with 1M context window):
 
@@ -198,15 +198,16 @@ The gate is the credential LANE (`auth = "bearer"` + exact `api.anthropic.com` h
 
 ### claude-code attribution headers (`X-Claude-Code-*`)
 
-Anthropic documents three gateway-mandatory passthrough headers at
-<https://code.claude.com/docs/en/llm-gateway> --
-`X-Claude-Code-Session-Id`, `X-Claude-Code-Agent-Id`, and
-`X-Claude-Code-Parent-Agent-Id` -- so cost and trace attribution work
-when claude-code traffic is fronted by a proxy. The Anthropic ingress
-greedy-captures the entire `x-claude-code-*` namespace into the
-canonical request; the Anthropic-API egress forwards a name upstream
-only when it appears on the per-provider `forward_client_headers`
-allowlist:
+Anthropic's gateway compatibility guide
+(<https://code.claude.com/docs/en/llm-gateway-protocol#request-headers>,
+read 2026-12-05) lists `x-claude-code-session-id`,
+`x-claude-code-agent-id` and `x-claude-code-parent-agent-id` among the
+headers Claude Code sends. It says of them: "The rest the gateway may
+consume for routing, attribution, and tracing, and need not forward."
+Forward them when you want Anthropic to receive them. On an Anthropic
+Messages request routectl captures every `x-claude-code-*` header. It
+sends a captured header on to an Anthropic API provider only when the
+name is on that provider's `forward_client_headers` allowlist:
 
 ```toml
 [providers.anthropic-default]
@@ -399,7 +400,7 @@ upstream          = "deepseek/deepseek-v4-flash"
 reasoning_dialect = "openrouter"
 ```
 
-The HTTP-Referer / X-Title headers improve OpenRouter's analytics and can affect rate limits on free tiers.
+OpenRouter uses `HTTP-Referer` to identify your app in its rankings and `X-Title` as the app's display name (<https://openrouter.ai/docs/app-attribution>, read 2026-12-05).
 
 ### OpenAI / o-series / GPT-5
 
@@ -426,13 +427,13 @@ reasoning_dialect = "openai"
 
 ### chatgpt-oauth (`openai-responses` provider, `chatgpt.com/backend-api/codex` surface)
 
-The chatgpt-oauth lane is an `openai-responses` entry whose `base_url` is on `chatgpt.com`; that destination selects the ChatGPT request shape. The provider **mimics the codex CLI client header contract** only when its credential is routectl's own codex login (`oauth://codex`) on that host. Any other Responses provider (an api-key entry on another host, Bedrock Mantle, or a `chatgpt.com` entry carrying an `env://` / `file://` token) sends no codex identity headers and no codex User-Agent; a `chatgpt.com` entry with such a token still speaks the ChatGPT request shape. The chatgpt.com backend requires requests to the Codex / ChatGPT-Pro responses API to match that contract: the User-Agent literal, the `originator` value, the per-process identity headers, and the OAuth refresh client's own header set must all match what the codex CLI sends. If any of these values drift, the upstream may reject requests or require re-authentication -- this is a client-compatibility constraint, not a recoverable build error.
+The chatgpt-oauth lane is an `openai-responses` entry whose `base_url` is on `chatgpt.com`; that destination selects the ChatGPT request shape. The provider **mimics the codex CLI client header contract** only when its credential is routectl's own codex login (`oauth://codex`) on that host. Any other Responses provider (an api-key entry on another host, Bedrock Mantle, or a `chatgpt.com` entry carrying an `env://` / `file://` token) sends no codex identity headers and no codex User-Agent; a `chatgpt.com` entry with such a token still speaks the ChatGPT request shape. routectl matches that contract on requests to the Codex / ChatGPT-Pro responses API: the User-Agent literal, the `originator` value, the per-process identity headers, and the OAuth refresh client's own header set are the ones the codex CLI sends. If any of these values drift, the upstream may reject requests or require re-authentication (vendor behavior, not re-verified for this release).
 
 **Client version**: the codex CLI version routectl claims on the wire has a pinned default baked into the build, overridable WITHOUT a rebuild via the `codex_version` knob (see [CONFIGURATION.md](CONFIGURATION.md#codex_version-client-identity-override)). The knob only sets the version segment; the User-Agent and `version` identity header derive from it single-sourced, so egress and the OAuth refresh client can never diverge from each other. Use it to track a newer upstream codex release the moment it lands rather than waiting for a routectl release.
 
 **Cloudflare cookie jar**: the `chatgpt.com` surface sits behind Cloudflare and pins `__cf_bm`, `_cfuvid`, `cf_clearance`, etc. on first contact. The provider attaches a persistent jar (default path `$XDG_CONFIG_HOME/routectl/cookies/chatgpt.json`, else `~/.config/routectl/cookies/chatgpt.json`, mode `0600`; override via `ROUTECTL_COOKIE_FILE`) so a cold-start does not pay the challenge cycle on every request. The jar is allowlist-filtered to Cloudflare service-cookie names on both load and save, so a stale on-disk file or a hostile Set-Cookie cannot smuggle account / session cookies into the persistence slot.
 
-**Refresh tracing**: the OAuth refresh path emits `tracing::debug!` lines tagged with `refresh_token_sha8` (8 hex chars from `sha256(token)[..4]`) so operators can correlate a 401 across logs without ever surfacing a token VALUE. The response leg adds `new_refresh_token_present` and `expires_in`; on failure, `tracing::error!` carries `status`, `error_kind` (`refresh_expired` / `token_endpoint` / `network` / `other`), and `prior_refresh_token_sha8` (the same correlation tag as the pre-POST event). The failure path deliberately does NOT echo any portion of the upstream response body: token-endpoint error envelopes can echo the submitted refresh_token, and logging the body verbatim would defeat the bearer-redaction contract. Non-refresh error paths still carry the truncated body in the human-readable error returned to the caller.
+**Refresh tracing**: the OAuth refresh path emits `tracing::debug!` lines tagged with `refresh_token_sha8` (8 hex chars from `sha256(token)[..4]`) so operators can correlate a 401 across logs without ever surfacing a token VALUE. The success line carries `status`, `new_refresh_token_present`, `new_refresh_token_sha8` (`-` when the response held no new refresh token) and `expires_in`; on failure, `tracing::error!` carries `status`, `error_kind` (`refresh_expired` / `token_endpoint` / `network` / `other`), and `prior_refresh_token_sha8`, which holds the same value the pre-POST line logged as `refresh_token_sha8`. The failure path deliberately does NOT echo any portion of the upstream response body: token-endpoint error envelopes can echo the submitted refresh_token, and logging the body verbatim would defeat the bearer-redaction contract. Non-refresh error paths still carry the truncated body in the human-readable error returned to the caller.
 
 **Empty optional arguments**: the chatgpt-oauth model sometimes fills an optional tool argument it has no value for with `""` (a file reader's page range, say), which a client validating against its own schema rejects. On complete and streamed responses routectl removes such an argument from the returned call when it is top-level, its value is exactly `""`, the tool's schema lists it in `properties`, and not in `required`; everything else, including a tool with no `properties` object, passes through unchanged. Counted once per request as `codex_empty_optional_dropped`, whichever path dropped it (see [LOGGING.md](LOGGING.md)). On a stream, a call to a tool whose schema has at least one property not listed in `required` no longer streams its arguments incrementally: they are held until the call ends and then sent in one chunk, filtered (byte for byte when nothing was removed). Calls to other tools still stream as they arrive. The `api-key` and `bedrock-mantle` surfaces are not filtered and stream as before.
 
@@ -511,8 +512,9 @@ replaces the older openai-compat shim. It talks the Gemini REST wire
 shape directly, so it does not coerce requests through the OpenAI
 schema first.
 
-Untested in this release: the format parses and routes, but it has not
-been validated against the live upstream for this release.
+**Under development, not ready to use.** The format parses and routes,
+but it has not been validated against the live upstream for this
+release.
 
 **Auth model (decision):** API key only (`auth = "x-goog-api-key"`), sent
 as the `x-goog-api-key` HTTP header (NOT `Authorization: Bearer`). The
@@ -531,15 +533,20 @@ is documented as a planned shape only (see
 `base_url` has no default; the public API is
 `https://generativelanguage.googleapis.com/v1beta`.
 
-**thinkingConfig budget mapping:** the canonical `reasoning` controls
-map to `generationConfig.thinkingConfig`:
+**thinkingConfig mapping:** the canonical `reasoning` controls map to
+`generationConfig.thinkingConfig`. The model id decides which field
+carries the setting. routectl reads the number after `gemini-` in the
+id: 3 or higher sends `thinkingLevel` (a word), and a lower number, or an
+id with no such number, sends `thinkingBudget` (a token count). A request
+never carries both.
 
-| Canonical input | `thinkingBudget` |
-|---|---|
-| `reasoning.enabled = false` | (no thinkingConfig emitted -- thinking off) |
-| explicit `reasoning.max_tokens = N` | `N` verbatim |
-| `reasoning.effort = "<level>"` | budget via the effort table (`minimal=512`, `low=1024`, `medium=8192`, `high=24576`, `xhigh=32768`, `max=128000`) |
-| reasoning present, neither set | `-1` (dynamic -- the model picks) |
+| Canonical input | `thinkingBudget` (ids below `gemini-3`, or with no version number) | `thinkingLevel` (`gemini-3` ids and later) |
+|---|---|---|
+| `reasoning.enabled = false` | no `thinkingConfig` is sent (thinking off) | no `thinkingConfig` is sent (thinking off) |
+| explicit `reasoning.max_tokens = N` | `N` verbatim | the level whose band holds `N`: up to 512 `minimal`, up to 1024 `low`, up to 8192 `medium`, above that `high` |
+| `reasoning.effort = "<level>"` | the budget from the effort table (`none=0`, `minimal=512`, `low=1024`, `medium=8192`, `high=24576`, `xhigh=32768`, `max=128000`) | `none` and `minimal` send `minimal`; `low` sends `low`; `medium` sends `medium`; `high`, `xhigh` and `max` send `high` |
+| an effort word outside that table | no `thinkingBudget` | no `thinkingLevel` |
+| reasoning present, neither set | `-1` (dynamic: the model picks) | no `thinkingLevel` (the model applies its default) |
 
 `includeThoughts` is set to `true` whenever thinking is on and
 `reasoning.exclude` is not `true`, so thought summaries stream back and
@@ -595,11 +602,10 @@ payload_extras = { safetySettings = [
 maps to canonical `Usage`:
 
 - `cachedContentTokenCount` -> `cache_read_input_tokens` (surfaced when
-  non-zero; this is the implicit-prefix-cache read count Gemini bills at
-  a discount)
+  non-zero)
 - `thoughtsTokenCount` -> `reasoning_tokens` (surfaced when non-zero)
-- `cache_creation_input_tokens` is left `None` -- Gemini's prefix cache
-  is automatic with free writes, so there is no write count to surface.
+- `cache_creation_input_tokens` is left `None`: routectl reads no
+  cache-write count from `usageMetadata`.
 
 #### Before/after fidelity: native Gemini vs the openai-compat shim
 
@@ -609,7 +615,7 @@ features:
 | Feature | openai-compat shim (before) | native gemini (after) |
 |---|---|---|
 | **systemInstruction** | system prompt folded into a synthetic `system`-role chat message; the model treats it as a conversation turn, not a system directive | system content lifted into the native top-level `systemInstruction.parts` (no role), the shape Gemini expects |
-| **thinkingConfig** | no native thinking control -- effort / budget either dropped or coerced through an OpenAI-shape field Gemini ignores | `generationConfig.thinkingConfig` with explicit `thinkingBudget` (verbatim / effort-table / dynamic `-1`) and `includeThoughts` |
+| **thinkingConfig** | no native thinking control -- effort / budget either dropped or coerced through an OpenAI-shape field Gemini ignores | `generationConfig.thinkingConfig` with `thinkingBudget` or, on `gemini-3` ids and later, `thinkingLevel` (see the mapping table above), and `includeThoughts` |
 | **functionDeclarations** | tools coerced into OpenAI `{type:"function",function:{...}}` shape, then best-effort re-mapped; schema-drift risk | tools emitted as native `tools[].functionDeclarations[]`, the Gemini-native tool schema |
 | **usageMetadata cache** | `cachedContentTokenCount` lost -- the shim's OpenAI-shape usage parse has no slot for it, so cache-read savings were invisible to usage accounting | `cachedContentTokenCount` surfaced as `cache_read_input_tokens`; `thoughtsTokenCount` surfaced as `reasoning_tokens` |
 
@@ -625,12 +631,11 @@ egress from the API-key `generativelanguage` surface to the Cloud Code
 translation is REUSED UNCHANGED from the api-key path; only the
 transport wrapper, auth, base, and project resolution differ.
 
-UNTESTED in this release, and EXPERIMENTAL / best-effort: this is an
-internal Google surface with no published contract or compatibility
-promise. It is exercised against
-wiremock in CI and verified live only occasionally, so an upstream change
-can break the lane between routectl releases. Do not build a production
-dependency on it without a fallback chain entry.
+**Under development, not ready to use.** routectl knows of no published
+contract or compatibility promise for this Google surface. It is
+exercised against wiremock in CI and has not been validated against the
+live upstream for this release, so an upstream change can break it
+between routectl releases.
 
 **Auth model:** OAuth bearer, sent as `Authorization: Bearer <token>`
 (NOT `x-goog-api-key`), with `auth = "bearer"`. The bearer is resolved
@@ -642,8 +647,10 @@ login on this format.
 
 **Base + path shape:** `base_url` is required; write the DAILY Cloud Code
 host, `https://daily-cloudcode-pa.googleapis.com` (what `routectl login
-antigravity` writes) -- consumer (non-GCP-ToS) seats are served there,
-and serving them on production earns a permission or quota rejection.
+antigravity` writes). Consumer (non-GCP-ToS) accounts are expected to be
+served there, and a permission or quota rejection from the production
+host is a sign the entry may be on the wrong host (Google behavior, not
+re-verified for this release).
 Write `https://cloudcode-pa.googleapis.com` instead for a production seat (the managed
 `oauth://antigravity` credential is accepted on no other host, so an
 enterprise mirror is not reachable on this lane); an explicit value is
@@ -693,7 +700,8 @@ REAL host platform mapped into the reference client's vocabulary (macos
 feed the `onboardUser` metadata, so no wire value is spelled twice.
 
 The pinned `ideVersion` is CAPABILITY-BEARING, not cosmetic: the upstream
-gates the model catalog on it. Under a stale pin the newest model tier
+gates the model catalog on it (Google behavior, not re-verified for this
+release). Under a stale pin the newest model tier
 disappears from `fetchAvailableModels` and inference against one of its
 ids answers `404 NOT_FOUND` -- which reads as a bad model id, not as a
 rejected client, so the loss is silent. There is no live version fetcher
@@ -738,7 +746,8 @@ hosts is always an explicit `base_url` edit.
 
 **Claude model ids:** the same cloud-code lane serves `claude-*` upstream
 ids on a `gemini-cloud-code` entry -- the model name rides in the request
-envelope, so no separate provider kind is involved.
+envelope, so no separate provider kind is involved. Which ids the
+upstream serves is not re-verified for this release.
 
 **Deprecated model aliases:** the `gemini-2.5-*` ids routectl's own docs
 once recommended for this lane -- `gemini-2.5-flash` and `gemini-2.5-pro` --
@@ -748,13 +757,13 @@ answering; the catalog's own labels show a different model behind them, and
 seats. They are no longer documented as cloud-code ids. An entry that still
 configures one on this lane earns a config-load WARNING naming a verified
 replacement (`gemini-3.1-flash-lite`); routing is unchanged and config load
-still succeeds. The same ids on a `format = "gemini"` entry are LIVE and
+still succeeds. The upstream behavior described here is not re-verified
+for this release. The same ids on a `format = "gemini"` entry are LIVE and
 never warn -- the WARNING is scoped to the cloud-code lane. Verified
 replacements, and the fact that the id set churns weekly, are in
 [TESTED_MODELS.md](TESTED_MODELS.md#cloud-code-gemini-format--gemini-cloud-code-antigravity-oauth).
 
-**Reused unchanged from the api-key path:** `thinkingConfig` budget
-mapping, `thoughtSignature` reasoning replay, `functionDeclarations`
+**Reused unchanged from the api-key path:** `thinkingConfig` mapping, `thoughtSignature` reasoning replay, `functionDeclarations`
 tool schema, structured-output (`responseMimeType` / `responseSchema`)
 mapping, and the `usageMetadata` cached-content + thoughts token
 accounting all behave identically -- the cloud-code mode only changes
@@ -765,6 +774,8 @@ the outer transport.
 ### `stream_first_byte_timeout_ms`
 
 The shipped default is 300000 (5 min); `[retry]`, a pool, a provider or a model can set another. Long enough for most thinking models, but slow to give up on a dead upstream for a non-thinking model that starts responding in seconds; a max-effort thinking model may need a higher value.
+
+The values below are starting points, not measurements.
 
 | Model class | Suggested timeout |
 |---|---|
@@ -834,8 +845,9 @@ claude-code 1.x sends two artefacts when the context-management beta is active:
    a `clear_thinking_20251015` entry that tells the server which thinking blocks
    to re-send with the response.
 
+This client and vendor behavior is not re-verified for this release.
 Real Anthropic handles both natively. Non-Anthropic anthropic-api providers
-(DeepSeek `/anthropic`, vLLM, LM Studio, etc.) reject the beta header and/or
+(DeepSeek `/anthropic`, vLLM, LM Studio, etc.) can reject the beta header and/or
 the body key with a 400. They still require thinking echo-back for multi-turn
 continuity (see the `history_reasoning = "preserve"` row above), but they need
 to receive the thinking blocks directly in the message history -- not via the
@@ -894,8 +906,10 @@ is shaped for the beta-aware edit workflow.
 ## Troubleshooting matrix
 
 routectl logs a `body_excerpt` truncated to 256 chars
-(`sanitize_for_log`) at WARN on every 4xx/5xx; flip
-`ROUTECTL_LOG=routectl=debug` for the full body.
+(`sanitize_for_log`) at WARN on every 4xx/5xx. Set
+`ROUTECTL_LOG=routectl=debug` to also log the error body, scrubbed and
+cut at 4096 bytes. The error printed on fallback WARN lines carries its
+own `body_excerpt`, cut at 512 characters.
 
 | Symptom | Likely cause |
 |---|---|
