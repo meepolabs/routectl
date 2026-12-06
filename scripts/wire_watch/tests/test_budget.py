@@ -28,7 +28,7 @@ from test_run import (  # noqa: E402
 
 PAID_LANE = "openai-compat.ollama"
 FREE_LANE = "anthropic-api"
-PAID_HEADER = "lane\tinput_usd_per_mtok\toutput_usd_per_mtok\tcache_read_usd_per_mtok\tsource\tas_of\n"
+PAID_HEADER = "lane\tadmission\tinput_usd_per_mtok\toutput_usd_per_mtok\tcache_read_usd_per_mtok\tsource\tas_of\n"
 # The stub's usage snapshot: input 17 + output 5 + cache read 0 billed.
 CELL_USAGE = {"reasoning_tokens": 0, "cache_read_billed": 0}
 CELL_BILLED = 22
@@ -57,11 +57,13 @@ class BudgetRunCase(RunTestCase):
         self.rig = Rig(tempfile.mkdtemp(dir=self._tmp.name))
         self.plant()
 
-    def plant(self) -> None:
+    def plant(self, admission: str = "required") -> None:
         self.rig.key("ollama-api-key", PLANTED_KEY)
         self.table = os.path.join(self.rig.root, "paid_lanes.tsv")
         with open(self.table, "w", encoding="utf-8") as handle:
-            handle.write(PAID_HEADER + f"{PAID_LANE}\t1\t2\t0.5\thttps://example.com/pricing\t2026-12-01\n")
+            handle.write(
+                PAID_HEADER + f"{PAID_LANE}\t{admission}\t1\t2\t0.5\thttps://example.com/pricing\t2026-12-01\n"
+            )
         self.paid = ids_matching(KEYED_PAIRING)
 
     def run_budgeted(self, cells: List[str], *flags: str):
@@ -171,8 +173,11 @@ class RefusalTests(BudgetRunCase):
         self.assertFalse(os.path.exists(os.path.join(self.rig.report, "run.json")))
         self.assertEqual(self.rig.records("start"), {})
 
-    def test_a_planned_paid_lane_without_a_budget_is_refused(self) -> None:
-        self.assert_refused(self.run_budgeted(self.paid[:1]))
+    def test_a_planned_required_lane_without_a_budget_is_refused(self) -> None:
+        done = self.run_budgeted(self.paid[:1])
+
+        self.assert_refused(done)
+        self.assertIn("is required and planned without a --token-budget", done.stderr)
 
     def test_a_paid_lane_left_out_by_only_needs_no_budget(self) -> None:
         free = ids_matching(SEAT_PAIRING)[:1]
@@ -199,6 +204,38 @@ class RefusalTests(BudgetRunCase):
     def test_an_unreadable_paid_lanes_table_is_refused(self) -> None:
         free = ids_matching(SEAT_PAIRING)[:1]
         self.assert_refused(self.rig.run(free, "--paid-lanes", os.path.join(self.rig.root, "absent.tsv")))
+
+
+class OptInTests(BudgetRunCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.plant(admission="opt-in")
+
+    def test_an_opt_in_lane_without_a_budget_is_recorded_not_opted_in_and_never_launched(self) -> None:
+        free = ids_matching(SEAT_PAIRING)[:2]
+        self.rig.behave({}, default={"full_evidence": CELL_USAGE})
+
+        done = self.run_budgeted(self.paid + free, "--concurrency", "4")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(sorted(self.rig.records("start")), sorted(free))
+        expected = (CellState.NOT_RUN, NotRunReason.TOKEN_BUDGET.value, budget.NOT_OPTED_IN)
+        self.assertEqual(self.not_run_details(self.paid), [expected] * len(self.paid))
+        with open(os.path.join(self.rig.report, "run.json"), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["token_budgets"], {})
+
+    def test_an_opt_in_lane_with_a_budget_launches_one_cell_at_a_time(self) -> None:
+        paid = self.paid[:3]
+        free = ids_matching(SEAT_PAIRING)[:4]
+        self.rig.behave({}, default={"sleep": 0.4, "full_evidence": CELL_USAGE})
+
+        done = self.run_budgeted(paid + free, "--concurrency", "4", "--token-budget", f"{PAID_LANE}=1000000")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        starts, ends = self.rig.records("start"), self.rig.records("end")
+        self.assertEqual(sorted(starts), sorted(paid + free))
+        self.assertEqual(peak_overlap(starts, ends, paid), 1)
+        self.assertGreaterEqual(peak_overlap(starts, ends, free), 2)
 
 
 class RecordTests(BudgetRunCase):

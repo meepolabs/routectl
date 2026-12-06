@@ -4,6 +4,12 @@
 #
 # Columns (tab-separated, header row below this comment block):
 #   lane                     a lane cells.tsv names; at most one row per lane
+#   admission                `required`: a run that plans the lane refuses to
+#                            start without a --token-budget for it;
+#                            `opt-in`: without a --token-budget every cell of
+#                            the lane is NOT_RUN(token-budget) with detail
+#                            not-opted-in and never launches. A budget is
+#                            the opt-in.
 #   input_usd_per_mtok       USD per million input tokens (cache reads and
 #                            cache writes excluded)
 #   output_usd_per_mtok      USD per million output tokens; reasoning tokens
@@ -15,4 +21,4 @@
 #
 # A price is a non-negative decimal (`3`, `0.28`), or `-` when the source
 # names none; a cell that used a `-` dimension has no dollar figure.
-lane	input_usd_per_mtok	output_usd_per_mtok	cache_read_usd_per_mtok	source	as_of
+lane	admission	input_usd_per_mtok	output_usd_per_mtok	cache_read_usd_per_mtok	source	as_of

@@ -74,13 +74,15 @@ empty, not a regular file, or has any group/other permission bit
 ## Paid lanes
 
 `paid_lanes.tsv` marks a lane paid and prices it: one row per paid lane,
-keyed by a lane `cells.tsv` names, with US dollars per million input,
-output and cache-read tokens, the `source` the prices were read from, and
-the `as_of` date (`YYYY-MM-DD`) they were read. A lane with no row is free.
-The committed table has no rows yet.
+keyed by a lane `cells.tsv` names, with its `admission` (`required` or
+`opt-in`, see Token budgets), US dollars per million input, output and
+cache-read tokens, the `source` the prices were read from, and the `as_of`
+date (`YYYY-MM-DD`) they were read. A lane with no row is free. The
+committed table has no rows yet.
 
 `paid_lanes.load` refuses the table, naming each bad line, when a row names
-a lane `cells.tsv` does not, repeats a lane, has a price that is not a
+a lane `cells.tsv` does not, repeats a lane, has an `admission` other than
+`required` or `opt-in`, has a price that is not a
 plain non-negative decimal (negative, `nan`, `inf`, an exponent) or `-`,
 has an empty `source` or an `as_of` that is not a calendar date, or when
 the header or a column count is wrong.
@@ -197,12 +199,18 @@ A paid lane (a row in `paid_lanes.tsv`; `--paid-lanes <file>` reads another
 table) never runs without a budget for this run:
 `--token-budget <lane>=<tokens>`, repeatable, one per lane, `<tokens>` a
 positive integer of billed tokens (input + output + cache read, as
-`lane_use` counts them). The run exits 2 before `run.json` when a paid lane
-it plans has no budget, a budget names a lane that is not paid, a flag is
-not `<lane>=<positive integer>`, a lane is given twice, or the table is
-refused. A paid lane that `--only` leaves out, or that is held (see
-Holds), needs no budget; a budget given for a held paid lane is still
-accepted.
+`lane_use` counts them). The run exits 2 before `run.json` when a
+`required` paid lane it plans has no budget, a budget names a lane that is
+not paid, a flag is not `<lane>=<positive integer>`, a lane is given twice,
+or the table is refused. A paid lane that `--only` leaves out, or that is
+held (see Holds), needs no budget; a budget given for a held paid lane is
+still accepted.
+
+An `opt-in` paid lane without a budget does not refuse the run: every cell
+of it is `NOT_RUN(token-budget)` with detail `not-opted-in`, it stays in
+the plan and in `run.json`, and none of its cells launches. A budget is the
+opt-in: with one, the lane runs like a `required` lane under the rules
+below.
 `run.json`'s `token_budgets` records the budgets with `identity`, before
 the first cell.
 
@@ -247,13 +255,16 @@ each step over the cells the earlier ones left `PENDING`:
 1. holds: every cell of a held lane is `NOT_RUN(held)`;
 2. the token-budget refusal, over the lanes that still have a cell to
    launch, so a held paid lane needs no `--token-budget`;
-3. preflight: a missing driver (`NOT_RUN(driver)`), then a key file that
+3. every cell of an `opt-in` paid lane without a budget is
+   `NOT_RUN(token-budget)`, detail `not-opted-in`;
+4. preflight: a missing driver (`NOT_RUN(driver)`), then a key file that
    fails its checks (`NOT_RUN(credential)`);
-4. without the AWS profile inputs, the Bedrock cells
+5. without the AWS profile inputs, the Bedrock cells
    (`NOT_RUN(credential)`, detail `no-aws-profile`).
 
-So a held lane reads `held` whatever its key, driver or AWS inputs, and
-its driver and key file are never looked at. Held cells are recorded, so a
+So a held lane reads `held` whatever its admission, key, driver or AWS
+inputs, a not-opted-in lane reads `not-opted-in` whatever its key, driver
+or AWS inputs, and the driver and key file of neither are looked at. Held cells are recorded, so a
 run that holds a lane is not partial (its cell ids are the planned
 matrix) and stays usable as a baseline. In the report a held cell shows as
 `NOT_RUN(held)` with its detail, never covers its row, and a lane whose
@@ -281,8 +292,8 @@ compared)" line each for Claude Code and Codex (`harness_summary.py`),
 with its state (`NOT REFRESHED` on a lane that is not refreshed), as_of,
 source, window, primary, extras and listed count (`sources_summary.py`).
 After those, each lane's cells planned and cells to launch (those
-holds and preflight did not already mark `NOT_RUN`; a held lane shows 0
-to launch), and it exits 0. It
+the steps above did not already mark `NOT_RUN`; a held or not-opted-in
+lane shows 0 to launch), and it exits 0. It
 creates nothing: no report dir, no `run.lock`, no `run.json`, no
 `routectl.bin`, and no cell starts.
 
@@ -294,9 +305,9 @@ read; billed is the estimated input + output + cache read. Every planned
 cell counts, so the estimate errs high. Requests read `unknown`, never 0,
 from a schema 1 run, which did not record them. A lane on which that run
 has no cell with usage prints `no estimate`. A paid lane also shows its
-`--token-budget` and, with an estimate, its estimated dollars
-(`paid_lanes.dollars` over the estimated billed tokens; `unavailable` when
-a used dimension has no price), and a `WARNING` line when the estimated
+admission (`required` or `opt-in`), its `--token-budget` and, with an
+estimate, its estimated dollars (`paid_lanes.dollars` over the estimated
+billed tokens; `unavailable` when a used dimension has no price), and a `WARNING` line when the estimated
 billed tokens exceed the budget. A free lane shows no budget and no dollar
 figure. An `--estimate-from` file that cannot be read or is refused by the
 ledger exits 2 with no plan.

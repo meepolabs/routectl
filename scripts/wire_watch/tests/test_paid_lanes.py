@@ -21,7 +21,7 @@ CELLS_TSV = os.path.join(WIRE_WATCH, "cells.tsv")
 HEADER = "\t".join(paid_lanes.COLUMNS)
 REAL_LANE = "openai-compat.ollama"
 OTHER_LANE = "anthropic-api"
-GOOD = "\t".join([REAL_LANE, "0.28", "1.1", "0.028", "https://example.com/pricing", "2026-12-01"])
+GOOD = "\t".join([REAL_LANE, "required", "0.28", "1.1", "0.028", "https://example.com/pricing", "2026-12-01"])
 
 
 def row(**fields: str) -> str:
@@ -60,6 +60,7 @@ class PaidLanesLoadTests(unittest.TestCase):
             {
                 REAL_LANE: paid_lanes.PaidLane(
                     lane=REAL_LANE,
+                    admission="required",
                     input_usd_per_mtok=0.28,
                     output_usd_per_mtok=1.1,
                     cache_read_usd_per_mtok=0.028,
@@ -69,6 +70,14 @@ class PaidLanesLoadTests(unittest.TestCase):
             },
         )
 
+    def test_each_admission_loads_and_lanes_admitted_splits_by_it(self) -> None:
+        loaded = self.load_lines([HEADER, GOOD, row(lane=OTHER_LANE, admission="opt-in")])
+
+        self.assertEqual(loaded[REAL_LANE].admission, paid_lanes.REQUIRED)
+        self.assertEqual(loaded[OTHER_LANE].admission, paid_lanes.OPT_IN)
+        self.assertEqual(paid_lanes.lanes_admitted(loaded, paid_lanes.REQUIRED), {REAL_LANE})
+        self.assertEqual(paid_lanes.lanes_admitted(loaded, paid_lanes.OPT_IN), {OTHER_LANE})
+
     def test_a_dash_price_loads_as_none(self) -> None:
         loaded = self.load_lines([HEADER, row(cache_read_usd_per_mtok="-")])
 
@@ -77,6 +86,9 @@ class PaidLanesLoadTests(unittest.TestCase):
     def test_bad_rows_are_refused_naming_the_row(self) -> None:
         cases = [
             ("unknown lane", row(lane="no-such-lane"), "not a cells.tsv lane"),
+            ("unknown admission", row(admission="optional"), "admission 'optional' is not one of required, opt-in"),
+            ("empty admission", row(admission=""), "admission '' is not one of"),
+            ("admission in another case", row(admission="Required"), "admission 'Required'"),
             ("negative price", row(input_usd_per_mtok="-1"), "input_usd_per_mtok"),
             ("nan price", row(output_usd_per_mtok="nan"), "output_usd_per_mtok"),
             ("inf price", row(output_usd_per_mtok="inf"), "output_usd_per_mtok"),
@@ -103,8 +115,10 @@ class PaidLanesLoadTests(unittest.TestCase):
 
     def test_a_malformed_table_is_refused(self) -> None:
         cases = [
-            ("wrong column count", [HEADER, GOOD + "\textra"], "expected 6 columns"),
+            ("wrong column count", [HEADER, GOOD + "\textra"], "expected 7 columns"),
             ("wrong header", [HEADER.replace("as_of", "date"), GOOD], "header must be"),
+            ("no admission column", [HEADER.replace("\tadmission", ""), GOOD.replace("\trequired", "")],
+             "header must be"),
             ("no header", [], "no header row"),
         ]
         for name, lines, expected in cases:

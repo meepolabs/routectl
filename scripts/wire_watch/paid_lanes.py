@@ -1,15 +1,19 @@
 """Paid lanes: load paid_lanes.tsv and price billed tokens in dollars.
 
 Stdlib only. A lane with a row in paid_lanes.tsv is paid; every other lane
-is free. Each row prices input, output and cache-read tokens per million;
-a price written `-` is unknown, and a cell that used that dimension has no
-dollar figure (None), never 0.
+is free. Each row says how the lane is admitted to a run (`required`: the
+run refuses to start without a --token-budget for it; `opt-in`: without
+one it is planned but never launched) and prices input, output and
+cache-read tokens per million; a price written `-` is unknown, and a cell
+that used that dimension has no dollar figure (None), never 0.
 
 Public API
   DEFAULT_PATH                    the committed paid_lanes.tsv
+  REQUIRED, OPT_IN, ADMISSIONS    the admission values
   PaidLane                        one validated row; a None price is `-`
   PaidLanesError                  refusal; .failures names each bad row
   load(path, cells_tsv)           {lane: PaidLane}, or PaidLanesError
+  lanes_admitted(paid, admission) the lanes of `paid` with that admission
   dollars(input_tokens, output_tokens, cache_read_billed, row)
                                   sum(tokens * price / 1e6) over the three
                                   billed dimensions, or None
@@ -23,7 +27,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -33,13 +37,17 @@ import matrix  # noqa: E402
 DEFAULT_PATH = os.path.join(HERE, "paid_lanes.tsv")
 COLUMNS = [
     "lane",
+    "admission",
     "input_usd_per_mtok",
     "output_usd_per_mtok",
     "cache_read_usd_per_mtok",
     "source",
     "as_of",
 ]
-PRICE_COLUMNS = COLUMNS[1:4]
+PRICE_COLUMNS = COLUMNS[2:5]
+REQUIRED = "required"
+OPT_IN = "opt-in"
+ADMISSIONS = (REQUIRED, OPT_IN)
 UNPRICED = "-"
 # A plain decimal: no sign, exponent, nan or inf. A long enough digit run
 # still parses to inf, so the parsed value is checked too.
@@ -57,6 +65,7 @@ class PaidLanesError(Exception):
 @dataclass(frozen=True)
 class PaidLane:
     lane: str
+    admission: str
     input_usd_per_mtok: Optional[float]
     output_usd_per_mtok: Optional[float]
     cache_read_usd_per_mtok: Optional[float]
@@ -89,6 +98,8 @@ def _row_failures(raw: Dict[str, str], lanes: FrozenSet[str]) -> Tuple[List[str]
     problems: List[str] = []
     if raw["lane"] not in lanes:
         problems.append(f"lane {raw['lane']!r} is not a cells.tsv lane")
+    if raw["admission"] not in ADMISSIONS:
+        problems.append(f"admission {raw['admission']!r} is not one of {', '.join(ADMISSIONS)}")
     prices: Dict[str, Optional[float]] = {}
     for column in PRICE_COLUMNS:
         prices[column], problem = _price(raw[column])
@@ -122,6 +133,7 @@ def load(path: str, cells_tsv: str) -> Dict[str, PaidLane]:
         if not problems:
             paid[raw["lane"]] = PaidLane(
                 lane=raw["lane"],
+                admission=raw["admission"],
                 input_usd_per_mtok=prices["input_usd_per_mtok"],
                 output_usd_per_mtok=prices["output_usd_per_mtok"],
                 cache_read_usd_per_mtok=prices["cache_read_usd_per_mtok"],
@@ -131,6 +143,10 @@ def load(path: str, cells_tsv: str) -> Dict[str, PaidLane]:
     if failures:
         raise PaidLanesError(failures)
     return paid
+
+
+def lanes_admitted(paid: Mapping[str, PaidLane], admission: str) -> FrozenSet[str]:
+    return frozenset(lane for lane, row in paid.items() if row.admission == admission)
 
 
 def dollars(input_tokens: int, output_tokens: int, cache_read_billed: int, row: PaidLane) -> Optional[float]:

@@ -22,11 +22,11 @@ estimate errs high, never low. A lane the earlier run did not plan, or on
 which no cell exited with usage, has no estimate. A request count the
 earlier run did not record (schema 1) is unknown, never 0.
 
-Paid lanes (rows in paid_lanes.tsv) also show their --token-budget and,
-with an estimate, the dollars paid_lanes.dollars gives for the estimated
-input, output and cache-read tokens (unavailable when a used dimension has
-no price), and a warning when the estimated billed tokens exceed the
-budget. A free lane shows no budget and no dollar figure.
+Paid lanes (rows in paid_lanes.tsv) also show their admission (required
+or opt-in), their --token-budget and, with an estimate, the dollars
+paid_lanes.dollars gives for the estimated input, output and cache-read
+tokens (unavailable when a used dimension has no price), and a warning
+when the estimated billed tokens exceed the budget. A free lane shows no budget and no dollar figure.
 
 Public API
   EstimateSourceError          the --estimate-from file is unreadable or
@@ -120,9 +120,10 @@ def _paid_lines(lane: str, estimated: Optional[Mapping[str, Optional[int]]], row
                 budgets: Mapping[str, int]) -> List[str]:
     budget = budgets.get(lane)
     budget_text = "none" if budget is None else f"{budget} billed tokens"
+    paid = f"  paid: admission {row.admission}, budget {budget_text}"
     if estimated is None:
-        return [f"  paid: budget {budget_text}"]
-    lines = [f"  paid: budget {budget_text}, estimated dollars (USD) {_dollars_text(estimated, row)}"]
+        return [paid]
+    lines = [f"{paid}, estimated dollars (USD) {_dollars_text(estimated, row)}"]
     billed = estimated["billed_tokens"]
     if budget is not None and billed is not None and billed > budget:
         lines.append(

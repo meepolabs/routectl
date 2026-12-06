@@ -57,13 +57,16 @@ Usage
                  include bedrock and for no other cell. Without them every
                  such cell is NOT_RUN(credential), detail no-aws-profile
   --paid-lanes   the paid-lanes table (default: the committed
-                 paid_lanes.tsv); a lane with a row is paid
+                 paid_lanes.tsv); a lane with a row is paid, and its
+                 admission is required or opt-in
   --token-budget billed tokens (input + output + cache read) after which a
                  paid lane launches no further cell; LANE=TOKENS, TOKENS a
-                 positive integer, repeatable, one per lane. Every paid
-                 lane with a cell left to launch after holds needs one (a
-                 held paid lane needs none), and each must name a paid
-                 lane; otherwise the run exits 2 before run.json
+                 positive integer, repeatable, one per lane. Every
+                 required paid lane with a cell left to launch after holds
+                 needs one (a held paid lane needs none), and each must
+                 name a paid lane; otherwise the run exits 2 before
+                 run.json. An opt-in paid lane without one is planned but
+                 never launched: the budget is the opt-in
   --hold         hold a lane for this run: LANE=TOKEN, LANE a cells.tsv
                  lane, TOKEN a NOT_RUN detail token (lowercase letters
                  and digits in `-`-separated words, at most 64 chars),
@@ -94,11 +97,16 @@ this order, each step over the cells the earlier ones left PENDING:
   1. holds: every cell of a lane held in held_lanes.tsv or by --hold is
      NOT_RUN(held) with the hold's detail (matrix.apply_holds)
   2. the token-budget refusal, over the lanes with a cell still PENDING:
-     a held paid lane needs no --token-budget (budget.check)
-  3. the driver and key file checks (matrix.preflight)
-  4. the AWS profile check for Bedrock cells
-A held cell is never launched and its driver, key file and AWS inputs are
-never looked at. Held cells stay in run.json, so the run is not partial.
+     a required paid lane without --token-budget exits 2, a held paid
+     lane needs none (budget.check)
+  3. every cell of an opt-in paid lane without --token-budget is
+     NOT_RUN(token-budget) with detail not-opted-in
+     (budget.mark_not_opted_in)
+  4. the driver and key file checks (matrix.preflight)
+  5. the AWS profile check for Bedrock cells
+A held or not-opted-in cell is never launched and its driver, key file and
+AWS inputs are never looked at. Such cells stay in run.json, so the run is
+not partial.
 
 Paid lanes. run.json records token_budgets with identity before the first
 cell. A paid lane runs one cell at a time (its next cell waits while one
@@ -878,8 +886,10 @@ def plan(opts: Options) -> RunLedger:
             raise Refused(EXIT_USAGE, "--only matches no cell")
     holds = matrix.add_flag_holds(paths, matrix.read_holds(paths), opts.holds)
     led = matrix.apply_holds(RunLedger.new(matrix.run_inputs(paths), specs).with_image(opts.image), holds)
-    check_budgets(opts, paths, [e.spec for e in led.entries if e.state is CellState.PENDING])
-    led = led.with_token_budgets(opts.token_budgets)
+    paid = load_paid_lanes(opts, paths)
+    check_budgets(opts, paid, [e.spec for e in led.entries if e.state is CellState.PENDING])
+    opt_in = paid_lanes.lanes_admitted(paid, paid_lanes.OPT_IN)
+    led = budget.mark_not_opted_in(led, opt_in, opts.token_budgets).with_token_budgets(opts.token_budgets)
     return refuse_without_aws_profile(matrix.preflight(led, paths, opts.key_dir), opts.aws)
 
 
@@ -892,10 +902,10 @@ def load_paid_lanes(opts: Options, paths: matrix.Paths) -> Dict[str, paid_lanes.
         raise Refused(EXIT_USAGE, f"the paid-lanes table cannot be read: {exc.strerror}") from None
 
 
-def check_budgets(opts: Options, paths: matrix.Paths, specs: Sequence[CellSpec]) -> None:
-    paid = load_paid_lanes(opts, paths)
+def check_budgets(opts: Options, paid: Mapping[str, paid_lanes.PaidLane], specs: Sequence[CellSpec]) -> None:
+    required = paid_lanes.lanes_admitted(paid, paid_lanes.REQUIRED)
     try:
-        budget.check((s.lane for s in specs), frozenset(paid), opts.token_budgets)
+        budget.check((s.lane for s in specs), required, frozenset(paid), opts.token_budgets)
     except budget.BudgetError as exc:
         raise Refused(EXIT_USAGE, str(exc)) from None
 

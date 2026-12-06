@@ -29,7 +29,7 @@ import mdtext  # noqa: E402
 import report  # noqa: E402
 from ledger import CellState, Tokens  # noqa: E402
 
-PAID_HEADER = "lane\tinput_usd_per_mtok\toutput_usd_per_mtok\tcache_read_usd_per_mtok\tsource\tas_of\n"
+PAID_HEADER = "lane\tadmission\tinput_usd_per_mtok\toutput_usd_per_mtok\tcache_read_usd_per_mtok\tsource\tas_of\n"
 PAID_LANE = "anthropic-api"
 FREE_LANE = "openai-responses"
 OTHER_FREE_LANE = "bedrock-converse"
@@ -197,7 +197,7 @@ class UseTableTests(RunCase):
         return PaidRoot(self._tmp.name, price_row).paths
 
     def test_only_the_paid_row_shows_budget_use_overshoot_and_dollars(self) -> None:
-        paths = self.paid(f"{PAID_LANE}\t3\t15\t0.3\thttps://example.com/pricing\t2026-12-01\n")
+        paths = self.paid(f"{PAID_LANE}\trequired\t3\t15\t0.3\thttps://example.com/pricing\t2026-12-01\n")
         billed = 10007 + 2011 + 5013
         cases = [
             ("budget below use", 15000, ["15000", str(billed), str(billed - 15000), "`0.0617`"]),
@@ -215,7 +215,7 @@ class UseTableTests(RunCase):
                 self.assertTrue(built.complete, built.files[report.REPORT_MD])
 
     def test_a_dash_price_on_a_used_dimension_shows_dollars_unavailable(self) -> None:
-        paths = self.paid(f"{PAID_LANE}\t3\t-\t0.3\thttps://example.com/pricing\t2026-12-01\n")
+        paths = self.paid(f"{PAID_LANE}\trequired\t3\t-\t0.3\thttps://example.com/pricing\t2026-12-01\n")
 
         built = self.build_at(paths, self.dense_plans(), budgets={PAID_LANE: 15000})
 
@@ -227,7 +227,7 @@ class UseTableTests(RunCase):
         self.assertIn("A budget is a stop-launching threshold, not a ceiling", built.files[report.REPORT_MD])
 
     def test_a_refused_paid_table_publishes_incomplete(self) -> None:
-        paths = self.paid("no-such-lane\t3\t15\t0.3\tsrc\t2026-12-01\n")
+        paths = self.paid("no-such-lane\trequired\t3\t15\t0.3\tsrc\t2026-12-01\n")
 
         built = self.build_at(paths, [plant("clean-control")])
 
@@ -237,8 +237,9 @@ class UseTableTests(RunCase):
 
 class TokenBudgetCellTests(RunCase):
     def test_a_not_run_cell_shows_its_reason_and_detail_and_keeps_the_run_complete(self) -> None:
-        for reason, detail in (("token-budget", "budget-reached"), ("held", "account-on-hold")):
-            with self.subTest(reason):
+        rows = (("token-budget", "budget-reached"), ("token-budget", "not-opted-in"), ("held", "account-on-hold"))
+        for reason, detail in rows:
+            with self.subTest(detail):
                 self.fresh()
                 stopped = plant("clean-control", model="z", state=CellState.NOT_RUN, reason=reason,
                                 detail=detail, rc=None)

@@ -47,7 +47,7 @@ from test_run import (  # noqa: E402
 SEAT_LANE = "anthropic-api"
 OTHER_LANE = "openai-responses"
 PAID_LANE = "openai-compat.ollama"
-PAID_HEADER = "lane\tinput_usd_per_mtok\toutput_usd_per_mtok\tcache_read_usd_per_mtok\tsource\tas_of\n"
+PAID_HEADER = "lane\tadmission\tinput_usd_per_mtok\toutput_usd_per_mtok\tcache_read_usd_per_mtok\tsource\tas_of\n"
 PRICES = (Fraction(1), Fraction(2), Fraction(1, 2))
 INPUTS = inputs_fixture.run_inputs(cases=("case-00",))
 ESTIMATED = ("requests", "input", "output", "reasoning", "cache read")
@@ -146,6 +146,10 @@ def estimate_of(block: dict) -> Optional[Dict[str, Optional[int]]]:
     return out
 
 
+def all_specs_for(pattern: str) -> List[CellSpec]:
+    return [s for s in all_specs() if fnmatch.fnmatchcase(s.id, pattern)]
+
+
 class PlanCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -176,11 +180,11 @@ class PlanCase(unittest.TestCase):
             self.plan_argv(only, *flags, **kwargs), env=self.rig.env(), capture_output=True, text=True, timeout=120,
         )
 
-    def paid_table(self) -> str:
+    def paid_table(self, admission: str = "required") -> str:
         path = os.path.join(self.rig.root, "paid_lanes.tsv")
         prices = "\t".join(str(float(p)) for p in PRICES)
         with open(path, "w", encoding="utf-8") as handle:
-            handle.write(PAID_HEADER + f"{PAID_LANE}\t{prices}\thttps://example.com/pricing\t2026-12-01\n")
+            handle.write(PAID_HEADER + f"{PAID_LANE}\t{admission}\t{prices}\thttps://example.com/pricing\t2026-12-01\n")
         return path
 
 
@@ -322,7 +326,7 @@ class PaidLaneTests(PlanCase):
         paid = lanes[PAID_LANE]
         self.assertTrue(paid["paid"])
         self.assertEqual(estimate_of(paid), estimated)
-        self.assertIn(f"paid: budget 10000000 billed tokens, estimated dollars (USD) {float(dollars):.4f}", paid["lines"])
+        self.assertIn(f"paid: admission required, budget 10000000 billed tokens, estimated dollars (USD) {float(dollars):.4f}", paid["lines"])
         free = lanes[SEAT_LANE]
         self.assertFalse(free["paid"])
         self.assertFalse([line for line in free["lines"] if "dollar" in line or "budget" in line], free)
@@ -336,12 +340,12 @@ class PaidLaneTests(PlanCase):
                 warnings = [line for line in lanes[PAID_LANE]["lines"] if line.startswith("WARNING")]
                 self.assertEqual(bool(warnings), warns, lanes[PAID_LANE])
 
-    def test_a_planned_paid_lane_without_a_budget_is_refused(self) -> None:
+    def test_a_planned_required_lane_without_a_budget_is_refused(self) -> None:
         done = self.plan([KEYED_PAIRING], "--paid-lanes", self.paid_table())
 
         self.assertEqual(done.returncode, run.EXIT_USAGE, done.stderr)
         self.assertEqual(done.stdout, "")
-        self.assertIn("without a --token-budget", done.stderr)
+        self.assertIn("is required and planned without a --token-budget", done.stderr)
 
 
 class RecordedInputsTests(PlanCase):
@@ -450,9 +454,9 @@ class WeldRefusalTests(PlanCase):
         self.assert_refused("lane bedrock-converse: family claude holds 2 extras while")
 
 
-class HoldPlanTests(PlanCase):
-    """Holds in the plan: in-process over a copy of the inputs, so a
-    committed hold can be planted in held_lanes.tsv."""
+class InProcessPlanCase(PlanCase):
+    """The plan in-process over a copy of the inputs, so a committed hold
+    can be planted in held_lanes.tsv and a driver removed."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -481,6 +485,7 @@ class HoldPlanTests(PlanCase):
             code = run.refusal_code(lambda: run.print_plan(opts, self.rig.env()))
         return code, (built[0] if built else None), out.getvalue(), "\n".join(logs.output)
 
+class HoldPlanTests(InProcessPlanCase):
     def test_a_committed_hold_marks_the_lane_held_in_the_plan_with_no_key(self) -> None:
         os.remove(os.path.join(self.rig.keys, "ollama-api-key"))
         self.commit_hold(PAID_LANE, "account-on-hold")
@@ -545,6 +550,67 @@ class HoldPlanTests(PlanCase):
         self.assertEqual(code, run.EXIT_USAGE, logged)
         self.assertEqual(out, "")
         self.assertIn(f"{self.paths.held_lanes_tsv}:", logged)
+
+
+class AdmissionPlanTests(InProcessPlanCase):
+    def paid_states(self, led: Optional[RunLedger]) -> set:
+        assert led is not None
+        return {(e.state, e.reason, e.detail) for e in led.entries if e.spec.lane == PAID_LANE}
+
+    def test_an_opt_in_lane_without_a_budget_is_planned_not_opted_in_and_shows_its_admission(self) -> None:
+        code, led, out, logged = self.planned(
+            [SEAT_PAIRING, KEYED_PAIRING], "--paid-lanes", self.paid_table("opt-in"),
+        )
+
+        self.assertEqual(code, run.EXIT_OK, logged)
+        self.assertEqual(self.paid_states(led), {(CellState.NOT_RUN, "token-budget", "not-opted-in")})
+        lanes = parse_plan(out)
+        self.assertEqual((lanes[PAID_LANE]["planned"], lanes[PAID_LANE]["to_launch"]), (8, 0))
+        self.assertIn("paid: admission opt-in, budget none", lanes[PAID_LANE]["lines"])
+        self.assertEqual((lanes[SEAT_LANE]["planned"], lanes[SEAT_LANE]["to_launch"]), (8, 8))
+
+    def test_an_opt_in_lane_with_a_budget_is_planned_to_launch(self) -> None:
+        code, led, out, logged = self.planned(
+            [KEYED_PAIRING], "--paid-lanes", self.paid_table("opt-in"), "--token-budget", f"{PAID_LANE}=1000",
+        )
+
+        self.assertEqual(code, run.EXIT_OK, logged)
+        self.assertEqual(self.paid_states(led), {(CellState.PENDING, None, None)})
+        lanes = parse_plan(out)
+        self.assertEqual(lanes[PAID_LANE]["to_launch"], 8)
+        self.assertIn("paid: admission opt-in, budget 1000 billed tokens", lanes[PAID_LANE]["lines"])
+
+    def test_a_required_lane_shows_its_admission(self) -> None:
+        code, _, out, logged = self.planned(
+            [KEYED_PAIRING], "--paid-lanes", self.paid_table(), "--token-budget", f"{PAID_LANE}=1000",
+        )
+
+        self.assertEqual(code, run.EXIT_OK, logged)
+        self.assertIn("paid: admission required, budget 1000 billed tokens", parse_plan(out)[PAID_LANE]["lines"])
+
+    def test_held_beats_not_opted_in_beats_driver_beats_credential(self) -> None:
+        # One lane carries every condition; each row lifts the one above it.
+        os.remove(os.path.join(self.rig.keys, "ollama-api-key"))
+        driver = os.path.join(self.paths.drivers_dir, all_specs_for(KEYED_PAIRING)[0].driver)
+        aside = driver + ".aside"
+        os.rename(driver, aside)
+        table = self.paid_table("opt-in")
+        budget_flag = ("--token-budget", f"{PAID_LANE}=1000")
+        rows = [
+            ("held", ("--hold", f"{PAID_LANE}=smoke-failed"), False, ("held", "smoke-failed")),
+            ("not opted in", (), False, ("token-budget", "not-opted-in")),
+            ("driver missing", budget_flag, False, ("driver", "missing")),
+            ("key missing", budget_flag, True, ("credential", "missing")),
+        ]
+        for name, flags, driver_back, (reason, detail) in rows:
+            with self.subTest(name):
+                if driver_back:
+                    os.rename(aside, driver)
+
+                code, led, _, logged = self.planned([KEYED_PAIRING], "--paid-lanes", table, *flags)
+
+                self.assertEqual(code, run.EXIT_OK, logged)
+                self.assertEqual(self.paid_states(led), {(CellState.NOT_RUN, reason, detail)})
 
 
 @dataclass(frozen=True)
