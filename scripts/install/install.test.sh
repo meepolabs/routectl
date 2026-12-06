@@ -24,7 +24,7 @@ REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 SCRIPT="$HERE/install.sh"
 RELEASE_YML="$REPO_ROOT/.github/workflows/release.yml"
 VERSION='0.9.0'
-EXPECTED_ROWS=82
+EXPECTED_ROWS=116
 
 for tool in sh curl sha256sum shasum mktemp mkdir rm sed grep tr chmod mv cmp stat; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -152,11 +152,21 @@ EOF
     chmod 755 "$C/bin/curl"
 }
 
-# A cosign that records its argv one per line, prints printf format $2 and
-# exits with $1.
+# The `cosign version` text of a release with the verify-blob fix.
+USABLE_COSIGN_VERSION='GitVersion:    v3.1.4\nGitCommit:     0000000\n'
+
+# A cosign that logs each call on one line to cosign.calls. `cosign version`
+# prints printf format $3 (USABLE_COSIGN_VERSION when $3 is unset) and exits 0; any
+# other call records its argv one per line in cosign.argv, prints printf
+# format $2 and exits with $1.
 stub_cosign() {
     cat >"$C/bin/cosign" <<EOF
 #!/bin/sh
+printf '%s\n' "\$*" >>'$C/cosign.calls'
+if [ "\$*" = version ]; then
+    printf '${3-$USABLE_COSIGN_VERSION}'
+    exit 0
+fi
 for a in "\$@"; do printf '%s\n' "\$a" >>'$C/cosign.argv'; done
 printf '${2:-}'
 exit $1
@@ -197,6 +207,8 @@ install_dir_empty() { [[ -z "$(ls -A "$C/install")" ]]; }
 never_ran() { [[ ! -e "$C/marker" ]]; }
 no_download() { [[ ! -s "$C/curl.log" ]]; }
 no_escape() { ! LC_ALL=C grep -q $'\033' "$C/out"; }
+only_printable() { ! LC_ALL=C grep -q '[^ -~]' "$C/out"; }
+verify_blob_called() { grep -q '^verify-blob ' "$C/cosign.calls" 2>/dev/null; }
 nothing_installed() { install_dir_empty && never_ran; }
 
 # --- tampered binary and its positive control --------------------------------
@@ -369,6 +381,67 @@ check "no cosign on PATH: the test PATH has no cosign" eval '[[ ! -e "$C/bin/cos
 check "no cosign on PATH: prints signature: not checked (cosign not installed)" \
     eval 'installed_ok linux-x86_64 && out_has "signature: not checked (cosign not installed)"'
 
+# --- cosign version floor -----------------------------------------------------
+
+# Stubs a cosign whose `cosign version` prints printf format $2 and runs the
+# script. $3 is "verified" when verify-blob must run, or the exact signature
+# line expected without it.
+cosign_version_row() {
+    local name="$1" version_text="$2" want="$3"
+    new_case
+    make_stage
+    stub_cosign 0 '' "$version_text"
+    run_install
+    if [[ "$want" == verified ]]; then
+        if installed_ok linux-x86_64 && verify_blob_called && out_has 'signature: verified with cosign'; then
+            pass "cosign version $name: verify-blob runs"
+        else
+            fail "cosign version $name: verify-blob runs"
+        fi
+    elif installed_ok linux-x86_64 && grep -qxF -- "$want" "$C/out" && ! verify_blob_called &&
+        ! grep -q 'SHA256SUMS\.cosign\.bundle' "$C/curl.log" && out_has 'checksum: verified' &&
+        ! out_has 'signature: verified' && only_printable; then
+        pass "cosign version $name: not checked, installs on the checksum"
+    else
+        fail "cosign version $name: not checked, installs on the checksum"
+    fi
+}
+old_cosign() {
+    printf 'signature: not checked (cosign %s has a known verification bypass; upgrade to v3.1.3 or later)' "$1"
+}
+UNKNOWN_COSIGN='signature: not checked (cosign version unknown)'
+cosign_text() { printf 'cosign: A tool\\n\\nGitVersion:    %s\\nGitCommit:     0000000\\n' "$1"; }
+
+cosign_version_row v1.13.1 "$(cosign_text v1.13.1)" "$(old_cosign v1.13.1)"
+cosign_version_row v2.6.2 "$(cosign_text v2.6.2)" "$(old_cosign v2.6.2)"
+cosign_version_row v2.6.4 "$(cosign_text v2.6.4)" "$(old_cosign v2.6.4)"
+cosign_version_row v2.6.5 "$(cosign_text v2.6.5)" verified
+cosign_version_row v2.7.0 "$(cosign_text v2.7.0)" verified
+cosign_version_row v3.0.0 "$(cosign_text v3.0.0)" "$(old_cosign v3.0.0)"
+cosign_version_row v3.1.2 "$(cosign_text v3.1.2)" "$(old_cosign v3.1.2)"
+cosign_version_row v3.1.3 "$(cosign_text v3.1.3)" verified
+cosign_version_row v3.1.10 "$(cosign_text v3.1.10)" verified
+cosign_version_row v3.10.0 "$(cosign_text v3.10.0)" verified
+cosign_version_row v4.0.0 "$(cosign_text v4.0.0)" verified
+cosign_version_row v10.0.0 "$(cosign_text v10.0.0)" verified
+cosign_version_row "v3.1.4 with a +build suffix" "$(cosign_text v3.1.4+abc.1)" verified
+cosign_version_row "v3.1.4-rc.1 (pre-release past the floor)" "$(cosign_text v3.1.4-rc.1)" verified
+cosign_version_row "v3.1.3-rc.1 (pre-release of the floor)" "$(cosign_text v3.1.3-rc.1)" \
+    "$(old_cosign 'v3.1.3 pre-release')"
+cosign_version_row "v2.6.5-rc.1 (pre-release of the floor)" "$(cosign_text v2.6.5-rc.1)" \
+    "$(old_cosign 'v2.6.5 pre-release')"
+cosign_version_row "v3.1.4 with CRLF line ends" 'GitVersion:    v3.1.4\r\nGitCommit:     0000000\r\n' verified
+cosign_version_row "no GitVersion line" 'cosign version 3.1.4\n' "$UNKNOWN_COSIGN"
+cosign_version_row "GitVersion devel" "$(cosign_text devel)" "$UNKNOWN_COSIGN"
+cosign_version_row "GitVersion without the v" "$(cosign_text 3.1.4)" "$UNKNOWN_COSIGN"
+cosign_version_row "two-part version" "$(cosign_text v3.1)" "$UNKNOWN_COSIGN"
+cosign_version_row "letters in the patch" "$(cosign_text v3.1.x4)" "$UNKNOWN_COSIGN"
+cosign_version_row "trailing junk after the patch" "$(cosign_text v3.1.4junk)" "$UNKNOWN_COSIGN"
+cosign_version_row "escape bytes in the version" "$(cosign_text 'v3.1.4\033]0;x\007')" "$UNKNOWN_COSIGN"
+check "fixture control: the escape-bytes row's stub prints ESC" \
+    eval 'LC_ALL=C grep -q $'"'"'\033'"'"' <("$C/bin/cosign" version)'
+cosign_version_row "empty output" '' "$UNKNOWN_COSIGN"
+
 # --- checksum tools ---------------------------------------------------------
 
 new_case
@@ -513,6 +586,18 @@ check "default base: https only for requests and redirects, release download add
         grep -qF "https://github.com/meepolabs/routectl/releases/latest/download/SHA256SUMS" "$C/curl.log" &&
         ! out_has "ROUTECTL_INSTALL_BASE_URL" && nothing_installed'
 
+# A curl whose error text holds terminal escapes, as a server-chosen
+# certificate name can make it.
+new_case
+make_stage
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>'"'$C/curl.log'"'\nprintf "curl: (60) SSL: subject x\\033]0;PWNED\\007y\\n" >&2\nexit 22\n' >"$C/bin/curl"
+run_install
+check "curl error text: shown without bytes outside printable ASCII" \
+    eval 'refused && out_has "curl: (60) SSL: subject x]0;PWNEDy" && out_has "could not download" &&
+        only_printable && nothing_installed'
+check "fixture control: the curl stub writes ESC and BEL to stderr" \
+    eval '[[ "$("$C/bin/curl" x 2>&1 >/dev/null | LC_ALL=C tr -cd "\\033\\007" | wc -c)" -eq 2 ]]'
+
 # --- curl configuration and network ------------------------------------------
 
 # A .curlrc in HOME that would loosen every check and print a marker after
@@ -593,31 +678,30 @@ shasum -a 256 install.sh > install.sh.sha256
 if [ ! -f dist/install.sh ]; then
 echo "FAIL: missing install script: dist/install.sh" >&2'
 
-# Lines of the release job in workflow $1, minus whole-line comments and
-# blanks.
-release_job_block() {
-    awk '
-        $0 == "  release:" { in_job = 1; next }
+# Lines of job $2 in workflow $1, minus whole-line comments and blanks.
+job_block() {
+    awk -v head="  $2:" '
+        $0 == head { in_job = 1; next }
         in_job && /^  [A-Za-z0-9_-]+:$/ { exit }
         in_job && !/^[[:space:]]*(#.*)?$/ { print }
     ' "$1"
 }
 
-# One label per release job step, in order: its name, or for an unnamed
-# step the action it uses without owner or pin. A step item of any other
-# shape prints a line that matches no label.
-release_step_labels() {
-    release_job_block "$1" | awk '
+# One label per step of job $2 in workflow $1, in order: its name, or for
+# an unnamed step the action it uses without owner or pin. A step item of
+# any other shape prints a line that matches no label.
+job_step_labels() {
+    job_block "$1" "$2" | awk '
         /^      - name: / { sub(/^      - name: /, ""); print; next }
         /^      - uses: / { s = $0; sub(/^      - uses: [^\/]*\//, "", s); sub(/@.*/, "", s); print s; next }
         /^      - / { print "unrecognized step item" }
     '
 }
 
-# Lines of the release job step named $2 in workflow $1, its name line
+# Lines of the step named $3 in job $2 of workflow $1, its name line
 # included.
-release_step_block() {
-    release_job_block "$1" | awk -v head="      - name: $2" '
+job_step_block() {
+    job_block "$1" "$2" | awk -v head="      - name: $3" '
         $0 == head { in_step = 1; print; next }
         in_step && /^      - / { exit }
         in_step { print }
@@ -629,14 +713,14 @@ release_step_block() {
 # exactly once, and the stage step copies the repo script into dist.
 release_stages_install_before_aggregate() {
     local labels want
-    labels="$(release_step_labels "$1")"
+    labels="$(job_step_labels "$1" release)"
     want="download-artifact
 $STAGE_STEP
 assert all matrix targets present
 aggregate checksums
 sign aggregate SHA256SUMS"
     [[ "$(grep -xF -f <(printf '%s\n' "$want") <<<"$labels")" == "$want" ]] || return 1
-    release_step_block "$1" "$STAGE_STEP" |
+    job_step_block "$1" release "$STAGE_STEP" |
         grep -qx '          cp scripts/install/install.sh dist/install.sh'
 }
 
@@ -644,7 +728,7 @@ sign aggregate SHA256SUMS"
 # dist, and a shasum of the bare name into its sidecar.
 release_sidecar_names_bare_file() {
     local block
-    block="$(release_step_block "$1" "$STAGE_STEP")"
+    block="$(job_step_block "$1" release "$STAGE_STEP")"
     [[ -n "$block" ]] || return 1
     [[ "$(sed -n '/^        run: |$/,$p' <<<"$block" | sed 1d)" == "$STAGE_RUN_LINES" ]]
 }
@@ -652,7 +736,7 @@ release_sidecar_names_bare_file() {
 # Holds when the assert step refuses to go on without dist/install.sh.
 release_assert_requires_install() {
     local block
-    block="$(release_step_block "$1" 'assert all matrix targets present')"
+    block="$(job_step_block "$1" release 'assert all matrix targets present')"
     grep -qxF '          if [ ! -f dist/install.sh ]; then' <<<"$block" &&
         grep -qxF '            exit 1' <<<"$(sed -n '/dist\/install\.sh ]; then$/,/^          fi$/p' <<<"$block")"
 }
@@ -665,6 +749,21 @@ release_writes_install_once() {
     found="$(grep -v '^[[:space:]]*#' "$1" | grep -F 'install.sh' | sed 's/^[[:space:]]*//')"
     grep -qxF 'cp scripts/install/install.sh dist/install.sh' <<<"$found" || return 1
     ! grep -vxF -f <(printf '%s\n' "$INSTALL_SH_LINES") <<<"$found" | grep -q .
+}
+
+VALIDATE_TEST_STEP='      - name: install script behavior test
+        timeout-minutes: 5
+        run: bash scripts/install/install.test.sh'
+
+# Holds when the validate job's first steps are checkout, the AWS-LC
+# preflight and this test, and the test step is exactly the run line with a
+# five-minute cap, so the script is tested before anything is built.
+validate_runs_install_test() {
+    local want='checkout
+AWS-LC build environment preflight
+install script behavior test'
+    [[ "$(job_step_labels "$1" validate | sed -n 1,3p)" == "$want" ]] || return 1
+    [[ "$(job_step_block "$1" validate 'install script behavior test')" == "$VALIDATE_TEST_STEP" ]]
 }
 
 WIRING_DIR="$TMP/wiring"
@@ -709,6 +808,13 @@ assert_release_wiring "nothing but the stage step writes dist/install.sh" \
     release_writes_install_once \
     's#^(          cp scripts/install/install\.sh dist/install\.sh)$#\1\n          sed -i "s/@VERSION@/1.2.3/" dist/install.sh#' \
     's#^(          cp scripts/install/install\.sh dist/install\.sh)$#\1\n          echo "VERSION=1.2.3" >> dist/install.sh#'
+assert_release_wiring "validate tests the install script before any build step" \
+    validate_runs_install_test \
+    '/^      - name: install script behavior test$/,/install\.test\.sh$/d' \
+    '/^      - name: install script behavior test$/,/install\.test\.sh$/{H;d};/^        run: cargo fmt --all -- --check$/{p;x;s/^\n//}' \
+    's#^(        run: bash scripts/install/install\.test\.sh)$#\1 || true#' \
+    '/^      - name: install script behavior test$/{n;/^        timeout-minutes: 5$/d}' \
+    's#^(      - name: install script behavior test)$#\1\n        if: false#'
 
 # --- summary ----------------------------------------------------------------
 

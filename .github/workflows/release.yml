@@ -165,6 +165,10 @@ jobs:
           persist-credentials: false
       - name: AWS-LC build environment preflight
         run: bash scripts/assert-aws-lc-env.sh
+      # The release job publishes this tag's install script; no network.
+      - name: install script behavior test
+        timeout-minutes: 5
+        run: bash scripts/install/install.test.sh
 
       # Reject malformed `version` inputs from workflow_dispatch
       # before the value flows into filenames, env vars, and `awk`

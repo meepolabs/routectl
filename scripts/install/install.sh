@@ -9,9 +9,10 @@
 #                              file:// only (default: the latest GitHub release)
 #
 # The downloaded binary runs only after its SHA-256 digest matches the one
-# SHA256SUMS lists for it, and, when cosign is installed, after cosign has
-# verified the signature on SHA256SUMS. Every function is defined before the
-# single call on the last line, so a download cut short runs nothing.
+# SHA256SUMS lists for it, and, when a cosign without a known verification
+# bypass is installed, after cosign has verified the signature on SHA256SUMS.
+# Every function is defined before the single call on the last line, so a
+# download cut short runs nothing.
 
 DEFAULT_BASE_URL='https://github.com/meepolabs/routectl/releases/latest/download'
 BIN_NAME='routectl'
@@ -122,11 +123,15 @@ make_work_dir() {
 
 # -q must stay the first argument: it stops curl reading the user's .curlrc,
 # which could turn off certificate checks or widen the allowed protocols.
+# curl's error text can quote bytes the server chose (a certificate name), so
+# it is printed only through show_log.
 fetch() {
-    curl -q --proto "$proto" --proto-redir "$proto" --tlsv1.2 \
+    if ! curl -q --proto "$proto" --proto-redir "$proto" --tlsv1.2 \
         --fail --silent --show-error --location \
-        --output "$2" "$1" ||
+        --output "$2" "$1" 2>"$work_dir/curl.log"; then
+        show_log "$work_dir/curl.log" 5
         die "could not download $1. Nothing was installed."
+    fi
 }
 
 # Picks this platform's line out of SHA256SUMS. Exactly one line may name the
@@ -189,9 +194,69 @@ verify_checksum() {
     say 'checksum: verified'
 }
 
+# Sets cosign_major, cosign_minor, cosign_patch and cosign_pre ('yes' for a
+# pre-release suffix) from the first GitVersion line of `cosign version`,
+# whose value has the form v<major>.<minor>.<patch> with an optional
+# -<pre-release> or +<build> suffix. Returns 1 when the version cannot be read.
+read_cosign_version() {
+    cosign version >"$work_dir/cosign-version.log" 2>&1 || return 1
+    v="$(LC_ALL=C tr -d '\r' <"$work_dir/cosign-version.log" |
+        sed -n 's/^GitVersion:[[:blank:]]*\([^[:blank:]]*\)[[:blank:]]*$/\1/p' | sed -n 1p)"
+    case "$v" in
+        v*.*.*) v="${v#v}" ;;
+        *) return 1 ;;
+    esac
+    cosign_major="${v%%.*}"
+    v="${v#*.}"
+    cosign_minor="${v%%.*}"
+    v="${v#*.}"
+    cosign_patch="${v%%[!0123456789]*}"
+    v="${v#"$cosign_patch"}"
+    for n in "$cosign_major" "$cosign_minor" "$cosign_patch"; do
+        case "$n" in
+            '' | *[!0123456789]* | ???????*) return 1 ;;
+        esac
+    done
+    case "$v" in
+        '' | +*) cosign_pre='no' ;;
+        -?*) cosign_pre='yes' ;;
+        *) return 1 ;;
+    esac
+}
+
+# cosign v2.6.5 and v3.1.3 fixed a verify-blob bypass (GHSA-fx35-mq7g-6g98)
+# that accepts a bundle signed by any key; a pre-release of a fixed version
+# counts as older than it.
+cosign_is_fixed() {
+    if [ "$cosign_major" -ge 4 ]; then
+        return 0
+    fi
+    case "$cosign_major" in
+        2) floor_minor=6 floor_patch=5 ;;
+        3) floor_minor=1 floor_patch=3 ;;
+        *) return 1 ;;
+    esac
+    [ "$cosign_minor" -gt "$floor_minor" ] && return 0
+    [ "$cosign_minor" -lt "$floor_minor" ] && return 1
+    [ "$cosign_patch" -gt "$floor_patch" ] && return 0
+    [ "$cosign_patch" -eq "$floor_patch" ] && [ "$cosign_pre" = 'no' ]
+}
+
 verify_signature() {
     if ! command -v cosign >/dev/null 2>&1; then
         say 'signature: not checked (cosign not installed)'
+        return
+    fi
+    if ! read_cosign_version; then
+        say 'signature: not checked (cosign version unknown)'
+        return
+    fi
+    if ! cosign_is_fixed; then
+        cosign_shown="v$cosign_major.$cosign_minor.$cosign_patch"
+        if [ "$cosign_pre" = 'yes' ]; then
+            cosign_shown="$cosign_shown pre-release"
+        fi
+        say "signature: not checked (cosign $cosign_shown has a known verification bypass; upgrade to v3.1.3 or later)"
         return
     fi
     fetch "$base/SHA256SUMS.cosign.bundle" "$work_dir/SHA256SUMS.cosign.bundle"

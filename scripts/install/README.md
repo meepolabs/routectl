@@ -16,8 +16,8 @@ change to any of them breaks installs we never see.
 
 | File | What it does |
 |---|---|
-| `install.sh` | POSIX sh, needs only curl and sha256sum or shasum. Reads `SHA256SUMS` from the release, picks the one line for this platform by exact asset name, downloads that binary, checks its checksum, checks the signature on `SHA256SUMS` when cosign is installed, runs the binary's `--version`, then moves it into place |
-| `install.test.sh` | Behavior test. Runs `install.sh` under `sh` against `file://` stages of fake binaries, with stub `uname` and `cosign` on a PATH it builds itself. No network, no docker. CI runs it in the internal-ids job |
+| `install.sh` | POSIX sh, needs only curl and sha256sum or shasum. Reads `SHA256SUMS` from the release, picks the one line for this platform by exact asset name, downloads that binary, checks its checksum, checks the signature on `SHA256SUMS` when cosign v3.1.3 or later (v2.6.5 or later on 2.x) is installed, runs the binary's `--version`, then moves it into place |
+| `install.test.sh` | Behavior test. Runs `install.sh` under `sh` against `file://` stages of fake binaries, with stub `uname` and `cosign` on a PATH it builds itself. No network, no docker. CI runs it in the internal-ids job, and the release workflow runs it in its validate job before anything is built |
 
 ## Environment variables
 
@@ -37,6 +37,18 @@ signature: verified with cosign
 
 The second line reads `signature: not checked (cosign not installed)` when
 cosign is not on PATH. A cosign that fails to verify stops the install.
+
+The signature check needs cosign v3.1.3 or later, or v2.6.5 or later on 2.x.
+Older versions have a known verification bypass (GHSA-fx35-mq7g-6g98), so
+the script does not run them. It installs on the checksum alone and prints:
+
+```
+signature: not checked (cosign <version> has a known verification bypass; upgrade to v3.1.3 or later)
+```
+
+A pre-release of v3.1.3 or v2.6.5 counts as older. When the script cannot
+read the version from `cosign version`, the line reads
+`signature: not checked (cosign version unknown)`.
 
 ## What the script never does
 
