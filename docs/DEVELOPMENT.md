@@ -1084,7 +1084,8 @@ plus extras on any lane that lists them; the Bedrock lanes are
 `bedrock-invoke` and `bedrock-converse` in us-west-2 and `bedrock-mantle`
 in us-east-1), and `scripts/wire_watch/models.tsv` lists the same nicknames
 for every such lane, and no other, with a tier
-(`primary` runs every case, `extra` a small set, at most
+(`primary` runs every case (a `switch_model` case only on a lane with
+both switch aliases, and never on `claude-code.sh`), `extra` a small set, at most
 `MAX_EXTRAS_PER_LANE` = 6 per lane; `listed` is in the account's window
 but not run and has no `[models.<nick>]` entry), a family (the vendor's
 product line as a lowercase token: `claude` for opus, sonnet and haiku

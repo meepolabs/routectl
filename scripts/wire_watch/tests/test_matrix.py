@@ -8,6 +8,7 @@ defect is applied to the copy only.
 
 import csv
 import io
+import json
 import os
 import re
 import shutil
@@ -471,11 +472,31 @@ def is_bedrock_row(row: dict) -> bool:
     return "bedrock" in row["providers"].split(",")
 
 
+def switch_case_ids(paths: matrix.Paths) -> set:
+    found = set()
+    for name in os.listdir(paths.cases_dir):
+        if name.endswith(".json"):
+            with open(os.path.join(paths.cases_dir, name), encoding="utf-8") as handle:
+                if json.load(handle)["knobs"]["switch_model"] is True:
+                    found.add(name[: -len(".json")])
+    return found
+
+
+def has_switch_aliases(paths: matrix.Paths, lane: str) -> bool:
+    with open(os.path.join(paths.config_dir, lane + ".toml"), encoding="utf-8") as handle:
+        text = handle.read()
+    aliases = text.split("\n[aliases]\n", 1)[1].split("\n[", 1)[0] if "\n[aliases]\n" in text else ""
+    return all(re.search(rf'^"{name}"\s*=', aliases, re.MULTILINE) for name in ("switch-from", "switch-target"))
+
+
 def expected_counts(paths: matrix.Paths) -> dict:
     """The count formula, computed from the raw files without matrix.py:
-    every cells.tsv row runs its lane's primary on every case, and its
-    swept provider tables' extras on two cases, three with thinking."""
+    every cells.tsv row runs its lane's primary on every case except a
+    switch_model case, which only rows other than claude-code.sh on a lane
+    with both switch aliases run, and its swept provider tables' extras on
+    two cases, three with thinking."""
     cases = case_ids(paths)
+    switch_cases = switch_case_ids(paths)
     models = data_rows(paths.models_tsv)
     providers = {}
     for lane in {m["lane"] for m in models}:
@@ -487,7 +508,9 @@ def expected_counts(paths: matrix.Paths) -> dict:
     for row in data_rows(paths.cells_tsv):
         lane_models = [m for m in models if m["lane"] == row["lane"] and m["tier"] != "listed"]
         swept = set() if row["sweep"] == "-" else set(row["sweep"].split(","))
-        n = len(cases) * sum(1 for m in lane_models if m["tier"] == "primary")
+        runs_switch = row["driver"] != "claude-code.sh" and has_switch_aliases(paths, row["lane"])
+        primary_cases = len(cases) if runs_switch else len(cases) - len(switch_cases)
+        n = primary_cases * sum(1 for m in lane_models if m["tier"] == "primary")
         n += sum(
             2 + (1 if m["thinking"] == "yes" else 0)
             for m in lane_models
@@ -601,6 +624,99 @@ class ExpansionTests(MatrixTestCase):
         before = matrix.build_ledger(self.paths, self.key_dir).to_json()
         os.remove(os.path.join(self.paths.cases_dir, "large-context-01.json"))
         self.assertNotEqual(matrix.build_ledger(self.paths, self.key_dir).to_json(), before)
+
+
+SWITCH_CASE = "model-switch-01"
+SWITCH_LANE = "bedrock-mantle"
+
+
+class SwitchExpansionTests(MatrixTestCase):
+    """A switch_model case runs only on the primary rows of a lane whose
+    [aliases] define both switch aliases, never for an excluded driver and
+    never in a sweep set. The committed bedrock-mantle config defines both.
+    The planted case is a tool-use-multiturn case whose id sorts before
+    tools-multiturn-01, so a sweep set that took it would show it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        with open(os.path.join(self.paths.cases_dir, "tools-multiturn-01.json"), encoding="utf-8") as handle:
+            case = json.load(handle)
+        case["case_id"] = SWITCH_CASE
+        case["knobs"]["switch_model"] = True
+        with open(os.path.join(self.paths.cases_dir, SWITCH_CASE + ".json"), "w", encoding="utf-8") as handle:
+            json.dump(case, handle)
+
+    def strip_switch_aliases(self) -> None:
+        config = os.path.join(self.paths.config_dir, SWITCH_LANE + ".toml")
+        with open(config, encoding="utf-8") as handle:
+            lines = handle.readlines()
+        kept = [line for line in lines if not line.startswith(('"switch-from" =', '"switch-target" ='))]
+        self.assertEqual(len(lines) - len(kept), 2)
+        with open(config, "w", encoding="utf-8") as handle:
+            handle.writelines(kept)
+
+    def switch_cells(self) -> list:
+        specs = matrix.expand(self.paths, matrix.load_rows(self.paths))
+        return [s for s in specs if s.case == SWITCH_CASE]
+
+    def lane_drivers(self, lane: str) -> set:
+        return {r["driver"] for r in data_rows(self.paths.cells_tsv) if r["lane"] == lane}
+
+    def test_no_lane_expands_a_switch_cell_without_both_aliases(self) -> None:
+        self.strip_switch_aliases()
+
+        self.assertEqual(self.switch_cells(), [])
+
+    def test_only_the_committed_switch_lane_expands_switch_cells(self) -> None:
+        cells = self.switch_cells()
+
+        self.assertTrue(cells)
+        self.assertEqual({s.lane for s in cells}, {SWITCH_LANE})
+        lanes = {r["lane"] for r in data_rows(self.paths.cells_tsv)}
+        self.assertEqual({lane for lane in lanes if has_switch_aliases(self.paths, lane)}, {SWITCH_LANE})
+
+    def test_a_switch_lane_runs_it_once_per_primary_row_but_the_excluded_driver(self) -> None:
+        primary = aliases_default(self.paths, SWITCH_LANE)
+
+        cells = self.switch_cells()
+
+        self.assertEqual(
+            sorted(s.driver for s in cells), sorted(self.lane_drivers(SWITCH_LANE) - {"claude-code.sh"})
+        )
+        self.assertEqual({(s.tier, s.model) for s in cells}, {(ModelTier.PRIMARY, primary)})
+        for s in cells:
+            self.assertEqual(s.id, f"{s.driver[: -len('.sh')]}.{SWITCH_LANE}.base-url.{primary}.{SWITCH_CASE}")
+
+    def test_the_interactive_driver_is_excluded_by_name(self) -> None:
+        excluded = f"claude-code.{SWITCH_LANE}.base-url.{aliases_default(self.paths, SWITCH_LANE)}.{SWITCH_CASE}"
+
+        ids = {s.id for s in self.switch_cells()}
+
+        self.assertEqual(matrix.SWITCH_EXCLUDED_DRIVERS, {"claude-code.sh"})
+        self.assertIn("claude-code.sh", self.lane_drivers(SWITCH_LANE))
+        self.assertNotIn(excluded, ids)
+
+    def test_sweep_sets_never_include_a_switch_case(self) -> None:
+        cases = matrix.load_cases(self.paths.cases_dir)
+
+        extras = [s for s in matrix.expand(self.paths, matrix.load_rows(self.paths)) if s.tier is ModelTier.EXTRA]
+
+        self.assertTrue(extras)
+        self.assertIn(SWITCH_LANE, {s.lane for s in extras})
+        self.assertNotIn(SWITCH_CASE, {s.case for s in extras})
+        self.assertEqual(matrix.sweep_cases(cases, True), ("plain-turn-01", "tools-multiturn-01", "thinking-01"))
+
+    def test_count_matches_the_formula_with_a_switch_case(self) -> None:
+        want = expected_counts(self.paths)
+
+        specs = matrix.expand(self.paths, matrix.load_rows(self.paths))
+
+        got = (
+            sum(1 for s in specs if s.lane in BEDROCK_LANES),
+            sum(1 for s in specs if s.lane not in BEDROCK_LANES),
+        )
+        self.assertEqual(got, (want["bedrock"], want["other"]))
+        self.assertEqual(switch_case_ids(self.paths), {SWITCH_CASE})
 
 
 class RunInputsTests(MatrixTestCase):

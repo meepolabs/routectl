@@ -26,17 +26,26 @@ Expansion. load_rows first runs the lane config weld
 each lane's models.tsv rows against its lane config (one primary, the
 [aliases] default, no duplicate nickname or upstream, the extra cap and
 family rule, upstreams equal to the config's, a [models.*] table for
-exactly the run tiers), lane coverage both ways with cells.tsv, and one
-well-formed model_sources.tsv row per models.tsv lane; any weld failure
-refuses the rows. Every row runs the lane's primary model on every case,
-and the ONE row naming a provider table in `sweep` runs each extra-tier
-model of that table on the sweep set -- the first baseline case, the
-first tool-use-multiturn case, and (only where models.tsv says
-thinking=yes) the first thinking case without tools. A listed-tier model
-is never expanded. Each provider table of a lane that has extra-tier
-models must be swept by exactly one row, so the candidate list is
-covered once and never multiplied by the harness count, and a swept
-table must have at least one extra-tier model.
+exactly the run tiers, the `switch-from` and `switch-target` aliases both
+or neither and on providers of different formats, and, on a lane outside
+paid_lanes.tsv, only `:free` upstreams on an openrouter.ai provider), lane
+coverage both ways with cells.tsv, and one well-formed model_sources.tsv
+row per models.tsv lane; any weld failure refuses the rows. Every row runs
+the lane's primary model on every case, and the ONE row naming a provider
+table in `sweep` runs each extra-tier model of that table on the sweep set
+-- the first baseline case, the first tool-use-multiturn case, and (only
+where models.tsv says thinking=yes) the first thinking case without tools.
+A listed-tier model is never expanded. Each provider table of a lane that
+has extra-tier models must be swept by exactly one row, so the candidate
+list is covered once and never multiplied by the harness count, and a
+swept table must have at least one extra-tier model.
+
+A case with knobs.switch_model true asks `switch-from` on its first turn
+and `switch-target` after, so it runs only where both aliases exist: on
+the primary rows of a lane whose [aliases] defines both, never in a sweep
+set, and never for a driver in SWITCH_EXCLUDED_DRIVERS (a driver that
+keeps one client process across turns cannot change the model between
+them). Its cell id names the primary nickname like every primary cell.
 
 A Bedrock lane is one whose cells.tsv rows name the `bedrock` provider
 (the lane config signs with an AWS profile); models.tsv membership says
@@ -100,6 +109,9 @@ Public API
   bedrock_lanes(paths)           the lanes whose cells.tsv rows name the
                                  `bedrock` provider
   expand(paths, rows)            ordered ledger.CellSpec tuple
+  SWITCH_EXCLUDED_DRIVERS        drivers never planned a switch_model case
+  switch_lanes(paths, lanes)     the lanes among `lanes` whose [aliases]
+                                 define both switch aliases
   open_key_file(key_dir, name)   (fd, None) for a usable key -- caller reads
                                  then closes fd -- or (None, detail token);
                                  checks key_dir and key by descriptor
@@ -138,7 +150,7 @@ import re
 import stat
 import sys
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -199,6 +211,10 @@ INGRESS_ITEM_RE = re.compile(r'^\s*"([a-z0-9-]+)"\s*$')
 SWEEP_BASELINE = "baseline"
 SWEEP_TOOL = "tool-use-multiturn"
 SWEEP_THINKING = "thinking"
+
+# Drivers that hold one interactive client across turns and so never run a
+# switch_model case.
+SWITCH_EXCLUDED_DRIVERS = frozenset({"claude-code.sh"})
 
 # Any group/other bit: the key must be readable by its owner alone.
 INSECURE_MODE_BITS = 0o077
@@ -263,6 +279,7 @@ class Case:
     case_id: str
     wire_pattern: str
     tools: bool
+    switch_model: bool
 
 
 def read_ingress_kinds(path: str) -> Tuple[str, ...]:
@@ -549,7 +566,8 @@ def load_cases(cases_dir: str) -> Tuple[Case, ...]:
             parsed = validate_case.validate(os.path.join(cases_dir, name))
         except validate_case.CaseError as exc:
             raise MatrixError([f"{os.path.join(cases_dir, name)}: {exc}"]) from exc
-        cases.append(Case(parsed["case_id"], parsed["wire_pattern"], parsed["knobs"]["tools"]))
+        knobs = parsed["knobs"]
+        cases.append(Case(parsed["case_id"], parsed["wire_pattern"], knobs["tools"], knobs["switch_model"]))
     if not cases:
         raise MatrixError([f"{cases_dir}: no case files"])
     # By case id, not file name: `plain-turn-01-fp.json` sorts before
@@ -562,6 +580,8 @@ def sweep_cases(cases: Sequence[Case], thinking: bool) -> Tuple[str, ...]:
 
     def first(pattern: str, tools: Optional[bool] = None) -> str:
         for case in cases:
+            if case.switch_model:
+                continue
             if case.wire_pattern == pattern and (tools is None or case.tools == tools):
                 return case.case_id
         raise MatrixError([f"no {pattern} case for the sweep set"])
@@ -587,20 +607,38 @@ def _models_for(row: CellRow, candidates: Sequence[Candidate]) -> List[Tuple[str
     return picked
 
 
+def switch_lanes(paths: Paths, lanes: Iterable[str]) -> FrozenSet[str]:
+    """The lanes whose [aliases] define both switch aliases."""
+    found = set()
+    for lane in set(lanes):
+        tables = lane_configs.read_config(os.path.join(paths.config_dir, lane + ".toml"))
+        aliases = tables.get("aliases", {})
+        if all(name in aliases for name in lane_configs.SWITCH_ALIASES):
+            found.add(lane)
+    return frozenset(found)
+
+
+def _primary_cases(row: CellRow, cases: Sequence[Case], switching: FrozenSet[str]) -> Tuple[str, ...]:
+    """Every case for a primary model on this row, less switch_model cases
+    unless the row's lane switches and its driver is not excluded."""
+    runs_switch = row.lane in switching and row.driver not in SWITCH_EXCLUDED_DRIVERS
+    return tuple(c.case_id for c in cases if runs_switch or not c.switch_model)
+
+
 def cell_id(row: CellRow, model: str, case: str) -> str:
     return ".".join((row.driver[: -len(".sh")], row.lane, row.connection_mode, model, case))
 
 
 def expand(paths: Paths, rows: Sequence[CellRow]) -> Tuple[CellSpec, ...]:
     cases = load_cases(paths.cases_dir)
-    every_case = tuple(c.case_id for c in cases)
     by_lane = _candidates_by_lane(paths)
+    switching = switch_lanes(paths, (row.lane for row in rows))
     specs: List[CellSpec] = []
     for row in rows:
         for model, tier, thinking in _models_for(row, by_lane.get(row.lane, [])):
             if not TOKEN_RE.fullmatch(model):
                 raise MatrixError([f"model nickname {model!r} is not a safe token"])
-            chosen = every_case if thinking is None else sweep_cases(cases, thinking)
+            chosen = _primary_cases(row, cases, switching) if thinking is None else sweep_cases(cases, thinking)
             specs.extend(
                 CellSpec(
                     id=cell_id(row, model, case),

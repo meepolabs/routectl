@@ -56,6 +56,13 @@ default`, read as `primary`), and both still load there only. A `listed`
 model is never expanded. Any lane may have extras; a lane with none runs
 only its primary, the model its `[aliases] default` names.
 
+A case with `switch_model` true is the one exception to "every case": it
+runs only on the primary rows of a lane whose `[aliases]` define both
+`switch-from` and `switch-target`, never in a sweep set, and never for a
+driver in `matrix.SWITCH_EXCLUDED_DRIVERS` (`claude-code.sh`, which keeps
+one interactive client across turns). Its cell id names the primary
+nickname; the second model lives in the lane config.
+
 ```
 python3 scripts/wire_watch/matrix.py validate
 python3 scripts/wire_watch/matrix.py expand --key-dir <dir>   # run.json to stdout
