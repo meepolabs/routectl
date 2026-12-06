@@ -563,6 +563,10 @@ provider_run() {
             -u ROUTECTL_DRIVER_GEMINI_API_KEY \
             -u ROUTECTL_DRIVER_BEDROCK_API_KEY \
             -u ROUTECTL_DRIVER_OLLAMA_API_KEY \
+            -u ROUTECTL_DRIVER_DEEPSEEK_API_KEY \
+            -u ROUTECTL_DRIVER_OPENCODE_API_KEY \
+            -u ROUTECTL_DRIVER_NVIDIA_API_KEY \
+            -u ROUTECTL_DRIVER_OPENROUTER_API_KEY \
             "ROUTECTL_BIN=$root/stub-routectl" \
             "ROUTECTL_CAPTURE_CELL_SEAT=${LEG_SEAT:-$SEAT}" \
             "${env_pairs[@]}" \
@@ -1352,10 +1356,10 @@ bound_refusal "a non-number" --max-seconds x
 bound_refusal "an extra mount option" --tmp-size 1g,suid
 
 # ---------------------------------------------------------------------
-# Part 5c: ollama is an env-passthrough provider; bedrock is an AWS profile
+# Part 5c: the env-passthrough providers; bedrock is an AWS profile
 # ---------------------------------------------------------------------
 #
-# ollama has no seat entry, so its key arrives only from the operator's
+# ollama, deepseek, opencode, nvidia and openrouter have no seat entry, so its key arrives only from the operator's
 # environment and crosses BY NAME. The value must appear in no argv word
 # and in nothing the wrapper prints. bedrock's legs (an AWS profile, never a
 # forwarded key) are in run_capture_aws.test.sh.
@@ -1393,6 +1397,27 @@ passthrough_provider() {
         "\$$var is unset or empty" "$root.log"
 }
 passthrough_provider ollama ROUTECTL_DRIVER_OLLAMA_API_KEY "$FAKE_OLLAMA_KEY"
+passthrough_provider deepseek ROUTECTL_DRIVER_DEEPSEEK_API_KEY \
+    "$(fake_key 'stub-deepseek-' "${FAKE_RUN}DPSK6789")"
+passthrough_provider opencode ROUTECTL_DRIVER_OPENCODE_API_KEY \
+    "$(fake_key 'stub-opencode-' "${FAKE_RUN}OPCD6789")"
+passthrough_provider nvidia ROUTECTL_DRIVER_NVIDIA_API_KEY \
+    "$(fake_key 'stub-nvidia-' "${FAKE_RUN}NVDA6789")"
+passthrough_provider openrouter ROUTECTL_DRIVER_OPENROUTER_API_KEY \
+    "$(fake_key 'stub-openrouter-' "${FAKE_RUN}ORTR6789")"
+
+# A near miss of a known name is a typo, refused as one before docker.
+MISSPELT_ROOT="$(new_scratch)"
+rc=0
+fake_docker_run "$MISSPELT_ROOT" "ROUTECTL_DRIVER_NVIDIA_NIM_API_KEY=stub-unused" -- \
+    --scratch "$MISSPELT_ROOT/land" --provider nvidia-nim -- \
+    --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+    -- "/scratch/$ASSETS_REL/driver.sh" || rc=$?
+check "--provider nvidia-nim is a usage error" "2" "$rc"
+check_refusal "the nvidia-nim refusal names it an unknown provider" \
+    "unknown --provider 'nvidia-nim'" "$MISSPELT_ROOT.log"
+check "the nvidia-nim refusal reached no docker run" "no" \
+    "$([ -e "$MISSPELT_ROOT.argv" ] && echo yes || echo no)"
 
 # shellcheck source=scripts/container/run_capture_aws.test.sh
 . "$HERE/run_capture_aws.test.sh"

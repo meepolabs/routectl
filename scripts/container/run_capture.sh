@@ -70,7 +70,8 @@
 #   --provider  A provider whose upstream credential this run needs.
 #               Repeatable; default `anthropic`. Named from routectl's own
 #               provider vocabulary (`anthropic`, `openai`, `gemini`,
-#               `bedrock`, `ollama`) and
+#               `bedrock`, `ollama`, `deepseek`, `opencode`, `nvidia`,
+#               `openrouter`) and
 #               NEVER from a lane name -- see THE CREDENTIAL CONVENTION
 #               below. The lane config decides which variables it actually
 #               resolves; this flag decides which ones cross the boundary,
@@ -123,8 +124,9 @@
 #   ROUTECTL_DRIVER_<PROVIDER>_API_KEY
 #
 # with <PROVIDER> the upper-cased form of a name in routectl's own
-# provider vocabulary (`anthropic`, `openai`, `gemini`, `ollama`; `bedrock`
-# authenticates by AWS profile instead). Both openai kinds
+# provider vocabulary (`anthropic`, `openai`, `gemini`, `ollama`,
+# `deepseek`, `opencode`, `nvidia`, `openrouter`; `bedrock` authenticates
+# by AWS profile instead). Both openai kinds
 # -- `openai-responses` and `openai-compat` -- share the ONE `openai`
 # name, because routectl's own conventional-env-var table gives them one
 # variable; a lane is not a provider, so `openai-responses.toml` and
@@ -168,8 +170,9 @@
 #   no seat entry, env var set-> passed straight through from the host
 #                                environment (the gemini shape: gemini is
 #                                not an OAuth provider, so its credential
-#                                is an API key the operator exports; ollama
-#                                takes the same path, as
+#                                is an API key the operator exports;
+#                                ollama, deepseek, opencode, nvidia and
+#                                openrouter take the same path, e.g.
 #                                ROUTECTL_DRIVER_OLLAMA_API_KEY)
 #   bedrock                   -> neither: an AWS profile (THE AWS PROFILE)
 #   neither                   -> REFUSED BY NAME, exit 20. Never
@@ -339,7 +342,7 @@ KILL_AFTER_SECONDS=120
 #   ACCOUNT_ID_PROVIDERS  which providers additionally need an account id.
 #
 DEFAULT_PROVIDERS="anthropic"
-KNOWN_PROVIDERS="anthropic openai gemini bedrock ollama"
+KNOWN_PROVIDERS="anthropic openai gemini bedrock ollama deepseek opencode nvidia openrouter"
 ACCOUNT_ID_PROVIDERS="openai"
 AWS_PROFILE_PROVIDERS="bedrock"
 

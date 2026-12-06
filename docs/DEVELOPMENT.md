@@ -1162,8 +1162,8 @@ them: `ROUTECTL_DRIVER_CLIENT_API_KEY` is the PLACEHOLDER the client holds
 locally, which never leaves the daemon, while
 `ROUTECTL_DRIVER_<PROVIDER>_API_KEY` is the REAL upstream credential
 routectl injects on egress. The provider convention is keyed on the
-PROVIDER (`anthropic`, `openai`, `gemini`, `bedrock`, `ollama`), never on
-the lane. The daemon reads the real credentials; the runner removes them,
+PROVIDER (`anthropic`, `openai`, `gemini`, `bedrock`, `ollama`, `deepseek`,
+`opencode`, `nvidia`, `openrouter`), never on the lane. The daemon reads the real credentials; the runner removes them,
 and every other credential-shaped variable (`*_API_KEY`, `*_TOKEN`,
 `*_SECRET`, `*CREDENTIALS*`, `AWS_PROFILE`, ...), from the driven client's
 environment before it starts, keeping only the two placeholders. That
@@ -1657,8 +1657,9 @@ ROUTECTL_DRIVER_<PROVIDER>_API_KEY
 ```
 
 with `<PROVIDER>` the upper-cased form of a name in routectl's own provider
-vocabulary -- `anthropic`, `openai`, `gemini`, `ollama` (`bedrock` signs with
-an AWS profile instead, below). Both openai kinds
+vocabulary -- `anthropic`, `openai`, `gemini`, `ollama`, `deepseek`,
+`opencode`, `nvidia`, `openrouter` (`bedrock` signs with an AWS profile
+instead, below). Both openai kinds
 (`openai-responses` and `openai-compat`) share the ONE `openai` name,
 because routectl's own conventional-env-var table gives them one variable:
 an `openai-responses.toml` lane and an `openai-compat.toml` lane both
@@ -1718,10 +1719,11 @@ provider:
   is never read in its place. `openai` keeps its `codex` seat.
 - **neither** -- REFUSED BY NAME, exit 20. An empty credential would 401 at
   the upstream and surface as the runner's retryable exit 7, which is
-  indistinguishable from a case that produced no request. `gemini` and
-  `ollama` are not OAuth providers, so their credentials
-  (`ROUTECTL_DRIVER_GEMINI_API_KEY`, `ROUTECTL_DRIVER_OLLAMA_API_KEY`) can
-  only arrive as an env passthrough.
+  indistinguishable from a case that produced no request. `gemini`,
+  `ollama`, `deepseek`, `opencode`, `nvidia` and `openrouter` are not OAuth
+  providers, so their credentials (`ROUTECTL_DRIVER_<PROVIDER>_API_KEY`,
+  e.g. `ROUTECTL_DRIVER_GEMINI_API_KEY`) can only arrive as an env
+  passthrough.
 - **`bedrock` is an AWS profile**, never a forwarded key. The Bedrock lane
   configs use `credential = "aws://profile/routectl-cell"` with
   `auth = "aws-sigv4"`, a fixed placeholder. `--provider bedrock`
