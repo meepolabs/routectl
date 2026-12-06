@@ -29,6 +29,7 @@ RUN_CAPTURE = os.path.join(REPO, "scripts", "container", "run_capture.sh")
 sys.path.insert(0, WIRE_WATCH)
 
 import inputs_fixture  # noqa: E402
+import lane_verdict  # noqa: E402
 import ledger  # noqa: E402
 import matrix  # noqa: E402
 import report  # noqa: E402
@@ -452,6 +453,47 @@ class TimeoutTests(RunTestCase):
         for pid in (record["pid"], record["orphan"]):
             with self.subTest(pid=pid):
                 self.assertFalse(alive(pid), f"pid {pid} outlived the run")
+
+    def test_a_stalled_cell_times_out_while_its_sibling_finishes_and_the_report_is_not_clean(self) -> None:
+        stalled, sibling = ids_matching(SEAT_PAIRING)[:2]
+        cell_timeout, kill_grace, margin, outer_bound = 1.0, 0.3, 2.0, 20.0
+        self.rig.behave(
+            {stalled: {"sleep": 300, "ignore_term": True}},
+            default={"full_evidence": {"reasoning_tokens": 0}},
+        )
+
+        began = time.monotonic()
+        try:
+            done = self.rig.run(
+                [stalled, sibling], "--cell-timeout", str(cell_timeout), "--kill-grace", str(kill_grace),
+                timeout=outer_bound,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail(f"run.py was still running after the {outer_bound} s outer bound")
+        elapsed = time.monotonic() - began
+
+        self.assertEqual(done.returncode, run.EXIT_INCOMPLETE, done.stderr)
+        self.assertGreaterEqual(elapsed, cell_timeout)
+        self.assertLess(elapsed, cell_timeout + kill_grace + margin, "the run did not end near the cell limit")
+        states = self.states()
+        self.assertIs(states[stalled].state, CellState.TIMEOUT)
+        self.assertEqual((states[sibling].state, states[sibling].rc), (CellState.EXITED, 0))
+        self.assertEqual(set(self.rig.records("end")), {sibling}, "the stalled stub answered after all")
+        stalled_pid = self.rig.records("start")[stalled]["pid"]
+        self.assertFalse(alive(stalled_pid), f"the stalled stub (pid {stalled_pid}) outlived the run")
+
+        paths = matrix.Paths.from_root(REPO)
+        built = report.build(self.rig.report, paths, report.context(paths, None), "2026-01-01T00:00:00Z")
+        outcomes = {r.entry.spec.id: r.outcome for r in built.results}
+        self.assertEqual(outcomes, {stalled: ledger.Outcome.TIMEOUT, sibling: ledger.Outcome.FINDING})
+        self.assertFalse(built.complete)
+        report_md = built.files[report.REPORT_MD]
+        self.assertIn("Status: INCOMPLETE", report_md)
+        self.assertIn("- 1 cell(s) TIMEOUT", report_md)
+        self.assertRegex(report_md, r"\n\| anthropic-api \| partial \| 1 of \d+ \| FINDING 1, TIMEOUT 1, absent \d+ \|")
+        ran = lane_verdict.verdicts([e.spec for e in self.rig.ledger().entries], built.results, lane_verdict.no_baseline)
+        self.assertEqual([(v.lane, v.state, v.covered, v.planned) for v in ran.lanes],
+                         [("anthropic-api", lane_verdict.LaneState.PARTIAL, 1, 2)])
 
     def test_container_removal_comes_before_the_leader_is_reaped(self) -> None:
         cell = ids_matching(SEAT_PAIRING)[0]
