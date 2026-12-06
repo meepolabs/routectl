@@ -4,8 +4,9 @@
 #
 # No network, no docker. Every row runs the real script under `sh` with a
 # clean environment and a PATH this test builds: stub `uname` and `cosign`,
-# logging wrappers around the host's curl and checksum tools, and nothing
-# else. The release is a file:// stage of fake binaries (shell scripts that
+# logging wrappers around the host's checksum tools, a curl wrapper that
+# passes file:// URLs to the host curl and refuses every other URL, and
+# nothing else. The release is a file:// stage of fake binaries (shell scripts that
 # record each run in a marker file), so a row can tell whether the script
 # executed a download.
 #
@@ -23,9 +24,9 @@ REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 SCRIPT="$HERE/install.sh"
 RELEASE_YML="$REPO_ROOT/.github/workflows/release.yml"
 VERSION='0.9.0'
-EXPECTED_ROWS=58
+EXPECTED_ROWS=70
 
-for tool in sh curl sha256sum shasum mktemp mkdir rm sed grep chmod mv cmp stat; do
+for tool in sh curl sha256sum shasum mktemp mkdir rm sed grep tr chmod mv cmp stat; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "FAIL: $tool not found on PATH; the test needs it" >&2
         exit 1
@@ -126,11 +127,36 @@ EOF
     chmod 755 "$C/bin/$name"
 }
 
-# A cosign that records its argv one per line and exits with $1.
+# Wraps the host curl like wrap_tool, but refuses any URL that is not
+# file://, so no row can reach the network.
+wrap_curl() {
+    local real
+    real="$(command -v curl)"
+    cat >"$C/bin/curl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >>'$C/curl.log'
+for a in "\$@"; do
+    case "\$a" in
+        file://*) ;;
+        *://*)
+            printf '%s\n' "\$a" >>'$C/curl.refused'
+            echo 'test curl wrapper: refused a non-file URL' >&2
+            exit 97
+            ;;
+    esac
+done
+exec '$real' "\$@"
+EOF
+    chmod 755 "$C/bin/curl"
+}
+
+# A cosign that records its argv one per line, prints printf format $2 and
+# exits with $1.
 stub_cosign() {
     cat >"$C/bin/cosign" <<EOF
 #!/bin/sh
 for a in "\$@"; do printf '%s\n' "\$a" >>'$C/cosign.argv'; done
+printf '${2:-}'
 exit $1
 EOF
     chmod 755 "$C/bin/cosign"
@@ -144,10 +170,10 @@ new_case() {
     case_no=$((case_no + 1))
     C="$TMP/case$case_no"
     mkdir -p "$C/bin" "$C/home" "$C/tmp" "$C/install"
-    for tool in mktemp mkdir rm sed grep chmod mv; do
+    for tool in mktemp mkdir rm sed grep tr chmod mv; do
         ln -s "$(command -v "$tool")" "$C/bin/$tool"
     done
-    wrap_tool curl
+    wrap_curl
     wrap_tool sha256sum
     wrap_tool shasum
     stub_uname Linux x86_64
@@ -168,6 +194,7 @@ installed_ok() { [[ "$RC" -eq 0 ]] && cmp -s "$C/install/routectl" "$C/stage/rou
 install_dir_empty() { [[ -z "$(ls -A "$C/install")" ]]; }
 never_ran() { [[ ! -e "$C/marker" ]]; }
 no_download() { [[ ! -s "$C/curl.log" ]]; }
+no_escape() { ! LC_ALL=C grep -q $'\033' "$C/out"; }
 nothing_installed() { install_dir_empty && never_ran; }
 
 # --- tampered binary and its positive control --------------------------------
@@ -241,6 +268,17 @@ sed -i -e 's/$/\r/' -e 's/\r\r$/\r/' "$C/stage/SHA256SUMS"
 run_install
 check "SHA256SUMS accepted: CRLF line for the platform" eval 'grep -q $'"'"'x86_64\r$'"'"' "$C/stage/SHA256SUMS" && installed_ok linux-x86_64'
 
+new_case
+make_stage
+printf 'x\0y\n' >>"$C/stage/SHA256SUMS"
+run_install
+check "SHA256SUMS refused: a NUL byte beside a valid line, nothing fetched after it" \
+    eval 'refused && out_has "SHA256SUMS holds bytes that are not printable text" && nothing_installed &&
+        [[ "$(wc -l <"$C/curl.log")" -eq 1 ]] && grep -q "/SHA256SUMS\$" "$C/curl.log"'
+check "fixture control: the NUL row's SHA256SUMS holds a NUL and a valid line" \
+    eval '[[ "$(LC_ALL=C tr -cd "\\000" <"$C/stage/SHA256SUMS" | wc -c)" -eq 1 ]] &&
+        LC_ALL=C grep -a -qE "^[0-9a-f]{64}  routectl-$VERSION-linux-x86_64\$" "$C/stage/SHA256SUMS"'
+
 # --- platforms --------------------------------------------------------------
 
 unsupported_row() {
@@ -284,6 +322,13 @@ stub_cosign 1
 run_install
 check "cosign failure: refused, nothing installed, never executed" \
     eval 'refused && out_has "cosign could not verify" && nothing_installed'
+
+new_case
+make_stage
+stub_cosign 1 'bad bundle \033]0;title\007\033[2Jend\n'
+run_install
+check "cosign failure output: printed without escape bytes" \
+    eval 'refused && out_has "bad bundle ]0;title[2Jend" && no_escape && nothing_installed'
 
 new_case
 make_stage
@@ -336,6 +381,42 @@ run_install
 check "sha256sum and shasum absent: refused before any download" \
     eval 'refused && out_has "neither sha256sum nor shasum" && no_download && nothing_installed'
 
+new_case
+make_stage
+printf '#!/bin/sh\nexit 0\n' >"$C/bin/sha256sum"
+run_install
+check "sha256sum that prints nothing: refused on its own check" \
+    eval 'refused && out_has "could not compute the checksum of routectl-$VERSION-linux-x86_64" &&
+        ! out_has "checksum mismatch" && nothing_installed'
+
+# A grep that reports a match without printing the line, as GNU grep does
+# for input it takes as binary (older versions print a notice instead). The
+# fields split from that output must be refused before anything is fetched.
+grep_without_line_row() {
+    local name="$1" notice="$2"
+    new_case
+    make_stage
+    rm "$C/bin/grep"
+    cat >"$C/bin/grep" <<EOF
+#!/bin/sh
+case " \$* " in
+    *' -c '*) echo 1 ;;
+    *) printf '$notice' ;;
+esac
+exit 0
+EOF
+    chmod 755 "$C/bin/grep"
+    run_install
+    if refused && out_has "malformed line for linux-x86_64" && ! out_has "checksum mismatch" &&
+        [[ "$(wc -l <"$C/curl.log")" -eq 1 ]] && nothing_installed; then
+        pass "SHA256SUMS refused on its own field check: $name"
+    else
+        fail "SHA256SUMS refused on its own field check: $name"
+    fi
+}
+grep_without_line_row "grep matches but prints nothing" ''
+grep_without_line_row "grep prints a binary-file notice" 'Binary file (standard input) matches\n'
+
 # --- the pre-install run ----------------------------------------------------
 
 new_case
@@ -352,6 +433,16 @@ stub_uname Darwin arm64
 run_install
 check "failing --version on macOS: not installed, no glibc text" \
     eval 'refused && ! out_has "glibc" && install_dir_empty'
+
+new_case
+make_stage 1
+sed -i 's/echo "routectl /printf "\\033[31mrouted\\033[0m\\n"; echo "routectl /' \
+    "$C/stage/routectl-$VERSION-linux-x86_64"
+line="$(asset_line linux-x86_64)"
+sed -i "s/^${line%%  *}/$(digest_of "$C/stage/routectl-$VERSION-linux-x86_64")/" "$C/stage/SHA256SUMS"
+run_install
+check "failing --version output: printed without escape bytes" \
+    eval 'refused && out_has "[31mrouted[0m" && no_escape && install_dir_empty'
 
 # --- existing installs ------------------------------------------------------
 
@@ -418,6 +509,28 @@ check "default base: https only for requests and redirects, release download add
         grep -qF "https://github.com/meepolabs/routectl/releases/latest/download/SHA256SUMS" "$C/curl.log" &&
         ! out_has "ROUTECTL_INSTALL_BASE_URL" && nothing_installed'
 
+# --- curl configuration and network ------------------------------------------
+
+# A .curlrc in HOME that would loosen every check and print a marker after
+# each transfer. The marker is the observable: curl prints it only when it
+# has read the file.
+new_case
+make_stage
+printf 'insecure\nproto = "=all"\nproto-redir = "=all"\nwrite-out = "curlrc-was-read\\n"\n' >"$C/home/.curlrc"
+run_install
+check "user .curlrc: every curl call starts with -q" \
+    eval '[[ -s "$C/curl.log" ]] && ! grep -v "^-q " "$C/curl.log" | grep -q .'
+check "user .curlrc: ignored, install unchanged" \
+    eval 'installed_ok linux-x86_64 && ! out_has "curlrc-was-read"'
+check "fixture control: the host curl reads this .curlrc without -q" \
+    eval 'HOME="$C/home" "$C/bin/curl" --silent --output /dev/null "file://$C/stage/SHA256SUMS" | grep -qx curlrc-was-read'
+
+new_case
+check "curl wrapper: refuses an https URL without connecting" \
+    eval '! "$C/bin/curl" --silent --output "$C/fetched" https://github.com/ 2>/dev/null &&
+        [[ -s "$C/curl.refused" && ! -e "$C/fetched" ]]'
+rm -f "$C/curl.refused"
+
 # --- footprint, PATH hint, pipe -----------------------------------------------
 
 new_case
@@ -454,6 +567,8 @@ check "truncated script: last line is the only call and nothing runs without it"
     eval '[[ "$(sed -n "\$p" "$SCRIPT")" == "main \"\$@\"" && "$RC" -eq 0 && ! -s "$C/out" ]] && no_download && install_dir_empty'
 
 C=''
+check "no row asked curl for a non-file URL" \
+    eval '[[ -z "$(find "$TMP" -name curl.refused)" ]]'
 check "script is ASCII only" eval '! LC_ALL=C grep -q "[^[:print:][:space:]]" "$SCRIPT"'
 
 # --- summary ----------------------------------------------------------------

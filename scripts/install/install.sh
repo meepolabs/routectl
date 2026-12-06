@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the latest routectl release binary for this machine:
 #
-#   curl -fsSL https://github.com/meepolabs/routectl/releases/latest/download/install.sh | sh
+#   curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/meepolabs/routectl/releases/latest/download/install.sh | sh
 #
 # Environment:
 #   ROUTECTL_INSTALL_DIR       directory to install into (default: $HOME/.local/bin)
@@ -32,6 +32,19 @@ say() {
 die() {
     printf 'error: %s\n' "$*" >&2
     exit 1
+}
+
+# Prints the first $2 lines of file $1 to stderr with every byte outside
+# printable ASCII removed, so tool output cannot send terminal escapes.
+show_log() {
+    LC_ALL=C tr -cd ' -~\n' <"$1" | sed -n "1,$2p" >&2
+}
+
+is_sha256_hex() {
+    case "$1" in
+        *[!0123456789abcdef]*) return 1 ;;
+    esac
+    [ "${#1}" -eq 64 ]
 }
 
 cleanup() {
@@ -107,8 +120,10 @@ make_work_dir() {
         die "could not create a temporary directory in $install_dir."
 }
 
+# -q must stay the first argument: it stops curl reading the user's .curlrc,
+# which could turn off certificate checks or widen the allowed protocols.
 fetch() {
-    curl --proto "$proto" --proto-redir "$proto" --tlsv1.2 \
+    curl -q --proto "$proto" --proto-redir "$proto" --tlsv1.2 \
         --fail --silent --show-error --location \
         --output "$2" "$1" ||
         die "could not download $1. Nothing was installed."
@@ -118,23 +133,40 @@ fetch() {
 # asset, and that line must be "<64 lowercase hex>  <asset>" after a trailing
 # CR is removed; anything else refuses. Lines for other assets are ignored.
 select_asset() {
+    LC_ALL=C tr -d ' -~\r\n' <"$work_dir/SHA256SUMS" >"$work_dir/SHA256SUMS.other" ||
+        die "could not read SHA256SUMS."
+    if [ -s "$work_dir/SHA256SUMS.other" ]; then
+        die "SHA256SUMS holds bytes that are not printable text. Nothing was installed."
+    fi
     cr="$(printf '\r')"
     sed "s/${cr}\$//" "$work_dir/SHA256SUMS" >"$work_dir/SHA256SUMS.lines" ||
         die "could not read SHA256SUMS."
     name_ere="${BIN_NAME}-${SEMVER_ERE}-${platform}"
-    named="$(LC_ALL=C grep -c -E -e "[ *]${name_ere}\$" "$work_dir/SHA256SUMS.lines")"
+    named="$(LC_ALL=C grep -a -c -E -e "[ *]${name_ere}\$" "$work_dir/SHA256SUMS.lines")"
     case "$named" in
         0) die "SHA256SUMS has no line for $platform. Nothing was installed." ;;
         1) ;;
         *[!0-9]* | '') die "could not read SHA256SUMS." ;;
         *) die "SHA256SUMS has $named lines for $platform; expected exactly one. Nothing was installed." ;;
     esac
-    line="$(LC_ALL=C grep -E -e "^[0-9a-f]{64}  ${name_ere}\$" "$work_dir/SHA256SUMS.lines")" ||
+    line="$(LC_ALL=C grep -a -E -e "^[0-9a-f]{64}  ${name_ere}\$" "$work_dir/SHA256SUMS.lines")" ||
         die "SHA256SUMS has a malformed line for $platform. Nothing was installed."
     digest="${line%%  *}"
     asset="${line#*  }"
     version="${asset#"$BIN_NAME"-}"
     version="${version%-"$platform"}"
+    check_selected_fields
+}
+
+check_selected_fields() {
+    malformed="SHA256SUMS has a malformed line for $platform. Nothing was installed."
+    is_sha256_hex "$digest" || die "$malformed"
+    case "$version" in
+        '' | [!0123456789]* | *[!0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-]*)
+            die "$malformed"
+            ;;
+    esac
+    [ "$asset" = "$BIN_NAME-$version-$platform" ] || die "$malformed"
 }
 
 sha256_of() {
@@ -148,6 +180,8 @@ sha256_of() {
 
 verify_checksum() {
     actual="$(sha256_of "$work_dir/$BIN_NAME")" ||
+        die "could not compute the checksum of $asset. Nothing was installed."
+    is_sha256_hex "$actual" ||
         die "could not compute the checksum of $asset. Nothing was installed."
     if [ "$actual" != "$digest" ]; then
         die "checksum mismatch for $asset: SHA256SUMS lists $digest, the download has $actual. Nothing was installed."
@@ -167,7 +201,7 @@ verify_signature() {
         --certificate-oidc-issuer "$COSIGN_OIDC_ISSUER" \
         --bundle "$work_dir/SHA256SUMS.cosign.bundle" \
         "$work_dir/SHA256SUMS" >"$work_dir/cosign.log" 2>&1; then
-        sed -n '1,10p' "$work_dir/cosign.log" >&2
+        show_log "$work_dir/cosign.log" 10
         die "cosign could not verify the signature on SHA256SUMS. Nothing was installed."
     fi
     say 'signature: verified with cosign'
@@ -178,7 +212,7 @@ check_binary_starts() {
     if "$work_dir/$BIN_NAME" --version >"$work_dir/version.log" 2>&1; then
         return
     fi
-    sed -n '1,5p' "$work_dir/version.log" >&2
+    show_log "$work_dir/version.log" 5
     case "$platform" in
         linux-*)
             die "the downloaded routectl did not start. Release binaries for Linux need glibc 2.35 or later; musl systems such as Alpine are not supported. Nothing was installed."

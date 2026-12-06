@@ -5,7 +5,7 @@ Every release publishes it as an asset, so this command always runs the
 latest release's copy:
 
 ```sh
-curl -fsSL https://github.com/meepolabs/routectl/releases/latest/download/install.sh | sh
+curl -q --proto '=https' --tlsv1.2 -fsSL https://github.com/meepolabs/routectl/releases/latest/download/install.sh | sh
 ```
 
 The address above, the two environment variables and the two check lines
