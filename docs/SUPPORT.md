@@ -2,8 +2,8 @@
 
 This page says what routectl promises and what it does not: which harnesses (the client programs, such as
 Claude Code or Codex) are tested, what can change between releases, which platforms get a binary, and where
-to report a problem. Read it before you depend on
-routectl for something that must keep working across upgrades.
+to report a problem. Read it before you depend on routectl for something that must keep working across
+upgrades.
 
 routectl is maintained by one person. The page is short on purpose: a promise that is not written here is
 not made.
@@ -46,9 +46,13 @@ One thing.
 **A config key that stops working is named.** When a release removes or renames a config key, routectl
 refuses a config that still uses it, and the error names the key. The release notes name the same key.
 
+This starts with configs written for 0.10. A config written for 0.9 or earlier has no `version` line.
+routectl refuses that file as a whole, names no key, and tells you to write a new config with
+`routectl init`.
+
 There is no command that converts an old config. You edit the file as the message says.
-"Retired config keys" in the [configuration reference](CONFIGURATION.md#retired-config-keys) lists every
-key that has been retired and the message for each.
+"Retired config keys" in the [configuration reference](CONFIGURATION.md#retired-config-keys) lists the
+retired keys and the message for each.
 
 ## What is not promised before 1.0
 
@@ -67,9 +71,9 @@ There is no release schedule.
 
 ## Client versions
 
-For a subscription account, routectl presents itself to the provider as that provider's own client, at a
-client version built into routectl. The vendors release new client versions often, so a routectl release
-falls behind them over time.
+For a Claude or ChatGPT subscription account, routectl presents itself to the provider as that provider's
+own client, at a client version built into routectl. The vendors release new client versions often, so a
+routectl release falls behind them over time.
 
 - **Claude accounts.** routectl presents a Claude Code version. When your Claude Code is at a different
   version, `routectl serve` logs this warning, at most once for each version it sees:

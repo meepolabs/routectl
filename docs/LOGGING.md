@@ -1172,7 +1172,7 @@ WARN routectl_providers::anthropic_api::sse_opaque
 ```
 
 `reason` on the degrade WARN is one of `byte_overflow` or
-`delta_overflow` -- pin on this field in alerts, not on the message
+`delta_overflow` -- filter on this field, not on the message
 string.
 
 DEBUG-level logs are off by default; enable with

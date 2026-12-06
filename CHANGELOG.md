@@ -424,7 +424,7 @@ list with more narrative.
   (`routectl probe --capabilities`); operator overrides
   (`[capability.overrides]`); a doctor truth-matrix panel with
   freshness/staleness hints.
-- **Per-failure-class retry policy** -- a stable failure-class
+- **Per-failure-class retry policy** -- a fixed failure-class
   taxonomy (`rate-limited`, `auth`, `bad-request`, ...) with
   `[retry.classes] <class> = <n>` per-class same-target retry counts.
 - **Config schema v4 + `config migrate`** -- versioned config with a
