@@ -241,6 +241,55 @@
     });
   });
 
+  // ---- an unchanged verdict leaves its live regions alone -----------------
+
+  // Every change under the strip's two live regions (the state word and
+  // sentence, and the note) from the moment this is called.
+  function recordLiveRegionChanges() {
+    var seen = [];
+    var observer = new MutationObserver(function (records) {
+      records.forEach(function (r) {
+        seen.push({ type: r.type, target: r.target.id || r.target.nodeName, attribute: r.attributeName });
+      });
+    });
+    var options = { childList: true, characterData: true, attributes: true, subtree: true };
+    observer.observe(document.querySelector('.verdict-said'), options);
+    observer.observe(document.getElementById('verdict-note'), options);
+    return seen;
+  }
+
+  // A verdict lands; two more aggregate rounds serve it unchanged, then one
+  // serves `row.changed`. The changes under the live regions are taken over
+  // the unchanged rounds, then over the changed one.
+  d.scenario('verdict-unchanged-rounds', function () {
+    var row = window.routectlVerdictRow;
+    var verdict = row.verdict;
+    rules.push(onAggregate(function (json) { return withVerdict(verdict)(json); }));
+    var out = {};
+    var seen = null;
+    return d.waitUntil('the served verdict', function () {
+      return strip().text === row.verdict.text;
+    }, 30000).then(function () {
+      seen = recordLiveRegionChanges();
+      out.rounds_before = answers('/status');
+      return nextAnswer('/status', 30000);
+    }).then(function () {
+      return nextAnswer('/status', 30000);
+    }).then(function () {
+      out.rounds_after = answers('/status');
+      out.unchanged = seen.splice(0);
+      out.unchanged_strip = strip();
+      verdict = row.changed;
+      return d.waitUntil('the changed verdict', function () {
+        return strip().text === row.changed.text;
+      }, 30000);
+    }).then(function () {
+      out.changed = seen.splice(0);
+      out.changed_strip = strip();
+      return out;
+    });
+  });
+
   // ---- the last known verdict through an outage ---------------------------
 
   // A verdict lands; the daemon then fails `row.failures` aggregate rounds

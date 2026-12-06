@@ -672,6 +672,56 @@
     }, nextAnswer('/status')).then(function () { return { steps: steps }; });
   }
 
+  // Every change to the banner, a live region, from the moment this is
+  // called.
+  function recordBannerChanges() {
+    var seen = [];
+    new MutationObserver(function (records) {
+      records.forEach(function (r) { seen.push({ type: r.type, attribute: r.attributeName }); });
+    }).observe(document.getElementById('banner'),
+      { childList: true, characterData: true, attributes: true, subtree: true });
+    return seen;
+  }
+
+  // Once the overload's banner is up, two more overloaded rounds, then one
+  // timed out: the banner changes are taken over the repeats, then over the
+  // timeout.
+  d.scenario('states-banner-repeats', function () {
+    var mode = null;
+    rules.push(function (entry) {
+      return (isAggregate(entry) && mode !== null) ? FAILURE_RULES[mode] : null;
+    });
+    var out = {};
+    var seen = null;
+    function failedRounds(n) {
+      var target = requestsIssued('/status') + n + 1;
+      return d.waitUntil(n + ' failed rounds', function () {
+        return requestsIssued('/status') >= target;
+      }, 60000);
+    }
+    return nextAnswer('/status').then(function () {
+      mode = 'overloaded';
+      return d.waitUntil('the overload banner', bannerShown, 60000);
+    }).then(function () {
+      seen = recordBannerChanges();
+      out.rounds_before = answers('/status');
+      return failedRounds(2);
+    }).then(function () {
+      out.rounds_after = answers('/status');
+      out.repeated = seen.splice(0);
+      out.repeated_banner = bannerShown();
+      mode = 'timeout';
+      return d.waitUntil('the timeout banner', function () {
+        var shown = bannerShown();
+        return shown && shown.class_name.indexOf('banner--error') >= 0;
+      }, 60000);
+    }).then(function () {
+      out.changed = seen.splice(0);
+      out.changed_banner = bannerShown();
+      return out;
+    });
+  });
+
   d.scenario('states-fails-unreachable', function () {
     return failureSequenceScenario(['unreachable']);
   });

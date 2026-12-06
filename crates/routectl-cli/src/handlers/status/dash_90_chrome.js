@@ -644,11 +644,24 @@
   // The top bar's height follows its content (a verdict that wraps, larger
   // text), so it is measured into --topbar-h, which the page's
   // scroll-padding-top reads to keep a focused element out from under it.
+  // Without a ResizeObserver only a window resize re-measures it, and an
+  // entry may carry its border box as one size or a list of them, or not
+  // at all.
   function trackTopbarHeight() {
+    var bar = el('topbar');
     var root = document.documentElement;
-    new ResizeObserver(function (entries) {
-      root.style.setProperty('--topbar-h', entries[0].borderBoxSize[0].blockSize + 'px');
-    }).observe(el('topbar'));
+    function setHeight(px) { root.style.setProperty('--topbar-h', px + 'px'); }
+    function measure() { setHeight(bar.getBoundingClientRect().height); }
+    measure();
+    if (typeof window.ResizeObserver !== 'function') {
+      window.addEventListener('resize', measure);
+      return;
+    }
+    new window.ResizeObserver(function (entries) {
+      var box = entries[0] && entries[0].borderBoxSize;
+      var size = (box && typeof box.length === 'number') ? box[0] : box;
+      if (size && typeof size.blockSize === 'number') { setHeight(size.blockSize); } else { measure(); }
+    }).observe(bar);
   }
 
   document.addEventListener('DOMContentLoaded', function () {

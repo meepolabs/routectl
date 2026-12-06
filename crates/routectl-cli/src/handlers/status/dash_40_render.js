@@ -590,17 +590,30 @@
   }
 
   function setBanner(kind, text) {
-    var b = el('banner');
-    b.hidden = false;
-    b.textContent = text;
-    b.className = 'banner banner--' + kind;
+    showLiveText(el('banner'), text);
+    keepClassName(el('banner'), 'banner banner--' + kind);
   }
 
   function clearBanner() {
-    var b = el('banner');
-    b.hidden = true;
-    b.textContent = '';
-    b.className = 'banner';
+    showLiveText(el('banner'), '');
+    keepClassName(el('banner'), 'banner');
+  }
+
+  // A live region is written only where its text or visibility changes: a
+  // screen reader may announce any write into one, so a refresh that brings
+  // the same words leaves it untouched.
+  function keepLiveText(node, text) {
+    if (node.textContent !== text) { node.textContent = text; }
+  }
+
+  // keepLiveText for a node that is hidden while it has nothing to say.
+  function showLiveText(node, text) {
+    if (node.hidden !== !text) { node.hidden = !text; }
+    keepLiveText(node, text);
+  }
+
+  function keepClassName(node, name) {
+    if (node.className !== name) { node.className = name; }
   }
 
   // ---- verdict strip ---------------------------------------------------
@@ -620,13 +633,9 @@
     strip.classList.remove('verdict--ok', 'verdict--warn', 'verdict--bad', 'verdict--idle');
     strip.classList.add('verdict--' + shown.kind);
     strip.classList.toggle('verdict--stale', !!shown.note);
-    var state = el('verdict-state');
-    state.hidden = !shown.word;
-    state.textContent = shown.word || '';
-    el('verdict-text').textContent = shown.text;
-    var note = el('verdict-note');
-    note.hidden = !shown.note;
-    note.textContent = shown.note || '';
+    showLiveText(el('verdict-state'), shown.word || '');
+    keepLiveText(el('verdict-text'), shown.text);
+    showLiveText(el('verdict-note'), shown.note || '');
     syncVerdictLink(shown.target);
     el('verdict-stats').textContent = verdictStats();
     renderPollIndicator();

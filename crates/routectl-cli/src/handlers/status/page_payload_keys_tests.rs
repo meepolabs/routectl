@@ -93,6 +93,7 @@ const BUILT_IN_MEMBERS: &[&str] = &[
     "get",
     "abort",
     "observe",
+    "height",
 ];
 
 /// The vendored library's public API, the one non-built-in the page calls on

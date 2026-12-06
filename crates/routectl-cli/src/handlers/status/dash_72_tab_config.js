@@ -376,7 +376,7 @@
     if (ordered) {
       var note = document.createElement('span');
       note.className = 'cfgpool-order';
-      note.textContent = 'tried in the order listed';
+      note.textContent = 'Tried in the order listed';
       cell.appendChild(note);
     }
     return cell;

@@ -322,6 +322,38 @@ fn page_browser_the_served_verdict_renders_as_text_tone_icon_and_link() {
     }
 }
 
+/// A verdict served unchanged over two more aggregate rounds changes
+/// nothing inside the strip's live regions (the state word and sentence,
+/// and the note), so a screen reader has nothing new to announce on a
+/// refresh. Positive controls: both rounds landed, and a third round with a
+/// changed verdict does change the region.
+///
+/// Mutation checks: write the sentence's textContent unconditionally in
+/// renderVerdict -> red; set the note's `hidden` unconditionally in
+/// showLiveText -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_an_unchanged_verdict_leaves_its_live_region_untouched() {
+    let changed = verdict("ok", "All routes healthy again", None);
+    let row = json!({ "verdict": broken(), "changed": changed });
+
+    let out = verdict_scenario("verdict-unchanged-rounds", "now", Some(row));
+
+    let rounds = |key: &str| out[key].as_u64().expect("a round count");
+    assert!(
+        rounds("rounds_after") >= rounds("rounds_before") + 2,
+        "premise, two rounds landed: {out:#}"
+    );
+    assert_eq!(out["unchanged_strip"]["text"], broken()["text"], "{out:#}");
+    assert_eq!(out["unchanged"], json!([]), "{out:#}");
+    assert_eq!(out["changed_strip"]["text"], changed["text"], "{out:#}");
+    assert_eq!(out["changed_strip"]["word"], HEALTHY_WORD.0, "{out:#}");
+    assert!(
+        !out["changed"].as_array().expect("changes").is_empty(),
+        "positive control, a changed verdict is written: {out:#}"
+    );
+}
+
 /// A broken verdict is shown, then two aggregate rounds fail as an
 /// unreachable daemon's do: after each the strip keeps the same sentence,
 /// dimmed, its state word muted rather than red, with the verdict's time and

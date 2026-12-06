@@ -298,7 +298,7 @@
     var line = document.createElement('div');
     line.className = 'empty-baseurl';
     var label = document.createElement('span');
-    label.textContent = 'base URL';
+    label.textContent = 'Base URL';
     line.appendChild(label);
     line.appendChild(copyableCode('code-inline', url));
     return line;

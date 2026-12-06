@@ -441,6 +441,23 @@ pub(super) fn run_scenario_on_patched_page_in_zone(
     )
 }
 
+/// [`run_scenario_on_patched_page`] in a profile seeded with `preferences`
+/// and with extra Chrome switches.
+pub(super) fn run_scenario_on_patched_page_in_profile(
+    scenario: &Scenario,
+    patch: impl FnOnce(String) -> String,
+    chrome_switches: &[&str],
+    preferences: &Value,
+) -> DriverReport {
+    run_page(
+        scenario,
+        patch(page_with_driver(scenario)),
+        chrome_switches,
+        Some(preferences),
+        Payloads::Populated(Box::new(Populated::new())),
+    )
+}
+
 /// Serve the released page (no driver) and `case` built at the wall clock
 /// on a loopback port the OS picks, print the address, and keep serving
 /// until the process is killed. Reads no config folder and opens no
@@ -729,7 +746,7 @@ fn page_browser_config_pools_say_the_order_only_for_fill_first() {
     let spread = by_selection(spread_selection);
 
     assert_eq!(fill["list_tag"], "ol", "{fill:#}");
-    assert_eq!(fill["order_note"], "tried in the order listed", "{fill:#}");
+    assert_eq!(fill["order_note"], "Tried in the order listed", "{fill:#}");
     assert_eq!(
         fill["cell_text"]
             .as_str()
@@ -836,12 +853,11 @@ fn page_browser_config_strip_shows_the_served_version() {
 }
 
 /// Whether `label` reads in sentence case: a capital first letter and no
-/// other word written all in capitals.
+/// word, the first included, written all in capitals.
 fn reads_in_sentence_case(label: &str) -> bool {
     let starts_capital = label.chars().next().is_some_and(char::is_uppercase);
     let shouting = label
         .split(|c: char| !c.is_alphabetic())
-        .skip(1)
         .any(|w| w.chars().count() > 1 && w.chars().all(char::is_uppercase));
     starts_capital && !shouting
 }
@@ -852,8 +868,16 @@ fn the_sentence_case_reader_tells_the_forms_apart() {
         ("a sentence-case head", "Error rate", true),
         ("a lowercase head", "error rate", false),
         ("a head in capitals", "ERROR RATE", false),
+        ("one word in capitals", "MEMBERS", false),
+        ("a first word in capitals", "ERROR rate", false),
+        (
+            "a first word in capitals before a name",
+            "TRAFFIC group",
+            false,
+        ),
         ("a capital word inside", "Cache HIT", false),
         ("one capital letter inside", "Retry cap (s)", true),
+        ("a single capital first word", "A pool", true),
     ];
     for (label, text, expected) in cases {
         assert_eq!(reads_in_sentence_case(text), expected, "{label}: `{text}`");
@@ -863,14 +887,25 @@ fn the_sentence_case_reader_tells_the_forms_apart() {
 /// Traffic, Config and Doctor heads and labels are written in sentence case
 /// and drawn as written: read from the screen (innerText), each starts with
 /// a capital letter and holds no word in capitals. The run reads at least
-/// 20 labels, some from each view.
+/// 20 labels, some from each view, and the Doctor cache-marker labels and
+/// note, served from the doctor section's own cache-marker output with more
+/// lanes than were evaluated.
 ///
 /// Mutation checks: author the Config pools head `members` again -> red;
-/// put `text-transform: uppercase` back on `.doccount-label` -> red.
+/// put `text-transform: uppercase` back on `.doccount-label` -> red; author
+/// the cache-marker note in lowercase again -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_labels_read_in_sentence_case() {
-    let report = run_scenario(&scenario("labels-sentence-case", "traffic"));
+    let cache = crate::commands::doctor::sample_report(3, 2, 1, true);
+    let (finding, panel) = crate::commands::doctor::markers_finding_and_panel(&cache);
+    let row = serde_json::json!({ "finding": finding, "panel": panel });
+    let set: &'static str =
+        Box::leak(format!("window.routectlLabelsRow = {row};").into_boxed_str());
+    let report = run_scenario(&Scenario {
+        snippets: Box::leak(vec![set].into_boxed_slice()),
+        ..scenario("labels-sentence-case", "traffic")
+    });
 
     let labels = report.result["labels"].as_array().expect("labels");
     assert!(labels.len() >= 20, "{labels:#?}");
@@ -878,6 +913,12 @@ fn page_browser_labels_read_in_sentence_case() {
         assert!(
             labels.iter().any(|l| l["view"] == view),
             "positive control: {view} draws labels: {labels:#?}"
+        );
+    }
+    for selector in [".doccache-label", ".doccache-note"] {
+        assert!(
+            labels.iter().any(|l| l["selector"] == selector),
+            "positive control: Doctor draws {selector}: {labels:#?}"
         );
     }
     let wrong: Vec<&Value> = labels

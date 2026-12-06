@@ -168,6 +168,38 @@ fn page_browser_a_failed_refresh_names_its_cause_on_the_strip() {
     }
 }
 
+/// An overload that repeats over two more aggregate rounds changes nothing
+/// in the banner, a live region, so a screen reader is not handed the same
+/// words each round. Positive controls: both rounds failed and were
+/// counted, and a timeout that follows does change the banner.
+///
+/// Mutation check: write the banner's textContent unconditionally in
+/// showLiveText -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_repeated_failure_leaves_the_banner_untouched() {
+    let result = states_scenario("states-banner-repeats", "now", 150_000);
+
+    let rounds = |key: &str| result[key].as_u64().expect("a round count");
+    assert!(
+        rounds("rounds_after") >= rounds("rounds_before") + 2,
+        "premise, two rounds failed: {result:#}"
+    );
+    assert_eq!(
+        result["repeated_banner"]["text"], "Daemon overloaded: showing last known values, retrying",
+        "{result:#}"
+    );
+    assert_eq!(result["repeated"], serde_json::json!([]), "{result:#}");
+    assert_eq!(
+        result["changed_banner"]["text"], "Status request timed out: retrying",
+        "{result:#}"
+    );
+    assert!(
+        !result["changed"].as_array().expect("changes").is_empty(),
+        "positive control, a new failure is written: {result:#}"
+    );
+}
+
 /// An invalid health payload puts an error card in every section the host
 /// binds to health, in every view that composes one, and in no other
 /// section; the aggregate keeps its 5 s cadence through it.

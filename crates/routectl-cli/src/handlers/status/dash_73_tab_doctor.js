@@ -466,7 +466,7 @@
     ['clear', 'With cache activity'],
     ['insufficient', 'Too few turns to judge']
   ];
-  var CACHE_MARKERS_TRUNCATED = 'more lanes were not evaluated';
+  var CACHE_MARKERS_TRUNCATED = 'More lanes were not evaluated';
 
   function isCacheMarkersEntry(section, sentence) {
     return section === CACHE_MARKERS_CHECK.section && sentence.names.length === 1 &&

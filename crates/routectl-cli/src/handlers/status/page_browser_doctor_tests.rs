@@ -1031,7 +1031,7 @@ fn page_browser_doctor_cache_markers_read_their_counts_from_the_panel() {
     );
     assert_eq!(out["values"], json!(["9", "5", "4", "0"]), "{out:#}");
     assert_eq!(out["zero_values"], 1, "{out:#}");
-    assert_eq!(out["note"], "more lanes were not evaluated", "{out:#}");
+    assert_eq!(out["note"], "More lanes were not evaluated", "{out:#}");
     assert!(
         !out["text"]
             .as_str()

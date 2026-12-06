@@ -420,7 +420,25 @@
     });
   });
 
+  // A tab click after the readings, so a run shows the page set up its tabs
+  // whatever happened to the top bar's measuring.
+  function tabsAnswer() {
+    var tab = document.getElementById('tab-config');
+    tab.click();
+    return tab.getAttribute('aria-selected') === 'true';
+  }
+
   d.scenario('layout-topbar-padding', function () {
+    return topbarPadding(false);
+  });
+
+  // The same, with a window resize event before the wrapped reading: the
+  // one cue a page without a ResizeObserver has to measure again.
+  d.scenario('layout-topbar-padding-resized', function () {
+    return topbarPadding(true);
+  });
+
+  function topbarPadding(resizeBeforeReading) {
     var wrapping = false;
     d.rewrite(function (url, text) {
       if (!wrapping || url.pathname !== '/status') { return text; }
@@ -440,11 +458,17 @@
       return d.waitUntil('the wrapping verdict', function () {
         return sentence.textContent === WRAPPING_VERDICT.text;
       }, 30000);
-    }).then(barReading).then(function (wrapped) {
+    }).then(function () {
+      if (resizeBeforeReading) { window.dispatchEvent(new Event('resize')); }
+      return barReading();
+    }).then(function (wrapped) {
       out.wrapped = wrapped;
+      out.tabs_answer = tabsAnswer();
+      out.observer = typeof window.ResizeObserver;
+      out.reshaped_entries = window.routectlReshapedEntries || 0;
       return out;
     });
-  });
+  }
 
   // ---- the config path at the row's width ---------------------------------
 

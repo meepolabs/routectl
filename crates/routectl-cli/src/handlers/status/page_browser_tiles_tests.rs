@@ -409,10 +409,11 @@ fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
 
 /// With nothing ever routed (the series answer's `earliest_ms` null), Now
 /// says "No requests yet" and names the configured listener as the base URL,
-/// in a focusable code element.
+/// in a focusable code element under the label "Base URL".
 ///
 /// Mutation checks: ledgerIsEmpty returning false -> red (the window's empty
-/// state is drawn); clientBaseAddress reading another field -> red.
+/// state is drawn); clientBaseAddress reading another field -> red; author
+/// the label in lowercase -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_tiles_an_empty_ledger_names_the_base_url() {
@@ -432,6 +433,7 @@ fn page_browser_tiles_an_empty_ledger_names_the_base_url() {
     );
     assert_eq!(obs["facts"], 0, "no chips repeat the strip: {obs:#}");
     assert_eq!(text(obs, "base_url"), Some(FIXTURE_BASE_URL), "{obs:#}");
+    assert_eq!(text(obs, "base_url_label"), Some("Base URL"), "{obs:#}");
     assert_eq!(obs["base_url_focusable"], true, "{obs:#}");
 }
 

@@ -200,7 +200,7 @@ banner, no retry signal -- silently mislabeled data.
   with no config file the row reads `none (not loaded from a file)`.
 - Config's Pools table heads the members column `Members`. Serve one
   `fill-first` pool and one `sticky-least-loaded` pool: only the fill-first
-  row ends its members with a faint `tried in the order listed`.
+  row ends its members with a faint `Tried in the order listed`.
 - Config's model detail row names where each fact comes from. Serve a config
   with one `anthropic-api` model carrying `context_window`, a
   `[models.X.pricing] output_per_mtok`, and no `max_output_tokens`, plus an

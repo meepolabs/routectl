@@ -371,6 +371,133 @@ fn page_browser_the_bar_height_feeds_scroll_padding() {
     }
 }
 
+/// A script that runs before the page's own, so the page starts in a browser
+/// shaped the way the row needs.
+fn with_script_before_the_page(page: String, script: &str) -> String {
+    const OPENS_BODY: &str = "<body>\n";
+    assert_eq!(
+        page.matches(OPENS_BODY).count(),
+        1,
+        "the page opens one body"
+    );
+    page.replacen(
+        OPENS_BODY,
+        &format!("{OPENS_BODY}<script>{script}</script>\n"),
+        1,
+    )
+}
+
+/// A ResizeObserver that hands its callback entries reshaped by `reshape`
+/// (a JS expression over `e`, the real entry), counting each one.
+fn reshaped_observer(reshape: &str) -> String {
+    format!(
+        "(function () {{ var Real = window.ResizeObserver; window.routectlReshapedEntries = 0; \
+         window.ResizeObserver = function (cb) {{ return new Real(function (entries, o) {{ \
+         cb(entries.map(function (e) {{ window.routectlReshapedEntries++; return {reshape}; }}), o); \
+         }}); }}; }})();"
+    )
+}
+
+/// One way a browser can differ from the one the page is built against.
+struct ObserverRow {
+    name: &'static str,
+    script: String,
+    scenario: &'static str,
+    observer: &'static str,
+    reshaped: bool,
+}
+
+fn observer_rows() -> Vec<ObserverRow> {
+    vec![
+        ObserverRow {
+            name: "no ResizeObserver",
+            script: "delete window.ResizeObserver;".to_owned(),
+            scenario: "layout-topbar-padding-resized",
+            observer: "undefined",
+            reshaped: false,
+        },
+        ObserverRow {
+            name: "one border box, not a list",
+            script: reshaped_observer(
+                "{ target: e.target, contentRect: e.contentRect, borderBoxSize: e.borderBoxSize[0] }",
+            ),
+            scenario: "layout-topbar-padding",
+            observer: "function",
+            reshaped: true,
+        },
+        ObserverRow {
+            name: "no border box",
+            script: reshaped_observer("{ target: e.target, contentRect: e.contentRect }"),
+            scenario: "layout-topbar-padding",
+            observer: "function",
+            reshaped: true,
+        },
+    ]
+}
+
+/// In a browser with no ResizeObserver, or one whose entries carry the
+/// border box as a single size or not at all, the page still starts (its
+/// first verdict lands and a tab click opens its view), and the page's
+/// scroll-padding-top is the bar's height as drawn both at first and after
+/// a long verdict makes the bar taller (with no observer, once the window
+/// reports a resize). Positive controls: the row's browser shape took hold
+/// (the observer is gone, or the page's observer was handed reshaped
+/// entries), and the long verdict did grow the bar.
+///
+/// Mutation checks: construct the observer without the feature check in
+/// trackTopbarHeight -> red (no observer: the page never starts); drop the
+/// resize listener -> red (no observer: the padding stays at the first
+/// height); read `entries[0].borderBoxSize[0].blockSize` unguarded -> red
+/// (both reshaped rows: the padding stays at the first height).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_the_bar_height_feeds_scroll_padding_without_the_usual_observer() {
+    let setup = &DEFAULT_TEXT;
+    for row in observer_rows() {
+        let scenario = browser::Scenario {
+            name: row.scenario,
+            hash: "now",
+            snippets: &[LAYOUT_DRIVER],
+            budget_ms: VERDICT_OUTAGE_BUDGET_MS,
+        };
+        let window = format!("--window-size={},900", setup.width);
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+        let out = browser::run_scenario_on_patched_page_in_profile(
+            &scenario,
+            |page| with_script_before_the_page(page, &row.script),
+            &[&window],
+            &preferences,
+        )
+        .result;
+
+        let at = row.name;
+        assert_ran_in(setup, &out);
+        assert_eq!(out["observer"], row.observer, "{at}: premise: {out:#}");
+        assert_eq!(
+            out["reshaped_entries"].as_u64().unwrap_or(0) > 0,
+            row.reshaped,
+            "{at}: premise: {out:#}"
+        );
+        assert_eq!(
+            out["tabs_answer"], true,
+            "{at}: the tabs did not start: {out:#}"
+        );
+        for reading in ["first", "wrapped"] {
+            let height = px(&out, &[reading, "bar_height"]);
+            let padding = px(&out, &[reading, "scroll_padding"]);
+            assert!(
+                (height - padding).abs() <= LAYOUT_SLACK_PX,
+                "{at}, {reading} verdict: padding {padding} for a {height} px bar: {out:#}"
+            );
+        }
+        assert!(
+            px(&out, &["wrapped", "bar_height"]) > px(&out, &["first", "bar_height"]),
+            "{at}: premise, the bar grew: {out:#}"
+        );
+    }
+}
+
 fn run_config_path(name: &'static str, width: u32) -> Value {
     let scenario = browser::Scenario {
         name,
