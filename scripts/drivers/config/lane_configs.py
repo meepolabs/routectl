@@ -8,7 +8,7 @@ being silently skipped.
 
 Usage:
   lane_configs.py wire-check RUNNER CONFIG...
-  lane_configs.py weld MODELS_TSV CELLS_TSV CONFIG_DIR SOURCES_TSV
+  lane_configs.py weld MODELS_TSV CELLS_TSV CONFIG_DIR SOURCES_TSV PAID_LANES_TSV
   lane_configs.py regions CONFIG_DIR
 
 read_model_sources(path, model_lanes) is the one reader of
@@ -32,13 +32,23 @@ for any other lane:
 
 Each subcommand prints one `FAIL:` line per violation and exits 1 if
 there was any, 0 otherwise; 2 is a usage or parse error.
+
+The weld also holds two per-lane rules over the lane config:
+  switch aliases  `switch-from` and `switch-target` appear in [aliases]
+                  both or neither; each names a run-tier nickname of the
+                  lane, and the two nicknames' providers differ in
+                  `format`, so history written in one dialect is replayed
+                  to another
+  free only       a lane not in PAID_LANES_TSV (its `lane` column, found
+                  by header name) runs no model on an openrouter.ai
+                  provider whose upstream lacks FREE_SUFFIX
 """
 
 import datetime
 import os
 import re
 import sys
-from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import AbstractSet, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 Tables = Dict[str, Dict[str, str]]
 Row = Tuple[int, Dict[str, str]]
@@ -80,6 +90,14 @@ WINDOWS = {"bedrock-lifecycle-active", "vendor-list", "codex-client-endpoint", H
 AS_OF_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 SOURCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._/-]*$")
 ACCOUNT_ID_RE = re.compile(r"[0-9]{12}")
+
+SWITCH_ALIASES = ("switch-from", "switch-target")
+OPENROUTER_HOST = "openrouter.ai"
+# The host of a `base_url`: what follows the scheme and any userinfo, up to
+# a port, path, query or fragment. No urllib: the rig runner's import
+# closure is held free of network modules.
+URL_HOST_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#@]*@)?([^/?#:]*)")
+FREE_SUFFIX = ":free"
 
 
 class ParseError(Exception):
@@ -142,8 +160,9 @@ def model_tables(tables: Tables) -> Tables:
     }
 
 
-def read_cell_lanes(path: str) -> Set[str]:
-    """The lane column of every cells.tsv row. Only the header's `lane`
+def read_lane_column(path: str) -> Set[str]:
+    """The `lane` column, found by header name, of every row of a
+    `#`-commented TSV (cells.tsv, paid_lanes.tsv). Only the header's `lane`
     column and each row's column count are checked here."""
     lanes: Set[str] = set()
     header: Optional[List[str]] = None
@@ -356,7 +375,7 @@ def primary_failures(lane: str, rows: Iterable[Dict[str, str]]) -> List[str]:
     return [f"lane {lane}: want exactly one primary, got {primaries}"]
 
 
-def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row]) -> List[str]:
+def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row], is_paid: bool) -> List[str]:
     failures = check_lane_rows(lane, lane_rows)
     tables = read_config(config_path)
     models = model_tables(tables)
@@ -398,15 +417,82 @@ def check_lane_weld(lane: str, config_path: str, lane_rows: List[Row]) -> List[s
         for nick in sorted(models):
             if glob_shadows(pattern, nick):
                 failures.append(f"{config_path}: alias glob {pattern!r} shadows nickname {nick!r}")
+    failures.extend(switch_alias_failures(lane, config_path, tables, run_nicks))
+    if not is_paid:
+        failures.extend(free_only_failures(lane, config_path, tables, run_nicks))
     return failures
 
 
-def check_weld(tsv_path: str, cells_path: str, config_dir: str, sources_path: str) -> List[str]:
+def model_provider(tables: Tables, nick: str) -> Tuple[Optional[str], Dict[str, str]]:
+    """The provider name [models.<nick>] names, and that provider's table
+    ({} when the lane config has none)."""
+    name = string_value(model_tables(tables).get(nick, {}).get("provider", ""))
+    return name, tables.get(f"providers.{name}", {}) if name else {}
+
+
+def switch_alias_failures(lane: str, config_path: str, tables: Tables, run_nicks: Set[str]) -> List[str]:
+    """`switch-from` and `switch-target` are both present or both absent;
+    each names a run-tier nickname, and their providers' formats differ."""
+    aliases = tables.get("aliases", {})
+    present = [name for name in SWITCH_ALIASES if name in aliases]
+    if not present:
+        return []
+    where = f"{config_path}: lane {lane}"
+    if len(present) == 1:
+        missing = next(name for name in SWITCH_ALIASES if name not in aliases)
+        return [f"{where}: alias {present[0]!r} without {missing!r}; a lane sets both or neither"]
+    failures: List[str] = []
+    formats: Dict[str, Optional[str]] = {}
+    for name in SWITCH_ALIASES:
+        target = string_value(aliases[name])
+        if target not in run_nicks:
+            failures.append(f"{where}: alias {name!r} targets {target!r}, which is not a primary or extra nickname")
+            continue
+        provider, body = model_provider(tables, target)
+        formats[name] = string_value(body.get("format", ""))
+        if not formats[name]:
+            failures.append(f"{where}: alias {name!r} target {target!r} has no provider format (provider {provider!r})")
+    if failures:
+        return failures
+    if formats[SWITCH_ALIASES[0]] == formats[SWITCH_ALIASES[1]]:
+        failures.append(
+            f"{where}: aliases {SWITCH_ALIASES[0]!r} and {SWITCH_ALIASES[1]!r} share format "
+            f"{formats[SWITCH_ALIASES[0]]!r}; the switch must cross formats"
+        )
+    return failures
+
+
+def is_openrouter_hosted(provider: Dict[str, str]) -> bool:
+    match = URL_HOST_RE.match(string_value(provider.get("base_url", "")) or "")
+    host = match.group(1).lower().rstrip(".") if match else ""
+    return host == OPENROUTER_HOST or host.endswith("." + OPENROUTER_HOST)
+
+
+def free_only_failures(lane: str, config_path: str, tables: Tables, run_nicks: Set[str]) -> List[str]:
+    """Every run-tier model on an openrouter.ai provider runs an upstream
+    ending in FREE_SUFFIX. The caller applies this to free lanes only."""
+    failures: List[str] = []
+    models = model_tables(tables)
+    for nick in sorted(run_nicks & set(models)):
+        provider, body = model_provider(tables, nick)
+        upstream = string_value(models[nick].get("upstream", "")) or ""
+        if is_openrouter_hosted(body) and not upstream.endswith(FREE_SUFFIX):
+            failures.append(
+                f"{config_path}: lane {lane} is not a paid lane, so {nick} on openrouter.ai provider "
+                f"{provider!r} must run a {FREE_SUFFIX!r} upstream, got {upstream!r}"
+            )
+    return failures
+
+
+def check_weld(
+    tsv_path: str, cells_path: str, config_dir: str, sources_path: str, paid_lanes: AbstractSet[str]
+) -> List[str]:
     """Every cells.tsv lane has models.tsv rows welded to its lane config,
     models.tsv names no lane cells.tsv does not, and model_sources.tsv has
-    one well-formed row per models.tsv lane."""
+    one well-formed row per models.tsv lane. paid_lanes is the lane column
+    of paid_lanes.tsv; only a lane outside it is held to free models."""
     rows = read_models_tsv(tsv_path)
-    lanes = read_cell_lanes(cells_path)
+    lanes = read_lane_column(cells_path)
     failures: List[str] = []
     by_lane: Dict[str, List[Row]] = {}
     for number, row in rows:
@@ -420,7 +506,7 @@ def check_weld(tsv_path: str, cells_path: str, config_dir: str, sources_path: st
             continue
         if lane not in by_lane:
             failures.append(f"models.tsv: no rows for lane {lane}")
-        failures.extend(check_lane_weld(lane, config_path, by_lane.get(lane, [])))
+        failures.extend(check_lane_weld(lane, config_path, by_lane.get(lane, []), lane in paid_lanes))
     try:
         read_model_sources(sources_path, by_lane)
     except ModelSourcesError as error:
@@ -467,8 +553,8 @@ def main(argv: List[str]) -> int:
     try:
         if command == "wire-check" and len(args) >= 2:
             failures = check_wire_check(args[0], args[1:])
-        elif command == "weld" and len(args) == 4:
-            failures = check_weld(args[0], args[1], args[2], args[3])
+        elif command == "weld" and len(args) == 5:
+            failures = check_weld(args[0], args[1], args[2], args[3], read_lane_column(args[4]))
         elif command == "regions" and len(args) == 1:
             failures = check_regions(args[0])
         else:

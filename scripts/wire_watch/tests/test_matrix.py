@@ -30,6 +30,7 @@ import ledger  # noqa: E402
 import matrix  # noqa: E402
 from ledger import CELL_ID_MAX, CELL_ID_RE, CellState, ModelTier, Outcome  # noqa: E402
 
+PAID_LANES_TSV = "paid_lanes.tsv"
 PLANTED_KEY = "PLANTEDKEYVALUE-7f3a9c1e5b2d8046-do-not-echo"
 
 
@@ -42,6 +43,7 @@ def copy_inputs(root: str) -> matrix.Paths:
     shutil.copy(real.models_tsv, paths.models_tsv)
     shutil.copy(real.model_sources_tsv, paths.model_sources_tsv)
     shutil.copy(real.held_lanes_tsv, paths.held_lanes_tsv)
+    shutil.copy(os.path.join(WIRE_WATCH, PAID_LANES_TSV), os.path.join(os.path.dirname(paths.cells_tsv), PAID_LANES_TSV))
     shutil.copytree(real.config_dir, paths.config_dir, ignore=shutil.ignore_patterns("*.sh", "*.py"))
     shutil.copytree(real.cases_dir, paths.cases_dir)
     os.makedirs(os.path.dirname(paths.ingress_kinds_sh))
@@ -355,6 +357,105 @@ class ModelsTierTests(MatrixTestCase):
         counts = [sum(1 for m in models if m["lane"] == lane) for lane in
                   ("bedrock-invoke", "bedrock-converse", "bedrock-mantle")]
         self.assertEqual(counts, [21, 85, 55])
+
+
+OPENROUTER_LANE = "openai-compat.openrouter"
+OPENROUTER_CONFIG = """version = 5
+
+[providers.openrouter]
+format     = "openai-chat"
+base_url   = "https://openrouter.ai/api/v1"
+credential = "env://ROUTECTL_DRIVER_OPENROUTER_API_KEY"
+auth       = "bearer"
+
+[models.openrouter-primary]
+provider = "openrouter"
+upstream = "{upstream}"
+
+[aliases]
+default = "openrouter-primary"
+"""
+
+
+class LaneConfigWeldRuleTests(MatrixTestCase):
+    """load_rows and `matrix.py validate` apply the switch-alias and
+    free-only rules of the lane config weld."""
+
+    def append(self, path: str, line: str) -> None:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+
+    def add_switch_aliases(self, source: str, target: str) -> None:
+        config = os.path.join(self.paths.config_dir, "bedrock-mantle.toml")
+        self.append(config, f'"switch-from" = "{source}"\n"switch-target" = "{target}"')
+
+    def plant_openrouter_lane(self, upstream: str) -> None:
+        ollama = next(r for r in data_rows(self.paths.cells_tsv) if r["lane"] == "openai-compat.ollama")
+        row = dict(ollama, lane=OPENROUTER_LANE, providers="openrouter", key_file="openrouter-api-key", sweep="-")
+        self.append(self.paths.cells_tsv, "\t".join(row[c] for c in matrix.CELLS_COLUMNS))
+        self.append(self.paths.models_tsv, f"{OPENROUTER_LANE}\topenrouter-primary\t{upstream}\tprimary\tgpt-oss\tno")
+        self.append(
+            self.paths.model_sources_tsv, f"{OPENROUTER_LANE}\thand\t2026-12-01\topenrouter.ai models page\thand-unverified"
+        )
+        with open(os.path.join(self.paths.config_dir, OPENROUTER_LANE + ".toml"), "w", encoding="utf-8") as handle:
+            handle.write(OPENROUTER_CONFIG.format(upstream=upstream))
+
+    def paid_tsv(self) -> str:
+        return os.path.join(os.path.dirname(self.paths.cells_tsv), PAID_LANES_TSV)
+
+    def set_paid(self, lane: str) -> None:
+        with open(self.paid_tsv(), encoding="utf-8") as handle:
+            header = next(
+                line.rstrip("\n").split("\t") for line in handle if line.strip() and not line.startswith("#")
+            )
+        row = ["-"] * len(header)
+        row[header.index("lane")] = lane
+        self.append(self.paid_tsv(), "\t".join(row))
+
+    def free_only_refusals(self) -> list:
+        return [f for f in self.refusals() if "must run a ':free' upstream" in f]
+
+    def test_switch_aliases_across_formats_validate(self) -> None:
+        self.add_switch_aliases("mantle-claude-opus-5-5", "mantle-gpt-oss-120b")
+
+        matrix.load_rows(self.paths)
+
+    def test_switch_aliases_sharing_a_format_are_refused(self) -> None:
+        self.add_switch_aliases("mantle-gpt-oss-120b", "mantle-qwen3-32b")
+
+        self.assertTrue(
+            any("lane bedrock-mantle: aliases 'switch-from' and 'switch-target' share format" in f
+                for f in self.refusals())
+        )
+
+    def test_a_free_openrouter_lane_with_free_ids_validates(self) -> None:
+        self.plant_openrouter_lane("openai/gpt-oss-120b:free")
+
+        rows = matrix.load_rows(self.paths)
+
+        self.assertIn(OPENROUTER_LANE, {r.lane for r in rows})
+
+    def test_a_non_free_id_is_refused_until_the_lane_is_paid(self) -> None:
+        self.plant_openrouter_lane("openai/gpt-oss-120b")
+        with open(self.paid_tsv(), encoding="utf-8") as handle:
+            committed_paid = handle.read()
+
+        self.assertEqual(len(self.free_only_refusals()), 1)
+        self.set_paid(OPENROUTER_LANE)
+        matrix.load_rows(self.paths)
+        with open(self.paid_tsv(), "w", encoding="utf-8") as handle:
+            handle.write(committed_paid)
+        self.assertEqual(len(self.free_only_refusals()), 1)
+
+    def test_the_cli_refuses_a_non_free_id_on_a_free_lane(self) -> None:
+        self.plant_openrouter_lane("openai/gpt-oss-120b")
+
+        proc = subprocess.run(
+            [sys.executable, "-I", MATRIX, "validate", "--root", self.root], capture_output=True, text=True
+        )
+
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn(f"lane {OPENROUTER_LANE} is not a paid lane", proc.stdout)
 
 
 def case_ids(paths: matrix.Paths) -> list:

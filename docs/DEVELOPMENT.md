@@ -1112,7 +1112,11 @@ no nickname twice and no run upstream twice on a lane, at most six extras
 per lane, a family taking a second extra only once every family among the
 lane's rows (listed included) has the primary or an extra, one primary per
 lane that `default`
-points at, no alias glob shadowing a nickname, one well-formed
+points at, no alias glob shadowing a nickname, the `switch-from` and
+`switch-target` aliases both or neither (each naming a primary or extra
+nickname, the two on providers of different `format`), every primary or
+extra on an `openrouter.ai` provider ending in `:free` unless the lane has a
+`paid_lanes.tsv` row, one well-formed
 model_sources.tsv row per models.tsv lane (with no key, profile, account id
 or path shape in a source), and each Bedrock lane naming only its key's
 region. Add or drop a run model in

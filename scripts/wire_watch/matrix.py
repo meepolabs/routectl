@@ -459,8 +459,18 @@ def _candidate_failures(paths: Paths, rows: List[CellRow]) -> List[str]:
 
 def _weld_failures(paths: Paths) -> List[str]:
     """The lane config weld the lane config self-test runs, over these
-    paths. A parse error propagates as lane_configs.ParseError."""
-    return lane_configs.check_weld(paths.models_tsv, paths.cells_tsv, paths.config_dir, paths.model_sources_tsv)
+    paths and the paid lanes of the paid_lanes.tsv beside cells.tsv (read
+    here by its lane column: paid_lanes imports this module). A parse
+    error propagates as lane_configs.ParseError, a missing table as
+    OSError."""
+    paid_tsv = os.path.join(os.path.dirname(paths.cells_tsv), "paid_lanes.tsv")
+    return lane_configs.check_weld(
+        paths.models_tsv,
+        paths.cells_tsv,
+        paths.config_dir,
+        paths.model_sources_tsv,
+        lane_configs.read_lane_column(paid_tsv),
+    )
 
 
 def load_rows(paths: Paths) -> Tuple[CellRow, ...]:
