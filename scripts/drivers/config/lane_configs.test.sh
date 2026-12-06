@@ -439,10 +439,11 @@ expect_output "the failure names the absent target" \
     "lane bedrock-mantle: alias 'switch-from' targets 'mantle-no-such-model', which is not a primary or extra"
 
 # --- an openrouter.ai provider on a free lane runs free models only ------
-# plant_openrouter UPSTREAM -- a fresh scratch tree gains a lane
+# plant_openrouter UPSTREAM [BASE_URL] -- a fresh scratch tree gains a lane
 # `openai-compat.openrouter-planted` with one cells.tsv row and one primary model
-# on an openrouter.ai provider running UPSTREAM.
+# running UPSTREAM on a provider at BASE_URL (default the openrouter.ai API).
 plant_openrouter() {
+    local base_url="${2:-https://openrouter.ai/api/v1}"
     fresh_copy
     grep -P '^hermes-chat\.sh\topenai\topenai-compat\.ollama\t' "$CELLS_TSV" |
         sed 's/openai-compat\.ollama/openai-compat.openrouter-planted/; s/\tollama\tollama-api-key\t/\topenrouter\topenrouter-api-key\t/' \
@@ -454,7 +455,7 @@ version = 5
 
 [providers.openrouter]
 format     = "openai-chat"
-base_url   = "https://openrouter.ai/api/v1"
+base_url   = "$base_url"
 credential = "env://ROUTECTL_DRIVER_OPENROUTER_API_KEY"
 auth       = "bearer"
 
@@ -503,6 +504,60 @@ plant_openrouter "openai/gpt-oss-120b"
 sed 's|https://openrouter.ai/api/v1|https://ollama.com/v1|' "$WORK/cfg/openai-compat.openrouter-planted.toml" >"$WORK/or.toml"
 mv "$WORK/or.toml" "$WORK/cfg/openai-compat.openrouter-planted.toml"
 expect_rc "a non-:free id on a host other than openrouter.ai passes" 0 weld_scratch
+
+# upstream ids on the openrouter.ai API, each with the weld exit it must get
+while IFS='|' read -r label upstream want; do
+    plant_openrouter "$upstream"
+    expect_rc "upstream $label: weld exits $want" "$want" weld_scratch
+    if [ "$want" -eq 1 ]; then
+        expect_output "upstream $label: the refusal is the free-only rule" "must run a ':free' upstream, got '$upstream'"
+    fi
+done <<'ROWS'
+bare suffix ':free'|:free|1
+suffix not at the end 'x:free:extra'|x:free:extra|1
+one-character id 'x:free'|x:free|0
+ROWS
+
+# base_url hosts for a paid upstream id, each with the weld exit it must
+# get: 1 where the host is read as openrouter.ai (port, case, subdomain and
+# one trailing dot all are), 0 where it is another host.
+while IFS='|' read -r label base_url want; do
+    plant_openrouter "openai/gpt-oss-120b" "$base_url"
+    expect_rc "host $label: weld exits $want" "$want" weld_scratch
+    if [ "$want" -eq 1 ]; then
+        expect_output "host $label: the refusal is the free-only rule" "must run a ':free' upstream"
+    fi
+done <<'ROWS'
+upper case with a port|https://OPENROUTER.AI:443/api/v1|1
+a subdomain|https://api.openrouter.ai/v1|1
+a trailing dot|https://openrouter.ai./api/v1|1
+userinfo before the host|https://u@openrouter.ai/api/v1|1
+openrouter.ai as a label of another host|https://openrouter.ai.evil.example/api/v1|0
+a host that only ends in openrouter.ai|https://notopenrouter.ai/api/v1|0
+ROWS
+
+# base_url values whose host the weld cannot read plainly: refused on a
+# free lane whatever the upstream, naming the lane and the provider.
+while IFS='|' read -r label base_url; do
+    plant_openrouter "openai/gpt-oss-120b:free" "$base_url"
+    expect_rc "unreadable host $label: weld fails" 1 weld_scratch
+    expect_output "unreadable host $label: the failure names the lane and provider" \
+        "lane openai-compat.openrouter-planted is not a paid lane, so openrouter-primary's provider 'openrouter' needs a base_url with a plain host"
+done <<'ROWS'
+a unicode escape for the dot|https://openrouter\u002eai/api/v1
+an escaped character after the host|https://openrouter.ai/api\u002fv1
+a host with a percent escape|https://openrouter%2Eai/api/v1
+ROWS
+
+plant_openrouter "openai/gpt-oss-120b:free"
+sed "s|^base_url   = .*|base_url   = 'https://openrouter.ai/api/v1'|" "$WORK/cfg/openai-compat.openrouter-planted.toml" >"$WORK/or.toml"
+mv "$WORK/or.toml" "$WORK/cfg/openai-compat.openrouter-planted.toml"
+expect_rc "a literal-string base_url on a free lane fails" 1 weld_scratch
+expect_output "the literal-string failure names the provider" "provider 'openrouter' needs a base_url with a plain host"
+
+plant_openrouter "openai/gpt-oss-120b" "https://openrouter\\u002eai/api/v1"
+set_paid openai-compat.openrouter-planted
+expect_rc "an escaped base_url on a paid lane is not held to the free rule" 0 weld_scratch
 
 # --- model_sources.tsv: one well-formed row per models.tsv lane ---------
 sources_rows() {

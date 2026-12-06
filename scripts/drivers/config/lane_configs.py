@@ -41,7 +41,11 @@ The weld also holds two per-lane rules over the lane config:
                   to another
   free only       a lane not in PAID_LANES_TSV (its `lane` column, found
                   by header name) runs no model on an openrouter.ai
-                  provider whose upstream lacks FREE_SUFFIX
+                  provider unless its upstream is a non-empty id followed
+                  by FREE_SUFFIX; a run model's provider whose `base_url`
+                  is not a plain basic string with a plain host (a TOML
+                  escape, a literal string, a host outside letters,
+                  digits, `.` and `-`) is refused on such a lane
 """
 
 import datetime
@@ -97,6 +101,7 @@ OPENROUTER_HOST = "openrouter.ai"
 # a port, path, query or fragment. No urllib: the rig runner's import
 # closure is held free of network modules.
 URL_HOST_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#@]*@)?([^/?#:]*)")
+PLAIN_HOST_RE = re.compile(r"^[A-Za-z0-9.-]+$")
 FREE_SUFFIX = ":free"
 
 
@@ -462,21 +467,48 @@ def switch_alias_failures(lane: str, config_path: str, tables: Tables, run_nicks
     return failures
 
 
-def is_openrouter_hosted(provider: Dict[str, str]) -> bool:
-    match = URL_HOST_RE.match(string_value(provider.get("base_url", "")) or "")
-    host = match.group(1).lower().rstrip(".") if match else ""
+def base_url_host(provider: Dict[str, str]) -> Optional[str]:
+    """The provider's `base_url` host, lowercased and without a trailing
+    dot; "" when it sets no `base_url`. None when the value cannot be read
+    as a plain host: string_value() returns the raw text between the
+    quotes, so a TOML escape would hide the host routectl decodes."""
+    raw = provider.get("base_url")
+    if raw is None:
+        return ""
+    value = string_value(raw)
+    if value is None or "\\" in value:
+        return None
+    match = URL_HOST_RE.match(value)
+    if not match or not PLAIN_HOST_RE.match(match.group(1)):
+        return None
+    return match.group(1).lower().rstrip(".")
+
+
+def is_openrouter_host(host: str) -> bool:
     return host == OPENROUTER_HOST or host.endswith("." + OPENROUTER_HOST)
 
 
+def is_free_upstream(upstream: str) -> bool:
+    return upstream.endswith(FREE_SUFFIX) and len(upstream) > len(FREE_SUFFIX)
+
+
 def free_only_failures(lane: str, config_path: str, tables: Tables, run_nicks: Set[str]) -> List[str]:
-    """Every run-tier model on an openrouter.ai provider runs an upstream
-    ending in FREE_SUFFIX. The caller applies this to free lanes only."""
+    """Every run-tier model on an openrouter.ai provider runs a non-empty
+    id followed by FREE_SUFFIX, and every run-tier model's provider has a
+    readable `base_url` host. The caller applies this to free lanes only."""
     failures: List[str] = []
     models = model_tables(tables)
     for nick in sorted(run_nicks & set(models)):
         provider, body = model_provider(tables, nick)
+        host = base_url_host(body)
+        if host is None:
+            failures.append(
+                f"{config_path}: lane {lane} is not a paid lane, so {nick}'s provider {provider!r} needs a "
+                f"base_url with a plain host (no TOML escape), got {body.get('base_url')!r}"
+            )
+            continue
         upstream = string_value(models[nick].get("upstream", "")) or ""
-        if is_openrouter_hosted(body) and not upstream.endswith(FREE_SUFFIX):
+        if is_openrouter_host(host) and not is_free_upstream(upstream):
             failures.append(
                 f"{config_path}: lane {lane} is not a paid lane, so {nick} on openrouter.ai provider "
                 f"{provider!r} must run a {FREE_SUFFIX!r} upstream, got {upstream!r}"

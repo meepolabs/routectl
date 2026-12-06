@@ -63,10 +63,15 @@ runs only on the primary rows of a lane whose `[aliases]` define both
 `switch-from` and `switch-target`, never in a sweep set, and never for a
 driver in `matrix.SWITCH_EXCLUDED_DRIVERS` (`claude-code.sh`, which keeps
 one interactive client across turns, and the three hermes drivers, whose
-client refuses a resumed session on another model). Its cell id names the
-primary nickname; the second model lives in the lane config. The committed switch
-lanes are `bedrock-mantle` and the two DeepSeek lanes, each switching from
-its primary to a model on the other format.
+client refuses a resumed session on another model). The conversation
+starts on the lane's `switch-from` alias and continues on its
+`switch-target` alias: two run-tier models on providers of different
+request formats, both named in the lane config. Neither need be the
+primary; the cell runs on the lane's primary rows and its id keeps the
+primary nickname. The committed switch lanes are `bedrock-mantle` (an
+extra-tier Claude model on Messages, then an extra on Chat Completions)
+and the two DeepSeek lanes (the primary, then an extra on the other
+format).
 
 ```
 python3 scripts/wire_watch/matrix.py validate
@@ -103,8 +108,12 @@ It runs one model, priced at the highest rate any OpenRouter host lists for
 it, since OpenRouter may route a request to any of them.
 
 OpenRouter's free lane, `openai-compat.openrouter`, is not in the table, so
-the lane weld refuses any model on it whose OpenRouter id does not end in
-`:free`. Both OpenRouter lanes read the `openrouter-api-key` key file; with
+the lane weld refuses any model on it whose OpenRouter id is not a
+non-empty id followed by `:free`. On a lane outside the table the weld also
+refuses a provider whose `base_url` host it cannot read plainly (a TOML
+escape, a literal string, a character outside letters, digits, `.` and
+`-`), rather than taking it for a host other than OpenRouter. Both
+OpenRouter lanes read the `openrouter-api-key` key file; with
 none in the key directory their cells read `NOT_RUN(credential)` with
 detail `missing`.
 
