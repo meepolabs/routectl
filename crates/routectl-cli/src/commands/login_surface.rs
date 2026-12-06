@@ -568,7 +568,7 @@ pub enum SurfaceOutcome {
 /// got one, and a config routectl must not touch is not a login failure.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SkipReason {
-    /// No config file exists. Login never creates one -- `config init`
+    /// No config file exists. Login never creates one; `routectl init`
     /// owns that decision, including where the file goes and what else it
     /// contains.
     NoConfigFile,
@@ -611,8 +611,8 @@ impl std::fmt::Display for SkipReason {
         match self {
             Self::NoConfigFile => write!(
                 f,
-                "no config file yet, so nothing was written -- run `routectl config init` \
-                 to create one, then add the entry below"
+                "no config file yet, so nothing was written; run `routectl init` to create \
+                 one, then add the entry below"
             ),
             // A refused version already ends with the shared remediation,
             // whose last sentence is this tail; the caller adds the period.

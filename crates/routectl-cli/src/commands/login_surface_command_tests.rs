@@ -261,10 +261,32 @@ fn an_absent_config_file_is_skipped_and_never_created() {
     // Act
     let outcome = surface(&path, "anthropic", None, true).expect("no config is not an error");
 
-    // Assert: login never creates config.toml -- that is `config init`'s
+    // Assert: login never creates config.toml; that is `routectl init`'s
     // decision, including where the file goes and what else it holds.
     assert_eq!(outcome, SurfaceOutcome::Skipped(SkipReason::NoConfigFile));
     assert!(!path.exists(), "login must not create a config file");
+}
+
+/// The whole printed line for a missing config file, so the command it
+/// points at and every clause around it are pinned.
+#[test]
+fn an_absent_config_file_skip_prints_its_whole_line() {
+    // Arrange
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+
+    // Act
+    let outcome = surface(&path, "anthropic", None, true).expect("no config is not an error");
+
+    // Assert
+    let SurfaceOutcome::Skipped(reason @ SkipReason::NoConfigFile) = &outcome else {
+        panic!("expected a no-config-file skip, got {outcome:?}");
+    };
+    assert_eq!(
+        skip_line(reason),
+        "no config file yet, so nothing was written; run `routectl init` to create one, \
+         then add the entry below."
+    );
 }
 
 /// A previous-version config is refused, not edited: skipped with the
