@@ -46,6 +46,18 @@ const PROBE_CONCURRENCY: usize = 8;
 /// Shared with the doctor aggregator so both probe surfaces bound alike.
 pub(crate) const PROBE_DEADLINE: Duration = Duration::from_secs(20);
 
+/// Reason recorded when [`build_provider`] refuses an entry. User docs quote
+/// this text verbatim, so it changes only together with those pages.
+const BUILD_FAILED_REASON: &str = "provider could not be built for probing";
+
+/// Remediation for [`BUILD_FAILED_REASON`]. A build most often fails on a
+/// credential that cannot be read, so that comes first.
+const BUILD_FAILED_REMEDIATION: &str = "check that the provider's credential can be read (the \
+     environment variable, file, login or AWS profile it names), then its base URL and network \
+     reachability";
+
+const UNREACHABLE_REMEDIATION: &str = "verify the provider's base URL and network reachability";
+
 /// Probe every provider in `config`, read-only, under one shared deadline.
 /// THE shared orchestration: the per-credential branch logic lives here
 /// once so `provider probe` and the doctor aggregator agree on every
@@ -104,7 +116,7 @@ async fn probe_entry(
 
     match build_provider(name, entry, secrets).await {
         Ok(provider) => provider.probe().await,
-        Err(_) => ProbeOutcome::Unreachable("provider could not be built for probing".into()),
+        Err(_) => ProbeOutcome::Unreachable(BUILD_FAILED_REASON.into()),
     }
 }
 
@@ -271,10 +283,9 @@ fn describe(outcome: &ProbeOutcome, login_id: Option<&str>) -> (String, Option<S
         ProbeOutcome::AuthFailed(reason) => {
             (reason.clone(), Some(auth_failed_remediation(login_id)))
         }
-        ProbeOutcome::Unreachable(reason) => (
-            reason.clone(),
-            Some("verify the provider's base URL and network reachability".to_string()),
-        ),
+        ProbeOutcome::Unreachable(reason) => {
+            (reason.clone(), Some(unreachable_remediation(reason)))
+        }
         ProbeOutcome::IndeterminateHttp { status } => (
             format!("endpoint answered HTTP {status}; reachability not confirmed"),
             Some(indeterminate_remediation(*status)),
@@ -289,6 +300,14 @@ fn describe(outcome: &ProbeOutcome, login_id: Option<&str>) -> (String, Option<S
             "unrecognized probe outcome".to_string(),
             Some("upgrade routectl to a build that understands this outcome".to_string()),
         ),
+    }
+}
+
+fn unreachable_remediation(reason: &str) -> String {
+    if reason == BUILD_FAILED_REASON {
+        BUILD_FAILED_REMEDIATION.to_string()
+    } else {
+        UNREACHABLE_REMEDIATION.to_string()
     }
 }
 
@@ -559,6 +578,56 @@ mod tests {
             assert!(
                 finding.remediation.is_some(),
                 "{outcome:?} must carry a remediation"
+            );
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Unreachable remediation: a provider that cannot be built points at
+    // its credential first; every other unreachable reason points at the
+    // base URL and network.
+    // -----------------------------------------------------------------
+
+    #[tokio::test]
+    async fn unreadable_credential_reports_the_build_failure_with_credential_first_remediation() {
+        let var = "ROUTECTL_PROBE_TEST_UNSET_CREDENTIAL";
+        assert!(std::env::var_os(var).is_none(), "{var} must be unset");
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_at(&dir.path().join("creds.json")).await;
+        let entry = ProviderEntry::openai_compat("http://127.0.0.1:1", format!("env://{var}"));
+        let config = config_with(&[("p", entry)]);
+
+        let results = probe_all(&config, &store, PROBE_DEADLINE).await;
+
+        assert_eq!(
+            results[0].1,
+            ProbeOutcome::Unreachable("provider could not be built for probing".to_string())
+        );
+        let finding = probe_finding("p", &results[0].1, None);
+        assert_eq!(finding.status, Status::Fail);
+        let rem = finding
+            .remediation
+            .expect("a build failure carries a remediation");
+        let credential_at = rem.find("credential").expect("names the credential");
+        let base_url_at = rem.find("base URL").expect("names the base URL");
+        assert!(credential_at < base_url_at, "credential comes first: {rem}");
+        assert!(
+            !rem.contains(var),
+            "remediation must not echo the credential reference: {rem}"
+        );
+    }
+
+    #[test]
+    fn other_unreachable_reasons_keep_the_base_url_remediation() {
+        for reason in [
+            "probe deadline exceeded",
+            "oauth credential store unavailable",
+        ] {
+            let finding = probe_finding("p", &ProbeOutcome::Unreachable(reason.into()), None);
+            assert_eq!(
+                finding.remediation.as_deref(),
+                Some("verify the provider's base URL and network reachability"),
+                "reason {reason:?}"
             );
         }
     }
