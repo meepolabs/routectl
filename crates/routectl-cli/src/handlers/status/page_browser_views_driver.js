@@ -127,21 +127,42 @@
 
   // ---- the one clock and duration wording ----------------------------------
 
-  function twoDigit(n) { return (n < 10 ? '0' : '') + n; }
-
   function textOf(selector) {
     var node = document.querySelector(selector);
     return node ? node.textContent : null;
   }
 
-  // Every panel stamped at the page's own clock, so the poll label reads an
-  // age in seconds; the labelled seat's stale window last read 12 minutes
-  // before its panel's stamp. Once `failing` is set the aggregate answers as
-  // an unreachable daemon does, and the Now status line names the time of
-  // the last answer the page took.
+  // Set the page's clock to start at `startMs` and run on with the browser's
+  // own (virtual) time from there. Every `Date` the page makes after this
+  // call reads the moved clock; one made from an instant is unchanged.
+  function startClockAt(startMs) {
+    var RealDate = Date;
+    var offset = startMs - RealDate.now();
+    function MovedDate() {
+      if (!(this instanceof MovedDate)) { return new RealDate(MovedDate.now()).toString(); }
+      if (arguments.length === 0) { return new RealDate(MovedDate.now()); }
+      var args = [null].concat(Array.prototype.slice.call(arguments));
+      return new (Function.prototype.bind.apply(RealDate, args))();
+    }
+    MovedDate.now = function () { return RealDate.now() + offset; };
+    MovedDate.parse = RealDate.parse;
+    MovedDate.UTC = RealDate.UTC;
+    MovedDate.prototype = RealDate.prototype;
+    window.Date = MovedDate;
+  }
+
+  // The test's fixed page clock: Wednesday 18 Nov 2026, 14:30 in the
+  // harness's time zone (UTC+05:30).
+  var TIMES_CLOCK_START_MS = Date.UTC(2026, 10, 18, 9, 0);
+
+  // Every panel stamped at the page's own clock, which starts at a fixed
+  // instant, so the poll label reads an age in seconds; the labelled seat's
+  // stale window last read 12 minutes before its panel's stamp. Once
+  // `failing` is set the aggregate answers as an unreachable daemon does,
+  // and the Now status line names the time of the last answer the page took.
   d.scenario('view-times', function () {
+    startClockAt(TIMES_CLOCK_START_MS);
     var failing = false;
-    var lastGoodAt = null;
     var inner = window.fetch;
     window.fetch = function (input, init) {
       var url = new URL(String(input), location.href);
@@ -162,7 +183,6 @@
         row.windows[1].stale = true;
         row.windows[1].observed_at_ms = now - 12 * 60000;
       });
-      lastGoodAt = now;
       return JSON.stringify(agg);
     });
     var out = {};
@@ -178,10 +198,25 @@
         return textOf('#status-now');
       });
     }).then(function () {
-      var at = new Date(lastGoodAt);
       out.status = textOf('#status-now');
-      out.last_good_clock = twoDigit(at.getHours()) + ':' + twoDigit(at.getMinutes());
+      out.clock_moved_ms = Date.now() - TIMES_CLOCK_START_MS;
       return out;
+    });
+  });
+
+  // The page's clock text, and a window's reset text, for each of the
+  // test's fixed instants, once the page has drawn an answer; the test
+  // patches the page to publish both and the inputs. A missing `now` is
+  // NaN, as a panel with no readable stamp gives it.
+  d.scenario('view-clock-text', function () {
+    return d.waitFor('/status', 1).then(function () {
+      return window.routectlClockInputs.map(function (row) {
+        var now = row[1] === null ? NaN : row[1];
+        return {
+          clock: window.routectlClockText(row[0], now),
+          reset: window.routectlWindowResetText('yes', row[0], now)
+        };
+      });
     });
   });
 })(window.routectlDriver);

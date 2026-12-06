@@ -275,19 +275,42 @@ mod tests {
     }
 
     /// Strip CSS comments, so prose in the `dash_*.css` sources cannot read
-    /// as a rule.
+    /// as a rule. A `/*` inside a quoted string is string text, and a
+    /// backslash escapes the character after it there, as CSS reads them.
     fn strip_css_comments(src: &str) -> String {
         let mut out = String::with_capacity(src.len());
-        let mut rest = src;
-        while let Some(open) = rest.find("/*") {
-            out.push_str(&rest[..open]);
-            let after = &rest[open + 2..];
-            match after.find("*/") {
-                Some(close) => rest = &after[close + 2..],
-                None => return out,
+        let mut chars = src.chars().peekable();
+        let mut quote: Option<char> = None;
+        while let Some(c) = chars.next() {
+            if let Some(q) = quote {
+                out.push(c);
+                if c == '\\' {
+                    out.extend(chars.next());
+                } else if c == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match c {
+                '"' | '\'' => {
+                    quote = Some(c);
+                    out.push(c);
+                }
+                '/' if chars.peek() == Some(&'*') => {
+                    chars.next();
+                    let mut prev = '\0';
+                    let closed = chars.by_ref().any(|n| {
+                        let ends = prev == '*' && n == '/';
+                        prev = n;
+                        ends
+                    });
+                    if !closed {
+                        return out;
+                    }
+                }
+                _ => out.push(c),
             }
         }
-        out.push_str(rest);
         out
     }
 

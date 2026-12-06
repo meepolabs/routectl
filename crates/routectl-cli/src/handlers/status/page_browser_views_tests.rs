@@ -303,7 +303,8 @@ fn page_browser_old_usage_link_with_a_window_opens_traffic_on_that_window() {
 /// Times read as one 24-hour clock and durations as spaced units: the poll
 /// label ages the visible figures in seconds, a stale Now meter says its age
 /// in minutes, and the status line of a source the daemon stopped answering
-/// names its last good read as HH:MM.
+/// names its last good read as HH:MM. The page's clock starts at a fixed
+/// 14:30 local, so the run cannot cross a day.
 ///
 /// Mutation checks: return `Math.floor(sec / 60) + 'm'` in humanDuration ->
 /// red (`stale, 12m ago`); write the clock with toLocaleTimeString in
@@ -313,6 +314,10 @@ fn page_browser_old_usage_link_with_a_window_opens_traffic_on_that_window() {
 fn page_browser_times_read_24_hour_and_durations_spaced() {
     let out = browser::run_scenario(&views_scenario("view-times", "now")).result;
 
+    assert!(
+        out["clock_moved_ms"].as_u64().is_some_and(|ms| ms < 60_000),
+        "the run stays inside the minute it starts in: {out:#}"
+    );
     assert_eq!(out["glance_age"], "stale, 12 min ago", "{out:#}");
     let poll = out["poll"].as_str().expect("the poll label");
     let secs = poll
@@ -320,12 +325,196 @@ fn page_browser_times_read_24_hour_and_durations_spaced() {
         .and_then(|rest| rest.strip_suffix(" s ago"))
         .unwrap_or_else(|| panic!("the poll label reads `live - N s ago`: {poll}"));
     assert!(secs.parse::<u32>().is_ok_and(|n| n < 60), "{poll}: {out:#}");
-    let clock = out["last_good_clock"]
-        .as_str()
-        .expect("the last good clock");
+    assert_eq!(out["status"], "stale: last success at 14:30", "{out:#}");
+}
+
+/// The line the page script declares its clock formatter on.
+const CLOCK_TEXT_DECLARED: &str = "  function clockText(atMs, nowMs) {\n";
+
+/// One instant against one `now` (None: no usable `now`), and what the
+/// page's clock and a started window's reset read for it.
+struct ClockRow {
+    label: &'static str,
+    at_ms: f64,
+    now_ms: Option<f64>,
+    clock: &'static str,
+    reset: Option<&'static str>,
+}
+
+/// The fixture panel's clock: Wednesday 18 Nov 2026, 17:30 in
+/// `BROWSER_TIME_ZONE` (UTC+05:30).
+const CLOCK_NOW_MS: f64 = crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS as f64;
+
+/// The local instants are epoch ms for the time named in UTC+05:30.
+const CLOCK_ROWS: &[ClockRow] = &[
+    ClockRow {
+        label: "earlier the same day",
+        at_ms: 1_794_992_400_000.0,
+        now_ms: Some(CLOCK_NOW_MS),
+        clock: "14:30",
+        reset: Some("reset time passed"),
+    },
+    ClockRow {
+        label: "just after midnight the same day",
+        at_ms: 1_794_940_500_000.0,
+        now_ms: Some(CLOCK_NOW_MS),
+        clock: "00:05",
+        reset: Some("reset time passed"),
+    },
+    ClockRow {
+        label: "the day before, under 24 hours back",
+        at_ms: 1_794_939_600_000.0,
+        now_ms: Some(CLOCK_NOW_MS),
+        clock: "Tue 23:50",
+        reset: Some("reset time passed"),
+    },
+    ClockRow {
+        label: "five calendar days back",
+        at_ms: 1_794_540_600_000.0,
+        now_ms: Some(CLOCK_NOW_MS),
+        clock: "Fri 09:00",
+        reset: Some("reset time passed"),
+    },
+    ClockRow {
+        label: "six calendar days back, under six times 24 hours",
+        at_ms: 1_794_493_800_000.0,
+        now_ms: Some(CLOCK_NOW_MS),
+        clock: "Thu 12 Nov 20:00",
+        reset: Some("reset time passed"),
+    },
+    ClockRow {
+        label: "the next day ahead",
+        at_ms: 1_795_059_900_000.0,
+        now_ms: Some(CLOCK_NOW_MS),
+        clock: "Thu 09:15",
+        reset: Some("resets Thu 09:15 (in 15 h)"),
+    },
+    ClockRow {
+        label: "six calendar days ahead, under six times 24 hours",
+        at_ms: 1_795_491_000_000.0,
+        now_ms: Some(CLOCK_NOW_MS),
+        clock: "Tue 24 Nov 09:00",
+        reset: Some("resets Tue 09:00 (in 5 days)"),
+    },
+    ClockRow {
+        label: "eight days ahead",
+        at_ms: 1_795_694_400_000.0,
+        now_ms: Some(CLOCK_NOW_MS),
+        clock: "Thu 26 Nov 17:30",
+        reset: Some("resets Thu 26 Nov 17:30 (in 8 days)"),
+    },
+    ClockRow {
+        label: "no usable now",
+        at_ms: 1_794_992_400_000.0,
+        now_ms: None,
+        clock: "Wed 18 Nov 14:30",
+        reset: Some("resets Wed 18 Nov 14:30"),
+    },
+    ClockRow {
+        label: "a finite instant past what a Date holds",
+        at_ms: 1e20,
+        now_ms: Some(CLOCK_NOW_MS),
+        clock: "an unknown time",
+        reset: None,
+    },
+];
+
+/// Across a spring daylight-saving change in America/New_York (clocks go
+/// forward on Sunday 14 Mar 2027): Saturday 13 Mar 12:00 EST and Friday
+/// 19 Mar 12:00 EDT are six calendar days but 143 hours apart.
+const DST_CLOCK_ROWS: &[ClockRow] = &[
+    ClockRow {
+        label: "six calendar days back across the change",
+        at_ms: 1_804_957_200_000.0,
+        now_ms: Some(1_805_472_000_000.0),
+        clock: "Sat 13 Mar 12:00",
+        reset: Some("reset time passed"),
+    },
+    ClockRow {
+        label: "six calendar days ahead across the change",
+        at_ms: 1_805_472_000_000.0,
+        now_ms: Some(1_804_957_200_000.0),
+        clock: "Fri 19 Mar 12:00",
+        reset: Some("resets Fri 12:00 (in 5 days)"),
+    },
+    ClockRow {
+        label: "the evening before the change, read the day after",
+        at_ms: 1_804_998_600_000.0,
+        now_ms: Some(1_805_040_000_000.0),
+        clock: "Sat 23:30",
+        reset: Some("reset time passed"),
+    },
+];
+
+/// The page with its clock formatter, its reset formatter and the rows'
+/// instants published on `window`, for the driver to call.
+fn with_published_clock(page: String, rows: &[ClockRow]) -> String {
     assert_eq!(
-        out["status"],
-        format!("stale: last success at {clock}"),
-        "{out:#}"
+        page.matches(CLOCK_TEXT_DECLARED).count(),
+        1,
+        "the page declares its clock formatter as this test expects"
     );
+    let inputs: Vec<Value> = rows
+        .iter()
+        .map(|r| serde_json::json!([r.at_ms, r.now_ms]))
+        .collect();
+    let inputs = serde_json::to_string(&inputs).expect("the instants as JSON");
+    page.replace(
+        CLOCK_TEXT_DECLARED,
+        &format!(
+            "  window.routectlClockText = clockText;\n  \
+             window.routectlWindowResetText = windowResetText;\n  \
+             window.routectlClockInputs = {inputs};\n{CLOCK_TEXT_DECLARED}"
+        ),
+    )
+}
+
+fn assert_clock_rows(rows: &[ClockRow], time_zone: &str) {
+    let scenario = views_scenario("view-clock-text", "now");
+    let out = browser::run_scenario_on_patched_page_in_zone(
+        &scenario,
+        |page| with_published_clock(page, rows),
+        time_zone,
+    )
+    .result;
+    let drawn = out.as_array().expect("one reading per row");
+    assert_eq!(drawn.len(), rows.len(), "{out:#}");
+    for (row, got) in rows.iter().zip(drawn) {
+        assert_eq!(got["clock"], row.clock, "clock, {}: {got:#}", row.label);
+        assert_eq!(
+            got["reset"],
+            row.reset.map_or(Value::Null, Value::from),
+            "reset, {}: {got:#}",
+            row.label
+        );
+    }
+}
+
+/// An instant reads as HH:MM on its own day, with the weekday on another
+/// day, and with the date too from six calendar days apart either way;
+/// with no usable `now` the date is always given, and an instant a Date
+/// cannot hold reads as an unknown time. A started window's reset beside
+/// it keeps its own rule: the date from six times 24 hours ahead, since the
+/// span it carries already says how far.
+///
+/// Mutation checks: judge the date by `Math.abs(nowMs - atMs)` against six
+/// times 24 hours in clockText -> red (`Thu 20:00`, six calendar days
+/// back); drop the isClockInstant test on `atMs` -> red (`undefined
+/// NaN:NaN`).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_clock_text_reads_the_day_by_the_calendar() {
+    assert_clock_rows(CLOCK_ROWS, browser::BROWSER_TIME_ZONE);
+}
+
+/// Across a spring daylight-saving change, six calendar days still bring
+/// the date, though fewer than six times 24 hours lie between, and the
+/// previous evening still reads as the day before.
+///
+/// Mutation check: judge the date by `Math.abs(nowMs - atMs)` against six
+/// times 24 hours in clockText -> red (`Sat 12:00`).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_clock_text_keeps_the_date_across_a_daylight_saving_change() {
+    assert_clock_rows(DST_CLOCK_ROWS, "America/New_York");
 }

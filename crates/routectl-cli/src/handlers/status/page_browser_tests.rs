@@ -253,9 +253,10 @@ fn chrome_binary() -> String {
 }
 
 /// Load `url` in headless Chrome under a virtual-time budget, with `extra`
-/// switches after the fixed ones, and return the DOM it dumps. A missing
-/// binary, a failed exit or a hung browser fails.
-fn dump_dom(url: &str, budget_ms: u64, extra: &[&str], scratch: &Path) -> String {
+/// switches after the fixed ones and its local clock in `time_zone`, and
+/// return the DOM it dumps. A missing binary, a failed exit or a hung
+/// browser fails.
+fn dump_dom(url: &str, budget_ms: u64, extra: &[&str], time_zone: &str, scratch: &Path) -> String {
     let binary = chrome_binary();
     let out_path = scratch.join("dom.html");
     let err_path = scratch.join("chrome.log");
@@ -283,7 +284,7 @@ fn dump_dom(url: &str, budget_ms: u64, extra: &[&str], scratch: &Path) -> String
         .arg(format!("--virtual-time-budget={budget_ms}"))
         .arg("--dump-dom")
         .arg(url)
-        .env("TZ", BROWSER_TIME_ZONE)
+        .env("TZ", time_zone)
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&out_path).expect("create the dom file"))
         .stderr(std::fs::File::create(&err_path).expect("create the chrome log"))
@@ -420,12 +421,23 @@ pub(super) fn run_scenario_on_patched_page(
     scenario: &Scenario,
     patch: impl FnOnce(String) -> String,
 ) -> DriverReport {
-    run_page(
+    run_scenario_on_patched_page_in_zone(scenario, patch, BROWSER_TIME_ZONE)
+}
+
+/// [`run_scenario_on_patched_page`] with the browser's local clock in
+/// `time_zone`, for a rule that only a zone with daylight saving can reach.
+pub(super) fn run_scenario_on_patched_page_in_zone(
+    scenario: &Scenario,
+    patch: impl FnOnce(String) -> String,
+    time_zone: &str,
+) -> DriverReport {
+    run_page_in_zone(
         scenario,
         patch(page_with_driver(scenario)),
         &[],
         None,
         Payloads::Populated(Box::new(Populated::new())),
+        time_zone,
     )
 }
 
@@ -477,6 +489,24 @@ fn run_page(
     preferences: Option<&Value>,
     payloads: Payloads,
 ) -> DriverReport {
+    run_page_in_zone(
+        scenario,
+        page,
+        chrome_switches,
+        preferences,
+        payloads,
+        BROWSER_TIME_ZONE,
+    )
+}
+
+fn run_page_in_zone(
+    scenario: &Scenario,
+    page: String,
+    chrome_switches: &[&str],
+    preferences: Option<&Value>,
+    payloads: Payloads,
+    time_zone: &str,
+) -> DriverReport {
     let harness = Arc::new(Harness {
         page,
         payloads,
@@ -502,6 +532,7 @@ fn run_page(
         &format!("{origin}/#{}", scenario.hash),
         scenario.budget_ms,
         chrome_switches,
+        time_zone,
         scratch.path(),
     );
     runtime.shutdown_background();

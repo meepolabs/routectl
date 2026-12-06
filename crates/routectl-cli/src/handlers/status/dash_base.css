@@ -291,7 +291,7 @@ body {
   color: var(--accent);
   white-space: nowrap;
 }
-.verdict-link a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.verdict-link a:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
 /* req/span figures ride beside the sentence in mono so they read as data. */
 .verdict-stats {
   font-family: var(--font-mono);
@@ -357,7 +357,7 @@ body {
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 .windowsel button:hover { background: var(--hover); color: var(--fg); }
-.windowsel button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.windowsel button:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
 /* The pressed range is marked by its text color and an underline, as the
    Group by control marks its own, so a hovered button never reads as a
    second selection. */
@@ -394,7 +394,7 @@ body {
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 .refresh:hover { background: var(--hover); color: var(--fg); }
-.refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.refresh:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
 .refresh:disabled { opacity: 0.45; cursor: default; }
 
 /* ---- six-tab bar ---- */
@@ -428,7 +428,7 @@ body {
   transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 .tab:hover { color: var(--fg); }
-.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
 .tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
 .tab-badge {
   font-family: var(--font-mono);

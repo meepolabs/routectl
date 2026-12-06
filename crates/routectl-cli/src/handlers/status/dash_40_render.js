@@ -697,8 +697,7 @@
   }
 
   function verdictTime(asOf) {
-    var then = asOf ? new Date(asOf) : null;
-    return (then && !isNaN(then.getTime())) ? clockText(then.getTime(), Date.now()) : 'an unknown time';
+    return asOf ? clockText(new Date(asOf).getTime(), Date.now()) : UNKNOWN_TIME_TEXT;
   }
 
   // The link to the view a verdict points at, labelled from that view. A

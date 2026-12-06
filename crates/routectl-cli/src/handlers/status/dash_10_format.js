@@ -99,40 +99,53 @@
   // the 24-hour time, as the busiest-hour tile writes an hour, then the span
   // to it. Six days or more ahead a weekday alone could name this week's day,
   // so the date joins it. A window that has not started has no reset yet,
-  // whatever provisional instant it carries. Null when no reset is reported.
+  // whatever provisional instant it carries. Null when no reset is reported,
+  // or when the reported one is not an instant a Date can hold.
   var RESET_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   var RESET_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct',
     'Nov', 'Dec'];
-  var RESET_DATED_MS = 6 * SPAN_DAY_MS;
+  var DATED_DAYS = 6;
+  var RESET_DATED_MS = DATED_DAYS * SPAN_DAY_MS;
+  var UNKNOWN_TIME_TEXT = 'an unknown time';
 
   function windowResetText(started, resetAtMs, nowMs) {
     if (started === 'no') { return 'not started'; }
-    if (resetAtMs === null || resetAtMs === undefined || !isFinite(Number(resetAtMs))) {
+    if (resetAtMs === null || resetAtMs === undefined || !isClockInstant(Number(resetAtMs))) {
       return null;
     }
     var at = Number(resetAtMs);
-    if (!isFinite(nowMs)) { return 'resets ' + resetClockText(at, NaN); }
+    if (!isFinite(nowMs)) { return 'resets ' + resetClockText(at, true); }
     var left = at - nowMs;
     if (left <= 0) { return 'reset time passed'; }
-    return 'resets ' + resetClockText(at, left) + ' (in ' + spanText(left) + ')';
+    return 'resets ' + resetClockText(at, !(left < RESET_DATED_MS)) + ' (in ' + spanText(left) + ')';
   }
 
-  function resetClockText(atMs, leftMs) {
+  function resetClockText(atMs, dated) {
     var d = new Date(atMs);
     var day = RESET_WEEKDAYS[d.getDay()];
-    if (!(leftMs < RESET_DATED_MS)) { day += ' ' + d.getDate() + ' ' + RESET_MONTHS[d.getMonth()]; }
+    if (dated) { day += ' ' + d.getDate() + ' ' + RESET_MONTHS[d.getMonth()]; }
     return day + ' ' + hourMinute(d);
   }
 
   // An instant on the browser's clock as 24-hour HH:MM, led by the weekday
-  // (and the date, by resetClockText's rule) when it is not `nowMs`'s day.
-  // With no usable `nowMs` the day cannot be judged, so the date is given.
+  // when it is not `nowMs`'s day, and by the date too from six calendar days
+  // apart. Days are counted on the calendar, not in 24-hour spans, so a
+  // daylight-saving change between the two cannot move the date rule. With
+  // no usable `nowMs` the day cannot be judged, so the date is given.
   function clockText(atMs, nowMs) {
-    var d = new Date(atMs);
-    var now = new Date(nowMs);
-    var sameDay = isFinite(nowMs) && now.getFullYear() === d.getFullYear() &&
-      now.getMonth() === d.getMonth() && now.getDate() === d.getDate();
-    return sameDay ? hourMinute(d) : resetClockText(atMs, Math.abs(nowMs - atMs));
+    if (!isClockInstant(atMs)) { return UNKNOWN_TIME_TEXT; }
+    if (!isClockInstant(nowMs)) { return resetClockText(atMs, true); }
+    var days = Math.abs(localDayNumber(new Date(atMs)) - localDayNumber(new Date(nowMs)));
+    return days === 0 ? hourMinute(new Date(atMs)) : resetClockText(atMs, days >= DATED_DAYS);
+  }
+
+  // A finite number can still lie past the range a Date holds.
+  function isClockInstant(ms) {
+    return typeof ms === 'number' && !isNaN(new Date(ms).getTime());
+  }
+
+  function localDayNumber(d) {
+    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / SPAN_DAY_MS;
   }
 
   function hourMinute(d) { return twoDigits(d.getHours()) + ':' + twoDigits(d.getMinutes()); }

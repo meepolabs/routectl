@@ -72,7 +72,7 @@
   // own day; null with no start to read.
   function modelsStartText(startedMs, nowMs) {
     var at = Number(startedMs);
-    if (startedMs === null || startedMs === undefined || !isFinite(at)) { return null; }
+    if (startedMs === null || startedMs === undefined || !isClockInstant(at)) { return null; }
     return clockText(at, nowMs);
   }
 

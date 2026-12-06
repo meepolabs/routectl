@@ -17,7 +17,8 @@ struct Decl {
 
 /// Every declaration in `css` (comments stripped). A segment ending in `{` is
 /// a block prelude; one ending in `;` or `}` inside a block is a declaration.
-/// Quoted strings are skipped so `content: ";"` stays one value.
+/// Quoted strings, with their backslash escapes, are skipped so
+/// `content: ";"` stays one value.
 fn css_decls(css: &str) -> Vec<Decl> {
     let src = strip_css_comments(css);
     let mut decls = Vec::new();
@@ -28,9 +29,11 @@ fn css_decls(css: &str) -> Vec<Decl> {
         match c {
             '"' | '\'' => {
                 seg.push(c);
-                for q in chars.by_ref() {
+                while let Some(q) = chars.next() {
                     seg.push(q);
-                    if q == c {
+                    if q == '\\' {
+                        seg.extend(chars.next());
+                    } else if q == c {
                         break;
                     }
                 }
@@ -460,6 +463,7 @@ fn is_size_space_or_radius_prop(prop: &str) -> bool {
     [
         "font-size",
         "font",
+        "outline-offset",
         "gap",
         "row-gap",
         "column-gap",
@@ -599,6 +603,21 @@ fn a_planted_size_literal_is_reported() {
             "a spacing token declared in a rule",
             ".a { --sp-1: 3px; }",
             "declares a token",
+        ),
+        (
+            "an outline offset",
+            ".a:focus-visible { outline-offset: -2px; }",
+            "has `-2px`",
+        ),
+        (
+            "a literal after a string holding a comment opener",
+            r#".a::before { content: "/*"; } .b { gap: 3px; }"#,
+            ".b { gap: 3px } has `3px`",
+        ),
+        (
+            "a literal after a string holding an escaped quote",
+            r#".a::before { content: "\"/*"; } .b { gap: 3px; }"#,
+            ".b { gap: 3px } has `3px`",
         ),
     ];
     for (label, rule, expected) in cases {
@@ -1141,7 +1160,7 @@ fn the_see_view_and_nickname_links_keep_four_and_a_half_to_one() {
         block(&decls, "", ".view-link:focus-visible"),
         vec![
             ("outline", "2px solid var(--accent)"),
-            ("outline-offset", "2px")
+            ("outline-offset", "var(--sp-half)")
         ]
     );
 }
