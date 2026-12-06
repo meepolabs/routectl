@@ -80,7 +80,7 @@ fn page_browser_accounts_lists_every_credential_by_pool() {
     );
     assert_eq!(out["seat_in_both_pools"], true, "{out:#}");
     assert_eq!(
-        out["pools_hint"], "listed under each of its pools",
+        out["pools_hint"], "Listed under each of its pools",
         "a seat in two pools says why it shows twice: {out:#}"
     );
 }
@@ -444,7 +444,7 @@ fn page_browser_accounts_stale_window_shows_its_age_and_mark() {
         text(&stale["meta"], "the stale meta").starts_with("read 3 h ago - from a response"),
         "{out:#}"
     );
-    assert_eq!(stale["stale_mark"], "stale", "{out:#}");
+    assert_eq!(stale["stale_mark"], "Stale", "{out:#}");
     assert_eq!(stale["opacity"], "1", "stale text is not dimmed: {out:#}");
     assert_eq!(
         stale["used_color"], stale["label_color"],
@@ -521,11 +521,11 @@ fn page_browser_accounts_a_fresh_age_is_spoken_and_a_stale_one_shown() {
         text(&stale["shown"], "the stale window").contains("read 3 h ago - from a response"),
         "{out:#}"
     );
-    assert_eq!(stale["stale_mark"], "stale", "{out:#}");
+    assert_eq!(stale["stale_mark"], "Stale", "{out:#}");
 }
 
-/// A stopped driver reads "stopped" in amber while a running one reads
-/// "running" in another color.
+/// A stopped driver reads "Stopped" in amber while a running one reads
+/// "Running" in another color.
 ///
 /// Mutation check: drop the `acct-driver--stopped` class in acctDriverCard
 /// -> red.
@@ -536,11 +536,11 @@ fn page_browser_accounts_stopped_driver_reads_amber() {
     let (running, stopped) = (&out["refresh"], &out["poll"]);
 
     assert_eq!(out["title"], "Background jobs", "{out:#}");
-    assert_eq!(out["hint"], "since restart", "{out:#}");
+    assert_eq!(out["hint"], "Since restart", "{out:#}");
 
-    assert_eq!(running["state"], "running", "{out:#}");
+    assert_eq!(running["state"], "Running", "{out:#}");
     assert_eq!(running["stopped_class"], false, "{out:#}");
-    assert_eq!(stopped["state"], "stopped", "{out:#}");
+    assert_eq!(stopped["state"], "Stopped", "{out:#}");
     assert_eq!(stopped["stopped_class"], true, "{out:#}");
     assert_ne!(running["state_color"], stopped["state_color"], "{out:#}");
     assert_ne!(running["border"], stopped["border"], "{out:#}");
@@ -832,14 +832,14 @@ fn page_browser_accounts_a_provider_scope_is_named_and_can_be_lifted() {
     assert!(out["head"].is_null(), "no traffic heading: {out:#}");
     assert_eq!(out["scope_title"], "Scoped to claude-seat", "{out:#}");
     assert_eq!(
-        out["scope_hint"], "the traffic lines count this provider only",
+        out["scope_hint"], "The traffic lines count this provider only",
         "{out:#}"
     );
     assert_eq!(
         out["codex_note"], "no traffic through claude-seat today",
         "{out:#}"
     );
-    assert_eq!(out["reset"], "all providers", "{out:#}");
+    assert_eq!(out["reset"], "All providers", "{out:#}");
     assert_eq!(out["rows"], 6, "{out:#}");
 }
 
@@ -871,7 +871,7 @@ fn page_browser_accounts_traffic_follows_the_range_and_nothing_else_does() {
         req_text(&out["today_requests"]).as_str(),
         "{out:#}"
     );
-    assert_eq!(held["seat"]["note"], "loading", "{out:#}");
+    assert_eq!(held["seat"]["note"], "Loading", "{out:#}");
     assert_eq!(
         week["seat"]["req"],
         req_text(&out["week_requests"]).as_str(),
@@ -1002,7 +1002,7 @@ fn page_browser_accounts_rank_joins_on_the_exact_account_key() {
     );
 }
 
-/// A window a complete report omitted reads "from an earlier report"
+/// A window a complete report omitted reads "From an earlier report"
 /// beside its meter, in the stale mark's neutral color; a window not kept
 /// carries no such label. A window both kept and stale shows both marks.
 ///
@@ -1015,8 +1015,8 @@ fn page_browser_accounts_kept_window_is_labelled_and_keeps_its_meter() {
     let out = accounts_scenario("accounts-placement");
     let kept = &out["kept"];
 
-    assert_eq!(kept["mark"], "from an earlier report", "{out:#}");
-    assert_eq!(kept["stale"], "stale", "{out:#}");
+    assert_eq!(kept["mark"], "From an earlier report", "{out:#}");
+    assert_eq!(kept["stale"], "Stale", "{out:#}");
     assert_eq!(kept["meter"], true, "{out:#}");
     assert_eq!(kept["used"], "42% used", "{out:#}");
     assert_eq!(kept["mark_color"], kept["stale_color"], "{out:#}");

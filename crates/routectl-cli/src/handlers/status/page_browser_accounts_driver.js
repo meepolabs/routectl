@@ -525,7 +525,7 @@
       .then(function () {
         return d.waitUntil('a traffic note', function () {
           var line = document.getElementById(SEAT_TRAFFIC);
-          return line && textIn(line, '.acct-traffic-note') !== 'loading';
+          return line && textIn(line, '.acct-traffic-note') !== 'Loading';
         });
       })
       .then(function () {

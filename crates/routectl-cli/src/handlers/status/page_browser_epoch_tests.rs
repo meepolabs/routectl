@@ -267,7 +267,7 @@ fn page_browser_switching_traffic_to_accounts_never_paints_a_non_seat_payload() 
     );
     for text in seen {
         assert!(
-            *text == "loading" || *text == seat_line.as_str(),
+            *text == "Loading" || *text == seat_line.as_str(),
             "Accounts showed a line from another payload: {text} (seen {seen:?})"
         );
     }

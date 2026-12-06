@@ -76,7 +76,7 @@
     }
     var wrap = document.createElement('div');
     wrap.className = 'ovsection glance';
-    var head = sectionHead('Accounts', 'subscription logins');
+    var head = sectionHead('Accounts', 'Subscription logins');
     var detail = viewFor('accounts');
     if (detail) {
       var link = viewLink(detail);
@@ -212,7 +212,7 @@
       reset: windowResetText(w.started, w.reset_at_ms, nowMs),
       stale: !!w.stale,
       reading: w.stale ? null : 'read ' + age,
-      notes: w.stale ? [attentionText('span', 'glance-meter-age', 'stale, ' + age)] : []
+      notes: w.stale ? [attentionText('span', 'glance-meter-age', 'Stale, ' + age)] : []
     });
   }
 
@@ -360,7 +360,7 @@
   // then carries no provider card, so without it the scope would be
   // irreversible.
   function scopeRecovery() {
-    return scopeStrip('overview', 'no data for this scope');
+    return scopeStrip('overview', 'No data for this scope');
   }
 
   // A scoped header naming the provider and model scope, carrying the
@@ -378,7 +378,7 @@
     reset.type = 'button';
     reset.id = view + '-scope-reset';
     reset.className = 'scope-reset';
-    reset.textContent = selectedModel ? 'all models and providers' : 'all providers';
+    reset.textContent = selectedModel ? 'All models and providers' : 'All providers';
     setAction(reset, 'provider-scope', null);
     head.appendChild(reset);
     wrap.appendChild(head);
@@ -410,7 +410,7 @@
   function providerRowSection(view) {
     var wrap = markRefreshUnit(document.createElement('div'), 'providers');
     wrap.className = 'ovsection';
-    wrap.appendChild(sectionHead('Providers', 'click to scope'));
+    wrap.appendChild(sectionHead('Providers', 'Click to scope'));
     var totalReq = num0(view.totals.requests);
     var ranked = view.groups.slice().sort(function (a, b) {
       return num0(b.metrics.requests) - num0(a.metrics.requests);
@@ -434,7 +434,7 @@
   // The leading card: the window's TOTALS, not a group -- one hundred percent of
   // the traffic by construction, and the affordance that lifts a provider scope.
   function aggregateCard(totals) {
-    var card = provCardShell(null, totals, 'all providers',
+    var card = provCardShell(null, totals, 'All providers',
       humanCount(totals.requests) + ' req', 100);
     card.classList.add('provcard--all');
     return card;

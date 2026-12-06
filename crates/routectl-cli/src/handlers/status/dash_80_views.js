@@ -111,7 +111,7 @@
   function buildAccounts() {
     var stack = tabStack();
     if (hasQueryScope()) {
-      stack.appendChild(scopeStrip('accounts', 'the traffic lines count this provider only'));
+      stack.appendChild(scopeStrip('accounts', 'The traffic lines count this provider only'));
     }
     stack.appendChild(viewSection('accounts', accountsPoolSection, 'Accounts by pool'));
     stack.appendChild(viewSection('accounts', accountsDriverSection, 'Background jobs'));

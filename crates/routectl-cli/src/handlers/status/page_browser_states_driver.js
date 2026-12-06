@@ -551,7 +551,7 @@
       .then(function () {
         failing = true;
         return d.waitUntil('a stale traffic status line', function () {
-          return (textOf('#status-traffic') || '').indexOf('stale: ') === 0;
+          return (textOf('#status-traffic') || '').indexOf('Stale: ') === 0;
         }, 15000);
       })
       .then(function () {

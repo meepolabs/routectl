@@ -80,7 +80,7 @@
   function viewLink(view) {
     var a = document.createElement('a');
     a.className = 'view-link';
-    a.textContent = 'see ' + view.label;
+    a.textContent = 'See ' + view.label;
     a.setAttribute('href', viewLinkHash(view.id));
     setAction(a, 'open-view', view.id);
     return a;

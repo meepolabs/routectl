@@ -462,7 +462,7 @@ fn page_browser_doctor_model_problems_equal_the_models_cause_lines_and_badge() {
     assert_eq!(out["doctor_lanes"], out["models_badge"], "{out:#}");
     assert_eq!(
         out["doctor_line"],
-        format!("{lines} model problem ({not_ok} lanes) - see Models"),
+        format!("{lines} model problem ({not_ok} lanes) - See Models"),
         "{out:#}"
     );
     assert_eq!(out["link_action"], "models", "{out:#}");
@@ -1080,7 +1080,7 @@ fn page_browser_doctor_cache_markers_fall_back_to_the_sentence() {
 
 /// Two lines show only when they matter. The model-problem line is left out
 /// at zero (the empty Models badge already says so) and back, "N model
-/// problem (N lanes) - see Models", once a lane carries a cause. The
+/// problem (N lanes) - See Models", once a lane carries a cause. The
 /// capability-write counters are one line, "Capability writes: no failures
 /// since start", while all are zero, and the three counters with what a
 /// failure means once any is not.
@@ -1102,12 +1102,12 @@ fn page_browser_doctor_quiet_lines_show_only_when_they_matter() {
     assert_eq!(calm["writes_counters"], 0, "{out:#}");
 
     assert_eq!(
-        failing["model_line"], "1 model problem (1 lane) - see Models",
+        failing["model_line"], "1 model problem (1 lane) - See Models",
         "{out:#}"
     );
     assert_eq!(failing["writes_line"], Value::Null, "{out:#}");
     assert_eq!(
-        failing["writes_hint"], "a learned verdict may not survive a restart",
+        failing["writes_hint"], "A learned verdict may not survive a restart",
         "{out:#}"
     );
     assert_eq!(failing["writes_counters"], 3, "{out:#}");

@@ -178,7 +178,7 @@
       var steps = Array.isArray(entry.chain) ? entry.chain : [];
       trow(tbl, [entry.alias, steps.length ? steps.join(' then ') : null, steps.length]);
     });
-    return card('Aliases', 'what a client name resolves to, in order', tableScroll(tbl));
+    return card('Aliases', 'What a client name resolves to, in order', tableScroll(tbl));
   }
 
   // The auto-activation inventory: one row per routectl-owned provider, with
@@ -198,7 +198,7 @@
         yesNo(p.referenced_by_aliases)
       ]);
     });
-    var wrap = card('Credential providers', 'which credentials resolved, and why',
+    var wrap = card('Credential providers', 'Which credentials resolved, and why',
       tableScroll(tbl));
     wrap.appendChild(activationNote());
     return wrap;
@@ -233,7 +233,7 @@
       sortBy(C('Upstream'), 'upstream', function (m) { return textSortValue(m.upstream); })
     ], { expandable: true, sortable: true, rowKey: function (m) { return m.nickname; } });
     fillRows(tbl, models, function (m, key) { modelRow(tbl, m, key, table); });
-    var wrap = card('Models', 'what each name dispatches to, and where its facts come from',
+    var wrap = card('Models', 'What each name dispatches to, and where its facts come from',
       priceTableNote(table));
     wrap.appendChild(tableScroll(tbl));
     return wrap;
@@ -361,7 +361,7 @@
     pools.forEach(function (p) {
       trow(tbl, [p.pool, p.seat_selection, poolMembersCell(p)]);
     });
-    return card('Pools', 'which provider entries share a pool, and how a request picks one',
+    return card('Pools', 'Which provider entries share a pool, and how a request picks one',
       tableScroll(tbl));
   }
 
@@ -431,7 +431,7 @@
         rpmLimitCell(p.rpm_limit)
       ]);
     });
-    var wrap = card('Routing providers', 'what each configured provider dispatches to',
+    var wrap = card('Routing providers', 'What each configured provider dispatches to',
       tableScroll(tbl));
     wrap.appendChild(providerNote());
     return wrap;
@@ -538,7 +538,7 @@
         classSourceCell(c.source)
       ]);
     });
-    return card('Retry classes', 'what routectl does when an upstream returns each class',
+    return card('Retry classes', 'What routectl does when an upstream returns each class',
       tableScroll(tbl));
   }
 

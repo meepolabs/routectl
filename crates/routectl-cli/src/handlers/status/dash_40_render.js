@@ -472,7 +472,7 @@
     var state = effectiveState(rec);
     status.replaceChildren();
     if (state === 'loading') {
-      status.appendChild(document.createTextNode('loading'));
+      status.appendChild(document.createTextNode('Loading'));
       return;
     }
     if (state === 'stale' || state === 'dead') {
@@ -490,8 +490,8 @@
   // that was; a dead one shows nothing.
   function notCurrentText(state, liveAt) {
     var success = liveAt ? 'last success at ' + clockText(liveAt.getTime(), Date.now()) : null;
-    if (state === 'stale') { return 'stale' + (success ? ': ' + success : ''); }
-    return success ? 'no data: ' + success : 'no data yet';
+    if (state === 'stale') { return 'Stale' + (success ? ': ' + success : ''); }
+    return success ? 'No data: ' + success : 'No data yet';
   }
 
   // The small round indicator beside a not-current status line.
@@ -568,10 +568,10 @@
   function incompatibleCard(detail) {
     var div = document.createElement('div');
     div.className = 'incompatible-msg';
-    div.appendChild(document.createTextNode('incompatible: ' + detail));
+    div.appendChild(document.createTextNode('Incompatible: ' + detail));
     var hint = document.createElement('span');
     hint.className = 'hint';
-    hint.textContent = 'reload this page after a daemon upgrade';
+    hint.textContent = 'Reload this page after a daemon upgrade';
     div.appendChild(hint);
     return div;
   }

@@ -307,7 +307,7 @@ fn page_browser_old_usage_link_with_a_window_opens_traffic_on_that_window() {
 /// 14:30 local, so the run cannot cross a day.
 ///
 /// Mutation checks: return `Math.floor(sec / 60) + 'm'` in humanDuration ->
-/// red (`stale, 12m ago`); write the clock with toLocaleTimeString in
+/// red (`Stale, 12m ago`); write the clock with toLocaleTimeString in
 /// notCurrentText -> red (seconds, and a 12-hour time in some locales).
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -318,14 +318,14 @@ fn page_browser_times_read_24_hour_and_durations_spaced() {
         out["clock_moved_ms"].as_u64().is_some_and(|ms| ms < 60_000),
         "the run stays inside the minute it starts in: {out:#}"
     );
-    assert_eq!(out["glance_age"], "stale, 12 min ago", "{out:#}");
+    assert_eq!(out["glance_age"], "Stale, 12 min ago", "{out:#}");
     let poll = out["poll"].as_str().expect("the poll label");
     let secs = poll
         .strip_prefix("Live - ")
         .and_then(|rest| rest.strip_suffix(" s ago"))
         .unwrap_or_else(|| panic!("the poll label reads `Live - N s ago`: {poll}"));
     assert!(secs.parse::<u32>().is_ok_and(|n| n < 60), "{poll}: {out:#}");
-    assert_eq!(out["status"], "stale: last success at 14:30", "{out:#}");
+    assert_eq!(out["status"], "Stale: last success at 14:30", "{out:#}");
 }
 
 /// The line the page script declares its clock formatter on.

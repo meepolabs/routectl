@@ -190,43 +190,43 @@
   // tooltip -- parity with the neutral `.tok` CSS fallback.
   var LABELS = {
     circuit: {
-      closed: { label: 'ok', title: 'closed - healthy, requests flow' },
-      open: { label: 'open', title: 'open - failing fast, requests shed' },
-      half_open_ready: { label: 'half-open', title: 'half_open_ready - probing recovery' }
+      closed: { label: 'OK', title: 'closed - healthy, requests flow' },
+      open: { label: 'Open', title: 'open - failing fast, requests shed' },
+      half_open_ready: { label: 'Half-open', title: 'half_open_ready - probing recovery' }
     },
     // Target eligibility reasons (the health panel's `eligibility.reason`).
     elig: {
-      credential_unusable: { label: 'credential unusable', title: 'credential_unusable - the seat cannot authenticate until it is fixed' },
-      account_parked: { label: 'account parked', title: 'account_parked - the account is resting after an upstream rejection' },
-      breaker_open: { label: 'circuit open', title: 'breaker_open - the circuit is open and failing fast' },
-      breaker_retrying: { label: 'retrying', title: 'breaker_retrying - the circuit is open; the next request retries it' },
-      rate_limited: { label: 'rate limited', title: 'rate_limited - the local request-rate limit has no capacity left' }
+      credential_unusable: { label: 'Credential unusable', title: 'credential_unusable - the seat cannot authenticate until it is fixed' },
+      account_parked: { label: 'Account parked', title: 'account_parked - the account is resting after an upstream rejection' },
+      breaker_open: { label: 'Circuit open', title: 'breaker_open - the circuit is open and failing fast' },
+      breaker_retrying: { label: 'Retrying', title: 'breaker_retrying - the circuit is open; the next request retries it' },
+      rate_limited: { label: 'Rate limited', title: 'rate_limited - the local request-rate limit has no capacity left' }
     },
     reach: {
-      reachable: { label: 'reachable', title: 'last dispatch outcome was ok' },
-      degraded: { label: 'degraded', title: 'last dispatch outcome was a failure family or gate refusal' },
-      unknown: { label: 'unknown', title: 'no settled outcome yet (fresh state or post-restart)' }
+      reachable: { label: 'Reachable', title: 'last dispatch outcome was ok' },
+      degraded: { label: 'Degraded', title: 'last dispatch outcome was a failure family or gate refusal' },
+      unknown: { label: 'Unknown', title: 'no settled outcome yet (fresh state or post-restart)' }
     },
     status: {
-      Pass: { label: 'pass', title: 'Pass' },
-      Warn: { label: 'warn', title: 'Warn' },
-      Fail: { label: 'fail', title: 'Fail' }
+      Pass: { label: 'Pass', title: 'Pass' },
+      Warn: { label: 'Warn', title: 'Warn' },
+      Fail: { label: 'Fail', title: 'Fail' }
     },
     verdict: {
-      'route-away': { label: 'route away', title: 'route-away - capability filtered out for this target' },
-      'force-supported': { label: 'force supported', title: 'force-supported - capability forced on for this target' }
+      'route-away': { label: 'Route away', title: 'route-away - capability filtered out for this target' },
+      'force-supported': { label: 'Force supported', title: 'force-supported - capability forced on for this target' }
     },
     learned: {
-      verified: { label: 'verified', title: 'verified - capability confirmed supported for this target' },
-      broken: { label: 'broken', title: 'broken - capability confirmed unsupported for this target' }
+      verified: { label: 'Verified', title: 'verified - capability confirmed supported for this target' },
+      broken: { label: 'Broken', title: 'broken - capability confirmed unsupported for this target' }
     },
     prov: {
-      override: { label: 'override', title: 'override - a [capability.overrides.<spec>] entry' },
-      learned: { label: 'learned', title: 'learned - a non-expired acting negative in the learned registry' }
+      override: { label: 'Override', title: 'override - a [capability.overrides.<spec>] entry' },
+      learned: { label: 'Learned', title: 'learned - a non-expired acting negative in the learned registry' }
     },
     tier: {
-      'self-identifying': { label: 'self-identifying', title: 'the upstream declared the capability itself' },
-      inferred: { label: 'inferred', title: 'inferred from observed behavior' }
+      'self-identifying': { label: 'Self-identifying', title: 'the upstream declared the capability itself' },
+      inferred: { label: 'Inferred', title: 'inferred from observed behavior' }
     },
     // Quota representative-claim. The raw token stays visible (no label
     // override for five_hour); the window meaning goes in the tooltip.
@@ -246,9 +246,9 @@
     // Provider auto-activation STATUS. `unknown` is an activation state this
     // build does not recognize, not an absence of one.
     actstatus: {
-      activated: { title: 'a usable credential resolved for this provider' },
-      unresolved: { title: 'no usable credential resolved - the reason is beside it' },
-      unknown: { title: 'an activation state this build does not recognize' }
+      activated: { label: 'Activated', title: 'a usable credential resolved for this provider' },
+      unresolved: { label: 'Unresolved', title: 'no usable credential resolved - the reason is beside it' },
+      unknown: { label: 'Unknown', title: 'an activation state this build does not recognize' }
     },
     // Provider auto-activation reason codes. Raw token stays visible where
     // space is tight; the meaning goes in the tooltip.

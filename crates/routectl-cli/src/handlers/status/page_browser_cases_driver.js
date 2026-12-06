@@ -138,7 +138,7 @@
       if (!rows.length) { return false; }
       return Array.prototype.every.call(rows, function (row) {
         var note = row.querySelector('.acct-traffic-note');
-        return !note || note.textContent !== 'loading';
+        return !note || note.textContent !== 'Loading';
       });
     }, 30000).then(accountsSeen);
   });
@@ -176,6 +176,89 @@
       }).then(function () { seen.push(viewSeen(tab)); });
     });
     return step.then(function () { return { views: seen }; });
+  });
+
+  // ---- table rows: one pitch, figures in one right-aligned column -----------
+
+  function flatText(el) {
+    return el.textContent.replace(/\s+/g, ' ').trim();
+  }
+
+  // How many text lines the tallest cell of `row` holds: its contents' drawn
+  // height over the line height, so a pill or a toggle button on one line
+  // still counts as one.
+  function rowLines(row) {
+    return Array.prototype.reduce.call(row.cells, function (most, cell) {
+      var range = document.createRange();
+      range.selectNodeContents(cell);
+      var line = parseFloat(getComputedStyle(cell).lineHeight);
+      return Math.max(most, Math.round(range.getBoundingClientRect().height / line) || 1);
+    }, 1);
+  }
+
+  // A figure cell as the eye meets it: its alignment and its own face and
+  // figures, and whether any element inside it is set in monospace.
+  function figureCell(cell) {
+    var style = getComputedStyle(cell);
+    var inner = Array.prototype.some.call(cell.querySelectorAll('*'), function (n) {
+      return /monospace/.test(getComputedStyle(n).fontFamily);
+    });
+    return {
+      text: flatText(cell),
+      text_align: style.textAlign,
+      font_family: style.fontFamily,
+      numeric: style.fontVariantNumeric,
+      mono_inside: inner
+    };
+  }
+
+  // Every drawn body row of the drawn tables in `view`, with its height and
+  // line count, and every figure cell. An opened row's detail is not a body
+  // row of the table; it is left out.
+  function tableRows(view) {
+    var body = document.getElementById('body-' + view);
+    var rows = [];
+    var figures = [];
+    Array.prototype.forEach.call(body.querySelectorAll('table'), function (t) {
+      Array.prototype.forEach.call(t.tBodies, function (tb) {
+        Array.prototype.forEach.call(tb.rows, function (row) {
+          if (row.classList.contains('detail-row') || !row.getClientRects().length > 0) { return; }
+          rows.push({
+            table: t.id,
+            row: row.id || flatText(row).slice(0, 40),
+            height: row.getBoundingClientRect().height,
+            lines: rowLines(row)
+          });
+          Array.prototype.forEach.call(row.querySelectorAll('td.num'), function (cell) {
+            figures.push(figureCell(cell));
+          });
+        });
+      });
+    });
+    return { rows: rows, figures: figures };
+  }
+
+  function tableView(view, ready) {
+    document.getElementById('tab-' + view).click();
+    return d.waitUntil('the ' + view + ' tables', function () {
+      var b = document.getElementById('body-' + view);
+      return !!b && !b.querySelector('.skeleton') && !!b.querySelector(ready);
+    }, 30000).then(function () { return tableRows(view); });
+  }
+
+  d.scenario('case-table-rows', function () {
+    var out = {
+      inner_width: window.innerWidth,
+      root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+      dark: matchMedia('(prefers-color-scheme: dark)').matches
+    };
+    return tableView('traffic', '#traffic-groups tbody tr.exp-row').then(function (traffic) {
+      out.traffic = traffic;
+      return tableView('config', '#config-models tbody tr.exp-row');
+    }).then(function (config) {
+      out.config = config;
+      return out;
+    });
   });
 
   // ---- an outage on the open view --------------------------------------------

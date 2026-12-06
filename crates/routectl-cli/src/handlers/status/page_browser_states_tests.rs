@@ -44,7 +44,7 @@ fn page_browser_a_failed_refresh_keeps_the_rendered_section_marked_stale() {
     assert_eq!(failed["figure"], good["figure"], "the kept figure moved");
     assert_eq!(failed["section_stale"], true, "{failed:#}");
     assert!(
-        text(&failed["status"], "the status line").starts_with("stale: last success at "),
+        text(&failed["status"], "the status line").starts_with("Stale: last success at "),
         "{failed:#}"
     );
     assert_eq!(recovered["section_stale"], false, "{recovered:#}");
@@ -72,7 +72,7 @@ fn page_browser_a_failure_on_the_first_round_shows_the_error_card() {
     );
     assert_eq!(result["error_cards"], 1, "{result:#}");
     assert!(
-        text(&result["status"], "the status line") == "no data yet",
+        text(&result["status"], "the status line") == "No data yet",
         "{result:#}"
     );
     assert_eq!(result["verdict"], "Checking routing state", "{result:#}");
@@ -377,11 +377,11 @@ fn page_browser_unavailable_pool_counts_leave_the_account_rows() {
     let result = states_scenario("states-pool-counts-unavailable", "accounts", 30_000);
 
     assert_eq!(
-        result["seats_pool"], "usable count not available",
+        result["seats_pool"], "Usable count not available",
         "{result:#}"
     );
     assert_eq!(
-        result["backup_pool"], "usable count not available",
+        result["backup_pool"], "Usable count not available",
         "{result:#}"
     );
     assert!(
@@ -502,7 +502,7 @@ fn page_browser_a_stale_query_reports_its_own_last_success() {
     let result = states_scenario("states-query-stale-time", "traffic", 60_000);
     let first = text(&result["first"], "the first stale line");
 
-    assert!(first.starts_with("stale: last success at "), "{result:#}");
+    assert!(first.starts_with("Stale: last success at "), "{result:#}");
     let before = result["rounds_at_first"].as_u64().expect("rounds");
     let later = result["rounds_later"].as_u64().expect("rounds");
     assert!(
@@ -547,7 +547,7 @@ fn page_browser_an_unreachable_daemon_marks_the_query_section_stale() {
     );
     assert_eq!(down["banner"], Value::Null, "{down:#}");
     assert!(
-        text(&down["status"], "the status line").starts_with("stale: last success at "),
+        text(&down["status"], "the status line").starts_with("Stale: last success at "),
         "{down:#}"
     );
 

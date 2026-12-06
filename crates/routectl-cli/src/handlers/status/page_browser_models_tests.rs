@@ -385,10 +385,10 @@ fn page_browser_models_rows_keep_their_raw_state_without_the_attention_list() {
         |upstream: &str| strs(&model_row(&result, "models-lanes", upstream)["state_lines"]);
     let sonnet = lines_of("claude-sonnet-4-5");
     assert_eq!(sonnet.len(), 1, "only the seat is not ok: {result:#}");
-    assert!(sonnet[0].starts_with("1 credential unusable"), "{result:#}");
+    assert!(sonnet[0].starts_with("1 Credential unusable"), "{result:#}");
     let glm = lines_of("glm-5");
     assert!(
-        glm[0].starts_with("1 retrying"),
+        glm[0].starts_with("1 Retrying"),
         "a breaker with its retry in flight: {result:#}"
     );
     let causes: Vec<&Value> = drawn(&result)
@@ -430,8 +430,8 @@ fn page_browser_models_a_cleared_problem_shows_its_age() {
             .map(str::to_owned)
             .expect("the busy model")
     };
-    assert_eq!(busy(&result), "okrecovered 7 min ago", "{result:#}");
-    assert_eq!(busy(&control), "ok", "{control:#}");
+    assert_eq!(busy(&result), "OKrecovered 7 min ago", "{result:#}");
+    assert_eq!(busy(&control), "OK", "{control:#}");
 }
 
 /// Transit reads exact counts beside the responses checked, summed over a
@@ -634,11 +634,11 @@ fn page_browser_models_a_lane_and_its_cause_line_say_one_duration() {
         let state = model_row(&live, "models-lanes", upstream)["state"]
             .as_str()
             .expect("state text");
-        assert_eq!(state, "1 circuit open", "{upstream} under the cause line");
+        assert_eq!(state, "1 Circuit open", "{upstream} under the cause line");
         let state = model_row(&down, "models-lanes", upstream)["state"]
             .as_str()
             .expect("state text");
-        assert_eq!(state, format!("1 circuit open for {span}"), "{upstream}");
+        assert_eq!(state, format!("1 Circuit open for {span}"), "{upstream}");
     }
 }
 
@@ -764,7 +764,7 @@ fn page_browser_models_the_models_sit_in_a_card() {
     );
     let hint = result["hint"].as_str().expect("the card hint");
     assert!(
-        hint.starts_with("changed in transit since daemon start, "),
+        hint.starts_with("Changed in transit since daemon start, "),
         "{result:#}"
     );
     assert!(!hint.contains("current state"), "{result:#}");
@@ -991,7 +991,7 @@ fn page_browser_models_nickname_links_are_light_at_rest() {
 /// faint dash in Refuses and in Changed in transit, and a screen reader is
 /// handed the word: Chrome's computed name reads `none` and `unmeasured`. A
 /// measured model keeps its counts as drawn. Positive control: the busy
-/// model's cells are the ones read (both absent), and its state reads `ok`.
+/// model's cells are the ones read (both absent), and its state reads `OK`.
 ///
 /// Mutation checks: append the word as plain text instead of hidden text in
 /// modelsAbsent -> red (the shown text is the word); drop the hidden word
@@ -1002,7 +1002,7 @@ fn page_browser_models_an_absent_value_draws_a_dash_and_reads_its_word() {
     let result = hop_case(&[MODELS_DRIVER]);
 
     let busy = model_row(&result, "models-lanes", "claude-sonnet-4-5");
-    assert_eq!(busy["state"], "ok", "{busy:#}");
+    assert_eq!(busy["state"], "OK", "{busy:#}");
     assert_eq!(busy["refuses"], "-", "{busy:#}");
     assert_eq!(busy["refuses_name"], "none", "{busy:#}");
     assert_eq!(busy["transit"], "-", "{busy:#}");
@@ -1535,9 +1535,9 @@ fn page_browser_models_a_mixed_model_names_every_lane_not_ok_and_counts_stay_lan
         [
             "1 quantum_parked",
             "anthropic-d",
-            "1 credential unusable",
-            "1 circuit open",
-            "1 rate limited",
+            "1 Credential unusable",
+            "1 Circuit open",
+            "1 Rate limited",
             "anthropic-c",
         ],
         "{fable:#}"
@@ -1557,7 +1557,7 @@ fn page_browser_models_a_mixed_model_names_every_lane_not_ok_and_counts_stay_lan
 /// A model on five lanes, a model on one lane and a model with one broken
 /// lane. The five-lane opus opens onto five lane blocks, each with its own
 /// state, nickname link scoped to its own entry, account, refusals and
-/// transit; its row is `ok`. The one-lane codex model keeps its nickname
+/// transit; its row is `OK`. The one-lane codex model keeps its nickname
 /// link on the row, and its one lane block repeats none of what the row
 /// shows. Haiku's row names its broken passthrough lane and nothing else.
 /// The gemini lane, on its provider entry's own key, names no account: the
@@ -1579,7 +1579,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
     let result = fleet(FLEET);
 
     let opus = model_row(&result, "models-lanes", "claude-opus-5-5");
-    assert_eq!(opus["state"], "ok", "{opus:#}");
+    assert_eq!(opus["state"], "OK", "{opus:#}");
     assert_eq!(opus["lane_count"], "5", "{opus:#}");
     assert_eq!(opus["transit"], "1 of 7", "{opus:#}");
     assert!(
@@ -1613,7 +1613,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
                 .all(|v| v != "-"),
             "no dash pair: {lane:#}"
         );
-        assert_eq!(lane["pairs"]["State"], "ok", "{lane:#}");
+        assert_eq!(lane["pairs"]["State"], "OK", "{lane:#}");
         assert_eq!(lane["names"].as_array().map(Vec::len), Some(1), "{lane:#}");
     }
     let pt = lanes
@@ -1652,7 +1652,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
     assert_eq!(keys, ["Account"], "{codex:#}");
 
     let haiku = model_row(&result, "models-lanes", "claude-haiku-5-5");
-    assert_eq!(strs(&haiku["state_lines"]), ["1 circuit open"], "{haiku:#}");
+    assert_eq!(strs(&haiku["state_lines"]), ["1 Circuit open"], "{haiku:#}");
 
     let gem = model_row(&result, "models-unused-models", "gemini-3-pro");
     let own = &gem["lanes"][0];
@@ -1722,8 +1722,8 @@ fn page_browser_models_a_model_under_two_causes_draws_both_lines_once() {
     );
     let fable = model_row(&result, "models-lanes", "claude-fable-5-2");
     let lines = strs(&fable["state_lines"]);
-    assert!(lines.contains(&"1 credential unusable"), "{fable:#}");
-    assert!(lines.contains(&"1 circuit open"), "{fable:#}");
+    assert!(lines.contains(&"1 Credential unusable"), "{fable:#}");
+    assert!(lines.contains(&"1 Circuit open"), "{fable:#}");
 }
 
 /// The opened opus row is the same node, still open, across two refreshes,
@@ -1748,10 +1748,10 @@ fn page_browser_models_an_open_model_stays_open_as_a_lane_changes_state() {
         }
     }
     assert_eq!(obs[0]["index"], 4, "{result:#}");
-    assert_eq!(obs[0]["state"], "ok", "{result:#}");
+    assert_eq!(obs[0]["state"], "OK", "{result:#}");
     for o in &obs[1..] {
         assert_eq!(o["index"], 3, "moved up by severity: {o:#}");
-        assert_eq!(o["state"], "1 credential unusableanthropic-b", "{o:#}");
+        assert_eq!(o["state"], "1 Credential unusableanthropic-b", "{o:#}");
     }
 }
 
@@ -1808,14 +1808,14 @@ fn page_browser_models_row_and_lane_keys_stay_unique() {
 /// A six-lane model, two breakers retrying beside three logged-out seats and
 /// one ok seat, each lane listed by an active attention item of its own: the
 /// closed row's State cell is one count per state, worst first (`3
-/// credential unusable`, then `2 retrying`), naming no lane, and each of the
+/// Credential unusable`, then `2 Retrying`), naming no lane, and each of the
 /// five lanes is named by its own cause line, one lane each, without
 /// opening the row. Positive control: the retrying lanes come first by lane
 /// key and their token sorts first by name, so only the rank puts the
 /// logged-out seats first.
 ///
 /// Mutation checks: drop the rank comparison in modelsStateCounts -> red
-/// (`2 retrying` first); count every lane once per state as one (`1`
+/// (`2 Retrying` first); count every lane once per state as one (`1`
 /// instead of `entry.rows.length`) -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -1826,11 +1826,11 @@ fn page_browser_models_a_mixed_model_counts_its_states_and_cause_lines_name_its_
     assert_eq!(mixed["lane_count"], "6", "{mixed:#}");
     assert_eq!(
         strs(&mixed["state_lines"]),
-        ["3 credential unusable", "2 retrying"],
+        ["3 Credential unusable", "2 Retrying"],
         "{mixed:#}"
     );
     assert_eq!(
-        mixed["state"], "3 credential unusable2 retrying",
+        mixed["state"], "3 Credential unusable2 Retrying",
         "{mixed:#}"
     );
     let subjects: Vec<&str> = drawn(&result)

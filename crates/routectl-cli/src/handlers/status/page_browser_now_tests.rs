@@ -153,7 +153,7 @@ fn page_browser_now_each_fixture_cause_renders_once_with_its_token_fix_and_link(
         let target = str_of(&item["target"], "a target");
         assert_eq!(row["href"], format!("#{target}"), "{row:#}");
         assert!(
-            str_of(&row["link_text"], "the link text").starts_with("see "),
+            str_of(&row["link_text"], "the link text").starts_with("See "),
             "{row:#}"
         );
     }
@@ -774,7 +774,7 @@ fn page_browser_now_glance_meters_turn_amber_then_red_with_a_word() {
     assert_eq!(stale["pct"], "90%", "{stale:#}");
     assert_eq!(stale["fill"], served["palette"]["meter"], "{stale:#}");
     assert!(
-        str_of(&stale["age"], "an age").starts_with("stale, "),
+        str_of(&stale["age"], "an age").starts_with("Stale, "),
         "{stale:#}"
     );
     assert_eq!(
@@ -904,7 +904,7 @@ fn now_draws_the_glance_from_the_accounts_panel() {
 /// 17:30): weekday and 24-hour time within six days, the date too beyond,
 /// then the span. A window not started says "not started" and no time. A
 /// fresh reading's age is the meter's tooltip and spoken name, never shown;
-/// a stale one shows "stale, <age> ago".
+/// a stale one shows "Stale, <age> ago".
 ///
 /// Mutation checks: drop the reset line in usageMeter -> red; show the age
 /// note for every reading in glanceMeter -> red (the fresh meter shows it);
@@ -945,11 +945,11 @@ fn page_browser_now_glance_meter_shows_its_reset_and_hides_a_fresh_age() {
         "{stale:#}"
     );
     assert!(
-        str_of(&stale["age"], "an age").starts_with("stale, "),
+        str_of(&stale["age"], "an age").starts_with("Stale, "),
         "{stale:#}"
     );
     assert!(
-        str_of(&stale["shown"], "shown").contains("stale, "),
+        str_of(&stale["shown"], "shown").contains("Stale, "),
         "{stale:#}"
     );
     let unstarted = &drawn_seat(&result, "codex")["meters"][0];

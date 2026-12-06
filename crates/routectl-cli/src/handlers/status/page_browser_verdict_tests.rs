@@ -221,7 +221,7 @@ struct LiveRow {
 }
 
 fn live_rows() -> Vec<LiveRow> {
-    let accounts = Some(("see Accounts", "#accounts"));
+    let accounts = Some(("See Accounts", "#accounts"));
     vec![
         LiveRow {
             name: "broken, to accounts",
@@ -249,7 +249,7 @@ fn live_rows() -> Vec<LiveRow> {
             kind: "warn",
             word: DEGRADED_WORD,
             favicon: ICON_WARN,
-            link: Some(("see Models", "#models")),
+            link: Some(("See Models", "#models")),
         },
         LiveRow {
             name: "ok, no target",
@@ -393,7 +393,7 @@ fn page_browser_an_outage_keeps_the_last_verdict_with_its_time() {
         assert_eq!(seen["word"], BROKEN_WORD.0, "round {i}: {out:#}");
         assert_eq!(seen["word_tone"], "muted", "round {i}: {out:#}");
         assert_eq!(seen["favicon"], ICON_STALE, "round {i}: {out:#}");
-        assert_eq!(seen["link_text"], "see Accounts", "round {i}: {out:#}");
+        assert_eq!(seen["link_text"], "See Accounts", "round {i}: {out:#}");
         let note = seen["note"].as_str().expect("a note");
         assert!(note.contains(served), "round {i}: {out:#}");
         assert!(note.contains(UNREACHABLE), "round {i}: {out:#}");
@@ -433,7 +433,7 @@ fn page_browser_a_refused_attention_panel_keeps_the_verdict_as_not_current() {
     assert!(!note.contains(UNREACHABLE), "{out:#}");
 }
 
-/// Following the "see Accounts" link from Now opens the Accounts view and
+/// Following the "See Accounts" link from Now opens the Accounts view and
 /// its address; on Accounts the strip drops the link to the view now open,
 /// and focus lands on the Accounts tab rather than the page body.
 ///
@@ -455,7 +455,7 @@ fn page_browser_the_verdict_link_opens_its_view() {
     assert_eq!(out["focused"], "tab-accounts", "{out:#}");
 }
 
-/// The strip offers "see Accounts" on every view but Accounts: opened on
+/// The strip offers "See Accounts" on every view but Accounts: opened on
 /// Accounts it has no link, and moving Accounts -> Now -> Accounts -> Now
 /// adds and drops it at each tab click, before any poll repaints the strip.
 /// Positive control: the verdict names Accounts, so Now shows the link.
@@ -484,7 +484,7 @@ fn page_browser_the_verdict_link_hides_on_the_view_it_names() {
         if view == "accounts" {
             assert_eq!(seen["link_children"], 0, "on {view}: {out:#}");
         } else {
-            assert_eq!(seen["link_text"], "see Accounts", "on {view}: {out:#}");
+            assert_eq!(seen["link_text"], "See Accounts", "on {view}: {out:#}");
             assert_eq!(seen["link_href"], "#accounts", "on {view}: {out:#}");
         }
     }
@@ -705,7 +705,7 @@ fn page_browser_a_query_source_left_behind_stays_stale_until_its_own_query() {
         );
         assert_eq!(cycle["revisit"]["stale"], true, "cycle {i}: {out:#}");
         let status = cycle["revisit"]["status"].as_str().expect("status line");
-        assert!(status.starts_with("stale: "), "cycle {i}: {out:#}");
+        assert!(status.starts_with("Stale: "), "cycle {i}: {out:#}");
         assert!(
             cycle["revisit"]["traffic_badge"].is_null(),
             "cycle {i}: {out:#}"

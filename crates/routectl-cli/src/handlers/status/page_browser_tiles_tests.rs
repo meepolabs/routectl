@@ -544,7 +544,7 @@ fn page_browser_tiles_the_star_note_follows_a_starred_card_above_a_plain_tile() 
 /// method: fallback names its count only when a request fell back, the
 /// timing tile its p90 only when one was observed, and the cache hit tile
 /// says "no cache hits yet" only at zero (the share's method is the label's
-/// tooltip). The provider row's hint is "click to scope" and each card's
+/// tooltip). The provider row's hint is "Click to scope" and each card's
 /// facts end at the share. Each conditional line is read in both forms.
 ///
 /// Mutation checks: fallbackTile returning the zero sentence again -> red
@@ -582,7 +582,7 @@ fn page_browser_tiles_lines_under_the_figures_are_data_or_nothing() {
         "the busiest line ends at its share: {shown:#}"
     );
     for round in [shown, hidden] {
-        assert_eq!(round["providers"]["hint"], "click to scope", "{round:#}");
+        assert_eq!(round["providers"]["hint"], "Click to scope", "{round:#}");
         let facts = round["providers"]["facts"].as_array().expect("card facts");
         assert!(
             !facts.is_empty(),

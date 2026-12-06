@@ -1498,3 +1498,32 @@ fn no_label_is_set_in_capitals_or_letter_spaced() {
 
     assert_eq!(capital_or_spaced_labels(&css), Vec::<String>::new());
 }
+
+/// A section's title reads one step above the text, in the title weight,
+/// and a table's column heads read small, muted and in a medium weight, so
+/// heads stay quieter than the rows they label.
+///
+/// Mutation checks: set `.card-title` back to `var(--fs-base)` -> red; set
+/// `thead th` back to `font-weight: 600` -> red.
+#[test]
+fn section_titles_and_table_heads_sit_on_the_scale() {
+    let css = style();
+    let decls = css_decls(&css);
+    let value = |sel: &str, prop: &str| {
+        block(&decls, "", sel)
+            .into_iter()
+            .rfind(|(p, _)| *p == prop)
+            .map(|(_, v)| v.to_owned())
+    };
+    let cases = [
+        (".card-title", "font-size", "var(--fs-section)"),
+        (".card-title", "font-weight", "600"),
+        ("thead th", "font-size", "var(--fs-small)"),
+        ("thead th", "font-weight", "500"),
+        ("thead th", "color", "var(--faint)"),
+        ("tbody th, tbody td", "height", "var(--row-min)"),
+    ];
+    for (sel, prop, expected) in cases {
+        assert_eq!(value(sel, prop).as_deref(), Some(expected), "{sel} {prop}");
+    }
+}

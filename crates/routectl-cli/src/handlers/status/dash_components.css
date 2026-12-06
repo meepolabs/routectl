@@ -13,14 +13,17 @@ table {
 thead th {
   background: var(--surface);
   color: var(--faint);
-  font-weight: 600;
+  font-weight: 500;
   font-size: var(--fs-small);
   text-align: left;
-  padding: var(--sp-2) var(--cell-pad-x);
+  padding: var(--sp-3) var(--cell-pad-x) var(--sp-2);
   border-bottom: 1px solid var(--border-strong);
   white-space: nowrap;
 }
+/* A cell's height is the least the row takes, so a one-line row is
+   --row-min tall and a row of several lines grows past it. */
 tbody th, tbody td {
+  height: var(--row-min);
   padding: var(--sp-2) var(--cell-pad-x);
   border-bottom: 1px solid var(--border);
   text-align: left;
@@ -154,7 +157,7 @@ tr.exp-row { cursor: pointer; }
 .deflist {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-1);
+  gap: var(--sp-2);
   margin: 0;
   min-width: 0;
   white-space: normal;
@@ -345,10 +348,17 @@ td.num .unit, th.num .unit {
 }
 
 /* ---- loading skeleton ---- */
-.skeleton { display: flex; flex-direction: column; gap: var(--sp-2); }
+/* Three text lines at the pitch of a table row, so the card the answer
+   replaces it with lands at about the same height. */
+.skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--row-min) - var(--fs-base));
+  padding: var(--sp-3) 0;
+}
 .skeleton span {
   display: block;
-  height: 0.9rem;
+  height: var(--fs-base);
   border-radius: var(--r-sm);
   background: var(--skel);
   animation: shimmer var(--dur-shimmer) var(--ease) infinite;

@@ -567,7 +567,7 @@
     CAP_WRITE_COUNTERS.forEach(function (c) {
       row.appendChild(doctorCount(c[1], num0(w[c[0]]), 'bad'));
     });
-    return card('Capability writes', 'a learned verdict may not survive a restart', row);
+    return card('Capability writes', 'A learned verdict may not survive a restart', row);
   }
 
   function docText(cls, value) {

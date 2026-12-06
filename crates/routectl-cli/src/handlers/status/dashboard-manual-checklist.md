@@ -373,9 +373,9 @@ banner, no retry signal -- silently mislabeled data.
   followed by `for <n> min` in the same words the cause line would use, and the cause
   line reads `cause not available - <key>`, never an error card.
 - Once the breaker's cooldown lapses with no request succeeding, the row's
-  state reads `retrying` (amber, not `ok`), its cause line ends `retrying on
+  state reads `Retrying` (amber, not `OK`), its cause line ends `retrying on
   the next request`, and it stays listed through a failed retry with the same
-  age. Only when a request succeeds does the row read `ok` followed by
+  age. Only when a request succeeds does the row read `OK` followed by
   `recovered <n> min ago`; a lane that never had a problem shows no recovered
   text.
 - Models none of whose lanes' nicknames carried a request in the last seven
@@ -427,12 +427,12 @@ banner, no retry signal -- silently mislabeled data.
 - Serve a config with a pool of two `oauth://anthropic#<label>` members,
   one logged in and one never logged in, against a throwaway credentials
   file. Before any request, the never-logged-in seat's lane is a problem row
-  at the top of the Models table, in its State cell `credential unusable`,
+  at the top of the Models table, in its State cell `Credential unusable`,
   under a cause line led by the seat's name, then its lane count, then
   `Not logged in, for <age>` with the exact
   `routectl login anthropic --label <label>` command, selectable as one unit.
   The lane does not repeat the age the cause line gives. The logged-in seat's
-  lane reads `ok`.
+  lane reads `OK`.
 - On Accounts the pool is listed with `1 of 2 usable` beside its name, and
   each member is a row named `<provider entry> (<label>)`. The never-logged-in
   seat reads `unusable` with the daemon's sentence (`Not logged in, for
@@ -454,15 +454,15 @@ banner, no retry signal -- silently mislabeled data.
   reading is fresh. The meter is the accent color, amber with `nearly used`
   past 90% and red with `at limit` at 100%. Stop the usage poll (block its
   vendor endpoint) and wait 7 minutes: the window dims, a line under the
-  reset reads `read <age> ago - <source>` with a `stale` mark, and its age
+  reset reads `read <age> ago - <source>` with a `Stale` mark, and its age
   keeps advancing. On Now each meter shows the same reset on its own line
   under its bar, every bar in a pool card ending at the same edge, and
-  `stale, <age> ago` only once the reading is stale. In the dark theme
+  `Stale, <age> ago` only once the reading is stale. In the dark theme
   the stale meter's fill is plainly dimmer than a fresh one beside it; in
   the light theme the dim is slighter. A seat with no reading yet says
   `no reading yet`, never a meter at zero. A window the vendor's latest
   complete report left out while it still binds keeps its meter and reads
-  `from an earlier report` in the same neutral mark as `stale`, never
+  `From an earlier report` in the same neutral mark as `Stale`, never
   amber or red.
 - A polled seat shows no poll line right after a poll that brought its
   reading: the windows already carry its age. Block the vendor's usage
@@ -499,25 +499,25 @@ banner, no retry signal -- silently mislabeled data.
   login state, window, reset time and poll line stays exactly as it was.
   Remove a seat from the config and reload: its traffic does not appear as
   a row.
-- The "Background jobs" section (`since restart`) shows the credential
-  refresh and usage poll drivers, each `running` on a daemon with a
+- The "Background jobs" section (`Since restart`) shows the credential
+  refresh and usage poll drivers, each `Running` on a daemon with a
   credential store, `never` for the sweep stamps before the first sweep, and
   `0` (not `-`) for the retryable and permanent failure counts. After a
   minute the last sweep age appears and hovering `Last sweep` reads `1 sweep
   since restart`; `Last clean sweep` shows only when it differs from the last
-  sweep. On a daemon with no credential store both read `stopped` in amber.
+  sweep. On a daemon with no credential store both read `Stopped` in amber.
 - The top bar (the status line, then the six tabs) stays at the top of the
   window as a view scrolls, at 720, 1024 and 1440 px and at 1440 px with
   200% text; Tab through a long view and no focused element hides under it.
 - With both pool seats logged out, the status line at the top reads
   `Broken` in red, then the daemon's sentence naming the empty pool, with
-  a `see Accounts` link, and the tab icon is red. With one of two seats out
+  a `See Accounts` link, and the tab icon is red. With one of two seats out
   it reads `Degraded` in amber, then the sentence naming that seat, with
   an amber icon; with both logged in it reads `Healthy` in green, then `All
   routes healthy`, with no link. Before the first answer it reads `Checking
-  routing state` with no state word. Clicking `see Accounts`
+  routing state` with no state word. Clicking `See Accounts`
   opens Accounts and keeps the selected range in the address; on Accounts
-  the status line shows no `see Accounts` link, and it returns when Now is
+  the status line shows no `See Accounts` link, and it returns when Now is
   opened again.
 - With a seat still unusable, block `/status/query` in the browser
   devtools (request blocking; it is fetched apart from the aggregate) and
@@ -542,7 +542,7 @@ banner, no retry signal -- silently mislabeled data.
   that never resolves): it reads `as of <HH:MM> - the status request timed
   out` beside the red `timed out` banner. Then stop the daemon: the note
   turns to `the daemon cannot be reached` and the banner goes.
-- The Models tab badge counts the lanes whose state is not `ok`: two
+- The Models tab badge counts the lanes whose state is not `OK`: two
   logged-out seats on one model badge `2`, and a lane that is both logged
   out and breaker-open counts once. On Traffic, scoped to that seat's
   provider entry, the figures are the ledger's for that entry only; Traffic

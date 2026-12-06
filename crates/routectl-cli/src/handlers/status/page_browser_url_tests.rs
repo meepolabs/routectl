@@ -522,7 +522,7 @@ fn page_browser_the_scope_strip_names_model_and_provider_and_its_reset_clears_bo
         titles(&out["before"]).contains(&"Scoped to model seat-sonnet on provider claude-seat"),
         "{out:#}"
     );
-    assert_eq!(out["reset_text"], "all models and providers");
+    assert_eq!(out["reset_text"], "All models and providers");
     assert_eq!(out["added"], 1, "{out:#}");
     let after = &out["after"];
     assert_eq!(after["hash"], "#traffic", "{out:#}");

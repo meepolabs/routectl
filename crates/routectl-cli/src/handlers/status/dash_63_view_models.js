@@ -64,7 +64,7 @@
   }
 
   function modelsHint(startText) {
-    var hint = 'changed in transit since daemon start';
+    var hint = 'Changed in transit since daemon start';
     return startText ? hint + ', ' + startText : hint;
   }
 
@@ -506,7 +506,7 @@
   function modelsOkState(lanes, ctx) {
     var wrap = document.createElement('span');
     wrap.className = 'models-state';
-    wrap.appendChild(attentionText('span', 'models-ok', 'ok'));
+    wrap.appendChild(attentionText('span', 'models-ok', 'OK'));
     var latest = null;
     lanes.forEach(function (row) {
       var item = modelsIsProblem(row) ? null : modelsRecovered(row, ctx.items);

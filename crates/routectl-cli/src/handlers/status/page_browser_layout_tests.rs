@@ -249,7 +249,7 @@ fn page_browser_the_outage_strip_keeps_the_sentence_whole_at_double_text_size() 
             "{at}: {out:#}"
         );
         assert_eq!(out["banner_hidden"], true, "{at}: {out:#}");
-        assert_eq!(out["link_text"], "see Accounts", "{at}: {out:#}");
+        assert_eq!(out["link_text"], "See Accounts", "{at}: {out:#}");
     }
     assert_eq!(default["text_lines"], 1, "{default:#}");
     assert_eq!(
@@ -887,6 +887,80 @@ fn page_browser_every_bar_in_a_card_ends_at_one_edge() {
                 3,
                 "{at}: {accounts:#}"
             );
+        }
+    }
+}
+
+/// The dense case's Traffic and Config tables at 1024 px in `theme`, at the
+/// default text size: every drawn body row and every figure cell.
+fn dense_table_rows(theme: &str) -> Value {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    use crate::handlers::status::ui_case_fixtures::{CaseSource, UiCase};
+    let preferences = json!({ "webkit": { "webprefs": { "default_font_size": 16 } } });
+    browser::run_case_scenario_in_profile(
+        &browser::Scenario {
+            name: "case-table-rows",
+            hash: "traffic",
+            snippets: &[CASES_DRIVER],
+            budget_ms: LAYOUT_BUDGET_MS,
+        },
+        browser::CaseServed {
+            source: CaseSource::open(UiCase::Dense, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+            now_ms: Some(FIXTURE_NOW_MS),
+        },
+        &["--window-size=1024,900", theme],
+        &preferences,
+    )
+    .result
+}
+
+/// The least and most height of a one-line table row at the default text
+/// size, in CSS px.
+const ROW_PX: (f64, f64) = (44.0, 52.0);
+
+/// Table rows are one roomy pitch and figures read as one column: on the
+/// dense case at 1024 px, dark, default text, every one-line body row of
+/// the Traffic and Config tables is 44-52 px tall and a row of several
+/// lines is at least that, and every figure cell is right-aligned, in the
+/// UI sans with tabular figures, holding no monospace. Positive controls:
+/// the theme, width and text size applied, at least ten one-line rows were
+/// measured, both views drew rows and Traffic drew figures.
+///
+/// Mutation checks: drop `height: var(--row-min)` from the body cells ->
+/// red (rows of about 35 px);
+/// set `th.num, td.num` to `text-align: left` -> red; set its
+/// `font-family` to `var(--font-mono)` -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_table_rows_are_44_to_52_px_and_figures_right_aligned() {
+    let out = dense_table_rows(EDGE_THEMES[0].0);
+
+    assert_eq!(out["root_font_px"].as_f64(), Some(16.0), "{out:#}");
+    assert_eq!(out["inner_width"].as_u64(), Some(1024), "{out:#}");
+    assert_eq!(out["dark"], true, "{out:#}");
+    let mut one_line = 0;
+    for view in ["traffic", "config"] {
+        let rows = list(&out[view], "rows");
+        assert!(!rows.is_empty(), "{view} drew no table row: {out:#}");
+        for row in rows {
+            let height = edge(row, "height");
+            assert!(height >= ROW_PX.0 - 0.5, "{view}: a short row: {row:#}");
+            if row["lines"].as_u64() == Some(1) {
+                one_line += 1;
+                assert!(height <= ROW_PX.1 + 0.5, "{view}: a tall row: {row:#}");
+            }
+        }
+    }
+    assert!(one_line >= 10, "only {one_line} one-line rows: {out:#}");
+    let figures = list(&out["traffic"], "figures");
+    assert!(figures.len() >= 10, "Traffic drew few figures: {out:#}");
+    for view in ["traffic", "config"] {
+        for cell in list(&out[view], "figures") {
+            assert_eq!(cell["text_align"], "right", "{view}: {cell:#}");
+            assert_eq!(cell["numeric"], "tabular-nums", "{view}: {cell:#}");
+            assert_eq!(cell["mono_inside"], false, "{view}: {cell:#}");
+            let family = cell["font_family"].as_str().expect("a face");
+            assert!(!family.contains("monospace"), "{view}: {cell:#}");
         }
     }
 }

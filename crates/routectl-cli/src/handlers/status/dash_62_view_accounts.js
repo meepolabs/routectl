@@ -93,7 +93,7 @@
     var nowMs = panelNowMs(rec);
     var wrap = markRefreshUnit(document.createElement('div'), 'accounts-drivers');
     wrap.className = 'ovsection';
-    wrap.appendChild(sectionHead('Background jobs', 'since restart'));
+    wrap.appendChild(sectionHead('Background jobs', 'Since restart'));
     var list = document.createElement('div');
     list.className = 'acct-drivers';
     list.appendChild(acctDriverCard('refresh', 'Credential refresh', data.refresh_driver, nowMs));
@@ -112,7 +112,7 @@
     var head = document.createElement('div');
     head.className = 'acct-driver-head';
     head.appendChild(acctText('span', 'acct-driver-name', name));
-    head.appendChild(acctText('span', 'acct-driver-state', running ? 'running' : 'stopped'));
+    head.appendChild(acctText('span', 'acct-driver-state', running ? 'Running' : 'Stopped'));
     cardEl.appendChild(head);
     var pairs = [['Last sweep', acctStamp(driver.last_sweep_ms, nowMs), acctSweepsText(driver.sweeps)]];
     if (driver.last_good_sweep_ms !== driver.last_sweep_ms) {
@@ -180,7 +180,7 @@
   // Why an account shows twice, said only when one does.
   function acctPoolsHint(rows) {
     var shared = rows.some(function (row) { return Array.isArray(row.pools) && row.pools.length > 1; });
-    return shared ? 'listed under each of its pools' : null;
+    return shared ? 'Listed under each of its pools' : null;
   }
 
   // The one note under the pools that explains the API-price star on any
@@ -237,9 +237,9 @@
   }
 
   function acctUsableText(pool, counts) {
-    if (!counts) { return 'usable count not available'; }
+    if (!counts) { return 'Usable count not available'; }
     var p = counts[pool];
-    if (!p) { return 'usable count not reported'; }
+    if (!p) { return 'Usable count not reported'; }
     return acctCountText(p.eligible) + ' of ' + acctCountText(p.configured) + ' usable';
   }
 
@@ -425,9 +425,9 @@
     var notes = [];
     if (w.stale === true) {
       notes.push(acctText('span', 'acct-win-read', acctReadingText(w)));
-      notes.push(acctText('span', 'acct-stale', 'stale'));
+      notes.push(acctText('span', 'acct-stale', 'Stale'));
     }
-    if (w.kept === true) { notes.push(acctText('span', 'acct-kept', 'from an earlier report')); }
+    if (w.kept === true) { notes.push(acctText('span', 'acct-kept', 'From an earlier report')); }
     return notes;
   }
 
@@ -592,7 +592,7 @@
   // Guarded as acctPoolCounts guards health: an answer that is not current,
   // or not grouped by seat, costs the traffic lines alone.
   function acctSeatTraffic(rec) {
-    if (rec.state === 'loading') { return { note: 'loading', byAccount: null, stale: false }; }
+    if (rec.state === 'loading') { return { note: 'Loading', byAccount: null, stale: false }; }
     var view = queryViewOf(rec.name);
     if (!view) { return { note: 'not available', byAccount: null, stale: false }; }
     try {
@@ -627,7 +627,7 @@
     req.appendChild(document.createTextNode(' req'));
     line.appendChild(req);
     line.appendChild(acctCostNode(m));
-    if (traffic.stale) { line.appendChild(acctText('span', 'acct-stale', 'stale')); }
+    if (traffic.stale) { line.appendChild(acctText('span', 'acct-stale', 'Stale')); }
     return line;
   }
 
