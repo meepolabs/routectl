@@ -6,8 +6,8 @@ overlays merge, what's reserved.
 > **In a hurry:** run `routectl init` (guided setup wizard), or copy
 > [`examples/config.toml`](../examples/config.toml)
 > for a full reference config -- it passes `routectl config check` as
-> shipped, and needs only credentials to serve (print one anytime with
-> `routectl config example`). Then jump to
+> shipped, and its credentials are references you still have to supply
+> (print one anytime with `routectl config example`). Then jump to
 > [Getting started](#getting-started-provider--model--alias),
 > [claude-code as a gateway
 > client](#claude-code-as-a-gateway-client), or
@@ -118,19 +118,24 @@ resolution walks keys through the alias table before reaching a model, so
 `heavy = "heavy"` reads as a one-hop cycle and is refused.
 
 The entry is named `anthropic-api-key`, not the bare family name
-`anthropic`: providers, pools and model nicknames share ONE namespace, so
-an entry holding the plain family name makes `[pools.anthropic]`
-unnameable, and a later `routectl login anthropic` then has nowhere to
-put a second subscription seat.
+`anthropic`. A provider and a pool cannot share a name, and neither can a
+pool and a model nickname. A model nickname may equal a provider name
+only when the model uses that provider. An entry holding the plain family
+name therefore makes `[pools.anthropic]` unnameable, and a later
+`routectl login anthropic` then has nowhere to put a second subscription
+account.
 
 A provider entry writes its keys in one order: `format` (the API it
 speaks), then exactly one of `base_url` or `cloud` (where requests go),
 then `credential` (which secret) and `auth` (how it goes on the wire).
 [Provider entries](#provider-entries-providersx) lists every value of
 those keys, which keys apply to which format, and the rules an entry must
-meet. `config check`, daemon start and reload report every problem in the
-file at once, naming the provider and the key and never printing the
-value.
+meet. `config check`, starting the router and a reload report the
+problems they find together instead of stopping at the first: every
+independent finding and every broken shape rule of a provider entry,
+plus the first further refusal for that entry. Fixing that one can
+reveal the next. A message names the provider and the key and never
+prints the credential or the base URL.
 
 Save as `~/.config/routectl/config.toml` (or
 `$XDG_CONFIG_HOME/routectl/config.toml`) on every OS, including macOS, then
@@ -204,6 +209,10 @@ version = 5           # config schema version; see "Config schema version"
 [window_gate]         # proactive context-window gate switch
                       # (enabled). Optional; default off.
 
+[capability]          # learned-capability policy: enabled,
+                      # decay_hours, inferred_window_hours, essential,
+                      # and [capability.overrides]. Optional.
+
 [usage]               # usage-accounting subsystem: db_path,
                       # retention_days, and the background usage
                       # poll switch (poll). Optional.
@@ -216,9 +225,11 @@ version = 5           # config schema version; see "Config schema version"
 
 [`examples/config.toml`](../examples/config.toml) passes `routectl config
 check` exactly as shipped, but it is NOT boot-ready: every credential in
-it is a REFERENCE, and none resolves until the named env var is set or
-the matching `routectl login` has run (an unresolved ref is a warning,
-never an error). Copy and edit; do not re-derive.
+it is a REFERENCE. An `env://` reference resolves once the named
+environment variable is set, an `oauth://` reference once the matching
+`routectl login` has run, and `aws://chain` through the AWS SDK default
+credential chain (an unresolved ref is a warning, never an error). Copy
+and edit; do not re-derive.
 
 ## Provider entries (`[providers.X]`)
 
@@ -260,8 +271,8 @@ auth       = "aws-sigv4"
 | `openai-responses` | OpenAI Responses (the OpenAI API, or ChatGPT Codex on `chatgpt.com`) | `base_url`; `cloud` (Bedrock's managed OpenAI surface) | `base_url`: `bearer`; `cloud`: `bearer`, `aws-sigv4` | `openai-responses` |
 | `bedrock-invoke` | AWS Bedrock InvokeModel (Anthropic Messages body) | `cloud` only | `bearer`, `aws-sigv4` | `bedrock` |
 | `bedrock-converse` | AWS Bedrock Converse | `cloud` only | `bearer`, `aws-sigv4` | `bedrock` |
-| `gemini` (untested) | Google Gemini `generateContent` with an API key | `base_url` only | `x-goog-api-key` | `gemini` |
-| `gemini-cloud-code` (untested) | Gemini through the Cloud Code surface | `base_url` only | `bearer` | `gemini` |
+| `gemini` (under development, not ready to use) | Google Gemini `generateContent` with an API key | `base_url` only | `x-goog-api-key` | `gemini` |
+| `gemini-cloud-code` (under development, not ready to use) | Gemini through the Cloud Code surface | `base_url` only | `bearer` | `gemini` |
 
 A format with an `auth` value its carrier does not accept is refused,
 naming the accepted values. A format over a carrier it does not list, or
@@ -278,11 +289,13 @@ moves the entry to a format with another token drops them (the
 `owner_sweep` line in [LOGGING.md](LOGGING.md)). Usage rows keep the
 token they were written with.
 
-**Untested formats.** `gemini` and `gemini-cloud-code` parse and route,
-and so does the managed xAI login on `openai-chat` (see
-[xAI (Grok) provider](#xai-grok-provider)), but none of the three has
-been validated against its live upstream for this release. Treat them as
-best-effort.
+**Formats that are not ready.** `gemini` and `gemini-cloud-code` are
+under development, not ready to use: the config accepts them and
+requests route to them, but neither has been validated against its live
+upstream. The managed xAI login on `openai-chat` (see
+[xAI (Grok) provider](#xai-grok-provider)) also parses and routes
+without having been validated against its live upstream for this
+release. Treat it as best-effort.
 
 ### `base_url` and `cloud`
 
@@ -373,8 +386,8 @@ provider and the keys, never the base URL or the credential.
 - `forwarded` is accepted only with `format = "anthropic-messages"`,
   `auth = "bearer"` and an https `base_url` whose host is exactly
   `api.anthropic.com`, with no userinfo and no explicit non-default port.
-- `gemini-cloud-code` takes only a managed `oauth://antigravity[#label]`
-  login.
+- `gemini-cloud-code` (under development, not ready to use) takes only a
+  managed `oauth://antigravity[#label]` login.
 - A managed `oauth://<vendor>` login is accepted only on its vendor's own
   lane: the vendor's format, `auth = "bearer"`, and an https `base_url` on
   one of the vendor's first-party hosts with no userinfo and no explicit
@@ -405,8 +418,9 @@ upstream needs them.
   `oauth://codex` login (read from the login), required with a static
   credential there, refused anywhere else. See
   [ChatGPT / Codex provider](#chatgpt--codex-provider).
-- `cloud_project_id` (`gemini-cloud-code` only) -- the Cloud Code project
-  id. See [Gemini](#gemini-gemini-gemini-cloud-code).
+- `cloud_project_id` (`gemini-cloud-code` only, a format that is under
+  development, not ready to use) -- the Cloud Code project id. See
+  [Gemini](#gemini-gemini-gemini-cloud-code).
 
 ### Which keys apply to which format
 
@@ -414,7 +428,7 @@ upstream needs them.
 |---|---|
 | `anthropic_version`, `forward_client_headers`, `context_management`, `cloak_mode`, `cloak_strict_mode` | `anthropic-messages` |
 | `codex_version`, `account_id_ref` | `openai-responses` |
-| `cloud_project_id` | `gemini-cloud-code` |
+| `cloud_project_id` | `gemini-cloud-code` (under development, not ready to use) |
 | `header_extras`, `payload_extras`, `user_agent`, `cache_capability`, `reduction_enabled`, `circuit_failures`, `circuit_cooldown_ms`, `rpm_limit`, `request_timeout_ms`, `stream_first_byte_timeout_ms` | every format |
 
 Each key is described in its own section: `anthropic_version` defaults
@@ -530,14 +544,17 @@ When carrying an older file's lists over by hand:
 - An allowlist names what may be sent; it does not convert into the list
   of what must not be, so decide per flag. Dropping a beta list accepts
   pass-through: client betas are forwarded except the ones the router
-  withholds from the lane. For a beta that must never be sent, write:
+  withholds from the lane. For a beta that must never be sent, write a
+  `[capability.overrides]` entry like the one after this list.
+- A body-field list has no successor; leave it out.
+
+This entry keeps one beta from ever being sent to the provider named
+`bedrock-west`:
 
 ```toml
 [capability.overrides.bedrock-west]
 unsupported = ["beta:context-1m-2025-08-07"]
 ```
-
-  A body-field list has no successor; leave it out.
 
 A version 5 file that still carries one of these keys is refused at load;
 see [Retired config keys](#retired-config-keys) for the message and the
@@ -561,8 +578,11 @@ key, or on a path under a retired table, prints the same line. Delete the
 keys by hand; nothing converts them. A key is written as its dotted path:
 `bedrock` is the whole `[bedrock]` table, and `<name>` stands for any
 entry name, so `models.<name>.effort_levels` is `effort_levels` in any
-`[models.X]` block. A key retired only for one value is written with
-that value (`` `<path> = "<value>"` ``); any other value stays valid.
+`[models.X]` block. A key retired only for one value is listed in the
+table below with that value (`` `<path> = "<value>"` ``); any other value
+stays valid, and the refusal still shows only the key path. Some rows
+name the `gemini` and `gemini-cloud-code` formats, which are under
+development, not ready to use.
 
 | Retired key | What replaces it |
 | --- | --- |
@@ -626,10 +646,11 @@ that launches `routectl serve` (a whole number from 1 up; see
 
 routectl commits a JSON Schema for the `config.toml` surface at
 [`routectl.schema.json`](../routectl.schema.json) in the repo root. Point
-a schema-aware TOML editor at it for inline field completion, hover
-descriptions, and type checking as you edit. With the Even Better TOML
-VS Code extension you can either add a first-line directive to the config
-file itself:
+a schema-aware TOML editor at it for field completion, hover
+descriptions, and type checking as you edit. routectl does not test any
+editor extension; what follows is how the Even Better TOML VS Code
+extension is set up at the time of writing. Either add a first-line
+directive to the config file itself:
 
 ```toml
 #:schema ./routectl.schema.json
@@ -639,8 +660,11 @@ or map the file to the schema in your editor settings
 (`evenBetterToml.schema.associations`).
 
 The schema is generated from routectl's own config types (`cargo run
---bin gen_schema`) and a golden test fails the build if the committed
-file drifts from those types, so it always matches the binary you built.
+--bin gen_schema` regenerates it). A test in `cargo test -p
+routectl-router`, compiled only when the `bedrock`, `openai-responses`
+and `gemini` features are all on (the default), fails when the committed
+file differs from what those types generate. `cargo build` does not run
+that test.
 Its root carries an `x-routectl-config-version` marker naming the config
 schema version it was generated against. The schema does NOT pin the
 `version` field to a single value, so an editor will not flag an older
@@ -673,18 +697,24 @@ default           = "default"
 ```
 
 `tokens` entries are secret-refs (`env://`, `file://`) resolved at
-startup. Inline `literal:` refs are rejected at parse -- the resolver
-names `env://` and `file://` as the alternatives. Bind non-loopback only
+startup. An inline `literal:` ref is refused when the listener starts.
+The error recommends `--api-key-stdin`, the hidden prompt, or
+`env://VAR`; it does not name `file://`. Bind non-loopback only
 with `--unsafe-public` on the CLI.
 
 On a non-loopback bind, routectl refuses to start unless at least one
 `[server.auth].tokens` entry is configured. The startup error names
-the bind address: `"refusing to serve on public bind '<addr>' without
-[server.auth].tokens"`. Loopback binds (127.x.x.x, ::1,
-::ffff:127.0.0.1) are exempt so the default local-dev workflow
-requires no auth.
+the bind address:
 
-**Incompatible with the `[mitm]` Remote Control feature:** enabling
+```text
+refusing to serve on public bind `<addr>` without [server.auth].tokens; configure listener auth before exposing routectl on a non-loopback address
+```
+
+Loopback binds (127.x.x.x, ::1, ::ffff:127.0.0.1) are exempt so the
+default local-dev workflow requires no auth.
+
+**Incompatible with the `[mitm]` Remote Control feature:** Remote
+Control is under development, not ready to use. Enabling
 `[server.auth].tokens` alongside `[mitm]` breaks Remote Control. The
 MITM proxy re-injects the Anthropic inference request into routectl's
 own listener carrying the client's claude.ai session token, verbatim,
@@ -701,10 +731,9 @@ the `max_body_bytes` cap):
 - `POST /v1/chat/completions` -- OpenAI Chat Completions requests.
 - `POST /v1/messages` (+ `POST /v1/messages/count_tokens`) -- Anthropic
   Messages requests.
-  - `thinking.display` -> **forwarded verbatim**. The upstream vocabulary
-    is beta-extensible (`"summarized"` and `"omitted"` are long-standing;
-    the `thinking-display-updates-2026-08-18` beta added `"updates"`), so
-    routectl does not hold an allowlist that a newer client would trip:
+  - `thinking.display` -> **forwarded verbatim**. routectl holds no
+    allowlist of values, so a value a newer client sends (`"updates"`,
+    say, beside `"summarized"` and `"omitted"`) is not refused locally:
     any string value reaches the wire unchanged and upstream rules on it,
     with one **DEBUG** line when the value is one routectl does not model
     canonically. A NON-string `display` is still a **local HTTP 400**
@@ -744,7 +773,8 @@ exactly one result, matched on its id, in the result turns that follow it
 before the next non-result turn or the end of the request; parallel
 results may arrive in any order. A tool result with an empty or absent
 id that follows a tool call turn is mispaired the same way, since it
-cannot name the call it answers. Among the egresses only Gemini, whose
+cannot name the call it answers. Among the provider formats only Gemini
+(under development, not ready to use), whose
 translation needs each result's call, refuses such a pairing defect
 locally (`tool-pairing`) and the chain moves to the next target; when no
 other target remains the client gets a **local HTTP 400**
@@ -767,7 +797,9 @@ operator payload extra or an auto-placed cache marker), routectl undoes
 that change and retries the same target once. routectl does not repair a malformed transcript by
 synthesizing or dropping turns.
 
-`GET /v1/models` lists the configured aliases; `GET /health` is the
+`GET /v1/models` lists every exact `[aliases]` key and every `[models]`
+nickname, each once. It leaves out the `default` key and every key that
+contains `*`, since a client cannot select those. `GET /health` is the
 only route outside the auth layer (so liveness probes work under
 `--unsafe-public`).
 
@@ -775,13 +807,22 @@ Each `/v1/models` entry also carries `context_length` -- the id's
 resolved target's [`context_window`](#context-window-and-output-ceiling),
 the same figure the proactive window gate acts on, so a client and the
 router never disagree about a model's window. For a chain alias it is
-the FIRST configured target's window. The field is OMITTED when that
-target sets no `context_window` (never `null`, never `0`).
+the FIRST configured target's window. The field is OMITTED (never
+`null`, never `0`) when that target sets no `context_window`, and when
+that target's credential is an `oauth://` login routectl does not
+currently report as activated.
+
+One case returns a different list: with a `credential = "forwarded"`
+provider configured, a `/v1/models` request that arrives through the
+`[mitm]` front-proxy carrying the client's own credential is passed to
+the upstream, and the upstream's model list is returned in place of the
+local one. When that upstream call fails, the local list is returned.
 
 **`max_body_bytes`** (u32, default 33554432 -- 32 MiB)
 
-Caps the inbound HTTP body size for `/v1/messages` and
-`/v1/chat/completions`. Bodies exceeding the limit are rejected by
+Caps the inbound HTTP body size on every route behind listener auth:
+`/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens`,
+`/v1/responses`, `/v1/models` and `/control/capability/purge`. Bodies exceeding the limit are rejected by
 axum's `DefaultBodyLimit` layer before routectl parses them; the client
 receives HTTP 413 Payload Too Large with a dialect-correct error
 envelope. The pre-v0.8 hardcoded ceiling was 4 MiB, which was too tight
@@ -899,7 +940,7 @@ semantics in the [field-assignment table](#field-assignment-table).
 
 | Field                          | Lives on            | Merge semantics                                                        |
 |--------------------------------|---------------------|------------------------------------------------------------------------|
-| `provider`                     | `[models.X]`        | required; refs a `[providers]` key                                     |
+| `provider`                     | `[models.X]`        | required; refs a `[providers]` or `[pools]` key                        |
 | `upstream`                     | `[models.X]`        | required                                                               |
 | `reasoning_dialect`            | `[models.X]`        | model-only (NO provider fallback)                                      |
 | `history_reasoning`            | `[models.X]`        | model-only (NO provider fallback)                                      |
@@ -933,7 +974,8 @@ or the exact name `localhost`). Any other DNS name -- even one beginning
 with `127.` -- requires `https://`. Link-local addresses
 (IPv4 `169.254.0.0/16` and IPv6 `fe80::/10`) are rejected at provider
 build time regardless of scheme to prevent SSRF and cloud-metadata
-credential leaks. The startup error names the offending address.
+credential leaks. The startup error names the provider and says its
+`base_url` targets a link-local address; it does not print the address.
 
 **Outbound proxies.** Provider traffic to a non-loopback base URL honors the
 standard proxy environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`,
@@ -958,10 +1000,11 @@ model `header_extras` per request:
 3. List-valued post-pass on `LIST_VALUED_HEADERS` (`anthropic-beta`):
    comma-split + union + dedup + comma-rejoin in visit order
    `req.anthropic_beta -> provider value -> model value`. The unioned
-   string lands back on the merged map AND on `req.anthropic_beta`, so
-   downstream readers (the Anthropic-API egress's wire header, the
-   Bedrock egresses' `anthropic_beta` array) see the same fully-composed
-   list.
+   list is written to `req.anthropic_beta`, and `anthropic-beta` is then
+   removed from the merged header map so it is not sent twice. Both
+   readers (the Anthropic Messages wire header and the Bedrock
+   `anthropic_beta` body array) take the composed list from
+   `req.anthropic_beta`.
 
 ## payload_extras merge
 
@@ -988,7 +1031,10 @@ vocabulary:
 | `anthropic-api` (Mantle's Anthropic lane included), Bedrock Invoke, the Bedrock Converse bag | the Anthropic Messages ingress |
 | `openai-compat` (Mantle's OpenAI-compatible lane included) | the OpenAI Chat Completions ingress |
 | `openai-responses` | its own fixed allowlist of keys, whatever the ingress; `prompt_cache_options` and `prompt_cache_retention` only from the Responses ingress, and on the AWS `cloud` only as a captured value (`prompt_cache_retention` `"in_memory"` or `"24h"`, `prompt_cache_options` `{"mode": "explicit"}` with an optional `"ttl": "30m"`), any other value withheld whole. From the Responses ingress, an entry whose `base_url` is not on the ChatGPT Codex host also forwards any other key except one routectl writes itself; the Codex host and the AWS `cloud` withhold every other key and count the request once as `unknown_member_withheld`. Any other key from another ingress counts the request once as `foreign_dialect_extra` |
-| `gemini` | no ingress: only the operator layer |
+| `gemini` (under development, not ready to use) | no ingress: only the operator layer |
+
+Gemini is under development, not ready to use. Where the rest of this
+section names it, it describes what the code does today.
 
 A library caller that builds its own `ChatRequest` keeps forwarding its
 `provider_extras` to every egress; Responses treats it as it treats the
@@ -1192,9 +1238,11 @@ a restart, decay on the `[capability] decay_hours` window (48 hours by
 default) and then revalidate with one re-probe, show in `routectl doctor`
 as `beta:<flag>` cells with action `withhold`, and are dropped with
 `routectl capability purge <provider#upstream> beta:<flag>`. A lane
-holds at most 32 learned beta entries; a new one past that evicts the
-lane's most recently learned one, so established entries outlast a burst
-of new flags. Nothing is learned from a token-count repair, a
+holds at most 32 learned beta entries. A new one past that evicts the
+entry seen the fewest times, and among equals the one learned most
+recently, so established entries outlast a burst of new flags. An entry
+a purge in progress holds is never the one evicted; when every entry is
+held that way, the new one is not recorded. Nothing is learned from a token-count repair, a
 forwarded-credential request, a flag under a `force_supported` override,
 or with `[capability] enabled = false`. The live wire check reports a
 rejection the repair answered as `repaired_lossy` once the repaired
@@ -1288,10 +1336,10 @@ once per request as the `client_fingerprint_stripped` policy action. A
 Chat Completions client's own `user` is still sent, and an
 `openai-compat` upstream outside AWS still receives `user`.
 
-A field the account's
-Bedrock schema has not caught up with is answered with a 400 naming it
-(`Extra inputs are not permitted`); route requests that carry it
-elsewhere, or have the client stop sending it.
+In routectl's recorded captures, Bedrock answered a body field its
+schema did not accept with a 400 naming the field (`Extra inputs are not
+permitted`). When you see that answer, route requests that carry the
+field elsewhere, or have the client stop sending it.
 
 ### Pinning a Bedrock beta floor
 
@@ -1570,14 +1618,17 @@ uses the same no-redirect client: `x-api-key`
 and the Claude-Code identity headers are not covered by reqwest's
 default cross-host header strip list, so a 3xx from the configured host
 is likewise surfaced as a fault rather than chased to a different host.
-Every credentialed egress lane in routectl (Anthropic, OpenAI-compat,
-OpenAI Responses, Gemini, native Bedrock) shares this posture.
+Every provider format routectl sends a credential on shares this
+posture: Anthropic, OpenAI-compatible, OpenAI Responses, native Bedrock,
+and Gemini (under development, not ready to use).
 
 Production credential guidance: use a SigV4 source (`aws://profile/<name>`
-backed by long-term keys or a credential process, or `aws://chain`) or a
-long-term Bedrock API key. Short-term keys (a Bedrock API key from the
-console, or STS session credentials) expire and are DEV-ONLY -- the lane
-does not refresh them, so they are unsuitable for a long-running daemon.
+or `aws://chain`) or a long-term Bedrock API key. With a SigV4 source,
+routectl asks the AWS SDK credential provider for credentials on every
+request, and the SDK caches them and refreshes the kinds it can (an SSO
+session, for example). routectl does not refresh a Bedrock API key, so a
+short-term key (one from the console) expires and is for development
+only.
 
 The `cloud` carrier requires the `bedrock` build feature. A binary built
 without it refuses a `cloud` entry at config load, naming the provider.
@@ -1629,10 +1680,12 @@ upstream = "openai.gpt-oss-120b"   # bare model id
 ```
 
 The Responses lane persists nothing: `store` is forced `false` on every
-request (and the `reasoning.encrypted_content` include is forced on so
-reasoning survives across turns without server-side storage). A `store`
-key in `payload_extras` is REJECTED at config load -- the flag is not a
-knob on this lane.
+request. routectl also adds `reasoning.encrypted_content` to `include`,
+so reasoning survives across turns without server-side storage, unless
+your `payload_extras` sets an `include` array; that array is then sent
+as written. A `store` key in the provider's `payload_extras` is REJECTED
+at config load. A `store` key in a model's `payload_extras` loads, is
+ignored on every request, and the value sent stays `false`.
 
 Mantle fetches URLs and file references it finds in a request, so this
 lane forwards only request parts routectl has reviewed. Function tools
@@ -1662,7 +1715,8 @@ Validation (build, reload, `config check`) rejects an incoherent entry:
   on the mantle lane).
 - a `region` that is not a canonical AWS region identifier (including an
   empty or whitespace-only value) -- REJECTED.
-- a `store` key in `payload_extras` -- REJECTED (see above).
+- a `store` key in the provider's `payload_extras` -- REJECTED (see
+  above).
 
 ### `openai-chat` mantle lane
 
@@ -1694,9 +1748,10 @@ Validation rejects a credential and `auth` outside the three pairings
 above and a `region` that is not a canonical AWS region identifier
 (including an empty or whitespace-only value).
 
-`count_tokens` on the mantle `openai-chat` lane returns a deterministic 501
-(`NotImplemented`): the router never walks the compat lane for token
-counting, so it never dials the signed endpoint for it.
+`count_tokens` never dials a mantle `openai-chat` target: the router
+skips it and moves to the next target in the alias chain that can count
+tokens. The client gets a 501 only when no target in the chain serves
+the count.
 
 ### Shared behavior and production guidance
 
@@ -1710,8 +1765,10 @@ resource ARN never reach the client body or the logs.
 
 Production credential guidance matches the Anthropic lane: use a SigV4
 source (`aws://profile/<name>` or `aws://chain`) or a long-term Bedrock
-API key. Short-term credentials (a console Bedrock API key or STS session
-credentials) expire and are DEV-ONLY -- the lane does not refresh them.
+API key. A SigV4 source is asked for credentials on every request and
+the AWS SDK refreshes the kinds it can. routectl does not refresh a
+Bedrock API key, so a short-term console key expires and is for
+development only.
 
 Both lanes require the `bedrock` build feature (the Responses lane also
 needs `openai-responses`); a binary built without it refuses a `cloud`
