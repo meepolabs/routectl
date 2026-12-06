@@ -806,6 +806,8 @@ fn page_browser_models_capability_rows_read_plain_words() {
     );
     let field_token = ["field", "thinking.budget_tokens"].join(":");
     let field_name = ["field", "thinking.budget tokens"].join(":");
+    let beta_key =
+        routectl_router::beta_capability_key("context-1m-2025-08-07").expect("a well-formed flag");
 
     let caps = result["caps"].as_array().expect("capability rows");
     let cap = |name: &str, verdict: &str| {
@@ -834,9 +836,9 @@ fn page_browser_models_capability_rows_read_plain_words() {
         ),
         (
             "a beta flag",
-            "beta:context-1m-2025-08-07",
+            beta_key.as_str(),
             "maybe ignored",
-            "beta:context-1m-2025-08-07 - suspect".to_owned(),
+            format!("{beta_key} - suspect"),
         ),
     ] {
         let found = cap(name, verdict);
