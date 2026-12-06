@@ -23,6 +23,8 @@
 //   fleetMixed        with `fleet`, add MIXED (below): a six-lane model,
 //                     two breakers retrying and three seats logged out,
 //                     each lane listed by its own active attention item
+//   fleetTwoNames     with `fleet`, serve the opus `pt` lane a second
+//                     nickname
 //   noCapabilities    serve every lane with no capability cell
 //   survivor          the upstream `models-survive` picks
 (function (d) {
@@ -182,6 +184,7 @@
     }
     rows.forEach(function (row) {
       if (fleetMoved && row.lane === MOVED_LANE) { row.state = 'credential_unusable'; }
+      if (opts.fleetTwoNames && row.lane === REFUSAL_LANE) { row.nicknames.push('pt-opus-fast'); }
     });
     if (opts.fleetMixed) {
       rows = rows.concat(MIXED.map(function (spec) { return fleetLane(template, spec); }));
@@ -317,26 +320,44 @@
     return title ? title.textContent : null;
   }
 
-  // One lane block of the pane: its provider label, its own panel's id, its
-  // pairs and the labels of its lists.
+  function laneRows(block) {
+    return Array.prototype.slice.call(block.querySelectorAll(':scope > .models-lane-rows > .models-row'));
+  }
+
+  // One lane block of the pane: its entry name, its id, its named rows and
+  // group headings (name -> the value as shown), the order of its rows'
+  // names, and its nickname links.
   function laneOf(block) {
-    var label = block.querySelector(':scope > .dpanel-label');
-    var panel = block.querySelector(':scope > .dpanel-body > .dpanel');
+    var label = block.querySelector(':scope > .models-lane-head');
     var pairs = {};
-    Array.prototype.forEach.call(panel.querySelectorAll(':scope > .deflist > .def'), function (def) {
-      pairs[def.querySelector('dt').textContent] = d.shownText(def.querySelector('dd'));
+    var heads = [];
+    var order = [];
+    var groups = {};
+    var head = null;
+    laneRows(block).forEach(function (row) {
+      var name = row.querySelector(':scope > .models-row-name').textContent;
+      var value = d.shownText(row.querySelector(':scope > .models-row-value'));
+      order.push(name);
+      if (row.classList.contains('models-row--head')) {
+        heads.push(name);
+        head = name;
+        groups[head] = [];
+      } else if (row.classList.contains('models-cap') || row.classList.contains('models-path')) {
+        groups[head].push(name + ' ' + value);
+        return;
+      }
+      if (name !== '' && !(name in pairs)) { pairs[name] = value; }
     });
     return {
       label: label ? label.textContent : null,
-      id: panel.id,
+      id: block.id,
       pairs: pairs,
-      names: Array.prototype.map.call(panel.querySelectorAll('.models-link'), function (a) {
+      heads: heads,
+      order: order,
+      groups: groups,
+      names: Array.prototype.map.call(block.querySelectorAll('.models-link'), function (a) {
         return a.textContent;
-      }),
-      lists: Array.prototype.map.call(
-        panel.querySelectorAll(':scope > .dpanel-block > .dpanel-label'), function (n) {
-          return n.textContent;
-        })
+      })
     };
   }
 
@@ -494,21 +515,20 @@
     });
   }
 
-  function laneLists(panel) {
-    var out = { id: panel.id, cap_blocks: 0, caps: null, paths: null, chips: 0, commas: 0 };
-    Array.prototype.forEach.call(panel.querySelectorAll(':scope > .dpanel-block'), function (b) {
-      var label = b.querySelector(':scope > .dpanel-label').textContent;
-      var body = b.querySelector(':scope > .dpanel-body');
-      if (label === 'Capabilities') {
-        out.cap_blocks += 1;
-        out.caps = listRows(body, '.models-cap', '.models-cap-name', '.models-cap-verdict');
-        out.chips = body.querySelectorAll('.hchip, .hchips').length;
-        out.commas = (body.textContent.match(/,/g) || []).length;
-      } else if (label === 'Changed fields') {
-        out.paths = listRows(body, '.models-path', '.models-path-name', '.models-path-count');
-      }
-    });
-    return out;
+  // A lane's capability rows and changed paths, and what a chip or a comma
+  // would leave in its capability rows.
+  function laneLists(block) {
+    var caps = block.querySelectorAll(':scope > .models-lane-rows > .models-cap');
+    var capText = Array.prototype.map.call(caps, function (n) { return n.textContent; }).join('|');
+    var heads = laneOf(block).heads;
+    return {
+      id: block.id,
+      cap_blocks: heads.filter(function (h) { return h === 'Capabilities'; }).length,
+      caps: listRows(block, ':scope > .models-lane-rows > .models-cap', '.models-cap-name', '.models-cap-verdict'),
+      paths: listRows(block, ':scope > .models-lane-rows > .models-path', '.models-path-name', '.models-path-count'),
+      chips: block.querySelectorAll('.hchip, .hchips').length,
+      commas: (capText.match(/,/g) || []).length
+    };
   }
 
   // Every model picked in turn, each lane's lists read from its pane.
@@ -519,8 +539,8 @@
       itemButtons().forEach(function (b) {
         var upstream = textIn(b, '.models-upstream');
         step = step.then(function () { return pick(upstream); }).then(function () {
-          var panels = document.querySelectorAll('#' + PANE + ' .models-lane > .dpanel-body > .dpanel');
-          lanes = lanes.concat(Array.prototype.map.call(panels, laneLists));
+          var blocks = document.querySelectorAll('#' + PANE + ' .models-lane');
+          lanes = lanes.concat(Array.prototype.map.call(blocks, laneLists));
         });
       });
       return step;
@@ -529,22 +549,28 @@
 
   // ---- every lane of a pane shares one layout --------------------------------
 
-  function blockBoxes(b) {
-    var label = b.querySelector(':scope > .dpanel-label');
-    return {
-      label: label ? label.textContent : null,
-      label_box: label ? box(label) : null,
-      body_box: box(b.querySelector(':scope > .dpanel-body'))
-    };
-  }
-
+  // Where a lane draws: its entry name, and per row the name's left edge,
+  // the value's left and right edges, and whether the value is a count.
   function panelLanes() {
     return Array.prototype.map.call(document.querySelectorAll('#' + PANE + ' .models-lane'), function (lane) {
-      var inner = lane.querySelector(':scope > .dpanel-body > .dpanel');
-      var out = blockBoxes(lane);
-      out.blocks = Array.prototype.map.call(inner.querySelectorAll(':scope > .dpanel-block'), blockBoxes);
-      out.keys = Array.prototype.map.call(inner.querySelectorAll(':scope > .deflist dt'), box);
-      return out;
+      var head = lane.querySelector(':scope > .models-lane-head');
+      return {
+        label: head.textContent,
+        label_box: box(head),
+        rows: laneRows(lane).map(function (row) {
+          var name = row.querySelector(':scope > .models-row-name');
+          var value = row.querySelector(':scope > .models-row-value');
+          var shown = value.firstElementChild || value;
+          return {
+            name: name.textContent,
+            name_box: box(name),
+            value_box: box(value),
+            shown_box: box(shown),
+            is_count: value.classList.contains('models-row-value--count'),
+            has_value: d.shownText(value) !== ''
+          };
+        })
+      };
     });
   }
 
@@ -608,7 +634,28 @@
     path: { selector: '.models-path-name', after: '_' + String.fromCharCode(47) }
   };
 
+  // The distinct lines `node`'s text sits on.
+  function linesOf(node) {
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    var tops = [];
+    Array.prototype.forEach.call(range.getClientRects(), function (r) {
+      if (r.width > 0 && tops.every(function (t) { return Math.abs(t - r.top) > r.height / 2; })) {
+        tops.push(r.top);
+      }
+    });
+    return tops.length;
+  }
+
+  // The longest changed-field path drawn so far, and how many lines it
+  // takes.
+  var longestPath = null;
+
   function wordsNow(kinds) {
+    Array.prototype.forEach.call(document.querySelectorAll('#' + PANE + ' .models-path-name'), function (n) {
+      if (longestPath && longestPath.text.length >= n.textContent.length) { return; }
+      longestPath = { text: n.textContent, lines: linesOf(n) };
+    });
     Object.keys(WORD_KINDS).forEach(function (kind) {
       var nodes = document.querySelectorAll('#body-models ' + WORD_KINDS[kind].selector);
       Array.prototype.forEach.call(nodes, function (n) {
@@ -648,7 +695,8 @@
         page_scrolls_sideways:
           document.documentElement.scrollWidth > document.documentElement.clientWidth,
         kinds: kinds,
-        longest_id: longestModelId()
+        longest_id: longestModelId(),
+        longest_path: longestPath
       };
     });
   });
@@ -1071,6 +1119,204 @@
             return { picked: picked, before: before, failed_once: failedOnce, next_round: observe() };
           });
         });
+    });
+  });
+
+  // ---- one value per row -------------------------------------------------
+
+  function isHidden(node) {
+    return !!node.closest && !!node.closest('.sr-only');
+  }
+
+  // What breaks "one thing per row" under `root`: a text node joining two
+  // values with a comma, a chip, an entry of a lane that is not a row, and
+  // a row with other than one name and one value cell, or whose value
+  // cell holds more than one element.
+  function rowFaults(root) {
+    var faults = [];
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    var node;
+    while ((node = walker.nextNode())) {
+      if (/\S, \S/.test(node.data)) { faults.push('comma: ' + node.data); }
+    }
+    if (root.querySelector('.hchip, .hchips, .chip')) { faults.push('chip'); }
+    Array.prototype.forEach.call(root.querySelectorAll('.models-lane-rows > *'), function (row) {
+      if (!row.classList.contains('models-row')) { faults.push('not a row: ' + row.className); }
+    });
+    Array.prototype.forEach.call(root.querySelectorAll('.models-row'), function (row) {
+      var names = row.querySelectorAll(':scope > .models-row-name').length;
+      var values = row.querySelectorAll(':scope > .models-row-value');
+      if (names !== 1 || values.length !== 1) {
+        faults.push('cells: ' + row.textContent);
+        return;
+      }
+      var parts = Array.prototype.filter.call(values[0].children, function (c) { return !isHidden(c); });
+      if (parts.length > 1) { faults.push('values: ' + row.textContent); }
+    });
+    return faults;
+  }
+
+  // A lane block planted with a row of two comma-joined values and a row
+  // of two value elements, as a control the check must report.
+  function plantedLane() {
+    var lane = document.createElement('div');
+    lane.className = 'models-lane';
+    var rowsEl = document.createElement('div');
+    rowsEl.className = 'models-lane-rows';
+    var comma = document.createElement('div');
+    comma.className = 'models-row';
+    comma.appendChild(document.createElement('span')).className = 'models-row-name';
+    comma.appendChild(document.createElement('span')).className = 'models-row-value';
+    comma.lastChild.textContent = 'web search, thinking';
+    var two = comma.cloneNode(true);
+    two.lastChild.textContent = '';
+    two.lastChild.appendChild(document.createElement('span')).textContent = 'works';
+    two.lastChild.appendChild(document.createElement('span')).textContent = 'refused';
+    rowsEl.appendChild(comma);
+    rowsEl.appendChild(two);
+    lane.appendChild(rowsEl);
+    return lane;
+  }
+
+  // Every model picked in turn: each pane's faults, how many rows it held,
+  // and each lane's capability and refusal rows; then the planted control.
+  d.scenario('models-one-per-row', function () {
+    var panes = [];
+    return settled().then(function () {
+      var step = Promise.resolve();
+      itemButtons().forEach(function (b) {
+        var upstream = textIn(b, '.models-upstream');
+        step = step.then(function () { return pick(upstream); }).then(function () {
+          var pane = document.getElementById(PANE);
+          panes.push({
+            upstream: upstream,
+            faults: rowFaults(pane),
+            rows: pane.querySelectorAll('.models-row').length,
+            lanes: Array.prototype.map.call(pane.querySelectorAll('.models-lane'), laneOf)
+          });
+        });
+      });
+      return step;
+    }).then(function () {
+      var planted = plantedLane();
+      document.getElementById(PANE).appendChild(planted);
+      var control = rowFaults(planted);
+      planted.remove();
+      return { panes: panes, control: control };
+    });
+  });
+
+  // ---- focus through a refresh that drops an item --------------------------
+
+  function activeItem() {
+    var node = document.activeElement;
+    if (!node || node === document.body) { return 'body'; }
+    var item = node.closest('.lp-item');
+    return item ? 'item ' + textIn(item, '.models-upstream') : 'id ' + (node.id || node.tagName);
+  }
+
+  // A pick, focus moved to another item, that item dropped from the next
+  // answer; then focus on the picked item and the picked model dropped;
+  // then focus on a tab outside the list and a third model dropped; then
+  // nothing focused and a fourth model dropped.
+  d.scenario('models-focus-drop', function () {
+    var out = {};
+    function dropRound(upstream) {
+      dropped.push(upstream);
+      return d.waitFor('/status', 1).then(function () { return d.sleep(50); });
+    }
+    return settled().then(function () {
+      var names = itemButtons().map(function (b) { return textIn(b, '.models-upstream'); });
+      out.first = names[0];
+      out.picked = names[1];
+      out.focused = names[2];
+      out.third = names[3];
+      out.fourth = names[4];
+      return pick(out.picked);
+    }).then(function () {
+      itemOf(out.focused).focus();
+      out.before = activeItem();
+      return dropRound(out.focused);
+    }).then(function () {
+      out.after_focused_gone = activeItem();
+      itemOf(out.picked).focus();
+      return dropRound(out.picked);
+    }).then(function () {
+      out.after_picked_gone = activeItem();
+      out.pane_after_picked_gone = paneUpstream();
+      document.getElementById('tab-traffic').focus();
+      out.outside_before = activeItem();
+      return dropRound(out.third);
+    }).then(function () {
+      out.outside_after = activeItem();
+      out.third_listed = !!itemOf(out.third);
+      document.activeElement.blur();
+      out.nothing_before = activeItem();
+      return dropRound(out.fourth);
+    }).then(function () {
+      out.nothing_after = activeItem();
+      out.fourth_listed = !!itemOf(out.fourth);
+      return out;
+    });
+  });
+
+  // ---- a held Enter or Space ---------------------------------------------
+
+  function press(type, name, repeat) {
+    var ev = new KeyboardEvent(type, { key: name, repeat: repeat, bubbles: true, cancelable: true });
+    document.activeElement.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  }
+
+  // One press of `name` on `upstream`'s item: one key down, then `repeats`
+  // auto-repeated key downs, then the key up. How many picks (clicks on an
+  // item) and announcement writes it made, whether the page scrolled, and
+  // whether every key event was held back.
+  function heldPress(upstream, name, repeats) {
+    var btn = itemOf(upstream);
+    btn.focus();
+    var writes = announceWrites;
+    var picks = 0;
+    function counted(e) { if (e.target.closest && e.target.closest('.lp-item')) { picks += 1; } }
+    document.addEventListener('click', counted, true);
+    var scrollY = window.scrollY;
+    var held = [press('keydown', name, false)];
+    for (var i = 0; i < repeats; i++) { held.push(press('keydown', name, true)); }
+    held.push(press('keyup', name, false));
+    return d.sleep(50).then(function () {
+      document.removeEventListener('click', counted, true);
+      return {
+        target: upstream,
+        pane: paneUpstream(),
+        writes: announceWrites - writes,
+        picks: picks,
+        announce: document.getElementById('pick-announce').textContent,
+        scrolled: window.scrollY !== scrollY,
+        held: held
+      };
+    });
+  }
+
+  // A single Enter on one item, then Enter and Space each held through
+  // three repeats on two others.
+  d.scenario('models-held-key', function () {
+    var out = {};
+    var names = null;
+    return settled().then(function () {
+      var room = document.createElement('div');
+      room.style.height = '4000px';
+      document.querySelector('main').appendChild(room);
+      names = itemButtons().map(function (b) { return textIn(b, '.models-upstream'); });
+      return heldPress(names[1], 'Enter', 0);
+    }).then(function (once) {
+      out.once = once;
+      return heldPress(names[2], 'Enter', 3);
+    }).then(function (enter) {
+      out.enter = enter;
+      return heldPress(names[3], ' ', 3);
+    }).then(function (space) {
+      out.space = space;
+      return out;
     });
   });
 

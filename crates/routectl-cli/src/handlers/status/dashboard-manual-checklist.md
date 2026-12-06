@@ -58,7 +58,9 @@ has not verified the failure that matters most.
   shown while the picked one is gone, side by side at 1024 and 1440 px and
   stacked at 720 px and at 200% text, the fade and its reduced-motion
   fallback, key uniqueness, transit wording, the nickname link to scoped
-  Traffic, and the shared detail panel's key column).
+  Traffic, every lane block on one set of columns, one thing per row with
+  no comma or chip, focus kept in the list when its item goes, and a held
+  Enter or Space picking once).
 - **The Doctor view** (`dash_73_tab_doctor.js`):
   `page_browser_doctor_tests.rs` (the same attention items as Now under
   their own ids, the "Needs attention" head's count equal to the tab badge
@@ -263,7 +265,7 @@ banner, no retry signal -- silently mislabeled data.
 - Check the next item at 720, 1024 and 1440 px wide and at 1440 px with
   200% text, in both the dark and the light theme, and once more with the
   OS reduced-motion preference on (no value animates, nothing is lost).
-  Every opened row (Traffic, Config) and the Models pane are the same detail panel:
+  Every opened row (Traffic, Config) is the same detail panel:
   keys in one fixed-width column on the left, one pair per line, every value
   starting at one left edge in every open panel, a long value wrapping beside
   its key rather than under it, and nothing cut off at the row edge or
@@ -286,9 +288,9 @@ banner, no retry signal -- silently mislabeled data.
   with an unreported figure last both ways, and at 1024 and 1440 px the
   whole table fits its card. Open `#traffic?sort=traffic-groups.latency.desc`:
   the address becomes `#traffic` and the table is unsorted.
-  On Models each lane in the pane sits under its entry name and its lists
-  under their labels (`Changed fields`, then `Capabilities`) on the same
-  left edge; on Traffic
+  On Models every lane block in the pane shares three columns: the entry
+  name, each row's name, and its value, so every value starts at one x and
+  every count ends at one x; on Traffic
   by alias a glob step such as `via alias claude-sonnet*` adds a faint
   `(matches any model name starting with claude-sonnet)` and a plain step
   adds nothing. On Now, hovering the TIME TO FIRST TOKEN (P50) and CACHE HIT
@@ -354,11 +356,16 @@ banner, no retry signal -- silently mislabeled data.
   model, plus a model on one entry alone. The Models list shows ONE item per
   upstream id, its state at the end of the line and `<n> lanes` under it;
   the first item is picked on load and the pane beside it is headed by its
-  id. Picking the pooled model lists each seat and the passthrough entry as
-  its own block under its entry name, with state, nickname links, account,
-  and refusals and changed in transit only when they have a value (never a
-  `-` row). The single-entry model's block has its nickname link, refusals
-  and changed in transit too, and leaves out only the state its item shows.
+  id with `<n> lanes` muted under it. Picking the pooled model lists each
+  seat and the passthrough entry as its own block, its entry name on the
+  left and one thing per row beside it: `State`, `Model` (one nickname link
+  per row), `Account`, then `Refuses` with each refusal on its own row (only
+  when there is one, never a `-` row), `Changed in transit` with
+  `<changed> of <checked>` (or `no requests checked`) and one changed path
+  per row with its count right-aligned, then `Capabilities` with its seven
+  rows. The single-entry model's block has all of these too and leaves out
+  only the state its item shows. No row holds two values, a chip or a
+  comma list.
 - Log one seat out and open another lane's breaker on that model: its item
   reads one count per state, worst first (`1 credential unusable`, then
   `1 circuit open`), each in its state colour, and each of the two lanes is
@@ -367,7 +374,10 @@ banner, no retry signal -- silently mislabeled data.
   badge and Doctor's lane figure count both lanes. The picked model stays
   picked across refreshes while its item moves up by severity.
 - Keyboard only: Tab reaches the list once, on the picked item; Up, Down,
-  Home and End move focus and leave the pane alone; Enter or Space picks.
+  Home and End move focus and leave the pane alone; Enter or Space picks,
+  once even when held. Focus an item that is not picked and make its model
+  disappear from the next refresh: focus moves to the picked item, never to
+  the page; with focus outside the list a refresh leaves it there.
   With a screen reader on at 1024 or 1440 px a pick reads `Details for
   <model id>` once, and the 5 s refresh reads nothing. At 720 px, and at
   1440 px with 200% text, the pane sits under the list; a pick scrolls it
@@ -377,21 +387,22 @@ banner, no retry signal -- silently mislabeled data.
 - Serve a config with two nicknames on ONE upstream of one provider entry and
   a third nickname on a different upstream, against a learned store holding a
   `broken` row for the shared `<provider>#<upstream>` lane and nothing for the
-  other. The shared model's lane names both nicknames and its row's Refuses
-  cell carries the capability as a row (`web search`, then `refused`); the
-  other row shows a faint `-`, which a screen reader reads as `none`.
+  other. The shared model's lane names each nickname on its own row and its
+  `Refuses` heading has the capability as a row under it (`web search`, then
+  `refused`); the other lane has no `Refuses` heading. A lane with no
+  capability cell shows a faint `-` beside `Capabilities`, which a screen
+  reader reads as `none`.
 - Seed a learned output ceiling (`ceiling:<n>`) on a lane. Hover its
   Refuses row: the tooltip ends in `value ceiling:<n>`; a row for a
   capability whose verdict writes no value ends in `value -`. The row reads
   the capability and verdict in plain words (`web search` beside
   `refused`); its tooltip starts with the bare capability key, the one to
   copy into `force_supported`. The pane gives each lane its own
-  `Capabilities` block: one capability per row, the name in one column and
+  `Capabilities` rows: one capability per row, the name in one column and
   its verdict (`works`, `not yet seen`, `refused`, ...) in a second column
-  that starts at one left edge, in the type of the `Changed fields` list
-  above it. A capability with no result yet is such a row, never a comma
-  list; no chip draws; the refused ones are marked. No row shows an
-  underscore.
+  that starts at one left edge. Every lane keeps all seven; a capability
+  with no result yet is such a row, never a comma list; no chip draws; the
+  refused ones are marked. No row shows an underscore.
 - A `verified` row on the same lane must not render as a refused row. Seed
   it with a recognized `evidence_class` (for example `schema_parse`): replay
   skips a `verified` row whose class is missing or unrecognized, so a row
@@ -421,10 +432,10 @@ banner, no retry signal -- silently mislabeled data.
   `/status/query` in devtools for two polls: it stays in the section and
   stays picked, and nothing moves back up.
 - Changed in transit reads `<changed> of <checked>` in the pane for a lane
-  the wire check sampled and is left out for one it never did; at 1024 px on
-  the `passthrough-hop` review case each pane sits beside the list with no
-  sideways scroll; a sampled lane lists its changed field paths. No wording
-  on the tab says error, loss or rate for transit.
+  the wire check sampled and `no requests checked` for one it never did; at
+  1024 px on the `passthrough-hop` review case each pane sits beside the
+  list with no sideways scroll; a sampled lane lists its changed field
+  paths. No wording on the tab says error, loss or rate for transit.
 - With a screen reader's button list open on Models, each item is named by
   its upstream id alone (never a `#`-joined lane key); its state and lane
   count are read as its description. On Traffic each row's expand button is
@@ -436,7 +447,8 @@ banner, no retry signal -- silently mislabeled data.
   verdict or changed-field path breaks inside a word (`computer use` wraps at
   most at its space, `claude-sonnet-4-5` stays whole, a Bedrock id moves to a
   new line only after a `.` or `:`, never at a `-`, and a path only after a
-  `/` or `_`). The page never scrolls sideways.
+  `/` or `_`; at 720 px the longest path wraps that way). The page never
+  scrolls sideways.
 - Each nickname (in each lane of the pane) is a link:
   regular weight and not underlined at rest, underlined on hover and
   keyboard focus, with the focus ring on focus. With the range on Today,

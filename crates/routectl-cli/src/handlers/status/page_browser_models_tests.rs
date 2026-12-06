@@ -374,7 +374,12 @@ fn page_browser_models_a_lane_row_is_kept_across_two_refreshes() {
         assert_ne!(pair[0]["figure"], pair[1]["figure"], "{obs:#?}");
     }
     let text = obs[2]["text"].as_str().expect("pane text");
-    for part in ["Capabilities", "Changed fields", "field_00", "other fields"] {
+    for part in [
+        "Capabilities",
+        "Changed in transit",
+        "field_00",
+        "other fields",
+    ] {
         assert!(text.contains(part), "`{part}` in the pane: {text}");
     }
 }
@@ -453,16 +458,17 @@ fn page_browser_models_a_cleared_problem_shows_its_age() {
     assert_eq!(busy(&control), "OK", "{control:#}");
 }
 
-/// Transit reads exact counts beside the responses checked, per lane in
-/// the pane, and never says error, loss or rate. A lane nothing was checked
-/// on leaves the pair out; a model's only lane shows its count too, as its
-/// list item no longer does. The sonnet model is a measured lane (2 of 5)
-/// and an unmeasured seat; glm one lane, 0 of 1.
+/// Transit is a heading in every lane block: exact counts beside the
+/// responses checked, or `no requests checked` on a lane the wire check
+/// never sampled, and never error, loss or rate. A model's only lane shows
+/// its count too, as its list item does not. The sonnet model is a measured
+/// lane (2 of 5) and an unmeasured seat; glm one lane, 0 of 1.
 ///
-/// Mutation check: draw the pair only for a model on several lanes
-/// (`!isOnly &&` back on the transit pair in modelsLaneDetail) -> red (glm
-/// has no count). Positive control: a measured lane reads its counts, and
-/// its pane lists its fields.
+/// Mutation checks: draw the heading only for a model on several lanes
+/// (`!isOnly &&` on the transit heading in modelsLaneRows) -> red (glm has
+/// no count); drop the `transit.checked > 0` arm in modelsTransitCell ->
+/// red (the seat reads `0 of 0`). Positive control: a measured lane reads
+/// its counts, and its pane lists its fields.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_transit_reads_counts_or_unmeasured_and_never_a_failure_word() {
@@ -484,8 +490,8 @@ fn page_browser_models_transit_reads_counts_or_unmeasured_and_never_a_failure_wo
     ];
     assert_eq!(
         shown,
-        ["2 of 5", "", "0 of 1"],
-        "the unmeasured seat's lane leaves its pair out: {result:#}"
+        ["2 of 5", "no requests checked", "0 of 1"],
+        "{result:#}"
     );
     let texts: Vec<&str> = result["panes"]
         .as_array()
@@ -904,44 +910,57 @@ const CAPS_EXTRA: &str = "window.routectlModels = { extraCapabilities: [\
      { capability: 'a_much_longer_capability_name', verdict: 'verified' },\
      { capability: 'x', verdict: 'broken' }] };";
 
-/// Every opened lane draws its own capabilities block, one capability per
-/// row in two aligned columns: each row on its own line, every row's name
-/// cell ending at one right edge and every verdict starting at one left
-/// edge past it, at the size of the changed-fields list of the same panel.
-/// A capability name is words, so it is in the UI sans; a field path is
-/// copied, so it is in monospace. Inside the block no chip draws and no
-/// comma joins capabilities.
+/// The seven capabilities each lane is sent, in the populated fixture.
+const SEVEN_CAPABILITIES: [&str; 7] = [
+    "web search",
+    "computer use",
+    "structured output",
+    "prompt caching",
+    "thinking",
+    "reasoning replay",
+    "forced tool choice",
+];
+
+/// Every lane block draws its own capability rows, one capability per row
+/// in two aligned columns: each row on its own line, every name cell ending
+/// at one right edge and every verdict starting at one left edge past it.
+/// Every lane keeps all seven capabilities, a capability with no result yet
+/// included as a `not yet seen` row. A capability name is words, so it is
+/// in the UI sans; a field path is copied, so it is in monospace. No chip
+/// draws and no comma joins capabilities.
 /// Positive control: the names differ in length (the longest is three times
-/// the shortest), and the multi-lane model's lanes each hold one block.
+/// the shortest), and a lane lists changed fields.
 ///
-/// Mutation checks: give each `.models-cap` its own two columns
-/// (`grid-template-columns: max-content max-content` for `subgrid`) -> red
-/// (the name edges differ); draw the capabilities as `.hchips` again -> red;
-/// drop the `font-family` from `.models-cap-name` -> red (the `code`
-/// element falls back to the browser's monospace).
+/// Mutation check: skip a cell whose verdict is `unknown` in
+/// modelsLaneRows -> red (a lane has fewer than seven).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
     let result = populated("models-caps", &[CAPS_EXTRA, MODELS_DRIVER]);
 
-    let lanes = result["lanes"].as_array().expect("lane panels");
-    assert!(lanes.len() >= 3, "several lanes opened: {result:#}");
+    let lanes = result["lanes"].as_array().expect("lane blocks");
+    assert!(lanes.len() >= 3, "several lanes: {result:#}");
     let px = |v: &Value, part: &str, side: &str| {
         v[part][side]
             .as_f64()
             .unwrap_or_else(|| panic!("{part}.{side}: {v:#}"))
     };
     let mut saw_paths = false;
+    let mut saw_unseen = false;
     for lane in lanes {
-        assert_eq!(lane["cap_blocks"], 1, "one block per lane: {lane:#}");
+        assert_eq!(lane["cap_blocks"], 1, "one heading per lane: {lane:#}");
         assert_eq!(lane["chips"], 0, "{lane:#}");
         assert_eq!(lane["commas"], 0, "{lane:#}");
         let rows = lane["caps"].as_array().expect("capability rows");
-        assert!(rows.len() >= 3, "{lane:#}");
-        let lengths: Vec<usize> = rows
+        let names: Vec<&str> = rows
             .iter()
-            .map(|r| r["name"].as_str().map_or(0, str::len))
+            .map(|r| r["name"].as_str().expect("a name"))
             .collect();
+        for cap in SEVEN_CAPABILITIES {
+            assert!(names.contains(&cap), "`{cap}` kept: {lane:#}");
+        }
+        saw_unseen |= rows.iter().any(|r| r["value"] == "not yet seen");
+        let lengths: Vec<usize> = names.iter().map(|n| n.len()).collect();
         let longest = lengths.iter().copied().max().unwrap_or(0);
         let shortest = lengths.iter().copied().min().unwrap_or(0);
         assert!(longest >= 3 * shortest, "positive control: {lane:#}");
@@ -964,7 +983,6 @@ fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
         }
         if let Some(paths) = lane["paths"].as_array().filter(|p| !p.is_empty()) {
             saw_paths = true;
-            assert_eq!(rows[0]["font_size"], paths[0]["font_size"], "{lane:#}");
             let (cap, path) = (
                 rows[0]["font_family"].as_str().unwrap_or(""),
                 paths[0]["font_family"].as_str().unwrap_or(""),
@@ -980,6 +998,7 @@ fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
         saw_paths,
         "positive control: a lane lists changed fields: {result:#}"
     );
+    assert!(saw_unseen, "a `not yet seen` row is drawn: {result:#}");
     let ids: std::collections::BTreeSet<&str> = lanes
         .iter()
         .map(|l| l["id"].as_str().expect("a lane id"))
@@ -987,7 +1006,7 @@ fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
     assert_eq!(
         ids.len(),
         lanes.len(),
-        "each lane its own panel: {result:#}"
+        "each lane its own block: {result:#}"
     );
 }
 
@@ -1010,9 +1029,9 @@ fn page_browser_models_nickname_links_are_light_at_rest() {
     assert_eq!(link["focus_outline"], "solid 2px", "{link:#}");
 }
 
-/// A lane with no capability cell draws a faint dash in its Capabilities
-/// block, and a screen reader is handed the word: Chrome's computed name
-/// reads `none`. Positive control: the pane read is the first model's, and
+/// A lane with no capability cell draws a faint dash beside its
+/// Capabilities heading, and a screen reader is handed the word: Chrome's
+/// computed name reads `none`. Positive control: the pane read is the first model's, and
 /// it holds one dash per lane.
 ///
 /// Mutation checks: append the word as plain text instead of hidden text in
@@ -1047,15 +1066,17 @@ fn px(v: &Value, part: &str, side: &str) -> f64 {
 }
 
 /// At 1024 px on the passthrough hop every model's pane fits beside the
-/// list: it ends inside the window, scrolls nothing sideways, and the page
-/// does not scroll sideways either. Positive control: the window is 1024 px
-/// and all four models' panes were read.
+/// list: it ends inside the window, scrolls nothing sideways, every row's
+/// value (the changed-in-transit counts among them) ends inside it, and the
+/// page does not scroll sideways either. Positive control: the window is
+/// 1024 px, all four models' panes were read, and a count row was among
+/// them.
 ///
 /// Mutation check: give `.lp` the columns `var(--col-list) 60rem` -> red
 /// (the pane runs past the window).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_models_changed_in_transit_fits_the_card_at_1024() {
+fn page_browser_models_changed_in_transit_fits_the_pane_at_1024() {
     let out = browser::run_case_scenario_with(
         &browser::Scenario {
             name: "models-panels",
@@ -1075,13 +1096,22 @@ fn page_browser_models_changed_in_transit_fits_the_card_at_1024() {
     assert_eq!(out["page_scrolls_sideways"], false, "{out:#}");
     let panels = out["panels"].as_array().expect("panes");
     assert_eq!(panels.len(), 4, "four models: {out:#}");
+    let mut counts = 0;
     for panel in panels {
-        assert!(
-            px(panel, "pane_box", "right") <= 1024.0,
-            "a pane runs past the window: {panel:#}"
-        );
+        let right = px(panel, "pane_box", "right");
+        assert!(right <= 1024.0, "a pane runs past the window: {panel:#}");
         assert_eq!(panel["pane_scrolls_sideways"], false, "{panel:#}");
+        for lane in panel["lanes"].as_array().expect("lanes") {
+            for row in lane["rows"].as_array().expect("rows") {
+                counts += usize::from(row["is_count"] == true && row["has_value"] == true);
+                assert!(
+                    px(row, "value_box", "right") <= right,
+                    "a value runs out of the pane: {row:#}"
+                );
+            }
+        }
     }
+    assert!(counts > 0, "positive control: a count row: {out:#}");
 }
 
 /// A window size and default text size a Models panel check runs at.
@@ -1120,47 +1150,45 @@ fn spread(xs: &[f64]) -> f64 {
     xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min)
 }
 
-/// Every model's pane draws its lanes the same way: each lane's provider
-/// label starts at one x with one key-cell width and its panel at one x,
-/// and inside every lane each key and each list label starts at one x,
-/// whether the lane has changed fields or not. At 720 px, 1440 px and 200%
-/// text every pane stays inside the window without scrolling sideways, and
-/// the page never scrolls sideways. Positive control: one lane has a
-/// changed-fields list and another has none, and one model has two lanes.
+/// Every model's pane draws its lane blocks on one set of columns: every
+/// lane's entry name starts at one x, every row's name at one x, every
+/// value at one left edge and every count at one right edge, through every
+/// lane of the pane, a lane with changed fields or without. A value never
+/// starts before its name ends. At 720 px, 1440 px and 200% text every pane
+/// stays inside the window without scrolling sideways, and the page never
+/// scrolls sideways. Positive control: one lane has changed fields and
+/// another has none, and one model has two lanes.
 ///
-/// Mutation check: give `.dpanel-block` the column `max-content` in place of
-/// the key width -> red (the label column sizes to each lane's entry name).
+/// Mutation check: give `.models-lane-rows` the columns `max-content
+/// max-content` in place of `subgrid` -> red (each lane sizes its own name
+/// column, so its values start at its own x).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_models_every_open_lane_shares_one_key_column() {
+fn page_browser_models_every_lane_block_in_the_pane_shares_one_value_edge() {
     for (at, window, font_px) in MODELS_PANEL_SETUPS {
         let out = models_panels_at(window, font_px);
         assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
         let width = out["inner_width"].as_f64().expect("the window width");
         let panels = out["panels"].as_array().expect("panels");
-        let lanes: Vec<&Value> = panels
-            .iter()
-            .flat_map(|p| p["lanes"].as_array().expect("lanes"))
-            .collect();
-        let lists = |l: &Value| -> Vec<String> {
-            l["blocks"]
+        let lanes_of = |p: &Value| p["lanes"].as_array().expect("lanes").clone();
+        let has_paths = |l: &Value| {
+            l["rows"]
                 .as_array()
-                .expect("blocks")
+                .expect("rows")
                 .iter()
-                .map(|b| b["label"].as_str().unwrap_or("").to_string())
-                .collect()
+                .any(|r| r["name"].as_str().is_some_and(|n| n.starts_with('/')))
         };
+        let all: Vec<Value> = panels.iter().flat_map(lanes_of).collect();
         assert!(
-            lanes
-                .iter()
-                .any(|l| lists(l).contains(&"Changed fields".to_string()))
-                && lanes
-                    .iter()
-                    .any(|l| !lists(l).contains(&"Changed fields".to_string()))
-                && panels
-                    .iter()
-                    .any(|p| p["lanes"].as_array().is_some_and(|l| l.len() >= 2)),
+            all.iter().any(has_paths)
+                && all.iter().any(|l| !has_paths(l))
+                && panels.iter().any(|p| lanes_of(p).len() >= 2),
             "positive control: {at}: {out:#}"
+        );
+        let lane_lefts: Vec<f64> = all.iter().map(|l| edge(&l["label_box"], "left")).collect();
+        assert!(
+            spread(&lane_lefts) < 1.0,
+            "{at}: entry names at {lane_lefts:?}"
         );
         for panel in panels {
             assert!(
@@ -1168,30 +1196,35 @@ fn page_browser_models_every_open_lane_shares_one_key_column() {
                 "{at}: a pane runs past the window: {panel:#}"
             );
             assert_eq!(panel["pane_scrolls_sideways"], false, "{at}: {panel:#}");
-        }
-        let (mut lane_lefts, mut lane_widths, mut lane_bodies) = (vec![], vec![], vec![]);
-        let (mut inner_lefts, mut inner_bodies) = (vec![], vec![]);
-        for lane in &lanes {
-            let label = &lane["label_box"];
-            lane_lefts.push(edge(label, "left"));
-            lane_widths.push(edge(label, "right") - edge(label, "left"));
-            lane_bodies.push(edge(&lane["body_box"], "left"));
-            for key in lane["keys"].as_array().expect("keys") {
-                inner_lefts.push(edge(key, "left"));
+            let (mut names, mut values, mut counts) = (vec![], vec![], vec![]);
+            for lane in lanes_of(panel) {
+                for row in lane["rows"].as_array().expect("rows") {
+                    names.push(edge(&row["name_box"], "left"));
+                    if row["has_value"] != true {
+                        continue;
+                    }
+                    if row["is_count"] == true {
+                        counts.push(edge(&row["value_box"], "right"));
+                    } else {
+                        values.push(edge(&row["value_box"], "left"));
+                    }
+                    assert!(
+                        edge(&row["shown_box"], "left") >= edge(&row["name_box"], "right"),
+                        "{at}: a value starts inside its name: {row:#}"
+                    );
+                }
             }
-            for block in lane["blocks"].as_array().expect("blocks") {
-                inner_lefts.push(edge(&block["label_box"], "left"));
-                inner_bodies.push(edge(&block["body_box"], "left"));
+            for (what, xs) in [
+                ("row names", &names),
+                ("values", &values),
+                ("counts", &counts),
+            ] {
+                assert!(
+                    spread(xs) < 1.0,
+                    "{at}: {}: {what} at {xs:?}",
+                    panel["upstream"]
+                );
             }
-        }
-        for (what, xs) in [
-            ("lane labels", &lane_lefts),
-            ("lane label widths", &lane_widths),
-            ("lane panels", &lane_bodies),
-            ("lane keys", &inner_lefts),
-            ("lane lists", &inner_bodies),
-        ] {
-            assert!(spread(xs) < 1.0, "{at}: {what} at {xs:?}");
         }
     }
 }
@@ -1207,6 +1240,9 @@ const MODELS_WORD_SETUPS: [(&str, &str, u32); 4] = [
 /// The longest model id of the dense case: a Bedrock id.
 const DENSE_LONGEST_ID: &str = "anthropic.claude-sonnet-4-5-20250929-v1:0";
 
+/// The longest changed-field path of the dense case.
+const DENSE_LONGEST_PATH: &str = "/usage/cache_creation/ephemeral_1h_input_tokens";
+
 /// On the dense case, every model picked in turn, no capability name,
 /// verdict, model id, nickname or changed-field path on Models is split
 /// across two lines inside a word, in the list or in the pane: a name or a
@@ -1215,12 +1251,16 @@ const DENSE_LONGEST_ID: &str = "anthropic.claude-sonnet-4-5-20250929-v1:0";
 /// underscore. A split is read per character: two neighbouring characters,
 /// neither a space nor an allowed break, whose boxes sit on different
 /// lines. The longest id ends inside its list item and the page never
-/// scrolls sideways. Positive control: every kind is drawn, and the longest
-/// id is the Bedrock one.
+/// scrolls sideways. At 720 px the longest path does wrap, onto more than
+/// one line, so the no-split reading covers a path that moved to a new
+/// line. Positive control: every kind is drawn, and the longest id is the
+/// Bedrock one.
 ///
 /// Mutation checks: drop `white-space: nowrap` from `.models-piece` -> red
 /// (a model id splits at a hyphen); put `overflow-wrap: anywhere` on
-/// `.models-cap-name` -> red at 200% text (a capability splits).
+/// `.models-cap-name` -> red at 200% text (a capability splits); set
+/// `MODELS_PATH_BREAKS = ''` -> red at 720 px (the longest path is one
+/// unbreakable piece on one line).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_words_wrap_only_at_spaces_on_the_dense_case() {
@@ -1268,6 +1308,14 @@ fn page_browser_models_words_wrap_only_at_spaces_on_the_dense_case() {
             right <= item + 1.0,
             "{at}: the longest id runs out of its item: {out:#}"
         );
+        let path = &out["longest_path"];
+        assert_eq!(path["text"], DENSE_LONGEST_PATH, "{at}: {out:#}");
+        if window == "--window-size=720,987" && font_px == 16 {
+            assert!(
+                path["lines"].as_u64() > Some(1),
+                "{at}: the longest path wraps: {out:#}"
+            );
+        }
     }
 }
 
@@ -1438,16 +1486,17 @@ fn page_browser_models_a_mixed_model_names_every_lane_not_ok_and_counts_stay_lan
 /// lane, on its provider entry's own key, names no account: the block's
 /// title already names the entry (codex and pt show the account).
 ///
-/// A lane block leaves out a pair with no value: no refusal, no
-/// `Refuses`; nothing checked in transit, no `Changed in transit`; so no
-/// pair reads `-`. A lane with a refusal, or with responses checked, keeps
-/// the pair.
+/// A lane block leaves out the refusals with no refusal, so no row reads
+/// `-`; changed in transit reads its counts where responses were checked
+/// and `no requests checked` where none were. A lane with a refusal draws
+/// it as a row under `Refuses`.
 ///
-/// Mutation checks: pass `false` for `isOnly` in modelsDetail (always draw
-/// every pair) -> red (codex's lane repeats its state); make
-/// modelsUsesOwnKey return false -> red (gem lists `#gem`); push `Refuses`
-/// or `Changed in transit` unconditionally in modelsLaneDetail -> red (a
-/// `-` pair); never push `Refuses` -> red (the fleetRefusal lane has none).
+/// Mutation checks: pass `false` for `isOnly` in modelsPane (always draw
+/// the state) -> red (codex's lane repeats its state); make
+/// modelsUsesOwnKey return false -> red (gem lists `#gem`); push the
+/// `Refuses` heading unconditionally in modelsLaneRows -> red (a lane with
+/// no refusal has the heading); never push it -> red (the fleetRefusal
+/// lane has none).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
@@ -1471,12 +1520,15 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
         for key in ["State", "Model", "Account"] {
             assert!(keys.contains(&key), "`{key}` in {lane:#}");
         }
-        assert!(!keys.contains(&"Refuses"), "no refusal, no pair: {lane:#}");
+        assert!(
+            !keys.contains(&"Refuses"),
+            "no refusal, no heading: {lane:#}"
+        );
         let measured = lane["label"] == "anthropic-a" || lane["label"] == "pt";
         assert_eq!(
-            keys.contains(&"Changed in transit"),
+            lane["pairs"]["Changed in transit"] != "no requests checked",
             measured,
-            "transit only where checked: {lane:#}"
+            "counts only where checked: {lane:#}"
         );
         assert!(
             lane["pairs"]
@@ -1506,7 +1558,8 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
         .cloned()
         .expect("the passthrough lane");
     assert_eq!(
-        refused_pt["pairs"]["Refuses"], "web search refused",
+        refused_pt["groups"]["Refuses"],
+        json!(["web search refused"]),
         "positive control: a lane with a refusal shows it: {refused_pt:#}"
     );
 
@@ -1516,7 +1569,11 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
     assert_eq!(only["label"], "codex", "{only:#}");
     assert_eq!(strs(&only["names"]), ["codex-sol"], "{only:#}");
     let keys: Vec<&String> = only["pairs"].as_object().expect("pairs").keys().collect();
-    assert_eq!(keys, ["Account", "Model"], "{only:#}");
+    assert_eq!(
+        keys,
+        ["Account", "Capabilities", "Changed in transit", "Model"],
+        "{only:#}"
+    );
 
     let haiku = model_row(&result, "claude-haiku-5-5");
     assert_eq!(strs(&haiku["state_lines"]), ["1 circuit open"], "{haiku:#}");
@@ -1528,7 +1585,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
     let keys: Vec<&String> = own["pairs"].as_object().expect("pairs").keys().collect();
     assert_eq!(
         keys,
-        ["Model"],
+        ["Capabilities", "Changed in transit", "Model"],
         "a lane on its entry's own key names no account: {own:#}"
     );
 }
@@ -1662,7 +1719,7 @@ fn page_browser_models_an_open_model_stays_open_as_a_lane_changes_state() {
 /// on one key, or a lane whose changed count passes its checked count,
 /// draws the section's error card in place of the list.
 ///
-/// Mutation checks: drop the lane checkRowKeys call in modelsDetail -> red
+/// Mutation checks: drop the lane checkRowKeys call in modelsPane -> red
 /// (the duplicate lane draws); drop the `changed > checked` test in
 /// modelsCheckRow -> red (the bad count draws).
 #[test]
@@ -2005,5 +2062,166 @@ fn page_browser_models_list_and_pane_sit_side_by_side_or_stack() {
                 "{at}: {out:#}"
             );
         }
+    }
+}
+
+// ---- the pane: one thing per row ------------------------------------------
+
+/// On the dense case, every model picked in turn, the pane joins no two
+/// values with `, ` in any text node, draws no chip, and every row holds one
+/// name cell and one value cell with at most one element in it. Every lane
+/// keeps its seven capability rows, and a refused capability is a row under
+/// `Refuses`. Positive control: a planted lane with a comma-joined row and a
+/// row of two value elements is reported twice.
+///
+/// Mutation check: draw a lane's refusals as one row of comma-joined
+/// capability names in modelsLaneRows -> red (a comma).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_pane_has_no_comma_list_or_chip_row() {
+    let out = case_named(UiCase::Dense, "models-one-per-row", &[MODELS_DRIVER]);
+
+    let control = strs(&out["control"]);
+    assert_eq!(control.len(), 2, "positive control: {out:#}");
+    assert!(control[0].starts_with("comma: "), "{out:#}");
+    assert!(control[1].starts_with("values: "), "{out:#}");
+    let panes = out["panes"].as_array().expect("panes");
+    assert!(panes.len() >= 10, "every dense model picked: {out:#}");
+    let mut saw_refusal = false;
+    for pane in panes {
+        assert_eq!(pane["faults"], json!([]), "{pane:#}");
+        assert!(pane["rows"].as_u64() >= Some(9), "{pane:#}");
+        for lane in pane["lanes"].as_array().expect("lanes") {
+            let caps = strs(&lane["groups"]["Capabilities"]);
+            assert_eq!(caps.len(), 7, "seven capability rows: {lane:#}");
+            for cap in SEVEN_CAPABILITIES {
+                assert!(
+                    caps.iter().any(|c| c.starts_with(&format!("{cap} "))),
+                    "`{cap}` kept: {lane:#}"
+                );
+            }
+            if let Some(refused) = lane["groups"]["Refuses"].as_array() {
+                saw_refusal = true;
+                assert!(!refused.is_empty(), "{lane:#}");
+                for row in refused {
+                    assert!(
+                        row.as_str().is_some_and(|r| r.ends_with(" refused")),
+                        "{lane:#}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(saw_refusal, "positive control: a refuses row: {out:#}");
+}
+
+/// A lane with two nicknames draws one link per row: the first row named
+/// `Model`, the second with an empty name cell in the same column, each
+/// link the only element of its value cell.
+///
+/// Mutation check: append every later link to the `Model` row's value cell
+/// in modelsLaneRows -> red (one row holds two links).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_each_nickname_is_its_own_row() {
+    let out = populated(
+        "models-one-per-row",
+        &[
+            "window.routectlModels = { fleet: true, fleetTwoNames: true };",
+            MODELS_DRIVER,
+        ],
+    );
+
+    let opus = out["panes"]
+        .as_array()
+        .expect("panes")
+        .iter()
+        .find(|p| p["upstream"] == "claude-opus-5-5")
+        .expect("the opus pane");
+    assert_eq!(opus["faults"], json!([]), "{opus:#}");
+    let pt = opus["lanes"]
+        .as_array()
+        .expect("lanes")
+        .iter()
+        .find(|l| l["label"] == "pt")
+        .expect("the pt lane");
+    assert_eq!(strs(&pt["names"]), ["pt-opus", "pt-opus-fast"], "{pt:#}");
+    let order = strs(&pt["order"]);
+    let at = order
+        .iter()
+        .position(|n| *n == "Model")
+        .expect("a Model row");
+    assert_eq!(order[at + 1], "", "the second nickname's row: {pt:#}");
+}
+
+// ---- the list through a refresh and a held key --------------------------------
+
+/// A refresh that drops the focused item puts focus back on the picked
+/// item's button, and one that drops the picked item (while it holds focus)
+/// puts it on the first item, now shown in the pane; focus never falls to
+/// the page body. With focus outside the list (a tab), or on nothing, a
+/// refresh that drops an item leaves it there. Positive control: the
+/// dropped items are gone from the list.
+///
+/// Mutation checks: drop the listPaneHoldFocus call in listPane -> red
+/// (focus on `body`); drop its `list.contains(active)` test -> red (with
+/// nothing focused, the refresh focuses the picked item).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_refresh_that_drops_the_focused_item_keeps_focus_in_the_list() {
+    let out = populated("models-focus-drop", &[FLEET, MODELS_DRIVER]);
+
+    let item = |key: &str| format!("item {}", out[key].as_str().expect("a model"));
+    assert_eq!(out["before"], item("focused"), "{out:#}");
+    assert_eq!(out["after_focused_gone"], item("picked"), "{out:#}");
+    assert_eq!(out["after_picked_gone"], item("first"), "{out:#}");
+    assert_eq!(out["pane_after_picked_gone"], out["first"], "{out:#}");
+    assert_eq!(out["outside_before"], "id tab-traffic", "{out:#}");
+    assert_eq!(out["outside_after"], "id tab-traffic", "{out:#}");
+    assert_eq!(out["third_listed"], false, "positive control: {out:#}");
+    assert_eq!(out["nothing_before"], "body", "{out:#}");
+    assert_eq!(out["nothing_after"], "body", "{out:#}");
+    assert_eq!(out["fourth_listed"], false, "positive control: {out:#}");
+}
+
+/// A held Enter or Space picks once: the first key down picks, and every
+/// auto-repeated key down after it is held back from the page (no scroll)
+/// without picking again, as is Space's key up, so the announcement is
+/// written once. Positive control: a single Enter press picks once and
+/// writes once.
+///
+/// Mutation check: click on every key down (drop `!e.repeat` in onListKey)
+/// -> red (four picks).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_held_enter_or_space_picks_and_announces_once() {
+    let out = populated("models-held-key", &[FLEET, MODELS_DRIVER]);
+
+    for (case, press, held) in [
+        ("one Enter", &out["once"], json!([true, false])),
+        (
+            "held Enter",
+            &out["enter"],
+            json!([true, true, true, true, false]),
+        ),
+        (
+            "held Space",
+            &out["space"],
+            json!([true, true, true, true, true]),
+        ),
+    ] {
+        assert_eq!(press["picks"], 1, "{case}: {press:#}");
+        assert_eq!(press["writes"], 1, "{case}: {press:#}");
+        assert_eq!(press["pane"], press["target"], "{case}: {press:#}");
+        assert_eq!(
+            press["announce"],
+            format!("Details for {}", press["target"].as_str().expect("a model")),
+            "{case}: {press:#}"
+        );
+        assert_eq!(press["scrolled"], false, "{case}: {press:#}");
+        assert_eq!(
+            press["held"], held,
+            "{case}: key downs, then key up: {press:#}"
+        );
     }
 }

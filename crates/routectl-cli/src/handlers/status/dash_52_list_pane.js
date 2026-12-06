@@ -52,8 +52,28 @@
       list.appendChild(listPaneEntry('lp-entry', button));
     });
     grid.appendChild(list);
-    if (shown) { grid.appendChild(listPaneDetail(spec, shown.row)); }
+    if (shown) {
+      grid.appendChild(listPaneDetail(spec, shown.row));
+      listPaneHoldFocus(spec.id, spec.id + '-item-' + idKey(shown.key));
+    }
     return grid;
+  }
+
+  // A redraw that drops the focused entry leaves focus on the page body.
+  // When focus was inside the list as the redraw began, it goes back to the
+  // shown item's button once the new list is in place; focus anywhere else
+  // is left where it is. The check runs after the morph, which is
+  // synchronous in the same task as this build.
+  function listPaneHoldFocus(listId, buttonId) {
+    var list = el(listId);
+    var active = document.activeElement;
+    if (!list || !active || !list.contains(active)) { return; }
+    Promise.resolve().then(function () {
+      var now = document.activeElement;
+      if (now && now !== document.body) { return; }
+      var button = el(buttonId);
+      if (button) { button.focus({ preventScroll: true }); }
+    });
   }
 
   // The entry whose item the pane shows: the picked key while it is listed,
@@ -168,6 +188,8 @@
   // the first and last: focus only, the pane keeps what was picked. Enter
   // and Space pick the focused item, once: the button's own click (Enter's
   // on key down, Space's on key up) is held back and the pick clicked here.
+  // A held key repeats its key down; only the first one picks, so a held
+  // key announces once and every repeat is still held back from scrolling.
   function onListKey(e) {
     var target = e.target;
     if (!target || typeof target.closest !== 'function' || e.altKey || e.ctrlKey || e.metaKey) { return; }
@@ -180,7 +202,7 @@
     }
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      item.click();
+      if (!e.repeat) { item.click(); }
       return;
     }
     var items = Array.prototype.slice.call(list.querySelectorAll('.lp-item'));

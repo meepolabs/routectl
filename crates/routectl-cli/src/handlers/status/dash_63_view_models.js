@@ -68,7 +68,7 @@
       buildRow: function (group) { return modelsListRow(group, ctx); },
       buildTitle: modelsUpstream,
       buildPane: function (group) {
-        return detailPanel(modelsDetail(group, ctx, rowDomId('models-lanes', group.key)));
+        return modelsPane(group, ctx, rowDomId('models-lanes', group.key));
       },
       itemLead: function (group) { return placed.leads[group.key] || []; },
       itemClass: function (group) { return unused.indexOf(group) >= 0 ? 'models-item--unused' : null; }
@@ -494,67 +494,104 @@
     return wrap;
   }
 
-  // One block per lane, under its provider entry, so every opened model
-  // draws its lanes the same way. Two lanes on one key would share an id,
-  // so that throws and the section draws its card.
-  function modelsDetail(group, ctx, rid) {
+  // The pane under the model id: its lane count, then one block per lane,
+  // so every model draws its lanes the same way. Two lanes on one key would
+  // share an id, so that throws and the section draws its card.
+  function modelsPane(group, ctx, rid) {
     checkRowKeys(rid, group.lanes.map(function (row) { return { row: row, key: row.lane }; }));
-    var isOnly = group.lanes.length === 1;
-    return {
-      pairs: [],
-      blocks: group.lanes.map(function (row) {
-        var panel = detailPanel(modelsLaneDetail(row, ctx, isOnly));
-        panel.id = rid + '-lane-' + idKey(row.lane);
-        return { label: row.provider, node: panel, cls: 'models-lane' };
-      })
-    };
-  }
-
-  // One lane's pairs and lists. A model's only lane leaves out the state
-  // its list item already shows; a pair with no value (no refusal, nothing
-  // checked in transit) is left out.
-  function modelsLaneDetail(row, ctx, isOnly) {
-    var pairs = isOnly ? [] : [['State', modelsStateCell(row, ctx)]];
-    pairs.push(['Model', modelsNicknameLinks(row)]);
-    if (!modelsUsesOwnKey(row)) { pairs.push(['Account', modelsAccountText(row)]); }
-    if (row.refusals.length) { pairs.push(['Refuses', modelsRefusals(row.refusals)]); }
-    if (row.transit.checked > 0) {
-      pairs.push(['Changed in transit', modelsTransitCell(row.transit)]);
-    }
-    return {
-      pairs: pairs,
-      blocks: [
-        row.transit.top_paths.length ?
-          { label: 'Changed fields', node: modelsPaths(row.transit.top_paths) } : null,
-        { label: 'Capabilities', node: modelsCapabilities(row.capabilities) }
-      ]
-    };
-  }
-
-  // One link per nickname, each to Traffic narrowed to that nickname on this
-  // lane's provider entry. The address goes through the page's own codec
-  // and, once followed, through its closed-set check like any other link.
-  // Models has no range of its own: from Today, which is empty on most
-  // mornings, the link opens the seven days the fold reads; any other range
-  // the operator picked is kept.
-  function modelsNicknameLinks(row) {
-    var wrap = document.createElement('span');
-    wrap.className = 'models-names';
-    row.nicknames.forEach(function (nickname) {
-      var state = currentViewState();
-      state.view = 'traffic';
-      state.scope = row.provider;
-      state.model = String(nickname);
-      if (state.range === 'today') { state.range = modelsFoldRange(); }
-      var a = document.createElement('a');
-      a.className = 'models-link';
-      a.textContent = String(nickname);
-      a.setAttribute('href', formatViewHash(state));
-      a.title = 'Traffic for ' + nickname + ' on ' + row.provider;
-      setAction(a, 'traffic-link', null);
-      wrap.appendChild(a);
+    var n = group.lanes.length;
+    var wrap = document.createElement('div');
+    wrap.className = 'models-pane';
+    wrap.appendChild(attentionText('p', 'models-pane-sub', n + phrase(n, ' lane', ' lanes')));
+    var lanes = document.createElement('div');
+    lanes.className = 'models-lanes';
+    group.lanes.forEach(function (row) {
+      lanes.appendChild(modelsLaneBlock(row, ctx, rid + '-lane-' + idKey(row.lane), n === 1));
     });
+    wrap.appendChild(lanes);
     return wrap;
+  }
+
+  // One lane: its provider entry in the first column, its rows beside it.
+  function modelsLaneBlock(row, ctx, id, isOnly) {
+    var block = document.createElement('div');
+    block.id = id;
+    block.className = 'models-lane';
+    block.appendChild(attentionText('h4', 'models-lane-head', row.provider));
+    var rows = document.createElement('div');
+    rows.className = 'models-lane-rows';
+    modelsLaneRows(row, ctx, isOnly).forEach(function (line) { rows.appendChild(line); });
+    block.appendChild(rows);
+    return block;
+  }
+
+  // One thing per row: the state (left out on a model's only lane, whose
+  // list item shows it), a nickname per row, the account, then each
+  // refusal, the transit count over one changed path per row, and every
+  // capability cell.
+  function modelsLaneRows(row, ctx, isOnly) {
+    var out = isOnly ? [] : [modelsRow('State', modelsStateCell(row, ctx))];
+    row.nicknames.forEach(function (nickname, i) {
+      out.push(modelsRow(i === 0 ? 'Model' : '', modelsNicknameLink(row, nickname)));
+    });
+    if (!modelsUsesOwnKey(row)) { out.push(modelsRow('Account', modelsAccountText(row))); }
+    if (row.refusals.length) {
+      out.push(modelsGroupHead('Refuses', null));
+      row.refusals.forEach(function (refusal) { out.push(modelsRefusalRow(refusal)); });
+    }
+    out.push(modelsGroupHead('Changed in transit', modelsTransitCell(row.transit)));
+    row.transit.top_paths.forEach(function (p) { out.push(modelsPathRow(p)); });
+    out.push(modelsGroupHead('Capabilities',
+      row.capabilities.length ? null : modelsAbsent('none')));
+    row.capabilities.forEach(function (cell) { out.push(modelsCapabilityRow(cell)); });
+    return out;
+  }
+
+  // A row: its name in the name column, one value in the value column.
+  function modelsRow(name, value) {
+    var line = document.createElement('div');
+    line.className = 'models-row';
+    line.appendChild(attentionText('span', 'models-row-name', name));
+    line.appendChild(modelsRowValue('models-row-value', value));
+    return line;
+  }
+
+  function modelsRowValue(cls, value) {
+    var cell = document.createElement('span');
+    cell.className = cls;
+    if (value instanceof Node) { cell.appendChild(value); } else if (value !== null) { cell.textContent = value; }
+    return cell;
+  }
+
+  // The heading of the rows under it, with a count (or a dash) in the value
+  // column where it has one.
+  function modelsGroupHead(name, value) {
+    var line = document.createElement('div');
+    line.className = 'models-row models-row--head';
+    line.appendChild(attentionText('h5', 'models-row-name', name));
+    line.appendChild(modelsRowValue('models-row-value models-row-value--count', value));
+    return line;
+  }
+
+  // A link to Traffic narrowed to `nickname` on this lane's provider entry.
+  // The address goes through the page's own codec and, once followed,
+  // through its closed-set check like any other link. Models has no range
+  // of its own: from Today, which is empty on most mornings, the link opens
+  // the seven days the fold reads; any other range the operator picked is
+  // kept.
+  function modelsNicknameLink(row, nickname) {
+    var state = currentViewState();
+    state.view = 'traffic';
+    state.scope = row.provider;
+    state.model = String(nickname);
+    if (state.range === 'today') { state.range = modelsFoldRange(); }
+    var a = document.createElement('a');
+    a.className = 'models-link';
+    a.textContent = String(nickname);
+    a.setAttribute('href', formatViewHash(state));
+    a.title = 'Traffic for ' + nickname + ' on ' + row.provider;
+    setAction(a, 'traffic-link', null);
+    return a;
   }
 
   // The range the seven-day per-model read asks for.
@@ -598,12 +635,6 @@
     return 'for ' + spanText(Math.max(0, ctx.nowMs - at));
   }
 
-  function modelsRefusals(refusals) {
-    var wrap = modelsCapList();
-    refusals.forEach(function (refusal) { wrap.appendChild(modelsRefusalRow(refusal)); });
-    return wrap;
-  }
-
   // An absent value as a faint dash, its word kept for a screen reader.
   // The wrapper is positioned so the visually hidden word stays inside a
   // pane that scrolls instead of widening the page.
@@ -644,25 +675,17 @@
       MODELS_VERDICT_WORDS[raw] : modelsSpacedToken(raw);
   }
 
-  // A list of capabilities, one per row: the capability in one column, its
-  // verdict in the next.
-  function modelsCapList() {
-    var wrap = document.createElement('span');
-    wrap.className = 'models-caps';
-    return wrap;
-  }
-
   // One capability row in plain words, `title` its tooltip. A capability
   // the lane cannot use is marked, its verdict words saying why. The space
   // between the cells draws nothing in the grid; it keeps the two words
   // apart for a screen reader and a copy.
   function modelsCapRow(capability, verdict, title, isUnsupported) {
-    var row = document.createElement('span');
-    row.className = 'models-cap' + (isUnsupported ? ' models-cap--unsupported' : '');
+    var row = document.createElement('div');
+    row.className = 'models-row models-cap' + (isUnsupported ? ' models-cap--unsupported' : '');
     row.title = title;
-    row.appendChild(attentionText('code', 'models-cap-name', modelsSpacedToken(capability)));
+    row.appendChild(attentionText('code', 'models-row-name models-cap-name', modelsSpacedToken(capability)));
     row.appendChild(document.createTextNode(' '));
-    row.appendChild(attentionText('span', 'models-cap-verdict', modelsVerdictWords(verdict)));
+    row.appendChild(attentionText('span', 'models-row-value models-cap-verdict', modelsVerdictWords(verdict)));
     return row;
   }
 
@@ -674,50 +697,43 @@
       ', value ' + (refusal.value || '-'), true);
   }
 
-  // Exact counts beside the number of responses checked, on a lane the
-  // wire check sampled; the key says what they count.
+  // How many of the responses the wire check sampled on the lane changed
+  // in transit, or that it sampled none; the heading says what they count.
   function modelsTransitCell(transit) {
-    var text = String(transit.changed) + ' of ' + String(transit.checked);
+    var text = transit.checked > 0 ?
+      String(transit.changed) + ' of ' + String(transit.checked) : 'no requests checked';
     var span = markValue(document.createElement('span'), text);
-    span.className = 'models-transit';
+    span.className = 'models-transit' + (transit.checked > 0 ? '' : ' models-transit--none');
     span.textContent = text;
     return span;
   }
 
-  function modelsPaths(paths) {
-    var wrap = document.createElement('span');
-    wrap.className = 'models-paths';
-    paths.forEach(function (p) {
-      var line = document.createElement('span');
-      line.className = 'models-path';
-      var path = String(p.path);
-      line.appendChild(modelsBreakable('code', 'models-path-name',
-        path === 'other' ? 'other fields' : (path === '' ? '(whole body)' : path),
-        MODELS_PATH_BREAKS));
-      line.appendChild(attentionText('span', 'models-path-count', String(num0(p.count))));
-      wrap.appendChild(line);
-    });
-    return wrap;
+  // One changed field path, its count in the value column.
+  function modelsPathRow(p) {
+    var line = document.createElement('div');
+    line.className = 'models-row models-path';
+    var path = String(p.path);
+    line.appendChild(modelsBreakable('code', 'models-row-name models-path-name',
+      path === 'other' ? 'other fields' : (path === '' ? '(whole body)' : path),
+      MODELS_PATH_BREAKS));
+    line.appendChild(attentionText('span', 'models-row-value models-row-value--count models-path-count',
+      String(num0(p.count))));
+    return line;
   }
 
-  // The lane's capability cells, one row each in the order sent, a cell
-  // with no result yet included: its capability and display verdict in
-  // plain words, the raw tokens, tier and routing action (left out when it
-  // is none) in its tooltip. A cell resolved as unsupported is marked.
+  // One capability cell, a cell with no result yet included: its
+  // capability and display verdict in plain words, the raw tokens, tier and
+  // routing action (left out when it is none) in its tooltip. A cell
+  // resolved as unsupported is marked.
   var MODELS_NO_ACTION = 'none';
 
-  function modelsCapabilities(cells) {
-    if (!cells.length) { return modelsAbsent('none'); }
-    var wrap = modelsCapList();
-    cells.forEach(function (cell) {
-      wrap.appendChild(modelsCapRow(cell.capability, cell.verdict,
-        cell.capability + ' - ' + cell.verdict +
-        (cell.action && cell.action !== MODELS_NO_ACTION ? ', ' + cell.action : '') +
-        (cell.layer ? ', decided by ' + cell.layer : '') +
-        (cell.source ? ', ' + cell.source + ' evidence' : ''),
-        cell.supported === false));
-    });
-    return wrap;
+  function modelsCapabilityRow(cell) {
+    return modelsCapRow(cell.capability, cell.verdict,
+      cell.capability + ' - ' + cell.verdict +
+      (cell.action && cell.action !== MODELS_NO_ACTION ? ', ' + cell.action : '') +
+      (cell.layer ? ', decided by ' + cell.layer : '') +
+      (cell.source ? ', ' + cell.source + ' evidence' : ''),
+      cell.supported === false);
   }
 
   // ---- end view:models -------------------------------------------------

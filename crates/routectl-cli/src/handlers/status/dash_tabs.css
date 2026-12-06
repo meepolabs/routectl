@@ -122,10 +122,11 @@
 /* ---- models: a list of models beside the picked model's lanes ----
 
    Every model is an item of the list; its lanes are blocks in the pane. A
-   cause line sits over the models it names, so one failure reads once. A
-   refusal or a capability is a row of its own; an unsupported one's
-   verdict reads in the full text color besides its word, never a state
-   color alone. */
+   cause line sits over the models it names, so one failure reads once. In
+   the pane every lane block holds one thing per row, its name left and its
+   value right; a refusal or a capability is a row of its own, and an
+   unsupported one's verdict reads in the full text color besides its word,
+   never a state color alone. */
 .models-cause {
   display: flex;
   flex-wrap: wrap;
@@ -155,11 +156,6 @@
   user-select: all;
 }
 .models-cause-fix:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
-.models-names {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--sp-half) var(--sp-2);
-}
 .models-link { color: var(--accent-ink); font-weight: 400; text-decoration: none; }
 .models-link:hover,
 .models-link:focus-visible { text-decoration: underline; }
@@ -190,49 +186,88 @@
    slash or underscore: it moves to a new line whole, never split at a
    hyphen inside it. */
 .models-piece { white-space: nowrap; }
-/* A lane's own panel sits in its block's value column, a hairline above. */
-.models-lane .dpanel { border-top: 1px solid var(--border); padding-top: var(--sp-2); }
-.models-transit { font-family: var(--font-ui); font-variant-numeric: tabular-nums; }
-.models-absent { position: relative; }
-/* Field paths and their counts, as wide as the longest path. */
-.models-paths {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-half);
-  width: fit-content;
-  max-width: 100%;
-  min-width: 0;
-}
-.models-path {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  font-family: var(--font-ui);
+/* The pane: the lane count under the model id, then one block per lane.
+   Three columns run through every lane block (the lane's entry, a row's
+   name, its value), so every value in the pane starts at one x and every
+   count ends at one x. A name column as wide as its longest name where
+   there is room keeps each value near its name; past that the name wraps
+   (a path after a slash or an underscore, words at a space). The last,
+   empty column takes the rest of the pane, so a lane's rule runs across
+   it. */
+.models-pane-sub {
+  margin: 0 0 var(--sp-2);
   font-size: var(--fs-small);
+  color: var(--faint);
 }
-.models-path-name { font-family: var(--font-mono); color: var(--fg); }
-.models-path-count { color: var(--muted); font-variant-numeric: tabular-nums; }
-/* Capabilities and their verdicts, the field paths' look in two columns:
-   every row's name cell spans the name column, as wide as the longest name
-   where there is room, so each verdict starts at one left edge. A name or a
-   verdict wraps only between its words. */
-.models-caps {
+.models-lanes {
   display: grid;
-  grid-template-columns: minmax(min-content, max-content) minmax(min-content, max-content);
-  column-gap: var(--sp-3);
-  row-gap: var(--sp-half);
-  width: fit-content;
-  max-width: 100%;
+  grid-template-columns:
+    min(var(--col-detail-key), 35%)
+    minmax(min-content, max-content)
+    minmax(min-content, max-content)
+    minmax(0, 1fr);
+  column-gap: var(--sp-5);
   min-width: 0;
-  font-family: var(--font-ui);
-  font-size: var(--fs-small);
-  overflow-wrap: normal;
 }
-.models-cap {
+.models-lane {
   grid-column: 1 / -1;
   display: grid;
   grid-template-columns: subgrid;
+  align-items: baseline;
+  padding: var(--sp-4) 0;
+  border-top: 1px solid var(--border);
 }
+.models-lane-head {
+  grid-column: 1;
+  margin: 0;
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.models-lane-rows {
+  grid-column: 2 / span 2;
+  display: grid;
+  grid-template-columns: subgrid;
+  row-gap: var(--sp-1);
+  min-width: 0;
+}
+.models-row {
+  grid-column: 1 / span 2;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  min-width: 0;
+}
+.models-row-name {
+  margin: 0;
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  font-weight: 400;
+  overflow-wrap: normal;
+  min-width: 0;
+}
+.models-row-value {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: normal;
+  min-width: 0;
+}
+.models-row-value--count { justify-self: end; text-align: right; }
+/* A group's heading (Refuses, Changed in transit, Capabilities): a small
+   muted label with room above, its count or dash on the same line. */
+.models-row--head { padding-top: var(--sp-3); }
+.models-row--head:first-child { padding-top: 0; }
+.models-row--head .models-row-name { font-size: var(--fs-small); color: var(--faint); }
+.models-transit { font-family: var(--font-ui); font-variant-numeric: tabular-nums; }
+.models-transit--none { color: var(--faint); }
+.models-absent { position: relative; }
+/* A path is an identifier: monospace one step smaller, so its wider glyphs
+   sit at about the width of the words around it. */
+.models-path-name { font-family: var(--font-mono); font-size: var(--fs-small); color: var(--fg); }
+.models-path-count { color: var(--muted); }
 .models-cap-name { font-family: var(--font-ui); color: var(--fg); }
 .models-cap-verdict { color: var(--muted); }
 .models-cap--unsupported .models-cap-verdict { color: var(--fg); }

@@ -100,6 +100,7 @@ const BUILT_IN_MEMBERS: &[&str] = &[
     "height",
     "matches",
     "click",
+    "repeat",
 ];
 
 /// The vendored library's public API, the one non-built-in the page calls on
