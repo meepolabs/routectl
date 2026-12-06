@@ -27,7 +27,8 @@
 #                                         its own basename
 #   ROUTECTL_DRIVER_AGENT_MODEL_FLAG      e.g. `-m`, takes the model id
 #   ROUTECTL_DRIVER_AGENT_REASONING_FLAG  e.g. `--reasoning`, takes a level
-#   ROUTECTL_DRIVER_AGENT_REASONING_LEVEL default `high`
+#   ROUTECTL_DRIVER_AGENT_REASONING_LEVEL default `high`; a case's effort
+#                                         knob wins over it
 #   ROUTECTL_DRIVER_AGENT_CONTINUE_FLAG   resumes the previous session;
 #                                         REQUIRED for a multi-turn case
 #   ROUTECTL_DRIVER_AGENT_EXTRA_ARGS      word-split, appended to every run
@@ -103,8 +104,8 @@ common_argv=()
 if [ -n "${ROUTECTL_DRIVER_AGENT_MODEL_FLAG:-}" ]; then
   common_argv+=("$ROUTECTL_DRIVER_AGENT_MODEL_FLAG" "$DRIVER_REQUEST_MODEL")
 fi
-if [ "$(driver_case_field "$CASE_FILE" thinking)" = true ] &&
-   [ -n "${ROUTECTL_DRIVER_AGENT_REASONING_FLAG:-}" ]; then
+REASONING_LEVEL="$(driver_case_effort "$CASE_FILE" "$REASONING_LEVEL")"
+if [ -n "$REASONING_LEVEL" ] && [ -n "${ROUTECTL_DRIVER_AGENT_REASONING_FLAG:-}" ]; then
   common_argv+=("$ROUTECTL_DRIVER_AGENT_REASONING_FLAG" "$REASONING_LEVEL")
 fi
 if [ -n "${ROUTECTL_DRIVER_AGENT_EXTRA_ARGS:-}" ]; then

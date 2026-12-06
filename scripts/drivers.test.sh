@@ -4153,6 +4153,111 @@ kept="$(kept_run "$work")"
 [ -n "$kept" ] && rm -rf "$kept"
 rm -rf "$work"
 
+# --- effort: the case's level reaches every matrix driver's client ------
+# Planted copies of thinking-01 and plain-turn-01 carry the effort knob, so
+# the committed case set is never the input. A row's argv fragment is the
+# flag spelling that driver's pinned client documents.
+
+plant_effort_case() {
+    python3 - "$1/repo/scripts/drivers/cases/$2.json" "$2" "$3" "$4" <<'PY'
+import json, sys
+path, case_id, base, effort = sys.argv[1:5]
+with open(path.rsplit("/", 1)[0] + "/" + base + ".json") as fh:
+    case = json.load(fh)
+case["case_id"] = case_id
+case["knobs"]["effort"] = json.loads(effort)
+with open(path, "w") as fh:
+    json.dump(case, fh)
+PY
+}
+
+# The client argv lines of one run of `$2` on `$5`, with the lane and
+# ingress pin the driver needs to reach its client.
+# args: <work> <driver> <lane> <ingress> <case-id>
+effort_argv() {
+    DRIVER_LANE="$3" DRIVER_EXPECTED_INGRESS="$4" \
+        driver_run "$1" "$2" "$5" >/dev/null 2>&1 || true
+    client_get "$1" argv
+}
+
+has_fragment() {
+    if grep -qF -- "$2" <<<"$1"; then echo yes; else echo no; fi
+}
+
+EFFORT_FLAGS_RE='--effort|--reasoning|--thinking|model_reasoning_effort'
+
+# driver|lane|ingress|argv fragment for "low"|fragment for a thinking case with no effort
+EFFORT_ROWS='claude-code.sh|anthropic-api|anthropic|--effort low|--effort high
+claude-code-print.sh|anthropic-api|anthropic|--effort low|--effort high
+codex.sh|anthropic-api|openai-responses|-c model_reasoning_effort="low"|-
+hermes-anthropic.sh|anthropic-api|anthropic|--reasoning low|--reasoning high
+hermes-responses.sh|openai-responses|openai-responses|--reasoning low|--reasoning high
+hermes-chat.sh|openai-compat|openai|--reasoning low|--reasoning high
+pi-anthropic.sh|anthropic-api|anthropic|--thinking low|--thinking high
+pi-responses.sh|openai-responses|openai-responses|--thinking low|--thinking high
+pi-chat.sh|openai-compat|openai|--thinking low|--thinking high'
+
+while IFS='|' read -r driver lane ingress low_frag null_frag; do
+    work="$(make_work)"
+    plant_effort_case "$work" effort-low thinking-01 '"low"'
+    argv="$(effort_argv "$work" "$driver" "$lane" "$ingress" effort-low)"
+    check "$driver: an effort-low case carries the level on the client argv" "yes" \
+        "$(has_fragment "$argv" "$low_frag")"
+    kept="$(kept_run "$work")"; [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+
+    work="$(make_work)"
+    argv="$(effort_argv "$work" "$driver" "$lane" "$ingress" thinking-01)"
+    [ -n "$argv" ] || fail "$driver: the null-effort thinking run never reached the client"
+    if [ "$null_frag" = - ]; then
+        check "$driver: a thinking case with no effort sends no effort override" "no" \
+            "$(has_fragment "$argv" model_reasoning_effort)"
+    else
+        check "$driver: a thinking case with no effort still carries high" "yes" \
+            "$(has_fragment "$argv" "$null_frag")"
+    fi
+    kept="$(kept_run "$work")"; [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+
+    work="$(make_work)"
+    argv="$(effort_argv "$work" "$driver" "$lane" "$ingress" plain-turn-01)"
+    [ -n "$argv" ] || fail "$driver: the plain-turn run never reached the client"
+    check "$driver: a plain-turn case carries no effort flag" "no" \
+        "$(grep -qE -- "$EFFORT_FLAGS_RE" <<<"$argv" && echo yes || echo no)"
+    kept="$(kept_run "$work")"; [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+done <<<"$EFFORT_ROWS"
+
+# The operator's level override reaches the client for a thinking case
+# with no effort knob (the control), and a set knob wins over it. One row
+# per code path that reads the override: lib/hermes.sh, lib/pi.sh, and
+# external-agent-cli.sh (through hermes-anthropic.sh).
+EFFORT_OVERRIDE_ROWS='hermes-chat.sh|openai-compat|openai|--reasoning
+pi-chat.sh|openai-compat|openai|--thinking
+hermes-anthropic.sh|anthropic-api|anthropic|--reasoning'
+
+while IFS='|' read -r driver lane ingress flag; do
+    work="$(make_work)"
+    argv="$(ROUTECTL_DRIVER_AGENT_REASONING_LEVEL=max \
+        effort_argv "$work" "$driver" "$lane" "$ingress" thinking-01)"
+    check "$driver: the level override reaches a thinking case with no effort" "yes" \
+        "$(has_fragment "$argv" "$flag max")"
+    kept="$(kept_run "$work")"; [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+
+    work="$(make_work)"
+    plant_effort_case "$work" effort-low thinking-01 '"low"'
+    argv="$(ROUTECTL_DRIVER_AGENT_REASONING_LEVEL=max \
+        effort_argv "$work" "$driver" "$lane" "$ingress" effort-low)"
+    check "$driver: a set effort knob wins over the level override" "yes" \
+        "$(has_fragment "$argv" "$flag low")"
+    check "$driver: a set effort knob leaves no overridden level behind" "no" \
+        "$(has_fragment "$argv" "$flag max")"
+    kept="$(kept_run "$work")"; [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+done <<<"$EFFORT_OVERRIDE_ROWS"
+unset argv
+
 # --- mcp-tools: the stdio server reaches the client, and its death is
 # checked rather than assumed ---------------------------------------------
 

@@ -157,14 +157,13 @@ PY
 #
 # args: <case-file> <client-record-name> <model>
 hermes_run_turns() {
-  local case_file="$1" name="$2" model="$3" turn prompt rc session
+  local case_file="$1" name="$2" model="$3" turn prompt rc session effort
   local log="$ROUTECTL_DRIVER_RUN/hermes-turns.log" usage=""
   local -a argv common_argv
 
   common_argv=(--provider "$HERMES_PROVIDER_NAME" -m "$model")
-  if [ "$(driver_case_field "$case_file" thinking)" = true ]; then
-    common_argv+=(--reasoning "${ROUTECTL_DRIVER_AGENT_REASONING_LEVEL:-high}")
-  fi
+  effort="$(driver_case_effort "$case_file" "${ROUTECTL_DRIVER_AGENT_REASONING_LEVEL:-high}")"
+  [ -z "$effort" ] || common_argv+=(--reasoning "$effort")
 
   turn=0
   while IFS= read -r prompt; do

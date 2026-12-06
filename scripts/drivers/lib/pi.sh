@@ -170,14 +170,13 @@ pi_prepare_custom_provider() {
 #
 # args: <case-file> <client-record-name> <model>
 pi_run_turns() {
-  local case_file="$1" name="$2" model="$3" turn prompt rc
+  local case_file="$1" name="$2" model="$3" turn prompt rc effort
   local log="$ROUTECTL_DRIVER_RUN/pi-turns.log"
   local -a argv common_argv
 
   common_argv=(--provider "$PI_PROVIDER_NAME" --model "$model")
-  if [ "$(driver_case_field "$case_file" thinking)" = true ]; then
-    common_argv+=(--thinking "${ROUTECTL_DRIVER_AGENT_REASONING_LEVEL:-high}")
-  fi
+  effort="$(driver_case_effort "$case_file" "${ROUTECTL_DRIVER_AGENT_REASONING_LEVEL:-high}")"
+  [ -z "$effort" ] || common_argv+=(--thinking "$effort")
 
   turn=0
   while IFS= read -r prompt; do

@@ -126,6 +126,22 @@ driver_case_field() {
   python3 "$VALIDATE_CASE" --field "$2" "$1"
 }
 
+# The effort level a driver hands its client: the case's `effort` knob when
+# set, else `$2` when the case asks for thinking, else nothing. An empty
+# line means "send no effort flag at all".
+# args: <case-file> <level for a thinking case with no effort knob>
+driver_case_effort() {
+  local effort
+  effort="$(driver_case_field "$1" effort)"
+  if [ -n "$effort" ]; then
+    printf '%s\n' "$effort"
+  elif [ "$(driver_case_field "$1" thinking)" = true ]; then
+    printf '%s\n' "$2"
+  else
+    printf '\n'
+  fi
+}
+
 driver_case_turns() {
   python3 "$VALIDATE_CASE" --turns "$1"
 }

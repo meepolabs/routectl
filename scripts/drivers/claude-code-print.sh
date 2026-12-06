@@ -71,8 +71,9 @@ else
   common_argv+=(--disallowed-tools "*")
 fi
 
+EFFORT="$(driver_case_effort "$CASE_FILE" high)"
+[ -z "$EFFORT" ] || common_argv+=(--effort "$EFFORT")
 if [ "$(driver_case_field "$CASE_FILE" thinking)" = true ]; then
-  common_argv+=(--effort high)
   export MAX_THINKING_TOKENS="${ROUTECTL_DRIVER_THINKING_TOKENS:-8192}"
 else
   # A zero budget is what turns the request's thinking block from

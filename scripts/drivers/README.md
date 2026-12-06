@@ -71,6 +71,17 @@ base-url only.
 A harness with no file here is not drivable on this box. Its missing
 piece is filed to the `wild-evidence` pen rather than stubbed.
 
+## The effort level
+
+A case's `effort` knob is the level every driver hands its client:
+`--effort` (claude-code, claude-code-print), `--reasoning` (hermes),
+`--thinking` (pi), the `ROUTECTL_DRIVER_AGENT_REASONING_FLAG` level
+(external-agent-cli), and `-c model_reasoning_effort="<level>"` (codex).
+A set knob wins over `ROUTECTL_DRIVER_AGENT_REASONING_LEVEL`. With the knob
+null, a thinking case keeps the previous level (`high`, or that variable
+for hermes, pi and external-agent-cli) and codex gets no effort override;
+a null-effort case with thinking off sends no effort flag at all.
+
 ## A turn loop never lends the client its stdin
 
 `claude-code-print.sh`, `external-agent-cli.sh`, `codex.sh` and the hermes

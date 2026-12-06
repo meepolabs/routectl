@@ -60,6 +60,10 @@ export DISABLE_AUTOUPDATER=1
 # claude-opus-4-8 by the time this line runs.
 CODEX_MODEL="${ROUTECTL_DRIVER_REQUEST_MODEL:-gpt-5.6-sol}"
 
+# Only a case's own effort knob reaches codex: a thinking case with no
+# level leaves codex's configured default on the wire, as it always has.
+CODEX_EFFORT="$(driver_case_field "$CASE_FILE" effort)"
+
 # The name codex's config reads its credential env var from. Not
 # ROUTECTL_DRIVER_CLIENT_API_KEY itself: codex wants the NAME of an env
 # var in its config, not the value, so the value is placed under a
@@ -87,6 +91,9 @@ codex_config_args() {
   printf '%s\n%s\n' -c "model_providers.routectl.base_url=\"$ROUTECTL_BASE_URL/v1\""
   printf '%s\n%s\n' -c "model_providers.routectl.env_key=\"$CODEX_LOCAL_KEY_VAR\""
   printf '%s\n%s\n' -c model_providers.routectl.wire_api='"responses"'
+  if [ -n "$CODEX_EFFORT" ]; then
+    printf '%s\n%s\n' -c "model_reasoning_effort=\"$CODEX_EFFORT\""
+  fi
 }
 
 turn=0
