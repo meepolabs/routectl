@@ -331,7 +331,7 @@ broke the corpus.)
       "model": String,
       "case_id": String,
       "config_sha": String,
-      "wire_pattern": "baseline" | "tool-use-multiturn" | "cache-breakpoints" | "thinking" | "large-context",
+      "wire_pattern": "baseline" | "tool-use-multiturn" | "cache-breakpoints" | "thinking" | "large-context" | "mcp-tools" | "effort" | "model-switch",
       "config_variant": String,
       "client_config_sha": String,
       "client": {
@@ -452,7 +452,7 @@ Fields:
   string in the closed `WIRE_PATTERNS` vocabulary enforced by
   `scripts/drivers/lib/validate_case.py` (`baseline`,
   `tool-use-multiturn`, `cache-breakpoints`, `thinking`,
-  `large-context`). DERIVED by the driver runner from the case file
+  `large-context`, `mcp-tools`, `effort`, `model-switch`). DERIVED by the driver runner from the case file
   (`scripts/capture_driver.sh` reads it through `validate_case.py --field
   wire_pattern` and exports `ROUTECTL_FIXTURE_WIRE_PATTERN`) and never
   accepted on argv: a flag would let a caller declare a pattern its case

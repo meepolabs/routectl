@@ -28,11 +28,14 @@ other ingress dialect by name, because the floor request of a
 non-Anthropic client carries structurally non-configurable tools and a
 per-dialect tool-count floor would pin a client VERSION into a predicate.
 
-Two evidence sources, and no others:
+Evidence sources, and no others:
   structural.txt      the ingress structural summary line (baseline,
                       thinking, cache-breakpoints)
   ingress_request.json  the captured inbound body (tool-use-multiturn,
-                      large-context, mcp-tools)
+                      large-context, mcp-tools, effort, model-switch)
+  meta.json + case    `effort` only: the level the body must carry is the
+                      `knobs.effort` of the case meta.json's `case_id`
+                      names, read from scripts/drivers/cases/
 
 The structural-line predicates are a port of the Rust reference logic in
 crates/routectl-cli/tests/wire_pattern_weld.rs. Two properties of that
@@ -58,12 +61,19 @@ import os
 import re
 import sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+
 # The ingress structural summary and the captured inbound body. Driver
 # mode already refuses a fixture missing either request-side structural
 # summary, so an absent structural line here means a fixture that was
 # never promotable.
 STRUCTURAL_FILE = "structural.txt"
 INGRESS_BODY_FILE = "ingress_request.json"
+META_FILE = "meta.json"
+
+# Resolved from this file's own location, the same way the drivers find
+# their case: the fixture names its case by id only.
+CASES_DIR = os.path.join(HERE, "..", "cases")
 
 # Both spellings of "thinking off". The real client sends
 # `thinking: {"type": "disabled"}`, which the summary renders as the
@@ -108,6 +118,28 @@ MIN_LARGE_CONTEXT_BYTES = 128 * 1024
 # body over the floor that carries none of it is large for some other
 # reason than the case's padding, and does not exhibit the case's shape.
 FILLER_ROW = re.compile(r"row \d{6,} synthetic filler for large-context capture")
+
+# The reverse of the product's effort -> thinking-budget table, copied from
+# level_from_budget in crates/routectl-providers/src/effort.rs: an
+# Anthropic client that sends `thinking.budget_tokens` and no
+# `output_config.effort` reaches a translating egress as the level whose
+# band holds the budget. scripts/drivers.test.sh reads that function's
+# match arms as text and asserts they equal this table. `None` as an upper
+# bound is the open-ended last band.
+BUDGET_BANDS = (
+    (0, 0, "none"),
+    (1, 512, "minimal"),
+    (513, 1024, "low"),
+    (1025, 8192, "medium"),
+    (8193, 24576, "high"),
+    (24577, 32768, "xhigh"),
+    (32769, None, "max"),
+)
+
+# The alias the second half of a model-switch case asks for. The first
+# turn asks `switch-from`; only a later request, which carries the earlier
+# assistant reply as history, can ask for this one.
+SWITCH_TARGET_MODEL = "switch-target"
 
 # Pattern tokens deliberately absent from the predicate table: they have a
 # closed-set entry and no case, so no fixture can claim one yet. Listed
@@ -429,6 +461,142 @@ def _large_context(fixture_dir):
         )
 
 
+def _case_validator():
+    """validate_case.py beside this file, imported only by the predicate
+    that reads a case: every other predicate answers from the fixture
+    alone, in trees that carry no case set."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    try:
+        import validate_case
+    except ImportError as exc:
+        raise PatternError(f"validate_case.py is not beside {__file__}: {exc}") from exc
+    return validate_case
+
+
+def _read_meta_case_id(fixture_dir):
+    path = os.path.join(fixture_dir, META_FILE)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            meta = json.load(handle)
+    except FileNotFoundError as exc:
+        raise PatternError(f"no {META_FILE}; the fixture names no case") from exc
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PatternError(f"unreadable {META_FILE}: {exc}") from exc
+    case_id = meta.get("case_id") if isinstance(meta, dict) else None
+    if not isinstance(case_id, str) or not case_id:
+        raise PatternError(f"{META_FILE} carries no case_id; the expected level is unknown")
+    # The id names a file under CASES_DIR, so its charset is checked before
+    # it is joined onto a path.
+    if not _case_validator().ID_RE.match(case_id):
+        raise PatternError(f"{META_FILE} case_id {case_id!r} is not a case id")
+    return case_id
+
+
+def _expected_effort(fixture_dir):
+    case_id = _read_meta_case_id(fixture_dir)
+    validate_case = _case_validator()
+    try:
+        case = validate_case.validate(os.path.join(CASES_DIR, f"{case_id}.json"))
+    except validate_case.CaseError as exc:
+        raise PatternError(f"case {case_id!r}: {exc}") from exc
+    level = case["knobs"]["effort"]
+    if level is None:
+        raise PatternError(f"case {case_id!r} sets no effort level; there is nothing to compare")
+    return level
+
+
+def level_from_budget(budget):
+    for low, high, level in BUDGET_BANDS:
+        if budget >= low and (high is None or budget <= high):
+            return level
+    raise PatternError(f"thinking.budget_tokens={budget} is in no band")
+
+
+def _openai_effort(body):
+    """The effort an OpenAI-dialect ingress reads, and where it was found.
+
+    Chat accepts a top-level `reasoning_effort` or a nested
+    `reasoning.effort`, and the nested one wins. Responses reads only the
+    nested one, so a top-level `reasoning_effort` beside an `input` list is
+    not an effort routectl sees.
+    """
+    reasoning = body.get("reasoning")
+    if isinstance(reasoning, dict) and isinstance(reasoning.get("effort"), str):
+        return reasoning["effort"], "reasoning.effort"
+    top = body.get("reasoning_effort")
+    if isinstance(top, str) and RESPONSES_TURNS_KEY not in body:
+        return top, "reasoning_effort"
+    return None
+
+
+def _anthropic_effort(body):
+    """The effort an Anthropic ingress reads, and where it was found.
+
+    `output_config.effort` is the explicit level. Without it, an enabled
+    thinking block's `budget_tokens` is what a translating egress turns
+    into a level, by band.
+    """
+    output_config = body.get("output_config")
+    if isinstance(output_config, dict) and isinstance(output_config.get("effort"), str):
+        return output_config["effort"], "output_config.effort"
+    thinking = body.get("thinking")
+    if not isinstance(thinking, dict) or thinking.get("type") != "enabled":
+        return None
+    budget = thinking.get("budget_tokens")
+    if not isinstance(budget, int) or isinstance(budget, bool) or budget < 0:
+        return None
+    return level_from_budget(budget), f"thinking.budget_tokens={budget}"
+
+
+def _effort(fixture_dir):
+    """The body's effective effort level equals the case's `knobs.effort`.
+
+    The level is read from the case the fixture's meta.json names, never
+    from the claim beside it. A body carrying an effort on both dialects'
+    carriers is refused as ambiguous rather than resolved by precedence,
+    for the same reason `_turn_list` refuses two turn lists.
+    """
+    expected = _expected_effort(fixture_dir)
+    body = _read_ingress_body(fixture_dir)
+    found = [hit for hit in (_openai_effort(body), _anthropic_effort(body)) if hit]
+    if not found:
+        raise PatternError(
+            "the ingress body carries no effort (output_config.effort, "
+            "thinking.budget_tokens, reasoning.effort or reasoning_effort)"
+        )
+    if len(found) > 1:
+        raise PatternError(
+            "the ingress body carries an effort on more than one dialect's carrier "
+            f"({', '.join(source for _, source in found)}); which one applies is ambiguous"
+        )
+    level, source = found[0]
+    if level != expected:
+        raise PatternError(f"{source} gives effort {level!r}, the case asks for {expected!r}")
+
+
+def _carries_assistant_turn(turns):
+    return any(isinstance(turn, dict) and turn.get("role") == "assistant" for turn in turns)
+
+
+def _model_switch(fixture_dir):
+    """The request asks for the switch target AND replays an earlier reply.
+
+    Either half alone is reachable without a switch: any multi-turn case
+    carries history, and a first turn could name the target. Only a later
+    request on the target model carries a reply the first model wrote.
+    """
+    body = _read_ingress_body(fixture_dir)
+    model = body.get("model")
+    if model != SWITCH_TARGET_MODEL:
+        raise PatternError(f"ingress model is {model!r}, not {SWITCH_TARGET_MODEL!r}")
+    turns, turns_key = _turn_list(body)
+    if not _carries_assistant_turn(turns):
+        raise PatternError(
+            f"no {turns_key} turn has role assistant; the request carries no earlier reply"
+        )
+
+
 def _on_ingress_line(line_predicate):
     """Adapt a structural-line predicate to a fixture directory."""
 
@@ -453,6 +621,8 @@ PREDICATES = {
     "tool-use-multiturn": _tool_use_multiturn,
     "large-context": _large_context,
     "mcp-tools": _mcp_tools,
+    "effort": _effort,
+    "model-switch": _model_switch,
 }
 # --- END PREDICATES ---
 

@@ -57,7 +57,7 @@ separator.
 | `schema_version` | integer | must be `1` |
 | `case_id` | string | `^[a-z0-9]+(-[a-z0-9]+)*$`, and equal to the filename stem |
 | `title` | string | non-empty, single-line; a human summary of the interaction |
-| `wire_pattern` | string | one of `baseline`, `tool-use-multiturn`, `cache-breakpoints`, `thinking`, `large-context`, `mcp-tools` |
+| `wire_pattern` | string | one of `baseline`, `tool-use-multiturn`, `cache-breakpoints`, `thinking`, `large-context`, `mcp-tools`, `effort`, `model-switch` |
 | `turns` | array | at least one object, each with exactly one key `prompt`: a non-empty single-line string |
 | `knobs` | object | exactly the six keys below, all required |
 | `notes` | string | OPTIONAL, single-line |
@@ -136,7 +136,10 @@ python3 scripts/drivers/lib/verify_pattern.py <fixture-dir> <pattern>
 ```
 
 A pattern in the vocabulary here needs a predicate there, or a fixture
-claiming it is refused rather than accepted unverified.
+claiming it is refused rather than accepted unverified. `effort` is the one
+predicate that reads a case back: the level the captured body must carry
+is this directory's `knobs.effort` for the case the fixture's `meta.json`
+`case_id` names, so an `effort` case must set a level.
 
 ## Running a case
 

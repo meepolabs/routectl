@@ -1069,6 +1069,198 @@ denies "mcp-tools refuses a body that offers no tools at all" \
 denies "a fixture with no ingress body is refused for mcp-tools" \
     "$pat/tools-no-body" mcp-tools "recorded no ingress body"
 
+# --- effort: the body's effective level equals the case's knob ----------
+# The expected level is the `knobs.effort` of the case meta.json's case_id
+# names, resolved beside the verifier. A throwaway tree holds copies of the
+# verifier and the validator plus planted cases, so the committed case set
+# is never the input.
+eff_tree="$pat/effort-tree"
+mkdir -p "$eff_tree/lib" "$eff_tree/cases"
+cp "$VERIFIER" "$DRIVERS/lib/validate_case.py" "$eff_tree/lib/"
+EFF_VERIFIER="$eff_tree/lib/verify_pattern.py"
+plant_case() {
+    python3 - "$CASES/tools-multiturn-01.json" "$eff_tree/cases/$1.json" "$1" "$2" <<'PY'
+import json, sys
+with open(sys.argv[1]) as fh:
+    case = json.load(fh)
+case["case_id"] = sys.argv[3]
+case["knobs"]["effort"] = json.loads(sys.argv[4])
+with open(sys.argv[2], "w") as fh:
+    json.dump(case, fh)
+PY
+}
+plant_case effort-low '"low"'
+plant_case effort-null 'null'
+
+# Stage a fixture whose meta.json names `$2` as its case (an empty `$2`
+# writes no meta.json at all) and whose ingress body is `$3`.
+stage_effort() {
+    local name="$1" case_id="$2" body="$3" dir
+    dir="$(stage "$name" "" "$body")"
+    [ -n "$case_id" ] && printf '{"case_id":"%s","wire_pattern":"effort"}' "$case_id" >"$dir/meta.json"
+    printf '%s\n' "$dir"
+}
+eff_exhibits() {
+    local label="$1" dir="$2" out
+    if out="$(python3 -B "$EFF_VERIFIER" "$dir" effort 2>&1)"; then
+        echo "PASS: $label"
+    else
+        fail "$label -- the verifier refused it: $out"
+    fi
+}
+eff_denies() {
+    local label="$1" dir="$2" needle="$3" out rc=0
+    out="$(python3 -B "$EFF_VERIFIER" "$dir" effort 2>&1)" || rc=$?
+    if [ "$rc" = 0 ]; then
+        fail "$label -- the verifier ACCEPTED it"
+    elif ! printf '%s' "$out" | grep -qF -- "$needle"; then
+        fail "$label -- refused, but the reason did not mention '$needle': $out"
+    else
+        echo "PASS: $label"
+    fi
+}
+
+# One accepted body per carrier routectl's ingress reads.
+while IFS='|' read -r eff_label eff_body; do
+    eff_exhibits "effort accepts the case level on $eff_label" \
+        "$(stage_effort "effort-ok-$(printf '%s' "$eff_label" | tr -c 'a-z' '-')" effort-low "$eff_body")"
+done <<'ROWS'
+anthropic output_config.effort|{"model":"m","output_config":{"effort":"low"},"thinking":{"type":"adaptive"},"messages":[{"role":"user","content":"hi"}]}
+Responses reasoning.effort|{"model":"m","reasoning":{"effort":"low","summary":"auto"},"input":[{"type":"message","role":"user","content":"hi"}]}
+chat top-level reasoning_effort|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}
+chat nested reasoning.effort|{"model":"m","reasoning":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}
+chat nested reasoning.effort over a different top-level one|{"model":"m","reasoning_effort":"high","reasoning":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}
+ROWS
+
+# The refusal half: each row flips one clause of an accepted row above.
+while IFS='|' read -r eff_label eff_case eff_body eff_needle; do
+    eff_denies "effort refuses $eff_label" \
+        "$(stage_effort "effort-no-$(printf '%s' "$eff_label" | tr -c 'a-z' '-')" "$eff_case" "$eff_body")" \
+        "$eff_needle"
+done <<'ROWS'
+another level on output_config.effort|effort-low|{"model":"m","output_config":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}|gives effort 'high'
+another level on Responses reasoning.effort|effort-low|{"model":"m","reasoning":{"effort":"medium"},"input":[{"type":"message","role":"user","content":"hi"}]}|gives effort 'medium'
+another level on chat reasoning_effort|effort-low|{"model":"m","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}]}|gives effort 'high'
+a top-level level the nested one overrides|effort-low|{"model":"m","reasoning_effort":"low","reasoning":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}|gives effort 'high'
+a top-level reasoning_effort on a Responses body|effort-low|{"model":"m","reasoning_effort":"low","input":[{"type":"message","role":"user","content":"hi"}]}|carries no effort
+an absent effort field|effort-low|{"model":"m","messages":[{"role":"user","content":"hi"}]}|carries no effort
+an effort on two dialects' carriers|effort-low|{"model":"m","output_config":{"effort":"low"},"reasoning":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}|more than one dialect
+a fixture with no meta.json||{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|no meta.json
+a case whose effort knob is null|effort-null|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|sets no effort level
+a case id naming no case|effort-absent|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}|unreadable
+ROWS
+
+no_case_id="$(stage_effort effort-no-case-id "" '{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}')"
+printf '{"case_id":"","wire_pattern":"effort"}' >"$no_case_id/meta.json"
+eff_denies "effort refuses a meta.json with no case_id" "$no_case_id" "carries no case_id"
+printf '{"case_id":"../cases/effort-low","wire_pattern":"effort"}' >"$no_case_id/meta.json"
+eff_denies "effort refuses a case_id that is not a case id" "$no_case_id" "is not a case id"
+
+# The Anthropic budget form: with no output_config.effort, an enabled
+# thinking block's budget reaches a translating egress as the level whose
+# band holds it. Both edges of the `low` band accept; one token outside
+# either edge is another level.
+budget_body() {
+    printf '{"model":"m","thinking":{"type":"enabled","budget_tokens":%s},"messages":[{"role":"user","content":"hi"}]}' "$1"
+}
+for eff_budget in 513 1024; do
+    eff_exhibits "effort accepts a thinking budget of $eff_budget inside the low band" \
+        "$(stage_effort "effort-budget-$eff_budget" effort-low "$(budget_body "$eff_budget")")"
+done
+eff_denies "effort refuses a thinking budget of 512, in the minimal band" \
+    "$(stage_effort effort-budget-512 effort-low "$(budget_body 512)")" "gives effort 'minimal'"
+eff_denies "effort refuses a thinking budget of 1025, in the medium band" \
+    "$(stage_effort effort-budget-1025 effort-low "$(budget_body 1025)")" "gives effort 'medium'"
+eff_denies "effort refuses a budget on a thinking block that is not enabled" \
+    "$(stage_effort effort-budget-disabled effort-low \
+        '{"model":"m","thinking":{"type":"disabled","budget_tokens":1024},"messages":[{"role":"user","content":"hi"}]}')" \
+    "carries no effort"
+eff_exhibits "an explicit output_config.effort wins over a budget in another band" \
+    "$(stage_effort effort-explicit-over-budget effort-low \
+        '{"model":"m","output_config":{"effort":"low"},"thinking":{"type":"enabled","budget_tokens":24576},"messages":[{"role":"user","content":"hi"}]}')"
+
+# The committed tree resolves its own case set: a fixture naming a
+# committed case with a null effort is refused for that reason, which
+# proves the verifier found the case rather than failing to read it.
+denies "the committed verifier reads the committed case set" \
+    "$(stage_effort effort-committed-null plain-turn-01 '{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content":"hi"}]}')" \
+    effort "sets no effort level"
+
+# --- the budget bands are welded to the product's -----------------------
+# BUDGET_BANDS is a copy of level_from_budget's match arms in effort.rs.
+# The weld reads those arms as TEXT and fails loudly when the function or
+# its arms cannot be found, so a parse that found nothing cannot match.
+budget_weld() {
+    python3 -B - "$1" "$DRIVERS/lib" <<'PY'
+import re, sys
+
+sys.path.insert(0, sys.argv[2])
+import verify_pattern
+
+text = open(sys.argv[1], encoding="utf-8").read()
+fn = re.search(r"fn level_from_budget\(budget: u32\) -> &'static str \{(.*?)\n\}", text, re.S)
+if not fn:
+    print("no level_from_budget function in the crate file")
+    sys.exit(2)
+arms = re.findall(r'^\s*(\d+)(?:\.\.=(\d+))?\s*=>\s*"([a-z]+)",\s*$', fn.group(1), re.M)
+tail = re.findall(r'^\s*_\s*=>\s*"([a-z]+)",\s*$', fn.group(1), re.M)
+if not arms or len(tail) != 1:
+    print(f"parsed {len(arms)} bounded arms and {len(tail)} catch-all arms")
+    sys.exit(2)
+bands = [(int(lo), int(hi or lo), level) for lo, hi, level in arms]
+bands.append((bands[-1][1] + 1, None, tail[0]))
+if tuple(bands) != verify_pattern.BUDGET_BANDS:
+    print(f"crate {bands} != verifier {list(verify_pattern.BUDGET_BANDS)}")
+    sys.exit(1)
+print("match")
+PY
+}
+check "the verifier's budget bands equal the crate's level_from_budget" "match" \
+    "$(budget_weld "$EFFORT_RS" 2>&1)"
+band_mut="$(mktemp -d)"
+sed 's/513\.\.=1024 => "low"/513..=2048 => "low"/' "$EFFORT_RS" >"$band_mut/drifted.rs"
+sed 's/fn level_from_budget/fn band_of_budget/' "$EFFORT_RS" >"$band_mut/renamed.rs"
+check_ne "the band drift copy actually changed an arm" \
+    "$(grep -c '513..=1024' "$EFFORT_RS")" "$(grep -c '513..=1024' "$band_mut/drifted.rs")"
+band_rc=0
+band_out="$(budget_weld "$band_mut/drifted.rs" 2>&1)" || band_rc=$?
+check "the band weld reports a drifted crate band" "1" "$band_rc"
+band_rc=0
+band_out="$(budget_weld "$band_mut/renamed.rs" 2>&1)" || band_rc=$?
+check "the band weld fails loudly when the function is absent" \
+    "2: no level_from_budget function in the crate file" "$band_rc: $band_out"
+rm -rf "$band_mut"
+unset eff_label eff_case eff_body eff_needle eff_budget band_rc band_out no_case_id
+
+# --- model-switch: the target model AND an earlier reply ---------------
+# Either half alone is reachable with no switch at all: any multi-turn case
+# replays history, and nothing stops a first turn naming the target.
+switch_chat='{"model":"switch-target","messages":[
+ {"role":"user","content":"one"},
+ {"role":"assistant","content":"first reply"},
+ {"role":"user","content":"two"}]}'
+exhibits "model-switch accepts switch-target with an assistant message" \
+    "$(stage switch-chat "" "$switch_chat")" model-switch
+switch_responses='{"model":"switch-target","input":[
+ {"type":"message","role":"user","content":[{"type":"input_text","text":"one"}]},
+ {"type":"message","role":"assistant","content":[{"type":"output_text","text":"first reply"}]},
+ {"type":"message","role":"user","content":[{"type":"input_text","text":"two"}]}]}'
+exhibits "model-switch accepts switch-target with a Responses assistant input item" \
+    "$(stage switch-responses "" "$switch_responses")" model-switch
+denies "model-switch refuses switch-target with no earlier reply" \
+    "$(stage switch-no-history "" '{"model":"switch-target","messages":[{"role":"user","content":"one"}]}')" \
+    model-switch "no messages turn has role assistant"
+denies "model-switch refuses a Responses body with no earlier reply" \
+    "$(stage switch-responses-no-history "" \
+        '{"model":"switch-target","input":[{"type":"message","role":"user","content":"one"}]}')" \
+    model-switch "no input turn has role assistant"
+denies "model-switch refuses history on the first model" \
+    "$(stage switch-from "" "${switch_chat/switch-target/switch-from}")" \
+    model-switch "not 'switch-target'"
+denies "model-switch refuses history with no model" \
+    "$(stage switch-no-model "" '{"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"r"}]}')" \
+    model-switch "not 'switch-target'"
+
 # --- the shared classification set ------------------------------------
 # The structural lines the three structural predicates are asserted
 # against, so an implementation of them cannot drift unnoticed from what a
@@ -1134,14 +1326,18 @@ fi
 # The set is scoped to the structural predicates, and the mode that reads
 # it refuses a body-census pattern rather than answering "no" -- a census
 # question a line cannot decide is the wrong question, not a rejection.
-for pattern in tool-use-multiturn large-context mcp-tools; do
-    if printf '%s' "$(s_line ingress 0 disabled 0)" | \
-        python3 "$VERIFIER" --structural-line "$pattern" 2>/dev/null; then
+for pattern in tool-use-multiturn large-context mcp-tools effort model-switch; do
+    out="$(printf '%s' "$(s_line ingress 0 disabled 0)" |
+        python3 "$VERIFIER" --structural-line "$pattern" 2>&1)" && rc=0 || rc=$?
+    if [ "$rc" = 0 ]; then
         fail "a structural line satisfied the body-census pattern $pattern"
+    elif ! printf '%s' "$out" | grep -qF "is not decided by a structural line"; then
+        fail "the $pattern census was refused for the wrong reason: $out"
     else
         echo "PASS: a structural line cannot classify the $pattern census"
     fi
 done
+unset out rc
 
 rm -rf "$pat"
 

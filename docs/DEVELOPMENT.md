@@ -1356,9 +1356,21 @@ Every predicate keys on the INGRESS side only -- the case controls what the
 client sends, not the provider dialect the request is translated into.
 `baseline`, `thinking`, and `cache-breakpoints` read the ingress structural
 summary line from `structural.txt`; `tool-use-multiturn`, `large-context`,
-and `mcp-tools` read `ingress_request.json` (a resent tool-call / result
-pair, a body floor, and an offered tool name in the server-namespaced
-`mcp__<server>__<tool>` shape). The `large-context` floor is 128 KiB of
+`mcp-tools`, `effort` and `model-switch` read `ingress_request.json` (a
+resent tool-call / result pair, a body floor, an offered tool name in the
+server-namespaced `mcp__<server>__<tool>` shape, an effort level, and a
+`switch-target` model request that carries an earlier assistant turn).
+`effort` also reads `meta.json`: the level the body must carry is the
+`knobs.effort` of the case its `case_id` names, and a fixture with no
+`case_id`, or a case whose `effort` is null, is refused. The body's level
+is the one routectl's ingress reads: `output_config.effort` (Anthropic),
+`reasoning.effort` (Responses), or chat's nested `reasoning.effort`, else
+its top-level `reasoning_effort`. An Anthropic body with no
+`output_config.effort` passes only when an enabled thinking block's
+`budget_tokens` falls in the level's band of the product's
+budget-to-level table (`level_from_budget` in
+`crates/routectl-providers/src/effort.rs`, welded by
+`scripts/drivers.test.sh`). The `large-context` floor is 128 KiB of
 the parsed body with its `tools` key removed (re-serialized compactly as
 UTF-8), and that body must also carry the synthetic filler rows the driver
 writes: tool declarations alone can be larger than the floor and are not
@@ -1397,7 +1409,7 @@ the Rust reference logic through
 recorded verdict on both sides is the two implementations agreeing with
 each other, and a divergence is red rather than silent. Scoped to those
 three predicates -- the body-census predicates (`tool-use-multiturn`,
-`large-context`, `mcp-tools`) have no Rust counterpart to drift from, and a
+`large-context`, `mcp-tools`, `effort`, `model-switch`) have no Rust counterpart to drift from, and a
 structural line carries nothing that decides them.
 
 That same Rust test carries the other weld: it parses `WIRE_PATTERNS` out

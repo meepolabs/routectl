@@ -44,6 +44,8 @@ WIRE_PATTERNS = frozenset(
         "thinking",
         "large-context",
         "mcp-tools",
+        "effort",
+        "model-switch",
     }
 )
 # --- END WIRE_PATTERNS ---
