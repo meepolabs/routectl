@@ -52,6 +52,9 @@ hermes-chat.sh	openai	anthropic-api.deepseek	base-url	deepseek	deepseek-api-key	
 claude-code-print.sh	anthropic	openai-compat.opencode	base-url	opencode	opencode-api-key	-
 codex.sh	openai-responses	openai-compat.opencode	base-url	opencode	opencode-api-key	-
 hermes-chat.sh	openai	openai-compat.opencode	base-url	opencode	opencode-api-key	opencode
+claude-code-print.sh	anthropic	openai-compat.openrouter-paid	base-url	openrouter	openrouter-api-key	-
+codex.sh	openai-responses	openai-compat.openrouter-paid	base-url	openrouter	openrouter-api-key	-
+hermes-chat.sh	openai	openai-compat.openrouter-paid	base-url	openrouter	openrouter-api-key	-
 claude-code.sh	anthropic	anthropic-api	base-url	anthropic	-	-
 claude-code-print.sh	anthropic	anthropic-api	base-url	anthropic	-	-
 codex.sh	openai-responses	anthropic-api	base-url	anthropic	-	-
@@ -102,6 +105,9 @@ pi-chat.sh	openai	bedrock-mantle	base-url	bedrock	-	-
 claude-code-print.sh	anthropic	openai-compat.ollama	base-url	ollama	ollama-api-key	-
 codex.sh	openai-responses	openai-compat.ollama	base-url	ollama	ollama-api-key	-
 hermes-chat.sh	openai	openai-compat.ollama	base-url	ollama	ollama-api-key	-
+claude-code-print.sh	anthropic	openai-compat.openrouter	base-url	openrouter	openrouter-api-key	-
+codex.sh	openai-responses	openai-compat.openrouter	base-url	openrouter	openrouter-api-key	-
+hermes-chat.sh	openai	openai-compat.openrouter	base-url	openrouter	openrouter-api-key	-
 claude-code-print.sh	anthropic	openai-compat.nim	base-url	nvidia	nvidia-nim-api-key	-
 codex.sh	openai-responses	openai-compat.nim	base-url	nvidia	nvidia-nim-api-key	-
 hermes-chat.sh	openai	openai-compat.nim	base-url	nvidia	nvidia-nim-api-key	nvidia

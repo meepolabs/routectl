@@ -47,7 +47,7 @@ class PaidLanesLoadTests(unittest.TestCase):
                 handle.write("# planted\n" + "".join(line + "\n" for line in lines))
             return paid_lanes.load(path, CELLS_TSV)
 
-    def test_the_committed_table_holds_the_deepseek_lanes_required_and_opencode_opt_in(self) -> None:
+    def test_the_committed_table_holds_the_deepseek_lanes_required_and_the_other_paid_lanes_opt_in(self) -> None:
         loaded = paid_lanes.load(paid_lanes.DEFAULT_PATH, CELLS_TSV)
 
         self.assertEqual(
@@ -56,6 +56,7 @@ class PaidLanesLoadTests(unittest.TestCase):
                 "openai-compat.deepseek": paid_lanes.REQUIRED,
                 "anthropic-api.deepseek": paid_lanes.REQUIRED,
                 "openai-compat.opencode": paid_lanes.OPT_IN,
+                "openai-compat.openrouter-paid": paid_lanes.OPT_IN,
             },
         )
         for lane, row in loaded.items():

@@ -440,16 +440,16 @@ expect_output "the failure names the absent target" \
 
 # --- an openrouter.ai provider on a free lane runs free models only ------
 # plant_openrouter UPSTREAM -- a fresh scratch tree gains a lane
-# `openai-compat.openrouter` with one cells.tsv row and one primary model
+# `openai-compat.openrouter-planted` with one cells.tsv row and one primary model
 # on an openrouter.ai provider running UPSTREAM.
 plant_openrouter() {
     fresh_copy
     grep -P '^hermes-chat\.sh\topenai\topenai-compat\.ollama\t' "$CELLS_TSV" |
-        sed 's/openai-compat\.ollama/openai-compat.openrouter/; s/\tollama\tollama-api-key\t/\topenrouter\topenrouter-api-key\t/' \
+        sed 's/openai-compat\.ollama/openai-compat.openrouter-planted/; s/\tollama\tollama-api-key\t/\topenrouter\topenrouter-api-key\t/' \
         >>"$WORK/cells.tsv"
-    printf 'openai-compat.openrouter\topenrouter-primary\t%s\tprimary\tgpt-oss\tno\n' "$1" >>"$WORK/models.tsv"
-    printf 'openai-compat.openrouter\thand\t2026-12-01\topenrouter.ai models page\thand-unverified\n' >>"$WORK/sources.tsv"
-    cat >"$WORK/cfg/openai-compat.openrouter.toml" <<EOF
+    printf 'openai-compat.openrouter-planted\topenrouter-primary\t%s\tprimary\tgpt-oss\tno\n' "$1" >>"$WORK/models.tsv"
+    printf 'openai-compat.openrouter-planted\thand\t2026-12-01\topenrouter.ai models page\thand-unverified\n' >>"$WORK/sources.tsv"
+    cat >"$WORK/cfg/openai-compat.openrouter-planted.toml" <<EOF
 version = 5
 
 [providers.openrouter]
@@ -490,9 +490,9 @@ expect_rc "a free lane running a :free openrouter.ai id passes" 0 weld_scratch
 plant_openrouter "openai/gpt-oss-120b"
 expect_rc "a free lane running a paid openrouter.ai id fails" 1 weld_scratch
 expect_output "the failure names the lane, the model and the id" \
-    "lane openai-compat.openrouter is not a paid lane, so openrouter-primary on openrouter.ai provider 'openrouter' must run a ':free' upstream, got 'openai/gpt-oss-120b'"
+    "lane openai-compat.openrouter-planted is not a paid lane, so openrouter-primary on openrouter.ai provider 'openrouter' must run a ':free' upstream, got 'openai/gpt-oss-120b'"
 
-set_paid openai-compat.openrouter
+set_paid openai-compat.openrouter-planted
 expect_rc "the same lane passes once paid_lanes.tsv lists it" 0 weld_scratch
 
 cp "$PAID_TSV" "$WORK/paid.tsv"
@@ -500,8 +500,8 @@ expect_rc "the same lane fails again once its paid row is gone" 1 weld_scratch
 expect_output "the refusal is the free-only rule again" "must run a ':free' upstream"
 
 plant_openrouter "openai/gpt-oss-120b"
-sed 's|https://openrouter.ai/api/v1|https://ollama.com/v1|' "$WORK/cfg/openai-compat.openrouter.toml" >"$WORK/or.toml"
-mv "$WORK/or.toml" "$WORK/cfg/openai-compat.openrouter.toml"
+sed 's|https://openrouter.ai/api/v1|https://ollama.com/v1|' "$WORK/cfg/openai-compat.openrouter-planted.toml" >"$WORK/or.toml"
+mv "$WORK/or.toml" "$WORK/cfg/openai-compat.openrouter-planted.toml"
 expect_rc "a non-:free id on a host other than openrouter.ai passes" 0 weld_scratch
 
 # --- model_sources.tsv: one well-formed row per models.tsv lane ---------
@@ -510,10 +510,10 @@ sources_rows() {
 }
 rows_total="$(sources_rows | wc -l)"
 rows_hand="$(sources_rows | awk -F'\t' '$2 == "hand" && $5 == "hand-unverified"' | wc -l)"
-if [ "$rows_total" -eq 11 ] && [ "$rows_hand" -eq 11 ]; then
-    pass "the committed model_sources.tsv has 11 rows, all hand and hand-unverified"
+if [ "$rows_total" -eq 13 ] && [ "$rows_hand" -eq 13 ]; then
+    pass "the committed model_sources.tsv has 13 rows, all hand and hand-unverified"
 else
-    fail "the committed model_sources.tsv has $rows_total rows, $rows_hand hand and hand-unverified; want 11 and 11"
+    fail "the committed model_sources.tsv has $rows_total rows, $rows_hand hand and hand-unverified; want 13 and 13"
 fi
 
 if leaks="$(source_leaks "$SOURCES_TSV")"; then

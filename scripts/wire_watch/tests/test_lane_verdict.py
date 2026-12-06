@@ -25,7 +25,7 @@ import inputs_fixture  # noqa: E402
 import report_cells as rc  # noqa: E402
 from report_cells import CellPlan, planned  # noqa: E402
 from test_report import GENERATED, RunCase  # noqa: E402
-from test_report_use import PAID_HEADER, table_rows  # noqa: E402
+from test_report_use import table_rows  # noqa: E402
 
 import lane_verdict  # noqa: E402
 import matrix  # noqa: E402
@@ -169,8 +169,8 @@ class OutsideTheMatrixTests(VerdictCase):
 
 class BrokenRoot:
     """A temp root with byte copies of cells.tsv, models.tsv,
-    model_sources.tsv and an empty paid_lanes.tsv, and a drivers dir
-    linking every entry of the real one except `cases`, which is copied."""
+    model_sources.tsv and paid_lanes.tsv, and a drivers dir linking every
+    entry of the real one except `cases`, which is copied."""
 
     def __init__(self, base: str) -> None:
         self.root = tempfile.mkdtemp(prefix="root-", dir=base)
@@ -178,10 +178,8 @@ class BrokenRoot:
         drivers = os.path.join(self.root, "scripts", "drivers")
         os.makedirs(wire_watch)
         os.makedirs(drivers)
-        for name in ("cells.tsv", "models.tsv", "model_sources.tsv"):
+        for name in ("cells.tsv", "models.tsv", "model_sources.tsv", "paid_lanes.tsv"):
             shutil.copyfile(os.path.join(rc.WIRE_WATCH, name), os.path.join(wire_watch, name))
-        with open(os.path.join(wire_watch, "paid_lanes.tsv"), "w", encoding="utf-8") as handle:
-            handle.write(PAID_HEADER)
         for name in os.listdir(rc.PATHS.drivers_dir):
             if name != "cases":
                 os.symlink(os.path.join(rc.PATHS.drivers_dir, name), os.path.join(drivers, name))
@@ -239,7 +237,7 @@ class DenominatorUnavailableTests(VerdictCase):
 
         lanes = {mdtext.esc(lane) for lane in matrix.cell_lanes(rc.PATHS.cells_tsv)}
         self.assertEqual(set(self.verdict_rows(built)), lanes)
-        self.assertEqual(len(lanes), 11)
+        self.assertEqual(len(lanes), 13)
 
 
 HARNESS_HEADING = "Tested harness x lane"
@@ -315,7 +313,7 @@ class HarnessLaneTableTests(VerdictCase):
                 rows = self.table(plans)
 
                 self.assertEqual([r[4:6] for k, r in rows.items() if k == hermes], [verdict])
-                self.assertEqual(len([k for k in rows if k[0] == "hermes"]), 10)
+                self.assertEqual(len([k for k in rows if k[0] == "hermes"]), 12)
 
     def test_every_committed_driver_has_a_family(self) -> None:
         drivers = {row.driver for row in matrix.load_rows(rc.PATHS)}

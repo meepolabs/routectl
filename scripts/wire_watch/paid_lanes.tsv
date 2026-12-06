@@ -27,7 +27,11 @@
 # The opencode lane is priced at its primary's pay-as-you-go rate, which
 # its two extras do not exceed. It is opt-in: its free models refuse
 # clients other than opencode, so every model it can run is billed.
+# The paid OpenRouter lane runs one model that several hosts serve at
+# different prices, and OpenRouter may route a request to any of them, so
+# each price is the highest any listed host charges for it.
 lane	admission	input_usd_per_mtok	output_usd_per_mtok	cache_read_usd_per_mtok	source	as_of
 openai-compat.deepseek	required	1.32	3.96	0.044	https://api-docs.deepseek.com/quick_start/pricing	2026-12-06
 anthropic-api.deepseek	required	1.32	3.96	0.044	https://api-docs.deepseek.com/quick_start/pricing	2026-12-06
 openai-compat.opencode	opt-in	0.12	0.48	0.0024	https://opencode.ai/docs/zen/	2026-12-06
+openai-compat.openrouter-paid	opt-in	0.58	2.40	0.03	https://openrouter.ai/deepseek/deepseek-v4.1-flash	2026-12-06

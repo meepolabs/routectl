@@ -406,10 +406,10 @@ class RecordedInputsTests(PlanCase):
             self.assertEqual(len(shown), 1, before)
             self.assertTrue(shown[0].startswith(f"routectl presents {label} {compiled[key]} / harness {pins[key]} ("))
         rows = [line for line in before if line.startswith("sources ")]
-        self.assertEqual(len(lanes), 11)
+        self.assertEqual(len(lanes), 13)
         self.assertEqual([row.split(":", 1)[0] for row in rows], [f"sources {lane}" for lane in lanes])
         self.assertTrue(all(f": hand {sources_summary.NOT_REFRESHED}; " in row for row in rows), rows)
-        self.assertIn("models refreshed: 0 of 11 lanes", before)
+        self.assertIn("models refreshed: 0 of 13 lanes", before)
 
 
 TABLE_ANCHOR = "# A driver selects a candidate"
@@ -653,6 +653,40 @@ class AdmissionPlanTests(InProcessPlanCase):
         block = parse_plan(out)[lane]
         self.assertEqual((block["planned"], block["to_launch"]), (len(states), 0))
         self.assertIn("paid: admission opt-in, budget none", block["lines"])
+
+    def test_the_committed_openrouter_lanes_without_their_key_or_budget_launch_nothing(self) -> None:
+        rows = [
+            ("openai-compat.openrouter", ("credential", "missing"), []),
+            ("openai-compat.openrouter-paid", ("token-budget", "not-opted-in"), ["paid: admission opt-in, budget none"]),
+        ]
+        for lane, (reason, detail), shown in rows:
+            with self.subTest(lane):
+                code, led, out, logged = self.planned([f"*.{lane}.*"])
+
+                self.assertEqual(code, run.EXIT_OK, logged)
+                assert led is not None
+                states = [(e.state, e.reason, e.detail) for e in led.entries]
+                self.assertEqual(set(states), {(CellState.NOT_RUN, reason, detail)})
+                block = parse_plan(out)[lane]
+                self.assertEqual((block["planned"], block["to_launch"]), (len(states), 0))
+                self.assertEqual(not_run_lines(block), [f"not run: {len(states)} {reason} ({detail})"])
+                for line in shown:
+                    self.assertIn(line, block["lines"])
+
+    def test_the_committed_openrouter_lanes_launch_with_their_key_and_a_paid_budget(self) -> None:
+        self.rig.key("openrouter-api-key", PLANTED_KEY)
+        lanes = ("openai-compat.openrouter", "openai-compat.openrouter-paid")
+
+        code, _, out, logged = self.planned(
+            [f"*.{lane}.*" for lane in lanes], "--token-budget", "openai-compat.openrouter-paid=1000",
+        )
+
+        self.assertEqual(code, run.EXIT_OK, logged)
+        blocks = parse_plan(out)
+        for lane in lanes:
+            with self.subTest(lane):
+                self.assertGreater(blocks[lane]["planned"], 0)
+                self.assertEqual(blocks[lane]["to_launch"], blocks[lane]["planned"])
 
     def test_a_required_lane_shows_its_admission(self) -> None:
         code, _, out, logged = self.planned(

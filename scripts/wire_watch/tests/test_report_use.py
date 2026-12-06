@@ -29,7 +29,6 @@ import mdtext  # noqa: E402
 import report  # noqa: E402
 from ledger import CellState, Tokens  # noqa: E402
 
-PAID_HEADER = "lane\tadmission\tinput_usd_per_mtok\toutput_usd_per_mtok\tcache_read_usd_per_mtok\tsource\tas_of\n"
 PAID_LANE = "anthropic-api"
 FREE_LANE = "openai-responses"
 OTHER_FREE_LANE = "bedrock-converse"
@@ -109,19 +108,20 @@ class IdentityHeaderTests(RunCase):
 
 
 class PaidRoot:
-    """A temp root: byte copies of cells.tsv, models.tsv and
-    model_sources.tsv, the real drivers dir, and a paid_lanes.tsv holding
-    `paid_rows`."""
+    """A temp root: byte copies of cells.tsv, models.tsv,
+    model_sources.tsv and paid_lanes.tsv, the real drivers dir, and
+    `paid_rows` appended to the paid table. The committed paid rows stay,
+    because the lane weld holds a lane without one to free models."""
 
     def __init__(self, base: str, paid_rows: str) -> None:
         self.root = tempfile.mkdtemp(prefix="root-", dir=base)
         wire_watch = os.path.join(self.root, "scripts", "wire_watch")
         os.makedirs(wire_watch)
-        for name in ("cells.tsv", "models.tsv", "model_sources.tsv"):
+        for name in ("cells.tsv", "models.tsv", "model_sources.tsv", "paid_lanes.tsv"):
             shutil.copyfile(os.path.join(rc.WIRE_WATCH, name), os.path.join(wire_watch, name))
         os.symlink(rc.PATHS.drivers_dir, os.path.join(self.root, "scripts", "drivers"))
-        with open(os.path.join(wire_watch, "paid_lanes.tsv"), "w", encoding="utf-8") as handle:
-            handle.write(PAID_HEADER + paid_rows)
+        with open(os.path.join(wire_watch, "paid_lanes.tsv"), "a", encoding="utf-8") as handle:
+            handle.write(paid_rows)
         self.paths = matrix.Paths.from_root(self.root)
 
 

@@ -1,0 +1,61 @@
+# Hermetic driver config for the `openai-compat.openrouter` lane: OpenRouter
+# (openrouter.ai) on the OpenAI Chat Completions wire shape, free models
+# only. The lane is not in scripts/wire_watch/paid_lanes.tsv, so the lane
+# weld (scripts/drivers/config/lane_configs.py) refuses any model here
+# whose upstream does not end in `:free`. A paid OpenRouter model belongs
+# in the opt-in `openai-compat.openrouter-paid` lane instead.
+#
+# COMMITTED ON PURPOSE. `scripts/capture_driver.sh` hashes THIS FILE and
+# records the digest as `meta.config_sha` on every fixture the lane
+# produces, so a rerun of a case under a drifted config reads as a config
+# change rather than as client drift. Editing this file therefore
+# invalidates every prior fixture's comparability -- that is the intent,
+# not a hazard, but it means an edit is a deliberate act.
+#
+# Nothing here is environment-derived: no real path, no account, no
+# credential. The only credential is a REFERENCE to an env var the runner
+# forwards from its caller (the `ROUTECTL_DRIVER_*` passthrough
+# namespace); an unset one keeps the daemon from starting rather than
+# silently routing somewhere else.
+#
+# The daemon's state (usage database, runtime state) lands under
+# `$XDG_CONFIG_HOME/routectl/`, which the runner points at a throwaway
+# directory. That default resolution is what keeps a driven run off the
+# operator's own state -- no path in this file names it.
+#
+# The model id is the one OpenRouter's model catalog names
+# (https://openrouter.ai/models filtered to free models with tool calling,
+# read 2026-12-06). Free models are rate limited per account (50 requests
+# a day below 10 purchased credits), so the lane runs its primary only.
+
+version = 5
+
+# Placeholder only. The runner ALWAYS overrides the bind port on the
+# command line (`serve --port`), because it selects a free port at boot
+# time. Overriding rather than rewriting this file keeps the hashed bytes
+# identical across runs: a port-patched copy would hash differently every
+# run and `meta.config_sha` would stop distinguishing config drift from
+# noise.
+[server]
+host = "127.0.0.1"
+port = 8787
+
+# OpenRouter's OpenAI-compatible base URL; the key is sent as
+# `Authorization: Bearer`.
+[providers.openrouter]
+format     = "openai-chat"
+base_url   = "https://openrouter.ai/api/v1"
+credential = "env://ROUTECTL_DRIVER_OPENROUTER_API_KEY"
+auth       = "bearer"
+
+[models.or-nemotron-3-5-lightning-free]
+provider          = "openrouter"
+upstream          = "nvidia/nemotron-3.5-lightning:free"
+reasoning_dialect = "openrouter"
+
+# `claude-*` catches the model ids an Anthropic-dialect client asks for by
+# name; `default` catches whatever a Chat Completions client was configured
+# with, so a driver does not have to know routectl's alias vocabulary.
+[aliases]
+"claude-*" = "or-nemotron-3-5-lightning-free"
+default    = "or-nemotron-3-5-lightning-free"

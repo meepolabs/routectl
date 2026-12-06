@@ -94,7 +94,16 @@ dollar figure is an upper bound. It also holds `openai-compat.opencode` as
 `opt-in`, priced at its primary's pay-as-you-go rate (its extras cost no
 more): opencode's free models refuse clients other than opencode, so a
 default run reads every opencode cell `NOT_RUN(token-budget)` with detail
-`not-opted-in`, and a `--token-budget` for the lane runs it.
+`not-opted-in`, and a `--token-budget` for the lane runs it. The paid
+OpenRouter lane, `openai-compat.openrouter-paid`, is `opt-in` the same way.
+It runs one model, priced at the highest rate any OpenRouter host lists for
+it, since OpenRouter may route a request to any of them.
+
+OpenRouter's free lane, `openai-compat.openrouter`, is not in the table, so
+the lane weld refuses any model on it whose OpenRouter id does not end in
+`:free`. Both OpenRouter lanes read the `openrouter-api-key` key file; with
+none in the key directory their cells read `NOT_RUN(credential)` with
+detail `missing`.
 
 NVIDIA NIM (`openai-compat.nim`) is free and its rows are the last rows of
 `cells.tsv`, so its cells start after every other free lane's cells have

@@ -128,7 +128,7 @@ class CommittedRowsTests(MatrixTestCase):
 
     def test_each_vendor_set_lane_runs_the_vendor_set(self) -> None:
         rows = matrix.load_rows(self.paths)
-        for lane in ("openai-compat.ollama", OPENCODE_LANE, NIM_LANE):
+        for lane in ("openai-compat.ollama", OPENCODE_LANE, NIM_LANE, OPENROUTER_LANE, OPENROUTER_PAID_LANE):
             with self.subTest(lane):
                 self.assertEqual(sorted(r.driver for r in rows if r.lane == lane), sorted(VENDOR_SET))
 
@@ -138,6 +138,15 @@ class CommittedRowsTests(MatrixTestCase):
 
         self.assertEqual(drivers["openai-compat.deepseek"], sorted(r.driver for r in rows if r.lane == "anthropic-api"))
         self.assertEqual(drivers["anthropic-api.deepseek"], sorted(VENDOR_SET))
+
+    def test_the_openrouter_lanes_run_free_ids_and_one_paid_primary(self) -> None:
+        models = data_rows(self.paths.models_tsv)
+        free = [m for m in models if m["lane"] == OPENROUTER_LANE and m["tier"] != "listed"]
+        paid = [(m["tier"], m["upstream"].endswith(":free")) for m in models if m["lane"] == OPENROUTER_PAID_LANE]
+
+        self.assertGreater(len(free), 0)
+        self.assertTrue(all(m["upstream"].endswith(":free") for m in free), free)
+        self.assertEqual(paid, [("primary", False)])
 
     def test_each_lane_rows_are_contiguous(self) -> None:
         lanes = [r.lane for r in matrix.load_rows(self.paths)]
@@ -151,6 +160,8 @@ VENDOR_SET = ("claude-code-print.sh", "codex.sh", "hermes-chat.sh")
 DEEPSEEK_LANES = {"openai-compat.deepseek", "anthropic-api.deepseek"}
 OPENCODE_LANE = "openai-compat.opencode"
 NIM_LANE = "openai-compat.nim"
+OPENROUTER_LANE = "openai-compat.openrouter"
+OPENROUTER_PAID_LANE = "openai-compat.openrouter-paid"
 NON_BEDROCK_LANES = {
     "anthropic-api",
     "anthropic-api.front-proxy",
@@ -160,6 +171,8 @@ NON_BEDROCK_LANES = {
     "anthropic-api.deepseek",
     OPENCODE_LANE,
     NIM_LANE,
+    OPENROUTER_LANE,
+    OPENROUTER_PAID_LANE,
 }
 
 
@@ -387,7 +400,7 @@ class ModelsTierTests(MatrixTestCase):
         self.assertEqual(counts, [21, 85, 55])
 
 
-OPENROUTER_LANE = "openai-compat.openrouter"
+PLANTED_OPENROUTER_LANE = "openai-compat.openrouter-planted"
 OPENROUTER_CONFIG = """version = 5
 
 [providers.openrouter]
@@ -423,13 +436,13 @@ class LaneConfigWeldRuleTests(MatrixTestCase):
 
     def plant_openrouter_lane(self, upstream: str) -> None:
         ollama = next(r for r in data_rows(self.paths.cells_tsv) if r["lane"] == "openai-compat.ollama")
-        row = dict(ollama, lane=OPENROUTER_LANE, providers="openrouter", key_file="openrouter-api-key", sweep="-")
+        row = dict(ollama, lane=PLANTED_OPENROUTER_LANE, providers="openrouter", key_file="openrouter-api-key", sweep="-")
         self.append(self.paths.cells_tsv, "\t".join(row[c] for c in matrix.CELLS_COLUMNS))
-        self.append(self.paths.models_tsv, f"{OPENROUTER_LANE}\topenrouter-primary\t{upstream}\tprimary\tgpt-oss\tno")
+        self.append(self.paths.models_tsv, f"{PLANTED_OPENROUTER_LANE}\topenrouter-primary\t{upstream}\tprimary\tgpt-oss\tno")
         self.append(
-            self.paths.model_sources_tsv, f"{OPENROUTER_LANE}\thand\t2026-12-01\topenrouter.ai models page\thand-unverified"
+            self.paths.model_sources_tsv, f"{PLANTED_OPENROUTER_LANE}\thand\t2026-12-01\topenrouter.ai models page\thand-unverified"
         )
-        with open(os.path.join(self.paths.config_dir, OPENROUTER_LANE + ".toml"), "w", encoding="utf-8") as handle:
+        with open(os.path.join(self.paths.config_dir, PLANTED_OPENROUTER_LANE + ".toml"), "w", encoding="utf-8") as handle:
             handle.write(OPENROUTER_CONFIG.format(upstream=upstream))
 
     def paid_tsv(self) -> str:
@@ -465,7 +478,7 @@ class LaneConfigWeldRuleTests(MatrixTestCase):
 
         rows = matrix.load_rows(self.paths)
 
-        self.assertIn(OPENROUTER_LANE, {r.lane for r in rows})
+        self.assertIn(PLANTED_OPENROUTER_LANE, {r.lane for r in rows})
 
     def test_a_non_free_id_is_refused_until_the_lane_is_paid(self) -> None:
         self.plant_openrouter_lane("openai/gpt-oss-120b")
@@ -473,7 +486,7 @@ class LaneConfigWeldRuleTests(MatrixTestCase):
             committed_paid = handle.read()
 
         self.assertEqual(len(self.free_only_refusals()), 1)
-        self.set_paid(OPENROUTER_LANE)
+        self.set_paid(PLANTED_OPENROUTER_LANE)
         matrix.load_rows(self.paths)
         with open(self.paid_tsv(), "w", encoding="utf-8") as handle:
             handle.write(committed_paid)
@@ -487,7 +500,7 @@ class LaneConfigWeldRuleTests(MatrixTestCase):
         )
 
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn(f"lane {OPENROUTER_LANE} is not a paid lane", proc.stdout)
+        self.assertIn(f"lane {PLANTED_OPENROUTER_LANE} is not a paid lane", proc.stdout)
 
 
 def case_ids(paths: matrix.Paths) -> list:
