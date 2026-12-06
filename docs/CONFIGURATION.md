@@ -532,10 +532,10 @@ When carrying an older file's lists over by hand:
   pass-through: client betas are forwarded except the ones the router
   withholds from the lane. For a beta that must never be sent, write:
 
-  ```toml
-  [capability.overrides.bedrock-west]
-  unsupported = ["beta:context-1m-2025-08-07"]
-  ```
+```toml
+[capability.overrides.bedrock-west]
+unsupported = ["beta:context-1m-2025-08-07"]
+```
 
   A body-field list has no successor; leave it out.
 
@@ -5619,21 +5619,21 @@ There is no override.
    starting point rather than the finished article -- add those fields to
    `[providers.anthropic-default]`:
 
-   ```toml
-   [providers.anthropic-default]
-   format        = "anthropic-messages"
-   base_url      = "https://api.anthropic.com"
-   credential    = "oauth://anthropic"
-   auth          = "bearer"
-   user_agent    = "claude-cli/2.1.294 (external, cli)"
-   forward_client_headers = [
-       "x-claude-code-session-id",
-       "x-claude-code-agent-id",
-       "x-claude-code-parent-agent-id",
-   ]
-   # plus a [providers.anthropic-default.header_extras] sub-table --
-   # see "Header pack" below
-   ```
+```toml
+[providers.anthropic-default]
+format        = "anthropic-messages"
+base_url      = "https://api.anthropic.com"
+credential    = "oauth://anthropic"
+auth          = "bearer"
+user_agent    = "claude-cli/2.1.294 (external, cli)"
+forward_client_headers = [
+    "x-claude-code-session-id",
+    "x-claude-code-agent-id",
+    "x-claude-code-parent-agent-id",
+]
+# plus a [providers.anthropic-default.header_extras] sub-table --
+# see "Header pack" below
+```
 
    Keep it as ONE entry: a second entry naming the same
    `oauth://anthropic` seat makes a later login ambiguous, and it refuses
@@ -5642,13 +5642,13 @@ There is no override.
    **Anthropic API key (no OAuth).** Standard pattern, no `routectl
    login` needed:
 
-   ```toml
-   [providers.anthropic-api-key]
-   format     = "anthropic-messages"
-   base_url   = "https://api.anthropic.com"
-   credential = "env://ANTHROPIC_API_KEY"
-   auth       = "x-api-key"
-   ```
+```toml
+[providers.anthropic-api-key]
+format     = "anthropic-messages"
+base_url   = "https://api.anthropic.com"
+credential = "env://ANTHROPIC_API_KEY"
+auth       = "x-api-key"
+```
 
 3. Add models and aliases that match what claude-code expects on the
    wire. claude-code 2.1.x sends `claude-haiku-4-5-...`,
@@ -5657,24 +5657,24 @@ There is no override.
    POOL rather than the member entry, so a second subscription seat added
    by a later login serves the same models with no further edit:
 
-   ```toml
-   [models.anthropic-haiku]
-   provider = "anthropic"
-   upstream = "claude-haiku-4-5-20251001"
+```toml
+[models.anthropic-haiku]
+provider = "anthropic"
+upstream = "claude-haiku-4-5-20251001"
 
-   [models.anthropic-sonnet]
-   provider = "anthropic"
-   upstream = "claude-sonnet-4-6"
+[models.anthropic-sonnet]
+provider = "anthropic"
+upstream = "claude-sonnet-4-6"
 
-   [models.anthropic-opus]
-   provider = "anthropic"
-   upstream = "claude-opus-4-7"
+[models.anthropic-opus]
+provider = "anthropic"
+upstream = "claude-opus-4-7"
 
-   [aliases]
-   "claude-haiku-*"  = "anthropic-haiku"
-   "claude-sonnet-*" = "anthropic-sonnet"
-   "claude-opus-*"   = "anthropic-opus"
-   ```
+[aliases]
+"claude-haiku-*"  = "anthropic-haiku"
+"claude-sonnet-*" = "anthropic-sonnet"
+"claude-opus-*"   = "anthropic-opus"
+```
 
 4. Set claude-code env vars in your shell profile (`~/.bashrc`,
    `~/.zshrc`, etc.). Use whatever `[server] port` your config sets
