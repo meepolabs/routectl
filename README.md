@@ -23,9 +23,9 @@ What it does:
 - **Any supported API format in, any provider out.** A harness that speaks the Anthropic Messages format
   can use an OpenAI-compatible provider, and the other way round. routectl translates the request and the
   answer.
-- **Local by default.** It listens on loopback only unless you say otherwise, so it can be reached from your
-  machine and not from the network. Its config holds references to keys and logins, never the secrets
-  themselves. See [SECURITY.md](SECURITY.md).
+- **Local by default.** It listens on loopback only unless you say otherwise, so other machines cannot reach
+  it directly. Its config holds references to keys and logins, never the secrets themselves. See
+  [SECURITY.md](SECURITY.md).
 - **You can see what happened.** A dashboard at `http://127.0.0.1:8787/` shows recent requests and the state
   of each account, and `routectl usage` sums up usage and cost.
 

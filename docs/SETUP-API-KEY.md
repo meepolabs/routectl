@@ -177,9 +177,12 @@ With no key flag, `routectl provider add` asks for the key and does not show it 
 API key for provider `deepseek`:
 ```
 
-The key then goes into no command line and no shell history. If a standard variable for that kind of
-provider is already set, such as `OPENAI_API_KEY`, routectl first offers to use it; answer `n` to be asked for
-the key.
+The key then goes into no command line and no shell history.
+
+If a standard variable such as `OPENAI_API_KEY` is set, routectl first offers to use that variable. It makes
+the offer for any OpenAI-compatible service, whichever service you are adding. Answer `n` unless the variable
+holds the key for this service: with `y`, or with Enter alone, routectl sends that variable's key to this
+provider's address.
 
 To store a key in a file without typing it on the command line, pipe it in:
 

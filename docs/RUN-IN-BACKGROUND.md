@@ -144,9 +144,10 @@ turn on lingering for your user once:
 loginctl enable-linger
 ```
 
-A routectl that runs all the time answers any program on the machine at any time. On a machine that other
-people log in to, set listener tokens first; see
-[What every harness needs](CONNECT-A-HARNESS.md#what-every-harness-needs).
+A routectl that runs all the time answers any program on the machine at any time, and a web page open in your
+browser can reach it too. Set a listener token, kept in a file as shown under
+[What every harness needs](CONNECT-A-HARNESS.md#what-every-harness-needs), and restart the service: tokens are
+read only at start.
 
 **Raise the log level.** Run `systemctl --user edit routectl`, add these two lines, save, and restart the
 service:
@@ -156,17 +157,17 @@ service:
 Environment=ROUTECTL_LOG=debug,aws_config=warn
 ```
 
-At this level routectl also logs the full error text a provider returns, and those lines stay in the journal
-after you remove the setting. Remove the two lines as soon as you have what you need. What the levels show is
-in [Logging](LOGGING.md).
+At this level routectl also logs more of the error text a provider returns, and those lines stay in the
+journal after you remove the setting. Remove the two lines as soon as you have what you need. What the
+levels show is in [Logging](LOGGING.md).
 
 ## Changing the config while it runs
 
 A running routectl picks up edits to its config file by itself, service or not. Most changes,
 including new providers, models and aliases, apply to the next request, with no restart.
 
-A few settings are read only at start, the port among them. `routectl config set` says so when you change
-one:
+A few settings are read only at start, the port and the listener tokens among them. `routectl config set`
+says so when you change one:
 
 ```
 updated `server.port`; restart required for: server.port

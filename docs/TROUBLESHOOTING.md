@@ -34,10 +34,10 @@ summary: PASS 14  WARN 1  FAIL 0
 - `doctor` exits with an error only when a line says `FAIL`. A `WARN` does not fail it.
 - With only API keys configured, this warning is expected and can be ignored:
   `WARN oauth credentials: no oauth providers are logged in`.
-- The `[Provider reachability]` section checks each provider. For a provider with an API key it sends one
-  small request with that key, so it needs the network. For a subscription account it checks only the stored
-  login, and for Bedrock only that AWS credentials can be found. A `PASS` for those two does not show that a
-  request would succeed.
+- The `[Provider reachability]` section checks each provider, and how depends on the provider. For a service
+  you reach at its own address with an API key, it sends one small request with that key, so it needs the
+  network. For a subscription account it checks only the stored login. For a provider on AWS it checks only
+  that the credential can be found. A `PASS` for those last two does not show that a request would succeed.
 - The `[Needs attention]` block at the top shows what is wrong right now, and it needs a running routectl.
   When routectl is not running, the block says so:
 
@@ -75,7 +75,7 @@ ROUTECTL_LOG=debug,aws_config=warn routectl serve
 ```
 
 Keep the `aws_config=warn` part: it holds back one line of the AWS library that names a credential id. At
-this level routectl also logs the full error text a provider returns. When routectl runs as a background
+this level routectl also logs more of the error text a provider returns. When routectl runs as a background
 service, its log is not in a terminal; see [Run routectl in the background](RUN-IN-BACKGROUND.md). The log
 reference, including what is never logged, is in [Logging](LOGGING.md).
 
@@ -225,8 +225,8 @@ If this page did not get you unstuck, open a bug report:
 The form asks for the routectl version, your harness and its version, your system, the exact error text,
 the steps, and the report `routectl doctor` prints. Read the report before you paste it. It leaves out
 secret values, but it shows the names you gave your providers, pools and accounts and the model ids you
-configured, and it can show a file path. A Bedrock profile ARN used as a model id contains your AWS account
-id. Do not paste your config file or unreviewed logs.
+configured, and it can show a file path. A Bedrock profile ARN used as a model id can contain your AWS
+account id. Do not paste your config file or unreviewed logs.
 
 A security problem does not go in a public issue. Report it by email as described in
 [SECURITY.md](../SECURITY.md).

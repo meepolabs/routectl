@@ -32,8 +32,8 @@ mkdir -p ~/.config/routectl
 printf 'version = 5\n' > ~/.config/routectl/config.toml
 ```
 
-That is the default place. If you set `ROUTECTL_CONFIG` or `XDG_CONFIG_HOME`, routectl reads its config from
-there, so create the file there instead.
+That is the default place. If you set `ROUTECTL_CONFIG`, create the file that variable names instead. If you
+set `XDG_CONFIG_HOME`, create `$XDG_CONFIG_HOME/routectl/config.toml`.
 
 ## 1. Sign in
 

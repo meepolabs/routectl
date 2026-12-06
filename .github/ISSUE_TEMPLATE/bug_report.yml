@@ -83,7 +83,7 @@ body:
       label: routectl doctor output
       description: |
         Run `routectl doctor` and paste the report it prints. Paste the plain report, not the JSON form, and not your config file.
-        The report leaves out secret values, but it shows names you chose for providers, pools and accounts and the model ids you configured (a Bedrock profile ARN contains your AWS account id), and it can show a config path. Read it first and replace anything you would not post in public.
+        The report leaves out secret values, but it shows names you chose for providers, pools and accounts and the model ids you configured (a Bedrock profile ARN can contain your AWS account id), and it can show a config path. Read it first and replace anything you would not post in public.
       render: text
     validations:
       required: true

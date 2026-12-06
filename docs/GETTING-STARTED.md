@@ -14,8 +14,10 @@ key. If routectl is not installed yet, see [Install](../README.md#install) first
 export ANTHROPIC_API_KEY=<your-api-key>
 ```
 
-Skip this step if the variable is already set. A key typed on a command line stays in your shell history;
-[Other places for the key](SETUP-API-KEY.md#other-places-for-the-key) shows a way that avoids it.
+Skip this step if the variable is already set. A key typed on a command line stays in your shell history.
+To avoid that, leave this step out and run `routectl init` without any flags in step 2: it asks questions,
+among them for the key at a prompt that does not show it, and stores the key in a file only you can read. The
+names it writes then differ from the ones shown on this page.
 
 Run every command in steps 2 to 4 from this same terminal.
 

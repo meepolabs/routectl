@@ -31,9 +31,32 @@ Most harnesses refuse to start without a key, so give them any value that is not
 `routectl-local`.
 
 This also means that any program on your machine that can reach `127.0.0.1:8787` can send requests through
-your accounts. On a machine that other people log in to, set listener tokens under `[server.auth]`. The key
-each harness sends must then be one of those tokens instead of a placeholder; see "Listener auth + routing"
-in the [configuration reference](CONFIGURATION.md).
+your accounts. A web page open in your browser can reach that address too. Set listener tokens when other
+people log in to the machine, and when routectl runs all the time, even on a machine only you use.
+
+To set one, store a long random value in a file that only you can read:
+
+```bash
+umask 077
+openssl rand -hex 32 > ~/.config/routectl/listener-token
+```
+
+Then name the file in `~/.config/routectl/config.toml` by its full path, which
+`echo ~/.config/routectl/listener-token` prints. Put that path directly after `file://`:
+
+```
+[server.auth]
+tokens = ["file://<full-path-of-the-token-file>"]
+```
+
+- Restart routectl afterwards. Tokens are read only when it starts; until then every request is still
+  accepted.
+- The key each harness sends must then be that value, in place of the placeholder. Never use `routectl-local`
+  as a token.
+- The dashboard in a browser then answers 401, because it has no way to send a token. `routectl doctor` keeps
+  working.
+
+The details are under "Listener auth + routing" in the [configuration reference](CONFIGURATION.md).
 
 **The model name can stay what the harness sends.** A harness asks for its own model names. When your config
 has a `default` alias, routectl sends every name it does not recognize to that alias. `routectl init` writes
@@ -205,9 +228,12 @@ variable exported in the terminal. Run `/status` and check the `Anthropic base U
 declined at the first prompt, Claude Code ignores it without asking again; turn it on under `/config` with
 the `Use custom API key` option.
 
-**Every request fails with `upstream error (HTTP 401)`.** routectl was started from a terminal where
-`ANTHROPIC_API_KEY` holds the placeholder, so the placeholder went to the provider as the key. Start
-`routectl serve` from a terminal where the variable holds your real key.
+**Requests to your Anthropic provider fail with `upstream error (HTTP 401)`.** One cause: routectl was
+started from a terminal where `ANTHROPIC_API_KEY` holds the placeholder, so the placeholder went to the
+provider as the key. Start `routectl serve` from a terminal where the variable holds your real key.
+
+**Every request fails with status 401 and `missing or invalid api key`.** Listener tokens are set, and the
+harness sent a key that is not one of them. Give the harness a token as its key.
 
 **A request fails with an error from the provider.** The harness reached routectl, and the provider refused
 the request. See [Troubleshooting](TROUBLESHOOTING.md).
