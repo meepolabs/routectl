@@ -37,6 +37,16 @@ impl TurnTicket {
         self.store.get(&self.key)
     }
 
+    /// The session's current record and the ratios an opening may apply,
+    /// read under one lock so the record and the pair ratio are never from
+    /// two different settles.
+    pub fn admission(&self) -> TurnAdmission {
+        let mut state = self.store.state.lock();
+        let record = state.records.get(&self.key).cloned();
+        let ratios = state.ratios(Some(&self.key), &self.key.requested_model);
+        TurnAdmission { record, ratios }
+    }
+
     /// Measure the request this turn carries. The only way to obtain a
     /// [`PendingAnchor`], so measurement always follows the reservation.
     pub fn measure(self, req: &ChatRequest, prior_message_count: Option<usize>) -> PendingAnchor {
@@ -201,6 +211,15 @@ pub struct RatioSnapshot {
     pub model_permille: Option<u64>,
 }
 
+/// What a keyed turn reads from the store at admission.
+#[derive(Debug, Clone)]
+pub struct TurnAdmission {
+    /// The session's current record, `None` when cold.
+    pub record: Option<Arc<AnchorRecord>>,
+    /// The pair's ratio and the requested model's average.
+    pub ratios: RatioSnapshot,
+}
+
 /// How a turn ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOutcome {
@@ -239,7 +258,7 @@ pub enum SettleOutcome {
 /// republish stale state. Only turns in flight across an eviction pay this.
 ///
 /// Handler flow: [`ContextAnchorStore::reserve_turn`] at admission, then
-/// [`TurnTicket::current_record`] and [`TurnTicket::measure`], then
+/// [`TurnTicket::admission`] and [`TurnTicket::measure`], then
 /// [`super::evaluate`] against [`PendingAnchor::identity`], and finally
 /// [`PendingAnchor::settle`] with the turn's outcome.
 pub struct ContextAnchorStore {
@@ -311,19 +330,7 @@ impl ContextAnchorStore {
     /// for `requested_model`, read under one lock. A model name past
     /// [`MAX_ANCHOR_MODEL_BYTES`] has no average.
     pub fn ratio_snapshot(&self, key: Option<&AnchorKey>, requested_model: &str) -> RatioSnapshot {
-        let mut state = self.shared.state.lock();
-        let pair_permille = key
-            .and_then(|key| state.pair_ratios.get(key))
-            .map(|pair| pair.permille);
-        let model_permille = if requested_model.len() > MAX_ANCHOR_MODEL_BYTES {
-            None
-        } else {
-            state.model_ratios.get(requested_model).copied()
-        };
-        RatioSnapshot {
-            pair_permille,
-            model_permille,
-        }
+        self.shared.state.lock().ratios(key, requested_model)
     }
 
     /// The model-ratio update for a turn with no [`AnchorKey`], or `None`
@@ -363,6 +370,21 @@ impl Shared {
 }
 
 impl StoreState {
+    fn ratios(&mut self, key: Option<&AnchorKey>, requested_model: &str) -> RatioSnapshot {
+        let pair_permille = key
+            .and_then(|key| self.pair_ratios.get(key))
+            .map(|pair| pair.permille);
+        let model_permille = if requested_model.len() > MAX_ANCHOR_MODEL_BYTES {
+            None
+        } else {
+            self.model_ratios.get(requested_model).copied()
+        };
+        RatioSnapshot {
+            pair_permille,
+            model_permille,
+        }
+    }
+
     fn publish_record(&mut self, key: AnchorKey, record: Arc<AnchorRecord>) -> SettleOutcome {
         let newer_held = self
             .records

@@ -233,6 +233,7 @@ fn the_closed_label_sets_name_exactly_what_the_producer_writes() {
     // Arrange: every label each producer path can write.
     let sources: Vec<&str> = [
         OpeningSource::Anchor.as_str(),
+        OpeningSource::SessionRatio.as_str(),
         OpeningSource::Calibrated.as_str(),
         OpeningSource::Raw.as_str(),
         super::source::UPSTREAM_WIRE,

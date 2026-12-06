@@ -1377,7 +1377,8 @@ other opening key, when no opening event was enqueued for the client -- a
 pre-opening HTTP error, a stream that errors or fails to render before its
 first event, or a client gone before one), then
 `opening_source` (`upstream_wire`, `upstream_wire_unverified`, `anchor`,
-`calibrated`, `raw`), `opening_reason`, `opening_input` (the cache-inclusive
+`session_ratio`, `calibrated`, `raw`), `opening_reason` (the anchor verdict,
+kept when a later tier produced the count), `opening_input` (the cache-inclusive
 count the client frame showed: `input_tokens` plus the write and read cache
 fields, the per-TTL breakdown not added), `opening_provisional`,
 `opening_lane_switched`, `opening_first_event_ms` (the serving upstream's own

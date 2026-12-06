@@ -4,18 +4,30 @@
 //! Tier order, first match wins:
 //!
 //! 1. the session anchor, when it verifies against this request and lane;
-//! 2. the lane's calibrated estimate, when the lane has a usable factor;
-//! 3. the raw request estimate.
+//! 2. the session ratio: the raw estimate scaled by the real/raw input
+//!    ratio the (session, requested model) pair's latest settled turn
+//!    taught the store, whatever the anchor verdict and whether or not a
+//!    lane resolved;
+//! 3. the lane's calibrated estimate, when the lane has a usable factor;
+//! 4. the raw request estimate.
 //!
 //! Pure: every input is known before dispatch settles, so the chosen
 //! source and reason never depend on the terminal usage they are later
-//! compared against. Calibration corrects only the raw estimate; an
-//! anchored opening already carries the provider's own count and is never
-//! corrected again.
+//! compared against. The reason always records the anchor verdict, also
+//! when a later tier produced the count. Calibration corrects only the
+//! raw estimate; an anchored opening already carries the provider's own
+//! count and is never corrected again.
+//!
+//! A ratio is learned and applied on the same raw quantity,
+//! `estimate_request(req).total` of the inbound request, never on the
+//! anchor's normalized estimate.
 
 use routectl_router::{DispatchMeta, OpeningLane};
 
-use super::{AnchorLane, AnchorRecord, AnchorVerdict, MissReason, RequestIdentity, evaluate};
+use super::ratio::apply_ratio;
+use super::{
+    AnchorLane, AnchorRecord, AnchorVerdict, MissReason, RatioSnapshot, RequestIdentity, evaluate,
+};
 
 /// Which tier produced an opening count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +35,8 @@ use super::{AnchorLane, AnchorRecord, AnchorVerdict, MissReason, RequestIdentity
 pub enum OpeningSource {
     /// Prior turn's provider count plus normalized growth.
     Anchor,
+    /// Raw estimate scaled by the pair's latest learned real/raw ratio.
+    SessionRatio,
     /// Raw estimate corrected by the lane's learned factor.
     Calibrated,
     /// Raw request estimate, uncorrected.
@@ -34,6 +48,7 @@ impl OpeningSource {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Anchor => "anchor",
+            Self::SessionRatio => "session_ratio",
             Self::Calibrated => "calibrated",
             Self::Raw => "raw",
         }
@@ -117,6 +132,46 @@ pub struct AnchorProbe<'a> {
     pub identity: &'a RequestIdentity,
 }
 
+/// The learned ratios an opening may apply, with the raw estimate they
+/// scale.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpeningRatios {
+    /// `estimate_request(req).total` of the inbound request.
+    pub raw_total: u64,
+    /// The ratios read at admission.
+    pub snapshot: RatioSnapshot,
+}
+
+impl OpeningRatios {
+    /// The pair's ratio applied to `raw_total`, when the pair has one.
+    pub const fn pair(self) -> Option<AppliedRatio> {
+        match self.snapshot.pair_permille {
+            Some(permille) => Some(AppliedRatio {
+                raw: self.raw_total,
+                permille,
+            }),
+            None => None,
+        }
+    }
+}
+
+/// A learned ratio as an opening applied it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppliedRatio {
+    /// The raw estimate the ratio multiplied.
+    pub raw: u64,
+    /// The ratio, in permille.
+    pub permille: u64,
+}
+
+impl AppliedRatio {
+    /// The opening count: `raw` scaled by `permille`, saturating, and never
+    /// zero for a nonzero `raw`.
+    pub fn tokens(self) -> u64 {
+        apply_ratio(self.raw, self.permille)
+    }
+}
+
 /// The selected opening count and its provenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpeningSelection {
@@ -128,53 +183,63 @@ pub struct OpeningSelection {
     pub reason: OpeningReason,
     /// Selected before the winning lane was known.
     pub provisional: bool,
+    /// The learned ratio `tokens` came from; `None` on every other tier.
+    pub applied_ratio: Option<AppliedRatio>,
 }
 
 /// Select a turn's opening count. See the module docs for the tier order.
 ///
 /// `raw_tokens` is the client-facing meter estimate of the request.
+/// `ratios` carries the admission-time ratios and the raw total they scale.
 /// `calibrate` answers the calibrated estimate for a lane (in production,
 /// `Router::calibrated_estimate`); it is consulted at most once, only for
-/// the selected lane, and only when the anchor does not apply.
+/// the selected lane, and only when neither the anchor nor a ratio applies.
 pub fn select_opening(
     anchor: Option<AnchorProbe<'_>>,
     basis: OpeningLaneBasis<'_>,
     raw_tokens: u64,
+    ratios: OpeningRatios,
     calibrate: impl FnOnce(&AnchorLane, u64) -> Option<u64>,
 ) -> OpeningSelection {
     let provisional = basis.is_pre_dispatch();
     let lane = match basis {
-        OpeningLaneBasis::Served(lane) | OpeningLaneBasis::Head(lane) => lane,
-        OpeningLaneBasis::UnresolvedHead | OpeningLaneBasis::UnresolvedServed => {
-            return OpeningSelection {
-                tokens: raw_tokens,
-                source: OpeningSource::Raw,
-                reason: OpeningReason::LaneUnresolved,
-                provisional,
-            };
-        }
+        OpeningLaneBasis::Served(lane) | OpeningLaneBasis::Head(lane) => Some(lane),
+        OpeningLaneBasis::UnresolvedHead | OpeningLaneBasis::UnresolvedServed => None,
     };
-    let reason = match anchor.map(|probe| evaluate(probe.record, probe.identity, lane)) {
-        Some(AnchorVerdict::Hit { opening_input }) => {
-            return OpeningSelection {
-                tokens: opening_input,
-                source: OpeningSource::Anchor,
-                reason: OpeningReason::AnchorHit,
-                provisional,
-            };
-        }
-        Some(AnchorVerdict::Miss(miss)) => OpeningReason::AnchorMiss(miss),
-        None => OpeningReason::Unanchored,
-    };
-    let (tokens, source) = calibrate(lane, raw_tokens)
-        .map_or((raw_tokens, OpeningSource::Raw), |corrected| {
-            (corrected, OpeningSource::Calibrated)
-        });
-    OpeningSelection {
+    let selection = |tokens, source, reason, applied_ratio| OpeningSelection {
         tokens,
         source,
         reason,
         provisional,
+        applied_ratio,
+    };
+    let reason = match lane {
+        None => OpeningReason::LaneUnresolved,
+        Some(lane) => match anchor.map(|probe| evaluate(probe.record, probe.identity, lane)) {
+            Some(AnchorVerdict::Hit { opening_input }) => {
+                return selection(
+                    opening_input,
+                    OpeningSource::Anchor,
+                    OpeningReason::AnchorHit,
+                    None,
+                );
+            }
+            Some(AnchorVerdict::Miss(miss)) => OpeningReason::AnchorMiss(miss),
+            None => OpeningReason::Unanchored,
+        },
+    };
+    if let Some(applied) = ratios.pair() {
+        return selection(
+            applied.tokens(),
+            OpeningSource::SessionRatio,
+            reason,
+            Some(applied),
+        );
+    }
+    let calibrated = lane.and_then(|lane| calibrate(lane, raw_tokens));
+    match calibrated {
+        Some(corrected) => selection(corrected, OpeningSource::Calibrated, reason, None),
+        None => selection(raw_tokens, OpeningSource::Raw, reason, None),
     }
 }
 

@@ -8,15 +8,23 @@ use routectl_router::{DispatchMeta, OpeningLane};
 
 use super::super::tests::{grown, history, lane, request};
 use super::super::{
-    AnchorKey, AnchorLane, AnchorRecord, ContextAnchorStore, MissReason, RequestIdentity,
-    TurnOutcome,
+    AnchorKey, AnchorLane, AnchorRecord, ContextAnchorStore, MissReason, RatioSnapshot,
+    RequestIdentity, TurnOutcome,
 };
 use super::{
-    AnchorProbe, OpeningLaneBasis, OpeningReason, OpeningSelection, OpeningSource, select_opening,
+    AnchorProbe, OpeningLaneBasis, OpeningRatios, OpeningReason, OpeningSelection, OpeningSource,
+    select_opening,
 };
 
 const RAW: u64 = 10_000;
 const PRIOR_ACTUAL: u64 = 50_000;
+const NO_RATIO: OpeningRatios = OpeningRatios {
+    raw_total: RAW,
+    snapshot: RatioSnapshot {
+        pair_permille: None,
+        model_permille: None,
+    },
+};
 
 /// A calibrator that corrects every lane by 2x and counts its calls.
 fn doubling(calls: &Cell<u32>) -> impl FnOnce(&AnchorLane, u64) -> Option<u64> + '_ {
@@ -77,6 +85,7 @@ fn a_verified_anchor_wins_over_calibration_and_is_not_corrected() {
         }),
         OpeningLaneBasis::Served(&lane()),
         RAW,
+        NO_RATIO,
         doubling(&calls),
     );
 
@@ -88,6 +97,7 @@ fn a_verified_anchor_wins_over_calibration_and_is_not_corrected() {
             source: OpeningSource::Anchor,
             reason: OpeningReason::AnchorHit,
             provisional: false,
+            applied_ratio: None,
         }
     );
     assert_eq!(calls.get(), 0, "an anchored opening is never re-corrected");
@@ -105,6 +115,7 @@ fn a_cold_anchor_falls_to_the_calibrated_estimate() {
         }),
         OpeningLaneBasis::Served(&lane()),
         RAW,
+        NO_RATIO,
         doubling(&calls),
     );
 
@@ -128,6 +139,7 @@ fn a_cold_anchor_without_a_factor_falls_to_raw() {
         }),
         OpeningLaneBasis::Served(&lane()),
         RAW,
+        NO_RATIO,
         no_factor,
     );
 
@@ -154,6 +166,7 @@ fn an_anchor_from_another_upstream_model_is_rejected() {
         }),
         OpeningLaneBasis::Served(&repointed),
         RAW,
+        NO_RATIO,
         no_factor,
     );
 
@@ -180,6 +193,7 @@ fn an_anchor_from_another_publication_is_rejected() {
         }),
         OpeningLaneBasis::Served(&republished),
         RAW,
+        NO_RATIO,
         doubling(&calls),
     );
 
@@ -198,6 +212,7 @@ fn an_unkeyed_turn_skips_the_anchor_tier() {
         None,
         OpeningLaneBasis::Served(&lane()),
         RAW,
+        NO_RATIO,
         doubling(&calls),
     );
 
@@ -216,6 +231,7 @@ fn select_unresolved(basis: OpeningLaneBasis<'_>, calls: &Cell<u32>) -> OpeningS
         }),
         basis,
         RAW,
+        NO_RATIO,
         doubling(calls),
     )
 }
@@ -233,6 +249,7 @@ fn an_unresolved_head_uses_raw_provisionally_and_never_consults_calibration() {
             source: OpeningSource::Raw,
             reason: OpeningReason::LaneUnresolved,
             provisional: true,
+            applied_ratio: None,
         }
     );
     assert_eq!(calls.get(), 0);
@@ -251,6 +268,7 @@ fn an_unresolved_served_lane_uses_raw_finally_and_never_consults_calibration() {
             source: OpeningSource::Raw,
             reason: OpeningReason::LaneUnresolved,
             provisional: false,
+            applied_ratio: None,
         }
     );
     assert_eq!(calls.get(), 0);
@@ -272,6 +290,7 @@ fn calibration_is_asked_for_the_selected_lane_only() {
         }),
         OpeningLaneBasis::Head(&head),
         RAW,
+        NO_RATIO,
         |asked, _| {
             seen.set(Some(if asked == &head { "head" } else { "other" }));
             None
@@ -279,6 +298,160 @@ fn calibration_is_asked_for_the_selected_lane_only() {
     );
 
     assert_eq!(seen.get(), Some("head"));
+}
+
+// ------------------------------------------------------- session ratio
+
+const PAIR_PERMILLE: u64 = 870;
+const RAW_TOTAL: u64 = 12_000;
+
+const fn with_pair_ratio() -> OpeningRatios {
+    OpeningRatios {
+        raw_total: RAW_TOTAL,
+        snapshot: RatioSnapshot {
+            pair_permille: Some(PAIR_PERMILLE),
+            model_permille: Some(1_500),
+        },
+    }
+}
+
+fn session_ratio_opening(reason: OpeningReason, provisional: bool) -> OpeningSelection {
+    OpeningSelection {
+        tokens: RAW_TOTAL * PAIR_PERMILLE / 1_000,
+        source: OpeningSource::SessionRatio,
+        reason,
+        provisional,
+        applied_ratio: Some(super::AppliedRatio {
+            raw: RAW_TOTAL,
+            permille: PAIR_PERMILLE,
+        }),
+    }
+}
+
+#[test]
+fn a_verified_anchor_wins_over_a_pair_ratio() {
+    let (record, identity) = anchored_turn();
+
+    let selection = select_opening(
+        Some(AnchorProbe {
+            record: Some(&record),
+            identity: &identity,
+        }),
+        OpeningLaneBasis::Served(&lane()),
+        RAW,
+        with_pair_ratio(),
+        no_factor,
+    );
+
+    assert_eq!(selection.source, OpeningSource::Anchor);
+    assert_eq!(selection.tokens, anchored_opening());
+    assert_eq!(selection.applied_ratio, None);
+}
+
+#[test]
+fn a_pair_ratio_scales_the_raw_total_before_calibration_on_every_anchor_miss() {
+    // (case, anchor record, served lane, expected reason)
+    let (record, identity) = anchored_turn();
+    let cold = cold_identity();
+    let rows = [
+        (
+            "cold",
+            None,
+            &cold,
+            lane(),
+            OpeningReason::AnchorMiss(MissReason::Cold),
+        ),
+        (
+            "lane_changed",
+            Some(&record),
+            &identity,
+            AnchorLane {
+                upstream_model: "glm-5".into(),
+                ..lane()
+            },
+            OpeningReason::AnchorMiss(MissReason::LaneChanged),
+        ),
+        (
+            "generation_changed",
+            Some(&record),
+            &identity,
+            AnchorLane {
+                generation: lane().generation + 1,
+                ..lane()
+            },
+            OpeningReason::AnchorMiss(MissReason::GenerationChanged),
+        ),
+    ];
+    for (case, record, identity, served, reason) in rows {
+        let calls = Cell::new(0);
+
+        let selection = select_opening(
+            Some(AnchorProbe { record, identity }),
+            OpeningLaneBasis::Served(&served),
+            RAW,
+            with_pair_ratio(),
+            doubling(&calls),
+        );
+
+        assert_eq!(selection, session_ratio_opening(reason, false), "{case}");
+        assert_eq!(calls.get(), 0, "{case}: calibration is not consulted");
+    }
+}
+
+#[test]
+fn an_unkeyed_turn_with_a_ratio_snapshot_has_no_pair_ratio_to_apply() {
+    // An unkeyed turn's snapshot never carries a pair ratio; only the model
+    // average, which this tier does not read.
+    let calls = Cell::new(0);
+    let ratios = OpeningRatios {
+        snapshot: RatioSnapshot {
+            pair_permille: None,
+            model_permille: Some(1_500),
+        },
+        ..with_pair_ratio()
+    };
+
+    let selection = select_opening(
+        None,
+        OpeningLaneBasis::Served(&lane()),
+        RAW,
+        ratios,
+        doubling(&calls),
+    );
+
+    assert_eq!(selection.source, OpeningSource::Calibrated);
+    assert_eq!(selection.applied_ratio, None);
+}
+
+#[test]
+fn an_unresolved_lane_with_a_pair_ratio_opens_on_it_and_keeps_lane_unresolved() {
+    // (basis, provisional)
+    let rows = [
+        (OpeningLaneBasis::UnresolvedHead, true),
+        (OpeningLaneBasis::UnresolvedServed, false),
+    ];
+    for (basis, provisional) in rows {
+        let (record, identity) = anchored_turn();
+        let calls = Cell::new(0);
+
+        let selection = select_opening(
+            Some(AnchorProbe {
+                record: Some(&record),
+                identity: &identity,
+            }),
+            basis,
+            RAW,
+            with_pair_ratio(),
+            doubling(&calls),
+        );
+
+        assert_eq!(
+            selection,
+            session_ratio_opening(OpeningReason::LaneUnresolved, provisional),
+            "{basis:?}"
+        );
+        assert_eq!(calls.get(), 0);
+    }
 }
 
 // --------------------------------------------------------- provisional
@@ -296,6 +469,7 @@ fn a_head_lane_selection_is_provisional_on_every_tier() {
         }),
         OpeningLaneBasis::Head(&lane()),
         RAW,
+        NO_RATIO,
         no_factor,
     );
     let calibrated = select_opening(
@@ -305,9 +479,16 @@ fn a_head_lane_selection_is_provisional_on_every_tier() {
         }),
         OpeningLaneBasis::Head(&lane()),
         RAW,
+        NO_RATIO,
         doubling(&calls),
     );
-    let raw = select_opening(None, OpeningLaneBasis::Head(&lane()), RAW, no_factor);
+    let raw = select_opening(
+        None,
+        OpeningLaneBasis::Head(&lane()),
+        RAW,
+        NO_RATIO,
+        no_factor,
+    );
 
     assert_eq!(anchored.source, OpeningSource::Anchor);
     assert!(anchored.provisional);
@@ -319,7 +500,13 @@ fn a_head_lane_selection_is_provisional_on_every_tier() {
 
 #[test]
 fn a_served_lane_selection_is_final() {
-    let selection = select_opening(None, OpeningLaneBasis::Served(&lane()), RAW, no_factor);
+    let selection = select_opening(
+        None,
+        OpeningLaneBasis::Served(&lane()),
+        RAW,
+        NO_RATIO,
+        no_factor,
+    );
 
     assert!(!selection.provisional);
 }
@@ -331,11 +518,23 @@ fn provisional_is_set_by_timing_alone_and_source_and_reason_are_not() {
     // either side of dispatch.
     let calls = Cell::new(0);
     let before = [
-        select_opening(None, OpeningLaneBasis::Head(&lane()), RAW, no_factor),
+        select_opening(
+            None,
+            OpeningLaneBasis::Head(&lane()),
+            RAW,
+            NO_RATIO,
+            no_factor,
+        ),
         select_unresolved(OpeningLaneBasis::UnresolvedHead, &calls),
     ];
     let after = [
-        select_opening(None, OpeningLaneBasis::Served(&lane()), RAW, no_factor),
+        select_opening(
+            None,
+            OpeningLaneBasis::Served(&lane()),
+            RAW,
+            NO_RATIO,
+            no_factor,
+        ),
         select_unresolved(OpeningLaneBasis::UnresolvedServed, &calls),
     ];
 
@@ -386,12 +585,13 @@ fn head_and_served_constructors_pin_the_timing_of_an_unresolved_lane() {
 fn source_labels_are_stable() {
     let labels = [
         OpeningSource::Anchor,
+        OpeningSource::SessionRatio,
         OpeningSource::Calibrated,
         OpeningSource::Raw,
     ]
     .map(OpeningSource::as_str);
 
-    assert_eq!(labels, ["anchor", "calibrated", "raw"]);
+    assert_eq!(labels, ["anchor", "session_ratio", "calibrated", "raw"]);
 }
 
 #[test]

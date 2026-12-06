@@ -33,13 +33,15 @@
 //!    anchored at all.
 //! 2. `ContextAnchorStore::reserve_turn(key)` BEFORE measuring, so a large
 //!    older request cannot take a newer place in the order.
-//! 3. `TurnTicket::current_record()`, then `TurnTicket::measure(req,
+//! 3. `TurnTicket::admission()` (the current record and the learned
+//!    ratios, under one lock), then `TurnTicket::measure(req,
 //!    prior_message_count)` to get a `PendingAnchor`.
 //! 4. `select_opening` for the opening count: the anchor verdict first,
-//!    then the lane's calibrated estimate, then the raw estimate. The basis
-//!    is `OpeningLaneBasis::served` when the winner is known, else
-//!    `OpeningLaneBasis::head` over `Router::opening_lane`; every head
-//!    basis, resolved or not, yields a provisional selection.
+//!    then the pair's learned ratio, then the lane's calibrated estimate,
+//!    then the raw estimate. The basis is `OpeningLaneBasis::served` when
+//!    the winner is known, else `OpeningLaneBasis::head` over
+//!    `Router::opening_lane`; every head basis, resolved or not, yields a
+//!    provisional selection.
 //! 5. `PendingAnchor::settle(outcome)` once the turn ends, with
 //!    `AnchorLane::served`. It consumes the pending turn and publishes only
 //!    into the store and under the key the ticket was reserved for;
@@ -71,11 +73,12 @@ pub mod ratio;
 mod store;
 
 pub use opening::{
-    AnchorProbe, OpeningLaneBasis, OpeningReason, OpeningSelection, OpeningSource, select_opening,
+    AnchorProbe, AppliedRatio, OpeningLaneBasis, OpeningRatios, OpeningReason, OpeningSelection,
+    OpeningSource, select_opening,
 };
 pub use store::{
     ANCHOR_CAPACITY, ContextAnchorStore, ModelRatioSlot, PendingAnchor, RatioOutcome,
-    RatioSnapshot, SettleOutcome, SettledTurn, TurnOutcome, TurnTicket,
+    RatioSnapshot, SettleOutcome, SettledTurn, TurnAdmission, TurnOutcome, TurnTicket,
 };
 
 use routectl_core::ChatRequest;

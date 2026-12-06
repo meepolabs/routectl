@@ -63,6 +63,33 @@ fn learn(store: &ContextAnchorStore, session: &str, permille: u64) {
 // ------------------------------------------------------------- admission
 
 #[test]
+fn a_turns_admission_reads_its_pairs_record_and_ratios_and_no_other_pairs() {
+    // Arrange
+    let store = ContextAnchorStore::new();
+    learn(&store, "s", 870);
+    learn(&store, "other", 1_400);
+
+    // Act
+    let own = store.reserve_turn(key("s")).admission();
+    let cold = store.reserve_turn(key("cold")).admission();
+
+    // Assert
+    assert_eq!(
+        own.record.expect("anchored").actual_input(),
+        870_000,
+        "the record of its own pair"
+    );
+    assert_eq!(own.ratios, snapshot(&store, "s"));
+    assert_eq!(own.ratios.pair_permille, Some(870));
+    assert!(cold.record.is_none());
+    assert_eq!(cold.ratios.pair_permille, None);
+    assert_eq!(
+        cold.ratios.model_permille, own.ratios.model_permille,
+        "the model average is shared by every pair of the model"
+    );
+}
+
+#[test]
 fn an_admitted_keyed_turn_stores_the_pair_ratio_and_seeds_the_model() {
     let store = ContextAnchorStore::new();
     let pending = store.reserve_turn(key("s")).measure(&request(), None);

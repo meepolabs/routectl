@@ -29,6 +29,14 @@
 //! is never seen. Every other end drops the pending turn, which publishes
 //! nothing.
 //!
+//! When the anchor does not apply, the selection falls to the session
+//! ratio: `estimate_request(req).total` scaled by the real/raw input ratio
+//! the pair's latest settled turn taught the store, read at admission
+//! together with the anchor record under one store lock. It applies
+//! whatever the anchor verdict, also when no lane resolved, and the row's
+//! reason keeps that verdict. Only a pair with no ratio falls on to the
+//! calibrated or raw estimate.
+//!
 //! The same settle teaches the store the turn's real/raw input ratio, on
 //! `estimate_request(req).total` of the inbound request (the bytes/4 floor;
 //! the meter's one-token minimum only differs from it under four bytes):
@@ -52,8 +60,8 @@ use crate::handlers::opening_diagnostics::{
 
 use crate::ingress::anthropic::context_anchor::{
     AnchorKey, AnchorLane, AnchorProbe, AnchorRecord, ContextAnchorStore, ModelRatioSlot,
-    OpeningLaneBasis, OpeningSelection, PendingAnchor, RatioOutcome, SettleOutcome, SettledTurn,
-    TurnOutcome, select_opening,
+    OpeningLaneBasis, OpeningRatios, OpeningSelection, PendingAnchor, RatioOutcome, RatioSnapshot,
+    SettleOutcome, SettledTurn, TurnOutcome, select_opening,
 };
 use crate::ingress::{SseEvent, StreamRequestContext};
 
@@ -62,7 +70,7 @@ use crate::ingress::{SseEvent, StreamRequestContext};
 pub enum OpeningOrigin {
     /// The winning attempt's own first-event usage, rendered verbatim.
     UpstreamWire(WireOpening),
-    /// A selected estimate: anchor, calibrated or raw.
+    /// A selected estimate: anchor, session ratio, calibrated or raw.
     Selected(OpeningSelection),
 }
 
@@ -164,6 +172,7 @@ pub struct OpeningMeter {
     served_lane: Option<AnchorLane>,
     anchor: Option<AnchorTurn>,
     model_ratio_slot: Option<ModelRatioSlot>,
+    ratios: RatioSnapshot,
     opening: OpeningState,
     upstream_opener: Option<UpstreamOpener>,
     finish_seen: bool,
@@ -193,14 +202,18 @@ impl OpeningMeter {
             .as_deref()
             .and_then(|session| AnchorKey::new(session, &req.model))
             .map(|key| store.reserve_turn(key));
-        let anchor = ticket.map(|ticket| {
-            let record = ticket.current_record();
-            let prior_message_count = record.as_ref().map(|record| record.message_count());
-            AnchorTurn {
-                pending: ticket.measure(req, prior_message_count),
-                record,
+        let (anchor, ratios) = match ticket {
+            Some(ticket) => {
+                let admission = ticket.admission();
+                let prior_message_count = admission.record.as_ref().map(|r| r.message_count());
+                let anchor = AnchorTurn {
+                    pending: ticket.measure(req, prior_message_count),
+                    record: admission.record,
+                };
+                (Some(anchor), admission.ratios)
             }
-        });
+            None => (None, store.ratio_snapshot(None, &req.model)),
+        };
         let model_ratio_slot = if anchor.is_none() {
             store.model_ratio_slot(&req.model)
         } else {
@@ -215,6 +228,7 @@ impl OpeningMeter {
             served_lane: None,
             anchor,
             model_ratio_slot,
+            ratios,
             opening: OpeningState::Pending,
             upstream_opener: None,
             finish_seen: false,
@@ -422,7 +436,13 @@ impl OpeningMeter {
             identity: anchor.pending.identity(),
         });
         let calibration_raw = self.calibration_raw_tokens;
-        select_opening(probe, basis, self.raw_tokens, |lane, _| {
+        // The ratio was learned on `total`; the meter value differs from it
+        // only for a request under four serialized bytes.
+        let ratios = OpeningRatios {
+            raw_total: calibration_raw,
+            snapshot: self.ratios,
+        };
+        select_opening(probe, basis, self.raw_tokens, ratios, |lane, _| {
             router.calibrated_estimate(&lane.provider_kind, &lane.upstream_model, calibration_raw)
         })
     }

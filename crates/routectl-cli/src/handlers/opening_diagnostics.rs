@@ -18,8 +18,8 @@
 //!
 //! - `opening_source`: `upstream_wire` (the vendor's own first event),
 //!   `upstream_wire_unverified` (an Anthropic-compatible endpoint's first
-//!   event, whatever that endpoint's own backend is), `anchor`, `calibrated`
-//!   or `raw`;
+//!   event, whatever that endpoint's own backend is), `anchor`,
+//!   `session_ratio`, `calibrated` or `raw`;
 //! - `opening_reason`: why the anchor tier did or did not apply, decided
 //!   before dispatch (`upstream_opener` for an upstream-wire opening);
 //! - `opening_input`: the cache-inclusive input the client frame reported,
@@ -98,7 +98,8 @@ pub mod key {
 }
 
 /// `opening_source` labels of an upstream-wire opening. A selected opening
-/// is labelled by `OpeningSource::as_str` (`anchor`, `calibrated`, `raw`).
+/// is labelled by `OpeningSource::as_str` (`anchor`, `session_ratio`,
+/// `calibrated`, `raw`).
 pub mod source {
     /// The vendor's own first-event usage, rendered verbatim.
     pub const UPSTREAM_WIRE: &str = "upstream_wire";
@@ -135,6 +136,7 @@ pub mod terminal {
 /// Every `opening_source` label a metered row can carry.
 pub const OPENING_SOURCE_LABELS: &[&str] = &[
     OpeningSource::Anchor.as_str(),
+    OpeningSource::SessionRatio.as_str(),
     OpeningSource::Calibrated.as_str(),
     OpeningSource::Raw.as_str(),
     source::UPSTREAM_WIRE,

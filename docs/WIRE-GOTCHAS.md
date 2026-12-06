@@ -680,8 +680,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   with its buffer. The Anthropic ingress renders it into the client
   `message_start` only when the dispatch resolved inside the 2500ms flush
   grace; after the grace the stream has already opened with an estimate
-  (session anchor, calibrated or raw), so the later opener is not rendered
-  and the terminal `message_delta` carries the real count.
+  (session anchor, session ratio, calibrated or raw), so the later opener
+  is not rendered and the terminal `message_delta` carries the real count.
 
 - **A terminal prompt count is not proof of terminal measurement.** The
   Anthropic parser backfills the closing chunk's input and cache fields from

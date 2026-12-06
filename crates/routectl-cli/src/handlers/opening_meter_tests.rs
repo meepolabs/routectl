@@ -169,7 +169,7 @@ fn complete_turn(store: &ContextAnchorStore, router: &Router, req: &ChatRequest,
     assert_eq!(settle_with(meter, Some(actual)), SettleOutcome::Published);
 }
 
-fn selection_of(meter: &OpeningMeter) -> OpeningSelection {
+pub(super) fn selection_of(meter: &OpeningMeter) -> OpeningSelection {
     match meter.opening().expect("an opening was chosen") {
         OpeningOrigin::Selected(selection) => selection,
         OpeningOrigin::UpstreamWire(_) => panic!("expected a selected opening"),
