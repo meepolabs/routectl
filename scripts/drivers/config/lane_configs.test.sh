@@ -392,10 +392,11 @@ expect_rc "a config upstream that differs from models.tsv fails" 1 \
 expect_output "the failure names the mismatched upstream" "mantle-gpt-6-1-sol upstream 'openai.gpt-6.1-sol' != config 'openai.gpt-6.1-solar'"
 
 # --- switch aliases: both or neither, run-tier targets, two formats -----
-# set_switch FROM TARGET -- the scratch bedrock-mantle config gains the
-# switch aliases; an empty value leaves that alias out. [aliases] is the
-# file's last table, so an appended line lands in it.
+# set_switch FROM TARGET -- the scratch bedrock-mantle config's switch
+# aliases become FROM and TARGET; an empty value leaves that alias out.
+# [aliases] is the file's last table, so an appended line lands in it.
 set_switch() {
+    sed -i '/^"switch-\(from\|target\)" = /d' "$WORK/cfg/bedrock-mantle.toml"
     if [ -n "$1" ]; then printf '"switch-from" = "%s"\n' "$1" >>"$WORK/cfg/bedrock-mantle.toml"; fi
     if [ -n "$2" ]; then printf '"switch-target" = "%s"\n' "$2" >>"$WORK/cfg/bedrock-mantle.toml"; fi
 }

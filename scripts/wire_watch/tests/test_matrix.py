@@ -387,6 +387,10 @@ class LaneConfigWeldRuleTests(MatrixTestCase):
 
     def add_switch_aliases(self, source: str, target: str) -> None:
         config = os.path.join(self.paths.config_dir, "bedrock-mantle.toml")
+        with open(config, encoding="utf-8") as handle:
+            kept = [line for line in handle if not line.startswith(('"switch-from" =', '"switch-target" ='))]
+        with open(config, "w", encoding="utf-8") as handle:
+            handle.writelines(kept)
         self.append(config, f'"switch-from" = "{source}"\n"switch-target" = "{target}"')
 
     def plant_openrouter_lane(self, upstream: str) -> None:

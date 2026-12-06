@@ -103,8 +103,12 @@ upstream = "qwen.qwen3-32b"
 # A driver selects a candidate by passing its nickname as the model, so no
 # glob below may prefix a nickname: a glob outranks a direct nickname and
 # would silently route the cell to a different model. `default` is the
-# lane's full-case-set model.
+# lane's full-case-set model. `switch-from` and `switch-target` are the
+# two ends of a mid-session model switch: a Claude model on Messages, then
+# a model on Chat Completions, so the switch crosses vocabularies.
 [aliases]
 "claude-*" = "mantle-gpt-6-sol"
 "gpt-*" = "mantle-gpt-6-sol"
 default = "mantle-gpt-6-sol"
+"switch-from" = "mantle-claude-opus-5-5"
+"switch-target" = "mantle-gpt-oss-120b"
