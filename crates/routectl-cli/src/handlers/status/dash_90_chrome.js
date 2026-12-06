@@ -649,7 +649,7 @@
   // ---- chrome: the top bar's height --------------------------------------
 
   // The top bar's height follows its content (a verdict that wraps, larger
-  // text), so it is measured into --topbar-h, which the page's
+  // text, the controls joining the tabs row from 80em), so it is measured into --topbar-h, which the page's
   // scroll-padding-top reads to keep a focused element out from under it.
   // Without a ResizeObserver only a window resize re-measures it, and an
   // entry may carry its border box as one size or a list of them, or not
@@ -671,7 +671,32 @@
     }).observe(bar);
   }
 
+  // ---- chrome: where the view controls sit -------------------------------
+
+  // The width from which the controls fit at the right of the tabs row; it
+  // is the 80em of the tabs row rules in dash_base.css.
+  var CONTROLS_BESIDE_TABS = '(min-width: 80em)';
+
+  // Below that width the controls leave the sticky top bar for the row
+  // under it, which scrolls with the view, so the bar keeps only the
+  // verdict and the tabs. Moving a node drops its focus, so a control that
+  // held it gets it back.
+  function placeViewControls() {
+    var ctl = el('viewctl');
+    var query = window.matchMedia(CONTROLS_BESIDE_TABS);
+    function place() {
+      var home = query.matches ? el('tabrow') : el('viewctl-home');
+      if (ctl.parentNode === home) { return; }
+      var focused = ctl.contains(document.activeElement) ? document.activeElement : null;
+      home.appendChild(ctl);
+      if (focused) { focused.focus({ preventScroll: true }); }
+    }
+    place();
+    query.addEventListener('change', place);
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
+    placeViewControls();
     initWindowSel();
     initActions();
     initTabs();

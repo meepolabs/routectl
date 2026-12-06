@@ -279,14 +279,17 @@ fn page_browser_models_row_toggles_are_named_by_the_upstream() {
     assert_eq!(result["pane"]["upstream"], HOP_MODELS[0], "{result:#}");
 }
 
-/// While the seven-day per-model read has not answered, no model moves to
-/// the muted section: the fleet lists all its models among those in use
-/// and draws no section label. Positive control: once the read answers, two
-/// of them sit under `No request in the last 7 days`.
+/// While the seven-day per-model read has not answered, the list is not
+/// drawn: the section shows its title over the loading state, so no model
+/// is drawn and then moved. Once the read fails (held past the page's own
+/// timeout) the list draws with every model among those in use and no
+/// section label. Positive control: once the read answers, two of them sit
+/// under `No request in the last 7 days`.
 ///
-/// Mutation check: return an empty set instead of null from
-/// modelsUsedNicknames while the read is not live -> red (the unused models
-/// move).
+/// Mutation checks: drop the `modelsHeldList` return in modelsSection ->
+/// red (the list draws while the read is held); return an empty set
+/// instead of null from modelsUsedNicknames while the read is not live ->
+/// red (the unused models move after the failure).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_nothing_collapses_before_the_lanes_query_answers() {
@@ -299,13 +302,17 @@ fn page_browser_models_nothing_collapses_before_the_lanes_query_answers() {
     );
     let answered = populated("models-rows", &[FLEET, MODELS_DRIVER]);
 
-    let held_models = models_of(&held);
-    assert_eq!(held_models.len(), FLEET_MODELS, "{held:#}");
+    assert_eq!(held["held"]["title"], "Model lanes", "{held:#}");
+    assert_eq!(held["held"]["skeleton"], true, "{held:#}");
+    assert_eq!(held["held"]["list"], false, "{held:#}");
+    let failed = &held["failed"];
+    let failed_models = models_of(failed);
+    assert_eq!(failed_models.len(), FLEET_MODELS, "{held:#}");
     assert!(
-        held_models.iter().all(|r| r["section"] == "used"),
+        failed_models.iter().all(|r| r["section"] == "used"),
         "{held:#}"
     );
-    assert_eq!(held["unused"], Value::Null, "{held:#}");
+    assert_eq!(failed["unused"], Value::Null, "{held:#}");
     assert_eq!(
         answered["unused"], "No request in the last 7 days",
         "{answered:#}"

@@ -3,7 +3,8 @@
 // Test-only snippet for page_browser_models_tests.rs, injected after
 // page_browser_driver.js. Inputs a test supplies arrive as
 // `window.routectlModels`, set by a snippet ahead of this one:
-//   holdLanesQuery    hold the seven-day per-model QUERY past the read
+//   holdLanesQuery    hold the seven-day per-model QUERY until the page's
+//                     own timeout fails it
 //   attentionDown     answer the attention panel as unavailable
 //   recoveredLane     `{subject, minutes}`: add a recovered route item for
 //                     that route, cleared that many minutes before as_of
@@ -442,12 +443,29 @@
   }
 
   d.scenario('models-rows', function () {
-    var ready = d.waitUntil('the model list', lanesDrawn);
-    var waited = opts.holdLanesQuery
-      ? ready.then(function () { return d.sleep(3000); })
-      : ready.then(lanesQueryAnswered).then(function () { return d.sleep(300); });
-    return waited.then(seen);
+    if (opts.holdLanesQuery) { return heldRows(); }
+    return d.waitUntil('the model list', lanesDrawn).then(lanesQueryAnswered)
+      .then(function () { return d.sleep(300); }).then(seen);
   });
+
+  // The view while the per-model read is held: 3 s after the models
+  // answered, then once the held read has timed out and the list draws.
+  function heldRows() {
+    var out = {};
+    return d.waitUntil('the models answer', function () {
+      return !!document.querySelector('#body-models .card-head');
+    }).then(function () {
+      return d.sleep(3000);
+    }).then(function () {
+      var body = document.getElementById('body-models');
+      out.held = { list: !!document.getElementById(LIST), skeleton: !!body.querySelector('.skeleton'),
+        title: textIn(body, '.card-title') };
+      return d.waitUntil('the model list', lanesDrawn, 30000);
+    }).then(function () {
+      out.failed = seen();
+      return out;
+    });
+  }
 
   // Every model picked in turn, its pane read each time.
   function everyPane() {

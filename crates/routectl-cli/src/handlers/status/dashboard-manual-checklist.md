@@ -560,10 +560,14 @@ banner, no retry signal -- silently mislabeled data.
   window as a view scrolls, at 720, 1024 and 1440 px and at 1440 px with
   200% text; Tab through a long view and no focused element hides under it.
   The range picker (`Today`, `24 h`, `Week`, `7 days`, `Month`, `All`),
-  Refresh and `Live` sit at the right of the tabs row at 1440 px and on a
-  row of their own under the tabs at 1024 px, never beside the status line:
-  a short and a long status sentence give the bar one height, and a first
-  load does not push the page down.
+  Refresh and `Live` sit at the right of the tabs row at 1440 px; at
+  1024 px, 720 px and 1440 px with 200% text they sit on a row under the
+  bar and scroll away with the view, never beside the status line. At
+  1024 and 1440 px with default text a short and a long status sentence
+  give the bar one height; at 720 px and at 200% text a long sentence may
+  wrap and grow it. A `See <view>` link ends the sentence's last line, so
+  switching to the view it names does not move the tabs, and a first load
+  does not push the page down.
 - With both pool seats logged out, the status line at the top reads
   `Broken` in red, then the daemon's sentence naming the empty pool, with
   a `See Accounts` link, and the tab icon is red. With one of two seats out

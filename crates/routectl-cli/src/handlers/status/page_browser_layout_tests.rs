@@ -298,11 +298,14 @@ fn assert_ran_in(setup: &Setup, out: &Value) {
 
 /// Scrolled 2000 px down a view, the top bar is still at the top of the
 /// window, with the verdict line above the tab bar inside it, at every
-/// supported width and at 200% text. Positive control: the page did scroll
-/// that far.
+/// supported width and at 200% text. The range picker, Refresh and the poll
+/// indicator ride in it only at 1440 px with default text (from 80em);
+/// below that they scroll with the view. Positive control: the page did
+/// scroll that far.
 ///
-/// Mutation check: drop `position: sticky` from `.topbar` -> red (the bar
-/// scrolls away).
+/// Mutation checks: drop `position: sticky` from `.topbar` -> red (the bar
+/// scrolls away); make placeViewControls always pick the tabs row -> red
+/// (the controls stay in the bar below 80em).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_top_bar_stays_on_top_with_the_verdict_above_the_tabs() {
@@ -317,6 +320,11 @@ fn page_browser_the_top_bar_stays_on_top_with_the_verdict_above_the_tabs() {
         );
         assert_eq!(out["topbar_position"], "sticky", "{at}: {out:#}");
         assert_eq!(out["tabbar_position"], "static", "{at}: {out:#}");
+        assert_eq!(
+            out["controls_in_bar"],
+            setup.name == DEFAULT_TEXT.name,
+            "{at}: {out:#}"
+        );
         assert!(
             px(&out, &["topbar", "top"]).abs() <= LAYOUT_SLACK_PX,
             "{at}: {out:#}"
@@ -457,22 +465,26 @@ fn dense_in_setup(setup: &Setup, name: &'static str, hash: &'static str) -> Valu
     .result
 }
 
-/// Loading each of the six views of the dense case at 1024 and 1440 px,
-/// every layout shift from the start of the load until two refreshes after
-/// the view settled sums to under 0.1. Left out of the sum: a shift that
-/// moves only Models list rows, which the list makes when the seven-day
-/// read answers and places the unused models (the Models tests pin that no
-/// model is placed before it answers). Positive control: the browser
-/// reports layout shifts.
+/// The views a first load is measured on in each setup: all six at every
+/// width the page supports and at 200% text.
+const LOAD_SHIFT_SETUPS: [&Setup; 4] = [&FLOOR, &MIDDLE, &DEFAULT_TEXT, &TEXT_200];
+
+/// Loading each of the six views of the dense case at 720, 1024 and
+/// 1440 px and at 1440 px with 200% text, every layout shift from the start
+/// of the load until two refreshes after the view settled sums to under
+/// 0.1, whatever it moves. Positive control: the browser reports layout
+/// shifts.
 ///
-/// Mutation check: put the range picker, Refresh and the poll indicator
+/// Mutation checks: put the range picker, Refresh and the poll indicator
 /// back in the verdict line (`.verdict-side`, with its CSS) -> red (1.5 on
 /// Now at 1024 px: the long verdict's arrival pushes them and the page
-/// down).
+/// down); drop the `modelsHeldList` return in modelsSection, so the list
+/// draws before the seven-day read answers -> red on Models at 720 px (the
+/// read places the unused models after the first paint).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_first_load_shifts_the_layout_under_the_limit_on_every_view() {
-    for setup in VERDICT_LENGTH_SETUPS {
+    for setup in LOAD_SHIFT_SETUPS {
         for (view, _) in VIEWS {
             let out = dense_in_setup(setup, "layout-shift-on-load", view);
 
@@ -482,6 +494,44 @@ fn page_browser_a_first_load_shifts_the_layout_under_the_limit_on_every_view() {
             let sum = px(&out, &["sum"]);
             assert!(sum < LOAD_SHIFT_LIMIT, "{at}: layout shift {sum}: {out:#}");
         }
+    }
+}
+
+/// The setups where the verdict wraps, so a view without its link could
+/// lose a line.
+const TAB_ROW_SETUPS: [&Setup; 2] = [&FLOOR, &TEXT_200];
+
+/// At 720 px and at 1440 px with 200% text, clicking the Models tab under
+/// a verdict that links to Models leaves the tabs row where it was: the
+/// link ends the sentence's last line rather than taking a line of its
+/// own. Positive controls: Now shows the link and Models drops it.
+///
+/// Mutation check: give `.verdict-link` `display: block` (the link on a
+/// line of its own) -> red (the tabs row rises on Models).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_the_tabs_row_holds_still_when_the_verdict_link_drops() {
+    for setup in TAB_ROW_SETUPS {
+        let out = run_in_setup(
+            setup,
+            "layout-tabs-across-switch",
+            "now",
+            VERDICT_OUTAGE_BUDGET_MS,
+        );
+
+        let at = setup.name;
+        assert_ran_in(setup, &out);
+        assert!(
+            px(&out, &["now", "verdict_lines"]) >= 2.0,
+            "{at}: premise, the verdict wraps: {out:#}"
+        );
+        assert_eq!(out["now"]["link"], "See Models", "{at}: {out:#}");
+        assert_eq!(out["models"]["link"], "", "{at}: {out:#}");
+        assert!(
+            (px(&out, &["now", "tabs_top"]) - px(&out, &["models", "tabs_top"])).abs()
+                <= LAYOUT_SLACK_PX,
+            "{at}: the tabs row moved: {out:#}"
+        );
     }
 }
 

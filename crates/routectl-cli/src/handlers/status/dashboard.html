@@ -28,10 +28,10 @@
 <body>
   <!--
     The top bar stays at the top of the window: the verdict line first, the
-    six tabs under it, and the range picker, Refresh and the poll indicator
-    in one place that does not depend on the verdict: at the right of the
-    tabs row on a wide window, on a row of their own under the tabs
-    otherwise.
+    six tabs under it. The view controls (#viewctl) never share a line with
+    the verdict: from 80em they sit at the right of the tabs row; below it
+    the script moves them into #viewctl-home, under the bar, where they
+    scroll with the view and the bar holds only the verdict and the tabs.
     Its height is measured into --topbar-h, which keeps a focused element
     from scrolling in under it.
   -->
@@ -47,8 +47,10 @@
   -->
   <div class="verdict" id="verdict">
     <div class="verdict-lead">
-      <span class="verdict-dot" id="verdict-dot" aria-hidden="true"></span>
-      <span class="verdict-said" role="status" aria-live="polite">
+      <!-- No space between the dot and the sentence: the dot hangs in the
+        line's indent, and a space would push the first line past it. -->
+      <span class="verdict-dot" id="verdict-dot" aria-hidden="true"></span><span
+        class="verdict-said" role="status" aria-live="polite">
         <span class="verdict-state" id="verdict-state" hidden></span>
         <span class="verdict-text" id="verdict-text"></span>
       </span>
@@ -57,7 +59,7 @@
     </div>
   </div>
 
-  <div class="tabrow">
+  <div class="tabrow" id="tabrow">
     <div class="tabbar" id="tabbar" role="tablist" aria-label="Status views">
       <button type="button" class="tab" id="tab-now" role="tab" data-tab="now"
         aria-controls="pane-now" aria-selected="true" tabindex="0">
@@ -85,9 +87,10 @@
       </button>
     </div>
     <!--
-      The poll indicator, Refresh, the window's req/span figures, then the
-      range picker. The picker ends the row, so a label or a count that
-      changes length never moves it.
+      In order: the poll indicator, Refresh, the window's req/span figures,
+      then the range picker, which ends the row. When they do not fit beside
+      the tabs (outage badges, the longest poll label) they wrap onto a row
+      of their own under the tabs.
     -->
     <div class="viewctl" id="viewctl">
       <div class="poll" id="poll" aria-hidden="true">
@@ -109,6 +112,8 @@
     </div>
   </div>
   </header>
+
+  <div class="viewctl-home" id="viewctl-home"></div>
 
   <div id="pick-announce" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 

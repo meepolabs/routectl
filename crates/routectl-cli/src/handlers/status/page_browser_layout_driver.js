@@ -248,6 +248,18 @@
     return out;
   }
 
+  // The audit over the top bar and the view controls, wherever the width
+  // puts them: in the tabs row, or in their row under the bar.
+  function auditChrome() {
+    var bar = audit(document.getElementById('topbar'));
+    var home = audit(document.getElementById('viewctl-home'));
+    var out = {};
+    Object.keys(bar).forEach(function (k) {
+      out[k] = Array.isArray(bar[k]) ? bar[k].concat(home[k]) : bar[k] + home[k];
+    });
+    return out;
+  }
+
   // Planted cases the audit must catch, and one it must let through. Each
   // sits in its own box at a fixed width so its outcome does not depend on
   // the view around it.
@@ -415,7 +427,8 @@
         verdict: box('verdict'),
         tabbar: box('tabbar'),
         topbar_position: getComputedStyle(document.getElementById('topbar')).position,
-        tabbar_position: getComputedStyle(document.getElementById('tabbar')).position
+        tabbar_position: getComputedStyle(document.getElementById('tabbar')).position,
+        controls_in_bar: document.getElementById('topbar').contains(document.getElementById('viewctl'))
       };
     });
   });
@@ -530,9 +543,7 @@
   var FIRST_ANSWER_HOLD_MS = 500;
 
   // Every layout shift from the start of the load, summed once the view has
-  // settled and taken two more /status answers. A shift that moves only
-  // Models list rows is summed apart: the list places its unused models
-  // once the seven-day read answers, after the first paint.
+  // settled and taken two more /status answers.
   d.scenario('layout-shift-on-load', function () {
     var held = false;
     d.hold(function (url) {
@@ -544,13 +555,9 @@
     new PerformanceObserver(function (list) {
       list.getEntries().forEach(function (e) {
         if (!e.hadRecentInput) {
-          var nodes = (e.sources || []).map(function (src) { return src.node; });
           shifts.push({
             value: e.value,
-            list_rows_only: nodes.length > 0 && nodes.every(function (n) {
-              return !!n && n.nodeType === 1 && n.classList.contains('lp-entry');
-            }),
-            sources: nodes.map(function (n) { return n ? describe(n) : null; })
+            sources: (e.sources || []).map(function (src) { return src.node ? describe(src.node) : null; })
           });
         }
       });
@@ -565,10 +572,42 @@
         view: view,
         inner_width: window.innerWidth,
         observed: PerformanceObserver.supportedEntryTypes.indexOf('layout-shift') >= 0,
-        sum: shifts.reduce(function (a, e) { return e.list_rows_only ? a : a + e.value; }, 0),
-        list_rows_sum: shifts.reduce(function (a, e) { return e.list_rows_only ? a + e.value : a; }, 0),
+        sum: shifts.reduce(function (a, e) { return a + e.value; }, 0),
         shifts: shifts
       };
+    });
+  });
+
+  // ---- the tabs row across a view switch -----------------------------------
+
+  // The tabs row's top on Now, under a verdict that links to Models and
+  // wraps at the narrow and doubled-text setups, and on Models right after
+  // its tab is clicked, where the strip drops that link.
+  d.scenario('layout-tabs-across-switch', function () {
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      agg.panels.attention.data.verdict = LONG_VERDICT;
+      return JSON.stringify(agg);
+    });
+    var link = document.getElementById('verdict-link');
+    var tabs = document.getElementById('tabbar');
+    var out = {};
+    return d.waitUntil('the verdict link', function () {
+      return !!link.querySelector('a');
+    }, 30000).then(function () {
+      return d.sleep(100);
+    }).then(function () {
+      out.root_font_px = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      out.inner_width = window.innerWidth;
+      out.now = {
+        tabs_top: tabs.getBoundingClientRect().top,
+        link: link.textContent,
+        verdict_lines: lineCount(document.getElementById('verdict-text'))
+      };
+      document.getElementById('tab-models').click();
+      out.models = { tabs_top: tabs.getBoundingClientRect().top, link: link.textContent };
+      return out;
     });
   });
 
@@ -790,7 +829,7 @@
         root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
         page_scrolls_sideways:
           document.documentElement.scrollWidth > document.documentElement.clientWidth,
-        strip: audit(document.getElementById('topbar')),
+        strip: auditChrome(),
         body: audit(body),
         controls: controls(body),
         glance_meters: body.querySelectorAll('.glance .meter').length,

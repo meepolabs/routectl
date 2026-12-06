@@ -364,7 +364,8 @@ fn page_browser_accounts_row_is_the_same_node_across_a_refresh() {
 /// A Codex window of 18000 s is labelled `5 h`, never "weekly"; each window
 /// is named from its own length.
 ///
-/// Mutation check: label every window `weekly` in acctWindowLabel -> red.
+/// Mutation check: label every window `weekly` in windowLabel
+/// (dash_10_format.js) -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_codex_five_hour_window_is_labelled_from_its_length() {

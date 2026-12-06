@@ -34,6 +34,7 @@
         'Each configured model shows here with its state and what it has learned to refuse.'));
       return wrap;
     }
+    if (SOURCES[QUERY_MODELS_SOURCE].state === 'loading') { return modelsHeldList(startText); }
     var ctx = {
       nowMs: panelNowMs(rec),
       startText: startText,
@@ -41,6 +42,17 @@
       used: modelsUsedNicknames(SOURCES[QUERY_MODELS_SOURCE])
     };
     return modelsListSection(modelsGroups(rows), ctx);
+  }
+
+  // Until the seven-day read has an answer or has failed, the list is the
+  // section's loading state: drawn before it, the models it places would
+  // jump to the muted section under the operator's pointer.
+  function modelsHeldList(startText) {
+    var wrap = markRefreshUnit(document.createElement('div'), 'models-lanes');
+    wrap.className = 'ovsection';
+    wrap.appendChild(sectionHead('Model lanes', modelsHint(startText)));
+    wrap.appendChild(skeletonCard());
+    return wrap;
   }
 
   // The models as one list beside the picked model's pane: the models

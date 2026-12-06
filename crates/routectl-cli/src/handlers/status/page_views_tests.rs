@@ -457,9 +457,10 @@ fn range_labels_read_whole_units() {
     );
 }
 
-/// The range picker, Refresh and the poll indicator sit in the top bar
-/// after the tabs, never in the verdict line, so the verdict's length
-/// cannot move them.
+/// The markup puts the range picker, Refresh and the poll indicator in the
+/// tabs row after the tabs, never in the verdict line, so the verdict's
+/// length cannot move them (below 80em the script moves them under the
+/// bar).
 ///
 /// Mutation check: move `#viewctl` back into `.verdict` in the markup ->
 /// red.

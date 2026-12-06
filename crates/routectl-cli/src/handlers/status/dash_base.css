@@ -264,22 +264,23 @@ body {
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
-/* The sentence keeps its own width and the note, link and figures wrap
-   below it when the line runs out; it stops one dot short of the line so
-   the dot never sits on a line of its own. */
+/* One run of text: the sentence, then the note and the link at its end,
+   each kept whole and moved to the next line only when it does not fit.
+   The dot hangs in the indent every line starts at, so a view without the
+   link loses no line the sentence does not. */
 .verdict-lead {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
   min-width: 0;
   flex: 1 1 auto;
+  padding-left: calc(var(--verdict-dot-size) + var(--sp-2));
 }
 .verdict-dot {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: calc(-1 * (var(--verdict-dot-size) + var(--sp-2)));
+  margin-right: var(--sp-2);
   width: var(--verdict-dot-size);
   height: var(--verdict-dot-size);
   border-radius: var(--r-round);
-  flex: none;
   background: var(--faint);
   box-shadow: 0 0 0 3px transparent;
   transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
@@ -287,10 +288,6 @@ body {
 .verdict--ok .verdict-dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
 .verdict--warn .verdict-dot { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
 .verdict--bad .verdict-dot { background: var(--neg); box-shadow: 0 0 0 3px var(--neg-soft); }
-.verdict-said {
-  min-width: 0;
-  max-width: calc(100% - var(--verdict-dot-size) - var(--sp-2));
-}
 /* The state word leads the sentence in its state's color. */
 .verdict-state { font-weight: 600; }
 .verdict--ok .verdict-state { color: var(--ok); }
@@ -307,12 +304,14 @@ body {
 .verdict--stale .verdict-state,
 .verdict--stale .verdict-text { color: var(--muted); }
 .verdict-note {
+  margin-left: var(--sp-1);
   font-size: var(--fs-small);
   color: var(--muted);
   white-space: nowrap;
 }
 .verdict-note[hidden] { display: none; }
 .verdict-link a {
+  margin-left: var(--sp-1);
   font-size: var(--fs-small);
   color: var(--accent);
   white-space: nowrap;
@@ -418,12 +417,14 @@ body {
 
 /* ---- the tabs row: six tabs, then the view controls ----
    The controls never share a line with the verdict, so its length cannot
-   move them. Below 80em (1280 px at default text, so 1024 px and 1440 px
-   at 200% text too) they take a row of their own under the tabs, at the
-   right. From 80em they sit at the right of the tabs row, the poll label
-   first so its changing length never moves Refresh or the picker; they
-   drop under the tabs only when outage badges and the longest poll label
-   leave them no room. */
+   move them. From 80em they sit at the right of the tabs row, the poll
+   label first so its changing length never moves Refresh or the picker;
+   they drop under the tabs only when outage badges and the longest poll
+   label leave them no room. Below 80em (1280 px at default text, so
+   1024 px and 1440 px at 200% text too) the script moves them to
+   .viewctl-home, a right-aligned row under the top bar that scrolls with
+   the view, so the sticky bar is the verdict and the tabs alone. The
+   script's CONTROLS_BESIDE_TABS query is this 80em. */
 .tabrow {
   display: flex;
   flex-wrap: wrap;
@@ -444,22 +445,24 @@ body {
 }
 .viewctl {
   display: flex;
-  flex: 1 0 100%;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: var(--sp-2) var(--sp-4);
   margin-left: auto;
   padding: var(--sp-2) var(--sp-5);
-  border-top: 1px solid var(--border);
 }
+.viewctl-home {
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.viewctl-home:empty { display: none; }
 @media (min-width: 80em) {
   .tabbar { flex: 0 1 auto; }
-  .viewctl {
+  .tabrow > .viewctl {
     flex: none;
     flex-wrap: nowrap;
     padding: 0 var(--sp-5) 0 var(--sp-4);
-    border-top: 0;
   }
 }
 .tab {
