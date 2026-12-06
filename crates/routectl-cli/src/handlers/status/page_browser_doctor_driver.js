@@ -294,7 +294,6 @@
     function kinds() {
       return Array.prototype.map.call(
         document.querySelectorAll('#doctor-passes .docpass-kind'), function (kind) {
-          var list = kind.querySelector('.docpass-list');
           var entries = Array.prototype.map.call(kind.querySelectorAll('.docpass'),
             function (entry) {
               var names = Array.prototype.slice.call(entry.querySelectorAll('.docpass-name'));
@@ -310,7 +309,8 @@
                 detail: detail.textContent,
                 detail_first: entry.firstChild === detail,
                 detail_left: Math.round(detail.getBoundingClientRect().left),
-                left: Math.round(entry.getBoundingClientRect().left)
+                left: Math.round(entry.getBoundingClientRect().left),
+                width: kind.open ? entry.getBoundingClientRect().width : null
               };
             });
           return {
@@ -318,7 +318,6 @@
             open: kind.open,
             summary: kind.querySelector('summary').textContent,
             count: kind.querySelector('.docpass-count').textContent,
-            list_width: kind.open ? list.getBoundingClientRect().width : null,
             entries: entries
           };
         });
@@ -356,6 +355,38 @@
     }).then(function () {
       out.after = { open: document.getElementById('doctor-passes').open, kinds: kinds() };
       return out;
+    });
+  });
+
+  // Every passed-check kind opened, then each row whose subjects are a
+  // names grid read: how many names, and at how many distinct left edges
+  // they start (the grid's columns).
+  d.scenario('doctor-names-grid', function () {
+    return d.waitUntil('the passed checks', function () {
+      return document.querySelector('#doctor-passes .docpass-kind');
+    }).then(function () {
+      document.getElementById('doctor-passes').open = true;
+      Array.prototype.forEach.call(document.querySelectorAll('#doctor-passes .docpass-kind'),
+        function (kind) { kind.open = true; });
+      return d.sleep(300);
+    }).then(function () {
+      return {
+        inner_width: window.innerWidth,
+        page_scrolls_sideways:
+          document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        grids: Array.prototype.map.call(document.querySelectorAll('#doctor-passes .docpass-names'),
+          function (grid) {
+            var lefts = {};
+            Array.prototype.forEach.call(grid.querySelectorAll('.docpass-name'), function (n) {
+              lefts[Math.round(n.getBoundingClientRect().left)] = true;
+            });
+            return {
+              detail: grid.parentNode.querySelector('.docpass-detail').textContent,
+              names: grid.querySelectorAll('.docpass-name').length,
+              columns: Object.keys(lefts).length
+            };
+          })
+      };
     });
   });
 

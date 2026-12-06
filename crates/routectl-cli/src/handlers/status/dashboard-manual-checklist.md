@@ -285,8 +285,10 @@ banner, no retry signal -- silently mislabeled data.
 - Opening `N checks passed` shows one closed line per kind (Providers,
   Config, Logins, Prices, Output limits, ...) with its count. Opening Output
   limits shows one row per sentence: a shared sentence once, with the model
-  names that share it in a grid of columns beside it (no comma list), and a
-  single check as its name, then its sentence; no warning or failure is
+  names that share it in a grid of columns beside it (no comma list) that
+  spans the rest of the card (on the `dense` case, `no default limit` forms
+  about five columns at 1440 px and two at 720 px), and a single check as its
+  name, then its sentence, no wider than a line of prose; no warning or failure is
   listed. Opening Prompt cache shows `cache markers` as labelled numbers
   (lanes evaluated with the window, markers sent with no cache activity,
   with cache activity, too few turns to judge), a zero faint; on a daemon
@@ -386,6 +388,11 @@ banner, no retry signal -- silently mislabeled data.
 - The Models table sits in a card titled `Model lanes`, with the collapsed
   models line inside it, and State is its first column after the row toggle:
   at 720 px the State cell shows without scrolling the table.
+- On the `dense` case at 720 px and at 1440 px with 200% text, no model id,
+  nickname, capability name or verdict breaks inside a word (`computer use`
+  wraps at most at its space, `claude-sonnet-4-5` and the Bedrock ids stay
+  whole); the table scrolls inside its card and the page never scrolls
+  sideways.
 - Each nickname (on a single-lane row, or in each opened lane) is a link:
   regular weight and not underlined at rest, underlined on hover and
   keyboard focus, with the focus ring on focus. With the range on Today,
@@ -581,7 +588,7 @@ signature in headless Chrome:
 | `paced-pool` | Three seats in pool `seats`, every one ranked on usage pace (two tied first): no placement line on any seat. |
 | `logged-out` | Two seats in pool `seats`, `seat-b (b)` logged out for 40 min: its plain cause, its login fix and an `account_unusable` item on Now. |
 | `poll-failing` | One seat whose usage poll has failed for 15 min: a `usage_poll_failing` item on Now. |
-| `dense` | Every view at daily density. Accounts: five seats in pool `seats`, each with a 5 h and a 7 d window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings) beside eight API-key, cloud and local entries. Models: the pool's upstream on six lanes (five seats and the `relay` entry that forwards the client's credential) reading 2 unusable, 1 retrying, 3 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 30 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, the `cache markers` counts, and warnings and a failure in three sections. Traffic: 12 models on 9 entries, each token column ordering them differently, with errors and priced, subscription and unpriced rows. |
+| `dense` | Every view at daily density. Accounts: five seats in pool `seats`, each with a 5 h and a 7 d window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings) beside eight API-key, cloud and local entries. Models: the pool's upstream on six lanes (five seats and the `relay` entry that forwards the client's credential) reading 2 unusable, 1 retrying, 3 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 30 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, the `cache markers` counts, and warnings and a failure in three sections. Traffic: 10 models on 9 entries (`sonnet` on three seats), each token column ordering them differently, with errors and priced, subscription and unpriced rows. |
 
 ### Serving a case to a browser
 

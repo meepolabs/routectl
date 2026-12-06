@@ -528,6 +528,78 @@
       });
   });
 
+  // ---- no word breaks inside itself ----------------------------------------
+
+  // Where `el`'s text moves to a new line between two characters neither of
+  // which is a space: each character's line is the top of its own box.
+  function midWordBreaks(el) {
+    var found = [];
+    var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    var prev = null;
+    var node;
+    while ((node = walker.nextNode())) {
+      for (var i = 0; i < node.data.length; i += 1) {
+        var range = document.createRange();
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        var rects = range.getClientRects();
+        if (!rects.length) { continue; }
+        var ch = node.data.charAt(i);
+        if (prev && rects[0].top - prev.top > rects[0].height / 2 &&
+            !/\s/.test(prev.ch) && !/\s/.test(ch)) {
+          found.push(el.textContent.slice(0, i) + '|' + el.textContent.slice(i));
+        }
+        prev = { top: rects[0].top, ch: ch };
+      }
+    }
+    return found;
+  }
+
+  var WORD_SELECTORS = {
+    capability: '.models-cap-name',
+    verdict: '.models-cap-verdict',
+    model: '.models-upstream',
+    nickname: '.models-title .models-link'
+  };
+
+  // Opens the fold and every model row, then reads, per kind of word, how
+  // many elements were drawn and every one split across lines mid-word.
+  d.scenario('models-words', function () {
+    return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
+      .then(function () { return d.sleep(300); })
+      .then(function () {
+        var fold = document.getElementById('models-unused');
+        if (fold) { fold.open = true; }
+        var rows = document.querySelectorAll('#body-models tr.exp-row');
+        Array.prototype.forEach.call(rows, function (tr) {
+          document.getElementById(tr.id + '-toggle').click();
+        });
+        return d.waitUntil('every model open', function () {
+          return Array.prototype.every.call(rows, function (tr) {
+            return !document.getElementById(tr.id + '-detail').hidden;
+          });
+        });
+      })
+      .then(function () {
+        var kinds = {};
+        Object.keys(WORD_SELECTORS).forEach(function (kind) {
+          var nodes = document.querySelectorAll('#body-models ' + WORD_SELECTORS[kind]);
+          var broken = [];
+          Array.prototype.forEach.call(nodes, function (n) { broken = broken.concat(midWordBreaks(n)); });
+          kinds[kind] = { drawn: nodes.length, broken: broken };
+        });
+        var refuses = document.querySelectorAll('#models-lanes tr.exp-row .models-caps');
+        return {
+          inner_width: window.innerWidth,
+          root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+          page_scrolls_sideways:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          closed_refuses_lists: refuses.length,
+          kinds: kinds
+        };
+      });
+  });
+
   function lanesDrawn() {
     var body = document.getElementById('body-models');
     return !!document.getElementById('models-lanes') && !body.querySelector('.skeleton');

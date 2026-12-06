@@ -468,6 +468,59 @@ fn page_browser_doctor_model_problems_equal_the_models_cause_lines_and_badge() {
     assert_eq!(out["link_action"], "models", "{out:#}");
 }
 
+/// A window a names-grid check runs at, and the fewest columns a grid of
+/// ten or more names must form there.
+const NAMES_GRID_SETUPS: [(&str, u64); 2] =
+    [("--window-size=1440,900", 3), ("--window-size=720,900", 2)];
+
+/// On the dense case, every passed-check row whose subjects are a grid of
+/// ten or more names lays them out in at least three columns at 1440 px and
+/// two at 720 px, read as the distinct left edges its names start at, and
+/// the page never scrolls sideways. Positive control: the dense report has
+/// such rows (`no default limit` among them).
+///
+/// Mutation checks: put `max-width: 46rem` back on `.docpass-list` -> red
+/// (two columns at 1440); drop the `.docpass--names` columns rule -> red
+/// (one column at 720).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_a_long_names_grid_fills_the_row_on_the_dense_case() {
+    for (window, fewest) in NAMES_GRID_SETUPS {
+        let out = browser::run_case_scenario_with(
+            &browser::Scenario {
+                name: "doctor-names-grid",
+                hash: "doctor",
+                snippets: &[DOCTOR_DRIVER],
+                budget_ms: DOCTOR_BUDGET_MS,
+            },
+            browser::CaseServed {
+                source: CaseSource::open(UiCase::Dense, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+                now_ms: Some(FIXTURE_NOW_MS),
+            },
+            &[window],
+        )
+        .result;
+
+        let long: Vec<&Value> = out["grids"]
+            .as_array()
+            .expect("names grids")
+            .iter()
+            .filter(|g| g["names"].as_u64() >= Some(10))
+            .collect();
+        assert!(
+            long.iter().any(|g| g["detail"] == "no default limit"),
+            "positive control: {window}: a long names grid: {out:#}"
+        );
+        for grid in &long {
+            assert!(
+                grid["columns"].as_u64() >= Some(fewest),
+                "{window}: fewer than {fewest} columns: {grid:#}"
+            );
+        }
+        assert_eq!(out["page_scrolls_sideways"], false, "{window}: {out:#}");
+    }
+}
+
 /// Whether `text` holds a word character, a comma, a space and a word
 /// character in a row: the shape of a comma-joined list.
 fn is_comma_list(text: &str) -> bool {
@@ -539,7 +592,8 @@ fn pass_kind_rows() -> Vec<Value> {
 /// name, which comes first. No subject element anywhere on Doctor reads as a
 /// comma-joined list. A warning or a failure is never in the list, even one
 /// whose sentence a pass shares. Every entry of an open kind sits on one left
-/// edge in a column no wider than 46rem at 1440 px. The disclosure starts
+/// edge; at 1440 px a single check's row is no wider than 46rem and a row
+/// with a names grid takes more than that. The disclosure starts
 /// closed with every kind closed; with two kinds opened, both and the
 /// disclosure stay open across two refreshes.
 ///
@@ -552,7 +606,9 @@ fn pass_kind_rows() -> Vec<Value> {
 /// (pass report.findings to doctorPasses) -> red (warned-model is listed,
 /// the knobs count reads 4); drop keepOpenState's assignment -> red (the
 /// opened kinds close); swap two PASS_KINDS rows -> red (order); remove the
-/// `.docpass-list` max-width -> red (the column is wider than 46rem); join
+/// `.docpass` max-width -> red (a single check's row is wider than 46rem);
+/// drop the `docpass--names` class in doctorPassEntry -> red (the shared
+/// row is held to 46rem); join
 /// the shared names into one docpass-name in doctorPassEntry -> red (one
 /// element, a comma list); drop inKindOrder in findingKindGroups -> red
 /// (Output limits heads the findings).
@@ -705,14 +761,22 @@ fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_o
         assert!(!is_comma_list(text), "comma list `{text}`: {out:#}");
     }
 
+    let prose = 46.0 * 16.0;
+    let width = |entry: &Value| entry["width"].as_f64().expect("an open entry's width");
+    assert!(
+        width(shared[0]) > prose,
+        "the names grid row is held to the prose measure: {out:#}"
+    );
+    for entry in own.iter().chain(&long) {
+        let w = width(entry);
+        assert!(
+            w > 0.0 && w <= prose,
+            "a single check's row is {w}px: {out:#}"
+        );
+    }
     for section in ["knobs", "auth"] {
         let k = kind(section);
         assert_eq!(k["open"], true, "{k:#}");
-        let width = k["list_width"].as_f64().expect("an open list's width");
-        assert!(
-            width > 0.0 && width <= 46.0 * 16.0,
-            "{section} column {width}px: {out:#}"
-        );
         let lefts: std::collections::BTreeSet<i64> = k["entries"]
             .as_array()
             .expect("entries")

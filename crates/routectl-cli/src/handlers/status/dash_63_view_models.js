@@ -55,10 +55,11 @@
     groups.forEach(function (group) {
       (modelsGroupIsUnused(group, ctx) ? unused : kept).push(group);
     });
+    var widths = modelsColumnChars(groups);
     var body = document.createDocumentFragment();
     body.appendChild(modelsTable(mkTable('models-lanes', 'Model lanes', MODELS_COLUMNS,
-      { expandable: true }), kept, ctx));
-    if (unused.length) { body.appendChild(modelsUnusedLine(unused, ctx)); }
+      { expandable: true }), kept, ctx, widths));
+    if (unused.length) { body.appendChild(modelsUnusedLine(unused, ctx, widths)); }
     return markRefreshUnit(card('Model lanes', modelsHint(ctx.startText), body), 'models-lanes');
   }
 
@@ -312,13 +313,55 @@
     return blocks;
   }
 
+  // The longest unbreakable run, in characters, of the Model column (an
+  // upstream id or a nickname) and of the Refuses column (a capability word
+  // beside a verdict word) over every model of both tables, so both tables
+  // size those columns alike and neither cuts a word.
+  function modelsColumnChars(groups) {
+    var widths = { model: 0, refuses: 0 };
+    var longestWord = function (text) {
+      return String(text).split(' ').reduce(function (n, w) { return Math.max(n, w.length); }, 0);
+    };
+    groups.forEach(function (group) {
+      widths.model = Math.max(widths.model, String(group.key).length);
+      if (group.lanes.length === 1) {
+        group.lanes[0].nicknames.forEach(function (n) {
+          widths.model = Math.max(widths.model, String(n).length);
+        });
+      }
+      modelsGroupRefusals(group).forEach(function (refusal) {
+        widths.refuses = Math.max(widths.refuses,
+          longestWord(modelsSpacedToken(refusal.capability)) +
+          longestWord(modelsVerdictWords(refusal.verdict)));
+      });
+    });
+    return widths;
+  }
+
+  // One `col` per column, named for the column it sizes, ahead of the head.
+  var MODELS_COL_CLASSES = ['models-col-toggle', 'models-col-state', 'models-col-model',
+    'models-col-lanes', 'models-col-refuses', 'models-col-transit'];
+
+  function modelsColumnSizes(tbl, widths) {
+    var group = document.createElement('colgroup');
+    MODELS_COL_CLASSES.forEach(function (cls) {
+      var col = document.createElement('col');
+      col.className = cls;
+      group.appendChild(col);
+    });
+    tbl.t.insertBefore(group, tbl.t.querySelector('thead'));
+    tbl.t.style.setProperty('--models-id-ch', String(widths.model));
+    tbl.t.style.setProperty('--models-refuse-ch', String(widths.refuses));
+  }
+
   // Fill `tbl` with one row per model and wrap it in its scroller. Two rows
   // on one model would share a row id, so that throws and the section draws
-  // its card. Both tables carry one class, so their columns sit at one set
-  // of positions.
-  function modelsTable(tbl, groups, ctx) {
+  // its card. Both tables carry one class and one set of column widths, so
+  // their columns sit at one set of positions.
+  function modelsTable(tbl, groups, ctx, widths) {
     checkRowKeys(tbl.id, groups.map(function (group) { return { row: group, key: group.key }; }));
     tbl.t.classList.add('models-table');
+    modelsColumnSizes(tbl, widths);
     var lanes = [];
     groups.forEach(function (group) { lanes = lanes.concat(group.lanes); });
     var causes = Object.create(null);
@@ -703,12 +746,12 @@
 
   // The models with no request in the last seven days, as one line that
   // opens onto their rows.
-  function modelsUnusedLine(groups, ctx) {
+  function modelsUnusedLine(groups, ctx, widths) {
     var summary = groups.length + phrase(groups.length, ' model', ' models') +
       ' with no request in the last 7 days';
     var det = buildExpander('models-unused', summary,
       modelsTable(mkTable('models-unused-models', 'Models with no request in the last 7 days',
-        MODELS_COLUMNS, { expandable: true }), groups, ctx));
+        MODELS_COLUMNS, { expandable: true }), groups, ctx, widths));
     det.className = 'models-unused';
     return det;
   }

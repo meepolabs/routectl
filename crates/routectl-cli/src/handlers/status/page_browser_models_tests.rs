@@ -1241,6 +1241,73 @@ fn page_browser_models_both_lane_tables_share_column_positions() {
     }
 }
 
+/// The sizes a Models word check runs at: the narrowest supported window
+/// and the widest at 200% text, where the dense case's columns cannot fit.
+const MODELS_WORD_SETUPS: [(&str, &str, u32); 2] = [
+    ("720 px, default text", "--window-size=720,987", 16),
+    ("1440 px, 200% text", "--window-size=1440,987", 32),
+];
+
+/// On the dense case, with every model open, no capability name, verdict,
+/// model id or nickname on Models is split across two lines inside a word,
+/// in the closed rows' Refuses cells or in the opened lanes: each moves to a
+/// new line only at a space, and the table scrolls inside its card while
+/// the page never scrolls sideways. A split is read per character: two
+/// neighbouring characters, neither a space, whose boxes sit on different
+/// lines. Positive control: every kind is drawn (the closed row of the pool
+/// model refuses three capabilities, the opened lanes list them all, and
+/// the Bedrock ids are the longest on the page).
+///
+/// Mutation checks: drop `white-space: nowrap` from `.models-upstream` and
+/// the `.models-col-model` width -> red (a model id splits); put
+/// `overflow-wrap: anywhere` back on `.models-cap-name` and drop the
+/// `.models-col-refuses` width -> red (a capability splits).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_words_wrap_only_at_spaces_on_the_dense_case() {
+    for (at, window, font_px) in MODELS_WORD_SETUPS {
+        let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
+        let out = browser::run_case_scenario_in_profile(
+            &browser::Scenario {
+                name: "models-words",
+                hash: "models",
+                snippets: &[MODELS_DRIVER],
+                budget_ms: MODELS_BUDGET_MS,
+            },
+            browser::CaseServed {
+                source: CaseSource::open(UiCase::Dense, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+                now_ms: Some(FIXTURE_NOW_MS),
+            },
+            &[window],
+            &preferences,
+        )
+        .result;
+
+        assert_eq!(
+            out["root_font_px"].as_f64(),
+            Some(f64::from(font_px)),
+            "{at}: {out:#}"
+        );
+        assert!(
+            out["closed_refuses_lists"].as_u64() >= Some(1),
+            "positive control: {at}: a closed row refuses something: {out:#}"
+        );
+        for kind in ["capability", "verdict", "model", "nickname"] {
+            let read = &out["kinds"][kind];
+            assert!(
+                read["drawn"].as_u64() >= Some(1),
+                "positive control: {at}: no {kind} drawn: {out:#}"
+            );
+            assert_eq!(
+                read["broken"],
+                json!([]),
+                "{at}: a {kind} splits inside a word: {out:#}"
+            );
+        }
+        assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+    }
+}
+
 // ---- the fleet: one row per model -----------------------------------------
 
 fn fleet(extra: &'static str) -> Value {
