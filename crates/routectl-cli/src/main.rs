@@ -81,14 +81,16 @@ enum Cmd {
         #[arg(long)]
         unsafe_public: bool,
     },
-    /// Log into a managed OAuth provider (`anthropic` for claude.ai,
-    /// `codex` for OpenAI ChatGPT/Codex). Spawns a local callback
-    /// server, opens the browser to the provider's auth URL, and
-    /// persists tokens to `~/.config/routectl/credentials.json`. Then
-    /// offers the `config.toml` change that makes the new seat
-    /// reachable; declining it, or having no editable config, still
-    /// exits 0 -- the credential is stored either way. A non-interactive
-    /// run declines the offer unless `--yes` is given.
+    /// Sign in to a provider account in the browser and store the login.
+    ///
+    /// Opens the provider's sign-in page in your browser, waits for the
+    /// sign-in on a local callback port, and stores the login in the
+    /// routectl config folder. Then offers the `config.toml` change that
+    /// routes requests to the new account. If you decline it, or there is
+    /// no config file to edit, the login is still stored and the command
+    /// exits 0. A run without a terminal declines the offer unless you pass
+    /// `--yes`. The `antigravity` (Gemini) login is under development, not
+    /// ready to use.
     Login {
         /// Which provider to log into.
         #[arg(value_parser = provider_value_parser())]
@@ -139,9 +141,18 @@ enum Cmd {
     /// store. Exits 0 when at least one provider is logged in,
     /// non-zero otherwise.
     Whoami,
-    /// Read-only health report: provider activation, config schema
-    /// version, and OAuth credential state. Mutates nothing. Exits 0 when
-    /// no check fails, non-zero on any failure.
+    /// Check the config, the stored logins and each provider, and report
+    /// what needs fixing.
+    ///
+    /// Changes nothing. Reports which providers are usable, the config
+    /// schema version and the state of each stored login. It also checks
+    /// whether each configured provider can be reached. That check is free:
+    /// it sends no model request, and a provider you signed in to with
+    /// `routectl login` is checked from its stored login only. Doctor also
+    /// asks the running routectl server for its needs-attention list and
+    /// shows it with the report. With no server running, the report says
+    /// the list is unavailable. The list never changes the exit code.
+    /// Exits 0 when no check fails, non-zero otherwise.
     Doctor {
         /// Emit the report as JSON (`{schema_version, findings, panels}`)
         /// instead of the human battery. The schema is UNSTABLE.
@@ -1857,6 +1868,62 @@ mod tests {
         }
         assert!(help.contains("p50/p90/p99"), "{help}");
         assert!(!help.contains("p95"), "{help}");
+    }
+
+    fn subcommand_help(name: &str) -> (String, String, String) {
+        let mut root = <Cli as clap::CommandFactory>::command();
+        let sub = root.find_subcommand_mut(name).expect("subcommand");
+        let summary = sub.get_about().expect("summary").to_string();
+        let prose = sub.get_long_about().expect("long help").to_string();
+        (summary, prose, sub.render_long_help().to_string())
+    }
+
+    #[test]
+    fn login_help_names_no_fixed_path_or_provider_subset_and_labels_gemini() {
+        let (summary, prose, rendered) = subcommand_help("login");
+
+        assert!(
+            summary.starts_with("Sign in to a provider account"),
+            "{summary}"
+        );
+        assert!(prose.contains("routectl config folder"), "{prose}");
+        for stale in ["credentials.json", "~/.config", "seat"] {
+            assert!(!prose.contains(stale), "{stale:?} in: {prose}");
+        }
+        for id in routectl_auth::oauth::known_provider_ids() {
+            assert_eq!(
+                prose.contains(id),
+                *id == "antigravity",
+                "{id} in prose: {prose}"
+            );
+            assert!(rendered.contains(id), "possible value {id}: {rendered}");
+        }
+        assert!(
+            prose.contains("`antigravity` (Gemini) login is under development, not ready to use"),
+            "{prose}"
+        );
+        assert!(
+            prose.contains("exits 0") && prose.contains("`--yes`"),
+            "{prose}"
+        );
+    }
+
+    #[test]
+    fn doctor_help_names_the_provider_check_and_the_running_server() {
+        let (summary, prose, rendered) = subcommand_help("doctor");
+
+        assert!(summary.starts_with("Check the config"), "{summary}");
+        assert!(
+            prose.contains("each configured provider can be reached"),
+            "{prose}"
+        );
+        assert!(prose.contains("sends no model request"), "{prose}");
+        assert!(
+            prose.contains("asks the running routectl server for its needs-attention list"),
+            "{prose}"
+        );
+        assert!(prose.contains("Exits 0 when no check fails"), "{prose}");
+        assert!(rendered.contains("--json"), "{rendered}");
     }
 
     /// `--opening-accuracy` is opt-in and exclusive with the other report
