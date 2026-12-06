@@ -4666,7 +4666,7 @@ dashboard query, so a table `routectl prices refresh` writes while the
 daemon runs prices the next query with no restart; a copy that fails
 validation keeps the previous table. Every money figure in the column
 uses the dashboard's precision: cents at a dollar and above, tenths of a
-cent below it (`$0.243`), and `0.00` for a zero, so the CLI and the
+cent below it (`$0.243`), and `$0.00` for a zero, so the CLI and the
 dashboard print the same figure for the same range. The dollar column has
 four states:
 
@@ -5006,24 +5006,44 @@ JSON shape.
 ```
 
 `doctor --json` carries the flat findings list plus the structured panels,
-and beside them the running daemon's needs-attention list as `attention`
-(`schema_version` elided here -- read it off the payload):
+and beside them the running router's needs-attention list as `attention`.
+This example is the output for a config with no providers, no stored login,
+no usage data and no router running, with `schema_version` left out (read it
+off the payload) and `findings` cut to one entry:
 
 ```json
 {
   "findings": [
     {
       "section": "auth",
-      "name": "anthropic",
+      "name": "oauth credentials",
       "status": "Warn",
       "detail": "no oauth providers are logged in",
       "remediation": "run `routectl login <provider>` to authenticate"
     }
   ],
-  "panels": { "would_trim": null, "capability_matrix": null },
+  "panels": {
+    "would_trim": null,
+    "capability_matrix": {
+      "availability": { "state": "unavailable", "code": "no_data" },
+      "source": "ledger_replay",
+      "columns": [
+        "web_search",
+        "computer_use",
+        "structured_output",
+        "prompt_caching",
+        "thinking",
+        "reasoning_replay",
+        "forced_tool_choice"
+      ],
+      "lanes": [],
+      "replay": null,
+      "warm": null
+    }
+  },
   "attention": {
     "source": "unavailable",
-    "reason": "not_served",
+    "reason": "not_running",
     "address": "http://127.0.0.1:8787/status/attention",
     "schema_version": null,
     "as_of": null,
@@ -5032,13 +5052,16 @@ and beside them the running daemon's needs-attention list as `attention`
 }
 ```
 
-`status` is one of `"Pass"`, `"Warn"`, `"Fail"`; `remediation` is `null`
-on a clean finding and a fix string on every WARN/FAIL. Each panel is
-`null` when it could not be computed: `would_trim` when there is no usage
+`status` is one of `"Pass"`, `"Warn"`, `"Fail"`. `remediation` is a fix
+string on every WARN and FAIL. On a PASS it is usually `null`, but an
+informational PASS can carry one too (`leftover catalog files` and
+`unobservable providers` do). `would_trim` is `null` when there is no usage
 data to summarize (its fields are documented under
-[Steady-state would-trim opportunity](#steady-state-would-trim-opportunity)),
-`capability_matrix` when the config layer it draws lanes from could not be
-loaded.
+[Steady-state would-trim opportunity](#steady-state-would-trim-opportunity)).
+`capability_matrix` is always an object, never `null`. When it has nothing
+to show, its `availability.state` is `unavailable` and `availability.code`
+says why: `config_unavailable` when the config could not be loaded,
+`no_data` when there is no usage data to read.
 
 #### The needs-attention block and the `attention` member
 
@@ -5118,8 +5141,13 @@ account each request was served under, by the same rule as `routectl usage
 key or cloud credential, else `(unattributed)`); optional `alias`, `provider` and `model` keys narrow
 the result to one routing alias, served provider or model. `model` matches the
 model label the `model` grouping shows: the served model, or the requested model
-for a request that was never dispatched. A blank filter value, or any other key,
-is refused with the 400.
+for a request that was never dispatched. An optional `bucket` key, `hour` or
+`day`, also returns a time series at that granularity as `series`; without it
+`series` is null. The server widens the buckets itself to keep a series within
+1000 of them (`MAX_BUCKETS` in `crates/routectl-cli/src/commands/usage.rs`)
+and reports the width it used as `series.bucket_ms`; each entry of
+`series.buckets` carries its own `start_ms` and `metrics`. A blank filter
+value, or any other key, is refused with the 400.
 
 Each group carries its `label` and `metrics`. A `seat` group also carries
 three identity fields, resolved from the served config the same way
@@ -5280,9 +5308,11 @@ provider (or just `<name>` when given). It is FREE-ONLY by construction:
 it never makes a billed upstream call and never mutates a credential.
 
 - **No free endpoint -> WARN, never a silent charge.** A provider kind
-  with no cheap reachability check reports WARN with a "cannot verify
-  without a billed call" reason -- routectl will not spend money to turn a
-  WARN into a PASS. This is a warning (exit 0), not a failure.
+  with no cheap reachability check reports WARN with the detail
+  `no free reachability probe available` and the remediation
+  `this provider kind has no cheap probe; verify it with a real request`.
+  routectl does not spend money to turn a WARN into a PASS. This is a
+  warning (exit 0), not a failure.
 - **Forwarded providers are SKIPPED.** A `credential = "forwarded"`
   provider (see
   [Forwarded credential](#forwarded-credential))
@@ -5382,7 +5412,7 @@ Two structured panels render after the sections:
   read" is never collapsed into "nothing learned"; whenever the replay ran,
   `replay` reports the rows read, replayed, and skipped by reason
   (`skipped_vocab`, `skipped_owner`, `skipped_revision`, `skipped_lane`,
-  `skipped_unknown`; `skipped_revision` is always 0, since no verdict is
+  `skipped_unknown`, `skipped_namespace`; `skipped_revision` is always 0, since no verdict is
   dropped for its catalog or overlay revision). On a `bedrock` lane every
   flag the shipped beta seed withholds appears as a `beta:<flag>` column
   even with no learned row: the
@@ -5470,18 +5500,21 @@ refused locally with `credential_unusable` until one member has a
 credential. The per-entry rows are always informational
 PASS. When the credential store will not open, presence is reported as
 unknown and neither status is claimed (the `auth` section owns that FAIL);
-`config check` renders the same rows with the counts as unknown and its
-own exit stays governed by the validator suite, not by this block.
+`config check` renders the same rows with the counts as unknown. Its own
+exit is decided by config validation and by whether each pool member can
+be built, never by this block.
 
 The block is omitted entirely when the config declares no pool and no
 provider entry carries an `oauth://` ref, so an api-key-only config gets no
 header noise.
 
-LIMIT worth knowing before trusting it: neither surface builds a router, so
-both report CONFIG-and-STORE presence only. A member whose credential is
-stored but whose provider the factory could not construct is visible only
-to a surface that has a built router (`serve`, or `/status/health` on a
-running daemon).
+Limit worth knowing before trusting it: the readout builds no router, so it
+reports only what the config names and what the credential store holds.
+`config check` separately tries to build each member of every pool a model
+uses, and reports a member that cannot be built as an error. An account
+whose stored credential the running router cannot use is shown by that
+router: on `/status/health`, and in the `auth` section of `/status/doctor`
+as `unusable seat <state_key>`.
 
 Neither command reads a secret it does not need: a probe or doctor run
 reads only what it classifies and never discloses a credential value.
@@ -5545,7 +5578,7 @@ diagnostics reach every surface that loads config -- `config check`,
 `serve`, and hot reload.
 
 - **Did-you-mean suggestions.** An unknown field, or an unknown enum
-  variant (a mistyped `[providers.X] kind`, a bad class name under
+  variant (a mistyped `[providers.X] format` value, a bad class name under
   `[retry.classes]`), is rejected with the offending token AND a `did you mean `Y`?`
   hint naming the closest real name -- when one is close enough. A token
   far from every known name gets no guess rather than a misleading one.
@@ -5565,19 +5598,25 @@ diagnostics reach every surface that loads config -- `config check`,
 
 ### Why route claude-code through routectl
 
-claude-code speaks Anthropic Messages on the wire and routectl
-forwards it unchanged to `api.anthropic.com`, translates it into
-Bedrock Invoke / Converse, or routes it across a fallback chain.
+claude-code speaks Anthropic Messages on the wire. routectl reads each
+request into its own request model, then writes it out again as Anthropic
+Messages for `api.anthropic.com`, translates it into Bedrock Invoke /
+Converse, or routes it across a fallback chain. Supported fields are
+carried through; the bytes sent upstream are not promised to equal the
+bytes received.
 Pointing claude-code at routectl implements the LLM gateway pattern
 Anthropic publishes at <https://code.claude.com/docs/en/llm-gateway>.
 
-**Operating envelope.** Per the Anthropic Agent SDK overview,
-claude.ai OAuth tokens may not be embedded in third-party products.
-The `oauth://anthropic` ref is for personal-use proxying with the
-operator's own subscription token; do not deploy a routectl instance
-that resolves your token under other users' requests. routectl does
-not support or condone gateway usage beyond what the upstream
-provider permits -- see the README "Responsible use" section.
+**Operating envelope.** Anthropic's documentation for the Agent SDK says:
+"Unless previously approved, Anthropic does not allow third party
+developers to offer claude.ai login or rate limits for their products,
+including agents built on the Claude Agent SDK."
+([Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview),
+read 2026-12-05.) The `oauth://anthropic` ref is for your own use with your
+own subscription login. Do not run a routectl that answers other people's
+requests with it. routectl does not support or condone usage beyond what
+the provider permits; see
+[Responsible use](../README.md#responsible-use) in the README.
 
 **Managed token host containment.** A `credential` (or `account_id_ref`)
 of `oauth://anthropic` or `oauth://anthropic#<label>` is the subscription
@@ -5623,7 +5662,8 @@ same rule, each pinned to its own first-party lane:
   `https://` on exactly `api.x.ai` (the path is free, so both
   `https://api.x.ai/v1`, which `routectl login xai` writes, and
   `https://api.x.ai` are valid).
-- `oauth://antigravity` or `oauth://antigravity#<label>` is accepted only
+- `oauth://antigravity` or `oauth://antigravity#<label>` (the Gemini
+  subscription login, under development, not ready to use) is accepted only
   with `format = "gemini-cloud-code"`, `auth = "bearer"`, and a
   `base_url` that is `https://` on exactly `cloudcode-pa.googleapis.com`
   or `daily-cloudcode-pa.googleapis.com`.
@@ -5642,95 +5682,97 @@ There is no override.
 
 ### Operator setup checklist
 
-1. Build and run routectl:
+Five steps, in order.
 
-   ```bash
-   cargo build --release
-   ./target/release/routectl serve --config ~/.config/routectl/config.toml
-   ```
+**Step 1. Build and run routectl.**
 
-2. Configure the Anthropic provider in
-   `~/.config/routectl/config.toml`. Two options:
+```bash
+cargo build --release
+./target/release/routectl serve --config ~/.config/routectl/config.toml
+```
 
-   **routectl-managed OAuth (recommended).** Run
-   `routectl login anthropic` once -- it opens the browser to the
-   claude.ai consent flow, captures the `sk-ant-oat01-...` token, and
-   persists it to `~/.config/routectl/credentials.json`. It then OFFERS
-   the config change that makes the new seat reachable, prints that exact
-   delta, and writes it on confirmation:
+**Step 2. Configure the Anthropic provider** in
+`~/.config/routectl/config.toml`. Two options:
 
-   ```text
-   Credential stored. This config change would route to it:
+**routectl-managed OAuth (recommended).** Run
+`routectl login anthropic` once. It opens the browser to the
+claude.ai consent flow, captures the `sk-ant-oat01-...` token, and
+saves it to `~/.config/routectl/credentials.json`. It then offers
+the config change that makes the new account reachable, prints that exact
+change, and writes it on confirmation:
 
-   [providers.anthropic-default]
-   format     = "anthropic-messages"
-   base_url   = "https://api.anthropic.com"
-   credential = "oauth://anthropic"
-   auth       = "bearer"
+```text
+Credential stored. This config change would route to it:
 
-   [pools.anthropic]
-   members = ["anthropic-default"]
-   accepts_new_logins = true
-   ```
+[providers.anthropic-default]
+format     = "anthropic-messages"
+base_url   = "https://api.anthropic.com"
+credential = "oauth://anthropic"
+auth       = "bearer"
 
-   Answer the confirmation (or pass `--yes`, which skips the PROMPT but
-   never the printed delta) and the entry plus its pool land in the file.
-   Declining writes nothing and exits 0 -- the credential is stored
-   either way, so the block above is also what to paste by hand. Points
-   worth knowing:
+[pools.anthropic]
+members = ["anthropic-default"]
+accepts_new_logins = true
+```
 
-   - The entry is `anthropic-default`, not the bare `anthropic`: the
-     plain family name belongs to the POOL, and providers, pools and
-     model nicknames share one namespace.
-   - `accepts_new_logins = true` is written only for a pool this login
-     CREATES. It is what lets a later
-     `routectl login anthropic --label <name>` offer to join its new seat
-     to the same pool; login never flips an existing marker.
-   - A re-login for a seat the config already reaches proposes nothing.
-   - Login never CREATES `config.toml` (that is `routectl config init`),
-     and never edits one this build must not write -- it prints the block
-     and exits 0 instead.
-   - After the write it names whatever routing is still missing: a
-     `[models.X]` naming the pool, or an `[aliases]` entry reaching that
-     model. The upstream model id is never guessed.
+Answer the confirmation (or pass `--yes`, which skips the PROMPT but
+never the printed delta) and the entry plus its pool land in the file.
+Declining writes nothing and exits 0. The credential is stored
+either way, so the block above is also what to paste by hand. Points
+worth knowing:
 
-   The `oauth://anthropic` ref resolves at request time against the
-   credentials store; `auth = "bearer"` emits
-   `Authorization: Bearer <token>` instead of `x-api-key`. Because the
-   credential is the managed login and the host is `api.anthropic.com`,
-   the entry also emits the built-in Claude Code identity (stainless header
-   pack, default `user_agent`, session and request ids, the body cloak).
-   Any other credential (an `env://` or `file://` bearer included) or any
-   other host gets none of it, and only what you set explicitly in
-   `header_extras` or `user_agent` is sent.
+- The entry is `anthropic-default`, not the bare `anthropic`: the
+  plain family name belongs to the POOL, and providers, pools and
+  model nicknames share one namespace.
+- `accepts_new_logins = true` is written only for a pool this login
+  CREATES. It is what lets a later
+  `routectl login anthropic --label <name>` offer to join its new account
+  to the same pool; login never flips an existing marker.
+- A re-login for an account the config already reaches proposes nothing.
+- Login never CREATES `config.toml` (that is `routectl config init`),
+  and never edits one this build must not write: it prints the block
+  and exits 0 instead.
+- After the write it names whatever routing is still missing: a
+  `[models.X]` naming the pool, or an `[aliases]` entry reaching that
+  model. The upstream model id is never guessed.
 
-   For the claude-code client identity (`user_agent`, forwarded session
-   headers, the full stainless header pack) the offered entry is a
-   starting point rather than the finished article -- add those fields to
-   `[providers.anthropic-default]`:
+The `oauth://anthropic` ref resolves at request time against the
+credentials store; `auth = "bearer"` emits
+`Authorization: Bearer <token>` instead of `x-api-key`. Because the
+credential is the managed login and the host is `api.anthropic.com`,
+the entry also emits the built-in Claude Code identity (stainless header
+pack, default `user_agent`, session and request ids, the body cloak).
+Any other credential (an `env://` or `file://` bearer included) or any
+other host gets none of it, and only what you set explicitly in
+`header_extras` or `user_agent` is sent.
+
+The offered entry needs nothing more for that identity. Do not add a
+`user_agent` or a `header_extras` table to get it: those two keys are
+overrides, and each replaces the built-in value it names. The one optional
+addition is `forward_client_headers`. By default routectl drops the
+`x-claude-code-*` headers a client sends and uses its own session id. List
+a header name there only when the upstream must receive the client's own
+value instead:
 
 ```toml
 [providers.anthropic-default]
-format        = "anthropic-messages"
-base_url      = "https://api.anthropic.com"
-credential    = "oauth://anthropic"
-auth          = "bearer"
-user_agent    = "claude-cli/2.1.294 (external, cli)"
+format     = "anthropic-messages"
+base_url   = "https://api.anthropic.com"
+credential = "oauth://anthropic"
+auth       = "bearer"
 forward_client_headers = [
-    "x-claude-code-session-id",
-    "x-claude-code-agent-id",
-    "x-claude-code-parent-agent-id",
+  "x-claude-code-session-id",
+  "x-claude-code-agent-id",
+  "x-claude-code-parent-agent-id",
 ]
-# plus a [providers.anthropic-default.header_extras] sub-table --
-# see "Header pack" below
 ```
 
-   Keep it as ONE entry: a second entry naming the same
-   `oauth://anthropic` seat makes a later login ambiguous, and it refuses
-   to guess which of the two a pool should grow around.
+Keep it as one entry: a second entry naming the same
+`oauth://anthropic` login makes a later login ambiguous, and it refuses
+to guess which of the two a pool should grow around.
 
-   **Anthropic API key (no OAuth).** Standard pattern, no `routectl
-   login` needed:
+**Anthropic API key (no OAuth).** Standard pattern, no `routectl
+login` needed:
 
 ```toml
 [providers.anthropic-api-key]
@@ -5740,12 +5782,15 @@ credential = "env://ANTHROPIC_API_KEY"
 auth       = "x-api-key"
 ```
 
-3. Add models and aliases that match what claude-code expects on the
-   wire. claude-code 2.1.x sends `claude-haiku-4-5-...`,
-   `claude-sonnet-4-...`, `claude-opus-4-...` model strings; the
-   suffix-glob aliases collapse the per-version churn. Point them at the
-   POOL rather than the member entry, so a second subscription seat added
-   by a later login serves the same models with no further edit:
+**Step 3. Add models and aliases** for the model names claude-code sends.
+claude-code 2.1.x has been seen to send `claude-haiku-4-5-...`,
+`claude-sonnet-4-...` and `claude-opus-4-...` names; the glob aliases
+below match each family whatever the version suffix. The names and the
+`upstream` ids here are examples and were not checked against a client or
+against Anthropic for this release, so use the ids your account can call.
+Point the models at the pool, not at the member entry, so a second
+subscription account added by a later login serves the same models with no
+further edit:
 
 ```toml
 [models.anthropic-haiku]
@@ -5766,34 +5811,43 @@ upstream = "claude-opus-4-7"
 "claude-opus-*"   = "anthropic-opus"
 ```
 
-4. Set claude-code env vars in your shell profile (`~/.bashrc`,
-   `~/.zshrc`, etc.). Use whatever `[server] port` your config sets
-   (the examples in this section assume `port = 9100`; the quick-start
-   default is `8787`):
+**Step 4. Point claude-code at routectl.** Set two variables in your shell
+profile (`~/.bashrc`, `~/.zshrc`). `127.0.0.1:8787` is routectl's default
+address; use your own if the config sets `[server] host` or `port`:
 
-   ```bash
-   export ANTHROPIC_BASE_URL=http://127.0.0.1:9100
-   export ANTHROPIC_AUTH_TOKEN=placeholder    # claude-code requires it; routectl uses the oauth:// ref to resolve the real token
-   export CLAUDE_CODE_ATTRIBUTION_HEADER=0    # documented as recommended for gateway use; better cache hit rate
-   ```
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+export ANTHROPIC_API_KEY=placeholder
+```
 
-   Put these in the shell profile, NOT in `~/.claude/settings.json`'s
-   `env` block -- the settings file overrides per-shell exports.
+claude-code sends `ANTHROPIC_API_KEY` as the `x-api-key` header. routectl
+does not send it upstream: the request goes out with the credential of the
+provider entry from step 2. Any value works unless the config sets
+`[server.auth] tokens`
+(see [Listener auth + routing](#listener-auth--routing)); then use one of
+those tokens.
 
-5. Verify the round-trip:
+Check that `~/.claude/settings.json` does not set the same variables to
+something else. Claude Code's documentation says: "When the same variable
+is set in both your shell and a settings file `env` block, the settings
+file value applies in most sessions."
+([Environment variables](https://code.claude.com/docs/en/env-vars), read
+2026-12-05.)
 
-   ```bash
-   claude --print "say hi"
-   ```
+**Step 5. Verify the round trip.**
 
-   The `routectl serve` log should show one
-   `INFO request{method=POST path=/v1/messages ...}: ... close
-   time.busy=N time.idle=N` line per request. routectl refreshes the
-   `oauth://anthropic` token itself (see
-   [Background refresh of managed logins](#background-refresh-of-managed-logins)),
-   and on an upstream 401 it refreshes once and retries. A 401 that
-   persists, or a `credential_unusable` refusal, means the stored login
-   was refused: re-run `routectl login anthropic`.
+```bash
+claude --print "say hi"
+```
+
+The `routectl serve` log should show one
+`INFO request{method=POST path=/v1/messages ...}: ... close
+time.busy=N time.idle=N` line per request. routectl refreshes the
+`oauth://anthropic` token itself (see
+[Background refresh of managed logins](#background-refresh-of-managed-logins)),
+and on an upstream 401 it refreshes once and retries. A 401 that
+persists, or a `credential_unusable` refusal, means the stored login
+was refused: re-run `routectl login anthropic`.
 
 ### Background refresh of managed logins
 
@@ -5806,7 +5860,8 @@ While `routectl serve` runs, a background seat driver checks once a minute
 every Anthropic and Codex managed login (`oauth://anthropic[#label]`,
 `oauth://codex[#label]`) that a `[models]` entry reaches, directly or through
 a `[pools]` member. Logins no entry names, and the other managed providers
-(xAI, antigravity), are left alone. A login is refreshed only when it is due:
+(xAI, and Antigravity, which is under development, not ready to use), are
+left alone. A login is refreshed only when it is due:
 its access token expires within the same 5-minute lead window a request-time
 refresh uses. Otherwise the check sends nothing.
 
@@ -6346,8 +6401,10 @@ suffixed one -- `<family>-default` for the default seat,
 with an unrelated existing entry is refused rather than resolved by
 guesswork.
 
-**Registering seats.** The four OAuth CLI commands take an optional
-`--label`. Without it, every command targets the default seat:
+**Registering seats.** `routectl login`, `routectl refresh` and
+`routectl logout` take an optional `--label`. Without it, each targets the
+default account, which the config calls the default seat. `routectl whoami`
+takes no label and lists every stored account:
 
 ```bash
 # Default seat.
@@ -6489,64 +6546,73 @@ alone.
 
 ### Header pack ("look like claude-code")
 
-Drop this into `header_extras` on the OAuth-bearer Anthropic entry (the
-one `routectl login anthropic` wrote) so the upstream sees the same SDK
-fingerprint a stock claude-code 2.1.294 sends from the bundled
-`@anthropic-ai/sdk` (a client run with `API_TIMEOUT_MS` set reports its
-configured `x-stainless-timeout` instead of the default `600`). Written as a
-sub-table -- a multi-line inline table
-(`{ ... }` spanning lines) is not legal TOML:
+You do not need to configure this for the managed Anthropic login. An entry
+whose credential is `oauth://anthropic` on `https://api.anthropic.com`
+already sends routectl's built-in Claude Code identity headers on every
+request. The values come from `crates/routectl-core/src/identity/anthropic.rs`:
+
+| Header | Value |
+|---|---|
+| `User-Agent` | `claude-cli/2.1.294 (external, cli)` |
+| `x-app` | `cli` |
+| `x-stainless-lang` | `js` |
+| `x-stainless-runtime` | `node` |
+| `x-stainless-runtime-version` | `v26.3.0` |
+| `x-stainless-package-version` | `0.128.0` |
+| `x-stainless-timeout` | `600` |
+| `x-stainless-retry-count` | `0` |
+| `x-stainless-arch` | from the machine routectl runs on (`x64`, `arm64`) |
+| `x-stainless-os` | from the machine routectl runs on (`Linux`, `MacOS`, `Windows`) |
+| `x-claude-code-session-id` | a stable session id routectl keeps for the login, not the client's |
+| `x-client-request-id` | a new id for each request |
+
+routectl does not send `anthropic-dangerous-direct-browser-access` with a
+managed login.
+
+Set `header_extras` on the entry only to replace one of these values on
+purpose. A key you set there replaces the built-in value of the same name,
+so a copied block of fixed values would, for example, report `x64` and
+`Linux` from an arm64 Mac. To replace one value, write a sub-table in
+`config.toml` (a multi-line inline table, `{ ... }` spanning lines, is not
+legal TOML):
 
 ```toml
 [providers.anthropic-default.header_extras]
-"anthropic-beta"                            = "claude-code-20250219,oauth-2025-04-20"
-"x-app"                                     = "cli"
-"anthropic-dangerous-direct-browser-access" = "true"
-"x-stainless-arch"                          = "x64"
-"x-stainless-lang"                          = "js"
-"x-stainless-os"                            = "Linux"
-"x-stainless-package-version"               = "0.128.0"
-"x-stainless-runtime"                       = "node"
-"x-stainless-runtime-version"               = "v26.3.0"
-"x-stainless-timeout"                       = "600"
-"x-stainless-retry-count"                   = "0"
+"x-stainless-timeout" = "900"
 ```
 
-What each family does (one line each):
-
-- `anthropic-beta` -- the beta gates. routectl unions ingress +
-  provider + model `header_extras["anthropic-beta"]` per the
-  three-source compose described above.
-- `x-app`, `x-stainless-*` -- the SDK fingerprint the
-  `@anthropic-ai/sdk` pack emits. Some Anthropic-side analytics keys
-  off these; matching claude-code's values keeps cache and metrics
-  attribution stable.
-- `anthropic-dangerous-direct-browser-access` -- Anthropic-side flag
-  claude-cli sets when running outside a browser context. Mirror it.
+`anthropic-beta` is the exception: it is a list, so a value you set is
+added to the others, not swapped for them. routectl combines the values
+from the client's request, the provider entry and the model entry; see
+[Worked example: three-source `anthropic-beta` compose](#worked-example-three-source-anthropic-beta-compose).
 
 ### What works, what doesn't
 
 | Capability | Status | Note |
 |---|---|---|
 | `/v1/messages` (sync + streaming) | works | full forward + headers union |
-| `/v1/messages/count_tokens` | works | proxied to upstream; first-target only (no fallback chain walk) |
+| `/v1/messages/count_tokens` | works | sent to the first target in the chain that can count tokens (Anthropic-family targets only). It moves to the next such target when one cannot count, answers 501, or times out. A 429, a 5xx or a network failure is returned and does not move on |
 | `/v1/models` (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`) | works | glob alias keys and `default` skipped |
 | OAuth refresh on 401 | works | an upstream 401 forces one token refresh and one retry; the background seat driver also refreshes a due login; a refused refresh token names the seat in its error and needs a fresh login of that seat (`routectl login anthropic --label <label>`, or `routectl login anthropic` for the default seat) |
-| `WebSearch` tool on Bedrock | upstream-rejected | claude-code's `web_search_<v>` tool isn't supported by Bedrock; the router learns the rejection after the first miss per Bedrock lane and skips that lane for later web-search requests. Optionally declare `unsupported = ["web_search"]` under `[capability.overrides.<bedrock-provider>]` to skip even that first miss (see "Per-provider capability filter" above) |
+| `WebSearch` tool on Bedrock | learned per provider | not checked against Bedrock for this release. When a Bedrock provider rejects claude-code's `web_search_<v>` tool, the router learns the rejection after the first miss for that provider and model and skips it for later web-search requests. Optionally declare `unsupported = ["web_search"]` under `[capability.overrides.<bedrock-provider>]` to skip even that first miss (see "Per-provider capability filter" above) |
 | Tool use + streaming | works | end-to-end SSE, multi-turn |
-| Subagent / agent-team dispatch | works | every subagent call flows through the same `/v1/messages` route |
-| `claude.ai` Routines / `RemoteTrigger` / `PushNotification` / `ShareOnboardingGuide` | bypass routectl | hardcoded `claude.ai` integrations; the gateway has no visibility |
-| `WebFetch` / `WebSearch` model-side calls | bypass routectl | claude-code performs these directly to the user-supplied URL or its bundled search provider |
+| Subagent / agent-team dispatch | works | a subagent request that arrives on `/v1/messages` is routed like any other. Whether every subagent call uses that route is the client's behavior and was not checked for this release |
+| `claude.ai` Routines / `RemoteTrigger` / `PushNotification` / `ShareOnboardingGuide` | not seen by routectl | observed to go to `claude.ai` directly; client behavior, not checked for this release |
+| `WebFetch` / `WebSearch` model-side calls | not seen by routectl | observed to go from claude-code directly to the URL or its search provider; client behavior, not checked for this release |
 
 ### Recommended env vars (claude-code side)
 
 | Env var | Value | Why |
 |---|---|---|
-| `ANTHROPIC_BASE_URL` | `http://127.0.0.1:9100` | route to routectl |
-| `ANTHROPIC_AUTH_TOKEN` | (placeholder) | claude-code requires it; routectl ignores when `oauth://` resolves the real token |
-| `CLAUDE_CODE_ATTRIBUTION_HEADER` | `0` | omit prompt-fingerprint block; better cache hit rate per the gateway doc |
-| `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` | unset | only set to `1` as an emergency exit if a beta flag is causing 400s upstream |
-| `ENABLE_TOOL_SEARCH` | `true` (optional) | enable claude-code's tool-search beta; routectl forwards the `tool_reference` blocks correctly |
+| `ANTHROPIC_BASE_URL` | `http://127.0.0.1:8787` | route to routectl. `127.0.0.1:8787` is the default address; use your own if the config sets `[server] host` or `port` |
+| `ANTHROPIC_API_KEY` | `placeholder` | claude-code sends it as `x-api-key`. routectl does not send it upstream; the provider entry's own `credential` is used. Any value works unless `[server.auth] tokens` is set, in which case use one of those tokens |
+| `CLAUDE_CODE_ATTRIBUTION_HEADER` | `0` (optional) | omits the attribution block, which carries the client version and a prompt fingerprint, from the start of the system prompt |
+| `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` | unset | set to `1` only when an upstream rejects a request over a pre-release `anthropic-beta` value; it strips those headers and the body fields that pair with them |
+| `ENABLE_TOOL_SEARCH` | unset (optional) | controls claude-code's MCP tool search |
+
+What the last three variables do is claude-code's behavior, taken from its
+[environment variables reference](https://code.claude.com/docs/en/env-vars)
+(read 2026-12-05). They were not checked against a client for this release.
 
 ## ChatGPT / Codex provider
 
@@ -6559,9 +6625,9 @@ OAuth (recommended) or a static bearer you manage yourself.
 
 ### routectl-managed OAuth for Codex (recommended)
 
-Run `routectl login codex` once. routectl spawns a local callback server
-on port 1455 (the codex public PKCE client registers fixed redirect URIs
-against that port), opens the browser to OpenAI's auth flow, exchanges
+Run `routectl login codex` once. routectl starts a local callback server
+on port 1455, or on port 1457 when 1455 is in use (the codex public PKCE
+client registers fixed redirect URIs against those ports), opens the browser to OpenAI's auth flow, exchanges
 the authorization code for an access + refresh token pair, and persists
 them to `~/.config/routectl/credentials.json` (atomic write, mode 0600
 on Unix; same hygiene as the `file://` secret-ref path). Windows has no
@@ -6570,8 +6636,9 @@ owner-only.
 
 The login flow is browser-only -- `routectl login codex --print-url`
 is rejected, because the OpenAI auth flow has no headless paste-back
-landing page. SSH / headless operators should port-forward 1455 to the
-local box and use the default browser flow.
+landing page. Over SSH, forward both 1455 and 1457 to the machine running
+routectl, or make sure 1455 is free there before you start, and use the
+default browser flow.
 
 The login then OFFERS the config change that consumes the new seat and
 writes it on confirmation (`--yes` skips the prompt, never the printed
@@ -6744,6 +6811,9 @@ the refresh token dead (`invalid_grant` on 400/401), routectl surfaces a
 on a successful refresh (it re-validates the prior token rather than issuing a
 new one). routectl preserves the prior refresh token when the response body
 omits it -- no operator action is needed.
+
+The model ids below are examples. They were not checked against xAI for
+this release; use the ids your account can call.
 
 ```toml
 [models.grok-3]
