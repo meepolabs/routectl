@@ -196,12 +196,12 @@ license.
   register of local-refusal reasons, with `as_str` / `from_token` tokens,
   `ALL` (a fixed-size array of every variant), and the per-reason
   `failure_class`; each variant's doc names the sites that raise it, by symbol
-- `src/refusal_reason_census_tests.rs` -- the census weld: walks every
-  shipped crate's module tree from its roots (following `mod` declarations
-  and item-position `include!` a non-test build keeps, pruning `cfg(test)`
-  items by evaluating the predicate with `test` false) and fails when a
-  `RefusalReason` variant has no production reference outside the defining
-  file; planted fixture trees are its positive controls
+- `src/source_walk_tests.rs` -- (test-only) the shared production source
+  walk: `production_files` (every file a non-test build of a shipped crate
+  compiles, from its roots and kept `mod` declarations) and `is_test_only`
+- `src/refusal_reason_census_tests.rs` -- the census weld over the shared
+  source walk: fails when a `RefusalReason` variant has no production
+  reference outside the defining file
 - `src/doc_link.rs` -- `doc_link!(file, anchor)`: the `#[macro_export]`
   macro every printed pointer at a docs page uses; expands to a literal blob
   URL at the `v<version>` tag of the calling crate; its test sidecar resolves
