@@ -23,8 +23,9 @@ What it does:
 - **Any supported API format in, any provider out.** A harness that speaks the Anthropic Messages format
   can use an OpenAI-compatible provider, and the other way round. routectl translates the request and the
   answer.
-- **Local by default.** It listens on loopback only unless you say otherwise, and its config holds
-  references to keys and logins, never the secrets themselves. See [SECURITY.md](SECURITY.md).
+- **Local by default.** It listens on loopback only unless you say otherwise, so it can be reached from your
+  machine and not from the network. Its config holds references to keys and logins, never the secrets
+  themselves. See [SECURITY.md](SECURITY.md).
 - **You can see what happened.** A dashboard at `http://127.0.0.1:8787/` shows recent requests and the state
   of each account, and `routectl usage` sums up usage and cost.
 
@@ -38,8 +39,11 @@ curl -fsSL https://github.com/meepolabs/routectl/releases/latest/download/instal
 
 The script downloads the binary for your platform, checks it against the release checksums, and installs it
 into `~/.local/bin` without sudo. It also checks the release signature when `cosign` is installed, and it
-prints which checks ran. Set `ROUTECTL_INSTALL_DIR` to install somewhere else. Running the script again
-updates routectl; a routectl that is already running keeps its version until you restart it.
+prints which checks ran. Without `cosign`, the checksum shows only that the download is intact; the signature
+is what ties the binary to this project.
+
+Set `ROUTECTL_INSTALL_DIR` to install somewhere else. Running the script again updates routectl; a routectl
+that is already running keeps its version until you restart it.
 
 With Homebrew, on macOS or Linux:
 
@@ -140,17 +144,6 @@ The pages above cover first use. The reference pages:
 
 Gemini subscription accounts and Remote Control for Claude Code are under development, not ready to use.
 
-## Out of scope
-
-Deliberate non-goals (see [ROADMAP.md](ROADMAP.md) for the reasons):
-
-- Multi-user auth, SSO, TLS termination, multi-tenancy
-- A web page that edits the config (the dashboard is read-only by design)
-- A caching layer
-- Routing decisions by cost or latency inside routectl: it exposes the numbers, and the harness decides
-
-If you need those, use [LiteLLM](https://github.com/BerriAI/litellm) or a dedicated gateway.
-
 ## Responsible use
 
 routectl forwards the credentials you give it. It does not vouch for whether a particular credential may be
@@ -174,6 +167,17 @@ Read the provider's terms before you send real work through routectl.
 - For Bedrock, the [AWS Service Terms](https://aws.amazon.com/service-terms/) and the terms of the model's
   own vendor both apply.
 
+## Out of scope
+
+Deliberate non-goals (see [ROADMAP.md](ROADMAP.md) for the reasons):
+
+- Multi-user auth, SSO, TLS termination, multi-tenancy
+- A web page that edits the config (the dashboard is read-only by design)
+- A caching layer
+- Routing decisions by cost or latency inside routectl: it exposes the numbers, and the harness decides
+
+If you need those, use [LiteLLM](https://github.com/BerriAI/litellm) or a dedicated gateway.
+
 ## Contributing
 
 Issues and pull requests are welcome. To report a bug, use the
@@ -181,13 +185,8 @@ Issues and pull requests are welcome. To report a bug, use the
 problem does not go in a public issue; see [SECURITY.md](SECURITY.md).
 
 To work on the code, start with [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) (workflow, the verification
-gate, how to run the tests) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (where things live).
-
-Conventions:
-
-- ASCII only in source and commits
-- Functions under 50 lines, files under 800
-- One file per dialect; one row per quirk in the model-profile table
+gate, how to run the tests, and the coding conventions under "Style notes") and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (where things live).
 
 ## License
 

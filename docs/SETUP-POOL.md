@@ -115,7 +115,7 @@ and its usage.
 - New conversations are spread across the accounts.
 - When a conversation's account is unavailable, the request goes to another account in the pool.
 - routectl tells conversations apart by the session id the harness sends. Claude Code sends one. A request
-  without one is still spread across accounts, but is not kept on one.
+  without one is not kept on one account.
 
 The full rules are under "Credential pools" in the [configuration reference](CONFIGURATION.md).
 

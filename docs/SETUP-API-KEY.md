@@ -22,7 +22,10 @@ export DEEPSEEK_API_KEY=<your-api-key>
 ```
 
 The variable must be set in the terminal that runs `routectl provider add`, and again in the terminal that
-runs `routectl serve`. To keep the key in a file instead, see [Other places for the key](#other-places-for-the-key).
+runs `routectl serve`.
+
+A key typed on a command line stays in your shell history. To avoid that, or to keep the key in a file, see
+[Other places for the key](#other-places-for-the-key).
 
 ## 2. Add the provider
 
@@ -159,13 +162,24 @@ default = "fast"
 
 ## Other places for the key
 
-`--api-key-env` is one of three ways to hand routectl a key. Use only one of them per provider.
+`--api-key-env` is one of four ways to hand routectl a key. Use only one of them per provider.
 
 | Flag | What routectl writes | Where the key lives |
 |---|---|---|
 | `--api-key-env VAR` | `credential = "env://VAR"` | The environment of the routectl process |
 | `--api-key-stdin` | `credential = "file://..."` | A file routectl creates under `~/.config/routectl/secrets/`, readable only by you |
 | `--secret-ref file:///abs/path` | `credential = "file:///abs/path"` | A file you keep; it must be readable only by you (`chmod 600`) |
+| none of these, in a terminal | `credential = "file://..."` | The same kind of file as `--api-key-stdin` |
+
+With no key flag, `routectl provider add` asks for the key and does not show it as you type:
+
+```
+API key for provider `deepseek`:
+```
+
+The key then goes into no command line and no shell history. If a standard variable for that kind of
+provider is already set, such as `OPENAI_API_KEY`, routectl first offers to use it; answer `n` to be asked for
+the key.
 
 To store a key in a file without typing it on the command line, pipe it in:
 
@@ -214,7 +228,7 @@ model entry needs both `provider` and `upstream`, and `config set` writes one va
 to the file as in step 3.
 
 **`literal: secret refs are not accepted`**. routectl refuses a key written into the config or passed on the
-command line. Use one of the three ways above.
+command line. Use one of the ways above.
 
 **The request fails with an error from the provider.** routectl reached the service and the service refused
 the request, for example because the key is wrong. See [Troubleshooting](TROUBLESHOOTING.md).

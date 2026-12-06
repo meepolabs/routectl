@@ -28,8 +28,12 @@ expect it in the address.
 
 **The key is a placeholder.** routectl holds the real credentials and adds them when it forwards a request.
 Most harnesses refuse to start without a key, so give them any value that is not empty. The examples use
-`routectl-local`. If you set listener tokens under `[server.auth]`, the key must be one of those tokens
-instead; see "Listener auth + routing" in the [configuration reference](CONFIGURATION.md).
+`routectl-local`.
+
+This also means that any program on your machine that can reach `127.0.0.1:8787` can send requests through
+your accounts. On a machine that other people log in to, set listener tokens under `[server.auth]`. The key
+each harness sends must then be one of those tokens instead of a placeholder; see "Listener auth + routing"
+in the [configuration reference](CONFIGURATION.md).
 
 **The model name can stay what the harness sends.** A harness asks for its own model names. When your config
 has a `default` alias, routectl sends every name it does not recognize to that alias. `routectl init` writes
@@ -65,6 +69,10 @@ To keep the setting for every terminal, put both values in the `env` block of `~
 
 Set both values. With only the address set, Claude Code keeps using a saved claude.ai login as its
 credential.
+
+Export the placeholder in a different terminal from the one that runs `routectl serve`. After
+[Getting started](GETTING-STARTED.md), routectl reads its own Anthropic key from `ANTHROPIC_API_KEY`. Started
+from a terminal where that variable holds the placeholder, routectl sends the placeholder to Anthropic.
 
 Claude Code's Remote Control does not work while Claude Code is pointed at routectl this way. A mode that
 keeps it working is under development, not ready to use.
@@ -196,6 +204,10 @@ curl http://127.0.0.1:8787/health
 variable exported in the terminal. Run `/status` and check the `Anthropic base URL` line. If the API key was
 declined at the first prompt, Claude Code ignores it without asking again; turn it on under `/config` with
 the `Use custom API key` option.
+
+**Every request fails with `upstream error (HTTP 401)`.** routectl was started from a terminal where
+`ANTHROPIC_API_KEY` holds the placeholder, so the placeholder went to the provider as the key. Start
+`routectl serve` from a terminal where the variable holds your real key.
 
 **A request fails with an error from the provider.** The harness reached routectl, and the provider refused
 the request. See [Troubleshooting](TROUBLESHOOTING.md).

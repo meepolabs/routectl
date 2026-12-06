@@ -9,11 +9,12 @@ screen.
 
 1. **Keep the exact error text.** Copy the message your harness or `curl` showed. The first words tell you
    who refused the request:
-   - `upstream error (HTTP ...)` means the provider answered and refused.
+   - `upstream error (HTTP <status>)` means the provider answered and refused. Status `0` is the exception:
+     no answer came back.
    - `no eligible target for this request` means routectl refused before calling a provider.
    - `alias ... not configured` means routectl has no route for that model name.
    - A connection error means routectl was not reached at all.
-2. **Run `routectl doctor`.** It checks the config, the credentials and whether each provider answers.
+2. **Run `routectl doctor`.** It checks the config, the credentials and whether each provider can be used.
 3. **Open the dashboard** at `http://127.0.0.1:8787/`.
 4. **Read the log** in the terminal where `routectl serve` runs.
 
@@ -33,8 +34,10 @@ summary: PASS 14  WARN 1  FAIL 0
 - `doctor` exits with an error only when a line says `FAIL`. A `WARN` does not fail it.
 - With only API keys configured, this warning is expected and can be ignored:
   `WARN oauth credentials: no oauth providers are logged in`.
-- The `[Provider reachability]` section sends one small request to each provider. It needs the network, and
-  it uses the key routectl would use.
+- The `[Provider reachability]` section checks each provider. For a provider with an API key it sends one
+  small request with that key, so it needs the network. For a subscription account it checks only the stored
+  login, and for Bedrock only that AWS credentials can be found. A `PASS` for those two does not show that a
+  request would succeed.
 - The `[Needs attention]` block at the top shows what is wrong right now, and it needs a running routectl.
   When routectl is not running, the block says so:
 
@@ -61,8 +64,9 @@ The dashboard at `http://127.0.0.1:8787/` has six tabs: Now, Accounts, Traffic, 
 Now shows what needs attention. Traffic lists recent requests with their outcome.
 
 routectl writes its log to the terminal, on standard error. Every request ends with one line that contains
-`request finished`, the outcome and the HTTP status. A failed request has `WARN` lines above it that name the
-provider and the status it returned.
+`request finished`, the outcome and the HTTP status. When a provider refused the request, `WARN` lines above
+it name the provider and the status it returned. A request that routectl itself refused has no such lines;
+its reason is in the reply.
 
 For more detail, raise the log level for one run:
 
@@ -70,9 +74,10 @@ For more detail, raise the log level for one run:
 ROUTECTL_LOG=debug,aws_config=warn routectl serve
 ```
 
-Keep the `aws_config=warn` part: it holds back one line of the AWS library that names a credential id. When
-routectl runs as a background service, its log is not in a terminal; see
-[Run routectl in the background](RUN-IN-BACKGROUND.md). The log reference, including what is never logged, is in [Logging](LOGGING.md).
+Keep the `aws_config=warn` part: it holds back one line of the AWS library that names a credential id. At
+this level routectl also logs the full error text a provider returns. When routectl runs as a background
+service, its log is not in a terminal; see [Run routectl in the background](RUN-IN-BACKGROUND.md). The log
+reference, including what is never logged, is in [Logging](LOGGING.md).
 
 ## The provider refused the request
 
@@ -219,8 +224,9 @@ If this page did not get you unstuck, open a bug report:
 
 The form asks for the routectl version, your harness and its version, your system, the exact error text,
 the steps, and the report `routectl doctor` prints. Read the report before you paste it. It leaves out
-secret values, but it shows the names you gave your providers, pools and accounts, and it can show a file
-path. Do not paste your config file or unreviewed logs.
+secret values, but it shows the names you gave your providers, pools and accounts and the model ids you
+configured, and it can show a file path. A Bedrock profile ARN used as a model id contains your AWS account
+id. Do not paste your config file or unreviewed logs.
 
 A security problem does not go in a public issue. Report it by email as described in
 [SECURITY.md](../SECURITY.md).

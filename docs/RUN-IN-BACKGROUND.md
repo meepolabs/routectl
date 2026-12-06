@@ -95,8 +95,6 @@ Use this on Linux when you installed routectl with the install script or built i
    ```
    [Unit]
    Description=routectl local LLM router
-   After=network-online.target
-   Wants=network-online.target
 
    [Service]
    ExecStart=%h/.local/bin/routectl serve
@@ -146,6 +144,10 @@ turn on lingering for your user once:
 loginctl enable-linger
 ```
 
+A routectl that runs all the time answers any program on the machine at any time. On a machine that other
+people log in to, set listener tokens first; see
+[What every harness needs](CONNECT-A-HARNESS.md#what-every-harness-needs).
+
 **Raise the log level.** Run `systemctl --user edit routectl`, add these two lines, save, and restart the
 service:
 
@@ -154,12 +156,14 @@ service:
 Environment=ROUTECTL_LOG=debug,aws_config=warn
 ```
 
-Remove them again when you are done. What the levels show is in [Logging](LOGGING.md).
+At this level routectl also logs the full error text a provider returns, and those lines stay in the journal
+after you remove the setting. Remove the two lines as soon as you have what you need. What the levels show is
+in [Logging](LOGGING.md).
 
 ## Changing the config while it runs
 
-A running routectl picks up edits to its config file by itself, service or not. Changes to providers,
-models and aliases apply to the next request, with no restart.
+A running routectl picks up edits to its config file by itself, service or not. Most changes,
+including new providers, models and aliases, apply to the next request, with no restart.
 
 A few settings are read only at start, the port among them. `routectl config set` says so when you change
 one:
