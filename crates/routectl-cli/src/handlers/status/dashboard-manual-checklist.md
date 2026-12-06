@@ -288,8 +288,9 @@ banner, no retry signal -- silently mislabeled data.
   names that share it in a grid of columns beside it (no comma list) that
   spans the rest of the card (on the `dense` case, `no default limit` forms
   about five columns at 1440 px and two at 720 px), and a single check as its
-  name, then its sentence, no wider than a line of prose; no warning or failure is
-  listed. Opening Prompt cache shows `cache markers` as labelled numbers
+  name, then its sentence, no wider than a line of prose; in one kind the
+  single checks' sentences and the names grids start at one left edge; no
+  warning or failure is listed. Opening Prompt cache shows `cache markers` as labelled numbers
   (lanes evaluated with the window, markers sent with no cache activity,
   with cache activity, too few turns to judge), a zero faint; on a daemon
   whose ledger could not answer it reads `unavailable: <class>`. Opening Prices
@@ -388,11 +389,15 @@ banner, no retry signal -- silently mislabeled data.
 - The Models table sits in a card titled `Model lanes`, with the collapsed
   models line inside it, and State is its first column after the row toggle:
   at 720 px the State cell shows without scrolling the table.
-- On the `dense` case at 720 px and at 1440 px with 200% text, no model id,
-  nickname, capability name or verdict breaks inside a word (`computer use`
-  wraps at most at its space, `claude-sonnet-4-5` and the Bedrock ids stay
-  whole); the table scrolls inside its card and the page never scrolls
-  sideways.
+- On the `dense` case at 720, 1024 and 1440 px and at 1440 px with 200% text,
+  no model id, nickname, capability name, verdict or changed-field path breaks
+  inside a word (`computer use` wraps at most at its space,
+  `claude-sonnet-4-5` stays whole, a Bedrock id moves to a new line only
+  after a `.` or `:`, never at a `-`, and a path only after a `/` or `_`). At
+  1024 and 1440 px every column of both Models tables fits the card with no
+  sideways scroll inside it, not even by a pixel; at 720 px (and at 200% text
+  where it does not fit) the table scrolls inside its card. The page never
+  scrolls sideways.
 - Each nickname (on a single-lane row, or in each opened lane) is a link:
   regular weight and not underlined at rest, underlined on hover and
   keyboard focus, with the focus ring on focus. With the range on Today,

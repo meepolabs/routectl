@@ -443,7 +443,6 @@
       sentence.names.forEach(function (name) {
         names.appendChild(docText('docpass-name', name));
       });
-      entry.classList.add('docpass--names');
       entry.appendChild(detail);
       entry.appendChild(names);
     } else {

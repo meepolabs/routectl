@@ -310,7 +310,8 @@
                 detail_first: entry.firstChild === detail,
                 detail_left: Math.round(detail.getBoundingClientRect().left),
                 left: Math.round(entry.getBoundingClientRect().left),
-                width: kind.open ? entry.getBoundingClientRect().width : null
+                width: kind.open ? entry.getBoundingClientRect().width : null,
+                detail_width: kind.open ? detail.getBoundingClientRect().width : null
               };
             });
           return {
@@ -384,6 +385,18 @@
               detail: grid.parentNode.querySelector('.docpass-detail').textContent,
               names: grid.querySelectorAll('.docpass-name').length,
               columns: Object.keys(lefts).length
+            };
+          }),
+        sections: Array.prototype.map.call(document.querySelectorAll('#doctor-passes .docpass-kind'),
+          function (kind) {
+            return {
+              id: kind.id,
+              rows: Array.prototype.map.call(kind.querySelectorAll('.docpass'), function (row) {
+                return {
+                  grid: !!row.querySelector('.docpass-names'),
+                  right_left: row.children[1].getBoundingClientRect().left
+                };
+              })
             };
           })
       };

@@ -160,7 +160,11 @@
   align-items: baseline;
   gap: 2px var(--sp-2);
 }
-.models-upstream { font-family: var(--font-mono); white-space: nowrap; }
+.models-upstream { font-family: var(--font-mono); }
+/* A piece of an id or a field path, cut by the page after a dot, colon,
+   slash or underscore: it moves to a new line whole, never split at a
+   hyphen inside it. */
+.models-piece { white-space: nowrap; }
 /* A lane's own panel sits in its block's value column, a hairline above. */
 .models-lane .dpanel { border-top: 1px solid var(--border); padding-top: var(--sp-2); }
 .models-transit { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
@@ -169,11 +173,13 @@
    their column widths, so a column sits at one x in both whatever each
    holds; a cell wraps inside its column rather than widening it. A model
    id, a nickname, a capability word and a verdict word never break inside
-   themselves: the Model and Refuses columns are at least as wide as the
-   longest of them, counted in characters of the monospace face (at the
-   larger of the two cell sizes, so a column widens with the text size).
-   Changed in transit takes the rest, never less than 7rem; when the
-   columns cannot fit, the table scrolls inside its card. */
+   themselves (an id moves to a new line only after a dot or a colon): the
+   Model and Refuses columns are at least as wide as the longest of them,
+   counted in characters of the monospace face (at the larger of the two
+   cell sizes, so a column widens with the text size). Changed in transit
+   takes the rest less a pixel, so rounding never leaves the table a pixel
+   wider than its card; when the columns cannot fit, the table scrolls
+   inside its card. */
 .models-table {
   --models-model-w: max(24cqi, calc(var(--models-id-ch) * 1ch + 2 * var(--sp-3)));
   --models-refuses-w: max(18cqi, calc(var(--models-refuse-ch) * 1ch + 3 * var(--sp-3)));
@@ -190,8 +196,8 @@
 .models-col-lanes { width: 4.5rem; }
 .models-col-refuses { width: var(--models-refuses-w); }
 .models-col-transit {
-  width: max(7rem,
-    calc(100cqi - 2.75rem - 26cqi - 4.5rem - var(--models-model-w) - var(--models-refuses-w)));
+  width: max(var(--col-chain-step),
+    calc(100cqi - 1px - 2.75rem - 26cqi - 4.5rem - var(--models-model-w) - var(--models-refuses-w)));
 }
 .models-table thead th { white-space: normal; }
 .models-table tbody th,
@@ -216,7 +222,7 @@
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
 }
-.models-path-name { color: var(--fg); overflow-wrap: anywhere; }
+.models-path-name { color: var(--fg); }
 .models-path-count { color: var(--muted); font-variant-numeric: tabular-nums; }
 /* Capabilities and their verdicts, the field paths' look in two columns:
    every row's name cell spans the name column, as wide as the longest name
@@ -493,11 +499,11 @@
 .docfix-code:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---- doctor: passed checks by kind ----
-   One closed line per kind; an open kind is one row per sentence in two
-   columns: a check's name, then its sentence, never wider than a line of
-   prose; or a shared sentence in a bounded column beside a grid of the
-   names that share it, which takes the rest of the row and wraps into as
-   many columns as fit. */
+   One closed line per kind; an open kind is one row per sentence on one
+   pair of columns, so every row's second column starts at one x: a check's
+   name, then its sentence, never wider than a line of prose; or a shared
+   sentence beside a grid of the names that share it, which takes the rest
+   of the row and wraps into as many columns as fit. */
 .docpass-kinds {
   display: flex;
   flex-direction: column;
@@ -520,16 +526,12 @@
 }
 .docpass {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(min(100%, var(--col-docpass)), 1fr) minmax(0, 3fr);
   gap: 2px var(--sp-3);
   align-items: baseline;
-  max-width: 46rem;
   min-width: 0;
 }
-.docpass--names {
-  grid-template-columns: minmax(min(100%, var(--col-docpass)), 1fr) minmax(0, 3fr);
-  max-width: none;
-}
+.docpass-name + .docpass-detail { max-width: 46rem; }
 .docpass-names {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--col-docpass)), 1fr));

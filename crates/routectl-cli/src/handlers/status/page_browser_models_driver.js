@@ -531,8 +531,9 @@
   // ---- no word breaks inside itself ----------------------------------------
 
   // Where `el`'s text moves to a new line between two characters neither of
-  // which is a space: each character's line is the top of its own box.
-  function midWordBreaks(el) {
+  // which is a space, unless the first is one of `after`: each character's
+  // line is the top of its own box.
+  function midWordBreaks(el, after) {
     var found = [];
     var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     var prev = null;
@@ -546,7 +547,7 @@
         if (!rects.length) { continue; }
         var ch = node.data.charAt(i);
         if (prev && rects[0].top - prev.top > rects[0].height / 2 &&
-            !/\s/.test(prev.ch) && !/\s/.test(ch)) {
+            !/\s/.test(prev.ch) && !/\s/.test(ch) && after.indexOf(prev.ch) < 0) {
           found.push(el.textContent.slice(0, i) + '|' + el.textContent.slice(i));
         }
         prev = { top: rects[0].top, ch: ch };
@@ -555,15 +556,47 @@
     return found;
   }
 
-  var WORD_SELECTORS = {
-    capability: '.models-cap-name',
-    verdict: '.models-cap-verdict',
-    model: '.models-upstream',
-    nickname: '.models-title .models-link'
+  // Each kind of word, and the characters a line may break after inside it.
+  var WORD_KINDS = {
+    capability: { selector: '.models-cap-name', after: '' },
+    verdict: { selector: '.models-cap-verdict', after: '' },
+    model: { selector: '.models-upstream', after: '.:' },
+    nickname: { selector: '.models-title .models-link', after: '' },
+    path: { selector: '.models-path-name', after: '_' + String.fromCharCode(47) }
   };
 
+  // A Models table's scroller: how wide its content is against what it
+  // shows, and how it treats what does not fit.
+  function scroller(id) {
+    var wrap = document.getElementById(id);
+    return wrap ? {
+      scroll_width: wrap.scrollWidth,
+      client_width: wrap.clientWidth,
+      overflow_x: getComputedStyle(wrap).overflowX
+    } : null;
+  }
+
+  // The longest model id drawn in the lane table or the fold, with its right
+  // edge measured from the start of its scroller's content.
+  function longestModelId() {
+    var best = null;
+    Array.prototype.forEach.call(document.querySelectorAll('#body-models .models-upstream'),
+      function (n) {
+        if (best && best.text.length >= n.textContent.length) { return; }
+        var wrap = n.closest('.tablewrap');
+        best = {
+          text: n.textContent,
+          right_in_scroller: n.getBoundingClientRect().right -
+            wrap.getBoundingClientRect().left + wrap.scrollLeft,
+          scroller_scroll_width: wrap.scrollWidth
+        };
+      });
+    return best;
+  }
+
   // Opens the fold and every model row, then reads, per kind of word, how
-  // many elements were drawn and every one split across lines mid-word.
+  // many elements were drawn and every one split across lines mid-word;
+  // and each table's scroller with every model open.
   d.scenario('models-words', function () {
     return d.waitUntil('the lane table', lanesDrawn).then(lanesQueryAnswered)
       .then(function () { return d.sleep(300); })
@@ -582,10 +615,12 @@
       })
       .then(function () {
         var kinds = {};
-        Object.keys(WORD_SELECTORS).forEach(function (kind) {
-          var nodes = document.querySelectorAll('#body-models ' + WORD_SELECTORS[kind]);
+        Object.keys(WORD_KINDS).forEach(function (kind) {
+          var nodes = document.querySelectorAll('#body-models ' + WORD_KINDS[kind].selector);
           var broken = [];
-          Array.prototype.forEach.call(nodes, function (n) { broken = broken.concat(midWordBreaks(n)); });
+          Array.prototype.forEach.call(nodes, function (n) {
+            broken = broken.concat(midWordBreaks(n, WORD_KINDS[kind].after));
+          });
           kinds[kind] = { drawn: nodes.length, broken: broken };
         });
         var refuses = document.querySelectorAll('#models-lanes tr.exp-row .models-caps');
@@ -595,7 +630,10 @@
           page_scrolls_sideways:
             document.documentElement.scrollWidth > document.documentElement.clientWidth,
           closed_refuses_lists: refuses.length,
-          kinds: kinds
+          kinds: kinds,
+          lanes_scroller: scroller('models-lanes-wrap'),
+          unused_scroller: scroller('models-unused-models-wrap'),
+          longest_id: longestModelId()
         };
       });
   });

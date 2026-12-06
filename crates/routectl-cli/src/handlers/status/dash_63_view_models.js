@@ -313,17 +313,61 @@
     return blocks;
   }
 
-  // The longest unbreakable run, in characters, of the Model column (an
-  // upstream id or a nickname) and of the Refuses column (a capability word
-  // beside a verdict word) over every model of both tables, so both tables
-  // size those columns alike and neither cuts a word.
+  // Where an upstream id and a field path may move to a new line: after a
+  // dot or a colon in an id (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`),
+  // after a slash or an underscore in a path, never after a hyphen. The
+  // slash is built from its char code: page.rs rejects a quoted literal
+  // starting with one.
+  var MODELS_ID_BREAKS = '.:';
+  var MODELS_PATH_BREAKS = '_' + String.fromCharCode(47);
+
+  // `text` cut after each character of `breaks` that ends a named run, so a
+  // run of them stays with the piece before it.
+  function modelsBreakPieces(text, breaks) {
+    var pieces = [];
+    var piece = '';
+    var named = false;
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      piece += ch;
+      if (breaks.indexOf(ch) < 0) {
+        named = true;
+      } else if (named && i + 1 < text.length && breaks.indexOf(text.charAt(i + 1)) < 0) {
+        pieces.push(piece);
+        piece = '';
+        named = false;
+      }
+    }
+    if (piece !== '') { pieces.push(piece); }
+    return pieces;
+  }
+
+  // `text` in a `tag` of class `cls`, each piece unbreakable with a break
+  // opportunity between pieces; the text is one string, so a copy of it is
+  // `text` exactly.
+  function modelsBreakable(tag, cls, text, breaks) {
+    var node = document.createElement(tag);
+    node.className = cls;
+    modelsBreakPieces(String(text), breaks).forEach(function (piece, i) {
+      if (i > 0) { node.appendChild(document.createElement('wbr')); }
+      node.appendChild(attentionText('span', 'models-piece', piece));
+    });
+    return node;
+  }
+
+  // The longest unbreakable run, in characters, of the Model column (a
+  // piece of an upstream id, or a nickname) and of the Refuses column (a
+  // capability word beside a verdict word) over every model of both tables,
+  // so both tables size those columns alike and neither cuts a word.
   function modelsColumnChars(groups) {
     var widths = { model: 0, refuses: 0 };
     var longestWord = function (text) {
       return String(text).split(' ').reduce(function (n, w) { return Math.max(n, w.length); }, 0);
     };
     groups.forEach(function (group) {
-      widths.model = Math.max(widths.model, String(group.key).length);
+      modelsBreakPieces(String(group.key), MODELS_ID_BREAKS).forEach(function (piece) {
+        widths.model = Math.max(widths.model, piece.length);
+      });
       if (group.lanes.length === 1) {
         group.lanes[0].nicknames.forEach(function (n) {
           widths.model = Math.max(widths.model, String(n).length);
@@ -417,7 +461,7 @@
   function modelsTitle(group) {
     var wrap = document.createElement('span');
     wrap.className = 'models-title';
-    wrap.appendChild(attentionText('span', 'models-upstream', group.key));
+    wrap.appendChild(modelsBreakable('span', 'models-upstream', group.key, MODELS_ID_BREAKS));
     if (group.lanes.length === 1) { wrap.appendChild(modelsNicknameLinks(group.lanes[0])); }
     return wrap;
   }
@@ -716,8 +760,9 @@
       var line = document.createElement('span');
       line.className = 'models-path';
       var path = String(p.path);
-      line.appendChild(attentionText('code', 'models-path-name',
-        path === 'other' ? 'other fields' : (path === '' ? '(whole body)' : path)));
+      line.appendChild(modelsBreakable('code', 'models-path-name',
+        path === 'other' ? 'other fields' : (path === '' ? '(whole body)' : path),
+        MODELS_PATH_BREAKS));
       line.appendChild(attentionText('span', 'models-path-count', String(num0(p.count))));
       wrap.appendChild(line);
     });

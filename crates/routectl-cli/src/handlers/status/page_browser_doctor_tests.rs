@@ -475,13 +475,16 @@ const NAMES_GRID_SETUPS: [(&str, u64); 2] =
 
 /// On the dense case, every passed-check row whose subjects are a grid of
 /// ten or more names lays them out in at least three columns at 1440 px and
-/// two at 720 px, read as the distinct left edges its names start at, and
-/// the page never scrolls sideways. Positive control: the dense report has
-/// such rows (`no default limit` among them).
+/// two at 720 px, read as the distinct left edges its names start at; in
+/// each kind, a single check's sentence and a names grid start their right
+/// column at one x; and the page never scrolls sideways. Positive control:
+/// the dense report has such rows (`no default limit` among them), and a
+/// kind holds both row shapes.
 ///
 /// Mutation checks: put `max-width: 46rem` back on `.docpass-list` -> red
-/// (two columns at 1440); drop the `.docpass--names` columns rule -> red
-/// (one column at 720).
+/// (two columns at 1440); set the `.docpass` columns to `minmax(0, 1fr)
+/// minmax(0, 1fr)` -> red (one column at 720); give a single check's row
+/// `1fr 1fr` columns again -> red (its sentence starts at another x).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_doctor_a_long_names_grid_fills_the_row_on_the_dense_case() {
@@ -517,6 +520,34 @@ fn page_browser_doctor_a_long_names_grid_fills_the_row_on_the_dense_case() {
                 "{window}: fewer than {fewest} columns: {grid:#}"
             );
         }
+        let mut mixed = 0;
+        for section in out["sections"].as_array().expect("pass sections") {
+            let rows = section["rows"].as_array().expect("rows");
+            let lefts = |grid: bool| -> Vec<f64> {
+                rows.iter()
+                    .filter(|r| r["grid"] == grid)
+                    .map(|r| r["right_left"].as_f64().expect("a left edge"))
+                    .collect()
+            };
+            let (single, grids) = (lefts(false), lefts(true));
+            if single.is_empty() || grids.is_empty() {
+                continue;
+            }
+            mixed += 1;
+            for left in single.iter().chain(&grids) {
+                assert!(
+                    (left - grids[0]).abs() <= 1.0,
+                    "{window}: `{}` starts a right column at {left}, a names grid at {}: \
+                     {section:#}",
+                    section["id"],
+                    grids[0]
+                );
+            }
+        }
+        assert!(
+            mixed >= 1,
+            "positive control: {window}: a kind with both row shapes: {out:#}"
+        );
         assert_eq!(out["page_scrolls_sideways"], false, "{window}: {out:#}");
     }
 }
@@ -592,8 +623,8 @@ fn pass_kind_rows() -> Vec<Value> {
 /// name, which comes first. No subject element anywhere on Doctor reads as a
 /// comma-joined list. A warning or a failure is never in the list, even one
 /// whose sentence a pass shares. Every entry of an open kind sits on one left
-/// edge; at 1440 px a single check's row is no wider than 46rem and a row
-/// with a names grid takes more than that. The disclosure starts
+/// edge; at 1440 px a single check's sentence is no wider than 46rem and a
+/// row with a names grid takes more than that. The disclosure starts
 /// closed with every kind closed; with two kinds opened, both and the
 /// disclosure stay open across two refreshes.
 ///
@@ -606,9 +637,9 @@ fn pass_kind_rows() -> Vec<Value> {
 /// (pass report.findings to doctorPasses) -> red (warned-model is listed,
 /// the knobs count reads 4); drop keepOpenState's assignment -> red (the
 /// opened kinds close); swap two PASS_KINDS rows -> red (order); remove the
-/// `.docpass` max-width -> red (a single check's row is wider than 46rem);
-/// drop the `docpass--names` class in doctorPassEntry -> red (the shared
-/// row is held to 46rem); join
+/// sentence cap (`.docpass-name + .docpass-detail`) -> red (a single
+/// check's sentence is wider than 46rem); put `max-width: 46rem` on
+/// `.docpass` -> red (the shared row is held to 46rem); join
 /// the shared names into one docpass-name in doctorPassEntry -> red (one
 /// element, a comma list); drop inKindOrder in findingKindGroups -> red
 /// (Output limits heads the findings).
@@ -768,10 +799,12 @@ fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_o
         "the names grid row is held to the prose measure: {out:#}"
     );
     for entry in own.iter().chain(&long) {
-        let w = width(entry);
+        let w = entry["detail_width"]
+            .as_f64()
+            .expect("an open entry's sentence width");
         assert!(
             w > 0.0 && w <= prose,
-            "a single check's row is {w}px: {out:#}"
+            "a single check's sentence is {w}px: {out:#}"
         );
     }
     for section in ["knobs", "auth"] {

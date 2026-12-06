@@ -1241,31 +1241,72 @@ fn page_browser_models_both_lane_tables_share_column_positions() {
     }
 }
 
-/// The sizes a Models word check runs at: the narrowest supported window
-/// and the widest at 200% text, where the dense case's columns cannot fit.
-const MODELS_WORD_SETUPS: [(&str, &str, u32); 2] = [
-    ("720 px, default text", "--window-size=720,987", 16),
-    ("1440 px, 200% text", "--window-size=1440,987", 32),
+/// The sizes a Models word check runs at, and whether the dense case's
+/// columns fit the card there: they do at 1024 and 1440 px, not at 720 px,
+/// and at 1440 px with 200% text either may hold.
+const MODELS_WORD_SETUPS: [(&str, &str, u32, Option<bool>); 4] = [
+    (
+        "720 px, default text",
+        "--window-size=720,987",
+        16,
+        Some(false),
+    ),
+    (
+        "1024 px, default text",
+        "--window-size=1024,987",
+        16,
+        Some(true),
+    ),
+    (
+        "1440 px, default text",
+        "--window-size=1440,987",
+        16,
+        Some(true),
+    ),
+    ("1440 px, 200% text", "--window-size=1440,987", 32, None),
 ];
 
+/// The longest model id of the dense case: a Bedrock id, in the fold.
+const DENSE_LONGEST_ID: &str = "anthropic.claude-sonnet-4-5-20250929-v1:0";
+
+/// A Models table scroller's content width against the width it shows.
+fn scroller_widths(out: &Value, which: &str, at: &str) -> (u64, u64) {
+    let s = &out[which];
+    let read = |k: &str| {
+        s[k].as_u64()
+            .unwrap_or_else(|| panic!("{at}: no {which}.{k}: {out:#}"))
+    };
+    (read("scroll_width"), read("client_width"))
+}
+
 /// On the dense case, with every model open, no capability name, verdict,
-/// model id or nickname on Models is split across two lines inside a word,
-/// in the closed rows' Refuses cells or in the opened lanes: each moves to a
-/// new line only at a space, and the table scrolls inside its card while
-/// the page never scrolls sideways. A split is read per character: two
-/// neighbouring characters, neither a space, whose boxes sit on different
-/// lines. Positive control: every kind is drawn (the closed row of the pool
-/// model refuses three capabilities, the opened lanes list them all, and
-/// the Bedrock ids are the longest on the page).
+/// model id, nickname or changed-field path on Models is split across two
+/// lines inside a word, in the closed rows or in the opened lanes: a name
+/// or a verdict moves to a new line only at a space, a model id only after
+/// a dot or a colon (never at a hyphen), a path only after a slash or an
+/// underscore. A split is read per character: two neighbouring characters,
+/// neither a space nor an allowed break, whose boxes sit on different
+/// lines. Both tables scroll inside their card (the scroller's overflow is
+/// auto or scroll) and the page never scrolls sideways; at 1024 and 1440 px
+/// the columns fit, so neither table can scroll at all, and at 720 px the
+/// lane table does, with the longest id drawn whole inside its scroller's
+/// reach. Positive control: every kind is drawn (the closed row of the pool
+/// model refuses three capabilities, the opened lanes list them all, seat-1
+/// lists its changed paths) and the longest id is the Bedrock one.
 ///
-/// Mutation checks: drop `white-space: nowrap` from `.models-upstream` and
-/// the `.models-col-model` width -> red (a model id splits); put
-/// `overflow-wrap: anywhere` back on `.models-cap-name` and drop the
-/// `.models-col-refuses` width -> red (a capability splits).
+/// Mutation checks: drop `white-space: nowrap` from `.models-piece` -> red
+/// (a model id splits at a hyphen); put `overflow-wrap: anywhere` back on
+/// `.models-cap-name` and drop the `.models-col-refuses` width -> red (a
+/// capability splits); size the Model column by the whole id again in
+/// modelsColumnChars -> red (the lane table scrolls at 1024 px); drop the
+/// `- 1px` from the `.models-col-transit` width -> red (the lane table
+/// scrolls by a pixel); set the scroller's `overflow-x` to `hidden` -> red;
+/// draw a path as one text with `overflow-wrap: anywhere` again -> red (a
+/// path splits inside a word at 720 px).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_words_wrap_only_at_spaces_on_the_dense_case() {
-    for (at, window, font_px) in MODELS_WORD_SETUPS {
+    for (at, window, font_px, fits) in MODELS_WORD_SETUPS {
         let preferences = json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
         let out = browser::run_case_scenario_in_profile(
             &browser::Scenario {
@@ -1292,7 +1333,7 @@ fn page_browser_models_words_wrap_only_at_spaces_on_the_dense_case() {
             out["closed_refuses_lists"].as_u64() >= Some(1),
             "positive control: {at}: a closed row refuses something: {out:#}"
         );
-        for kind in ["capability", "verdict", "model", "nickname"] {
+        for kind in ["capability", "verdict", "model", "nickname", "path"] {
             let read = &out["kinds"][kind];
             assert!(
                 read["drawn"].as_u64() >= Some(1),
@@ -1305,6 +1346,35 @@ fn page_browser_models_words_wrap_only_at_spaces_on_the_dense_case() {
             );
         }
         assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+
+        let longest = &out["longest_id"];
+        assert_eq!(longest["text"], DENSE_LONGEST_ID, "{at}: {out:#}");
+        let right = longest["right_in_scroller"]
+            .as_f64()
+            .expect("its right edge");
+        let reach = longest["scroller_scroll_width"]
+            .as_f64()
+            .expect("its reach");
+        assert!(
+            right <= reach + 1.0,
+            "{at}: the longest id is cut at {right} past {reach}: {out:#}"
+        );
+        for which in ["lanes_scroller", "unused_scroller"] {
+            let overflow = &out[which]["overflow_x"];
+            assert!(
+                overflow == "auto" || overflow == "scroll",
+                "{at}: {which} clips what does not fit: {out:#}"
+            );
+            let (scroll, client) = scroller_widths(&out, which, at);
+            match fits {
+                Some(true) => assert_eq!(scroll, client, "{at}: {which} scrolls: {out:#}"),
+                Some(false) if which == "lanes_scroller" => assert!(
+                    scroll > client,
+                    "premise: {at}: the lane table fits, so in-card scroll is unexercised: {out:#}"
+                ),
+                _ => {}
+            }
+        }
     }
 }
 
