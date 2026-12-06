@@ -65,8 +65,8 @@ pub enum UiCase {
     /// traffic; and a two-seat pool nothing was sent to.
     PassthroughHop,
     /// Every view at a daily operator's density: a five-seat pool in mixed
-    /// states beside a passthrough-style twin, thirty more models over
-    /// eight entries, a lane changed in transit on a dozen paths, learned
+    /// states beside a passthrough-style twin and eight more entries, 30
+    /// models in total, a lane changed in transit on a dozen paths, learned
     /// capabilities in every verdict, a whole doctor report and a day of
     /// mixed traffic.
     Dense,

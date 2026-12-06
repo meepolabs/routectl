@@ -425,7 +425,7 @@ fn the_dense_case_pool_mixes_usage_and_holds_one_seat_back() {
 }
 
 /// The dense case's Models rows: the pool's upstream on six lanes (the
-/// five seats and the relay) in four states, a seat lane changed in
+/// five seats and the relay) in three states, a seat lane changed in
 /// transit on at least ten paths, most first, and learned capabilities on
 /// three seats in every verdict the Models view words.
 #[test]
@@ -496,7 +496,7 @@ fn the_dense_case_prices_name_every_source() {
     let prices: Vec<&Value> = models.iter().flat_map(|m| rows_of(m, "prices")).collect();
     let from = |source: &str| prices.iter().filter(|p| p["source"] == source).count();
 
-    assert!(models.len() >= 25, "{} models", models.len());
+    assert_eq!(models.len(), 30, "{} models", models.len());
     assert!(from("shipped") > prices.len() / 2, "{prices:#?}");
     assert!(
         prices
@@ -510,8 +510,8 @@ fn the_dense_case_prices_name_every_source() {
     }
 }
 
-/// The dense case's traffic: groups for at least six models on three or
-/// more providers, each token column ordering them its own way, spread
+/// The dense case's traffic: groups for its ten served models on nine
+/// providers, each token column ordering them its own way, spread
 /// first-token and latency medians, errors, and priced, subscription and
 /// unpriced groups.
 #[test]
@@ -542,8 +542,8 @@ fn the_dense_case_traffic_sorts_differently_by_each_column() {
             .collect()
     };
 
-    assert!(groups.len() >= 6, "{} groups", groups.len());
-    assert!(rows_of(&by_provider["data"], "groups").len() >= 3);
+    assert_eq!(groups.len(), 10, "{} model groups", groups.len());
+    assert_eq!(rows_of(&by_provider["data"], "groups").len(), 9);
     let columns = [
         "input_tokens",
         "output_tokens",
