@@ -24,7 +24,7 @@ REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 SCRIPT="$HERE/install.sh"
 RELEASE_YML="$REPO_ROOT/.github/workflows/release.yml"
 VERSION='0.9.0'
-EXPECTED_ROWS=70
+EXPECTED_ROWS=82
 
 for tool in sh curl sha256sum shasum mktemp mkdir rm sed grep tr chmod mv cmp stat; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -82,12 +82,14 @@ digest_of() {
     printf '%s' "${sum%% *}"
 }
 
-# A release stage in the producer's layout: four assets, SHA256SUMS lines
-# "<hex>  <name>" with the windows line ending in CRLF, and a bundle.
+# A release stage in the producer's layout: this script and four assets,
+# SHA256SUMS lines "<hex>  <name>" in the aggregate step's glob order
+# (install.sh first) with the windows line ending in CRLF, and a bundle.
 make_stage() {
     local version_rc="${1:-0}" name p
     mkdir -p "$C/stage"
-    : >"$C/stage/SHA256SUMS"
+    cp "$SCRIPT" "$C/stage/install.sh"
+    printf '%s  install.sh\n' "$(digest_of "$C/stage/install.sh")" >"$C/stage/SHA256SUMS"
     for p in linux-aarch64 linux-x86_64 macos-aarch64; do
         name="routectl-$VERSION-$p"
         write_fake_binary "$C/stage/$name" "$version_rc"
@@ -217,6 +219,8 @@ check "correct checksum: prints checksum: verified" out_has 'checksum: verified'
 check "correct checksum: installed file is executable" test -x "$C/install/routectl"
 check "correct checksum: uses sha256sum when present" test -s "$C/sha256sum.log"
 check "correct checksum: install dir holds only routectl" eval '[[ "$(ls -A "$C/install")" == routectl ]]'
+check "fixture control: SHA256SUMS starts with the install.sh line" \
+    eval '[[ "$(sed -n 1p "$C/stage/SHA256SUMS")" =~ ^[0-9a-f]{64}"  install.sh"$ ]]'
 
 # --- SHA256SUMS parsing -----------------------------------------------------
 
@@ -570,6 +574,141 @@ C=''
 check "no row asked curl for a non-file URL" \
     eval '[[ -z "$(find "$TMP" -name curl.refused)" ]]'
 check "script is ASCII only" eval '! LC_ALL=C grep -q "[^[:print:][:space:]]" "$SCRIPT"'
+
+# --- release wiring ---------------------------------------------------------
+
+# The release job publishes this script as an asset and lists it in the
+# signed SHA256SUMS. Each predicate reads the real release.yml in its
+# canonical block layout (two-space job keys, six-space step items) and
+# fails closed when that layout is not where it expects it. Each holds on
+# the real file and fails on a copy with one defect planted.
+STAGE_STEP='stage install script'
+STAGE_RUN_LINES='          set -euo pipefail
+          cp scripts/install/install.sh dist/install.sh
+          cd dist
+          shasum -a 256 install.sh > install.sh.sha256'
+# Every non-comment line of release.yml that may name install.sh.
+INSTALL_SH_LINES='cp scripts/install/install.sh dist/install.sh
+shasum -a 256 install.sh > install.sh.sha256
+if [ ! -f dist/install.sh ]; then
+echo "FAIL: missing install script: dist/install.sh" >&2'
+
+# Lines of the release job in workflow $1, minus whole-line comments and
+# blanks.
+release_job_block() {
+    awk '
+        $0 == "  release:" { in_job = 1; next }
+        in_job && /^  [A-Za-z0-9_-]+:$/ { exit }
+        in_job && !/^[[:space:]]*(#.*)?$/ { print }
+    ' "$1"
+}
+
+# One label per release job step, in order: its name, or for an unnamed
+# step the action it uses without owner or pin. A step item of any other
+# shape prints a line that matches no label.
+release_step_labels() {
+    release_job_block "$1" | awk '
+        /^      - name: / { sub(/^      - name: /, ""); print; next }
+        /^      - uses: / { s = $0; sub(/^      - uses: [^\/]*\//, "", s); sub(/@.*/, "", s); print s; next }
+        /^      - / { print "unrecognized step item" }
+    '
+}
+
+# Lines of the release job step named $2 in workflow $1, its name line
+# included.
+release_step_block() {
+    release_job_block "$1" | awk -v head="      - name: $2" '
+        $0 == head { in_step = 1; print; next }
+        in_step && /^      - / { exit }
+        in_step { print }
+    '
+}
+
+# Holds when the release job runs download-artifact, the stage step, the
+# assert step, the aggregate step and the sign step in that order, each
+# exactly once, and the stage step copies the repo script into dist.
+release_stages_install_before_aggregate() {
+    local labels want
+    labels="$(release_step_labels "$1")"
+    want="download-artifact
+$STAGE_STEP
+assert all matrix targets present
+aggregate checksums
+sign aggregate SHA256SUMS"
+    [[ "$(grep -xF -f <(printf '%s\n' "$want") <<<"$labels")" == "$want" ]] || return 1
+    release_step_block "$1" "$STAGE_STEP" |
+        grep -qx '          cp scripts/install/install.sh dist/install.sh'
+}
+
+# Holds when the stage step's run block is exactly the copy, a cd into
+# dist, and a shasum of the bare name into its sidecar.
+release_sidecar_names_bare_file() {
+    local block
+    block="$(release_step_block "$1" "$STAGE_STEP")"
+    [[ -n "$block" ]] || return 1
+    [[ "$(sed -n '/^        run: |$/,$p' <<<"$block" | sed 1d)" == "$STAGE_RUN_LINES" ]]
+}
+
+# Holds when the assert step refuses to go on without dist/install.sh.
+release_assert_requires_install() {
+    local block
+    block="$(release_step_block "$1" 'assert all matrix targets present')"
+    grep -qxF '          if [ ! -f dist/install.sh ]; then' <<<"$block" &&
+        grep -qxF '            exit 1' <<<"$(sed -n '/dist\/install\.sh ]; then$/,/^          fi$/p' <<<"$block")"
+}
+
+# Holds when the copy line is present and every non-comment line in the
+# workflow that names install.sh is one of INSTALL_SH_LINES, so nothing
+# else (a sed, an envsubst, a redirect) writes the published script.
+release_writes_install_once() {
+    local found
+    found="$(grep -v '^[[:space:]]*#' "$1" | grep -F 'install.sh' | sed 's/^[[:space:]]*//')"
+    grep -qxF 'cp scripts/install/install.sh dist/install.sh' <<<"$found" || return 1
+    ! grep -vxF -f <(printf '%s\n' "$INSTALL_SH_LINES") <<<"$found" | grep -q .
+}
+
+WIRING_DIR="$TMP/wiring"
+mkdir -p "$WIRING_DIR"
+
+# Runs predicate $2 on the real release.yml (must hold), then on a copy
+# planted with each remaining sed script (each must fail). A sed script
+# that changes nothing is a failure, so a stale plant cannot pass as caught.
+assert_release_wiring() {
+    local desc="$1" predicate="$2" expr copy n=0
+    shift 2
+    if "$predicate" "$RELEASE_YML"; then
+        pass "release wiring: $desc"
+    else
+        fail "release wiring: $desc: does not hold on the real release.yml"
+    fi
+    for expr in "$@"; do
+        n=$((n + 1))
+        copy="$WIRING_DIR/$predicate.$n.yml"
+        if ! sed -E "$expr" "$RELEASE_YML" >"$copy" || cmp -s "$RELEASE_YML" "$copy"; then
+            fail "release wiring: $desc: plant did not apply: $expr"
+        elif "$predicate" "$copy"; then
+            fail "release wiring: $desc: holds on a copy planted with '$expr'"
+        else
+            pass "release wiring: $desc: fails on a copy planted with '$expr'"
+        fi
+    done
+}
+
+assert_release_wiring "install script staged after download, before assert and aggregate" \
+    release_stages_install_before_aggregate \
+    '/^      - name: stage install script$/,/install\.sh\.sha256$/d' \
+    '/^      - name: stage install script$/,/install\.sh\.sha256$/{H;d};/^          rm -f \.\/\*\.sha256$/{p;x;s/^\n//}'
+assert_release_wiring "sidecar written inside dist on the bare name" \
+    release_sidecar_names_bare_file \
+    's#^          shasum -a 256 install\.sh > install\.sh\.sha256$#          shasum -a 256 dist/install.sh > dist/install.sh.sha256#' \
+    '/^      - name: stage install script$/,/install\.sh\.sha256$/{/^          cd dist$/d}'
+assert_release_wiring "assert step requires dist/install.sh" \
+    release_assert_requires_install \
+    '/^          if \[ ! -f dist\/install\.sh \]; then$/,/^          fi$/d'
+assert_release_wiring "nothing but the stage step writes dist/install.sh" \
+    release_writes_install_once \
+    's#^(          cp scripts/install/install\.sh dist/install\.sh)$#\1\n          sed -i "s/@VERSION@/1.2.3/" dist/install.sh#' \
+    's#^(          cp scripts/install/install\.sh dist/install\.sh)$#\1\n          echo "VERSION=1.2.3" >> dist/install.sh#'
 
 # --- summary ----------------------------------------------------------------
 

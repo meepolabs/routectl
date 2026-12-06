@@ -42,6 +42,9 @@ name: release
 # Then verify each binary against SHA256SUMS:
 #   sha256sum -c SHA256SUMS
 #
+# Install script: scripts/install/install.sh is published unchanged as
+# the `install.sh` asset, and SHA256SUMS lists it beside the binaries.
+#
 # Per-binary cosign bundles dropped: the aggregate SHA256SUMS chains
 # trust to every binary, so per-file sigstore bundles were redundant.
 # Operators verify SHA256SUMS once, then trust the binaries it lists.
@@ -440,6 +443,18 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # The install script ships byte-identical to the repo file: no step
+      # writes a version or anything else into dist/install.sh. Its sidecar
+      # names the bare file, as the build jobs' sidecars do, so the aggregate
+      # step lists it in the signed SHA256SUMS.
+      - name: stage install script
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/install/install.sh dist/install.sh
+          cd dist
+          shasum -a 256 install.sh > install.sh.sha256
+
       - name: assert all matrix targets present
         shell: bash
         run: |
@@ -462,6 +477,11 @@ jobs:
           done
           if [ ! -f "dist/${BIN_NAME}-${version}-windows-x86_64.exe" ]; then
             echo "FAIL: missing binary: dist/${BIN_NAME}-${version}-windows-x86_64.exe" >&2
+            ls -1 dist/ >&2
+            exit 1
+          fi
+          if [ ! -f dist/install.sh ]; then
+            echo "FAIL: missing install script: dist/install.sh" >&2
             ls -1 dist/ >&2
             exit 1
           fi
