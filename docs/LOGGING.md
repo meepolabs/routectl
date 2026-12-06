@@ -1380,7 +1380,10 @@ first event, or a client gone before one), then
 `session_ratio`, `model_ratio`, `calibrated`, `raw`), `opening_reason` (the anchor verdict,
 kept when a later tier produced the count), `opening_input` (the cache-inclusive
 count the client frame showed: `input_tokens` plus the write and read cache
-fields, the per-TTL breakdown not added), `opening_provisional`,
+fields, the per-TTL breakdown not added), `opening_raw` (only on a
+`session_ratio` or `model_ratio` opening: the request's raw estimate the
+learned ratio multiplied), `opening_ratio_permille` (only on those same rows:
+the learned ratio applied, in permille), `opening_provisional`,
 `opening_lane_switched`, `opening_first_event_ms` (the serving upstream's own
 first event; first content is `ttfb_ms`), `opening_first_enqueue_ms` (when
 the first body event was handed to the response's SSE channel -- a

@@ -7,6 +7,7 @@ use routectl_core::UsageInputSource;
 use serde_json::{Map, Value, json};
 
 use super::{OpeningDiagnostics, OpeningFacts, TerminalReport, key, terminal};
+use crate::ingress::anthropic::context_anchor::AppliedRatio;
 
 fn facts() -> OpeningFacts {
     OpeningFacts {
@@ -15,6 +16,20 @@ fn facts() -> OpeningFacts {
         input: Some(41_317),
         provisional: true,
         lane_switched: Some(false),
+        applied_ratio: None,
+    }
+}
+
+fn ratio_facts() -> OpeningFacts {
+    OpeningFacts {
+        source: "session_ratio",
+        reason: "prefix_changed",
+        input: Some(52_000),
+        applied_ratio: Some(AppliedRatio {
+            raw: 40_000,
+            permille: 1_300,
+        }),
+        ..facts()
     }
 }
 
@@ -71,6 +86,35 @@ fn an_opening_sent_to_the_client_records_typed_numeric_and_boolean_values() {
 }
 
 #[test]
+fn a_learned_ratio_opening_records_the_raw_total_and_ratio_it_applied() {
+    // Arrange
+    let ratio = OpeningDiagnostics {
+        opening: Some(ratio_facts()),
+        upstream_first_event_at: None,
+        terminal: TerminalReport::Missing,
+    };
+    let anchor = OpeningDiagnostics {
+        opening: Some(facts()),
+        ..ratio
+    };
+
+    // Act
+    let ratio_entries = entries_of(&ratio, Some(Duration::ZERO));
+    let anchor_entries = entries_of(&anchor, Some(Duration::ZERO));
+
+    // Assert
+    assert_eq!(ratio_entries[key::OPENING_RAW], json!(40_000));
+    assert_eq!(ratio_entries[key::OPENING_RATIO_PERMILLE], json!(1_300));
+    assert_eq!(ratio_entries[key::OPENING_INPUT], json!(52_000));
+    for absent in [key::OPENING_RAW, key::OPENING_RATIO_PERMILLE] {
+        assert!(
+            !anchor_entries.contains_key(absent),
+            "{absent}: {anchor_entries:?}"
+        );
+    }
+}
+
+#[test]
 fn no_chosen_opening_or_no_body_byte_is_explicitly_no_opening() {
     let chosen = OpeningDiagnostics {
         opening: Some(facts()),
@@ -81,9 +125,17 @@ fn no_chosen_opening_or_no_body_byte_is_explicitly_no_opening() {
         opening: None,
         ..chosen
     };
+    let ratio_without_body = OpeningDiagnostics {
+        opening: Some(ratio_facts()),
+        ..chosen
+    };
     let only_marker = json!({"opening_present": false});
 
     assert_eq!(Value::Object(entries_of(&chosen, None)), only_marker);
+    assert_eq!(
+        Value::Object(entries_of(&ratio_without_body, None)),
+        only_marker
+    );
     assert_eq!(
         Value::Object(entries_of(&unchosen, Some(Duration::from_millis(5)))),
         only_marker
@@ -286,10 +338,10 @@ fn the_closed_label_sets_name_exactly_what_the_producer_writes() {
 
 #[test]
 fn every_key_the_producer_writes_is_in_the_key_list() {
-    // Arrange: the fullest row the producer writes.
+    // Arrange: the fullest row the producer writes, a learned-ratio opening.
     let start = Instant::now();
     let diagnostics = OpeningDiagnostics {
-        opening: Some(facts()),
+        opening: Some(ratio_facts()),
         upstream_first_event_at: Some(start),
         terminal: TerminalReport::Reported {
             input: 1,

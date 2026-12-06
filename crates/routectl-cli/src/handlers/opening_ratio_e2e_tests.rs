@@ -1,7 +1,7 @@
 //! End-to-end learned opening ratios through `ingress_handle` and the
 //! daemon-owned store: which stream endings teach the session and model
-//! ratios, that a reload keeps them, and that the window gate never reads
-//! them. Against the scripted loopback upstream in `opening_rig`; no test
+//! ratios, that a reload keeps them, what the usage row records about a
+//! ratio opening, and that the window gate never reads them. Against the scripted loopback upstream in `opening_rig`; no test
 //! touches a live port, config or DB.
 
 use std::sync::Arc;
@@ -289,6 +289,105 @@ async fn a_reload_keeps_both_ratios_and_the_next_turn_opens_on_them() {
         fresh.opening_input(),
         apply_ratio(raw_total(&other), average)
     );
+}
+
+// ------------------------------------------------------- the usage row
+
+/// Assert a learned-ratio row records what its opening applied: the raw
+/// total of `body`, the admission-time `permille`, and the count the client
+/// frame showed.
+fn assert_ratio_row(case: &str, extra: &Value, body: &Value, permille: u64, turn: &Turn) {
+    let raw = raw_total(body);
+    assert_eq!(extra["opening_raw"], raw, "{case}: {extra}");
+    assert_eq!(extra["opening_ratio_permille"], permille, "{case}: {extra}");
+    assert_eq!(extra["opening_input"], turn.opening_input(), "{case}");
+    assert_eq!(turn.opening_input(), apply_ratio(raw, permille), "{case}");
+}
+
+#[tokio::test]
+async fn a_ratio_opening_records_the_raw_total_and_ratio_it_applied_and_no_other_row_does() {
+    // Arrange: openers omitted, so every turn shows its selected opening.
+    let upstream = Upstream::start().await;
+    let first = padded_body("padding", 0);
+    upstream.mount(
+        "/anth/v1/messages",
+        "",
+        Script::sse(anthropic_stream(None, Some(terminal_for(&first, 1_400)))),
+    );
+    let (state, ledger) = ledger_daemon(
+        build(config(
+            vec![("anth", anthropic_provider(upstream.base(), "/anth"))],
+            &[("opus", "anth", "claude-opus-4-7")],
+            &[(MODEL, &["opus"])],
+        ))
+        .await,
+    );
+    let in_session = |body: &Value, id: &'static str| {
+        let state = Arc::clone(&state);
+        let body = body.clone();
+        async move {
+            send_as(
+                &state,
+                AnthropicIngress,
+                session_headers(Some(SESSION)),
+                &body,
+                Some(id),
+            )
+            .await
+        }
+    };
+
+    // Act: a cold turn, an anchored follow-up, a rewritten history in the
+    // same session, then a new conversation on the same model.
+    in_session(&first, "cold").await;
+    let grown = padded_body("padding", 1);
+    in_session(&grown, "anchored").await;
+    let pair = snapshot(&state)
+        .pair_permille
+        .expect("premise: the pair learned");
+    let rewritten = padded_body("rewrite", 2);
+    let session_turn = in_session(&rewritten, "session-ratio").await;
+    let average = snapshot(&state)
+        .model_permille
+        .expect("premise: the model learned");
+    let other = padded_body("another", 0);
+    let model_turn = send_as(
+        &state,
+        AnthropicIngress,
+        session_headers(Some("another-conversation")),
+        &other,
+        Some("model-ratio"),
+    )
+    .await;
+
+    // Assert
+    let rows = ledger.rows(4).await;
+    let sources: Vec<&Value> = rows.iter().map(|r| &r.extra["opening_source"]).collect();
+    assert_eq!(
+        sources,
+        ["raw", "anchor", "session_ratio", "model_ratio"],
+        "{rows:?}"
+    );
+    assert_ratio_row(
+        "session_ratio",
+        &rows[2].extra,
+        &rewritten,
+        pair,
+        &session_turn,
+    );
+    assert_ratio_row("model_ratio", &rows[3].extra, &other, average, &model_turn);
+    for row in &rows[..2] {
+        for absent in ["opening_raw", "opening_ratio_permille"] {
+            assert!(
+                row.extra.get(absent).is_none(),
+                "{absent} on a {} row: {}",
+                row.extra["opening_source"],
+                row.extra
+            );
+        }
+        // Positive control: the row is a full opening row.
+        assert!(row.extra.get("opening_input").is_some(), "{}", row.extra);
+    }
 }
 
 // ------------------------------------------------------ the window gate

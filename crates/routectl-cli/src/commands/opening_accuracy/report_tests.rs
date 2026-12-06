@@ -9,6 +9,7 @@ use super::classify::{UNRECOGNIZED_LABEL, defect, non_pass, unclassifiable};
 use super::test_fixture::*;
 use super::*;
 use crate::handlers::opening_diagnostics::{key, source, terminal};
+use crate::ingress::anthropic::context_anchor::OpeningSource;
 
 // ------------------------------------------------------------ universe
 
@@ -35,6 +36,52 @@ fn every_row_in_the_universe_lands_in_exactly_one_category() {
         ])
     );
     assert_eq!(report.classified(), report.universe);
+}
+
+/// A learned-ratio row's `extra` as the producer writes it: the opening
+/// count, the raw total the ratio multiplied and the ratio.
+fn ratio_opened(source_label: &str, raw: u64, permille: u64, terminal_input: u64) -> String {
+    let base = opened(
+        source_label,
+        Some(raw * permille / 1_000),
+        explicit(terminal_input, true),
+    );
+    let base = with(&base, key::OPENING_RAW, Some(json!(raw)));
+    with(&base, key::OPENING_RATIO_PERMILLE, Some(json!(permille)))
+}
+
+#[test]
+fn learned_ratio_rows_are_counted_under_their_own_source() {
+    // Arrange
+    let session = OpeningSource::SessionRatio.as_str();
+    let model = OpeningSource::ModelRatio.as_str();
+    let rows = [
+        Row::ok(ratio_opened(session, 10_000, 1_300, 13_000)),
+        Row::ok(ratio_opened(session, 10_000, 1_300, 15_000)),
+        Row::ok(ratio_opened(model, 8_000, 1_250, 10_000)),
+    ];
+
+    // Act
+    let report = report_of(&rows);
+
+    // Assert
+    assert_eq!(report.known_by_source, counts(&[(session, 2), (model, 1)]));
+    assert!(
+        report.unclassifiable.is_empty(),
+        "{:?}",
+        report.unclassifiable
+    );
+    assert!(report.defects.is_empty(), "{:?}", report.defects);
+    assert_eq!(report.anchored.eligible, 0);
+    assert_eq!(report.buckets_by_source[session], buckets(1, 0, 1, 0, 0));
+    assert_eq!(report.buckets_by_source[model], buckets(1, 0, 0, 0, 0));
+    // Control: a label the producer never writes is unrecognized.
+    let unknown = report_of(&[Row::ok(ratio_opened("lane_ratio", 10_000, 1_300, 13_000))]);
+    assert_eq!(
+        unknown.unclassifiable,
+        counts(&[(unclassifiable::SOURCE_UNRECOGNIZED, 1)])
+    );
+    assert!(unknown.known_by_source.is_empty());
 }
 
 #[test]
@@ -373,6 +420,14 @@ fn unknown_or_contradictory_rows_are_unclassifiable_by_fixed_kind() {
         ),
         (
             with(&good_raw, key::OPENING_PRESENT, Some(json!(false))),
+            unclassifiable::NO_OPENING_CONTRADICTED,
+        ),
+        (
+            json!({key::OPENING_PRESENT: false, key::OPENING_RAW: 1_000}).to_string(),
+            unclassifiable::NO_OPENING_CONTRADICTED,
+        ),
+        (
+            json!({key::OPENING_PRESENT: false, key::OPENING_RATIO_PERMILLE: 1_300}).to_string(),
             unclassifiable::NO_OPENING_CONTRADICTED,
         ),
         (

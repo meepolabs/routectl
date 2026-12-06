@@ -25,6 +25,9 @@
 //! - `opening_input`: the cache-inclusive input the client frame reported,
 //!   `input_tokens` plus the disjoint cache write and read fields, each once
 //!   (the per-TTL write breakdown is a split of the write field, not added);
+//! - `opening_raw` and `opening_ratio_permille`: only on a `session_ratio` or
+//!   `model_ratio` opening, the raw request estimate the learned ratio
+//!   multiplied and that ratio in permille;
 //! - `opening_provisional`: chosen before the serving lane was known;
 //! - `opening_lane_switched`: the opening was selected against a lane other
 //!   than the one that served. Absent when no lane served;
@@ -53,7 +56,9 @@ use std::time::Instant;
 use routectl_core::UsageInputSource;
 use serde_json::Value;
 
-use crate::ingress::anthropic::context_anchor::{MissReason, OpeningReason, OpeningSource};
+use crate::ingress::anthropic::context_anchor::{
+    AppliedRatio, MissReason, OpeningReason, OpeningSource,
+};
 
 /// Ledger `extra` keys.
 pub mod key {
@@ -65,6 +70,11 @@ pub mod key {
     pub const OPENING_REASON: &str = "opening_reason";
     /// Number: cache-inclusive opening input the client frame reported.
     pub const OPENING_INPUT: &str = "opening_input";
+    /// Number: the raw estimate a learned-ratio opening multiplied.
+    pub const OPENING_RAW: &str = "opening_raw";
+    /// Number: the learned ratio a learned-ratio opening applied, in
+    /// permille.
+    pub const OPENING_RATIO_PERMILLE: &str = "opening_ratio_permille";
     /// Boolean: the opening was chosen before the serving lane was known.
     pub const OPENING_PROVISIONAL: &str = "opening_provisional";
     /// Boolean: the opening was selected against a non-serving lane.
@@ -82,11 +92,13 @@ pub mod key {
     pub const TERMINAL_VENDOR_VERIFIED: &str = "terminal_vendor_verified";
 
     /// Every key above.
-    pub const ALL: [&str; 11] = [
+    pub const ALL: [&str; 13] = [
         OPENING_PRESENT,
         OPENING_SOURCE,
         OPENING_REASON,
         OPENING_INPUT,
+        OPENING_RAW,
+        OPENING_RATIO_PERMILLE,
         OPENING_PROVISIONAL,
         OPENING_LANE_SWITCHED,
         OPENING_FIRST_EVENT_MS,
@@ -207,6 +219,8 @@ pub struct OpeningFacts {
     pub provisional: bool,
     /// Selected against a non-serving lane; `None` when no lane served.
     pub lane_switched: Option<bool>,
+    /// The learned ratio the count came from; `None` on every other tier.
+    pub applied_ratio: Option<AppliedRatio>,
 }
 
 /// What the accepted terminal said about input.
@@ -314,6 +328,10 @@ impl OpeningDiagnostics {
         ];
         if let Some(input) = opening.input {
             entries.push((key::OPENING_INPUT, Value::from(input)));
+        }
+        if let Some(applied) = opening.applied_ratio {
+            entries.push((key::OPENING_RAW, Value::from(applied.raw)));
+            entries.push((key::OPENING_RATIO_PERMILLE, Value::from(applied.permille)));
         }
         if let Some(switched) = opening.lane_switched {
             entries.push((key::OPENING_LANE_SWITCHED, Value::Bool(switched)));

@@ -414,13 +414,18 @@ impl OpeningMeter {
     }
 
     fn opening_facts(&self, origin: OpeningOrigin) -> OpeningFacts {
-        let (input, selected_on_head) = match origin {
+        let (input, selected_on_head, applied_ratio) = match origin {
             OpeningOrigin::UpstreamWire(_) => (
                 self.upstream_opener
                     .map(|opener| opener.cache_inclusive_input),
                 false,
+                None,
             ),
-            OpeningOrigin::Selected(selection) => (Some(selection.tokens), selection.provisional),
+            OpeningOrigin::Selected(selection) => (
+                Some(selection.tokens),
+                selection.provisional,
+                selection.applied_ratio,
+            ),
         };
         let lane_switched = self
             .served_lane
@@ -432,6 +437,7 @@ impl OpeningMeter {
             input,
             provisional: origin.is_provisional(),
             lane_switched,
+            applied_ratio,
         }
     }
 
