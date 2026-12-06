@@ -1,7 +1,8 @@
 # Support policy
 
-This page says what routectl promises and what it does not: which harnesses are tested, what can change
-between releases, which platforms get a binary, and where to report a problem. Read it before you depend on
+This page says what routectl promises and what it does not: which harnesses (the client programs, such as
+Claude Code or Codex) are tested, what can change between releases, which platforms get a binary, and where
+to report a problem. Read it before you depend on
 routectl for something that must keep working across upgrades.
 
 routectl is maintained by one person. The page is short on purpose: a promise that is not written here is
@@ -12,7 +13,8 @@ not made.
 The pages about harnesses use two labels.
 
 - **TESTED** means the harness ran in routectl's release run at a named version. The release run is a set
-  of real sessions, driven through routectl against real providers, on the exact commit that is released.
+  of real sessions, driven through routectl against real providers (the services routectl sends requests
+  to), on the exact commit that is released.
   [Tested models](TESTED_MODELS.md) names the harness versions and the models of each run.
 - **SHOULD WORK** means the client speaks one of the three API formats routectl accepts (Anthropic
   Messages, OpenAI Chat Completions, OpenAI Responses) but is not part of the release run. It is expected to
@@ -25,7 +27,8 @@ A TESTED label covers the version that was run. Harness vendors release often; s
 
 ## Platforms
 
-Each release has four binaries: Linux x86_64, Linux aarch64, macOS on Apple silicon, and Windows x86_64.
+The release workflow builds four binaries today: Linux x86_64, Linux aarch64, macOS on Apple silicon, and
+Windows x86_64.
 
 - The release run is on Linux x86_64.
 - The other three binaries are built by the release workflow, which starts each one once to check that it
@@ -69,23 +72,23 @@ client version built into routectl. The vendors release new client versions ofte
 falls behind them over time.
 
 - **Claude accounts.** routectl presents a Claude Code version. When your Claude Code is at a different
-  version, `routectl serve` logs one warning for that version:
+  version, `routectl serve` logs this warning, at most once for each version it sees:
 
   ```
   client self-reports a Claude Code version this build does not mint -- the outbound fingerprint is behind the client (never hard-refused)
   ```
 
-  routectl keeps serving requests. There is no setting for this version. A newer routectl is the only
-  change.
+  routectl keeps serving requests. routectl has no setting for this version; it changes only with a newer
+  routectl.
 - **ChatGPT accounts.** routectl presents a Codex version. routectl prints nothing when it is behind; the
   provider may refuse requests. If requests through a ChatGPT account start to fail while Codex itself still
   works with that account, set `codex_version` on the provider entry to the version of your Codex and
   restart routectl. See "`codex_version`" in the
   [configuration reference](CONFIGURATION.md#codex_version-client-identity-override).
 
-A provider you reach with an API key is sent no client version. The Claude Code warning can still appear
-with such a provider, because routectl compares the harness that connects, not the provider. It changes
-nothing about those requests.
+For a provider you reach with an API key, routectl adds no client version of its own. The Claude Code
+warning can still appear with such a provider, because routectl compares the harness that connects, not the
+provider. It changes nothing about those requests.
 
 ## Under development
 

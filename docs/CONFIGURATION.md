@@ -5102,7 +5102,7 @@ answers 404 on that route, which reads `not_served`; restart the daemon on
 the current build to see the list.
 
 The list never changes the exit code: it stays the findings' alone, per the
-exit-code contract above, so a `broken` daemon verdict with no FAIL finding
+exit-code rule above, so a `broken` daemon verdict with no FAIL finding
 still exits 0.
 
 In `--json`, `attention` is a top-level member beside `findings` and

@@ -2728,7 +2728,7 @@ cannot is in [Lines no longer emitted](#lines-no-longer-emitted), so a line
 from an older log can still be looked up. A row is a CLASS: one row can
 cover several call sites that share a target, a message shape, and a remedy,
 and `{a,b}` in a target lists sibling modules. Messages are prefixes -- grep
-on them, or on the `event` field where one exists. Event-contract details for
+on them, or on the `event` field where one exists. Event details for
 the capability and probe lines are in the sections above; this table is the
 operator index.
 
