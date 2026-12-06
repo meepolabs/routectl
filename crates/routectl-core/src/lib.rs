@@ -57,6 +57,10 @@ pub mod wire_check;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 
+#[cfg(test)]
+#[path = "source_walk_tests.rs"]
+pub(crate) mod source_walk_tests;
+
 pub use beta_assembly_report::{BetaAssembly, BetaAssemblyReport};
 pub use cache_control::{
     Breakpoint, BreakpointPosition, CacheBreakpointSource, CacheControl, FrontSlot, FrozenFloor,
