@@ -5,6 +5,11 @@ level, recipes, request correlation, triage modes for full body
 inspection, and the prompt-redaction knob. For TOML configuration of
 providers, models, and the runtime, see [CONFIGURATION.md](CONFIGURATION.md).
 
+This page describes the log lines of the release it ships with. Log lines,
+their fields and their levels can change between releases before 1.0; the
+[support policy](SUPPORT.md#what-is-not-promised-before-10) says what is
+promised.
+
 The first half is for operators (filtering, triage, redaction); the
 "Event catalog" second half is the per-event field reference.
 
@@ -993,7 +998,7 @@ count, a boolean, or a sanitized identifier.
 | `phase` | `f1` / `f2` / `f3` |
 | `confirmations` | Acknowledged confirmation cycles backing the verdict |
 | `required_quorum` | Cycles this verdict's CLASS requires before a pre-flight rewrite may run, or `unknown` with no class. Reported beside the actual count deliberately: the required value is a per-class code constant, so a bare count of one is either sufficient or half-sufficient depending on a fact the row would otherwise not carry |
-| `blocked_reason` | `capability_disabled` / `unsupported_lane` / `masked_by_override` / `capability_writer_unhealthy` / `canary_suspended` / `not_eligible` / `below_quorum` / `no_target_opt_in`, or `none` when nothing is blocking. Reported in the planner's own precedence, so the token names the FIRST gate that holds: the two CONFIG-LEVEL gates come first because they refuse the LANE rather than the verdict -- a verdict on a refused lane is real but can never fire, so no per-key reason about it would be actionable -- and the operator mask follows, since it is about a specific capability on a lane the stage would otherwise act on. These are STATUS-SURFACE tokens with their own stable table, deliberately not read from the planner's internal constants: those are a debug vocabulary its own module may retune, and a rename there would silently change what every operator dashboard and alert matches on. What keeps the two from meaning different things is that each value is produced by consulting the planner's own predicates (the kill switch, the lane predicates, the override registry, eligibility, the class quorum, the admission answer) rather than by paraphrasing its conditions. Four need reading carefully: **`capability_disabled`** is the global kill switch (`[capability] enabled = false`), so it reports for EVERY verdict at once and its remedy is flipping one setting rather than anything per-target. **`unsupported_lane`** means the target's lane is not one this stage acts on at all -- a provider kind outside the admitted set (`anthropic-api`, `bedrock`, `openai-compat`, `openai-responses`), or no attributable base URL (a forwarded credential, read off the provider entry; a local hop; or no classifiable egress base URL, as on a Mantle sub-lane whose region names no endpoint) -- so the verdict is real and permanently inert. It also covers a verdict whose row the lane's row view omits, the view pre-flight reads: a Mantle sub-lane carries only its own allowlist, a direct `openai-compat` lane no effort level, and a direct `openai-responses` lane only effort levels, so such a verdict reports `unsupported_lane` while one inside the view reports a later token. **`masked_by_override`** is the only reason whose remedy is a CONFIG edit rather than more evidence -- an operator `[capability.overrides]` cell forces the capability supported, so no learned verdict acts on it however well confirmed, and reading `not_eligible` there would send someone hunting confirmations that could never help. **`not_eligible`** additionally covers a verdict whose transform class THIS build's closed table does not carry (a ledger row from a wider build): it is unactionable rather than short of evidence, and the absent `transform_class` beside it is what says which case it is. **`capability_writer_unhealthy`** means durable capability-event persistence cannot currently be guaranteed, so learned pre-flight is suspended for EVERY verdict at once -- and it is NOT a verdict gate: every escape hatch a pre-flight rewrite depends on (the durable clear a disproving canary performs, an operator purge, a later confirmation) is itself a capability-event write, so while those cannot be guaranteed a wrong verdict could not be taken back out of service durably. Reported ahead of every evidence gate for exactly that reason -- an operator reading `not_eligible` or `below_quorum` here would go hunting confirmations when what is needed is a healthy writer -- and BEHIND the operator mask, because a masked row's fate does not change when the writer recovers. Held while ANY monotonic capability-persistence failure counter is nonzero (a store fault, a full-channel refusal, or a closed-channel refusal), compared against ZERO rather than a value sampled when the gate was wired -- the boot warm commits its replay-boundary tombstone before that point, so a baseline would have forgiven a tombstone that never landed and reported durable until a second failure arrived. Ordinary usage-record drops are deliberately excluded. Because the counters are monotonic this is STICKY for the process: recovery is a restart, which a warm rebuild makes cheap. Reactive forward-and-repair is unaffected, so a lane reporting this is still fully served: it forwards and repairs on rejection rather than rewriting ahead of one. `canary_suspended` is the one reason this surface distinguishes that the planner does not: the planner folds it into not-eligible because its decision is the same either way, but a suspension is a verdict a canary proved WRONG whose durable clear may be failing |
+| `blocked_reason` | `capability_disabled` / `unsupported_lane` / `masked_by_override` / `capability_writer_unhealthy` / `canary_suspended` / `not_eligible` / `below_quorum` / `no_target_opt_in`, or `none` when nothing is blocking. Reported in the planner's own precedence, so the token names the FIRST gate that holds: the two CONFIG-LEVEL gates come first because they refuse the LANE rather than the verdict -- a verdict on a refused lane is real but can never fire, so no per-key reason about it would be actionable -- and the operator mask follows, since it is about a specific capability on a lane the stage would otherwise act on. These are STATUS-SURFACE tokens with their own table, deliberately not read from the planner's internal constants: those are a debug vocabulary its own module may retune, and a rename there would silently change what every operator dashboard and alert matches on. What keeps the two from meaning different things is that each value is produced by consulting the planner's own predicates (the kill switch, the lane predicates, the override registry, eligibility, the class quorum, the admission answer) rather than by paraphrasing its conditions. Four need reading carefully: **`capability_disabled`** is the global kill switch (`[capability] enabled = false`), so it reports for EVERY verdict at once and its remedy is flipping one setting rather than anything per-target. **`unsupported_lane`** means the target's lane is not one this stage acts on at all -- a provider kind outside the admitted set (`anthropic-api`, `bedrock`, `openai-compat`, `openai-responses`), or no attributable base URL (a forwarded credential, read off the provider entry; a local hop; or no classifiable egress base URL, as on a Mantle sub-lane whose region names no endpoint) -- so the verdict is real and permanently inert. It also covers a verdict whose row the lane's row view omits, the view pre-flight reads: a Mantle sub-lane carries only its own allowlist, a direct `openai-compat` lane no effort level, and a direct `openai-responses` lane only effort levels, so such a verdict reports `unsupported_lane` while one inside the view reports a later token. **`masked_by_override`** is the only reason whose remedy is a CONFIG edit rather than more evidence -- an operator `[capability.overrides]` cell forces the capability supported, so no learned verdict acts on it however well confirmed, and reading `not_eligible` there would send someone hunting confirmations that could never help. **`not_eligible`** additionally covers a verdict whose transform class THIS build's closed table does not carry (a ledger row from a wider build): it is unactionable rather than short of evidence, and the absent `transform_class` beside it is what says which case it is. **`capability_writer_unhealthy`** means durable capability-event persistence cannot currently be guaranteed, so learned pre-flight is suspended for EVERY verdict at once -- and it is NOT a verdict gate: every escape hatch a pre-flight rewrite depends on (the durable clear a disproving canary performs, an operator purge, a later confirmation) is itself a capability-event write, so while those cannot be guaranteed a wrong verdict could not be taken back out of service durably. Reported ahead of every evidence gate for exactly that reason -- an operator reading `not_eligible` or `below_quorum` here would go hunting confirmations when what is needed is a healthy writer -- and BEHIND the operator mask, because a masked row's fate does not change when the writer recovers. Held while ANY monotonic capability-persistence failure counter is nonzero (a store fault, a full-channel refusal, or a closed-channel refusal), compared against ZERO rather than a value sampled when the gate was wired -- the boot warm commits its replay-boundary tombstone before that point, so a baseline would have forgiven a tombstone that never landed and reported durable until a second failure arrived. Ordinary usage-record drops are deliberately excluded. Because the counters are monotonic this is STICKY for the process: recovery is a restart, which a warm rebuild makes cheap. Reactive forward-and-repair is unaffected, so a lane reporting this is still fully served: it forwards and repairs on rejection rather than rewriting ahead of one. `canary_suspended` is the one reason this surface distinguishes that the planner does not: the planner folds it into not-eligible because its decision is the same either way, but a suspension is a verdict a canary proved WRONG whose durable clear may be failing |
 | `canary` | `counting` / `due` / `in_flight` |
 | `canary_remaining_requests` | Eligible non-streaming completion requests before the next canary is due. A REQUEST count, never a timestamp: the cadence is driven by traffic, so any instant derived from it is a projection an operator would read as a schedule |
 | `canary_last_outcome` | `confirmed` / `regressed` / `inconclusive`, or `none` when none has settled for this incarnation. The `none` case is distinct from `inconclusive` on purpose -- a re-verification that never ran must not read as one that ran and proved nothing |
@@ -1069,14 +1074,13 @@ below).
 
 The `"structural summary"` line fires on every REQUEST-side body
 (directions 1 and 2 only -- response bodies are not summarized). It
-carries a stable set of prompt-content-free fields for grepping
+carries a fixed set of prompt-content-free fields for grepping
 wire-shape invariants (`model=`,
 `max_tokens=`, `thinking_shape=`, `output_config_effort=`,
 `tool_choice_shape=`, `cache_control_count=`, `messages_len=`,
 `tools_len=`, `anthropic_beta=`, `provider_extras_keys=`, `stream=`)
 without fighting the 16 KB body cap that truncates fields appearing
-after a large messages array. Existing field names in this line are
-stable; pin scripts on them freely.
+after a large messages array.
 
 ### Header trace redaction policy
 
@@ -1425,7 +1429,7 @@ line. At most one `cache_auto_outcome` follows, and only when the last
 prepared target's `strategy` token was `auto_emitted` and the upstream
 reported a nonzero cache write: DEBUG on the healthy path, WARN when a cache
 thrash is detected (see each section below for the exact level). Both carry
-counts and stable tokens only, never bodies, prompt content, or secrets.
+counts and fixed tokens only, never bodies, prompt content, or secrets.
 
 ### `cache_auto_decision` (DEBUG, per dispatch)
 
@@ -1513,7 +1517,7 @@ the thrash signal above. The message reads `cache=READ/PROMPT (PCT%)`:
 | `request_id`   | The request correlation id.                               |
 | `provider`     | The served provider name.                                 |
 | `model`        | The served upstream model id.                             |
-| `strategy`     | The stable cache-decision token (vocabulary above).       |
+| `strategy`     | The cache-decision token (vocabulary above).              |
 | `cache_read`   | Cache-read tokens the upstream reported.                  |
 | `prompt`       | Cache-inclusive prompt total (reconstructed, see above).  |
 | `cache_hit_pct`| Integer cache-hit percentage.                             |
@@ -1522,7 +1526,7 @@ Always DEBUG (target `routectl_cli::handlers::usage_capture`). At the
 default level the [`request finished`](#request-finished-info) line carries
 `cache_read` and `input_tokens`; the thrash signal above stays WARN.
 
-Counts, ids, and stable tokens only -- never bodies, prompt content, or
+Counts, ids, and fixed tokens only -- never bodies, prompt content, or
 secrets.
 
 ### `cache_prefix_rewritten_in_epoch` (WARN)
@@ -1690,7 +1694,7 @@ routectl tracks which of its own OAuth providers (anthropic, codex, xai,
 antigravity) currently carry a usable LOCAL credential -- computed at
 server boot and recomputed on every config or credentials reload. Each
 transition into or out of the activated set emits one audit event. All
-share the stable message `activation inventory` (grep this to isolate the
+share the message `activation inventory` (grep this to isolate the
 trail). The probe is local-only: it reads the in-memory OAuth token cache
 and never touches the network.
 
@@ -1742,7 +1746,7 @@ reduction") emits one line for each fallback-chain target a request is
 prepared for, and only when reduction actually stripped bytes for that
 target. A request that falls back can therefore log more than one line; a
 retry on the same target reuses the prepared request and logs no second
-line. The line carries counts and stable tokens only, never
+line. The line carries counts and fixed tokens only, never
 message bodies, tool content, prompt text, or secrets.
 
 ### `context_reduction` (DEBUG, only when applied)
@@ -1758,12 +1762,12 @@ usage DB's `reduction_decision` column (see below).
 |-------------------|---------------------------------------------------------------|
 | `provider`        | The provider name the request dispatched to.                  |
 | `model`           | The resolved model id.                                        |
-| `strategy`        | The stable decision token (always `applied` for this line).   |
+| `strategy`        | The decision token (always `applied` for this line).          |
 | `strings_minified`| How many JSON-valued strings were minified this request.      |
 | `bytes_saved`     | Total bytes removed across those strings.                     |
 | `est_tokens_saved`| Estimated tokens saved (a byte-derived approximation).        |
 
-The `strategy` token is a stable contract, shared by this log line and the
+The `strategy` token is shared by this log line and the
 usage DB's `reduction_decision` column. Only the `applied` token ever
 reaches a log line, because `context_reduction` is emitted only when
 reduction actually stripped bytes; the `skipped:*` tokens below appear in
@@ -2027,8 +2031,8 @@ routectl's learned-capability subsystem (see CONFIGURATION.md,
 "Capability intelligence") emits a fixed vocabulary of structured events
 as it learns, re-probes, clears, and strips per-target capability
 negatives, plus two config-layer events for operator override hygiene.
-Every event carries a stable `event` discriminator so alerts pin on that
-field, never on the human message string. The events share one unified
+Every event carries an `event` discriminator: filter on that
+field, not on the human message string. The events share one unified
 field vocabulary: `event` names the kind, `state_key` names a target, and
 `capability_key` carries the normalized capability token. Which target
 `state_key` names depends on the event: on `clear`, `purge`,
@@ -2046,16 +2050,15 @@ the tail-demotion event was renamed to `route_away` with INFO/WARN
 levels; the `learn` event gained the `provider_kind` / `upstream_status`
 / `upstream_code` / `upstream_param` enrichment fields; `clear`,
 `expire_probe`, `count_tokens`, and `purge` were added). The field names
-and `outcome` / `signal_tier` / `event` tokens below are a stable
-contract; new fields may be added between releases.
+and `outcome` / `signal_tier` / `event` tokens below are the ones this
+release emits.
 
-**Not the stable API.** `routectl doctor --json` surfaces the capability
+**`doctor --json` is for reading.** `routectl doctor --json` surfaces the capability
 panel (operator overrides read by a fresh process;
 the learned registry is runtime-only and NOT visible to doctor) for
-human triage, but its shape is NOT a stability guarantee and may
-change between releases. Build tooling against the event contract
-documented here (these `event` tokens and field names), not against
-`doctor --json`.
+human triage, and its shape may change between releases. To follow
+capability decisions from a script, read the events documented here
+(these `event` tokens and field names), not `doctor --json`.
 
 Summary (grep the `event` field to isolate a kind):
 
@@ -2639,16 +2642,16 @@ history from a fully skipped one:
 Emitted once per capability-strip decision. `capability_key` names the
 verdict's keys (already sorted + normalized; comma-joined at the
 per-decision site, a single token at the probe-bypass site). `outcome`
-is the stable decision token.
+is the decision token.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `event` | string | Always `strip`. |
 | `state_key` | string | The target's session/target key. |
 | `capability_key` | string | The normalized strip verdict key(s), comma-joined. |
-| `outcome` | string | The stable decision token (vocabulary below). |
+| `outcome` | string | The decision token (vocabulary below). |
 
-The `outcome` token is a stable contract -- pin alerts on it, not on the
+Filter on the `outcome` token, not on the
 message:
 
 | Token | Meaning |

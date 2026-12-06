@@ -432,8 +432,8 @@ list with more narrative.
   dotted-key paths; a committed JSON Schema (`routectl.schema.json`)
   for editor completion.
 - **Onboarding** -- the `routectl init` wizard, `provider add` with
-  secret capture, `doctor` diagnostics with a stable exit-code
-  contract, and reachability probes (`provider probe`).
+  secret capture, `doctor` diagnostics whose exit code is nonzero only
+  on a FAIL, and reachability probes (`provider probe`).
 - **Read-only status dashboard** -- a single-file dashboard at
   `GET /` plus `/status/{usage,health,config,doctor}` JSON panels;
   structurally read-only (no mutation routes exist).

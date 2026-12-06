@@ -3283,7 +3283,7 @@ routectl prompt-size --alias heavy --request ./fixture.json \
   would-trim yes/no decision before the priced candidate. Mutually
   exclusive with `--hypothetical-d`.
 - `--hypothetical-k <COUNT>` -- an assumed future-reuse count. When
-  given, the report also prints a KEEP / BREAK verdict (with the stable
+  given, the report also prints a KEEP / BREAK verdict (with the
   ledger strategy token). When omitted, only the break-even K* threshold
   is printed.
 - `--c-after <TOKENS>` -- cached tokens at/after the edit point that must
@@ -4964,13 +4964,12 @@ before the upgrade, so snapshot the database first if they matter.
 `routectl doctor` and `routectl provider probe` are the two read-only
 health surfaces. Both change nothing on disk -- config, credentials, and the
 usage DB are byte-identical after a run -- and both share
-one exit-code contract and one probe-classification seam, so the two
+one exit-code rule and one probe-classification seam, so the two
 never disagree about a provider.
 
-### Exit-code contract (STABLE)
+### Exit codes
 
-Both commands map their findings to a process exit code the same way, and
-this mapping is the one part of the surface pinned pre-1.0:
+Both commands map their findings to a process exit code the same way:
 
 - **PASS or WARN -> exit 0.** A warning is advisory (something to look at,
   not a failure). A run whose findings are all PASS and WARN exits 0.
@@ -4978,8 +4977,11 @@ this mapping is the one part of the surface pinned pre-1.0:
   nonzero. The code is order-independent: it depends only on whether any
   finding failed, never on provider ordering.
 
-Script against the exit code, not against the rendered text or the
-`--json` shape (below). `provider probe <name>` with an unconfigured name
+To script a health check, read the exit code, not the rendered text or the
+`--json` shape (below). Like the rest of the command line, this mapping is
+not promised to stay the same before 1.0; the
+[support policy](SUPPORT.md#what-is-not-promised-before-10) says what is.
+`provider probe <name>` with an unconfigured name
 is a separate usage error that also exits nonzero.
 
 ### `--json` is UNSTABLE pre-1.0
@@ -4992,9 +4994,8 @@ in `crates/routectl-cli/src/commands/probe/mod.rs` for `provider probe` --
 so read the number off the payload you actually receive rather than
 hardcoding one. The JSON shape is UNSTABLE before 1.0: fields may be added,
 renamed, or restructured. An added field does not bump `schema_version`; a
-removed or renamed field, or a changed meaning, does. Only the exit-code
-contract above is pinned -- do not build a durable integration on the exact
-JSON shape.
+removed or renamed field, or a changed meaning, does. Do not build a
+durable integration on the exact JSON shape.
 
 `provider probe --json`:
 
@@ -6149,7 +6150,7 @@ should read `panels.attention` from it rather than also polling
   items are still listed, and a `doctor_failure` item seen earlier is held
   as it was for up to 60 minutes, neither cleared nor marked recovered.
 - `items`: active items first, worst first, then recovered ones. Each item
-  carries `key` (stable identity: the kind and its subject), `kind`,
+  carries `key` (the item's identity: the kind and its subject), `kind`,
   `severity`, `state` (`active` or `recovered`), `subject` (display form),
   `account` (the credential account, or null), `cause` (plain words with the
   age where one is known), `raw_token` (the machine form, for grep and
@@ -6721,10 +6722,12 @@ that is missing as a warning.
 
 The ChatGPT backend rejects a session whose HTTP client identity drifts
 from what a real codex CLI install emits, so routectl mimics a specific
-codex CLI version on the wire. That version is baked into the binary (a
-pinned default that ships current); `codex_version` overrides it without
-rebuilding, so an operator can track a newer upstream codex release the
-moment it lands rather than waiting for a routectl release.
+codex CLI version on the wire. That version is baked into the binary (the
+codex CLI version this build was cut against); `codex_version` overrides it
+without rebuilding, so an operator can track a newer upstream codex release
+the moment it lands rather than waiting for a routectl release. The
+[support policy](SUPPORT.md#client-versions) says what a version that has
+fallen behind looks like.
 
 ```toml
 [providers.codex-default]
@@ -6773,7 +6776,7 @@ auth          = "bearer"
 
 ## xAI (Grok) provider
 
-UNTESTED in this release: the managed xAI login parses, is host-contained
+Not part of the release run: the managed xAI login parses, is host-contained
 and routes, but it has not been validated against the live upstream for
 this release.
 
