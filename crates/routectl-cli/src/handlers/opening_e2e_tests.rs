@@ -7,8 +7,12 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
+use routectl_router::estimate_request;
+
 use super::opening_rig::*;
+use crate::ingress::IngressAdapter;
 use crate::ingress::anthropic::AnthropicIngress;
+use crate::ingress::anthropic::context_anchor::ratio::RATIO_SAMPLE_FLOOR_TOKENS;
 use crate::ingress::openai::OpenAiIngress;
 use crate::ingress::openai_responses::ResponsesIngress;
 
@@ -279,9 +283,18 @@ async fn openai_and_responses_streams_do_no_anchor_work() {
         "x-session-id",
         axum::http::HeaderValue::from_static("openai-session"),
     );
+    // Past the ratio sample floor, so only the dialect keeps the model map
+    // empty.
+    let prompt = "hi ".repeat(1_500);
     let chat = json!({"model": "claude-opus", "stream": true,
-                      "messages": [{"role": "user", "content": "hi"}]});
-    let responses = json!({"model": "claude-opus", "stream": true, "input": "hi"});
+                      "messages": [{"role": "user", "content": prompt}]});
+    let responses = json!({"model": "claude-opus", "stream": true, "input": prompt});
+    for raw in [
+        estimate_request(&parsed(&OpenAiIngress, &chat)).total,
+        estimate_request(&parsed(&ResponsesIngress, &responses)).total,
+    ] {
+        assert!(raw >= RATIO_SAMPLE_FLOOR_TOKENS, "premise: {raw}");
+    }
 
     // Act
     let chat_turn = send(&state, OpenAiIngress, headers.clone(), &chat).await;
@@ -297,11 +310,24 @@ async fn openai_and_responses_streams_do_no_anchor_work() {
     );
     assert!(chat_turn.raw.contains("[DONE]"));
     assert!(state.context_anchors.is_empty());
+    assert_eq!(state.context_anchors.pair_ratio_count(), 0);
+    assert_eq!(state.context_anchors.model_ratio_count(), 0);
 
-    // Positive control: the same lane and a session through the Anthropic
-    // ingress does anchor.
-    anthropic_turn(&state, &body(&turn_one())).await;
+    // Positive control: the same lane, prompt and session through the
+    // Anthropic ingress anchors and learns both ratios.
+    anthropic_turn(&state, &body(&[text("user", &prompt)])).await;
     assert_eq!(state.context_anchors.len(), 1);
+    assert_eq!(state.context_anchors.pair_ratio_count(), 1);
+    assert_eq!(state.context_anchors.model_ratio_count(), 1);
+}
+
+fn parsed(adapter: &impl IngressAdapter, body: &Value) -> routectl_core::ChatRequest {
+    adapter
+        .parse_request(
+            &session_headers(None),
+            &serde_json::to_vec(body).expect("body serializes"),
+        )
+        .expect("fixture parses")
 }
 
 #[tokio::test]

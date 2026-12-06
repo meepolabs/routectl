@@ -891,9 +891,10 @@ pub enum ErrorEnvelopeShape {
 /// - `input_tokens_estimate`: the opening input count a synthesized
 ///   `message_start` reports when no upstream first-event usage replaces
 ///   it. On a dialect that reports opening usage it is the selected
-///   opening (session anchor, calibrated or raw estimate); otherwise the
-///   display estimate from `routectl_router::estimate_meter_tokens`
-///   (serialized bytes / 4, never zero for a nonempty request).
+///   opening (session anchor, session ratio, model ratio, calibrated or
+///   raw estimate); otherwise the display estimate from
+///   `routectl_router::estimate_meter_tokens` (serialized bytes / 4,
+///   never zero for a nonempty request).
 /// - `model`: the resolved request model, used as the early-frame model
 ///   id when the upstream stream's first chunk carries no model string.
 /// - `render`: the request-scoped values the complete-body render also

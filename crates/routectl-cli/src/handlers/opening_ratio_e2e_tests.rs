@@ -390,6 +390,108 @@ async fn a_ratio_opening_records_the_raw_total_and_ratio_it_applied_and_no_other
     }
 }
 
+// ------------------------------------------------- the upstream opener
+
+#[tokio::test]
+async fn a_fast_upstream_opener_wins_over_both_learned_ratios() {
+    // Arrange: one completed turn teaches the pair ratio and the model
+    // average; each later turn's upstream sends its own opening count.
+    let upstream = Upstream::start().await;
+    let first = padded_body("padding", 0);
+    let rewritten = padded_body("rewrite", 2);
+    let other = padded_body("another", 0);
+    let opener = |input| Some(InputUsage::plain(input));
+    for (marker, opening) in [("rewrite ", opener(9_111)), ("another ", opener(7_333))] {
+        upstream.mount(
+            "/anth/v1/messages",
+            marker,
+            Script::sse(anthropic_stream(opening, Some(InputUsage::plain(9_000)))),
+        );
+    }
+    upstream.mount(
+        "/anth/v1/messages",
+        "",
+        Script::sse(anthropic_stream(None, Some(terminal_for(&first, 1_400)))),
+    );
+    let (state, ledger) = ledger_daemon(
+        build(config(
+            vec![("anth", anthropic_provider(upstream.base(), "/anth"))],
+            &[("opus", "anth", "claude-opus-4-7")],
+            &[(MODEL, &["opus"])],
+        ))
+        .await,
+    );
+    send_as(
+        &state,
+        AnthropicIngress,
+        session_headers(Some(SESSION)),
+        &first,
+        Some("teach"),
+    )
+    .await;
+    assert_eq!(
+        (
+            state.context_anchors.pair_ratio_count(),
+            state.context_anchors.model_ratio_count()
+        ),
+        (1, 1),
+        "premise: both maps learned"
+    );
+
+    // (case, session, body, upstream opening count)
+    let rows = [
+        ("pair ratio", SESSION, &rewritten, 9_111_u64),
+        ("model ratio", "another-conversation", &other, 7_333),
+    ];
+    for (i, (case, session, body, upstream_count)) in rows.into_iter().enumerate() {
+        let key = AnchorKey::new(session, MODEL).expect("key within bounds");
+        let ratios = state.context_anchors.ratio_snapshot(Some(&key), MODEL);
+        let applied = ratios
+            .pair_permille
+            .or(ratios.model_permille)
+            .expect("premise: a learned ratio applies");
+        assert_eq!(
+            ratios.pair_permille.is_some(),
+            i == 0,
+            "premise: {case} is the tier that applies: {ratios:?}"
+        );
+        assert_ne!(
+            apply_ratio(raw_total(body), applied),
+            upstream_count,
+            "premise: {case} fixture separates the two"
+        );
+
+        // Act
+        let turn = send_as(
+            &state,
+            AnthropicIngress,
+            session_headers(Some(session)),
+            body,
+            Some(case),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(turn.opening_input(), upstream_count, "{case}: {}", turn.raw);
+        let row = &ledger.rows(2 + i as u64).await[1 + i];
+        // The loopback upstream is an Anthropic-compatible endpoint, not the
+        // first-party host, so its own opening is the unverified wire label.
+        assert_eq!(
+            row.extra["opening_source"], "upstream_wire_unverified",
+            "{case}"
+        );
+        assert_eq!(row.extra["opening_reason"], "upstream_opener", "{case}");
+        assert_eq!(row.extra["opening_input"], upstream_count, "{case}");
+        for absent in ["opening_raw", "opening_ratio_permille"] {
+            assert!(
+                row.extra.get(absent).is_none(),
+                "{case}: {absent}: {}",
+                row.extra
+            );
+        }
+    }
+}
+
 // ------------------------------------------------------ the window gate
 
 /// A chain of two Anthropic lanes on different upstream models; the first

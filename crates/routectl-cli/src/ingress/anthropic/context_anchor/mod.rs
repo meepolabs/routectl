@@ -42,10 +42,14 @@
 //!    the winner is known, else `OpeningLaneBasis::head` over
 //!    `Router::opening_lane`; every head basis, resolved or not, yields a
 //!    provisional selection.
-//! 5. `PendingAnchor::settle(outcome)` once the turn ends, with
-//!    `AnchorLane::served`. It consumes the pending turn and publishes only
-//!    into the store and under the key the ticket was reserved for;
-//!    dropping it unsettled publishes nothing.
+//! 5. `PendingAnchor::settle_measured(outcome, raw_total)` once the turn
+//!    ends, with `AnchorLane::served`: the anchor and the learned ratios in
+//!    one step. It consumes the pending turn and publishes only into the
+//!    store and under the key the ticket was reserved for; dropping it
+//!    unsettled publishes nothing. An unkeyed turn instead settles the
+//!    `ModelRatioSlot` it took at admission
+//!    (`ContextAnchorStore::model_ratio_slot`). `PendingAnchor::settle` is
+//!    the anchor-only form and publishes no ratio.
 //!
 //! `AnchorLane::generation` is `Router::publication_generation` of the
 //! Router the request holds. The Router's `registry_generation` is NOT a

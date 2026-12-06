@@ -58,7 +58,8 @@ impl TurnTicket {
 }
 
 /// A measured request waiting for its terminal outcome. Not `Clone`:
-/// [`PendingAnchor::settle`] consumes it, so a turn settles at most once.
+/// [`PendingAnchor::settle`] and [`PendingAnchor::settle_measured`] consume
+/// it, so a turn settles at most once.
 /// Dropping it unsettled publishes nothing.
 ///
 /// ```
@@ -260,7 +261,9 @@ pub enum SettleOutcome {
 /// Handler flow: [`ContextAnchorStore::reserve_turn`] at admission, then
 /// [`TurnTicket::admission`] and [`TurnTicket::measure`], then
 /// [`super::evaluate`] against [`PendingAnchor::identity`], and finally
-/// [`PendingAnchor::settle`] with the turn's outcome.
+/// [`PendingAnchor::settle_measured`] with the turn's outcome. An unkeyed
+/// turn settles its [`ModelRatioSlot`] from
+/// [`ContextAnchorStore::model_ratio_slot`] instead.
 pub struct ContextAnchorStore {
     shared: Arc<Shared>,
 }

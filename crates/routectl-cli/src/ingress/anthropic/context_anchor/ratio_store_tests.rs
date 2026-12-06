@@ -2,9 +2,10 @@
 //! settle, turn order for the pair, settle order for the model, bounds,
 //! and a hostile fan-out over one store.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use routectl_core::ChatRequest;
 use routectl_core::test_utils::user_msg;
@@ -524,7 +525,9 @@ fn a_reader_never_sees_a_turns_anchor_without_that_turns_ratio() {
     // looks overlap the settles whatever the load.
     const WRITERS: usize = 8;
     const MIN_LOOKS: usize = 20_000;
+    const DEADLINE: Duration = Duration::from_mins(1);
     let store = Arc::new(ContextAnchorStore::new());
+    let cancel = Arc::new(AtomicBool::new(false));
     let next_index = Arc::new(AtomicU64::new(1));
     let looks = Arc::new(AtomicUsize::new(0));
     let settled = Arc::new(AtomicUsize::new(0));
@@ -536,10 +539,12 @@ fn a_reader_never_sees_a_turns_anchor_without_that_turns_ratio() {
         let looks = Arc::clone(&looks);
         let settled = Arc::clone(&settled);
         let writers_done = Arc::clone(&writers_done);
+        let cancel = Arc::clone(&cancel);
         thread::spawn(move || {
             let key = key("s");
             let mut torn = Vec::new();
-            while writers_done.load(Ordering::Acquire) < WRITERS {
+            while writers_done.load(Ordering::Acquire) < WRITERS && !cancel.load(Ordering::Acquire)
+            {
                 let state = store.shared.state.lock();
                 let anchor = state
                     .records
@@ -564,8 +569,9 @@ fn a_reader_never_sees_a_turns_anchor_without_that_turns_ratio() {
             let looks = Arc::clone(&looks);
             let settled = Arc::clone(&settled);
             let writers_done = Arc::clone(&writers_done);
+            let cancel = Arc::clone(&cancel);
             thread::spawn(move || {
-                while looks.load(Ordering::Acquire) < MIN_LOOKS {
+                while looks.load(Ordering::Acquire) < MIN_LOOKS && !cancel.load(Ordering::Acquire) {
                     let index = next_index.fetch_add(1, Ordering::Relaxed);
                     store
                         .reserve_turn(key("s"))
@@ -577,10 +583,25 @@ fn a_reader_never_sees_a_turns_anchor_without_that_turns_ratio() {
             })
         })
         .collect();
-    for writer in writers {
-        writer.join().expect("writer thread");
-    }
-    let torn = reader.join().expect("reader thread");
+    let (finished, done) = mpsc::channel();
+    let coordinator = thread::spawn(move || {
+        for writer in writers {
+            writer.join().expect("writer thread");
+        }
+        let torn = reader.join().expect("reader thread");
+        let _ = finished.send(());
+        torn
+    });
+    let timed_out = done.recv_timeout(DEADLINE).is_err();
+    cancel.store(true, Ordering::Release);
+    let torn = coordinator.join().expect("coordinator thread");
+    assert!(
+        !timed_out,
+        "reader and writers made no progress to {MIN_LOOKS} looks within {DEADLINE:?}: \
+         {} looks, {} settles",
+        looks.load(Ordering::Acquire),
+        settled.load(Ordering::Acquire)
+    );
 
     // Assert
     assert!(
