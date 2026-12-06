@@ -8,8 +8,11 @@
 //!    ratio the (session, requested model) pair's latest settled turn
 //!    taught the store, whatever the anchor verdict and whether or not a
 //!    lane resolved;
-//! 3. the lane's calibrated estimate, when the lane has a usable factor;
-//! 4. the raw request estimate.
+//! 3. the model ratio: the raw estimate scaled by the requested model's
+//!    moving-average ratio, when the pair has no ratio of its own (a new
+//!    conversation, a model switch, a restart); never another model's;
+//! 4. the lane's calibrated estimate, when the lane has a usable factor;
+//! 5. the raw request estimate.
 //!
 //! Pure: every input is known before dispatch settles, so the chosen
 //! source and reason never depend on the terminal usage they are later
@@ -20,7 +23,9 @@
 //!
 //! A ratio is learned and applied on the same raw quantity,
 //! `estimate_request(req).total` of the inbound request, never on the
-//! anchor's normalized estimate.
+//! anchor's normalized estimate. Both ratio tiers are read from the
+//! snapshot taken at admission and ignore the lane; neither feeds the
+//! lane-wide calibration factor or the window gate.
 
 use routectl_router::{DispatchMeta, OpeningLane};
 
@@ -37,6 +42,8 @@ pub enum OpeningSource {
     Anchor,
     /// Raw estimate scaled by the pair's latest learned real/raw ratio.
     SessionRatio,
+    /// Raw estimate scaled by the requested model's average learned ratio.
+    ModelRatio,
     /// Raw estimate corrected by the lane's learned factor.
     Calibrated,
     /// Raw request estimate, uncorrected.
@@ -49,6 +56,7 @@ impl OpeningSource {
         match self {
             Self::Anchor => "anchor",
             Self::SessionRatio => "session_ratio",
+            Self::ModelRatio => "model_ratio",
             Self::Calibrated => "calibrated",
             Self::Raw => "raw",
         }
@@ -153,6 +161,18 @@ impl OpeningRatios {
             None => None,
         }
     }
+
+    /// The requested model's average applied to `raw_total`, when the
+    /// model has one.
+    pub const fn model(self) -> Option<AppliedRatio> {
+        match self.snapshot.model_permille {
+            Some(permille) => Some(AppliedRatio {
+                raw: self.raw_total,
+                permille,
+            }),
+            None => None,
+        }
+    }
 }
 
 /// A learned ratio as an opening applied it.
@@ -232,6 +252,14 @@ pub fn select_opening(
         return selection(
             applied.tokens(),
             OpeningSource::SessionRatio,
+            reason,
+            Some(applied),
+        );
+    }
+    if let Some(applied) = ratios.model() {
+        return selection(
+            applied.tokens(),
+            OpeningSource::ModelRatio,
             reason,
             Some(applied),
         );

@@ -34,8 +34,12 @@
 //! the pair's latest settled turn taught the store, read at admission
 //! together with the anchor record under one store lock. It applies
 //! whatever the anchor verdict, also when no lane resolved, and the row's
-//! reason keeps that verdict. Only a pair with no ratio falls on to the
-//! calibrated or raw estimate.
+//! reason keeps that verdict. A pair with no ratio opens on the model
+//! ratio instead: the same raw total scaled by the requested model's
+//! moving average, from the same admission snapshot (an unkeyed turn reads
+//! only that average). Only a model with no average falls on to the
+//! calibrated or raw estimate. Neither ratio tier records a calibration
+//! sample or reaches the window gate.
 //!
 //! The same settle teaches the store the turn's real/raw input ratio, on
 //! `estimate_request(req).total` of the inbound request (the bytes/4 floor;
@@ -70,7 +74,8 @@ use crate::ingress::{SseEvent, StreamRequestContext};
 pub enum OpeningOrigin {
     /// The winning attempt's own first-event usage, rendered verbatim.
     UpstreamWire(WireOpening),
-    /// A selected estimate: anchor, session ratio, calibrated or raw.
+    /// A selected estimate: anchor, session ratio, model ratio, calibrated
+    /// or raw.
     Selected(OpeningSelection),
 }
 
@@ -194,7 +199,7 @@ const MESSAGE_STOP_EVENT: &str = "message_stop";
 impl OpeningMeter {
     /// Admit one inbound request. A request with no session key, or a key
     /// or requested model past its byte bound, is not anchored; it still
-    /// gets a calibrated or raw opening.
+    /// gets a model-ratio, calibrated or raw opening.
     pub fn admit(store: &ContextAnchorStore, router: &Router, req: &ChatRequest) -> Self {
         let ticket = req
             .routectl_internal

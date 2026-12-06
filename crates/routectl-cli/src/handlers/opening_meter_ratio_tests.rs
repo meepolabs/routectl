@@ -11,8 +11,8 @@ use super::OpeningMeter;
 use super::tests::{ALIAS, finish_chunk, render_through, router, selection_of, served_meta};
 use crate::ingress::anthropic::context_anchor::ratio::{RATIO_SAMPLE_FLOOR_TOKENS, apply_ratio};
 use crate::ingress::anthropic::context_anchor::{
-    AnchorKey, AppliedRatio, ContextAnchorStore, MissReason, OpeningReason, OpeningSource,
-    RatioSnapshot, RequestIdentity, SettleOutcome,
+    AnchorKey, AppliedRatio, ContextAnchorStore, MissReason, OpeningReason, OpeningSelection,
+    OpeningSource, RatioSnapshot, RequestIdentity, SettleOutcome,
 };
 
 const SESSION: &str = "ratio-session";
@@ -397,4 +397,202 @@ async fn an_unresolved_head_lane_opens_on_the_pair_ratio_provisionally() {
     assert_eq!(selection.reason, OpeningReason::LaneUnresolved);
     assert!(selection.provisional);
     assert_eq!(tokens, apply_ratio(raw_total(&next), ratio));
+}
+
+// ------------------------------------------------------- the model ratio
+
+const OTHER_MODEL: &str = "claude-sonnet";
+
+/// `padded_conversation` for `session` on `model`.
+fn on_model(session: &str, model: &str, word: &str, turns: usize) -> ChatRequest {
+    let mut req = ChatRequest {
+        model: model.into(),
+        ..padded_conversation(word, turns)
+    };
+    req.routectl_internal.inbound_session_key = Some(session.to_string());
+    req
+}
+
+/// Settle `req` on the served lane with a terminal of `permille` x its raw
+/// total, whatever the store did with the anchor, and answer the ratio the
+/// turn offered.
+fn teach(store: &ContextAnchorStore, router: &Router, req: &ChatRequest, permille: u64) -> u64 {
+    let raw = raw_total(req);
+    let terminal = u32::try_from(raw * permille / 1_000).expect("fits");
+    settle(store, router, req, true, terminal);
+    u64::from(terminal) * 1_000 / raw
+}
+
+/// Admit `req` and pick its final opening on the served lane.
+fn open(store: &ContextAnchorStore, router: &Router, req: &ChatRequest) -> (u64, OpeningSelection) {
+    let mut meter = OpeningMeter::admit(store, router, req);
+    let tokens = meter.served_opening(&served_meta(), router);
+    (tokens, selection_of(&meter))
+}
+
+fn model_average(store: &ContextAnchorStore, model: &str) -> Option<u64> {
+    store.ratio_snapshot(None, model).model_permille
+}
+
+#[tokio::test]
+async fn a_new_pair_on_a_model_with_an_average_opens_on_the_model_ratio() {
+    // Arrange: another conversation on the model taught its average; the
+    // lane also has a factor, so a calibrated tier that ran would answer.
+    let store = ContextAnchorStore::new();
+    let router = router().await;
+    seed_lane_calibration(&router);
+    let average = teach(
+        &store,
+        &router,
+        &on_model("first-conversation", ALIAS, "padding", 0),
+        1_370,
+    );
+    let fresh = on_model("second-conversation", ALIAS, "rewrite", 0);
+    let raw = raw_total(&fresh);
+    let calibrated = calibrated_on_served_lane(&router, raw).expect("positive control");
+
+    // Act
+    let (tokens, selection) = open(&store, &router, &fresh);
+
+    // Assert
+    assert_eq!(selection.source, OpeningSource::ModelRatio);
+    assert_eq!(
+        selection.reason,
+        OpeningReason::AnchorMiss(MissReason::Cold)
+    );
+    assert_eq!(
+        selection.applied_ratio,
+        Some(AppliedRatio {
+            raw,
+            permille: average
+        })
+    );
+    assert_eq!(tokens, apply_ratio(raw, average));
+    assert_ne!(tokens, calibrated, "fixture separates the tiers");
+    assert_ne!(tokens, raw, "fixture separates the tiers");
+}
+
+fn calibrated_on_served_lane(router: &Router, raw: u64) -> Option<u64> {
+    let served = served_meta();
+    router.calibrated_estimate(
+        served.served_provider_kind.as_deref().expect("kind"),
+        served.served_upstream.as_deref().expect("upstream"),
+        raw,
+    )
+}
+
+#[tokio::test]
+async fn with_no_model_average_a_new_pair_opens_calibrated_then_raw() {
+    // (case, lane factor seeded, expected source)
+    let rows = [
+        ("lane factor", true, OpeningSource::Calibrated),
+        ("no factor", false, OpeningSource::Raw),
+    ];
+    for (case, seeded, source) in rows {
+        // Arrange
+        let store = ContextAnchorStore::new();
+        let router = router().await;
+        if seeded {
+            seed_lane_calibration(&router);
+        }
+        let fresh = on_model("fresh-conversation", ALIAS, "padding", 0);
+        let raw = raw_total(&fresh);
+
+        // Act
+        let (tokens, selection) = open(&store, &router, &fresh);
+
+        // Assert
+        assert_eq!(model_average(&store, ALIAS), None, "{case}: premise");
+        assert_eq!(selection.source, source, "{case}");
+        assert_eq!(selection.applied_ratio, None, "{case}");
+        let expected = calibrated_on_served_lane(&router, raw).unwrap_or(raw);
+        assert_eq!(tokens, expected, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_switch_opens_on_the_new_models_average_and_switching_back_on_the_pair_ratio() {
+    // Arrange: another conversation taught the other model's average; this
+    // conversation then learns its own pair ratio on the first model.
+    let store = ContextAnchorStore::new();
+    let router = router().await;
+    let other_average = teach(
+        &store,
+        &router,
+        &on_model("other-conversation", OTHER_MODEL, "padding", 0),
+        800,
+    );
+    let first_ratio = teach(
+        &store,
+        &router,
+        &on_model(SESSION, ALIAS, "alpha", 0),
+        1_600,
+    );
+    assert_ne!(
+        first_ratio, other_average,
+        "premise: the pair ratio differs from the other model's average"
+    );
+    let switched = on_model(SESSION, OTHER_MODEL, "bravo", 1);
+
+    // Act: switch models, settle that turn too, then switch back.
+    let (switched_tokens, switched_selection) = open(&store, &router, &switched);
+    teach(&store, &router, &switched, 700);
+    let back = on_model(SESSION, ALIAS, "charlie", 2);
+    let (back_tokens, back_selection) = open(&store, &router, &back);
+
+    // Assert
+    assert_eq!(switched_selection.source, OpeningSource::ModelRatio);
+    assert_eq!(
+        switched_tokens,
+        apply_ratio(raw_total(&switched), other_average)
+    );
+    assert_eq!(back_selection.source, OpeningSource::SessionRatio);
+    assert_eq!(back_tokens, apply_ratio(raw_total(&back), first_ratio));
+}
+
+#[tokio::test]
+async fn a_turn_under_the_floor_updates_neither_tier() {
+    // Arrange: both tiers already hold a ratio.
+    let store = ContextAnchorStore::new();
+    let router = router().await;
+    teach(&store, &router, &padded_conversation("padding", 0), 1_370);
+    let before = snapshot(&store);
+    let mut short = padded(Some(SESSION));
+    short.messages = vec![user_msg("short")].into();
+    assert!(raw_total_of(&short) < RATIO_SAMPLE_FLOOR_TOKENS, "premise");
+
+    // Act: a wild ratio from a small side request.
+    let anchor = settle(&store, &router, &short, true, 9_000);
+
+    // Assert
+    assert_eq!(anchor, SettleOutcome::Published, "positive control");
+    assert_eq!(snapshot(&store), before);
+}
+
+fn raw_total_of(req: &ChatRequest) -> u64 {
+    estimate_request(req).total
+}
+
+#[tokio::test]
+async fn an_out_of_band_turn_moves_the_pair_ratio_but_not_the_model_average() {
+    // Arrange
+    let store = ContextAnchorStore::new();
+    let router = router().await;
+    let average = teach(&store, &router, &padded_conversation("padding", 0), 1_370);
+    let out_of_band = padded_conversation("rewrite", 1);
+
+    // Act
+    let wild = teach(&store, &router, &out_of_band, 2_600);
+    let next = padded_conversation("charlie", 2);
+    let (next_tokens, next_selection) = open(&store, &router, &next);
+    let fresh = on_model("fresh-conversation", ALIAS, "delta", 0);
+    let (fresh_tokens, fresh_selection) = open(&store, &router, &fresh);
+
+    // Assert
+    assert!(wild > 2_000, "premise: the sample is outside the band");
+    assert_eq!(model_average(&store, ALIAS), Some(average));
+    assert_eq!(next_selection.source, OpeningSource::SessionRatio);
+    assert_eq!(next_tokens, apply_ratio(raw_total(&next), wild));
+    assert_eq!(fresh_selection.source, OpeningSource::ModelRatio);
+    assert_eq!(fresh_tokens, apply_ratio(raw_total(&fresh), average));
 }

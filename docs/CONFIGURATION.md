@@ -2420,8 +2420,10 @@ own-credential traffic writes lane evidence. A failed or partial request contrib
 there is no trustworthy pairing between what was estimated and what the
 upstream actually charged for.
 
-The correction has exactly ONE consumer: the proactive context-window
-gate's comparison. It never changes the bytes sent upstream, never
+The correction has exactly two readers: the proactive context-window
+gate's comparison, and the Anthropic context meter's `calibrated` opening
+tier (the estimate a streamed turn's first `message_start` shows when no
+better source applies). It never changes the bytes sent upstream, never
 changes the estimate figure persisted to the usage ledger, and never
 feeds the advisory trim or the reduction path. Above 1.0 it means the
 estimator under-counts this lane, so the corrected figure is larger and
@@ -2483,6 +2485,14 @@ equal on an uncorrected lane, and their divergence is the only way to
 see a learned correction move a skip. The startup warm logs its own
 tally: rows loaded, rows accepted, rows rejected, and how many lanes
 came back calibrated.
+
+**The context meter's ratio tiers are separate.** The Anthropic context
+meter also learns real-to-raw input ratios, per conversation and requested
+model (`session_ratio`) and per requested model (`model_ratio`), to correct
+the opening count a streamed turn shows. Those ratios live in their own
+in-memory store: they never write lane evidence, never feed this
+correction, and the window gate never reads them. A gate decision is the
+same whatever the meter has learned.
 
 ## Pace placement on seat pools
 

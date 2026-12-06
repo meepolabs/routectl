@@ -37,8 +37,8 @@
 //!    ratios, under one lock), then `TurnTicket::measure(req,
 //!    prior_message_count)` to get a `PendingAnchor`.
 //! 4. `select_opening` for the opening count: the anchor verdict first,
-//!    then the pair's learned ratio, then the lane's calibrated estimate,
-//!    then the raw estimate. The basis is `OpeningLaneBasis::served` when
+//!    then the pair's learned ratio, then the requested model's average
+//!    ratio, then the lane's calibrated estimate, then the raw estimate. The basis is `OpeningLaneBasis::served` when
 //!    the winner is known, else `OpeningLaneBasis::head` over
 //!    `Router::opening_lane`; every head basis, resolved or not, yields a
 //!    provisional selection.

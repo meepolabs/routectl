@@ -401,12 +401,12 @@ fn a_pair_ratio_scales_the_raw_total_before_calibration_on_every_anchor_miss() {
 #[test]
 fn an_unkeyed_turn_with_a_ratio_snapshot_has_no_pair_ratio_to_apply() {
     // An unkeyed turn's snapshot never carries a pair ratio; only the model
-    // average, which this tier does not read.
+    // average, so it opens on the model tier.
     let calls = Cell::new(0);
     let ratios = OpeningRatios {
         snapshot: RatioSnapshot {
             pair_permille: None,
-            model_permille: Some(1_500),
+            model_permille: Some(MODEL_PERMILLE),
         },
         ..with_pair_ratio()
     };
@@ -419,8 +419,113 @@ fn an_unkeyed_turn_with_a_ratio_snapshot_has_no_pair_ratio_to_apply() {
         doubling(&calls),
     );
 
-    assert_eq!(selection.source, OpeningSource::Calibrated);
-    assert_eq!(selection.applied_ratio, None);
+    assert_eq!(
+        selection,
+        model_ratio_opening(OpeningReason::Unanchored, false)
+    );
+    assert_eq!(calls.get(), 0, "calibration is not consulted");
+}
+
+// --------------------------------------------------------- model ratio
+
+const MODEL_PERMILLE: u64 = 1_500;
+
+const fn with_model_ratio_only() -> OpeningRatios {
+    OpeningRatios {
+        raw_total: RAW_TOTAL,
+        snapshot: RatioSnapshot {
+            pair_permille: None,
+            model_permille: Some(MODEL_PERMILLE),
+        },
+    }
+}
+
+fn model_ratio_opening(reason: OpeningReason, provisional: bool) -> OpeningSelection {
+    OpeningSelection {
+        tokens: RAW_TOTAL * MODEL_PERMILLE / 1_000,
+        source: OpeningSource::ModelRatio,
+        reason,
+        provisional,
+        applied_ratio: Some(super::AppliedRatio {
+            raw: RAW_TOTAL,
+            permille: MODEL_PERMILLE,
+        }),
+    }
+}
+
+#[test]
+fn a_pair_ratio_wins_over_the_model_average() {
+    let cold = cold_identity();
+
+    let selection = select_opening(
+        Some(AnchorProbe {
+            record: None,
+            identity: &cold,
+        }),
+        OpeningLaneBasis::Served(&lane()),
+        RAW,
+        with_pair_ratio(),
+        no_factor,
+    );
+
+    assert_eq!(
+        selection,
+        session_ratio_opening(OpeningReason::AnchorMiss(MissReason::Cold), false)
+    );
+}
+
+#[test]
+fn a_model_average_scales_the_raw_total_before_calibration_when_the_pair_has_no_ratio() {
+    // (case, basis, expected reason, provisional)
+    let served = lane();
+    let rows = [
+        (
+            "served cold",
+            OpeningLaneBasis::Served(&served),
+            OpeningReason::AnchorMiss(MissReason::Cold),
+            false,
+        ),
+        (
+            "head cold",
+            OpeningLaneBasis::Head(&served),
+            OpeningReason::AnchorMiss(MissReason::Cold),
+            true,
+        ),
+        (
+            "unresolved head",
+            OpeningLaneBasis::UnresolvedHead,
+            OpeningReason::LaneUnresolved,
+            true,
+        ),
+        (
+            "unresolved served",
+            OpeningLaneBasis::UnresolvedServed,
+            OpeningReason::LaneUnresolved,
+            false,
+        ),
+    ];
+    for (case, basis, reason, provisional) in rows {
+        let cold = cold_identity();
+        let calls = Cell::new(0);
+
+        let selection = select_opening(
+            Some(AnchorProbe {
+                record: None,
+                identity: &cold,
+            }),
+            basis,
+            RAW,
+            with_model_ratio_only(),
+            doubling(&calls),
+        );
+
+        assert_eq!(
+            selection,
+            model_ratio_opening(reason, provisional),
+            "{case}"
+        );
+        assert_eq!(calls.get(), 0, "{case}: calibration is not consulted");
+    }
 }
 
 #[test]
@@ -586,12 +691,22 @@ fn source_labels_are_stable() {
     let labels = [
         OpeningSource::Anchor,
         OpeningSource::SessionRatio,
+        OpeningSource::ModelRatio,
         OpeningSource::Calibrated,
         OpeningSource::Raw,
     ]
     .map(OpeningSource::as_str);
 
-    assert_eq!(labels, ["anchor", "session_ratio", "calibrated", "raw"]);
+    assert_eq!(
+        labels,
+        [
+            "anchor",
+            "session_ratio",
+            "model_ratio",
+            "calibrated",
+            "raw"
+        ]
+    );
 }
 
 #[test]

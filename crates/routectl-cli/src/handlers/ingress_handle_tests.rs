@@ -1856,14 +1856,14 @@ async fn render_checked_stream_task_natural_eos_emits_render_eos_not_error() {
 /// failure) without simulating an upstream-stream Err. Delegates
 /// every other trait method to the inner adapter so the wire
 /// shapes (envelope, EOS, error EOS) match the wrapped dialect.
-struct RenderChunkFailsOnceAdapter<A: IngressAdapter> {
+pub(super) struct RenderChunkFailsOnceAdapter<A: IngressAdapter> {
     inner: A,
     calls: std::sync::atomic::AtomicUsize,
     fail_at_call: usize,
 }
 
 impl<A: IngressAdapter> RenderChunkFailsOnceAdapter<A> {
-    fn new(inner: A, fail_at_call: usize) -> Self {
+    pub(super) fn new(inner: A, fail_at_call: usize) -> Self {
         Self {
             inner,
             calls: std::sync::atomic::AtomicUsize::new(0),
@@ -1897,6 +1897,9 @@ impl<A: IngressAdapter> IngressAdapter for RenderChunkFailsOnceAdapter<A> {
     }
     fn new_stream_state(&self, ctx: &StreamRequestContext) -> Box<dyn IngressStreamState> {
         self.inner.new_stream_state(ctx)
+    }
+    fn reports_opening_usage(&self) -> bool {
+        self.inner.reports_opening_usage()
     }
     fn render_chunk(
         &self,

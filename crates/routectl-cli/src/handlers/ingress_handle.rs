@@ -1874,6 +1874,10 @@ mod opening_e2e_tests;
 mod opening_anchor_e2e_tests;
 
 #[cfg(test)]
+#[path = "opening_ratio_e2e_tests.rs"]
+mod opening_ratio_e2e_tests;
+
+#[cfg(test)]
 #[path = "placement_ledger_e2e_tests.rs"]
 mod placement_ledger_e2e_tests;
 
