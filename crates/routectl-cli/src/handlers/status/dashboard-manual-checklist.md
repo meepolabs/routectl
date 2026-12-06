@@ -183,7 +183,8 @@ banner, no retry signal -- silently mislabeled data.
 - Reload on Accounts: every meter grows from empty to its value once, in
   about a quarter second; on Now the meters and provider share bars do the
   same the first time Now is shown. A refresh that moves nothing, and
-  switching away and back, leave every bar still.
+  switching away and back (even straight back while the bars are still
+  growing), leave every bar still.
 - Watch two healthy rounds on Accounts: a window's used figure that moved
   flashes and fades back within half a second, a meter slides to its new
   width, and a figure that held does not flash. Switching views flashes nothing.
@@ -338,7 +339,9 @@ banner, no retry signal -- silently mislabeled data.
   (`Error rate`, `Members`, `Fix`, `Placement`), never in capitals and never
   letter-spaced. Monospace appears only on what a reader copies: model ids,
   field paths, fix and remediation commands, config keys, the config path,
-  pool and member entry names. Every figure (tile values, table numbers,
+  pool and member entry names, and the row heads of the Traffic groups and
+  the Config model, alias, provider, pool and capability tables; the Config
+  retry classes read in the sans. Every figure (tile values, table numbers,
   usage percents, Doctor counts, the poll line's age) is in the
   sans with digits that line up in columns.
 

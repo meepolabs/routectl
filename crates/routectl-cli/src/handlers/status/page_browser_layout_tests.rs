@@ -1066,6 +1066,56 @@ fn page_browser_table_rows_are_44_to_52_px_and_figures_right_aligned() {
     }
 }
 
+/// The tables whose row heads are identifiers a reader copies, set in
+/// monospace: Traffic's group (a model, alias, provider or seat name) and
+/// Config's model, alias, credential and routing provider, pool and
+/// capability target tables. Every other table's row heads are words.
+const IDENTIFIER_ROW_HEADS: [&str; 7] = [
+    "traffic-groups",
+    "config-models",
+    "config-aliases",
+    "config-activation",
+    "config-providers",
+    "config-pools",
+    "config-capabilities",
+];
+
+/// Row heads take the monospace face only where they are identifiers: on
+/// the dense case at 1024 px, every Traffic and Config row head of a table
+/// in `IDENTIFIER_ROW_HEADS` is in monospace and every other one, the
+/// Config retry classes among them, is in the UI sans. Positive controls:
+/// the retry-class table and the Config models table each drew row heads.
+///
+/// Mutation checks: put `font-family: var(--font-mono)` back on
+/// `tbody th[scope="row"]` -> red (the retry classes); author the retry
+/// class column with `K(` -> red; author the Config models column with
+/// `R(` -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_row_heads_are_monospace_only_for_identifiers() {
+    let out = dense_table_rows(EDGE_THEMES[0].0);
+
+    let mut drawn = std::collections::BTreeSet::new();
+    let mut wrong = Vec::new();
+    for view in ["traffic", "config"] {
+        for head in list(&out[view], "row_heads") {
+            let table = head["table"].as_str().expect("a table id");
+            drawn.insert(table.to_owned());
+            let mono = head["font_family"]
+                .as_str()
+                .expect("a face")
+                .contains("monospace");
+            if mono != IDENTIFIER_ROW_HEADS.contains(&table) {
+                wrong.push(head);
+            }
+        }
+    }
+    for table in ["config-classes", "config-models"] {
+        assert!(drawn.contains(table), "{table} drew no row head: {drawn:?}");
+    }
+    assert_eq!(wrong, Vec::<&Value>::new(), "{out:#}");
+}
+
 /// Config drew exactly the figure columns `CONFIG_FIGURE_COLUMNS` names, and
 /// each of those tables drew one figure cell per column on every body row.
 fn assert_config_figure_columns(config: &Value) {

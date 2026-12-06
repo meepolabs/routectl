@@ -769,13 +769,24 @@ fn page_browser_config_pools_say_the_order_only_for_fill_first() {
     );
 }
 
-/// The priced fixture model's detail row at `width`: the pairs as drawn.
-fn config_price_pairs(width: u32) -> Vec<Value> {
+/// The priced fixture model's detail row at `width` and default text size
+/// `font_px`: the pairs as drawn.
+fn config_price_pairs(width: u32, font_px: u32) -> Vec<Value> {
     let window = format!("--window-size={width},900");
-    let report = run_scenario_with(&scenario("config-prices", "config"), &[&window]);
+    let preferences =
+        serde_json::json!({ "webkit": { "webprefs": { "default_font_size": font_px } } });
+    let report = run_scenario_in_profile(
+        &scenario("config-prices", "config"),
+        &[&window],
+        &preferences,
+    );
     assert_eq!(
         report.result["inner_width"].as_u64(),
         Some(u64::from(width))
+    );
+    assert_eq!(
+        report.result["root_font_px"].as_f64(),
+        Some(f64::from(font_px))
     );
     report.result["pairs"]
         .as_array()
@@ -783,25 +794,28 @@ fn config_price_pairs(width: u32) -> Vec<Value> {
         .clone()
 }
 
-/// At 1440 and 1024 the cache-write price labels read as the config writes
-/// the lifetime ("30m", never "30M") in duration order, and the detail row
-/// is the shared detail panel: every value starts beside its label, on the
-/// label's line, at one left edge, with the figure on one line.
+/// At 1440 and 1024, and at 1440 with the text doubled, the cache-write
+/// price labels read as the config writes the lifetime ("30m", never "30M")
+/// in duration order, and the detail row is the shared detail panel: every
+/// value starts beside its label, on the label's line, at one left edge,
+/// with the figure on one line, and every label is drawn whole on one line.
 ///
 /// Mutation checks: restore `text-transform: uppercase` on `.deflist dt` ->
 /// red (the `30m` label); size the key column to its keys (`max-content`)
-/// -> red (the values start at different x).
+/// -> red (the values start at different x); narrow `--col-detail-key` to
+/// `6rem` -> red (a label takes two lines).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_config_price_labels_read_as_written_and_share_one_value_edge() {
-    for width in [1440, 1024] {
-        let pairs = config_price_pairs(width);
+    for (width, font_px) in [(1440, 16), (1024, 16), (1440, 32)] {
+        let at = format!("{width} px, {font_px} px text");
+        let pairs = config_price_pairs(width, font_px);
         let writes: Vec<&str> = pairs
             .iter()
             .filter_map(|p| p["label"].as_str())
             .filter(|l| l.to_ascii_lowercase().starts_with("cache write"))
             .collect();
-        assert_eq!(writes.len(), 3, "at {width}: {pairs:#?}");
+        assert_eq!(writes.len(), 3, "at {at}: {pairs:#?}");
         let misread: Vec<(&str, &str)> = writes
             .iter()
             .zip(["5m", "30m", "1h"])
@@ -811,7 +825,7 @@ fn page_browser_config_price_labels_read_as_written_and_share_one_value_edge() {
         assert_eq!(
             misread,
             [],
-            "at {width}: labels not reading their lifetime as written, in duration order"
+            "at {at}: labels not reading their lifetime as written, in duration order"
         );
         let value_left = pairs[0]["value_left"].as_f64().expect("a value edge");
         for pair in &pairs {
@@ -821,12 +835,14 @@ fn page_browser_config_price_labels_read_as_written_and_share_one_value_edge() {
             );
             assert!(
                 value > label && (value - value_left).abs() <= 1.0,
-                "at {width}: value not at the shared edge beside its label: {pair:#}"
+                "at {at}: value not at the shared edge beside its label: {pair:#}"
             );
-            assert_eq!(pair["value_below_label"], false, "at {width}: {pair:#}");
+            assert_eq!(pair["value_below_label"], false, "at {at}: {pair:#}");
+            assert_eq!(pair["figure_lines"], 1, "at {at}: a figure wraps: {pair:#}");
             assert_eq!(
-                pair["figure_lines"], 1,
-                "at {width}: a figure wraps: {pair:#}"
+                pair["label_lines"].as_array().map(Vec::len),
+                Some(1),
+                "at {at}: a label wraps: {pair:#}"
             );
         }
     }
@@ -899,13 +915,18 @@ fn page_browser_config_source_counts_are_one_row_each() {
     assert_eq!(joined, Vec::<&(&str, &str)>::new(), "values run together");
 }
 
+/// The abbreviations the page writes in capitals because that is how they
+/// are spelled, not for emphasis.
+const ABBREVIATIONS: &[&str] = &["API", "HTTP", "OK", "RPM", "TTFT", "URL"];
+
 /// Whether `label` reads in sentence case: a capital first letter and no
-/// word, the first included, written all in capitals.
+/// word, the first included, written all in capitals, an abbreviation
+/// aside.
 fn reads_in_sentence_case(label: &str) -> bool {
     let starts_capital = label.chars().next().is_some_and(char::is_uppercase);
-    let shouting = label
-        .split(|c: char| !c.is_alphabetic())
-        .any(|w| w.chars().count() > 1 && w.chars().all(char::is_uppercase));
+    let shouting = label.split(|c: char| !c.is_alphabetic()).any(|w| {
+        w.chars().count() > 1 && w.chars().all(char::is_uppercase) && !ABBREVIATIONS.contains(&w)
+    });
     starts_capital && !shouting
 }
 
@@ -925,6 +946,12 @@ fn the_sentence_case_reader_tells_the_forms_apart() {
         ("a capital word inside", "Cache HIT", false),
         ("one capital letter inside", "Retry cap (s)", true),
         ("a single capital first word", "A pool", true),
+        ("an abbreviation inside", "A limit of 0 RPM", true),
+        (
+            "a word in capitals beside an abbreviation",
+            "Endpoints are the CONFIGURED origin; 0 RPM",
+            false,
+        ),
     ];
     for (label, text, expected) in cases {
         assert_eq!(reads_in_sentence_case(text), expected, "{label}: `{text}`");
@@ -936,9 +963,12 @@ fn the_sentence_case_reader_tells_the_forms_apart() {
 /// a capital letter and holds no word in capitals. The run reads at least
 /// 20 labels, some from each view, and the Doctor cache-marker labels and
 /// note, served from the doctor section's own cache-marker output with more
-/// lanes than were evaluated.
+/// lanes than were evaluated. Config's footnotes are read too, the routing
+/// providers note among them.
 ///
 /// Mutation checks: author the Config pools head `members` again -> red;
+/// write the routing providers note's `configured` in capitals again ->
+/// red;
 /// put `text-transform: uppercase` back on `.doccount-label` -> red; author
 /// the cache-marker note in lowercase again -> red.
 #[test]
@@ -968,6 +998,13 @@ fn page_browser_labels_read_in_sentence_case() {
             "positive control: Doctor draws {selector}: {labels:#?}"
         );
     }
+    assert!(
+        labels.iter().any(|l| l["selector"] == ".footnote"
+            && l["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Endpoints are"))),
+        "positive control: Config draws the routing providers note: {labels:#?}"
+    );
     let wrong: Vec<&Value> = labels
         .iter()
         .filter(|l| !reads_in_sentence_case(l["text"].as_str().expect("a label")))

@@ -173,7 +173,7 @@
   // model, and a column of invented values would read as configuration.
   function aliasSection(aliases) {
     var tbl = mkTable('config-aliases', 'Configured aliases',
-      [R('Alias'), W('Resolved chain'), N('Steps')]);
+      [K('Alias'), W('Resolved chain'), N('Steps')]);
     aliases.forEach(function (entry) {
       var steps = Array.isArray(entry.chain) ? entry.chain : [];
       trow(tbl, [entry.alias, steps.length ? steps.join(' then ') : null, steps.length]);
@@ -188,7 +188,7 @@
   // other.
   function activationSection(activation) {
     var tbl = mkTable('config-activation', 'Provider activation',
-      [R('Provider'), C('Kind'), C('Status'), C('Reason'), C('Used by aliases')]);
+      [K('Provider'), C('Kind'), C('Status'), C('Reason'), C('Used by aliases')]);
     activation.forEach(function (p) {
       trow(tbl, [
         p.provider_id,
@@ -228,7 +228,7 @@
   function modelSection(models) {
     var table = priceTableInUse(models);
     var tbl = mkTable('config-models', 'Configured models', [
-      sortBy(R('Model'), 'model', function (m) { return textSortValue(m.nickname); }),
+      sortBy(K('Model'), 'model', function (m) { return textSortValue(m.nickname); }),
       sortBy(C('Provider'), 'provider', function (m) { return textSortValue(m.provider); }),
       sortBy(C('Upstream'), 'upstream', function (m) { return textSortValue(m.upstream); })
     ], { expandable: true, sortable: true, rowKey: function (m) { return m.nickname; } });
@@ -357,7 +357,7 @@
   // is never parsed for either.
   function poolSection(pools) {
     var tbl = mkTable('config-pools', 'Configured seat pools',
-      [R('Pool'), C('Seat selection'), W('Members')]);
+      [K('Pool'), C('Seat selection'), W('Members')]);
     pools.forEach(function (p) {
       trow(tbl, [p.pool, p.seat_selection, poolMembersCell(p)]);
     });
@@ -418,7 +418,7 @@
   // back into a fuller URL or a ref body.
   function providerSection(providers) {
     var tbl = mkTable('config-providers', 'Configured routing providers',
-      [R('Provider'), C('Format'), C('Kind'), C('Endpoint'), C('Auth'), C('Credential ref'),
+      [K('Provider'), C('Format'), C('Kind'), C('Endpoint'), C('Auth'), C('Credential ref'),
         N('Rate limit')]);
     providers.forEach(function (p) {
       trow(tbl, [
@@ -440,7 +440,7 @@
   function providerNote() {
     var note = document.createElement('p');
     note.className = 'footnote';
-    note.textContent = 'Endpoints are the CONFIGURED origin (scheme, host, port); a cloud ' +
+    note.textContent = 'Endpoints are the configured origin (scheme, host, port); a cloud ' +
       'entry shows its cloud and region and derives its endpoint at startup. A rate limit of ' +
       '0 RPM means requests are throttled immediately. A limit not set here may still come from a pool or default; ' +
       'config show --effective shows the resolved value and its source.';
@@ -506,7 +506,7 @@
     wrap.appendChild(sectionHead('Capability overrides',
       countText(caps.length, ' cell', ' cells') + ' resolved from config'));
     var tbl = mkTable('config-capabilities', 'Capability overrides',
-      [R('Target'), C('Capability'), C('Verdict'), C('Source')]);
+      [K('Target'), C('Capability'), C('Verdict'), C('Source')]);
     caps.forEach(function (c) {
       trow(tbl, [
         c.target_spec,

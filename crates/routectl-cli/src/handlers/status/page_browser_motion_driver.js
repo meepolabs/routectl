@@ -15,7 +15,9 @@
   // the driver counts and ages hold, so a round has both moved and held
   // figures. A scenario run with `routectlMotionHeld` set gets the answers
   // as served, so a refresh moves nothing.
+  var answers = {};
   d.rewrite(function (url, text, n) {
+    answers[url.pathname] = n + 1;
     if (url.pathname !== '/status' || window.routectlMotionHeld) { return text; }
     var agg = JSON.parse(text);
     agg.panels.accounts.data.accounts.forEach(function (row) {
@@ -217,6 +219,68 @@
       out.now_return = bars(now);
       return out;
     });
+  });
+
+  // How many answers each source has had so far, so a read can show that no
+  // refresh came between two others.
+  function answerCounts() {
+    return { status: answers['/status'] || 0, query: answers['/status/query'] || 0 };
+  }
+
+  function growing(list) {
+    return list.filter(function (fill) { return fill.classList.contains('bar-grow'); }).length;
+  }
+
+  // Accounts' first fills, and in the same task that finds them (inside
+  // their grow) a switch to Now and straight back, before any refresh.
+  d.scenario('bar-grow-quick-switch', function () {
+    var out = null;
+    return d.waitUntil('accounts bars', function () {
+      if (!out && body('accounts') && fills('accounts').length) {
+        var acct = fills('accounts');
+        out = { answers_before: answerCounts(), first: bars(acct), growing_at_switch: growing(acct) };
+        show('now');
+        show('accounts');
+        out.on_return = bars(acct);
+        out.answers_after = answerCounts();
+      }
+      return out;
+    });
+  });
+
+  // Long enough that no query answer reaches the page before the read.
+  var QUERY_HOLD_MS = 5000;
+
+  // Accounts' first fills, read again once the grow has run its length with
+  // no answer from any source in between (query answers are held back), so
+  // no morph settled them.
+  d.scenario('bar-grow-settles-alone', function () {
+    var acct = null;
+    var out = {};
+    var growMs = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-enter'));
+    d.hold(function (url) { return url.pathname === '/status/query' ? QUERY_HOLD_MS : 0; });
+    return d.waitUntil('accounts bars', function () {
+      if (!acct && body('accounts') && fills('accounts').length) {
+        acct = fills('accounts');
+        out.answers_before = answerCounts();
+        out.growing_at_first = growing(acct);
+      }
+      return acct;
+    }).then(function () {
+      return d.sleep(growMs);
+    }).then(function () {
+      out.after = bars(acct);
+      out.answers_after = answerCounts();
+      return out;
+    });
+  });
+
+  // With every grow held at its start, each fill of the first paint as drawn.
+  d.scenario('bar-grow-start', function () {
+    var hold = document.createElement('style');
+    hold.textContent = '.bar-grow { animation-play-state: paused !important; }';
+    document.head.appendChild(hold);
+    return firstFills(addressView()).then(function (first) { return { first: first.bars }; });
   });
 
   // Under reduced motion the first paint already draws each bar at its value.

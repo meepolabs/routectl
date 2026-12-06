@@ -618,7 +618,9 @@
       var tab = el('tab-' + view.id);
       tab.setAttribute('aria-selected', sel ? 'true' : 'false');
       tab.tabIndex = sel ? 0 : -1;
-      el('pane-' + view.id).hidden = !sel;
+      var pane = el('pane-' + view.id);
+      if (!sel) { stopBarGrow(pane); }
+      pane.hidden = !sel;
     });
   }
 

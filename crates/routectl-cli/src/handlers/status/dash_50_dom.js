@@ -6,12 +6,14 @@
   // dashboard-manual-checklist.md beside this source, and run it before
   // shipping a change here.
 
-  // Column descriptors: C = text, N = numeric (right-aligned, mono,
-  // tabular), R = row-header identifier column (<th scope="row">),
+  // Column descriptors: C = text, N = numeric (right-aligned, sans,
+  // tabular), R = row-header column (<th scope="row">) of words,
+  // K = row-header column of identifiers a reader copies (monospace),
   // W = wrapping prose column.
   function C(label) { return { label: label }; }
   function N(label) { return { label: label, num: true }; }
   function R(label) { return { label: label, row: true }; }
+  function K(label) { return { label: label, row: true, ident: true }; }
   function W(label) { return { label: label, wrap: true }; }
 
   // ---- stable element ids and delegated actions ------------------------
@@ -244,6 +246,7 @@
   function cellNode(col, cell) {
     var node = document.createElement(col.row ? 'th' : 'td');
     if (col.row) { node.scope = 'row'; }
+    if (col.ident) { node.className = 'row-ident'; }
     if (col.num) { node.className = 'num'; }
     if (col.wrap) { node.className = 'wrap'; }
     if (cell instanceof Node) {
@@ -863,27 +866,47 @@
 
   // Every bar fill is built carrying BAR_GROW_CLASS, whose animation
   // (dash_components.css) grows it from zero to its value over
-  // BAR_GROW_TOKEN. After every morph (settleGrownBars) the class comes off
-  // each fill that has been on the page longer than that, in the same task
-  // as the morph that copied it back onto the kept fill, so a refresh never
-  // grows a bar again, and neither does a pane shown again after `hidden`,
-  // which restarts any animation still set in it. A fill a later morph keeps
-  // inside its grow keeps the class, so a second source answering right
-  // after the first paint does not cut the grow short. The page's own clock,
-  // not animationend, decides the age.
+  // BAR_GROW_TOKEN. The class comes off each fill once it has been on the
+  // page that long, by the page's own clock rather than animationend: after
+  // every morph (settleGrownBars), in the same task as the morph that copied
+  // it back onto the kept fill, so a refresh never grows a bar again, and by
+  // a timer at the end of the grow when no morph comes. A fill a later morph keeps inside its grow keeps the class,
+  // so a second source answering right after the first paint does not cut
+  // the grow short. A pane being hidden ends the grow of every fill in it
+  // for good (stopBarGrow), so the morph that redraws it when it is shown
+  // again cannot carry the class back: showing a pane after `hidden`
+  // restarts any animation still set in it.
   var BAR_GROW_CLASS = 'bar-grow';
   var BAR_GROW_TOKEN = '--dur-enter';
   var BAR_FILLS = '.meter-fill, .sharebar-fill';
   var barDrawnAt = new WeakMap();
+  var barSettleTimers = new WeakMap();
   var barGrowMs = null;
 
   function settleGrownBars(parent) {
     var now = performance.now();
     if (barGrowMs === null) { barGrowMs = tokenMs(BAR_GROW_TOKEN); }
     var growMs = barGrowMs;
+    var nextMs = null;
     Array.prototype.forEach.call(parent.querySelectorAll(BAR_FILLS), function (fill) {
       if (!barDrawnAt.has(fill)) { barDrawnAt.set(fill, now); }
-      if (now - barDrawnAt.get(fill) >= growMs) { fill.classList.remove(BAR_GROW_CLASS); }
+      var left = growMs - (now - barDrawnAt.get(fill));
+      if (left <= 0) {
+        fill.classList.remove(BAR_GROW_CLASS);
+      } else if (fill.classList.contains(BAR_GROW_CLASS)) {
+        nextMs = nextMs === null ? left : Math.min(nextMs, left);
+      }
+    });
+    clearTimeout(barSettleTimers.get(parent));
+    if (nextMs !== null) {
+      barSettleTimers.set(parent, setTimeout(function () { settleGrownBars(parent); }, nextMs));
+    }
+  }
+
+  function stopBarGrow(root) {
+    Array.prototype.forEach.call(root.querySelectorAll(BAR_FILLS), function (fill) {
+      barDrawnAt.set(fill, -Infinity);
+      fill.classList.remove(BAR_GROW_CLASS);
     });
   }
 

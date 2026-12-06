@@ -415,6 +415,28 @@
     return distinctLineTops(range);
   }
 
+  // The text of each line `node` is drawn on, top to bottom.
+  function drawnLines(node) {
+    var lines = [];
+    var walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (var text = walker.nextNode(); text; text = walker.nextNode()) {
+      for (var i = 0; i < text.nodeValue.length; i++) {
+        var range = document.createRange();
+        range.setStart(text, i);
+        range.setEnd(text, i + 1);
+        var r = range.getClientRects()[0];
+        if (!r) { continue; }
+        var last = lines[lines.length - 1];
+        if (!last || Math.abs(last.top - r.top) > SLACK_PX) {
+          lines.push({ top: r.top, text: '' });
+          last = lines[lines.length - 1];
+        }
+        last.text += text.nodeValue.charAt(i);
+      }
+    }
+    return lines.map(function (l) { return l.text.trim(); });
+  }
+
   function pricePair(def) {
     var dt = def.querySelector('dt');
     var dd = def.querySelector('dd');
@@ -422,6 +444,7 @@
     var vr = dd.getBoundingClientRect();
     return {
       label: dt.innerText,
+      label_lines: drawnLines(dt),
       value: dd.innerText,
       label_left: lr.left,
       value_left: vr.left,
@@ -493,6 +516,7 @@
     }).then(function (row) {
       return {
         inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
         pairs: Array.prototype.map.call(row.querySelectorAll('.deflist .def'), pricePair)
       };
     });
@@ -544,7 +568,7 @@
   // selector that found it.
   var LABEL_SELECTORS = {
     traffic: ['thead th', '.gblabel'],
-    config: ['thead th', '.cfgfact-label'],
+    config: ['thead th', '.cfgfact-label', '.footnote'],
     doctor: ['.doccount-label', '.docfix-label', '.dockind-title', '.doccache-label', '.doccache-note']
   };
 

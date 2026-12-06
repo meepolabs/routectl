@@ -33,8 +33,8 @@ tbody th, tbody td {
 tbody th[scope="row"] {
   font-weight: 600;
   color: var(--fg);
-  font-family: var(--font-mono);
 }
+th.row-ident { font-family: var(--font-mono); }
 tbody td { color: var(--muted); }
 tbody tr:hover th, tbody tr:hover td { background: var(--hover); }
 th.num, td.num {
@@ -651,7 +651,7 @@ td.num .unit, th.num .unit {
 }
 .attn-item + .attn-item:not(.attn-item--recovered) { border-top: 1px solid var(--border); }
 @keyframes attnenter {
-  from { opacity: 0; transform: translateY(-4px); }
+  from { opacity: 0; transform: translateY(calc(-1 * var(--sp-1))); }
   to { opacity: 1; transform: none; }
 }
 .attn-head {

@@ -100,7 +100,7 @@
 
   function trafficTable(groups) {
     var tbl = mkTable('traffic-groups', 'Traffic ' + GROUP_BY_TITLES[selectedGroupBy].toLowerCase(), [
-      sortBy(R('Group'), 'group', function (g) { return g.label; }),
+      sortBy(K('Group'), 'group', function (g) { return g.label; }),
       sortBy(N('Requests'), 'requests', function (g) { return num0(g.metrics.requests); }),
       sortBy(N('Error rate'), 'errors', function (g) { return errorRate(g.metrics); }),
       sortBy(N('Input'), 'input', function (g) { return num0(g.metrics.input_tokens); }),

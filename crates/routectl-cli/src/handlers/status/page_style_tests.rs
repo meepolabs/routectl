@@ -456,8 +456,8 @@ fn the_font_size_reader_follows_tokens_and_units() {
     }
 }
 
-/// The properties that set a size, a space, an offset or a radius: their
-/// values come from the tokens.
+/// The properties that set a size, a space, an offset (a transform's
+/// translate included) or a radius: their values come from the tokens.
 fn is_size_space_or_radius_prop(prop: &str) -> bool {
     let prefixed = |name: &str| prop == name || prop.starts_with(&format!("{name}-"));
     [
@@ -471,6 +471,8 @@ fn is_size_space_or_radius_prop(prop: &str) -> bool {
         "right",
         "bottom",
         "left",
+        "transform",
+        "translate",
     ]
     .contains(&prop)
         || [
@@ -603,6 +605,16 @@ fn a_planted_size_literal_is_reported() {
             "a spacing token declared in a rule",
             ".a { --sp-1: 3px; }",
             "declares a token",
+        ),
+        (
+            "a transform offset",
+            "@keyframes k { from { transform: translateY(4px); } }",
+            "has `4px`",
+        ),
+        (
+            "a translate offset",
+            ".a { translate: 0 -0.25rem; }",
+            "has `-0.25rem`",
         ),
         (
             "an outline offset",
@@ -1397,8 +1409,9 @@ fn a_disclosure_summary_keeps_four_and_a_half_to_one_in_both_themes() {
 }
 
 /// The selectors allowed the monospace face: what a reader copies (code,
-/// commands, model ids, paths, config keys and the names a config row is
-/// keyed by).
+/// commands, model ids, paths, config keys, and the row heads of the tables
+/// keyed by an identifier: model, alias, provider, pool and capability
+/// target names).
 const MONOSPACE_SELECTORS: &[&str] = &[
     ".acct-fix-code",
     ".acct-place-key",
@@ -1413,7 +1426,7 @@ const MONOSPACE_SELECTORS: &[&str] = &[
     ".traffic-key",
     ".traffic-stepname",
     ".unavailable-code",
-    "tbody th[scope=\"row\"]",
+    "th.row-ident",
 ];
 
 /// Every selector in `css` that sets the monospace face and is not in the

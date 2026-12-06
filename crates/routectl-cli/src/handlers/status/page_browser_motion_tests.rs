@@ -207,6 +207,84 @@ fn page_browser_a_bar_grows_once_on_first_paint() {
     assert_eq!(grew_again, Vec::<&str>::new(), "bars grew again: {out:#}");
 }
 
+/// A switch away from Accounts and straight back inside the first grow,
+/// with no answer from any source in between, ends the grow: every first
+/// fill computes `none` on the return. Positive controls: the first fills
+/// were still growing when the switch was made, and they are the same fills
+/// at the same values on the return.
+///
+/// Mutation check: drop the `stopBarGrow(pane)` call from paintTabs -> red
+/// (the return computes `bar-grow`).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_quick_switch_back_does_not_grow_a_bar_again() {
+    let out = motion_bars("bar-grow-quick-switch", "accounts", &[]);
+
+    assert_eq!(out["answers_before"], out["answers_after"], "{out:#}");
+    let first = bars_of(&out, "first");
+    assert!(!first.is_empty(), "no first bar: {out:#}");
+    assert!(
+        out["growing_at_switch"].as_u64().is_some_and(|n| n > 0),
+        "positive control: no fill was growing at the switch: {out:#}"
+    );
+    let back = bars_of(&out, "on_return");
+    assert_eq!(back.len(), first.len(), "{out:#}");
+    for (bar, before) in back.iter().zip(first) {
+        assert_eq!(bar["connected"], true, "{bar:#}");
+        assert_eq!(bar["pct"], before["pct"], "{bar:#}");
+        assert_eq!(bar["animation"], "none", "grew again: {bar:#}");
+    }
+}
+
+/// A first paint's fills stop growing once the grow has run its length even
+/// when no answer comes to morph the view: read after `--dur-enter` with no
+/// answer from any source in between, every fill computes `none`. Positive
+/// control: the fills were growing when first read.
+///
+/// Mutation check: drop the settle timer from settleGrownBars -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_bar_settles_at_the_end_of_its_grow_without_a_refresh() {
+    let out = motion_bars("bar-grow-settles-alone", "accounts", &[]);
+
+    assert_eq!(out["answers_before"], out["answers_after"], "{out:#}");
+    assert!(
+        out["growing_at_first"].as_u64().is_some_and(|n| n > 0),
+        "positive control: no fill was growing at first: {out:#}"
+    );
+    let after = bars_of(&out, "after");
+    assert!(!after.is_empty(), "{out:#}");
+    for bar in after {
+        assert_eq!(bar["animation"], "none", "still growing: {bar:#}");
+    }
+}
+
+/// The grow starts from nothing: with every grow held at its start, each
+/// first-paint fill on Accounts and on Now computes the grow and is drawn at
+/// about zero width. Positive control: some fill has a value above a few
+/// percent, so a fill drawn at its value would differ.
+///
+/// Mutation check: make `@keyframes bar-grow` start at `scaleX(1)` -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_bar_grow_starts_at_zero_width() {
+    for hash in ["accounts", "now"] {
+        let out = motion_bars("bar-grow-start", hash, &[]);
+        let bars = bars_of(&out, "first");
+
+        assert!(
+            bars.iter()
+                .any(|b| b["pct"].as_f64().is_some_and(|p| p > 5.0)),
+            "{hash}: no bar above 5%: {out:#}"
+        );
+        for bar in bars {
+            assert_eq!(bar["animation"], "bar-grow", "{hash}: {bar:#}");
+            let drawn = bar["drawn_pct"].as_f64().expect("a track with a width");
+            assert!(drawn < 0.5, "{hash}: drawn before its grow: {bar:#}");
+        }
+    }
+}
+
 /// With the reduced-motion preference forced, the first paint of Accounts
 /// and of Now draws every bar at its value at once: no animation, and the
 /// fill covers its value's share of the track. Positive control: some bar
