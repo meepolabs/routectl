@@ -38,6 +38,9 @@ serial_test = "3"
 syn = { version = "2", features = ["full", "parsing", "visit"] }
 proc-macro2 = "1"
 tempfile = "3"
+# Reads each crate manifest so the source walk refuses a target layout it
+# does not model. Already a workspace dependency.
+toml.workspace = true
 
 [lints]
 workspace = true

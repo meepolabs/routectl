@@ -7,7 +7,9 @@
 //! text are skipped, and macro bodies are read as tokens, so a call or a
 //! literal inside `concat!` or a `tracing` macro counts. An item-position
 //! `include!` is followed into the included file, as the refusal census
-//! does; one in any other position is an error.
+//! does; one in any other position is an error. A `use` that renames the
+//! macro, and a `pub use` of it outside the defining crate's root, are
+//! refused, so every call is spelled `doc_link!` and the scan sees it.
 //!
 //! A call's anchor must equal GitHub's anchor for exactly one ATX heading
 //! outside fenced code in `docs/<file>`. [`Slugger`] is GitHub's rule
@@ -31,6 +33,9 @@ const MACRO_NAME: &str = "doc_link";
 
 /// The one production file allowed to spell the blob URL.
 const DEFINING_FILE: &str = "routectl-core/src/doc_link.rs";
+
+/// The production files allowed to re-export the macro under its own name.
+const REEXPORTING_FILES: &[&str] = &[DEFINING_FILE, "routectl-core/src/lib.rs"];
 
 const BLOB_URL: &str = concat!("github.com/meepolabs/", "routectl/blob/");
 
@@ -164,6 +169,7 @@ fn scan_tree(crates_dir: &Path, docs_dir: &Path) -> Result<Scan, String> {
         scan.visit_file(&file.parsed);
         scan.result?;
         problems.extend(literal_problems(&file.relative, &scan.literals));
+        problems.extend(scan.import_problems);
         calls.extend(scan.calls);
     }
     for call in &calls {
@@ -322,6 +328,7 @@ struct LinkScan<'f> {
     dir: &'f Path,
     calls: Vec<Call>,
     literals: Vec<String>,
+    import_problems: Vec<String>,
     result: Result<(), String>,
 }
 
@@ -332,6 +339,7 @@ impl<'f> LinkScan<'f> {
             dir,
             calls: Vec::new(),
             literals: Vec::new(),
+            import_problems: Vec::new(),
             result: Ok(()),
         }
     }
@@ -357,6 +365,38 @@ impl<'f> LinkScan<'f> {
             in_file: self.file.to_string(),
             args: call_args(tokens),
         });
+    }
+
+    /// Refuse every leaf of `tree` that renames the macro, and every leaf
+    /// that re-exports it from a file not allowed to.
+    fn check_use_tree(&mut self, tree: &syn::UseTree, is_pub: bool) {
+        match tree {
+            syn::UseTree::Path(path) => self.check_use_tree(&path.tree, is_pub),
+            syn::UseTree::Group(group) => {
+                for item in &group.items {
+                    self.check_use_tree(item, is_pub);
+                }
+            }
+            syn::UseTree::Rename(rename) if rename.ident == MACRO_NAME => {
+                self.import_problems.push(format!(
+                    "{}: `use .. {MACRO_NAME} as {}` renames the macro; call {MACRO_NAME}! by \
+                     name so this check sees every link",
+                    self.file, rename.rename
+                ));
+            }
+            syn::UseTree::Name(name)
+                if is_pub
+                    && name.ident == MACRO_NAME
+                    && !REEXPORTING_FILES.contains(&self.file) =>
+            {
+                self.import_problems.push(format!(
+                    "{}: `pub use .. {MACRO_NAME}` re-exports the macro; call \
+                     routectl_core::{MACRO_NAME}! by name instead",
+                    self.file
+                ));
+            }
+            _ => {}
+        }
     }
 
     fn visit_included(&mut self, mac: &syn::Macro) {
@@ -487,6 +527,11 @@ impl<'ast> Visit<'ast> for LinkScan<'_> {
             return;
         }
         syn::visit::visit_item(self, item);
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let is_pub = !matches!(item.vis, syn::Visibility::Inherited);
+        self.check_use_tree(&item.tree, is_pub);
     }
 
     fn visit_impl_item(&mut self, item: &'ast ImplItem) {
@@ -1000,6 +1045,40 @@ fn planted_trees_report_exactly_the_defects_they_carry() {
             vec![],
         ),
         (
+            "plain import then call by name",
+            format!("use routectl_core::doc_link;\npub const L: &str = {good};"),
+            "",
+            true,
+            1,
+            vec![],
+        ),
+        (
+            "renamed import",
+            "use routectl_core::doc_link as dl;\npub const L: &str = dl!(\"PAGE\", \"nope\");"
+                .into(),
+            "",
+            true,
+            0,
+            vec!["`use .. doc_link as dl` renames the macro; call doc_link! by name"],
+        ),
+        (
+            "renamed import inside a group",
+            "use routectl_core::{doc_link as x, *};\npub const L: &str = x!(\"PAGE\", \"nope\");"
+                .into(),
+            "",
+            true,
+            0,
+            vec!["`use .. doc_link as x` renames the macro"],
+        ),
+        (
+            "re-export outside the defining crate",
+            "pub use routectl_core::doc_link;".into(),
+            "",
+            true,
+            0,
+            vec!["`pub use .. doc_link` re-exports the macro"],
+        ),
+        (
             "a near miss is not a page name",
             "pub const M: &str = \"version 1.md5 hash and .md alone\";".into(),
             "",
@@ -1028,6 +1107,86 @@ fn planted_trees_report_exactly_the_defects_they_carry() {
                 scan.calls.len(),
                 scan.problems
             ));
+        }
+    }
+    assert_eq!(failures, Vec::<String>::new());
+}
+
+/// (row, manifest text after `[package]`, extra source files, calls found or
+/// the walk error substring)
+type ManifestRow<'a> = (&'a str, &'a str, &'a [&'a str], Result<usize, &'a str>);
+
+#[test]
+fn a_manifest_target_the_walk_does_not_root_at_fails_the_scan() {
+    let call = "pub const L: &str = doc_link!(\"PAGE.md\", \"a-heading\");\nfn main() {}\n";
+    let rows: Vec<ManifestRow<'_>> = vec![
+        ("no targets declared", "", &[], Ok(1)),
+        (
+            "bin at the default path",
+            "[[bin]]\nname = \"app\"\npath = \"src/main.rs\"\n",
+            &["src/main.rs"],
+            Ok(2),
+        ),
+        (
+            "lib at the default path",
+            "[lib]\npath = \"src/lib.rs\"\n",
+            &[],
+            Ok(1),
+        ),
+        (
+            "bin in its own directory",
+            "",
+            &["src/bin/tool/main.rs"],
+            Ok(2),
+        ),
+        (
+            "bin at another path",
+            "[[bin]]\nname = \"app\"\npath = \"src/other.rs\"\n",
+            &["src/other.rs"],
+            Err("points a bin target at \"src/other.rs\""),
+        ),
+        (
+            "lib at another path",
+            "[lib]\npath = \"src/core.rs\"\n",
+            &["src/core.rs"],
+            Err("points a lib target at \"src/core.rs\""),
+        ),
+        ("bin discovery off", "", &[], Err("sets `autobins = false`")),
+        ("lib discovery off", "", &[], Err("sets `autolib = false`")),
+    ];
+
+    let mut failures = Vec::new();
+    for (row, targets, extra, want) in &rows {
+        let root = tempfile::TempDir::new().expect("tempdir");
+        planted_tree(root.path(), call, "", true);
+        let crate_dir = root.path().join("crates/app");
+        let switch = match *row {
+            "bin discovery off" => "autobins = false\n",
+            "lib discovery off" => "autolib = false\n",
+            _ => "",
+        };
+        std::fs::write(
+            crate_dir.join("Cargo.toml"),
+            format!("[package]\nname = \"app\"\nversion.workspace = true\n{switch}\n{targets}"),
+        )
+        .expect("write manifest");
+        for file in *extra {
+            let path = crate_dir.join(file);
+            std::fs::create_dir_all(path.parent().expect("a fixture file has a parent"))
+                .expect("create fixture directory");
+            std::fs::write(&path, call).expect("write fixture file");
+        }
+
+        let got = scan_tree(&root.path().join("crates"), &root.path().join("docs"))
+            .map(|scan| scan.calls.len());
+
+        let matches = match (&got, want) {
+            (Ok(calls), Ok(want_calls)) => calls == want_calls,
+            (Err(err), Err(want_err)) => err.contains(want_err),
+            _ => false,
+        };
+        if !matches {
+            failures.push(format!("{row}: got {got:?}, want {want:?}"));
         }
     }
     assert_eq!(failures, Vec::<String>::new());

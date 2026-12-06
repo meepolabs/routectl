@@ -3,7 +3,7 @@
 //! file names.
 //!
 //! The walk starts at each crate's roots (`src/lib.rs`, `src/main.rs`,
-//! `src/bin/*.rs`) and follows every `mod` declaration a non-test build
+//! `src/bin/*.rs`, `src/bin/*/main.rs`) and follows every `mod` declaration a non-test build
 //! keeps, so a file reached only through a `#[cfg(test)]` declaration, and a
 //! file no declaration reaches, never count. A `cfg` predicate is read with
 //! `test` false and every other atom unknown, so `cfg(any(test, feature =
@@ -14,7 +14,9 @@
 //!
 //! Every shape the walk cannot classify (an unreadable or unparseable
 //! source, a `cfg_attr` that could add a `path` or `cfg`, a `mod`
-//! declaration inside an inline module) is an error, never a skip: fewer
+//! declaration inside an inline module, a manifest that turns off target
+//! discovery or points a lib or bin target at a file the walk does not root
+//! at) is an error, never a skip: fewer
 //! files on the production side would let a check built on the walk pass by
 //! checking less.
 
@@ -65,8 +67,9 @@ pub fn production_files(crates_dir: &Path) -> Result<Vec<ProductionFile>, String
     Ok(files)
 }
 
-/// A crate's compilation roots: `src/lib.rs`, `src/main.rs`, and every
-/// `src/bin/*.rs`.
+/// A crate's compilation roots: `src/lib.rs`, `src/main.rs`, every
+/// `src/bin/*.rs` and every `src/bin/*/main.rs`, after checking that its
+/// manifest declares no lib or bin target outside them.
 fn crate_roots(crate_dir: &Path) -> Result<Vec<PathBuf>, String> {
     let src = crate_dir.join("src");
     let mut roots: Vec<PathBuf> = ["lib.rs", "main.rs"]
@@ -76,13 +79,76 @@ fn crate_roots(crate_dir: &Path) -> Result<Vec<PathBuf>, String> {
         .collect();
     let bin = src.join("bin");
     if bin.is_dir() {
-        roots.extend(
-            read_dir_sorted(&bin)?
-                .into_iter()
-                .filter(|path| path.extension().is_some_and(|ext| ext == "rs")),
-        );
+        for path in read_dir_sorted(&bin)? {
+            if path.is_dir() {
+                roots.extend(Some(path.join("main.rs")).filter(|main| main.is_file()));
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                roots.push(path);
+            }
+        }
     }
+    let relative: Vec<String> = roots
+        .iter()
+        .filter_map(|root| root.strip_prefix(crate_dir).ok())
+        .map(|root| root.to_string_lossy().replace('\\', "/"))
+        .collect();
+    refuse_unmodelled_targets(crate_dir, &relative)?;
     Ok(roots)
+}
+
+/// Target-discovery switches that change which files a build compiles.
+const DISCOVERY_SWITCHES: &[&str] = &["autolib", "autobins"];
+
+/// A manifest that turns target discovery off, or gives a `[lib]` or
+/// `[[bin]]` a `path` the walk does not root at, builds files this walk
+/// would not see, so it is refused. `[[test]]`, `[[bench]]` and
+/// `[[example]]` targets never ship and are not read.
+fn refuse_unmodelled_targets(crate_dir: &Path, roots: &[String]) -> Result<(), String> {
+    let manifest_path = crate_dir.join("Cargo.toml");
+    let shown = manifest_path.display();
+    let text = std::fs::read_to_string(&manifest_path)
+        .map_err(|err| format!("cannot read {shown}: {err}"))?;
+    let manifest: toml::Table =
+        toml::from_str(&text).map_err(|err| format!("cannot parse {shown}: {err}"))?;
+    let package = manifest.get("package").and_then(toml::Value::as_table);
+    for switch in DISCOVERY_SWITCHES {
+        if let Some(value) = package.and_then(|package| package.get(*switch)) {
+            return Err(format!(
+                "{shown} sets `{switch} = {value}`; this walk only models default target \
+                 discovery"
+            ));
+        }
+    }
+    let lib = manifest
+        .get("lib")
+        .map(std::slice::from_ref)
+        .unwrap_or_default();
+    let bins = match manifest.get("bin") {
+        None => &[][..],
+        Some(toml::Value::Array(bins)) => bins.as_slice(),
+        Some(_) => return Err(format!("{shown} has a `bin` key that is not `[[bin]]`")),
+    };
+    for (kind, target) in lib
+        .iter()
+        .map(|target| ("lib", target))
+        .chain(bins.iter().map(|target| ("bin", target)))
+    {
+        let Some(path) = target.get("path") else {
+            continue;
+        };
+        let Some(path) = path.as_str() else {
+            return Err(format!(
+                "{shown} gives a {kind} target a `path` that is not a string"
+            ));
+        };
+        if !roots.iter().any(|root| root == path) {
+            return Err(format!(
+                "{shown} points a {kind} target at {path:?}, which this walk does not root at; \
+                 move the target to a default location"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Parse `file`, keep it, and recurse into every `mod` declaration it keeps
