@@ -303,31 +303,34 @@ banner, no retry signal -- silently mislabeled data.
   one line, `No check reported a problem.`, not as the large "Every check
   passed" card. A finding's fix reads under the label `Fix`, as on Now and
   Accounts. Findings sit under their kind's name (Logins, Prices, ...), in
-  the same order as the passed checks' kinds.
+  the same order as the passed checks' kinds, each kind name set in the
+  same size and weight as the passed checks' kind names, with no rule under
+  it.
 - On a healthy daemon the head reads `Needs attention` with a green dot and a
   faint `0` and nothing under it; the "Every check passed" card shows, its
   title alone. No model-problem line shows while the Models badge is empty.
 - Opening `N checks passed` shows one closed line per kind (Providers,
   Config, Logins, Prices, Output limits, ...) with its count. Opening Output
-  limits shows one row per sentence: a shared sentence once, with the model
-  names that share it in a grid of columns beside it (no comma list) that
-  spans the rest of the card (on the `dense` case, `no default limit` forms
-  about five columns at 1440 px and two at 720 px), and a single check as its
-  name, then its sentence, no wider than a line of prose; in one kind the
-  single checks' sentences and the names grids start at one left edge; no
+  limits shows every check's name on one left edge: a single check as its
+  name, then its sentence beside it, no wider than a line of prose; a
+  sentence several checks share said once as a muted sub-heading, the model
+  names that share it one per row under it (no comma list, no grid beside
+  it; on the `dense` case `no default limit` heads its names); no
   warning or failure is listed. Opening Prompt cache shows `cache markers` as labelled numbers
   (lanes evaluated with the window, markers sent with no cache activity,
   with cache activity, too few turns to judge), a zero faint; on a daemon
   whose ledger could not answer it reads `unavailable: <class>`. Opening Prices
   shows `price tables` first, then each model's prices as `in $.., out $..,
   cache read $.., write 5m $.. / 1h $..`, a source named only for prices
-  its own `[models.X.pricing]` sets; no sentence shows a backtick. Two kinds left
+  its own `[models.X.pricing]` sets; models that share one price sentence sit
+  under it as its names; no sentence shows a backtick. Two kinds left
   open stay open across several refreshes.
-- The reachability line reads `Lanes since start: ...`; hovering it (or a
-  screen reader) gives `from real traffic; Doctor sends no test requests`.
-  Right after a restart every
-  lane reads `not used yet`; a lane whose request succeeds moves
-  to `reachable`. This line and the one-line checks all-clear are set in
+- `Lanes since start` heads three rows, `Reachable`, `Degraded` and `Not
+  used yet`, each with its count in a right-aligned figure column (a zero
+  faint); hovering the block (or a screen reader) gives `from real traffic;
+  Doctor sends no test requests`. Right after a restart every lane counts
+  under `Not used yet`; a lane whose request succeeds moves to `Reachable`.
+  These counts and the one-line checks all-clear are set in
   the page's sans text font, not monospace.
 - Every label and column head on all six views reads in sentence case
   (`Error rate`, `Members`, `Fix`, `Placement`), never in capitals and never

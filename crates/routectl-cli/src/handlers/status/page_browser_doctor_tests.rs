@@ -203,7 +203,7 @@ fn page_browser_doctor_draws_a_recovered_item_as_one_line() {
 ///
 /// Mutation checks: drop the doctorChecksLine return from doctorAllClear
 /// (always draw the card) -> red (the active case draws the card); drop the
-/// `font-family` from `.docreach, .docchecks` -> red (the line is mono).
+/// `font-family` from `.docchecks` -> red (the line is mono).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_doctor_shrinks_the_checks_all_clear_while_anything_needs_attention() {
@@ -247,24 +247,25 @@ fn reach(state_key: &str, verdict: &str) -> Value {
     json!({ "state_key": state_key, "reachability": verdict })
 }
 
-/// The reachability line says what it reports in words: lanes since start;
-/// that the verdicts come from real traffic, with no test request sent, is
-/// its title and is spoken with it. The `unknown` verdict reads "not
-/// used yet" while `reachable` and `degraded`, which have no other word,
-/// read as themselves, in the line's fixed order with each count. A verdict
-/// this build does not know is not dropped from the count: the doctor
-/// section stops drawing and says it could not read the payload. The line is
-/// prose, so it is set in the page's UI sans, not monospace.
+/// The lanes since start read as one verdict per row under the lead
+/// `Lanes since start`: `Reachable`, `Degraded`, `Not used yet` in that
+/// order, each label beside its count on one line, the counts right-aligned
+/// on one edge. A verdict no lane holds keeps its row at a faint zero. That
+/// the verdicts come from real traffic, with no test request sent, is the
+/// block's title and is spoken with it. A verdict this build does not know is
+/// not dropped from the count: the doctor section stops drawing and says it
+/// could not read the payload. The counts are figures in the page's UI sans
+/// with tabular digits, not monospace.
 ///
-/// Mutation checks: drop the `unknown` entry from REACH_WORDS -> red (the
-/// line reads "2 unknown"); make reachWord return '' for a token with no
-/// word -> red (reachable and degraded lose their word); let validatedReport
-/// accept any reachability token -> red (the unknown verdict is drawn past);
-/// drop the `font-family` from `.docreach, .docchecks` -> red (the line is
-/// mono).
+/// Mutation checks: map `unknown` to `unknown` in REACH_LABELS -> red (the
+/// row reads `unknown`); skip a verdict whose count is zero in reachRows ->
+/// red (two rows); let validatedReport accept any reachability token -> red
+/// (the unknown verdict is drawn past); drop `font-variant-numeric` from
+/// `.docreach-value` -> red (the figures are proportional); drop the
+/// `.docreach-list` grid -> red (the labels and counts stack).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_doctor_reachability_line_reads_in_plain_words() {
+fn page_browser_doctor_reachability_reads_one_count_per_row() {
     let out = doctor_scenario(
         "doctor-reach",
         "doctor",
@@ -273,17 +274,49 @@ fn page_browser_doctor_reachability_line_reads_in_plain_words() {
                 reach("a", "unknown"),
                 reach("b", "reachable"),
                 reach("c", "unknown"),
-                reach("d", "degraded"),
             ],
             "next": [reach("a", "reachable"), reach("b", "rerouted")],
         })),
     );
 
     let source = "from real traffic; Doctor sends no test requests";
+    assert_eq!(out["lead"], "Lanes since start", "{out:#}");
+    let rows = out["rows"].as_array().expect("reach rows");
+    let read: Vec<(&str, &str, bool)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["label"].as_str().expect("label"),
+                r["value"].as_str().expect("value"),
+                r["zero"] == true,
+            )
+        })
+        .collect();
     assert_eq!(
-        out["line"], "Lanes since start: 1 reachable, 1 degraded, 2 not used yet",
+        read,
+        vec![
+            ("Reachable", "1", false),
+            ("Degraded", "0", true),
+            ("Not used yet", "2", false)
+        ],
         "{out:#}"
     );
+    for row in rows {
+        assert_eq!(row["same_line"], true, "label beside its count: {out:#}");
+    }
+    let tops: Vec<i64> = rows
+        .iter()
+        .map(|r| r["top"].as_i64().expect("top"))
+        .collect();
+    assert!(
+        tops.windows(2).all(|w| w[0] < w[1]),
+        "one row each: {out:#}"
+    );
+    let rights: std::collections::BTreeSet<i64> = rows
+        .iter()
+        .map(|r| r["value_right"].as_i64().expect("right"))
+        .collect();
+    assert_eq!(rights.len(), 1, "counts right-aligned on one edge: {out:#}");
     assert_eq!(out["title"], source, "{out:#}");
     assert!(
         out["name"]
@@ -292,6 +325,7 @@ fn page_browser_doctor_reachability_line_reads_in_plain_words() {
         "{out:#}"
     );
     assert_prose_font(&out);
+    assert_eq!(out["figures"], "tabular-nums", "{out:#}");
     assert_eq!(out["after_error"], true, "{out:#}");
     let after = out["after"].as_str().expect("section text");
     assert!(!after.contains("Lanes since start"), "{out:#}");
@@ -468,30 +502,33 @@ fn page_browser_doctor_model_problems_equal_the_models_cause_lines_and_badge() {
     assert_eq!(out["link_action"], "models", "{out:#}");
 }
 
-/// A window a names-grid check runs at, and the fewest columns a grid of
-/// ten or more names must form there.
-const NAMES_GRID_SETUPS: [(&str, u64); 2] =
-    [("--window-size=1440,900", 3), ("--window-size=720,900", 2)];
+/// The windows the pass column check runs at.
+const PASS_COLUMN_WINDOWS: [&str; 2] = ["--window-size=1440,900", "--window-size=720,900"];
 
-/// On the dense case, every passed-check row whose subjects are a grid of
-/// ten or more names lays them out in at least three columns at 1440 px and
-/// two at 720 px, read as the distinct left edges its names start at; in
-/// each kind, a single check's sentence and a names grid start their right
-/// column at one x; and the page never scrolls sideways. Positive control:
-/// the dense report has such rows (`no default limit` among them), and a
-/// kind holds both row shapes.
+/// On the dense case, with every passed-check kind open, every check name in
+/// a kind starts at one left edge, whether it stands beside its own sentence
+/// or under a sentence it shares, and every single check's sentence sits on
+/// its name's line, starting at one x right of the names. A shared sentence is a sub-heading: it sits
+/// above the names that share it, starting at their left edge, in a color
+/// other than theirs, and is never itself a name. The Prices rows show the
+/// report's sentences byte for byte, grouped by sentence as served. The page
+/// never scrolls sideways. Positive control: the dense report has kinds with
+/// both a single check and a shared sentence (`no default limit` among the
+/// shared ones).
 ///
-/// Mutation checks: put `max-width: 46rem` back on `.docpass-list` -> red
-/// (two columns at 1440); set the `.docpass` columns to `minmax(0, 1fr)
-/// minmax(0, 1fr)` -> red (one column at 720); give a single check's row
-/// `1fr 1fr` columns again -> red (its sentence starts at another x).
+/// Mutation checks: drop `grid-template-columns: subgrid` from `.docpass`
+/// -> red (a single check's sentence drops under its name);
+/// put the shared names back in their own `docpass-names` grid beside the
+/// sentence -> red (names beside, not under, the sentence); give
+/// `.docpass--shared > .docpass-sentence` the name color -> red (not a
+/// sub-heading).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_doctor_a_long_names_grid_fills_the_row_on_the_dense_case() {
-    for (window, fewest) in NAMES_GRID_SETUPS {
+fn page_browser_doctor_pass_subjects_share_one_left_column() {
+    for window in PASS_COLUMN_WINDOWS {
         let out = browser::run_case_scenario_with(
             &browser::Scenario {
-                name: "doctor-names-grid",
+                name: "doctor-pass-columns",
                 hash: "doctor",
                 snippets: &[DOCTOR_DRIVER],
                 budget_ms: DOCTOR_BUDGET_MS,
@@ -504,52 +541,141 @@ fn page_browser_doctor_a_long_names_grid_fills_the_row_on_the_dense_case() {
         )
         .result;
 
-        let long: Vec<&Value> = out["grids"]
-            .as_array()
-            .expect("names grids")
-            .iter()
-            .filter(|g| g["names"].as_u64() >= Some(10))
-            .collect();
-        assert!(
-            long.iter().any(|g| g["detail"] == "no default limit"),
-            "positive control: {window}: a long names grid: {out:#}"
-        );
-        for grid in &long {
-            assert!(
-                grid["columns"].as_u64() >= Some(fewest),
-                "{window}: fewer than {fewest} columns: {grid:#}"
-            );
-        }
+        let sections = out["sections"].as_array().expect("pass sections");
         let mut mixed = 0;
-        for section in out["sections"].as_array().expect("pass sections") {
+        let mut shared_sentences = Vec::new();
+        for section in sections {
+            let lefts: Vec<i64> = section["name_lefts"]
+                .as_array()
+                .expect("name lefts")
+                .iter()
+                .map(|l| l.as_i64().expect("a left edge"))
+                .collect();
+            assert!(
+                lefts.iter().all(|l| (l - lefts[0]).abs() <= 1),
+                "{window}: `{}` names start at {lefts:?}",
+                section["id"]
+            );
             let rows = section["rows"].as_array().expect("rows");
-            let lefts = |grid: bool| -> Vec<f64> {
-                rows.iter()
-                    .filter(|r| r["grid"] == grid)
-                    .map(|r| r["right_left"].as_f64().expect("a left edge"))
-                    .collect()
-            };
-            let (single, grids) = (lefts(false), lefts(true));
-            if single.is_empty() || grids.is_empty() {
-                continue;
+            let single_lefts: Vec<i64> = rows
+                .iter()
+                .filter(|r| r["sentence"].is_null() && !r["detail_box"].is_null())
+                .map(|r| {
+                    let (name, detail) = (&r["name_boxes"][0], &r["detail_box"]);
+                    let top = |b: &Value| b["top"].as_i64().expect("top");
+                    assert!(
+                        (top(name) - top(detail)).abs() <= 4,
+                        "{window}: a sentence not beside its name: {r:#}"
+                    );
+                    detail["left"].as_i64().expect("left")
+                })
+                .collect();
+            assert!(
+                single_lefts
+                    .iter()
+                    .all(|l| (l - single_lefts[0]).abs() <= 1 && *l > lefts[0]),
+                "{window}: `{}` sentences start at {single_lefts:?}",
+                section["id"]
+            );
+            let shared: Vec<&Value> = rows.iter().filter(|r| !r["sentence"].is_null()).collect();
+            if shared.len() < rows.len() && !shared.is_empty() {
+                mixed += 1;
             }
-            mixed += 1;
-            for left in single.iter().chain(&grids) {
+            for row in shared {
+                let sentence = &row["sentence"];
+                let detail = row["detail"].as_str().expect("a shared sentence");
+                shared_sentences.push(detail.to_owned());
+                let names = row["names"].as_array().expect("names");
+                assert!(names.len() > 1, "{window}: {row:#}");
                 assert!(
-                    (left - grids[0]).abs() <= 1.0,
-                    "{window}: `{}` starts a right column at {left}, a names grid at {}: \
-                     {section:#}",
-                    section["id"],
-                    grids[0]
+                    !names.iter().any(|n| n == detail),
+                    "{window}: the sentence is a row label: {row:#}"
                 );
+                assert_ne!(
+                    row["sentence_color"], row["name_color"],
+                    "{window}: the sentence is not muted: {row:#}"
+                );
+                assert!(
+                    (sentence["left"].as_i64().expect("left") - lefts[0]).abs() <= 1,
+                    "{window}: the sentence starts off the names' edge: {row:#}"
+                );
+                let mut above = sentence["bottom"].as_i64().expect("bottom");
+                for name in row["name_boxes"].as_array().expect("name boxes") {
+                    let top = name["top"].as_i64().expect("top");
+                    assert!(
+                        top >= above - 1,
+                        "{window}: a name not on its own row: {row:#}"
+                    );
+                    above = name["bottom"].as_i64().expect("bottom");
+                }
             }
         }
         assert!(
             mixed >= 1,
             "positive control: {window}: a kind with both row shapes: {out:#}"
         );
+        assert!(
+            shared_sentences.iter().any(|s| s == OWN_LIMIT),
+            "positive control: {window}: `{OWN_LIMIT}` is shared: {out:#}"
+        );
+        assert_eq!(
+            drawn_rows(&out, "pricing"),
+            served_rows(&out, "pricing"),
+            "{window}: the Prices sentences as served"
+        );
         assert_eq!(out["page_scrolls_sideways"], false, "{window}: {out:#}");
     }
+}
+
+/// A kind's drawn rows as (sentence, names) pairs, sorted.
+fn drawn_rows(out: &Value, section: &str) -> Vec<(String, Vec<String>)> {
+    let id = format!("doctor-passes-{}", id_key(section));
+    let kind = out["sections"]
+        .as_array()
+        .expect("sections")
+        .iter()
+        .find(|k| k["id"] == id)
+        .unwrap_or_else(|| panic!("no kind {id}: {out:#}"));
+    kind["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|r| {
+            let names = r["names"].as_array().expect("names");
+            (
+                r["detail"].as_str().expect("a sentence").to_owned(),
+                names
+                    .iter()
+                    .map(|n| n.as_str().expect("name").to_owned())
+                    .collect(),
+            )
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// A section's served passes grouped by exact sentence, a set of
+/// (sentence, names) pairs sorted, so page order does not enter.
+fn served_rows(out: &Value, section: &str) -> Vec<(String, Vec<String>)> {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for f in out["served"].as_array().expect("served findings") {
+        if f["section"] != section || f["status"] != "Pass" {
+            continue;
+        }
+        let detail = f["detail"].as_str().expect("detail").to_owned();
+        let name = f["name"].as_str().expect("name").to_owned();
+        match groups.iter_mut().find(|(d, _)| *d == detail) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((detail, vec![name])),
+        }
+    }
+    assert!(
+        groups.len() > 1,
+        "premise: `{section}` passes served: {out:#}"
+    );
+    groups.sort();
+    groups
 }
 
 /// Whether `text` holds a word character, a comma, a space and a word
@@ -618,19 +744,21 @@ fn pass_kind_rows() -> Vec<Value> {
 /// count, in the order `routectl doctor` prints its sections (a section the
 /// page has no name for last, under its own token), totalling "N checks
 /// passed". Opened, a kind lists one row per sentence: a sentence several
-/// checks share is shown once, as the row's label, with the names that share
-/// it as separate grid items beside it, and a unique one beside its check's
-/// name, which comes first. No subject element anywhere on Doctor reads as a
+/// checks share is shown once, as a sub-heading above the names that share
+/// it, one name per row, and a unique one beside its check's name, which
+/// comes first. No subject element anywhere on Doctor reads as a
 /// comma-joined list. A warning or a failure is never in the list, even one
 /// whose sentence a pass shares. Every entry of an open kind sits on one left
-/// edge; at 1440 px a single check's sentence is no wider than 46rem and a
-/// row with a names grid takes more than that. The disclosure starts
+/// edge; at 1440 px a sentence, single or shared, is no wider than 46rem.
+/// The disclosure starts
 /// closed with every kind closed; with two kinds opened, both and the
 /// disclosure stay open across two refreshes.
 ///
 /// The findings are grouped by kind under the same names and in the same
 /// order as the passed checks (Logins before Output limits, though the
 /// failure sorts first by severity), a failure ahead of a warning in a kind.
+/// A finding kind's heading is set in the size and weight of a passed kind's
+/// name, in sentence case.
 ///
 /// Mutation checks: key passKindGroups' sentences by name instead of detail
 /// -> red (the shared sentence is drawn three times); drop the Pass filter
@@ -638,11 +766,10 @@ fn pass_kind_rows() -> Vec<Value> {
 /// the knobs count reads 4); drop keepOpenState's assignment -> red (the
 /// opened kinds close); swap two PASS_KINDS rows -> red (order); remove the
 /// sentence cap (`.docpass-name + .docpass-detail`) -> red (a single
-/// check's sentence is wider than 46rem); put `max-width: 46rem` on
-/// `.docpass` -> red (the shared row is held to 46rem); join
-/// the shared names into one docpass-name in doctorPassEntry -> red (one
+/// check's sentence is wider than 46rem); join the shared names into one docpass-name in doctorPassEntry -> red (one
 /// element, a comma list); drop inKindOrder in findingKindGroups -> red
-/// (Output limits heads the findings).
+/// (Output limits heads the findings); drop `.dockind-title` from the
+/// shared kind heading rule -> red (the finding heading is the small h3).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_once() {
@@ -733,6 +860,14 @@ fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_o
         "{out:#}"
     );
 
+    let heading = &out["heading_type"];
+    assert!(
+        !heading["finding"].is_null(),
+        "premise: a finding kind heading: {out:#}"
+    );
+    assert_eq!(heading["finding"], heading["pass"], "{out:#}");
+    assert_eq!(heading["finding"]["transform"], "none", "{out:#}");
+
     let opened = out["opened"].as_array().expect("opened kinds");
     let kind = |section: &str| {
         let id = format!("doctor-passes-{}", id_key(section));
@@ -753,13 +888,15 @@ fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_o
         "{out:#}"
     );
     assert_eq!(shared[0]["detail_first"], true, "{out:#}");
-    assert_eq!(shared[0]["names_display"], "grid", "{out:#}");
-    let detail_left = shared[0]["detail_left"].as_i64().expect("detail left");
-    for left in shared[0]["name_lefts"].as_array().expect("name lefts") {
+    assert_eq!(shared[0]["shared"], true, "{out:#}");
+    let mut above = shared[0]["detail_bottom"].as_i64().expect("detail bottom");
+    for top in shared[0]["name_tops"].as_array().expect("name tops") {
+        let top = top.as_i64().expect("top");
         assert!(
-            left.as_i64().expect("left") > detail_left,
-            "names sit beside the sentence: {out:#}"
+            top >= above,
+            "names one per row under the sentence: {out:#}"
         );
+        above = top + 1;
     }
     let own: Vec<&Value> = knobs.iter().filter(|e| e["detail"] == OWN_LIMIT).collect();
     assert_eq!(own.len(), 1, "{out:#}");
@@ -793,19 +930,11 @@ fn page_browser_doctor_passed_checks_group_by_kind_and_state_a_shared_sentence_o
     }
 
     let prose = 46.0 * 16.0;
-    let width = |entry: &Value| entry["width"].as_f64().expect("an open entry's width");
-    assert!(
-        width(shared[0]) > prose,
-        "the names grid row is held to the prose measure: {out:#}"
-    );
-    for entry in own.iter().chain(&long) {
+    for entry in own.iter().chain(&long).chain(&shared) {
         let w = entry["detail_width"]
             .as_f64()
             .expect("an open entry's sentence width");
-        assert!(
-            w > 0.0 && w <= prose,
-            "a single check's sentence is {w}px: {out:#}"
-        );
+        assert!(w > 0.0 && w <= prose, "a sentence is {w}px: {out:#}");
     }
     for section in ["knobs", "auth"] {
         let k = kind(section);

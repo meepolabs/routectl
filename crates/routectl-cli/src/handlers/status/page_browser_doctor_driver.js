@@ -204,7 +204,8 @@
   });
 
   // The doctor panel's reachability replaced by the row's list, then by the
-  // row's `next` list, which carries a verdict this build does not know.
+  // row's `next` list, which carries a verdict this build does not know. Each
+  // verdict row is read as its label beside its figure.
   d.scenario('doctor-reach', function () {
     var row = window.routectlDoctorRow;
     var state = { list: row.reachability };
@@ -215,13 +216,28 @@
       return JSON.stringify(agg);
     });
     var out = {};
-    return d.waitUntil('the reachability line', function () {
+    return d.waitUntil('the reachability rows', function () {
       return document.querySelector('#body-doctor .docreach');
-    }).then(function (line) {
-      out.line = d.shownText(line);
-      out.title = line.title;
-      out.name = d.accessibleName(line);
-      out.line_font = getComputedStyle(line).fontFamily;
+    }).then(function (block) {
+      var values = block.querySelectorAll('.docreach-value');
+      out.lead = textOrNull('#body-doctor .docreach-lead');
+      out.rows = Array.prototype.map.call(block.querySelectorAll('.docreach-label'),
+        function (label, i) {
+          var value = values[i];
+          return {
+            label: label.textContent,
+            value: value.textContent,
+            zero: value.classList.contains('mag-zero'),
+            same_line: Math.abs(label.getBoundingClientRect().top -
+              value.getBoundingClientRect().top) <= 2,
+            top: Math.round(label.getBoundingClientRect().top),
+            value_right: Math.round(value.getBoundingClientRect().right)
+          };
+        });
+      out.title = block.title;
+      out.name = d.accessibleName(block);
+      out.line_font = values.length ? getComputedStyle(values[0]).fontFamily : null;
+      out.figures = values.length ? getComputedStyle(values[0]).fontVariantNumeric : null;
       out.ui_font = getComputedStyle(document.body).fontFamily;
       state.list = row.next;
       return d.waitUntil('the doctor section after an unknown verdict', function () {
@@ -304,13 +320,15 @@
                 name_lefts: names.map(function (n) {
                   return Math.round(n.getBoundingClientRect().left);
                 }),
-                names_display: entry.querySelector('.docpass-names')
-                  ? getComputedStyle(entry.querySelector('.docpass-names')).display : null,
+                shared: entry.classList.contains('docpass--shared'),
                 detail: detail.textContent,
                 detail_first: entry.firstChild === detail,
                 detail_left: Math.round(detail.getBoundingClientRect().left),
+                detail_bottom: Math.round(detail.getBoundingClientRect().bottom),
+                name_tops: names.map(function (n) {
+                  return Math.round(n.getBoundingClientRect().top);
+                }),
                 left: Math.round(entry.getBoundingClientRect().left),
-                width: kind.open ? entry.getBoundingClientRect().width : null,
                 detail_width: kind.open ? detail.getBoundingClientRect().width : null
               };
             });
@@ -346,11 +364,21 @@
               function (n) { return n.textContent; })
           };
         });
+      function type(n) {
+        var cs = getComputedStyle(n);
+        return { size: cs.fontSize, weight: cs.fontWeight, transform: cs.textTransform };
+      }
+      var findingHead = document.querySelector('#body-doctor .dockind-title');
+      var passHead = document.querySelector('#doctor-passes .docpass-kind > summary');
+      out.heading_type = {
+        finding: findingHead ? type(findingHead) : null,
+        pass: passHead ? type(passHead) : null
+      };
       passes.open = true;
       row.open.forEach(function (id) { document.getElementById(id).open = true; });
       out.opened = kinds();
       out.subject_texts = Array.prototype.map.call(
-        document.querySelectorAll('#body-doctor .docpass-name, #body-doctor .docpass-names'),
+        document.querySelectorAll('#body-doctor .docpass-name'),
         function (n) { return n.textContent; });
       return d.waitFor('/status', 2);
     }).then(function () {
@@ -359,12 +387,25 @@
     });
   });
 
-  // Every passed-check kind opened, then each row whose subjects are a
-  // names grid read: how many names, and at how many distinct left edges
-  // they start (the grid's columns).
-  d.scenario('doctor-names-grid', function () {
+  // Every passed-check kind opened, then each kind read: the left edge of
+  // every check name in it, and each shared sentence's box beside the boxes
+  // of the names under it. The served report's passes are kept so the drawn
+  // sentences can be compared with them.
+  d.scenario('doctor-pass-columns', function () {
+    var served = { findings: null };
+    d.rewrite(function (url, text) {
+      if (url.pathname === '/status') {
+        served.findings = JSON.parse(text).panels.doctor.data.report.findings;
+      }
+      return text;
+    });
+    function box(n) {
+      var r = n.getBoundingClientRect();
+      return { left: Math.round(r.left), top: Math.round(r.top), bottom: Math.round(r.bottom),
+        right: Math.round(r.right) };
+    }
     return d.waitUntil('the passed checks', function () {
-      return document.querySelector('#doctor-passes .docpass-kind');
+      return served.findings && document.querySelector('#doctor-passes .docpass-kind');
     }).then(function () {
       document.getElementById('doctor-passes').open = true;
       Array.prototype.forEach.call(document.querySelectorAll('#doctor-passes .docpass-kind'),
@@ -375,26 +416,25 @@
         inner_width: window.innerWidth,
         page_scrolls_sideways:
           document.documentElement.scrollWidth > document.documentElement.clientWidth,
-        grids: Array.prototype.map.call(document.querySelectorAll('#doctor-passes .docpass-names'),
-          function (grid) {
-            var lefts = {};
-            Array.prototype.forEach.call(grid.querySelectorAll('.docpass-name'), function (n) {
-              lefts[Math.round(n.getBoundingClientRect().left)] = true;
-            });
-            return {
-              detail: grid.parentNode.querySelector('.docpass-detail').textContent,
-              names: grid.querySelectorAll('.docpass-name').length,
-              columns: Object.keys(lefts).length
-            };
-          }),
+        served: served.findings,
         sections: Array.prototype.map.call(document.querySelectorAll('#doctor-passes .docpass-kind'),
           function (kind) {
             return {
               id: kind.id,
+              name_lefts: Array.prototype.map.call(kind.querySelectorAll('.docpass-name'),
+                function (n) { return box(n).left; }),
               rows: Array.prototype.map.call(kind.querySelectorAll('.docpass'), function (row) {
+                var sentence = row.querySelector('.docpass-sentence');
+                var detail = row.querySelector('.docpass-detail');
                 return {
-                  grid: !!row.querySelector('.docpass-names'),
-                  right_left: row.children[1].getBoundingClientRect().left
+                  names: Array.prototype.map.call(row.querySelectorAll('.docpass-name'),
+                    function (n) { return n.textContent; }),
+                  name_boxes: Array.prototype.map.call(row.querySelectorAll('.docpass-name'), box),
+                  detail: detail ? detail.textContent : null,
+                  detail_box: detail ? box(detail) : null,
+                  sentence: sentence ? box(sentence) : null,
+                  sentence_color: sentence ? getComputedStyle(sentence).color : null,
+                  name_color: getComputedStyle(row.querySelector('.docpass-name')).color
                 };
               })
             };

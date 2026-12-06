@@ -8,11 +8,10 @@
   var DOCTOR_SEVERITIES = { Pass: 1, Warn: 1, Fail: 1 };
 
   // The reachability verdicts the panel folds from each target's last settled
-  // outcome, worst-known-first for the summary line. Same fail-closed posture
-  // as the severities above. A token reads as itself unless REACH_WORDS
-  // names a plainer word for it.
+  // outcome, in the order their rows are listed. Same fail-closed posture as
+  // the severities above.
   var REACHABILITY_TOKENS = ['reachable', 'degraded', 'unknown'];
-  var REACH_WORDS = { unknown: 'not used yet' };
+  var REACH_LABELS = { reachable: 'Reachable', degraded: 'Degraded', unknown: 'Not used yet' };
 
   // The needs-attention part of the view, from the attention source: the
   // shared list under a head that carries the daemon's own active tally and
@@ -125,31 +124,37 @@
   // neither credit nor debit a lane. A lane stays `unknown` until a request
   // ends in success or in a failure that counts against its circuit, so a
   // lane that only ever saw a 400 still reads "not used yet". Where the
-  // verdicts come from is the line's title and visually hidden text.
-  var REACH_LEAD = 'Lanes since start: ';
+  // verdicts come from is the block's title and visually hidden text.
+  var REACH_LEAD = 'Lanes since start';
   var REACH_SOURCE = 'from real traffic; Doctor sends no test requests';
 
   function doctorReach(reachability) {
-    var line = markRefreshUnit(document.createElement('p'), 'reach');
-    line.className = 'docverdict-sub docreach';
-    line.textContent = REACH_LEAD + reachSummary(reachability);
-    line.title = REACH_SOURCE;
-    line.appendChild(srOnlyText(' (' + REACH_SOURCE + ')'));
-    return line;
+    var block = markRefreshUnit(document.createElement('div'), 'reach');
+    block.className = 'docreach';
+    block.title = REACH_SOURCE;
+    block.appendChild(docText('docreach-lead', REACH_LEAD));
+    if (!reachability.length) {
+      block.appendChild(docText('docreach-none', 'no lanes yet'));
+    } else {
+      block.appendChild(reachRows(reachability));
+    }
+    block.appendChild(srOnlyText(' (' + REACH_SOURCE + ')'));
+    return block;
   }
 
-  function reachSummary(reachability) {
-    if (!reachability.length) { return 'no lanes yet'; }
-    var parts = [];
+  // One verdict per row, its count in a figure column; a verdict no lane
+  // holds keeps its row at a faint zero, so the rows hold still as lanes move.
+  function reachRows(reachability) {
+    var list = document.createElement('div');
+    list.className = 'docreach-list';
     REACHABILITY_TOKENS.forEach(function (token) {
       var n = reachability.filter(function (t) { return t.reachability === token; }).length;
-      if (n) { parts.push(n + ' ' + reachWord(token)); }
+      list.appendChild(docText('docreach-label', REACH_LABELS[token]));
+      var v = docText('docreach-value', String(n));
+      if (!n) { v.classList.add('mag-zero'); }
+      list.appendChild(v);
     });
-    return parts.join(', ');
-  }
-
-  function reachWord(token) {
-    return REACH_WORDS[token] || token;
+    return list;
   }
 
   // A zero count reads faint: no failures is the good state, so it must not
@@ -429,25 +434,25 @@
     return det;
   }
 
-  // One row per sentence in two columns. A sentence several checks share is
-  // the row's label, the names that share it a grid beside it; one check
-  // reads as its name, then its sentence.
+  // Every check's name starts at one left edge. A single check is one row:
+  // its name, then its sentence. A sentence several checks share is said once,
+  // as a muted sub-heading, with the names that share it one per row under it.
   function doctorPassEntry(sentence, id) {
     var entry = document.createElement('div');
     entry.id = id;
-    entry.className = 'docpass';
-    var detail = docText('docpass-detail', sentence.detail);
     if (sentence.names.length > 1) {
-      var names = document.createElement('div');
-      names.className = 'docpass-names';
+      entry.className = 'docpass docpass--shared';
+      var head = document.createElement('p');
+      head.className = 'docpass-detail docpass-sentence';
+      head.textContent = sentence.detail;
+      entry.appendChild(head);
       sentence.names.forEach(function (name) {
-        names.appendChild(docText('docpass-name', name));
+        entry.appendChild(docText('docpass-name', name));
       });
-      entry.appendChild(detail);
-      entry.appendChild(names);
     } else {
+      entry.className = 'docpass';
       entry.appendChild(docText('docpass-name', sentence.names[0]));
-      entry.appendChild(detail);
+      entry.appendChild(docText('docpass-detail', sentence.detail));
     }
     return entry;
   }

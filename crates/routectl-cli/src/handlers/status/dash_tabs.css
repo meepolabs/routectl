@@ -371,6 +371,31 @@
   margin: 0;
   font-family: var(--font-ui);
 }
+/* Lanes since start: a muted lead over one verdict per row, each count in a
+   right-aligned figure column. */
+.docreach {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.docreach-lead, .docreach-none {
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+.docreach-list {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content;
+  gap: var(--sp-1) var(--sp-5);
+  width: fit-content;
+  max-width: 100%;
+}
+.docreach-label { color: var(--fg); min-width: 0; }
+.docreach-value {
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+  text-align: right;
+}
 .docattn-count {
   font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
@@ -404,13 +429,24 @@
 .doccount-value--warn { color: var(--warn); }
 .doccount-value--bad { color: var(--neg); }
 
-/* Findings by kind: each kind's name heads its own list of cards. */
+/* Findings by kind: each kind's name heads its own list of cards, set as
+   the passed checks' kind names are: the base size at the title weight, no
+   rule under it. */
 .dockind {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
-.dockind-title { margin: 0 0 var(--sp-2); }
+.dockind-title, .docpass-kind > summary {
+  font-size: var(--fs-base);
+  font-weight: 600;
+}
+.dockind-title {
+  margin: 0 0 var(--sp-2);
+  padding: 0;
+  border: 0;
+  color: var(--fg);
+}
 .doclist {
   display: flex;
   flex-direction: column;
@@ -487,11 +523,10 @@
 .docfix-code:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
 
 /* ---- doctor: passed checks by kind ----
-   One closed line per kind; an open kind is one row per sentence on one
-   pair of columns, so every row's second column starts at one x: a check's
-   name, then its sentence, never wider than a line of prose; or a shared
-   sentence beside a grid of the names that share it, which takes the rest
-   of the row and wraps into as many columns as fit. */
+   One closed line per kind; an open kind is one two-column grid its rows
+   share (subgrid), so every check's name starts at one x and every sentence
+   beside a name at another. A sentence several checks share spans both
+   columns as a muted sub-heading, the names under it one per row. */
 .docpass-kinds {
   display: flex;
   flex-direction: column;
@@ -502,32 +537,35 @@
 }
 .docpass-count {
   font-family: var(--font-ui);
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
 .docpass-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-  padding: var(--sp-1) 0 var(--sp-3) var(--sp-4);
+  display: grid;
+  grid-template-columns: minmax(min(100%, var(--col-docpass)), max-content) minmax(0, 1fr);
+  column-gap: var(--sp-5);
+  row-gap: var(--sp-2);
+  padding: var(--sp-2) 0 var(--sp-4) var(--sp-4);
   min-width: 0;
 }
 .docpass {
+  grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: minmax(min(100%, var(--col-docpass)), 1fr) minmax(0, 3fr);
-  gap: var(--sp-half) var(--sp-3);
+  grid-template-columns: subgrid;
+  row-gap: var(--sp-1);
   align-items: baseline;
   min-width: 0;
 }
-.docpass-name + .docpass-detail { max-width: 46rem; }
-.docpass-names {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--col-docpass)), 1fr));
-  gap: var(--sp-half) var(--sp-3);
-  min-width: 0;
+.docpass--shared { margin-top: var(--sp-2); }
+.docpass--shared > .docpass-name { grid-column: 1; }
+.docpass-sentence {
+  grid-column: 1 / -1;
+  margin: 0;
+  max-width: 46rem;
 }
+.docpass-name + .docpass-detail { max-width: 46rem; }
 .docpass-name {
-  font-size: var(--fs-small);
   color: var(--fg);
   min-width: 0;
   overflow-wrap: anywhere;
