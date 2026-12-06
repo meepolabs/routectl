@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from dataclasses import asdict
+from typing import Dict, Optional, Set, Tuple
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -737,6 +738,7 @@ class PreflightTests(MatrixTestCase):
 
 HELD_HEADER = "lane\tdetail\tnote\n"
 HELD_LANE = "openai-compat.ollama"
+CellStates = Tuple[CellState, Optional[str], Optional[str]]
 
 
 class HoldTests(MatrixTestCase):
@@ -746,8 +748,8 @@ class HoldTests(MatrixTestCase):
         with open(self.paths.held_lanes_tsv, "w", encoding="utf-8") as handle:
             handle.write("# planted\n" + HELD_HEADER + "".join(row + "\n" for row in rows))
 
-    def states_by_lane(self, led: ledger.RunLedger) -> dict:
-        out: dict = {}
+    def states_by_lane(self, led: ledger.RunLedger) -> Dict[str, Set[CellStates]]:
+        out: Dict[str, Set[CellStates]] = {}
         for e in led.entries:
             out.setdefault(e.spec.lane, set()).add((e.state, e.reason, e.detail))
         return out

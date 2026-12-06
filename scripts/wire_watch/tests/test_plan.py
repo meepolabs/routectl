@@ -20,7 +20,7 @@ from unittest import mock
 from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIRE_WATCH = os.path.dirname(HERE)
@@ -146,6 +146,10 @@ def estimate_of(block: dict) -> Optional[Dict[str, Optional[int]]]:
     return out
 
 
+def not_run_lines(block: dict) -> List[str]:
+    return [line for line in block["lines"] if line.startswith("not run: ")]
+
+
 def all_specs_for(pattern: str) -> List[CellSpec]:
     return [s for s in all_specs() if fnmatch.fnmatchcase(s.id, pattern)]
 
@@ -245,6 +249,26 @@ class CountTests(PlanCase):
 
         self.assertEqual(done.returncode, run.EXIT_BINARY, done.stderr)
         self.assertEqual(done.stdout, "")
+
+
+class NotRunLineTests(PlanCase):
+    def test_a_missing_key_reads_not_run_credential_missing_on_its_lane_only(self) -> None:
+        os.remove(os.path.join(self.rig.keys, "ollama-api-key"))
+
+        done = self.plan([SEAT_PAIRING, KEYED_PAIRING])
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lanes = parse_plan(done.stdout)
+        self.assertEqual(not_run_lines(lanes[PAID_LANE]), ["not run: 8 credential (missing)"])
+        self.assertEqual(not_run_lines(lanes[SEAT_LANE]), [])
+
+    def test_a_present_key_prints_no_not_run_line(self) -> None:
+        done = self.plan([SEAT_PAIRING, KEYED_PAIRING])
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lanes = parse_plan(done.stdout)
+        self.assertEqual(lanes[PAID_LANE]["to_launch"], 8)
+        self.assertEqual(not_run_lines(lanes[PAID_LANE]), [])
 
 
 class EstimateTests(PlanCase):
@@ -485,6 +509,7 @@ class InProcessPlanCase(PlanCase):
             code = run.refusal_code(lambda: run.print_plan(opts, self.rig.env()))
         return code, (built[0] if built else None), out.getvalue(), "\n".join(logs.output)
 
+
 class HoldPlanTests(InProcessPlanCase):
     def test_a_committed_hold_marks_the_lane_held_in_the_plan_with_no_key(self) -> None:
         os.remove(os.path.join(self.rig.keys, "ollama-api-key"))
@@ -499,7 +524,27 @@ class HoldPlanTests(InProcessPlanCase):
         self.assertEqual(held, {(CellState.NOT_RUN, "held", "account-on-hold")})
         lanes = parse_plan(out)
         self.assertEqual((lanes[PAID_LANE]["planned"], lanes[PAID_LANE]["to_launch"]), (8, 0))
+        self.assertEqual(not_run_lines(lanes[PAID_LANE]), ["not run: 8 held (account-on-hold)"])
         self.assertEqual((lanes[SEAT_LANE]["planned"], lanes[SEAT_LANE]["to_launch"]), (8, 8))
+        self.assertEqual(not_run_lines(lanes[SEAT_LANE]), [])
+
+    def test_a_lane_held_by_flag_reads_its_detail_token(self) -> None:
+        code, _, out, logged = self.planned([KEYED_PAIRING], "--hold", f"{PAID_LANE}=smoke-failed")
+
+        self.assertEqual(code, run.EXIT_OK, logged)
+        self.assertEqual(not_run_lines(parse_plan(out)[PAID_LANE]), ["not run: 8 held (smoke-failed)"])
+
+    def test_a_lane_with_two_reasons_prints_one_line_each_in_reason_order(self) -> None:
+        # codex cells lose their driver; the other two drivers' cells reach the missing key.
+        os.remove(os.path.join(self.rig.keys, "ollama-api-key"))
+        os.remove(os.path.join(self.paths.drivers_dir, "codex.sh"))
+
+        code, _, out, logged = self.planned([f"*.{PAID_LANE}.*"])
+
+        self.assertEqual(code, run.EXIT_OK, logged)
+        lane = parse_plan(out)[PAID_LANE]
+        self.assertEqual((lane["planned"], lane["to_launch"]), (24, 0))
+        self.assertEqual(not_run_lines(lane), ["not run: 8 driver (missing)", "not run: 16 credential (missing)"])
 
     def test_a_flag_cannot_change_or_lift_a_committed_hold(self) -> None:
         self.commit_hold(PAID_LANE, "account-on-hold")
@@ -553,7 +598,7 @@ class HoldPlanTests(InProcessPlanCase):
 
 
 class AdmissionPlanTests(InProcessPlanCase):
-    def paid_states(self, led: Optional[RunLedger]) -> set:
+    def paid_states(self, led: Optional[RunLedger]) -> Set[Tuple[CellState, Optional[str], Optional[str]]]:
         assert led is not None
         return {(e.state, e.reason, e.detail) for e in led.entries if e.spec.lane == PAID_LANE}
 
@@ -567,7 +612,9 @@ class AdmissionPlanTests(InProcessPlanCase):
         lanes = parse_plan(out)
         self.assertEqual((lanes[PAID_LANE]["planned"], lanes[PAID_LANE]["to_launch"]), (8, 0))
         self.assertIn("paid: admission opt-in, budget none", lanes[PAID_LANE]["lines"])
+        self.assertEqual(not_run_lines(lanes[PAID_LANE]), ["not run: 8 token-budget (not-opted-in)"])
         self.assertEqual((lanes[SEAT_LANE]["planned"], lanes[SEAT_LANE]["to_launch"]), (8, 8))
+        self.assertEqual(not_run_lines(lanes[SEAT_LANE]), [])
 
     def test_an_opt_in_lane_with_a_budget_is_planned_to_launch(self) -> None:
         code, led, out, logged = self.planned(

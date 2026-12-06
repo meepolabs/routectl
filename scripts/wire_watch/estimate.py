@@ -28,6 +28,11 @@ paid_lanes.dollars gives for the estimated input, output and cache-read
 tokens (unavailable when a used dimension has no price), and a warning
 when the estimated billed tokens exceed the budget. A free lane shows no budget and no dollar figure.
 
+Each lane with cells the plan already marks NOT_RUN prints one line per
+reason and detail, "not run: N <reason> (<detail>)", reasons in
+ledger.NotRunReason order and details sorted within a reason, so a missing
+key, a hold and a not-opted-in paid lane read here as in the report.
+
 Public API
   EstimateSourceError          the --estimate-from file is unreadable or
                                refused
@@ -42,6 +47,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+from collections import Counter
 from fractions import Fraction
 from typing import Dict, List, Mapping, Optional, Tuple
 
@@ -52,7 +58,7 @@ import ledger  # noqa: E402
 import paid_lanes  # noqa: E402
 import sources_summary  # noqa: E402
 from lane_use import LaneUse, use_by_lane  # noqa: E402
-from ledger import CellState, RunInputs, RunLedger  # noqa: E402
+from ledger import CellState, NotRunReason, RunInputs, RunLedger  # noqa: E402
 from paid_lanes import PaidLane  # noqa: E402
 
 DOLLAR_PLACES = 4
@@ -66,6 +72,10 @@ ESTIMATE_FIELDS: Tuple[Tuple[str, str], ...] = (
     ("cache_read_billed", "cache read"),
 )
 BILLED_FIELDS = ("input_tokens", "output_tokens", "cache_read_billed")
+REASON_ORDER = {reason.value: i for i, reason in enumerate(NotRunReason)}
+# (reason, detail or None, cells) for one lane, in print order. The ledger
+# gives every NOT_RUN cell a reason.
+NotRunGroups = List[Tuple[Optional[str], Optional[str], int]]
 
 
 class EstimateSourceError(Exception):
@@ -139,11 +149,18 @@ def _no_estimate_line(lane: str, source: Mapping[str, LaneUse]) -> str:
     return "  no estimate: no cell of this lane exited with usage in the earlier run"
 
 
-def _lane_lines(lane: str, planned: int, to_launch: int, source: Optional[Mapping[str, LaneUse]],
-                paid: Mapping[str, PaidLane], budgets: Mapping[str, int]) -> List[str]:
+def _not_run_line(reason: Optional[str], detail: Optional[str], cells: int) -> str:
+    suffix = "" if detail is None else f" ({detail})"
+    return f"  not run: {cells} {reason}{suffix}"
+
+
+def _lane_lines(lane: str, planned: int, to_launch: int, not_run: NotRunGroups,
+                source: Optional[Mapping[str, LaneUse]], paid: Mapping[str, PaidLane],
+                budgets: Mapping[str, int]) -> List[str]:
     noun = "cell" if planned == 1 else "cells"
     kind = " (paid)" if lane in paid else ""
     lines = [f"lane {lane}{kind}: {planned} {noun} planned, {to_launch} to launch"]
+    lines += [_not_run_line(reason, detail, cells) for reason, detail, cells in not_run]
     estimated = None
     if source is not None:
         use = source.get(lane)
@@ -165,6 +182,24 @@ def _lane_counts(plan: RunLedger) -> Mapping[str, Tuple[int, int]]:
         planned, pending = counts.get(entry.spec.lane, (0, 0))
         counts[entry.spec.lane] = (planned + 1, pending + (entry.state is CellState.PENDING))
     return dict(sorted(counts.items()))
+
+
+def _not_run_groups(plan: RunLedger) -> Mapping[str, NotRunGroups]:
+    """{lane: its NOT_RUN cells counted per (reason, detail)}, only lanes
+    with at least one."""
+    counts: Dict[str, Counter[Tuple[Optional[str], Optional[str]]]] = {}
+    for entry in plan.entries:
+        if entry.state is CellState.NOT_RUN:
+            counts.setdefault(entry.spec.lane, Counter())[(entry.reason, entry.detail)] += 1
+    return {
+        lane: [(reason, detail, n) for (reason, detail), n in sorted(found.items(), key=_group_order)]
+        for lane, found in counts.items()
+    }
+
+
+def _group_order(item: Tuple[Tuple[Optional[str], Optional[str]], int]) -> Tuple[int, str]:
+    (reason, detail), _ = item
+    return REASON_ORDER.get(reason or "", len(REASON_ORDER)), detail or ""
 
 
 def _header(plan: RunLedger, counts: Mapping[str, Tuple[int, int]], source: Optional[RunLedger]) -> List[str]:
@@ -208,9 +243,10 @@ def _inputs_lines(inputs: RunInputs) -> List[str]:
 def render(plan: RunLedger, source: Optional[RunLedger], paid: Mapping[str, PaidLane],
            budgets: Mapping[str, int]) -> str:
     counts = _lane_counts(plan)
+    not_run = _not_run_groups(plan)
     source_use = None if source is None else use_by_lane(source)
     lines = _inputs_lines(plan.inputs) + _header(plan, counts, source)
     for lane, (planned, pending) in counts.items():
         lines.append("")
-        lines += _lane_lines(lane, planned, pending, source_use, paid, budgets)
+        lines += _lane_lines(lane, planned, pending, not_run.get(lane, []), source_use, paid, budgets)
     return "\n".join(lines) + "\n"

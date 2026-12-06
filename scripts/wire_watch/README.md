@@ -293,7 +293,13 @@ with its state (`NOT REFRESHED` on a lane that is not refreshed), as_of,
 source, window, primary, extras and listed count (`sources_summary.py`).
 After those, each lane's cells planned and cells to launch (those
 the steps above did not already mark `NOT_RUN`; a held or not-opted-in
-lane shows 0 to launch), and it exits 0. It
+lane shows 0 to launch). Under each lane, one line per reason and detail
+counts the cells those steps marked `NOT_RUN`, as
+`not run: N <reason> (<detail>)` (for example `not run: 8 credential
+(missing)`, `not run: 8 held (account-on-hold)` or `not run: 8
+token-budget (not-opted-in)`), reasons in the order driver, credential,
+ingress, model-access, token-budget, held and details sorted within a
+reason; a lane with every cell to launch prints none. It exits 0. It
 creates nothing: no report dir, no `run.lock`, no `run.json`, no
 `routectl.bin`, and no cell starts.
 
