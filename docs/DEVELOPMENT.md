@@ -1117,9 +1117,9 @@ points at, no alias glob shadowing a nickname, the `switch-from` and
 `switch-target` aliases both or neither (each naming a primary or extra
 nickname, the two on providers of different `format`), every primary or
 extra on an `openrouter.ai` provider running a non-empty id followed by
-`:free` unless the lane has a `paid_lanes.tsv` row (on such a lane, every
-primary or extra's provider `base_url` a plain basic string whose host the
-weld can read, no TOML escape), one well-formed
+`:free` unless the lane has a `paid_lanes.tsv` row (on a lane without one,
+any `base_url` a primary or extra's provider declares a plain basic string
+whose host the weld can read, no TOML escape), one well-formed
 model_sources.tsv row per models.tsv lane (with no key, profile, account id
 or path shape in a source), and each Bedrock lane naming only its key's
 region. Add or drop a run model in
