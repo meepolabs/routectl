@@ -556,11 +556,11 @@ fn expected_pools(accounts: &[Value]) -> Vec<(String, Vec<String>)> {
         let account = str_of(&row["account"], "an account").to_string();
         let pools = row["pools"].as_array().expect("a pool list");
         if pools.is_empty() {
-            solo.push(("no pool".to_string(), vec![account]));
+            solo.push(("No pool".to_string(), vec![account]));
             continue;
         }
         for pool in pools {
-            let name = format!("pool {}", str_of(pool, "a pool"));
+            let name = format!("Pool {}", str_of(pool, "a pool"));
             named.entry(name).or_default().push(account.clone());
         }
     }
@@ -684,7 +684,7 @@ fn page_browser_now_a_seat_with_no_reading_says_so_never_a_zero_meter() {
     assert_eq!(codex["bars"], 0, "{codex:#}");
     assert_eq!(codex["meters"], Value::Array(Vec::new()), "{codex:#}");
     assert!(
-        drawn_pools(&result).contains(&("no pool".to_string(), vec!["codex".to_string()])),
+        drawn_pools(&result).contains(&("No pool".to_string(), vec!["codex".to_string()])),
         "Codex in no pool is a pool of one: {result:#}"
     );
     assert_eq!(seat["bars"], 2, "positive control: {seat:#}");

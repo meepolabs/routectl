@@ -357,7 +357,7 @@ fn page_browser_models_a_lane_row_is_kept_across_two_refreshes() {
         assert_ne!(pair[0]["figure"], pair[1]["figure"], "{obs:#?}");
     }
     let detail = obs[2]["detail"].as_str().expect("detail text");
-    for part in ["capabilities", "changed fields", "field_00", "other fields"] {
+    for part in ["Capabilities", "Changed fields", "field_00", "other fields"] {
         assert!(detail.contains(part), "`{part}` in the detail: {detail}");
     }
 }
@@ -458,7 +458,7 @@ fn page_browser_models_transit_reads_counts_or_unmeasured_and_never_a_failure_wo
     let sonnet = model_row(&result, "models-lanes", "claude-sonnet-4-5");
     let glm_row = model_row(&result, "models-lanes", "glm-5");
     let transit_of = |lane: &Value| {
-        lane["pairs"]["changed in transit"]
+        lane["pairs"]["Changed in transit"]
             .as_str()
             .unwrap_or("")
             .to_owned()
@@ -882,14 +882,18 @@ const CAPS_EXTRA: &str = "window.routectlModels = { extraCapabilities: [\
 /// Every opened lane draws its own capabilities block, one capability per
 /// row in two aligned columns: each row on its own line, every row's name
 /// cell ending at one right edge and every verdict starting at one left
-/// edge past it, in the type the changed-fields list of the same panel
-/// uses. Inside the block no chip draws and no comma joins capabilities.
+/// edge past it, at the size of the changed-fields list of the same panel.
+/// A capability name is words, so it is in the UI sans; a field path is
+/// copied, so it is in monospace. Inside the block no chip draws and no
+/// comma joins capabilities.
 /// Positive control: the names differ in length (the longest is three times
 /// the shortest), and the multi-lane model's lanes each hold one block.
 ///
 /// Mutation checks: give each `.models-cap` its own two columns
 /// (`grid-template-columns: max-content max-content` for `subgrid`) -> red
-/// (the name edges differ); draw the capabilities as `.hchips` again -> red.
+/// (the name edges differ); draw the capabilities as `.hchips` again -> red;
+/// drop the `font-family` from `.models-cap-name` -> red (the `code`
+/// element falls back to the browser's monospace).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
@@ -935,7 +939,16 @@ fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
         }
         if let Some(paths) = lane["paths"].as_array().filter(|p| !p.is_empty()) {
             saw_paths = true;
-            assert_eq!(rows[0]["font"], paths[0]["font"], "{lane:#}");
+            assert_eq!(rows[0]["font_size"], paths[0]["font_size"], "{lane:#}");
+            let (cap, path) = (
+                rows[0]["font_family"].as_str().unwrap_or(""),
+                paths[0]["font_family"].as_str().unwrap_or(""),
+            );
+            assert!(
+                cap.contains("sans-serif") && !cap.contains("monospace"),
+                "{lane:#}"
+            );
+            assert!(path.contains("monospace"), "{lane:#}");
         }
     }
     assert!(
@@ -1141,8 +1154,8 @@ fn page_browser_models_every_open_lane_shares_one_key_column() {
         assert!(
             lanes
                 .iter()
-                .any(|l| lists(l) == ["changed fields", "capabilities"])
-                && lanes.iter().any(|l| lists(l) == ["capabilities"])
+                .any(|l| lists(l) == ["Changed fields", "Capabilities"])
+                && lanes.iter().any(|l| lists(l) == ["Capabilities"])
                 && panels
                     .iter()
                     .any(|p| p["lanes"].as_array().is_some_and(|l| l.len() == 2)),
@@ -1582,13 +1595,13 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
             .keys()
             .map(String::as_str)
             .collect();
-        for key in ["state", "model", "account"] {
+        for key in ["State", "Model", "Account"] {
             assert!(keys.contains(&key), "`{key}` in {lane:#}");
         }
-        assert!(!keys.contains(&"refuses"), "no refusal, no pair: {lane:#}");
+        assert!(!keys.contains(&"Refuses"), "no refusal, no pair: {lane:#}");
         let measured = lane["label"] == "anthropic-a" || lane["label"] == "pt";
         assert_eq!(
-            keys.contains(&"changed in transit"),
+            keys.contains(&"Changed in transit"),
             measured,
             "transit only where checked: {lane:#}"
         );
@@ -1600,7 +1613,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
                 .all(|v| v != "-"),
             "no dash pair: {lane:#}"
         );
-        assert_eq!(lane["pairs"]["state"], "ok", "{lane:#}");
+        assert_eq!(lane["pairs"]["State"], "ok", "{lane:#}");
         assert_eq!(lane["names"].as_array().map(Vec::len), Some(1), "{lane:#}");
     }
     let pt = lanes
@@ -1608,8 +1621,8 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
         .find(|l| l["label"] == "pt")
         .expect("the passthrough lane");
     assert_eq!(strs(&pt["names"]), ["pt-opus"], "{pt:#}");
-    assert_eq!(pt["pairs"]["account"], "client credential", "{pt:#}");
-    assert_eq!(pt["pairs"]["changed in transit"], "0 of 4");
+    assert_eq!(pt["pairs"]["Account"], "client credential", "{pt:#}");
+    assert_eq!(pt["pairs"]["Changed in transit"], "0 of 4");
 
     let refused = fleet("window.routectlModels = { fleet: true, fleetRefusal: true };");
     let refused_opus = model_row(&refused, "models-lanes", "claude-opus-5-5");
@@ -1620,7 +1633,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
         .find(|l| l["label"] == "pt")
         .expect("the passthrough lane");
     assert_eq!(
-        refused_pt["pairs"]["refuses"], "web search refused",
+        refused_pt["pairs"]["Refuses"], "web search refused",
         "positive control: a lane with a refusal shows it: {refused_pt:#}"
     );
 
@@ -1636,7 +1649,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
     let only = &codex["lanes"][0];
     assert_eq!(only["label"], "codex", "{codex:#}");
     let keys: Vec<&String> = only["pairs"].as_object().expect("pairs").keys().collect();
-    assert_eq!(keys, ["account"], "{codex:#}");
+    assert_eq!(keys, ["Account"], "{codex:#}");
 
     let haiku = model_row(&result, "models-lanes", "claude-haiku-5-5");
     assert_eq!(strs(&haiku["state_lines"]), ["1 circuit open"], "{haiku:#}");

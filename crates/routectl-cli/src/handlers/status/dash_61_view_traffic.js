@@ -108,15 +108,15 @@
 
   function trafficTable(groups) {
     var tbl = mkTable('traffic-groups', 'Traffic ' + GROUP_BY_TITLES[selectedGroupBy].toLowerCase(), [
-      sortBy(R('group'), 'group', function (g) { return g.label; }),
-      sortBy(N('requests'), 'requests', function (g) { return num0(g.metrics.requests); }),
-      sortBy(N('error rate'), 'errors', function (g) { return errorRate(g.metrics); }),
-      sortBy(N('input'), 'input', function (g) { return num0(g.metrics.input_tokens); }),
-      sortBy(N('output'), 'output', function (g) { return num0(g.metrics.output_tokens); }),
-      sortBy(N('cache read'), 'cacheread', function (g) { return cacheReadTokens(g.metrics); }),
-      sortBy(N('cache write'), 'cachewrite', function (g) { return cacheWritten(g.metrics); }),
-      sortBy(N('cost'), 'cost', function (g) { return estimatedCost(g.metrics).usd; }),
-      sortBy(titled(N('cache hit'), CACHE_HIT_METHOD), 'cache', function (g) { return g.metrics.cache_hit_pct; })
+      sortBy(R('Group'), 'group', function (g) { return g.label; }),
+      sortBy(N('Requests'), 'requests', function (g) { return num0(g.metrics.requests); }),
+      sortBy(N('Error rate'), 'errors', function (g) { return errorRate(g.metrics); }),
+      sortBy(N('Input'), 'input', function (g) { return num0(g.metrics.input_tokens); }),
+      sortBy(N('Output'), 'output', function (g) { return num0(g.metrics.output_tokens); }),
+      sortBy(N('Cache read'), 'cacheread', function (g) { return cacheReadTokens(g.metrics); }),
+      sortBy(N('Cache write'), 'cachewrite', function (g) { return cacheWritten(g.metrics); }),
+      sortBy(N('Cost'), 'cost', function (g) { return estimatedCost(g.metrics).usd; }),
+      sortBy(titled(N('Cache hit'), CACHE_HIT_METHOD), 'cache', function (g) { return g.metrics.cache_hit_pct; })
     ], { expandable: true, sortable: true, rowKey: function (g) { return g.label; } });
     fillRows(tbl, groups, function (g, key) { trafficRow(tbl, g, key); });
     return tbl;
@@ -199,11 +199,11 @@
   // value (a percentile never observed, no errors) is left out.
   function trafficPairs(m) {
     var pairs = timingPairs('TTFT', [m.ttft_p50_ms, m.ttft_p90_ms, m.ttft_p99_ms])
-      .concat(timingPairs('latency', [m.latency_p50_ms, m.latency_p90_ms, m.latency_p99_ms]));
+      .concat(timingPairs('Latency', [m.latency_p50_ms, m.latency_p90_ms, m.latency_p99_ms]));
     var errors = errorClassText(m);
-    if (errors !== null) { pairs.push(['errors', errors]); }
+    if (errors !== null) { pairs.push(['Errors', errors]); }
     var unknown = unknownLifetimeText(m);
-    if (unknown !== null) { pairs.push(['cache write', unknown]); }
+    if (unknown !== null) { pairs.push(['Cache write', unknown]); }
     return pairs;
   }
 

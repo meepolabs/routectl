@@ -282,7 +282,7 @@
   function doctorFix(remediation) {
     var wrap = document.createElement('div');
     wrap.className = 'docfix';
-    wrap.appendChild(docText('docfix-label', 'fix'));
+    wrap.appendChild(docText('docfix-label', 'Fix'));
     wrap.appendChild(remediationText(remediation));
     return wrap;
   }
@@ -462,9 +462,9 @@
   // malformed or inconsistent panel) leaves the check as its sentence.
   var CACHE_MARKERS_CHECK = { section: 'cache', name: 'cache markers' };
   var CACHE_MARKER_ROWS = [
-    ['ignoring', 'markers sent with no cache activity'],
-    ['clear', 'with cache activity'],
-    ['insufficient', 'too few turns to judge']
+    ['ignoring', 'Markers sent with no cache activity'],
+    ['clear', 'With cache activity'],
+    ['insufficient', 'Too few turns to judge']
   ];
   var CACHE_MARKERS_TRUNCATED = 'more lanes were not evaluated';
 
@@ -501,7 +501,7 @@
     counts.className = 'doccache';
     var list = document.createElement('div');
     list.className = 'doccache-list';
-    cacheMarkerRow(list, 'lanes evaluated, last ' + cm.window_hours + ' h', cm.lanes_evaluated);
+    cacheMarkerRow(list, 'Lanes evaluated, last ' + cm.window_hours + ' h', cm.lanes_evaluated);
     CACHE_MARKER_ROWS.forEach(function (r) { cacheMarkerRow(list, r[1], cm[r[0]]); });
     counts.appendChild(list);
     if (cm.truncated) { counts.appendChild(docText('doccache-note', CACHE_MARKERS_TRUNCATED)); }
@@ -548,9 +548,9 @@
   // nonzero one carries the attention tone, because any of them means a
   // learned verdict may not survive a restart.
   var CAP_WRITE_COUNTERS = [
-    ['capability_events_dropped_full', 'dropped (channel full)'],
-    ['write_errors', 'write errors'],
-    ['capability_writer_unavailable', 'writer unavailable']
+    ['capability_events_dropped_full', 'Dropped (channel full)'],
+    ['write_errors', 'Write errors'],
+    ['capability_writer_unavailable', 'Writer unavailable']
   ];
 
   function doctorCapWrites(writes) {

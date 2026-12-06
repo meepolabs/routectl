@@ -271,7 +271,7 @@
     var body = document.getElementById('body-accounts');
     var seat = document.getElementById('accounts-row-kseats-kanthropic_23_a');
     return {
-      sweeps: keyHint(document.getElementById('accounts-driver-poll'), 'last sweep'),
+      sweeps: keyHint(document.getElementById('accounts-driver-poll'), 'Last sweep'),
       seats_pool: poolHint('kseats'),
       backup_pool: poolHint('kbackup'),
       seat_window: seat ? seat.querySelector('.meter-pct').textContent : null,

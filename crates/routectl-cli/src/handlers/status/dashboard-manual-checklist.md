@@ -236,7 +236,7 @@ banner, no retry signal -- silently mislabeled data.
   API prices` followed by the hover text. `* at API prices` appears once,
   under the table, and not at all when no figure is starred. Opening the
   first model's row shows no sentence about unknown-lifetime tokens. The
-  Now EST. COST tile, each provider card and each Accounts `traffic` line
+  Now Est. cost tile, each provider card and each Accounts `Traffic` line
   read the same way, with `* at API prices` once per view (on Now, under
   the tile; on Accounts, under the pools). Sort Traffic by cost: a row
   whose total is larger sorts after one whose priced cost alone is larger.
@@ -251,19 +251,19 @@ banner, no retry signal -- silently mislabeled data.
   starting at one left edge in every open panel, a long value wrapping beside
   its key rather than under it, and nothing cut off at the row edge or
   pushing the page sideways. Open two Traffic rows where only one had errors:
-  the other leaves its `errors` pair out and its `latency p99` value starts
+  the other leaves its `Errors` pair out and its `Latency p99` value starts
   at the same x. An opened Traffic row lists `TTFT p50`, `TTFT p90`,
-  `TTFT p99`, `latency p50`, `latency p90` and `latency p99`, one per line,
-  leaving out a percentile never observed; a `cache write` pair shows only
+  `TTFT p99`, `Latency p50`, `Latency p90` and `Latency p99`, one per line,
+  leaving out a percentile never observed; a `Cache write` pair shows only
   for written tokens of unknown lifetime, as `<n> of unknown lifetime
-  (<share>%)`. The Traffic table's columns are GROUP, REQUESTS, ERROR RATE,
-  INPUT, OUTPUT, CACHE READ, CACHE WRITE, COST and CACHE HIT; each token
+  (<share>%)`. The Traffic table's columns are Group, Requests, Error rate,
+  Input, Output, Cache read, Cache write, Cost and Cache hit; each token
   column sorts by its number (a `1.2B` row after a `999K` row ascending)
   with an unreported figure last both ways, and at 1024 and 1440 px the
   whole table fits its card. Open `#traffic?sort=traffic-groups.latency.desc`:
   the address becomes `#traffic` and the table is unsorted.
   On Models each lane sits under its entry name and its lists under their
-  labels (`changed fields`, then `capabilities`) on the same left edge, and
+  labels (`Changed fields`, then `Capabilities`) on the same left edge, and
   the models table and the folded no-request table put every column at the
   same x; on Traffic
   by alias a glob step such as `via alias claude-sonnet*` adds a faint
@@ -278,7 +278,7 @@ banner, no retry signal -- silently mislabeled data.
   "Needs attention" head with an amber dot and `1`, the same number as the
   tab badge, and no separate count card above it. The doctor checks read as
   one line, `No check reported a problem.`, not as the large "Every check
-  passed" card. A finding's fix reads under the label `fix`, as on Now and
+  passed" card. A finding's fix reads under the label `Fix`, as on Now and
   Accounts. Findings sit under their kind's name (Logins, Prices, ...), in
   the same order as the passed checks' kinds.
 - On a healthy daemon the head reads `Needs attention` with a green dot and a
@@ -306,6 +306,13 @@ banner, no retry signal -- silently mislabeled data.
   lane reads `not used yet`; a lane whose request succeeds moves
   to `reachable`. This line and the one-line checks all-clear are set in
   the page's sans text font, not monospace.
+- Every label and column head on all six views reads in sentence case
+  (`Error rate`, `Members`, `Fix`, `Placement`), never in capitals and never
+  letter-spaced. Monospace appears only on what a reader copies: model ids,
+  field paths, fix and remediation commands, config keys, the config path,
+  pool and member entry names. Every figure (tile values, table numbers,
+  usage percents, Doctor counts, the poll line's age) is in the
+  sans with digits that line up in columns.
 
 ### Capability writes
 
@@ -344,9 +351,9 @@ banner, no retry signal -- silently mislabeled data.
   the capability and verdict in plain words (`web search` beside
   `refused`); its tooltip starts with the bare capability key, the one to
   copy into `force_supported`. Expanding the row gives each lane its own
-  `capabilities` block: one capability per row, the name in one column and
+  `Capabilities` block: one capability per row, the name in one column and
   its verdict (`works`, `not yet seen`, `refused`, ...) in a second column
-  that starts at one left edge, in the type of the `changed fields` list
+  that starts at one left edge, in the type of the `Changed fields` list
   above it. A capability with no result yet is such a row, never a comma
   list; no chip draws; the refused ones are marked. No row shows an
   underscore.
@@ -466,7 +473,7 @@ banner, no retry signal -- silently mislabeled data.
   poll answered <age> ago, no new reading`, never `read accepted`, with no
   token.
 - A pool seat ranked on usage pace (or on windows not yet started, or on an
-  account with no usage limits) shows no `placement` line: on a normal day
+  account with no usage limits) shows no `Placement` line: on a normal day
   every seat ties there and the line would say nothing. In the
   `paced-pool` case no seat has a placement line. A seat the pool holds
   back or leaves unranked keeps one: `rank <n> of <m> in <pool>` (or `not
@@ -482,7 +489,7 @@ banner, no retry signal -- silently mislabeled data.
   API-key or cloud entry no pool ranks shows no placement line at all,
   never `rank 0`.
 - Send a few requests through one pool seat. On Accounts that seat's
-  `traffic` line shows its request count and `$<n>*`, with
+  `Traffic` line shows its request count and `$<n>*`, with
   `* at API prices` once under the pools. A configured seat
   that carried nothing reads `no traffic today`, never `0 req`. Send a
   request through an API-key entry: its row shows its own request count and
@@ -496,8 +503,8 @@ banner, no retry signal -- silently mislabeled data.
   refresh and usage poll drivers, each `running` on a daemon with a
   credential store, `never` for the sweep stamps before the first sweep, and
   `0` (not `-`) for the retryable and permanent failure counts. After a
-  minute the last sweep age appears and hovering `last sweep` reads `1 sweep
-  since restart`; `last clean sweep` shows only when it differs from the last
+  minute the last sweep age appears and hovering `Last sweep` reads `1 sweep
+  since restart`; `Last clean sweep` shows only when it differs from the last
   sweep. On a daemon with no credential store both read `stopped` in amber.
 - With both pool seats logged out, the status line at the top reads the
   daemon's sentence naming the empty pool in red, with a `see Accounts`

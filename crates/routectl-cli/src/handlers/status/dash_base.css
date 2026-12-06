@@ -12,9 +12,10 @@
 
   Fonts are a deliberate SYSTEM stack, not a web font: the page is
   self-contained with zero external dependencies, so a web font is
-  impossible by constraint. UI text uses the platform sans; every
-  numeral and code-like token uses the platform monospace so figures
-  align in tabular columns.
+  impossible by constraint. Every label, word and figure uses the platform
+  sans, figures with tabular-nums so they align in columns. Monospace is
+  only for what a reader copies: model ids, paths, commands and config
+  keys.
 */
 :root {
   color-scheme: dark light;
@@ -292,9 +293,9 @@ body {
   white-space: nowrap;
 }
 .verdict-link a:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
-/* req/span figures ride beside the sentence in mono so they read as data. */
+/* req/span figures ride beside the sentence in tabular figures. */
 .verdict-stats {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-small);
   color: var(--faint);
@@ -328,7 +329,7 @@ body {
   50% { opacity: 0.3; }
 }
 .poll-label {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-small);
   color: var(--faint);
@@ -375,8 +376,6 @@ body {
    so an inert picker reads as not-applicable rather than broken. */
 .windowless-label {
   font-size: var(--fs-small);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   color: var(--faint);
   white-space: nowrap;
 }
@@ -431,7 +430,7 @@ body {
 .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
 .tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
 .tab-badge {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   line-height: 1;
   padding: calc(var(--sp-hair) + var(--sp-half)) calc(var(--sp-1) + var(--sp-hair));
@@ -513,7 +512,7 @@ main { display: block; }
    data / invalid payload). A live source says nothing here -- the verdict strip
    carries the as_of age. */
 .section-status {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   color: var(--faint);
   display: flex;
@@ -556,7 +555,7 @@ main { display: block; }
   gap: var(--sp-5);
   flex-wrap: wrap;
   margin-top: var(--sp-1);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   color: var(--faint);
 }
@@ -602,12 +601,12 @@ main { display: block; }
 .view-section { min-width: 0; }
 
 .meta {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   color: var(--muted);
 }
 .footnote {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   color: var(--faint);
   margin: 0;
@@ -615,8 +614,6 @@ main { display: block; }
 h3 {
   font-size: var(--fs-small);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   margin: var(--sp-4) 0 var(--sp-2);
   padding-bottom: var(--sp-1);
   border-bottom: 1px solid var(--border);

@@ -263,15 +263,15 @@ fn page_browser_traffic_fourteen_groups_fit_one_screen() {
         out["headers"],
         json!([
             "Details",
-            "group",
-            "requests",
-            "error rate",
-            "input",
-            "output",
-            "cache read",
-            "cache write",
-            "cost",
-            "cache hit"
+            "Group",
+            "Requests",
+            "Error rate",
+            "Input",
+            "Output",
+            "Cache read",
+            "Cache write",
+            "Cost",
+            "Cache hit"
         ]),
         "{out:#}"
     );
@@ -530,7 +530,8 @@ fn every_error_class() -> Value {
 
 /// Every label:value pair of an opened row reads the same way: its value
 /// starts beside its label, on the label's first line, whether the value is
-/// a single timing or a list that wraps over several lines.
+/// a single timing or a list that wraps over several lines (at 720 px the
+/// errors list wraps; at 1440 px it fits on one line).
 ///
 /// Mutation check: drop the `.deflist .def` grid rule -> red (the long
 /// errors list drops under its label).
@@ -568,11 +569,13 @@ fn page_browser_traffic_every_detail_value_sits_beside_its_label() {
         assert_eq!(pairs.len(), 8, "{width}: {out:#}");
         let f = |b: &Value, k: &str| b[k].as_f64().expect("a box edge");
         let errors = &pairs[6];
-        assert_eq!(errors["term"], "errors", "{width}: {out:#}");
-        assert!(
-            f(&errors["value_box"], "bottom") > f(&errors["term_box"], "bottom"),
-            "positive control: the errors list runs past its label's line: {width}: {errors:#}"
-        );
+        assert_eq!(errors["term"], "Errors", "{width}: {out:#}");
+        if width.contains("720") {
+            assert!(
+                f(&errors["value_box"], "bottom") > f(&errors["term_box"], "bottom"),
+                "positive control: the errors list runs past its label's line: {width}: {errors:#}"
+            );
+        }
         for pair in pairs {
             let (term, value) = (&pair["term_box"], &pair["value_box"]);
             assert!(
@@ -855,7 +858,7 @@ fn page_browser_traffic_a_share_that_rounds_to_nothing_reads_under_one_percent()
         .as_array()
         .expect("pairs")
         .iter()
-        .find(|p| p["term"] == "cache write")
+        .find(|p| p["term"] == "Cache write")
         .expect("a cache write pair");
     assert!(
         write["text"]
@@ -1232,7 +1235,7 @@ fn page_browser_traffic_a_saved_api_price_sort_falls_back_to_cost() {
         .as_array()
         .expect("titles")
         .iter()
-        .any(|t| t[0] == "cost");
+        .any(|t| t[0] == "Cost");
     assert!(cost_title, "{out:#}");
 }
 
@@ -1456,7 +1459,7 @@ fn page_browser_traffic_columns_say_what_they_measure() {
             .unwrap_or_else(|| panic!("a `{label}` column in {out:#}"))[1]
             .clone()
     };
-    assert_eq!(title("cache hit"), "weighted by prompt tokens");
+    assert_eq!(title("Cache hit"), "weighted by prompt tokens");
     let terms: Vec<&str> = out["details"][id_key("model-01")]["pairs"]
         .as_array()
         .expect("pairs")
@@ -1469,9 +1472,9 @@ fn page_browser_traffic_columns_say_what_they_measure() {
             "TTFT p50",
             "TTFT p90",
             "TTFT p99",
-            "latency p50",
-            "latency p90",
-            "latency p99"
+            "Latency p50",
+            "Latency p90",
+            "Latency p99"
         ],
         "{out:#}"
     );
@@ -1717,7 +1720,7 @@ fn page_browser_traffic_every_open_row_shares_one_key_column() {
         assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
         let (one, two) = (panel_of(&out, "model-01"), panel_of(&out, "model-02"));
         assert!(
-            pair_of(one, "errors").is_some() && pair_of(two, "errors").is_none(),
+            pair_of(one, "Errors").is_some() && pair_of(two, "Errors").is_none(),
             "positive control: the panels differ by an errors pair: {at}: {out:#}"
         );
         let f = |b: &Value, k: &str| b[k].as_f64().expect("a box edge");
@@ -1761,8 +1764,8 @@ fn page_browser_traffic_every_open_row_shares_one_key_column() {
             spread(&value_lefts) < 1.0,
             "{at}: values start at different x: {value_lefts:?}"
         );
-        let tail_one = pair_of(one, "latency p99").expect("a latency p99 pair");
-        let tail_two = pair_of(two, "latency p99").expect("a latency p99 pair");
+        let tail_one = pair_of(one, "Latency p99").expect("a latency p99 pair");
+        let tail_two = pair_of(two, "Latency p99").expect("a latency p99 pair");
         for side in ["left", "right"] {
             assert!(
                 (f(&tail_one["value_box"], side) - f(&tail_two["value_box"], side)).abs() < 1.0,
@@ -1819,8 +1822,8 @@ fn page_browser_traffic_open_row_values_say_only_what_changes_the_number() {
     assert_eq!(
         one[one.len() - 2..],
         owned(&[
-            ("errors", "rate limited 7, network error 3"),
-            ("cache write", "1.2M of unknown lifetime (62%)"),
+            ("Errors", "rate limited 7, network error 3"),
+            ("Cache write", "1.2M of unknown lifetime (62%)"),
         ])[..],
         "{out:#}"
     );
@@ -1830,26 +1833,26 @@ fn page_browser_traffic_open_row_values_say_only_what_changes_the_number() {
             ("TTFT p50", "350ms"),
             ("TTFT p90", "1.2s"),
             ("TTFT p99", "4.1s"),
-            ("latency p50", "2.1s"),
-            ("latency p90", "6.4s"),
-            ("latency p99", "15.0s"),
+            ("Latency p50", "2.1s"),
+            ("Latency p90", "6.4s"),
+            ("Latency p99", "15.0s"),
         ]),
         "every percentile, no errors pair, no cache write pair: {out:#}"
     );
     assert_eq!(
         pairs("model-03"),
-        owned(&[("latency p50", "2.0s")]),
+        owned(&[("Latency p50", "2.0s")]),
         "only the observed percentile: {out:#}"
     );
     assert!(
-        pairs("model-04").iter().all(|(k, _)| k != "cache write"),
+        pairs("model-04").iter().all(|(k, _)| k != "Cache write"),
         "a zero write draws no pair: {out:#}"
     );
     let write = out["details"][id_key("model-01")]["pairs"]
         .as_array()
         .expect("pairs")
         .iter()
-        .find(|p| p["term"] == "cache write")
+        .find(|p| p["term"] == "Cache write")
         .expect("a cache write pair");
     assert_eq!(write["term_title"], Value::Null, "{write:#}");
 }
@@ -2116,7 +2119,7 @@ fn page_browser_traffic_a_saved_timing_sort_falls_back_to_the_unsorted_table() {
         kept["hash"], "#traffic?sort=traffic-groups.input.desc",
         "{kept:#}"
     );
-    assert_eq!(kept["sorted_headers"], json!(["input"]), "{kept:#}");
+    assert_eq!(kept["sorted_headers"], json!(["Input"]), "{kept:#}");
 }
 
 /// One window size and default text size a table-width check runs at.

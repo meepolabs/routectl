@@ -109,15 +109,15 @@ fn page_browser_config_price_note_names_the_shipped_table_once() {
         .collect();
     assert_eq!(repeats, [], "rows repeating the table in use");
     assert_eq!(
-        value_of(&report, "sonnet", "input"),
+        value_of(&report, "sonnet", "Input"),
         "3",
         "a table-priced field reads its figure alone"
     );
-    assert_eq!(value_of(&report, "sonnet", "output"), "15 (model-config)");
-    assert_eq!(value_of(&report, "sonnet", "cache write 1h"), "6 (derived)");
-    assert_eq!(value_of(&report, "sonnet", "cache read"), "unknown");
+    assert_eq!(value_of(&report, "sonnet", "Output"), "15 (model-config)");
+    assert_eq!(value_of(&report, "sonnet", "Cache write 1h"), "6 (derived)");
+    assert_eq!(value_of(&report, "sonnet", "Cache read"), "unknown");
     assert_eq!(
-        value_of(&report, "glm", "cache write 30m"),
+        value_of(&report, "glm", "Cache write 30m"),
         "1.5 (model-config)"
     );
 }
@@ -195,5 +195,5 @@ fn page_browser_config_price_note_with_no_table_claims_no_date() {
         "{text}"
     );
     assert!(!text.contains("dated"), "{text}");
-    assert_eq!(value_of(&report, "glm", "input"), "unknown");
+    assert_eq!(value_of(&report, "glm", "Input"), "unknown");
 }

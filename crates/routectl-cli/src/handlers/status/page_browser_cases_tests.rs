@@ -149,7 +149,7 @@ fn page_browser_case_one_seat_shows_one_pool_of_one() {
 
     assert_eq!(
         now["glance_pools"],
-        json!([{ "name": "pool main", "seats": ["claude (main)"] }]),
+        json!([{ "name": "Pool main", "seats": ["claude (main)"] }]),
         "{now:#}"
     );
     assert_eq!(accounts["pools"], json!(["main"]), "{accounts:#}");

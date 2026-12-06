@@ -546,12 +546,12 @@ fn page_browser_accounts_stopped_driver_reads_amber() {
     assert_ne!(running["border"], stopped["border"], "{out:#}");
 }
 
-/// A driver's keys: "last clean sweep" only when it differs from the last
+/// A driver's keys: "Last clean sweep" only when it differs from the last
 /// sweep (shown on the poll driver, hidden on the refresh driver), the
 /// sweep count as the last sweep's title and spoken text, and the failures
 /// as retryable and permanent.
 ///
-/// Mutation checks: push "last clean sweep" unconditionally in
+/// Mutation checks: push "Last clean sweep" unconditionally in
 /// acctDriverCard -> red (the refresh driver lists it); drop the sweeps
 /// hint -> red.
 #[test]
@@ -562,16 +562,16 @@ fn page_browser_accounts_driver_keys_say_only_what_differs() {
 
     assert_eq!(
         clean["keys"],
-        serde_json::json!(["last sweep", "retryable failures", "permanent failures"]),
+        serde_json::json!(["Last sweep", "Retryable failures", "Permanent failures"]),
         "{out:#}"
     );
     assert_eq!(
         unclean["keys"],
         serde_json::json!([
-            "last sweep",
-            "last clean sweep",
-            "retryable failures",
-            "permanent failures"
+            "Last sweep",
+            "Last clean sweep",
+            "Retryable failures",
+            "Permanent failures"
         ]),
         "{out:#}"
     );
@@ -615,7 +615,7 @@ fn page_browser_accounts_job_card_keys_keep_one_line() {
         for keys in cards {
             let keys = keys.as_array().expect("a card's keys");
             assert!(
-                keys.iter().any(|k| k["key"] == "permanent failures"),
+                keys.iter().any(|k| k["key"] == "Permanent failures"),
                 "positive control: the longest key is drawn: {at}: {out:#}"
             );
             for key in keys {
@@ -697,7 +697,7 @@ fn page_browser_accounts_an_account_with_no_seat_group_shows_no_traffic_not_zero
     let out = accounts_scenario("accounts-traffic");
 
     let codex = text(&out["codex"]["text"], "the Codex traffic line");
-    assert_eq!(codex, "trafficno traffic today", "{out:#}");
+    assert_eq!(codex, "Trafficno traffic today", "{out:#}");
     assert!(!codex.contains('0'), "{out:#}");
     assert_eq!(out["cloud"]["note"], "no traffic today", "{out:#}");
     assert!(

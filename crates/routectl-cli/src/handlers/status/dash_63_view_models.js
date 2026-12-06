@@ -565,20 +565,20 @@
   // value (no refusal, nothing checked in transit) is left out.
   function modelsLaneDetail(row, ctx, isOnly) {
     var pairs = isOnly ? [] : [
-      ['state', modelsStateCell(row, ctx)],
-      ['model', modelsNicknameLinks(row)]
+      ['State', modelsStateCell(row, ctx)],
+      ['Model', modelsNicknameLinks(row)]
     ];
-    if (!modelsUsesOwnKey(row)) { pairs.push(['account', modelsAccountText(row)]); }
-    if (!isOnly && row.refusals.length) { pairs.push(['refuses', modelsRefusals(row.refusals)]); }
+    if (!modelsUsesOwnKey(row)) { pairs.push(['Account', modelsAccountText(row)]); }
+    if (!isOnly && row.refusals.length) { pairs.push(['Refuses', modelsRefusals(row.refusals)]); }
     if (!isOnly && row.transit.checked > 0) {
-      pairs.push(['changed in transit', modelsTransitCell(row.transit)]);
+      pairs.push(['Changed in transit', modelsTransitCell(row.transit)]);
     }
     return {
       pairs: pairs,
       blocks: [
         row.transit.top_paths.length ?
-          { label: 'changed fields', node: modelsPaths(row.transit.top_paths) } : null,
-        { label: 'capabilities', node: modelsCapabilities(row.capabilities) }
+          { label: 'Changed fields', node: modelsPaths(row.transit.top_paths) } : null,
+        { label: 'Capabilities', node: modelsCapabilities(row.capabilities) }
       ]
     };
   }

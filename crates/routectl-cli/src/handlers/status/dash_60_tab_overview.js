@@ -129,7 +129,7 @@
     card.id = id;
     card.className = 'glance-pool';
     card.appendChild(attentionText('div', 'glance-pool-name',
-      pool.name === null ? 'no pool' : 'pool ' + pool.name));
+      pool.name === null ? 'No pool' : 'Pool ' + pool.name));
     pool.seats.forEach(function (row) {
       card.appendChild(glanceSeat(row, id, poolHasUsable, nowMs));
     });
@@ -643,7 +643,7 @@
     var inSpark = bucketSamples(series, function (m) { return m.input_tokens; });
     var outSpark = bucketSamples(series, function (m) { return m.output_tokens; });
     return kpiSplitTile('Tokens',
-      [['in', magSpan(t.input_tokens), false], ['out', magSpan(t.output_tokens), true]],
+      [['In', magSpan(t.input_tokens), false], ['Out', magSpan(t.output_tokens), true]],
       subNote(humanCount(Math.round(num0(t.input_tokens) / req)) + ' in / ' +
         humanCount(Math.round(num0(t.output_tokens) / req)) + ' out avg/req', false),
       sparklinePair(inSpark, outSpark, gap));
@@ -657,7 +657,7 @@
     var readSpark = bucketSamples(series, function (m) { return m.cache_read_billed; });
     var writeSpark = bucketSamples(series, cacheWritten);
     return kpiSplitTile('Cache traffic',
-      [['read', magSpan(read), false], ['write', magSpan(written), true]],
+      [['Read', magSpan(read), false], ['Write', magSpan(written), true]],
       subNote(cacheAmplification(read, written), false),
       sparklinePair(readSpark, writeSpark, gap));
   }

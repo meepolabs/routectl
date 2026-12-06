@@ -108,7 +108,7 @@ fn page_browser_a_header_click_sorts_and_the_order_survives_a_reload() {
         "ascending",
         &out["asc"],
         &asc,
-        serde_json::json!({"provider": "ascending"}),
+        serde_json::json!({"Provider": "ascending"}),
         "#config?sort=config-models.provider.asc",
     );
     assert_eq!(out["asc"]["added"], 1, "one history entry per click");
@@ -116,7 +116,7 @@ fn page_browser_a_header_click_sorts_and_the_order_survives_a_reload() {
         "descending",
         &out["desc"],
         &desc,
-        serde_json::json!({"provider": "descending"}),
+        serde_json::json!({"Provider": "descending"}),
         desc_hash,
     );
     assert_eq!(out["desc"]["added"], 2, "one history entry per click");
@@ -124,7 +124,7 @@ fn page_browser_a_header_click_sorts_and_the_order_survives_a_reload() {
         "after reload",
         &out["reloaded"],
         &desc,
-        serde_json::json!({"provider": "descending"}),
+        serde_json::json!({"Provider": "descending"}),
         desc_hash,
     );
     assert_table(
@@ -160,7 +160,7 @@ fn page_browser_a_sort_and_a_refresh_keep_the_focused_header_and_the_open_row() 
         .collect();
     for (i, o) in obs.iter().enumerate() {
         assert_eq!(names(o), sorted_order, "observation {i}: {o:#}");
-        assert_eq!(o["aria_sort"], serde_json::json!({"upstream": "ascending"}));
+        assert_eq!(o["aria_sort"], serde_json::json!({"Upstream": "ascending"}));
         for flag in [
             "same_header",
             "header_focused",

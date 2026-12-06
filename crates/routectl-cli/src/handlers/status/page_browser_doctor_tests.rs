@@ -368,7 +368,7 @@ fn page_browser_doctor_remediations_show_quoted_commands_bare() {
         let served = served_remediation(&out, detail);
         let shown = card(&out, detail);
         assert_eq!(
-            shown["label"], "fix",
+            shown["label"], "Fix",
             "one word with Now and Accounts: {shown:#}"
         );
         assert!(
@@ -1022,10 +1022,10 @@ fn page_browser_doctor_cache_markers_read_their_counts_from_the_panel() {
     assert_eq!(
         out["labels"],
         json!([
-            "lanes evaluated, last 12 h",
-            "markers sent with no cache activity",
-            "with cache activity",
-            "too few turns to judge",
+            "Lanes evaluated, last 12 h",
+            "Markers sent with no cache activity",
+            "With cache activity",
+            "Too few turns to judge",
         ]),
         "{out:#}"
     );

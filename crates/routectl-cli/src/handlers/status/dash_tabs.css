@@ -36,7 +36,7 @@
 .traffic-line {
   margin: 0;
   min-width: 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   overflow-wrap: anywhere;
 }
 /* A chain line lays out like a label:value pair inside its block: the
@@ -70,7 +70,7 @@
   display: inline-flex;
   align-items: baseline;
   column-gap: var(--sp-2);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -108,7 +108,7 @@
 }
 .models-cause-subject { font-weight: 600; color: var(--fg); overflow-wrap: anywhere; min-width: 0; }
 .models-cause-count {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   color: var(--faint);
 }
@@ -149,7 +149,7 @@
   gap: var(--sp-half);
   min-width: 0;
 }
-.models-state-n { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.models-state-n { font-family: var(--font-ui); font-variant-numeric: tabular-nums; }
 /* A lane no cause line names sits under its state's line, indented past
    the count. */
 .models-state-lane { padding-left: var(--sp-3); }
@@ -167,7 +167,7 @@
 .models-piece { white-space: nowrap; }
 /* A lane's own panel sits in its block's value column, a hairline above. */
 .models-lane .dpanel { border-top: 1px solid var(--border); padding-top: var(--sp-2); }
-.models-transit { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.models-transit { font-family: var(--font-ui); font-variant-numeric: tabular-nums; }
 .models-absent { position: relative; }
 /* The two model tables (models with traffic, models with no request) share
    their column widths, so a column sits at one x in both whatever each
@@ -219,10 +219,10 @@
   display: flex;
   justify-content: space-between;
   gap: var(--sp-3);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
 }
-.models-path-name { color: var(--fg); }
+.models-path-name { font-family: var(--font-mono); color: var(--fg); }
 .models-path-count { color: var(--muted); font-variant-numeric: tabular-nums; }
 /* Capabilities and their verdicts, the field paths' look in two columns:
    every row's name cell spans the name column, as wide as the longest name
@@ -236,7 +236,7 @@
   width: fit-content;
   max-width: 100%;
   min-width: 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   overflow-wrap: normal;
 }
@@ -245,7 +245,7 @@
   display: grid;
   grid-template-columns: subgrid;
 }
-.models-cap-name { color: var(--fg); }
+.models-cap-name { font-family: var(--font-ui); color: var(--fg); }
 .models-cap-verdict { color: var(--muted); }
 .models-cap--unsupported .models-cap-verdict { color: var(--fg); }
 .models-unused { margin-top: var(--sp-3); }
@@ -254,8 +254,8 @@
 .models-unused[open] > summary { margin-bottom: var(--sp-2); }
 /* ---- config: source strip (lowest visual energy on the page) ----
    One card, hairline-free: the facts are facets of ONE reading (which config
-   is in effect), so they carry no per-fact border and no color at all. Every
-   value is monospace because every one of them is data. */
+   is in effect), so they carry no per-fact border and no color at all. Only
+   the path is monospace: it is the one value a reader copies. */
 .cfgstrip {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -274,12 +274,10 @@
 }
 .cfgfact-label {
   font-size: var(--fs-small);
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
   color: var(--faint);
 }
 .cfgfact-value {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-small);
   color: var(--muted);
@@ -294,6 +292,7 @@
   grid-column: 1 / -1;
 }
 .cfgfact--path .cfgfact-value {
+  font-family: var(--font-mono);
   overflow-wrap: normal;
   word-break: keep-all;
 }
@@ -370,7 +369,7 @@
 .docdot--warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
 .docdot--bad { background: var(--neg); box-shadow: 0 0 0 3px var(--neg-soft); }
 .docverdict-sub {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   color: var(--faint);
   overflow-wrap: anywhere;
@@ -380,7 +379,7 @@
   font-family: var(--font-ui);
 }
 .docattn-count {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
 }
 .doccounts {
@@ -398,13 +397,11 @@
 }
 .doccount-label {
   font-size: var(--fs-small);
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
   color: var(--faint);
   white-space: nowrap;
 }
 .doccount-value {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-section);
   line-height: 1.05;
@@ -465,8 +462,6 @@
 }
 .docfix-label {
   font-size: var(--fs-small);
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
   color: var(--faint);
 }
 /* A remediation is prose in the UI face; only the commands it quotes are
@@ -513,7 +508,7 @@
   min-width: 0;
 }
 .docpass-count {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
@@ -545,7 +540,7 @@
   overflow-wrap: anywhere;
 }
 .docpass-detail {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   color: var(--muted);
   min-width: 0;
@@ -573,7 +568,7 @@
   overflow-wrap: anywhere;
 }
 .doccache-value {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
   color: var(--fg);
@@ -644,7 +639,7 @@
   min-width: 0;
 }
 .acct-name {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-base);
   color: var(--fg);
   flex: 1 1 auto;
@@ -676,8 +671,6 @@
 }
 .acct-label {
   font-size: var(--fs-small);
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
   color: var(--faint);
   flex: none;
 }
@@ -748,7 +741,7 @@
 }
 .acct-traffic-req,
 .acct-traffic-cost {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   color: var(--fg);
   white-space: nowrap;

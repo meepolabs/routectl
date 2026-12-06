@@ -63,7 +63,7 @@
       'No providers, aliases, or models are configured yet. Name one under [providers] and ' +
       'its endpoint and limits appear here; add an alias and its resolved chain and its ' +
       'targets appear too.',
-      ['current state', 'defaults in effect']);
+      ['Current state', 'defaults in effect']);
   }
 
   // ---- config: the source strip ----------------------------------------
@@ -75,11 +75,11 @@
     strip.className = 'cfgstrip';
     strip.appendChild(configPathFact(source.config_path));
     [
-      ['loaded', loadedAge(source.loaded_age_ms)],
-      ['resolved', countText(source.alias_count, ' alias', ' aliases') + ', ' +
+      ['Loaded', loadedAge(source.loaded_age_ms)],
+      ['Resolved', countText(source.alias_count, ' alias', ' aliases') + ', ' +
         countText(source.provider_count, ' provider', ' providers')],
-      ['listening on', source.listen_addr],
-      ['version', source.version]
+      ['Listening on', source.listen_addr],
+      ['Version', source.version]
     ].forEach(function (fact) { strip.appendChild(cfgFact(fact[0], fact[1])); });
     return strip;
   }
@@ -120,7 +120,7 @@
     } else {
       v.textContent = 'none (not loaded from a file)';
     }
-    var fact = factRow('config file', v);
+    var fact = factRow('Config file', v);
     fact.classList.add('cfgfact--path');
     return fact;
   }
@@ -173,7 +173,7 @@
   // model, and a column of invented values would read as configuration.
   function aliasSection(aliases) {
     var tbl = mkTable('config-aliases', 'Configured aliases',
-      [R('alias'), W('resolved chain'), N('steps')]);
+      [R('Alias'), W('Resolved chain'), N('Steps')]);
     aliases.forEach(function (entry) {
       var steps = Array.isArray(entry.chain) ? entry.chain : [];
       trow(tbl, [entry.alias, steps.length ? steps.join(' then ') : null, steps.length]);
@@ -188,7 +188,7 @@
   // other.
   function activationSection(activation) {
     var tbl = mkTable('config-activation', 'Provider activation',
-      [R('provider'), C('kind'), C('status'), C('reason'), C('used by aliases')]);
+      [R('Provider'), C('Kind'), C('Status'), C('Reason'), C('Used by aliases')]);
     activation.forEach(function (p) {
       trow(tbl, [
         p.provider_id,
@@ -228,9 +228,9 @@
   function modelSection(models) {
     var table = priceTableInUse(models);
     var tbl = mkTable('config-models', 'Configured models', [
-      sortBy(R('model'), 'model', function (m) { return textSortValue(m.nickname); }),
-      sortBy(C('provider'), 'provider', function (m) { return textSortValue(m.provider); }),
-      sortBy(C('upstream'), 'upstream', function (m) { return textSortValue(m.upstream); })
+      sortBy(R('Model'), 'model', function (m) { return textSortValue(m.nickname); }),
+      sortBy(C('Provider'), 'provider', function (m) { return textSortValue(m.provider); }),
+      sortBy(C('Upstream'), 'upstream', function (m) { return textSortValue(m.upstream); })
     ], { expandable: true, sortable: true, rowKey: function (m) { return m.nickname; } });
     fillRows(tbl, models, function (m, key) { modelRow(tbl, m, key, table); });
     var wrap = card('Models', 'what each name dispatches to, and where its facts come from',
@@ -248,9 +248,9 @@
     xrow(tbl, key,
       [m.nickname, m.provider, m.upstream],
       { pairs: presentPairs([
-        ['provider kind', m.provider_kind],
-        ['context window', windowText(m.context_window)],
-        ['output fill', fillText(m.fill)]
+        ['Provider kind', m.provider_kind],
+        ['Context window', windowText(m.context_window)],
+        ['Output fill', fillText(m.fill)]
       ]).concat(prices.map(function (p) { return pricePair(p, table); })) });
   }
 
@@ -325,6 +325,7 @@
   function priceLabel(field) {
     var parts = String(field).split('.');
     var base = parts[0].replace(/_per_mtok$/, '').replace(/_/g, ' ');
+    base = base.charAt(0).toUpperCase() + base.slice(1);
     return (parts.length > 1 ? base + ' ' + parts.slice(1).join('.') : base) + ' $/Mtok';
   }
 
@@ -356,7 +357,7 @@
   // is never parsed for either.
   function poolSection(pools) {
     var tbl = mkTable('config-pools', 'Configured seat pools',
-      [R('pool'), C('seat selection'), W('members')]);
+      [R('Pool'), C('Seat selection'), W('Members')]);
     pools.forEach(function (p) {
       trow(tbl, [p.pool, p.seat_selection, poolMembersCell(p)]);
     });
@@ -417,8 +418,8 @@
   // back into a fuller URL or a ref body.
   function providerSection(providers) {
     var tbl = mkTable('config-providers', 'Configured routing providers',
-      [R('provider'), C('format'), C('kind'), C('endpoint'), C('auth'), C('credential ref'),
-        N('rate limit')]);
+      [R('Provider'), C('Format'), C('Kind'), C('Endpoint'), C('Auth'), C('Credential ref'),
+        N('Rate limit')]);
     providers.forEach(function (p) {
       trow(tbl, [
         p.provider_id,
@@ -505,7 +506,7 @@
     wrap.appendChild(sectionHead('Capability overrides',
       countText(caps.length, ' cell', ' cells') + ' resolved from config'));
     var tbl = mkTable('config-capabilities', 'Capability overrides',
-      [R('target'), C('capability'), C('verdict'), C('source')]);
+      [R('Target'), C('Capability'), C('Verdict'), C('Source')]);
     caps.forEach(function (c) {
       trow(tbl, [
         c.target_spec,
@@ -527,7 +528,7 @@
   // restate that set, and it invents no per-class knob beside it.
   function classSection(classes) {
     var tbl = mkTable('config-classes', 'Retry class policy',
-      [R('class'), N('retry cap'), C('fallback'), C('breaker debit'), C('source')]);
+      [R('Class'), N('Retry cap'), C('Fallback'), C('Breaker debit'), C('Source')]);
     classes.forEach(function (c) {
       trow(tbl, [
         labelCell('class', c.class),

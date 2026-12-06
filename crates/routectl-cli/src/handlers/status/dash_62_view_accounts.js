@@ -114,12 +114,12 @@
     head.appendChild(acctText('span', 'acct-driver-name', name));
     head.appendChild(acctText('span', 'acct-driver-state', running ? 'running' : 'stopped'));
     cardEl.appendChild(head);
-    var pairs = [['last sweep', acctStamp(driver.last_sweep_ms, nowMs), acctSweepsText(driver.sweeps)]];
+    var pairs = [['Last sweep', acctStamp(driver.last_sweep_ms, nowMs), acctSweepsText(driver.sweeps)]];
     if (driver.last_good_sweep_ms !== driver.last_sweep_ms) {
-      pairs.push(['last clean sweep', acctStamp(driver.last_good_sweep_ms, nowMs)]);
+      pairs.push(['Last clean sweep', acctStamp(driver.last_good_sweep_ms, nowMs)]);
     }
-    pairs.push(['retryable failures', acctCountNode(driver.transient)]);
-    pairs.push(['permanent failures', acctCountNode(driver.definitive)]);
+    pairs.push(['Retryable failures', acctCountNode(driver.transient)]);
+    pairs.push(['Permanent failures', acctCountNode(driver.definitive)]);
     cardEl.appendChild(buildDefList(pairs));
     return cardEl;
   }
@@ -343,7 +343,7 @@
   function acctFix(fix) {
     var wrap = document.createElement('div');
     wrap.className = 'acct-fix';
-    wrap.appendChild(acctText('span', 'acct-label', 'fix'));
+    wrap.appendChild(acctText('span', 'acct-label', 'Fix'));
     wrap.appendChild(copyableCode('acct-fix-code', fix));
     return wrap;
   }
@@ -353,7 +353,7 @@
   function acctRemediation(text) {
     var wrap = document.createElement('div');
     wrap.className = 'acct-fix acct-remediation';
-    wrap.appendChild(acctText('span', 'acct-label', 'fix'));
+    wrap.appendChild(acctText('span', 'acct-label', 'Fix'));
     wrap.appendChild(acctText('span', 'acct-remediation-text', String(text)));
     return wrap;
   }
@@ -491,7 +491,7 @@
     if (!lines.length) { return null; }
     var wrap = document.createElement('div');
     wrap.className = 'acct-place';
-    wrap.appendChild(acctText('span', 'acct-label', 'placement'));
+    wrap.appendChild(acctText('span', 'acct-label', 'Placement'));
     var list = document.createElement('div');
     list.className = 'acct-place-list';
     lines.forEach(function (line) { list.appendChild(line); });
@@ -615,7 +615,7 @@
     var line = document.createElement('div');
     line.id = id;
     line.className = 'acct-traffic' + (traffic.stale ? ' acct-traffic--stale' : '');
-    line.appendChild(acctText('span', 'acct-label', 'traffic'));
+    line.appendChild(acctText('span', 'acct-label', 'Traffic'));
     var m = traffic.byAccount ? traffic.byAccount[row.account] : null;
     if (!m) {
       line.appendChild(acctText('span', 'acct-traffic-note', traffic.note || acctNoTrafficText()));

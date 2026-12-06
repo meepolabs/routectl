@@ -425,9 +425,9 @@
     });
     return d.waitUntil('the long path', function () {
       var strip = document.querySelector('#body-config .cfgstrip');
-      return strip && factValue(strip, 'config file').textContent === path && strip;
+      return strip && factValue(strip, 'Config file').textContent === path && strip;
     }).then(function (strip) {
-      var value = factValue(strip, 'config file');
+      var value = factValue(strip, 'Config file');
       var fact = value.closest('.cfgfact');
       var range = document.createRange();
       range.selectNodeContents(value);

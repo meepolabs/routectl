@@ -135,7 +135,7 @@
     dot.className = 'attn-dot';
     dot.setAttribute('aria-hidden', 'true');
     head.appendChild(dot);
-    head.appendChild(attentionText('span', 'attn-sev', item.severity));
+    head.appendChild(attentionText('span', 'attn-sev', severityWord(item.severity)));
     head.appendChild(attentionText('span', 'attn-subject', item.subject));
     var link = attentionTargetLink(item.target);
     if (link) { head.appendChild(link); }
@@ -147,7 +147,7 @@
   function attentionFix(fix) {
     var wrap = document.createElement('div');
     wrap.className = 'attn-fix';
-    wrap.appendChild(attentionText('span', 'attn-label', 'fix'));
+    wrap.appendChild(attentionText('span', 'attn-label', 'Fix'));
     wrap.appendChild(copyableCode('attn-fix-code', fix));
     return wrap;
   }
@@ -157,9 +157,17 @@
   function attentionRemediation(text) {
     var wrap = document.createElement('div');
     wrap.className = 'attn-fix attn-remediation';
-    wrap.appendChild(attentionText('span', 'attn-label', 'fix'));
+    wrap.appendChild(attentionText('span', 'attn-label', 'Fix'));
     wrap.appendChild(attentionText('span', 'attn-remediation-text', text));
     return wrap;
+  }
+
+  var SEVERITY_WORDS = { broken: 'Broken', degraded: 'Degraded' };
+
+  // An unknown severity still shows, as the daemon wrote it.
+  function severityWord(severity) {
+    var raw = String(severity);
+    return Object.prototype.hasOwnProperty.call(SEVERITY_WORDS, raw) ? SEVERITY_WORDS[raw] : raw;
   }
 
   function attentionText(tag, cls, value) {

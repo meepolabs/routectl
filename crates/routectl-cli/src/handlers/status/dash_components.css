@@ -36,7 +36,7 @@ tbody td { color: var(--muted); }
 tbody tr:hover th, tbody tr:hover td { background: var(--hover); }
 th.num, td.num {
   text-align: right;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   color: var(--fg);
 }
@@ -100,7 +100,7 @@ th.num .sort-btn::after {
 .exp-cell { width: 1.6rem; text-align: center; }
 .exp-btn {
   font: inherit;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   width: 1.5rem;
   height: 1.5rem;
@@ -177,7 +177,7 @@ tr.exp-row { cursor: pointer; }
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   color: var(--fg);
 }
@@ -215,7 +215,7 @@ tr.exp-row { cursor: pointer; }
   display: inline-block;
   padding: var(--sp-hair) var(--sp-2);
   border-radius: var(--r-pill);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   background: var(--pill-neutral-bg);
   color: var(--pill-neutral-fg);
@@ -289,7 +289,7 @@ details > summary:focus-visible { outline: 2px solid var(--accent); outline-offs
   flex-direction: column;
   gap: var(--sp-1);
   padding: var(--sp-2) 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   color: var(--fg);
 }
@@ -440,7 +440,7 @@ td.num .unit, th.num .unit {
 .provcard-scope:disabled { cursor: default; }
 .provcard-scope:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
 .provcard-name {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   color: var(--muted);
   overflow: hidden;
@@ -448,7 +448,7 @@ td.num .unit, th.num .unit {
   white-space: nowrap;
 }
 .provcard-cost {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-section);
   line-height: 1.1;
@@ -457,7 +457,7 @@ td.num .unit, th.num .unit {
   white-space: nowrap;
 }
 .provcard-facts {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-small);
   color: var(--faint);
@@ -511,12 +511,10 @@ td.num .unit, th.num .unit {
 }
 .kpi-label {
   font-size: var(--fs-small);
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
   color: var(--faint);
 }
 .kpi-value {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-title);
   line-height: 1.1;
@@ -531,7 +529,7 @@ td.num .unit, th.num .unit {
   margin-left: var(--sp-hair);
 }
 .kpi-sub {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-small);
   color: var(--faint);
@@ -563,8 +561,6 @@ td.num .unit, th.num .unit {
   align-items: center;
   gap: var(--sp-1);
   font-size: var(--fs-small);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   color: var(--faint);
 }
 .kpi-dot {
@@ -576,7 +572,7 @@ td.num .unit, th.num .unit {
 }
 .kpi-dot--b { background: var(--accent-2); }
 .kpi-halfvalue {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-section);
   font-weight: 600;
@@ -662,8 +658,6 @@ td.num .unit, th.num .unit {
 }
 .attn-sev {
   font-size: var(--fs-small);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   color: var(--faint);
 }
 .attn-item--broken .attn-dot { background: var(--neg); }
@@ -705,8 +699,6 @@ td.num .unit, th.num .unit {
   flex: none;
   min-width: 2.5rem;
   font-size: var(--fs-small);
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
   color: var(--faint);
 }
 /* The fix is the line to run: the item's emphasis, kept verbatim, wrapping
@@ -783,8 +775,6 @@ td.num .unit, th.num .unit {
 .glance-pool > * { grid-column: 1 / -1; }
 .glance-pool-name {
   font-size: var(--fs-small);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   color: var(--faint);
   overflow-wrap: anywhere;
 }
@@ -807,7 +797,7 @@ td.num .unit, th.num .unit {
   min-width: 0;
 }
 .glance-seat-name {
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-small);
   color: var(--fg);
   overflow-wrap: anywhere;
@@ -893,7 +883,7 @@ td.num .unit, th.num .unit {
   grid-column: 3;
   text-align: right;
   white-space: nowrap;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   color: var(--fg);
 }
@@ -940,8 +930,6 @@ td.num .unit, th.num .unit {
 }
 .gblabel {
   font-size: var(--fs-small);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
   color: var(--muted);
 }
 .gbseg {

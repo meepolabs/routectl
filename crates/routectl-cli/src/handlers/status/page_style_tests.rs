@@ -423,7 +423,7 @@ fn the_change_highlight_lasts_400ms_and_fades_only_its_background() {
 }
 
 /// The Now tile sub-labels (the tile names, and the keys of a split tile
-/// such as IN / OUT and READ / WRITE) read at the page's small text size,
+/// such as In / Out and Read / Write) read at the page's small text size,
 /// never below 11 px at the default font, in both themes.
 #[test]
 fn the_tile_sub_labels_are_at_least_eleven_px() {
@@ -1355,4 +1355,146 @@ fn the_cost_star_and_the_empty_cost_dash_keep_four_and_a_half_to_one() {
             }
         }
     }
+}
+
+/// The selectors allowed the monospace face: what a reader copies (code,
+/// commands, model ids, paths, config keys and the names a config row is
+/// keyed by), and the Models column whose width is counted in monospace
+/// characters.
+const MONOSPACE_SELECTORS: &[&str] = &[
+    ".acct-fix-code",
+    ".acct-place-key",
+    ".attn-fix-code",
+    ".cfgfact--path .cfgfact-value",
+    ".cfgpool-entry",
+    ".code-inline",
+    ".docfix-code",
+    ".models-cause-fix",
+    ".models-path-name",
+    ".models-table col",
+    ".models-upstream",
+    ".traffic-key",
+    ".traffic-stepname",
+    ".unavailable-code",
+    "tbody th[scope=\"row\"]",
+];
+
+/// Every selector in `css` that sets the monospace face and is not in the
+/// allow-list, one entry per selector of a selector list.
+fn monospace_outside_identifiers(css: &str) -> Vec<String> {
+    css_decls(css)
+        .into_iter()
+        .filter(|d| d.value.contains("var(--font-mono)") && !d.prop.starts_with("--"))
+        .flat_map(|d| {
+            d.context.last().map_or_else(Vec::new, |sel| {
+                sel.split(',').map(|s| s.trim().to_string()).collect()
+            })
+        })
+        .filter(|sel| !MONOSPACE_SELECTORS.contains(&sel.as_str()))
+        .collect()
+}
+
+/// Monospace is only on the selectors a reader copies from; figures,
+/// labels and prose are in the UI sans. Positive control: a figure selector
+/// planted after the real style is the one reported, and every allowed
+/// selector is really declared.
+///
+/// Mutation check: set `.meter-pct` back to `var(--font-mono)` -> red.
+#[test]
+fn monospace_is_only_on_identifier_selectors() {
+    let css = style();
+    let planted = format!("{css}\n.planted-figure {{ font-family: var(--font-mono); }}");
+    assert_eq!(
+        monospace_outside_identifiers(&planted),
+        vec![".planted-figure".to_string()],
+        "positive control: the scan reads every rule of the style"
+    );
+    let decls = css_decls(&css);
+    for sel in MONOSPACE_SELECTORS {
+        assert_eq!(
+            block(&decls, "", sel)
+                .into_iter()
+                .rfind(|(p, _)| *p == "font-family")
+                .map(|(_, v)| v),
+            Some("var(--font-mono)"),
+            "{sel} is allowed monospace but does not set it"
+        );
+    }
+
+    assert_eq!(monospace_outside_identifiers(&css), Vec::<String>::new());
+}
+
+/// The figure cells, the meter percent, the Now tile figure and the Doctor
+/// count read in the UI sans with tabular figures, so columns of numbers
+/// align without the monospace face.
+///
+/// Mutation checks: set `.kpi-value` back to `var(--font-mono)` -> red;
+/// drop `font-variant-numeric` from `.doccount-value` -> red.
+#[test]
+fn figures_use_tabular_sans() {
+    let css = style();
+    let decls = css_decls(&css);
+    let value = |sel: &str, prop: &str| {
+        block(&decls, "", sel)
+            .into_iter()
+            .rfind(|(p, _)| *p == prop)
+            .map(|(_, v)| v.to_owned())
+    };
+    for sel in [
+        "th.num, td.num",
+        ".meter-pct",
+        ".kpi-value",
+        ".doccount-value",
+    ] {
+        assert_eq!(
+            value(sel, "font-family").as_deref(),
+            Some("var(--font-ui)"),
+            "{sel}"
+        );
+        assert_eq!(
+            value(sel, "font-variant-numeric").as_deref(),
+            Some("tabular-nums"),
+            "{sel}"
+        );
+    }
+}
+
+/// Every rule that sets text in capitals or spaces its letters apart, as
+/// `selector { prop: value }`.
+fn capital_or_spaced_labels(css: &str) -> Vec<String> {
+    css_decls(css)
+        .into_iter()
+        .filter(|d| {
+            (d.prop == "text-transform" && d.value == "uppercase")
+                || (d.prop == "letter-spacing"
+                    && d.value.parse::<f64>().is_err()
+                    && !d.value.starts_with('-')
+                    && d.value.chars().any(|c| c.is_ascii_digit() && c != '0'))
+        })
+        .map(|d| format!("{} {{ {}: {} }}", d.context.join(" "), d.prop, d.value))
+        .collect()
+}
+
+/// Labels are written in sentence case and drawn as written: no rule sets
+/// text in capitals or spaces letters apart (a tightening negative spacing
+/// is allowed). Positive control: both planted rules are reported.
+///
+/// Mutation check: put `text-transform: uppercase` back on `.kpi-label` ->
+/// red.
+#[test]
+fn no_label_is_set_in_capitals_or_letter_spaced() {
+    let css = style();
+    let planted = format!(
+        "{css}\n.probe-a {{ text-transform: uppercase; }}\n.probe-b {{ letter-spacing: 0.07em; }}"
+    );
+    assert_eq!(
+        capital_or_spaced_labels(&planted),
+        vec![
+            ".probe-a { text-transform: uppercase }".to_string(),
+            ".probe-b { letter-spacing: 0.07em }".to_string()
+        ],
+        "positive control: the scan reads every rule of the style"
+    );
+
+    assert_eq!(capital_or_spaced_labels(&css), Vec::<String>::new());
 }

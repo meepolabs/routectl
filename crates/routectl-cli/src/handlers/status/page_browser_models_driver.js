@@ -411,7 +411,9 @@
         name_box: box(name),
         value_box: box(value),
         row_box: box(row),
-        font: getComputedStyle(name).fontFamily + ' ' + getComputedStyle(name).fontSize
+        font: getComputedStyle(name).fontFamily + ' ' + getComputedStyle(name).fontSize,
+        font_family: getComputedStyle(name).fontFamily,
+        font_size: getComputedStyle(name).fontSize
       };
     });
   }
@@ -421,12 +423,12 @@
     Array.prototype.forEach.call(panel.querySelectorAll(':scope > .dpanel-block'), function (b) {
       var label = b.querySelector(':scope > .dpanel-label').textContent;
       var body = b.querySelector(':scope > .dpanel-body');
-      if (label === 'capabilities') {
+      if (label === 'Capabilities') {
         out.cap_blocks += 1;
         out.caps = listRows(body, '.models-cap', '.models-cap-name', '.models-cap-verdict');
         out.chips = body.querySelectorAll('.hchip, .hchips').length;
         out.commas = (body.textContent.match(/,/g) || []).length;
-      } else if (label === 'changed fields') {
+      } else if (label === 'Changed fields') {
         out.paths = listRows(body, '.models-path', '.models-path-name', '.models-path-count');
       }
     });

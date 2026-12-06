@@ -702,8 +702,9 @@ fn page_browser_config_pools_card_names_members_as_entry_and_label() {
 /// members under another key) carries no such line and lists them unordered.
 ///
 /// Mutation checks: add the order note for every strategy in
-/// poolMembersCell -> red (the sticky pool says it); restore the head
-/// `members, in order` -> red.
+/// poolMembersCell -> red (the sticky pool says it); author the head
+/// `Members, in order` -> red; author it `members` -> red (the head is
+/// written in sentence case, with no CSS transform to fix it up).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_config_pools_say_the_order_only_for_fill_first() {
@@ -712,7 +713,7 @@ fn page_browser_config_pools_say_the_order_only_for_fill_first() {
     let heads = report.result["heads"].as_array().expect("heads");
     assert_eq!(
         heads.last().expect("a members head"),
-        "members",
+        "Members",
         "{heads:?}"
     );
     let rows = report.result["rows"].as_array().expect("pool rows");
@@ -827,11 +828,63 @@ fn page_browser_config_strip_shows_the_served_version() {
         env!("CARGO_PKG_VERSION"),
         "premise: a distinct value"
     );
-    assert_eq!(report.result["facts"]["version"], served);
+    assert_eq!(report.result["facts"]["Version"], served);
     assert_eq!(
-        report.result["facts"]["listening on"], "127.0.0.1:8787",
+        report.result["facts"]["Listening on"], "127.0.0.1:8787",
         "positive control: the strip read the served source"
     );
+}
+
+/// Whether `label` reads in sentence case: a capital first letter and no
+/// other word written all in capitals.
+fn reads_in_sentence_case(label: &str) -> bool {
+    let starts_capital = label.chars().next().is_some_and(char::is_uppercase);
+    let shouting = label
+        .split(|c: char| !c.is_alphabetic())
+        .skip(1)
+        .any(|w| w.chars().count() > 1 && w.chars().all(char::is_uppercase));
+    starts_capital && !shouting
+}
+
+#[test]
+fn the_sentence_case_reader_tells_the_forms_apart() {
+    let cases = [
+        ("a sentence-case head", "Error rate", true),
+        ("a lowercase head", "error rate", false),
+        ("a head in capitals", "ERROR RATE", false),
+        ("a capital word inside", "Cache HIT", false),
+        ("one capital letter inside", "Retry cap (s)", true),
+    ];
+    for (label, text, expected) in cases {
+        assert_eq!(reads_in_sentence_case(text), expected, "{label}: `{text}`");
+    }
+}
+
+/// Traffic, Config and Doctor heads and labels are written in sentence case
+/// and drawn as written: read from the screen (innerText), each starts with
+/// a capital letter and holds no word in capitals. The run reads at least
+/// 20 labels, some from each view.
+///
+/// Mutation checks: author the Config pools head `members` again -> red;
+/// put `text-transform: uppercase` back on `.doccount-label` -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_labels_read_in_sentence_case() {
+    let report = run_scenario(&scenario("labels-sentence-case", "traffic"));
+
+    let labels = report.result["labels"].as_array().expect("labels");
+    assert!(labels.len() >= 20, "{labels:#?}");
+    for view in ["traffic", "config", "doctor"] {
+        assert!(
+            labels.iter().any(|l| l["view"] == view),
+            "positive control: {view} draws labels: {labels:#?}"
+        );
+    }
+    let wrong: Vec<&Value> = labels
+        .iter()
+        .filter(|l| !reads_in_sentence_case(l["text"].as_str().expect("a label")))
+        .collect();
+    assert_eq!(wrong, Vec::<&Value>::new(), "{labels:#?}");
 }
 
 #[test]

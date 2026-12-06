@@ -516,4 +516,45 @@
       return { served: SERVED_VERSION, facts: facts };
     });
   });
+
+  // The heads and labels a view draws, as read on screen, each with the
+  // selector that found it.
+  var LABEL_SELECTORS = {
+    traffic: ['thead th', '.gblabel'],
+    config: ['thead th', '.cfgfact-label'],
+    doctor: ['.doccount-label', '.docfix-label', '.dockind-title']
+  };
+
+  function viewLabels(view) {
+    var body = document.getElementById('body-' + view);
+    var out = [];
+    LABEL_SELECTORS[view].forEach(function (sel) {
+      Array.prototype.forEach.call(body.querySelectorAll(sel), function (n) {
+        var text = n.innerText.trim();
+        if (text) { out.push({ view: view, selector: sel, text: text }); }
+      });
+    });
+    return out;
+  }
+
+  function openLabelView(view, ready) {
+    document.getElementById('tab-' + view).click();
+    return d.waitUntil('the ' + view + ' labels', function () {
+      return document.querySelector('#body-' + view + ' ' + ready);
+    });
+  }
+
+  d.scenario('labels-sentence-case', function () {
+    var labels = [];
+    return openLabelView('traffic', '#traffic-groups thead th').then(function () {
+      labels = labels.concat(viewLabels('traffic'));
+      return openLabelView('config', '.cfgfact-label');
+    }).then(function () {
+      labels = labels.concat(viewLabels('config'));
+      return openLabelView('doctor', '.doccount-label');
+    }).then(function () {
+      labels = labels.concat(viewLabels('doctor'));
+      return { labels: labels };
+    });
+  });
 })(window.routectlDriver);
