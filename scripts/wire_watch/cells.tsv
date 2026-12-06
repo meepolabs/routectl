@@ -102,6 +102,15 @@ hermes-chat.sh	openai	bedrock-mantle	base-url	bedrock	-	mantle-chat
 pi-anthropic.sh	anthropic	bedrock-mantle	base-url	bedrock	-	-
 pi-responses.sh	openai-responses	bedrock-mantle	base-url	bedrock	-	-
 pi-chat.sh	openai	bedrock-mantle	base-url	bedrock	-	-
+claude-code.sh	anthropic	gemini-cloud-code	base-url	gemini	-	-
+claude-code-print.sh	anthropic	gemini-cloud-code	base-url	gemini	-	-
+codex.sh	openai-responses	gemini-cloud-code	base-url	gemini	-	-
+hermes-anthropic.sh	anthropic	gemini-cloud-code	base-url	gemini	-	-
+hermes-responses.sh	openai-responses	gemini-cloud-code	base-url	gemini	-	-
+hermes-chat.sh	openai	gemini-cloud-code	base-url	gemini	-	-
+pi-anthropic.sh	anthropic	gemini-cloud-code	base-url	gemini	-	-
+pi-responses.sh	openai-responses	gemini-cloud-code	base-url	gemini	-	-
+pi-chat.sh	openai	gemini-cloud-code	base-url	gemini	-	-
 claude-code-print.sh	anthropic	openai-compat.ollama	base-url	ollama	ollama-api-key	-
 codex.sh	openai-responses	openai-compat.ollama	base-url	ollama	ollama-api-key	-
 hermes-chat.sh	openai	openai-compat.ollama	base-url	ollama	ollama-api-key	-

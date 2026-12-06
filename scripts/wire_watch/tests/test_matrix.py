@@ -163,6 +163,7 @@ OPENCODE_LANE = "openai-compat.opencode"
 NIM_LANE = "openai-compat.nim"
 OPENROUTER_LANE = "openai-compat.openrouter"
 OPENROUTER_PAID_LANE = "openai-compat.openrouter-paid"
+GEMINI_LANE = "gemini-cloud-code"
 NON_BEDROCK_LANES = {
     "anthropic-api",
     "anthropic-api.front-proxy",
@@ -174,6 +175,7 @@ NON_BEDROCK_LANES = {
     NIM_LANE,
     OPENROUTER_LANE,
     OPENROUTER_PAID_LANE,
+    GEMINI_LANE,
 }
 
 
@@ -201,6 +203,17 @@ class AwsProfileLaneTests(MatrixTestCase):
         with open(os.path.join(self.paths.config_dir, "bedrock-mantle.toml"), encoding="utf-8") as handle:
             hits = matrix.AWS_PROFILE_CREDENTIAL_RE.findall(handle.read())
         self.assertEqual(len(hits), 3)
+
+    def test_only_the_antigravity_login_declares_the_gemini_provider(self) -> None:
+        rows = [
+            ("antigravity", 'credential = "oauth://antigravity"\n', {"gemini"}),
+            ("antigravity with a label", 'credential = "oauth://antigravity#work"\n', {"gemini"}),
+            ("another vendor", 'credential = "oauth://anthropic"\n', set()),
+            ("a vendor sharing the prefix", 'credential = "oauth://antigravity-x"\n', set()),
+        ]
+        for name, text, want in rows:
+            with self.subTest(name):
+                self.assertEqual(matrix._config_providers(text), want)
 
     def test_a_profile_credential_declares_the_bedrock_provider(self) -> None:
         self.assertEqual(matrix._config_providers('credential = "aws://profile/x"\n'), {"bedrock"})
@@ -266,6 +279,10 @@ class RefusalTests(MatrixTestCase):
     def test_a_key_file_on_an_aws_profile_lane(self) -> None:
         self.edit_cells(1, lane="bedrock-invoke", providers="bedrock", key_file="bedrock-key", sweep="-")
         self.assertRefusedNamingRow("authenticates by AWS profile; its key_file must be '-'")
+
+    def test_a_key_file_on_the_gemini_lane(self) -> None:
+        self.edit_cells(self.data_row("codex.sh", GEMINI_LANE), key_file="gemini-api-key")
+        self.assertRefusedNamingRow("provider 'gemini' authenticates by OAuth login; its key_file must be '-'")
 
     def test_key_file_with_a_path(self) -> None:
         self.edit_cells(1, lane="openai-compat.ollama", providers="ollama", key_file="../ollama-api-key", sweep="-")
@@ -600,7 +617,7 @@ class ExpansionTests(MatrixTestCase):
         got = Counter(s.lane for s in self.expand())
 
         self.assertEqual(dict(got), COMMITTED_LANE_CELLS)
-        self.assertEqual(sum(got.values()), 745)
+        self.assertEqual(sum(got.values()), 826)
 
     def test_every_deepseek_cell_precedes_every_other_cell(self) -> None:
         lanes = [s.lane for s in self.expand()]
@@ -724,6 +741,7 @@ COMMITTED_LANE_CELLS = {
     "openai-compat.ollama": 3 * 9,
     "openai-compat.openrouter": 3 * 9,
     "openai-compat.openrouter-paid": 3 * 9,
+    "gemini-cloud-code": 9 * 9,
     "openai-compat.nim": 3 * 9 + 2 * 3,
 }
 
@@ -892,9 +910,13 @@ class RunInputsTests(MatrixTestCase):
 
 
 class PreflightTests(MatrixTestCase):
+    """Preflight over the lanes the committed held_lanes.tsv does not hold;
+    a held lane never reaches preflight (HoldTests)."""
+
     def states_for(self, predicate) -> set:
+        held = matrix.read_holds(self.paths)
         led = matrix.build_ledger(self.paths, self.key_dir)
-        return {(e.state, e.reason, e.detail) for e in led.entries if predicate(e.spec)}
+        return {(e.state, e.reason, e.detail) for e in led.entries if e.spec.lane not in held and predicate(e.spec)}
 
     def key_cells(self, name: str):
         return lambda s: s.key_file == name
@@ -985,12 +1007,21 @@ class HoldTests(MatrixTestCase):
             out.setdefault(e.spec.lane, set()).add((e.state, e.reason, e.detail))
         return out
 
-    def test_the_committed_table_loads(self) -> None:
+    def test_the_committed_table_holds_the_gemini_lane_only(self) -> None:
         real = matrix.Paths.from_root(REPO)
 
         holds = matrix.read_holds(real)
 
-        self.assertTrue(set(holds) <= matrix.cell_lanes(real.cells_tsv))
+        self.assertEqual(holds, {GEMINI_LANE: "account-on-hold"})
+
+    def test_every_gemini_cell_is_held_with_an_empty_key_dir(self) -> None:
+        empty = os.path.join(self._tmp.name, "empty-keys")
+        os.mkdir(empty, 0o700)
+
+        lanes = self.states_by_lane(matrix.build_ledger(self.paths, empty))
+
+        self.assertEqual(lanes[GEMINI_LANE], {(CellState.NOT_RUN, "held", "account-on-hold")})
+        self.assertIn((CellState.NOT_RUN, "credential", "missing"), lanes["openai-compat.ollama"])
 
     def test_a_held_lane_is_not_run_held_with_its_detail_and_no_other_lane_moves(self) -> None:
         self.write_holds(f"{HELD_LANE}\taccount-on-hold\tplanted for the test")

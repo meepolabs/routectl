@@ -237,7 +237,7 @@ class DenominatorUnavailableTests(VerdictCase):
 
         lanes = {mdtext.esc(lane) for lane in matrix.cell_lanes(rc.PATHS.cells_tsv)}
         self.assertEqual(set(self.verdict_rows(built)), lanes)
-        self.assertEqual(len(lanes), 13)
+        self.assertEqual(len(lanes), 14)
 
 
 HARNESS_HEADING = "Tested harness x lane"
@@ -313,7 +313,7 @@ class HarnessLaneTableTests(VerdictCase):
                 rows = self.table(plans)
 
                 self.assertEqual([r[4:6] for k, r in rows.items() if k == hermes], [verdict])
-                self.assertEqual(len([k for k in rows if k[0] == "hermes"]), 12)
+                self.assertEqual(len([k for k in rows if k[0] == "hermes"]), 13)
 
     def test_every_committed_driver_has_a_family(self) -> None:
         drivers = {row.driver for row in matrix.load_rows(rc.PATHS)}

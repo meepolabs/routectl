@@ -47,6 +47,7 @@ BEDROCK_PAIRING = "claude-code.bedrock-invoke.base-url.*"
 MANTLE_PAIRING = "codex.bedrock-mantle.base-url.*"
 PAID_PAIRING = "claude-code-print.openai-compat.deepseek.base-url.ds-flash-chat.*"
 NIM_PAIRING = "claude-code-print.openai-compat.nim.base-url.*"
+GEMINI_PAIRING = "*.gemini-cloud-code.*"
 
 # The commit every Rig run passes by default, with its stub binary's hash.
 RIG_COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -1682,6 +1683,21 @@ class HoldTests(RunTestCase):
         for cell in keyed:
             self.assertEqual((states[cell].state, states[cell].reason, states[cell].detail),
                              (CellState.NOT_RUN, "held", "smoke-failed"))
+
+    def test_the_committed_gemini_hold_outlasts_a_flag_with_no_key_or_aws_args(self) -> None:
+        gemini = ids_matching(GEMINI_PAIRING)
+        seat = ids_matching(SEAT_PAIRING)[:1]
+
+        done = self.rig.run(gemini + seat, "--hold", "gemini-cloud-code=smoke-failed")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(len(gemini), 81)
+        self.assertEqual(set(self.rig.records("start")), set(seat), "the unheld cell must launch, no gemini cell")
+        states = self.states()
+        self.assertEqual(
+            {(states[c].state, states[c].reason, states[c].detail) for c in gemini},
+            {(CellState.NOT_RUN, "held", "account-on-hold")},
+        )
 
     def test_a_held_lane_with_no_key_reads_held(self) -> None:
         keyed = ids_matching(KEYED_PAIRING)[:2]

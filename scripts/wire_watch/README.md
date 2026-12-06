@@ -106,6 +106,14 @@ the lane weld refuses any model on it whose OpenRouter id does not end in
 none in the key directory their cells read `NOT_RUN(credential)` with
 detail `missing`.
 
+The Gemini lane, `gemini-cloud-code`, runs every driver on routectl's
+Cloud Code format with one hand-picked model (NOT REFRESHED). routectl
+accepts only a managed `oauth://antigravity` login for that format, so the
+lane has no key file: `matrix.py` reads that credential as the `gemini`
+provider, and a `gemini` row with a key file is refused. The lane is held
+in `held_lanes.tsv`, so every one of its cells reads `NOT_RUN(held)` with
+detail `account-on-hold` and none is launched.
+
 NVIDIA NIM (`openai-compat.nim`) is free and its rows are the last rows of
 `cells.tsv`, so its cells start after every other free lane's cells have
 started. A paid lane is not a barrier: NIM cells may start while a paid
@@ -272,7 +280,8 @@ one run, by `run.py --hold <lane>=<token>` (repeatable, one per lane).
 why, one nonempty line. A row naming a lane `cells.tsv` does not name, a
 repeated lane, a detail that is not such a token, an empty note, or a bad
 header or column count refuses the run (exit 2) naming each bad line, and
-`matrix.py expand` refuses it too. The committed table has no rows yet.
+`matrix.py expand` refuses it too. The committed table holds one lane,
+`gemini-cloud-code`, with detail `account-on-hold`.
 
 `--hold <lane>=<token>` takes the same detail token. A malformed flag, a
 lane given twice, or a lane `cells.tsv` does not name exits 2 before

@@ -1,0 +1,55 @@
+# Hermetic driver config for the `gemini-cloud-code` lane: Gemini through
+# the Cloud Code ("antigravity") surface, signed with a Google subscription
+# login.
+#
+# COMMITTED ON PURPOSE. `scripts/capture_driver.sh` hashes THIS FILE and
+# records the digest as `meta.config_sha` on every fixture the lane
+# produces, so a rerun of a case under a drifted config reads as a config
+# change rather than as client drift. Editing this file therefore
+# invalidates every prior fixture's comparability -- that is the intent,
+# not a hazard, but it means an edit is a deliberate act.
+#
+# Nothing here is environment-derived: no real path, no account, no
+# credential. Unlike the other lanes the credential is not an env:// ref:
+# routectl accepts only a managed `oauth://antigravity` login for this
+# format, so the lane has no key file. The lane is held in
+# scripts/wire_watch/held_lanes.tsv, so no run launches its cells.
+#
+# The daemon's state (usage database, runtime state) lands under
+# `$XDG_CONFIG_HOME/routectl/`, which the runner points at a throwaway
+# directory. That default resolution is what keeps a driven run off the
+# operator's own state -- no path in this file names it.
+#
+# The model id is the Cloud Code id docs/TESTED_MODELS.md records as
+# answered on this format; it was not checked against the account.
+
+version = 5
+
+# Placeholder only. The runner ALWAYS overrides the bind port on the
+# command line (`serve --port`), because it selects a free port at boot
+# time. Overriding rather than rewriting this file keeps the hashed bytes
+# identical across runs: a port-patched copy would hash differently every
+# run and `meta.config_sha` would stop distinguishing config drift from
+# noise.
+[server]
+host = "127.0.0.1"
+port = 8787
+
+# The daily Cloud Code host (docs/CONFIGURATION.md "Cloud Code"); the
+# bearer is sent as `Authorization: Bearer`.
+[providers.gemini-cloud-code]
+format     = "gemini-cloud-code"
+base_url   = "https://daily-cloudcode-pa.googleapis.com"
+credential = "oauth://antigravity"
+auth       = "bearer"
+
+[models.gemini-3-1-flash-lite]
+provider = "gemini-cloud-code"
+upstream = "gemini-3.1-flash-lite"
+
+# `claude-*` catches the model ids an Anthropic-dialect client asks for by
+# name; `default` catches whatever any other client was configured with,
+# so a driver does not have to know routectl's alias vocabulary.
+[aliases]
+"claude-*" = "gemini-3-1-flash-lite"
+default    = "gemini-3-1-flash-lite"

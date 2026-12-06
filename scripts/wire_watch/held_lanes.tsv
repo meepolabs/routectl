@@ -13,3 +13,4 @@
 # run.py --hold LANE=TOKEN holds a lane for one run without editing this
 # file; it cannot change or lift a hold written here.
 lane	detail	note
+gemini-cloud-code	account-on-hold	the Cloud Code account is on hold; no cell runs until it is restored

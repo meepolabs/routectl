@@ -14,10 +14,14 @@ cells.tsv (tab-separated, `#` comments, one header row) has one row per
   providers         comma list; exactly the providers whose
                     ROUTECTL_DRIVER_<PROVIDER>_* env refs the lane config
                     declares, plus `bedrock` when it declares an AWS
-                    profile credential (`aws://profile/<name>`)
+                    profile credential (`aws://profile/<name>`) and
+                    `gemini` when it declares the `oauth://antigravity`
+                    login (OAUTH_PROVIDERS; another oauth:// vendor
+                    declares none)
   key_file          a file name in the key directory holding the one
-                    provider's API key, or `-` when the credential is a seat
-                    or an AWS profile (always `-` for `bedrock`)
+                    provider's API key, or `-` when the credential is a seat,
+                    an OAuth login or an AWS profile (always `-` for
+                    `bedrock` and `gemini`)
   sweep             `-`, or the comma list of the lane config's provider
                     tables whose extra-tier models this row runs
 
@@ -199,6 +203,15 @@ AWS_PROFILE_CREDENTIAL_RE = re.compile(r'^credential\s*=\s*"aws://profile/([^"/]
 # The provider whose credential is an AWS profile the runner is given, never
 # a key file.
 AWS_PROFILE_PROVIDER = "bedrock"
+# Managed OAuth logins a lane config may name, by vendor, and the provider
+# each declares. routectl accepts only such a login for some formats
+# (gemini-cloud-code takes `oauth://antigravity` and refuses env://), so
+# the lane has no key file. Any other vendor declares no provider.
+OAUTH_CREDENTIAL_RE = re.compile(r'^credential\s*=\s*"oauth://([a-z0-9-]+)(?:#[^"]*)?"\s*$', re.MULTILINE)
+OAUTH_PROVIDERS = {"antigravity": "gemini"}
+# Providers whose credential never comes from a key file, with how they
+# authenticate.
+KEYLESS_PROVIDERS = {AWS_PROFILE_PROVIDER: "AWS profile", "gemini": "OAuth login"}
 MITM_RE = re.compile(r"^\[mitm\]$", re.MULTILINE)
 INGRESS_BLOCK_RE = re.compile(
     r"^# --- BEGIN INGRESS_KINDS ---\n(.*?)^# --- END INGRESS_KINDS ---$",
@@ -383,6 +396,7 @@ def _config_providers(text: str) -> Set[str]:
     declared = {m.group(1).lower() for m in PROVIDER_REF_RE.finditer(text)}
     if AWS_PROFILE_CREDENTIAL_RE.search(text):
         declared.add(AWS_PROFILE_PROVIDER)
+    declared.update(OAUTH_PROVIDERS[v] for v in OAUTH_CREDENTIAL_RE.findall(text) if v in OAUTH_PROVIDERS)
     return declared
 
 
@@ -427,8 +441,9 @@ def _row_failures(paths: Paths, raw: Dict[str, str], kinds: Tuple[str, ...]) -> 
         failures.append(f"key_file {key_file!r} must be '-' or a plain file name")
     if key_file != NONE and len(providers) != 1:
         failures.append("a key_file serves exactly one provider")
-    if key_file != NONE and AWS_PROFILE_PROVIDER in providers:
-        failures.append(f"provider {AWS_PROFILE_PROVIDER!r} authenticates by AWS profile; its key_file must be '-'")
+    if key_file != NONE:
+        for provider in sorted(set(providers) & set(KEYLESS_PROVIDERS)):
+            failures.append(f"provider {provider!r} authenticates by {KEYLESS_PROVIDERS[provider]}; its key_file must be '-'")
     if not LANE_RE.fullmatch(raw["lane"]):
         failures.append(f"lane {raw['lane']!r} must match {LANE_RE.pattern}")
         return failures

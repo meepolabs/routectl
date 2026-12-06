@@ -67,6 +67,7 @@ openai-compat.openrouter-paid	orp-deepseek-v4-1-flash	deepseek/deepseek-v4.1-fla
 anthropic-api	fixture-sonnet	claude-opus-4-8	primary	claude	yes
 anthropic-api.front-proxy	fixture-sonnet	claude-opus-4-8	primary	claude	yes
 openai-responses	fixture-codex	gpt-5.6-sol	primary	gpt	yes
+gemini-cloud-code	gemini-3-1-flash-lite	gemini-3.1-flash-lite	primary	gemini	yes
 openai-compat.ollama	ollama-gemma4-31b	gemma4:31b	primary	gemma	yes
 openai-compat.openrouter	or-nemotron-3-5-lightning-free	nvidia/nemotron-3.5-lightning:free	primary	nemotron	yes
 openai-compat.nim	nim-nemotron-3-5-lightning	nvidia/nemotron-3.5-lightning-30b-a3b	primary	nemotron	yes

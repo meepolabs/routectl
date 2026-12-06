@@ -406,10 +406,10 @@ class RecordedInputsTests(PlanCase):
             self.assertEqual(len(shown), 1, before)
             self.assertTrue(shown[0].startswith(f"routectl presents {label} {compiled[key]} / harness {pins[key]} ("))
         rows = [line for line in before if line.startswith("sources ")]
-        self.assertEqual(len(lanes), 13)
+        self.assertEqual(len(lanes), 14)
         self.assertEqual([row.split(":", 1)[0] for row in rows], [f"sources {lane}" for lane in lanes])
         self.assertTrue(all(f": hand {sources_summary.NOT_REFRESHED}; " in row for row in rows), rows)
-        self.assertIn("models refreshed: 0 of 13 lanes", before)
+        self.assertIn("models refreshed: 0 of 14 lanes", before)
 
 
 TABLE_ANCHOR = "# A driver selects a candidate"
@@ -521,6 +521,22 @@ class InProcessPlanCase(PlanCase):
             run.LOG.info("event=plan-test")
             code = run.refusal_code(lambda: run.print_plan(opts, self.rig.env()))
         return code, (built[0] if built else None), out.getvalue(), "\n".join(logs.output)
+
+
+GEMINI_PAIRING = "*.gemini-cloud-code.*"
+
+
+class CommittedHoldPlanTests(PlanCase):
+    def test_every_gemini_cell_plans_held_with_no_key_no_aws_args_and_a_flag_hold(self) -> None:
+        rows = [("committed row alone", ()), ("with a flag hold", ("--hold", "gemini-cloud-code=smoke-failed"))]
+        for name, flags in rows:
+            with self.subTest(name):
+                done = self.plan([GEMINI_PAIRING], *flags)
+
+                self.assertEqual(done.returncode, 0, done.stderr)
+                lane = parse_plan(done.stdout)["gemini-cloud-code"]
+                self.assertEqual((lane["planned"], lane["to_launch"]), (81, 0))
+                self.assertEqual(not_run_lines(lane), ["not run: 81 held (account-on-hold)"])
 
 
 class HoldPlanTests(InProcessPlanCase):

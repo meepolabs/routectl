@@ -510,10 +510,10 @@ sources_rows() {
 }
 rows_total="$(sources_rows | wc -l)"
 rows_hand="$(sources_rows | awk -F'\t' '$2 == "hand" && $5 == "hand-unverified"' | wc -l)"
-if [ "$rows_total" -eq 13 ] && [ "$rows_hand" -eq 13 ]; then
-    pass "the committed model_sources.tsv has 13 rows, all hand and hand-unverified"
+if [ "$rows_total" -eq 14 ] && [ "$rows_hand" -eq 14 ]; then
+    pass "the committed model_sources.tsv has 14 rows, all hand and hand-unverified"
 else
-    fail "the committed model_sources.tsv has $rows_total rows, $rows_hand hand and hand-unverified; want 13 and 13"
+    fail "the committed model_sources.tsv has $rows_total rows, $rows_hand hand and hand-unverified; want 14 and 14"
 fi
 
 if leaks="$(source_leaks "$SOURCES_TSV")"; then
