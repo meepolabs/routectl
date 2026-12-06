@@ -60,10 +60,16 @@ openai-compat.deepseek	ds-flash-chat	deepseek-flash	primary	deepseek	yes
 openai-compat.deepseek	ds-v4-pro-anthropic	deepseek-v4-pro	extra	deepseek	yes
 anthropic-api.deepseek	ds-flash-anthropic	deepseek-flash	primary	deepseek	yes
 anthropic-api.deepseek	ds-v4-pro-chat	deepseek-v4-pro	extra	deepseek	yes
+openai-compat.opencode	oc-deepseek-v4-1-flash	deepseek-v4.1-flash	primary	deepseek	yes
+openai-compat.opencode	oc-glm-5-3-flash	glm-5.3-flash	extra	glm	yes
+openai-compat.opencode	oc-qwen3-8-flash	qwen3.8-flash	extra	qwen	no
 anthropic-api	fixture-sonnet	claude-opus-4-8	primary	claude	yes
 anthropic-api.front-proxy	fixture-sonnet	claude-opus-4-8	primary	claude	yes
 openai-responses	fixture-codex	gpt-5.6-sol	primary	gpt	yes
 openai-compat.ollama	ollama-gemma4-31b	gemma4:31b	primary	gemma	yes
+openai-compat.nim	nim-nemotron-3-5-lightning	nvidia/nemotron-3.5-lightning-30b-a3b	primary	nemotron	yes
+openai-compat.nim	nim-glm-5-3-flash	z-ai/glm-5.3-flash	extra	glm	yes
+openai-compat.nim	nim-minimax-m3-1-flash	minimaxai/minimax-m3.1-flash	extra	minimax	yes
 bedrock-invoke	invoke-claude-haiku-5-5	us.anthropic.claude-haiku-5-5	extra	claude	yes
 bedrock-invoke	invoke-claude-sonnet-5-5	us.anthropic.claude-sonnet-5-5	primary	claude	yes
 bedrock-invoke	invoke-claude-opus-5-5	us.anthropic.claude-opus-5-5	extra	claude	yes

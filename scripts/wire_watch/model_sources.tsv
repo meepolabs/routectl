@@ -24,6 +24,7 @@
 lane	state	as_of	source	window
 openai-compat.deepseek	hand	2026-12-06	api-docs.deepseek.com quick_start/pricing model list	hand-unverified
 anthropic-api.deepseek	hand	2026-12-06	api-docs.deepseek.com guides/anthropic_api model list	hand-unverified
+openai-compat.opencode	hand	2026-12-06	opencode.ai docs/console/models and console/go	hand-unverified
 anthropic-api	hand	2026-10-08	hand-picked in lane config	hand-unverified
 anthropic-api.front-proxy	hand	2026-10-08	hand-picked in lane config	hand-unverified
 openai-responses	hand	2026-10-15	hand-picked in lane config	hand-unverified
@@ -31,3 +32,4 @@ openai-compat.ollama	hand	2026-10-12	hand-picked in lane config	hand-unverified
 bedrock-invoke	hand	2026-10-12	docs.aws.amazon.com/bedrock model cards	hand-unverified
 bedrock-converse	hand	2026-10-12	docs.aws.amazon.com/bedrock model cards	hand-unverified
 bedrock-mantle	hand	2026-10-12	docs.aws.amazon.com/bedrock model cards	hand-unverified
+openai-compat.nim	hand	2026-12-06	build.nvidia.com models catalog	hand-unverified

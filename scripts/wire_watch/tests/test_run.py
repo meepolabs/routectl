@@ -45,6 +45,8 @@ OTHER_SEAT_PAIRING = "codex.openai-responses.base-url.*"
 KEYED_PAIRING = "claude-code-print.openai-compat.ollama.base-url.*"
 BEDROCK_PAIRING = "claude-code.bedrock-invoke.base-url.*"
 MANTLE_PAIRING = "codex.bedrock-mantle.base-url.*"
+PAID_PAIRING = "claude-code-print.openai-compat.deepseek.base-url.ds-flash-chat.*"
+NIM_PAIRING = "claude-code-print.openai-compat.nim.base-url.*"
 
 # The commit every Rig run passes by default, with its stub binary's hash.
 RIG_COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -435,6 +437,37 @@ class ConcurrencyTests(RunTestCase):
         self.assertLessEqual(peak, 2)
         self.assertEqual(peak, 2, "the cells never overlapped, so the bound was not exercised")
         self.assertTrue(all(e.state is CellState.EXITED and e.rc == 0 for e in self.states().values()))
+
+
+class LaunchOrderTests(RunTestCase):
+    """Launch order over the committed cells.tsv order: a paid lane first,
+    free lanes next, NVIDIA NIM last. The paid lane runs one cell at a time
+    and is not a barrier, so NIM may start before the paid chain ends; the
+    guarantee is about the free lanes only."""
+
+    def launches(self, stderr: str) -> List[str]:
+        return [line.split("cell=", 1)[1].split()[0] for line in stderr.splitlines() if "event=launch " in line]
+
+    def test_the_first_launch_is_paid_and_every_nim_launch_follows_every_free_launch(self) -> None:
+        paid = ids_matching(PAID_PAIRING)[:4]
+        free = ids_matching(KEYED_PAIRING)[:3] + ids_matching(SEAT_PAIRING)[:3]
+        nim = ids_matching(NIM_PAIRING)[:3]
+        self.assertEqual((len(paid), len(free), len(nim)), (4, 6, 3))
+        for name in ("deepseek-api-key", "ollama-api-key", "nvidia-nim-api-key"):
+            self.rig.key(name, PLANTED_KEY)
+        self.rig.behave({}, default={"sleep": 0.2, "full_evidence": {"reasoning_tokens": 0, "cache_read_billed": 0}})
+
+        done = self.rig.run(
+            nim + free + paid, "--concurrency", "3",
+            "--token-budget", "openai-compat.deepseek=1000000", "--token-budget", "anthropic-api.deepseek=1000000",
+        )
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        order = self.launches(done.stderr)
+        self.assertEqual(sorted(order), sorted(paid + free + nim))
+        self.assertIn(order[0], paid)
+        last_free = max(order.index(c) for c in free)
+        self.assertTrue(all(order.index(c) > last_free for c in nim), order)
 
 
 class TimeoutTests(RunTestCase):

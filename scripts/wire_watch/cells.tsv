@@ -9,10 +9,12 @@
 # order, which is the order of the rows here. Rows are grouped by lane:
 # paid lanes (paid_lanes.tsv) first, because a paid lane runs one cell at
 # a time and its serial chain should overlap the free lanes; NVIDIA NIM
-# rows last, so its slow cells start after every other lane has launched
-# and never hold one up. Every other lane sits in between, the lanes
-# that run every harness before the lanes that run the small vendor set
-# (claude-code-print, codex, hermes-chat: one driver per client family).
+# rows last, so its slow cells start after every free lane's cells have
+# started and never hold one up (a paid lane's waiting chain is no
+# barrier: NIM may start before it ends). Every other lane sits in
+# between, the lanes that run every harness before the lanes that run the
+# small vendor set (claude-code-print, codex, hermes-chat: one driver per
+# client family).
 #
 # Columns (tab-separated, header row below this comment block):
 #   driver            scripts/drivers/<driver>; a missing one is NOT_RUN(driver)
@@ -47,6 +49,9 @@ pi-chat.sh	openai	openai-compat.deepseek	base-url	deepseek	deepseek-api-key	-
 claude-code-print.sh	anthropic	anthropic-api.deepseek	base-url	deepseek	deepseek-api-key	-
 codex.sh	openai-responses	anthropic-api.deepseek	base-url	deepseek	deepseek-api-key	-
 hermes-chat.sh	openai	anthropic-api.deepseek	base-url	deepseek	deepseek-api-key	deepseek-chat
+claude-code-print.sh	anthropic	openai-compat.opencode	base-url	opencode	opencode-api-key	-
+codex.sh	openai-responses	openai-compat.opencode	base-url	opencode	opencode-api-key	-
+hermes-chat.sh	openai	openai-compat.opencode	base-url	opencode	opencode-api-key	opencode
 claude-code.sh	anthropic	anthropic-api	base-url	anthropic	-	-
 claude-code-print.sh	anthropic	anthropic-api	base-url	anthropic	-	-
 codex.sh	openai-responses	anthropic-api	base-url	anthropic	-	-
@@ -97,3 +102,6 @@ pi-chat.sh	openai	bedrock-mantle	base-url	bedrock	-	-
 claude-code-print.sh	anthropic	openai-compat.ollama	base-url	ollama	ollama-api-key	-
 codex.sh	openai-responses	openai-compat.ollama	base-url	ollama	ollama-api-key	-
 hermes-chat.sh	openai	openai-compat.ollama	base-url	ollama	ollama-api-key	-
+claude-code-print.sh	anthropic	openai-compat.nim	base-url	nvidia	nvidia-nim-api-key	-
+codex.sh	openai-responses	openai-compat.nim	base-url	nvidia	nvidia-nim-api-key	-
+hermes-chat.sh	openai	openai-compat.nim	base-url	nvidia	nvidia-nim-api-key	nvidia

@@ -126,9 +126,11 @@ class CommittedRowsTests(MatrixTestCase):
         drivers.discard("external-agent-cli.sh")
         self.assertEqual({r.driver for r in matrix.load_rows(self.paths)}, drivers)
 
-    def test_the_ollama_lane_runs_the_vendor_set(self) -> None:
-        drivers = [r.driver for r in matrix.load_rows(self.paths) if r.lane == "openai-compat.ollama"]
-        self.assertEqual(sorted(drivers), sorted(VENDOR_SET))
+    def test_each_vendor_set_lane_runs_the_vendor_set(self) -> None:
+        rows = matrix.load_rows(self.paths)
+        for lane in ("openai-compat.ollama", OPENCODE_LANE, NIM_LANE):
+            with self.subTest(lane):
+                self.assertEqual(sorted(r.driver for r in rows if r.lane == lane), sorted(VENDOR_SET))
 
     def test_the_deepseek_lanes_run_depth_on_chat_and_the_vendor_set_on_messages(self) -> None:
         rows = matrix.load_rows(self.paths)
@@ -147,6 +149,8 @@ RUN_CAPTURE = os.path.join(REPO, "scripts", "container", "run_capture.sh")
 BEDROCK_LANES = {"bedrock-invoke", "bedrock-converse", "bedrock-mantle"}
 VENDOR_SET = ("claude-code-print.sh", "codex.sh", "hermes-chat.sh")
 DEEPSEEK_LANES = {"openai-compat.deepseek", "anthropic-api.deepseek"}
+OPENCODE_LANE = "openai-compat.opencode"
+NIM_LANE = "openai-compat.nim"
 NON_BEDROCK_LANES = {
     "anthropic-api",
     "anthropic-api.front-proxy",
@@ -154,6 +158,8 @@ NON_BEDROCK_LANES = {
     "openai-compat.ollama",
     "openai-compat.deepseek",
     "anthropic-api.deepseek",
+    OPENCODE_LANE,
+    NIM_LANE,
 }
 
 
@@ -584,6 +590,13 @@ class ExpansionTests(MatrixTestCase):
 
         self.assertEqual({lanes[i] for i in deepseek}, DEEPSEEK_LANES)
         self.assertEqual(deepseek, list(range(len(deepseek))))
+
+    def test_every_nim_cell_follows_every_other_cell(self) -> None:
+        lanes = [s.lane for s in self.expand()]
+        nim = [i for i, lane in enumerate(lanes) if lane == NIM_LANE]
+
+        self.assertGreater(len(nim), 0)
+        self.assertEqual(nim, list(range(len(lanes) - len(nim), len(lanes))))
 
     def test_every_expanded_cell_is_primary_or_extra(self) -> None:
         tiers = {s.tier for s in self.expand()}

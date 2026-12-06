@@ -90,7 +90,16 @@ date (`YYYY-MM-DD`) they were read. A lane with no row is free. The
 committed table holds the two direct DeepSeek lanes, `openai-compat.deepseek`
 and `anthropic-api.deepseek`, both `required`. Each runs two models at
 different prices, so its row carries the costlier model's peak rate and the
-dollar figure is an upper bound.
+dollar figure is an upper bound. It also holds `openai-compat.opencode` as
+`opt-in`, priced at its primary's pay-as-you-go rate (its extras cost no
+more): opencode's free models refuse clients other than opencode, so a
+default run reads every opencode cell `NOT_RUN(token-budget)` with detail
+`not-opted-in`, and a `--token-budget` for the lane runs it.
+
+NVIDIA NIM (`openai-compat.nim`) is free and its rows are the last rows of
+`cells.tsv`, so its cells start after every other free lane's cells have
+started. A paid lane is not a barrier: NIM cells may start while a paid
+lane's one-at-a-time chain is still waiting.
 
 `paid_lanes.load` refuses the table, naming each bad line, when a row names
 a lane `cells.tsv` does not, repeats a lane, has an `admission` other than

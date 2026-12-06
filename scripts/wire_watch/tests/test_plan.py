@@ -406,10 +406,10 @@ class RecordedInputsTests(PlanCase):
             self.assertEqual(len(shown), 1, before)
             self.assertTrue(shown[0].startswith(f"routectl presents {label} {compiled[key]} / harness {pins[key]} ("))
         rows = [line for line in before if line.startswith("sources ")]
-        self.assertEqual(len(lanes), 9)
+        self.assertEqual(len(lanes), 11)
         self.assertEqual([row.split(":", 1)[0] for row in rows], [f"sources {lane}" for lane in lanes])
         self.assertTrue(all(f": hand {sources_summary.NOT_REFRESHED}; " in row for row in rows), rows)
-        self.assertIn("models refreshed: 0 of 9 lanes", before)
+        self.assertIn("models refreshed: 0 of 11 lanes", before)
 
 
 TABLE_ANCHOR = "# A driver selects a candidate"
@@ -639,6 +639,20 @@ class AdmissionPlanTests(InProcessPlanCase):
         lanes = parse_plan(out)
         self.assertEqual(lanes[PAID_LANE]["to_launch"], 8)
         self.assertIn("paid: admission opt-in, budget 1000 billed tokens", lanes[PAID_LANE]["lines"])
+
+    def test_the_committed_opencode_lane_is_not_opted_in_by_default(self) -> None:
+        lane = "openai-compat.opencode"
+        self.rig.key("opencode-api-key", PLANTED_KEY)
+
+        code, led, out, logged = self.planned([f"*.{lane}.*"])
+
+        self.assertEqual(code, run.EXIT_OK, logged)
+        assert led is not None
+        states = [(e.state, e.reason, e.detail) for e in led.entries]
+        self.assertEqual(set(states), {(CellState.NOT_RUN, "token-budget", "not-opted-in")})
+        block = parse_plan(out)[lane]
+        self.assertEqual((block["planned"], block["to_launch"]), (len(states), 0))
+        self.assertIn("paid: admission opt-in, budget none", block["lines"])
 
     def test_a_required_lane_shows_its_admission(self) -> None:
         code, _, out, logged = self.planned(

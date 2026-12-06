@@ -1,0 +1,69 @@
+# Hermetic driver config for the `openai-compat.opencode` lane: opencode's
+# Go endpoint on the OpenAI Chat Completions wire shape. Its free models
+# refuse clients other than opencode itself, so the lane runs billed
+# models and is an opt-in paid lane (scripts/wire_watch/paid_lanes.tsv).
+#
+# COMMITTED ON PURPOSE. `scripts/capture_driver.sh` hashes THIS FILE and
+# records the digest as `meta.config_sha` on every fixture the lane
+# produces, so a rerun of a case under a drifted config reads as a config
+# change rather than as client drift. Editing this file therefore
+# invalidates every prior fixture's comparability -- that is the intent,
+# not a hazard, but it means an edit is a deliberate act.
+#
+# Nothing here is environment-derived: no real path, no account, no
+# credential. The only credential is a REFERENCE to an env var the runner
+# forwards from its caller (the `ROUTECTL_DRIVER_*` passthrough
+# namespace); an unset one keeps the daemon from starting rather than
+# silently routing somewhere else.
+#
+# The daemon's state (usage database, runtime state) lands under
+# `$XDG_CONFIG_HOME/routectl/`, which the runner points at a throwaway
+# directory. That default resolution is what keeps a driven run off the
+# operator's own state -- no path in this file names it.
+#
+# The model ids are the ones opencode's docs name
+# (https://opencode.ai/docs/zen/ and https://opencode.ai/docs/go/, read
+# 2026-12-06).
+
+version = 5
+
+# Placeholder only. The runner ALWAYS overrides the bind port on the
+# command line (`serve --port`), because it selects a free port at boot
+# time. Overriding rather than rewriting this file keeps the hashed bytes
+# identical across runs: a port-patched copy would hash differently every
+# run and `meta.config_sha` would stop distinguishing config drift from
+# noise.
+[server]
+host = "127.0.0.1"
+port = 8787
+
+# The Go plan's OpenAI-compatible base; routectl appends
+# `/chat/completions`. The key is sent as `Authorization: Bearer`.
+[providers.opencode]
+format     = "openai-chat"
+base_url   = "https://opencode.ai/inference/go/openai/v1"
+credential = "env://ROUTECTL_DRIVER_OPENCODE_API_KEY"
+auth       = "bearer"
+
+# DeepSeek's thinking mode refuses a turn whose history lacks the model's
+# own earlier reasoning, so it is echoed back.
+[models.oc-deepseek-v4-1-flash]
+provider          = "opencode"
+upstream          = "deepseek-v4.1-flash"
+reasoning_dialect = "deepseek"
+history_reasoning = "preserve"
+
+[models.oc-glm-5-3-flash]
+provider = "opencode"
+upstream = "glm-5.3-flash"
+
+[models.oc-qwen3-8-flash]
+provider = "opencode"
+upstream = "qwen3.8-flash"
+
+# `claude-*` catches the model ids an Anthropic-dialect client asks for by
+# name; `default` catches whatever a Chat Completions client was configured
+# with, so a driver does not have to know routectl's alias vocabulary.
+[aliases]
+"claude-*" = "oc-deepseek-v4-1-flash"
+default    = "oc-deepseek-v4-1-flash"

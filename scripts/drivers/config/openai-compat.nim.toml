@@ -1,0 +1,66 @@
+# Hermetic driver config for the `openai-compat.nim` lane: NVIDIA NIM
+# (integrate.api.nvidia.com) on the OpenAI Chat Completions wire shape.
+#
+# COMMITTED ON PURPOSE. `scripts/capture_driver.sh` hashes THIS FILE and
+# records the digest as `meta.config_sha` on every fixture the lane
+# produces, so a rerun of a case under a drifted config reads as a config
+# change rather than as client drift. Editing this file therefore
+# invalidates every prior fixture's comparability -- that is the intent,
+# not a hazard, but it means an edit is a deliberate act.
+#
+# Nothing here is environment-derived: no real path, no account, no
+# credential. The only credential is a REFERENCE to an env var the runner
+# forwards from its caller (the `ROUTECTL_DRIVER_*` passthrough
+# namespace); an unset one keeps the daemon from starting rather than
+# silently routing somewhere else.
+#
+# The daemon's state (usage database, runtime state) lands under
+# `$XDG_CONFIG_HOME/routectl/`, which the runner points at a throwaway
+# directory. That default resolution is what keeps a driven run off the
+# operator's own state -- no path in this file names it.
+#
+# The model ids are the ones the NVIDIA model catalog names
+# (https://build.nvidia.com/models, read 2026-12-06). All three are small-
+# active-parameter MoE models, picked because NIM is slow on large ones.
+
+version = 5
+
+# Placeholder only. The runner ALWAYS overrides the bind port on the
+# command line (`serve --port`), because it selects a free port at boot
+# time. Overriding rather than rewriting this file keeps the hashed bytes
+# identical across runs: a port-patched copy would hash differently every
+# run and `meta.config_sha` would stop distinguishing config drift from
+# noise.
+[server]
+host = "127.0.0.1"
+port = 8787
+
+# NIM's OpenAI-compatible base URL; the key is sent as
+# `Authorization: Bearer`. NIM can take minutes to send a first byte after
+# a cold start, so every model on the provider waits up to 3 minutes for
+# it (docs/PROVIDER-QUIRKS.md "NVIDIA NIM").
+[providers.nvidia]
+format                       = "openai-chat"
+base_url                     = "https://integrate.api.nvidia.com/v1"
+credential                   = "env://ROUTECTL_DRIVER_NVIDIA_API_KEY"
+auth                         = "bearer"
+stream_first_byte_timeout_ms = 180000
+
+[models.nim-nemotron-3-5-lightning]
+provider = "nvidia"
+upstream = "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+[models.nim-glm-5-3-flash]
+provider = "nvidia"
+upstream = "z-ai/glm-5.3-flash"
+
+[models.nim-minimax-m3-1-flash]
+provider = "nvidia"
+upstream = "minimaxai/minimax-m3.1-flash"
+
+# `claude-*` catches the model ids an Anthropic-dialect client asks for by
+# name; `default` catches whatever a Chat Completions client was configured
+# with, so a driver does not have to know routectl's alias vocabulary.
+[aliases]
+"claude-*" = "nim-nemotron-3-5-lightning"
+default    = "nim-nemotron-3-5-lightning"
