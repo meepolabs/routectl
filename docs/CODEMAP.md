@@ -9713,17 +9713,20 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   store + credentials.json) with an isolated usage DB; env-mutating cases are
   serialized and readiness is polled off `/health`
 - `tests/documented_provider_blocks.rs` -- docs-vs-schema tripwire: every
-  fenced `toml` block in `docs/CONFIGURATION.md`, `README.md`,
-  `docs/PROVIDER-QUIRKS.md` and `docs/REMOTE-CONTROL.md`, plus all of
-  `examples/config.toml`, must deserialize into `Config` (every section, not
+  fenced `toml` block in `docs/CONFIGURATION.md`, `docs/PROVIDER-QUIRKS.md`,
+  `docs/REMOTE-CONTROL.md` and each `DOC_PAGES` row (`README.md` and the
+  `docs/SETUP-*.md` pages, each with its own block and whole-config floors,
+  checked by `doc_page_config_blocks_parse_and_whole_configs_validate`), plus
+  all of `examples/config.toml`, must deserialize into `Config` (every section, not
   just `[providers.X]`), so a key documented on a table that has none fails here
   (`deny_unknown_fields`) instead of at an operator's next startup. A block
   carrying `version` is a WHOLE config an operator can save, so it also runs
   the version preflight plus `commands::config::validation_report` (alias
   cycles and patterns, model/pool references) -- parse-clean is not
-  load-clean. All five sources are `include_str!`d; fragment blocks (a
+  load-clean. Every source is `include_str!`d; fragment blocks (a
   placeholder table missing its required keys) are skipped by design, and
-  per-source non-zero floors keep the skip rule from going vacuous
+  per-source floors (non-zero everywhere but `README.md`, which carries no
+  config block) keep the skip rule from going vacuous
 - `tests/anthropic_ingress.rs` -- `/v1/messages` end-to-end (cache_control
   round-trip, forward-compat, listener auth, `thinking.display` verbatim
   forwarding on the non-streaming, streaming, and count_tokens legs)
@@ -10274,3 +10277,10 @@ new section or a second doc.
   passed through
 - `net-oracle.py` -- the loopback packet-capture attempt recorder (plus DNS
   responder) that check runs inside the namespace
+- `install/README.md` -- the release install script's navigation home: its
+  files (`install.sh`, `install.test.sh`), environment variables and output
+- `install/install.sh` -- the POSIX sh release install script each release
+  publishes as an asset (`ROUTECTL_INSTALL_DIR`, `ROUTECTL_INSTALL_BASE_URL`)
+- `install/install.test.sh` -- behavior test for the install script against
+  `file://` release stages with stub `uname` and `cosign`; run by CI and by
+  the release workflow
