@@ -157,8 +157,8 @@ default = "fast"
   services.
 - An alias with a list is a fallback chain: `big` tries `heavy` first and `fast` if that fails.
 - `reasoning_dialect` tells routectl how a model on an OpenAI-compatible service reports its reasoning. Leave
-  it out unless the service needs it; see "OpenAI chat-lane rule" in the
-  [configuration reference](CONFIGURATION.md).
+  it out unless the service needs it; see "Which OpenAI-format models drop sampling settings" in
+  the [configuration reference](CONFIGURATION.md).
 
 ## Other places for the key
 

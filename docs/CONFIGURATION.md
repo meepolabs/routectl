@@ -61,7 +61,7 @@ overlays merge, what's reserved.
 - [Refreshing the price table (`routectl prices refresh`)](#refreshing-the-price-table-routectl-prices-refresh)
 - [Retired: `routectl catalog`](#retired-routectl-catalog)
 - [Learned capability tempo (`[capability]`)](#learned-capability-tempo-capability)
-- [OpenAI chat-lane rule (`reasoning_dialect`)](#openai-chat-lane-rule-reasoning_dialect)
+- [Which OpenAI-format models drop sampling settings (`reasoning_dialect`)](#which-openai-format-models-drop-sampling-settings-reasoning_dialect)
 
 **Operating the daemon**
 - [Log knobs (environment only)](#log-knobs-environment-only)
@@ -1678,8 +1678,9 @@ provider = "mantle-compat"
 upstream = "openai.gpt-oss-20b"   # bare model id
 ```
 
-This example uses the default `openai` reasoning dialect, so the
-[OpenAI chat-lane rule](#openai-chat-lane-rule-reasoning_dialect) applies:
+This example uses the default `openai` reasoning dialect, so the rule in
+[Which OpenAI-format models drop sampling settings](#which-openai-format-models-drop-sampling-settings-reasoning_dialect)
+applies:
 `openai.gpt-oss-20b` matches it, so its sampling params are dropped and
 `max_tokens` goes out as `max_completion_tokens`. The rule is consulted only
 by the `openai` and `deepseek` dialects, and the `deepseek` dialect keeps
@@ -2731,7 +2732,7 @@ upstream = "us.anthropic.claude-haiku-4-5-v1:0"
 # inherits provider's 60s; no per-model override
 ```
 
-## OpenAI chat-lane rule (`reasoning_dialect`)
+## Which OpenAI-format models drop sampling settings (`reasoning_dialect`)
 
 On an `openai-compat` model whose `reasoning_dialect` is `openai` (the
 default) or `deepseek`, one fixed rule decides which upstream ids get the
