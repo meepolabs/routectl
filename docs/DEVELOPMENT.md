@@ -1353,8 +1353,12 @@ client sends, not the provider dialect the request is translated into.
 `baseline`, `thinking`, and `cache-breakpoints` read the ingress structural
 summary line from `structural.txt`; `tool-use-multiturn`, `large-context`,
 and `mcp-tools` read `ingress_request.json` (a resent tool-call / result
-pair, a body byte floor, and an offered tool name in the server-namespaced
-`mcp__<server>__<tool>` shape). A pattern token with no predicate
+pair, a body floor, and an offered tool name in the server-namespaced
+`mcp__<server>__<tool>` shape). The `large-context` floor is 128 KiB of
+the parsed body with its `tools` key removed (re-serialized compactly as
+UTF-8), and that body must also carry the synthetic filler rows the driver
+writes: tool declarations alone can be larger than the floor and are not
+context. A pattern token with no predicate
 is REFUSED rather than waved through, so extending the closed vocabulary
 without extending the table cannot promote an unverified fixture.
 

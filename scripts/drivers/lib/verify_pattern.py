@@ -55,6 +55,7 @@ stderr), 2 usage error.
 
 import json
 import os
+import re
 import sys
 
 # The ingress structural summary and the captured inbound body. Driver
@@ -95,16 +96,18 @@ TOOL_CALL_TYPES = ("tool_use", "function_call", "custom_tool_call")
 TOOL_RESULT_TYPES = ("tool_result", "function_call_output", "custom_tool_call_output")
 
 # A `large-context` claim must mean the CONTEXT was large, not that the
-# client's own preamble was. Claude Code's floor request -- one short
-# prompt, every capability knob off -- already carries ~28 KB of system
-# prompt and reminder text, and a request that merely ENABLES tools carries
-# 121-125 KB of declarations before any content reaches the body, measured
-# across every tool-using fixture in the corpus. So the separation this
-# floor has to make is against the latter figure, not the former: it sits
-# above every body the corpus has ever observed without padding in it,
-# while a case whose tool results carry the padding clears it. It is not
-# tuned to any one fixture in either direction.
-MIN_LARGE_CONTEXT_BYTES = 256 * 1024
+# client's own preamble was. The floor is measured over the parsed body
+# with its `tools` key removed, re-serialized compactly as UTF-8: tool
+# declarations are sent on every request once tools are enabled, so
+# counting them would let a body with no context in it clear the floor.
+# The case's padding reaches the wire as tool results, which land in the
+# turns, so this measure still counts it in full.
+MIN_LARGE_CONTEXT_BYTES = 128 * 1024
+
+# The row text _driver_write_filler in lib/common.sh writes. A non-tool
+# body over the floor that carries none of it is large for some other
+# reason than the case's padding, and does not exhibit the case's shape.
+FILLER_ROW = re.compile(r"row \d{6,} synthetic filler for large-context capture")
 
 # Pattern tokens deliberately absent from the predicate table: they have a
 # closed-set entry and no case, so no fixture can claim one yet. Listed
@@ -404,17 +407,25 @@ def _mcp_tools(fixture_dir):
     )
 
 
+def _non_tool_body_text(body):
+    rest = {key: value for key, value in body.items() if key != "tools"}
+    return json.dumps(rest, ensure_ascii=False, separators=(",", ":"))
+
+
 def _large_context(fixture_dir):
-    # The body is PARSED before it is measured. A byte count alone would
-    # let a truncated or non-JSON capture above the floor satisfy the
-    # pattern, and the promotion slot cannot distinguish a large body from
-    # a large pile of bytes -- the shape claim is about a request, not
-    # about a file size.
-    _read_ingress_body(fixture_dir)
-    size = os.path.getsize(_ingress_body_path(fixture_dir))
+    # The body is PARSED before it is measured: a truncated or non-JSON
+    # capture is a pile of bytes, not a request, whatever its size.
+    text = _non_tool_body_text(_read_ingress_body(fixture_dir))
+    size = len(text.encode("utf-8"))
     if size < MIN_LARGE_CONTEXT_BYTES:
         raise PatternError(
-            f"the ingress body is {size} bytes, under the {MIN_LARGE_CONTEXT_BYTES} byte floor"
+            f"the ingress body without `tools` is {size} bytes, "
+            f"under the {MIN_LARGE_CONTEXT_BYTES} byte non-tool floor"
+        )
+    if not FILLER_ROW.search(text):
+        raise PatternError(
+            f"the ingress body without `tools` is {size} bytes but carries no "
+            "synthetic filler rows; the case's padding never reached the request"
         )
 
 

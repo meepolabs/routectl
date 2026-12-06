@@ -855,7 +855,11 @@ for empty in '{"messages":[]}' '{"input":[]}'; do
 done
 unset empty
 
-# --- large-context: an ingress body byte floor -------------------------
+# --- large-context: a non-tool body floor plus the case's filler rows ----
+# The floor is measured over the parsed body with `tools` removed, and the
+# body must carry the rows lib/common.sh writes: tool declarations ride on
+# every request once tools are enabled, so a body can be large without any
+# context in it.
 
 floor="$(python3 -c '
 import sys
@@ -866,31 +870,98 @@ print(verify_pattern.MIN_LARGE_CONTEXT_BYTES)
 check "the large-context floor is stated as a named constant" "1" \
     "$(grep -c '^MIN_LARGE_CONTEXT_BYTES' "$VERIFIER")"
 
-python3 -c '
+# The filler comes from the real writer, so a change to the row text that
+# the predicate does not follow turns these legs red.
+lc_filler="$pat/large-filler.txt"
+(
+    . "$DRIVERS/lib/common.sh"
+    _driver_write_filler "$lc_filler" "$((floor + 8192))"
+)
+
+# Each body carries a tools array well over the floor, so the file itself
+# is far above it either way: only the non-tool measure separates them.
+# The tool_result text is the filler trimmed, then topped up with `-`, until
+# the compact non-tool serialization is exactly the named size.
+python3 - "$pat" "$floor" "$lc_filler" <<'PY'
 import json, os, sys
-floor = int(sys.argv[2])
-for name, size in (("large-over", floor + 4096), ("large-under", floor - 1)):
-    directory = os.path.join(sys.argv[1], name)
+root, floor, filler_path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+with open(filler_path, encoding="utf-8") as handle:
+    filler = handle.read()
+tools = [{"name": f"tool_{i}", "description": "d" * 4096} for i in range(80)]
+
+def non_tool_size(body):
+    rest = {k: v for k, v in body.items() if k != "tools"}
+    return len(json.dumps(rest, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+def body_of(text):
+    return {"tools": tools, "messages": [
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "tu_1", "content": text}]}]}
+
+for name, size in (("large-over", floor + 1), ("large-at", floor), ("large-under", floor - 1)):
+    text = filler
+    while non_tool_size(body_of(text)) > size:
+        text = text[: len(text) - (non_tool_size(body_of(text)) - size)]
+    text += "-" * (size - non_tool_size(body_of(text)))
+    body = body_of(text)
+    assert non_tool_size(body) == size, (name, non_tool_size(body), size)
+    directory = os.path.join(root, name)
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, "ingress_request.json")
-    body = {"messages": [{"role": "user", "content": "x"}]}
-    text = json.dumps(body)
-    body["messages"][0]["content"] = "x" * (size - len(text) + 1)
     with open(path, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(body))
-    assert os.path.getsize(path) == size, (name, os.path.getsize(path), size)
-' "$pat" "$floor"
-exhibits "large-context accepts a body above the floor" "$pat/large-over" large-context
-denies "large-context refuses a body one byte under the floor" \
-    "$pat/large-under" large-context "floor"
+        json.dump(body, handle)
+    assert os.path.getsize(path) > 2 * floor, (name, os.path.getsize(path))
+PY
+exhibits "large-context accepts a filler body one byte over the non-tool floor" \
+    "$pat/large-over" large-context
+exhibits "large-context accepts a filler body exactly at the non-tool floor" \
+    "$pat/large-at" large-context
+denies "large-context refuses a filler body one byte under the non-tool floor" \
+    "$pat/large-under" large-context "non-tool floor"
 
-# A byte count is not a shape. These two are OVER the floor, so a predicate
-# that only measured the file would promote both -- a truncated capture and
-# a binary blob, each claiming a wire shape neither carries.
+# Tool declarations alone, however large, are not context. Refused for the
+# FLOOR: a predicate that counted `tools` would get past it and refuse for
+# the missing rows instead, which this needle tells apart.
+python3 - "$pat" "$floor" <<'PY'
+import json, os, sys
+root, floor = sys.argv[1], int(sys.argv[2])
+tools = [{"name": f"tool_{i}", "description": "d" * 4096} for i in range(80)]
+body = {"tools": tools, "messages": [{"role": "user", "content": "quote the filler"}]}
+assert len(json.dumps(tools).encode("utf-8")) >= 256 * 1024
+directory = os.path.join(root, "large-tools-only")
+os.makedirs(directory, exist_ok=True)
+with open(os.path.join(directory, "ingress_request.json"), "w", encoding="utf-8") as handle:
+    json.dump(body, handle)
+PY
+denies "large-context refuses a body whose only bulk is its tools array" \
+    "$pat/large-tools-only" large-context "non-tool floor"
+
+# Over the non-tool floor but none of it the case's padding: large for some
+# other reason, so it does not exhibit the case's shape.
+python3 - "$pat" "$floor" <<'PY'
+import json, os, sys
+root, floor = sys.argv[1], int(sys.argv[2])
+text = "unrelated context line\n" * (floor // 20)
+body = {"messages": [{"role": "user", "content": [
+    {"type": "tool_result", "tool_use_id": "tu_1", "content": text}]}]}
+directory = os.path.join(root, "large-no-filler")
+os.makedirs(directory, exist_ok=True)
+with open(os.path.join(directory, "ingress_request.json"), "w", encoding="utf-8") as handle:
+    json.dump(body, handle)
+PY
+denies "large-context refuses a body over the floor that carries no filler rows" \
+    "$pat/large-no-filler" large-context "no synthetic filler rows"
+
+# A byte count is not a shape. These two are OVER the floor, and the
+# truncated one carries filler rows, so a predicate that measured or
+# searched the raw file would promote both -- a truncated capture and a
+# binary blob, each claiming a wire shape neither carries.
 python3 -c '
 import json, os, sys
 floor = int(sys.argv[2])
-valid = json.dumps({"messages": [{"role": "user", "content": "x" * (floor + 4096)}]})
+with open(sys.argv[3], encoding="utf-8") as handle:
+    filler = handle.read()
+valid = json.dumps({"messages": [{"role": "user", "content": filler}]})
 for name, payload in (
     # A capture cut off mid-write: valid UTF-8, unparseable JSON.
     ("large-truncated", valid[: floor + 2048].encode("utf-8")),
@@ -904,7 +975,7 @@ for name, payload in (
         handle.write(payload)
     size = os.path.getsize(path)
     assert size >= floor, (name, size, floor)
-' "$pat" "$floor"
+' "$pat" "$floor" "$lc_filler"
 denies "large-context refuses an oversized body that is not valid JSON" \
     "$pat/large-truncated" large-context "not valid JSON"
 denies "large-context refuses an oversized body that is not valid UTF-8" \
@@ -912,13 +983,10 @@ denies "large-context refuses an oversized body that is not valid UTF-8" \
 
 # A body carrying ONLY the case's prompt plus the client's own preamble is
 # under the floor. That is what a large-context case produces when nothing
-# draws the padding INTO the body -- the shape a counting prompt yielded,
-# measured at 121-125 KB against the 262144 floor, and the reason the case
-# now asks for the filler to be quoted rather than counted. Kept as the
-# paired control for the floor: it fixes what "not large" looks like from
-# this client, so the floor cannot be lowered to meet it. Built from the
-# committed baseline fixture's real captured body plus the case's own
-# first-turn prompt.
+# draws the padding INTO the body. Kept as the paired control for the
+# floor: it fixes what "not large" looks like from this client, so the
+# floor cannot be lowered to meet it. Built from the committed baseline
+# fixture's real captured body plus the case's own first-turn prompt.
 lc_prompt="$(python3 "$VALIDATOR" --turns "$CASES/large-context-01.json" | head -1)"
 lc_dir="$pat/large-context-01-shape"
 mkdir -p "$lc_dir"
@@ -949,7 +1017,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as handle:
     json.dump(body, handle)
 PY
 denies "a body carrying only the prompt and the client preamble is refused" \
-    "$lc_dir" large-context "floor"
+    "$lc_dir" large-context "non-tool floor"
 
 # --- the table covers the closed set ----------------------------------
 # Every token in WIRE_PATTERNS resolves to a predicate. The "no predicate"
