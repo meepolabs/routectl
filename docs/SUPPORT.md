@@ -5,7 +5,7 @@ Claude Code or Codex) are tested, what can change between releases, which platfo
 to report a problem. Read it before you depend on routectl for something that must keep working across
 upgrades.
 
-routectl is maintained by one person. The page is short on purpose: a promise that is not written here is
+routectl is maintained by Meepo Labs. The page is short on purpose: a promise that is not written here is
 not made.
 
 ## What TESTED and SHOULD WORK mean
@@ -81,8 +81,12 @@ routectl release falls behind them over time.
   client self-reports a Claude Code version this build does not mint -- the outbound fingerprint is behind the client (never hard-refused)
   ```
 
-  routectl keeps serving requests. routectl has no setting for this version; it changes only with a newer
-  routectl.
+  routectl keeps serving requests. The built-in version changes with a newer routectl. To send a newer
+  version before that, set `user_agent` on the provider entry, in the form routectl itself sends:
+  `claude-cli/<version> (external, cli)`. It replaces the built-in `User-Agent` header of requests through
+  that entry, unless a `header_extras` table also sets that header. The warning still appears, and
+  routectl's own sign-in and token refresh requests still use the built-in version. See "Operator setup
+  checklist" in the [configuration reference](CONFIGURATION.md#operator-setup-checklist).
 - **ChatGPT accounts.** routectl presents a Codex version. routectl prints nothing when it is behind; the
   provider may refuse requests. If requests through a ChatGPT account start to fail while Codex itself still
   works with that account, set `codex_version` on the provider entry to the version of your Codex and
