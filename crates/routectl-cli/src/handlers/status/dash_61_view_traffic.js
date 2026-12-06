@@ -12,12 +12,6 @@
   // and drops what sits under it. Zero until a table has been drawn.
   var trafficSectionPx = 0;
 
-  // An error rate colors only once it marks a state: degraded from this share
-  // of a group's requests, broken from the next. Below both it is plain text,
-  // and a zero is faint.
-  var ERROR_RATE_DEGRADED_PCT = 5;
-  var ERROR_RATE_BROKEN_PCT = 50;
-
   var TRAFFIC_READ_FAILED = "Couldn't read traffic from routectl";
 
   // Latency is read over every request while time to first token
@@ -157,19 +151,13 @@
 
   // One decimal, so a rate under one percent still reads as a rate; a rate
   // above zero that rounds to nothing says so rather than reading as zero.
+  // A rate is a figure like the others in its row, never a state color: the
+  // states live on Now and Doctor, each with its word.
   function errorRateFigure(m) {
     var rate = errorRate(m);
     if (rate === null) { return figure('-', null, null); }
     var text = rate > 0 && rate < 0.05 ? '<0.1' : rate.toFixed(1);
-    var fig = figure(rate === 0 ? '0' : text, '%', null);
-    var state = errorRateState(rate);
-    if (state) { fig.classList.add('traffic-rate--' + state); }
-    return fig;
-  }
-
-  function errorRateState(rate) {
-    if (rate >= ERROR_RATE_BROKEN_PCT) { return 'broken'; }
-    return rate >= ERROR_RATE_DEGRADED_PCT ? 'degraded' : null;
+    return figure(rate === 0 ? '0' : text, '%', null);
   }
 
   // The billed cache-read tokens, summed per turn; null when no row in the

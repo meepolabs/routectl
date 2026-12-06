@@ -95,6 +95,26 @@
     return Math.floor(ms / SPAN_DAY_MS) + ' days';
   }
 
+  // A usage window named by its reported length, never by its provider (the
+  // same vendor's windows differ by plan), then its vendor scope: "5 h",
+  // "7 days - opus". Now and Accounts both name a window this way.
+  function windowLabel(w) {
+    var label = windowLengthText(Number(w.length_secs));
+    return (w.scope === null || w.scope === undefined) ? label : label + ' - ' + w.scope;
+  }
+
+  function windowLengthText(secs) {
+    if (!isFinite(secs) || secs <= 0) { return 'window of unknown length'; }
+    var ms = secs * 1000;
+    if (ms % SPAN_DAY_MS === 0) {
+      var days = ms / SPAN_DAY_MS;
+      return days + (days === 1 ? ' day' : ' days');
+    }
+    if (ms % SPAN_HOUR_MS === 0) { return (ms / SPAN_HOUR_MS) + ' h'; }
+    if (ms % SPAN_MINUTE_MS === 0) { return (ms / SPAN_MINUTE_MS) + ' min'; }
+    return secs + ' s';
+  }
+
   // When a usage window resets, on the browser's own clock: the weekday and
   // the 24-hour time, as the busiest-hour tile writes an hour, then the span
   // to it. Six days or more ahead a weekday alone could name this week's day,

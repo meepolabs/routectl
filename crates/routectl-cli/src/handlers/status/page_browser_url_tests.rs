@@ -798,7 +798,7 @@ fn page_browser_a_reload_keeps_a_trailing_range_selected() {
     for side in ["before", "after"] {
         let report = &run.result[side];
         assert_eq!(report["hash"], "#now?range=last7d", "{side}: {report:#}");
-        assert_eq!(report["range"], "7d", "{side}");
+        assert_eq!(report["range"], "7 days", "{side}");
         let last = queries(report).last().expect("a QUERY was issued");
         assert_eq!(last["window"], "last7d", "{side}: {last}");
     }

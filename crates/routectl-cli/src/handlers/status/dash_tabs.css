@@ -1,10 +1,10 @@
 /* ---- traffic: one sortable table of groups ----
 
    Every group is a row of one reading, so twelve or more compare in a glance
-   without scrolling card by card. An error rate colors only past the
-   degraded and broken thresholds. An opened row's error classes, alias
-   chain and missing prices are blocks of its detail panel, one thing per
-   row, so a chain reads top to bottom in step order. A glob step's faint
+   without scrolling card by card. An error rate is a plain figure, never a
+   state color. An opened row's error classes, alias chain and missing
+   prices are blocks of its detail panel, one thing per row, so a chain
+   reads top to bottom in step order. A glob step's faint
    hint says what its trailing "*" matches. */
 /* A failed read's technical code, a faint line under its plain sentence. */
 .unavailable-code {
@@ -14,8 +14,6 @@
   font-size: var(--fs-small);
   opacity: 0.85;
 }
-.traffic-rate--degraded { color: var(--warn); }
-.traffic-rate--broken { color: var(--neg); }
 .traffic-note {
   margin: var(--sp-3) 0 0;
   font-size: var(--fs-small);

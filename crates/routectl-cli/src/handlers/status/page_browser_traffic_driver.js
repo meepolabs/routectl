@@ -409,7 +409,7 @@
       label: rowLabel(tr),
       rate: rate ? rate.textContent : cells[1].textContent,
       rate_class: rate ? Array.prototype.filter.call(rate.classList, function (c) {
-        return c.indexOf('traffic-rate--') === 0;
+        return c !== 'mag-zero' && c !== 'changed';
       }) : [],
       rate_color: rate ? getComputedStyle(rate).color : null,
       cost: costFigureSeen(cost.querySelector('.cost-fig')),

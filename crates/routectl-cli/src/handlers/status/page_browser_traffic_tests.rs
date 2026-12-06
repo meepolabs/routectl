@@ -1432,49 +1432,39 @@ fn page_browser_traffic_a_no_price_line_names_its_pricing_table_once() {
     );
 }
 
-/// An error rate is plain text below 5% of a group's requests, the degraded
-/// color from 5%, the broken color from 50%, and a zero is faint; each
-/// boundary is a row, one request either side of it.
+/// An error rate is a plain figure at every share of a group's requests:
+/// no state class and neither the degraded nor the broken color, from one
+/// error in a thousand to every request failing; a zero is faint. Positive
+/// control: the degraded and broken colors differ from the text color, so
+/// a rate drawn in either would show.
 ///
-/// Mutation checks: errorRateState returning 'broken' for any rate above
-/// zero -> red; `>=` turned to `>` at either threshold -> red (the 5.0% or
-/// 50.0% row loses its color).
+/// Mutation check: add `traffic-rate--degraded` with `color: var(--warn)`
+/// to the figure in errorRateFigure -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_traffic_error_rate_colors_only_past_its_thresholds() {
+fn page_browser_traffic_error_rate_is_a_plain_figure_at_every_share() {
     let rate = |errors: i64| json!({"requests": 1000, "errors": errors});
-    let cases: [(&str, i64, &str, Option<&str>); 6] = [
-        ("model-01", 0, "0%", None),
-        ("model-02", 1, "0.1%", None),
-        ("model-03", 49, "4.9%", None),
-        ("model-04", 50, "5.0%", Some("degraded")),
-        ("model-05", 499, "49.9%", Some("degraded")),
-        ("model-06", 500, "50.0%", Some("broken")),
+    let cases: [(&str, i64, &str); 6] = [
+        ("model-01", 0, "0%"),
+        ("model-02", 1, "0.1%"),
+        ("model-03", 49, "4.9%"),
+        ("model-04", 50, "5.0%"),
+        ("model-05", 500, "50.0%"),
+        ("model-06", 1000, "100.0%"),
     ];
     let set: Vec<(&str, Value)> = cases.iter().map(|c| (c.0, rate(c.1))).collect();
 
     let out = observe("traffic", dense_with(&set), &[]);
 
     let colors = &out["colors"];
-    assert_ne!(colors["warn"], colors["neg"], "{colors:#}");
-    for (label, _, text, state) in cases {
+    assert_ne!(colors["warn"], colors["fg"], "{colors:#}");
+    assert_ne!(colors["neg"], colors["fg"], "{colors:#}");
+    for (label, _, text) in cases {
         let r = row(&out, label);
         assert_eq!(r["rate"], text, "`{label}`: {r:#}");
-        let class: Vec<String> = state
-            .map(|s| format!("traffic-rate--{s}"))
-            .into_iter()
-            .collect();
-        assert_eq!(r["rate_class"], json!(class), "`{label}`: {r:#}");
-        let want = match state {
-            Some("degraded") => &colors["warn"],
-            Some("broken") => &colors["neg"],
-            _ => &r["rate_color"],
-        };
-        assert_eq!(&r["rate_color"], want, "`{label}`: {r:#}");
-        if state.is_none() {
-            assert_ne!(r["rate_color"], colors["neg"], "`{label}`: {r:#}");
-            assert_ne!(r["rate_color"], colors["warn"], "`{label}`: {r:#}");
-        }
+        assert_eq!(r["rate_class"], json!([]), "`{label}`: {r:#}");
+        assert_ne!(r["rate_color"], colors["neg"], "`{label}`: {r:#}");
+        assert_ne!(r["rate_color"], colors["warn"], "`{label}`: {r:#}");
     }
 }
 

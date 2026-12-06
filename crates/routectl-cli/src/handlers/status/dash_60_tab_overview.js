@@ -66,9 +66,6 @@
   //
   // Each window is the shared usage meter (usageMeter). A seat's login dot
   // follows loginKind, the same rule as the Accounts tag.
-  var DAY_SECS = 86400;
-  var HOUR_SECS = 3600;
-
   function accountsGlanceSection(rec) {
     var data = rec.data;
     if (!isPlainObject(data) || !Array.isArray(data.accounts)) {
@@ -207,23 +204,13 @@
     }
     var age = glanceAge(w, nowMs);
     return usageMeter({
-      label: glanceWindowLabel(w),
+      label: windowLabel(w),
       used: w.used,
       reset: windowResetText(w.started, w.reset_at_ms, nowMs),
       stale: !!w.stale,
       reading: w.stale ? null : 'read ' + age,
       notes: w.stale ? [attentionText('span', 'glance-meter-age', 'Stale, ' + age)] : []
     });
-  }
-
-  // The window's length in whole days or hours, then its vendor scope.
-  function glanceWindowLabel(w) {
-    var secs = w.length_secs;
-    var span;
-    if (secs > 0 && secs % DAY_SECS === 0) { span = (secs / DAY_SECS) + ' d'; }
-    else if (secs > 0 && secs % HOUR_SECS === 0) { span = (secs / HOUR_SECS) + ' h'; }
-    else { span = Math.round(secs / 60) + ' min'; }
-    return w.scope ? span + ' ' + String(w.scope) : span;
   }
 
   function glanceAge(w, nowMs) {

@@ -12,7 +12,6 @@
   // from the seat-grouped QUERY, read through acctSeatTraffic on the same
   // terms; it is the only part of a row the range picker moves.
 
-  var ACCT_SECOND_MS = 1000;
   var ACCT_MINUTE_MS = 60000;
   var ACCT_HOUR_MS = 3600000;
   var ACCT_DAY_MS = 86400000;
@@ -324,7 +323,7 @@
   // "5 h used", "7 days used - opus": the window's length, the word said
   // once for the column, then its vendor scope.
   function acctColumnHead(w) {
-    var label = acctLengthText(Number(w.length_secs)) + ' used';
+    var label = windowLengthText(Number(w.length_secs)) + ' used';
     return acctHasScope(w) ? label + ' - ' + w.scope : label;
   }
 
@@ -528,7 +527,7 @@
     var shown = acctText('span', 'acct-win-dash', '-');
     shown.setAttribute('aria-hidden', 'true');
     dash.appendChild(shown);
-    dash.appendChild(srOnlyText('no ' + acctWindowLabel(sample) + ' window'));
+    dash.appendChild(srOnlyText('no window of ' + windowLabel(sample)));
     return dash;
   }
 
@@ -547,7 +546,7 @@
     var isStale = w.stale === true;
     return usageMeter({
       id: id,
-      label: acctWindowLabel(w),
+      label: windowLabel(w),
       labelHidden: true,
       used: acctHasNumber(w.used) ? Number(w.used) : NaN,
       reset: acctResetText(w, nowMs),
@@ -555,22 +554,6 @@
       reading: isStale ? null : acctReadingText(w),
       notes: acctWindowNotes(w)
     });
-  }
-
-  // The window named by its reported length, never by its provider: the
-  // same vendor's windows differ by plan.
-  function acctWindowLabel(w) {
-    var label = acctLengthText(Number(w.length_secs));
-    return acctHasScope(w) ? label + ' - ' + w.scope : label;
-  }
-
-  function acctLengthText(secs) {
-    if (!isFinite(secs) || secs <= 0) { return 'window of unknown length'; }
-    var ms = secs * ACCT_SECOND_MS;
-    if (ms % ACCT_DAY_MS === 0) { return acctUnits(ms / ACCT_DAY_MS, ' day', ' days'); }
-    if (ms % ACCT_HOUR_MS === 0) { return (ms / ACCT_HOUR_MS) + ' h'; }
-    if (ms % ACCT_MINUTE_MS === 0) { return (ms / ACCT_MINUTE_MS) + ' min'; }
-    return secs + ' s';
   }
 
   function acctUnits(n, one, many) { return n + (n === 1 ? one : many); }
