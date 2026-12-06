@@ -902,9 +902,10 @@
   // the view adds. `spec`:
   //   id      the row's element id, or absent
   //   label   the window's name
+  //   labelHidden  whether the label is spoken only, for a meter whose
+  //           column head already names the window
   //   used    the used fraction; NaN when unread, which draws no bar and a
   //           faint "-" rather than a measured-looking 0%
-  //   suffix  text after the figure (" used"), or absent
   //   reset   the reset text, or null for none
   //   stale   whether the reading is stale (dims the fill, mutes the figure)
   //   reading the reading's age and source for the tooltip and spoken name,
@@ -916,9 +917,9 @@
     var row = document.createElement('div');
     if (spec.id) { row.id = spec.id; }
     row.className = 'meter meter--' + level + (spec.stale ? ' meter--stale' : '');
-    row.appendChild(meterText('meter-label', spec.label));
+    row.appendChild(meterText(spec.labelHidden ? 'meter-label sr-only' : 'meter-label', spec.label));
     if (isFinite(used)) { row.appendChild(meterBar(used)); }
-    row.appendChild(meterFigure(used, spec.suffix));
+    row.appendChild(meterFigure(used));
     if (USAGE_LEVEL_WORDS[level]) { row.appendChild(meterText('meter-word', USAGE_LEVEL_WORDS[level])); }
     if (spec.reset !== null && spec.reset !== undefined) {
       row.appendChild(meterText('meter-reset', spec.reset));
@@ -949,11 +950,10 @@
     return track;
   }
 
-  function meterFigure(used, suffix) {
+  function meterFigure(used) {
     var cell = document.createElement('span');
-    cell.className = suffix ? 'meter-pct meter-pct--worded' : 'meter-pct';
+    cell.className = 'meter-pct';
     cell.appendChild(isFinite(used) ? figure(String(Math.round(used * 100)), '%', null) : faintFigure('-'));
-    if (suffix) { cell.appendChild(document.createTextNode(suffix)); }
     return cell;
   }
 

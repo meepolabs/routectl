@@ -4,7 +4,8 @@
 // panel arrives in the /status aggregate; each scenario rewrites that panel
 // per answer (n = answers for /status before this one) and reads the rows
 // the page drew from it. Ids are the page's own: `accounts-row-` plus the
-// encoded pool and account keys.
+// encoded pool and account keys is an account's tbody in its pool's table,
+// and that id plus `-traffic` its requests cell.
 (function (d) {
   'use strict';
 
@@ -279,24 +280,6 @@
     });
   });
 
-  // The Codex login's three windows of `accounts-windows` (figures one, two
-  // and three digits wide), measured where each meter ends.
-  d.scenario('accounts-bar-edges', function () {
-    rewriteAccounts(function (data) {
-      var codex = row(data, 'codex');
-      codex.report = 'windows';
-      codex.windows = [
-        window_(18000, 0.05),
-        window_(604800, 0.5),
-        window_(2592000, 1)
-      ];
-    });
-    return d.waitUntil('the Codex meters', function () {
-      var node = document.getElementById(CODEX_ROW);
-      return !!node && node.querySelectorAll('.meter-bar').length === 3;
-    }).then(function () { return d.barEdges('#' + BODY + ' .acct-row'); });
-  });
-
   // ---- when each window resets -------------------------------------------
 
   // The Codex login reports four windows against the panel's clock: one
@@ -386,13 +369,16 @@
     };
   }
 
+  // An account's traffic cells: the requests cell named `id`, and the cost
+  // cell beside it when there is a count.
   function trafficSeen(id) {
-    var line = byId(id);
+    var row = byId(id).closest('tr');
+    var cells = row.querySelectorAll('td.acct-traffic, td.acct-cost');
     return {
-      text: d.shownText(line),
-      req: textIn(line, '.acct-traffic-req'),
-      cost: costFigureSeen(line.querySelector('.acct-traffic-cost .cost-fig')),
-      note: textIn(line, '.acct-traffic-note')
+      text: Array.prototype.map.call(cells, function (c) { return d.shownText(c); }).join(' | '),
+      req: textIn(row, '.acct-traffic-req'),
+      cost: costFigureSeen(row.querySelector('.acct-traffic-cost .cost-fig')),
+      note: textIn(row, '.acct-traffic-note')
     };
   }
 
@@ -533,7 +519,7 @@
         return {
           seat: trafficSeen(SEAT_TRAFFIC),
           codex: trafficSeen(CODEX_TRAFFIC),
-          rows: body.querySelectorAll('.acct-row').length,
+          rows: body.querySelectorAll('.acct-seat').length,
           error_cards: body.querySelectorAll('.unavailable-msg, .incompatible-msg').length
         };
       });
@@ -552,7 +538,7 @@
         scope_hint: strip ? textIn(strip, '.card-hint') : null,
         codex_note: textIn(byId(CODEX_ROW), '.acct-traffic-note'),
         reset: reset ? reset.textContent : null,
-        rows: byId(BODY).querySelectorAll('.acct-row').length
+        rows: byId(BODY).querySelectorAll('.acct-seat').length
       };
     });
   });
@@ -570,11 +556,11 @@
     return JSON.parse(init.body).window === 'week';
   }
 
-  // Everything on a row but its traffic line, with the nodes that carry it.
+  // Everything an account shows but its traffic cells.
   function rowState() {
-    var rows = Array.prototype.map.call(byId(BODY).querySelectorAll('.acct-row'), function (rowEl) {
-      var parts = Array.prototype.filter.call(rowEl.children, function (child) {
-        return !child.classList.contains('acct-traffic');
+    var rows = Array.prototype.map.call(byId(BODY).querySelectorAll('.acct-seat'), function (rowEl) {
+      var parts = Array.prototype.filter.call(rowEl.querySelectorAll('tr > *'), function (cell) {
+        return !cell.classList.contains('acct-traffic') && !cell.classList.contains('acct-cost');
       });
       return {
         id: rowEl.id,
@@ -796,7 +782,7 @@
       var body = byId(BODY);
       return {
         places: body.querySelectorAll('.acct-place').length,
-        rows: body.querySelectorAll('.acct-row').length,
+        rows: body.querySelectorAll('.acct-seat').length,
         error_cards: body.querySelectorAll('.unavailable-msg, .incompatible-msg').length
       };
     }
@@ -809,6 +795,30 @@
         no_seats: out.rounds[1],
         repeated: out.rounds[2]
       };
+    });
+  });
+
+  // The served panel, then the labeled seat reporting its 5 h window twice,
+  // then once with its scope given as a number: no window of either can
+  // sit in one column.
+  d.scenario('accounts-window-shapes', function () {
+    rewriteAccounts(function (data, n) {
+      var seat = row(data, 'anthropic#a');
+      if (n === 1) { seat.windows.push(JSON.parse(JSON.stringify(seat.windows[0]))); }
+      if (n === 2) { seat.windows[1].scope = 7; }
+    });
+    function seen() {
+      var body = byId(BODY);
+      return {
+        rows: body.querySelectorAll('.acct-seat').length,
+        error_cards: body.querySelectorAll('.unavailable-msg, .incompatible-msg').length,
+        jobs: !!document.getElementById('accounts-driver-poll')
+      };
+    }
+    return settled().then(function () {
+      return d.acrossRounds('/status', 2, seen);
+    }).then(function (out) {
+      return { served: out.baseline, repeated: out.rounds[0], scope: out.rounds[1] };
     });
   });
 
@@ -827,7 +837,7 @@
       state: state.textContent,
       stopped_class: card.classList.contains('acct-driver--stopped'),
       state_color: color(state, 'color'),
-      border: color(card, 'borderTopColor')
+      dot: color(state.querySelector('.acct-state-dot'), 'backgroundColor')
     };
   }
 

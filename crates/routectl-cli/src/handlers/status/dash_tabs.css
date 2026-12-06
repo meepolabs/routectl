@@ -558,82 +558,120 @@
 }
 
 /* ---- Accounts: every configured credential by pool ----
-   A row is a separate object (its own fix to run), so rows are cards; the
-   windows inside one are facets of one reading, so they share a hairline.
-   A usage meter is calm (accent) until the window is nearly used (amber)
-   and red at its limit, always beside its number and a word. An old
-   reading is dimmed, never recolored. */
-.acct-pool {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  min-width: 0;
+   One card per pool around one table: a row per account, a column per
+   usage window, so every bar of a window starts and ends at one x, its
+   used figure in a fixed column at the bar's end and its reset on its own
+   muted line under it. What only one account carries (cause, fix,
+   placement, poll) is a line of its own under that account's row. A login
+   reads its state as a dot and a word; a usage meter is calm (accent)
+   until the window is nearly used (amber) and red at its limit, always
+   beside its number and a word. An old reading is dimmed, never
+   recolored. */
+.acct-pool { min-width: 0; }
+.acct-pool + .acct-pool { margin-top: var(--sp-3); }
+.acct-table { font-size: var(--fs-base); }
+.acct-table thead th { vertical-align: bottom; }
+.acct-table tbody th,
+.acct-table tbody td {
+  border-bottom: 0;
+  white-space: normal;
 }
-.acct-pool + .acct-pool { margin-top: var(--sp-4); }
-.acct-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--col-quota)), 1fr));
-  gap: var(--sp-2);
-  min-width: 0;
-}
-.acct-row {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  padding: var(--sp-3) var(--sp-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-/* A login that is not usable: amber while its pool still has a usable
-   login, red when its pool has none (loginKind in dash_50_dom.js). */
-.acct-row--blocked { border-color: var(--warn); }
-.acct-row--broken { border-color: var(--neg); }
-.acct-head {
-  display: flex;
-  align-items: baseline;
-  gap: var(--sp-2);
-  flex-wrap: wrap;
-  min-width: 0;
+.acct-table tbody tr:hover > * { background: transparent; }
+.acct-seat + .acct-seat { border-top: 1px solid var(--border); }
+.acct-table .acct-seat:hover > tr > * { background: var(--hover); }
+.acct-seat-row > * { padding-top: var(--sp-3); padding-bottom: var(--sp-3); }
+.acct-seat-row:last-child > * { padding-bottom: var(--sp-4); }
+.acct-table .acct-seat-head {
+  font-family: var(--font-ui);
+  font-weight: 400;
+  min-width: var(--col-seat);
 }
 .acct-name {
-  font-family: var(--font-ui);
-  font-size: var(--fs-base);
+  display: block;
+  font-weight: 600;
   color: var(--fg);
-  flex: 1 1 auto;
-  min-width: 0;
   overflow-wrap: anywhere;
 }
 .acct-login {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-1);
   font-size: var(--fs-small);
-  padding: var(--sp-hair) var(--sp-2);
-  border-radius: var(--r-pill);
-  background: var(--pill-neutral-bg);
-  color: var(--pill-neutral-fg);
-  white-space: nowrap;
-  flex: none;
+  color: var(--muted);
 }
-.acct-login--usable { background: var(--pill-ok-bg); color: var(--pill-ok-fg); }
-.acct-login--blocked { background: var(--pill-warn-bg); color: var(--pill-warn-fg); }
-.acct-login--broken { background: var(--pill-err-bg); color: var(--pill-err-fg); }
-.acct-cause {
+.acct-state-dot {
+  flex: none;
+  align-self: center;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: var(--r-round);
+  background: var(--faint);
+}
+/* A login that is not usable: amber while its pool still has a usable
+   login, red when its pool has none (loginKind in dash_50_dom.js). */
+.acct-login--usable .acct-state-dot { background: var(--ok); }
+.acct-login--blocked .acct-state-dot { background: var(--warn); }
+.acct-login--broken .acct-state-dot { background: var(--neg); }
+.acct-login--blocked { color: var(--warn); }
+.acct-login--broken { color: var(--neg); }
+.acct-table .acct-win-head { min-width: var(--col-window); white-space: normal; }
+.acct-win .meter {
+  grid-template-columns: var(--meter-cols-cell);
+  column-gap: var(--sp-2);
+  color: var(--muted);
+}
+.acct-win .meter-bar { grid-column: 1; }
+.acct-win .meter-pct { grid-column: 2; }
+.acct-win .meter-word,
+.acct-win .meter-reset,
+.acct-win .meter-notes { grid-column: 1 / -1; font-size: var(--fs-small); }
+.acct-win .meter-pct .unit { color: var(--faint); }
+.acct-win-none { color: var(--faint); }
+.acct-nowin { font-size: var(--fs-small); color: var(--faint); }
+.meter-notes > .acct-stale,
+.meter-notes > .acct-kept { margin-left: 0; }
+.acct-stale,
+.acct-kept {
+  margin-left: var(--sp-2);
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
   font-size: var(--fs-small);
+  font-weight: 400;
+  color: var(--muted);
+}
+.acct-table td.acct-traffic,
+.acct-table td.acct-cost { white-space: nowrap; }
+.acct-traffic-note {
+  display: inline-block;
+  white-space: normal;
+  font-size: var(--fs-small);
+  color: var(--faint);
+}
+.acct-traffic--stale .acct-traffic-req,
+.acct-traffic--stale .acct-traffic-cost { color: var(--muted); }
+.acct-table .acct-line > td {
+  height: auto;
+  padding-top: 0;
+  padding-bottom: var(--sp-2);
+  font-size: var(--fs-small);
+}
+.acct-table .acct-line:last-child > td { padding-bottom: var(--sp-4); }
+.acct-cause {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.acct-fix {
-  display: flex;
+.acct-fix,
+.acct-place {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: baseline;
-  gap: var(--sp-2);
+  column-gap: var(--sp-3);
   min-width: 0;
 }
-.acct-label {
-  font-size: var(--fs-small);
-  color: var(--faint);
-  flex: none;
-}
+.acct-label { color: var(--faint); }
 .acct-fix-code {
+  justify-self: start;
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   color: var(--fg);
@@ -648,56 +686,21 @@
 .acct-fix-code { user-select: all; }
 .acct-fix-code:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
 .acct-remediation-text {
-  font-size: var(--fs-small);
   color: var(--fg);
   overflow-wrap: anywhere;
-  min-width: 0;
-}
-.acct-wins {
-  column-gap: var(--sp-3);
-  row-gap: var(--sp-2);
-  padding-top: var(--sp-2);
-  border-top: 1px solid var(--border);
-  font-size: var(--fs-small);
-}
-.acct-nowin { grid-column: 1 / -1; font-size: var(--fs-small); color: var(--faint); }
-.acct-wins .meter-pct .unit { font-size: var(--fs-small); color: var(--faint); }
-.meter-notes > .acct-stale,
-.meter-notes > .acct-kept { margin-left: 0; }
-.acct-stale,
-.acct-kept {
-  margin-left: var(--sp-2);
-  padding: 0 var(--sp-1);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-sm);
-  color: var(--muted);
-}
-.acct-place {
-  display: flex;
-  align-items: baseline;
-  gap: var(--sp-2);
   min-width: 0;
 }
 .acct-place-list {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
-  font-size: var(--fs-small);
   color: var(--muted);
   min-width: 0;
 }
 .acct-place-entry { overflow-wrap: anywhere; }
 .acct-place-rank { color: var(--fg); font-variant-numeric: tabular-nums; }
 .acct-place-key { font-family: var(--font-mono); font-size: var(--fs-small); }
-.acct-poll { font-size: var(--fs-small); color: var(--faint); overflow-wrap: anywhere; }
-.acct-traffic {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--sp-1) var(--sp-3);
-  font-size: var(--fs-small);
-  min-width: 0;
-}
+.acct-poll { color: var(--faint); overflow-wrap: anywhere; }
 .acct-traffic-req,
 .acct-traffic-cost {
   font-family: var(--font-ui);
@@ -705,34 +708,26 @@
   color: var(--fg);
   white-space: nowrap;
 }
-.acct-traffic--stale .acct-traffic-req,
-.acct-traffic--stale .acct-traffic-cost { color: var(--muted); }
-.acct-traffic-note { color: var(--faint); }
+/* The two jobs are two parts of one card, side by side where they fit. */
 .acct-drivers {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--col-quota)), 1fr));
-  gap: var(--sp-2);
-  min-width: 0;
+  gap: var(--sp-4) var(--sp-6);
 }
 .acct-driver {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  padding: var(--sp-3) var(--sp-4);
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  gap: var(--sp-3);
   min-width: 0;
 }
-.acct-driver--stopped { border-color: var(--warn); }
-/* A job card's keys are its own short fixed set: the key column is as wide
-   as the longest of them, so none breaks, and the card's values still share
-   one left edge. */
+/* A job's keys are its own short fixed set: the key column is as wide as
+   the longest of them, so none breaks, and its values still share one
+   left edge. */
 .acct-driver .deflist {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  column-gap: var(--sp-3);
-  row-gap: var(--sp-1);
+  column-gap: var(--sp-4);
+  row-gap: var(--sp-2);
 }
 .acct-driver .deflist .def {
   grid-column: 1 / -1;
@@ -741,18 +736,17 @@
 .acct-driver-head {
   display: flex;
   align-items: baseline;
-  gap: var(--sp-2);
+  gap: var(--sp-3);
   flex-wrap: wrap;
 }
-.acct-driver-name { font-size: var(--fs-base); color: var(--fg); flex: 1 1 auto; }
+.acct-driver-name { font-weight: 600; color: var(--fg); }
 .acct-driver-state {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-1);
   font-size: var(--fs-small);
-  padding: var(--sp-hair) var(--sp-2);
-  border-radius: var(--r-pill);
-  background: var(--pill-ok-bg);
-  color: var(--pill-ok-fg);
+  color: var(--muted);
 }
-.acct-driver--stopped .acct-driver-state {
-  background: var(--pill-warn-bg);
-  color: var(--pill-warn-fg);
-}
+.acct-driver--running .acct-state-dot { background: var(--ok); }
+.acct-driver--stopped .acct-state-dot { background: var(--warn); }
+.acct-driver--stopped .acct-driver-state { color: var(--warn); }

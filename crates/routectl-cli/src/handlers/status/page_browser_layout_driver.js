@@ -22,7 +22,7 @@
   // What each checked view shows once its slowest sources have answered.
   var SETTLED_MARKER = {
     now: ['.kpigrid', '.glance .meter'],
-    accounts: ['.acct-row'],
+    accounts: ['.acct-seat'],
     traffic: ['#traffic-groups'],
     models: ['#models-lanes'],
     config: ['.cfgstrip'],
@@ -596,7 +596,7 @@
   // (weekday, date, time and span), so each reset is as wide as it gets.
   var RESET_WINDOWS = {
     now: { row: '.meter', bar: '.meter-bar', reset: '.meter-reset', card: '.glance-pool' },
-    accounts: { row: '.meter', bar: '.meter-bar', reset: '.meter-reset', card: '.acct-row' }
+    accounts: { row: '.meter', bar: '.meter-bar', reset: '.meter-reset', card: '.acct-win' }
   };
 
   function boxOf(node) {

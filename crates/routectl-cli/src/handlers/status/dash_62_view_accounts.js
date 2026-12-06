@@ -29,7 +29,7 @@
   // The usage poll's applicability, in words, for the states worth a line.
   // Every one is neutral: the needs-attention list, not this line, says
   // when a poll is a problem. An account the poll does not read draws no
-  // line: its card already says it has no usage windows.
+  // line: its row already says it has no usage windows.
   var ACCT_POLL_WORDS = {
     awaiting_login: 'usage poll waits for a fresh login',
     off: 'usage poll off'
@@ -95,16 +95,16 @@
     wrap.className = 'ovsection';
     wrap.appendChild(sectionHead('Background jobs', 'Since restart'));
     var list = document.createElement('div');
-    list.className = 'acct-drivers';
-    list.appendChild(acctDriverCard('refresh', 'Credential refresh', data.refresh_driver, nowMs));
-    list.appendChild(acctDriverCard('poll', 'Usage poll', data.poll_driver, nowMs));
+    list.className = 'card acct-drivers';
+    list.appendChild(acctDriverBlock('refresh', 'Credential refresh', data.refresh_driver, nowMs));
+    list.appendChild(acctDriverBlock('poll', 'Usage poll', data.poll_driver, nowMs));
     wrap.appendChild(list);
     return wrap;
   }
 
-  // A stopped driver reads amber: nothing keeps its seats' logins or
-  // readings fresh while it is down.
-  function acctDriverCard(key, name, driver, nowMs) {
+  // One job in the jobs card. A stopped driver reads amber: nothing keeps
+  // its seats' logins or readings fresh while it is down.
+  function acctDriverBlock(key, name, driver, nowMs) {
     var running = driver.running === true;
     var cardEl = document.createElement('div');
     cardEl.id = 'accounts-driver-' + key;
@@ -112,7 +112,10 @@
     var head = document.createElement('div');
     head.className = 'acct-driver-head';
     head.appendChild(acctText('span', 'acct-driver-name', name));
-    head.appendChild(acctText('span', 'acct-driver-state', running ? 'Running' : 'Stopped'));
+    var state = acctText('span', 'acct-driver-state', null);
+    state.appendChild(acctText('span', 'acct-state-dot', null));
+    state.appendChild(document.createTextNode(running ? 'Running' : 'Stopped'));
+    head.appendChild(state);
     cardEl.appendChild(head);
     var pairs = [['Last sweep', acctStamp(driver.last_sweep_ms, nowMs), acctSweepsText(driver.sweeps)]];
     if (driver.last_good_sweep_ms !== driver.last_sweep_ms) {
@@ -184,7 +187,7 @@
   }
 
   // The one note under the pools that explains the API-price star on any
-  // traffic line above it.
+  // traffic figure above it.
   function acctApiPriceNote() {
     var note = acctText('p', 'footnote', API_PRICE_NOTE);
     note.id = 'accounts-api-price-note';
@@ -246,54 +249,183 @@
   function acctPoolGroup(pool, members, counts, ctx) {
     var group = document.createElement('div');
     group.id = 'accounts-pool-' + idKey(pool);
-    group.className = 'acct-pool';
+    group.className = 'card acct-pool';
     group.appendChild(sectionHead(pool, acctUsableText(pool, counts)));
-    var list = document.createElement('div');
-    list.className = 'acct-list';
-    members.forEach(function (row) {
-      list.appendChild(acctRow(row, 'accounts-row-' + idKey(pool) + '-' + idKey(row.account), ctx, pool));
-    });
-    group.appendChild(list);
+    group.appendChild(acctTable(group.id, 'Seats in ' + pool, 'Seat', members, ctx, pool));
     return group;
   }
 
   function acctLooseGroup(rows, ctx) {
     var group = document.createElement('div');
     group.id = 'accounts-nopool';
-    group.className = 'acct-pool';
+    group.className = 'card acct-pool';
     group.appendChild(sectionHead('Not in a pool', null));
-    var list = document.createElement('div');
-    list.className = 'acct-list';
-    rows.forEach(function (row) {
-      list.appendChild(acctRow(row, 'accounts-row-' + idKey(row.account), ctx, null));
-    });
-    group.appendChild(list);
+    group.appendChild(acctTable(group.id, 'Accounts not in a pool', 'Account', rows, ctx, null));
     return group;
+  }
+
+  // ---- one table per pool --------------------------------------------------
+
+  // One row per account and one column per usage window any of them reports,
+  // so every bar of a window sits in one column and starts and ends at one
+  // x; then the traffic in the range. Each account is its own tbody: its
+  // row, then the lines only it carries (cause, fix, placement, poll), each
+  // across the whole table.
+  function acctTable(groupId, caption, seatHead, rows, ctx, pool) {
+    var byKey = rows.map(acctWindowsByKey);
+    var cols = acctWindowColumns(byKey);
+    var t = document.createElement('table');
+    t.id = groupId + '-table';
+    t.className = 'acct-table';
+    var cap = document.createElement('caption');
+    cap.className = 'sr-only';
+    cap.textContent = caption;
+    t.appendChild(cap);
+    t.appendChild(acctTableHead(seatHead, cols, ctx.traffic.stale));
+    var span = 1 + Math.max(cols.length, 1) + ACCT_TRAFFIC_COLS;
+    rows.forEach(function (row, i) {
+      var id = pool === null
+        ? 'accounts-row-' + idKey(row.account)
+        : 'accounts-row-' + idKey(pool) + '-' + idKey(row.account);
+      t.appendChild(acctSeat(row, byKey[i], cols, id, span, ctx, pool));
+    });
+    return tableScroll({ t: t, id: t.id, caption: caption });
+  }
+
+  var ACCT_TRAFFIC_COLS = 2;
+
+  // The head: the account, each window named by its length with "used",
+  // said here once for every figure under it, then the traffic. A table
+  // whose accounts report no window has one column for the words saying so.
+  function acctTableHead(seatHead, cols, trafficStale) {
+    var thead = document.createElement('thead');
+    var tr = document.createElement('tr');
+    tr.appendChild(acctHeadCell(seatHead, null));
+    if (!cols.length) { tr.appendChild(acctHeadCell('Usage', null)); }
+    cols.forEach(function (col) {
+      tr.appendChild(acctHeadCell(acctColumnHead(col.sample), 'acct-win-head'));
+    });
+    var req = acctHeadCell('Requests', 'num');
+    if (trafficStale) { req.appendChild(acctText('span', 'acct-stale', 'Stale')); }
+    tr.appendChild(req);
+    tr.appendChild(acctHeadCell('Cost', 'num'));
+    thead.appendChild(tr);
+    return thead;
+  }
+
+  function acctHeadCell(text, cls) {
+    var th = document.createElement('th');
+    th.scope = 'col';
+    if (cls) { th.className = cls; }
+    th.textContent = text;
+    return th;
+  }
+
+  // "5 h used", "7 days used - opus": the window's length, the word said
+  // once for the column, then its vendor scope.
+  function acctColumnHead(w) {
+    var label = acctLengthText(Number(w.length_secs)) + ' used';
+    return acctHasScope(w) ? label + ' - ' + w.scope : label;
+  }
+
+  function acctHasScope(w) {
+    return w.scope !== null && w.scope !== undefined;
+  }
+
+  // One account's windows by their key, (length, scope). A window that is
+  // not an object, has no numeric length or a scope that is not text, or
+  // repeats a key the account already reported, has no one column to sit
+  // in, so it is a malformed payload.
+  function acctWindowsByKey(row) {
+    var byKey = Object.create(null);
+    row.windows.forEach(function (w) {
+      if (!isPlainObject(w) || !isFiniteNumber(w.length_secs) ||
+          (acctHasScope(w) && typeof w.scope !== 'string')) {
+        throw new Error('accounts payload carries a malformed usage window');
+      }
+      var key = acctWindowKey(w);
+      if (byKey[key]) { throw new Error('accounts payload reports one usage window twice'); }
+      byKey[key] = w;
+    });
+    return byKey;
+  }
+
+  function acctWindowKey(w) {
+    return String(w.length_secs) + ':' + (acctHasScope(w) ? w.scope : '');
+  }
+
+  // Every window key the accounts report, shortest first, an unscoped
+  // window before the scoped ones of its length, scopes in text order.
+  function acctWindowColumns(byKey) {
+    var seen = Object.create(null);
+    var cols = [];
+    byKey.forEach(function (windows) {
+      Object.keys(windows).forEach(function (key) {
+        if (seen[key]) { return; }
+        seen[key] = true;
+        cols.push({ key: key, sample: windows[key] });
+      });
+    });
+    return cols.sort(acctColumnOrder);
+  }
+
+  function acctColumnOrder(a, b) {
+    var byLength = Number(a.sample.length_secs) - Number(b.sample.length_secs);
+    if (byLength) { return byLength; }
+    var sa = acctHasScope(a.sample) ? a.sample.scope : null;
+    var sb = acctHasScope(b.sample) ? b.sample.scope : null;
+    if (sa === sb) { return 0; }
+    if (sa === null) { return -1; }
+    if (sb === null) { return 1; }
+    return sa < sb ? -1 : 1;
   }
 
   // ---- one account ---------------------------------------------------------
 
   // One account under `pool` (null for no pool), its own refresh unit: a
-  // selection inside its fix holds this row alone while the rest of the list
-  // keeps updating.
-  function acctRow(row, id, ctx, pool) {
+  // selection inside its fix holds this account alone while the rest of the
+  // table keeps updating.
+  function acctSeat(row, windows, cols, id, span, ctx, pool) {
     var cred = row.credential;
-    var rowEl = markRefreshUnit(document.createElement('div'), id);
-    rowEl.id = id;
+    var seat = markRefreshUnit(document.createElement('tbody'), id);
+    seat.id = id;
     var kind = loginKind(cred.state, pool === null ? null : ctx.usablePools[pool] === true);
-    rowEl.className = 'acct-row acct-row--' + kind;
-    rowEl.appendChild(acctHead(row, kind));
+    seat.className = 'acct-seat acct-seat--' + kind;
+    var tr = document.createElement('tr');
+    tr.className = 'acct-seat-row';
+    tr.appendChild(acctHead(row, kind));
+    acctWindowCells(row, windows, cols, id, ctx.nowMs).forEach(function (td) { tr.appendChild(td); });
+    acctTrafficCells(row, ctx.traffic, id + '-traffic').forEach(function (td) { tr.appendChild(td); });
+    seat.appendChild(tr);
+    acctSeatLines(row, ctx).forEach(function (line) { seat.appendChild(acctLine(line, span)); });
+    return seat;
+  }
+
+  // The lines under an account's row, each one thing: the cause and when it
+  // began, the fix or the correction, the placement where the pool holds
+  // the seat back, and the poll where it says something the windows do not.
+  function acctSeatLines(row, ctx) {
+    var cred = row.credential;
+    var lines = [];
     var cause = acctCauseText(cred, ctx.nowMs);
-    if (cause) { rowEl.appendChild(acctText('div', 'acct-cause', cause)); }
-    if (cred.fix) { rowEl.appendChild(acctFix(cred.fix)); }
-    if (cred.remediation) { rowEl.appendChild(acctRemediation(cred.remediation)); }
-    rowEl.appendChild(acctWindows(row, id, ctx.nowMs));
+    if (cause) { lines.push(acctText('div', 'acct-cause', cause)); }
+    if (cred.fix) { lines.push(acctFix(cred.fix)); }
+    if (cred.remediation) { lines.push(acctRemediation(cred.remediation)); }
     var placement = acctRowPlacement(row, ctx.places);
-    if (placement) { rowEl.appendChild(placement); }
-    rowEl.appendChild(acctTrafficLine(row, ctx.traffic, id + '-traffic'));
+    if (placement) { lines.push(placement); }
     var poll = acctPollLine(row, ctx.nowMs);
-    if (poll) { rowEl.appendChild(poll); }
-    return rowEl;
+    if (poll) { lines.push(poll); }
+    return lines;
+  }
+
+  function acctLine(node, span) {
+    var tr = document.createElement('tr');
+    tr.className = 'acct-line';
+    var td = document.createElement('td');
+    td.colSpan = span;
+    td.appendChild(node);
+    tr.appendChild(td);
+    return tr;
   }
 
   // An unusable seat is unranked for the reason its cause line already
@@ -304,18 +436,23 @@
   }
 
   // "provider_entry (login_label)", or the entry alone for an unlabeled
-  // credential. The account key other panels join on rides in the title.
+  // credential, with its login state under it: a dot in the state's color
+  // and the word. The account key other panels join on rides in the title.
   function acctHead(row, kind) {
-    var head = document.createElement('div');
-    head.className = 'acct-head';
+    var th = document.createElement('th');
+    th.scope = 'row';
+    th.className = 'acct-seat-head';
     var name = acctText('span', 'acct-name', row.login_label
       ? row.provider_entry + ' (' + row.login_label + ')'
       : row.provider_entry);
     name.title = row.account;
-    head.appendChild(name);
-    head.appendChild(acctText('span', 'acct-login acct-login--' + kind,
-      acctLoginWord(row.credential.state, row.subscription === true)));
-    return head;
+    th.appendChild(name);
+    var login = document.createElement('span');
+    login.className = 'acct-login acct-login--' + kind;
+    login.appendChild(acctText('span', 'acct-state-dot', null));
+    login.appendChild(document.createTextNode(acctLoginWord(row.credential.state, row.subscription === true)));
+    th.appendChild(login);
+    return th;
   }
 
   function acctLoginWord(state, subscription) {
@@ -360,20 +497,39 @@
 
   // ---- windows -------------------------------------------------------------
 
-  // Every window the account's reading holds, or the reason there is none:
-  // a provider that reports no usage windows says so, and a subscription seat
-  // with no reading says that, never a meter at zero.
-  function acctWindows(row, rowId, nowMs) {
-    var wrap = usageMeterList('acct-wins');
-    if (row.windows.length) {
-      row.windows.forEach(function (w) {
-        var key = String(w.length_secs) + ':' + (w.scope === null || w.scope === undefined ? '' : w.scope);
-        wrap.appendChild(acctWindow(w, rowId + '-win-' + idKey(key), nowMs));
-      });
-      return wrap;
+  // A cell per window column: the account's meter for that window, or a
+  // dash that says the account reports no such window. An account with no
+  // window at all says why in one cell across the window columns, never a
+  // meter at zero.
+  function acctWindowCells(row, windows, cols, rowId, nowMs) {
+    if (!row.windows.length) {
+      var none = document.createElement('td');
+      none.className = 'acct-nowin-cell';
+      none.colSpan = Math.max(cols.length, 1);
+      none.appendChild(acctText('span', 'acct-nowin', acctNoWindowText(row)));
+      return [none];
     }
-    wrap.appendChild(acctText('div', 'acct-nowin', acctNoWindowText(row)));
-    return wrap;
+    return cols.map(function (col) {
+      var td = document.createElement('td');
+      td.className = 'acct-win';
+      var w = windows[col.key];
+      td.appendChild(w
+        ? acctWindow(w, rowId + '-win-' + idKey(col.key), nowMs)
+        : acctNoWindow(col.sample));
+      return td;
+    });
+  }
+
+  // The dash in a column the account has no window for, spoken as what it
+  // means.
+  function acctNoWindow(sample) {
+    var dash = document.createElement('span');
+    dash.className = 'acct-win-none';
+    var shown = acctText('span', 'acct-win-dash', '-');
+    shown.setAttribute('aria-hidden', 'true');
+    dash.appendChild(shown);
+    dash.appendChild(srOnlyText('no ' + acctWindowLabel(sample) + ' window'));
+    return dash;
   }
 
   function acctNoWindowText(row) {
@@ -382,8 +538,9 @@
     return 'no reading yet';
   }
 
-  // The shared usage meter (usageMeter) with " used" after its figure. For
-  // a fresh reading, how old it is and where it came from rides in the
+  // The shared usage meter (usageMeter) in its column: the column head names
+  // the window and says "used", so the meter's own label is only spoken.
+  // For a fresh reading, how old it is and where it came from rides in the
   // tooltip and the spoken name; a stale one shows them on the line under
   // the reset instead, beside its mark.
   function acctWindow(w, id, nowMs) {
@@ -391,8 +548,8 @@
     return usageMeter({
       id: id,
       label: acctWindowLabel(w),
+      labelHidden: true,
       used: acctHasNumber(w.used) ? Number(w.used) : NaN,
-      suffix: ' used',
       reset: acctResetText(w, nowMs),
       stale: isStale,
       reading: isStale ? null : acctReadingText(w),
@@ -404,7 +561,7 @@
   // same vendor's windows differ by plan.
   function acctWindowLabel(w) {
     var label = acctLengthText(Number(w.length_secs));
-    return (w.scope === null || w.scope === undefined) ? label : label + ' - ' + w.scope;
+    return acctHasScope(w) ? label + ' - ' + w.scope : label;
   }
 
   function acctLengthText(secs) {
@@ -590,7 +747,7 @@
   // there is none. A group whose account is null (the unattributed rows) or
   // names no configured account (a retired login) has no row to land on.
   // Guarded as acctPoolCounts guards health: an answer that is not current,
-  // or not grouped by seat, costs the traffic lines alone.
+  // or not grouped by seat, costs the traffic cells alone.
   function acctSeatTraffic(rec) {
     if (rec.state === 'loading') { return { note: 'Loading', byAccount: null, stale: false }; }
     var view = queryViewOf(rec.name);
@@ -611,24 +768,31 @@
     }
   }
 
-  function acctTrafficLine(row, traffic, id) {
-    var line = document.createElement('div');
-    line.id = id;
-    line.className = 'acct-traffic' + (traffic.stale ? ' acct-traffic--stale' : '');
-    line.appendChild(acctText('span', 'acct-label', 'Traffic'));
+  // The account's requests and cost in the range, each in its own
+  // right-aligned column; with no group in range, one cell across both
+  // says why in words, never a zero.
+  function acctTrafficCells(row, traffic, id) {
     var m = traffic.byAccount ? traffic.byAccount[row.account] : null;
+    var stale = traffic.stale ? ' acct-traffic--stale' : '';
     if (!m) {
-      line.appendChild(acctText('span', 'acct-traffic-note', traffic.note || acctNoTrafficText()));
-      return line;
+      var note = document.createElement('td');
+      note.id = id;
+      note.className = 'num acct-traffic' + stale;
+      note.colSpan = ACCT_TRAFFIC_COLS;
+      note.appendChild(acctText('span', 'acct-traffic-note', traffic.note || acctNoTrafficText()));
+      return [note];
     }
-    var req = document.createElement('span');
-    req.className = 'acct-traffic-req';
-    req.appendChild(figure(humanCount(m.requests), null, null));
-    req.appendChild(document.createTextNode(' req'));
-    line.appendChild(req);
-    line.appendChild(acctCostNode(m));
-    if (traffic.stale) { line.appendChild(acctText('span', 'acct-stale', 'Stale')); }
-    return line;
+    var req = document.createElement('td');
+    req.id = id;
+    req.className = 'num acct-traffic' + stale;
+    var count = acctText('span', 'acct-traffic-req', null);
+    count.appendChild(figure(humanCount(m.requests), null, null));
+    req.appendChild(count);
+    var cost = document.createElement('td');
+    cost.id = id + '-cost';
+    cost.className = 'num acct-cost' + stale;
+    cost.appendChild(acctCostNode(m));
+    return [req, cost];
   }
 
   // A configured account with no seat group carried nothing in the range,

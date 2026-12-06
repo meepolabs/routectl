@@ -54,7 +54,7 @@ pub enum UiCase {
     /// ranked as its reading stands.
     FiveSeatPool,
     /// A three-seat pool the pace rule ranks on pace alone, two seats tied
-    /// first.
+    /// first; one seat also reports a seven-day window the others lack.
     PacedPool,
     /// A two-seat pool with one seat logged out.
     LoggedOut,
@@ -171,7 +171,7 @@ impl UiCase {
                         ..SeatSpec::new("seat-b", "b")
                     },
                     SeatSpec {
-                        windows: vec![(FIVE_HOURS, 0.60, 1, false)],
+                        windows: vec![(FIVE_HOURS, 0.60, 1, false), (SEVEN_DAYS, 0.35, 1, false)],
                         requests_hours_ago: vec![2],
                         standing: Some(ranked(2, "roomy", 0.8, "pace")),
                         ..SeatSpec::new("seat-c", "c")

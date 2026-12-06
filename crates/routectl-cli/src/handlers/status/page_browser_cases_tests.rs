@@ -163,8 +163,7 @@ fn page_browser_case_one_seat_shows_one_pool_of_one() {
     let seat = row(&accounts, "claude (main)");
     assert_eq!(seat["login"], "logged in", "{accounts:#}");
     assert_eq!(seat["windows"], 2, "{accounts:#}");
-    let traffic = seat["traffic"].as_str().expect("a traffic line");
-    assert!(traffic.contains("2 req"), "{accounts:#}");
+    assert_eq!(seat["requests"], "2", "{accounts:#}");
 }
 
 /// Five seats in one pool: five rows under it, and the idle seats each read
@@ -187,7 +186,7 @@ fn page_browser_case_five_seat_pool_lists_idle_seats_with_their_state() {
     assert_eq!(rows(&accounts).len(), 5, "{accounts:#}");
     let busy = row(&accounts, "seat-1 (s1)");
     assert_eq!(busy["stale_windows"], 0, "control: {accounts:#}");
-    assert!(busy["traffic"].as_str().unwrap_or("").contains("3 req"));
+    assert_eq!(busy["requests"], "3", "{accounts:#}");
     assert_eq!(
         row(&accounts, "seat-3 (s3)")["stale_windows"],
         1,
@@ -212,7 +211,7 @@ fn page_browser_case_five_seat_pool_lists_idle_seats_with_their_state() {
 /// A pool the pace rule ranks on pace alone, two seats tied first and one
 /// second, draws no placement line on any seat: the standing tells the
 /// reader nothing. Each row still draws its windows (control: the rows are
-/// the pool's seats, drawn in full).
+/// the pool's seats, drawn in full; `seat-c` alone has a 7 day window).
 ///
 /// Mutation check: make acctHeldBack return true -> red (each seat gains a
 /// `ranked on usage pace` line).
@@ -224,8 +223,52 @@ fn page_browser_case_paced_pool_draws_no_placement_line() {
     assert_eq!(accounts["pools"], json!(["seats"]), "{accounts:#}");
     assert_eq!(rows(&accounts).len(), 3, "{accounts:#}");
     for row in rows(&accounts) {
-        assert_eq!(row["windows"], 1, "control: {accounts:#}");
+        let windows = if row["name"] == "seat-c (c)" { 2 } else { 1 };
+        assert_eq!(row["windows"], windows, "control: {accounts:#}");
         assert_eq!(row["places"], 0, "{accounts:#}");
+    }
+}
+
+/// In the paced pool only `seat-c` reports a 7 day window, so the table has
+/// a `7 days used` column: `seat-c`'s cell holds its meter, and the other
+/// two seats' cells show `-`, spoken as the window they lack, never a meter
+/// at zero. Every seat's 5 h cell holds a meter (control). The meter's own
+/// label is not shown, the column head says it, but it is still spoken.
+///
+/// Mutation check: draw `acctWindow(col.sample, ...)` for a missing window
+/// in acctWindowCells -> red (the other seats draw a `35%` meter).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_accounts_a_seat_missing_a_window_reads_a_dash() {
+    let out = case_scenario(
+        UiCase::PacedPool,
+        "case-accounts-window-cells",
+        "accounts",
+        &[CASES_DRIVER],
+        CASE_BUDGET_MS,
+    );
+
+    assert_eq!(
+        out["heads"],
+        json!(["Seat", "5 h used", "7 days used", "Requests", "Cost"]),
+        "{out:#}"
+    );
+    let seats = out["seats"].as_array().expect("seats");
+    assert_eq!(seats.len(), 3, "{out:#}");
+    for seat in seats {
+        let cells = seat["cells"].as_array().expect("cells");
+        assert_eq!(cells.len(), 2, "{seat:#}");
+        assert_eq!(cells[0]["meter"], true, "control: {seat:#}");
+        let name = cells[0]["meter_name"].as_str().unwrap_or("");
+        assert!(name.starts_with("5 h "), "the label is spoken: {seat:#}");
+        if seat["name"] == "seat-c (c)" {
+            assert_eq!(cells[1]["meter"], true, "{seat:#}");
+            assert_eq!(cells[1]["pct"], "35%", "{seat:#}");
+        } else {
+            assert_eq!(cells[1]["meter"], false, "{seat:#}");
+            assert_eq!(cells[1]["shown"], "-", "{seat:#}");
+            assert_eq!(cells[1]["spoken"], "no 7 days window", "{seat:#}");
+        }
     }
 }
 
@@ -301,9 +344,9 @@ fn page_browser_case_logged_out_seat_shows_its_cause_fix_and_item() {
 }
 
 /// The logged-out seat in a pool that still has a usable seat reads amber
-/// on both views: the Now glance dot and the Accounts tag and border. Its
-/// usable sibling reads green on both (control: the dots are not one fixed
-/// color).
+/// on both views: the Now glance dot and the Accounts state word and dot.
+/// Its usable sibling's dot reads green on both (control: the dots are not
+/// one fixed color).
 ///
 /// Mutation check: color an unusable login red regardless of its pool in
 /// loginKind -> red (both views turn red, neither is amber).
@@ -328,12 +371,9 @@ fn page_browser_case_logged_out_seat_is_amber_on_now_and_accounts() {
         out["login_color"], accounts["colors"]["warn"],
         "{accounts:#}"
     );
+    assert_eq!(out["dot_color"], accounts["colors"]["warn"], "{accounts:#}");
     assert_eq!(
-        out["border_color"], accounts["colors"]["warn"],
-        "{accounts:#}"
-    );
-    assert_eq!(
-        row(&accounts, "seat-a (a)")["login_color"],
+        row(&accounts, "seat-a (a)")["dot_color"],
         accounts["colors"]["ok"],
         "control: {accounts:#}"
     );

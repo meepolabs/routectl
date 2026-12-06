@@ -98,20 +98,22 @@
   // ---- Accounts -------------------------------------------------------------
 
   function accountRows() {
-    return Array.prototype.map.call(document.querySelectorAll('#body-accounts .acct-row'), function (row) {
+    return Array.prototype.map.call(document.querySelectorAll('#body-accounts .acct-seat'), function (row) {
+      var traffic = row.querySelectorAll('td.acct-traffic, td.acct-cost');
       return {
         id: row.id,
         name: textIn(row, '.acct-name'),
         login: textIn(row, '.acct-login'),
         login_color: getComputedStyle(row.querySelector('.acct-login')).color,
-        border_color: getComputedStyle(row).borderTopColor,
+        dot_color: getComputedStyle(row.querySelector('.acct-state-dot')).backgroundColor,
         cause: textIn(row, '.acct-cause'),
         fix: textIn(row, '.acct-fix-code'),
         nowin: textIn(row, '.acct-nowin'),
         windows: row.querySelectorAll('.meter').length,
         stale_windows: row.querySelectorAll('.meter--stale').length,
         resets: texts(row, '.meter-reset'),
-        traffic: textIn(row, '.acct-traffic'),
+        traffic: Array.prototype.map.call(traffic, function (c) { return c.textContent; }).join(' '),
+        requests: textIn(row, '.acct-traffic-req'),
         places: row.querySelectorAll('.acct-place').length,
         place_entries: texts(row, '.acct-place-entry')
       };
@@ -134,13 +136,94 @@
   // traffic line reads the answer rather than its loading note.
   d.scenario('case-accounts', function () {
     return d.waitUntil('the case on Accounts', function () {
-      var rows = document.querySelectorAll('#body-accounts .acct-row');
+      var rows = document.querySelectorAll('#body-accounts .acct-seat');
       if (!rows.length) { return false; }
       return Array.prototype.every.call(rows, function (row) {
         var note = row.querySelector('.acct-traffic-note');
         return !note || note.textContent !== 'Loading';
       });
     }, 30000).then(accountsSeen);
+  });
+
+  // Each window column of every pool table: the left and right edge of
+  // every bar in it and the figure beside each, with how the page fit.
+  function columnEdges(table) {
+    var heads = table.querySelectorAll('thead th');
+    var cols = [];
+    Array.prototype.forEach.call(table.querySelectorAll('tr.acct-seat-row'), function (tr) {
+      Array.prototype.forEach.call(tr.children, function (cell, i) {
+        var bar = cell.querySelector('.meter-bar');
+        if (!bar) { return; }
+        var box = bar.getBoundingClientRect();
+        var figure = cell.querySelector('.meter-pct');
+        var pct = figure.getBoundingClientRect();
+        (cols[i] = cols[i] || { head: heads[i].textContent, bars: [] }).bars.push({
+          pct: figure.textContent,
+          left: box.left, right: box.right, pct_left: pct.left, pct_right: pct.right
+        });
+      });
+    });
+    return cols.filter(Boolean);
+  }
+
+  function wrapScrolls(table) {
+    var wrap = table.closest('.tablewrap');
+    return wrap.scrollWidth > wrap.clientWidth + 1;
+  }
+
+  d.scenario('case-accounts-columns', function () {
+    return d.waitUntil('the pool tables', function () {
+      return !!document.querySelector('#body-accounts .acct-table .meter-bar');
+    }, 30000).then(function () {
+      var tables = document.querySelectorAll('#body-accounts .acct-pool .acct-table');
+      return {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        dark: matchMedia('(prefers-color-scheme: dark)').matches,
+        page_scrolls_sideways:
+          document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        seat_cards: document.querySelectorAll('#body-accounts .acct-seat.card, #body-accounts .acct-seat .card').length,
+        tables: Array.prototype.map.call(tables, function (t) {
+          return {
+            id: t.id,
+            card: !!t.closest('.card.acct-pool'),
+            scrolls: wrapScrolls(t),
+            columns: columnEdges(t)
+          };
+        })
+      };
+    });
+  });
+
+  // Every window cell of the pool table: the column's head, then for each
+  // account what the cell holds, a meter or the dash with its spoken name.
+  d.scenario('case-accounts-window-cells', function () {
+    return d.waitUntil('the pool table', function () {
+      return !!document.querySelector('#body-accounts .acct-table .meter-bar');
+    }, 30000).then(function () {
+      var table = document.querySelector('#body-accounts .acct-pool .acct-table');
+      var heads = Array.prototype.map.call(table.querySelectorAll('thead th'), function (th) {
+        return th.textContent;
+      });
+      return {
+        heads: heads,
+        seats: Array.prototype.map.call(table.querySelectorAll('.acct-seat'), function (seat) {
+          return {
+            name: textIn(seat, '.acct-name'),
+            cells: Array.prototype.map.call(seat.querySelectorAll('td.acct-win'), function (td) {
+              var none = td.querySelector('.acct-win-none');
+              return {
+                meter: !!td.querySelector('.meter .meter-bar'),
+                pct: textIn(td, '.meter-pct'),
+                shown: none ? d.shownText(none) : null,
+                spoken: none ? d.accessibleName(none) : null,
+                meter_name: td.querySelector('.meter') ? d.accessibleName(td.querySelector('.meter')) : null
+              };
+            })
+          };
+        })
+      };
+    });
   });
 
   // ---- every view in turn -------------------------------------------------------

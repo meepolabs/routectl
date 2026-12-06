@@ -35,12 +35,14 @@ has not verified the failure that matters most.
   selected fix command and each attention item and account row.
 - **The changed-value mark and reduced motion** (`dash_40_render.js`,
   `dash_50_dom.js`, `dash_90_chrome.js`): `page_browser_motion_tests.rs`.
-- **The Accounts rows** (`dash_62_view_accounts.js`):
+- **The Accounts tables** (`dash_62_view_accounts.js`):
   `page_browser_accounts_tests.rs` (grouping and names, the login cause and
   focusable fix, windows named from their length with level, reset, age and
-  stale mark, the poll line only when it says something and its raw token
-  as the line's tooltip, the drivers, and a row
-  kept across a refresh).
+  stale mark, a window reported twice as a malformed payload, the poll line
+  only when it says something and its raw token as the line's tooltip, the
+  drivers, and a row kept across a refresh), with the aligned bar columns in
+  `page_browser_layout_tests.rs` and the missing-window dash in
+  `page_browser_cases_tests.rs`.
 - **The Models list and pane** (`dash_63_view_models.js`,
   `dash_52_list_pane.js`): `page_browser_models_tests.rs` (one list item
   per upstream model with every lane in its pane, worst state first, a
@@ -240,7 +242,7 @@ banner, no retry signal -- silently mislabeled data.
   API prices` followed by the hover text. `* at API prices` appears once,
   under the table, and not at all when no figure is starred. Opening the
   first model's row shows no sentence about unknown-lifetime tokens. The
-  Now Est. cost tile, each provider card and each Accounts `Traffic` line
+  Now Est. cost tile, each provider card and each Accounts `Cost` cell
   read the same way, with `* at API prices` once per view (on Now, under
   the tile; on Accounts, under the pools). Sort Traffic by cost: a row
   whose total is larger sorts after one whose priced cost alone is larger.
@@ -440,20 +442,25 @@ banner, no retry signal -- silently mislabeled data.
   `routectl login anthropic --label <label>` command, selectable as one unit.
   The lane does not repeat the age the cause line gives. The logged-in seat's
   lane reads `OK`.
-- On Accounts the pool is listed with `1 of 2 usable` beside its name, and
-  each member is a row named `<provider entry> (<label>)`. The never-logged-in
-  seat reads `unusable` with the daemon's sentence (`Not logged in, for
-  <age>`), when it began, and its `routectl login anthropic --label <label>`
-  fix in a code box Tab reaches. Log the seat in (against the same throwaway
+- On Accounts each pool is one card around one table, its name with `1 of 2
+  usable` beside it, and each member is a row named `<provider entry>
+  (<label>)` with its login state (a dot and a word) under the name. No
+  seat has a card of its own. The never-logged-in seat reads `unusable`,
+  and on their own full-width lines under its row the daemon's sentence
+  (`Not logged in, for <age>`) with when it began, then `Fix` and its
+  `routectl login anthropic --label <label>` command in a code box Tab
+  reaches. Log the seat in (against the same throwaway
   file); within one poll the header reads `2 of 2 usable`, the row reads
   `logged in` and the fix is gone, with no restart. A seat named by two pools
   is listed under each; an API-key or cloud entry is listed under "Not in a
   pool" and reads `no usage windows`, with no poll line.
-- Each window of a polled seat is named from its reported length (`5 h`,
-  `7 days`; a Codex five-hour window reads `5 h`, never `weekly`), with
-  `<n>% used` (no `left`) in one right-hand column after its bar, every bar
-  in a card ending at the same edge, and on its own muted line under the
-  bar the reset on this browser's clock: `resets <weekday> <HH:MM> (in
+- Each window is a column of the pool's table, headed by its reported
+  length and `used` (`5 h used`, `7 days used`; a Codex five-hour window
+  reads `5 h`, never `weekly`); `used` is said only there. Each cell holds
+  the bar and `<n>%` (no `left`) in a fixed column at the bar's end, every
+  bar in a column starting and ending at the same x, and a seat with no
+  window of that column shows `-` (a screen reader reads `no <length>
+  window`). On its own muted line under the bar is the reset on this browser's clock: `resets <weekday> <HH:MM> (in
   <span>)`, with the date added
   (`resets Thu 26 Nov 03:15 (in 8 days)`) when the reset is six days or more
   away. A window not started reads `not started` and no time. Hovering the
@@ -496,9 +503,9 @@ banner, no retry signal -- silently mislabeled data.
   API-key or cloud entry no pool ranks shows no placement line at all,
   never `rank 0`.
 - Send a few requests through one pool seat. On Accounts that seat's
-  `Traffic` line shows its request count and `$<n>*`, with
+  `Requests` and `Cost` columns show its count and `$<n>*`, with
   `* at API prices` once under the pools. A configured seat
-  that carried nothing reads `no traffic today`, never `0 req`. Send a
+  that carried nothing reads `no traffic today` across both, never `0`. Send a
   request through an API-key entry: its row shows its own request count and
   cost; an API-key or cloud entry that carried nothing reads `no traffic
   today`.
@@ -610,7 +617,7 @@ signature in headless Chrome:
 | `empty` | An empty ledger and no subscription seat: Now reads `No requests yet` with the base URL and `No subscription login in this config.`; Accounts lists the API-key and cloud entries under `Not in a pool`. |
 | `one-seat` | One seat alone in pool `main`, with two windows and traffic today. |
 | `five-seat-pool` | Five seats in pool `seats`: two carry traffic (one window 95% used), three are idle (a stale reading, a seat never read, a window not started). The three held-back seats each show a placement line with their reason; the other two show none. |
-| `paced-pool` | Three seats in pool `seats`, every one ranked on usage pace (two tied first): no placement line on any seat. |
+| `paced-pool` | Three seats in pool `seats`, every one ranked on usage pace (two tied first): no placement line on any seat. Only `seat-c (c)` has a 7 day window: the others read `-` in the `7 days used` column. |
 | `logged-out` | Two seats in pool `seats`, `seat-b (b)` logged out for 40 min: its plain cause, its login fix and an `account_unusable` item on Now. |
 | `poll-failing` | One seat whose usage poll has failed for 15 min: a `usage_poll_failing` item on Now. |
 | `dense` | Every view at daily density. Accounts: five seats in pool `seats`, each with a 5 h and a 7 d window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings) beside eight API-key, cloud and local entries. Models: the pool's upstream on six lanes (five seats and the `relay` entry that forwards the client's credential) reading 2 unusable, 1 retrying, 3 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 30 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, the `cache markers` counts, and warnings and a failure in three sections. Traffic: 10 models on 9 entries (`sonnet` on three seats), each token column ordering them differently, with errors and priced, subscription and unpriced rows. |

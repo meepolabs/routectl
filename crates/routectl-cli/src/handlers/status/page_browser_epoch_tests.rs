@@ -227,7 +227,7 @@ fn page_browser_a_late_aggregate_after_a_query_403_keeps_the_page_terminal() {
 }
 
 /// Traffic to Accounts with Traffic's model QUERY still out: Accounts asks
-/// for its own seat grouping and draws it, every traffic line it ever shows
+/// for its own seat grouping and draws it, every requests cell it ever shows
 /// is either loading or the seat answer's own count, and the late Traffic
 /// answer, delivered after the page aborted it, changes nothing on screen.
 ///
@@ -259,7 +259,7 @@ fn page_browser_switching_traffic_to_accounts_never_paints_a_non_seat_payload() 
     let seat_count = accounts["seat_requests"]["anthropic#a"]
         .as_u64()
         .unwrap_or_else(|| panic!("the seat answer counted the seat: {accounts:#}"));
-    let seat_line = format!("{seat_count} req");
+    let seat_line = seat_count.to_string();
     let seen = result["seen"].as_array().expect("seen lines");
     assert!(
         seen.iter().any(|t| *t == seat_line.as_str()),

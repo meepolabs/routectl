@@ -142,7 +142,7 @@ fn page_browser_accounts_an_unusable_login_is_red_only_when_its_pool_has_none() 
         "{out:#}"
     );
     assert!(
-        class("seat_row_class").contains(&"acct-row--broken".to_owned()),
+        class("seat_row_class").contains(&"acct-seat--broken".to_owned()),
         "{out:#}"
     );
     assert!(
@@ -237,7 +237,7 @@ fn page_browser_accounts_api_key_row_reports_no_usage_windows() {
 /// The poll line: a polled seat names its last result and its failing run,
 /// `off` reads "usage poll off", and a token this build does not know is
 /// shown as sent, both in one neutral color. An API-key row the poll does
-/// not read draws no poll line: its card already says it has no usage
+/// not read draws no poll line: its row already says it has no usage
 /// windows.
 ///
 /// Mutation check: put `not_polled` back in ACCT_POLL_WORDS and drop the
@@ -380,9 +380,10 @@ fn page_browser_accounts_codex_five_hour_window_is_labelled_from_its_length() {
 }
 
 /// A meter is calm, then amber with "nearly used" past 90%, then red with
-/// "at limit"; the used share always shows beside the color, and the room
-/// left, its complement, is not repeated (positive control: the used share
-/// is drawn).
+/// "at limit"; the used share always shows beside the color as a bare
+/// percent ("used" is said once, in the column head), and the room left,
+/// its complement, is not repeated (positive control: the used share is
+/// drawn).
 ///
 /// Mutation check: append a `<n>% left` span in acctWindow -> red.
 #[test]
@@ -391,7 +392,7 @@ fn page_browser_accounts_meter_names_its_level_beside_its_color() {
     let out = accounts_scenario("accounts-windows");
     let (calm, near, full) = (&out["five_hour"], &out["week"], &out["month"]);
 
-    assert_eq!(calm["used"], "50% used", "{out:#}");
+    assert_eq!(calm["used"], "50%", "{out:#}");
     for seen in [calm, near, full, &out["polled"], &out["stale"]] {
         let shown = text(&seen["shown"], "a window's shown text");
         assert!(
@@ -400,9 +401,9 @@ fn page_browser_accounts_meter_names_its_level_beside_its_color() {
         );
     }
     assert_eq!(calm["level"], Value::Null, "{out:#}");
-    assert_eq!(near["used"], "95% used", "{out:#}");
+    assert_eq!(near["used"], "95%", "{out:#}");
     assert_eq!(near["level"], "nearly used", "{out:#}");
-    assert_eq!(full["used"], "100% used", "{out:#}");
+    assert_eq!(full["used"], "100%", "{out:#}");
     assert_eq!(full["level"], "at limit", "{out:#}");
     assert_ne!(calm["fill"], near["fill"], "{out:#}");
     assert_ne!(near["fill"], full["fill"], "{out:#}");
@@ -509,8 +510,7 @@ fn page_browser_accounts_a_fresh_age_is_spoken_and_a_stale_one_shown() {
     let (fresh, stale) = (&out["soon"], &out["stale"]);
 
     assert_eq!(
-        fresh["name"],
-        "5 h 30% used resets Wed 21:40 (in 4 h) - read 1 min ago - from the usage poll",
+        fresh["name"], "5 h 30% resets Wed 21:40 (in 4 h) - read 1 min ago - from the usage poll",
         "{out:#}"
     );
     assert!(
@@ -527,7 +527,7 @@ fn page_browser_accounts_a_fresh_age_is_spoken_and_a_stale_one_shown() {
 /// A stopped driver reads "Stopped" in amber while a running one reads
 /// "Running" in another color.
 ///
-/// Mutation check: drop the `acct-driver--stopped` class in acctDriverCard
+/// Mutation check: drop the `acct-driver--stopped` class in acctDriverBlock
 /// -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -543,7 +543,7 @@ fn page_browser_accounts_stopped_driver_reads_amber() {
     assert_eq!(stopped["state"], "Stopped", "{out:#}");
     assert_eq!(stopped["stopped_class"], true, "{out:#}");
     assert_ne!(running["state_color"], stopped["state_color"], "{out:#}");
-    assert_ne!(running["border"], stopped["border"], "{out:#}");
+    assert_ne!(running["dot"], stopped["dot"], "{out:#}");
 }
 
 /// A driver's keys: "Last clean sweep" only when it differs from the last
@@ -552,7 +552,7 @@ fn page_browser_accounts_stopped_driver_reads_amber() {
 /// as retryable and permanent.
 ///
 /// Mutation checks: push "Last clean sweep" unconditionally in
-/// acctDriverCard -> red (the refresh driver lists it); drop the sweeps
+/// acctDriverBlock -> red (the refresh driver lists it); drop the sweeps
 /// hint -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
@@ -631,14 +631,12 @@ fn page_browser_accounts_job_card_keys_keep_one_line() {
     }
 }
 
-/// "<n> req" for an answer's request count, as a traffic line shows it.
+/// An answer's request count as an account's requests cell shows it.
 fn req_text(answer: &Value) -> String {
-    format!(
-        "{} req",
-        answer
-            .as_u64()
-            .unwrap_or_else(|| panic!("a request count: {answer}"))
-    )
+    answer
+        .as_u64()
+        .unwrap_or_else(|| panic!("a request count: {answer}"))
+        .to_string()
 }
 
 /// Each row's traffic comes from the seat group whose account is exactly
@@ -674,7 +672,10 @@ fn page_browser_accounts_traffic_joins_seat_groups_on_the_exact_account_key() {
             "`{decoy}` became a row: {out:#}"
         );
     }
-    assert_eq!(out["traffic_lines"], 6, "one traffic line per row: {out:#}");
+    assert_eq!(
+        out["traffic_lines"], 6,
+        "one requests cell per row: {out:#}"
+    );
     let seat_req = req_text(&out["answered_seat_requests"]);
     assert_eq!(out["seat"]["req"], seat_req.as_str(), "{out:#}");
     assert_eq!(out["seat_in_backup"]["req"], seat_req.as_str(), "{out:#}");
@@ -697,7 +698,7 @@ fn page_browser_accounts_an_account_with_no_seat_group_shows_no_traffic_not_zero
     let out = accounts_scenario("accounts-traffic");
 
     let codex = text(&out["codex"]["text"], "the Codex traffic line");
-    assert_eq!(codex, "Trafficno traffic today", "{out:#}");
+    assert_eq!(codex, "no traffic today", "{out:#}");
     assert!(!codex.contains('0'), "{out:#}");
     assert_eq!(out["cloud"]["note"], "no traffic today", "{out:#}");
     assert!(
@@ -764,7 +765,7 @@ fn page_browser_accounts_a_payload_not_grouped_by_seat_is_never_read_as_traffic(
     assert_eq!(out["error_cards"], 0, "{out:#}");
 }
 
-/// Each account's traffic line draws its cost as the one estimated figure,
+/// Each account's traffic cells draw its cost as the one estimated figure,
 /// by the same table of rows the Now tile is checked against, and the view
 /// says what the star means once, only while a line carries it.
 ///
@@ -1018,7 +1019,7 @@ fn page_browser_accounts_kept_window_is_labelled_and_keeps_its_meter() {
     assert_eq!(kept["mark"], "From an earlier report", "{out:#}");
     assert_eq!(kept["stale"], "Stale", "{out:#}");
     assert_eq!(kept["meter"], true, "{out:#}");
-    assert_eq!(kept["used"], "42% used", "{out:#}");
+    assert_eq!(kept["used"], "42%", "{out:#}");
     assert_eq!(kept["mark_color"], kept["stale_color"], "{out:#}");
     assert_eq!(kept["mark_border"], kept["stale_border"], "{out:#}");
     assert_eq!(out["plain_mark"], Value::Null, "{out:#}");
@@ -1132,4 +1133,31 @@ fn page_browser_accounts_only_a_held_back_standing_draws_a_line() {
         !text(&out["api_key_text"], "the API-key row").contains("rank"),
         "{out:#}"
     );
+}
+
+/// A seat reporting one window twice (the same length and scope), or a
+/// window whose scope is not text, has no single column to sit in, so the
+/// accounts section shows its error card rather than a row with a meter
+/// missing or drawn twice; the jobs section beside it still renders. The
+/// served panel draws its rows (control).
+///
+/// Mutation checks, in acctWindowsByKey: drop the repeated-key throw ->
+/// red (`repeated` draws rows); drop the scope type test -> red (`scope`
+/// draws rows).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_accounts_a_window_reported_twice_is_a_malformed_payload() {
+    let out = accounts_scenario("accounts-window-shapes");
+
+    assert!(
+        out["served"]["rows"].as_u64().is_some_and(|n| n > 0),
+        "positive control: the served rows draw: {out:#}"
+    );
+    assert_eq!(out["served"]["error_cards"], 0, "{out:#}");
+    for case in ["repeated", "scope"] {
+        let seen = &out[case];
+        assert_eq!(seen["rows"], 0, "{case}: {out:#}");
+        assert_eq!(seen["error_cards"], 1, "{case}: {out:#}");
+        assert_eq!(seen["jobs"], true, "{case}: {out:#}");
+    }
 }

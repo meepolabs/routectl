@@ -283,7 +283,7 @@
 
   var ACCOUNTS_SEAT_TRAFFIC = 'accounts-row-kseats-kanthropic_23_a-traffic';
 
-  // What the labeled seat's traffic line says: its request figure, or the
+  // What the labeled seat's requests cell says: its request figure, or the
   // words standing in for one.
   function seatTrafficFigure() {
     var line = document.getElementById(ACCOUNTS_SEAT_TRAFFIC);
@@ -292,7 +292,7 @@
     return shown ? shown.textContent : line.textContent;
   }
 
-  // Every distinct figure the labeled seat's traffic line shows, from the
+  // Every distinct figure the labeled seat's requests cell shows, from the
   // first paint on: a mutation observer, so a payload drawn and replaced
   // between two samples is still seen.
   function watchSeatTraffic() {

@@ -744,8 +744,6 @@ fn page_browser_a_window_reset_sits_under_its_bar() {
 
 const CASES_DRIVER: &str = include_str!("page_browser_cases_driver.js");
 
-const ACCOUNTS_DRIVER: &str = include_str!("page_browser_accounts_driver.js");
-
 /// The widths and text sizes a bar's end is measured at.
 const EDGE_SETUPS: &[Setup] = &[
     FLOOR,
@@ -788,17 +786,23 @@ fn now_bar_edges(setup: &Setup, theme: &str) -> Value {
     .result
 }
 
-/// Accounts with the Codex login's three windows (figures of one, two and
-/// three digits) in one card, measured in `setup` and `theme`.
-fn accounts_bar_edges(setup: &Setup, theme: &str) -> Value {
+/// The dense case's Accounts view measured in `setup` and `theme`: each
+/// window column of every pool table.
+fn accounts_column_edges(setup: &Setup, theme: &str) -> Value {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    use crate::handlers::status::ui_case_fixtures::{CaseSource, UiCase};
     let window = format!("--window-size={},900", setup.width);
     let preferences = json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
-    browser::run_scenario_in_profile(
+    browser::run_case_scenario_in_profile(
         &browser::Scenario {
-            name: "accounts-bar-edges",
+            name: "case-accounts-columns",
             hash: "accounts",
-            snippets: &[ACCOUNTS_DRIVER],
+            snippets: &[CASES_DRIVER],
             budget_ms: LAYOUT_BUDGET_MS,
+        },
+        browser::CaseServed {
+            source: CaseSource::open(UiCase::Dense, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+            now_ms: Some(FIXTURE_NOW_MS),
         },
         &[&window, theme],
         &preferences,
@@ -856,13 +860,12 @@ fn assert_one_edge_per_card(at: &str, out: &Value, setup: &Setup, is_dark: bool)
     meters.len()
 }
 
-/// Every bar in a card ends at the same x, with its used figure in one
-/// fixed column after it, on Now (the five-seat pool's card: four meters,
-/// figures `42%`, `95%`, `10%`, `0%`) and on Accounts (the Codex card:
-/// `5%`, `50%`, `100%`), at 720, 1024 and 1440 px and at 1440 px with 200%
-/// text, dark and light. Positive controls: the setup's width, text size
-/// and theme applied, every card measured holds meters whose figures differ
-/// in drawn width, and Now's card holds four meters, Accounts' three.
+/// Every bar in a Now pool card ends at the same x, with its used figure
+/// in one fixed column after it (the five-seat pool's card: four meters,
+/// figures `42%`, `95%`, `10%`, `0%`), at 720, 1024 and 1440 px and at
+/// 1440 px with 200% text, dark and light. Positive controls: the setup's
+/// width, text size and theme applied, the card measured holds meters whose
+/// figures differ in drawn width, and it holds four meters.
 ///
 /// Mutation check: give the calm meters their own auto-width figure column
 /// with `.meter--calm { grid-template-columns: minmax(0, max-content)
@@ -870,7 +873,7 @@ fn assert_one_edge_per_card(at: &str, out: &Value, setup: &Setup, is_dark: bool)
 /// differs: each calm meter sizes its own figure column).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_every_bar_in_a_card_ends_at_one_edge() {
+fn page_browser_now_every_bar_in_a_pool_card_ends_at_one_edge() {
     for setup in EDGE_SETUPS {
         for (theme, is_dark) in EDGE_THEMES {
             let at = format!("Now at {} (dark: {is_dark})", setup.name);
@@ -880,13 +883,90 @@ fn page_browser_every_bar_in_a_card_ends_at_one_edge() {
                 4,
                 "{at}: {now:#}"
             );
+        }
+    }
+}
+
+/// In every Accounts pool table each window column's bars start and end at
+/// one x (+-0.5 px) and their used figures share one column after the
+/// bars, on the dense case (pool `seats`: five seats, a 5 h and a 7 day
+/// window each, figures of one, two and three digits; beside it the
+/// windowless entries not in a pool) at 720, 1024 and 1440 px and at
+/// 1440 px with 200% text, dark and light; the page never scrolls sideways
+/// and each pool is one card around one table, with no card per seat.
+/// Positive controls: the setup applied, the pool table holds two window
+/// columns of five bars each, and the figures in a column differ in width
+/// (so a column sized per bar would show).
+///
+/// Mutation check: give each cell's meter its figure column at
+/// `max-content` (`--meter-cols-cell: minmax(4rem, 1fr) max-content`) ->
+/// red (the `100%` bar ends left of the others in its column).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_accounts_every_bar_in_a_pool_starts_and_ends_at_one_x() {
+    for setup in EDGE_SETUPS {
+        for (theme, is_dark) in EDGE_THEMES {
             let at = format!("Accounts at {} (dark: {is_dark})", setup.name);
-            let accounts = accounts_bar_edges(setup, theme);
+            let out = accounts_column_edges(setup, theme);
             assert_eq!(
-                assert_one_edge_per_card(&at, &accounts, setup, *is_dark),
-                3,
-                "{at}: {accounts:#}"
+                out["root_font_px"].as_f64(),
+                Some(f64::from(setup.font_px)),
+                "{at}: the profile's font size did not apply"
             );
+            assert_eq!(
+                out["inner_width"].as_u64(),
+                Some(u64::from(setup.width)),
+                "{at}"
+            );
+            assert_eq!(out["dark"], *is_dark, "{at}: the theme did not apply");
+            assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+            assert_eq!(out["seat_cards"], 0, "{at}: {out:#}");
+            let tables = list(&out, "tables");
+            let ids: Vec<&Value> = tables.iter().map(|t| &t["id"]).collect();
+            assert_eq!(
+                ids,
+                [
+                    &json!("accounts-pool-kseats-table"),
+                    &json!("accounts-nopool-table")
+                ],
+                "{at}: {out:#}"
+            );
+            for table in tables {
+                assert_eq!(table["card"], true, "{at}: {table:#}");
+                let columns = list(table, "columns");
+                if table["id"] == "accounts-nopool-table" {
+                    assert!(columns.is_empty(), "{at}: {table:#}");
+                    continue;
+                }
+                assert_eq!(columns.len(), 2, "{at}: {table:#}");
+                let widths: Vec<usize> = list(&columns[0], "bars")
+                    .iter()
+                    .map(|b| b["pct"].as_str().map_or(0, str::len))
+                    .collect();
+                assert!(
+                    widths.iter().any(|w| *w != widths[0]),
+                    "{at}: the figures are one width, so a per-bar column would pass: {table:#}"
+                );
+                for column in columns {
+                    let bars = list(column, "bars");
+                    assert_eq!(bars.len(), 5, "{at}: {column:#}");
+                    for key in ["left", "right", "pct_left", "pct_right"] {
+                        for bar in bars {
+                            assert!(
+                                (edge(bar, key) - edge(&bars[0], key)).abs() <= 0.5,
+                                "{at}: `{key}` differs in one column: {column:#}"
+                            );
+                        }
+                    }
+                    for bar in bars {
+                        assert!(edge(bar, "right") < edge(bar, "pct_left"), "{at}: {bar:#}");
+                        assert!(
+                            edge(bar, "right") - edge(bar, "left") > 0.0,
+                            "{at}: {bar:#}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

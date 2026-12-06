@@ -117,10 +117,21 @@ fn standings(aggregate: &Value) -> Vec<(String, Value, String)> {
 }
 
 /// The paced case: three seats in one pool, every one ranked on pace, the
-/// two with the same reading tied first.
+/// two with the same reading tied first. Only `c` reports a seven-day
+/// window beside the five-hour one all three share.
 #[test]
 fn the_paced_case_ranks_every_seat_on_pace() {
     let agg = aggregate(UiCase::PacedPool);
+    let lengths = |account: &str| -> Vec<u64> {
+        let row = accounts(&agg)
+            .into_iter()
+            .find(|r| r["account"] == account)
+            .unwrap_or_else(|| panic!("no `{account}` row"));
+        rows_of(row, "windows")
+            .iter()
+            .map(|w| w["length_secs"].as_u64().expect("a length"))
+            .collect()
+    };
 
     assert_eq!(
         standings(&agg),
@@ -135,6 +146,9 @@ fn the_paced_case_ranks_every_seat_on_pace() {
             .iter()
             .all(|r| r["pools"] == json!(["seats"]))
     );
+    assert_eq!(lengths("anthropic#a"), [18_000]);
+    assert_eq!(lengths("anthropic#b"), [18_000]);
+    assert_eq!(lengths("anthropic#c"), [18_000, 604_800]);
 }
 
 /// The five-seat case ranks each seat as its reading stands: the roomier

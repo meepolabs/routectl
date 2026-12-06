@@ -82,6 +82,13 @@
      narrower than 4rem, so a long label wraps before the bar collapses)
      and the used figure, as wide as the widest figure in the list. */
   --meter-cols: minmax(0, max-content) minmax(4rem, 1fr) max-content;
+  /* A meter in a table cell: the bar, then the used figure in a column as
+     wide as "100%", so every bar in a table column ends at one x. */
+  --meter-cols-cell: minmax(4rem, 1fr) 3rem;
+  /* The least width of an Accounts table's account column and of each of
+     its window columns, so a bar never narrows below a readable length. */
+  --col-seat: 7rem;
+  --col-window: 9rem;
   /* The key column of every detail panel: wide enough for the longest
      short key on one line, so values share one left edge. */
   --col-detail-key: 9rem;
