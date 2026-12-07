@@ -512,23 +512,29 @@ const LOAD_SHIFT_SETUPS: [&Setup; 4] = [&FLOOR, &MIDDLE, &DEFAULT_TEXT, &TEXT_20
 const WRAPPING_VERDICT_SETUPS: [&Setup; 2] = [&FLOOR, &TEXT_200];
 
 /// Loading each of the six views of the dense case at 720, 1024 and
-/// 1440 px and at 1440 px with 200% text, every layout shift from the start
-/// of the load until two refreshes after the view settled sums to under
-/// 0.1, whatever it moves, including the dense case's long verdict
-/// replacing the one-line start-up verdict. Positive controls: the browser
-/// reports layout shifts, the start-up verdict was up when the held first
+/// 1440 px and at 1440 px with 200% text, the view's first section starts
+/// where it settles, and every layout shift from the start-up state until
+/// two refreshes after the view settled sums to under 0.1, whatever it
+/// moves, including the dense case's long verdict replacing the one-line
+/// start-up verdict. The score is computed from the page's geometry after
+/// each change (the driver's pageShiftScorer), so it does not depend on
+/// which changes the browser happened to give a frame of their own.
+/// Positive controls: the start-up verdict was up when the held first
 /// answer landed, and at 720 px and 200% text it read on one line and the
 /// dense verdict on two.
 ///
-/// Mutation checks: put the range picker, Refresh and the poll indicator
-/// back in the verdict line (`.verdict-side`, with its CSS) -> red (1.5 on
-/// Now at 1024 px: the long verdict's arrival pushes them and the page
-/// down); drop the `modelsHeldList` return in modelsSection, so the list
-/// draws before the seven-day read answers -> red on Models at 720 px (the
-/// read places the unused models after the first paint); drop the two-line
-/// `min-height` on `.verdict-lead` -> red at 720 px and 200% text (about
-/// 0.25: the tabs row, the controls row and the view drop by the verdict's
-/// second line).
+/// Mutation checks: move the range picker, Refresh and the poll indicator
+/// back into the verdict line (placeViewControls appending them to
+/// `#verdict`) -> red (Now at 720 px starts at 202 px and settles at
+/// 239 px); drop the `modelsHeldList` return in modelsSection, so the list
+/// draws before the seven-day read answers -> red on Models at 720 px
+/// (0.24: the read places the unused models after the first paint); drop
+/// the two-line `min-height` on `.verdict-lead` -> red at 720 px (the view
+/// starts at 166 px and settles at 187 px); drop the hidden return in
+/// viewSection for a section under one awaiting its first answer -> red
+/// (0.24 on Now at 720 px: the attention answer pushes the sections under
+/// it down); draw the pane's Loading line before a source's first answer
+/// -> red (the view starts at 237 px and settles at 187 px).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_first_load_shifts_the_layout_under_the_limit_on_every_view() {
@@ -541,7 +547,6 @@ fn page_browser_a_first_load_shifts_the_layout_under_the_limit_on_every_view() {
 
             let at = format!("{view} at {}", setup.name);
             assert_ran_in(setup, &out);
-            assert_eq!(out["observed"], true, "{at}: {out:#}");
             assert_eq!(out["view"], *view, "{at}");
             assert_eq!(
                 out["start_up"]["text"], "Checking routing state",
@@ -557,6 +562,12 @@ fn page_browser_a_first_load_shifts_the_layout_under_the_limit_on_every_view() {
                     "{at}: premise, the dense verdict wraps: {out:#}"
                 );
             }
+            let start_top = px(&out, &["view_top", "start_up"]);
+            let settled_top = px(&out, &["view_top", "settled"]);
+            assert!(
+                (start_top - settled_top).abs() <= LAYOUT_SLACK_PX,
+                "{at}: the view starts at {start_top} px and settles at {settled_top} px: {out:#}"
+            );
             let sum = px(&out, &["sum"]);
             eprintln!("{at}: layout shift {sum:.4}");
             assert!(sum < LOAD_SHIFT_LIMIT, "{at}: layout shift {sum}: {out:#}");

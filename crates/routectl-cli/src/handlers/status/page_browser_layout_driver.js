@@ -554,24 +554,105 @@
     });
   });
 
-  // What moved in one layout shift: each source's element, a text node by
-  // the element it sits in.
-  function shiftSources(entry) {
-    return (entry.sources || []).map(function (src) {
-      var node = src.node;
-      if (!node) { return null; }
-      return node.nodeType === Node.ELEMENT_NODE ? describe(node) : '#text in ' + describe(node.parentElement);
-    });
-  }
-
   // How long the first /status answer is held: long enough that the page
   // paints its start-up state first, as a real load does before the daemon
   // answers.
   var FIRST_ANSWER_HOLD_MS = 500;
 
-  // Every layout shift from the start of the load, summed once the view has
-  // settled and taken two more /status answers, with the verdict read as the
-  // held first answer is handed over (the start-up text) and at the end.
+  // The side of one cell of the grid a shift's moved area is counted on.
+  var SHIFT_CELL_PX = 4;
+
+  // An element's layout box in the viewport, from the offset chain: like
+  // Chrome's layout-shift score it leaves out transforms, so an entrance
+  // that slides a node in is not a shift.
+  function layoutBox(node) {
+    var left = 0, top = 0;
+    for (var n = node; n; n = n.offsetParent) { left += n.offsetLeft; top += n.offsetTop; }
+    left -= window.scrollX;
+    top -= window.scrollY;
+    return { left: left, top: top, right: left + node.offsetWidth, bottom: top + node.offsetHeight };
+  }
+
+  // A layout-shift score computed from the page's geometry rather than read
+  // from layout-shift entries, which under virtual time come and go with
+  // the host's frame timing: whether a state change gets a frame of its own
+  // decides whether Chrome reports it. Every state the page leaves in place
+  // after a task (a MutationObserver callback, so before the next frame
+  // could draw it) is compared with the one before, as Chrome scores a
+  // frame: an element that moved, and did not merely move with its parent,
+  // adds its old and new boxes inside the viewport to the moved area; the
+  // state's score is that area's share of the viewport times the longest
+  // move over the viewport's larger side. Returns the running sum and the
+  // states that scored.
+  function pageShiftScorer() {
+    var seen = new Map();
+    var states = [];
+    var sum = 0;
+    function boxes() {
+      var now = new Map();
+      Array.prototype.forEach.call(document.body.querySelectorAll('*'), function (node) {
+        if (!(node instanceof HTMLElement) || !node.offsetWidth || !node.offsetHeight) { return; }
+        now.set(node, layoutBox(node));
+      });
+      return now;
+    }
+    function delta(node, now) {
+      var was = seen.get(node), is = now.get(node);
+      return (was && is) ? { x: is.left - was.left, y: is.top - was.top } : null;
+    }
+    function movedOnItsOwn(node, now) {
+      var d = delta(node, now);
+      if (!d || Math.max(Math.abs(d.x), Math.abs(d.y)) < 1) { return false; }
+      var p = node.parentElement && delta(node.parentElement, now);
+      return !p || Math.abs(p.x - d.x) >= 1 || Math.abs(p.y - d.y) >= 1;
+    }
+    function measure() {
+      var vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
+      var cols = Math.ceil(vw / SHIFT_CELL_PX), rows = Math.ceil(vh / SHIFT_CELL_PX);
+      var grid = new Uint8Array(cols * rows);
+      var now = boxes();
+      var distance = 0, moved = [];
+      function mark(r) {
+        var c0 = Math.max(0, Math.floor(r.left / SHIFT_CELL_PX));
+        var c1 = Math.min(cols, Math.ceil(r.right / SHIFT_CELL_PX));
+        var r0 = Math.max(0, Math.floor(r.top / SHIFT_CELL_PX));
+        var r1 = Math.min(rows, Math.ceil(r.bottom / SHIFT_CELL_PX));
+        for (var y = r0; y < r1; y++) { grid.fill(1, y * cols + c0, Math.max(y * cols + c0, y * cols + c1)); }
+      }
+      now.forEach(function (r, node) {
+        var was = seen.get(node);
+        if (!was || was.top >= vh || was.bottom <= 0 || !movedOnItsOwn(node, now)) { return; }
+        var d = delta(node, now);
+        distance = Math.max(distance, Math.max(Math.abs(d.x), Math.abs(d.y)) / Math.max(vw, vh));
+        mark(was);
+        mark(r);
+        moved.push(describe(node) + ' ' + Math.round(was.left) + ',' + Math.round(was.top) +
+          ' -> ' + Math.round(r.left) + ',' + Math.round(r.top));
+      });
+      seen = now;
+      if (!moved.length) { return; }
+      var area = grid.reduce(function (a, c) { return a + c; }, 0) / grid.length;
+      var value = area * distance;
+      sum += value;
+      states.push({ value: value, moved: moved });
+    }
+    var observer = new MutationObserver(measure);
+    return {
+      start: function () {
+        seen = boxes();
+        observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+      },
+      stop: function () { observer.disconnect(); measure(); return { sum: sum, states: states }; }
+    };
+  }
+
+  // Every layout shift from the page's start-up state, scored by
+  // pageShiftScorer once the view has settled and taken two more /status
+  // answers, with the verdict read as the held first answer is handed over
+  // (the start-up text) and at the end, and the top of the view's first
+  // section in the start-up state and at the end. The start-up state is the
+  // page as its own DOMContentLoaded handler leaves it, the first one a
+  // browser draws.
   d.scenario('layout-shift-on-load', function () {
     var held = false;
     d.hold(function (url) {
@@ -587,29 +668,36 @@
       }
       return text;
     });
-    var shifts = [];
-    new PerformanceObserver(function (list) {
-      list.getEntries().forEach(function (e) {
-        if (!e.hadRecentInput) {
-          shifts.push({ value: e.value, sources: shiftSources(e) });
-        }
-      });
-    }).observe({ type: 'layout-shift', buffered: true });
+    var scorer = pageShiftScorer();
     var view = addressView();
-    return d.waitUntil('the view to settle', settled(view, SETTLED_MARKER[view])).then(function () {
+    var body = document.getElementById('body-' + view);
+    function viewTop() {
+      var first = body.querySelector('.view-section');
+      return first ? layoutBox(first).top : null;
+    }
+    var startTop = null;
+    var started = new Promise(function (resolve) {
+      document.addEventListener('DOMContentLoaded', function () {
+        startTop = viewTop();
+        scorer.start();
+        resolve();
+      });
+    });
+    return started.then(function () {
+      return d.waitUntil('the view to settle', settled(view, SETTLED_MARKER[view]));
+    }).then(function () {
       return d.waitFor('/status', 2);
     }).then(function () {
-      return d.sleep(100);
-    }).then(function () {
+      var scored = scorer.stop();
       return {
         view: view,
         root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
         inner_width: window.innerWidth,
-        observed: PerformanceObserver.supportedEntryTypes.indexOf('layout-shift') >= 0,
         start_up: startUp,
         settled: { text: sentence.textContent, verdict_lines: lineCount(sentence) },
-        sum: shifts.reduce(function (a, e) { return a + e.value; }, 0),
-        shifts: shifts
+        view_top: { start_up: startTop, settled: viewTop() },
+        sum: scored.sum,
+        shifts: scored.states
       };
     });
   });
