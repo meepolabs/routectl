@@ -730,6 +730,76 @@
     });
   });
 
+  // The source each checked view's first head belongs to.
+  var HEAD_SOURCE = { now: 'query_series', config: 'config', doctor: 'doctor' };
+
+  // The head of the section reading `source` on the view in the address:
+  // its title text and its layout top, or null before it is drawn.
+  function sectionHeadReading(source) {
+    var section = document.querySelector('#body-' + addressView() +
+      ' [data-source="' + source + '"]');
+    var title = section && section.querySelector('.card-title');
+    return title ? { text: title.textContent, top: layoutBox(title).top } : null;
+  }
+
+  // The first head of the view's section, read while the section shows a
+  // card in its place and once it has its answer. Config and Now's
+  // Providers are read over their loading card (the first /status answer,
+  // or the series QUERY, held). The Doctor report's loading card is never
+  // drawn, as it waits hidden under the attention section, so it is read
+  // over its failure card: the first answer reports the doctor panel
+  // unavailable and the next one serves it.
+  d.scenario('layout-head-across-load', function () {
+    var view = addressView();
+    var source = HEAD_SOURCE[view];
+    var held = false;
+    d.hold(function (url, init) {
+      var series = init && typeof init.body === 'string' && init.body.indexOf('bucket') >= 0;
+      var first = view === 'now' ? series : (view === 'config' && url.pathname === '/status');
+      if (held || !first) { return 0; }
+      held = true;
+      return FIRST_ANSWER_HOLD_MS;
+    });
+    if (view === 'doctor') {
+      d.rewrite(function (url, text, n) {
+        if (url.pathname !== '/status' || n !== 0) { return text; }
+        var agg = JSON.parse(text);
+        var panel = agg.panels.doctor;
+        agg.panels.doctor = { schema_version: panel.schema_version, as_of: panel.as_of, unavailable: 'probe_down' };
+        return JSON.stringify(agg);
+      });
+    }
+    var out = {};
+    function sectionNode() {
+      return document.querySelector('#body-' + view + ' [data-source="' + source + '"]');
+    }
+    function readCard() {
+      var section = sectionNode();
+      var card = section && !section.hidden &&
+        section.querySelector('.skeleton, .unavailable-msg');
+      if (!out.card && card) {
+        out.card = sectionHeadReading(source);
+        out.card_kind = card.className;
+      }
+      return out.card;
+    }
+    var observer = new MutationObserver(readCard);
+    document.addEventListener('DOMContentLoaded', function () {
+      readCard();
+      observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+    });
+    return d.waitUntil('a head over a card', readCard).then(function () {
+      observer.disconnect();
+      return d.waitUntil('the answered section', function () {
+        var section = sectionNode();
+        return section && !section.querySelector('.skeleton, .unavailable-msg');
+      });
+    }).then(function () {
+      out.answered = sectionHeadReading(source);
+      return out;
+    });
+  });
+
   // ---- the tabs row across a view switch -----------------------------------
 
   // The tabs row's top on Now, under a verdict that links to Models and
@@ -805,14 +875,11 @@
     return breaks;
   }
 
-  function factValue(strip, label) {
-    var found = null;
-    Array.prototype.forEach.call(strip.querySelectorAll('.cfgfact'), function (f) {
-      if (f.querySelector('.cfgfact-label').textContent === label) {
-        found = f.querySelector('.cfgfact-value');
-      }
-    });
-    if (!found) { throw new Error('no strip fact ' + label); }
+  // The config path: the strip's one fact without a label, under the
+  // section's own head.
+  function pathValue(strip) {
+    var found = strip.querySelector('.cfgfact--path .cfgfact-value');
+    if (!found) { throw new Error('no config path in the strip'); }
     return found;
   }
 
@@ -826,9 +893,9 @@
     });
     return d.waitUntil('the long path', function () {
       var strip = document.querySelector('#body-config .cfgstrip');
-      return strip && factValue(strip, 'Config file').textContent === path && strip;
+      return strip && pathValue(strip).textContent === path && strip;
     }).then(function (strip) {
-      var value = factValue(strip, 'Config file');
+      var value = pathValue(strip);
       var fact = value.closest('.cfgfact');
       var range = document.createRange();
       range.selectNodeContents(value);

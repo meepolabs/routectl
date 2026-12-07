@@ -206,7 +206,8 @@ banner, no retry signal -- silently mislabeled data.
   card IS present. Each operator-authored surface added to this tab has to
   join that card's suppression condition, or the tab tells an operator their
   configuration is not in effect while displaying it.
-- Config's version strip gives the config file its own row. Serve a config
+- Config's version strip sits under the `Config file` head and gives the
+  path its own first row, with no label of its own. Serve a config
   from a deeply nested folder (a path longer than the strip at 720 px): at
   720, 1024 and 1440 px the path wraps only right after a path separator
   (a `/`, or a `\` in a Windows path such as `C:\Users\...\config.toml`),
@@ -574,7 +575,11 @@ banner, no retry signal -- silently mislabeled data.
   before the first answer the view shows its first section's loading card,
   titled, with no `Loading` line above the view; when the answers land,
   the view's first section stays where it was drawn and the rest of the
-  view fills in below it. On Now, make the accounts panel unavailable and
+  view fills in below it. A section's title over its loading or failure
+  card is its answered head, in the same place: `Config file` on Config,
+  `Doctor report` on Doctor, `Providers` on Now (over the empty-ledger
+  card too). On Traffic, after a grouping with no traffic, a slow new
+  grouping shows a short loading card, not the last table's height. On Now, make the accounts panel unavailable and
   hold the traffic query: Providers shows its titled loading card and
   Accounts its failure card under its title, both at once. Stop the daemon
   before the page's first answer: each section's card says it is not

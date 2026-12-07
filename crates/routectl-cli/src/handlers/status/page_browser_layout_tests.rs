@@ -602,6 +602,70 @@ fn page_browser_the_shift_scorer_counts_a_move_into_view() {
     );
 }
 
+/// At 1024 px, the first head of Config, of the Doctor report and of Now's
+/// Providers on an empty ledger has the same text and top over the card the
+/// host draws in its place as over the answered section: the loading card
+/// for Config and Providers, the failure card for the Doctor report (whose
+/// loading card is never drawn, as it waits under the attention section).
+/// Positive control: each card reading was taken over that card.
+///
+/// Mutation checks: drop the head above the Config source strip
+/// (sourceSection) -> red (the answered Config has no head); drop the head
+/// above the Doctor report -> red; draw Now's empty card without its
+/// Providers head (providersEmpty) -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_section_head_holds_still_from_loading_to_answered() {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    use crate::handlers::status::ui_case_fixtures::{CaseSource, UiCase};
+    for (view, case) in [
+        ("config", UiCase::Dense),
+        ("doctor", UiCase::Dense),
+        ("now", UiCase::Empty),
+    ] {
+        let window = format!("--window-size={},900", MIDDLE.width);
+        let preferences =
+            json!({ "webkit": { "webprefs": { "default_font_size": MIDDLE.font_px } } });
+        let out = browser::run_case_scenario_in_profile(
+            &browser::Scenario {
+                name: "layout-head-across-load",
+                hash: view,
+                snippets: &[LAYOUT_DRIVER],
+                budget_ms: LAYOUT_BUDGET_MS,
+            },
+            browser::CaseServed {
+                source: CaseSource::open(case, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+                now_ms: Some(FIXTURE_NOW_MS),
+            },
+            &[&window],
+            &preferences,
+        )
+        .result;
+        let card = if view == "doctor" {
+            "unavailable-msg"
+        } else {
+            "skeleton"
+        };
+        assert_eq!(out["card_kind"], card, "{view}: positive control: {out:#}");
+        assert!(
+            out["card"].is_object(),
+            "{view}: no head over the card: {out:#}"
+        );
+        assert!(
+            out["answered"].is_object(),
+            "{view}: the answered section has no head: {out:#}"
+        );
+        assert_eq!(
+            out["answered"]["text"], out["card"]["text"],
+            "{view}: {out:#}"
+        );
+        assert!(
+            (px(&out, &["answered", "top"]) - px(&out, &["card", "top"])).abs() <= LAYOUT_SLACK_PX,
+            "{view}: the head moved: {out:#}"
+        );
+    }
+}
+
 /// The setups where the verdict wraps, so a view without its link could
 /// lose a line.
 const TAB_ROW_SETUPS: [&Setup; 2] = [&FLOOR, &TEXT_200];

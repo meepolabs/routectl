@@ -534,7 +534,7 @@
     return d.waitUntil('the source strip', function () {
       return document.querySelector('#body-config .cfgstrip');
     }).then(function (strip) {
-      return Array.prototype.map.call(strip.querySelectorAll('.cfgfact'), function (f) {
+      return Array.prototype.map.call(strip.querySelectorAll('.cfgfact:not(.cfgfact--path)'), function (f) {
         return [f.querySelector('.cfgfact-label').textContent,
           f.querySelector('.cfgfact-value').textContent];
       });

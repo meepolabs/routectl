@@ -16,6 +16,9 @@
   // grid off the first screen.
   var PROVIDER_CARD_CAP = 3;
 
+  // The Providers section's head in every state.
+  var PROVIDERS_TITLE = 'Providers';
+
   // The two timing columns are read over different requests, so a failing
   // group's latency can sit under its time to first token.
   var TTFT_POPULATION = 'over streamed successes';
@@ -235,7 +238,7 @@
       providerRowWindow = selectedWindow;
     }
     if (num0(view.totals.requests) <= 0) {
-      return ledgerIsEmpty(view) ? firstRunEmpty() : overviewEmpty();
+      return providersEmpty(ledgerIsEmpty(view) ? firstRunEmpty() : overviewEmpty());
     }
     var row = providerRowWindow === selectedWindow ? providerRowView : null;
     var stack = tabStack();
@@ -243,6 +246,16 @@
     stack.appendChild(providers);
     stack.appendChild(kpiSection(view, hasApiPriceStar(providers)));
     return stack;
+  }
+
+  // An empty window under the Providers head, where the provider cards, and
+  // the host's loading and failure cards, carry it.
+  function providersEmpty(emptyNode) {
+    var wrap = document.createElement('div');
+    wrap.className = 'ovsection';
+    wrap.appendChild(sectionHead(PROVIDERS_TITLE, null));
+    wrap.appendChild(emptyNode);
+    return wrap;
   }
 
   // The welcoming empty-ledger state: ONE state, never eight zero tiles and
@@ -397,7 +410,7 @@
   function providerRowSection(view) {
     var wrap = markRefreshUnit(document.createElement('div'), 'providers');
     wrap.className = 'ovsection';
-    wrap.appendChild(sectionHead('Providers', 'Click to scope'));
+    wrap.appendChild(sectionHead(PROVIDERS_TITLE, 'Click to scope'));
     var totalReq = num0(view.totals.requests);
     var ranked = view.groups.slice().sort(function (a, b) {
       return num0(b.metrics.requests) - num0(a.metrics.requests);

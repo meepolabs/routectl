@@ -46,14 +46,17 @@
 
   // Measured on the section the page shows now, before the rebuild replaces
   // it; only a drawn table on a shown pane counts, so a reserve never feeds
-  // on itself.
+  // on itself. The height is held only from a table to the loading state
+  // that follows it: a section that settles without a table (empty, a
+  // failure) drops it, so a later selection does not reserve an old table.
   function reserveTrafficHeight(section) {
     var shown = el('body-traffic');
     var current = shown && shown.querySelector('[data-source="' + QUERY_SOURCE + '"]');
-    if (current && current.querySelector('#traffic-groups') && current.offsetHeight > 0) {
-      trafficSectionPx = current.offsetHeight;
+    var loading = SOURCES[QUERY_SOURCE].state === 'loading';
+    if (current && current.offsetHeight > 0 && !current.querySelector('.skeleton')) {
+      trafficSectionPx = current.querySelector('#traffic-groups') ? current.offsetHeight : 0;
     }
-    if (SOURCES[QUERY_SOURCE].state === 'loading' && trafficSectionPx > 0) {
+    if (loading && trafficSectionPx > 0) {
       section.style.minHeight = trafficSectionPx + 'px';
     }
   }

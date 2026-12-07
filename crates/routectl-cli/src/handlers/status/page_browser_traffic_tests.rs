@@ -988,6 +988,54 @@ fn page_browser_traffic_missing_prices_group_per_model_with_the_server_keys() {
     }
 }
 
+/// After a tall table and then a grouping answered with no traffic, a
+/// grouping whose answer is held does not keep the old table's height: while
+/// the pane is busy the pending section is its loading card, well short of
+/// the table. Positive control: the table was taller than the empty section.
+///
+/// Mutation check: keep the last table's height when the section settles
+/// without a table (drop the `: 0` reset in reserveTrafficHeight) -> red
+/// (the pending section is as tall as the table).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_traffic_a_held_selection_after_an_empty_answer_reserves_no_old_table() {
+    let empty = served_answer(
+        crate::handlers::status::panel_fixtures::fixture_config(),
+        &[],
+        &json!({"window": "today", "group_by": "alias"}),
+    );
+    let out = browser::run_scenario_with(
+        &traffic_scenario(
+            "traffic-reserve-after-empty",
+            "traffic",
+            &[(
+                "routectlTrafficAnswers",
+                json!({ "model": dense_answer(), "alias": empty }),
+            )],
+        ),
+        &[SCREEN],
+    )
+    .result;
+
+    let height = |at: &Value| at["height"].as_f64().expect("a height");
+    let table = height(&out["table"]);
+    let settled_empty = height(&out["empty"]);
+    assert_eq!(out["table"]["table"], true, "{out:#}");
+    assert!(
+        table > settled_empty + 100.0,
+        "positive control: the table is taller than the empty section: {out:#}"
+    );
+    let pending = out["pending"].as_array().expect("pending repaints");
+    assert!(!pending.is_empty(), "no pending repaint was seen: {out:#}");
+    for at in std::iter::once(&out["at_click"]).chain(pending) {
+        assert_eq!(at["busy"], "true", "{at:#} in {out:#}");
+        assert!(
+            height(at) + 100.0 < table,
+            "the pending section kept the old table's height {table}: {at:#}"
+        );
+    }
+}
+
 /// The first load of Traffic over fourteen groups shifts its layout by under
 /// 0.1. Positive
 /// control: the same load with a 700 px block under the section from the

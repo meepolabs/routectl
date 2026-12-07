@@ -26,7 +26,7 @@
       throw new Error('config payload does not carry the effective view');
     }
     var stack = tabStack();
-    stack.appendChild(sourceStrip(data.source));
+    stack.appendChild(sourceSection(data.source));
     // The default-state card claims nothing is configured, so ANY
     // operator-authored surface below it makes it a contradiction -- a named
     // provider is in effect even before an alias or model points at it.
@@ -68,8 +68,21 @@
 
   // ---- config: the source strip ----------------------------------------
 
+  // The head over the source strip, and over the card the host draws in the
+  // view's place while config is loading or failing.
+  var CONFIG_SOURCE_TITLE = 'Config file';
+
   // Which config is in effect and which daemon is serving it -- the first
-  // question the tab exists to answer, so it sits above every table.
+  // question the tab exists to answer, so it sits above every table, under
+  // the head the view's loading and failure cards carry too.
+  function sourceSection(source) {
+    var wrap = document.createElement('div');
+    wrap.className = 'ovsection';
+    wrap.appendChild(sectionHead(CONFIG_SOURCE_TITLE, null));
+    wrap.appendChild(sourceStrip(source));
+    return wrap;
+  }
+
   function sourceStrip(source) {
     var strip = document.createElement('div');
     strip.className = 'cfgstrip';
@@ -106,7 +119,8 @@
   // The path is copied, so it is never cut: it takes a row of its own and
   // breaks only after a path separator. Each piece ends at one and is drawn
   // unbreakable unless it alone is wider than the row; the pieces are text
-  // in one element, so a selection copies the path exactly.
+  // in one element, so a selection copies the path exactly. The section
+  // head names it, so the row carries no label of its own.
   function configPathFact(path) {
     var v = document.createElement('span');
     if (typeof path === 'string' && path !== '') {
@@ -120,8 +134,10 @@
     } else {
       v.textContent = 'none (not loaded from a file)';
     }
-    var fact = factRow('Config file', v);
-    fact.classList.add('cfgfact--path');
+    v.classList.add('cfgfact-value');
+    var fact = document.createElement('div');
+    fact.className = 'cfgfact cfgfact--path';
+    fact.appendChild(v);
     return fact;
   }
 

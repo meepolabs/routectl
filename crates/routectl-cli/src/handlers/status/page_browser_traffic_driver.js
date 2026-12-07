@@ -308,6 +308,44 @@
     });
   });
 
+  // A tall table grouped by model, then the alias grouping answered with no
+  // traffic, then the provider grouping with its answer held: the section's
+  // height under each, and at the click and on every pending repaint.
+  d.scenario('traffic-reserve-after-empty', function () {
+    var out = { pending: [] };
+    d.hold(function (url, init) {
+      var body = init && typeof init.body === 'string' ? JSON.parse(init.body) : null;
+      return body && body.group_by === 'provider' ? 3000 : 0;
+    });
+    function settledWithout() {
+      var s = sectionState();
+      var section = document.querySelector(SECTION);
+      return !s.table && s.busy === null && !!section && !section.querySelector('.skeleton') &&
+        !!section.querySelector('.empty');
+    }
+    return tableShown().then(function () {
+      out.table = sectionState();
+      byId('usage-groupby-kalias').click();
+      return d.waitUntil('the empty alias answer', settledWithout);
+    }).then(function () {
+      out.empty = sectionState();
+      var observer = new MutationObserver(function () {
+        var s = sectionState();
+        if (s.busy === 'true') { out.pending.push(s); }
+      });
+      observer.observe(byId('pane-traffic'), {
+        subtree: true, childList: true, characterData: true, attributes: true
+      });
+      byId('usage-groupby-kprovider').click();
+      out.at_click = sectionState();
+      return d.waitUntil('the provider answer', function () {
+        return sectionState().busy === null;
+      }).then(function () { observer.disconnect(); });
+    }).then(function () {
+      return out;
+    });
+  });
+
   // ---- an opened row's detail -------------------------------------------------
 
   d.scenario('traffic-detail', function () {

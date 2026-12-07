@@ -52,6 +52,10 @@
     }
   }
 
+  // The head over the report, and over the card the host draws in its place
+  // while the report is loading or failing.
+  var DOCTOR_REPORT_TITLE = 'Doctor report';
+
   // The doctor section FAILS CLOSED as a whole: an unrecognized severity
   // would have to be guessed at to be placed, and a diagnostic that guesses
   // is worse than one that says it cannot read the report. The section reads
@@ -75,7 +79,11 @@
     var passes = findingsWith(report.findings, 'Pass');
     var attention = fails.concat(warns);
     var stack = tabStack();
-    stack.appendChild(doctorReach(rec.data.reachability));
+    var lead = document.createElement('div');
+    lead.className = 'ovsection';
+    lead.appendChild(sectionHead(DOCTOR_REPORT_TITLE, null));
+    lead.appendChild(doctorReach(rec.data.reachability));
+    stack.appendChild(lead);
     if (attention.length) { stack.appendChild(doctorFindings(attention)); }
     else if (passes.length) { stack.appendChild(doctorAllClear(attentionAllClear() === false)); }
     else { stack.appendChild(doctorNoChecks()); }
