@@ -571,10 +571,16 @@ banner, no retry signal -- silently mislabeled data.
   sentence's last line, so switching to the view it names does not move
   the tabs. The tabs row shows no scrollbar at any width.
 - Load each view with the daemon slow to answer (or the browser busy):
-  before the first answer the view shows its first section's loading card
-  and nothing under it, with no `Loading` line above the view; when the
-  answers land, the view's first section stays where it was drawn and the
-  rest of the view fills in below it.
+  before the first answer the view shows its first section's loading card,
+  titled, with no `Loading` line above the view; when the answers land,
+  the view's first section stays where it was drawn and the rest of the
+  view fills in below it. On Now, make the accounts panel unavailable and
+  hold the traffic query: Providers shows its titled loading card and
+  Accounts its failure card under its title, both at once. Stop the daemon
+  before the page's first answer: each section's card says it is not
+  answering, and no `No data yet` line appears above the view. On Traffic,
+  click a range or a grouping while its answer is slow: the section dims,
+  no `Loading` line appears, and the grouping picker does not move.
 - With both pool seats logged out, the status line at the top reads
   `Broken` in red, then the daemon's sentence naming the empty pool, with
   a `See Accounts` link, and the tab icon is red. With one of two seats out

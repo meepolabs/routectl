@@ -350,58 +350,83 @@ fn page_browser_traffic_sort_and_an_open_row_survive_refreshes() {
     }
 }
 
-/// A range click with the answer held: from the click on, until the answer
-/// lands, the pane is busy and the section marked pending, it holds no table
-/// under the old figures and keeps at least the height it had; then the new
-/// range's table is drawn under the new label.
+/// A range click and a grouping click, each with its answer held: from the
+/// click on, until the answer lands, the pane is busy and the section marked
+/// pending, it holds no table under the old figures and keeps at least the
+/// height it had, the pane draws no status line and the grouping picker
+/// stays where it was clicked; then the new table is drawn under the new
+/// label.
 ///
-/// Mutation check: drop the minHeight line in reserveTrafficHeight -> red
-/// (the section collapses while pending).
+/// Mutation checks: drop the minHeight line in reserveTrafficHeight -> red
+/// (the section collapses while pending); draw the status line's "Loading"
+/// for a loading source that was live before -> red (the line shows and the
+/// picker drops).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_range_change_is_pending_before_it_relabels() {
-    let out = browser::run_scenario_with(
-        &traffic_scenario("traffic-range-pending", "traffic", &[]),
-        &[SCREEN],
-    )
-    .result;
+    for (click, vars) in [
+        ("range", vec![]),
+        (
+            "grouping",
+            vec![("routectlTrafficPendingGroupBy", json!("alias"))],
+        ),
+    ] {
+        let out = browser::run_scenario_with(
+            &traffic_scenario("traffic-range-pending", "traffic", &vars),
+            &[SCREEN],
+        )
+        .result;
+        assert_pending_until_answered(click, &out);
+    }
+}
 
+fn assert_pending_until_answered(click: &str, out: &Value) {
     let before = &out["before"];
-    assert_eq!(before["table"], true, "{out:#}");
+    assert_eq!(before["table"], true, "{click}: {out:#}");
     assert_eq!(
         before["hint"],
         Value::Null,
-        "no hint repeats the range: {out:#}"
+        "{click}: no hint repeats the range: {out:#}"
     );
     let height = before["height"].as_f64().expect("a height");
+    let picker_top = before["picker_top"].as_f64().expect("a picker top");
     let samples = out["samples"].as_array().expect("samples");
     assert!(
         !samples.is_empty(),
-        "positive control: the click repainted: {out:#}"
+        "{click}: positive control: the click repainted: {out:#}"
     );
     let (settled, pending) = samples.split_last().expect("a settled repaint");
-    assert!(!pending.is_empty(), "no pending repaint was seen: {out:#}");
+    assert!(
+        !pending.is_empty(),
+        "{click}: no pending repaint was seen: {out:#}"
+    );
     for at in std::iter::once(&out["at_click"]).chain(pending) {
-        assert_eq!(at["busy"], "true", "{at:#} in {out:#}");
-        assert_eq!(at["section_pending"], true, "{at:#}");
+        assert_eq!(at["busy"], "true", "{click}: {at:#} in {out:#}");
+        assert_eq!(at["section_pending"], true, "{click}: {at:#}");
         assert_eq!(
             at["table"], false,
-            "old figures under the new range: {at:#}"
+            "{click}: old figures under the new selection: {at:#}"
         );
         assert!(
             at["height"].as_f64().expect("a height") >= height - 1.0,
-            "the pending section collapsed from {height}: {at:#}"
+            "{click}: the pending section collapsed from {height}: {at:#}"
+        );
+        assert_eq!(at["status"], "", "{click}: a status line: {at:#}");
+        assert_eq!(
+            at["picker_top"].as_f64().expect("a picker top"),
+            picker_top,
+            "{click}: the grouping picker moved: {at:#}"
         );
     }
-    assert_eq!(settled["busy"], Value::Null, "{out:#}");
+    assert_eq!(settled["busy"], Value::Null, "{click}: {out:#}");
     assert_eq!(
         settled["table"], true,
-        "the first repaint that is not pending draws the new table: {out:#}"
+        "{click}: the first repaint that is not pending draws the new table: {out:#}"
     );
     let after = &out["after"];
-    assert_eq!(after["busy"], Value::Null, "{out:#}");
-    assert_eq!(after["section_pending"], false, "{out:#}");
-    assert_eq!(after["table"], true, "{out:#}");
+    assert_eq!(after["busy"], Value::Null, "{click}: {out:#}");
+    assert_eq!(after["section_pending"], false, "{click}: {out:#}");
+    assert_eq!(after["table"], true, "{click}: {out:#}");
 }
 
 /// An opened alias row draws its chain as a block of its own, outside the

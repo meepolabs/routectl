@@ -169,12 +169,21 @@
     });
   });
 
+  // The top of the view's section, read in its start-up state from the
+  // page's own DOMContentLoaded handler and again once the error card is up.
   d.scenario('states-failure-on-first-round', function () {
     rules.push(function (entry) { return isAggregate(entry) ? { fail: true } : null; });
+    function sectionTop() {
+      var section = query(CONFIG_SECTION);
+      return section ? Math.round(section.offsetTop) : null;
+    }
+    var startTop = null;
+    document.addEventListener('DOMContentLoaded', function () { startTop = sectionTop(); });
     return d.waitUntil('an error card in Config', function () {
       return query('#body-config .unavailable-msg');
     }).then(function () {
       return {
+        section_top: { start_up: startTop, failed: sectionTop() },
         card: textOf('#body-config .unavailable-msg'),
         status: textOf('#status-config'),
         error_cards: errorCards(document.getElementById('body-config')),
@@ -182,6 +191,54 @@
         verdict_note: textOf('#verdict-note'),
         banner: bannerShown()
       };
+    });
+  });
+
+  // ---- a section with its own state is drawn while another loads ---------
+
+  // The source Now's Providers section reads.
+  var SERIES_SOURCE = 'query_series';
+
+  // One Now section, by the source it reads: whether it is drawn, its
+  // title, the text of its state card and its layout top.
+  function nowSection(source) {
+    var section = query('#body-now [data-source="' + source + '"]');
+    if (!section) { return null; }
+    var title = section.querySelector('.card-title');
+    var card = section.querySelector('.unavailable-msg, .incompatible-msg');
+    return {
+      drawn: !section.hidden && section.getClientRects().length > 0,
+      title: title ? title.textContent : null,
+      loading: !!section.querySelector('.skeleton'),
+      card: card ? card.textContent : null,
+      top: Math.round(section.offsetTop)
+    };
+  }
+
+  function accountsDown(json) {
+    var panel = json.panels.accounts;
+    json.panels.accounts = {
+      schema_version: panel.schema_version,
+      as_of: panel.as_of,
+      unavailable: 'store_unreadable'
+    };
+    return json;
+  }
+
+  // Now with the accounts panel unavailable and the series QUERY held: read
+  // while the QUERY is held and again once it has landed.
+  d.scenario('states-accounts-down-while-series-held', function () {
+    rules.push(function (entry) { return isAggregate(entry) ? { rewrite: accountsDown } : null; });
+    rules.push(function (entry) { return isSeriesQuery(entry) ? { ms: 3000 } : null; });
+    var out = {};
+    return d.waitUntil('the first /status answer', function () {
+      return answers('/status') >= 1;
+    }).then(function () {
+      out.held = { series: nowSection(SERIES_SOURCE), accounts: nowSection('accounts') };
+      return d.waitUntil('the series answer', function () { return answers(SERIES_ANSWERS) >= 1; }, 10000);
+    }).then(function () {
+      out.landed = { series: nowSection(SERIES_SOURCE), accounts: nowSection('accounts') };
+      return out;
     });
   });
 

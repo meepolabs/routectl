@@ -256,8 +256,24 @@
       section_pending: !!section && section.classList.contains('section--pending'),
       table: !!document.getElementById(TABLE),
       hint: hint ? hint.textContent : null,
-      height: section ? section.offsetHeight : 0
+      height: section ? section.offsetHeight : 0,
+      status: byId('status-traffic').textContent,
+      picker_top: Math.round(byId('usage-groupby-kmodel').getBoundingClientRect().top)
     };
+  }
+
+  // The control a pending scenario clicks: a range button, or with
+  // `routectlTrafficPendingGroupBy` set, that grouping's button.
+  function pendingControl() {
+    var dim = window.routectlTrafficPendingGroupBy;
+    return dim ? byId('usage-groupby-k' + dim)
+      : document.querySelector('#windowsel button[data-window="week"]');
+  }
+
+  // Whether a QUERY body asks for what the clicked control selects.
+  function asksForPending(body) {
+    var dim = window.routectlTrafficPendingGroupBy;
+    return dim ? body.group_by === dim : body.window === 'week';
   }
 
   d.scenario('traffic-range-pending', function () {
@@ -265,7 +281,7 @@
     var settled = false;
     d.hold(function (url, init) {
       var body = init && typeof init.body === 'string' ? JSON.parse(init.body) : null;
-      return body && body.window === 'week' ? 3000 : 0;
+      return body && asksForPending(body) ? 3000 : 0;
     });
     return tableShown().then(function () {
       out.before = sectionState();
@@ -280,9 +296,9 @@
       observer.observe(byId('pane-traffic'), {
         subtree: true, childList: true, characterData: true, attributes: true
       });
-      document.querySelector('#windowsel button[data-window="week"]').click();
+      pendingControl().click();
       out.at_click = sectionState();
-      return d.waitUntil('the week table', function () {
+      return d.waitUntil('the new table', function () {
         var s = sectionState();
         return s.table && s.busy === null;
       }).then(function () { observer.disconnect(); });
@@ -453,7 +469,7 @@
             return n.children.length === 0 && n.textContent === window.routectlApiPriceNote;
           }).length,
         card_hint: (function () {
-          var hint = document.querySelector(SECTION + ' .card > .card-head .card-hint');
+          var hint = document.querySelector(SECTION + ' .ovsection > .card-head .card-hint');
           return hint ? hint.textContent : null;
         })(),
         scope_hint: stripHint ? stripHint.textContent : null,

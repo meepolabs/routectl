@@ -55,12 +55,15 @@ fn page_browser_a_failed_refresh_keeps_the_rendered_section_marked_stale() {
     );
 }
 
-/// A first round that cannot reach the daemon shows the error card, and the
-/// strip, with no verdict to keep, says the daemon cannot be reached beside
-/// the start-up text; no banner repeats it.
+/// A first round that cannot reach the daemon shows the error card where the
+/// loading card was, with no status line above the view, and the strip,
+/// with no verdict to keep, says the daemon cannot be reached beside the
+/// start-up text; no banner repeats it.
 ///
-/// Mutation check: return a null note for the no-verdict case in
-/// shownVerdict -> red (nothing on the page says the daemon is unreachable).
+/// Mutation checks: return a null note for the no-verdict case in
+/// shownVerdict -> red (nothing on the page says the daemon is
+/// unreachable); drop the never-live return in renderSectionStatus -> red
+/// ("No data yet" shows and the section drops).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_failure_on_the_first_round_shows_the_error_card() {
@@ -71,9 +74,14 @@ fn page_browser_a_failure_on_the_first_round_shows_the_error_card() {
         "the plain lead, then the faint code line: {result:#}"
     );
     assert_eq!(result["error_cards"], 1, "{result:#}");
+    assert_eq!(result["status"], "", "no status line: {result:#}");
+    assert_eq!(
+        result["section_top"]["start_up"], result["section_top"]["failed"],
+        "the section moved: {result:#}"
+    );
     assert!(
-        text(&result["status"], "the status line") == "No data yet",
-        "{result:#}"
+        result["section_top"]["start_up"].is_number(),
+        "positive control: the start-up section was read: {result:#}"
     );
     assert_eq!(result["verdict"], "Checking routing state", "{result:#}");
     assert_eq!(
@@ -81,6 +89,46 @@ fn page_browser_a_failure_on_the_first_round_shows_the_error_card() {
         "{result:#}"
     );
     assert_eq!(result["banner"], Value::Null, "{result:#}");
+}
+
+/// On Now, with the accounts panel unavailable and the series QUERY held,
+/// the Accounts section shows its failure card under its title while the
+/// Providers section, above it, shows its loading card under its own title;
+/// once the QUERY lands Providers draws its figures and Accounts keeps its
+/// card. Positive control: the QUERY was held while the first read was made.
+///
+/// Mutation checks: hide every section under one awaiting its first answer
+/// (test the waiting mark before the answered set in viewSection) -> red
+/// (Accounts is not drawn); drop the title from Now's Providers section ->
+/// red (its loading card is anonymous).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_section_with_its_own_state_is_drawn_while_another_loads() {
+    let result = states_scenario("states-accounts-down-while-series-held", "now", 30_000);
+    let held = &result["held"];
+
+    assert_eq!(
+        held["series"]["loading"], true,
+        "positive control: {result:#}"
+    );
+    assert_eq!(held["series"]["drawn"], true, "{result:#}");
+    assert_eq!(held["series"]["title"], "Providers", "{result:#}");
+    assert_eq!(
+        held["accounts"]["drawn"], true,
+        "Accounts is not drawn: {result:#}"
+    );
+    assert_eq!(held["accounts"]["title"], "Accounts", "{result:#}");
+    assert!(
+        text(&held["accounts"]["card"], "the accounts card").contains("store_unreadable"),
+        "{result:#}"
+    );
+    let landed = &result["landed"];
+    assert_eq!(landed["series"]["loading"], false, "{result:#}");
+    assert_eq!(landed["accounts"]["drawn"], true, "{result:#}");
+    assert_eq!(
+        landed["accounts"]["card"], held["accounts"]["card"],
+        "{result:#}"
+    );
 }
 
 /// How a refresh that failed after a good round is worded: the verdict stays

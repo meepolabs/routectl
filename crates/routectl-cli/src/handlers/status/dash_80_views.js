@@ -96,7 +96,7 @@
     if (hasQueryScope() && stateCard(SOURCES[QUERY_SERIES_SOURCE])) {
       stack.appendChild(scopeRecovery());
     }
-    stack.appendChild(viewSection(QUERY_SERIES_SOURCE, buildOverview));
+    stack.appendChild(viewSection(QUERY_SERIES_SOURCE, buildOverview, 'Providers'));
     stack.appendChild(viewSection('accounts', accountsGlanceSection, 'Accounts'));
     return stack;
   }
@@ -119,7 +119,7 @@
   }
 
   function buildConfigView() {
-    return viewSection('config', buildConfig);
+    return viewSection('config', buildConfig, 'Config file');
   }
 
   // What needs attention, from the daemon's list (the same items Now shows),
@@ -129,7 +129,7 @@
     var stack = tabStack();
     stack.appendChild(viewSection('attention', doctorAttentionSection, 'Needs attention'));
     stack.appendChild(viewSection('models', doctorModelProblemsSection, 'Model problems'));
-    stack.appendChild(viewSection('doctor', buildDoctor));
+    stack.appendChild(viewSection('doctor', buildDoctor, 'Doctor report'));
     return stack;
   }
 

@@ -63,24 +63,34 @@
   }
 
   // Groups with no request in the range are left out rather than listed as
-  // rows of zeroes; the hint says how many, and is the card's only hint.
+  // rows of zeroes; the hint says how many, and is the section's only hint.
   // The builder order is busiest first, which is the order an unsorted
-  // table keeps.
+  // table keeps. The title sits above the card in every state, where the
+  // host draws it over a loading or failure card.
   function buildTrafficLive() {
     var view = queryView();
     if (!view) { throw new Error('usage query payload is not live'); }
     var live = view.groups.filter(function (g) { return num0(g.metrics.requests) > 0; });
-    if (num0(view.totals.requests) <= 0 || live.length === 0) { return trafficEmpty(); }
+    if (num0(view.totals.requests) <= 0 || live.length === 0) {
+      return trafficSection(null, trafficEmpty());
+    }
     var ranked = live.slice().sort(function (a, b) {
       return num0(b.metrics.requests) - num0(a.metrics.requests);
     });
-    var body = document.createDocumentFragment();
+    var body = markRefreshUnit(document.createElement('div'), 'traffic-card');
+    body.className = 'card';
     var table = trafficTable(ranked);
     body.appendChild(tableScroll(table));
     if (hasApiPriceStar(table.t)) { body.appendChild(apiPriceNote()); }
-    return card(GROUP_BY_TITLES[selectedGroupBy],
-      trafficHint(ranked.length, view.groups.length - live.length),
-      body);
+    return trafficSection(trafficHint(ranked.length, view.groups.length - live.length), body);
+  }
+
+  function trafficSection(hint, body) {
+    var wrap = document.createElement('div');
+    wrap.className = 'ovsection';
+    wrap.appendChild(sectionHead(GROUP_BY_TITLES[selectedGroupBy], hint));
+    wrap.appendChild(body);
+    return wrap;
   }
 
   // The API-price star's one explanation, drawn only when a cell carries
