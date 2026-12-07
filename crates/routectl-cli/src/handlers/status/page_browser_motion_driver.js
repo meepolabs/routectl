@@ -194,7 +194,8 @@
     document.getElementById('tab-' + view).click();
   }
 
-  // Accounts is painted first; Now is first painted by a switch to it. The
+  // Accounts is painted first; Now is first painted after a switch to it,
+  // its bars once the sections above them have had their first answers. The
   // fills each first paint drew are then read after a refresh that moves
   // nothing, and on each return to their view after the other was shown.
   d.scenario('bar-grow-once', function () {
@@ -208,8 +209,10 @@
     }).then(function () {
       out.accounts_refresh = bars(acct);
       show('now');
-      now = fills('now');
-      out.now_first = bars(now);
+      return firstFills('now');
+    }).then(function (first) {
+      now = first.nodes;
+      out.now_first = first.bars;
       return d.waitFor('/status', 1);
     }).then(function () {
       out.now_refresh = bars(now);

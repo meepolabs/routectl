@@ -570,6 +570,11 @@ banner, no retry signal -- silently mislabeled data.
   longer than two lines grows the bar. A `See <view>` link ends the
   sentence's last line, so switching to the view it names does not move
   the tabs. The tabs row shows no scrollbar at any width.
+- Load each view with the daemon slow to answer (or the browser busy):
+  before the first answer the view shows its first section's loading card
+  and nothing under it, with no `Loading` line above the view; when the
+  answers land, the view's first section stays where it was drawn and the
+  rest of the view fills in below it.
 - With both pool seats logged out, the status line at the top reads
   `Broken` in red, then the daemon's sentence naming the empty pool, with
   a `See Accounts` link, and the tab icon is red. With one of two seats out

@@ -172,6 +172,7 @@
   // pending source stops being pending: the answer (figures, a refusal or a
   // failure) is what the view shows next.
   function renderSourceChanged(name) {
+    ANSWERED_SOURCES[name] = true;
     settlePending(name);
     if (viewFor(activeTab).sources.indexOf(name) >= 0) { renderActiveTab(); }
     renderVerdict();
@@ -234,7 +235,7 @@
     if (!pane || !body) { return; }
     var view = viewFor(tab);
     var primary = SOURCES[view.sources[0]];
-    var pass = { faults: Object.create(null), touched: Object.create(null) };
+    var pass = { faults: Object.create(null), touched: Object.create(null), awaitingFirst: false };
     var marksChanges = paintedView === tab;
     paintedView = tab;
     renderPass = pass;
@@ -360,8 +361,14 @@
   }
 
   // The sections built during the current render pass: which sources they read
-  // and which of them threw. Non-null only while a tab body is being built.
+  // and which of them threw, and whether a section drawn so far waits for its
+  // source's first answer. Non-null only while a tab body is being built.
   var renderPass = null;
+
+  // Sources that have had an answer of any kind since the page loaded:
+  // figures, a refusal or a failure. A selection change that drops a payload
+  // does not take a source out of this set.
+  var ANSWERED_SOURCES = Object.create(null);
 
   // The view the pane bodies were last painted for. Only a repaint of that
   // same view is a refresh whose moved values are marked: a first paint or a
@@ -452,6 +459,11 @@
   // reading is missing; a successful build draws its own head instead.
   // A section that passes `failedText` leads its failed-read card with that
   // plain sentence, the technical code under it.
+  //
+  // A section under one still waiting for its source's first answer is
+  // built hidden: the loading card cannot know the height of the answer
+  // it stands for, so anything drawn under it would be pushed down when
+  // that answer lands. A view's first paint then only grows downward.
   var SECTION_SOURCE_ATTR = 'data-source';
 
   function viewSection(name, build, title, failedText) {
@@ -459,6 +471,11 @@
     var wrap = document.createElement('div');
     wrap.className = 'view-section';
     wrap.setAttribute(SECTION_SOURCE_ATTR, name);
+    if (renderPass && renderPass.awaitingFirst) {
+      wrap.hidden = true;
+      return wrap;
+    }
+    if (renderPass && !ANSWERED_SOURCES[name]) { renderPass.awaitingFirst = true; }
     if (rec.state === 'stale') { wrap.classList.add('section--stale'); }
     if (PENDING_SOURCES[name]) { wrap.classList.add('section--pending'); }
     var content = guardedContent(rec, build, failedText);
@@ -470,12 +487,13 @@
   // The pane's status line reports a source that is NOT current, and nothing
   // else. A live source says nothing here: the verdict strip already carries the
   // as_of age of the visible tab's data, and repeating it per pane would show
-  // the same fact twice.
+  // the same fact twice. Before a source's first answer the loading card says
+  // it alone: a line drawn above the view then would lift it when it goes.
   function renderSectionStatus(status, rec) {
     if (!status) { return; }
     var state = effectiveState(rec);
     status.replaceChildren();
-    if (state === 'loading') {
+    if (state === 'loading' && ANSWERED_SOURCES[rec.name]) {
       status.appendChild(document.createTextNode('Loading'));
       return;
     }

@@ -168,7 +168,7 @@ fn bars_of<'a>(out: &'a Value, key: &str) -> &'a Vec<Value> {
 /// the same fill computes `none` after a refresh that moves nothing, and on
 /// each return to its view after the other was shown (a pane shown again
 /// after `hidden` would restart any animation still set on it). Accounts is
-/// the page's first paint and Now is first painted by a switch to it.
+/// the page's first paint and Now is first painted after a switch to it.
 /// Positive controls: each read names fills still on the page, and their
 /// values held across the refresh.
 ///
