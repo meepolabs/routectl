@@ -531,10 +531,10 @@ const WRAPPING_VERDICT_SETUPS: [&Setup; 2] = [&FLOOR, &TEXT_200];
 /// (0.24: the read places the unused models after the first paint); drop
 /// the two-line `min-height` on `.verdict-lead` -> red at 720 px (the view
 /// starts at 166 px and settles at 187 px); drop the hidden return in
-/// viewSection for a section under one awaiting its first answer -> red
-/// (0.24 on Now at 720 px: the attention answer pushes the sections under
-/// it down); draw the pane's Loading line before a source's first answer
-/// -> red (the view starts at 237 px and settles at 187 px).
+/// viewSection for a section awaiting its first answer under another such
+/// section -> red (0.24 on Now at 720 px: the attention answer pushes the
+/// loading cards under it down); draw the pane's Loading line for a loading
+/// source -> red (the view starts at 237 px and settles at 187 px).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_first_load_shifts_the_layout_under_the_limit_on_every_view() {
@@ -573,6 +573,33 @@ fn page_browser_a_first_load_shifts_the_layout_under_the_limit_on_every_view() {
             assert!(sum < LOAD_SHIFT_LIMIT, "{at}: layout shift {sum}: {out:#}");
         }
     }
+}
+
+/// The first-load scorer counts an element that starts below the fold and
+/// moves into view: a probe under a block twice the viewport's height
+/// rises into view when the block goes. Positive control: the probe did
+/// start below the fold and end inside it.
+///
+/// Mutation check: skip an element in pageShiftScorer whenever its old box
+/// is outside the viewport -> red (the move scores 0).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_the_shift_scorer_counts_a_move_into_view() {
+    let out = dense_in_setup(&MIDDLE, "layout-shift-scorer-into-view", "now");
+
+    let viewport = px(&out, &["viewport_h"]);
+    assert!(
+        px(&out, &["probe_top", "before"]) >= viewport,
+        "premise, the probe starts below the fold: {out:#}"
+    );
+    assert!(
+        px(&out, &["probe_top", "after"]) < viewport,
+        "premise, the probe ends in view: {out:#}"
+    );
+    assert!(
+        px(&out, &["sum"]) > 0.0,
+        "the move into view scored 0: {out:#}"
+    );
 }
 
 /// The setups where the verdict wraps, so a view without its link could

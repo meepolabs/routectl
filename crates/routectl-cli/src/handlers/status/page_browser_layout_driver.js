@@ -579,8 +579,9 @@
   // decides whether Chrome reports it. Every state the page leaves in place
   // after a task (a MutationObserver callback, so before the next frame
   // could draw it) is compared with the one before, as Chrome scores a
-  // frame: an element that moved, and did not merely move with its parent,
-  // adds its old and new boxes inside the viewport to the moved area; the
+  // frame: an element that moved, did not merely move with its parent, and
+  // was in the viewport before or after, adds its old and new boxes inside
+  // the viewport to the moved area; the
   // state's score is that area's share of the viewport times the longest
   // move over the viewport's larger side. Returns the running sum and the
   // states that scored.
@@ -608,6 +609,7 @@
     }
     function measure() {
       var vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
+      function inView(r) { return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw; }
       var cols = Math.ceil(vw / SHIFT_CELL_PX), rows = Math.ceil(vh / SHIFT_CELL_PX);
       var grid = new Uint8Array(cols * rows);
       var now = boxes();
@@ -621,7 +623,7 @@
       }
       now.forEach(function (r, node) {
         var was = seen.get(node);
-        if (!was || was.top >= vh || was.bottom <= 0 || !movedOnItsOwn(node, now)) { return; }
+        if (!was || (!inView(was) && !inView(r)) || !movedOnItsOwn(node, now)) { return; }
         var d = delta(node, now);
         distance = Math.max(distance, Math.max(Math.abs(d.x), Math.abs(d.y)) / Math.max(vw, vh));
         mark(was);
@@ -645,6 +647,32 @@
       stop: function () { observer.disconnect(); measure(); return { sum: sum, states: states }; }
     };
   }
+
+  // The scorer over a planted shift no load makes: a block as tall as the
+  // viewport sits above a short probe, so the probe starts below the fold;
+  // removing the block pulls the probe into view.
+  d.scenario('layout-shift-scorer-into-view', function () {
+    return d.waitUntil('the view to settle', settled('now', SETTLED_MARKER.now)).then(function () {
+      var main = document.querySelector('main');
+      var block = document.createElement('div');
+      block.style.height = (document.documentElement.clientHeight * 2) + 'px';
+      var probe = document.createElement('div');
+      probe.textContent = 'probe';
+      main.insertBefore(probe, main.firstChild);
+      main.insertBefore(block, probe);
+      var scorer = pageShiftScorer();
+      scorer.start();
+      var before = layoutBox(probe).top;
+      main.removeChild(block);
+      var scored = scorer.stop();
+      return {
+        probe_top: { before: before, after: layoutBox(probe).top },
+        viewport_h: document.documentElement.clientHeight,
+        sum: scored.sum,
+        shifts: scored.states
+      };
+    });
+  });
 
   // Every layout shift from the page's start-up state, scored by
   // pageShiftScorer once the view has settled and taken two more /status
