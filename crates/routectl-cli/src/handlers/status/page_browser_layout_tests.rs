@@ -340,6 +340,36 @@ fn page_browser_the_top_bar_stays_on_top_with_the_verdict_above_the_tabs() {
     }
 }
 
+/// The tab list's content fits its box up and down at every supported width
+/// and at 200% text, and the list scrolls only sideways, so it draws no
+/// vertical scrollbar where browsers always show one. Positive control: the
+/// list was laid out (a height above zero).
+///
+/// Mutation checks: drop `overflow-y: hidden` from `.tabbar` -> red (the
+/// list scrolls up and down); put back the tab's one-hairline negative
+/// bottom margin -> red (its content is a pixel taller than its box).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_the_tab_list_has_nothing_to_scroll_up_and_down() {
+    for setup in TOP_BAR_SETUPS {
+        let out = run_in_setup(setup, "layout-topbar-scrolled", "doctor", LAYOUT_BUDGET_MS);
+
+        let at = setup.name;
+        assert_ran_in(setup, &out);
+        let fit = &out["tab_list"];
+        let client = px(fit, &["client_height"]);
+        assert!(
+            client > 0.0,
+            "{at}: premise, the list was laid out: {out:#}"
+        );
+        assert!(
+            px(fit, &["scroll_height"]) <= client,
+            "{at}: the tab list's content is taller than its box: {out:#}"
+        );
+        assert_eq!(fit["overflow_y"], "hidden", "{at}: {out:#}");
+    }
+}
+
 /// The page's scroll-padding-top is the top bar's height as drawn, at every
 /// supported width and at 200% text, and it follows the bar when a verdict
 /// long enough to wrap makes the bar taller. Positive control: the long
@@ -385,14 +415,17 @@ const VERDICT_LENGTH_SETUPS: [&Setup; 2] = [&MIDDLE, &DEFAULT_TEXT];
 
 /// At 1024 and 1440 px the top bar is as tall under a long verdict as under
 /// a short one, and the range picker and Refresh stay where they were:
-/// they never share a line with the verdict. Positive controls: both
-/// verdicts read on one line and the long one is more than three times as
-/// wide.
+/// they never share a line with the verdict. Below 80em (1024 px) the
+/// verdict keeps room for a second line under a one-line sentence; from
+/// 80em (1440 px) it is one line tall. Positive controls: both verdicts
+/// read on one line and the long one is more than three times as wide.
 ///
 /// Mutation checks: put the range picker, Refresh and the poll indicator
 /// back in the verdict line (`.verdict-side`, with its CSS) -> red at
 /// 1024 px (the bar grows with the verdict); move `#viewctl` into
-/// `.verdict` keeping the new CSS -> red.
+/// `.verdict` keeping the new CSS -> red; drop the two-line `min-height`
+/// on `.verdict-lead` -> red at 1024 px; drop its reset from 80em -> red
+/// at 1440 px.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_top_bar_height_does_not_follow_the_verdict_length() {
@@ -406,10 +439,15 @@ fn page_browser_the_top_bar_height_does_not_follow_the_verdict_length() {
 
         let at = setup.name;
         assert_ran_in(setup, &out);
+        let lines_kept = if setup.name == MIDDLE.name { 2.0 } else { 1.0 };
         for reading in ["short", "long"] {
             assert_eq!(
                 out[reading]["verdict_lines"], 1,
                 "{at}: premise, the {reading} verdict is one line: {out:#}"
+            );
+            assert!(
+                (px(&out, &[reading, "lead_lines_tall"]) - lines_kept).abs() < 0.05,
+                "{at}: the {reading} verdict is not {lines_kept} lines tall: {out:#}"
             );
         }
         assert!(
@@ -469,29 +507,58 @@ fn dense_in_setup(setup: &Setup, name: &'static str, hash: &'static str) -> Valu
 /// width the page supports and at 200% text.
 const LOAD_SHIFT_SETUPS: [&Setup; 4] = [&FLOOR, &MIDDLE, &DEFAULT_TEXT, &TEXT_200];
 
+/// The setups where the dense case's long verdict takes two lines and the
+/// start-up verdict one.
+const WRAPPING_VERDICT_SETUPS: [&Setup; 2] = [&FLOOR, &TEXT_200];
+
 /// Loading each of the six views of the dense case at 720, 1024 and
 /// 1440 px and at 1440 px with 200% text, every layout shift from the start
 /// of the load until two refreshes after the view settled sums to under
-/// 0.1, whatever it moves. Positive control: the browser reports layout
-/// shifts.
+/// 0.1, whatever it moves, including the dense case's long verdict
+/// replacing the one-line start-up verdict. Positive controls: the browser
+/// reports layout shifts, the start-up verdict was up when the held first
+/// answer landed, and at 720 px and 200% text it read on one line and the
+/// dense verdict on two.
 ///
 /// Mutation checks: put the range picker, Refresh and the poll indicator
 /// back in the verdict line (`.verdict-side`, with its CSS) -> red (1.5 on
 /// Now at 1024 px: the long verdict's arrival pushes them and the page
 /// down); drop the `modelsHeldList` return in modelsSection, so the list
 /// draws before the seven-day read answers -> red on Models at 720 px (the
-/// read places the unused models after the first paint).
+/// read places the unused models after the first paint); drop the two-line
+/// `min-height` on `.verdict-lead` -> red at 720 px and 200% text (about
+/// 0.25: the tabs row, the controls row and the view drop by the verdict's
+/// second line).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_first_load_shifts_the_layout_under_the_limit_on_every_view() {
     for setup in LOAD_SHIFT_SETUPS {
+        let wraps = WRAPPING_VERDICT_SETUPS
+            .iter()
+            .any(|wrapping| wrapping.name == setup.name);
         for (view, _) in VIEWS {
             let out = dense_in_setup(setup, "layout-shift-on-load", view);
 
             let at = format!("{view} at {}", setup.name);
+            assert_ran_in(setup, &out);
             assert_eq!(out["observed"], true, "{at}: {out:#}");
             assert_eq!(out["view"], *view, "{at}");
+            assert_eq!(
+                out["start_up"]["text"], "Checking routing state",
+                "{at}: premise, the start-up verdict was up first: {out:#}"
+            );
+            if wraps {
+                assert_eq!(
+                    out["start_up"]["verdict_lines"], 1,
+                    "{at}: premise, the start-up verdict is one line: {out:#}"
+                );
+                assert!(
+                    px(&out, &["settled", "verdict_lines"]) >= 2.0,
+                    "{at}: premise, the dense verdict wraps: {out:#}"
+                );
+            }
             let sum = px(&out, &["sum"]);
+            eprintln!("{at}: layout shift {sum:.4}");
             assert!(sum < LOAD_SHIFT_LIMIT, "{at}: layout shift {sum}: {out:#}");
         }
     }

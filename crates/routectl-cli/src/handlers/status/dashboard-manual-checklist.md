@@ -564,10 +564,12 @@ banner, no retry signal -- silently mislabeled data.
   1024 px, 720 px and 1440 px with 200% text they sit on a row under the
   bar and scroll away with the view, never beside the status line. At
   1024 and 1440 px with default text a short and a long status sentence
-  give the bar one height; at 720 px and at 200% text a long sentence may
-  wrap and grow it. A `See <view>` link ends the sentence's last line, so
-  switching to the view it names does not move the tabs, and a first load
-  does not push the page down.
+  give the bar one height; below 1280 px and at 200% text the status line
+  keeps room for a second line, so a two-line sentence replacing `Checking
+  routing state` on first load pushes nothing down, and only a sentence
+  longer than two lines grows the bar. A `See <view>` link ends the
+  sentence's last line, so switching to the view it names does not move
+  the tabs. The tabs row shows no scrollbar at any width.
 - With both pool seats logged out, the status line at the top reads
   `Broken` in red, then the daemon's sentence naming the empty pool, with
   a `See Accounts` link, and the tab icon is red. With one of two seats out

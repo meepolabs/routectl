@@ -67,6 +67,9 @@
 
   /* The sticky top bar's height before the page measures it. */
   --topbar-h: 5.75rem;
+  /* The verdict's least height where it can wrap: two of its own lines, so
+     the one-line start-up text holds the room a two-line verdict needs. */
+  --verdict-wrap-h: 2lh;
 
   /* Layout dimensions. Named rather than inlined so a column min-width is a
      decision with a home, not a number in a rule. Sized in rem so a column
@@ -270,6 +273,7 @@ body {
    link loses no line the sentence does not. */
 .verdict-lead {
   min-width: 0;
+  min-height: var(--verdict-wrap-h);
   flex: 1 1 auto;
   padding-left: calc(var(--verdict-dot-size) + var(--sp-2));
 }
@@ -440,8 +444,10 @@ body {
   align-items: stretch;
   min-width: 0;
   background: var(--surface);
-  /* The bar itself scrolls at 380px rather than wrapping the page. */
+  /* The bar itself scrolls at 380px rather than wrapping the page, and
+     only sideways: a tab is exactly as tall as the bar. */
   overflow-x: auto;
+  overflow-y: hidden;
 }
 .viewctl {
   display: flex;
@@ -458,6 +464,7 @@ body {
 }
 .viewctl-home:empty { display: none; }
 @media (min-width: 80em) {
+  .verdict-lead { min-height: 0; }
   .tabbar { flex: 0 1 auto; }
   .tabrow > .viewctl {
     flex: none;
@@ -471,8 +478,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
-  padding: var(--sp-3) var(--sp-3) calc(var(--sp-3) - var(--sp-half));
-  margin-bottom: calc(-1 * var(--sp-hair));
+  padding: var(--sp-3) var(--sp-3) calc(var(--sp-3) - var(--sp-half) - var(--sp-hair));
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;

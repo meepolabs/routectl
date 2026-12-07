@@ -376,13 +376,16 @@
 
   // ---- the top bar ----------------------------------------------------------
 
-  // A verdict long enough to wrap onto more lines at every supported width.
+  // A verdict long enough to wrap past the two lines the verdict keeps room
+  // for, at every supported width.
   var WRAPPING_VERDICT = {
     severity: 'degraded',
     text: 'pool seats: seat-a (a), seat-b (b), seat-c (c) and seat-d (d) are all ' +
       'logged out, so requests to every model that names the pool wait for the ' +
       'one seat left, and the fallback chain sends the rest to the API-key entry ' +
-      'at API prices until a seat logs in again',
+      'at API prices until a seat logs in again; the relay entry has refused ' +
+      'its last three requests, the local entry has not answered for an hour, ' +
+      'and two more models have no entry that can serve them at all',
     target: 'accounts'
   };
 
@@ -410,6 +413,17 @@
     });
   }
 
+  // How the tab list's content fits its box up and down, and whether it
+  // scrolls that way at all.
+  function tabListFit() {
+    var list = document.getElementById('tabbar');
+    return {
+      scroll_height: list.scrollHeight,
+      client_height: list.clientHeight,
+      overflow_y: getComputedStyle(list).overflowY
+    };
+  }
+
   d.scenario('layout-topbar-scrolled', function () {
     var view = addressView();
     return d.waitUntil('the view to settle', settled(view, SETTLED_MARKER[view])).then(function () {
@@ -428,6 +442,7 @@
         tabbar: box('tabbar'),
         topbar_position: getComputedStyle(document.getElementById('topbar')).position,
         tabbar_position: getComputedStyle(document.getElementById('tabbar')).position,
+        tab_list: tabListFit(),
         controls_in_bar: document.getElementById('topbar').contains(document.getElementById('viewctl'))
       };
     });
@@ -498,9 +513,11 @@
   function controlsReading() {
     var sel = document.getElementById('windowsel').getBoundingClientRect();
     var refresh = document.getElementById('refresh').getBoundingClientRect();
+    var lead = document.querySelector('.verdict-lead');
     return {
       bar_height: box('topbar').height,
       verdict_lines: lineCount(document.getElementById('verdict-text')),
+      lead_lines_tall: lead.getBoundingClientRect().height / parseFloat(getComputedStyle(lead).lineHeight),
       verdict_width: document.getElementById('verdict-text').getBoundingClientRect().width,
       picker: { left: sel.left, top: sel.top },
       refresh: { left: refresh.left, top: refresh.top }
@@ -537,13 +554,24 @@
     });
   });
 
+  // What moved in one layout shift: each source's element, a text node by
+  // the element it sits in.
+  function shiftSources(entry) {
+    return (entry.sources || []).map(function (src) {
+      var node = src.node;
+      if (!node) { return null; }
+      return node.nodeType === Node.ELEMENT_NODE ? describe(node) : '#text in ' + describe(node.parentElement);
+    });
+  }
+
   // How long the first /status answer is held: long enough that the page
   // paints its start-up state first, as a real load does before the daemon
   // answers.
   var FIRST_ANSWER_HOLD_MS = 500;
 
   // Every layout shift from the start of the load, summed once the view has
-  // settled and taken two more /status answers.
+  // settled and taken two more /status answers, with the verdict read as the
+  // held first answer is handed over (the start-up text) and at the end.
   d.scenario('layout-shift-on-load', function () {
     var held = false;
     d.hold(function (url) {
@@ -551,14 +579,19 @@
       held = true;
       return FIRST_ANSWER_HOLD_MS;
     });
+    var sentence = document.getElementById('verdict-text');
+    var startUp = null;
+    d.rewrite(function (url, text, n) {
+      if (url.pathname === '/status' && n === 0) {
+        startUp = { text: sentence.textContent, verdict_lines: lineCount(sentence) };
+      }
+      return text;
+    });
     var shifts = [];
     new PerformanceObserver(function (list) {
       list.getEntries().forEach(function (e) {
         if (!e.hadRecentInput) {
-          shifts.push({
-            value: e.value,
-            sources: (e.sources || []).map(function (src) { return src.node ? describe(src.node) : null; })
-          });
+          shifts.push({ value: e.value, sources: shiftSources(e) });
         }
       });
     }).observe({ type: 'layout-shift', buffered: true });
@@ -570,8 +603,11 @@
     }).then(function () {
       return {
         view: view,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
         inner_width: window.innerWidth,
         observed: PerformanceObserver.supportedEntryTypes.indexOf('layout-shift') >= 0,
+        start_up: startUp,
+        settled: { text: sentence.textContent, verdict_lines: lineCount(sentence) },
         sum: shifts.reduce(function (a, e) { return a + e.value; }, 0),
         shifts: shifts
       };
