@@ -366,7 +366,7 @@ fn declare_tool(tap: &WireTap, index: usize, kind: EditKind) {
 /// Each field is a per-request FLAG, not an occurrence count: a request
 /// carries exactly one `tool_choice`, and the two classes are the two
 /// distinct operator problems a malformed one presents. The denominator is
-/// NOT touched here -- `request::translate` owns the single
+/// NOT touched here -- `request::translate_with_row` owns the single
 /// `record_translation_lane_seen` site for this lane, and a second would
 /// understate the rate for the whole lane.
 #[derive(Default)]

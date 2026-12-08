@@ -27,50 +27,85 @@ fn assert_no_failures(failures: &[String]) {
 
 #[test]
 fn row_for_selects_each_row_on_realistic_base_urls() {
-    let cases: &[(&str, &str, EgressKind, Place)] = &[
-        (
-            "opencode go zen",
-            "https://opencode.ai/zen/go/v1",
-            EgressKind::OpenaiCompat,
-            Place::Header("x-opencode-session"),
-        ),
-        (
+    struct Case {
+        name: &'static str,
+        base_url: &'static str,
+        kind: EgressKind,
+        place: Place,
+        required: bool,
+        yields_to_body_fields: &'static [&'static str],
+        yields_to_headers: &'static [&'static str],
+    }
+    let opencode = |name, base_url| Case {
+        name,
+        base_url,
+        kind: EgressKind::OpenaiCompat,
+        place: Place::Header("x-opencode-session"),
+        required: true,
+        yields_to_body_fields: &[],
+        yields_to_headers: &[],
+    };
+    let prompt_cache_key = |name, base_url, kind| Case {
+        name,
+        base_url,
+        kind,
+        place: Place::BodyField("prompt_cache_key"),
+        required: false,
+        yields_to_body_fields: &[],
+        yields_to_headers: &[],
+    };
+    let cases = [
+        opencode("opencode go zen", "https://opencode.ai/zen/go/v1"),
+        opencode(
             "opencode go inference",
             "https://opencode.ai/inference/go/openai/v1",
-            EgressKind::OpenaiCompat,
-            Place::Header("x-opencode-session"),
         ),
-        (
+        prompt_cache_key(
             "codex chatgpt",
             "https://chatgpt.com/backend-api/codex",
             EgressKind::OpenaiResponses,
-            Place::BodyField("prompt_cache_key"),
         ),
-        (
+        prompt_cache_key(
             "openai api responses",
             "https://api.openai.com/v1",
             EgressKind::OpenaiResponses,
-            Place::BodyField("prompt_cache_key"),
         ),
-        (
+        prompt_cache_key(
             "openai api chat",
             "https://api.openai.com/v1",
             EgressKind::OpenaiCompat,
-            Place::BodyField("prompt_cache_key"),
         ),
-        (
-            "openrouter chat",
-            "https://openrouter.ai/api/v1",
-            EgressKind::OpenaiCompat,
-            Place::BodyField("session_id"),
-        ),
+        Case {
+            name: "openrouter chat",
+            base_url: "https://openrouter.ai/api/v1",
+            kind: EgressKind::OpenaiCompat,
+            place: Place::BodyField("session_id"),
+            required: false,
+            yields_to_body_fields: &["prompt_cache_key"],
+            yields_to_headers: &["x-session-id"],
+        },
     ];
 
     let failures: Vec<String> = cases
         .iter()
-        .filter_map(|&(name, base_url, kind, place)| {
-            let got = row_for(base_url, kind).map(|row| (row.kind, row.place));
-            (got != Some((kind, place))).then(|| format!("{name}: got {got:?}"))
+        .filter_map(|case| {
+            let got = row_for(case.base_url, case.kind).map(|row| {
+                (
+                    row.kind,
+                    row.place,
+                    row.required,
+                    row.yields_to_body_fields,
+                    row.yields_to_headers,
+                )
+            });
+            let expected = (
+                case.kind,
+                case.place,
+                case.required,
+                case.yields_to_body_fields,
+                case.yields_to_headers,
+            );
+            (got != Some(expected)).then(|| format!("{}: got {got:?}", case.name))
         })
         .collect();
 

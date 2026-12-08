@@ -17,10 +17,14 @@
 //! A value the client or the operator already set for the row's place (or
 //! for a place the row yields to) wins: routectl then adds nothing.
 //!
-//! A [`Place::BodyField`] addition is declared to the request's wire tap as a
-//! cache-placement edit. A [`Place::Header`] row declares nothing: the tap
+//! A body-field addition is declared to the request's wire tap as a
+//! cache-placement edit. A header row declares nothing: the tap
 //! records body bytes and body edits only, so a header has no pointer there;
 //! header rows are pinned by built-request tests instead.
+
+// An openai-compat-only build reads none of the table yet: only the
+// router's `mint_fallback_id` is reachable there.
+#![cfg_attr(not(feature = "openai-responses"), allow(dead_code))]
 
 use std::fmt::Write as _;
 
@@ -30,7 +34,7 @@ use sha2::{Digest, Sha256};
 
 /// Where a row's conversation id goes on the outgoing request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Place {
+pub(crate) enum Place {
     /// An HTTP request header with this name.
     Header(&'static str),
     /// A top-level member of the JSON request body with this name.
@@ -39,24 +43,24 @@ pub enum Place {
 
 /// One upstream that receives a conversation id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Row {
+pub(crate) struct Row {
     /// Exact host the provider's `base_url` must name, over `https`.
-    pub host: &'static str,
+    pub(crate) host: &'static str,
     /// Exact egress kind the provider must be.
-    pub kind: EgressKind,
+    pub(crate) kind: EgressKind,
     /// Where the id goes.
-    pub place: Place,
+    pub(crate) place: Place,
     /// Whether an id is sent even when the request carries no conversation
     /// key (the request-scoped fallback is used then).
-    pub required: bool,
+    pub(crate) required: bool,
     /// Body members other than the row's own place whose presence in the
     /// finished body means routectl adds nothing: the upstream ranks them
     /// together, so adding the row's field would override the grouping the
     /// client or operator chose.
-    pub yields_to_body_fields: &'static [&'static str],
+    pub(crate) yields_to_body_fields: &'static [&'static str],
     /// Operator `header_extras` names whose presence means routectl adds
     /// nothing, for the same reason.
-    pub yields_to_headers: &'static [&'static str],
+    pub(crate) yields_to_headers: &'static [&'static str],
 }
 
 const PROMPT_CACHE_KEY: &str = "prompt_cache_key";
@@ -105,7 +109,7 @@ const ROWS: &[Row] = &[
 ];
 
 /// The row for a provider with this `base_url` and egress kind, if any.
-pub fn row_for(base_url: &str, kind: EgressKind) -> Option<&'static Row> {
+pub(crate) fn row_for(base_url: &str, kind: EgressKind) -> Option<&'static Row> {
     ROWS.iter()
         .find(|row| row.kind == kind && is_exact_https_host_in(base_url, &[row.host]))
 }
@@ -115,7 +119,7 @@ pub fn row_for(base_url: &str, kind: EgressKind) -> Option<&'static Row> {
 /// `inbound_key` is the conversation key resolved at ingress;
 /// `carried_fallback` is the request-scoped id the router minted when the
 /// request had no key.
-pub fn conversation_id(
+pub(crate) fn conversation_id(
     row: &Row,
     inbound_key: Option<&str>,
     carried_fallback: Option<&str>,

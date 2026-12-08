@@ -175,7 +175,7 @@ impl ResponsesDropTally {
 
     /// Bump one process-wide counter per drop class this request hit at
     /// least once. The lane's request-volume denominator is NOT bumped
-    /// here: `request::translate` owns the single `record_translation_lane_seen`
+    /// here: `request::translate_with_row` owns the single `record_translation_lane_seen`
     /// site for this lane.
     ///
     /// The consequence, stated because it is easy to misread a drop count on

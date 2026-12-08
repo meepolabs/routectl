@@ -31,6 +31,7 @@ use super::system::{flush_fingerprint_tally, record_developer_turn_withhold, tra
 use super::tools::{translate_tool_choice, translate_tools};
 use super::types::{ResponseInput, ResponseInputItem, ResponsesContentItem, ResponsesRequest};
 use super::{AuthKind, OpenAiResponsesConfig, extras};
+use crate::conversation_identity::Row;
 use crate::managed_keys::{
     ForeignDialectExtraTally, declare_foreign_keys, withhold_carried_members,
 };
@@ -38,11 +39,26 @@ use crate::translation_drop_metrics::{
     ClientFingerprintStripTally, record_translation_drop, record_translation_lane_seen,
 };
 
+/// [`translate_with_row`] with the conversation-identity row derived from
+/// `cfg`, as the provider derives it once at construction.
+#[cfg(test)]
+pub fn translate(cfg: &OpenAiResponsesConfig, req: &ChatRequest) -> Result<ResponsesRequest> {
+    let row = crate::conversation_identity::row_for(&cfg.base_url, cfg.auth_kind.egress_kind());
+    translate_with_row(cfg, row, req)
+}
+
 /// Build a fully-populated `ResponsesRequest` from a routectl
 /// `ChatRequest`. The Provider's `complete()` toggles `stream` to
 /// false / `stream()` toggles it true; this orchestrator builds with
 /// `stream = false` and the caller flips as needed.
-pub fn translate(cfg: &OpenAiResponsesConfig, req: &ChatRequest) -> Result<ResponsesRequest> {
+///
+/// `row` is the provider's conversation-identity row: `None` when its host
+/// and egress kind have none, and then no conversation id is added.
+pub fn translate_with_row(
+    cfg: &OpenAiResponsesConfig,
+    row: Option<&Row>,
+    req: &ChatRequest,
+) -> Result<ResponsesRequest> {
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
     // The ONE per-lane denominator site for `openai-responses`. Placed at the
     // top of the orchestrator rather than inside a sub-module: this is the
@@ -142,7 +158,7 @@ pub fn translate(cfg: &OpenAiResponsesConfig, req: &ChatRequest) -> Result<Respo
     cache_withheld.flush();
     member_withheld.flush();
     // Runs after merge_provider_extras so a client or operator key wins.
-    extras::apply_session_cache_key(&mut request, req, cfg.auth_kind, tap);
+    extras::apply_session_cache_key(&mut request, req, cfg.auth_kind, row, tap);
     // Runs after merge_provider_extras so the stamp lands on the merged
     // object; the resolved id wins over any request-carried value.
     extras::apply_installation_id(

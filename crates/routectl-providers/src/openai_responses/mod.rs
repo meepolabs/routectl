@@ -191,7 +191,7 @@ impl Provider for OpenAiResponsesProvider {
     }
 
     fn normalize_request(&self, req: &ChatRequest) -> Result<Value> {
-        let r = request::translate(&self.cfg, req)?;
+        let r = request::translate_with_row(&self.cfg, self.identity_row, req)?;
         let body = serde_json::to_value(&r).map_err(|e| {
             Error::Internal(format!(
                 "provider `{}`: serialize request body: {e}",
@@ -851,3 +851,7 @@ mod output_item_gate_tests;
 #[cfg(test)]
 #[path = "empty_optional_complete_tests.rs"]
 mod empty_optional_complete_tests;
+
+#[cfg(test)]
+#[path = "conversation_identity_tests.rs"]
+mod conversation_identity_tests;

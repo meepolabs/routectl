@@ -61,7 +61,7 @@ use routectl_core::{ChatRequest, ReasoningConfig, RequestProvenance, is_canonica
 use super::AuthKind;
 use super::mantle_guard;
 use super::types::{RESPONSES_REQUEST_MEMBERS, ResponsesReasoning, ResponsesRequest, TextControls};
-use crate::conversation_identity::sha256_hex;
+use crate::conversation_identity::{Row, conversation_id, sha256_hex};
 use crate::effort::{level_from_budget, wire_effort};
 use crate::translation_drop_metrics::record_translation_drop;
 use crate::wire_declare::declare;
@@ -538,13 +538,15 @@ fn apply_prompt_cache_field(
 /// the upstream prompt cache on the lowercase hex SHA-256 of the inbound
 /// session key (always 64 characters, whatever the session key's length),
 /// on the surfaces that admit [`PromptCacheField::SessionKeyFallback`]
-/// verbatim.
+/// verbatim, and only for a provider whose host and egress kind have a
+/// conversation-identity `row`.
 /// Nothing is withheld where it does not: no client field is involved.
 /// Must run AFTER `merge_provider_extras` so their key wins.
 pub(super) fn apply_session_cache_key(
     request: &mut ResponsesRequest,
     req: &ChatRequest,
     auth_kind: AuthKind,
+    row: Option<&Row>,
     tap: Option<&WireTap>,
 ) {
     if request.prompt_cache_key.is_some()
@@ -552,7 +554,11 @@ pub(super) fn apply_session_cache_key(
     {
         return;
     }
-    let Some(session) = req.routectl_internal.inbound_session_key.as_deref() else {
+    let Some(row) = row else {
+        return;
+    };
+    let inbound_key = req.routectl_internal.inbound_session_key.as_deref();
+    let Some(value) = conversation_id(row, inbound_key, None) else {
         return;
     };
     if let Some(tap) = tap {
@@ -568,7 +574,7 @@ pub(super) fn apply_session_cache_key(
         };
         declare(tap, EditSite::CachePlacement, "/prompt_cache_key", kind);
     }
-    request.prompt_cache_key = Some(sha256_hex(session));
+    request.prompt_cache_key = Some(value);
 }
 
 /// Digest of a content block's text, as recorded beside a Responses
@@ -738,7 +744,7 @@ fn json_schema_name_defaults(response_format: &Value) -> bool {
 /// envelope cannot be read, and a `json_schema` entry carrying no schema).
 /// An unrecognized type token is not a class here: this lane forwards it.
 ///
-/// The denominator is NOT touched here: `request::translate` owns the
+/// The denominator is NOT touched here: `request::translate_with_row` owns the
 /// single `record_translation_lane_seen` site for this lane, and a second
 /// would understate the rate for the whole lane.
 #[derive(Default)]

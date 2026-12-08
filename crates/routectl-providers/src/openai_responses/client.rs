@@ -6,6 +6,7 @@ use reqwest::Client;
 use routectl_core::{ChatRequest, Result, StaticToken, TokenSource};
 
 use super::{AuthKind, auth, cookies};
+use crate::conversation_identity::{self, Row};
 #[cfg(feature = "bedrock")]
 use crate::mantle::MantleAuth;
 
@@ -164,6 +165,9 @@ pub struct OpenAiResponsesProvider {
     /// Drop can save without re-reading env vars (Drop runs late and
     /// env mutations during teardown are race-prone).
     cookie_path: Option<std::path::PathBuf>,
+    /// Conversation-identity row for this provider's host and egress kind,
+    /// resolved once in `new()` after the Mantle override.
+    pub(super) identity_row: Option<&'static Row>,
 }
 
 impl OpenAiResponsesProvider {
@@ -181,6 +185,8 @@ impl OpenAiResponsesProvider {
             cfg.auth_kind = AuthKind::BedrockMantle;
             cfg.client_identity = false;
         }
+        let identity_row =
+            conversation_identity::row_for(&cfg.base_url, cfg.auth_kind.egress_kind());
         let ua = cfg
             .user_agent
             .clone()
@@ -204,6 +210,7 @@ impl OpenAiResponsesProvider {
                 window_id: uuid::Uuid::new_v4().to_string(),
                 cookie_jar: None,
                 cookie_path: None,
+                identity_row,
             };
         }
 
@@ -241,6 +248,7 @@ impl OpenAiResponsesProvider {
             window_id: uuid::Uuid::new_v4().to_string(),
             cookie_jar,
             cookie_path,
+            identity_row,
         }
     }
 
