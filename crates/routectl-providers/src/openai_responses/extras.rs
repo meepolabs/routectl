@@ -53,10 +53,7 @@
 //! matching where codex carries it on the streaming `/responses` call. The
 //! resolved id wins over any request-carried value.
 
-use std::fmt::Write as _;
-
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 use routectl_core::wire_check::{EditKind, EditSite, WireTap, forwards_unknowns};
 use routectl_core::{ChatRequest, ReasoningConfig, RequestProvenance, is_canonical_request_key};
@@ -64,6 +61,7 @@ use routectl_core::{ChatRequest, ReasoningConfig, RequestProvenance, is_canonica
 use super::AuthKind;
 use super::mantle_guard;
 use super::types::{RESPONSES_REQUEST_MEMBERS, ResponsesReasoning, ResponsesRequest, TextControls};
+use crate::conversation_identity::sha256_hex;
 use crate::effort::{level_from_budget, wire_effort};
 use crate::translation_drop_metrics::record_translation_drop;
 use crate::wire_declare::declare;
@@ -579,16 +577,6 @@ pub(super) fn apply_session_cache_key(
 /// to mark still holds the same text. Hex SHA-256.
 pub fn breakpoint_text_digest(text: &str) -> String {
     sha256_hex(text)
-}
-
-fn sha256_hex(input: &str) -> String {
-    let digest = Sha256::digest(input.as_bytes());
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        // Writing into a String cannot fail.
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
 }
 
 /// Body key codex carries the per-installation id under, inside the

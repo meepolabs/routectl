@@ -10,7 +10,7 @@ description = "Provider implementations for routectl."
 
 [features]
 default = ["openai-compat", "anthropic-api", "bedrock", "openai-responses", "gemini"]
-"openai-compat" = ["dep:reqwest", "dep:eventsource-stream", "dep:time", "dep:uuid", "dep:bytes", "dep:async-stream", "dep:tokio", "dep:regex"]
+"openai-compat" = ["dep:reqwest", "dep:eventsource-stream", "dep:time", "dep:uuid", "dep:bytes", "dep:async-stream", "dep:tokio", "dep:regex", "dep:sha2"]
 "anthropic-api" = ["dep:reqwest", "dep:eventsource-stream", "dep:time", "dep:uuid", "dep:bytes", "dep:async-stream", "dep:tokio", "dep:lru", "dep:base64", "dep:xxhash-rust"]
 "openai-responses" = ["dep:reqwest", "dep:eventsource-stream", "dep:time", "dep:async-stream", "dep:uuid", "dep:tokio", "dep:cookie_store", "dep:reqwest_cookie_store", "dep:tempfile", "dep:routectl-auth", "dep:bytes", "dep:sha2"]
 "gemini" = ["dep:reqwest", "dep:eventsource-stream", "dep:time", "dep:async-stream", "dep:uuid", "dep:tokio", "dep:bytes"]

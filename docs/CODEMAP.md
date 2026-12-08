@@ -622,6 +622,9 @@ license.
 - `src/model_profile.rs` -- `uses_modern_chat_shape`, the OpenAI chat-lane
   shape rule (sampling params dropped, `max_tokens` sent as
   `max_completion_tokens`); read only by the openai and deepseek dialects
+- `src/conversation_identity.rs` -- the closed `ROWS` table deciding whether and
+  where a conversation id goes to an upstream (`row_for` on exact https host and
+  `EgressKind`), the id value rule, `mint_fallback_id` and `sha256_hex`
 - `src/wire_declare.rs` -- egress-side wire-tap reporting for openai-compat,
   openai-responses, gemini and the anthropic-api / Bedrock egresses:
   `serialize_and_deposit` (serialize the body once, deposit those bytes into

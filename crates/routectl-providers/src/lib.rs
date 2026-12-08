@@ -374,6 +374,9 @@ pub(crate) mod wire_declare;
 ))]
 pub(crate) mod managed_keys;
 
+#[cfg(any(feature = "openai-compat", feature = "openai-responses"))]
+pub mod conversation_identity;
+
 #[cfg(feature = "openai-compat")]
 pub mod openai_compat;
 
