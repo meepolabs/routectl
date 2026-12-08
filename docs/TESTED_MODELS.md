@@ -94,6 +94,12 @@ during testing across multiple OpenAI-compatible upstreams:
 Hits `https://opencode.ai/zen/go/v1` with a Cloudflare front. Skipped
 unless `OPENCODE_GO_API_KEY` is set.
 
+Every request to `opencode.ai` carries an `x-opencode-session` header: the
+lowercase hex SHA-256 of the request's conversation key, or, when the
+client sent none, a random id of the same shape kept for the retries and
+fallbacks of that request. See
+[CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
+
 | Model | Mode | Notes |
 |---|---|---|
 | `minimax-m2.7` | complete | |
@@ -230,9 +236,10 @@ Wire-shape notes for the chatgpt-oauth surface:
 - **store flag**: `store:false` sent by default on the chatgpt-oauth
   surface (codex parity).
 - **prompt_cache_key**: forwarded from `provider_extras["prompt_cache_key"]`
-  if present; otherwise the lowercase hex SHA-256 of the inbound session
-  key when the request carried one; omitted otherwise. The endpoint
-  auto-assigns a cache key when the field is absent.
+  if present; otherwise the lowercase hex SHA-256 of the request's
+  conversation key when the request has one; omitted otherwise. Only
+  `chatgpt.com` and `api.openai.com` get the derived value; see
+  [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
 - **encrypted_content (reasoning replay)**: sent on prior-turn reasoning
   items when `encrypted_content` is non-empty. An item carrying a summary
   and no signature is accepted when it names no `id` (with or without an

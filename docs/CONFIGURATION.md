@@ -83,6 +83,7 @@ overlays merge, what's reserved.
 - [header_extras merge](#header_extras-merge) /
   [payload_extras merge](#payload_extras-merge)
   ([client extras by dialect](#client-extras-follow-the-clients-dialect)) /
+  [Conversation id sent upstream](#conversation-id-sent-upstream) /
   [Reserved-header buckets](#reserved-header-buckets)
 - [Worked example: three-source anthropic-beta compose](#worked-example-three-source-anthropic-beta-compose)
 
@@ -1097,6 +1098,55 @@ usage chunk routectl's accounting reads. A client value other than
 counted once per request as the `client_stream_include_usage_overridden`
 policy action. Only an operator `payload_extras` value for
 `stream_options.include_usage` is sent as configured.
+
+## Conversation id sent upstream
+
+A few upstreams receive a conversation id from routectl, so requests from
+one conversation can be grouped there. Which upstream gets one is fixed in
+the code by the provider entry's `format` and the host of its `base_url`;
+there is no config key to turn it on or off. The host must match exactly:
+an `https` `base_url` with no port other than the default, no userinfo
+and no extra subdomain. Every other host, and every entry on the AWS
+`cloud` (Bedrock Mantle, on either OpenAI lane), gets nothing added.
+
+| Host | `format` | Sent as | When |
+|---|---|---|---|
+| `opencode.ai` | `openai-chat` | header `x-opencode-session` | every request |
+| `chatgpt.com` (the Codex surface) | `openai-responses` | body field `prompt_cache_key` | only when the request has a conversation key |
+| `api.openai.com` | `openai-responses` | body field `prompt_cache_key` | only when the request has a conversation key |
+| `api.openai.com` | `openai-chat` | body field `prompt_cache_key` | only when the request has a conversation key |
+| `openrouter.ai` | `openai-chat` | body field `session_id` | only when the request has a conversation key |
+
+The value is the lowercase hex SHA-256 (64 characters) of the
+conversation key routectl resolves from the client request, never the
+client's raw value. On the Anthropic Messages ingress that key is the
+`x-claude-code-session-id` header, else the body's `metadata.session_id`.
+On the two OpenAI ingresses it is the first of the headers `x-session-id`,
+`session_id`, `agent-session-id`, `x-task-id` and `session-id` that
+carries a usable value, else the body's `prompt_cache_key`.
+
+When a request has no conversation key, `opencode.ai` still gets
+`x-opencode-session`: routectl generates a random id of the same 64-hex
+shape for that client request. The same id is sent on every retry and on
+every fallback target of that request, and the next client request gets a
+new one. The rows marked "only when the request has a conversation key"
+get nothing added then.
+
+A value already set wins, and routectl then adds nothing:
+
+- `x-opencode-session` set in the operator's
+  [`header_extras`](#header_extras-merge) replaces routectl's value.
+- A body field already in the request routectl builds, whether a client
+  field the egress forwards (see
+  [client extras by dialect](#client-extras-follow-the-clients-dialect))
+  or the operator's [`payload_extras`](#payload_extras-merge), is sent
+  as it is.
+- For `openrouter.ai`, routectl also adds no `session_id` when the body
+  already carries `prompt_cache_key`, or when the operator's
+  `header_extras` names an `x-session-id` header (in any letter case).
+
+The `chatgpt.com` row is the Codex behavior routectl already had: Codex
+requests are unchanged.
 
 ## Reserved-header buckets
 

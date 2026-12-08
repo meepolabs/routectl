@@ -402,6 +402,12 @@ reasoning_dialect = "openrouter"
 
 OpenRouter uses `HTTP-Referer` to identify your app in its rankings and `X-Title` as the app's display name (<https://openrouter.ai/docs/app-attribution>, read 2026-12-05).
 
+**Conversation id**: on an `openai-chat` entry whose `base_url` is on `openrouter.ai`, a request that has a conversation key carries a body field `session_id` set to the lowercase hex SHA-256 of that key; a request without one gets nothing added. routectl adds no `session_id` when the body already carries `session_id` or `prompt_cache_key` (from the client or from `payload_extras`), or when the entry's `header_extras` names `x-session-id`. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
+
+### opencode (opencode.ai)
+
+An `openai-chat` entry whose `base_url` is on `opencode.ai` (the DeepSeek example above uses `https://opencode.ai/zen/go/v1`) sends an `x-opencode-session` header on every request. Its value is the lowercase hex SHA-256 of the request's conversation key; when the client sent no conversation key, routectl uses a random id of the same shape, kept the same across the retries and fallbacks of that one request. A value for `x-opencode-session` in the entry's `header_extras` replaces it. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
+
 ### OpenAI / o-series / GPT-5
 
 Default works. The OpenAI dialect maps canonical `reasoning.effort` -> wire `reasoning_effort`.
@@ -425,6 +431,8 @@ upstream          = "o3"
 reasoning_dialect = "openai"
 ```
 
+**Conversation id**: on `api.openai.com`, both an `openai-chat` and an `openai-responses` entry send the body field `prompt_cache_key`, set to the lowercase hex SHA-256 of the request's conversation key, only when the request has one and neither the client nor `payload_extras` already set `prompt_cache_key`. An `openai-responses` API-key entry on any other host gets no such field added. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
+
 ### chatgpt-oauth (`openai-responses` provider, `chatgpt.com/backend-api/codex` surface)
 
 The chatgpt-oauth lane is an `openai-responses` entry whose `base_url` is on `chatgpt.com`; that destination selects the ChatGPT request shape. The provider **mimics the codex CLI client header contract** only when its credential is routectl's own codex login (`oauth://codex`) on that host. Any other Responses provider (an api-key entry on another host, Bedrock Mantle, or a `chatgpt.com` entry carrying an `env://` / `file://` token) sends no codex identity headers and no codex User-Agent; a `chatgpt.com` entry with such a token still speaks the ChatGPT request shape. routectl matches that contract on requests to the Codex / ChatGPT-Pro responses API: the User-Agent literal, the `originator` value, the per-process identity headers, and the OAuth refresh client's own header set are the ones the codex CLI sends. If any of these values drift, the upstream may reject requests or require re-authentication (vendor behavior, not re-verified for this release).
@@ -434,6 +442,8 @@ The chatgpt-oauth lane is an `openai-responses` entry whose `base_url` is on `ch
 **Cloudflare cookie jar**: the `chatgpt.com` surface sits behind Cloudflare and pins `__cf_bm`, `_cfuvid`, `cf_clearance`, etc. on first contact. The provider attaches a persistent jar (default path `$XDG_CONFIG_HOME/routectl/cookies/chatgpt.json`, else `~/.config/routectl/cookies/chatgpt.json`, mode `0600`; override via `ROUTECTL_COOKIE_FILE`) so a cold-start does not pay the challenge cycle on every request. The jar is allowlist-filtered to Cloudflare service-cookie names on both load and save, so a stale on-disk file or a hostile Set-Cookie cannot smuggle account / session cookies into the persistence slot.
 
 **Refresh tracing**: the OAuth refresh path emits `tracing::debug!` lines tagged with `refresh_token_sha8` (8 hex chars from `sha256(token)[..4]`) so operators can correlate a 401 across logs without ever surfacing a token VALUE. The success line carries `status`, `new_refresh_token_present`, `new_refresh_token_sha8` (`-` when the response held no new refresh token) and `expires_in`; on failure, `tracing::error!` carries `status`, `error_kind` (`refresh_expired` / `token_endpoint` / `network` / `other`), and `prior_refresh_token_sha8`, which holds the same value the pre-POST line logged as `refresh_token_sha8`. The failure path deliberately does NOT echo any portion of the upstream response body: token-endpoint error envelopes can echo the submitted refresh_token, and logging the body verbatim would defeat the bearer-redaction contract. Non-refresh error paths still carry the truncated body in the human-readable error returned to the caller.
+
+**Conversation id**: an `openai-responses` entry on `chatgpt.com` sends the body field `prompt_cache_key`, set to the lowercase hex SHA-256 of the request's conversation key, only when the request has one and neither the client nor `payload_extras` already set `prompt_cache_key`. This is unchanged Codex behavior. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
 
 **Empty optional arguments**: the chatgpt-oauth model sometimes fills an optional tool argument it has no value for with `""` (a file reader's page range, say), which a client validating against its own schema rejects. On complete and streamed responses routectl removes such an argument from the returned call when it is top-level, its value is exactly `""`, the tool's schema lists it in `properties`, and not in `required`; everything else, including a tool with no `properties` object, passes through unchanged. Counted once per request as `codex_empty_optional_dropped`, whichever path dropped it (see [LOGGING.md](LOGGING.md)). On a stream, a call to a tool whose schema has at least one property not listed in `required` no longer streams its arguments incrementally: they are held until the call ends and then sent in one chunk, filtered (byte for byte when nothing was removed). Calls to other tools still stream as they arrive. The `api-key` and `bedrock-mantle` surfaces are not filtered and stream as before.
 
