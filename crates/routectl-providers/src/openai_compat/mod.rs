@@ -333,6 +333,27 @@ impl OpenAiCompatProvider {
         self.cfg.auth.token().await.map(Some)
     }
 
+    /// The operator `header_extras` this request's headers are built from:
+    /// the router-composed map when present, else this provider's config.
+    fn effective_header_extras(&self, req: &ChatRequest) -> Vec<(String, String)> {
+        crate::http_client::effective_header_extras(
+            &self.cfg.header_extras,
+            req.routectl_internal.header_extras.as_ref(),
+        )
+    }
+
+    /// Add this provider's conversation-identity body field, if it has a
+    /// body row, to the finished body after every extras merge.
+    fn add_conversation_body_field(&self, body: &mut Value, req: &ChatRequest) {
+        conversation_identity::add_body_field(
+            self.identity_row,
+            body,
+            &self.effective_header_extras(req),
+            req,
+            crate::wire_declare::tap(req),
+        );
+    }
+
     fn build_headers(&self, req: &ChatRequest, bearer: Option<&str>) -> Result<HeaderMap> {
         let mut headers = HeaderMap::new();
         if let Some(token) = bearer {
@@ -347,10 +368,7 @@ impl OpenAiCompatProvider {
         // Prefer the router-composed map (provider + model merged at
         // dispatch) if present; fall back to `self.cfg.header_extras`
         // for library consumers that built the provider directly.
-        let source = crate::http_client::effective_header_extras(
-            &self.cfg.header_extras,
-            req.routectl_internal.header_extras.as_ref(),
-        );
+        let source = self.effective_header_extras(req);
         crate::http_client::apply_header_extras(&mut headers, &source, &self.cfg.id, &[]);
         Ok(headers)
     }
@@ -439,6 +457,7 @@ impl Provider for OpenAiCompatProvider {
         #[cfg(feature = "bedrock")]
         self.record_mantle_span_fields();
         let mut body = self.normalize_request(&req)?;
+        self.add_conversation_body_field(&mut body, &req);
         // Force non-streaming.
         body["stream"] = Value::Bool(false);
         crate::wire_declare::declare_stream_flag(&req, false);
@@ -560,6 +579,7 @@ impl Provider for OpenAiCompatProvider {
         #[cfg(feature = "bedrock")]
         self.record_mantle_span_fields();
         let mut body = self.normalize_request(&req)?;
+        self.add_conversation_body_field(&mut body, &req);
         body["stream"] = Value::Bool(true);
         crate::wire_declare::declare_stream_flag(&req, true);
 

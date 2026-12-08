@@ -24,8 +24,14 @@
 
 use std::fmt::Write as _;
 
+#[cfg(feature = "openai-compat")]
+use routectl_core::ChatRequest;
 use routectl_core::identity::is_exact_https_host_in;
 use routectl_core::wire_check::EgressKind;
+#[cfg(feature = "openai-compat")]
+use routectl_core::wire_check::{EditKind, EditSite, WireTap};
+#[cfg(feature = "openai-compat")]
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 /// Where a row's conversation id goes on the outgoing request.
@@ -127,6 +133,69 @@ pub(crate) fn conversation_id(
         return None;
     }
     Some(carried_fallback.map_or_else(mint_fallback_id, str::to_owned))
+}
+
+/// Add `row`'s body-field conversation id to a finished request body.
+///
+/// Adds nothing when there is no row, the row is a header row, the request
+/// yields no id for the row, the body already holds the row's field or a
+/// field the row yields to, or `header_extras` (the effective operator map
+/// the request's headers are built from) names a header the row yields to,
+/// compared case-insensitively. An addition is declared to `tap` as a
+/// cache-placement add at the field's pointer.
+#[cfg(feature = "openai-compat")]
+pub(crate) fn add_body_field(
+    row: Option<&Row>,
+    body: &mut Value,
+    header_extras: &[(String, String)],
+    req: &ChatRequest,
+    tap: Option<&WireTap>,
+) {
+    let Some(row) = row else {
+        return;
+    };
+    let Place::BodyField(field) = row.place else {
+        return;
+    };
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    if obj.contains_key(field) || yields_to_operator_or_client(row, obj, header_extras) {
+        return;
+    }
+    let internal = &req.routectl_internal;
+    let Some(value) = conversation_id(
+        row,
+        internal.inbound_session_key.as_deref(),
+        internal.conversation_fallback_id.as_deref(),
+    ) else {
+        return;
+    };
+    if let Some(tap) = tap {
+        crate::wire_declare::declare(
+            tap,
+            EditSite::CachePlacement,
+            format!("/{field}"),
+            EditKind::Add,
+        );
+    }
+    obj.insert(field.to_owned(), Value::String(value));
+}
+
+#[cfg(feature = "openai-compat")]
+fn yields_to_operator_or_client(
+    row: &Row,
+    body: &Map<String, Value>,
+    header_extras: &[(String, String)],
+) -> bool {
+    row.yields_to_body_fields
+        .iter()
+        .any(|field| body.contains_key(*field))
+        || header_extras.iter().any(|(name, _)| {
+            row.yields_to_headers
+                .iter()
+                .any(|yielded| name.eq_ignore_ascii_case(yielded))
+        })
 }
 
 /// A fresh request-scoped conversation id for a request that carries no
