@@ -629,3 +629,60 @@ async fn opencode_header_row_adds_no_body_field() {
     assert!(sent.body.get(HEADER).is_none(), "{}", sent.body);
     assert_declares_nothing(&sent, "header row");
 }
+
+#[tokio::test]
+async fn opencode_header_on_the_wire_follows_the_effective_header_extras() {
+    let operator_value = "operator-pinned-session";
+    let config_with_header = || OpenAiCompatConfig {
+        header_extras: vec![(HEADER.to_string(), operator_value.to_string())],
+        ..config_for(OPENCODE_HOST, "/zen/go/v1")
+    };
+    let routed = |extras: BTreeMap<String, String>| {
+        let mut req = chat_request(Some(SESSION), None);
+        req.routectl_internal.header_extras = Some(extras);
+        req
+    };
+    let cases = [
+        (
+            "provider config header_extras, no router",
+            config_with_header(),
+            chat_request(Some(SESSION), None),
+            operator_value,
+        ),
+        (
+            "router-composed header_extras",
+            config_for(OPENCODE_HOST, "/zen/go/v1"),
+            routed(BTreeMap::from([(
+                HEADER.to_string(),
+                operator_value.to_string(),
+            )])),
+            operator_value,
+        ),
+        (
+            "empty router-composed map replaces the config value",
+            config_with_header(),
+            routed(BTreeMap::new()),
+            SESSION_SHA256,
+        ),
+        (
+            "no header_extras anywhere",
+            config_for(OPENCODE_HOST, "/zen/go/v1"),
+            chat_request(Some(SESSION), None),
+            SESSION_SHA256,
+        ),
+    ];
+
+    for (name, cfg, req, want) in cases {
+        for call in [Call::Complete, Call::Stream] {
+            let sent = send(OPENCODE_HOST, cfg.clone(), req.clone(), call).await;
+
+            let got: Vec<&str> = sent
+                .headers
+                .get_all(HEADER)
+                .iter()
+                .map(|v| v.to_str().expect("ascii"))
+                .collect();
+            assert_eq!(got, vec![want], "{name}, {call:?}");
+        }
+    }
+}

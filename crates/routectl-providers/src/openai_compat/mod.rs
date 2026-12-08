@@ -344,17 +344,34 @@ impl OpenAiCompatProvider {
 
     /// Add this provider's conversation-identity body field, if it has a
     /// body row, to the finished body after every extras merge.
-    fn add_conversation_body_field(&self, body: &mut Value, req: &ChatRequest) {
+    fn add_conversation_body_field(
+        &self,
+        body: &mut Value,
+        req: &ChatRequest,
+        header_extras: &[(String, String)],
+    ) {
         conversation_identity::add_body_field(
             self.identity_row,
             body,
-            &self.effective_header_extras(req),
+            header_extras,
             req,
             crate::wire_declare::tap(req),
         );
     }
 
+    #[cfg(test)]
     fn build_headers(&self, req: &ChatRequest, bearer: Option<&str>) -> Result<HeaderMap> {
+        self.build_headers_with(req, bearer, &self.effective_header_extras(req))
+    }
+
+    /// `header_extras` is this request's `effective_header_extras`, resolved
+    /// once by the caller and shared with body placement.
+    fn build_headers_with(
+        &self,
+        req: &ChatRequest,
+        bearer: Option<&str>,
+        header_extras: &[(String, String)],
+    ) -> Result<HeaderMap> {
         let mut headers = HeaderMap::new();
         if let Some(token) = bearer {
             headers.insert(
@@ -365,11 +382,7 @@ impl OpenAiCompatProvider {
         }
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         self.insert_conversation_header(&mut headers, req);
-        // Prefer the router-composed map (provider + model merged at
-        // dispatch) if present; fall back to `self.cfg.header_extras`
-        // for library consumers that built the provider directly.
-        let source = self.effective_header_extras(req);
-        crate::http_client::apply_header_extras(&mut headers, &source, &self.cfg.id, &[]);
+        crate::http_client::apply_header_extras(&mut headers, header_extras, &self.cfg.id, &[]);
         Ok(headers)
     }
 
@@ -457,13 +470,14 @@ impl Provider for OpenAiCompatProvider {
         #[cfg(feature = "bedrock")]
         self.record_mantle_span_fields();
         let mut body = self.normalize_request(&req)?;
-        self.add_conversation_body_field(&mut body, &req);
+        let header_extras = self.effective_header_extras(&req);
+        self.add_conversation_body_field(&mut body, &req, &header_extras);
         // Force non-streaming.
         body["stream"] = Value::Bool(false);
         crate::wire_declare::declare_stream_flag(&req, false);
 
         let bearer = self.bearer_token().await?;
-        let headers = self.build_headers(&req, bearer.as_deref())?;
+        let headers = self.build_headers_with(&req, bearer.as_deref(), &header_extras)?;
         let url = self.completions_url();
         debug!(provider = %self.cfg.id, url = %url, "POST chat/completions");
 
@@ -579,7 +593,8 @@ impl Provider for OpenAiCompatProvider {
         #[cfg(feature = "bedrock")]
         self.record_mantle_span_fields();
         let mut body = self.normalize_request(&req)?;
-        self.add_conversation_body_field(&mut body, &req);
+        let header_extras = self.effective_header_extras(&req);
+        self.add_conversation_body_field(&mut body, &req, &header_extras);
         body["stream"] = Value::Bool(true);
         crate::wire_declare::declare_stream_flag(&req, true);
 
@@ -591,7 +606,7 @@ impl Provider for OpenAiCompatProvider {
         );
 
         let bearer = self.bearer_token().await?;
-        let headers = self.build_headers(&req, bearer.as_deref())?;
+        let headers = self.build_headers_with(&req, bearer.as_deref(), &header_extras)?;
         let url = self.completions_url();
         debug!(provider = %self.cfg.id, url = %url, "POST chat/completions (stream)");
 
