@@ -402,7 +402,7 @@ pub struct ResponsesCacheBreakpoint {
 /// `responses_input_passthrough`, `responses_cache_breakpoints`,
 /// `responses_namespaces`, `responses_developer_turns`,
 /// `responses_item_members`, `inbound_session_key`,
-/// `forwarded_bearer`, `provenance`, `anthropic_thinking_display`,
+/// `conversation_fallback_id`, `forwarded_bearer`, `provenance`, `anthropic_thinking_display`,
 /// `anthropic_thinking`), which
 /// egresses read and re-emit deliberately rather than by serialization.
 /// The same holds for the per-request `withheld_betas` the router sets, the
@@ -656,6 +656,19 @@ pub struct RoutectlInternal {
     /// upstream (it rides on `routectl_internal`, which is
     /// `#[serde(skip)]`). Must not be logged raw.
     pub inbound_session_key: Option<String>,
+
+    /// Request-scoped conversation id for an upstream that requires one
+    /// when the request carries no [`Self::inbound_session_key`]: lowercase
+    /// 64-hex, minted once per client request before the router's chain
+    /// walk, so every same-target retry and chain fallback of that request
+    /// sends the same value and the next client request sends another.
+    ///
+    /// NOT a session key: it identifies one client request, not a
+    /// conversation, so the usage ledger, the sticky pin and the prefix
+    /// rewrite detector must never read it. `None` whenever the request
+    /// carries an inbound session key, and for library consumers (a
+    /// provider then mints its own value for that call). Never logged.
+    pub conversation_fallback_id: Option<String>,
 
     /// INBOUND first-party bearer token captured for opt-in passthrough
     /// to the upstream. Wrapped in [`ForwardedBearer`] so the token is

@@ -84,6 +84,9 @@ pub(super) fn apply_layered_overlays(
     // per-model knob, so the per-attempt rebuild from `Default::default()`
     // must carry it across or it resets to `None` on the 2nd chain attempt.
     let captured_inbound_session_key = req.routectl_internal.inbound_session_key.take();
+    // The request-scoped conversation fallback is minted once per client
+    // request; resetting it here would hand a retry or fallback a new id.
+    let captured_conversation_fallback_id = req.routectl_internal.conversation_fallback_id.take();
     // Preserve the ingress-forwarded bearer token: like
     // `inbound_session_key`, it is inbound-request data, not a per-model
     // knob, so the per-attempt rebuild from `Default::default()` must
@@ -174,6 +177,7 @@ pub(super) fn apply_layered_overlays(
     internal.provenance = captured_provenance;
     internal.header_extras = composed_header_extras;
     internal.inbound_session_key = captured_inbound_session_key;
+    internal.conversation_fallback_id = captured_conversation_fallback_id;
     internal.forwarded_bearer = captured_forwarded_bearer;
     internal.stainless_headers = captured_stainless_headers;
     internal.responses_input_passthrough = captured_responses_input_passthrough;
@@ -493,3 +497,7 @@ mod anthropic_thinking_fallback_tests;
 #[cfg(test)]
 #[path = "observation_fallback_tests.rs"]
 mod observation_fallback_tests;
+
+#[cfg(test)]
+#[path = "conversation_fallback_tests.rs"]
+mod conversation_fallback_tests;

@@ -396,7 +396,7 @@ async fn ten_refused_requests_log_nothing_at_warn_or_info() {
         }
 
         // Act
-        let (served, events) = with_capture(async {
+        let (served, events) = Box::pin(with_capture(async {
             let mut served = 0;
             for _ in 0..10 {
                 let req = ChatRequest {
@@ -406,7 +406,7 @@ async fn ten_refused_requests_log_nothing_at_warn_or_info() {
                 served += usize::from(dispatch(&router, surface, req).await);
             }
             served
-        })
+        }))
         .await;
 
         // Assert
