@@ -6,7 +6,7 @@ routectl is a local LLM gateway. It runs on your machine and translates, routes,
 across every provider and subscription you have, and it shows you what is working. Point your harness
 (Claude Code, Codex, an SDK or any app that speaks the Anthropic or OpenAI API) at `127.0.0.1:8787`, and use
 it with any model you configured: a Claude or ChatGPT subscription account, an API key, or a model on AWS
-Bedrock. The harness gets routectl's address and a placeholder key. routectl holds the real credentials.
+Bedrock. routectl holds the real credentials, so the harness needs only routectl's address and no real key.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust 1.95](https://img.shields.io/badge/Rust-1.95-orange.svg)](https://www.rust-lang.org)
