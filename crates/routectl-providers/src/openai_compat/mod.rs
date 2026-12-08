@@ -40,6 +40,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::Value;
 use tracing::debug;
 
+use routectl_core::wire_check::EgressKind;
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Error, Provider, Result, StaticToken, TokenSource,
     UpstreamBody, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
@@ -48,6 +49,7 @@ use routectl_core::{
 
 use sse::ThinkTagAccumulator;
 
+use crate::conversation_identity::{self, Place, Row};
 use crate::stream_completion::missing_terminal;
 use crate::upstream_error::{CarriedBody, UpstreamErrorRead};
 
@@ -192,6 +194,9 @@ impl From<routectl_core::CoreHistoryReasoning> for HistoryReasoning {
 pub struct OpenAiCompatProvider {
     cfg: OpenAiCompatConfig,
     client: reqwest::Client,
+    /// Conversation-identity row for this provider's host and egress kind,
+    /// resolved once in `new()`.
+    identity_row: Option<&'static Row>,
 }
 
 impl OpenAiCompatProvider {
@@ -210,7 +215,20 @@ impl OpenAiCompatProvider {
         let client =
             crate::http_client::build_no_redirect(cfg.user_agent.as_deref(), &cfg.base_url)
                 .expect("reqwest no-redirect client build failed (TLS init?); fatal at startup");
-        Self { cfg, client }
+        #[cfg(feature = "bedrock")]
+        let kind = if cfg.mantle.is_some() {
+            EgressKind::OpenaiCompatMantle
+        } else {
+            EgressKind::OpenaiCompat
+        };
+        #[cfg(not(feature = "bedrock"))]
+        let kind = EgressKind::OpenaiCompat;
+        let identity_row = conversation_identity::row_for(&cfg.base_url, kind);
+        Self {
+            cfg,
+            client,
+            identity_row,
+        }
     }
 
     fn completions_url(&self) -> String {
@@ -325,6 +343,7 @@ impl OpenAiCompatProvider {
             );
         }
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        self.insert_conversation_header(&mut headers, req);
         // Prefer the router-composed map (provider + model merged at
         // dispatch) if present; fall back to `self.cfg.header_extras`
         // for library consumers that built the provider directly.
@@ -334,6 +353,26 @@ impl OpenAiCompatProvider {
         );
         crate::http_client::apply_header_extras(&mut headers, &source, &self.cfg.id, &[]);
         Ok(headers)
+    }
+
+    /// Stamp this provider's conversation-identity header row, if it has
+    /// one. Runs before `header_extras` so an operator value for the same
+    /// header replaces it.
+    fn insert_conversation_header(&self, headers: &mut HeaderMap, req: &ChatRequest) {
+        let Some(row) = self.identity_row else {
+            return;
+        };
+        let Place::Header(name) = row.place else {
+            return;
+        };
+        let internal = &req.routectl_internal;
+        if let Some(value) = conversation_identity::conversation_id(
+            row,
+            internal.inbound_session_key.as_deref(),
+            internal.conversation_fallback_id.as_deref(),
+        ) {
+            crate::http_client::insert_header(headers, &self.cfg.id, name, &value);
+        }
     }
 
     /// Build the outgoing chat/completions request. The body is serialized
@@ -2110,6 +2149,10 @@ mod wire_tap_tests;
 #[cfg(test)]
 #[path = "chat_shape_wire_tests.rs"]
 mod chat_shape_wire_tests;
+
+#[cfg(test)]
+#[path = "conversation_identity_tests.rs"]
+mod conversation_identity_tests;
 
 #[cfg(all(test, feature = "bedrock"))]
 #[path = "mantle_identity_tests.rs"]

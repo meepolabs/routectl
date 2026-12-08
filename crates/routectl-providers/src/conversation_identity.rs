@@ -22,10 +22,6 @@
 //! records body bytes and body edits only, so a header has no pointer there;
 //! header rows are pinned by built-request tests instead.
 
-// An openai-compat-only build reads none of the table yet: only the
-// router's `mint_fallback_id` is reachable there.
-#![cfg_attr(not(feature = "openai-responses"), allow(dead_code))]
-
 use std::fmt::Write as _;
 
 use routectl_core::identity::is_exact_https_host_in;
