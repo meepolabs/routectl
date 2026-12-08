@@ -1,33 +1,50 @@
 # routectl
 
-**Pool your subscription accounts, API keys and cloud models behind one local address.**
+**Any AI tool. Any model you pay for. One local gateway that keeps them working.**
 
-routectl is a single binary that runs on your machine. You point Claude Code, Codex or any client that
-speaks the Anthropic or OpenAI API at `127.0.0.1`, and routectl sends each request to a provider you
-configured. Several Claude or ChatGPT subscription accounts can work as one pool, beside API keys and
-models on AWS Bedrock, in one config.
-
-A subscription login is for your own use on your own machine, and whether a provider permits using a
-subscription through a tool like routectl is set by that provider's terms. Read
-[Responsible use](#responsible-use) before you sign in to an account.
+routectl is a local LLM gateway. It runs on your machine and translates, routes, retries and falls back
+across every provider and subscription you have, and it shows you what is working. Point your harness
+(Claude Code, Codex, an SDK or any app that speaks the Anthropic or OpenAI API) at `127.0.0.1:8787`, and use
+it with any model you configured: a Claude or ChatGPT subscription account, an API key, or a model on AWS
+Bedrock. The harness gets routectl's address and a placeholder key. routectl holds the real credentials.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust 1.95](https://img.shields.io/badge/Rust-1.95-orange.svg)](https://www.rust-lang.org)
 
-What it does:
+## Why routectl
 
-- **Several accounts as one pool.** routectl keeps each conversation on one account and sends the request
-  to another account in the pool when that one is unavailable.
-- **Fallback between models.** A model name can map to a chain of models. When the first one fails, the
-  request goes to the next.
-- **Any accepted API format in, any provider out.** A harness that speaks the Anthropic Messages format
-  can use an OpenAI-compatible provider, and the other way round. routectl translates the request and the
-  answer.
-- **Local by default.** It listens on loopback only unless you say otherwise, so other machines cannot reach
-  it directly. Its config holds references to keys and logins, never the secrets themselves. See
-  [SECURITY.md](SECURITY.md).
-- **You can see what happened.** A dashboard at `http://127.0.0.1:8787/` shows recent requests and the state
-  of each account, and `routectl usage` sums up usage and cost.
+**Connect: any tool, any model you pay for.**
+
+- Your harness keeps the API format it already speaks: Anthropic Messages, OpenAI Chat Completions or OpenAI
+  Responses. routectl translates the request and the answer, so Claude Code can run on a ChatGPT
+  subscription account, a Bedrock model or an OpenAI-compatible service.
+- Streaming, tool calls and reasoning are translated between formats, and prompt caching keeps working the
+  way each provider supports it. Most models need no settings. The ones that do are listed in the
+  [provider notes](docs/PROVIDER-QUIRKS.md).
+- A model name goes to the model you mapped it to, then to the fallbacks you listed, in order. A name you
+  did not map goes to the `default` you set. routectl never chooses a model by cost or speed.
+
+**Keep working: when a provider fails, an account runs out, or a provider changes what it accepts.**
+
+- When a request fails, routectl retries it or sends it to the next model in a fallback chain you define.
+- Several accounts of one provider work as one pool. A conversation stays on one account, so its prompt
+  cache stays usable, and moves to another account when that one is unavailable. For subscription accounts,
+  routectl reads how much of each usage limit is left and starts new conversations where there is room.
+- routectl learns from live traffic what each model and provider accepts and adjusts later requests, so a
+  change at a provider is less often a failed request or a setting you have to find.
+
+**See and manage: one place for every provider.**
+
+- A dashboard at `http://127.0.0.1:8787/` shows traffic for the range you pick, each subscription account's
+  usage and limits, estimated cost, and which providers and models are failing and why. `routectl usage`
+  sums up usage and cost, and `routectl doctor` says what needs fixing.
+- `routectl login` signs in to a subscription account, and routectl stores and renews that login. API keys
+  stay where you keep them: the config holds a reference to each one, never the secret.
+- Local by default. routectl is one binary that listens on loopback only unless you say otherwise, and
+  requests go from your machine straight to your providers. See [SECURITY.md](SECURITY.md).
+
+Whether a provider permits using a subscription account through a tool like routectl is set by that
+provider's terms. Read [Responsible use](#responsible-use) before you sign in to one.
 
 ## Install
 
@@ -189,7 +206,7 @@ Deliberate non-goals (see [ROADMAP.md](ROADMAP.md) for the reasons):
 - A caching layer
 - Routing decisions by cost or latency inside routectl: it exposes the numbers, and the harness decides
 
-If you need those, use [LiteLLM](https://github.com/BerriAI/litellm) or a dedicated gateway.
+If you need those, use [LiteLLM](https://github.com/BerriAI/litellm) or a gateway built for a team.
 
 ## Contributing
 

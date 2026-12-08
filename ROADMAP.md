@@ -1,6 +1,6 @@
 # routectl roadmap
 
-routectl is a single-binary LLM router. This file lists shipped
+routectl is a local LLM gateway in a single binary. This file lists shipped
 releases, planned work, deferred items, and explicit non-goals. For
 per-feature change history see [CHANGELOG.md](CHANGELOG.md).
 

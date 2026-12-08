@@ -223,13 +223,12 @@ maintainer = "Meepo Labs <noreply@meepolabs.com>"
 copyright = "2026, Meepo Labs"
 license-file = ["../../LICENSE", "0"]
 extended-description = """\
-routectl is a translation pipe between OpenAI Chat Completions / \
-Anthropic Messages clients and N upstream model providers. It speaks \
-both ingress dialects on /v1/chat/completions and /v1/messages, fans \
-out to OpenAI-compatible APIs, the Anthropic Messages API, and AWS \
-Bedrock (InvokeModel + Converse), and supports alias chains, \
-fallbacks, retry policy, listener auth, and per-provider runtime \
-gates."""
+routectl is a local LLM gateway between clients that speak the \
+Anthropic Messages, OpenAI Chat Completions or OpenAI Responses API \
+and the model providers you configure: OpenAI-compatible APIs, the \
+Anthropic Messages API, subscription accounts and AWS Bedrock. It \
+translates between API formats and supports alias chains, fallbacks, \
+retry policy, account pools, listener auth and a local dashboard."""
 section = "utils"
 priority = "optional"
 assets = [

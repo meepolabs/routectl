@@ -1,7 +1,8 @@
 # routectl docs
 
-Documentation for [routectl](../README.md). The README says what routectl is
-and how to install it. The pages here are listed by what you want to do.
+Documentation for [routectl](../README.md), a local LLM gateway. The README says
+what routectl does and how to install it. The pages here are listed by what you
+want to do.
 
 ## Using routectl
 

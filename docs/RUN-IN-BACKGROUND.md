@@ -94,7 +94,7 @@ Use this on Linux when you installed routectl with the install script or built i
 
    ```
    [Unit]
-   Description=routectl local LLM router
+   Description=routectl local LLM gateway
 
    [Service]
    ExecStart=%h/.local/bin/routectl serve

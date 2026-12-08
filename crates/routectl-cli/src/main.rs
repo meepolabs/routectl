@@ -46,7 +46,7 @@ fn group_by_value_parser() -> impl TypedValueParser<Value = GroupDim> {
 #[command(
     name = "routectl",
     version,
-    about = "Local LLM router with fallback chains"
+    about = "Local LLM gateway: any AI tool, any model you pay for"
 )]
 struct Cli {
     /// Path to config file. Defaults to `$XDG_CONFIG_HOME/routectl/config.toml`

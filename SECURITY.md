@@ -8,7 +8,7 @@ security reports.
 
 ## Security posture
 
-routectl is a local-first proxy that handles provider credentials, so
+routectl is a local LLM gateway that handles provider credentials, so
 the defaults are conservative:
 
 - **Loopback by default.** The server binds `127.0.0.1` and refuses a
@@ -39,7 +39,7 @@ the defaults are conservative:
 
 ## Scope notes
 
-routectl is a single-operator local tool, not a multi-tenant gateway:
+routectl is a local gateway for one person, not a shared or multi-tenant one:
 there is no user management, SSO, or audit-log compliance surface,
 and it is not designed to be exposed to untrusted networks. See the
 README's responsible-use section for the operating envelope.
