@@ -1,6 +1,6 @@
 # Working on routectl
 
-routectl is a Rust LLM routing proxy: three HTTP ingress dialects
+routectl is a local LLM gateway written in Rust: three HTTP ingress dialects
 (OpenAI Chat Completions, Anthropic Messages, OpenAI Responses) feed
 one canonical `ChatRequest` and five egress provider classes
 (openai-compat, anthropic-api, bedrock, openai-responses, gemini).

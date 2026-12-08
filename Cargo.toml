@@ -167,7 +167,7 @@ lto = "thin"
 codegen-units = 1
 # `opt-level = "z"` optimizes for binary size at the cost of runtime
 # speed (roughly 10-30% smaller binary, ~5-15% slower hot paths
-# depending on benchmark). routectl is a streaming-translation proxy
+# depending on benchmark). routectl is a local LLM gateway that streams,
 # where per-request latency directly affects user-visible streaming
 # feel, so this trade is debatable. Kept at "z" because (a) the
 # default deploy target is a single-binary CLI where size matters,
