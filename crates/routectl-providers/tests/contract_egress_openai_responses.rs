@@ -411,3 +411,44 @@ mod scenario_8_store_honored_api_key_lane {
         );
     }
 }
+
+// =====================================================================
+// Codex request bytes with an inbound session key
+// =====================================================================
+//
+// Exact compact bytes, not a JSON snapshot: semantic equality would not
+// catch a change in key order or number formatting. The bytes are
+// `serde_json::to_vec` of the `normalize_request` value, which is what
+// the transport sends.
+
+#[test]
+fn codex_session_cache_key_request_bytes_stay_unchanged() {
+    let mut cfg = OpenAiResponsesConfig::new("openai-responses-test", "test-key");
+    cfg.client_identity = true;
+    cfg.installation_id = Some("00000000-0000-4000-8000-000000000001".into());
+    let provider = OpenAiResponsesProvider::new(cfg);
+    let mut req = scenarios::scenario_1_system_handling();
+    req.routectl_internal.inbound_session_key = Some("codex-session-7f3e".into());
+
+    let body = provider
+        .normalize_request(&req)
+        .expect("openai_responses normalize");
+    let bytes =
+        String::from_utf8(serde_json::to_vec(&body).expect("serialize body")).expect("utf-8 body");
+
+    // printf '%s' codex-session-7f3e | sha256sum
+    // -> ad367646d8e3c2f215ee1396873c3992be45b0a036aa495163318406205e90a2
+    const EXPECTED: &str = concat!(
+        r#"{"client_metadata":{"x-codex-installation-id":"00000000-0000-4000-8000-000000000001"},"#,
+        r#""include":["reasoning.encrypted_content"],"#,
+        r#""input":[{"content":[{"text":"Hello!","type":"input_text"}],"role":"user","type":"message"}],"#,
+        r#""instructions":"You are a helpful assistant.","#,
+        r#""model":"claude-3-opus","#,
+        r#""parallel_tool_calls":true,"#,
+        r#""prompt_cache_key":"#,
+        r#""ad367646d8e3c2f215ee1396873c3992be45b0a036aa495163318406205e90a2","#,
+        r#""store":false,"#,
+        r#""stream":false}"#,
+    );
+    assert_eq!(bytes, EXPECTED);
+}
