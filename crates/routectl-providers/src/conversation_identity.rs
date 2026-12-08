@@ -3,8 +3,9 @@
 //!
 //! One closed table decides it. A row is selected by the provider's exact
 //! `https` host (via [`routectl_core::identity::is_exact_https_host_in`]:
-//! no explicit port, no userinfo, no trailing dot, no subdomain) and by its
-//! exact [`EgressKind`]. A host and kind with no row gets nothing; there is
+//! no port other than the default, so an explicit `:443` matches and any
+//! other port does not; no userinfo, no trailing dot, no subdomain) and by
+//! its exact [`EgressKind`]. A host and kind with no row gets nothing; there is
 //! no wildcard and no per-vendor fallback, and the Bedrock managed-surface
 //! kinds have no rows.
 //!

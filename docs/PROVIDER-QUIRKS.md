@@ -406,7 +406,7 @@ OpenRouter uses `HTTP-Referer` to identify your app in its rankings and `X-Title
 
 ### opencode (opencode.ai)
 
-An `openai-chat` entry whose `base_url` is on `opencode.ai` (the DeepSeek example above uses `https://opencode.ai/zen/go/v1`) sends an `x-opencode-session` header on every request. Its value is the lowercase hex SHA-256 of the request's conversation key; when the client sent no conversation key, routectl uses a random id of the same shape, kept the same across the retries and fallbacks of that one request. A value for `x-opencode-session` in the entry's `header_extras` replaces it. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
+An `openai-chat` entry whose `base_url` is on `opencode.ai` (the DeepSeek example above uses `https://opencode.ai/zen/go/v1`) sends an `x-opencode-session` header on every chat-completion request (the `routectl provider probe` model list gets none). Its value is the lowercase hex SHA-256 of the request's conversation key; when the client sent no conversation key, routectl uses a random id of the same shape, kept the same across the retries and fallbacks of that one request. A value for `x-opencode-session` in the entry's `header_extras` replaces it. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
 
 ### OpenAI / o-series / GPT-5
 

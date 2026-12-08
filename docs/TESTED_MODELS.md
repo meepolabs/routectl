@@ -94,10 +94,10 @@ during testing across multiple OpenAI-compatible upstreams:
 Hits `https://opencode.ai/zen/go/v1` with a Cloudflare front. Skipped
 unless `OPENCODE_GO_API_KEY` is set.
 
-Every request to `opencode.ai` carries an `x-opencode-session` header: the
-lowercase hex SHA-256 of the request's conversation key, or, when the
-client sent none, a random id of the same shape kept for the retries and
-fallbacks of that request. See
+Every chat-completion request to `opencode.ai` carries an
+`x-opencode-session` header: the lowercase hex SHA-256 of the request's
+conversation key, or, when the client sent none, a random id of the same
+shape kept for the retries and fallbacks of that request. See
 [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
 
 | Model | Mode | Notes |

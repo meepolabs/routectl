@@ -1111,7 +1111,7 @@ and no extra subdomain. Every other host, and every entry on the AWS
 
 | Host | `format` | Sent as | When |
 |---|---|---|---|
-| `opencode.ai` | `openai-chat` | header `x-opencode-session` | every request |
+| `opencode.ai` | `openai-chat` | header `x-opencode-session` | every chat-completion request |
 | `chatgpt.com` (the Codex surface) | `openai-responses` | body field `prompt_cache_key` | only when the request has a conversation key |
 | `api.openai.com` | `openai-responses` | body field `prompt_cache_key` | only when the request has a conversation key |
 | `api.openai.com` | `openai-chat` | body field `prompt_cache_key` | only when the request has a conversation key |
@@ -1131,6 +1131,10 @@ shape for that client request. The same id is sent on every retry and on
 every fallback target of that request, and the next client request gets a
 new one. The rows marked "only when the request has a conversation key"
 get nothing added then.
+
+Only chat requests carry a conversation id. The model-list request
+`routectl provider probe` sends has no conversation and gets none, on
+`opencode.ai` too.
 
 A value already set wins, and routectl then adds nothing:
 

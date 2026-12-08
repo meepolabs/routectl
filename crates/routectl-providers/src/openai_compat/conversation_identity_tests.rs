@@ -1,5 +1,5 @@
 //! The openai-compat egress sends `x-opencode-session` to opencode.ai on
-//! every request: the hashed conversation key, else the router's carried
+//! every chat request: the hashed conversation key, else the router's carried
 //! fallback id, else a fresh id. An operator `header_extras` value for the
 //! same header wins, and a host without a row gets no header.
 //!
