@@ -95,10 +95,15 @@
   /* A meter in a table cell: the bar, then the used figure in a column as
      wide as "100%", so every bar in a table column ends at one x. */
   --meter-cols-cell: minmax(4rem, 1fr) 3rem;
-  /* The least width of an Accounts table's account column and of each of
-     its window columns, so a bar never narrows below a readable length. */
-  --col-seat: 7rem;
+  /* The Accounts tables' one column template, shared by every pool table
+     so a window's bars start at one x in each: the account column's share
+     of the table (a number, so the table's least width can be worked out
+     from it), the least width of a window column, so a bar never narrows
+     below a readable length, and the requests and cost columns. */
+  --col-acct-seat-share: 0.17;
   --col-window: 9rem;
+  --col-acct-req: 4.5rem;
+  --col-acct-cost: 5.5rem;
   /* The key column of every detail panel: wide enough for the longest
      short key on one line, so values share one left edge. */
   --col-detail-key: 9rem;

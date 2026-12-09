@@ -1,5 +1,5 @@
 //! The dense review case: the five-seat pool beside a passthrough-style
-//! twin of its upstream, thirty models over nine more entries priced from
+//! twin of its upstream, the models of nine more entries priced from
 //! the shipped table, a lane whose responses changed in transit on a dozen
 //! paths, learned capabilities in every verdict, a whole offline doctor
 //! report and a day of mixed traffic. Everything the shared case code does
@@ -328,8 +328,9 @@ pub(super) fn models_panel(config: &Config, state: &CaseState, now_ms: i64) -> P
 }
 
 /// The offline doctor report over `config` at `now_ms`: the anthropic login
-/// present with five stored seats, `seat-4`'s token expired, the moonshot
-/// key unresolved, and the cache section read from the case ledger.
+/// present with the pool's five stored seats and the spare one, `seat-4`'s
+/// token expired, the moonshot key unresolved, and the cache section read
+/// from the case ledger.
 pub(super) fn doctor_report(
     config: &Config,
     raw_config: &str,
@@ -354,6 +355,7 @@ pub(super) fn doctor_report(
         ],
         seats: (1..=5)
             .map(|n| (format!("anthropic#s{n}"), n != 4))
+            .chain([("anthropic#sp".to_string(), true)])
             .collect(),
         unresolved: vec![UNRESOLVED_ENTRY],
         cache_ignore,

@@ -675,8 +675,23 @@
    recolored. */
 .acct-pool { min-width: 0; }
 .acct-pool + .acct-pool { margin-top: var(--sp-3); }
-.acct-table { font-size: var(--fs-base); }
-.acct-table thead th { vertical-align: bottom; }
+/* One fixed column template (the colgroup acctColumns draws): the account
+   column a share of the table, requests and cost set widths, and the window
+   columns, which name no width, split the rest equally. No width depends on
+   what a cell holds, so a long name wraps inside its column and the window
+   columns start at one x in every table on the view. Below the least width
+   that keeps every window column at --col-window the table scrolls inside
+   its card. --acct-win-cols is the table's window column count. */
+.acct-table {
+  font-size: var(--fs-base);
+  table-layout: fixed;
+  min-width: calc((var(--acct-win-cols, 1) * var(--col-window) + var(--col-acct-req) +
+    var(--col-acct-cost)) / (1 - var(--col-acct-seat-share)));
+}
+.acct-col-seat { width: calc(var(--col-acct-seat-share) * 100%); }
+.acct-col-req { width: var(--col-acct-req); }
+.acct-col-cost { width: var(--col-acct-cost); }
+.acct-table thead th { vertical-align: bottom; white-space: normal; }
 .acct-table tbody th,
 .acct-table tbody td {
   border-bottom: 0;
@@ -690,7 +705,6 @@
 .acct-table .acct-seat-head {
   font-family: var(--font-ui);
   font-weight: 400;
-  min-width: var(--col-seat);
 }
 .acct-name {
   display: block;
@@ -720,7 +734,6 @@
 .acct-login--broken .acct-state-dot { background: var(--neg); }
 .acct-login--blocked { color: var(--warn); }
 .acct-login--broken { color: var(--neg); }
-.acct-table .acct-win-head { min-width: var(--col-window); white-space: normal; }
 .acct-win .meter {
   grid-template-columns: var(--meter-cols-cell);
   column-gap: var(--sp-2);

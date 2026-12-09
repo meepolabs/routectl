@@ -163,6 +163,7 @@
       return wrap;
     }
     var ctx = {
+      cols: acctWindowColumns(rows.map(acctWindowsByKey)),
       nowMs: panelNowMs(rec),
       traffic: acctSeatTraffic(SOURCES[QUERY_SEATS_SOURCE]),
       places: acctPlacementIndex(rec.data.placement),
@@ -265,21 +266,25 @@
 
   // ---- one table per pool --------------------------------------------------
 
-  // One row per account and one column per usage window any of them reports,
-  // so every bar of a window sits in one column and starts and ends at one
-  // x; then the traffic in the range. Each account is its own tbody: its
-  // row, then the lines only it carries (cause, fix, placement, poll), each
-  // across the whole table.
+  // One row per account and one column per usage window any account on the
+  // view reports (ctx.cols), the same columns in every table; then the
+  // traffic in the range. The columns' widths come from the colgroup, never
+  // from what a cell holds, so a window's bars start and end at one x in
+  // every table, whatever the seat names. Each account is its own tbody:
+  // its row, then the lines only it carries (cause, fix, placement, poll),
+  // each across the whole table.
   function acctTable(groupId, caption, seatHead, rows, ctx, pool) {
     var byKey = rows.map(acctWindowsByKey);
-    var cols = acctWindowColumns(byKey);
+    var cols = ctx.cols;
     var t = document.createElement('table');
     t.id = groupId + '-table';
     t.className = 'acct-table';
+    t.style.setProperty('--acct-win-cols', String(Math.max(cols.length, 1)));
     var cap = document.createElement('caption');
     cap.className = 'sr-only';
     cap.textContent = caption;
     t.appendChild(cap);
+    t.appendChild(acctColumns(Math.max(cols.length, 1)));
     t.appendChild(acctTableHead(seatHead, cols, ctx.traffic.stale));
     var span = 1 + Math.max(cols.length, 1) + ACCT_TRAFFIC_COLS;
     rows.forEach(function (row, i) {
@@ -292,6 +297,23 @@
   }
 
   var ACCT_TRAFFIC_COLS = 2;
+
+  // The account column, the window columns, then requests and cost. Every
+  // column but the account's has a set width, so the account column takes
+  // what is left and a long name wraps inside it. The window count sets the
+  // table's least width, past which it scrolls inside its card.
+  function acctColumns(windowCols) {
+    var group = document.createElement('colgroup');
+    var classes = ['acct-col-seat'];
+    for (var i = 0; i < windowCols; i++) { classes.push('acct-col-win'); }
+    classes.push('acct-col-req', 'acct-col-cost');
+    classes.forEach(function (cls) {
+      var col = document.createElement('col');
+      col.className = cls;
+      group.appendChild(col);
+    });
+    return group;
+  }
 
   // The head: the account, each window named by its length with "used",
   // said here once for every figure under it, then the traffic. A table

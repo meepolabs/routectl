@@ -195,6 +195,49 @@
     });
   });
 
+  // The column template every Accounts table shares: each table's window
+  // heads and their left edges, every bar's left edge and width by its
+  // column's head, and how tall each account name draws, so a name that
+  // wraps shows against one that does not.
+  function templateOf(table) {
+    var heads = Array.prototype.slice.call(table.querySelectorAll('thead th'));
+    var bars = [];
+    Array.prototype.forEach.call(table.querySelectorAll('tr.acct-seat-row'), function (tr) {
+      Array.prototype.forEach.call(tr.children, function (cell, i) {
+        var bar = cell.querySelector('.meter-bar');
+        if (!bar) { return; }
+        var box = bar.getBoundingClientRect();
+        bars.push({ head: heads[i].textContent, left: box.left, width: box.width });
+      });
+    });
+    return {
+      id: table.id,
+      scrolls: wrapScrolls(table),
+      heads: heads.map(function (th) {
+        return { text: th.textContent, left: th.getBoundingClientRect().left };
+      }),
+      bars: bars,
+      names: Array.prototype.map.call(table.querySelectorAll('.acct-name'), function (n) {
+        return { text: n.textContent, height: n.getBoundingClientRect().height };
+      })
+    };
+  }
+
+  d.scenario('case-accounts-template', function () {
+    return d.waitUntil('the pool tables', function () {
+      return !!document.querySelector('#body-accounts .acct-table .meter-bar');
+    }, 30000).then(function () {
+      return {
+        inner_width: window.innerWidth,
+        root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+        page_scrolls_sideways:
+          document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        tables: Array.prototype.map.call(
+          document.querySelectorAll('#body-accounts .acct-pool .acct-table'), templateOf)
+      };
+    });
+  });
+
   // Every window cell of the pool table: the column's head, then for each
   // account what the cell holds, a meter or the dash with its spoken name.
   d.scenario('case-accounts-window-cells', function () {

@@ -117,8 +117,9 @@ fn standings(aggregate: &Value) -> Vec<(String, Value, String)> {
 }
 
 /// The paced case: three seats in one pool, every one ranked on pace, the
-/// two with the same reading tied first. Only `c` reports a seven-day
-/// window beside the five-hour one all three share.
+/// two with the same reading tied first, and a fourth seat alone in pool
+/// `standby`. Only `c` reports a seven-day window beside the five-hour one
+/// the pool's three share.
 #[test]
 fn the_paced_case_ranks_every_seat_on_pace() {
     let agg = aggregate(UiCase::PacedPool);
@@ -141,10 +142,18 @@ fn the_paced_case_ranks_every_seat_on_pace() {
             ("anthropic#c".to_string(), json!(2), "pace".to_string()),
         ]
     );
-    assert!(
-        accounts(&agg)
-            .iter()
-            .all(|r| r["pools"] == json!(["seats"]))
+    let pools: Vec<(&Value, &Value)> = accounts(&agg)
+        .iter()
+        .map(|r| (&r["account"], &r["pools"]))
+        .collect();
+    assert_eq!(
+        pools,
+        [
+            (&json!("anthropic#a"), &json!(["seats"])),
+            (&json!("anthropic#b"), &json!(["seats"])),
+            (&json!("anthropic#c"), &json!(["seats"])),
+            (&json!("anthropic#sp"), &json!(["standby"])),
+        ]
     );
     assert_eq!(lengths("anthropic#a"), [18_000]);
     assert_eq!(lengths("anthropic#b"), [18_000]);
@@ -438,12 +447,12 @@ fn the_dense_case_pool_mixes_usage_and_holds_one_seat_back() {
     assert_eq!(unranked, 2, "{reasons:?}");
 }
 
-/// The dense case's Models rows: the pool's upstream on six lanes (the
-/// five seats and the relay) in three states, a seat lane changed in
-/// transit on at least ten paths, most first, and learned capabilities on
+/// The dense case's Models rows: the pool's upstream on seven lanes (the
+/// five seats, the `standby` pool's one and the relay) in three states, a
+/// seat lane changed in transit on at least ten paths, most first, and learned capabilities on
 /// three seats in every verdict the Models view words.
 #[test]
-fn the_dense_case_models_show_six_lanes_transit_and_capabilities() {
+fn the_dense_case_models_show_seven_lanes_transit_and_capabilities() {
     let agg = aggregate(UiCase::Dense);
     let rows = rows_of(panel(&agg, "models"), "rows");
     let on_pool: Vec<&Value> = rows
@@ -451,7 +460,7 @@ fn the_dense_case_models_show_six_lanes_transit_and_capabilities() {
         .filter(|r| r["upstream"] == "claude-sonnet-4-5")
         .collect();
 
-    assert_eq!(on_pool.len(), 6, "{on_pool:#?}");
+    assert_eq!(on_pool.len(), 7, "{on_pool:#?}");
     let states: std::collections::BTreeSet<&str> = on_pool
         .iter()
         .map(|r| r["state"].as_str().expect("a state"))
@@ -510,7 +519,7 @@ fn the_dense_case_prices_name_every_source() {
     let prices: Vec<&Value> = models.iter().flat_map(|m| rows_of(m, "prices")).collect();
     let from = |source: &str| prices.iter().filter(|p| p["source"] == source).count();
 
-    assert_eq!(models.len(), 30, "{} models", models.len());
+    assert_eq!(models.len(), 31, "{} models", models.len());
     assert!(from("shipped") > prices.len() / 2, "{prices:#?}");
     assert!(
         prices

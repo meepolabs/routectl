@@ -54,7 +54,8 @@ pub enum UiCase {
     /// ranked as its reading stands.
     FiveSeatPool,
     /// A three-seat pool the pace rule ranks on pace alone, two seats tied
-    /// first; one seat also reports a seven-day window the others lack.
+    /// first; one seat, with a long name, also reports a seven-day window
+    /// the others lack.
     PacedPool,
     /// A two-seat pool with one seat logged out.
     LoggedOut,
@@ -65,8 +66,8 @@ pub enum UiCase {
     /// traffic; and a two-seat pool nothing was sent to.
     PassthroughHop,
     /// Every view at a daily operator's density: a five-seat pool in mixed
-    /// states beside a passthrough-style twin and eight more entries, 30
-    /// models in total, a lane changed in transit on a dozen paths, learned
+    /// states beside a passthrough-style twin, a one-seat pool and eight
+    /// more entries, 31 models in total, a lane changed in transit on a dozen paths, learned
     /// capabilities in every verdict, a whole doctor report and a day of
     /// mixed traffic.
     Dense,
@@ -174,8 +175,9 @@ impl UiCase {
                         windows: vec![(FIVE_HOURS, 0.60, 1, false), (SEVEN_DAYS, 0.35, 1, false)],
                         requests_hours_ago: vec![2],
                         standing: Some(ranked(2, "roomy", 0.8, "pace")),
-                        ..SeatSpec::new("seat-c", "c")
+                        ..SeatSpec::new(LONG_ENTRY_EAST, "c")
                     },
+                    spare_seat(),
                 ],
                 keyed_entries: false,
                 hop: false,
@@ -243,8 +245,8 @@ struct Layout {
 /// The dense pool, ranked as the pace rule ranks these readings with each
 /// reset half a window away: `s3` first (its five-hour window not started),
 /// `s1` second, `s2` near its five-hour limit and held back as low on room,
-/// `s4` at its limit with an expired login and `s5` revoked with stale
-/// readings, both unranked.
+/// `s4` at its limit with an expired login and `s5`, on an entry with a
+/// long name, revoked with stale readings, both unranked.
 fn dense_seats() -> Vec<SeatSpec> {
     vec![
         SeatSpec {
@@ -274,16 +276,37 @@ fn dense_seats() -> Vec<SeatSpec> {
             unusable_min: Some(90),
             cause: UnusableCause::Revoked,
             standing: Some(unavailable("credential_unusable")),
-            ..SeatSpec::new("seat-5", "s5")
+            ..SeatSpec::new(LONG_ENTRY_WEST, "s5")
         },
+        spare_seat(),
     ]
 }
+
+/// A short-named seat alone in a second pool, with a model of its own, so
+/// an Accounts view draws two pool tables whose seat names differ in
+/// length. It carried no traffic.
+fn spare_seat() -> SeatSpec {
+    SeatSpec {
+        pool: Some(SPARE_POOL),
+        windows: vec![(FIVE_HOURS, 0.12, 1, false), (SEVEN_DAYS, 0.05, 1, false)],
+        ..SeatSpec::new("spare", "sp")
+    }
+}
+
+const SPARE_POOL: &str = "standby";
+
+/// Seat entry names long enough to wrap in an Accounts table's account
+/// column at every supported width, beside the short ones.
+const LONG_ENTRY_EAST: &str = "anthropic-northwind-research-team-east";
+const LONG_ENTRY_WEST: &str = "anthropic-northwind-research-team-west";
 
 /// One `oauth://anthropic#<label>` seat and the state the daemon holds for
 /// it.
 struct SeatSpec {
     entry: &'static str,
     label: &'static str,
+    /// A pool of its own apart from the case's pool, with its own model.
+    pool: Option<&'static str>,
     /// Minutes since the seat's credential was marked unusable for `cause`.
     unusable_min: Option<i64>,
     cause: UnusableCause,
@@ -344,6 +367,7 @@ impl SeatSpec {
         Self {
             entry,
             label,
+            pool: None,
             unusable_min: None,
             cause: UnusableCause::NotLoggedIn,
             windows: Vec::new(),
@@ -355,6 +379,19 @@ impl SeatSpec {
 
     fn account(&self) -> String {
         format!("anthropic#{}", self.label)
+    }
+
+    /// Whether the seat sits in the case's own pool.
+    const fn in_case_pool(&self) -> bool {
+        self.pool.is_none()
+    }
+
+    /// The nickname of the model that routes at the seat's pool.
+    fn model(&self) -> String {
+        self.pool.map_or_else(
+            || SEAT_MODEL.to_string(),
+            |pool| format!("{SEAT_MODEL}-{pool}"),
+        )
     }
 }
 
@@ -394,12 +431,22 @@ fn config_text(layout: &Layout) -> String {
         let members: Vec<String> = layout
             .seats
             .iter()
+            .filter(|seat| seat.in_case_pool())
             .map(|seat| format!("\"{}\"", seat.entry))
             .collect();
         text.push_str(&format!(
             "[pools.{pool}]\nmembers = [{}]\n[models.{SEAT_MODEL}]\nprovider = \"{pool}\"\n\
              upstream = \"{UPSTREAM}\"\n",
             members.join(", ")
+        ));
+    }
+    for seat in layout.seats.iter().filter(|seat| !seat.in_case_pool()) {
+        let pool = seat.pool.unwrap_or_default();
+        text.push_str(&format!(
+            "[pools.{pool}]\nmembers = [\"{}\"]\n[models.{}]\nprovider = \"{pool}\"\n\
+             upstream = \"{UPSTREAM}\"\n",
+            seat.entry,
+            seat.model()
         ));
     }
     if layout.hop {
@@ -641,13 +688,9 @@ impl CaseSource {
             self.add_seat(&mut state, seat, now_ms);
         }
         if let Some(pool) = self.layout.pool {
-            let out = self
-                .layout
-                .seats
-                .iter()
-                .filter(|seat| seat.unusable_min.is_some())
-                .count();
-            let configured = self.layout.seats.len();
+            let members = || self.layout.seats.iter().filter(|seat| seat.in_case_pool());
+            let out = members().filter(|seat| seat.unusable_min.is_some()).count();
+            let configured = members().count();
             state.pools.push(PoolEligibility {
                 pool: pool.to_string(),
                 configured,
@@ -657,6 +700,14 @@ impl CaseSource {
                 } else {
                     vec![(EligibilityReason::CredentialUnusable, out)]
                 },
+            });
+        }
+        for pool in self.layout.seats.iter().filter_map(|seat| seat.pool) {
+            state.pools.push(PoolEligibility {
+                pool: pool.to_string(),
+                configured: 1,
+                eligible: 1,
+                by_reason: Vec::new(),
             });
         }
         if self.layout.hop {
@@ -699,7 +750,7 @@ impl CaseSource {
             },
         );
         state.targets.push(target(
-            &format!("{SEAT_MODEL}#{}", seat.entry),
+            &format!("{}#{}", seat.model(), seat.entry),
             seat.entry,
             Some(seat.label),
             &account,
@@ -715,7 +766,7 @@ impl CaseSource {
                 )
             });
         state.credentials.insert(account.clone(), credential);
-        if let Some(pool) = self.layout.pool {
+        if let Some(pool) = seat.pool.or(self.layout.pool) {
             state
                 .account_pools
                 .insert(account.clone(), vec![pool.to_string()]);
@@ -931,14 +982,13 @@ const fn readings(accounts: Vec<AccountReading>) -> AccountReadings {
 /// The case pool's ranking for its upstream model, from each seat's
 /// standing, or no ranking when the case gives its seats none.
 fn placement_of(layout: &Layout) -> PlacementStatus {
-    let standings: Option<Vec<Standing>> = layout.seats.iter().map(|seat| seat.standing).collect();
+    let members = || layout.seats.iter().filter(|seat| seat.in_case_pool());
+    let standings: Option<Vec<Standing>> = members().map(|seat| seat.standing).collect();
     let pools = match (layout.pool, standings) {
         (Some(pool), Some(standings)) if !standings.is_empty() => vec![PoolPlacement {
             pool: pool.to_string(),
             model: UPSTREAM.to_string(),
-            seats: layout
-                .seats
-                .iter()
+            seats: members()
                 .zip(standings)
                 .map(|(seat, standing)| SeatPlacement {
                     account: Some(seat.account()),

@@ -25,6 +25,9 @@ const LISTEN: &str = "127.0.0.1:8787";
 /// The variable naming the case the review server serves.
 const REVIEW_CASE_ENV: &str = "ROUTECTL_UI_CASE";
 
+/// The paced pool's long-named seat, the one with a seven-day window.
+const PACED_LONG_SEAT: &str = "anthropic-northwind-research-team-east (c)";
+
 fn served(case: UiCase) -> browser::CaseServed {
     browser::CaseServed {
         source: CaseSource::open(case, FIXTURE_NOW_MS, LISTEN),
@@ -211,7 +214,8 @@ fn page_browser_case_five_seat_pool_lists_idle_seats_with_their_state() {
 /// A pool the pace rule ranks on pace alone, two seats tied first and one
 /// second, draws no placement line on any seat: the standing tells the
 /// reader nothing. Each row still draws its windows (control: the rows are
-/// the pool's seats, drawn in full; `seat-c` alone has a 7 day window).
+/// the pool's seats and the `standby` pool's one, drawn in full; in `seats`
+/// the long-named seat alone has a 7 day window).
 ///
 /// Mutation check: make acctHeldBack return true -> red (each seat gains a
 /// `ranked on usage pace` line).
@@ -220,20 +224,29 @@ fn page_browser_case_five_seat_pool_lists_idle_seats_with_their_state() {
 fn page_browser_case_paced_pool_draws_no_placement_line() {
     let accounts = on_accounts(UiCase::PacedPool);
 
-    assert_eq!(accounts["pools"], json!(["seats"]), "{accounts:#}");
-    assert_eq!(rows(&accounts).len(), 3, "{accounts:#}");
+    assert_eq!(
+        accounts["pools"],
+        json!(["seats", "standby"]),
+        "{accounts:#}"
+    );
+    assert_eq!(rows(&accounts).len(), 4, "{accounts:#}");
     for row in rows(&accounts) {
-        let windows = if row["name"] == "seat-c (c)" { 2 } else { 1 };
+        let windows = if row["name"] == PACED_LONG_SEAT || row["name"] == "spare (sp)" {
+            2
+        } else {
+            1
+        };
         assert_eq!(row["windows"], windows, "control: {accounts:#}");
         assert_eq!(row["places"], 0, "{accounts:#}");
     }
 }
 
-/// In the paced pool only `seat-c` reports a 7 day window, so the table has
-/// a `7 days used` column: `seat-c`'s cell holds its meter, and the other
-/// two seats' cells show `-`, spoken as the window they lack, never a meter
-/// at zero. Every seat's 5 h cell holds a meter (control). The meter's own
-/// label is not shown, the column head says it, but it is still spoken.
+/// In the paced pool only the long-named seat reports a 7 day window, so
+/// the table has a `7 days used` column: that seat's cell holds its meter,
+/// and the other two seats' cells show `-`, spoken as the window they lack,
+/// never a meter at zero. Every seat's 5 h cell holds a meter (control).
+/// The meter's own label is not shown, the column head says it, but it is
+/// still spoken.
 ///
 /// Mutation check: draw `acctWindow(col.sample, ...)` for a missing window
 /// in acctWindowCells -> red (the other seats draw a `35%` meter).
@@ -261,7 +274,7 @@ fn page_browser_accounts_a_seat_missing_a_window_reads_a_dash() {
         assert_eq!(cells[0]["meter"], true, "control: {seat:#}");
         let name = cells[0]["meter_name"].as_str().unwrap_or("");
         assert!(name.starts_with("5 h "), "the label is spoken: {seat:#}");
-        if seat["name"] == "seat-c (c)" {
+        if seat["name"] == PACED_LONG_SEAT {
             assert_eq!(cells[1]["meter"], true, "{seat:#}");
             assert_eq!(cells[1]["pct"], "35%", "{seat:#}");
         } else {

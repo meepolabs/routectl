@@ -1471,11 +1471,12 @@ fn page_browser_now_every_bar_in_a_pool_card_ends_at_one_edge() {
 /// In every Accounts pool table each window column's bars start and end at
 /// one x (+-0.5 px) and their used figures share one column after the
 /// bars, on the dense case (pool `seats`: five seats, a 5 h and a 7 day
-/// window each, figures of one, two and three digits; beside it the
-/// windowless entries not in a pool) at 720, 1024 and 1440 px and at
+/// window each, figures of one, two and three digits; pool `standby`: one
+/// seat; beside them the windowless entries not in a pool) at 720, 1024
+/// and 1440 px and at
 /// 1440 px with 200% text, dark and light; the page never scrolls sideways
 /// and each pool is one card around one table, with no card per seat.
-/// Positive controls: the setup applied, the pool table holds two window
+/// Positive controls: the setup applied, the `seats` table holds two window
 /// columns of five bars each, and the figures in a column differ in width
 /// (so a column sized per bar would show).
 ///
@@ -1508,6 +1509,7 @@ fn page_browser_accounts_every_bar_in_a_pool_starts_and_ends_at_one_x() {
                 ids,
                 [
                     &json!("accounts-pool-kseats-table"),
+                    &json!("accounts-pool-kstandby-table"),
                     &json!("accounts-nopool-table")
                 ],
                 "{at}: {out:#}"
@@ -1517,6 +1519,10 @@ fn page_browser_accounts_every_bar_in_a_pool_starts_and_ends_at_one_x() {
                 let columns = list(table, "columns");
                 if table["id"] == "accounts-nopool-table" {
                     assert!(columns.is_empty(), "{at}: {table:#}");
+                    continue;
+                }
+                if table["id"] == "accounts-pool-kstandby-table" {
+                    assert_eq!(columns.len(), 2, "{at}: {table:#}");
                     continue;
                 }
                 assert_eq!(columns.len(), 2, "{at}: {table:#}");
@@ -1552,6 +1558,128 @@ fn page_browser_accounts_every_bar_in_a_pool_starts_and_ends_at_one_x() {
     }
 }
 
+/// `case`'s Accounts view measured in `setup`: each table's window heads,
+/// bars and account names.
+fn accounts_template(
+    setup: &Setup,
+    case: crate::handlers::status::ui_case_fixtures::UiCase,
+) -> Value {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    use crate::handlers::status::ui_case_fixtures::CaseSource;
+    let window = format!("--window-size={},900", setup.width);
+    let preferences = json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+    browser::run_case_scenario_in_profile(
+        &browser::Scenario {
+            name: "case-accounts-template",
+            hash: "accounts",
+            snippets: &[CASES_DRIVER],
+            budget_ms: LAYOUT_BUDGET_MS,
+        },
+        browser::CaseServed {
+            source: CaseSource::open(case, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+            now_ms: Some(FIXTURE_NOW_MS),
+        },
+        &[&window],
+        &preferences,
+    )
+    .result
+}
+
+/// The window column heads every Accounts table of the template cases draws.
+const WINDOW_HEADS: [&str; 2] = ["5 h used", "7 days used"];
+
+/// The left edge of every item in `items` whose `field` reads `head`.
+fn lefts_of(items: &[Value], field: &str, head: &str) -> Vec<f64> {
+    items
+        .iter()
+        .filter(|i| i[field] == head)
+        .map(|i| edge(i, "left"))
+        .collect()
+}
+
+fn assert_all_equal(at: &str, what: &str, values: &[f64], out: &Value) {
+    for v in values {
+        assert!(
+            (v - values[0]).abs() <= LAYOUT_SLACK_PX,
+            "{at}: {what} differ: {values:?}: {out:#}"
+        );
+    }
+}
+
+/// Every Accounts table on a view shares one column template: in each pool
+/// table (and the "Not in a pool" table) the `5 h used` head and every 5 h
+/// bar start at one x across the tables, the same for `7 days used`, and
+/// every bar of either window is one width, at 720, 1024 and 1440 px and at
+/// 1440 px with 200% text, on the dense case (pool `seats` with a long
+/// seat name, pool `standby` with a short one, the windowless entries not
+/// in a pool) and the paced pool (pool `seats`, where only the long-named
+/// seat reports a 7 day window, and pool `standby`). Neither the page nor
+/// any table scrolls sideways. Positive controls: the setup applied, at least two tables
+/// drew bars, each head appears in every table, and the long name wraps
+/// (it draws taller than the shortest name, one line).
+///
+/// Mutation checks: let the account column size to its content (drop
+/// `table-layout: fixed` from `.acct-table`) -> red (the window columns start
+/// at a different x in the long-named table); give one window column its
+/// own width (`.acct-col-win + .acct-col-win { width: 14rem; }`) -> red (the
+/// 7 days bars draw wider than the 5 h bars).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_accounts_tables_share_one_column_template() {
+    use crate::handlers::status::ui_case_fixtures::UiCase;
+    for case in [UiCase::Dense, UiCase::PacedPool] {
+        for setup in TOP_BAR_SETUPS {
+            let at = format!("{} Accounts at {}", case.token(), setup.name);
+            let out = accounts_template(setup, case);
+            assert_ran_in(setup, &out);
+            assert_eq!(out["page_scrolls_sideways"], false, "{at}: {out:#}");
+            let tables = list(&out, "tables");
+            for table in tables {
+                assert_eq!(table["scrolls"], false, "{at}: {table:#}");
+            }
+            let heads: Vec<Value> = tables
+                .iter()
+                .flat_map(|t| list(t, "heads").clone())
+                .collect();
+            let bars: Vec<Value> = tables
+                .iter()
+                .flat_map(|t| list(t, "bars").clone())
+                .collect();
+            let with_bars = tables
+                .iter()
+                .filter(|t| !list(t, "bars").is_empty())
+                .count();
+            assert!(with_bars >= 2, "positive control: {at}: {out:#}");
+            for head in WINDOW_HEADS {
+                let head_lefts = lefts_of(&heads, "text", head);
+                assert_eq!(head_lefts.len(), tables.len(), "{at}: `{head}`: {out:#}");
+                assert_all_equal(&at, &format!("`{head}` heads"), &head_lefts, &out);
+                let bar_lefts = lefts_of(&bars, "head", head);
+                assert!(
+                    !bar_lefts.is_empty(),
+                    "positive control: {at}: `{head}`: {out:#}"
+                );
+                assert_all_equal(&at, &format!("`{head}` bars"), &bar_lefts, &out);
+            }
+            let widths: Vec<f64> = bars.iter().map(|b| edge(b, "width")).collect();
+            assert_all_equal(&at, "bar widths", &widths, &out);
+            let names: Vec<&Value> = tables.iter().flat_map(|t| list(t, "names")).collect();
+            let shortest = names
+                .iter()
+                .map(|n| edge(n, "height"))
+                .fold(f64::INFINITY, f64::min);
+            let long = names
+                .iter()
+                .find(|n| n["text"].as_str().is_some_and(|t| t.contains("northwind")))
+                .unwrap_or_else(|| panic!("{at}: no long name drawn: {out:#}"));
+            assert!(
+                edge(long, "height") > shortest * 1.5,
+                "positive control: {at}: the long name does not wrap: {out:#}"
+            );
+        }
+    }
+}
+
 /// The dense case's Traffic and Config tables at 1024 px in `theme`, at the
 /// default text size: every drawn body row and every figure cell.
 fn dense_table_rows(theme: &str) -> Value {
@@ -1580,7 +1708,7 @@ fn dense_table_rows(theme: &str) -> Value {
 const ROW_PX: (f64, f64) = (44.0, 52.0);
 
 /// The least body rows each view's tables draw on the dense case: Traffic
-/// its ten models, Config its thirty models, fourteen routing providers and
+/// its ten models, Config its 31 models, fifteen routing providers and
 /// ten retry classes.
 const DENSE_MIN_ROWS: [(&str, usize); 2] = [("traffic", 10), ("config", 50)];
 
