@@ -623,8 +623,9 @@ license.
   shape rule (sampling params dropped, `max_tokens` sent as
   `max_completion_tokens`); read only by the openai and deepseek dialects
 - `src/conversation_identity.rs` -- the closed `ROWS` table deciding whether and
-  where a conversation id goes to an upstream (`row_for` on exact https host and
-  `EgressKind`), the id value rule, `mint_fallback_id` and `sha256_hex`
+  where (header or body field) a conversation id goes to an upstream (`row_for`
+  on exact https host and `EgressKind`), the id value rule (`conversation_id`),
+  `add_body_field`, `mint_fallback_id` and `sha256_hex`
 - `src/wire_declare.rs` -- egress-side wire-tap reporting for openai-compat,
   openai-responses, gemini and the anthropic-api / Bedrock egresses:
   `serialize_and_deposit` (serialize the body once, deposit those bytes into
@@ -1100,7 +1101,9 @@ license.
   Bedrock mantle lane (SigV4/bearer-signed body bytes via `mantle::sign`, no
   first-party Bearer, no-redirect client, `mantle::probe` credential check;
   cfg `bedrock` `refuse_unforwardable_mantle_media` walks the finished
-  `messages`)
+  `messages`); resolves its `conversation_identity` row once in `new` and
+  places the id as a header (`insert_conversation_header`, before
+  `header_extras`) or a body field (`add_conversation_body_field`)
 - `src/openai_compat/carriers.rs` -- merges message and content-part
   carriers back onto the serialized `messages` when the request speaks the
   Chat dialect (`forwards_unknowns`); typed, managed and dialect-written
@@ -1275,8 +1278,9 @@ license.
   `input_text` blocks this egress emits from canonical messages, in order;
   the one ordinal rule the Responses ingress records a
   `prompt_cache_breakpoint` against and the egress re-attaches it by
-- `src/openai_responses/request.rs` -- orchestrator: builds `ResponsesRequest`
-  from `ChatRequest` via system/messages/tools/extras submodules; owns this
+- `src/openai_responses/request.rs` -- orchestrator: `translate_with_row` builds
+  `ResponsesRequest` from `ChatRequest` via system/messages/tools/extras
+  submodules, passing the provider's `conversation_identity` row on; owns this
   lane's single `record_translation_lane_seen` site (bumped before the first
   fallible step, so a rejected request still counts toward the drop rate) and
   counts the `cache_control_unsupported` and `thinking_type_unrepresentable`
@@ -1343,7 +1347,8 @@ license.
   `PromptCacheWithheldTally`;
   `apply_session_cache_key` sends the hex SHA-256 of the inbound session key
   as `prompt_cache_key` when neither client nor operator set one, on ApiKey
-  and ChatGPT-OAuth only (never Bedrock Mantle), whatever the ingress; `breakpoint_text_digest` is the
+  and ChatGPT-OAuth only (never Bedrock Mantle), whatever the ingress, and only
+  when the provider's host and kind have a `conversation_identity` row; `breakpoint_text_digest` is the
   digest both breakpoint sides compare.
   `apply_reasoning` sets `effort` from the canonical value, defaults `summary`
   to `"auto"` only when the caller set none, and overlays the Responses-dialect
@@ -2672,7 +2677,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   walk's shared shaping and retry helpers: `apply_context_reduction` (+
   `reduction_strategy_token`), the forwarded-credential guards
   (`missing_forwarded_bearer_error`, `forwarded_terminal_status`,
-  `log_forwarded_auth_terminal`) and `add_jitter`/`mul_duration`;
+  `log_forwarded_auth_terminal`), `add_jitter`/`mul_duration`, and
+  `mint_conversation_fallback` (one `conversation_fallback_id` per client
+  request with no inbound session key, minted before the chain walk);
   `dispatch` and `count_tokens` import them from
   here, and the loop imports nothing from `dispatch`
 - `src/router/dispatch.rs` -- the two message surfaces of the dispatch walk
