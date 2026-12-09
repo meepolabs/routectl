@@ -387,12 +387,7 @@ pub fn is_valid_user_agent(user_agent: &str) -> bool {
     reqwest::header::HeaderValue::from_str(user_agent).is_ok()
 }
 
-/// Shared builder body: TLS-1.2 floor, timeouts, optional UA, and the
-/// host-keyed proxy policy for `base_url`. Centralized so
-/// `build_no_redirect` and `build_with_cookie_provider` cannot drift on
-/// the TLS / proxy / etc. defaults.
-/// A no-redirect, no-proxy client that dials `base_url`'s host at `addr`
-/// and trusts `ca_pem` beside the built-in roots. Test builds only.
+/// A no-redirect, no-proxy test client that dials `base_url`'s host at `addr`, trusting `ca_pem`.
 #[cfg(all(
     feature = "test-utils",
     any(feature = "openai-compat", feature = "openai-responses")
@@ -421,6 +416,10 @@ pub fn resolved_client_for_tests(
         .expect("reqwest client build failed for the test resolution")
 }
 
+/// Shared builder body: TLS-1.2 floor, timeouts, optional UA, and the
+/// host-keyed proxy policy for `base_url`. Centralized so
+/// `build_no_redirect` and `build_with_cookie_provider` cannot drift on
+/// the TLS / proxy / etc. defaults.
 fn common_builder(user_agent: Option<&str>, base_url: &str) -> reqwest::ClientBuilder {
     let mut builder = Client::builder()
         // Defense-in-depth: every real provider endpoint enforces

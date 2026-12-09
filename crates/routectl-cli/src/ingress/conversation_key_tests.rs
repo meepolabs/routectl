@@ -745,6 +745,32 @@ fn a_salt_path_that_is_not_a_regular_file_gives_no_salt_and_one_warning() {
     }
 }
 
+/// Compile-checked only off Windows. Creating a symlink there needs
+/// Developer Mode or the symlink privilege; without it the case is skipped.
+#[cfg(windows)]
+#[test]
+fn a_salt_path_that_is_a_windows_symlink_gives_no_salt_and_one_warning() {
+    // Arrange
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("elsewhere");
+    seed_owner_only(&target, &[0x11; SALT_LEN]);
+    let path = dir.path().join(SALT_FILE);
+    if let Err(e) = std::os::windows::fs::symlink_file(&target, &path) {
+        eprintln!("skipped: cannot create a symlink here: {e}");
+        return;
+    }
+
+    // Act
+    let mut loaded = Some(salt(0));
+    let events = capture_events(|| loaded = load_conversation_key_salt_in(dir.path()));
+
+    // Assert
+    assert!(loaded.is_none());
+    assert_eq!(warnings(&events).len(), 1, "{events:#?}");
+    let after = std::fs::symlink_metadata(&path).expect("lstat").file_type();
+    assert!(after.is_symlink(), "left in place, not re-minted");
+}
+
 #[test]
 #[serial_test::serial]
 fn the_salt_lives_in_the_routectl_config_folder() {

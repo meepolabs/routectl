@@ -807,9 +807,10 @@ const OPT_IN_BODY_TRACE: &str = "routectl_core::log_safe";
 
 #[tokio::test]
 async fn the_opening_text_reaches_no_header_added_field_log_event_or_ledger_column() {
-    // Arrange: openrouter adds a body field, opencode a header.
+    // Arrange: openrouter and Codex Responses add a body field, opencode a
+    // header.
     let opening = format!("{OPENING} {SENTINEL}");
-    for row in [EGRESS_ROWS[1], OPENCODE_ROW] {
+    for row in [EGRESS_ROWS[1], EGRESS_ROWS[3], OPENCODE_ROW] {
         let egress = EgressRig::start(row).await;
         let body = row.format().body(&opening, false);
 
@@ -823,9 +824,14 @@ async fn the_opening_text_reaches_no_header_added_field_log_event_or_ledger_colu
         let rows = egress.rig.rows(1).await;
         let received = egress.server.received_requests().await.expect("recording");
         let mut wire: Value = serde_json::from_slice(&received[0].body).expect("json");
+        let prompt_field = if row.is_responses() {
+            "input"
+        } else {
+            "messages"
+        };
         let prompt = wire
             .as_object_mut()
-            .and_then(|o| o.remove("messages"))
+            .and_then(|o| o.remove(prompt_field))
             .expect("the prompt reached the upstream");
         assert!(prompt.to_string().contains(SENTINEL), "control: {prompt}");
         assert!(
@@ -858,3 +864,6 @@ async fn the_opening_text_reaches_no_header_added_field_log_event_or_ledger_colu
         );
     }
 }
+
+#[path = "conversation_key_reader_e2e_tests.rs"]
+mod readers;

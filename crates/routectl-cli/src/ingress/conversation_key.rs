@@ -13,9 +13,10 @@
 //! read once at startup: adopted when valid (narrowed to owner-only when
 //! others can read it), minted owner-only when missing, re-minted when
 //! malformed. A symlink or anything but a regular file at that path is
-//! unreadable, never replaced. When it can be neither read nor written
-//! there is no salt and nothing is derived; the opening is never hashed
-//! unsalted. No prompt text and no salt byte is ever logged.
+//! unreadable, never replaced; on a platform with no open that refuses a
+//! link the salt is never read at all. When it can be neither read nor
+//! written there is no salt and nothing is derived; the opening is never
+//! hashed unsalted. No prompt text and no salt byte is ever logged.
 
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Write as _};
@@ -182,9 +183,36 @@ fn open_no_follow(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-#[cfg(not(unix))]
+/// Opens a reparse point (symlink, junction) itself rather than its
+/// target, then refuses it, so a link is never read through.
+#[cfg(windows)]
 fn open_no_follow(path: &Path) -> io::Result<File> {
-    File::open(path)
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "salt path is a reparse point",
+        ));
+    }
+    Ok(file)
+}
+
+/// No way to open without following a link is known here, so the salt is
+/// never read: derivation stays off rather than trusting a linked file.
+#[cfg(not(any(unix, windows)))]
+fn open_no_follow(_path: &Path) -> io::Result<File> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "no link-refusing open on this platform",
+    ))
 }
 
 /// Reads one byte past a salt at most, enough to tell a long file from a
