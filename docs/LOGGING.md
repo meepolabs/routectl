@@ -1246,7 +1246,8 @@ With tokens configured it logs `listener auth enabled (x-api-key or Authorizatio
 ## Usage accounting log shapes
 
 The `routectl-usage` writer subsystem emits the following lines.
-All have `target: "routectl_usage::writer"` or `"routectl_usage::handle"`
+All have `target: "routectl_usage::writer"`, `"routectl_usage::handle"` or
+`"routectl_usage::db"` (the database open, which runs on the opener's thread)
 and inherit no `request_id` span (the writer runs on a dedicated OS thread).
 
 | Level | Module target | Key fields | Message |
@@ -1255,6 +1256,8 @@ and inherit no `request_id` span (the writer runs on a dedicated OS thread).
 | ERROR | `routectl_usage::writer` | `write_errors=<N>` | `"usage writer still degraded"` (rate-limited: every 1024 errors after the first) |
 | INFO  | `routectl_usage::writer` | (none) | `"usage writer recovered -- persisting rows again"` (degraded->healthy recovery edge) |
 | ERROR | `routectl_usage::writer` | `error=...` | `"usage db open failed -- running degraded (records will be dropped)"` |
+| INFO  | `routectl_usage::db` | `path=<copy> from_version=<N> to_version=<N>` | `"copied usage db aside before upgrading it"` (once per schema upgrade of an existing database, before any step runs; a failed copy refuses the upgrade and surfaces as the open-failed line above) |
+| WARN  | `routectl_usage::db` | `path=... error=...` | `"could not remove an old usage db copy"` / `"could not list old usage db copies"` (cleanup of older copies failed; the upgrade still ran) |
 | WARN  | `routectl_usage::handle` | `dropped_total=<N>` | `"usage channel full -- dropping record (capture lags writer)"` (rate-limited: first drop + every 1024 thereafter) |
 | WARN  | `routectl_usage::handle` | `dropped_total=<N>` | `"usage writer channel closed -- dropping record (writer stopped)"` (rate-limited: first drop + every 1024 thereafter) |
 | INFO  | `routectl_usage::writer` | `deleted=<N> retention_days=<N>` | `"usage retention prune complete"` / `"capability ledger retention prune complete"` / `"ledger gap retention prune complete"` (startup prune of the `requests`, `capability_events` and `ledger_gaps` tables; none is written when retention is 0) |

@@ -104,6 +104,7 @@ pub(crate) const fn open_error_class(err: &OpenError) -> &'static str {
         OpenError::VersionTooOld { .. } => "version_too_old",
         OpenError::NotWal { .. } => "not_wal",
         OpenError::NoData { .. } => "expected",
+        OpenError::CopyAside { .. } => "copy_aside",
     }
 }
 

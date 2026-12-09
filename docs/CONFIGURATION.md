@@ -4986,6 +4986,62 @@ row categories, anchored/pass counts, unverified reports, defect rows and
 source, reason and `terminal_source` counts.
 
 
+### Restoring the usage database
+
+When a new release changes the layout of the usage database, routectl
+upgrades the file the first time the daemon starts. Before it changes
+anything, it copies the database to a file next to it, named for the
+schema version it had and the time of the copy in UTC:
+
+```text
+usage.db.pre-v22-20261208T101500Z.bak
+```
+
+routectl logs the copy's path in one INFO line, `copied usage db aside
+before upgrading it`. It keeps the two newest copies of each database and
+removes older ones. A new database, or one already at the current version,
+gets no copy. The copy is as large as the database.
+
+If the copy cannot be made, for example because the disk is full, routectl
+does not upgrade the database. The file stays as it was, the proxy keeps
+serving requests, and usage is not recorded until the next start. The
+daemon logs `usage db open failed -- running degraded (records will be
+dropped)` at ERROR, with an error that names the directory and the cause.
+For a full disk it reads like this:
+
+```text
+usage db not upgraded: no room to copy it aside in /home/user/.config/routectl (database or disk is full); free disk space and restart
+```
+
+Free space, or fix the cause, then restart routectl. It tries the copy
+again on each start.
+
+To go back to the release you upgraded from, restore its copy:
+
+1. Stop routectl.
+2. In the database's directory, replace `usage.db` with the newest
+   `usage.db.pre-v<N>-<time>.bak`, where `<N>` is the schema version the
+   older release uses.
+3. Delete `usage.db-wal` and `usage.db-shm`. If you keep them, they can
+   carry the newer layout back into the restored file.
+4. Install and start the older release.
+
+```bash
+systemctl --user stop routectl        # or however the daemon runs
+cd ~/.config/routectl
+mv usage.db.pre-v22-20261208T101500Z.bak usage.db
+rm -f usage.db-wal usage.db-shm
+# install and start the previous binary
+```
+
+Usage recorded after the upgrade is not in the copy. Starting the newer
+release again upgrades the restored file and copies it first.
+
+An older release that finds a database newer than it supports refuses to
+open it with `usage db schema version <found> is newer than supported
+<supported>`; from this release on the message also lists these steps.
+
+
 ### Rolling the usage database back (`routectl usage downgrade`)
 
 A binary refuses a usage database stamped with a newer schema version than

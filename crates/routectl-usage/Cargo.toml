@@ -32,13 +32,17 @@ tokio = { workspace = true, features = ["sync"] }
 # the lean provider build does not pull it in. `hooks` is required for
 # `Connection::progress_handler`, which enforces the read-query deadline
 # from inside SQLite's VM loop (no watchdog thread).
-rusqlite = { version = "0.41", features = ["bundled", "fallible_uint", "hooks"] }
+# `backup` is the online backup API that copies the ledger aside before a
+# schema step runs.
+rusqlite = { version = "0.41", features = ["backup", "bundled", "fallible_uint", "hooks"] }
+time.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
 # Tests drive `try_send` from an async context and need a runtime; the
 # `macros` + `rt` features power `#[tokio::test]`.
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing-test = "0.2"
 
 [lints]
 workspace = true

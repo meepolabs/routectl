@@ -1,0 +1,459 @@
+//! Tests for the copy of the ledger made before a schema step runs.
+
+use super::*;
+use rusqlite::types::Value;
+use std::time::Duration;
+use tempfile::TempDir;
+use tracing_test::traced_test;
+
+/// The version before the current one.
+const PREVIOUS: i64 = SCHEMA_VERSION - 1;
+
+/// 2026-12-08T10:15:00Z, the base clock for tests that pin copy names.
+const BASE_SECS: u64 = 1_796_724_900;
+
+fn at(offset_secs: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(BASE_SECS + offset_secs)
+}
+
+const fn no_prepare(_dst: &Connection) -> rusqlite::Result<()> {
+    Ok(())
+}
+
+/// A per-row step that prepares a ledger path or its directory.
+type Seed = dyn Fn(&Path);
+
+fn temp_db_path() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("usage.db");
+    (dir, path)
+}
+
+fn user_version_of(path: &Path) -> i64 {
+    let conn = Connection::open(path).expect("raw open");
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version")
+}
+
+fn table_exists(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
+/// Every `requests` row, rowid first, in rowid order.
+fn requests_contents(conn: &Connection) -> Vec<Vec<Value>> {
+    let mut stmt = conn
+        .prepare("SELECT rowid, * FROM requests ORDER BY rowid")
+        .expect("prepare");
+    let width = stmt.column_count();
+    stmt.query_map([], |r| (0..width).map(|i| r.get::<_, Value>(i)).collect())
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("contents")
+}
+
+/// Lower a current-schema file to the previous version, exactly as the
+/// previous binary left it: no `account_readings`, both stamps at `PREVIOUS`.
+fn stamp_previous(path: &Path) {
+    let conn = Connection::open(path).expect("raw open");
+    conn.execute_batch(&format!(
+        "DROP TABLE IF EXISTS account_readings;
+         UPDATE meta SET value = '{PREVIOUS}' WHERE key = 'schema_version';
+         PRAGMA user_version = {PREVIOUS};"
+    ))
+    .expect("stamp previous");
+}
+
+/// A closed previous-version ledger with three `requests` rows whose rowids
+/// have a gap (1 and 3), so a renumbering copy would show.
+fn previous_ledger(path: &Path) {
+    drop(open(path).expect("open fresh"));
+    let conn = Connection::open(path).expect("raw open");
+    for id in ["row-a", "row-b", "row-c"] {
+        conn.execute(
+            "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
+             requested_model, alias, stream, outcome, latency_ms, tool_count, msg_count, \
+             attempt_count, fallback_count) \
+             VALUES (1, 2, ?1, 'anthropic', 'm', 'a', 0, 'ok', 5, 0, 1, 1, 0)",
+            [id],
+        )
+        .expect("row");
+    }
+    conn.execute("DELETE FROM requests WHERE request_id = 'row-b'", [])
+        .expect("gap");
+    drop(conn);
+    stamp_previous(path);
+}
+
+/// File names in `dir` that end in `.bak`, sorted.
+fn bak_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("read dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| Path::new(n).extension().is_some_and(|e| e == "bak"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Regular files in `dir` whose name contains `.partial`.
+fn partial_files(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .expect("read dir")
+        .map(|e| e.expect("entry"))
+        .filter(|e| e.file_type().expect("type").is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".partial"))
+        .collect()
+}
+
+fn copy_name(from: i64, stamp: &str) -> String {
+    format!("usage.db.pre-v{from}-{stamp}.bak")
+}
+
+#[test]
+fn copy_is_made_only_for_a_ledger_below_the_current_version() {
+    // Each row: (name, seed the file, expected `.bak` count, open succeeds).
+    let fresh = |_: &Path| {};
+    let current = |p: &Path| drop(open(p).expect("seed current"));
+    let previous = |p: &Path| previous_ledger(p);
+    let newer = |p: &Path| {
+        drop(open(p).expect("seed"));
+        Connection::open(p)
+            .expect("raw")
+            .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
+            .expect("bump");
+    };
+    let cases: [(&str, &Seed, usize, bool); 4] = [
+        ("fresh file", &fresh, 0, true),
+        ("current file", &current, 0, true),
+        ("previous file", &previous, 1, true),
+        ("newer file", &newer, 0, false),
+    ];
+
+    for (name, seed, want_copies, want_ok) in cases {
+        // Arrange
+        let (dir, path) = temp_db_path();
+        seed(&path);
+
+        // Act
+        let result = open(&path);
+
+        // Assert
+        assert_eq!(result.is_ok(), want_ok, "{name}: open result");
+        drop(result);
+        assert_eq!(bak_names(dir.path()).len(), want_copies, "{name}: copies");
+    }
+}
+
+#[test]
+fn existing_previous_ledger_open_leaves_one_verified_copy() {
+    // Arrange
+    let (dir, path) = temp_db_path();
+    previous_ledger(&path);
+    let rows_before = requests_contents(&Connection::open(&path).expect("raw"));
+    assert_eq!(rows_before.len(), 2, "premise: two rows with a rowid gap");
+
+    // Act
+    let db = open_at(&path, at(0), no_prepare).expect("open");
+
+    // Assert
+    assert_eq!(
+        bak_names(dir.path()),
+        vec![copy_name(PREVIOUS, "20261208T101500Z")]
+    );
+    assert_eq!(partial_files(dir.path()), Vec::<String>::new());
+    let copy = dir.path().join(copy_name(PREVIOUS, "20261208T101500Z"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&copy).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "copy mode");
+    }
+    let copy_conn = Connection::open(&copy).expect("open copy");
+    let quick: String = copy_conn
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .expect("quick_check");
+    assert_eq!(quick, "ok");
+    let mode: String = copy_conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .expect("journal_mode");
+    assert_eq!(mode, "wal");
+    let copy_version: i64 = copy_conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(copy_version, PREVIOUS);
+    assert_eq!(requests_contents(&copy_conn), rows_before);
+    let source_version: i64 = db
+        .conn()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(source_version, SCHEMA_VERSION);
+}
+
+#[test]
+#[traced_test]
+fn copy_aside_logs_one_info_line_naming_the_path() {
+    // Arrange
+    let (dir, path) = temp_db_path();
+    previous_ledger(&path);
+    let copy = dir.path().join(copy_name(PREVIOUS, "20261208T101500Z"));
+
+    // Act
+    drop(open_at(&path, at(0), no_prepare).expect("open"));
+
+    // Assert
+    let path_field = format!("path={}", copy.display());
+    let from_field = format!("from_version={PREVIOUS}");
+    let to_field = format!("to_version={SCHEMA_VERSION}");
+    logs_assert(|lines: &[&str]| {
+        let hits: Vec<&&str> = lines
+            .iter()
+            .filter(|l| l.contains("copied usage db aside"))
+            .collect();
+        match hits.as_slice() {
+            [line]
+                if line.contains(" INFO ")
+                    && line.contains(&path_field)
+                    && line.contains(&from_field)
+                    && line.contains(&to_field) =>
+            {
+                Ok(())
+            }
+            other => Err(format!("want one INFO line with the fields, got {other:?}")),
+        }
+    });
+}
+
+#[test]
+fn copy_failure_refuses_and_changes_nothing() {
+    // Each row: (name, set the failure up, the seam, phrases the message
+    // must carry beyond the directory and "not upgraded").
+    let no_room = |_: &Path| {};
+    let partial_is_a_directory = |dir: &Path| {
+        let partial = dir.join(format!(
+            "{}.partial",
+            copy_name(PREVIOUS, "20261208T101500Z")
+        ));
+        std::fs::create_dir(partial).expect("plant directory");
+    };
+    let fill_destination: PrepareCopy = |dst| {
+        dst.pragma_update_and_check(None, "max_page_count", 1, |r| r.get::<_, i64>(0))
+            .map(|_| ())
+    };
+    let cases: [(&str, &Seed, PrepareCopy, [&str; 2]); 2] = [
+        (
+            "no room",
+            &no_room,
+            fill_destination,
+            ["no room", "free disk space and restart"],
+        ),
+        (
+            "partial path is a directory",
+            &partial_is_a_directory,
+            no_prepare,
+            ["Is a directory", "fix the cause and restart"],
+        ),
+    ];
+
+    for (name, set_up, prepare, phrases) in cases {
+        // Arrange: a closed ledger and three prior copies, so a prune would
+        // have one to remove.
+        let (dir, path) = temp_db_path();
+        previous_ledger(&path);
+        let prior = [
+            copy_name(PREVIOUS - 2, "20250101T000000Z"),
+            copy_name(PREVIOUS - 1, "20250201T000000Z"),
+            copy_name(PREVIOUS - 1, "20250301T000000Z"),
+        ];
+        for (i, prior_name) in prior.iter().enumerate() {
+            std::fs::write(dir.path().join(prior_name), format!("prior-{i}")).expect("prior");
+        }
+        set_up(dir.path());
+        let ledger_bytes = std::fs::read(&path).expect("read ledger");
+
+        // Act
+        let result = open_at(&path, at(0), prepare);
+
+        // Assert
+        let err = result
+            .err()
+            .unwrap_or_else(|| panic!("{name}: open must fail"));
+        assert!(
+            matches!(err, OpenError::CopyAside { .. }),
+            "{name}: {err:?}"
+        );
+        let message = err.to_string();
+        let dir_text = dir.path().display().to_string();
+        for phrase in [dir_text.as_str(), "not upgraded"]
+            .into_iter()
+            .chain(phrases)
+        {
+            assert!(message.contains(phrase), "{name}: {phrase:?} in {message}");
+        }
+        assert_eq!(std::fs::read(&path).expect("read"), ledger_bytes, "{name}");
+        assert_eq!(user_version_of(&path), PREVIOUS, "{name}: version");
+        assert_eq!(partial_files(dir.path()), Vec::<String>::new(), "{name}");
+        for (i, prior_name) in prior.iter().enumerate() {
+            let content = std::fs::read_to_string(dir.path().join(prior_name)).expect("prior");
+            assert_eq!(content, format!("prior-{i}"), "{name}: {prior_name}");
+        }
+    }
+}
+
+#[test]
+fn retention_keeps_newest_two_and_spares_lookalikes() {
+    // Arrange: decoys carry a FUTURE timestamp, so one that the pattern
+    // wrongly matched would take a keep slot and push out a real copy.
+    let (dir, path) = temp_db_path();
+    previous_ledger(&path);
+    let future = "20991231T235959Z";
+    let decoy_files = [
+        "usage.db.bak".to_owned(),
+        format!("usage.db.pre-v{PREVIOUS}-x.bak"),
+        format!("other.db.pre-v{PREVIOUS}-{future}.bak"),
+        format!("usage.db.pre-v{PREVIOUS}-{future}.bak.old"),
+    ];
+    for decoy in &decoy_files {
+        std::fs::write(dir.path().join(decoy), "decoy").expect("decoy");
+    }
+    let decoy_dir = dir.path().join(copy_name(PREVIOUS, future));
+    std::fs::create_dir(&decoy_dir).expect("decoy dir");
+    let stale_partial = dir.path().join(format!(
+        "{}.partial",
+        copy_name(PREVIOUS, "20200101T000000Z")
+    ));
+    std::fs::write(&stale_partial, "stale").expect("stale partial");
+
+    // Act: three upgrades at distinct times.
+    for offset in [0, 60, 120] {
+        drop(open_at(&path, at(offset), no_prepare).expect("open"));
+        stamp_previous(&path);
+    }
+
+    // Assert
+    let real: Vec<String> = bak_names(dir.path())
+        .into_iter()
+        .filter(|n| n.starts_with("usage.db.pre-v") && !n.contains(future) && !n.contains("-x."))
+        .collect();
+    assert_eq!(
+        real,
+        vec![
+            copy_name(PREVIOUS, "20261208T101600Z"),
+            copy_name(PREVIOUS, "20261208T101700Z"),
+        ]
+    );
+    for decoy in &decoy_files {
+        assert!(dir.path().join(decoy).is_file(), "{decoy} survives");
+    }
+    assert!(decoy_dir.is_dir(), "matching directory survives");
+    assert!(!stale_partial.exists(), "stale partial removed");
+}
+
+#[test]
+fn restore_spans_restart() {
+    // Arrange: upgrade a previous ledger, then write a current-only row.
+    let (dir, path) = temp_db_path();
+    previous_ledger(&path);
+    let rows_before = requests_contents(&Connection::open(&path).expect("raw"));
+    let db = open(&path).expect("upgrade");
+    db.conn()
+        .execute(
+            "INSERT INTO requests (ts_start, ts_end, request_id, ingress_dialect, \
+             requested_model, alias, stream, outcome, latency_ms, tool_count, msg_count, \
+             attempt_count, fallback_count) \
+             VALUES (9, 9, 'after-upgrade', 'anthropic', 'm', 'a', 0, 'ok', 5, 0, 1, 1, 0)",
+            [],
+        )
+        .expect("row written after the upgrade");
+    drop(db);
+    let copies = bak_names(dir.path());
+    assert_eq!(copies.len(), 1, "premise: one copy");
+
+    // Act: the restore steps, on a stopped daemon.
+    std::fs::rename(dir.path().join(&copies[0]), &path).expect("restore");
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = sidecar_path(&path, suffix);
+        if sidecar.exists() {
+            std::fs::remove_file(sidecar).expect("delete sidecar");
+        }
+    }
+
+    // Assert: a plain open (the previous binary's view) sees the old ledger.
+    let plain = Connection::open(&path).expect("plain open");
+    let version: i64 = plain
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(version, PREVIOUS);
+    assert_eq!(requests_contents(&plain), rows_before);
+    assert!(!table_exists(&plain, "account_readings"));
+    drop(plain);
+
+    // Assert: the current binary upgrades it again and copies it again.
+    let again = open(&path).expect("upgrade again");
+    let version: i64 = again
+        .conn()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(version, SCHEMA_VERSION);
+    drop(again);
+    assert_eq!(bak_names(dir.path()).len(), 1, "a new copy");
+}
+
+#[test]
+fn restoring_beside_the_newer_wal_reads_the_newer_schema() {
+    // Arrange: keep the upgraded connection open so its WAL holds the
+    // schema step, and save that WAL before the close checkpoints it.
+    let (dir, path) = temp_db_path();
+    previous_ledger(&path);
+    let db = open(&path).expect("upgrade");
+    let wal = sidecar_path(&path, "-wal");
+    let saved_wal = std::fs::read(&wal).expect("read wal");
+    assert!(!saved_wal.is_empty(), "premise: the WAL holds the step");
+    drop(db);
+    let copies = bak_names(dir.path());
+
+    // Act: restore the copy but put the newer WAL back beside it.
+    std::fs::rename(dir.path().join(&copies[0]), &path).expect("restore");
+    let shm = sidecar_path(&path, "-shm");
+    if shm.exists() {
+        std::fs::remove_file(shm).expect("delete shm");
+    }
+    std::fs::write(&wal, saved_wal).expect("put wal back");
+
+    // Assert
+    assert_eq!(user_version_of(&path), SCHEMA_VERSION);
+}
+
+#[test]
+fn version_too_new_names_the_restore_steps() {
+    // Rows: the migrating open and the read-only open, on one newer file.
+    let (_dir, path) = temp_db_path();
+    drop(open(&path).expect("seed"));
+    Connection::open(&path)
+        .expect("raw")
+        .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
+        .expect("bump");
+    let cases: [(&str, Result<UsageDb, OpenError>); 2] = [
+        ("open", open(&path)),
+        ("open_readonly", open_readonly(&path)),
+    ];
+
+    for (name, result) in cases {
+        // Act
+        let message = result.err().map(|e| e.to_string()).unwrap_or_default();
+
+        // Assert
+        assert!(
+            message.contains("newer than supported"),
+            "{name}: {message}"
+        );
+        for phrase in [".pre-v", ".bak", "-wal", "-shm", "previous routectl"] {
+            assert!(message.contains(phrase), "{name}: {phrase:?} in {message}");
+        }
+    }
+}

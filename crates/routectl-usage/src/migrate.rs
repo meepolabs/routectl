@@ -29,7 +29,10 @@ pub enum MigrateError {
     /// The DB reports a version newer than this build understands. We do
     /// not downgrade; the caller should refuse to write rather than
     /// corrupt a forward-versioned file.
-    #[error("db schema version {found} is newer than supported {supported}")]
+    #[error(
+        "db schema version {found} is newer than supported {supported}. {}",
+        crate::db::restore_steps(*.supported)
+    )]
     VersionTooNew {
         /// On-disk schema version.
         found: i64,

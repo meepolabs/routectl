@@ -301,6 +301,10 @@ fn open_error_class_is_path_free_for_every_variant() {
             path: "/secret/dir".into(),
             source: std::io::Error::other("x"),
         }),
+        open_error_class(&OpenError::CopyAside {
+            dir: "/secret/dir".into(),
+            source: std::io::Error::other("x"),
+        }),
     ];
     for token in cases {
         assert!(
@@ -314,6 +318,13 @@ fn open_error_class_is_path_free_for_every_variant() {
             source: rusqlite::Error::QueryReturnedNoRows,
         }),
         "open"
+    );
+    assert_eq!(
+        open_error_class(&OpenError::CopyAside {
+            dir: "/secret/dir".into(),
+            source: std::io::Error::other("x"),
+        }),
+        "copy_aside"
     );
 }
 

@@ -104,7 +104,10 @@ pub enum OpenError {
     /// The on-disk DB reports a schema version newer than this binary
     /// understands. A read-only viewer refuses to guess at a future
     /// layout rather than silently misread it.
-    #[error("usage db schema version {found} is newer than supported {supported}")]
+    #[error(
+        "usage db schema version {found} is newer than supported {supported}. {}",
+        restore_steps(*.supported)
+    )]
     VersionTooNew {
         /// On-disk schema version.
         found: i64,
@@ -135,6 +138,33 @@ pub enum OpenError {
         /// The journal mode actually found.
         found: String,
     },
+
+    /// Copying the ledger aside before a schema step failed, so no step ran
+    /// and the ledger is exactly as it was. Each later open retries the copy.
+    #[error("{}", copy_aside_message(.dir, .source))]
+    CopyAside {
+        /// Directory the copy was being written to (the ledger's own).
+        dir: String,
+        /// The underlying cause; `StorageFull` when the disk had no room.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// The `CopyAside` message: names the directory, says the ledger was not
+/// upgraded, and gives the remedy for the cause.
+fn copy_aside_message(dir: &str, source: &std::io::Error) -> String {
+    if source.kind() == std::io::ErrorKind::StorageFull {
+        format!(
+            "usage db not upgraded: no room to copy it aside in {dir} ({source}); \
+             free disk space and restart"
+        )
+    } else {
+        format!(
+            "usage db not upgraded: copying it aside in {dir} failed: {source}; \
+             fix the cause and restart"
+        )
+    }
 }
 
 /// Current wall-clock time as epoch milliseconds. Saturates to 0 if the
@@ -191,7 +221,6 @@ const fn precreate_restricted(_path: &Path) -> Result<(), OpenError> {
 
 /// Append `suffix` to the file name of `path` (e.g. ".db" -> ".db-wal").
 /// Unlike `with_extension`, this preserves the existing extension.
-#[cfg(unix)]
 fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
@@ -233,8 +262,20 @@ const fn restrict_permissions(_path: &Path) -> Result<(), OpenError> {
 /// Open (or create) the usage DB at `path` and bring it to the current
 /// schema. Steps: ensure the parent dir, pre-create the file 0600 on
 /// Unix, open the file, enable + verify WAL, set a busy timeout, restrict
-/// perms (upgrade path + sidecars), then run the migration ladder.
+/// perms (upgrade path + sidecars), copy an existing ledger aside when a
+/// schema step is due (failure is [`OpenError::CopyAside`] and no step
+/// runs), then run the migration ladder.
 pub fn open(path: impl AsRef<Path>) -> Result<UsageDb, OpenError> {
+    open_at(path, SystemTime::now(), |_| Ok(()))
+}
+
+/// `open` with the copy's clock and a hook run on the copy's connection
+/// before the backup starts, so tests can pin names and force a failure.
+fn open_at(
+    path: impl AsRef<Path>,
+    now: SystemTime,
+    prepare_copy: PrepareCopy,
+) -> Result<UsageDb, OpenError> {
     let path = path.as_ref().to_path_buf();
     ensure_parent_dir(&path)?;
     precreate_restricted(&path)?;
@@ -251,6 +292,13 @@ pub fn open(path: impl AsRef<Path>) -> Result<UsageDb, OpenError> {
 
     restrict_permissions(&path)?;
 
+    let found: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(OpenError::Pragma)?;
+    if (1..SCHEMA_VERSION).contains(&found) {
+        copy_aside(&conn, &path, found, now, prepare_copy)?;
+    }
+
     let version = migrate_holding_the_write_lock(&mut conn)?;
     tracing::info!(
         target: "routectl_usage::db",
@@ -260,6 +308,250 @@ pub fn open(path: impl AsRef<Path>) -> Result<UsageDb, OpenError> {
     );
 
     Ok(UsageDb { conn, path })
+}
+
+/// Hook run on the copy's connection before the backup starts.
+type PrepareCopy = fn(&Connection) -> rusqlite::Result<()>;
+
+/// A copy is `<ledger file name>` + `COPY_INFIX` + `<from version>-<stamp>` +
+/// `COPY_SUFFIX`, e.g. `usage.db.pre-v22-20261208T101500Z.bak`. The shape is
+/// user-facing (the docs, the INFO line, the `VersionTooNew` text).
+const COPY_INFIX: &str = ".pre-v";
+const COPY_SUFFIX: &str = ".bak";
+/// A copy is written under its final name plus this suffix and renamed into
+/// place only once verified.
+const PARTIAL_SUFFIX: &str = ".partial";
+/// How many copies of one ledger are kept; older ones are removed after a new
+/// copy is published.
+const COPIES_KEPT: usize = 2;
+/// Width of the UTC stamp `YYYYMMDDTHHMMSSZ`. Fixed width makes name order
+/// chronological.
+const STAMP_LEN: usize = 16;
+
+/// The restore steps both `VersionTooNew` errors carry, for a binary that
+/// understands up to `supported`.
+pub fn restore_steps(supported: i64) -> String {
+    format!(
+        "To return to the ledger as it was before the upgrade, stop routectl, replace \
+         usage.db with the newest usage.db{COPY_INFIX}{supported}-<UTC time>{COPY_SUFFIX} \
+         in the same directory, delete usage.db-wal and usage.db-shm, and start the \
+         previous routectl again. Usage recorded since the upgrade is not in that copy."
+    )
+}
+
+/// `YYYYMMDDTHHMMSSZ` for `now` in UTC.
+fn copy_stamp(now: SystemTime) -> String {
+    let t = time::OffsetDateTime::from(now);
+    format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
+}
+
+/// Whether `stamp` has the exact `YYYYMMDDTHHMMSSZ` shape.
+fn is_stamp(stamp: &str) -> bool {
+    let bytes = stamp.as_bytes();
+    bytes.len() == STAMP_LEN
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            8 => *b == b'T',
+            15 => *b == b'Z',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+/// The stamp of `name` when it is a copy of the ledger called `ledger`, else
+/// `None`. Only the exact shape matches, so a lookalike is never touched.
+fn copy_stamp_of<'a>(name: &'a str, ledger: &str) -> Option<&'a str> {
+    let rest = name
+        .strip_prefix(ledger)?
+        .strip_prefix(COPY_INFIX)?
+        .strip_suffix(COPY_SUFFIX)?;
+    let (version, stamp) = rest.split_once('-')?;
+    let is_version = !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit());
+    (is_version && is_stamp(stamp)).then_some(stamp)
+}
+
+/// Whether `name` is an unfinished copy of the ledger called `ledger`, or one
+/// of the SQLite sidecars of such a copy.
+fn is_partial_copy(name: &str, ledger: &str) -> bool {
+    let unfinished = ["", "-journal", "-wal", "-shm"]
+        .iter()
+        .find_map(|sidecar| name.strip_suffix(sidecar)?.strip_suffix(PARTIAL_SUFFIX));
+    unfinished.is_some_and(|copy| copy_stamp_of(copy, ledger).is_some())
+}
+
+/// Map a SQLite failure to the `CopyAside` cause; `SQLITE_FULL` becomes
+/// `StorageFull`, the same kind a full disk gives a plain file write.
+fn copy_io_error(err: rusqlite::Error) -> std::io::Error {
+    let kind = if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        std::io::ErrorKind::StorageFull
+    } else {
+        std::io::ErrorKind::Other
+    };
+    std::io::Error::new(kind, err)
+}
+
+/// Copy the ledger open on `src` aside before a schema step, as described
+/// on [`OpenError::CopyAside`]: back up into `<copy>.partial`, verify it,
+/// rename it into place, log it, then keep the newest `COPIES_KEPT`. Any
+/// failure removes the partial copy and prunes nothing.
+fn copy_aside(
+    src: &Connection,
+    path: &Path,
+    from_version: i64,
+    now: SystemTime,
+    prepare: PrepareCopy,
+) -> Result<(), OpenError> {
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let ledger = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let copy = dir.join(format!(
+        "{ledger}{COPY_INFIX}{from_version}-{}{COPY_SUFFIX}",
+        copy_stamp(now)
+    ));
+    let partial = sidecar_path(&copy, PARTIAL_SUFFIX);
+
+    remove_partial_copies(&dir, &ledger);
+    let published = write_verified_copy(src, &partial, from_version, prepare)
+        .and_then(|()| std::fs::rename(&partial, &copy));
+    if let Err(source) = published {
+        remove_partial_copies(&dir, &ledger);
+        return Err(OpenError::CopyAside {
+            dir: dir.display().to_string(),
+            source,
+        });
+    }
+
+    tracing::info!(
+        target: "routectl_usage::db",
+        path = %copy.display(),
+        from_version,
+        to_version = SCHEMA_VERSION,
+        "copied usage db aside before upgrading it"
+    );
+    prune_copies(&dir, &ledger);
+    Ok(())
+}
+
+/// Back up `src` into a new 0600 file at `partial` in one pass, then check
+/// the result opens, passes `quick_check` and carries `from_version`.
+fn write_verified_copy(
+    src: &Connection,
+    partial: &Path,
+    from_version: i64,
+    prepare: PrepareCopy,
+) -> std::io::Result<()> {
+    create_restricted_empty(partial)?;
+    let mut dst = Connection::open(partial).map_err(copy_io_error)?;
+    prepare(&dst).map_err(copy_io_error)?;
+    {
+        let backup = rusqlite::backup::Backup::new(src, &mut dst).map_err(copy_io_error)?;
+        let step = backup.step(-1).map_err(copy_io_error)?;
+        if step != rusqlite::backup::StepResult::Done {
+            return Err(std::io::Error::other(format!(
+                "the copy did not finish ({step:?})"
+            )));
+        }
+    }
+    let quick: String = dst
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .map_err(copy_io_error)?;
+    let version: i64 = dst
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(copy_io_error)?;
+    if quick != "ok" || version != from_version {
+        return Err(std::io::Error::other(format!(
+            "the copy did not verify (quick_check {quick}, schema version {version})"
+        )));
+    }
+    dst.close().map_err(|(_, err)| copy_io_error(err))
+}
+
+/// Create `path` empty with mode 0600 on Unix (replacing a leftover file of
+/// the same name), so the copy is never readable by others while written.
+fn create_restricted_empty(path: &Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).map(drop)
+}
+
+/// The regular files in `dir`, by name.
+fn regular_file_names(dir: &Path) -> std::io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// Remove `name` in `dir`, logging (not failing on) an error: cleanup never
+/// turns a published copy into a refused upgrade.
+fn remove_logged(dir: &Path, name: &str) {
+    let target = dir.join(name);
+    if let Err(error) = std::fs::remove_file(&target) {
+        tracing::warn!(
+            target: "routectl_usage::db",
+            path = %target.display(),
+            error = %error,
+            "could not remove an old usage db copy"
+        );
+    }
+}
+
+/// Remove every unfinished copy of `ledger` in `dir`.
+fn remove_partial_copies(dir: &Path, ledger: &str) {
+    match regular_file_names(dir) {
+        Ok(names) => names
+            .iter()
+            .filter(|n| is_partial_copy(n, ledger))
+            .for_each(|n| remove_logged(dir, n)),
+        Err(error) => warn_unlisted(dir, &error),
+    }
+}
+
+/// Keep the newest `COPIES_KEPT` copies of `ledger` in `dir`, ordered by the
+/// stamp in the name (never by mtime), and remove the rest.
+fn prune_copies(dir: &Path, ledger: &str) {
+    let names = match regular_file_names(dir) {
+        Ok(names) => names,
+        Err(error) => return warn_unlisted(dir, &error),
+    };
+    let mut copies: Vec<(&str, &String)> = names
+        .iter()
+        .filter_map(|n| copy_stamp_of(n, ledger).map(|stamp| (stamp, n)))
+        .collect();
+    copies.sort_unstable();
+    let surplus = copies.len().saturating_sub(COPIES_KEPT);
+    for (_, name) in &copies[..surplus] {
+        remove_logged(dir, name);
+    }
+}
+
+fn warn_unlisted(dir: &Path, error: &std::io::Error) {
+    tracing::warn!(
+        target: "routectl_usage::db",
+        path = %dir.display(),
+        error = %error,
+        "could not list old usage db copies"
+    );
 }
 
 /// Run the migration ladder with every step's transaction begun IMMEDIATE.
@@ -448,3 +740,7 @@ fn enable_wal(conn: &Connection) -> Result<(), OpenError> {
 #[cfg(test)]
 #[path = "db_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "db_copy_aside_tests.rs"]
+mod copy_aside_tests;

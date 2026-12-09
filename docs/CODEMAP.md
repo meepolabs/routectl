@@ -6155,7 +6155,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   canonical JSON keyed by decimal seconds in numeric order; a split above the
   total is stored as reported); the writer binds only its output
 - `src/db.rs` -- `UsageDb`, `open`, `open_readonly`, `open_readonly_fastfail`,
-  `OpenError`: usage-DB connection open (writer and read-only)
+  `OpenError`: usage-DB connection open (writer and read-only). Before a
+  schema step on an existing ledger (1 <= version < current), `open` copies
+  it aside with the SQLite backup API to
+  `<file>.pre-v<N>-<YYYYMMDDTHHMMSSZ>.bak` (written as `.partial`, verified,
+  renamed, newest `COPIES_KEPT` = 2 kept, ordered by the name's stamp);
+  a failed copy is `OpenError::CopyAside` and no step runs. Also
+  `restore_steps`, the restore text both `VersionTooNew` errors carry
 - `src/schema.rs` -- the ledger DDL (`requests`, `capability_learn_events`,
   `capability_events`, `ledger_gaps`, `meta`) and `SCHEMA_VERSION` (23); each
   version's columns are commented in the DDL itself. The v23
