@@ -87,7 +87,7 @@
     list.className = 'attn-list';
     if (lead) { list.appendChild(lead); }
     var seen = Object.create(null);
-    var worded = severitiesDiffer(items);
+    var worded = rowsSayTheirSeverity(items);
     items.forEach(function (item) {
       var id = uniqueItemId(idPrefix + '-attention-' + idKey(item.key), seen);
       list.appendChild(attentionItem(item, id, nowMs, worded));
@@ -98,7 +98,7 @@
   // Whether the active rows must each say their severity: they hold more
   // than one, or one the head's tally does not count. When they all hold
   // one the tally counts, the tally names it once and no row repeats it.
-  function severitiesDiffer(items) {
+  function rowsSayTheirSeverity(items) {
     var first = null;
     return items.some(function (item) {
       if (item.state === 'recovered') { return false; }

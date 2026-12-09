@@ -554,7 +554,8 @@
   }
 
   // Where focus goes when the ranges close: their button, or the selected
-  // tab when the button went inert under them (a view without a window).
+  // tab when the button went inert under them (a view without a window, or
+  // the page stopped).
   function rangeFocusHome() {
     var trigger = el('range-trigger');
     return trigger.disabled ? el('tab-' + activeTab) : trigger;
@@ -704,6 +705,18 @@
     } else if (box.right > listBox.right) {
       list.scrollLeft += box.right - listBox.right;
     }
+    markTabOverflow();
+  }
+
+  // The hidden scrollbar leaves no sign that tabs lie past an edge, so the
+  // edge that has more beyond it fades out. Re-marked whenever the strip's
+  // width (the bar's size), its content (a badge) or its scroll changes;
+  // revealTab re-marks at once rather than waiting for the scroll event.
+  function markTabOverflow() {
+    var list = el('tabbar');
+    var hidden = list.scrollWidth - list.clientWidth;
+    list.classList.toggle('tabbar--more-start', hidden > 0 && list.scrollLeft > 0);
+    list.classList.toggle('tabbar--more-end', hidden > 0 && list.scrollLeft < hidden - 1);
   }
 
   function initTabs() {
@@ -713,6 +726,7 @@
       t.addEventListener('keydown', function (e) { onTabKey(e, tabs, i); });
       t.addEventListener('focus', function () { revealTab(t); });
     });
+    el('tabbar').addEventListener('scroll', markTabOverflow);
   }
 
   // ---- chrome: the top bar's height --------------------------------------
@@ -720,15 +734,17 @@
   // The top bar's height follows its content (a verdict that wraps, larger
   // text), so it is measured into --topbar-h, which the page's
   // scroll-padding-top reads to keep a focused element out from under it.
-  // Without a ResizeObserver only a window resize re-measures it, and an
-  // entry may carry its border box as one size or a list of them, or not
-  // at all.
+  // Each change of the bar's size also keeps an open range popover under
+  // its button and re-marks the tab strip's faded edges. Without a
+  // ResizeObserver only a window resize re-measures it, and an entry may
+  // carry its border box as one size or a list of them, or not at all.
   function trackTopbarHeight() {
     var bar = el('topbar');
     var root = document.documentElement;
     function setHeight(px) {
       root.style.setProperty('--topbar-h', px + 'px');
       if (isRangePopoverOpen()) { placeRangePopover(); }
+      markTabOverflow();
     }
     function measure() { setHeight(bar.getBoundingClientRect().height); }
     measure();

@@ -17,12 +17,11 @@ use routectl_router::TuningTargetKind;
 /// a config name.
 const ATTN_WORD_KINDS: &[&str] = &["driver_stopped", "records_dropped", "doctor_failure"];
 
-/// The sources that build doctor findings, by path for the failure message.
+/// The sources that build doctor findings, by path under `src/` for the
+/// failure message: every file of the doctor and probe commands that writes
+/// a `Finding {` literal (pinned by
+/// every_finding_producer_is_scanned).
 const DOCTOR_PRODUCERS: &[(&str, &str)] = &[
-    (
-        "commands/doctor/mod.rs",
-        include_str!("../../commands/doctor/mod.rs"),
-    ),
     (
         "commands/doctor/sections.rs",
         include_str!("../../commands/doctor/sections.rs"),
@@ -99,13 +98,25 @@ fn name_form(expr: &str) -> NameForm {
     NameForm::Computed
 }
 
+/// The `Finding {` struct literals in `src`'s code above its inline test
+/// module: every occurrence but a return type (`-> Finding {`).
+fn finding_literals(src: &str) -> usize {
+    let code = crate::handlers::status::production_source::production_source(src);
+    code.lines()
+        .map(|line| line.matches("Finding {").count() - line.matches("-> Finding {").count())
+        .sum()
+}
+
 /// Every finding literal in the producers: a line that is only `section:
 /// <s>,` followed by a `name: <expr>` line, the section resolved to its
-/// token.
+/// token. Panics when a producer holds a finding literal the scan cannot
+/// read in that shape, so no finding drops out of the checks unseen.
 fn producer_findings() -> Vec<(&'static str, String, NameForm)> {
     let mut out = Vec::new();
     for (path, src) in DOCTOR_PRODUCERS {
-        let lines: Vec<&str> = src.lines().map(str::trim).collect();
+        let before = out.len();
+        let code = crate::handlers::status::production_source::production_source(src);
+        let lines: Vec<&str> = code.lines().map(str::trim).collect();
         for pair in lines.windows(2) {
             let (Some(token), Some(expr)) = (
                 pair[0]
@@ -121,8 +132,75 @@ fn producer_findings() -> Vec<(&'static str, String, NameForm)> {
             );
             out.push((*path, section, name_form(expr)));
         }
+        assert_eq!(
+            out.len() - before,
+            finding_literals(src),
+            "{path}: a finding literal the scan cannot read as `section:` then `name:`"
+        );
     }
     out
+}
+
+/// The files under `dir` (relative to `src/`) whose code, test files
+/// aside, writes a finding literal.
+fn finding_files(dir: &str) -> BTreeSet<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let entries = std::fs::read_dir(root.join(dir)).unwrap_or_else(|e| panic!("{dir}: {e}"));
+    entries
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+        .filter(|path| !path.to_string_lossy().ends_with("_tests.rs"))
+        .filter(|path| {
+            let src = std::fs::read_to_string(path).expect("a readable source");
+            finding_literals(&src) > 0
+        })
+        .map(|path| {
+            let name = path.file_name().expect("a file name").to_string_lossy();
+            format!("{dir}/{name}")
+        })
+        .collect()
+}
+
+/// DOCTOR_PRODUCERS is exactly the doctor and probe files that write a
+/// finding literal, so a new producer is scanned from the change that adds
+/// it.
+///
+/// Mutation checks: drop `commands/doctor/served.rs` from DOCTOR_PRODUCERS
+/// -> red; list `commands/doctor/mod.rs` again -> red.
+#[test]
+fn every_finding_producer_is_scanned() {
+    let walked: BTreeSet<String> = ["commands/doctor", "commands/probe"]
+        .into_iter()
+        .flat_map(finding_files)
+        .collect();
+    let listed: BTreeSet<String> = DOCTOR_PRODUCERS
+        .iter()
+        .map(|(path, _)| (*path).to_string())
+        .collect();
+
+    assert!(
+        walked.contains("commands/doctor/sections.rs"),
+        "premise, the walk finds the producers: {walked:?}"
+    );
+    assert_eq!(listed, walked);
+}
+
+/// The script's name for the prices section's tables check is the name
+/// price_tables_finding writes, so the check is never counted as a model.
+///
+/// Mutation check: spell PRICES_TABLES_CHECK `'price table'` -> red.
+#[test]
+fn the_prices_tables_check_is_the_name_the_doctor_writes() {
+    let script = script();
+    let needle = "var PRICES_TABLES_CHECK = '";
+    let start = script
+        .find(needle)
+        .expect("dashboard JS declares PRICES_TABLES_CHECK")
+        + needle.len();
+    let end = start + script[start..].find('\'').expect("the literal closes");
+    let tables = crate::commands::doctor::price_tables_finding(Default::default());
+
+    assert_eq!(&script[start..end], tables.name);
 }
 
 /// In a section whose checks the page sets as config names, a name the
@@ -132,7 +210,9 @@ fn producer_findings() -> Vec<(&'static str, String, NameForm)> {
 /// fixed names, prefixes and the section constants of every producer.
 ///
 /// Mutation checks: drop `reload` from DOC_WORD_NAMES -> red; drop
-/// `parked seat ` from DOC_NAME_LEADS -> red.
+/// `parked seat ` from DOC_NAME_LEADS -> red; write `name:` before
+/// `section:` in unusable_seat_finding -> red (a finding the scan cannot
+/// read).
 #[test]
 fn a_doctor_check_named_in_words_is_listed_as_words() {
     let named = js_set("DOC_NAMED_SECTIONS");

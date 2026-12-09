@@ -667,19 +667,26 @@
 .acct-pool { min-width: 0; }
 .acct-pool + .acct-pool { margin-top: var(--sp-3); }
 /* One fixed column template (the colgroup acctColumns draws): the account
-   column a share of the table, requests and cost set widths, and the window
-   columns, which name no width, split the rest equally. No width depends on
-   what a cell holds, so a long name wraps inside its column and the window
-   columns start at one x in every table on the view. Below the least width
-   that keeps every window column at --col-window the table scrolls inside
-   its card. --acct-win-cols is the table's window column count. */
+   column a share of the scroller's width but never under its least width,
+   requests and cost set widths, and the window columns, which name no
+   width, split the rest equally. No width depends on what a cell holds, so
+   a long name wraps inside its column and the window columns start at one x
+   in every table on the view. Below the least width that keeps every window
+   column at --col-window the table scrolls inside its card. --acct-win-cols
+   is the table's window column count. The share is of the scroller (100cqi)
+   rather than of the table (100%) because Chrome drops a fixed-layout
+   column width that mixes a percentage with a length in max(). */
 .acct-table {
+  --acct-fixed-cols: calc(var(--acct-win-cols, 1) * var(--col-window) + var(--col-acct-req) +
+    var(--col-acct-cost));
   font-size: var(--fs-base);
   table-layout: fixed;
-  min-width: calc((var(--acct-win-cols, 1) * var(--col-window) + var(--col-acct-req) +
-    var(--col-acct-cost)) / (1 - var(--col-acct-seat-share)));
+  min-width: max(calc(var(--acct-fixed-cols) / (1 - var(--col-acct-seat-share))),
+    calc(var(--acct-fixed-cols) + var(--col-acct-seat-min)));
 }
-.acct-col-seat { width: calc(var(--col-acct-seat-share) * 100%); }
+.acct-col-seat {
+  width: max(calc(var(--col-acct-seat-share) * 100cqi), var(--col-acct-seat-min));
+}
 .acct-col-req { width: var(--col-acct-req); }
 .acct-col-cost { width: var(--col-acct-cost); }
 .acct-table thead th { vertical-align: bottom; white-space: normal; }
@@ -701,6 +708,12 @@
   display: block;
   font-weight: 600;
   color: var(--fg);
+  overflow-wrap: anywhere;
+}
+/* Moved whole, and cut only when it alone is wider than the column. */
+.acct-name-tail {
+  display: inline-block;
+  max-width: 100%;
   overflow-wrap: anywhere;
 }
 .acct-login {

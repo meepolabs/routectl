@@ -792,9 +792,8 @@
     } else {
       label = 'Live - ' + activeAgeText();
     }
-    var node = el('poll-label');
-    node.textContent = label;
-    node.title = label;
+    el('poll-label').textContent = label;
+    poll.title = label;
   }
 
   // The as_of age of the active tab's primary source as a humane phrase, or a
@@ -873,6 +872,7 @@
         ? { label: 'n/a', kind: 'muted' }
         : rec.badge);
     });
+    markTabOverflow();
   }
 
   function setTabBadge(tab, state) {

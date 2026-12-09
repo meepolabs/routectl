@@ -195,10 +195,37 @@
     });
   });
 
+  // How far apart two characters' tops may sit and still be on one line.
+  var LINE_SLACK_PX = 1;
+
+  // The text of each line `node` draws, top to bottom: every character is
+  // measured on its own and grouped by the top of its line box.
+  function drawnLines(node) {
+    var lines = [];
+    var walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (var text = walker.nextNode(); text; text = walker.nextNode()) {
+      for (var i = 0; i < text.length; i++) {
+        var range = document.createRange();
+        range.setStart(text, i);
+        range.setEnd(text, i + 1);
+        var box = range.getClientRects()[0];
+        if (!box || box.width === 0) { continue; }
+        var last = lines[lines.length - 1];
+        if (last && Math.abs(last.top - box.top) <= LINE_SLACK_PX) {
+          last.text += text.data.charAt(i);
+        } else {
+          lines.push({ top: box.top, text: text.data.charAt(i) });
+        }
+      }
+    }
+    return lines.map(function (line) { return line.text; });
+  }
+
   // The column template every Accounts table shares: each table's window
   // heads and their left edges, every bar's left edge and width by its
-  // column's head, and how tall each account name draws, so a name that
-  // wraps shows against one that does not.
+  // column's head, and how tall each account name draws and the text of
+  // each of its lines, so a name that wraps shows against one that does
+  // not.
   function templateOf(table) {
     var heads = Array.prototype.slice.call(table.querySelectorAll('thead th'));
     var bars = [];
@@ -218,7 +245,8 @@
       }),
       bars: bars,
       names: Array.prototype.map.call(table.querySelectorAll('.acct-name'), function (n) {
-        return { text: n.textContent, height: n.getBoundingClientRect().height };
+        return { text: n.textContent, height: n.getBoundingClientRect().height,
+          lines: drawnLines(n) };
       })
     };
   }

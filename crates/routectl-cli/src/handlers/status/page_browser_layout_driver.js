@@ -136,8 +136,8 @@
   // How `el` treats text it cannot fit: null when nothing is hidden, else
   // { kind, ... }. A scroller the keyboard can reach (axe
   // scrollable-region-focusable: the scroller or something inside it takes
-  // focus) and a name whose full text is its title are allowed; anything
-  // else hides text. An inline box
+  // focus) and a name whose full text is its own title or the title of the
+  // box around it are allowed; anything else hides text. An inline box
   // reports no client width, so only boxes that clip are judged here; text
   // that spills out of a box shows up as a collision instead.
   function hiding(el) {
@@ -152,7 +152,9 @@
     if (scrolls) {
       return focusable(el) ? null : { kind: 'unreachable-scroller', el: describe(el) };
     }
-    if (cs.textOverflow === 'ellipsis' && overX && el.getAttribute('title') === el.textContent) {
+    var titled = el.closest('[title]');
+    if (cs.textOverflow === 'ellipsis' && overX && titled &&
+        titled.getAttribute('title') === el.textContent) {
       return { kind: 'titled-name', el: describe(el) };
     }
     return {
@@ -563,6 +565,9 @@
     var badges = Array.prototype.filter.call(document.querySelectorAll('.tab-badge'), function (b) {
       return !b.hidden;
     }).map(function (b) { return b.textContent; });
+    var dot = document.querySelector('#poll .poll-dot').getBoundingClientRect();
+    var hovered = document.elementFromPoint(dot.left + dot.width / 2, dot.top + dot.height / 2);
+    var hoverTitled = hovered && hovered.closest('[title]');
     return {
       parent: document.getElementById('viewctl').parentElement.id,
       bar_height: box('topbar').height,
@@ -570,7 +575,11 @@
       tabs: {
         right: tabs.getBoundingClientRect().right,
         scroll_width: tabs.scrollWidth,
-        client_width: tabs.clientWidth
+        client_width: tabs.clientWidth,
+        scroll_left: tabs.scrollLeft,
+        mask: getComputedStyle(tabs).maskImage,
+        fades_start: tabs.classList.contains('tabbar--more-start'),
+        fades_end: tabs.classList.contains('tabbar--more-end')
       },
       poll: place('poll'),
       refresh: place('refresh'),
@@ -578,7 +587,8 @@
       trigger: place('range-trigger'),
       poll_label: {
         text: label.textContent,
-        title: label.title,
+        hover_title: hoverTitled ? hoverTitled.getAttribute('title') : null,
+        in_poll: !!(hovered && document.getElementById('poll').contains(hovered)),
         scroll_width: label.scrollWidth
       },
       slot_text: document.getElementById('range-slot').textContent,
@@ -594,12 +604,19 @@
   // A count far past the fixtures', so the slot holds its longest form.
   var LONG_REQUESTS = 987654;
 
+  // Attention tallies as the dense review case badges them (one digit on
+  // Now and Doctor), and ones whose badges are far wider, so the tab strip
+  // overflows at 720 px.
+  var DENSE_TALLY = { broken: 2, degraded: 4 };
+  var WIDE_TALLY = 9000000;
+
   // The served state the controls are read under, step by step: a daemon
   // down from the start (the poll label reconnecting through the real
-  // back-off), then up again with no badges, then numeric
-  // badges, a long count, a wrapping verdict and a windowless view.
+  // back-off), then up again with no badges, then the dense case's badges,
+  // a long count, a wrapping verdict, a windowless view, badges too wide
+  // for the strip, and the last tab focused.
   d.scenario('layout-controls-place', function () {
-    var mode = { badges: false, verdict: SHORT_VERDICT, requests: null };
+    var mode = { badges: false, wide: false, verdict: SHORT_VERDICT, requests: null };
     aggregateDown = true;
     d.rewrite(function (url, text) {
       if (url.pathname === '/status/query') {
@@ -613,8 +630,8 @@
       var attention = agg.panels.attention.data;
       attention.verdict = mode.verdict;
       if (mode.badges) {
-        attention.counts.broken = 12;
-        attention.counts.degraded = 30;
+        attention.counts.broken = mode.wide ? WIDE_TALLY : DENSE_TALLY.broken;
+        attention.counts.degraded = mode.wide ? WIDE_TALLY : DENSE_TALLY.degraded;
         agg.panels.models.data.rows.forEach(function (row, i) { if (i < 3) { row.state = 'degraded'; } });
       } else {
         attention.counts.broken = 0;
@@ -668,10 +685,12 @@
       });
     }).then(settle).then(function () {
       out.windowless = controlsPlace();
-      var strip = document.getElementById('tabbar');
-      strip.scrollLeft = 0;
-      out.focus_start = { scroll_left: strip.scrollLeft, scroll_width: strip.scrollWidth,
-        client_width: strip.clientWidth };
+      mode.wide = true;
+      return d.waitUntil('the wide badges', function () {
+        return controlsPlace().badges.indexOf(String(2 * WIDE_TALLY)) >= 0;
+      }, 30000);
+    }).then(settle).then(function () {
+      out.wide_badges = controlsPlace();
       document.getElementById('tab-doctor').focus();
       return d.sleep(100);
     }).then(function () {
@@ -679,7 +698,7 @@
       var tabs = strip.getBoundingClientRect();
       var tab = document.getElementById('tab-doctor').getBoundingClientRect();
       out.focused_last_tab_in_view = tab.left >= tabs.left - SLACK_PX && tab.right <= tabs.right + SLACK_PX;
-      out.tabs_scrolled = strip.scrollLeft;
+      out.focused = controlsPlace();
       return out;
     });
   });

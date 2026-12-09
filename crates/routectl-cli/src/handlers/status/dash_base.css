@@ -86,7 +86,7 @@
      button (room for "Current state" and for "999.9K req") and the range
      button (room for its longest range and the caret), so neither a count
      nor a range moves the controls left of them. */
-  --col-range-slot: 5.25rem;
+  --col-range-slot: 5rem;
   --col-range-trigger: 5rem;
   /* A usage meter list's columns: the window label, the bar (never
      narrower than 4rem, so a long label wraps before the bar collapses)
@@ -101,6 +101,10 @@
      from it), the least width of a window column, so a bar never narrows
      below a readable length, and the requests and cost columns. */
   --col-acct-seat-share: 0.17;
+  /* The account column's least width, whatever the table's: a short seat
+     name and its label stay on one line, and a long one breaks after its
+     hyphens (acctSeatName) with room for its last piece and label. */
+  --col-acct-seat-min: 8rem;
   --col-window: 9rem;
   --col-acct-req: 4.5rem;
   --col-acct-cost: 5.5rem;
@@ -485,7 +489,8 @@ body {
    line runs short the poll label gives way first (down to its dot), and
    only once the controls are at their least width does the tab list
    shrink and scroll sideways. Its scrollbar is hidden, so a long badge
-   never changes the bar's height; a focused tab scrolls into view. */
+   never changes the bar's height; a focused tab scrolls into view, and an
+   edge with tabs beyond it fades out (markTabOverflow sets the classes). */
 .tabrow {
   display: grid;
   grid-template-columns: minmax(0, max-content) minmax(min-content, 1fr);
@@ -495,8 +500,9 @@ body {
 }
 .tabbar {
   display: flex;
-  gap: var(--sp-1);
-  padding: 0 0 0 var(--sp-4);
+  gap: var(--sp-half);
+  /* The first tab's text starts at the page's left edge (--sp-5). */
+  padding: 0 0 0 calc(var(--sp-5) - var(--sp-1));
   align-items: stretch;
   min-width: 0;
   background: var(--surface);
@@ -505,6 +511,13 @@ body {
   overflow-y: hidden;
   scrollbar-width: none;
 }
+/* A mask reads only alpha: currentColor stands for "opaque". */
+.tabbar--more-end { mask-image: linear-gradient(to left, transparent, currentColor var(--sp-6)); }
+.tabbar--more-start { mask-image: linear-gradient(to right, transparent, currentColor var(--sp-6)); }
+.tabbar--more-start.tabbar--more-end {
+  mask-image: linear-gradient(to right, transparent, currentColor var(--sp-6),
+    currentColor calc(100% - var(--sp-6)), transparent);
+}
 .viewctl {
   display: flex;
   flex-wrap: nowrap;
@@ -512,7 +525,7 @@ body {
   justify-content: flex-end;
   gap: var(--sp-2);
   min-width: 0;
-  padding: 0 var(--sp-4) 0 var(--sp-2);
+  padding: 0 var(--sp-4) 0 var(--sp-1);
 }
 @media (min-width: 80em) {
   .verdict-lead { min-height: 0; }
@@ -524,7 +537,7 @@ body {
   align-items: center;
   gap: var(--sp-1);
   flex: none;
-  padding: var(--sp-3) var(--sp-2) calc(var(--sp-3) - var(--sp-half) - var(--sp-hair));
+  padding: var(--sp-3) var(--sp-1) calc(var(--sp-3) - var(--sp-half) - var(--sp-hair));
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;

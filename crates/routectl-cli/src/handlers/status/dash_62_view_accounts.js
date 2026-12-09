@@ -465,6 +465,22 @@
     return acctPlacement(places[row.account]);
   }
 
+  // A seat's name in a narrow account column: the entry may break after
+  // any of its hyphens, but its last piece and the label after it move to a
+  // new line as one, so no line holds a label or a short tail alone. The
+  // text is the name exactly, so a copy of it reads as one.
+  function acctSeatName(entry, label) {
+    var text = seatName(entry, label);
+    var cut = String(entry).lastIndexOf('-') + 1;
+    var name = cfgName('');
+    if (cut > 0) { name.appendChild(acctText('span', 'acct-name-head', text.slice(0, cut))); }
+    name.appendChild(acctText('span', 'acct-name-tail', text.slice(cut)));
+    var node = document.createElement('span');
+    node.className = 'acct-name';
+    node.appendChild(name);
+    return node;
+  }
+
   // "provider_entry (login_label)", or the entry alone for an unlabeled
   // credential, with its login state under it: a dot in the state's color
   // and the word. The account key other panels join on rides in the title.
@@ -472,7 +488,7 @@
     var th = document.createElement('th');
     th.scope = 'row';
     th.className = 'acct-seat-head';
-    var name = namedText('span', 'acct-name', seatName(row.provider_entry, row.login_label));
+    var name = acctSeatName(row.provider_entry, row.login_label);
     name.title = row.account;
     th.appendChild(name);
     var login = document.createElement('span');

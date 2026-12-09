@@ -422,7 +422,7 @@ const TALLY_BUDGET_MS: u64 = 60_000;
 /// Mutation checks: draw the row word whatever the rows hold (`worded`
 /// always true in attentionList) -> red (the one-severity case shows
 /// words); never draw it -> red (the mixed case shows none); drop the
-/// unknown-severity clause in severitiesDiffer -> red (the unknown case
+/// unknown-severity clause in rowsSayTheirSeverity -> red (the unknown case
 /// shows no word); give
 /// `.attn-count--degraded` its pill background again -> red; join the
 /// parts as "2 broken, 1 degraded" text -> red (one part); draw Doctor's
