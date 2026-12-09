@@ -211,8 +211,8 @@ fn page_browser_case_five_seat_pool_lists_idle_seats_with_their_state() {
     }
 }
 
-/// A pool the pace rule ranks on pace alone, two seats tied first and one
-/// second, draws no placement line on any seat: the standing tells the
+/// A pool the pace rule ranks on pace alone, two seats tied first, one
+/// second and three third, draws no placement line on any seat: the standing tells the
 /// reader nothing. Each row still draws its windows (control: the rows are
 /// the pool's seats and the `standby` pool's one, drawn in full; in `seats`
 /// the long-named seat alone has a 7 day window).
@@ -229,7 +229,7 @@ fn page_browser_case_paced_pool_draws_no_placement_line() {
         json!(["seats", "standby"]),
         "{accounts:#}"
     );
-    assert_eq!(rows(&accounts).len(), 4, "{accounts:#}");
+    assert_eq!(rows(&accounts).len(), 7, "{accounts:#}");
     for row in rows(&accounts) {
         let windows = if row["name"] == PACED_LONG_SEAT || row["name"] == "spare (sp)" {
             2
@@ -243,7 +243,7 @@ fn page_browser_case_paced_pool_draws_no_placement_line() {
 
 /// In the paced pool only the long-named seat reports a 7 day window, so
 /// the table has a `7 days used` column: that seat's cell holds its meter,
-/// and the other two seats' cells show `-`, spoken as the window they lack,
+/// and the other seats' cells show `-`, spoken as the window they lack,
 /// never a meter at zero. Every seat's 5 h cell holds a meter (control).
 /// The meter's own label is not shown, the column head says it, but it is
 /// still spoken.
@@ -267,7 +267,7 @@ fn page_browser_accounts_a_seat_missing_a_window_reads_a_dash() {
         "{out:#}"
     );
     let seats = out["seats"].as_array().expect("seats");
-    assert_eq!(seats.len(), 3, "{out:#}");
+    assert_eq!(seats.len(), 6, "{out:#}");
     for seat in seats {
         let cells = seat["cells"].as_array().expect("cells");
         assert_eq!(cells.len(), 2, "{seat:#}");

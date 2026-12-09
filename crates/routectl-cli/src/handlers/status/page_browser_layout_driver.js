@@ -605,18 +605,19 @@
   var LONG_REQUESTS = 987654;
 
   // Attention tallies as the dense review case badges them (one digit on
-  // Now and Doctor), and ones whose badges are far wider, so the tab strip
-  // overflows at 720 px.
+  // Now and Doctor), ones of two digits there, and ones whose badges are
+  // far wider, so the tab strip overflows at 720 px.
   var DENSE_TALLY = { broken: 2, degraded: 4 };
-  var WIDE_TALLY = 9000000;
+  var TWO_DIGIT_TALLY = { broken: 12, degraded: 30 };
+  var WIDE_TALLY = { broken: 9000000, degraded: 9000000 };
 
   // The served state the controls are read under, step by step: a daemon
   // down from the start (the poll label reconnecting through the real
   // back-off), then up again with no badges, then the dense case's badges,
-  // a long count, a wrapping verdict, a windowless view, badges too wide
-  // for the strip, and the last tab focused.
+  // two-digit badges, a long count, a wrapping verdict, a windowless view,
+  // badges too wide for the strip, the last tab focused and then the first.
   d.scenario('layout-controls-place', function () {
-    var mode = { badges: false, wide: false, verdict: SHORT_VERDICT, requests: null };
+    var mode = { tally: null, verdict: SHORT_VERDICT, requests: null };
     aggregateDown = true;
     d.rewrite(function (url, text) {
       if (url.pathname === '/status/query') {
@@ -629,9 +630,9 @@
       var agg = JSON.parse(text);
       var attention = agg.panels.attention.data;
       attention.verdict = mode.verdict;
-      if (mode.badges) {
-        attention.counts.broken = mode.wide ? WIDE_TALLY : DENSE_TALLY.broken;
-        attention.counts.degraded = mode.wide ? WIDE_TALLY : DENSE_TALLY.degraded;
+      if (mode.tally) {
+        attention.counts.broken = mode.tally.broken;
+        attention.counts.degraded = mode.tally.degraded;
         agg.panels.models.data.rows.forEach(function (row, i) { if (i < 3) { row.state = 'degraded'; } });
       } else {
         attention.counts.broken = 0;
@@ -660,13 +661,19 @@
       }, 30000);
     }).then(settle).then(function () {
       out.clean = controlsPlace();
-      mode.badges = true;
+      mode.tally = DENSE_TALLY;
       return d.waitUntil('numeric badges', function () {
         var shown = controlsPlace().badges;
         return shown.length >= 2 && shown.every(function (b) { return /^[0-9]+$/.test(b); });
       }, 30000);
     }).then(settle).then(function () {
       out.numeric = controlsPlace();
+      mode.tally = TWO_DIGIT_TALLY;
+      return d.waitUntil('two-digit badges', function () {
+        return controlsPlace().badges.indexOf(String(TWO_DIGIT_TALLY.broken + TWO_DIGIT_TALLY.degraded)) >= 0;
+      }, 30000);
+    }).then(settle).then(function () {
+      out.two_digit = controlsPlace();
       mode.requests = LONG_REQUESTS;
       return d.waitUntil('the long count', function () {
         return slot.textContent === '987.7K req';
@@ -685,9 +692,9 @@
       });
     }).then(settle).then(function () {
       out.windowless = controlsPlace();
-      mode.wide = true;
+      mode.tally = WIDE_TALLY;
       return d.waitUntil('the wide badges', function () {
-        return controlsPlace().badges.indexOf(String(2 * WIDE_TALLY)) >= 0;
+        return controlsPlace().badges.indexOf(String(WIDE_TALLY.broken + WIDE_TALLY.degraded)) >= 0;
       }, 30000);
     }).then(settle).then(function () {
       out.wide_badges = controlsPlace();
@@ -699,6 +706,10 @@
       var tab = document.getElementById('tab-doctor').getBoundingClientRect();
       out.focused_last_tab_in_view = tab.left >= tabs.left - SLACK_PX && tab.right <= tabs.right + SLACK_PX;
       out.focused = controlsPlace();
+      document.getElementById('tab-now').focus();
+      return d.sleep(100);
+    }).then(function () {
+      out.focused_first = controlsPlace();
       return out;
     });
   });

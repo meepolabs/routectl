@@ -473,9 +473,10 @@ fn page_browser_the_top_bar_height_does_not_follow_the_verdict_length() {
 const CONTROLS: [&str; 4] = ["poll", "refresh", "slot", "trigger"];
 
 /// The states the controls are read in, after the outage the run starts in.
-const CONTROL_STATES: [&str; 5] = [
+const CONTROL_STATES: [&str; 6] = [
     "clean",
     "numeric",
+    "two_digit",
     "long_count",
     "long_verdict",
     "windowless",
@@ -491,8 +492,9 @@ fn same_px(a: f64, b: f64) -> bool {
 
 /// The premises of one run: it ran in the setup, the outage showed the
 /// reconnecting label and no badge, the clean state showed none, the
-/// numeric badges widened the tab strip, the slot held the long count and
-/// the windowless word in full, and the long verdict wrapped.
+/// numeric badges widened the tab strip and the two-digit ones widened it
+/// more, the slot held the long count and the windowless word in full, and
+/// the long verdict wrapped.
 fn assert_control_premises(setup: &Setup, out: &Value) {
     let at = setup.name;
     assert_ran_in(setup, out);
@@ -522,6 +524,19 @@ fn assert_control_premises(setup: &Setup, out: &Value) {
     assert!(
         px(&out["numeric"], &["tabs", "scroll_width"]) > px(clean, &["tabs", "scroll_width"]),
         "{at}: positive control, the badges widened the tab strip: {out:#}"
+    );
+    assert!(
+        out["two_digit"]["badges"].as_array().is_some_and(|b| b
+            .iter()
+            .filter(|b| b.as_str().is_some_and(|t| t.len() == 2))
+            .count()
+            >= 2),
+        "{at}: premise, two badges hold two digits: {out:#}"
+    );
+    assert!(
+        px(&out["two_digit"], &["tabs", "scroll_width"])
+            > px(&out["numeric"], &["tabs", "scroll_width"]),
+        "{at}: positive control, the two-digit badges widened the strip: {out:#}"
     );
     assert_eq!(
         out["long_count"]["slot_text"], "987.7K req",
@@ -576,7 +591,7 @@ fn assert_controls_hold_across_states(setup: &Setup, out: &Value) {
             }
         }
     }
-    for state in ["outage", "numeric", "long_count"] {
+    for state in ["outage", "numeric", "two_digit", "long_count"] {
         assert!(
             same_px(px(&out[state], &["bar_height"]), px(clean, &["bar_height"])),
             "{at}, {state}: the bar height changed: {out:#}"
@@ -595,6 +610,13 @@ fn assert_controls_hold_across_states(setup: &Setup, out: &Value) {
     );
 }
 
+/// The least room the tab strip keeps at 720 px past its six tabs, against
+/// the most it can take (its width once the wide badges overflow it).
+/// Measured at 720 px, default text, on this harness's system-ui: 432 px of
+/// room, 14 px spare with the dense case's badges (6, 3, 6) and 6 px with
+/// two-digit ones (42, 3, 42); this leaves room for a font a few px wider.
+const TAB_FIT_MARGIN_PX: f64 = 4.0;
+
 /// Whether a tab strip reading holds more than its box shows.
 fn overflows(tabs: &Value) -> bool {
     px(tabs, &["scroll_width"]) > px(tabs, &["client_width"])
@@ -602,14 +624,15 @@ fn overflows(tabs: &Value) -> bool {
 
 /// The tab strip fades an edge exactly while tabs lie past it: no mask
 /// while the six tabs fit, the right edge while the wide badges push tabs
-/// past it, and the left edge alone once focus has scrolled the strip to
-/// its end.
+/// past it, the left edge alone once focus has scrolled the strip to its
+/// end, and the right edge alone again once focus is back on the first tab.
 fn assert_tab_overflow_cue(setup: &Setup, out: &Value) {
     let at = setup.name;
-    for state in std::iter::once("outage")
-        .chain(CONTROL_STATES)
-        .chain(["wide_badges", "focused"])
-    {
+    for state in std::iter::once("outage").chain(CONTROL_STATES).chain([
+        "wide_badges",
+        "focused",
+        "focused_first",
+    ]) {
         let tabs = &out[state]["tabs"];
         let mask = tabs["mask"].as_str().expect("the strip's mask");
         assert_eq!(
@@ -618,7 +641,11 @@ fn assert_tab_overflow_cue(setup: &Setup, out: &Value) {
             "{at}, {state}: the fade does not follow the overflow: {tabs:#}"
         );
     }
-    for (state, start, end) in [("wide_badges", false, true), ("focused", true, false)] {
+    for (state, start, end) in [
+        ("wide_badges", false, true),
+        ("focused", true, false),
+        ("focused_first", false, true),
+    ] {
         let tabs = &out[state]["tabs"];
         if !overflows(tabs) {
             continue;
@@ -635,18 +662,19 @@ fn assert_tab_overflow_cue(setup: &Setup, out: &Value) {
 /// indicator, Refresh, the count slot and the range button sit at the right
 /// end of the tabs row, in it, and do not move through an outage (the poll
 /// label reconnecting through the real back-off) and its recovery, numeric
-/// badges, a long count, a wrapping verdict, a windowless view and badges
-/// too wide for the strip: each control's distance from the window's right
-/// edge and its top over the tabs row stay as in the clean state, and the
-/// bar is as tall with badges as without. Across the default-text widths
-/// each control keeps one right offset. At 720 px all six tabs fit with no
-/// badges and with the dense case's badges (one digit on Now, Models and
-/// Doctor); the wide badges
-/// overflow the strip, which then fades the edge tabs lie past
-/// (assert_tab_overflow_cue), and focusing Doctor scrolls it into view.
-/// Hovering the poll dot shows the poll label's full text, also at 720 px
-/// where the label is cut to nothing. Positive controls: see
-/// assert_control_premises.
+/// badges, two-digit badges, a long count, a wrapping verdict, a windowless
+/// view and badges too wide for the strip: each control's distance from the
+/// window's right edge and its top over the tabs row stay as in the clean
+/// state, and the bar is as tall with badges as without. Across the
+/// default-text widths each control keeps one right offset. At 720 px all
+/// six tabs fit with no badges, with the dense case's badges (one digit on
+/// Now and Doctor) and with two-digit badges there, each with at least
+/// `TAB_FIT_MARGIN_PX` to spare; the wide badges overflow the strip, which
+/// then fades the edge tabs lie past (assert_tab_overflow_cue), focusing
+/// Doctor scrolls it into view, and focusing Now again scrolls the strip
+/// back to its start. Hovering the poll dot shows the poll label's full
+/// text, also at 720 px where the label is cut to nothing. Positive
+/// controls: see assert_control_premises.
 ///
 /// Mutation checks: move `#viewctl` under the bar below 80em -> red (at 720
 /// and 1024 px); `.range-slot` `width: auto` -> red (the long count moves
@@ -654,14 +682,17 @@ fn assert_tab_overflow_cue(setup: &Setup, out: &Value) {
 /// `minmax(0, ...)` -> red (the badged tabs push the controls out at 720
 /// px); `flex-wrap: wrap` on `.viewctl` -> red (the reconnecting label wraps
 /// the controls at 720 px); drop the `revealTab` focus listener in initTabs
-/// -> red (a focused Doctor tab stays cut off); put the tab padding back to
-/// `var(--sp-2)` at the sides, `--col-range-slot` back to `5.25rem`, or the
-/// controls' left padding back to `var(--sp-2)` -> red (the dense badges
-/// overflow at 720 px); drop the `markTabOverflow()` call in syncTabBadges -> red (no fade
-/// on the wide badges); drop the `.tabbar--more-end` rule -> red; drop the
-/// `markTabOverflow()` call in revealTab -> red (the right edge still fades
-/// once focus scrolled to the end); set the poll title on `#poll-label`
-/// again -> red (the dot's hover shows no title).
+/// -> red (a focused Doctor tab stays cut off); line a tab up against the
+/// strip's border box in revealTab (no padding) -> red (focusing Now leaves
+/// the strip scrolled, its start faded); put the badge's side padding back
+/// to `calc(var(--sp-1) + var(--sp-hair))`, the tab's inner gap back to
+/// `var(--sp-1)` or the poll's gap back on `.poll` -> red (the two-digit
+/// badges overflow at 720 px); drop the `markTabOverflow()` call in
+/// syncTabBadges -> red (no fade on the wide badges); drop the
+/// `.tabbar--more-end` rule -> red; drop the `markTabOverflow()` call in
+/// revealTab -> red (the right edge still fades once focus scrolled to the
+/// end); set the poll title on `#poll-label` again -> red (the dot's hover
+/// shows no title).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_view_controls_hold_one_place_at_every_width_and_state() {
@@ -678,20 +709,29 @@ fn page_browser_the_view_controls_hold_one_place_at_every_width_and_state() {
         assert_controls_hold_across_states(setup, &out);
         assert_tab_overflow_cue(setup, &out);
         if setup.name == FLOOR.name {
-            for state in ["clean", "numeric"] {
-                assert!(
-                    !overflows(&out[state]["tabs"]),
-                    "at 720 px the six tabs do not fit ({state}): {out:#}"
-                );
-            }
             let start = &out["wide_badges"]["tabs"];
             assert!(
                 overflows(start) && px(start, &["scroll_left"]) == 0.0,
                 "premise, the wide badges overflow the strip, unscrolled: {out:#}"
             );
+            let room = px(start, &["client_width"]);
+            for state in ["clean", "numeric", "two_digit"] {
+                let tabs = &out[state]["tabs"];
+                let spare = room - px(tabs, &["scroll_width"]);
+                assert!(
+                    !overflows(tabs) && spare >= TAB_FIT_MARGIN_PX,
+                    "at 720 px the six tabs fit with {spare} px of {room} to spare ({state}): {out:#}"
+                );
+            }
             assert!(
                 px(&out["focused"], &["tabs", "scroll_left"]) > 0.0,
                 "focusing the last tab did not scroll the strip: {out:#}"
+            );
+            let first = &out["focused_first"]["tabs"];
+            assert_eq!(
+                (px(first, &["scroll_left"]), first["fades_start"].as_bool()),
+                (0.0, Some(false)),
+                "focusing the first tab left the strip scrolled: {out:#}"
             );
         }
         offsets.push((setup.name, out["clean"].clone()));
@@ -1729,15 +1769,20 @@ fn assert_all_equal(at: &str, what: &str, values: &[f64], out: &Value) {
 /// every bar of either window is one width, at 720, 1024 and 1440 px and at
 /// 1440 px with 200% text, on the dense case (pool `seats` with a long
 /// seat name, pool `standby` with a short one, the windowless entries not
-/// in a pool) and the paced pool (pool `seats`, where only the long-named
-/// seat reports a 7 day window, and pool `standby`). Neither the page nor
-/// any table scrolls sideways. The account column is wide enough for its
-/// names: every short name (`seat-1 (s1)`, `spare (sp)`, `bed-claude`) draws
-/// on one line, and no line of a long name that wraps holds fewer than
-/// `SEAT_LINE_MIN` characters (no dash alone on a line). Positive controls:
-/// the setup applied, at least two tables drew bars, each head appears in
-/// every table, and the long name wraps (it draws taller than the shortest
-/// name, one line, and over more than one line box).
+/// in a pool) and the paced pool (pool `seats`, where only the first
+/// long-named seat reports a 7 day window, and pool `standby`). Neither the
+/// page nor any table scrolls sideways. The account column is wide enough
+/// for its names: every short name (`seat-1 (s1)`, `spare (sp)`,
+/// `bed-claude`) draws on one line, and no line of a long name that wraps
+/// holds fewer than `SEAT_LINE_MIN` characters (no dash alone on a line).
+/// The paced pool's long names cover each shape a name breaks by: hyphens,
+/// underscores, no separator at all, and a hyphen at the end; each breaks
+/// only after a separator when it has one inside it, its label is never
+/// alone on a line, and its lines spell it with its spaces
+/// (assert_seat_names_break_cleanly). Positive controls: the setup applied,
+/// at least two tables drew bars, each head appears in every table, and the
+/// long name wraps (it draws taller than the shortest name, one line, and
+/// over more than one line box).
 ///
 /// Mutation checks: let the account column size to its content (drop
 /// `table-layout: fixed` from `.acct-table`) -> red (the window columns start
@@ -1747,7 +1792,12 @@ fn assert_all_equal(at: &str, what: &str, values: &[f64], out: &Value) {
 /// `.acct-col-seat` (`width: calc(var(--col-acct-seat-share) * 100cqi)`) ->
 /// red at 720 px (`seat-1 (s1)` on two lines); draw the seat name's last
 /// piece inline (drop `display: inline-block` from `.acct-name-tail`) ->
-/// red (the paced pool's `(c)` alone on a line).
+/// red (the paced pool's `(c)` alone on a line); cut seat names at `-`
+/// alone in seatNameCut -> red (the underscore name breaks inside a piece);
+/// drop the `.acct-name-end` rule -> red (the trailing-hyphen name's `(f)`
+/// alone on a line); cut at the end of an entry that ends in a separator
+/// (drop the `cut < entry.length` test) -> red (the trailing-hyphen name
+/// loses the space before its label).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_tables_share_one_column_template() {
@@ -1809,9 +1859,14 @@ fn page_browser_accounts_tables_share_one_column_template() {
 /// The fewest characters a line of a wrapped seat name may hold: `(s5)`.
 const SEAT_LINE_MIN: usize = 4;
 
+/// The characters a seat's entry name may break after.
+const SEAT_NAME_SEPARATORS: [char; 3] = ['-', '_', '.'];
+
 /// Each short name in `names` draws on one line, and each line of a long
 /// one (a name holding `northwind`) holds at least `SEAT_LINE_MIN`
-/// characters.
+/// characters. The lines read as the name with its spaces, a space dropped
+/// only where a line breaks; the label shares its line with the entry; and
+/// a name with a separator inside its entry breaks only after one.
 fn assert_seat_names_break_cleanly(at: &str, names: &[&Value], out: &Value) {
     let mut wrapped = 0;
     for name in names {
@@ -1820,11 +1875,7 @@ fn assert_seat_names_break_cleanly(at: &str, names: &[&Value], out: &Value) {
             .iter()
             .map(|l| l.as_str().expect("a line").trim())
             .collect();
-        assert_eq!(
-            lines.concat().replace(' ', ""),
-            text.replace(' ', ""),
-            "{at}: {name:#}"
-        );
+        assert_lines_spell(text, &lines, &format!("{at}: {name:#}"));
         if !text.contains("northwind") {
             assert_eq!(lines.len(), 1, "{at}: a short name wraps: {name:#}");
             continue;
@@ -1837,8 +1888,38 @@ fn assert_seat_names_break_cleanly(at: &str, names: &[&Value], out: &Value) {
                 "{at}: a seat name line holds only `{line}`: {name:#}"
             );
         }
+        let last = lines.last().expect("a line");
+        assert!(
+            !last.starts_with('('),
+            "{at}: the label is alone on its line: {name:#}"
+        );
+        let entry = text.split(" (").next().expect("an entry");
+        let inner = entry.trim_end_matches(SEAT_NAME_SEPARATORS);
+        if inner.contains(SEAT_NAME_SEPARATORS) {
+            for line in &lines[..lines.len() - 1] {
+                assert!(
+                    line.ends_with(SEAT_NAME_SEPARATORS),
+                    "{at}: `{line}` breaks inside a piece: {name:#}"
+                );
+            }
+        }
     }
     assert!(wrapped > 0, "positive control: {at}: no long name: {out:#}");
+}
+
+/// The drawn `lines` (each trimmed) spell `text` in order with its spaces,
+/// a space dropped only where a line breaks.
+fn assert_lines_spell(text: &str, lines: &[&str], context: &str) {
+    let mut rest = text;
+    for line in lines {
+        rest = rest.trim_start();
+        assert!(
+            rest.starts_with(line),
+            "a drawn line `{line}` is not the name's next text `{rest}`: {context}"
+        );
+        rest = &rest[line.len()..];
+    }
+    assert!(rest.trim().is_empty(), "`{rest}` is not drawn: {context}");
 }
 
 /// The dense case's Traffic and Config tables at 1024 px in `theme`, at the

@@ -765,7 +765,7 @@ pub(super) fn section_pricing(ctx: &DoctorContext) -> Vec<Finding> {
 
 /// The dates of the price tables every row resolved against, said once for
 /// the section: every row reads the same tables.
-pub fn price_tables_finding(tables: PriceTableDates) -> Finding {
+pub(super) fn price_tables_finding(tables: PriceTableDates) -> Finding {
     Finding {
         section: "pricing",
         name: "price tables".to_string(),

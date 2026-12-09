@@ -675,7 +675,10 @@
    column at --col-window the table scrolls inside its card. --acct-win-cols
    is the table's window column count. The share is of the scroller (100cqi)
    rather than of the table (100%) because Chrome drops a fixed-layout
-   column width that mixes a percentage with a length in max(). */
+   column width that mixes a percentage with a length in max(); 100cqi is
+   the width of the nearest size container, the .tablewrap every table is
+   drawn in, so a table drawn outside one would size the column from the
+   page. */
 .acct-table {
   --acct-fixed-cols: calc(var(--acct-win-cols, 1) * var(--col-window) + var(--col-acct-req) +
     var(--col-acct-cost));
@@ -716,6 +719,8 @@
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+/* The entry's last character and the label: never parted. */
+.acct-name-end { white-space: nowrap; }
 .acct-login {
   display: flex;
   align-items: baseline;

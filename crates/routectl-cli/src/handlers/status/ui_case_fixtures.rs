@@ -53,9 +53,9 @@ pub enum UiCase {
     /// A five-seat pool, two seats carrying traffic and three idle, each
     /// ranked as its reading stands.
     FiveSeatPool,
-    /// A three-seat pool the pace rule ranks on pace alone, two seats tied
+    /// A six-seat pool the pace rule ranks on pace alone, two seats tied
     /// first; one seat, with a long name, also reports a seven-day window
-    /// the others lack.
+    /// the others lack, and three more carry long names of other shapes.
     PacedPool,
     /// A two-seat pool with one seat logged out.
     LoggedOut,
@@ -177,6 +177,9 @@ impl UiCase {
                         standing: Some(ranked(2, "roomy", 0.8, "pace")),
                         ..SeatSpec::new(LONG_ENTRY_EAST, "c")
                     },
+                    paced_long_seat(LONG_ENTRY_SNAKE, "d"),
+                    paced_long_seat(LONG_ENTRY_UNBROKEN, "e"),
+                    paced_long_seat(LONG_ENTRY_OPEN_END, "f"),
                     spare_seat(),
                 ],
                 keyed_entries: false,
@@ -295,10 +298,24 @@ fn spare_seat() -> SeatSpec {
 
 const SPARE_POOL: &str = "standby";
 
+/// A paced pool seat on a long-named entry, ranked last on pace with a
+/// five-hour reading like the pool's others.
+fn paced_long_seat(entry: &'static str, label: &'static str) -> SeatSpec {
+    SeatSpec {
+        windows: vec![(FIVE_HOURS, 0.40, 1, false)],
+        standing: Some(ranked(3, "roomy", 0.6, "pace")),
+        ..SeatSpec::new(entry, label)
+    }
+}
+
 /// Seat entry names long enough to wrap in an Accounts table's account
-/// column at every supported width, beside the short ones.
+/// column at every supported width, beside the short ones: hyphenated,
+/// snake_case, with no separator at all, and ending in a hyphen.
 const LONG_ENTRY_EAST: &str = "anthropic-northwind-research-team-east";
 const LONG_ENTRY_WEST: &str = "anthropic-northwind-research-team-west";
+const LONG_ENTRY_SNAKE: &str = "anthropic_northwind_research_team_south";
+const LONG_ENTRY_UNBROKEN: &str = "anthropicnorthwindresearchteamnorthbound";
+const LONG_ENTRY_OPEN_END: &str = "anthropic-northwind-research-team-";
 
 /// One `oauth://anthropic#<label>` seat and the state the daemon holds for
 /// it.

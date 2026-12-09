@@ -99,8 +99,6 @@ use self::gather::{SecretCheck, gather_context};
 #[cfg(test)]
 use self::render::render_human;
 use self::render::render_human_with_attention;
-#[cfg(test)]
-pub(crate) use self::sections::price_tables_finding;
 use self::sections::{
     section_auth, section_capability, section_config, section_inventory, section_knobs,
     section_pricing, section_probe, section_seat_orphans, section_seat_pools,

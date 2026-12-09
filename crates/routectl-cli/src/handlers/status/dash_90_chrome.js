@@ -695,18 +695,25 @@
 
   // The tab list scrolls sideways with its scrollbar hidden, so a tab that
   // takes focus is brought fully into the list's view; the list alone moves.
-  // Chrome's own focus scroll leaves a partly visible tab cut off.
+  // Chrome's own focus scroll leaves a partly visible tab cut off. A tab is
+  // lined up past the list's left padding, so the first tab brings the list
+  // back to its start.
   function revealTab(tab) {
     var list = el('tabbar');
     var listBox = list.getBoundingClientRect();
+    var start = listBox.left + (parseFloat(getComputedStyle(list).paddingLeft) || 0);
     var box = tab.getBoundingClientRect();
-    if (box.left < listBox.left) {
-      list.scrollLeft -= listBox.left - box.left;
+    if (box.left < start) {
+      list.scrollLeft -= start - box.left;
     } else if (box.right > listBox.right) {
       list.scrollLeft += box.right - listBox.right;
     }
     markTabOverflow();
   }
+
+  // scrollLeft is fractional under zoom while scrollWidth and clientWidth
+  // are whole pixels, so an edge within this of its end counts as reached.
+  var OVERFLOW_SLACK_PX = 1;
 
   // The hidden scrollbar leaves no sign that tabs lie past an edge, so the
   // edge that has more beyond it fades out. Re-marked whenever the strip's
@@ -715,8 +722,9 @@
   function markTabOverflow() {
     var list = el('tabbar');
     var hidden = list.scrollWidth - list.clientWidth;
-    list.classList.toggle('tabbar--more-start', hidden > 0 && list.scrollLeft > 0);
-    list.classList.toggle('tabbar--more-end', hidden > 0 && list.scrollLeft < hidden - 1);
+    var scrolled = list.scrollLeft;
+    list.classList.toggle('tabbar--more-start', hidden > 0 && scrolled > OVERFLOW_SLACK_PX);
+    list.classList.toggle('tabbar--more-end', hidden > 0 && scrolled < hidden - OVERFLOW_SLACK_PX);
   }
 
   function initTabs() {

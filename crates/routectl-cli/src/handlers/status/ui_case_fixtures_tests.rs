@@ -130,10 +130,10 @@ fn standings(aggregate: &Value) -> Vec<(String, Value, String)> {
         .collect()
 }
 
-/// The paced case: three seats in one pool, every one ranked on pace, the
-/// two with the same reading tied first, and a fourth seat alone in pool
+/// The paced case: six seats in one pool, every one ranked on pace, the
+/// two with the same reading tied first, and a seventh seat alone in pool
 /// `standby`. Only `c` reports a seven-day window beside the five-hour one
-/// the pool's three share.
+/// the pool's six share.
 #[test]
 fn the_paced_case_ranks_every_seat_on_pace() {
     let agg = aggregate(UiCase::PacedPool);
@@ -154,6 +154,9 @@ fn the_paced_case_ranks_every_seat_on_pace() {
             ("anthropic#a".to_string(), json!(1), "pace".to_string()),
             ("anthropic#b".to_string(), json!(1), "pace".to_string()),
             ("anthropic#c".to_string(), json!(2), "pace".to_string()),
+            ("anthropic#d".to_string(), json!(3), "pace".to_string()),
+            ("anthropic#e".to_string(), json!(3), "pace".to_string()),
+            ("anthropic#f".to_string(), json!(3), "pace".to_string()),
         ]
     );
     let pools: Vec<(&Value, &Value)> = accounts(&agg)
@@ -166,15 +169,21 @@ fn the_paced_case_ranks_every_seat_on_pace() {
             (&json!("anthropic#a"), &json!(["seats"])),
             (&json!("anthropic#b"), &json!(["seats"])),
             (&json!("anthropic#c"), &json!(["seats"])),
+            (&json!("anthropic#d"), &json!(["seats"])),
+            (&json!("anthropic#e"), &json!(["seats"])),
+            (&json!("anthropic#f"), &json!(["seats"])),
             (&json!("anthropic#sp"), &json!(["standby"])),
         ]
     );
     assert_eq!(lengths("anthropic#a"), [18_000]);
     assert_eq!(lengths("anthropic#b"), [18_000]);
     assert_eq!(lengths("anthropic#c"), [18_000, 604_800]);
+    for account in ["anthropic#d", "anthropic#e", "anthropic#f"] {
+        assert_eq!(lengths(account), [18_000], "{account}");
+    }
     assert_eq!(
         pool_counts(&agg),
-        [("seats".to_string(), 3, 3), ("standby".to_string(), 1, 1)]
+        [("seats".to_string(), 6, 6), ("standby".to_string(), 1, 1)]
     );
 }
 

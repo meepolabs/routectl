@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::gather::{derive_knob_rows, derive_pricing_rows};
 use super::render::render_human;
-use super::sections::{section_knobs, section_pricing};
+use super::sections::{price_tables_finding, section_knobs, section_pricing};
 use super::*;
 use crate::commands::pricing::PriceSnapshot;
 
@@ -800,4 +800,24 @@ fn a_double_spelled_write_lifetime_notes_that_the_legacy_key_wins() {
             .expect("finding");
         assert_eq!(finding.status, Status::Pass, "{nickname}");
     }
+}
+
+/// The status page's name for the prices section's tables check is the name
+/// price_tables_finding writes, so the page never counts the check as a
+/// model.
+///
+/// Mutation check: spell PRICES_TABLES_CHECK `'price table'` -> red.
+#[test]
+fn the_status_page_names_the_prices_tables_check_as_written() {
+    let script = include_str!("../../handlers/status/dash_73_tab_doctor.js");
+    let needle = "var PRICES_TABLES_CHECK = '";
+    let start = script
+        .find(needle)
+        .expect("the doctor tab declares PRICES_TABLES_CHECK")
+        + needle.len();
+    let end = start + script[start..].find('\'').expect("the literal closes");
+
+    let tables = price_tables_finding(Default::default());
+
+    assert_eq!(&script[start..end], tables.name);
 }

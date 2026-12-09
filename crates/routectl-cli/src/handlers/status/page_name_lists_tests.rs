@@ -185,24 +185,6 @@ fn every_finding_producer_is_scanned() {
     assert_eq!(listed, walked);
 }
 
-/// The script's name for the prices section's tables check is the name
-/// price_tables_finding writes, so the check is never counted as a model.
-///
-/// Mutation check: spell PRICES_TABLES_CHECK `'price table'` -> red.
-#[test]
-fn the_prices_tables_check_is_the_name_the_doctor_writes() {
-    let script = script();
-    let needle = "var PRICES_TABLES_CHECK = '";
-    let start = script
-        .find(needle)
-        .expect("dashboard JS declares PRICES_TABLES_CHECK")
-        + needle.len();
-    let end = start + script[start..].find('\'').expect("the literal closes");
-    let tables = crate::commands::doctor::price_tables_finding(Default::default());
-
-    assert_eq!(&script[start..end], tables.name);
-}
-
 /// In a section whose checks the page sets as config names, a name the
 /// producer writes as fixed text is in DOC_WORD_NAMES, and a format that
 /// starts with text starts with a DOC_NAME_LEADS entry; so a check named in

@@ -97,13 +97,14 @@
   --meter-cols-cell: minmax(4rem, 1fr) 3rem;
   /* The Accounts tables' one column template, shared by every pool table
      so a window's bars start at one x in each: the account column's share
-     of the table (a number, so the table's least width can be worked out
-     from it), the least width of a window column, so a bar never narrows
-     below a readable length, and the requests and cost columns. */
+     of the table's scroller (a number, so the table's least width can be
+     worked out from it), the least width of a window column, so a bar
+     never narrows below a readable length, and the requests and cost
+     columns. */
   --col-acct-seat-share: 0.17;
   /* The account column's least width, whatever the table's: a short seat
      name and its label stay on one line, and a long one breaks after its
-     hyphens (acctSeatName) with room for its last piece and label. */
+     separators (acctSeatName) with room for its last piece and label. */
   --col-acct-seat-min: 8rem;
   --col-window: 9rem;
   --col-acct-req: 4.5rem;
@@ -355,12 +356,13 @@ body {
 }
 /* The one control that gives way: its label shortens to an ellipsis, down
    to the dot alone, before the tabs have to scroll. The label's track has
-   no least width, so the row's least width never counts the label's text. */
+   no least width, so the row's least width never counts the label's text;
+   the gap after the dot is the label's own margin, so it goes with the
+   label instead of holding room beside a lone dot. */
 .poll {
   display: grid;
   grid-template-columns: max-content minmax(0, max-content);
   align-items: center;
-  gap: var(--sp-1);
   flex: 0 1 auto;
 }
 .poll-dot {
@@ -380,6 +382,7 @@ body {
 }
 .poll-label {
   min-width: 0;
+  margin-left: var(--sp-1);
   overflow: hidden;
   text-overflow: ellipsis;
   font-family: var(--font-ui);
@@ -535,7 +538,7 @@ body {
   font-size: var(--fs-base);
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
+  gap: var(--sp-half);
   flex: none;
   padding: var(--sp-3) var(--sp-1) calc(var(--sp-3) - var(--sp-half) - var(--sp-hair));
   border: 0;
@@ -549,11 +552,15 @@ body {
 .tab:hover { color: var(--fg); }
 .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
 .tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
+/* Side padding as small as the top's, so two-digit badges fit the six tabs
+   at 720 px; the least width keeps a one-digit badge about round. */
 .tab-badge {
   font-family: var(--font-ui);
   font-size: var(--fs-small);
   line-height: 1;
-  padding: calc(var(--sp-hair) + var(--sp-half)) calc(var(--sp-1) + var(--sp-hair));
+  min-width: calc(1em + 2 * var(--sp-half));
+  padding: calc(var(--sp-hair) + var(--sp-half));
+  text-align: center;
   border-radius: var(--r-pill);
   background: var(--pill-neutral-bg);
   color: var(--pill-neutral-fg);

@@ -465,19 +465,56 @@
     return acctPlacement(places[row.account]);
   }
 
+  // The characters a seat's entry name may break after.
+  var SEAT_NAME_SEPARATORS = ['-', '_', '.'];
+
   // A seat's name in a narrow account column: the entry may break after
-  // any of its hyphens, but its last piece and the label after it move to a
-  // new line as one, so no line holds a label or a short tail alone. The
-  // text is the name exactly, so a copy of it reads as one.
+  // any of its separators, but its last piece and the label after it move
+  // to a new line as one; an entry with no separator inside it (or only one
+  // at its end) is all last piece. The label is held to the entry's last
+  // character, so no line holds a label alone, and a short tail moves whole.
+  // The text is the name exactly, so a copy of it reads as one.
   function acctSeatName(entry, label) {
-    var text = seatName(entry, label);
-    var cut = String(entry).lastIndexOf('-') + 1;
+    var whole = String(entry);
+    var cut = seatNameCut(whole);
+    var rest = whole.slice(cut);
     var name = cfgName('');
-    if (cut > 0) { name.appendChild(acctText('span', 'acct-name-head', text.slice(0, cut))); }
-    name.appendChild(acctText('span', 'acct-name-tail', text.slice(cut)));
+    if (cut > 0) { name.appendChild(seatNameHead(whole.slice(0, cut))); }
+    var tail = acctText('span', 'acct-name-tail', null);
+    if (rest.length > 1) { tail.appendChild(acctText('span', '', rest.slice(0, -1))); }
+    tail.appendChild(acctText('span', 'acct-name-end', seatName(rest.slice(-1), label)));
+    name.appendChild(tail);
     var node = document.createElement('span');
     node.className = 'acct-name';
     node.appendChild(name);
+    return node;
+  }
+
+  // Where an entry's last piece starts: after its last separator, or 0
+  // when it has none or ends in one.
+  function seatNameCut(entry) {
+    var cut = 0;
+    SEAT_NAME_SEPARATORS.forEach(function (sep) {
+      cut = Math.max(cut, entry.lastIndexOf(sep) + 1);
+    });
+    return cut < entry.length ? cut : 0;
+  }
+
+  // The pieces before the last, each free to end a line after its
+  // separator: a hyphen offers that break and an underscore or a dot does
+  // not, so each separator is followed by a <wbr>, which adds no character.
+  function seatNameHead(head) {
+    var node = acctText('span', 'acct-name-head', null);
+    var piece = '';
+    for (var i = 0; i < head.length; i++) {
+      piece += head.charAt(i);
+      if (SEAT_NAME_SEPARATORS.indexOf(head.charAt(i)) >= 0) {
+        node.appendChild(document.createTextNode(piece));
+        node.appendChild(document.createElement('wbr'));
+        piece = '';
+      }
+    }
+    if (piece) { node.appendChild(document.createTextNode(piece)); }
     return node;
   }
 
