@@ -460,17 +460,22 @@
 
   // ---- chrome: window picker -------------------------------------------
 
-  // The picker reflects the live selection and goes DIM + inert on every
-  // view that registers a `span` (see VIEWS): such a view reports what it
-  // spans instead of a window, so a live picker would promise a filter that
-  // does not reach its figures. There no range reads as pressed; the
+  // The picker is a button naming the selected range, which opens the six
+  // range buttons as a popover. It reflects the live selection and goes
+  // DIM + inert on every view that registers a `span` (see VIEWS): such a
+  // view reports what it spans instead of a window, so a live picker would
+  // promise a filter that does not reach its figures. There no range reads
+  // as pressed and the slot beside the button names the span; the
   // selection itself is kept and shows again on the next windowed view.
   // What each range covers is its button's title.
   function updateWindowSel() {
     var group = el('windowsel');
+    var trigger = el('range-trigger');
     var span = viewFor(activeTab).span;
     var windowless = !!span;
     group.setAttribute('data-windowless', windowless ? 'true' : 'false');
+    trigger.setAttribute('data-windowless', windowless ? 'true' : 'false');
+    trigger.disabled = terminal || windowless;
     var buttons = group.querySelectorAll('button');
     Array.prototype.forEach.call(buttons, function (b) {
       var w = b.getAttribute('data-window');
@@ -478,8 +483,10 @@
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
       b.disabled = terminal || windowless;
       b.title = WINDOW_COVERS[w] || '';
+      if (w === selectedWindow) { el('range-trigger-text').textContent = b.textContent; }
     });
-    syncWindowlessLabel(group, windowless ? spanLabel(span) : null);
+    if (trigger.disabled) { closeRangePopover(false); }
+    syncRangeSlot();
     syncWindowCovers(windowless ? null : WINDOW_COVERS[selectedWindow]);
   }
 
@@ -493,29 +500,73 @@
     covers.textContent = text || '';
   }
 
-  // The label lives beside the picker, created on demand and hidden when the
-  // active tab is windowed.
-  function syncWindowlessLabel(group, text) {
-    var label = el('windowless-label');
-    if (!label) {
-      label = document.createElement('span');
-      label.id = 'windowless-label';
-      label.className = 'windowless-label';
-      group.parentNode.insertBefore(label, group);
-    }
-    label.hidden = !text;
-    label.textContent = text || '';
-  }
-
   function onWindowChange(w) {
     if (terminal || viewFor(activeTab).span || w === selectedWindow) { return; }
     commitViewState({ range: w });
   }
 
+  function isRangePopoverOpen() {
+    return el('windowsel').matches(':popover-open');
+  }
+
+  // Close the ranges, handing focus back to the button that opened them
+  // when `refocus` is set.
+  function closeRangePopover(refocus) {
+    if (isRangePopoverOpen()) { el('windowsel').hidePopover(); }
+    if (refocus) { el('range-trigger').focus(); }
+  }
+
+  // The popover sits in the top layer, so it is placed from the button's
+  // box: just under it, the two right edges aligned. The offsets go into a
+  // stylesheet of their own rather than a style attribute.
+  var rangePopoverSheet = null;
+
+  function placeRangePopover() {
+    if (!rangePopoverSheet) {
+      rangePopoverSheet = new CSSStyleSheet();
+      document.adoptedStyleSheets = document.adoptedStyleSheets.concat([rangePopoverSheet]);
+    }
+    var box = el('range-trigger').getBoundingClientRect();
+    var gap = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sp-1')) || 0;
+    rangePopoverSheet.replaceSync('#windowsel { --range-pop-top: ' + (box.bottom + gap) +
+      'px; --range-pop-right: ' + (document.documentElement.clientWidth - box.right) + 'px; }');
+  }
+
+  // Before it shows, the popover is placed and the button says it is open;
+  // before any close (a pick, Escape, a click elsewhere) it says it is not.
+  function onRangePopoverBeforeToggle(e) {
+    var open = e.newState === 'open';
+    if (open) { placeRangePopover(); }
+    el('range-trigger').setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  // Once open, focus moves onto the pressed range; once closed, a close
+  // that left focus inside it or nowhere returns focus to the button.
+  function onRangePopoverToggle(e) {
+    if (e.newState === 'open') {
+      var pressed = el('windowsel').querySelector('button[aria-pressed="true"]');
+      if (pressed) { pressed.focus(); }
+      return;
+    }
+    var active = document.activeElement;
+    if (!active || active === document.body || el('windowsel').contains(active)) {
+      el('range-trigger').focus();
+    }
+  }
+
   function initWindowSel() {
-    var buttons = el('windowsel').querySelectorAll('button');
+    var group = el('windowsel');
+    var buttons = group.querySelectorAll('button');
     Array.prototype.forEach.call(buttons, function (b) {
-      b.addEventListener('click', function () { onWindowChange(b.getAttribute('data-window')); });
+      b.addEventListener('click', function () {
+        onWindowChange(b.getAttribute('data-window'));
+        closeRangePopover(true);
+      });
+    });
+    group.addEventListener('beforetoggle', onRangePopoverBeforeToggle);
+    group.addEventListener('toggle', onRangePopoverToggle);
+    window.addEventListener('resize', function () {
+      if (isRangePopoverOpen()) { placeRangePopover(); }
     });
     updateWindowSel();
   }
@@ -638,18 +689,32 @@
     }
   }
 
+  // The tab list scrolls sideways with its scrollbar hidden, so a tab that
+  // takes focus is brought fully into the list's view; the list alone moves.
+  function revealTab(tab) {
+    var list = el('tabbar');
+    var listBox = list.getBoundingClientRect();
+    var box = tab.getBoundingClientRect();
+    if (box.left < listBox.left) {
+      list.scrollLeft -= listBox.left - box.left;
+    } else if (box.right > listBox.right) {
+      list.scrollLeft += box.right - listBox.right;
+    }
+  }
+
   function initTabs() {
     var tabs = el('tabbar').querySelectorAll('[role="tab"]');
     Array.prototype.forEach.call(tabs, function (t, i) {
       t.addEventListener('click', function () { selectTab(t.getAttribute('data-tab')); });
       t.addEventListener('keydown', function (e) { onTabKey(e, tabs, i); });
+      t.addEventListener('focus', function () { revealTab(t); });
     });
   }
 
   // ---- chrome: the top bar's height --------------------------------------
 
   // The top bar's height follows its content (a verdict that wraps, larger
-  // text, the controls joining the tabs row from 80em), so it is measured into --topbar-h, which the page's
+  // text), so it is measured into --topbar-h, which the page's
   // scroll-padding-top reads to keep a focused element out from under it.
   // Without a ResizeObserver only a window resize re-measures it, and an
   // entry may carry its border box as one size or a list of them, or not
@@ -671,32 +736,7 @@
     }).observe(bar);
   }
 
-  // ---- chrome: where the view controls sit -------------------------------
-
-  // The width from which the controls fit at the right of the tabs row; it
-  // is the 80em of the tabs row rules in dash_base.css.
-  var CONTROLS_BESIDE_TABS = '(min-width: 80em)';
-
-  // Below that width the controls leave the sticky top bar for the row
-  // under it, which scrolls with the view, so the bar keeps only the
-  // verdict and the tabs. Moving a node drops its focus, so a control that
-  // held it gets it back.
-  function placeViewControls() {
-    var ctl = el('viewctl');
-    var query = window.matchMedia(CONTROLS_BESIDE_TABS);
-    function place() {
-      var home = query.matches ? el('tabrow') : el('viewctl-home');
-      if (ctl.parentNode === home) { return; }
-      var focused = ctl.contains(document.activeElement) ? document.activeElement : null;
-      home.appendChild(ctl);
-      if (focused) { focused.focus({ preventScroll: true }); }
-    }
-    place();
-    query.addEventListener('change', place);
-  }
-
   document.addEventListener('DOMContentLoaded', function () {
-    placeViewControls();
     initWindowSel();
     initActions();
     initTabs();

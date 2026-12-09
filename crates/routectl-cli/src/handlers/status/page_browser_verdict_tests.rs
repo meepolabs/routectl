@@ -491,8 +491,9 @@ fn page_browser_the_verdict_link_hides_on_the_view_it_names() {
 }
 
 /// On Traffic at range=month, with the QUERY for the month unanswered, the
-/// stats carry the span and no count: today's usage totals do not cover a
-/// month. Positive control: once the QUERY answers, its count appears.
+/// slot beside the range button is empty: today's usage totals do not
+/// cover a month. Positive control: once the QUERY answers, its count
+/// appears, with no span word after it (the button names the range).
 ///
 /// Mutation check: show the today usage count whatever the span -> red.
 #[test]
@@ -500,9 +501,15 @@ fn page_browser_the_verdict_link_hides_on_the_view_it_names() {
 fn page_browser_the_request_count_is_shown_only_for_the_span_it_covers() {
     let out = verdict_scenario("verdict-stats-unanswered", "traffic?range=month", None);
 
-    assert_eq!(out["unanswered"]["stats"], "this month", "{out:#}");
+    assert_eq!(out["unanswered"]["stats"], "", "{out:#}");
     let answered = out["answered"]["stats"].as_str().expect("stats text");
-    assert!(answered.ends_with(" req this month"), "{out:#}");
+    let count = answered
+        .strip_suffix(" req")
+        .unwrap_or_else(|| panic!("the count ends in `req`: {out:#}"));
+    assert!(
+        !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()),
+        "{out:#}"
+    );
 }
 
 /// Warn findings the doctor report carries in the badge rows: a count the

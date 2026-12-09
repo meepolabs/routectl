@@ -172,7 +172,7 @@
 
   function twoDigits(n) { return (n < 10 ? '0' : '') + n; }
 
-  // The window's plain-language span, for the verdict strip's req/span pair.
+  // The window's plain-language span, for a sentence that names it.
   var WINDOW_SPAN = {
     today: 'today',
     last24h: 'in the last 24 hours',

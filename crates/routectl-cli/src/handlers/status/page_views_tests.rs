@@ -457,10 +457,9 @@ fn range_labels_read_whole_units() {
     );
 }
 
-/// The markup puts the range picker, Refresh and the poll indicator in the
-/// tabs row after the tabs, never in the verdict line, so the verdict's
-/// length cannot move them (below 80em the script moves them under the
-/// bar).
+/// The markup puts the range picker, its slot, Refresh and the poll
+/// indicator in the tabs row after the tabs, never in the verdict line, so
+/// the verdict's length cannot move them.
 ///
 /// Mutation check: move `#viewctl` back into `.verdict` in the markup ->
 /// red.
@@ -470,7 +469,13 @@ fn the_view_controls_sit_after_the_tabs_not_in_the_verdict_line() {
     let at = |id: &str| markup_id_at(&markup, id).unwrap_or_else(|| panic!("#{id} in markup"));
     let bar_end = at("topbar") + markup[at("topbar")..].find("</header>").expect("closes");
 
-    for id in ["windowsel", "refresh", "poll"] {
+    for id in [
+        "windowsel",
+        "range-trigger",
+        "range-slot",
+        "refresh",
+        "poll",
+    ] {
         assert!(at("tabbar") < at(id), "#{id} comes after the tabs");
         assert!(at(id) < bar_end, "#{id} sits inside the top bar");
     }

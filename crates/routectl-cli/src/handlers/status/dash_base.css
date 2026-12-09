@@ -65,8 +65,9 @@
   --dur-shimmer: 1.5s;
   --dur-pulse: 2.4s;
 
-  /* The sticky top bar's height before the page measures it. */
-  --topbar-h: 5.75rem;
+  /* The sticky top bar's height before the page measures it: the verdict
+     line and the tabs row at 1440 px and default text. */
+  --topbar-h: 5.78125rem;
   /* The verdict's least height where it can wrap: two of its own lines, so
      the one-line start-up text holds the room a two-line verdict needs. */
   --verdict-wrap-h: 2lh;
@@ -81,6 +82,12 @@
   --col-kpi: 13.5rem;
   --col-quota: 19rem;
   --col-docpass: 11rem;
+  /* The top bar's two fixed-width controls: the slot beside the range
+     button (room for "Current state" and for "999.9K req") and the range
+     button (room for its longest range and the caret), so neither a count
+     nor a range moves the controls left of them. */
+  --col-range-slot: 5.25rem;
+  --col-range-trigger: 5rem;
   /* A usage meter list's columns: the window label, the bar (never
      narrower than 4rem, so a long label wraps before the bar collapses)
      and the used figure, as wide as the widest figure in the list. */
@@ -321,20 +328,31 @@ body {
   white-space: nowrap;
 }
 .verdict-link a:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
-/* req/span figures ride beside the range picker in tabular figures. */
-.verdict-stats {
+/* The slot beside the range button: the request count in tabular figures,
+   or the word a windowless view shows instead. Its width is fixed and its
+   text right-aligned, so what it says never moves the other controls. */
+.range-slot {
+  flex: none;
+  width: var(--col-range-slot);
+  min-height: 1lh;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
   font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-small);
   color: var(--faint);
   white-space: nowrap;
 }
-.verdict-stats:empty { display: none; }
+/* The one control that gives way: its label shortens to an ellipsis, down
+   to the dot alone, before the tabs have to scroll. The label's track has
+   no least width, so the row's least width never counts the label's text. */
 .poll {
-  display: flex;
+  display: grid;
+  grid-template-columns: max-content minmax(0, max-content);
   align-items: center;
   gap: var(--sp-1);
-  flex: none;
+  flex: 0 1 auto;
 }
 .poll-dot {
   width: 6px;
@@ -352,6 +370,9 @@ body {
   50% { opacity: 0.3; }
 }
 .poll-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-ui);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-small);
@@ -359,16 +380,60 @@ body {
   white-space: nowrap;
 }
 
-/* ---- window picker (dimmed + disabled on the windowless tabs) ---- */
-.windowsel {
+/* ---- range picker: a button naming the range, the six ranges in a popover ---- */
+.range-trigger {
+  flex: none;
+  width: var(--col-range-trigger);
   display: inline-flex;
-  gap: var(--sp-half);
-  padding: var(--sp-half);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  font: inherit;
+  font-size: var(--fs-small);
+  padding: var(--sp-1) var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--surface);
-  transition: opacity var(--dur) var(--ease);
+  color: var(--fg);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur) var(--ease), opacity var(--dur) var(--ease);
 }
+/* The caret, drawn by two borders so the button needs no glyph. */
+.range-trigger::after {
+  content: "";
+  flex: none;
+  width: var(--sp-1);
+  height: var(--sp-1);
+  margin-right: var(--sp-hair);
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(calc(-1 * var(--sp-hair))) rotate(45deg);
+}
+.range-trigger:hover { background: var(--hover); }
+.range-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: calc(-1 * var(--sp-half)); }
+.range-trigger[aria-expanded="true"] { background: var(--hover); }
+/* Windowless tab: the button dims and is inert, so the picker reads as
+   "not applicable here" rather than broken. */
+.range-trigger[data-windowless="true"] { opacity: 0.4; }
+.range-trigger:disabled { cursor: default; }
+.range-trigger:disabled:hover { background: var(--surface); }
+
+/* The six ranges open under the button, right edges aligned; the script
+   sets the two offsets from the button's box each time it opens. */
+.windowsel {
+  inset: auto;
+  top: var(--range-pop-top, 0);
+  right: var(--range-pop-right, 0);
+  margin: 0;
+  gap: var(--sp-half);
+  padding: var(--sp-half);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--fg);
+}
+.windowsel:popover-open { display: inline-flex; }
 .windowsel button {
   font: inherit;
   font-size: var(--fs-small);
@@ -390,24 +455,13 @@ body {
   color: var(--accent-ink);
   box-shadow: inset 0 -2px 0 var(--accent);
 }
-/* Windowless tab: the whole group dims and every button is inert, so the
-   picker reads as "not applicable here" rather than broken. */
-.windowsel[data-windowless="true"] { opacity: 0.4; }
-.windowsel[data-windowless="true"] button { cursor: default; }
 .windowsel button:disabled { cursor: default; }
-/* The word beside the dimmed picker: what this tab shows INSTEAD of a window,
-   so an inert picker reads as not-applicable rather than broken. */
-.windowless-label {
-  font-size: var(--fs-small);
-  color: var(--faint);
-  white-space: nowrap;
-}
-.windowless-label[hidden] { display: none; }
 
 .refresh {
   font: inherit;
   font-size: var(--fs-small);
-  padding: var(--sp-1) var(--sp-3);
+  flex: none;
+  padding: var(--sp-1) var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: var(--surface);
@@ -420,57 +474,43 @@ body {
 .refresh:disabled { opacity: 0.45; cursor: default; }
 
 /* ---- the tabs row: six tabs, then the view controls ----
-   The controls never share a line with the verdict, so its length cannot
-   move them. From 80em they sit at the right of the tabs row, the poll
-   label first so its changing length never moves Refresh or the picker;
-   they drop under the tabs only when outage badges and the longest poll
-   label leave them no room. Below 80em (1280 px at default text, so
-   1024 px and 1440 px at 200% text too) the script moves them to
-   .viewctl-home, a right-aligned row under the top bar that scrolls with
-   the view, so the sticky bar is the verdict and the tabs alone. The
-   script's CONTROLS_BESIDE_TABS query is this 80em. */
+   One line at every width: the tabs on the left, the controls at the right
+   end, never moved to another line or another parent. The tabs' column
+   takes what the tabs need and the controls' column the rest, so when the
+   line runs short the poll label gives way first (down to its dot), and
+   only once the controls are at their least width does the tab list
+   shrink and scroll sideways. Its scrollbar is hidden, so a long badge
+   never changes the bar's height; a focused tab scrolls into view. */
 .tabrow {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(min-content, 1fr);
   align-items: center;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
 .tabbar {
   display: flex;
-  flex: 1 0 100%;
   gap: var(--sp-1);
-  padding: 0 var(--sp-4);
+  padding: 0 0 0 var(--sp-4);
   align-items: stretch;
   min-width: 0;
   background: var(--surface);
-  /* The bar itself scrolls at 380px rather than wrapping the page, and
-     only sideways: a tab is exactly as tall as the bar. */
+  /* Only sideways: a tab is exactly as tall as the bar. */
   overflow-x: auto;
   overflow-y: hidden;
+  scrollbar-width: none;
 }
 .viewctl {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--sp-2) var(--sp-4);
-  margin-left: auto;
-  padding: var(--sp-2) var(--sp-5);
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: 0 var(--sp-4) 0 var(--sp-2);
 }
-.viewctl-home {
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
-.viewctl-home:empty { display: none; }
 @media (min-width: 80em) {
   .verdict-lead { min-height: 0; }
-  .tabbar { flex: 0 1 auto; }
-  .tabrow > .viewctl {
-    flex: none;
-    flex-wrap: nowrap;
-    padding: 0 var(--sp-5) 0 var(--sp-4);
-  }
 }
 .tab {
   font: inherit;
@@ -478,7 +518,8 @@ body {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
-  padding: var(--sp-3) var(--sp-3) calc(var(--sp-3) - var(--sp-half) - var(--sp-hair));
+  flex: none;
+  padding: var(--sp-3) var(--sp-2) calc(var(--sp-3) - var(--sp-half) - var(--sp-hair));
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;

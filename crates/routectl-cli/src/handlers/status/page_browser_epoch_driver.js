@@ -132,11 +132,6 @@
     }, limitMs);
   }
 
-  function windowButton(name) {
-    var btn = document.querySelector('#windowsel button[data-window="' + name + '"]');
-    if (!btn) { throw new Error('no window button ' + name); }
-    return btn;
-  }
 
   function textOfAll(selector) {
     return Array.prototype.map.call(document.querySelectorAll(selector), function (n) {
@@ -149,7 +144,7 @@
   function queryShown() {
     var probe = document.getElementById('seat-probe');
     return {
-      stats: document.getElementById('verdict-stats').textContent,
+      stats: document.getElementById('range-slot').textContent,
       cards: textOfAll('#traffic-groups tr.exp-row'),
       probe: probe ? probe.textContent : null
     };
@@ -180,7 +175,7 @@
   d.scenario('epoch-old-range-late', function () {
     holdFirstQuery({ ms: 2000, ignoreAbort: true });
     return d.waitUntil('the first QUERY', function () { return nthQuery(0); }).then(function () {
-      windowButton('week').click();
+      d.pickWindow('week');
       return waitDelivered('the week QUERY', function () { return nthQuery(1); });
     }).then(function () {
       var before = queryShown();
@@ -194,10 +189,10 @@
   d.scenario('epoch-same-range-reissued-late', function () {
     holdFirstQuery({ ms: 3000, ignoreAbort: true });
     return d.waitUntil('the first QUERY', function () { return nthQuery(0); }).then(function () {
-      windowButton('week').click();
+      d.pickWindow('week');
       return waitDelivered('the week QUERY', function () { return nthQuery(1); });
     }).then(function () {
-      windowButton('today').click();
+      d.pickWindow('today');
       return waitDelivered('the second today QUERY', function () { return nthQuery(2); });
     }).then(function () {
       var before = queryShown();
@@ -310,7 +305,7 @@
   function accountsShown() {
     var lines = document.querySelectorAll('#body-accounts .acct-traffic');
     return {
-      stats: document.getElementById('verdict-stats').textContent,
+      stats: document.getElementById('range-slot').textContent,
       seat_line: seatTrafficFigure(),
       lines: Array.prototype.map.call(lines, function (n) { return n.textContent; })
     };

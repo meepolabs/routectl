@@ -248,16 +248,9 @@
     return out;
   }
 
-  // The audit over the top bar and the view controls, wherever the width
-  // puts them: in the tabs row, or in their row under the bar.
+  // The audit over the top bar, the view controls included.
   function auditChrome() {
-    var bar = audit(document.getElementById('topbar'));
-    var home = audit(document.getElementById('viewctl-home'));
-    var out = {};
-    Object.keys(bar).forEach(function (k) {
-      out[k] = Array.isArray(bar[k]) ? bar[k].concat(home[k]) : bar[k] + home[k];
-    });
-    return out;
+    return audit(document.getElementById('topbar'));
   }
 
   // Planted cases the audit must catch, and one it must let through. Each
@@ -511,7 +504,7 @@
   };
 
   function controlsReading() {
-    var sel = document.getElementById('windowsel').getBoundingClientRect();
+    var sel = document.getElementById('range-trigger').getBoundingClientRect();
     var refresh = document.getElementById('refresh').getBoundingClientRect();
     var lead = document.querySelector('.verdict-lead');
     return {
@@ -550,6 +543,239 @@
       return d.sleep(100);
     }).then(function () {
       out.long = controlsReading();
+      return out;
+    });
+  });
+
+  // ---- the view controls in one place ---------------------------------------
+
+  // Where each control sits: its distance from the window's right edge and
+  // its top over the tabs row's, with what the row held at the time.
+  function controlsPlace() {
+    var row = document.getElementById('tabrow').getBoundingClientRect();
+    var tabs = document.getElementById('tabbar');
+    var width = document.documentElement.clientWidth;
+    var label = document.getElementById('poll-label');
+    function place(id) {
+      var r = document.getElementById(id).getBoundingClientRect();
+      return { right_offset: width - r.right, top: r.top - row.top, left: r.left, width: r.width };
+    }
+    var badges = Array.prototype.filter.call(document.querySelectorAll('.tab-badge'), function (b) {
+      return !b.hidden;
+    }).map(function (b) { return b.textContent; });
+    return {
+      parent: document.getElementById('viewctl').parentElement.id,
+      bar_height: box('topbar').height,
+      row_height: row.height,
+      tabs: {
+        right: tabs.getBoundingClientRect().right,
+        scroll_width: tabs.scrollWidth,
+        client_width: tabs.clientWidth,
+        widths: Array.prototype.map.call(tabs.querySelectorAll('.tab'), function (t) {
+          return t.getBoundingClientRect().width;
+        })
+      },
+      poll: place('poll'),
+      refresh: place('refresh'),
+      slot: place('range-slot'),
+      trigger: place('range-trigger'),
+      poll_label: {
+        text: label.textContent,
+        title: label.title,
+        scroll_width: label.scrollWidth,
+        client_width: label.clientWidth
+      },
+      slot_text: document.getElementById('range-slot').textContent,
+      slot_fits: document.getElementById('range-slot').scrollWidth <=
+        document.getElementById('range-slot').clientWidth,
+      trigger_text: document.getElementById('range-trigger-text').textContent,
+      trigger_windowless: document.getElementById('range-trigger').getAttribute('data-windowless'),
+      badges: badges,
+      verdict_lines: lineCount(document.getElementById('verdict-text'))
+    };
+  }
+
+  // A count far past the fixtures', so the slot holds its longest form.
+  var LONG_REQUESTS = 987654;
+
+  // The served state the controls are read under, step by step: a daemon
+  // down from the start (every source offline, the poll label reconnecting
+  // through the real back-off), then up again with no badges, then numeric
+  // badges, a long count, a wrapping verdict and a windowless view.
+  d.scenario('layout-controls-place', function () {
+    var mode = { badges: false, verdict: SHORT_VERDICT, requests: null };
+    aggregateDown = true;
+    d.rewrite(function (url, text) {
+      if (url.pathname === '/status/query') {
+        if (mode.requests === null) { return text; }
+        var q = JSON.parse(text);
+        if (q.data && q.data.totals) { q.data.totals.requests = mode.requests; }
+        return JSON.stringify(q);
+      }
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      var attention = agg.panels.attention.data;
+      attention.verdict = mode.verdict;
+      if (mode.badges) {
+        attention.counts.broken = 12;
+        attention.counts.degraded = 30;
+        agg.panels.models.data.rows.forEach(function (row, i) { if (i < 3) { row.state = 'degraded'; } });
+      } else {
+        attention.counts.broken = 0;
+        attention.counts.degraded = 0;
+        agg.panels.models.data.rows.forEach(function (row) { row.state = 'ok'; });
+      }
+      return JSON.stringify(agg);
+    });
+    var label = document.getElementById('poll-label');
+    var slot = document.getElementById('range-slot');
+    var sentence = document.getElementById('verdict-text');
+    var out = {};
+    function badgesShown() { return controlsPlace().badges.length; }
+    function settle() { return d.sleep(100); }
+    return d.waitUntil('the reconnecting label', function () {
+      return label.textContent.indexOf('Reconnecting') === 0 && badgesShown() > 0;
+    }, 30000).then(settle).then(function () {
+      out.root_font_px = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      out.inner_width = window.innerWidth;
+      out.outage = controlsPlace();
+      aggregateDown = false;
+      return d.waitUntil('the recovered page', function () {
+        return label.textContent.indexOf('Live') === 0 && badgesShown() === 0 &&
+          sentence.textContent === SHORT_VERDICT.text && /^[0-9]+ req$/.test(slot.textContent);
+      }, 30000);
+    }).then(settle).then(function () {
+      out.clean = controlsPlace();
+      mode.badges = true;
+      return d.waitUntil('numeric badges', function () {
+        var shown = controlsPlace().badges;
+        return shown.length >= 2 && shown.every(function (b) { return /^[0-9]+$/.test(b); });
+      }, 30000);
+    }).then(settle).then(function () {
+      out.numeric = controlsPlace();
+      mode.requests = LONG_REQUESTS;
+      return d.waitUntil('the long count', function () {
+        return slot.textContent === '987.7K req';
+      }, 30000);
+    }).then(settle).then(function () {
+      out.long_count = controlsPlace();
+      mode.verdict = WRAPPING_VERDICT;
+      return d.waitUntil('the long verdict', function () {
+        return sentence.textContent === WRAPPING_VERDICT.text;
+      }, 30000);
+    }).then(settle).then(function () {
+      out.long_verdict = controlsPlace();
+      document.getElementById('tab-models').click();
+      return d.waitUntil('the windowless view', function () {
+        return slot.textContent === 'Current state';
+      });
+    }).then(settle).then(function () {
+      out.windowless = controlsPlace();
+      document.getElementById('tab-doctor').focus();
+      return d.sleep(100);
+    }).then(function () {
+      var tabs = document.getElementById('tabbar').getBoundingClientRect();
+      var tab = document.getElementById('tab-doctor').getBoundingClientRect();
+      out.focused_last_tab_in_view = tab.left >= tabs.left - SLACK_PX && tab.right <= tabs.right + SLACK_PX;
+      out.tabs_scrolled = document.getElementById('tabbar').scrollLeft;
+      return out;
+    });
+  });
+
+  // The page in a frame whose width crosses 80em while it runs: where the
+  // frame's controls sit at 1400 px and again at 1000 px.
+  var RESIZE_WIDTHS = [1400, 1000];
+
+  // Two of `win`'s rendering updates later, so a media query change has
+  // been evaluated and its listeners have run.
+  function framesLater(win) {
+    return new Promise(function (resolve) {
+      win.requestAnimationFrame(function () { win.requestAnimationFrame(resolve); });
+    }).then(function () { return d.sleep(100); });
+  }
+
+  d.scenario('layout-controls-resize', function () {
+    if (window.top !== window) { return new Promise(function () {}); }
+    var frame = document.createElement('iframe');
+    frame.style.width = RESIZE_WIDTHS[0] + 'px';
+    frame.style.height = '600px';
+    frame.style.border = '0';
+    frame.src = location.href;
+    document.body.insertBefore(frame, document.body.firstChild);
+    function framed() {
+      var doc = frame.contentDocument;
+      var row = doc.getElementById('tabrow').getBoundingClientRect();
+      var width = doc.documentElement.clientWidth;
+      function place(id) {
+        var r = doc.getElementById(id).getBoundingClientRect();
+        return { right_offset: width - r.right, top: r.top - row.top };
+      }
+      return {
+        width: width,
+        wide: frame.contentWindow.matchMedia('(min-width: 80em)').matches,
+        parent: doc.getElementById('viewctl').parentElement.id,
+        row_height: row.height,
+        refresh: place('refresh'),
+        slot: place('range-slot'),
+        trigger: place('range-trigger')
+      };
+    }
+    var out = {};
+    return d.waitUntil('the framed page', function () {
+      var doc = frame.contentDocument;
+      var text = doc && doc.getElementById('verdict-state');
+      return !!text && text.textContent !== '';
+    }, 30000).then(function () { return d.sleep(200); }).then(function () {
+      out.wide = framed();
+      frame.style.width = RESIZE_WIDTHS[1] + 'px';
+      return framesLater(frame.contentWindow);
+    }).then(function () {
+      out.narrow = framed();
+      return out;
+    });
+  });
+
+  // The range picker opened from its button, a range picked from it, and
+  // the picker opened and closed again without a pick.
+  d.scenario('layout-range-popover', function () {
+    var trigger = document.getElementById('range-trigger');
+    var picker = document.getElementById('windowsel');
+    function reading() {
+      var t = trigger.getBoundingClientRect();
+      var p = picker.getBoundingClientRect();
+      return {
+        open: picker.matches(':popover-open'),
+        expanded: trigger.getAttribute('aria-expanded'),
+        focused: document.activeElement ? (document.activeElement.id ||
+          document.activeElement.getAttribute('data-window')) : null,
+        trigger_text: document.getElementById('range-trigger-text').textContent,
+        below: p.top - t.bottom,
+        right_gap: t.right - p.right,
+        picker_height: p.height,
+        hash: location.hash
+      };
+    }
+    var out = { popover: picker.getAttribute('popover'), target: trigger.getAttribute('popovertarget') };
+    return d.waitUntil('the first verdict', function () {
+      return document.getElementById('verdict-state').textContent !== '';
+    }).then(function () {
+      out.closed = reading();
+      trigger.click();
+      return d.sleep(50);
+    }).then(function () {
+      out.opened = reading();
+      picker.querySelector('[data-window="week"]').click();
+      return d.sleep(50);
+    }).then(function () {
+      out.picked = reading();
+      trigger.click();
+      return d.sleep(50);
+    }).then(function () {
+      out.reopened = reading();
+      picker.hidePopover();
+      return d.sleep(50);
+    }).then(function () {
+      out.dismissed = reading();
       return out;
     });
   });

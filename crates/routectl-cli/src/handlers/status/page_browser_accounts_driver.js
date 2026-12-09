@@ -545,11 +545,6 @@
 
   // ---- the range moves the traffic lines and nothing else ----------------
 
-  function windowButton(name) {
-    var btn = document.querySelector('#windowsel button[data-window="' + name + '"]');
-    if (!btn) { throw new Error('no window button ' + name); }
-    return btn;
-  }
 
   function isWeekQuery(init) {
     if (!init || init.method !== 'QUERY' || typeof init.body !== 'string') { return false; }
@@ -578,7 +573,7 @@
       covers: byId('window-covers').textContent,
       covers_hidden: byId('window-covers').hidden,
       windowless: picker.getAttribute('data-windowless'),
-      week_pressed: windowButton('week').getAttribute('aria-pressed'),
+      week_pressed: d.rangeButton('week').getAttribute('aria-pressed'),
       seat: trafficSeen(SEAT_TRAFFIC),
       codex: trafficSeen(CODEX_TRAFFIC),
       pools_pending: pools.classList.contains('section--pending'),
@@ -605,7 +600,7 @@
       out.today = rangeSeen();
       out.today_requests = requestsOf(lastSeatAnswer(), 'anthropic#a');
       out.answers_at_click = seatAnswers.length;
-      windowButton('week').click();
+      d.pickWindow('week');
       return d.sleep(200);
     }).then(function () {
       out.held = rangeSeen();

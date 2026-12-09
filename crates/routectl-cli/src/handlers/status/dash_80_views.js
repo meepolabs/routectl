@@ -160,7 +160,7 @@
     return null;
   }
 
-  // A span as the label beside the dimmed picker. Without it the picker reads
+  // A span as the word beside the dimmed picker. Without it the picker reads
   // as broken rather than as not applicable.
   function spanLabel(span) {
     return span.charAt(0).toUpperCase() + span.slice(1);

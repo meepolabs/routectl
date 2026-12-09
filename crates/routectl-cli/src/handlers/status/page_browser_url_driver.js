@@ -154,7 +154,6 @@
   // back with figures from a QUERY issued for it.
   d.scenario('url-range-history', function () {
     var out = {};
-    var week = document.querySelector('#windowsel [data-window="week"]');
     function answeredSince(from, range) {
       return answers.slice(from).filter(function (a) { return a.body.window === range; })
         .map(function (a) { return String(a.json.data.totals.requests); });
@@ -164,7 +163,7 @@
     }).then(function () {
       out.start = figureReport();
       var from = answers.length;
-      week.click();
+      d.pickWindow('week');
       out.clicked = { history_length: history.length, hash: location.hash };
       return d.waitUntil('the week answer', function () {
         return settled() && answeredSince(from, 'week').length > 0;
@@ -188,12 +187,6 @@
       return out;
     });
   });
-
-  function rangeButton(range) {
-    var node = document.querySelector('#windowsel [data-window="' + range + '"]');
-    if (!node) { throw new Error('no picker button for ' + range); }
-    return node;
-  }
 
   // What the picker says each range covers: the pressed button's title, the
   // picker's spoken description, and whether that description is drawn.
@@ -224,7 +217,7 @@
       chain = chain.then(function () {
         var from = sent.length;
         var answered = answers.length;
-        rangeButton(range).click();
+        d.pickWindow(range);
         return d.waitUntil('the ' + range + ' answer', function () {
           return settled() && answers.slice(answered).some(function (a) {
             return a.body.window === range;
@@ -235,7 +228,8 @@
             hash: location.hash,
             view: activeView(),
             queries: sent.slice(from),
-            stats: document.getElementById('verdict-stats').textContent
+            stats: document.getElementById('range-slot').textContent,
+            trigger: document.getElementById('range-trigger-text').textContent
           });
         });
       });
@@ -251,7 +245,7 @@
     var chain = waitSettled();
     rows.forEach(function (range) {
       chain = chain.then(function () {
-        rangeButton(range).click();
+        d.pickWindow(range);
         return waitSettled();
       }).then(function () {
         out.ranges.push(coversReport());
@@ -281,13 +275,13 @@
     }
     var chain = waitSettled()
       .then(step('range', function () {
-        document.querySelector('#windowsel [data-window="week"]').click();
+        d.pickWindow('week');
       }, settled))
       .then(step('scope', function () { click('overview-provider-kanthropic'); }, settled))
       .then(step('view', function () { click('tab-traffic'); }, settled))
       .then(step('group', function () { click('usage-groupby-kalias'); }, settled))
       .then(step('same range again', function () {
-        document.querySelector('#windowsel [data-window="week"]').click();
+        d.pickWindow('week');
       }, settled));
     return chain.then(function () { return steps; });
   });
@@ -512,7 +506,7 @@
   });
 
   function verdictStats() {
-    return document.getElementById('verdict-stats').textContent;
+    return document.getElementById('range-slot').textContent;
   }
 
   function stripTitle() {
@@ -534,7 +528,7 @@
     var out = {};
     return d.waitUntil('model A on screen', function () {
       return settled() && answers.some(function (a) { return a.body.model === from; }) &&
-        / req /.test(verdictStats());
+        / req$/.test(verdictStats());
     }).then(function () {
       out.a_shown = { stats: verdictStats(), title: stripTitle() };
       holds.push(holdA);

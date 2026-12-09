@@ -644,7 +644,8 @@
 
   // The plain-language verdict: ONE sentence the daemon wrote about whether
   // routing works (attention.verdict), a link to the view that shows its
-  // cause, the window's req/span figures and the poll indicator. The page
+  // cause; with it the request count beside the range picker and the poll
+  // indicator. The page
   // adds no wording of its own to the sentence. The favicon follows the
   // verdict, so it is repainted here too.
   // Deliberately carries NO cost figure -- cost is a Now/Traffic reading,
@@ -661,7 +662,7 @@
     keepLiveText(el('verdict-text'), shown.text);
     showLiveText(el('verdict-note'), shown.note || '');
     syncVerdictLink(shown.target);
-    el('verdict-stats').textContent = verdictStats();
+    syncRangeSlot();
     renderPollIndicator();
     updateFavicon();
   }
@@ -761,19 +762,23 @@
     kept.setAttribute('href', viewLinkHash(view.id));
   }
 
-  // req/span for the ACTIVE tab. A count is shown only beside the span it
-  // covers: a query-backed view's count is its own QUERY's totals, read for
-  // the selection the picker shows. Until that answer applies the span
-  // stands alone; no other read stands in for it, since none covers the
-  // same span and scope. A view whose span is not a window says nothing
-  // here: the label beside the dimmed picker already names its span.
-  function verdictStats() {
+  // The slot beside the range button, for the ACTIVE tab: on a windowed
+  // view the request count, its span left to the button; on a windowless
+  // view the word for what it shows instead. A count is shown only for the
+  // range the button shows: a query-backed view's count is its own QUERY's
+  // totals, read for that selection. Until that answer applies the slot is
+  // empty; no other read stands in for it, since none covers the same span
+  // and scope.
+  function syncRangeSlot() {
+    el('range-slot').textContent = rangeSlotText();
+  }
+
+  function rangeSlotText() {
     var view = viewFor(activeTab);
-    if (view.span) { return ''; }
-    var span = WINDOW_SPAN[selectedWindow];
+    if (view.span) { return spanLabel(view.span); }
     var source = viewQuerySource(view);
     var answer = source ? queryViewOf(source) : null;
-    return answer ? humanCount(answer.totals.requests) + ' req ' + span : span;
+    return answer ? humanCount(answer.totals.requests) + ' req' : '';
   }
 
   // The poll indicator reports the AGE of the data on screen, not a countdown to
@@ -798,7 +803,9 @@
     } else {
       label = 'Live - ' + activeAgeText();
     }
-    el('poll-label').textContent = label;
+    var node = el('poll-label');
+    node.textContent = label;
+    node.title = label;
   }
 
   // The as_of age of the active tab's primary source as a humane phrase, or a

@@ -116,11 +116,6 @@
     return banner.hidden ? null : { text: banner.textContent, class_name: banner.className };
   }
 
-  function windowButton(name) {
-    var btn = query('#windowsel button[data-window="' + name + '"]');
-    if (!btn) { throw new Error('no window button ' + name); }
-    return btn;
-  }
 
   // ---- a failed refresh keeps what the source rendered ------------------
 
@@ -376,7 +371,7 @@
     return {
       busy: pane.getAttribute('aria-busy'),
       pending_class: pane.classList.contains('pane--pending'),
-      week_pressed: windowButton('week').getAttribute('aria-pressed'),
+      week_pressed: d.rangeButton('week').getAttribute('aria-pressed'),
       figures: textOf(TRAFFIC_FIGURES),
       cards: document.querySelectorAll('#traffic-groups tr.exp-row').length,
       error_cards: errorCards(document.getElementById('body-traffic'))
@@ -391,7 +386,7 @@
         .then(function () {
           out.before = trafficObservation();
           out.query_answers_at_click = answers('/status/query');
-          windowButton('week').click();
+          d.pickWindow('week');
           return d.sleep(100);
         })
         .then(function () {
@@ -428,14 +423,14 @@
 
   pendingScenario('states-range-pending-superseded', { ms: 1500, ignoreAbort: true }, function (out) {
     rules.push(function (entry) { return isMonthQuery(entry) ? { ms: 4000 } : null; });
-    windowButton('month').click();
+    d.pickWindow('month');
     return d.waitUntil('the superseded week answer', function () {
       return answers('/status/query') >= out.query_answers_at_click + 1;
     }).then(function () {
       return d.sleep(200);
     }).then(function () {
       out.after_superseded = trafficObservation();
-      out.month_pressed = windowButton('month').getAttribute('aria-pressed');
+      out.month_pressed = d.rangeButton('month').getAttribute('aria-pressed');
     });
   });
 
@@ -921,7 +916,7 @@
       return d.waitUntil('traffic figures', function () { return query(TRAFFIC_FIGURES); })
         .then(function () {
           holding = true;
-          windowButton('week').click();
+          d.pickWindow('week');
           return d.sleep(200);
         })
         .then(function () {
@@ -963,7 +958,7 @@
   // The control: Month supersedes the held Week QUERY, so a busy answer to
   // Month is the page's own abandoned read still holding the ledger.
   busyAfterScenario('states-busy-after-superseding', function () {
-    windowButton('month').click();
+    d.pickWindow('month');
     return Promise.resolve();
   });
 })(window.routectlDriver);

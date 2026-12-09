@@ -566,12 +566,12 @@ fn page_browser_a_held_answer_for_model_a_never_paints_under_model_b() {
     let a_figures: Vec<String> = answers
         .iter()
         .filter(|a| a["model"] == "sonnet")
-        .map(|a| format!("{} req ", a["requests"]))
+        .map(|a| format!("{} req", a["requests"]))
         .collect();
     let b_figures: Vec<String> = answers
         .iter()
         .filter(|a| a["model"] == "glm")
-        .map(|a| format!("{} req ", a["requests"]))
+        .map(|a| format!("{} req", a["requests"]))
         .collect();
     assert!(
         answers
@@ -586,7 +586,7 @@ fn page_browser_a_held_answer_for_model_a_never_paints_under_model_b() {
     );
     let a_stats = out["a_shown"]["stats"].as_str().expect("A's strip text");
     assert!(
-        a_figures.iter().any(|f| a_stats.starts_with(f.as_str())),
+        a_figures.iter().any(|f| a_stats == f.as_str()),
         "positive control: an A figure was on screen before the switch: {out:#}"
     );
 
@@ -599,14 +599,14 @@ fn page_browser_a_held_answer_for_model_a_never_paints_under_model_b() {
     for sample in &under_b {
         let stats = sample["stats"].as_str().expect("stats text");
         assert!(
-            !a_figures.iter().any(|f| stats.starts_with(f.as_str())),
+            !a_figures.iter().any(|f| stats == f.as_str()),
             "an A figure showed under B: {sample} in {out:#}"
         );
     }
     let last = samples.last().expect("a final sample");
     let last_stats = last["stats"].as_str().expect("stats text");
     assert!(
-        b_figures.iter().any(|f| last_stats.starts_with(f.as_str())),
+        b_figures.iter().any(|f| last_stats == f.as_str()),
         "B's own answer is on screen at the end: {last}"
     );
 }
@@ -728,14 +728,12 @@ fn declared_shape(window: &str, group_by: &str, bucketed: bool) -> Value {
     shapes[0].clone()
 }
 
-/// The trailing ranges, each with what the verdict strip says it spans.
-const TRAILING_RANGES: &[(&str, &str)] = &[
-    ("last24h", "in the last 24 hours"),
-    ("last7d", "in the last 7 days"),
-];
+/// The trailing ranges, each with the name the range button shows for it.
+const TRAILING_RANGES: &[(&str, &str)] = &[("last24h", "24 h"), ("last7d", "7 days")];
 
 /// Picking a trailing range on `view` sends exactly the declared shape for
-/// it, the address carries it, and the strip's count reads its span.
+/// it, the address carries it, the range button names it, and the count
+/// beside the button carries no span word.
 fn assert_trailing_ranges_query(view: &'static str, group_by: &str, bucketed: bool) {
     let rows: Vec<String> = TRAILING_RANGES
         .iter()
@@ -746,7 +744,7 @@ fn assert_trailing_ranges_query(view: &'static str, group_by: &str, bucketed: bo
 
     let picks = run.result.as_array().expect("one report per range");
     assert_eq!(picks.len(), TRAILING_RANGES.len());
-    for (pick, (range, span)) in picks.iter().zip(TRAILING_RANGES) {
+    for (pick, (range, name)) in picks.iter().zip(TRAILING_RANGES) {
         let at = format!("{view} {range}");
         assert_eq!(pick["view"], view, "{at}: {pick:#}");
         assert_eq!(pick["hash"], format!("#{view}?range={range}"), "{at}");
@@ -756,16 +754,14 @@ fn assert_trailing_ranges_query(view: &'static str, group_by: &str, bucketed: bo
         for body in bodies {
             assert_eq!(body, &want, "{at}: the body is not the declared shape");
         }
-        let stats = pick["stats"].as_str().expect("the strip's req/span text");
-        assert!(
-            stats.ends_with(&format!(" req {span}")),
-            "{at}: the strip reads `{stats}`"
-        );
+        assert_eq!(pick["trigger"], *name, "{at}: {pick:#}");
+        let stats = pick["stats"].as_str().expect("the count beside the button");
+        assert!(stats.ends_with(" req"), "{at}: the slot reads `{stats}`");
     }
 }
 
 /// On Now, the trailing ranges ask for the provider series at the declared
-/// bucket, and the strip names the span.
+/// bucket, and the range button names the range.
 ///
 /// Mutation check: give the last7d body a `day` bucket in bodyFromShape ->
 /// red.
@@ -776,9 +772,10 @@ fn page_browser_now_sends_the_declared_series_shape_for_each_trailing_range() {
 }
 
 /// On Traffic, the trailing ranges ask for the grouping in view without a
-/// series, and the strip names the span.
+/// series, and the range button names the range.
 ///
-/// Mutation check: map `last24h` to `today` in WINDOW_SPAN -> red.
+/// Mutation check: drop the `range-trigger-text` update in updateWindowSel
+/// -> red (the button keeps reading Today).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_traffic_sends_the_declared_grouped_shape_for_each_trailing_range() {

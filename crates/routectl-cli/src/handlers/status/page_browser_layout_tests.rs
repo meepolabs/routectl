@@ -297,15 +297,12 @@ fn assert_ran_in(setup: &Setup, out: &Value) {
 }
 
 /// Scrolled 2000 px down a view, the top bar is still at the top of the
-/// window, with the verdict line above the tab bar inside it, at every
-/// supported width and at 200% text. The range picker, Refresh and the poll
-/// indicator ride in it only at 1440 px with default text (from 80em);
-/// below that they scroll with the view. Positive control: the page did
-/// scroll that far.
+/// window, with the verdict line above the tab bar inside it, and the range
+/// picker, Refresh and the poll indicator ride in it, at every supported
+/// width and at 200% text. Positive control: the page did scroll that far.
 ///
 /// Mutation checks: drop `position: sticky` from `.topbar` -> red (the bar
-/// scrolls away); make placeViewControls always pick the tabs row -> red
-/// (the controls stay in the bar below 80em).
+/// scrolls away); move `#viewctl` out of the top bar below 80em -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_top_bar_stays_on_top_with_the_verdict_above_the_tabs() {
@@ -320,11 +317,7 @@ fn page_browser_the_top_bar_stays_on_top_with_the_verdict_above_the_tabs() {
         );
         assert_eq!(out["topbar_position"], "sticky", "{at}: {out:#}");
         assert_eq!(out["tabbar_position"], "static", "{at}: {out:#}");
-        assert_eq!(
-            out["controls_in_bar"],
-            setup.name == DEFAULT_TEXT.name,
-            "{at}: {out:#}"
-        );
+        assert_eq!(out["controls_in_bar"], true, "{at}: {out:#}");
         assert!(
             px(&out, &["topbar", "top"]).abs() <= LAYOUT_SLACK_PX,
             "{at}: {out:#}"
@@ -475,6 +468,261 @@ fn page_browser_the_top_bar_height_does_not_follow_the_verdict_length() {
     }
 }
 
+/// The controls each reading compares, by the key the driver reports them
+/// under.
+const CONTROLS: [&str; 4] = ["poll", "refresh", "slot", "trigger"];
+
+/// The states the controls are read in, after the outage the run starts in.
+const CONTROL_STATES: [&str; 5] = [
+    "clean",
+    "numeric",
+    "long_count",
+    "long_verdict",
+    "windowless",
+];
+
+/// The default-text setups, whose right offsets must agree across widths.
+const DEFAULT_TEXT_SETUPS: [&Setup; 3] = [&FLOOR, &MIDDLE, &DEFAULT_TEXT];
+
+/// Whether two readings are the same length within the layout slack.
+fn same_px(a: f64, b: f64) -> bool {
+    (a - b).abs() <= LAYOUT_SLACK_PX
+}
+
+/// The premises of one run: it ran in the setup, the outage showed its
+/// badges and the reconnecting label, the clean state showed none, the
+/// numeric badges widened the tab strip, the slot held the long count and
+/// the windowless word in full, and the long verdict wrapped.
+fn assert_control_premises(setup: &Setup, out: &Value) {
+    let at = setup.name;
+    assert_ran_in(setup, out);
+    let outage = &out["outage"];
+    let clean = &out["clean"];
+    assert!(
+        outage["badges"].as_array().is_some_and(|b| b.len() >= 5),
+        "{at}: premise, the outage badges the tabs: {out:#}"
+    );
+    assert!(
+        outage["poll_label"]["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("Reconnecting")),
+        "{at}: {out:#}"
+    );
+    assert_eq!(clean["badges"], json!([]), "{at}: {out:#}");
+    assert!(
+        px(outage, &["poll_label", "scroll_width"]) > px(clean, &["poll_label", "scroll_width"]),
+        "{at}: positive control, the reconnecting label is wider: {out:#}"
+    );
+    assert!(
+        px(&out["numeric"], &["tabs", "scroll_width"]) > px(clean, &["tabs", "scroll_width"]),
+        "{at}: positive control, the badges widened the tab strip: {out:#}"
+    );
+    assert_eq!(
+        out["long_count"]["slot_text"], "987.7K req",
+        "{at}: {out:#}"
+    );
+    assert_eq!(
+        out["windowless"]["slot_text"], "Current state",
+        "{at}: {out:#}"
+    );
+    assert_eq!(
+        out["windowless"]["trigger_windowless"], "true",
+        "{at}: {out:#}"
+    );
+    assert!(
+        px(&out["long_verdict"], &["verdict_lines"]) > px(clean, &["verdict_lines"]),
+        "{at}: premise, the long verdict wraps: {out:#}"
+    );
+}
+
+/// In one run, every state keeps the controls in the tabs row, at the
+/// clean state's right offset and top, right of the tab strip, with the
+/// poll label's full text in its title and the slot's text uncut.
+fn assert_controls_hold_across_states(setup: &Setup, out: &Value) {
+    let at = setup.name;
+    let clean = &out["clean"];
+    for state in std::iter::once("outage").chain(CONTROL_STATES) {
+        let seen = &out[state];
+        assert_eq!(seen["parent"], "tabrow", "{at}, {state}: {out:#}");
+        assert_eq!(seen["slot_fits"], true, "{at}, {state}: {out:#}");
+        assert_eq!(
+            seen["poll_label"]["title"], seen["poll_label"]["text"],
+            "{at}, {state}: {out:#}"
+        );
+        assert!(
+            px(seen, &["poll", "left"]) >= px(seen, &["tabs", "right"]) - LAYOUT_SLACK_PX,
+            "{at}, {state}: the controls overlap the tabs: {out:#}"
+        );
+        for control in CONTROLS {
+            for key in ["right_offset", "top"] {
+                assert!(
+                    same_px(px(seen, &[control, key]), px(clean, &[control, key])),
+                    "{at}, {state}: the {control} {key} moved: {out:#}"
+                );
+            }
+        }
+    }
+    for state in ["outage", "numeric", "long_count"] {
+        assert!(
+            same_px(px(&out[state], &["bar_height"]), px(clean, &["bar_height"])),
+            "{at}, {state}: the bar height changed: {out:#}"
+        );
+    }
+    assert_eq!(
+        out["focused_last_tab_in_view"], true,
+        "{at}: a focused tab is out of view: {out:#}"
+    );
+}
+
+/// At 720, 1024 and 1440 px and at 1440 px with 200% text, the poll
+/// indicator, Refresh, the count slot and the range button sit at the right
+/// end of the tabs row, in it, and do not move through an outage (every
+/// tab badged offline, the poll label reconnecting through the real
+/// back-off) and its recovery, numeric badges, a long count, a wrapping
+/// verdict and a windowless view: each control's distance from the
+/// window's right edge and its top over the tabs row stay as in the clean
+/// state, and the bar is as tall with badges as without. Across the
+/// default-text widths each control keeps one right offset. At 720 px with
+/// no badges all six tabs fit. Positive controls: see
+/// assert_control_premises.
+///
+/// Mutation checks: move `#viewctl` under the bar below 80em -> red (here
+/// at 720 and 1024 px, and in the resize test); `.range-slot` `width: auto`
+/// -> red (the long count moves Refresh and the poll); the tabs' column
+/// `max-content` without `minmax(0, ...)` -> red (the badged tabs push the
+/// controls out at 720 px); `flex-wrap: wrap` on `.viewctl` -> red (the
+/// reconnecting label wraps the controls at 720 px).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_the_view_controls_hold_one_place_at_every_width_and_state() {
+    let mut offsets: Vec<(&str, Value)> = Vec::new();
+    for setup in TOP_BAR_SETUPS {
+        let out = run_in_setup(
+            setup,
+            "layout-controls-place",
+            "now",
+            VERDICT_OUTAGE_BUDGET_MS,
+        );
+
+        assert_control_premises(setup, &out);
+        assert_controls_hold_across_states(setup, &out);
+        if setup.name == FLOOR.name {
+            let tabs = &out["clean"]["tabs"];
+            assert!(
+                px(tabs, &["scroll_width"]) <= px(tabs, &["client_width"]),
+                "at 720 px the six tabs do not fit: {out:#}"
+            );
+        }
+        eprintln!("{}: {}", setup.name, out["clean"]);
+        offsets.push((setup.name, out["clean"].clone()));
+    }
+    let defaults: Vec<&(&str, Value)> = offsets
+        .iter()
+        .filter(|(name, _)| DEFAULT_TEXT_SETUPS.iter().any(|s| s.name == *name))
+        .collect();
+    let (first_name, first) = defaults[0];
+    for (name, clean) in &defaults[1..] {
+        for control in CONTROLS {
+            assert!(
+                same_px(
+                    px(clean, &[control, "right_offset"]),
+                    px(first, &[control, "right_offset"])
+                ),
+                "the {control} sits apart at {name} and {first_name}"
+            );
+        }
+    }
+}
+
+/// A window resized across 80em (1400 px to 1000 px wide) leaves the
+/// controls in the tabs row, at the same right offset and top, and the row
+/// as tall. Positive control: the first width is past 80em and the second
+/// is not.
+///
+/// Mutation check: move `#viewctl` under the bar below 80em on a media
+/// query change -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_resize_across_80em_leaves_the_view_controls_in_place() {
+    let out = run_in_setup(
+        &DEFAULT_TEXT,
+        "layout-controls-resize",
+        "now",
+        LAYOUT_BUDGET_MS,
+    );
+
+    let (wide, narrow) = (&out["wide"], &out["narrow"]);
+    assert_eq!(wide["wide"], true, "premise, past 80em: {out:#}");
+    assert_eq!(narrow["wide"], false, "premise, under 80em: {out:#}");
+    for seen in [wide, narrow] {
+        assert_eq!(seen["parent"], "tabrow", "{out:#}");
+    }
+    assert!(
+        same_px(px(wide, &["row_height"]), px(narrow, &["row_height"])),
+        "{out:#}"
+    );
+    for control in ["refresh", "slot", "trigger"] {
+        for key in ["right_offset", "top"] {
+            assert!(
+                same_px(px(wide, &[control, key]), px(narrow, &[control, key])),
+                "the {control} {key} moved on the resize: {out:#}"
+            );
+        }
+    }
+}
+
+/// The range button opens the six ranges as a native popover just under it,
+/// right edges aligned, with focus on the pressed range and aria-expanded
+/// set; picking Week closes it, returns focus to the button, names Week on
+/// it and puts the range in the address; a close without a pick (the path
+/// Escape and a click elsewhere take) returns focus to the button too.
+///
+/// Mutation checks: drop the `closeRangePopover(true)` call from the range
+/// buttons' click -> red (the picker stays open); drop the aria-expanded
+/// write in onRangePopoverToggle -> red; drop placeRangePopover from the
+/// beforetoggle handler -> red (the popover opens at the window's corner).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_the_range_button_opens_the_ranges_under_it_and_closes_on_a_pick() {
+    let out = run_in_setup(
+        &DEFAULT_TEXT,
+        "layout-range-popover",
+        "now",
+        LAYOUT_BUDGET_MS,
+    );
+
+    assert_eq!(out["popover"], "", "{out:#}");
+    assert_eq!(out["target"], "windowsel", "{out:#}");
+    let closed = &out["closed"];
+    assert_eq!(closed["open"], false, "{out:#}");
+    assert_eq!(closed["expanded"], "false", "{out:#}");
+    assert_eq!(closed["trigger_text"], "Today", "{out:#}");
+
+    let opened = &out["opened"];
+    assert_eq!(opened["open"], true, "{out:#}");
+    assert_eq!(opened["expanded"], "true", "{out:#}");
+    assert_eq!(opened["focused"], "today", "{out:#}");
+    let below = px(opened, &["below"]);
+    assert!(
+        (0.0..=8.0).contains(&below),
+        "the ranges open {below} px from the button: {out:#}"
+    );
+    assert!(same_px(px(opened, &["right_gap"]), 0.0), "{out:#}");
+
+    let picked = &out["picked"];
+    assert_eq!(picked["open"], false, "{out:#}");
+    assert_eq!(picked["expanded"], "false", "{out:#}");
+    assert_eq!(picked["focused"], "range-trigger", "{out:#}");
+    assert_eq!(picked["trigger_text"], "Week", "{out:#}");
+    assert_eq!(picked["hash"], "#now?range=week", "{out:#}");
+
+    assert_eq!(out["reopened"]["focused"], "week", "{out:#}");
+    let dismissed = &out["dismissed"];
+    assert_eq!(dismissed["open"], false, "{out:#}");
+    assert_eq!(dismissed["expanded"], "false", "{out:#}");
+    assert_eq!(dismissed["focused"], "range-trigger", "{out:#}");
+}
+
 /// The most layout shift a view's first load may add up to (the "good"
 /// cumulative layout shift threshold).
 const LOAD_SHIFT_LIMIT: f64 = 0.1;
@@ -524,7 +772,7 @@ const WRAPPING_VERDICT_SETUPS: [&Setup; 2] = [&FLOOR, &TEXT_200];
 /// dense verdict on two.
 ///
 /// Mutation checks: move the range picker, Refresh and the poll indicator
-/// back into the verdict line (placeViewControls appending them to
+/// back into the verdict line (a load handler appending `#viewctl` to
 /// `#verdict`) -> red (Now at 720 px starts at 202 px and settles at
 /// 239 px); drop the `modelsHeldList` return in modelsSection, so the list
 /// draws before the seven-day read answers -> red on Models at 720 px

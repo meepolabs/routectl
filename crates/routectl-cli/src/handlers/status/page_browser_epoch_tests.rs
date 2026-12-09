@@ -44,9 +44,9 @@ fn delivered_at(entry: &Value) -> f64 {
         .unwrap_or_else(|| panic!("the answer was delivered: {entry:#}"))
 }
 
-/// The verdict's request figure for an answer of `requests`.
+/// The request count beside the range button for an answer of `requests`.
 fn stats_for(requests: u64) -> String {
-    format!("{requests} req ")
+    format!("{requests} req")
 }
 
 /// The answer on screen before the held one was released is the newest
@@ -67,7 +67,7 @@ fn assert_late_answer_dropped(result: &Value, held: &Value, current: &Value) {
     );
     let before = result["before"]["stats"].as_str().expect("stats text");
     assert!(
-        before.starts_with(&stats_for(answered_requests(current))),
+        before == stats_for(answered_requests(current)),
         "the current answer applied first: {before:?} vs {current:#}"
     );
     assert_eq!(
@@ -147,7 +147,7 @@ fn page_browser_a_held_query_is_neither_aborted_nor_duplicated_across_get_rounds
         .as_str()
         .expect("stats text");
     assert!(
-        shown.starts_with(&stats_for(answered_requests(held))),
+        shown == stats_for(answered_requests(held)),
         "the held answer, still current, applied when it landed: {shown:?}"
     );
 }
@@ -179,7 +179,7 @@ fn page_browser_a_late_answer_for_a_view_left_behind_is_dropped() {
         .as_str()
         .expect("stats text");
     assert!(
-        shown.starts_with(&stats_for(answered_requests(&after[0]))),
+        shown == stats_for(answered_requests(&after[0])),
         "the fresh answer is on screen: {shown:?}"
     );
 }
@@ -273,7 +273,7 @@ fn page_browser_switching_traffic_to_accounts_never_paints_a_non_seat_payload() 
     }
     let stats = result["before"]["stats"].as_str().expect("stats text");
     assert!(
-        stats.starts_with(&stats_for(answered_requests(accounts))),
+        stats == stats_for(answered_requests(accounts)),
         "the strip counts the seat answer: {stats:?}"
     );
     assert_ne!(
@@ -377,7 +377,7 @@ fn page_browser_a_get_led_view_listing_query_seats_issues_a_seat_query() {
     }
     let stats = result["shown"]["stats"].as_str().expect("stats text");
     assert!(
-        stats.starts_with(&stats_for(answered_requests(first))),
+        stats == stats_for(answered_requests(first)),
         "the strip counts the seat answer: {stats:?}"
     );
 }

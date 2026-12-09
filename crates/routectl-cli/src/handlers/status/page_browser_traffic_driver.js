@@ -262,12 +262,11 @@
     };
   }
 
-  // The control a pending scenario clicks: a range button, or with
-  // `routectlTrafficPendingGroupBy` set, that grouping's button.
-  function pendingControl() {
+  // What a pending scenario picks: the Week range, or with
+  // `routectlTrafficPendingGroupBy` set, that grouping.
+  function pickPending() {
     var dim = window.routectlTrafficPendingGroupBy;
-    return dim ? byId('usage-groupby-k' + dim)
-      : document.querySelector('#windowsel button[data-window="week"]');
+    if (dim) { byId('usage-groupby-k' + dim).click(); } else { d.pickWindow('week'); }
   }
 
   // Whether a QUERY body asks for what the clicked control selects.
@@ -296,7 +295,7 @@
       observer.observe(byId('pane-traffic'), {
         subtree: true, childList: true, characterData: true, attributes: true
       });
-      pendingControl().click();
+      pickPending();
       out.at_click = sectionState();
       return d.waitUntil('the new table', function () {
         var s = sectionState();

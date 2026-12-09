@@ -26,16 +26,18 @@
   function pickerState() {
     var group = document.getElementById('windowsel');
     var pressed = group.querySelector('button[aria-pressed="true"]');
-    var label = document.getElementById('windowless-label');
+    var trigger = document.getElementById('range-trigger');
     return {
       windowless: group.getAttribute('data-windowless'),
       disabled: Array.prototype.map.call(group.querySelectorAll('button'), function (b) {
         return b.disabled;
       }),
       pressed: pressed ? pressed.getAttribute('data-window') : null,
-      label: label && !label.hidden ? label.textContent : null,
+      trigger_windowless: trigger.getAttribute('data-windowless'),
+      trigger_disabled: trigger.disabled,
+      trigger_text: document.getElementById('range-trigger-text').textContent,
       group_title: group.title,
-      stats: document.getElementById('verdict-stats').textContent
+      slot: document.getElementById('range-slot').textContent
     };
   }
 
@@ -89,7 +91,7 @@
   d.scenario('view-range-across-windowless', function () {
     var out = {};
     return d.waitUntil('the active view to settle', settled).then(function () {
-      document.querySelector('#windowsel button[data-window="week"]').click();
+      d.pickWindow('week');
       return d.waitUntil('week to be pressed', function () {
         return pickerState().pressed === 'week' && settled();
       });

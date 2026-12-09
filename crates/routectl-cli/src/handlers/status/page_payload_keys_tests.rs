@@ -98,6 +98,8 @@ const BUILT_IN_MEMBERS: &[&str] = &[
     "abort",
     "observe",
     "height",
+    "bottom",
+    "right",
     "matches",
     "click",
     "repeat",

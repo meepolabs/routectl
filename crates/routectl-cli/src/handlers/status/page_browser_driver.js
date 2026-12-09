@@ -260,6 +260,24 @@
     };
   }
 
+  // One range button of the picker, open or not.
+  function rangeButton(name) {
+    var btn = document.querySelector('#windowsel button[data-window="' + name + '"]');
+    if (!btn) { throw new Error('no range button ' + name); }
+    return btn;
+  }
+
+  // Pick a range the way a user does: open the picker from its button,
+  // then click the range. Throws when the picker does not open.
+  function pickWindow(name) {
+    var btn = rangeButton(name);
+    var picker = document.getElementById('windowsel');
+    if (!picker.matches(':popover-open')) { document.getElementById('range-trigger').click(); }
+    if (!picker.matches(':popover-open')) { throw new Error('the range picker did not open'); }
+    btn.click();
+    return btn;
+  }
+
   var api = {
     scenario: function (name, fn) { scenarios[name] = fn; },
     hold: function (rule) { holdRules.push(rule); },
@@ -275,7 +293,9 @@
     spokenMark: spokenMark,
     accessibleName: accessibleName,
     barEdges: barEdges,
-    approxType: approxType
+    approxType: approxType,
+    rangeButton: rangeButton,
+    pickWindow: pickWindow
   };
   window.routectlDriver = api;
 })();

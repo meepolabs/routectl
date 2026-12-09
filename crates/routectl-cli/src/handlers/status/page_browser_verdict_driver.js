@@ -113,7 +113,7 @@
       link_text: anchor ? anchor.textContent : null,
       link_href: anchor ? anchor.getAttribute('href') : null,
       favicon: faviconFill(),
-      stats: document.getElementById('verdict-stats').textContent
+      stats: document.getElementById('range-slot').textContent
     };
   }
 
@@ -410,7 +410,7 @@
     });
   });
 
-  // ---- the request count beside a span it does not cover ------------------
+  // ---- the request count only for the range it covers ---------------------
 
   d.scenario('verdict-stats-unanswered', function () {
     var holding = true;

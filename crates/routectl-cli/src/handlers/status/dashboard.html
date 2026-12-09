@@ -27,21 +27,20 @@
 </head>
 <body>
   <!--
-    The top bar stays at the top of the window: the verdict line first, the
-    six tabs under it. The view controls (#viewctl) never share a line with
-    the verdict: from 80em they sit at the right of the tabs row; below it
-    the script moves them into #viewctl-home, under the bar, where they
-    scroll with the view and the bar holds only the verdict and the tabs.
-    Its height is measured into --topbar-h, which keeps a focused element
-    from scrolling in under it.
+    The top bar stays at the top of the window: the verdict line first, then
+    one line holding the six tabs and, at its right end, the view controls
+    (#viewctl). The controls stay in that place at every width and in every
+    state; when the line runs out of room the poll label gives way first,
+    then the tabs scroll sideways. The bar's height is measured into
+    --topbar-h, which keeps a focused element from scrolling in under it.
   -->
   <header class="topbar" id="topbar">
   <!--
     The persistent verdict strip: a state dot, the state word, ONE
     plain-language sentence,
     when it is not current the time it was last current and why, a link to
-    the view that shows its cause. The window's req/span figures sit with
-    the range picker they count over. The strip carries no cost figure by
+    the view that shows its cause. The request count sits with the range
+    picker it counts over. The strip carries no cost figure by
     design -- cost is a Now/Traffic reading, and repeating it here would
     show the same fact twice.
   -->
@@ -87,10 +86,10 @@
       </button>
     </div>
     <!--
-      In order: the poll indicator, Refresh, the window's req/span figures,
-      then the range picker, which ends the row. When they do not fit beside
-      the tabs (outage badges, the longest poll label) they wrap onto a row
-      of their own under the tabs.
+      In order: the poll indicator, Refresh, one fixed-width slot (the
+      request count, or what a windowless view shows instead), then the
+      range picker's button, which ends the row and opens the six ranges
+      as a popover.
     -->
     <div class="viewctl" id="viewctl">
       <div class="poll" id="poll" aria-hidden="true">
@@ -98,8 +97,11 @@
         <span class="poll-label" id="poll-label"></span>
       </div>
       <button type="button" class="refresh" id="refresh">Refresh</button>
-      <span class="verdict-stats" id="verdict-stats"></span>
-      <div class="windowsel" id="windowsel" role="group" aria-label="Aggregation window"
+      <span class="range-slot" id="range-slot"></span>
+      <button type="button" class="range-trigger" id="range-trigger" popovertarget="windowsel"
+        aria-expanded="false" aria-describedby="window-covers" data-windowless="false"><span
+        class="sr-only">Range </span><span class="range-trigger-text" id="range-trigger-text">Today</span></button>
+      <div class="windowsel" id="windowsel" popover role="group" aria-label="Aggregation window"
         aria-describedby="window-covers" data-windowless="false">
         <button type="button" data-window="today" aria-pressed="true">Today</button>
         <button type="button" data-window="last24h" aria-pressed="false">24 h</button>
@@ -112,8 +114,6 @@
     </div>
   </div>
   </header>
-
-  <div class="viewctl-home" id="viewctl-home"></div>
 
   <div id="pick-announce" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 

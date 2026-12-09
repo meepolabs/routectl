@@ -124,31 +124,36 @@ fn assert_picker(case: &ViewCase, report: &Value) {
     assert_eq!(disabled.len(), 6, "the picker has its six windows");
     if case.windowed {
         assert_eq!(picker["windowless"], "false", "`{id}` dims the picker");
+        assert_eq!(picker["trigger_windowless"], "false", "`{id}`: {picker:#}");
+        assert_eq!(picker["trigger_disabled"], false, "`{id}`: {picker:#}");
         assert!(
             disabled.iter().all(|d| d == false),
             "`{id}` disables a window: {picker:#}"
         );
-        assert_eq!(picker["label"], Value::Null, "`{id}` shows a span label");
+        assert_eq!(
+            picker["trigger_text"], "Today",
+            "`{id}`: the button names the range: {picker:#}"
+        );
         assert!(
-            picker["stats"].as_str().is_some_and(|s| !s.is_empty()),
-            "positive control: `{id}` names its range on the strip: {picker:#}"
+            picker["slot"]
+                .as_str()
+                .is_some_and(|s| s.ends_with(" req") && s.starts_with(|c: char| c.is_ascii_digit())),
+            "`{id}`: the slot carries the count and no span word: {picker:#}"
         );
     } else {
         assert_eq!(
             picker["windowless"], "true",
             "`{id}` leaves the picker live"
         );
+        assert_eq!(picker["trigger_windowless"], "true", "`{id}`: {picker:#}");
+        assert_eq!(picker["trigger_disabled"], true, "`{id}`: {picker:#}");
         assert!(
             disabled.iter().all(|d| d == true),
             "`{id}` leaves a window enabled: {picker:#}"
         );
         assert_eq!(
-            picker["label"], "Current state",
-            "`{id}` names its span beside the picker"
-        );
-        assert_eq!(
-            picker["stats"], "",
-            "`{id}`: the strip does not say the span again: {picker:#}"
+            picker["slot"], "Current state",
+            "`{id}` names its span beside the picker: {picker:#}"
         );
         assert_eq!(
             picker["group_title"], "",
