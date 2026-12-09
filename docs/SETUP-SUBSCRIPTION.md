@@ -251,7 +251,8 @@ upstream = "gpt-6.2-sol"
 
 - Take the `upstream` value from OpenAI's [Models](https://learn.chatgpt.com/docs/models) page for Codex
   (read 2026-12-08). OpenAI retires Codex models for ChatGPT sign-in several times a year, so treat the id
-  above as an example and use one that page lists for your plan.
+  above as an example and use one that page lists for your plan. It is not among the ids in
+  [Tested models](TESTED_MODELS.md).
 
 - Send the test request from step 4 with `"model":"gpt"`. routectl translates between the API formats, so
   the same request works.

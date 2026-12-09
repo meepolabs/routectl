@@ -67,7 +67,7 @@ For your config this means two things:
 
 - The full names change with the Claude Code version. Match them by prefix, not by full name.
 - Besides the model you chose, Claude Code can ask for a Haiku model for its background work. Give all
-  three families a model entry.
+  three families an alias.
 
 ### 2. Add the model entries and the aliases
 
@@ -104,7 +104,8 @@ default           = "gpt"
 ```
 
 `upstream` is the provider's own id for the model. Take it from the provider's model list.
-[Tested models](TESTED_MODELS.md) lists the ids routectl has been run against.
+[Tested models](TESTED_MODELS.md) lists the ids the release run covered. The two ids above are examples and
+are not among them.
 
 With this file:
 
@@ -115,9 +116,10 @@ With this file:
 | `gpt-mini` | The model entry with that name | `gpt-mini` |
 | Any other name | The `default` alias | `gpt` |
 
-**With Bedrock**, the aliases keep their keys and the model entries change. These tables belong in
-`~/.config/routectl/config.toml`, after the `[providers.bedrock]` entry that
-[Set up a Bedrock provider](SETUP-BEDROCK.md) writes:
+**With Bedrock**, the aliases keep their keys and the model entries change. In
+`~/.config/routectl/config.toml`, these tables take the place of the `[models.sonnet-bedrock]` table and the
+`[aliases]` table that [Set up a Bedrock provider](SETUP-BEDROCK.md) left there. Delete those two tables,
+then add these after the `[providers.bedrock]` entry. A config that holds a table twice does not load.
 
 ```toml
 [models.sonnet-bedrock]
@@ -154,7 +156,7 @@ Every name Claude Code asks for then goes to `fast`.
 routectl config check
 ```
 
-The output starts with these lines and ends with `ok.`:
+With the ChatGPT file above, the output starts with these lines and ends with `ok.`:
 
 ```
 config check:

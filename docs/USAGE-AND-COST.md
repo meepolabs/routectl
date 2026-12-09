@@ -9,8 +9,10 @@ account that served it, the token counts, the timing and the outcome. It does no
 or answers. The dashboard and `routectl usage` both read that database.
 
 The examples come from a config with three models: `sonnet` and `haiku` on a provider entry named
-`anthropic-api` that uses an API key, and `local` on an OpenAI-compatible server on the same machine. Your
-names and figures differ.
+`anthropic-api` that uses an API key, and `local` on an OpenAI-compatible server on the same machine. Its
+aliases send every model name that starts with `claude-haiku-` to `haiku`, every name that starts with
+`claude-sonnet-` to `sonnet`, and any other name to `sonnet` through the `default` alias. Your names and
+figures differ.
 
 ## Before you start
 
@@ -34,7 +36,9 @@ there.
 | Config | The config in effect: the file it was loaded from, the routectl version that is running, the aliases, the models with their prices, the providers and the retry rules. |
 | Doctor | The findings of the doctor report: what needs fixing first, then the checks that passed, by kind. |
 
-When listener tokens are set, the dashboard answers 401 in a browser. Use the commands below instead.
+When routectl requires a listener token (see
+[What every harness needs](CONNECT-A-HARNESS.md#what-every-harness-needs)), the dashboard answers 401 in a
+browser. Use the commands below instead.
 
 ## 2. Read usage in a terminal
 

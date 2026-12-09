@@ -129,9 +129,10 @@ failure.
   see "Per-provider runtime gates" in the
   [configuration reference](CONFIGURATION.md#per-provider-runtime-gates).
 - **Resting.** After 5 failed attempts in a row, routectl stops calling a model entry for 60 seconds and
-  sends requests straight to the next entry. Only the failures of the first two rows of the table count;
-  a refused credential or a refused request does not. A rate limit that comes with a `retry-after` time of
-  more than 5 seconds rests the entry at once, for that time and at most one hour. These are the defaults
+  sends requests straight to the next entry. When the model entry is on a pool, it rests only the account
+  that failed. Only the failures of the first two rows of the table count;
+  a refused credential or a refused request does not. A rate limit or an overload that comes with a `retry-after` time
+  of more than 5 seconds rests the entry at once, for that time and at most one hour. These are the defaults
   from "Per-provider runtime gates" and "Honoring upstream resets" in the
   [configuration reference](CONFIGURATION.md#per-provider-runtime-gates).
 
@@ -142,7 +143,8 @@ failure.
   entry.
 - **A request that carries the header `x-routectl-disable-fallbacks: 1`.** It ends with the error of the
   first entry. Send the header to test the first entry of a chain by itself.
-- **A token count request** (`/v1/messages/count_tokens`). It returns the error of the first entry.
+- **A token count request** (`/v1/messages/count_tokens`). It returns the error of the first entry, unless
+  that attempt ran out of time.
 - **An availability check.** By default routectl treats a request whose `max_tokens` is 1 as a check, not
   as work. When a check fails at the provider, it returns that error and is not moved to another model
   entry.
@@ -171,7 +173,9 @@ WARN ... fallback to next ... model=sonnet ...
 INFO ... request finished ... outcome=ok http_status=200 ... alias="default" model="sonnet-bedrock" upstream="us.anthropic.claude-sonnet-4-5-20250929-v1:0" provider="bedrock" ... fallback_count=1 ...
 ```
 
-`fallback_count=0` means the request stayed at the first entry.
+`fallback_count=0` means the request stayed at the first entry. Each account of a pool counts as an entry
+here and in the dashboard figure below, so a request that moved to the next account of a pool is counted
+too.
 
 **`routectl usage`** has no column for fallback. It counts each request under the model entry it ended
 at, so requests that fell back are in the row of the second entry:
@@ -200,6 +204,9 @@ total              1    0      9       7           -     -
   ```
   verdict: degraded: sonnet: Circuit open, for under 1 min
   ```
+
+  For a model entry on a pool, the name is followed by `#` and the account's provider entry, such as
+  `sonnet#anthropic-default`.
 
 ## What commonly goes wrong
 

@@ -97,7 +97,7 @@ Restart it the way you started it:
 | With `brew services` | `brew services restart routectl` |
 
 When it is told to stop, routectl lets the requests in progress finish, for at most 20 seconds (a limit
-built into routectl), and then exits. The two service recipes are in
+built into routectl), then writes the last usage records and exits. The two service recipes are in
 [Run routectl in the background](RUN-IN-BACKGROUND.md).
 
 ## 3. What the first start after an update does
@@ -105,7 +105,7 @@ built into routectl), and then exits. The two service recipes are in
 **It may upgrade the usage database.** A new version can change the format of the usage database. Before
 routectl changes the file, it copies the database to a file beside it, named
 `usage.db.pre-v<N>-<UTC time>.bak`, where `<N>` is the format number the database had. Then it upgrades the
-file and keeps your history. The log has these two lines:
+file and keeps your history. The log has these lines, the second one once for each format step:
 
 ```
 copied usage db aside before upgrading it path=/home/user/.config/routectl/usage.db.pre-v<N>-<UTC time>.bak from_version=<N> to_version=<n>
@@ -180,7 +180,9 @@ the key; see [What commonly goes wrong](#what-commonly-goes-wrong).
    Removing a stored login removes routectl's copy only. routectl sends nothing to the provider, and the
    account itself is not changed.
 
-   To keep the config and the logins and delete only the usage history, stop routectl and run:
+   To keep the config and the logins and delete only the usage database, stop routectl and run the command
+   below. It removes the usage history, what routectl learned about each model, and the copies made before
+   an upgrade.
 
    ```bash
    rm ~/.config/routectl/usage.db*
@@ -205,6 +207,7 @@ the key; see [What commonly goes wrong](#what-commonly-goes-wrong).
 | `usage.db`, `usage.db-wal`, `usage.db-shm` | The usage history, what routectl learned about each model from live traffic, and earlier readings of the usage limits of subscription accounts. |
 | `usage.db.pre-v<N>-<UTC time>.bak` | Copies of the usage database that routectl made before it upgraded the format. At most two. |
 | `prices.json` | The price table that `routectl prices refresh` downloaded. |
+| `conversation_key_salt` | A random secret, made once for each install. routectl uses it to give a conversation a key when the harness sends no conversation id. It holds no login. Deleting it starts new keys from the next start. |
 | `installation_id` | A random id that routectl sends with the requests of a ChatGPT subscription account. Present only with such an account. |
 | `cookies/chatgpt.json` | Cookies from the ChatGPT address that routectl keeps between starts. They hold no login. Written for a ChatGPT subscription account; another provider in the OpenAI Responses format can create it too. |
 | `config.toml.lock`, `credentials.json.lock` | Empty files. routectl uses them as locks while it writes the file beside them. |
@@ -282,9 +285,11 @@ error: usage db schema version <n> is newer than supported <n>
 `usage db open failed -- running degraded (records will be dropped)` and records nothing. Put back the copy
 that routectl made before the upgrade:
 
-1. Stop routectl.
+1. Stop routectl. If the older version is 0.9 or earlier, also put back the config file you used with it:
+   those versions refuse a config written for this one and do not start.
 2. In the config folder, find the copies named `usage.db.pre-v<N>-<UTC time>.bak` whose `<N>` is no higher
-   than the second number in the error. Take the one with the highest `<N>`.
+   than the second number in the error. Take the one with the highest `<N>`; of two with that `<N>`, the one
+   with the later time.
 3. Replace `usage.db` with that copy, and delete `usage.db-wal` and `usage.db-shm` if they exist.
 4. Start the older version again.
 
