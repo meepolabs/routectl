@@ -23,7 +23,8 @@
   min-width: 0;
 }
 .lp-entry,
-.lp-head { min-width: 0; }
+.lp-head,
+.lp-held { min-width: 0; }
 .lp-head { padding-top: var(--sp-2); }
 /* The name in its own column, wrapping there, so the state stays at the
    end of the name's first line on every row; then the second line. */

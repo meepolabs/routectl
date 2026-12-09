@@ -389,6 +389,124 @@
     });
   });
 
+  // ---- one needs-attention tally on Now and Doctor --------------------------
+
+  // A section's head as drawn: the name its text reads as, its title, each
+  // tally part with its severity, figure, text and colors, the row words,
+  // and whether the tally sits on the title's line, after it.
+  function tallyOf(sectionNode) {
+    var title = sectionNode.querySelector('.card-head');
+    var parts = Array.prototype.map.call(title.querySelectorAll('.attn-count'), function (n) {
+      return {
+        severity: n.getAttribute('data-severity'),
+        figure: textIn(n, '.attn-count-n'),
+        text: n.textContent,
+        color: getComputedStyle(n).color,
+        background: getComputedStyle(n).backgroundColor
+      };
+    });
+    var h = title.querySelector('.card-title').getBoundingClientRect();
+    var tally = title.querySelector('.attn-counts');
+    var t = tally ? tally.getBoundingClientRect() : null;
+    return {
+      name: d.accessibleName(title),
+      title: textIn(title, '.card-title'),
+      parts: parts,
+      words: Array.prototype.map.call(sectionNode.querySelectorAll('.attn-sev'), function (n) {
+        return n.textContent;
+      }),
+      active_rows: sectionNode.querySelectorAll('.attn-item:not(.attn-item--recovered)').length,
+      tally_beside_title: !t || t.width === 0 ||
+        (t.left >= h.right - 1 && Math.abs(t.top - h.top) <= 2 && Math.abs(t.bottom - h.bottom) <= 2)
+    };
+  }
+
+  // The fixture's items with every active one served at `severities[i % n]`
+  // and the counts made to match; `clear` serves nothing at all.
+  function servedSeverities(panel, severities) {
+    var counts = { broken: 0, degraded: 0 };
+    var i = 0;
+    panel.data.items.forEach(function (item) {
+      if (item.state === 'recovered') { return; }
+      item.severity = severities[i % severities.length];
+      counts[item.severity] += 1;
+      i += 1;
+    });
+    if (!severities.length) {
+      panel.data.items = [];
+      panel.data.counts.recovered = 0;
+    }
+    panel.data.counts.broken = counts.broken;
+    panel.data.counts.degraded = counts.degraded;
+  }
+
+  var TALLY_CASES = {
+    one: ['degraded'],
+    mixed: ['broken', 'degraded', 'degraded'],
+    clear: []
+  };
+
+  // The Now and Doctor heads and rows over three answers in turn: every
+  // active item degraded, a mix of broken and degraded, then nothing.
+  d.scenario('now-attention-tally', function () {
+    var current = { which: 'one' };
+    rewriteAttention(function (panel) { servedSeverities(panel, TALLY_CASES[current.which]); });
+    var out = { warn: resolvedColor('var(--warn)'), neg: resolvedColor('var(--neg)'),
+      faint: resolvedColor('var(--faint)') };
+    var doctor = '#body-doctor [data-source="attention"]';
+    var step = d.waitUntil('the attention items', function () {
+      return document.querySelector(SECTION + ' .attn-item');
+    }).then(function () {
+      document.getElementById('tab-doctor').click();
+      return d.waitUntil('the Doctor list', function () { return document.querySelector(doctor + ' .card-head'); });
+    });
+    Object.keys(TALLY_CASES).forEach(function (which) {
+      step = step.then(function () {
+        current.which = which;
+        return d.waitFor('/status', 2);
+      }).then(function () {
+        document.getElementById('tab-now').click();
+        return d.sleep(100);
+      }).then(function () {
+        var now = tallyOf(section());
+        document.getElementById('tab-doctor').click();
+        return d.sleep(100).then(function () {
+          out[which] = { now: now, doctor: tallyOf(document.querySelector(doctor)) };
+        });
+      });
+    });
+    return step.then(function () { return out; });
+  });
+
+  // The empty ledger's card on Now: where its title and text start against
+  // the card's own box, and the card padding every other card keeps.
+  d.scenario('now-empty-aligned', function () {
+    return d.waitUntil('the empty card', function () {
+      return document.querySelector('#body-now .card.empty .empty-title');
+    }).then(function () {
+      var card = document.querySelector('#body-now .card.empty');
+      var cs = getComputedStyle(card);
+      var probe = document.createElement('div');
+      probe.className = 'card';
+      document.getElementById('body-now').appendChild(probe);
+      var padding = parseFloat(getComputedStyle(probe).paddingLeft);
+      probe.remove();
+      var box = card.getBoundingClientRect();
+      var contentLeft = box.left + parseFloat(cs.borderLeftWidth) + padding;
+      function lefts(selector) {
+        return Array.prototype.map.call(card.querySelectorAll(selector), function (n) {
+          return n.getBoundingClientRect().left - contentLeft;
+        });
+      }
+      return {
+        title: textIn(card, '.empty-title'),
+        card_width: box.width,
+        inner_width: card.querySelector('.empty-inner').getBoundingClientRect().width,
+        offsets: lefts('.empty-title, .empty-body')
+      };
+    });
+  });
+
   // Daemon strings that look like markup are drawn as text.
   d.scenario('now-attention-markup', function () {
     var markup = '<b>bold</b> & <img src=x>';

@@ -624,15 +624,13 @@ fn page_browser_the_doctor_badge_counts_active_attention_items() {
 /// every badge that showed a number keeps that number and tone, dimmed, and
 /// no badge reads "stale". A valid round then shows those numbers undimmed
 /// again. A badge that showed nothing stays hidden before, during and after
-/// the outage: Traffic, never opened, gains no offline badge for a query it
-/// never sent. Positive control: Now, Doctor and Models showed a number
-/// before the outage, so there were badges to keep, and Traffic's badge is
-/// on the page, hidden.
+/// the outage: Traffic, never opened, gains no badge for a query it never
+/// sent. Positive control: Now, Doctor and Models showed a number before the
+/// outage, so there were badges to keep, and Traffic's badge is on the page,
+/// hidden.
 ///
-/// Mutation checks: put back the `{ label: 'stale', kind: 'warn' }` badge in
-/// markSourceTransport -> red; drop the never-requested skip in
-/// markQuerySourcesTransport -> red (Traffic shows `offline` through the
-/// outage and after it).
+/// Mutation check: put back the `{ label: 'stale', kind: 'warn' }` badge in
+/// markSourceTransport -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_an_outage_keeps_every_badge_number_dimmed() {
@@ -688,7 +686,7 @@ fn page_browser_an_outage_keeps_every_badge_number_dimmed() {
 /// it shows its kept figures stale; once the held answer lands on the second
 /// visit, the section is current again. Positive control: before the
 /// outages the section was current, and its badge stays hidden throughout
-/// (a source with figures is dimmed, never badged offline).
+/// (a source with figures is dimmed, never badged).
 ///
 /// Mutation check: skip every inactive query source in
 /// markQuerySourcesTransport (`name !== issued` alone) -> red (Traffic is

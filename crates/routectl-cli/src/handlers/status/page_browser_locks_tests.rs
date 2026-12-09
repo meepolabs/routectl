@@ -228,7 +228,7 @@ fn section_wrappers_mark_themselves_as_refresh_units() {
     );
     assert!(
         compact(&function_body("doctorAttentionHead"))
-            .contains("markrefreshunit(sectionhead('needsattention',null),'attention-head')"),
+            .contains("markrefreshunit(attentionhead(counts,true),'attention-head')"),
         "doctorAttentionHead marks its head"
     );
     for name in ["doctorFindings", "doctorPasses"] {

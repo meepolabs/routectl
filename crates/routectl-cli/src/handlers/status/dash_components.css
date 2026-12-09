@@ -611,21 +611,20 @@ td.num .unit, th.num .unit {
 
 /* ---- now: needs attention ----
    The active items are rows of one card, read top to bottom: severity and
-   subject, the cause in plain words, then the fix. Only the dot and the
-   severity word carry the state hue. A recovered item is one faint line,
+   subject, the cause in plain words, then the fix. Only the head's tally,
+   the dot and the severity word carry the state hue; the word shows only
+   while the rows hold more than one severity. A recovered item is one faint line,
    with the all-clear line and the other recovered lines as one quiet
    block; under active rows the recovered lines sit in the same card. */
-.attn-counts {
-  display: inline-flex;
-  gap: var(--sp-2);
-  font-size: var(--fs-small);
-}
-.attn-count {
-  padding: var(--sp-hair) var(--sp-2);
-  border-radius: var(--r-pill);
-}
-.attn-count--broken { background: var(--pill-err-bg); color: var(--pill-err-fg); }
-.attn-count--degraded { background: var(--pill-warn-bg); color: var(--pill-warn-fg); }
+/* The tally in the head: a plain figure and its state word per state, in
+   that state's color, one after another; nothing active reads as a faint
+   0. */
+.attn-counts { font-size: var(--fs-section); }
+.attn-count + .attn-count { margin-left: var(--sp-3); }
+.attn-count-n { font-variant-numeric: tabular-nums; }
+.attn-count--broken { color: var(--neg); }
+.attn-count--degraded { color: var(--warn); }
+.attn-count--none { color: var(--faint); }
 .attn-clear {
   margin: 0;
   font-size: var(--fs-small);

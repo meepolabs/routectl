@@ -32,6 +32,9 @@
   //   spec.itemLead     optional, item -> nodes drawn before its button as
   //                     list entries of their own (a heading, a cause line)
   //   spec.itemClass    optional, item -> a class for its button, or null
+  //   spec.held         optional, a node standing for items not drawn yet:
+  //                     it ends the list as an entry of its own, and no
+  //                     pane is drawn until those items are
   function listPane(spec) {
     var keyed = spec.items.map(function (item) { return { row: item, key: spec.itemKey(item) }; });
     checkRowKeys(spec.id, keyed);
@@ -51,8 +54,9 @@
       var button = listPaneButton(spec, k, k === shown, cls);
       list.appendChild(listPaneEntry('lp-entry', button));
     });
+    if (spec.held) { list.appendChild(listPaneEntry('lp-held', spec.held)); }
     grid.appendChild(list);
-    if (shown) {
+    if (shown && !spec.held) {
       grid.appendChild(listPaneDetail(spec, shown.row));
       listPaneHoldFocus(spec.id, spec.id + '-item-' + idKey(shown.key));
     }
@@ -102,8 +106,10 @@
     btn.id = id;
     btn.className = 'lp-item' + (cls ? ' ' + cls : '');
     btn.tabIndex = isShown ? 0 : -1;
-    btn.setAttribute('aria-controls', spec.id + '-detail');
-    if (isShown) { btn.setAttribute('aria-current', 'true'); }
+    if (!spec.held) {
+      btn.setAttribute('aria-controls', spec.id + '-detail');
+      if (isShown) { btn.setAttribute('aria-current', 'true'); }
+    }
     setAction(btn, 'pick', k.key);
     btn.appendChild(listPanePart('lp-name', id + '-name', row.name));
     btn.setAttribute('aria-labelledby', id + '-name');

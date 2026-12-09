@@ -5,6 +5,8 @@
 // `window.routectlModels`, set by a snippet ahead of this one:
 //   holdLanesQuery    hold the seven-day per-model QUERY until the page's
 //                     own timeout fails it
+//   lanesHoldMs       hold the seven-day per-model QUERY that long, then
+//                     let it answer
 //   attentionDown     answer the attention panel as unavailable
 //   recoveredLane     `{subject, minutes}`: add a recovered route item for
 //                     that route, cleared that many minutes before as_of
@@ -41,7 +43,9 @@
   }
 
   d.hold(function (url, init) {
-    return (opts.holdLanesQuery && url.pathname === '/status/query' && isLanesQuery(init)) ? HOLD_MS : 0;
+    if (url.pathname !== '/status/query' || !isLanesQuery(init)) { return 0; }
+    if (opts.holdLanesQuery) { return HOLD_MS; }
+    return opts.lanesHoldMs || 0;
   });
 
   // A copy of the first problem lane per `spanLanes` entry, each its own
@@ -381,6 +385,7 @@
     var out = [];
     var section = 'used';
     Array.prototype.forEach.call(document.querySelectorAll('#' + LIST + ' > li'), function (li) {
+      if (li.classList.contains('lp-held')) { out.push({ kind: 'held', id: null }); return; }
       var cause = li.querySelector(':scope > .models-cause');
       if (cause) {
         out.push({ kind: 'cause', id: cause.id, text: textIn(cause, '.models-cause-text'),
@@ -459,13 +464,55 @@
     }).then(function () {
       var body = document.getElementById('body-models');
       out.held = { list: !!document.getElementById(LIST), skeleton: !!body.querySelector('.skeleton'),
-        title: textIn(body, '.card-title') };
+        title: textIn(body, '.card-title'), rows: document.getElementById(LIST) ? rows() : [] };
       return d.waitUntil('the model list', lanesDrawn, 30000);
     }).then(function () {
       out.failed = seen();
       return out;
     });
   }
+
+  // A node's layout box on the page, through its offset parents, so an
+  // entrance transform still running does not count.
+  function layoutPlace(node) {
+    var top = 0;
+    var left = 0;
+    var width = node.offsetWidth;
+    for (; node; node = node.offsetParent) { top += node.offsetTop; left += node.offsetLeft; }
+    return { top: top, left: left, width: width };
+  }
+
+  // Where each entry of the list and the section head sit on the page, by
+  // id (a cause line's or an item's), with the pane's presence.
+  function listPlaces() {
+    var places = {};
+    var head = document.querySelector('#body-models [data-unit="models-lanes"] > .card-head');
+    if (head) { places.head = layoutPlace(head).top; }
+    Array.prototype.forEach.call(document.querySelectorAll('#' + LIST + ' > li'), function (li) {
+      var node = li.querySelector('[id]');
+      if (node) { places[node.id] = layoutPlace(node); }
+    });
+    return { places: places, pane: !!document.getElementById(PANE), rows: rows() };
+  }
+
+  // The list while the seven-day read is held, and again once it answered.
+  d.scenario('models-held-causes', function () {
+    var out = {};
+    var body = document.getElementById('body-models');
+    return d.waitUntil('the held list', function () {
+      return !!document.getElementById(LIST) && !!body.querySelector('.skeleton');
+    }).then(function () {
+      out.held = listPlaces();
+      out.held.query_answered = !!window.routectlModelsAnswered;
+      return d.waitUntil('the whole list', lanesDrawn, 30000);
+    }).then(function () {
+      return d.sleep(300);
+    }).then(function () {
+      out.landed = listPlaces();
+      out.inner_width = window.innerWidth;
+      return out;
+    });
+  });
 
   // Every model picked in turn, its pane read each time.
   function everyPane() {

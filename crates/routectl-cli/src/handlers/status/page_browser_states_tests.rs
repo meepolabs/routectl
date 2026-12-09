@@ -131,121 +131,177 @@ fn page_browser_a_section_with_its_own_state_is_drawn_while_another_loads() {
     );
 }
 
-/// How a refresh that failed after a good round is worded: the verdict stays
-/// on the strip and its note names the failure's cause, while an overload and
-/// a timeout also keep their banner and no answer at all puts up none. Each
-/// row runs the aggregate through its modes in turn and checks the strip
-/// after the last; the overload-then-unreachable row pins that the note
-/// follows the latest failure, and that the overload's banner goes with it.
+/// How a refresh that failed after a good round is worded, on Accounts: the
+/// verdict stays on the strip and its note names the failure's cause, and
+/// the view's status line says since when its figures are kept. Nothing
+/// else says it: no banner, no "Stale" in a table head, and every tab badge
+/// keeps the number it showed. Each row runs the aggregate through its
+/// modes in turn and checks the page after the last; the
+/// overload-then-unreachable row pins that the note follows the latest
+/// failure. Positive controls: the seat traffic is drawn and marked stale
+/// (so a head chip had something to mark), and the badges showed numbers
+/// before the failure.
 ///
 /// Mutation checks: drop the `overloaded` row of REFRESH_FAILURE_NOTES ->
 /// red (the overloaded row reads "the daemon cannot be reached"); drop the
 /// `timeout` row -> red (the timed-out row); record the kind only when none
 /// is recorded yet in markTransport -> red (the overloaded-then-unreachable
-/// row keeps the overload note); put back `setBanner('error', 'daemon
-/// unreachable, backing off')` for the unreachable case in markTransport ->
-/// red (the unreachable rows show a banner).
+/// row keeps the overload note); put back `setBanner('warn', ...)` for an
+/// overload in markTransport -> red (the overloaded rows show a banner);
+/// put back the `Stale` chip on the Requests head in acctTableHead -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_a_failed_refresh_names_its_cause_on_the_strip() {
-    struct Row {
-        scenario: &'static str,
-        note: &'static str,
-        banner: Option<(&'static str, &'static str)>,
-    }
-    const WARN: (&str, &str) = (
-        "banner--warn",
-        "Daemon overloaded: showing last known values, retrying",
-    );
-    const ERROR: (&str, &str) = ("banner--error", "Status request timed out: retrying");
+fn page_browser_a_failed_refresh_is_said_on_the_strip_and_the_status_line_only() {
     let rows = [
-        Row {
-            scenario: "states-fails-unreachable",
-            note: "the daemon cannot be reached",
-            banner: None,
-        },
-        Row {
-            scenario: "states-fails-overloaded",
-            note: "the daemon is overloaded",
-            banner: Some(WARN),
-        },
-        Row {
-            scenario: "states-fails-timeout",
-            note: "the status request timed out",
-            banner: Some(ERROR),
-        },
-        Row {
-            scenario: "states-fails-overloaded-then-unreachable",
-            note: "the daemon cannot be reached",
-            banner: None,
-        },
+        ("states-fails-unreachable", "the daemon cannot be reached"),
+        ("states-fails-overloaded", "the daemon is overloaded"),
+        ("states-fails-timeout", "the status request timed out"),
+        (
+            "states-fails-overloaded-then-unreachable",
+            "the daemon cannot be reached",
+        ),
     ];
-    for row in rows {
-        let result = states_scenario(row.scenario, "now", 150_000);
+    for (scenario, cause) in rows {
+        let result = states_scenario(scenario, "accounts", 150_000);
         let steps = result["steps"].as_array().expect("observed steps");
-        let last = steps.last().expect("at least one step");
-        let at = row.scenario;
+        let (live, last) = (&steps[0], steps.last().expect("a failed step"));
+        let at = scenario;
 
+        assert_eq!(live["mode"], "live", "{at}: {result:#}");
+        assert!(
+            live["badges"].as_object().is_some_and(|b| !b.is_empty()),
+            "{at}: positive control, numeric badges before the failure: {result:#}"
+        );
         assert_ne!(
             last["verdict"], "Checking routing state",
             "{at}: {result:#}"
         );
         let note = text(&last["note"], "the verdict note");
         assert!(note.starts_with("as of "), "{at}: {result:#}");
-        assert!(note.ends_with(row.note), "{at}: {result:#}");
-        match row.banner {
-            None => assert_eq!(last["banner"], Value::Null, "{at}: {result:#}"),
-            Some((class, banner)) => {
-                assert_eq!(last["banner"]["text"], banner, "{at}: {result:#}");
+        assert!(note.ends_with(cause), "{at}: {result:#}");
+        assert!(
+            text(&last["status"], "the status line").starts_with("Stale: last success at "),
+            "{at}: {result:#}"
+        );
+        for step in steps {
+            assert_eq!(step["banner"], Value::Null, "{at}: {result:#}");
+            assert_eq!(step["badges"], live["badges"], "{at}: {result:#}");
+            let heads = step["heads"].as_array().expect("table heads");
+            assert!(!heads.is_empty(), "{at}: {result:#}");
+            for head in heads {
                 assert!(
-                    text(&last["banner"]["class_name"], "the banner class").contains(class),
-                    "{at}: {result:#}"
+                    !head.to_string().contains("Stale"),
+                    "{at}: a table head says Stale: {result:#}"
                 );
             }
         }
-        if steps.len() > 1 {
-            assert_eq!(
-                steps[0]["banner"]["text"], WARN.1,
-                "positive control: the overload put up its banner before the outage: {result:#}"
-            );
+        assert!(
+            last["traffic_stale"].as_u64().is_some_and(|n| n > 0),
+            "{at}: positive control, the seat traffic is marked stale: {result:#}"
+        );
+        if steps.len() > 2 {
             assert!(
-                text(&steps[0]["note"], "the overload note").ends_with("the daemon is overloaded"),
-                "positive control: the note named the overload first: {result:#}"
+                text(&steps[1]["note"], "the overload note").ends_with("the daemon is overloaded"),
+                "{at}: positive control: the note named the overload first: {result:#}"
             );
         }
     }
 }
 
 /// An overload that repeats over two more aggregate rounds changes nothing
-/// in the banner, a live region, so a screen reader is not handed the same
-/// words each round. Positive controls: both rounds failed and were
-/// counted, and a timeout that follows does change the banner.
+/// in the verdict note, a live region, so a screen reader is not handed the
+/// same words each round. Positive controls: both rounds failed and were
+/// counted, and a timeout that follows does change the note.
 ///
-/// Mutation check: write the banner's textContent unconditionally in
+/// Mutation check: write the note's textContent unconditionally in
 /// showLiveText -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_a_repeated_failure_leaves_the_banner_untouched() {
-    let result = states_scenario("states-banner-repeats", "now", 150_000);
+fn page_browser_a_repeated_failure_leaves_the_note_untouched() {
+    let result = states_scenario("states-note-repeats", "now", 150_000);
 
     let rounds = |key: &str| result[key].as_u64().expect("a round count");
     assert!(
         rounds("rounds_after") >= rounds("rounds_before") + 2,
         "premise, two rounds failed: {result:#}"
     );
-    assert_eq!(
-        result["repeated_banner"]["text"], "Daemon overloaded: showing last known values, retrying",
+    assert!(
+        text(&result["repeated_note"], "the note").ends_with("the daemon is overloaded"),
         "{result:#}"
     );
     assert_eq!(result["repeated"], serde_json::json!([]), "{result:#}");
-    assert_eq!(
-        result["changed_banner"]["text"], "Status request timed out: retrying",
+    assert!(
+        text(&result["changed_note"], "the note").ends_with("the status request timed out"),
         "{result:#}"
     );
     assert!(
         !result["changed"].as_array().expect("changes").is_empty(),
         "positive control, a new failure is written: {result:#}"
     );
+}
+
+/// A first round that times out, or finds the daemon unreachable, is said
+/// on the strip alone: its note names the cause beside the start-up text,
+/// Now shows its error cards where the loading cards were and does not move,
+/// with no status line, no banner and no tab badge. Once the daemon answers,
+/// the badges show their numbers (positive control: the badges can show).
+///
+/// Mutation checks: put back `setBanner('error', ...)` for a timeout in
+/// markTransport -> red on the timeout row (a banner, and the view moves
+/// down); put back the `offline` badge for a source with nothing kept in
+/// markSourceTransport -> red on both rows.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_a_first_round_failure_is_said_on_the_strip_alone() {
+    for (mode, note) in [
+        ("timeout", "the status request timed out"),
+        ("unreachable", "the daemon cannot be reached"),
+    ] {
+        let set: &'static str =
+            Box::leak(format!("window.routectlStatesFailure = '{mode}';").into_boxed_str());
+        let snippets: &'static [&'static str] =
+            Box::leak(vec![set, STATES_DRIVER].into_boxed_slice());
+        let result = browser::run_scenario(&browser::Scenario {
+            name: "states-first-round-fails",
+            hash: "now",
+            snippets,
+            budget_ms: 120_000,
+        })
+        .result;
+        let (start, failed, recovered) =
+            (&result["start_up"], &result["failed"], &result["recovered"]);
+
+        assert!(
+            start["section_top"].is_number(),
+            "{mode}: premise, the start-up view was read: {result:#}"
+        );
+        assert!(
+            failed["error_cards"].as_u64().is_some_and(|n| n > 0),
+            "{mode}: {result:#}"
+        );
+        assert_eq!(
+            failed["verdict"], "Checking routing state",
+            "{mode}: {result:#}"
+        );
+        assert_eq!(failed["note"], note, "{mode}: {result:#}");
+        assert_eq!(failed["status"], "", "{mode}: {result:#}");
+        assert_eq!(failed["banner"], Value::Null, "{mode}: {result:#}");
+        assert_eq!(
+            failed["badges"],
+            serde_json::json!({}),
+            "{mode}: {result:#}"
+        );
+        assert_eq!(
+            failed["section_top"], start["section_top"],
+            "{mode}: the view moved: {result:#}"
+        );
+        assert!(
+            recovered["badges"]
+                .as_object()
+                .is_some_and(|b| !b.is_empty()),
+            "{mode}: positive control, the badges show once answered: {result:#}"
+        );
+    }
 }
 
 /// An invalid health payload puts an error card in every section the host

@@ -562,8 +562,6 @@ body {
   font-size: var(--fs-small);
   border: 1px solid transparent;
 }
-.banner--warn { background: var(--pill-warn-bg); color: var(--pill-warn-fg); border-color: var(--pill-warn-fg); }
-.banner--error { background: var(--pill-err-bg); color: var(--pill-err-fg); border-color: var(--pill-err-fg); }
 .banner--terminal { background: var(--pill-accent-bg); color: var(--pill-accent-fg); border-color: var(--pill-accent-fg); }
 
 /* ---- panes (one visible tabpanel at a time) ---- */
@@ -637,12 +635,9 @@ main { display: block; }
 
 /* ---- per-source state records (loading / empty / unavailable / ...) ---- */
 
-/* A welcoming empty state: never a grid of zeros. */
-.empty {
-  display: flex;
-  justify-content: center;
-  padding: var(--sp-6) var(--sp-4);
-}
+/* A welcoming empty state: never a grid of zeros. Its text starts where a
+   card's content does, as every other block on the page does. */
+.empty { padding: var(--sp-6) var(--sp-5); }
 .empty-inner {
   max-width: 540px;
   display: flex;

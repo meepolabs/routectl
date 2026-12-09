@@ -62,12 +62,12 @@ fn id_key(raw: &str) -> String {
 
 /// From one attention payload, Now and Doctor draw the same items in the
 /// same order, each under its own id prefix, so no id appears twice on the
-/// page. Doctor's one count sits in its "Needs attention" section head with
-/// a dot in the worst active severity, and equals its tab badge and the
-/// daemon's active tally (broken + degraded); no headline card is drawn
+/// page. Doctor's tally sits in its "Needs attention" section head, one
+/// figure per active severity, which sum to its tab badge and the daemon's
+/// active tally (broken + degraded); no headline card is drawn
 /// above it, and the Fail/Warn/Pass headline is gone while the report's
 /// findings still render (positive control). Served an empty panel, the head
-/// reads 0 beside a hidden badge, as one line with no "Nothing needs
+/// reads the figure 0 beside a hidden badge, as one line with no "Nothing needs
 /// attention now." under it. The page draws a zero count as no badge at all,
 /// so the hidden badge's own text is empty: a hidden badge still holding the
 /// earlier count would disagree with the head.
@@ -107,9 +107,17 @@ fn page_browser_doctor_lists_now_items_under_its_own_ids_and_heads_them_with_the
     assert_eq!(head["badge"], head["count"], "{out:#}");
     assert_eq!(head["badge_text"], head["count"], "{out:#}");
     assert_eq!(head["badge_hidden"], false, "{out:#}");
-    assert_eq!(head["name"], format!("Needs attention {active}"), "{out:#}");
-    let tone = if broken > 0 { "bad" } else { "warn" };
-    assert_eq!(head["dot"], format!("docdot docdot--{tone}"), "{out:#}");
+    let degraded = counts["degraded"].as_u64().expect("degraded");
+    let mut expected = Vec::new();
+    let mut name = String::from("Needs attention");
+    for (severity, n) in [("broken", broken), ("degraded", degraded)] {
+        if n > 0 {
+            expected.push(json!({ "severity": severity, "figure": n.to_string() }));
+            name.push_str(&format!(" {n} {severity}"));
+        }
+    }
+    assert_eq!(head["parts"], json!(expected), "{out:#}");
+    assert_eq!(head["name"], name, "{out:#}");
     assert_eq!(head["head_lines"], 1, "{out:#}");
     assert_eq!(out["old_headline_unit"], false, "{out:#}");
     let text = out["doctor_text"].as_str().expect("doctor text");
@@ -133,7 +141,11 @@ fn page_browser_doctor_lists_now_items_under_its_own_ids_and_heads_them_with_the
         "a zero count is no badge, with no earlier count left in it: {out:#}"
     );
     assert_eq!(healthy["name"], "Needs attention 0", "{out:#}");
-    assert_eq!(healthy["dot"], "docdot docdot--ok", "{out:#}");
+    assert_eq!(
+        healthy["parts"],
+        json!([{ "severity": "none", "figure": "0" }]),
+        "{out:#}"
+    );
     assert_eq!(healthy["head_lines"], 1, "{out:#}");
     assert_eq!(healthy["clear_line"], 0, "{out:#}");
     assert_eq!(

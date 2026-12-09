@@ -108,15 +108,17 @@
   // marked stale (the section dims, the status line says since when), and
   // its badge keeps its last number, dimmed: amber on a badge means a
   // problem, and old data is not one. A source with nothing rendered yet has
-  // nothing to keep, so it shows the transport error state. Siblings are
-  // untouched either way.
+  // nothing to keep, so it shows the transport error state and no badge:
+  // the verdict strip already says the daemon is not answering, and a word
+  // on every tab would say it six times more. Siblings are untouched either
+  // way.
   function markSourceTransport(name) {
     var prev = SOURCES[name];
     var kept = prev.data !== null;
     setSource(name, {
       state: kept ? 'stale' : 'dead',
       code: null,
-      badge: kept ? dimmedBadge(prev.badge) : { label: 'offline', kind: 'error' }
+      badge: kept ? dimmedBadge(prev.badge) : null
     });
     renderSourceChanged(name);
   }
@@ -144,19 +146,12 @@
   // the kind it left behind is never read.
   var aggregateFailureKind = null;
 
-  // An unreachable daemon puts up no banner: the verdict strip already says
-  // the daemon cannot be reached, and a banner left by an earlier overload or
-  // timeout would name the wrong cause.
+  // A failed round puts up no banner: the verdict strip's note names the
+  // failure (an overload, a timeout, no answer), and the view's status line
+  // says since when its figures are kept.
   function markTransport(kind) {
     aggregateFailureKind = kind;
     GET_SOURCES.forEach(function (n) { markSourceTransport(n); });
-    if (kind === 'overloaded') {
-      setBanner('warn', 'Daemon overloaded: showing last known values, retrying');
-    } else if (kind === 'timeout') {
-      setBanner('error', 'Status request timed out: retrying');
-    } else {
-      clearBanner();
-    }
   }
 
   function getPanel(agg, name) {
@@ -616,11 +611,6 @@
   function setBanner(kind, text) {
     showLiveText(el('banner'), text);
     keepClassName(el('banner'), 'banner banner--' + kind);
-  }
-
-  function clearBanner() {
-    showLiveText(el('banner'), '');
-    keepClassName(el('banner'), 'banner');
   }
 
   // A live region is written only where its text or visibility changes: a

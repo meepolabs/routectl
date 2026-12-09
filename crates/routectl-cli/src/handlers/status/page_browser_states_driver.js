@@ -116,6 +116,23 @@
     return banner.hidden ? null : { text: banner.textContent, class_name: banner.className };
   }
 
+  // The tab badges shown, as `view: text`; a hidden badge is left out.
+  function badgesShown() {
+    var out = {};
+    Array.prototype.forEach.call(document.querySelectorAll('.tab-badge'), function (node) {
+      if (!node.hidden) { out[node.id.replace(/^badge-/, '')] = node.textContent; }
+    });
+    return out;
+  }
+
+  // The Accounts table heads as drawn: each table's head cells, in order.
+  function accountsHeads() {
+    return Array.prototype.map.call(document.querySelectorAll('#body-accounts .acct-table thead tr'),
+      function (tr) {
+        return Array.prototype.map.call(tr.children, function (th) { return th.textContent; });
+      });
+  }
+
 
   // ---- a failed refresh keeps what the source rendered ------------------
 
@@ -693,7 +710,11 @@
     return {
       note: textOf('#verdict-note'),
       banner: bannerShown(),
-      verdict: textOf('#verdict-text')
+      verdict: textOf('#verdict-text'),
+      status: textOf('#status-accounts'),
+      heads: accountsHeads(),
+      traffic_stale: document.querySelectorAll('#body-accounts .acct-traffic--stale').length,
+      badges: badgesShown()
     };
   }
 
@@ -719,26 +740,42 @@
         steps.push(seen);
       });
     }
+    var answered = nextAnswer('/status').then(function () {
+      return d.waitUntil('the seat traffic', function () {
+        return query('#body-accounts .acct-traffic-req');
+      }, 30000);
+    }).then(function () {
+      var seen = failureObservation();
+      seen.mode = 'live';
+      steps.push(seen);
+    });
     return modes.reduce(function (chain, next) {
       return chain.then(function () { return failWith(next); });
-    }, nextAnswer('/status')).then(function () { return { steps: steps }; });
+    }, answered).then(function () { return { steps: steps }; });
   }
 
-  // Every change to the banner, a live region, from the moment this is
-  // called.
-  function recordBannerChanges() {
+  // Every change to the verdict note, a live region, from the moment this
+  // is called.
+  function recordNoteChanges() {
     var seen = [];
     new MutationObserver(function (records) {
       records.forEach(function (r) { seen.push({ type: r.type, attribute: r.attributeName }); });
-    }).observe(document.getElementById('banner'),
+    }).observe(document.getElementById('verdict-note'),
       { childList: true, characterData: true, attributes: true, subtree: true });
     return seen;
   }
 
-  // Once the overload's banner is up, two more overloaded rounds, then one
-  // timed out: the banner changes are taken over the repeats, then over the
+  function noteSays(words) {
+    return function () {
+      var note = document.getElementById('verdict-note');
+      return !note.hidden && note.textContent.indexOf(words) >= 0;
+    };
+  }
+
+  // Once the overload's note is up, two more overloaded rounds, then one
+  // timed out: the note's changes are taken over the repeats, then over the
   // timeout.
-  d.scenario('states-banner-repeats', function () {
+  d.scenario('states-note-repeats', function () {
     var mode = null;
     rules.push(function (entry) {
       return (isAggregate(entry) && mode !== null) ? FAILURE_RULES[mode] : null;
@@ -753,23 +790,70 @@
     }
     return nextAnswer('/status').then(function () {
       mode = 'overloaded';
-      return d.waitUntil('the overload banner', bannerShown, 60000);
+      return d.waitUntil('the overload note', noteSays('overloaded'), 60000);
     }).then(function () {
-      seen = recordBannerChanges();
+      seen = recordNoteChanges();
       out.rounds_before = answers('/status');
       return failedRounds(2);
     }).then(function () {
       out.rounds_after = answers('/status');
       out.repeated = seen.splice(0);
-      out.repeated_banner = bannerShown();
+      out.repeated_note = textOf('#verdict-note');
       mode = 'timeout';
-      return d.waitUntil('the timeout banner', function () {
-        var shown = bannerShown();
-        return shown && shown.class_name.indexOf('banner--error') >= 0;
-      }, 60000);
+      return d.waitUntil('the timeout note', noteSays('timed out'), 60000);
     }).then(function () {
       out.changed = seen.splice(0);
-      out.changed_banner = bannerShown();
+      out.changed_note = textOf('#verdict-note');
+      return out;
+    });
+  });
+
+  // The view's first section, the error card, the banner, the badges and
+  // the strip from the page's own start-up through a first round that fails
+  // the way `mode` does, and once the daemon answers again.
+  d.scenario('states-first-round-fails', function () {
+    var mode = window.routectlStatesFailure;
+    var failing = true;
+    rules.push(function (entry) {
+      return (failing && isAggregate(entry)) ? FAILURE_RULES[mode] : null;
+    });
+    // The section's layout top on the page, through its offset parents, so
+    // the pane's entrance transform does not count.
+    function firstTop() {
+      var node = query('#body-now .view-section');
+      if (!node) { return null; }
+      var top = 0;
+      for (; node; node = node.offsetParent) { top += node.offsetTop; }
+      return top;
+    }
+    function seen() {
+      return {
+        section_top: firstTop(),
+        error_cards: errorCards(document.getElementById('body-now')),
+        status: textOf('#status-now'),
+        note: textOf('#verdict-note'),
+        verdict: textOf('#verdict-text'),
+        banner: bannerShown(),
+        badges: badgesShown()
+      };
+    }
+    var out = {};
+    document.addEventListener('DOMContentLoaded', function () { out.start_up = seen(); });
+    return d.waitUntil('an error card on Now', function () {
+      return query('#body-now .unavailable-msg') && requestsIssued('/status') >= 2;
+    }, 60000).then(function () {
+      return d.sleep(300);
+    }).then(function () {
+      out.failed = seen();
+      failing = false;
+      return d.waitUntil('the recovered strip', function () {
+        return document.getElementById('verdict-note').hidden &&
+          textOf('#verdict-text') !== 'Checking routing state';
+      }, 60000);
+    }).then(function () {
+      return d.sleep(300);
+    }).then(function () {
+      out.recovered = seen();
       return out;
     });
   });

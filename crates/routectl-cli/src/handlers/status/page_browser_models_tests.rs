@@ -279,15 +279,16 @@ fn page_browser_models_row_toggles_are_named_by_the_upstream() {
     assert_eq!(result["pane"]["upstream"], HOP_MODELS[0], "{result:#}");
 }
 
-/// While the seven-day per-model read has not answered, the list is not
-/// drawn: the section shows its title over the loading state, so no model
-/// is drawn and then moved. Once the read fails (held past the page's own
-/// timeout) the list draws with every model among those in use and no
-/// section label. Positive control: once the read answers, two of them sit
-/// under `No request in the last 7 days`.
+/// While the seven-day per-model read has not answered, the list draws only
+/// the models that read cannot move, ending in a loading entry: none of
+/// them is among those the answered read moves under `No request in the
+/// last 7 days`. Once the read fails (held past the page's own timeout)
+/// the list draws with every model among those in use and no section
+/// label. Positive control: once the read answers, two of them sit under
+/// that label.
 ///
-/// Mutation checks: drop the `modelsHeldList` return in modelsSection ->
-/// red (the list draws while the read is held); return an empty set
+/// Mutation checks: hold nothing (settled count = every model) -> red (a
+/// model the answered read moves is drawn while held); return an empty set
 /// instead of null from modelsUsedNicknames while the read is not live ->
 /// red (the unused models move after the failure).
 #[test]
@@ -304,7 +305,25 @@ fn page_browser_models_nothing_collapses_before_the_lanes_query_answers() {
 
     assert_eq!(held["held"]["title"], "Model lanes", "{held:#}");
     assert_eq!(held["held"]["skeleton"], true, "{held:#}");
-    assert_eq!(held["held"]["list"], false, "{held:#}");
+    let held_rows = held["held"]["rows"].as_array().expect("held rows");
+    assert_eq!(
+        held_rows.last().map(|r| &r["kind"]),
+        Some(&json!("held")),
+        "{held:#}"
+    );
+    let moved_later: Vec<&Value> = models_of(&answered)
+        .into_iter()
+        .filter(|r| r["section"] == "unused")
+        .map(|r| &r["id"])
+        .collect();
+    for row in held_rows.iter().filter(|r| r["kind"] == "model") {
+        assert_eq!(row["section"], "used", "{held:#}");
+        assert!(
+            !moved_later.contains(&&row["id"]),
+            "`{}` is drawn while held and moved later: {held:#}",
+            row["id"]
+        );
+    }
     let failed = &held["failed"];
     let failed_models = models_of(failed);
     assert_eq!(failed_models.len(), FLEET_MODELS, "{held:#}");
@@ -322,6 +341,91 @@ fn page_browser_models_nothing_collapses_before_the_lanes_query_answers() {
         .filter(|r| r["section"] == "unused")
         .count();
     assert_eq!(moved, 2, "{answered:#}");
+}
+
+/// The FLEET with its seven-day per-model read held for a few seconds, then
+/// answered.
+const FLEET_LANES_HELD: &str = "window.routectlModels = { fleet: true, lanesHoldMs: 4000 };";
+
+/// The FLEET's cause lines: its logged-out seat and its open passthrough
+/// breaker.
+const FLEET_CAUSES: usize = 2;
+
+/// While the seven-day per-model read is pending, the list draws at once
+/// the cause lines /status already has and the models under them, with
+/// every model before the first one that read could move, and ends in a
+/// loading entry; no pane is drawn yet. When the read lands, everything
+/// drawn stays where it was: each cause line and item has the same top and
+/// left, side by side at 1440 px and stacked at 800 px. Positive controls:
+/// the read was still out while the held list was read, and it brought
+/// more models (and the muted section) once it answered.
+///
+/// Mutation checks: put back the whole-list hold (return modelsHeldList
+/// whenever the read is loading) -> red (no cause line is drawn while the
+/// read is held); hold nothing (settled count = every model) -> red (a model
+/// the read collapses is drawn, then moves); drop the `!spec.held` guard on
+/// the pane in listPane -> red (the pane is drawn while held).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_cause_lines_draw_before_the_lanes_query_and_stay_put() {
+    for window in ["--window-size=1440,900", "--window-size=800,900"] {
+        let out = populated_with(
+            "models-held-causes",
+            &[FLEET_LANES_HELD, MODELS_DRIVER],
+            &[window],
+        );
+        let (held, landed) = (&out["held"], &out["landed"]);
+
+        assert_eq!(
+            held["query_answered"], false,
+            "{window}: premise, the read was out: {out:#}"
+        );
+        let held_rows = held["rows"].as_array().expect("held rows");
+        let kinds: Vec<&str> = held_rows
+            .iter()
+            .map(|r| r["kind"].as_str().expect("a kind"))
+            .collect();
+        assert_eq!(
+            kinds.iter().filter(|k| **k == "cause").count(),
+            FLEET_CAUSES,
+            "{window}: the cause lines are drawn while held: {out:#}"
+        );
+        assert_eq!(kinds.last(), Some(&"held"), "{window}: {out:#}");
+        let held_models = kinds.iter().filter(|k| **k == "model").count();
+        assert!(held_models > 0, "{window}: {out:#}");
+        assert_eq!(held["pane"], false, "{window}: no pane while held: {out:#}");
+
+        let (was, now) = (&held["places"], &landed["places"]);
+        let places = was.as_object().expect("held places");
+        assert!(places.len() > FLEET_CAUSES, "{window}: {out:#}");
+        for (id, place) in places {
+            let after = &now[id.as_str()];
+            assert!(!after.is_null(), "{window}: `{id}` left the list: {out:#}");
+            if id == "head" {
+                assert_eq!(after, place, "{window}: the head moved: {out:#}");
+                continue;
+            }
+            for key in ["top", "left"] {
+                let (a, b) = (
+                    place[key].as_f64().expect("a place"),
+                    after[key].as_f64().expect("a place"),
+                );
+                assert!(
+                    (a - b).abs() <= 0.5,
+                    "{window}: `{id}` {key} moved from {a} to {b}: {out:#}"
+                );
+            }
+        }
+        assert_eq!(landed["pane"], true, "{window}: {out:#}");
+        assert!(
+            models_of(landed).len() > held_models,
+            "{window}: positive control, the read brought more models: {out:#}"
+        );
+        assert!(
+            models_of(landed).iter().any(|r| r["section"] == "unused"),
+            "{window}: positive control, the read moved some models: {out:#}"
+        );
+    }
 }
 
 /// A failed refresh of the seven-day per-model read keeps the muted

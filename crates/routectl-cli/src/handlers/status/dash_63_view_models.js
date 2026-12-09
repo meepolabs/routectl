@@ -34,18 +34,20 @@
         'Each configured model shows here with its state and what it has learned to refuse.'));
       return wrap;
     }
-    if (SOURCES[QUERY_MODELS_SOURCE].state === 'loading') { return modelsHeldList(startText); }
     var ctx = {
       nowMs: panelNowMs(rec),
       startText: startText,
       items: modelsAttentionItems(SOURCES.attention),
       used: modelsUsedNicknames(SOURCES[QUERY_MODELS_SOURCE])
     };
-    return modelsListSection(modelsGroups(rows), ctx);
+    var groups = modelsGroups(rows);
+    var held = SOURCES[QUERY_MODELS_SOURCE].state === 'loading';
+    if (held && !modelsSettledCount(groups, ctx)) { return modelsHeldList(startText); }
+    return modelsListSection(groups, ctx, held);
   }
 
-  // Until the seven-day read has an answer or has failed, the list is the
-  // section's loading state: drawn before it, the models it places would
+  // Until the seven-day read has an answer or has failed, only the models
+  // it cannot place are drawn: drawn before it, a model it places would
   // jump to the muted section under the operator's pointer.
   function modelsHeldList(startText) {
     var wrap = markRefreshUnit(document.createElement('div'), 'models-lanes');
@@ -55,17 +57,36 @@
     return wrap;
   }
 
+  // How many models lead the list in a place the seven-day read cannot
+  // change: those of every block of the cause layout ahead of the first
+  // block that read may move to the muted section. A model only moves away,
+  // never in, and a model under a cause line never moves, so these blocks
+  // keep their order, their lines and their place whatever the read says.
+  function modelsSettledCount(groups, ctx) {
+    var n = 0;
+    var blocks = modelsCauseLayout(groups);
+    for (var i = 0; i < blocks.length; i++) {
+      if (blocks[i].groups.every(function (group) { return modelsGroupMayCollapse(group, ctx); })) { break; }
+      n += blocks[i].groups.length;
+    }
+    return n;
+  }
+
   // The models as one list beside the picked model's pane: the models
   // still in use in the view's order, each cause line over the first model
   // it names, then the rest under one muted label. A model is in one place
-  // or the other, whole.
-  function modelsListSection(groups, ctx) {
+  // or the other, whole. A `held` list is the settled part of one the
+  // seven-day read has not answered for: it ends in a loading entry, and
+  // the pane waits with the rest of the list, so that nothing drawn moves
+  // when they land, whether the pane stands beside the list or under it.
+  function modelsListSection(groups, ctx, held) {
     var kept = [];
     var unused = [];
     groups.forEach(function (group) {
       (modelsGroupIsUnused(group, ctx) ? unused : kept).push(group);
     });
     var placed = modelsCauseLeads(kept, ctx);
+    if (held) { placed.order = placed.order.slice(0, modelsSettledCount(groups, ctx)); }
     if (unused.length) { placed.leads[unused[0].key] = [modelsUnusedLabel()]; }
     var wrap = markRefreshUnit(document.createElement('div'), 'models-lanes');
     wrap.className = 'ovsection';
@@ -83,7 +104,8 @@
         return modelsPane(group, ctx, rowDomId('models-lanes', group.key));
       },
       itemLead: function (group) { return placed.leads[group.key] || []; },
-      itemClass: function (group) { return unused.indexOf(group) >= 0 ? 'models-item--unused' : null; }
+      itemClass: function (group) { return unused.indexOf(group) >= 0 ? 'models-item--unused' : null; },
+      held: held ? skeletonCard() : null
     }));
     return wrap;
   }
@@ -267,8 +289,17 @@
   // of its nicknames carried a request in it. A problem, or a problem that
   // cleared recently, always stays.
   function modelsIsUnused(row, ctx) {
-    if (!ctx.used || modelsIsProblem(row) || modelsRecovered(row, ctx.items)) { return false; }
+    if (!ctx.used || !modelsMayCollapse(row, ctx)) { return false; }
     return !row.nicknames.some(function (n) { return !!ctx.used[n]; });
+  }
+
+  // Whether the seven-day read could collapse the lane, whatever it says.
+  function modelsMayCollapse(row, ctx) {
+    return !modelsIsProblem(row) && !modelsRecovered(row, ctx.items);
+  }
+
+  function modelsGroupMayCollapse(group, ctx) {
+    return group.lanes.every(function (row) { return modelsMayCollapse(row, ctx); });
   }
 
   // A model collapses only when every one of its lanes would.

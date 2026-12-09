@@ -308,8 +308,8 @@ fn assert_recovered_line(case: &Value, item: &Value) {
 /// than the lines' own spacing, the line at the all-clear's size. One active
 /// item and one recovered: the active card with its fix, link and border,
 /// then the recovered line, and no all-clear. The active card's raw token
-/// is never a visible line: it is the cause line's title and, once, visually
-/// hidden text, so its spoken name carries it and its shown text does not.
+/// is the cause line's tooltip only: neither shown nor spoken, its
+/// accessible name is the subject, cause and fix in words.
 ///
 /// The active item is a row of one card around the list; quiet lines alone
 /// take no card.
@@ -317,9 +317,9 @@ fn assert_recovered_line(case: &Value, item: &Value) {
 /// Mutation checks: draw the recovered item through the active card path in
 /// attentionItem -> red (fix and raw token drawn); drop the `:has` card rule
 /// from `.attn-list` -> red (no card around the active row); give
-/// `.attn-item` its own border again -> red; drop rawTokenText from
-/// attentionItem -> red (the spoken name lacks the token); draw it as a
-/// visible span -> red (the shown text carries it); append `lead` to the
+/// `.attn-item` its own border again -> red; append rawTokenText to the
+/// active item again -> red (the spoken name carries the token); drop the
+/// cause line's title -> red (no tooltip); append `lead` to the
 /// section rather than to the list in attentionSectionWith -> red (two
 /// blocks); drop the `.attn-clear + .attn-item--recovered` spacing rule ->
 /// red (the gap widens to the list gap); join the age to the cause with a
@@ -360,15 +360,13 @@ fn page_browser_now_attention_draws_zero_recovered_and_mixed_cases() {
     let served = &mixed["served"][0];
     assert_eq!(active["fix"], served["fix"], "{active:#}");
     let token = str_of(&served["raw_token"], "the served token");
-    assert_eq!(active["raw"], token, "{active:#}");
-    assert_eq!(
-        active["raw_hidden"],
-        json!([{ "text": format!(" ({token})"), "hidden": true }]),
-        "{active:#}"
-    );
+    assert_eq!(active["raw"], token, "the tooltip: {active:#}");
+    assert_eq!(active["raw_hidden"], json!([]), "{active:#}");
+    let name = str_of(&active["name"], "the spoken name");
+    assert!(!name.contains(token), "the token is read aloud: {active:#}");
     assert!(
-        str_of(&active["name"], "the spoken name").contains(token),
-        "{active:#}"
+        name.contains(str_of(&served["cause"], "the cause")),
+        "positive control: the name carries the cause sentence: {active:#}"
     );
     assert!(
         !str_of(&active["visible"], "the visible text").contains(token),
@@ -391,6 +389,149 @@ fn page_browser_now_attention_draws_zero_recovered_and_mixed_cases() {
         active["height"].as_f64() > quiet["height"].as_f64(),
         "the recovered line is smaller than the card: {mixed:#}"
     );
+}
+
+/// One reading of a needs-attention head: the name its title reads as, and
+/// its tally parts as `(severity, figure, text)`.
+fn tally_parts(head: &Value) -> Vec<(String, String, String)> {
+    head["parts"]
+        .as_array()
+        .expect("tally parts")
+        .iter()
+        .map(|p| {
+            (
+                str_of(&p["severity"], "a severity").to_owned(),
+                str_of(&p["figure"], "a figure").to_owned(),
+                str_of(&p["text"], "a part").to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Now and Doctor head the needs-attention list one way: "Needs attention",
+/// then per active severity a plain figure and its state word as its own
+/// element in that state's color (never a pill), and the figure 0 alone in
+/// the faint color on Doctor when nothing is active (Now says so in its
+/// all-clear line instead). Every row shows its severity word only while the
+/// rows hold more than one severity. Each case is read on both views.
+///
+/// Mutation checks: draw the row word whatever the rows hold (`worded`
+/// always true in attentionList) -> red (the one-severity case shows
+/// words); never draw it -> red (the mixed case shows none); give
+/// `.attn-count--degraded` its pill background again -> red; join the
+/// parts as "2 broken, 1 degraded" text -> red (one part); draw Doctor's
+/// head without the tally (sectionHead alone) -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_needs_attention_heads_one_way_on_now_and_doctor() {
+    let out = now_scenario("now-attention-tally");
+    let transparent = "rgba(0, 0, 0, 0)";
+
+    for view in ["now", "doctor"] {
+        let one = &out["one"][view];
+        let n = one["active_rows"].as_u64().expect("rows");
+        assert!(n >= 2, "{view}: premise, several rows: {out:#}");
+        assert_eq!(
+            tally_parts(one),
+            vec![(
+                "degraded".to_owned(),
+                n.to_string(),
+                format!("{n} degraded")
+            )],
+            "{view}: {out:#}"
+        );
+        assert_eq!(one["parts"][0]["color"], out["warn"], "{view}: {out:#}");
+        assert_eq!(
+            one["parts"][0]["background"], transparent,
+            "{view}: {out:#}"
+        );
+        assert_eq!(
+            one["words"],
+            json!([]),
+            "{view}: one severity, no row word: {out:#}"
+        );
+        assert_eq!(
+            one["name"],
+            format!("Needs attention {n} degraded"),
+            "{view}: {out:#}"
+        );
+        assert_eq!(one["title"], "Needs attention", "{view}: {out:#}");
+        assert_eq!(one["tally_beside_title"], true, "{view}: {out:#}");
+
+        let mixed = &out["mixed"][view];
+        let parts = tally_parts(mixed);
+        assert_eq!(parts.len(), 2, "{view}: two parts: {out:#}");
+        assert_eq!(parts[0].0, "broken", "{view}: {out:#}");
+        assert_eq!(parts[1].0, "degraded", "{view}: {out:#}");
+        assert_eq!(mixed["parts"][0]["color"], out["neg"], "{view}: {out:#}");
+        assert_eq!(mixed["parts"][1]["color"], out["warn"], "{view}: {out:#}");
+        let words = mixed["words"].as_array().expect("row words");
+        assert_eq!(
+            words.len() as u64,
+            mixed["active_rows"].as_u64().expect("rows"),
+            "{view}: every row worded when severities differ: {out:#}"
+        );
+        assert!(words.contains(&json!("Broken")), "{view}: {out:#}");
+        assert!(words.contains(&json!("Degraded")), "{view}: {out:#}");
+    }
+    let clear = &out["clear"];
+    assert_eq!(clear["now"]["parts"], json!([]), "{out:#}");
+    assert_eq!(
+        tally_parts(&clear["doctor"]),
+        vec![("none".to_owned(), "0".to_owned(), "0".to_owned())],
+        "{out:#}"
+    );
+    assert_eq!(
+        clear["doctor"]["parts"][0]["color"], out["faint"],
+        "{out:#}"
+    );
+}
+
+/// The empty ledger's card on Now starts its title and text where a card's
+/// content starts, as every other block does, rather than centered in the
+/// card. Positive control: the card is far wider than its text column, so a
+/// centered column would sit well right of the edge.
+///
+/// Mutation check: put back `justify-content: center` on `.empty` (with its
+/// flex display) -> red.
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_now_the_empty_message_starts_at_the_left_edge() {
+    use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
+    use crate::handlers::status::ui_case_fixtures::{CaseSource, UiCase};
+    let out = browser::run_case_scenario_with(
+        &browser::Scenario {
+            name: "now-empty-aligned",
+            hash: "now",
+            snippets: &[NOW_DRIVER],
+            budget_ms: NOW_BUDGET_MS,
+        },
+        browser::CaseServed {
+            source: CaseSource::open(UiCase::Empty, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+            now_ms: Some(FIXTURE_NOW_MS),
+        },
+        &["--window-size=1440,900"],
+    )
+    .result;
+
+    assert_eq!(out["title"], "No requests yet", "{out:#}");
+    let (card, inner) = (
+        out["card_width"].as_f64().expect("a width"),
+        out["inner_width"].as_f64().expect("a width"),
+    );
+    assert!(
+        card - inner > 200.0,
+        "positive control: room to center: {out:#}"
+    );
+    let offsets = out["offsets"].as_array().expect("offsets");
+    assert_eq!(offsets.len(), 2, "{out:#}");
+    for offset in offsets {
+        let x = offset.as_f64().expect("an offset");
+        assert!(
+            x.abs() <= 0.5,
+            "the text starts {x} px off the edge: {out:#}"
+        );
+    }
 }
 
 /// The active items read as rows of one list: every row after the first

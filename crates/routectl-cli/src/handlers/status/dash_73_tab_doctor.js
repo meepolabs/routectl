@@ -14,29 +14,17 @@
   var REACH_LABELS = { reachable: 'Reachable', degraded: 'Degraded', unknown: 'Not used yet' };
 
   // The needs-attention part of the view, from the attention source: the
-  // shared list under a head that carries the daemon's own active tally and
-  // a dot in its worst severity's color. It is the number the tab badge
-  // shows, so the view never shows a second problem count beside it; the
-  // head alone says when nothing is active.
+  // shared list under the shared head, which carries the daemon's own active
+  // tally. It is the number the tab badge shows, so the view never shows a
+  // second problem count beside it; the head alone says when nothing is
+  // active, as the figure 0.
   function doctorAttentionSection(rec) {
     var counts = attentionTally(rec.data.counts);
     return attentionSectionWith(rec, 'doctor', doctorAttentionHead(counts), null);
   }
 
   function doctorAttentionHead(counts) {
-    var active = counts.broken + counts.degraded;
-    var head = markRefreshUnit(sectionHead('Needs attention', null), 'attention-head');
-    var title = head.querySelector('.card-title');
-    title.classList.add('docattn-title');
-    title.appendChild(document.createTextNode(' '));
-    var dot = document.createElement('span');
-    dot.className = 'docdot docdot--' + (counts.broken ? 'bad' : (counts.degraded ? 'warn' : 'ok'));
-    dot.setAttribute('aria-hidden', 'true');
-    title.appendChild(dot);
-    var count = docText('docattn-count', String(active));
-    if (!active) { count.classList.add('mag-zero'); }
-    title.appendChild(count);
-    return head;
+    return markRefreshUnit(attentionHead(counts, true), 'attention-head');
   }
 
   // Whether the attention source holds a readable answer with nothing

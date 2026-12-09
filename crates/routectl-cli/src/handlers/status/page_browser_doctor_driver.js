@@ -115,18 +115,21 @@
     return document.querySelector('#body-doctor [data-source="attention"]');
   }
 
-  // The Doctor section head over the attention list: its count, its dot, its
-  // accessible name, and the tab badge beside it (as shown, and its text and
-  // hidden state read apart, so a hidden badge's text is seen too).
+  // The Doctor section head over the attention list: its tally (each part's
+  // severity and figure, and their sum), its accessible name, and the tab
+  // badge beside it (as shown, and its text and hidden state read apart, so
+  // a hidden badge's text is seen too).
   function doctorHead() {
     var section = attentionSectionNode();
     var head = section && section.querySelector('.card-head');
-    var dot = head && head.querySelector('.docdot');
+    var parts = head ? Array.prototype.map.call(head.querySelectorAll('.attn-count'), function (n) {
+      return { severity: n.getAttribute('data-severity'), figure: n.querySelector('.attn-count-n').textContent };
+    }) : [];
     var badge = document.getElementById('badge-doctor');
     return {
-      count: head ? textOrNull('#body-doctor [data-source="attention"] .card-head .docattn-count') : null,
-      name: head ? d.accessibleName(head.querySelector('.card-title')) : null,
-      dot: dot ? dot.className : null,
+      count: head ? String(parts.reduce(function (sum, p) { return sum + Number(p.figure); }, 0)) : null,
+      parts: parts,
+      name: head ? d.accessibleName(head) : null,
       badge: badge.hidden ? null : badge.textContent,
       badge_text: badge.textContent,
       badge_hidden: badge.hidden,
@@ -157,7 +160,7 @@
       frozen.clear = true;
       return d.waitUntil('the doctor attention list emptied', function () {
         return itemsIn('body-doctor').length === 0 &&
-          textOrNull('#body-doctor [data-source="attention"] .docattn-count') === '0';
+          textOrNull('#body-doctor [data-source="attention"] .attn-count-n') === '0';
       });
     }).then(function () {
       out.healthy = doctorHead();

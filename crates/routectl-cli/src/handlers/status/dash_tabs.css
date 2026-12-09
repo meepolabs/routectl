@@ -377,23 +377,8 @@
 
    The headline is ONE reading, so it is one card with no internal hairline;
    each finding is a separate object an operator acts on, so each gets its
-   own card. State color rides the dot, the severity pill, and (for a
-   failure only) the card border -- a card never floods with it. */
-.docattn-title {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-}
-.docdot {
-  width: 9px;
-  height: 9px;
-  border-radius: var(--r-round);
-  flex: none;
-  background: var(--faint);
-}
-.docdot--ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
-.docdot--warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
-.docdot--bad { background: var(--neg); box-shadow: 0 0 0 3px var(--neg-soft); }
+   own card. State color rides the severity pill and (for a failure only)
+   the card border -- a card never floods with it. */
 .docverdict-sub {
   font-family: var(--font-ui);
   font-size: var(--fs-small);
@@ -428,10 +413,6 @@
   font-variant-numeric: tabular-nums;
   color: var(--fg);
   text-align: right;
-}
-.docattn-count {
-  font-family: var(--font-ui);
-  font-variant-numeric: tabular-nums;
 }
 .doccounts {
   display: flex;

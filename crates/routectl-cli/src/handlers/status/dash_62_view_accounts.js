@@ -285,7 +285,7 @@
     cap.textContent = caption;
     t.appendChild(cap);
     t.appendChild(acctColumns(Math.max(cols.length, 1)));
-    t.appendChild(acctTableHead(seatHead, cols, ctx.traffic.stale));
+    t.appendChild(acctTableHead(seatHead, cols));
     var span = 1 + Math.max(cols.length, 1) + ACCT_TRAFFIC_COLS;
     rows.forEach(function (row, i) {
       var id = pool === null
@@ -318,7 +318,7 @@
   // The head: the account, each window named by its length with "used",
   // said here once for every figure under it, then the traffic. A table
   // whose accounts report no window has one column for the words saying so.
-  function acctTableHead(seatHead, cols, trafficStale) {
+  function acctTableHead(seatHead, cols) {
     var thead = document.createElement('thead');
     var tr = document.createElement('tr');
     tr.appendChild(acctHeadCell(seatHead, null));
@@ -326,9 +326,7 @@
     cols.forEach(function (col) {
       tr.appendChild(acctHeadCell(acctColumnHead(col.sample), 'acct-win-head'));
     });
-    var req = acctHeadCell('Requests', 'num');
-    if (trafficStale) { req.appendChild(acctText('span', 'acct-stale', 'Stale')); }
-    tr.appendChild(req);
+    tr.appendChild(acctHeadCell('Requests', 'num'));
     tr.appendChild(acctHeadCell('Cost', 'num'));
     thead.appendChild(tr);
     return thead;

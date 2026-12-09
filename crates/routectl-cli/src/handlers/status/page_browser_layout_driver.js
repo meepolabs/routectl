@@ -599,8 +599,8 @@
   var LONG_REQUESTS = 987654;
 
   // The served state the controls are read under, step by step: a daemon
-  // down from the start (every source offline, the poll label reconnecting
-  // through the real back-off), then up again with no badges, then numeric
+  // down from the start (the poll label reconnecting through the real
+  // back-off), then up again with no badges, then numeric
   // badges, a long count, a wrapping verdict and a windowless view.
   d.scenario('layout-controls-place', function () {
     var mode = { badges: false, verdict: SHORT_VERDICT, requests: null };
@@ -634,7 +634,8 @@
     function badgesShown() { return controlsPlace().badges.length; }
     function settle() { return d.sleep(100); }
     return d.waitUntil('the reconnecting label', function () {
-      return label.textContent.indexOf('Reconnecting') === 0 && badgesShown() > 0;
+      return label.textContent.indexOf('Reconnecting') === 0 &&
+        !!document.querySelector('#body-now .unavailable-msg');
     }, 30000).then(settle).then(function () {
       out.root_font_px = parseFloat(getComputedStyle(document.documentElement).fontSize);
       out.inner_width = window.innerWidth;

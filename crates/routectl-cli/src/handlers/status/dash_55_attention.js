@@ -14,10 +14,19 @@
 
   function attentionSection(rec, idPrefix) {
     var items = attentionItems(rec);
-    var head = sectionHead('Needs attention', null);
-    head.appendChild(attentionCounts(attentionTally(rec.data.counts)));
+    var head = attentionHead(attentionTally(rec.data.counts), false);
     var active = items.filter(function (item) { return item.state !== 'recovered'; });
     return attentionSectionWith(rec, idPrefix, head, active.length ? null : attentionClear());
+  }
+
+  // The section head every view draws over the list: the title, then the
+  // daemon's active tally beside it. `zeroShown` draws a zero as the figure
+  // 0; without it a zero draws nothing, for a view that says so in a line.
+  function attentionHead(counts, zeroShown) {
+    var head = sectionHead('Needs attention', null);
+    head.appendChild(document.createTextNode(' '));
+    head.appendChild(attentionCounts(counts, zeroShown));
+    return head;
   }
 
   // The section shell a view heads its own way: `head`, then the list with
@@ -42,21 +51,28 @@
     return items;
   }
 
-  // The tally of what is active now, as the daemon counted it. Recovered
-  // items are listed below but are not part of it.
-  function attentionCounts(counts) {
+  // The tally of what is active now, as the daemon counted it: one figure
+  // and its state word per state that has any, each its own element in its
+  // state color. Recovered items are listed below but are not part of it.
+  function attentionCounts(counts, zeroShown) {
     var strip = document.createElement('span');
     strip.className = 'attn-counts';
     [['broken', counts.broken], ['degraded', counts.degraded]].forEach(function (c) {
-      var n = c[1];
-      if (n <= 0) { return; }
-      var part = document.createElement('span');
-      part.className = 'attn-count attn-count--' + c[0];
-      part.setAttribute('data-severity', c[0]);
-      part.textContent = n + ' ' + c[0];
-      strip.appendChild(part);
+      if (c[1] <= 0) { return; }
+      if (strip.childNodes.length) { strip.appendChild(document.createTextNode(' ')); }
+      strip.appendChild(attentionCount(c[0], c[1]));
     });
+    if (zeroShown && !strip.childNodes.length) { strip.appendChild(attentionCount('none', 0)); }
     return strip;
+  }
+
+  function attentionCount(severity, n) {
+    var part = document.createElement('span');
+    part.className = 'attn-count attn-count--' + severity;
+    part.setAttribute('data-severity', severity);
+    part.appendChild(attentionText('span', 'attn-count-n', String(n)));
+    if (n > 0) { part.appendChild(document.createTextNode(' ' + severity)); }
+    return part;
   }
 
   function attentionClear() {
@@ -71,33 +87,45 @@
     list.className = 'attn-list';
     if (lead) { list.appendChild(lead); }
     var seen = Object.create(null);
+    var worded = severitiesDiffer(items);
     items.forEach(function (item) {
-      list.appendChild(attentionItem(item, uniqueItemId(idPrefix + '-attention-' + idKey(item.key), seen), nowMs));
+      var id = uniqueItemId(idPrefix + '-attention-' + idKey(item.key), seen);
+      list.appendChild(attentionItem(item, id, nowMs, worded));
     });
     return list;
+  }
+
+  // Whether the active items hold more than one severity. When they all
+  // hold one, the head's tally names it once and no row repeats it.
+  function severitiesDiffer(items) {
+    var first = null;
+    return items.some(function (item) {
+      if (item.state === 'recovered') { return false; }
+      var sev = String(item.severity);
+      if (first === null) { first = sev; }
+      return sev !== first;
+    });
   }
 
   // One item, its own refresh unit: a selection inside its fix holds this
   // item alone while the rest of the list keeps updating. A
   // recovered item keeps the same node and id, so a card that recovers
   // changes form in place rather than leaving the list and entering again.
-  function attentionItem(item, id, nowMs) {
+  function attentionItem(item, id, nowMs, worded) {
     var row = markRefreshUnit(document.createElement('div'), id);
     row.id = id;
     if (item.state === 'recovered') { return recoveredLine(row, item, nowMs); }
     row.className = 'attn-item ' + ATTN_ENTER_CLASS + ' attn-item--' + String(item.severity);
-    row.appendChild(attentionHead(item));
+    row.appendChild(attentionItemHead(item, worded));
     row.appendChild(attentionCause(item.cause, item.raw_token));
-    if (hasRawToken(item.raw_token)) { row.appendChild(rawTokenText(item.raw_token)); }
     if (item.fix) { row.appendChild(attentionFix(item.fix)); }
     if (item.remediation) { row.appendChild(attentionRemediation(item.remediation)); }
     return row;
   }
 
   // The cause in words. Its raw token (the same cause in machine form, kept
-  // for a grep of the logs) is the line's title, and the item carries it as
-  // visually hidden text right after the line, so it reaches a screen
-  // reader and a copy of the item too.
+  // for a grep of the logs) is the line's tooltip only: it is not drawn and
+  // not read aloud, so the item is spoken as its sentence.
   function attentionCause(cause, rawToken) {
     var line = attentionText('div', 'attn-cause', cause);
     if (hasRawToken(rawToken)) { line.title = String(rawToken); }
@@ -128,14 +156,14 @@
     return row;
   }
 
-  function attentionHead(item) {
+  function attentionItemHead(item, worded) {
     var head = document.createElement('div');
     head.className = 'attn-head';
     var dot = document.createElement('span');
     dot.className = 'attn-dot';
     dot.setAttribute('aria-hidden', 'true');
     head.appendChild(dot);
-    head.appendChild(attentionText('span', 'attn-sev', severityWord(item.severity)));
+    if (worded) { head.appendChild(attentionText('span', 'attn-sev', severityWord(item.severity))); }
     head.appendChild(attentionText('span', 'attn-subject', item.subject));
     var link = attentionTargetLink(item.target);
     if (link) { head.appendChild(link); }

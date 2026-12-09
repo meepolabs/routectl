@@ -489,8 +489,8 @@ fn same_px(a: f64, b: f64) -> bool {
     (a - b).abs() <= LAYOUT_SLACK_PX
 }
 
-/// The premises of one run: it ran in the setup, the outage showed its
-/// badges and the reconnecting label, the clean state showed none, the
+/// The premises of one run: it ran in the setup, the outage showed the
+/// reconnecting label and no badge, the clean state showed none, the
 /// numeric badges widened the tab strip, the slot held the long count and
 /// the windowless word in full, and the long verdict wrapped.
 fn assert_control_premises(setup: &Setup, out: &Value) {
@@ -498,9 +498,10 @@ fn assert_control_premises(setup: &Setup, out: &Value) {
     assert_ran_in(setup, out);
     let outage = &out["outage"];
     let clean = &out["clean"];
-    assert!(
-        outage["badges"].as_array().is_some_and(|b| b.len() >= 5),
-        "{at}: premise, the outage badges the tabs: {out:#}"
+    assert_eq!(
+        outage["badges"],
+        json!([]),
+        "{at}: an outage before any answer badges no tab: {out:#}"
     );
     assert!(
         outage["poll_label"]["text"]
@@ -576,9 +577,9 @@ fn assert_controls_hold_across_states(setup: &Setup, out: &Value) {
 
 /// At 720, 1024 and 1440 px and at 1440 px with 200% text, the poll
 /// indicator, Refresh, the count slot and the range button sit at the right
-/// end of the tabs row, in it, and do not move through an outage (every
-/// tab badged offline, the poll label reconnecting through the real
-/// back-off) and its recovery, numeric badges, a long count, a wrapping
+/// end of the tabs row, in it, and do not move through an outage (the poll
+/// label reconnecting through the real back-off) and its recovery, numeric
+/// badges, a long count, a wrapping
 /// verdict and a windowless view: each control's distance from the
 /// window's right edge and its top over the tabs row stay as in the clean
 /// state, and the bar is as tall with badges as without. Across the

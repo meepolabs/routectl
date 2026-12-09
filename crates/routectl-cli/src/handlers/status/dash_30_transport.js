@@ -516,7 +516,6 @@
         renderPanelGuarded(name, getPanel(agg.json, name));
       });
       lastSuccess = new Date();
-      clearBanner();
       // The config answer may have made known the set a held address value
       // waits on; settling it first lets the nudge below ask for the result.
       settleHeldAddress();
