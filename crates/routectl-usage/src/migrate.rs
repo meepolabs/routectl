@@ -33,7 +33,7 @@ pub enum MigrateError {
     /// names the file.
     #[error(
         "db schema version {found} is newer than supported {supported}. {}",
-        crate::db::restore_steps(None, *.supported)
+        crate::db::restore_steps(None, *.found, *.supported)
     )]
     VersionTooNew {
         /// On-disk schema version.

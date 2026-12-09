@@ -5023,28 +5023,35 @@ again on each start.
 
 To go back to the release you upgraded from, restore its copy. The steps
 use `usage.db`; if `[usage] db_path` names another file, use that file's
-name instead.
+name instead. If `[usage] db_path` is a symbolic link, work in the
+directory of the file it points to and use that file's name: the copies,
+`-wal` and `-shm` are there, not beside the link.
 
 1. Stop routectl.
-2. In the database's directory, pick a copy
-   `usage.db.pre-v<N>-<time>.bak` by its `<N>`, not by its time. Take
-   the highest `<N>` that is no higher than the schema version the older
-   release supports. The older release's error message names that
-   version as `supported`. If two copies share that `<N>`, take the one
-   with the later time. Replace `usage.db` with that copy. A copy with a
-   lower `<N>` is fine: the older release upgrades it when it starts.
-   The copy is named for the version the database had, so after an
-   upgrade that skipped releases there may be no copy named for the
-   older release's own version. Do not pick by time alone: if the
-   computer's clock was set back, an older copy can carry the later
-   time.
-3. Delete `usage.db-wal` and `usage.db-shm`. If you keep them, they can
+2. In the database's directory, look for copies
+   `usage.db.pre-v<N>-<time>.bak` whose `<N>` is no higher than the schema
+   version the older release supports. The older release's error message
+   names that version as `supported`. If there is no such copy, stop here:
+   leave `usage.db`, `usage.db-wal` and `usage.db-shm` as they are. They
+   hold your whole usage history. Run a release that supports the
+   database's schema version (the error message names it as the version
+   found), or restore a backup of your own.
+3. Of those copies, take the one with the highest `<N>`. If two copies
+   share that `<N>`, take the one with the later time. Pick by `<N>`, not
+   by time alone: if the computer's clock was set back, an older copy can
+   carry the later time. A copy with a lower `<N>` is fine: the older
+   release upgrades it when it starts. The copy is named for the version
+   the database had, so after an upgrade that skipped releases there may
+   be no copy named for the older release's own version.
+4. Replace `usage.db` with that copy.
+5. Delete `usage.db-wal` and `usage.db-shm`. If you keep them, they can
    carry the newer layout back into the restored file.
-4. Install and start the older release.
+6. Install and start the older release.
 
 ```bash
 systemctl --user stop routectl        # or however the daemon runs
 cd ~/.config/routectl
+ls usage.db.pre-v*.bak                # pick the copy as in steps 2 and 3
 mv usage.db.pre-v22-20261208T101500Z.bak usage.db
 rm -f usage.db-wal usage.db-shm
 # install and start the previous binary

@@ -107,10 +107,11 @@ pub enum OpenError {
     /// message carries the restore steps for the file at `path`.
     #[error(
         "usage db schema version {found} is newer than supported {supported}. {}",
-        restore_steps(Some(Path::new(.path)), *.supported)
+        restore_steps(Some(Path::new(.path)), *.found, *.supported)
     )]
     VersionTooNew {
-        /// Path of the forward-versioned ledger.
+        /// Path of the forward-versioned ledger file. When the path opened
+        /// is a symbolic link, the file it points to.
         path: String,
         /// On-disk schema version.
         found: i64,
@@ -146,7 +147,8 @@ pub enum OpenError {
     /// and the ledger is exactly as it was. Each later open retries the copy.
     #[error("{}", copy_aside_message(.dir, .source))]
     CopyAside {
-        /// Directory the copy was being written to (the ledger's own).
+        /// Directory the copy was being written to: the ledger's own, or the
+        /// link target's when the ledger path is a symbolic link.
         dir: String,
         /// The underlying cause; `StorageFull` when the disk had no room.
         #[source]
@@ -299,12 +301,12 @@ fn open_at(
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(OpenError::Pragma)?;
     if (1..SCHEMA_VERSION).contains(&found) {
-        copy_aside(&conn, &path, found, now, prepare_copy)?;
+        copy_aside(&conn, &resolved_ledger(&path), found, now, prepare_copy)?;
     }
 
     let version = migrate_holding_the_write_lock(&mut conn).map_err(|err| match err {
         MigrateError::VersionTooNew { found, supported } => OpenError::VersionTooNew {
-            path: path.display().to_string(),
+            path: resolved_ledger(&path).display().to_string(),
             found,
             supported,
         },
@@ -342,8 +344,13 @@ const STAMP_FORMAT: &[time::format_description::BorrowedFormatItem<'static>] =
     time::macros::format_description!("[year][month][day]T[hour][minute][second]Z");
 
 /// The restore steps both `VersionTooNew` errors carry, for a binary that
-/// understands up to `supported`. `ledger` is the forward-versioned file when
-/// the caller knows it; without it the steps name the file `<ledger>`.
+/// understands up to `supported` and a ledger at schema `found`. `ledger` is
+/// the forward-versioned file when the caller knows it; without it the steps
+/// name the file `<ledger>`.
+///
+/// The steps are conditional on a usable copy being there: when none is, the
+/// ledger and its sidecars must stay as they are, since they are the only
+/// copy of the history.
 ///
 /// The copy to restore is the one with the highest version at most
 /// `supported`, not one named for `supported`: a ledger that skipped
@@ -355,19 +362,34 @@ const STAMP_FORMAT: &[time::format_description::BorrowedFormatItem<'static>] =
 /// A relative ledger path is shown made absolute against the current
 /// directory, so the steps still name the right directory when read from
 /// another shell.
-pub fn restore_steps(ledger: Option<&Path>, supported: i64) -> String {
+pub fn restore_steps(ledger: Option<&Path>, found: i64, supported: i64) -> String {
     let (dir, name) = ledger.map_or_else(
         || ("the ledger's directory".to_owned(), "<ledger>".to_owned()),
         |path| (shown_dir(path), shown_name(path)),
     );
     format!(
-        "To return to the ledger as it was before the upgrade, stop routectl; in {dir}, \
-         replace {name} with the copy {name}{COPY_INFIX}<N>-<UTC time>{COPY_SUFFIX} \
-         whose <N> is the highest that is {supported} or lower (if two copies share that \
-         <N>, the one with the later UTC time), delete {name}-wal and {name}-shm, and \
-         start the previous routectl again. Usage recorded since the upgrade is not in \
-         that copy."
+        "To return to the ledger as it was before the upgrade, stop routectl and look in \
+         {dir} for copies named {name}{COPY_INFIX}<N>-<UTC time>{COPY_SUFFIX} whose <N> is \
+         {supported} or lower. If such a copy is there, take the one with the highest <N> (if \
+         two share that <N>, the one with the later UTC time), replace {name} with it, \
+         delete {name}-wal and {name}-shm, and start the previous routectl again; usage \
+         recorded since the upgrade is not in that copy. If no such copy is there, leave \
+         {name}, {name}-wal and {name}-shm as they are and run a routectl release that \
+         supports schema {found}, or restore a backup of your own."
     )
+}
+
+/// The file SQLite reads and writes for `ledger`: the target when `ledger`
+/// is a symbolic link, because SQLite resolves the link and keeps the
+/// `-wal` and `-shm` files beside the target. Falls back to `ledger` as
+/// given when the link cannot be resolved.
+fn resolved_ledger(ledger: &Path) -> PathBuf {
+    let is_link = std::fs::symlink_metadata(ledger).is_ok_and(|m| m.file_type().is_symlink());
+    if is_link {
+        std::fs::canonicalize(ledger).unwrap_or_else(|_| ledger.to_path_buf())
+    } else {
+        ledger.to_path_buf()
+    }
 }
 
 /// The directory holding `ledger`, absolute when the current directory can
@@ -710,7 +732,7 @@ fn verify_readable_version(conn: &Connection, path: &Path) -> Result<(), OpenErr
         .map_err(OpenError::Pragma)?;
     if found > SCHEMA_VERSION {
         return Err(OpenError::VersionTooNew {
-            path: path.display().to_string(),
+            path: resolved_ledger(path).display().to_string(),
             found,
             supported: SCHEMA_VERSION,
         });

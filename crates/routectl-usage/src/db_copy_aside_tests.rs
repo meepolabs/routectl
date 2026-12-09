@@ -166,8 +166,8 @@ fn copy_version_of(name: &str, ledger: &str) -> Option<i64> {
 /// `supported`, as it appears in the text.
 fn restore_rule(supported: i64) -> String {
     format!(
-        "whose <N> is the highest that is {supported} or lower (if two copies share \
-         that <N>, the one with the later UTC time)"
+        "whose <N> is {supported} or lower. If such a copy is there, take the one with \
+         the highest <N> (if two share that <N>, the one with the later UTC time)"
     )
 }
 
@@ -675,11 +675,13 @@ fn version_too_new_names_the_ledger_file_and_its_sidecars() {
             let dir_text = dir.path().display().to_string();
             let wanted = [
                 "newer than supported".to_owned(),
-                format!("stop routectl; in {dir_text}, replace {ledger} with the copy"),
-                format!("{ledger}.pre-v<N>-<UTC time>.bak whose <N> is the highest"),
+                format!("stop routectl and look in {dir_text} for copies named"),
+                format!("{ledger}.pre-v<N>-<UTC time>.bak whose <N> is"),
                 restore_rule(SCHEMA_VERSION),
-                format!("delete {ledger}-wal and {ledger}-shm"),
+                format!("replace {ledger} with it, delete {ledger}-wal and {ledger}-shm"),
                 "start the previous routectl again".to_owned(),
+                format!("leave {ledger}, {ledger}-wal and {ledger}-shm as they are"),
+                format!("supports schema {}", SCHEMA_VERSION + 1),
             ];
             for phrase in &wanted {
                 assert!(message.contains(phrase), "{row}: {phrase:?} in {message}");
@@ -707,7 +709,7 @@ fn migrate_version_too_new_names_no_file() {
 
     // Assert
     assert!(
-        message.contains("replace <ledger> with the copy <ledger>.pre-v<N>"),
+        message.contains("for copies named <ledger>.pre-v<N>"),
         "{message}"
     );
     assert!(
@@ -866,12 +868,18 @@ fn restore_text_names_an_absolute_directory_for_a_relative_ledger_path() {
 
     for (name, ledger, want_dir) in cases {
         // Act
-        let text = restore_steps(Some(&ledger), SCHEMA_VERSION);
+        let text = restore_steps(Some(&ledger), SCHEMA_VERSION + 1, SCHEMA_VERSION);
 
         // Assert
         assert!(want_dir.is_absolute(), "{name}: premise");
         let file = ledger.file_name().expect("file name").to_string_lossy();
-        let phrase = format!("in {}, replace {file} with the copy", want_dir.display());
+        let phrase = format!(
+            "look in {} for copies named {file}.pre-v",
+            want_dir.display()
+        );
         assert!(text.contains(&phrase), "{name}: {phrase:?} in {text}");
     }
 }
+
+#[path = "db_restore_text_tests.rs"]
+mod restore_text;
