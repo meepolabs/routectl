@@ -26,9 +26,9 @@ pub enum MigrateError {
     #[error("sqlite migration failed: {0}")]
     Sqlite(#[from] rusqlite::Error),
 
-    /// The DB reports a version newer than this build understands. We do
-    /// not downgrade; the caller should refuse to write rather than
-    /// corrupt a forward-versioned file.
+    /// The DB reports a version newer than this build understands. The
+    /// caller should refuse to write rather than corrupt a forward-versioned
+    /// file.
     #[error(
         "db schema version {found} is newer than supported {supported}. {}",
         crate::db::restore_steps(*.supported)
@@ -522,17 +522,12 @@ fn migrate_v15_to_v16(conn: &Connection) -> Result<(), rusqlite::Error> {
 /// mid-step rolls back rather than landing a column-without-version state.
 /// Existing rows survive with both new columns NULL -- no backfill, no rewrite.
 ///
-/// The step is strictly additive so a v16 binary can be handed the file back:
-/// the 17 -> 16 downgrade step re-stamps the version without touching the
-/// columns, and a v16 reader names its columns explicitly, so the two trailing
-/// columns are invisible to it.
-///
 /// A FRESH DB reaches this arm too (the loop runs every step up to
 /// `SCHEMA_VERSION`), and its `capability_events` was created from the current
-/// DDL, which already carries both columns; so is a downgraded-then-reupgraded
-/// file. Each `ADD COLUMN` is therefore guarded by `column_exists`. The table
-/// itself is ensured first (`IF NOT EXISTS`, a no-op on any file the v12 -> v13
-/// step created it in) so the step never depends on an earlier step's table.
+/// DDL, which already carries both columns. Each `ADD COLUMN` is therefore
+/// guarded by `column_exists`. The table itself is ensured first (`IF NOT
+/// EXISTS`, a no-op on any file the v12 -> v13 step created it in) so the step
+/// never depends on an earlier step's table.
 fn migrate_v16_to_v17(conn: &Connection) -> Result<(), rusqlite::Error> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(CREATE_CAPABILITY_EVENTS_TABLE)?;
@@ -572,15 +567,9 @@ pub const V18_REQUESTS_COLUMNS: &[(&str, &str)] = &[
 /// mid-step rolls back rather than landing a column-without-version state.
 /// Existing rows survive with every new column NULL -- no backfill, no rewrite.
 ///
-/// The step is strictly additive, so a v17 binary can be handed the file back
-/// after the version stamps are lowered: a v17 writer names its `requests`
-/// columns explicitly and never reads or writes `ledger_gaps`, so neither the
-/// table nor its index is visible to it.
-///
 /// A FRESH DB reaches this arm too, its `requests` already created from the
-/// current DDL; so does a downgraded-then-reopened file. Each `ADD COLUMN` is
-/// therefore guarded by `column_exists`, and the table and index use
-/// `IF NOT EXISTS`.
+/// current DDL. Each `ADD COLUMN` is therefore guarded by `column_exists`, and
+/// the table and index use `IF NOT EXISTS`.
 fn migrate_v17_to_v18(conn: &Connection) -> Result<(), rusqlite::Error> {
     let tx = conn.unchecked_transaction()?;
     for (column, declared_type) in V18_REQUESTS_COLUMNS {
@@ -619,13 +608,8 @@ pub const V19_REQUESTS_COLUMNS: &[(&str, &str)] = &[
 /// transaction. Existing rows survive with every new column NULL -- no
 /// backfill, no rewrite.
 ///
-/// The step is strictly additive, so a v18 binary can be handed the file back
-/// after the version stamps are lowered: a v18 writer names its `requests`
-/// columns explicitly, so the six trailing columns are invisible to it.
-///
 /// A FRESH DB reaches this arm too, its `requests` already created from the
-/// current DDL; so does a downgraded-then-reopened file. Each `ADD COLUMN` is
-/// therefore guarded by `column_exists`.
+/// current DDL. Each `ADD COLUMN` is therefore guarded by `column_exists`.
 fn migrate_v18_to_v19(conn: &Connection) -> Result<(), rusqlite::Error> {
     let tx = conn.unchecked_transaction()?;
     for (column, declared_type) in V19_REQUESTS_COLUMNS {
@@ -661,13 +645,8 @@ pub const V20_REQUESTS_COLUMNS: &[(&str, &str)] = &[
 /// transaction. Existing rows survive with every new column NULL -- no
 /// backfill, no rewrite.
 ///
-/// The step is strictly additive, so a v19 binary can be handed the file back
-/// after the version stamps are lowered: a v19 writer names its `requests`
-/// columns explicitly, so the five trailing columns are invisible to it.
-///
 /// A FRESH DB reaches this arm too, its `requests` already created from the
-/// current DDL; so does a downgraded-then-reopened file. Each `ADD COLUMN` is
-/// therefore guarded by `column_exists`.
+/// current DDL. Each `ADD COLUMN` is therefore guarded by `column_exists`.
 fn migrate_v19_to_v20(conn: &Connection) -> Result<(), rusqlite::Error> {
     let tx = conn.unchecked_transaction()?;
     for (column, declared_type) in V20_REQUESTS_COLUMNS {
@@ -701,14 +680,9 @@ pub const V21_REQUESTS_COLUMNS: &[(&str, &str)] = &[
 /// row, all in one transaction. Existing rows survive with both new columns
 /// NULL -- no backfill, no rewrite.
 ///
-/// The step is strictly additive, so a v20 binary can be handed the file back
-/// after the version stamps are lowered: a v20 writer names its `requests`
-/// columns explicitly, so the two trailing columns are invisible to it, and
-/// SQLite maintains the index on its inserts.
-///
 /// A FRESH DB reaches this arm too, its `requests` already created from the
-/// current DDL; so does a downgraded-then-reopened file. Each `ADD COLUMN` is
-/// therefore guarded by `column_exists`, and the index is `IF NOT EXISTS`.
+/// current DDL. Each `ADD COLUMN` is therefore guarded by `column_exists`, and
+/// the index is `IF NOT EXISTS`.
 fn migrate_v20_to_v21(conn: &Connection) -> Result<(), rusqlite::Error> {
     let tx = conn.unchecked_transaction()?;
     for (column, declared_type) in V21_REQUESTS_COLUMNS {
@@ -747,11 +721,8 @@ pub const V22_INDEXES: &[&str] = &[
 /// step is the slow part of the first open after an upgrade; a failure or
 /// crash rolls back every index with the stamps.
 ///
-/// A v21 binary can be handed the file back after the version stamps are
-/// lowered: it never names an index, and SQLite maintains all three on its
-/// inserts. A FRESH DB reaches this arm too, and so does a
-/// downgraded-then-reopened file, which still has the indexes, so each is
-/// `IF NOT EXISTS`.
+/// A FRESH DB reaches this arm too and builds the indexes here, on an empty
+/// table.
 fn migrate_v21_to_v22(conn: &Connection) -> Result<(), rusqlite::Error> {
     let tx = conn.unchecked_transaction()?;
     for ddl in V22_INDEXES {
@@ -771,10 +742,8 @@ fn migrate_v21_to_v22(conn: &Connection) -> Result<(), rusqlite::Error> {
 /// the human-readable `meta.schema_version` row, all in one transaction.
 ///
 /// The step only creates; it never reads or writes `requests`, so its cost
-/// does not grow with the ledger. A v22 binary never names the new table, so
-/// the file can be handed back after the version stamps are lowered. A fresh
-/// or downgraded-then-reopened file reaches this arm too, hence `IF NOT
-/// EXISTS`.
+/// does not grow with the ledger. A fresh file reaches this arm too and
+/// creates the table here.
 fn migrate_v22_to_v23(conn: &Connection) -> Result<(), rusqlite::Error> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(CREATE_ACCOUNT_READINGS_TABLE)?;
@@ -875,9 +844,9 @@ pub fn migrate_to_current(conn: &Connection, now_ms: i64) -> Result<i64, Migrate
 /// a vocabulary version are kept. With no tombstone there is no boundary, so
 /// nothing is deleted.
 ///
-/// This is a data step, not a schema step: `user_version` is unchanged, so the
-/// downgrade path and older readers of the same schema are unaffected. The
-/// `meta` marker makes it one-shot -- `None` when it already ran, otherwise
+/// This is a data step, not a schema step: `user_version` is unchanged, so
+/// older readers of the same schema are unaffected. The `meta` marker makes it
+/// one-shot -- `None` when it already ran, otherwise
 /// `Some(deleted)`. A marker found by a plain read returns `None` without
 /// taking the write lock; otherwise the marker re-check, the delete and the
 /// marker insert share one transaction, so a failure leaves neither the

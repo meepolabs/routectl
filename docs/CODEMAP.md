@@ -5752,8 +5752,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   closed-channel and disabled-gate drops are counted, not surfaced.
 
 - `src/lib.rs` -- crate root and public facade: the producer handle, record
-  types, writer (`UsageWriter`/`ShutdownOutcome`), DB opens, migrations and
-  downgrade, the read-side query surface and cost estimation; see its `pub use` list
+  types, writer (`UsageWriter`/`ShutdownOutcome`), DB opens and migrations,
+  the read-side query surface and cost estimation; see its `pub use` list
 - `src/record.rs` -- `UsageRecord` (one field per WRITTEN capture column, the
   v18 request-observation fields, the v19 per-reason skip counts, the v20
   walk counts and the v21 `cache_write_tokens` / `cache_write_lifetimes`
@@ -6184,11 +6184,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   guarded by the `META_LEGACY_CAPABILITY_PURGE` marker (value = deleted count,
   marker and delete in one transaction); called from the writer's open, not
   from `db::open`
-- `src/downgrade.rs` -- offline re-stamp rollback: `downgrade_to(path, target)`
-  runs the additive `STEPS` (23 down to 16; 23 -> 22 keeps `account_readings`
-  and checks its v23 column shape; 22 -> 21 keeps the v22 indexes and
-  checks the v21 `requests` shape) to a target in `SUPPORTED_TARGETS`;
-  a refusal is a `DowngradeError` that leaves the file untouched
 - `src/retention.rs` -- `prune` (startup-only, best-effort) dropping
   `requests` rows older than the configured retention window, and
   `prune_capability_events` (same shape for the `capability_events` ledger)
@@ -9195,10 +9190,6 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/commands/usage_cache_ignore.rs` -- `cache_ignore_block`,
   `render_cache_ignore`, `CACHE_IGNORE_READ_BUDGET`: the `routectl usage
   --detail` cache-ignore block
-- `src/commands/usage_downgrade.rs` -- `routectl usage downgrade --to
-  22|21|20|19|18|17|16 [--db P]`: the offline rollback over
-  `routectl_usage::downgrade_to` (a v23 file taken to 16 runs every step);
-  prints the re-stamped path, exits 1 on refusal
 - `src/commands/opening_accuracy/mod.rs` -- `routectl usage
   --opening-accuracy`, the read-only context meter release-gate report over an
   explicit window: builds `OpeningAccuracyReport` from

@@ -250,10 +250,7 @@ enum Cmd {
     /// summary (today / this week / this month / all time). Calendar
     /// windows use LOCAL time; the week starts Monday. The trailing
     /// windows are exact durations ending now.
-    #[command(args_conflicts_with_subcommands = true)]
     Usage {
-        #[command(subcommand)]
-        action: Option<UsageCmd>,
         #[command(flatten)]
         window: commands::usage::UsageWindowArgs,
         /// Ad-hoc range start (YYYY-MM-DD, local). Conflicts with the
@@ -315,32 +312,6 @@ enum Cmd {
     Capability {
         #[command(subcommand)]
         action: CapabilityCmd,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-enum UsageCmd {
-    /// Re-stamp the usage DB at an older schema version so the previous
-    /// routectl binary can open it (rollback). OFFLINE: refuses while the
-    /// daemon, or anything else, has the DB open -- stop `routectl serve`
-    /// first. Only a file whose tables are exactly the additive shape of each
-    /// version stepped over is accepted; no column, row or table is changed,
-    /// and opening the file with this binary migrates it forward again.
-    Downgrade {
-        /// The schema version to stamp: 22, or 21 through 16, which step
-        /// through every version in between (21 steps through 22, 20 through
-        /// 22 and 21, and so on down to 16).
-        #[arg(
-            long,
-            value_parser = clap::value_parser!(i64).range(
-                *commands::usage_downgrade::SUPPORTED_TARGETS.start()
-                    ..=*commands::usage_downgrade::SUPPORTED_TARGETS.end()
-            )
-        )]
-        to: i64,
-        /// Override the usage DB path. Defaults to `[usage] db_path`.
-        #[arg(long)]
-        db: Option<PathBuf>,
     },
 }
 
@@ -832,26 +803,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Cmd::Usage {
-            action: Some(UsageCmd::Downgrade { to, db }),
-            ..
-        } => {
-            let db_path = match db {
-                Some(path) => path,
-                None => routectl_cli::derived_path::usage_db_path(
-                    None,
-                    &load_config_unvalidated(cli.config.as_deref())?,
-                )?,
-            };
-            match commands::usage_downgrade::run(&db_path, to) {
-                Ok(message) => println!("{message}"),
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        Cmd::Usage {
-            action: None,
             since,
             until,
             by,
@@ -1054,7 +1005,8 @@ const fn reads_config(cmd: &Cmd) -> bool {
         | Cmd::Login { .. }
         | Cmd::Test { .. }
         | Cmd::Init { .. }
-        | Cmd::PromptSize { .. } => true,
+        | Cmd::PromptSize { .. }
+        | Cmd::Usage { .. } => true,
         Cmd::Logout { .. }
         | Cmd::Refresh { .. }
         | Cmd::Whoami
@@ -1069,9 +1021,6 @@ const fn reads_config(cmd: &Cmd) -> bool {
         },
         Cmd::Provider { action } => match action {
             ProviderCmd::Add { .. } | ProviderCmd::Probe { .. } => true,
-        },
-        Cmd::Usage { action, .. } => match action {
-            None | Some(UsageCmd::Downgrade { .. }) => true,
         },
         Cmd::Prices { action } => match action {
             PricesCmd::Refresh { .. } => false,
@@ -1993,7 +1942,6 @@ mod tests {
             true,
         ),
         ("usage", &[], true),
-        ("usage downgrade", &["--to", "22"], true),
         ("rc env", &[], true),
         ("rc regen-ca", &[], true),
         ("capability purge", &["p#m", "web_search"], true),
@@ -2006,9 +1954,7 @@ mod tests {
         ("doctor", &[], false),
     ];
 
-    /// Every runnable subcommand path clap knows, `help` excluded. A
-    /// command that also runs without a subcommand (`usage`) is listed
-    /// itself as well as its children.
+    /// Every runnable subcommand path clap knows, `help` excluded.
     fn leaf_subcommand_paths(command: &clap::Command, prefix: &str, out: &mut Vec<String>) {
         for sub in command.get_subcommands() {
             let name = sub.get_name();
@@ -2021,9 +1967,6 @@ mod tests {
                 format!("{prefix} {name}")
             };
             if sub.has_subcommands() {
-                if !sub.is_subcommand_required_set() {
-                    out.push(path.clone());
-                }
                 leaf_subcommand_paths(sub, &path, out);
             } else {
                 out.push(path);
@@ -2056,9 +1999,8 @@ mod tests {
         leaf_subcommand_paths(&Cli::command(), "", &mut leaves);
         assert!(
             leaves.iter().any(|leaf| leaf == "usage")
-                && leaves.iter().any(|leaf| leaf == "usage downgrade")
                 && leaves.iter().any(|leaf| leaf == "config check"),
-            "positive control: the walk reaches nested and bare-runnable commands: {leaves:?}"
+            "positive control: the walk reaches top-level and nested commands: {leaves:?}"
         );
 
         let missing: Vec<&String> = leaves
@@ -2069,34 +2011,26 @@ mod tests {
         assert!(missing.is_empty(), "unclassified subcommands: {missing:?}");
     }
 
-    /// `usage downgrade` takes `--to 22` through `--to 16` and nothing else,
-    /// and the report flags do not mix with it.
+    /// `usage` takes no subcommand: a word after it is a usage error (exit 2),
+    /// while the report itself still parses.
     #[test]
-    fn usage_downgrade_parses_only_the_supported_targets() {
-        for target in [22_i64, 21, 20, 19, 18, 17, 16] {
-            let value = target.to_string();
-            let parsed = Cli::try_parse_from(["routectl", "usage", "downgrade", "--to", &value])
-                .expect("parses");
-            assert!(
-                matches!(
-                    parsed.cmd,
-                    Cmd::Usage {
-                        action: Some(UsageCmd::Downgrade { to, db: None }),
-                        ..
-                    } if to == target
-                ),
-                "--to {target}"
-            );
-        }
-        for argv in [
-            ["routectl", "usage", "downgrade", "--to", "15"].as_slice(),
-            ["routectl", "usage", "downgrade", "--to", "23"].as_slice(),
-            ["routectl", "usage", "downgrade"].as_slice(),
-            ["routectl", "usage", "--today", "downgrade", "--to", "16"].as_slice(),
-        ] {
-            assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
-        }
-        let plain = Cli::try_parse_from(["routectl", "usage", "--today"]).expect("parses");
-        assert!(matches!(plain.cmd, Cmd::Usage { action: None, .. }));
+    fn usage_takes_no_subcommand() {
+        let control = Cli::try_parse_from(["routectl", "usage", "--today"]);
+        assert!(
+            matches!(
+                control,
+                Ok(Cli {
+                    cmd: Cmd::Usage { .. },
+                    ..
+                })
+            ),
+            "control: the usage report parses"
+        );
+
+        let err = Cli::try_parse_from(["routectl", "usage", "downgrade", "--to", "22"])
+            .expect_err("a word after `usage` must not parse");
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+        assert_eq!(err.exit_code(), 2);
     }
 }

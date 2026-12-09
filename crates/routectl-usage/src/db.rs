@@ -20,7 +20,7 @@ use crate::schema::SCHEMA_VERSION;
 ///
 /// A database written by an older build may carry `meta` rows under keys this
 /// build no longer defines. They are inert: nothing reads or rewrites them, and
-/// no migration step removes them, so a downgrade finds them intact.
+/// no migration step removes them.
 pub struct UsageDb {
     conn: Connection,
     path: PathBuf,

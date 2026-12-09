@@ -218,7 +218,6 @@ fn usage_commands_without_a_config_folder_refuse_the_empty_db_path() {
             "usage --opening-accuracy",
             &["usage", "--all", "--opening-accuracy"],
         ),
-        ("usage downgrade", &["usage", "downgrade", "--to", "20"]),
     ];
     let failures: Vec<String> = rows
         .iter()

@@ -1,5 +1,5 @@
 //! CLI subcommand implementations: test, config, login, logout, refresh,
-//! whoami, seat, usage, usage_downgrade, prompt_size, prices, rc.
+//! whoami, seat, usage, prompt_size, prices, rc.
 //!
 //! `serve` is in `crate::server`. Each module here exposes one entry function
 //! called from `main.rs`'s clap match arms.
@@ -38,5 +38,4 @@ pub mod test;
 mod text_table;
 pub mod usage;
 mod usage_cache_ignore;
-pub mod usage_downgrade;
 pub mod whoami;

@@ -2084,11 +2084,10 @@ fn v16_to_v17_yields_the_same_schema_as_a_fresh_db_preserving_rows() {
 }
 
 /// The v17 step's `ADD COLUMN`s are guarded: re-entering it on a file that
-/// already carries both columns (a downgraded-then-reopened file) only
-/// re-stamps the version.
+/// already carries both columns only re-stamps the version.
 #[test]
 fn v16_to_v17_is_a_no_op_on_a_file_that_already_has_the_columns() {
-    // Arrange: a fresh v17 DB re-stamped v16, as a downgrade leaves it.
+    // Arrange: a fresh v17 DB re-stamped v16.
     let (_dir, path) = temp_db_path();
     let db = open(&path).expect("open fresh");
     db.conn()
@@ -2358,11 +2357,10 @@ fn v17_to_v18_failure_after_the_first_alter_leaves_the_file_at_v17() {
 }
 
 /// The v18 step's `ADD COLUMN`s are guarded: re-entering it on a file that
-/// already carries every column (a downgraded-then-reopened file) only
-/// re-stamps the version.
+/// already carries every column only re-stamps the version.
 #[test]
 fn v17_to_v18_is_a_no_op_on_a_file_that_already_has_the_columns() {
-    // Arrange: a fresh v18 DB re-stamped v17, as a downgrade leaves it.
+    // Arrange: a fresh v18 DB re-stamped v17.
     let (_dir, path) = temp_db_path();
     let db = open(&path).expect("open fresh");
     db.conn()

@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::db::open;
-use crate::downgrade::downgrade_to;
 use crate::record::UsageRecord;
 use crate::schema::{
     CREATE_CAPABILITY_EVENTS_TABLE, CREATE_CAPABILITY_EVENTS_TS_INDEX,
@@ -226,7 +225,7 @@ fn purge_without_a_tombstone_deletes_nothing_and_records_zero() {
 }
 
 #[test]
-fn purge_keeps_the_schema_version_and_the_file_still_downgrades() {
+fn purge_keeps_the_schema_version() {
     // Arrange
     let (_dir, path) = temp_db_path();
     let db = open(&path).expect("open");
@@ -236,11 +235,9 @@ fn purge_keeps_the_schema_version_and_the_file_still_downgrades() {
 
     // Act
     let version = user_version(&path);
-    let downgraded = downgrade_to(&path, 16);
 
     // Assert
     assert_eq!(version, SCHEMA_VERSION);
-    assert!(downgraded.is_ok(), "downgrade refused: {downgraded:?}");
 }
 
 /// Open a second connection that takes the write lock and runs `statements`

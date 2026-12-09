@@ -3137,7 +3137,7 @@ poll = true                             # background usage poll; default true
   literal `~` ever reaches SQLite; each variable is used only when it is
   an absolute path (an empty or relative value counts as unset). With
   neither absolute the default is empty, never a path under the working
-  directory: `serve`, `usage` and `usage downgrade` then refuse with
+  directory: `serve` and `usage` then refuse with
   `no config folder for usage.db_path: set HOME, or set usage.db_path`
   (`usage --db` needs no folder). **Restart-required**: the writer
   opens the database at startup and holds the handle, so a `db_path`
@@ -5041,76 +5041,14 @@ An older release that finds a database newer than it supports refuses to
 open it with `usage db schema version <found> is newer than supported
 <supported>`; from this release on the message also lists these steps.
 
-
-### Rolling the usage database back (`routectl usage downgrade`)
-
-A binary refuses a usage database stamped with a newer schema version than
-it understands, so rolling a host back to an earlier release needs the
-database re-stamped first. Each schema step it undoes only appended
-nullable columns or created a table or index that the earlier binary never
-names, so the rollback is a re-stamp, not a rewrite:
-
-- `--to 22` undoes v23: the `account_readings` table (the account usage
-  reading history), its rows and its index stay in place. A v22 binary never
-  reads or writes it. Starting the v23 binary again reads the history back.
-- `--to 21` undoes v23 (when the file is at v23) and then v22: the three
-  read indexes on `requests` (`idx_requests_agg`, `idx_requests_errors`,
-  `idx_requests_quota_seat`) stay in place. A v21 binary never names them,
-  and SQLite keeps them up to date on its inserts, so starting a v22 or
-  later binary again needs no rebuild.
-- `--to 20` undoes every step above the file's version down to v21, then
-  v21: the two cache-write columns on `requests` (`cache_write_tokens`,
-  `cache_write_lifetimes`) and their values stay in place. A v20 binary
-  names every `requests` column it writes, so its rows leave them NULL, and
-  it reports only the older `cache_write_5m` / `cache_write_1h` columns, so
-  cache writes recorded at v21 do not show in its reports. Starting a v21 or
-  later binary again reads them back.
-- `--to 19` undoes every step above the file's version down to v20, then
-  v20: the five walk-count columns on `requests` (`request_caused_failures`,
-  `excluded_endpoint`, `excluded_model`, `excluded_target`,
-  `excluded_probe_run`) stay in place. A v19 binary names every `requests`
-  column it writes. A file already stamped 20 that still carries the
-  cache-write columns is accepted.
-- `--to 18` undoes every step above the file's version down to v19, then
-  v19: the six skip-count columns on `requests` stay in place as well. A
-  v18 binary names every `requests` column it writes. A file already stamped
-  19 that still carries the walk-count and cache-write columns is accepted.
-- `--to 17` undoes every step above the file's version down to v18, then
-  v18: the eight request-observation columns on `requests` and the
-  `ledger_gaps` table stay in place. A v17 binary names every `requests`
-  column it writes and never reads `ledger_gaps`. A file already stamped 18
-  that still carries the skip-count, walk-count and cache-write columns is
-  accepted.
-- `--to 16` undoes every step above the file's version down to v17, then
-  v17: the two capability-ledger columns stay in place as well.
-
-```bash
-systemctl --user stop routectl        # or however the daemon runs
-./routectl usage downgrade --to 22    # [--db /path/to/usage.db]; --to 21, 20, 19, 18, 17 or 16 for an older binary
-# install and start the previous binary
-```
-
-The command is **offline only**: it refuses while the daemon or any other
-process (a `routectl usage` viewer, a status poll) has the database open.
-Before re-stamping, each step checks that the tables it covers are exactly
-the earlier shape plus the columns that step added, and refuses anything
-else. It reads only the schema, never the rows, so it takes the same time
-on any database size. All steps commit in one transaction, so a refusal
-at any step leaves the file exactly as it was. Nothing is dropped, so
-starting the newer binary again migrates the file straight back to the
-current version without re-adding anything; rows the older binary wrote
-in between carry NULL in the newer columns and read as legacy rows. Use
-this command rather than editing the version with a hand-run `sqlite3`,
-which can disturb the database's WAL sidecar files.
-
 The first start of a release carrying the legacy capability cleanup runs a
 one-time data migration: it deletes the legacy capability observations
 (rows with no vocabulary version) that precede the newest replay boundary,
 which the replayer already ignores, and logs the count once. Boundary
 markers, rows at or after the newest boundary, and rows carrying a
 vocabulary version are kept. It changes no schema: the schema version is
-unchanged, and `routectl usage downgrade` still works. The deleted rows can be recovered only from a backup taken
-before the upgrade, so snapshot the database first if they matter.
+unchanged. The deleted rows can be recovered only from a backup taken before
+the upgrade, so snapshot the database first if they matter.
 
 ## Diagnostics (`routectl doctor` and `routectl provider probe`)
 

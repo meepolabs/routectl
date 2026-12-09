@@ -17,7 +17,6 @@ const USAGE_PRODUCTION_FILES: &[&str] = &[
     "capability_event.rs",
     "cost.rs",
     "db.rs",
-    "downgrade.rs",
     "handle.rs",
     "ledger_gap.rs",
     "lib.rs",

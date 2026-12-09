@@ -16,7 +16,6 @@ mod capability_batch;
 mod capability_event;
 mod cost;
 mod db;
-mod downgrade;
 mod handle;
 mod ledger_gap;
 #[cfg(test)]
@@ -55,7 +54,6 @@ pub use capability_event::{
 };
 pub use cost::{CostBreakdown, Rates, estimate_cost, estimate_cost_tokens};
 pub use db::{OpenError, UsageDb, open, open_readonly, open_readonly_fastfail};
-pub use downgrade::{DowngradeError, NotAdditiveReason, SUPPORTED_TARGETS, downgrade_to};
 pub use handle::{UsageCounters, UsageHandle};
 pub use migrate::MigrateError;
 pub use query::{
