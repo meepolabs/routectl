@@ -96,8 +96,9 @@ unless `OPENCODE_GO_API_KEY` is set.
 
 Every chat-completion request to `opencode.ai` carries an
 `x-opencode-session` header: the lowercase hex SHA-256 of the request's
-conversation key, or, when the client sent none, a random id of the same
-shape kept for the retries and fallbacks of that request. See
+conversation key (derived from the conversation's opening when the client
+sent none), or, for a request that stays keyless, a random id of the same
+shape, new on every upstream call. See
 [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
 
 | Model | Mode | Notes |

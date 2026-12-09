@@ -114,8 +114,10 @@ and its usage.
   usable.
 - New conversations are spread across the accounts.
 - When a conversation's account is unavailable, the request goes to another account in the pool.
-- routectl tells conversations apart by the session id the harness sends. Claude Code sends one. A request
-  without one is not kept on one account.
+- routectl tells conversations apart by the session id the harness sends. Claude Code sends one. When a
+  harness sends none, routectl derives one from the conversation's opening (its system prompt and first
+  user message), so that conversation is kept on one account too. Two conversations that open identically count
+  as one.
 
 The full rules are under "Credential pools" in the [configuration reference](CONFIGURATION.md).
 

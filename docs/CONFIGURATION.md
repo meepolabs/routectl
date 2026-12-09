@@ -1158,12 +1158,37 @@ On the two OpenAI ingresses it is the first of the headers `x-session-id`,
 `session_id`, `agent-session-id`, `x-task-id` and `session-id` that
 carries a usable value, else the body's `prompt_cache_key`.
 
-When a request has no conversation key, `opencode.ai` still gets
-`x-opencode-session`: routectl generates a random id of the same 64-hex
-shape for that client request. The same id is sent on every retry and on
-every fallback target of that request, and the next client request gets a
-new one. The rows marked "only when the request has a conversation key"
-get nothing added then.
+**When the harness sends no conversation id**, routectl derives a
+conversation key from the conversation's opening: the system prompt and the
+first user message, leaving out cache annotations and the per-request
+billing block.
+Every turn of one conversation has the same opening, so every turn gets the
+same key. routectl uses that key everywhere it uses a client's key: to keep
+the conversation on one account of a pool, as the usage ledger's session,
+and, as its SHA-256, for the conversation id in the table above. A derived
+key counts as a conversation key in every row.
+
+- Two conversations with an identical opening share a key.
+- A harness that compacts a conversation by rewriting its opening starts a
+  new key from that turn.
+- The key is salted with a random secret made once per install and kept
+  owner-only (`0600`) in `conversation_key_salt` in the config folder
+  (`$XDG_CONFIG_HOME/routectl`, else `~/.config/routectl`). routectl reads
+  it once at startup, creates it when it is missing and replaces it when it
+  is not a valid salt. Deleting the file changes every derived key once,
+  from the next start.
+- If the salt file cannot be read, or cannot be created, routectl derives
+  no key for that run and logs one warning at startup.
+- A conversation id from the client still wins: routectl derives nothing
+  for a request that carries one.
+
+Some requests stay keyless: availability probes (`max_tokens` at or
+below [`probe_max_tokens`](#retry-and-fallback-defaults)), token counts
+(`/v1/messages/count_tokens`), requests with no user message, and every
+request when there is no salt.
+For a keyless request, `opencode.ai` still gets `x-opencode-session`: a
+random id of the same 64-hex shape, new on every upstream call. The rows
+marked "only when the request has a conversation key" get nothing added.
 
 Only chat requests carry a conversation id. The model-list request
 `routectl provider probe` sends has no conversation and gets none, on
@@ -2552,7 +2577,9 @@ per-caller medians, so one long-running conversation cannot define a
 lane's correction by its volume alone -- and because every request
 arriving without a session key shares a single caller group, a lane fed
 only keyless traffic never clears the distinct-caller floor and stays
-uncorrected. And the evidence survives a restart: the daemon warms the
+uncorrected. A key routectl derives for a harness that sends none (see
+[conversation id sent upstream](#conversation-id-sent-upstream)) counts as
+a session key here. And the evidence survives a restart: the daemon warms the
 lane store from the usage ledger at startup (bounded to samples young
 enough to still count), while a hot reload carries the live in-memory
 store across instead of re-reading history.
@@ -2589,7 +2616,10 @@ headers upstreams return on every response and, for an account that
 carries no traffic, the vendor's usage endpoint (see
 [Background usage poll](#background-usage-poll)). Anthropic and Codex
 accounts are ranked by the same rule. A request without a session key is
-placed the same way, without a pin.
+placed the same way, without a pin. A key routectl derives for a harness
+that sends none (see
+[conversation id sent upstream](#conversation-id-sent-upstream)) is a
+session key here: that conversation is pinned like any other.
 
 `sticky-least-loaded`, the default, is the only strategy this applies to.
 A pool set to `fill-first` places exactly as it always has and never reads
@@ -6636,7 +6666,9 @@ to choose between and every strategy behaves identically:
   [pace placement](#pace-placement-on-seat-pools)); a shorter refusal
   keeps it where it is, and a recovered seat does not pull it back. Requires an inbound per-conversation key
   (the `x-claude-code-session-id` header Claude Code sends, or body
-  `metadata.session_id`). A request without one mints no pin, since there
+  `metadata.session_id`), or the key routectl derives from the
+  conversation's opening when the harness sends none (see
+  [conversation id sent upstream](#conversation-id-sent-upstream)). A request without one mints no pin, since there
   is nothing to pin under; it is still placed by account usage, because
   only a warm prompt cache outranks it and a keyless request has none.
   With no eligible seat freshly read, or on a pool with no OAuth

@@ -1025,7 +1025,11 @@ the signal that a field verdict is live.
   inspection is available at trace level -- see the Triage recipes
   section above.
 - The inbound per-conversation session key, which is client-supplied and
-  may be user-identifying. The header-vs-body conflict warning carries
+  may be user-identifying. When the harness sends none, the session key is
+  the one routectl derives from the conversation's opening (see
+  [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream)); it
+  appears wherever a session key appears and is never logged either, and
+  neither is the opening text it comes from. The header-vs-body conflict warning carries
   only the boolean fact of a mismatch, and the shadow-misfire event
   (DEBUG) carries a hash rather than the value.
   ACKNOWLEDGED EXCEPTION: the inbound session headers themselves
@@ -1374,6 +1378,14 @@ schema column). A reasonless error leaves the key absent, and a rejection the
 fallback chain recovered from is not the terminal error, so its row carries
 none. Treat an unrecognized token as unknown.
 
+A row whose session routectl derived from the conversation's opening,
+because the harness sent no conversation id, holds that derived key (64
+lowercase hex characters) in `session_id` and carries
+`"conversation_key_source": "derived-v1"` in the same `extra` JSON (no
+schema column). A row whose session came from the client has no
+`conversation_key_source` key. For example, `SELECT count(*) FROM requests
+WHERE json_extract(extra, '$.conversation_key_source') = 'derived-v1'`.
+
 A request refused because every lane in its chain has a confirmed negative
 for a capability it needs records `error_class = capability_unsupported`
 (distinct from `not_implemented`, which means capability overrides emptied
@@ -1578,7 +1590,10 @@ Never a false positive, by construction:
   session evicted from the bounded store) is recorded as a baseline with no
   classification and no WARN.
 - A request carrying no session key produces no state and no WARN -- there is
-  nothing to compare a later turn against.
+  nothing to compare a later turn against. A key routectl derived from the
+  conversation's opening counts as none here: two conversations with the
+  same opening share that key, and interleaving them would read as
+  rewrites.
 
 **Remedy:** the rewrite happens client-side, so routectl cannot fix it. Look
 for a client that edits, re-orders, or re-renders earlier turns (a re-generated
