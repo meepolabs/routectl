@@ -171,12 +171,13 @@ banner, no retry signal -- silently mislabeled data.
 
 ## 4. Window and visual truthfulness
 
-- Models, Config, and Doctor must **disable** the window picker (dimmed,
-  inert, labeled "Current state") with no range shown pressed and no span
-  repeated beside the picker, in both themes; back on a windowed view the
-  range picked before reads pressed again. Now, Accounts and Traffic keep it
-  live, and hovering a range button says what it covers (`since Monday 00:00
-  local time`); on Accounts it moves the traffic lines only.
+- Models, Config, and Doctor must **disable** the range button (dimmed,
+  inert) and show `Current state` in the slot beside it, in both themes;
+  back on a windowed view the button names the range picked before and its
+  list shows it pressed. Now, Accounts and Traffic keep it live; the slot
+  reads the request count alone (`43 req`, no span word); in the open list
+  hovering a range button says what it covers (`since Monday 00:00 local
+  time`); on Accounts it moves the traffic lines only.
 - A **sparse series draws gaps as BREAKS, never bridged**: produce traffic
   with an idle stretch in the middle of the window and confirm the sparkline
   and segment charts leave a hole instead of interpolating across it.
@@ -560,17 +561,25 @@ banner, no retry signal -- silently mislabeled data.
 - The top bar (the status line, then the six tabs) stays at the top of the
   window as a view scrolls, at 720, 1024 and 1440 px and at 1440 px with
   200% text; Tab through a long view and no focused element hides under it.
-  The range picker (`Today`, `24 h`, `Week`, `7 days`, `Month`, `All`),
-  Refresh and `Live` sit at the right of the tabs row at 1440 px; at
-  1024 px, 720 px and 1440 px with 200% text they sit on a row under the
-  bar and scroll away with the view, never beside the status line. At
+  The poll indicator (`Live`), Refresh, the request count and the range
+  button sit at the right end of the tabs line at every width (720, 1024,
+  1440 px and 1440 px with 200% text), never on a line of their own; drag
+  the window edge from 1440 px to 720 px and back and they never jump.
+  The range button names the range (`Today`, `24 h`, `Week`, `7 days`,
+  `Month`, `All`) and opens the six ranges under it; picking one closes
+  the list and names it on the button. At 720 px the poll label may
+  shorten to its dot; hovering the dot shows the full text. If the tabs
+  do not fit, the tab strip scrolls sideways and the edge with tabs past
+  it fades; a tab reached by keyboard scrolls into view. At
   1024 and 1440 px with default text a short and a long status sentence
   give the bar one height; below 1280 px and at 200% text the status line
   keeps room for a second line, so a two-line sentence replacing `Checking
   routing state` on first load pushes nothing down, and only a sentence
   longer than two lines grows the bar. A `See <view>` link ends the
   sentence's last line, so switching to the view it names does not move
-  the tabs. The tabs row shows no scrollbar at any width.
+  the tabs. The tabs row shows no scrollbar at any width. Make the daemon
+  fail and then recover (stop it, start it): the controls and the bar's
+  height do not move in either step.
 - Open the range button's list and press Escape: the list closes, focus is
   back on the range button and a screen reader announces it as collapsed.
 - Open the range button's list and click a bare spot of the page (not a
@@ -619,11 +628,13 @@ banner, no retry signal -- silently mislabeled data.
   String(u).endsWith('/status') ? Promise.resolve(new Response('',
   { status: 503 })) : f(u, o); };`
   and wait a poll: the line reads `as of <HH:MM> - the daemon is overloaded`
-  beside the amber `status overloaded` banner. Reload, then hold the
-  aggregate past 3.5 s instead (devtools network throttling, or a wrapper
-  that never resolves): it reads `as of <HH:MM> - the status request timed
-  out` beside the red `timed out` banner. Then stop the daemon: the note
-  turns to `the daemon cannot be reached` and the banner goes.
+  and no banner appears over the view. Reload, then hold the aggregate past
+  3.5 s instead (devtools network throttling, or a wrapper that never
+  resolves): it reads `as of <HH:MM> - the status request timed out`, again
+  with no banner. Then stop the daemon: the note turns to `the daemon cannot
+  be reached`. Reload with the daemon stopped: no tab shows an `offline`
+  badge, the status line and each view's own status line say it, and the
+  view does not move when the daemon comes back.
 - The Models tab badge counts the lanes whose state is not `OK`: two
   logged-out seats on one model badge `2`, and a lane that is both logged
   out and breaker-open counts once. On Traffic, scoped to that seat's
