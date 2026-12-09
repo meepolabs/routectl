@@ -7348,8 +7348,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   stale and absent readings, poll states, a vendor pause and nonzero counters,
   through the panel's own `build_from_sources`
 - `src/handlers/status/ui_case_fixtures.rs` -- `cfg(test)` review cases for
-  Now, Accounts and Models (empty, one seat, five-seat pool, logged out,
-  failing poll, passthrough hop): a case config, a seeded ledger and daemon state, served as the
+  Now, Accounts and Models (empty, one seat, five-seat pool, paced pool with
+  long seat names, logged out, failing poll, passthrough hop, dense; the
+  paced and dense cases add a one-seat `standby` pool): a case config, a
+  seeded ledger and daemon state, served as the
   aggregate and QUERY answers through the panels' own builders at any
   instant; the browser case tests and the loopback review server read them
 - `src/handlers/status/ui_case_dense.rs` -- `cfg(test)` the dense review case's
@@ -7830,7 +7832,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   superseded `db_busy` answer to `retrySupersededBusy` before
   `applyQueryOutcome`, on a bounded `SUPERSEDED_BUSY_RETRY_MS` schedule that
   ends before the first backoff step and never names the backoff ladder.
-  Two more `include!`d test modules read the sources: `page::tests::style`
+  Three more `include!`d test modules read the sources: `page::tests::style`
   (`page_style_tests.rs`: every color token has a light value and no rule
   paints a raw color, no size / space / radius literal and no literal
   duration outside the tokens, the four-step type scale, monospace only on
@@ -7840,18 +7842,21 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   every marked action has a handler, table ids unique literals, row and
   list-item ids from their own key, no locale clock call, only the pick
   writes `#pick-announce`, Models drawn as a `listPane` with the pick kept
-  out of the address)
+  out of the address), and `page::tests::name_lists`
+  (`page_name_lists_tests.rs`: the page's attention-kind and doctor-name
+  lists welded to `AttentionKind` and the doctor's finding producers)
 - `src/handlers/status/dashboard.html` -- dashboard MARKUP only: the sticky
   top bar (`#topbar`) holding the verdict strip (state dot + one
   plain-language sentence + a not-current note with its time and reason + a
   link to the view showing its cause; carries no cost figure by design) and
   the tabs row (`#tabrow`: the six-tab bar, Now default, then Accounts /
   Traffic / Models / Config / Doctor, in VIEWS order, then the view controls
-  `#viewctl`: poll indicator, which reports the as_of AGE of the active tab's
-  data, Refresh, req/span, and the window picker with its covered-span
-  description as screen-reader text), the `#viewctl-home` row the controls
-  move to on a narrow window, the `#pick-announce` live region a list pick
-  writes, the banner, and one identical pane shell per view
+  `#viewctl` at the line's right end at every width: poll indicator, which
+  reports the as_of AGE of the active tab's data, Refresh, the `#range-slot`
+  request count, and the `#range-trigger` button opening the `#windowsel`
+  range popover, with its covered-span description as screen-reader text),
+  the `#pick-announce` live region a list pick writes, the banner (the
+  stopped-polling state only), and one identical pane shell per view
   (`status-<view>` + `body-<view>`, the status line reporting only a
   NOT-current source). Never served alone; carries no `<link>`/`<script src>`
 - `src/handlers/status/dash_base.css` -- dashboard STYLE part 1 of 4: the
@@ -7864,8 +7869,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   space, radius or duration literal outside them. System sans for UI, mono
   only for identifiers, one accent plus series hues, semantic
   green/amber/red reserved for good/degraded/broken. Also the sticky top bar,
-  the verdict strip (its not-current note and view link), the window picker
-  including its windowless dimming, and the tabs row with its view controls
+  the verdict strip (its not-current note and view link), the tabs row with
+  its view controls (the fixed-width range slot and range button, the range
+  popover and its windowless dimming, the poll label that shortens first,
+  the tab strip's faded overflow edges), and `.cfg-name`, the monospace for
+  a config name inside sans text
 - `src/handlers/status/dash_components.css` -- dashboard STYLE part 2 of 4: the
   shared component vocabulary. Tables that scroll inside their card
   (`.tablewrap`) so the page never scrolls sideways from 720px up, sortable
@@ -7887,7 +7895,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and a start bar
 - `src/handlers/status/dash_tabs.css` -- dashboard STYLE part 4 of 4: the
   per-tab layouts, the Models list items and lane blocks, and the Accounts
-  view's per-pool tables and driver cards last. Cascade order is load-bearing and is the `STYLE_PARTS`
+  view's per-pool tables (one column template every table shares) and driver
+  cards last. Cascade order is load-bearing and is the `STYLE_PARTS`
   declaration order, so these rules land last and may lean on the component
   vocabulary above
 - `src/handlers/status/dash_00_state.js` -- dashboard SCRIPT part 1 of 18: the
@@ -7999,8 +8008,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   malformed payload as `invalidPayloadCard`), contains a builder
   throw in that section's titled error card (`guardedContent`, `safeSection`),
   and records faults in `RENDER_FAULTS` for the badges and status line. Also
-  the state cards, the banner (overload and timeout only: an unreachable
-  daemon clears it, the strip saying so), the verdict strip (`renderVerdict`:
+  the state cards, the banner (only the stopped-polling state,
+  `enterTerminal`; a failed round is said on the verdict strip and the
+  view's status line), `syncRangeSlot` (the request count beside the range
+  button, or a windowless view's span word), the verdict strip (`renderVerdict`:
   the severity, sentence and view target of a current `attention` payload's
   `verdict` via `currentVerdict`; else, through `shownVerdict`, the last one
   shown with its time and why it is not current, "the daemon cannot be
@@ -8019,7 +8030,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   ids (`idKey`, the id scheme comment) and delegated actions (`setAction`
   writes `data-action`/`data-arg`; no builder attaches a listener), the shared
   table (`mkTable(id, caption, cols, {expandable, sortable, rowKey})` with
-  column kinds `C` / `N` / `R` / `K` (`K` an identifier row head) and
+  column kinds `C` / `I` / `N` / `R` / `K` / `W` (`I` an identifier column,
+  `K` an identifier row head) and
   `sortBy` columns, keyed rows that throw on a duplicate key, nulls last and
   ties by key; `xrow` names a row's toggle by an optional `rowName`, ids
   always from the key), the shared detail panel every opened row draws
@@ -8032,7 +8044,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (a same-page link to a view through the `open-view` action, class
   `view-link`), the shared login
   color rule (`loginKind`, `poolsWithUsableLogin`), `copyableCode` (a focusable
-  `<code>` whose Ctrl+A selects its text alone), `srOnlyText` (a
+  `<code>` whose Ctrl+A selects its text alone), the config-name helpers
+  (`cfgName`, `namedText`, `wordsThenName`: a name the operator typed into
+  the config, set in monospace inside sans text), `srOnlyText` (a
   screen-reader-only span), the one usage meter Now and Accounts draw
   (`usageMeter(spec)` inside a `usageMeterList`: label, bar, used figure,
   the reset under the bar and any notes under it, `labelHidden` speaking the
@@ -8053,18 +8067,21 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `setPicked`, redraws, and announces the pane through `#pick-announce` (or
   focuses its heading when stacked). A render never announces, focuses,
   scrolls or animates; `listPaneHoldFocus` returns focus to the shown item
-  after a redraw that held it
+  after a redraw that held it. An optional `spec.held` node ends a list whose
+  remaining items are not drawn yet, and holds back the pane
 - `src/handlers/status/dash_55_attention.js` -- dashboard SCRIPT part 9 of
   18: the shared needs-attention renderer. `attentionSection(rec, idPrefix)`
-  (source `attention`) draws the daemon's list as sent: its broken / degraded
-  counts, a clear line when nothing is active, then each item, all through
-  `attentionSectionWith(rec, idPrefix, head, lead)`, the section shell a view
-  may head its own way (Doctor's tally head). Each item is its own refresh
-  unit with id `<prefix>-attention-<key>`: an active one a card (severity,
-  subject, cause with the raw token as its title and hidden text, a link to
-  its target view, the fix as a focusable `copyableCode` or a remediation in
-  words), a recovered one a single line (`recoveredLine`). Now and Doctor
-  each pass their own prefix, so two views never share an id
+  (source `attention`) draws the daemon's list as sent: `attentionHead`, the
+  one head Now and Doctor share (the title, then the active tally as a figure
+  and state word per state), a clear line when nothing is active, then each
+  item, all through `attentionSectionWith(rec, idPrefix, head, lead)`, the
+  section shell a view may head its own way. Each item is its own refresh
+  unit with id `<prefix>-attention-<key>`: an active one a card (its severity
+  word only when `rowsSayTheirSeverity`, the subject in monospace for an
+  `ATTN_NAMED_KINDS` kind, the cause with the raw token as its title only, a
+  link to its target view, the fix as a focusable `copyableCode` or a
+  remediation in words), a recovered one a single line (`recoveredLine`).
+  Now and Doctor each pass their own prefix, so two views never share an id
 - `src/handlers/status/dash_56_cost.js` -- dashboard SCRIPT part 10 of 18: the
   one estimated cost figure every view draws (`estimatedCost`,
   `estimatedCostFigure`, the `API_PRICE_STAR` / `API_PRICE_NOTE` mark,
@@ -8129,8 +8146,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   traffic over the selected range, guarded the same way in
   `acctSeatTraffic`). `accountsPoolSection` draws one table per pool
   (`acctTable`; sorted pools, an account in several pools under each, then
-  "Not in a pool") over every configured credential from `/status/accounts`:
-  one row per account, named "provider_entry (login_label)", then one column
+  "Not in a pool", which says "No usage windows" once in its head) over every
+  configured credential from `/status/accounts`, every table on one column
+  template (`acctColumns`, a colgroup) so a window column starts at one x in
+  each: one row per account, named "provider_entry (login_label)" and
+  wrapped inside its column only after a separator (`acctSeatName`, the
+  label held to the entry's last piece by `appendSeatLabel`), then one column
   per usage window any account in the table reports (`acctWindowsByKey`
   keys each account's windows by length and scope and throws on a malformed
   or repeated one; `acctWindowColumns` orders them shortest first, headed by
@@ -8156,8 +8177,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   18: the Models view (`buildModels`), one section on `models` that also
   reads `attention` (cause words, recovered ages) and `query_models` (the
   seven-day per-model read, never scoped), each guarded so its loss costs
-  only its own facts; the list is held as a loading skeleton until that read
-  answers. One `Model lanes` section drawn as a `listPane` (`models-lanes`)
+  only its own facts; while that read is pending the list draws only the
+  models it cannot move (`modelsSettledCount`) and ends in a held loading
+  entry. One `Model lanes` section drawn as a `listPane` (`models-lanes`)
   with one item per upstream model (`modelsGroups`: its lanes rolled up,
   items worst state first by `MODELS_STATE_RANK`, which ranks
   `breaker_retrying` under `breaker_open`; `modelsListRow`: the upstream
@@ -8170,9 +8192,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   label at the end of the list. The picked model's pane (`modelsPane`) holds
   one lane block per provider entry (`modelsLaneBlock`, `modelsLaneRows`:
   state unless it is the model's only lane, nickname links, account,
-  refusals, changed in transit and its paths, capabilities, one row each
-  via `modelsRow` / `modelsGroupHead`). Capability and verdict read in plain
-  words (`modelsCapabilityRow`, `modelsCapRow`, `modelsRefusalRow`), the raw
+  changed in transit and its paths, each capability with a result, one row
+  each via `modelsRow` / `modelsGroupHead`, then the capabilities with none
+  yet as one "N not yet seen" line, `modelsUnseenRow`). Capability and
+  verdict read in plain words (`modelsCapabilityRow`, `modelsCapRow`; a
+  learned refusal's value rides its capability row's tooltip), the raw
   tokens leading the tooltip; an empty list and an unmeasured transit draw
   `modelsAbsent`, a faint dash with its word kept for a screen reader.
   Upstream ids and field paths break only at `modelsBreakPieces` points
@@ -8209,9 +8233,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/status/dash_73_tab_doctor.js` -- dashboard SCRIPT part 16 of
   18: the Doctor view's sections, on three sources. `doctorAttentionSection`
   (source `attention`) is the shared `attentionSectionWith` under the `doctor`
-  prefix, headed by `doctorAttentionHead`: the daemon's active tally (broken +
-  degraded, the number the tab badge shows) beside a dot in its worst
-  severity's color, the head alone saying when nothing is active.
+  prefix, headed by `doctorAttentionHead`: the shared `attentionHead` with
+  the daemon's active tally (the number the tab badge shows), the head alone
+  saying when nothing is active, as the figure 0.
   `doctorModelProblemsSection`
   (source `models`) counts the Models view's cause groups (`modelsCauseGroups`)
   with the problem lanes from `modelProblemLanes` beside it and a link to that
@@ -8229,9 +8253,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the finding carries one) under a heading per kind (`findingKindGroups`,
   `doctorFindingKind`), and the passing checks behind a default-closed
   `buildExpander`, grouped by section (`passKindGroups`; both groupings
-  ordered by `inKindOrder` over `PASS_KINDS`, a kind's lead check from
-  `PASS_KIND_LEADS` first, a sentence several checks share said once with
-  their names); the `cache markers` check draws its counts as a list
+  ordered by `inKindOrder` over `PASS_KINDS`, a sentence several checks
+  share said once with their names; the passed price checks are one line
+  counting the models checked with a link to Config, `doctorPricesLine`);
+  each check name goes through `docCheckName`, set in monospace by the
+  `DOC_NAMED_SECTIONS` / `DOC_WORD_NAMES` / `DOC_NAME_LEADS` lists (welded
+  to the Rust producers by `page::tests::name_lists`); the `cache markers`
+  check draws its counts as a list
   (`doctorCacheMarkersEntry`, rows `CACHE_MARKER_ROWS`) from the report's
   `cache_markers` panel only when `cacheMarkerCounts` finds it evaluated with
   whole counts that sum to the lanes, else keeps its sentence; a report with
@@ -8282,12 +8310,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   code selects its text alone; `onListKey` for list keys), the favicons (`faviconState` follows the shown
   verdict: red for a stopped page or a current broken verdict, amber for a
   current degraded one, grey for a verdict not current or aged data), the
-  age ticker, the refresh control, the window picker and its dimming (no
-  range pressed on a windowless view, the selection kept), tab
+  age ticker, the refresh control, the range picker (`#range-trigger`
+  opening the `#windowsel` popover placed under it by `placeRangePopover`,
+  closed on a pick with focus back on the button; dimmed and inert on a
+  windowless view, the selection kept), tab
   selection with keyboard navigation (a pane being hidden ends its entrances
-  through `stopEntrances`), `trackTopbarHeight` (measures the sticky top bar
-  into `--topbar-h`), `placeViewControls` (moves the view controls between
-  the tabs row from 80em and `#viewctl-home` below it, keeping focus), the
+  through `stopEntrances`; `revealTab` scrolls a focused tab into the strip
+  and `markTabOverflow` fades an edge with tabs past it),
+  `trackTopbarHeight` (measures the sticky top bar into `--topbar-h`), the
   `animationend` listener that clears
   a changed mark, and the single load-time statement that starts the loops
 - `src/handlers/status/dashboard-manual-checklist.md` -- the by-hand checks the
@@ -8319,7 +8349,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   opened rows, pending height, alias steps and missing-price keys, `tiles`
   the KPI tiles' gaps, cost figure and empty ledger, `sources` the attention and
   accounts records applied and refused one at a time, `doctor` the Doctor
-  view's attention head, grouped passed checks, price sentences and cache-marker
+  view's attention head, grouped passed checks, prices line and cache-marker
   counts, `config` the Config tab's price-table note, and `cases` each review
   case's signature read back from the drawn page
 - `src/ingress/mod.rs` -- `IngressAdapter` trait (incl. `early_frame`:
