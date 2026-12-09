@@ -28,10 +28,12 @@ pub enum MigrateError {
 
     /// The DB reports a version newer than this build understands. The
     /// caller should refuse to write rather than corrupt a forward-versioned
-    /// file.
+    /// file. The connection does not know its file, so the restore steps name
+    /// it `<ledger>`; `open` turns this into `OpenError::VersionTooNew`, which
+    /// names the file.
     #[error(
         "db schema version {found} is newer than supported {supported}. {}",
-        crate::db::restore_steps(*.supported)
+        crate::db::restore_steps(None, *.supported)
     )]
     VersionTooNew {
         /// On-disk schema version.

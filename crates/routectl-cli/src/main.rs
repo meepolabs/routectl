@@ -2027,7 +2027,7 @@ mod tests {
             "control: the usage report parses"
         );
 
-        let err = Cli::try_parse_from(["routectl", "usage", "downgrade", "--to", "22"])
+        let err = Cli::try_parse_from(["routectl", "usage", "frobnicate"])
             .expect_err("a word after `usage` must not parse");
 
         assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);

@@ -84,7 +84,7 @@ pub fn env_var_for_kind(kind: &str) -> Option<&'static str> {
 /// host). `None` for every other entry, so one vendor's key is never offered
 /// to another vendor's address.
 #[must_use]
-pub fn env_var_offer_for_entry(entry: &ProviderEntry) -> Option<&'static str> {
+pub(crate) fn env_var_offer_for_entry(entry: &ProviderEntry) -> Option<&'static str> {
     if entry.cloud.is_some() {
         return None;
     }

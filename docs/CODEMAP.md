@@ -6159,7 +6159,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   schema step on an existing ledger (1 <= version < current), `open` copies
   it aside with the SQLite backup API to
   `<file>.pre-v<N>-<YYYYMMDDTHHMMSSZ>.bak` (written as `.partial`, verified,
-  renamed, newest `COPIES_KEPT` = 2 kept, ordered by the name's stamp);
+  renamed; `COPIES_KEPT` = 2 kept, the new copy always and otherwise the
+  newest by the name's stamp);
   a failed copy is `OpenError::CopyAside` and no step runs. Also
   `restore_steps`, the restore text both `VersionTooNew` errors carry
 - `src/schema.rs` -- the ledger DDL (`requests`, `capability_learn_events`,

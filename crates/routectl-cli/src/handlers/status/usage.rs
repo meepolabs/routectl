@@ -648,6 +648,7 @@ mod tests {
         );
         assert_eq!(
             open_error_code(&OpenError::VersionTooNew {
+                path: "p".into(),
                 found: 99,
                 supported: 1
             }),

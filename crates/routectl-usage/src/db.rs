@@ -102,13 +102,16 @@ pub enum OpenError {
     },
 
     /// The on-disk DB reports a schema version newer than this binary
-    /// understands. A read-only viewer refuses to guess at a future
-    /// layout rather than silently misread it.
+    /// understands. The migrating open refuses to write a forward-versioned
+    /// file and a read-only viewer refuses to guess at a future layout. The
+    /// message carries the restore steps for the file at `path`.
     #[error(
         "usage db schema version {found} is newer than supported {supported}. {}",
-        restore_steps(*.supported)
+        restore_steps(Some(Path::new(.path)), *.supported)
     )]
     VersionTooNew {
+        /// Path of the forward-versioned ledger.
+        path: String,
         /// On-disk schema version.
         found: i64,
         /// Highest version this binary understands.
@@ -299,7 +302,14 @@ fn open_at(
         copy_aside(&conn, &path, found, now, prepare_copy)?;
     }
 
-    let version = migrate_holding_the_write_lock(&mut conn)?;
+    let version = migrate_holding_the_write_lock(&mut conn).map_err(|err| match err {
+        MigrateError::VersionTooNew { found, supported } => OpenError::VersionTooNew {
+            path: path.display().to_string(),
+            found,
+            supported,
+        },
+        other => OpenError::Migrate(other),
+    })?;
     tracing::info!(
         target: "routectl_usage::db",
         path = %path.display(),
@@ -321,21 +331,44 @@ const COPY_SUFFIX: &str = ".bak";
 /// A copy is written under its final name plus this suffix and renamed into
 /// place only once verified.
 const PARTIAL_SUFFIX: &str = ".partial";
-/// How many copies of one ledger are kept; older ones are removed after a new
-/// copy is published.
+/// How many copies of one ledger are kept, the one just published included;
+/// older ones are removed after a new copy is published.
 const COPIES_KEPT: usize = 2;
 /// Width of the UTC stamp `YYYYMMDDTHHMMSSZ`. Fixed width makes name order
 /// chronological.
 const STAMP_LEN: usize = 16;
+/// The stamp's layout, as `copy_stamp` writes it.
+const STAMP_FORMAT: &[time::format_description::BorrowedFormatItem<'static>] =
+    time::macros::format_description!("[year][month][day]T[hour][minute][second]Z");
 
 /// The restore steps both `VersionTooNew` errors carry, for a binary that
-/// understands up to `supported`.
-pub fn restore_steps(supported: i64) -> String {
+/// understands up to `supported`. `ledger` is the forward-versioned file when
+/// the caller knows it; without it the steps name the file `<ledger>`.
+///
+/// The copy to restore is the newest one whose version is at most
+/// `supported`, not one named for `supported`: a ledger that skipped
+/// releases was copied under the version it had, and this binary upgrades
+/// an older copy itself.
+pub fn restore_steps(ledger: Option<&Path>, supported: i64) -> String {
+    let (dir, name) = ledger.map_or_else(
+        || ("the ledger's directory".to_owned(), "<ledger>".to_owned()),
+        |path| {
+            let dir = match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent.display().to_string(),
+                _ => ".".to_owned(),
+            };
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            (dir, name)
+        },
+    );
     format!(
-        "To return to the ledger as it was before the upgrade, stop routectl, replace \
-         usage.db with the newest usage.db{COPY_INFIX}{supported}-<UTC time>{COPY_SUFFIX} \
-         in the same directory, delete usage.db-wal and usage.db-shm, and start the \
-         previous routectl again. Usage recorded since the upgrade is not in that copy."
+        "To return to the ledger as it was before the upgrade, stop routectl; in {dir}, \
+         replace {name} with the newest {name}{COPY_INFIX}<N>-<UTC time>{COPY_SUFFIX} \
+         whose <N> is {supported} or lower, delete {name}-wal and {name}-shm, and start \
+         the previous routectl again. Usage recorded since the upgrade is not in that copy."
     )
 }
 
@@ -353,15 +386,9 @@ fn copy_stamp(now: SystemTime) -> String {
     )
 }
 
-/// Whether `stamp` has the exact `YYYYMMDDTHHMMSSZ` shape.
+/// Whether `stamp` is exactly `YYYYMMDDTHHMMSSZ` and names a real UTC time.
 fn is_stamp(stamp: &str) -> bool {
-    let bytes = stamp.as_bytes();
-    bytes.len() == STAMP_LEN
-        && bytes.iter().enumerate().all(|(i, b)| match i {
-            8 => *b == b'T',
-            15 => *b == b'Z',
-            _ => b.is_ascii_digit(),
-        })
+    stamp.len() == STAMP_LEN && time::PrimitiveDateTime::parse(stamp, STAMP_FORMAT).is_ok()
 }
 
 /// The stamp of `name` when it is a copy of the ledger called `ledger`, else
@@ -398,8 +425,9 @@ fn copy_io_error(err: rusqlite::Error) -> std::io::Error {
 
 /// Copy the ledger open on `src` aside before a schema step, as described
 /// on [`OpenError::CopyAside`]: back up into `<copy>.partial`, verify it,
-/// rename it into place, log it, then keep the newest `COPIES_KEPT`. Any
-/// failure removes the partial copy and prunes nothing.
+/// rename it into place, log it, then prune to `COPIES_KEPT` copies, the new
+/// one always among them. Any failure removes the partial copy and prunes
+/// nothing.
 fn copy_aside(
     src: &Connection,
     path: &Path,
@@ -415,16 +443,17 @@ fn copy_aside(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let copy = dir.join(format!(
+    let copy_name = format!(
         "{ledger}{COPY_INFIX}{from_version}-{}{COPY_SUFFIX}",
         copy_stamp(now)
-    ));
+    );
+    let copy = dir.join(&copy_name);
     let partial = sidecar_path(&copy, PARTIAL_SUFFIX);
 
     remove_partial_copies(&dir, &ledger);
-    let published = write_verified_copy(src, &partial, from_version, prepare)
+    let written = write_verified_copy(src, &partial, from_version, prepare)
         .and_then(|()| std::fs::rename(&partial, &copy));
-    if let Err(source) = published {
+    if let Err(source) = written {
         remove_partial_copies(&dir, &ledger);
         return Err(OpenError::CopyAside {
             dir: dir.display().to_string(),
@@ -439,7 +468,7 @@ fn copy_aside(
         to_version = SCHEMA_VERSION,
         "copied usage db aside before upgrading it"
     );
-    prune_copies(&dir, &ledger);
+    prune_copies(&dir, &ledger, &copy_name);
     Ok(())
 }
 
@@ -527,20 +556,24 @@ fn remove_partial_copies(dir: &Path, ledger: &str) {
     }
 }
 
-/// Keep the newest `COPIES_KEPT` copies of `ledger` in `dir`, ordered by the
-/// stamp in the name (never by mtime), and remove the rest.
-fn prune_copies(dir: &Path, ledger: &str) {
+/// Keep `published` and the newest `COPIES_KEPT - 1` other copies of
+/// `ledger` in `dir`, ordered by the stamp in the name (never by mtime), and
+/// remove the rest. `published` is kept whatever its stamp: a clock set back
+/// gives it the oldest one, and it is the only copy of the state about to be
+/// upgraded.
+fn prune_copies(dir: &Path, ledger: &str, published: &str) {
     let names = match regular_file_names(dir) {
         Ok(names) => names,
         Err(error) => return warn_unlisted(dir, &error),
     };
-    let mut copies: Vec<(&str, &String)> = names
+    let mut others: Vec<(&str, &String)> = names
         .iter()
+        .filter(|n| n.as_str() != published)
         .filter_map(|n| copy_stamp_of(n, ledger).map(|stamp| (stamp, n)))
         .collect();
-    copies.sort_unstable();
-    let surplus = copies.len().saturating_sub(COPIES_KEPT);
-    for (_, name) in &copies[..surplus] {
+    others.sort_unstable();
+    let surplus = others.len().saturating_sub(COPIES_KEPT - 1);
+    for (_, name) in &others[..surplus] {
         remove_logged(dir, name);
     }
 }
@@ -562,11 +595,11 @@ fn warn_unlisted(dir: &Path, error: &std::io::Error) {
 /// IMMEDIATE begin takes the write lock first and so waits out the busy
 /// timeout. The connection returns to DEFERRED afterwards so later
 /// transactions on it (read snapshots included) do not take the write lock.
-fn migrate_holding_the_write_lock(conn: &mut Connection) -> Result<i64, OpenError> {
+fn migrate_holding_the_write_lock(conn: &mut Connection) -> Result<i64, MigrateError> {
     conn.set_transaction_behavior(TransactionBehavior::Immediate);
     let migrated = migrate_to_current(conn, now_epoch_ms());
     conn.set_transaction_behavior(TransactionBehavior::Deferred);
-    Ok(migrated?)
+    migrated
 }
 
 /// Open the usage DB at `path` for reading only. Unlike `open`, this does
@@ -638,7 +671,7 @@ fn open_readonly_with_timeout(
     conn.busy_timeout(std::time::Duration::from_millis(busy_timeout_ms))
         .map_err(OpenError::Pragma)?;
 
-    verify_readable_version(&conn)?;
+    verify_readable_version(&conn, &path)?;
     ensure_requests_table(&conn, &path)?;
     if check_wal {
         verify_wal_readonly(&conn)?;
@@ -651,12 +684,13 @@ fn open_readonly_with_timeout(
 /// binary. Too-new means the layout is unknown; too-old means the schema has
 /// unmigrated columns that would produce raw SQLite errors on first query.
 /// Equal is the only readable state for a non-migrating viewer.
-fn verify_readable_version(conn: &Connection) -> Result<(), OpenError> {
+fn verify_readable_version(conn: &Connection, path: &Path) -> Result<(), OpenError> {
     let found: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(OpenError::Pragma)?;
     if found > SCHEMA_VERSION {
         return Err(OpenError::VersionTooNew {
+            path: path.display().to_string(),
             found,
             supported: SCHEMA_VERSION,
         });

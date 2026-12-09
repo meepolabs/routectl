@@ -112,7 +112,63 @@ fn partial_files(dir: &Path) -> Vec<String> {
 }
 
 fn copy_name(from: i64, stamp: &str) -> String {
-    format!("usage.db.pre-v{from}-{stamp}.bak")
+    copy_name_of("usage.db", from, stamp)
+}
+
+fn copy_name_of(ledger: &str, from: i64, stamp: &str) -> String {
+    format!("{ledger}.pre-v{from}-{stamp}.bak")
+}
+
+/// Every entry in `dir` except the ledger called `ledger` and its sidecars,
+/// sorted.
+fn entries_beside(dir: &Path, ledger: &str) -> Vec<String> {
+    let own = [
+        ledger.to_owned(),
+        format!("{ledger}-wal"),
+        format!("{ledger}-shm"),
+    ];
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("read dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| !own.contains(n))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A v20 ledger, as a v20 binary leaves it: a previous-version ledger with
+/// the v21 cache-write columns, the v21 and v22 indexes and the v23 table
+/// gone and both stamps at 20.
+fn v20_ledger(path: &Path) {
+    previous_ledger(path);
+    let conn = Connection::open(path).expect("raw open");
+    conn.execute_batch(
+        "DROP INDEX idx_requests_agg;
+         DROP INDEX idx_requests_errors;
+         DROP INDEX idx_requests_quota_seat;
+         DROP INDEX idx_requests_cache_write_ts_start;
+         ALTER TABLE requests DROP COLUMN cache_write_tokens;
+         ALTER TABLE requests DROP COLUMN cache_write_lifetimes;
+         UPDATE meta SET value = '20' WHERE key = 'schema_version';
+         PRAGMA user_version = 20;",
+    )
+    .expect("stamp v20");
+}
+
+/// The schema version in the name of `name` when it is a copy of `ledger`.
+fn copy_version_of(name: &str, ledger: &str) -> Option<i64> {
+    copy_stamp_of(name, ledger)?;
+    let rest = name.strip_prefix(ledger)?.strip_prefix(".pre-v")?;
+    rest.split_once('-')?.0.parse().ok()
+}
+
+/// Lift the closed ledger at `path` past this binary's schema, as a newer
+/// release would leave it.
+fn stamp_newer(path: &Path) {
+    Connection::open(path)
+        .expect("raw")
+        .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
+        .expect("bump");
 }
 
 #[test]
@@ -317,6 +373,12 @@ fn retention_keeps_newest_two_and_spares_lookalikes() {
         format!("usage.db.pre-v{PREVIOUS}-x.bak"),
         format!("other.db.pre-v{PREVIOUS}-{future}.bak"),
         format!("usage.db.pre-v{PREVIOUS}-{future}.bak.old"),
+        copy_name(PREVIOUS, "20991331T000000Z"),
+        copy_name(PREVIOUS, "20991232T000000Z"),
+        copy_name(PREVIOUS, "20990230T000000Z"),
+        copy_name(PREVIOUS, "20991231T240000Z"),
+        copy_name(PREVIOUS, "20991231T236000Z"),
+        copy_name(PREVIOUS, "20991231T235960Z"),
     ];
     for decoy in &decoy_files {
         std::fs::write(dir.path().join(decoy), "decoy").expect("decoy");
@@ -336,9 +398,10 @@ fn retention_keeps_newest_two_and_spares_lookalikes() {
     }
 
     // Assert
+    let decoy_dir_name = copy_name(PREVIOUS, future);
     let real: Vec<String> = bak_names(dir.path())
         .into_iter()
-        .filter(|n| n.starts_with("usage.db.pre-v") && !n.contains(future) && !n.contains("-x."))
+        .filter(|n| !decoy_files.contains(n) && *n != decoy_dir_name)
         .collect();
     assert_eq!(
         real,
@@ -348,7 +411,8 @@ fn retention_keeps_newest_two_and_spares_lookalikes() {
         ]
     );
     for decoy in &decoy_files {
-        assert!(dir.path().join(decoy).is_file(), "{decoy} survives");
+        let content = std::fs::read_to_string(dir.path().join(decoy)).expect("decoy survives");
+        assert_eq!(content, "decoy", "{decoy} untouched");
     }
     assert!(decoy_dir.is_dir(), "matching directory survives");
     assert!(!stale_partial.exists(), "stale partial removed");
@@ -430,30 +494,250 @@ fn restoring_beside_the_newer_wal_reads_the_newer_schema() {
 }
 
 #[test]
-fn version_too_new_names_the_restore_steps() {
-    // Rows: the migrating open and the read-only open, on one newer file.
-    let (_dir, path) = temp_db_path();
-    drop(open(&path).expect("seed"));
-    Connection::open(&path)
-        .expect("raw")
-        .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
-        .expect("bump");
-    let cases: [(&str, Result<UsageDb, OpenError>); 2] = [
-        ("open", open(&path)),
-        ("open_readonly", open_readonly(&path)),
+fn prune_keeps_the_copy_just_published_whatever_its_stamp() {
+    // Each row: (name, ledger file name, files already beside the ledger,
+    // every entry expected beside it afterwards). The new copy is stamped
+    // `now`; a day ahead stands for a clock that was set back since.
+    let now = "20261208T101500Z";
+    let day_ahead = "20261209T101500Z";
+    let day_ahead_later = "20261209T101600Z";
+    let ahead = |ledger: &str| {
+        vec![
+            copy_name_of(ledger, PREVIOUS - 1, day_ahead),
+            copy_name_of(ledger, PREVIOUS - 1, day_ahead_later),
+        ]
+    };
+    let kept_ahead = |ledger: &str| {
+        let mut names = vec![
+            copy_name_of(ledger, PREVIOUS - 1, day_ahead_later),
+            copy_name_of(ledger, PREVIOUS, now),
+        ];
+        names.sort();
+        names
+    };
+    let lookalikes = vec![
+        "usage.db.bak".to_owned(),
+        copy_name(PREVIOUS, "20991331T000000Z"),
+        format!("other.db.pre-v{PREVIOUS}-{day_ahead}.bak"),
+    ];
+    let mut lookalikes_kept = lookalikes.clone();
+    lookalikes_kept.push(copy_name(PREVIOUS, now));
+    lookalikes_kept.sort();
+    let cases: Vec<(&str, &str, Vec<String>, Vec<String>)> = vec![
+        (
+            "clock set back, default name",
+            "usage.db",
+            ahead("usage.db"),
+            kept_ahead("usage.db"),
+        ),
+        (
+            "clock set back, custom name",
+            "ledger.sqlite",
+            ahead("ledger.sqlite"),
+            kept_ahead("ledger.sqlite"),
+        ),
+        (
+            "clock set back, name with a space and dots",
+            "my usage.v2.db",
+            ahead("my usage.v2.db"),
+            kept_ahead("my usage.v2.db"),
+        ),
+        (
+            "equal stamps",
+            "usage.db",
+            vec![copy_name(PREVIOUS - 2, now), copy_name(PREVIOUS - 1, now)],
+            vec![copy_name(PREVIOUS - 1, now), copy_name(PREVIOUS, now)],
+        ),
+        (
+            "no other copy",
+            "usage.db",
+            vec![],
+            vec![copy_name(PREVIOUS, now)],
+        ),
+        ("only lookalikes", "usage.db", lookalikes, lookalikes_kept),
     ];
 
-    for (name, result) in cases {
+    for (name, ledger, existing, want) in cases {
+        // Arrange
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join(ledger);
+        previous_ledger(&path);
+        for file in &existing {
+            std::fs::write(dir.path().join(file), "existing").expect("existing");
+        }
+
         // Act
-        let message = result.err().map(|e| e.to_string()).unwrap_or_default();
+        drop(open_at(&path, at(0), no_prepare).expect("open"));
 
         // Assert
-        assert!(
-            message.contains("newer than supported"),
-            "{name}: {message}"
-        );
-        for phrase in [".pre-v", ".bak", "-wal", "-shm", "previous routectl"] {
-            assert!(message.contains(phrase), "{name}: {phrase:?} in {message}");
+        assert_eq!(entries_beside(dir.path(), ledger), want, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn prune_keeps_the_copy_just_published_for_a_non_utf8_ledger_name() {
+    use std::os::unix::ffi::OsStrExt;
+
+    // Arrange: two copies stamped a day ahead of the new one. Copy names
+    // carry the ledger name as shown, invalid bytes replaced.
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"usage-\xff.db"));
+    previous_ledger(&path);
+    let shown = "usage-\u{fffd}.db";
+    for stamp in ["20261209T101500Z", "20261209T101600Z"] {
+        std::fs::write(
+            dir.path().join(copy_name_of(shown, PREVIOUS - 1, stamp)),
+            "existing",
+        )
+        .expect("existing");
+    }
+
+    // Act
+    drop(open_at(&path, at(0), no_prepare).expect("open"));
+
+    // Assert
+    assert_eq!(
+        bak_names(dir.path()),
+        vec![
+            copy_name_of(shown, PREVIOUS - 1, "20261209T101600Z"),
+            copy_name_of(shown, PREVIOUS, "20261208T101500Z"),
+        ]
+    );
+}
+
+#[test]
+fn version_too_new_names_the_ledger_file_and_its_sidecars() {
+    // Rows: every opener on the default name and on a custom one.
+    type Opener = fn(&Path) -> Result<UsageDb, OpenError>;
+    let openers: [(&str, Opener); 3] = [
+        ("open", |p| open(p)),
+        ("open_readonly", |p| open_readonly(p)),
+        ("open_readonly_fastfail", |p| open_readonly_fastfail(p)),
+    ];
+
+    for ledger in ["usage.db", "ledger.sqlite"] {
+        for (opener_name, opener) in openers {
+            // Arrange
+            let row = format!("{ledger} via {opener_name}");
+            let dir = TempDir::new().expect("tempdir");
+            let path = dir.path().join(ledger);
+            drop(open(&path).expect("seed"));
+            stamp_newer(&path);
+
+            // Act
+            let err = opener(&path)
+                .err()
+                .unwrap_or_else(|| panic!("{row}: open must fail"));
+
+            // Assert
+            match &err {
+                OpenError::VersionTooNew { path: named, .. } => {
+                    assert_eq!(*named, path.display().to_string(), "{row}");
+                }
+                other => panic!("{row}: want VersionTooNew, got {other:?}"),
+            }
+            let message = err.to_string();
+            let dir_text = dir.path().display().to_string();
+            let wanted = [
+                "newer than supported".to_owned(),
+                format!("stop routectl; in {dir_text}, replace {ledger} with the newest"),
+                format!("{ledger}.pre-v<N>-<UTC time>.bak whose <N> is {SCHEMA_VERSION} or lower"),
+                format!("delete {ledger}-wal and {ledger}-shm"),
+                "start the previous routectl again".to_owned(),
+            ];
+            for phrase in &wanted {
+                assert!(message.contains(phrase), "{row}: {phrase:?} in {message}");
+            }
+            if ledger != "usage.db" {
+                assert!(!message.contains("usage.db"), "{row}: {message}");
+            }
         }
     }
+}
+
+#[test]
+fn migrate_version_too_new_names_no_file() {
+    // Arrange: a connection that does not know its file.
+    let (_dir, path) = temp_db_path();
+    drop(open(&path).expect("seed"));
+    stamp_newer(&path);
+    let conn = Connection::open(&path).expect("raw");
+
+    // Act
+    let message = migrate_to_current(&conn, 0)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+
+    // Assert
+    assert!(
+        message.contains("replace <ledger> with the newest <ledger>.pre-v<N>"),
+        "{message}"
+    );
+    assert!(
+        message.contains("<ledger>-wal and <ledger>-shm"),
+        "{message}"
+    );
+    assert!(!message.contains("usage.db"), "{message}");
+}
+
+#[test]
+fn restore_after_a_skipped_version_upgrade_finds_the_copy_the_text_names() {
+    // Arrange: a v20 ledger upgraded straight to the current version, then
+    // lifted past it as a later release would leave it.
+    let (dir, path) = temp_db_path();
+    v20_ledger(&path);
+    let rows_before = requests_contents(&Connection::open(&path).expect("raw"));
+    drop(open_at(&path, at(0), no_prepare).expect("upgrade"));
+    stamp_newer(&path);
+
+    // Act: the text this binary shows for the newer file.
+    let message = open(&path).err().map(|e| e.to_string()).unwrap_or_default();
+
+    // Assert: the text's rule picks out an existing copy, and no copy is
+    // named for the supported version.
+    let rule = format!("whose <N> is {SCHEMA_VERSION} or lower");
+    assert!(message.contains(&rule), "{message}");
+    let copies = bak_names(dir.path());
+    let matching: Vec<&String> = copies
+        .iter()
+        .filter(|n| copy_version_of(n, "usage.db").is_some_and(|v| v <= SCHEMA_VERSION))
+        .collect();
+    assert_eq!(matching, vec![&copy_name(20, "20261208T101500Z")]);
+    let supported_infix = format!(".pre-v{SCHEMA_VERSION}-");
+    assert!(
+        !copies.iter().any(|n| n.contains(&supported_infix)),
+        "{copies:?}"
+    );
+
+    // Act: follow the steps; this binary stands in for the previous release.
+    std::fs::rename(dir.path().join(matching[0]), &path).expect("put the copy back");
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = sidecar_path(&path, suffix);
+        if sidecar.exists() {
+            std::fs::remove_file(sidecar).expect("delete sidecar");
+        }
+    }
+    assert_eq!(
+        user_version_of(&path),
+        20,
+        "the file put back is the v20 one"
+    );
+    let reopened = open_at(&path, at(60), no_prepare).expect("open the file put back");
+
+    // Assert: it migrates the copy forward itself and keeps every row.
+    let version: i64 = reopened
+        .conn()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(version, SCHEMA_VERSION);
+    let width = rows_before[0].len();
+    let rows_after: Vec<Vec<Value>> = requests_contents(reopened.conn())
+        .into_iter()
+        .map(|row| row[..width].to_vec())
+        .collect();
+    assert_eq!(rows_after, rows_before);
 }

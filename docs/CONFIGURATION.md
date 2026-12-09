@@ -4990,17 +4990,22 @@ source, reason and `terminal_source` counts.
 
 When a new release changes the layout of the usage database, routectl
 upgrades the file the first time the daemon starts. Before it changes
-anything, it copies the database to a file next to it, named for the
-schema version it had and the time of the copy in UTC:
+anything, it copies the database to a file next to it. The copy's name is
+the database's file name, the schema version it had, and the time of the
+copy in UTC. For the default `usage.db` it looks like this:
 
 ```text
 usage.db.pre-v22-20261208T101500Z.bak
 ```
 
+If `[usage] db_path` names another file, the copies carry that file's
+name, for example `ledger.sqlite.pre-v22-20261208T101500Z.bak`.
+
 routectl logs the copy's path in one INFO line, `copied usage db aside
-before upgrading it`. It keeps the two newest copies of each database and
-removes older ones. A new database, or one already at the current version,
-gets no copy. The copy is as large as the database.
+before upgrading it`. It keeps two copies of each database: the one it
+just made and the newest one before it. It removes older ones. A new
+database, or one already at the current version, gets no copy. The copy is
+as large as the database.
 
 If the copy cannot be made, for example because the disk is full, routectl
 does not upgrade the database. The file stays as it was, the proxy keeps
@@ -5016,12 +5021,19 @@ usage db not upgraded: no room to copy it aside in /home/user/.config/routectl (
 Free space, or fix the cause, then restart routectl. It tries the copy
 again on each start.
 
-To go back to the release you upgraded from, restore its copy:
+To go back to the release you upgraded from, restore its copy. The steps
+use `usage.db`; if `[usage] db_path` names another file, use that file's
+name instead.
 
 1. Stop routectl.
 2. In the database's directory, replace `usage.db` with the newest
-   `usage.db.pre-v<N>-<time>.bak`, where `<N>` is the schema version the
-   older release uses.
+   `usage.db.pre-v<N>-<time>.bak` whose `<N>` is no higher than the
+   schema version the older release supports. The older release's error
+   message names that version as `supported`. A copy with a lower `<N>`
+   is fine: the older release upgrades it when it starts. The copy is
+   named for the version the database had, so after an upgrade that
+   skipped releases there may be no copy named for the older release's
+   own version.
 3. Delete `usage.db-wal` and `usage.db-shm`. If you keep them, they can
    carry the newer layout back into the restored file.
 4. Install and start the older release.
