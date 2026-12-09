@@ -72,7 +72,7 @@ a name of your choosing. Open `~/.config/routectl/config.toml` and add:
 ```toml
 [models.fast]
 provider = "deepseek"
-upstream = "deepseek-chat"
+upstream = "deepseek-flash"
 ```
 
 `fast` is the model name your harness asks for. `upstream` is the name the service itself uses.
@@ -183,11 +183,11 @@ auth       = "bearer"
 
 [models.heavy]
 provider = "anthropic-api-key"
-upstream = "claude-opus-4-7-20260301"
+upstream = "claude-opus-4-8"
 
 [models.fast]
 provider          = "deepseek"
-upstream          = "deepseek-chat"
+upstream          = "deepseek-flash"
 reasoning_dialect = "deepseek"
 
 [aliases]
