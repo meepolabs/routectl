@@ -1,0 +1,310 @@
+# See usage and cost
+
+This page shows how to read what routectl recorded: how much you used, on which account and model, what it
+cost, and whether the provider's prompt cache is being used. Read it once a harness sends requests through
+routectl. If no request has been answered yet, start with [Getting started](GETTING-STARTED.md).
+
+routectl records one row for every request in a database on your machine: the model, the provider and the
+account that served it, the token counts, the timing and the outcome. It does not record the text of prompts
+or answers. The dashboard and `routectl usage` both read that database.
+
+The examples come from a config with three models: `sonnet` and `haiku` on a provider entry named
+`anthropic-api` that uses an API key, and `local` on an OpenAI-compatible server on the same machine. Your
+names and figures differ.
+
+## Before you start
+
+- `routectl serve` is running, and `curl http://127.0.0.1:8787/health` answers.
+- At least one request went through routectl.
+
+## 1. Open the dashboard
+
+Open `http://127.0.0.1:8787/` in a browser. The page is read-only and refreshes by itself.
+
+The buttons at the top right choose the range: Today, 24 h, Week, 7 days, Month or All. The range applies to
+Now, Accounts and Traffic. Models, Config and Doctor show the current state, and the range buttons are dimmed
+there.
+
+| View | What it shows |
+|---|---|
+| Now | What needs attention. One card for each provider with its cost, its requests and its share of all requests; click a card to limit the figures under it to that provider. Then the figures for the range: Requests, Time to first token, Served by fallback, Busiest hour or day, Tokens, Cache traffic, Cache hit and Est. cost. |
+| Accounts | Every account, by pool: whether its login or key can be used, how much of each usage limit a subscription account has used and when the limit resets, and the requests and cost in the range. |
+| Traffic | One table for the range, grouped by Model, Alias, Provider or Seat. A seat is an account; the config and the commands call it that. The columns are Requests, Error rate, Input, Output, Cache read, Cache write, Cost and Cache hit. Click a row to see more, such as which model an alias sent its requests to and which prices are missing. |
+| Models | Each provider model in your config, with its state and what routectl has learned that it accepts or refuses. |
+| Config | The config in effect: the file it was loaded from, the routectl version that is running, the aliases, the models with their prices, the providers and the retry rules. |
+| Doctor | The findings of the doctor report: what needs fixing first, then the checks that passed, by kind. |
+
+When listener tokens are set, the dashboard answers 401 in a browser. Use the commands below instead.
+
+## 2. Read usage in a terminal
+
+```bash
+routectl usage --today
+```
+
+```
+== today ==
+model   reqs  err  input  output  cache_read  hit%
+haiku     11    0  10.5K    3905       34.6K   77%
+local      8    0  29.6K    2240           -     -
+sonnet    18    0  49.8K    6405      231.1K   82%
+total     37    0  89.9K   12.6K      265.7K   81%
+cache hit 81%
+```
+
+A few more lines and a legend for the columns follow. `reqs` counts requests and `err` the ones that failed.
+`input` counts the prompt tokens that were not read from the cache, including the ones written to it, and
+`cache_read` counts the ones read from it. The dashboard's Input column leaves the written tokens out and
+shows them under Cache write, so it is smaller for the same range.
+
+**Choose the range.** Give one of these flags:
+
+| Flag | Range |
+|---|---|
+| `--today` | Since midnight today. |
+| `--this-week` | Since Monday 00:00. |
+| `--this-month` | Since the 1st at 00:00. |
+| `--last-24h` | The 24 hours ending now. |
+| `--last-7d` | The 7 days ending now. |
+| `--all` | Everything recorded. |
+| `--since <date>` | From that day, written as `2026-12-01`. Add `--until <date>` to end on a day other than today. |
+
+Days start at midnight in your machine's time zone. With no range flag, `routectl usage` prints four tables:
+today, this week, this month and all time. Each time `routectl serve` starts, it deletes rows older than 90
+days. `retention_days` changes that; see "Usage accounting" in the
+[configuration reference](CONFIGURATION.md#usage-accounting-usage).
+
+**Choose what a row is.** `--by` takes one of four values:
+
+| Flag | One row for each |
+|---|---|
+| `--by model` | Model entry in your config that answered. This is what you get without `--by`. |
+| `--by alias` | Model name the harness asked for. |
+| `--by provider` | Provider entry. |
+| `--by seat` | Account. |
+
+```bash
+routectl usage --today --by alias
+```
+
+```
+== today ==
+alias              reqs  err  input  output  cache_read  hit%
+claude-haiku-4-5     11    0  10.5K    3905       34.6K   77%
+claude-opus-4-6       2    0  14.7K     675       14.2K   49%
+claude-sonnet-4-6    16    0  35.1K    5730      216.9K   86%
+local                 8    0  29.6K    2240           -     -
+total                37    0  89.9K   12.6K      265.7K   81%
+```
+
+Each row is a model name that a client asked for. Nothing in this config matches `claude-opus-4-6`, so the
+`default` alias sent those two requests to `sonnet`. The Traffic view grouped by Alias shows the same rows;
+open one to see the model it went to.
+
+```bash
+routectl usage --today --by seat
+```
+
+```
+== today ==
+seat            reqs  err  input  output  cache_read  hit%
+#anthropic-api    29    0  60.3K   10.3K      265.7K   81%
+#local             8    0  29.6K    2240           -     -
+total             37    0  89.9K   12.6K      265.7K   81%
+```
+
+An account that is an API key appears as `#` and the name of its provider entry. A subscription account
+appears under the name of its login: `anthropic`, or `anthropic#work` for a login made with `--label work`.
+Requests with no account recorded are grouped as `(unattributed)`.
+
+## 3. Read the cost
+
+```bash
+routectl usage --today --detail
+```
+
+```
+== today ==
+model   reqs  err  input  output  cache_read  hit%            cost
+haiku     11    0  10.5K    3905       34.6K   77%          $0.036
+local      8    0  29.6K    2240           -     -             n/a
+sonnet    18    0  49.8K    6405      231.1K   82%          $0.351
+total     37    0  89.9K   12.6K      265.7K   81%  $0.387 partial
+```
+
+`--detail` prints more columns after `cost`; they are left out here.
+
+- **Cost is an estimate.** routectl multiplies the recorded token counts by a price for each million tokens.
+  It does this each time you look and stores no cost, so a price you correct later also changes the cost
+  shown for earlier requests. Prices are used for these figures only: no routing decision reads them.
+- **Where a price comes from.** For input, output, cache read and cache write separately, the first of these
+  that has a figure: a `pricing` table on the model in your config, then the table that
+  `routectl prices refresh` downloaded, then the table shipped with the release.
+- **An unknown price is shown as unknown, never as zero.** The command prints `n/a`. The dashboard prints
+  `-` and names what it left out when you point at the figure. `partial` on a total means that it leaves the
+  unpriced requests out.
+
+`routectl doctor` lists the prices in effect, in USD for each million tokens, and which ones are missing:
+
+```
+[Cost pricing]
+  PASS haiku: in $1.00, out $5.00, cache read $0.10, write 5m $1.25 / 1h $2.00
+  PASS local: no price for input, output, cache read, cache write 5m, cache write 1h - set in [models.local.pricing]
+  PASS price tables: refreshed none, shipped 2026-11-09
+  PASS sonnet: in $3.00, out $15.00, cache read $0.30, write 5m $3.75 / 1h $6.00
+```
+
+`local` has no price: for an OpenAI-compatible provider the price tables are matched by the provider's
+address, and an address on your own machine matches none of them.
+
+**A subscription account** is billed by its plan, not by the token. For its requests the cost column shows
+what the same tokens would cost at API prices, marked `~$`. With the two Claude models on a subscription
+account, the same usage reads:
+
+```
+model   reqs  err  input  output  cache_read  hit%               cost
+haiku     11    0  10.5K    3905       34.6K   77%  n/a (sub ~$0.036)
+local      8    0  29.6K    2240           -     -                n/a
+sonnet    18    0  49.8K    6405      231.1K   82%  n/a (sub ~$0.351)
+total     37    0  89.9K   12.6K      265.7K   81%  n/a (sub ~$0.387)
+```
+
+`n/a` says that there is no charge for each token. The `~$` figure is a comparison, not a bill, and the
+command never adds it to a real cost. The dashboard shows one estimated figure and puts a `*` after it when
+part of it is at API prices; a line reading `* at API prices` under the figures says so.
+
+## 4. See whether the cache is working
+
+`hit%`, and the `cache hit` line under the table, is the share of prompt tokens that the provider reported as
+read from its cache: `cache_read` divided by `cache_read` plus `input`.
+
+- A `-` means that the provider reported no cache figures for those requests. That is not the same as `0%`.
+  Such requests are left out of the rate, so the `total` row above reads 81%, the rate of the two models
+  that report cache figures.
+- To find where the rate is low, group by alias or by account.
+- On the dashboard, Now shows Cache hit and Cache traffic for the range, and Traffic has the Cache read,
+  Cache write and Cache hit columns for each row.
+
+## 5. Set a missing price, or refresh the prices
+
+**Set a price yourself.** Add a `pricing` table to the model's entry in `~/.config/routectl/config.toml`. The
+entry then reads:
+
+```toml
+[models.local]
+provider = "local"
+upstream = "my-local-model"
+
+[models.local.pricing]
+input_per_mtok  = 0.20
+output_per_mtok = 0.60
+```
+
+The two figures are examples; take yours from your provider's price list. The keys you are most likely to set
+are `input_per_mtok`, `output_per_mtok`, `cache_read_per_mtok`, `cache_write_5m_per_mtok` and
+`cache_write_1h_per_mtok`, in USD for each million tokens. A key you leave out is taken from the price
+tables, or stays unknown.
+
+```bash
+routectl usage --today --detail
+```
+
+```
+model   reqs  err  input  output  cache_read  hit%    cost
+haiku     11    0  10.5K    3905       34.6K   77%  $0.036
+local      8    0  29.6K    2240           -     -  $0.007
+sonnet    18    0  49.8K    6405      231.1K   82%  $0.351
+total     37    0  89.9K   12.6K      265.7K   81%  $0.395
+```
+
+**Refresh the price table.**
+
+```bash
+routectl prices refresh
+```
+
+This command makes a network call: it downloads the price list of models.dev from
+`https://models.dev/api.json`, checks it, and writes it as `prices.json` into the config folder. It is the
+only network call routectl makes for prices. It prints one line:
+
+```
+prices refreshed: <count> models from <count> providers, table dated <date>
+```
+
+A running routectl uses the new table from the next time you look, with no restart. When the download or
+the check fails, the command stops with an error and the table you had stays in place. Nothing runs this
+command for you. To run it on a schedule, see "Refreshing the price table" in the
+[configuration reference](CONFIGURATION.md#refreshing-the-price-table-routectl-prices-refresh).
+
+## Check that it works
+
+Note the `total` row, send one message from your harness or the request below, and look again:
+
+```bash
+routectl usage --today
+```
+
+```
+total     37    0  89.9K   12.6K      265.7K   81%
+```
+
+```bash
+curl http://127.0.0.1:8787/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -d '{"model":"default","messages":[{"role":"user","content":"hello"}]}'
+```
+
+```bash
+routectl usage --today
+```
+
+```
+total     38    0  104.2K   12.9K      265.7K   78%
+```
+
+`reqs` went up by one.
+
+## What commonly goes wrong
+
+**`routectl usage` says there is nothing.**
+
+```
+no usage data yet (nothing recorded at /home/user/.config/routectl/usage.db)
+```
+
+No request has been recorded in this config folder. Check that the harness reaches routectl; see
+[Check that requests go through routectl](CONNECT-A-HARNESS.md#check-that-requests-go-through-routectl).
+
+**`routectl usage` says the database predates this binary.**
+
+```
+usage db at /home/user/.config/routectl/usage.db predates this binary (schema <n>, need <n>); start the service once to migrate it
+```
+
+The command is a newer version than the routectl that last wrote the database. Restart routectl; see
+[Update or uninstall routectl](UPDATE-AND-UNINSTALL.md#2-restart-routectl).
+
+**The dashboard answers 401.**
+
+```
+{"error":{"message":"missing or invalid api key","type":"authentication_error"}}
+```
+
+Listener tokens are set, and a browser has no way to send one. `routectl usage` and `routectl doctor` keep
+working.
+
+**The cost is `n/a`.** No source has a price for that model. Set one, or refresh the price table, as in
+step 5.
+
+**Two range flags are refused.**
+
+```
+error: the argument '--today' cannot be used with '--last-24h'
+```
+
+Give one range flag at a time.
+
+## Next
+
+The [configuration reference](CONFIGURATION.md#reading-usage-routectl-usage) describes every column that
+`--detail` adds and every form the cost column can take.
