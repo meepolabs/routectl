@@ -90,11 +90,11 @@ accepts_new_logins = true
 
 [models.gpt]
 provider = "codex"
-upstream = "gpt-5.4"
+upstream = "gpt-6.2-sol"
 
 [models.gpt-mini]
 provider = "codex"
-upstream = "gpt-5.4-mini"
+upstream = "gpt-6-luna"
 
 [aliases]
 "claude-opus-*"   = "gpt"
@@ -305,7 +305,7 @@ Both tables are from a test run after the one request of step 4. Your counts dif
 answered, and `upstream` is the id that went to the provider:
 
 ```
-... request finished ... outcome=ok http_status=200 ... alias="claude-haiku-test" model="gpt-mini" upstream="gpt-5.4-mini" ...
+... request finished ... outcome=ok http_status=200 ... alias="claude-haiku-test" model="gpt-mini" upstream="gpt-6-luna" ...
 ```
 
 **The dashboard** is at `http://127.0.0.1:8787/`.

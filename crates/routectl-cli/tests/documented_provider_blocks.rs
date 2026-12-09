@@ -38,6 +38,8 @@ const SETUP_API_KEY_MD: &str = include_str!("../../../docs/SETUP-API-KEY.md");
 const SETUP_SUBSCRIPTION_MD: &str = include_str!("../../../docs/SETUP-SUBSCRIPTION.md");
 const SETUP_POOL_MD: &str = include_str!("../../../docs/SETUP-POOL.md");
 const SETUP_BEDROCK_MD: &str = include_str!("../../../docs/SETUP-BEDROCK.md");
+const USE_ANOTHER_MODEL_MD: &str = include_str!("../../../docs/USE-ANOTHER-MODEL.md");
+const SETUP_FALLBACK_MD: &str = include_str!("../../../docs/SETUP-FALLBACK.md");
 
 /// One documentation page held to the config-block bar, with the least it
 /// must yield so a scanner or classifier regression cannot leave it
@@ -80,6 +82,18 @@ const DOC_PAGES: &[DocPage] = &[
     DocPage {
         label: "docs/SETUP-BEDROCK.md",
         source: SETUP_BEDROCK_MD,
+        min_blocks: 2,
+        min_whole_configs: 1,
+    },
+    DocPage {
+        label: "docs/USE-ANOTHER-MODEL.md",
+        source: USE_ANOTHER_MODEL_MD,
+        min_blocks: 3,
+        min_whole_configs: 2,
+    },
+    DocPage {
+        label: "docs/SETUP-FALLBACK.md",
+        source: SETUP_FALLBACK_MD,
         min_blocks: 2,
         min_whole_configs: 1,
     },
