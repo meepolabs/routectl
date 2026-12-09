@@ -132,7 +132,6 @@
     }, limitMs);
   }
 
-
   function textOfAll(selector) {
     return Array.prototype.map.call(document.querySelectorAll(selector), function (n) {
       return n.textContent;

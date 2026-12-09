@@ -2443,4 +2443,9 @@ mod tests {
         use super::*;
         include!("page_payload_keys_tests.rs");
     }
+
+    mod name_lists {
+        use super::*;
+        include!("page_name_lists_tests.rs");
+    }
 }

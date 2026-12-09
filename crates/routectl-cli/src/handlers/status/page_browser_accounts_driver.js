@@ -579,7 +579,6 @@
 
   // ---- the range moves the traffic lines and nothing else ----------------
 
-
   function isWeekQuery(init) {
     if (!init || init.method !== 'QUERY' || typeof init.body !== 'string') { return false; }
     return JSON.parse(init.body).window === 'week';
@@ -601,12 +600,11 @@
 
   function rangeSeen() {
     var pools = document.querySelector('#body-accounts [data-source="accounts"]');
-    var picker = byId('windowsel');
     return {
       head: document.getElementById('accounts-traffic-range'),
       covers: byId('window-covers').textContent,
       covers_hidden: byId('window-covers').hidden,
-      windowless: picker.getAttribute('data-windowless'),
+      windowless: byId('range-trigger').getAttribute('data-windowless'),
       week_pressed: d.rangeButton('week').getAttribute('aria-pressed'),
       seat: trafficSeen(SEAT_TRAFFIC),
       codex: trafficSeen(CODEX_TRAFFIC),

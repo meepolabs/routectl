@@ -570,10 +570,7 @@
       tabs: {
         right: tabs.getBoundingClientRect().right,
         scroll_width: tabs.scrollWidth,
-        client_width: tabs.clientWidth,
-        widths: Array.prototype.map.call(tabs.querySelectorAll('.tab'), function (t) {
-          return t.getBoundingClientRect().width;
-        })
+        client_width: tabs.clientWidth
       },
       poll: place('poll'),
       refresh: place('refresh'),
@@ -582,8 +579,7 @@
       poll_label: {
         text: label.textContent,
         title: label.title,
-        scroll_width: label.scrollWidth,
-        client_width: label.clientWidth
+        scroll_width: label.scrollWidth
       },
       slot_text: document.getElementById('range-slot').textContent,
       slot_fits: document.getElementById('range-slot').scrollWidth <=
@@ -672,13 +668,18 @@
       });
     }).then(settle).then(function () {
       out.windowless = controlsPlace();
+      var strip = document.getElementById('tabbar');
+      strip.scrollLeft = 0;
+      out.focus_start = { scroll_left: strip.scrollLeft, scroll_width: strip.scrollWidth,
+        client_width: strip.clientWidth };
       document.getElementById('tab-doctor').focus();
       return d.sleep(100);
     }).then(function () {
-      var tabs = document.getElementById('tabbar').getBoundingClientRect();
+      var strip = document.getElementById('tabbar');
+      var tabs = strip.getBoundingClientRect();
       var tab = document.getElementById('tab-doctor').getBoundingClientRect();
       out.focused_last_tab_in_view = tab.left >= tabs.left - SLACK_PX && tab.right <= tabs.right + SLACK_PX;
-      out.tabs_scrolled = document.getElementById('tabbar').scrollLeft;
+      out.tabs_scrolled = strip.scrollLeft;
       return out;
     });
   });
@@ -716,6 +717,7 @@
         wide: frame.contentWindow.matchMedia('(min-width: 80em)').matches,
         parent: doc.getElementById('viewctl').parentElement.id,
         row_height: row.height,
+        poll: place('poll'),
         refresh: place('refresh'),
         slot: place('range-slot'),
         trigger: place('range-trigger')
@@ -736,11 +738,25 @@
     });
   });
 
-  // The range picker opened from its button, a range picked from it, and
-  // the picker opened and closed again without a pick.
+  // The range picker opened from its button, a range picked from it, the
+  // picker closed without a pick (focus still on a range, then focus already
+  // gone from it as a click on a bare spot leaves it), kept under its button
+  // while the verdict above grows, and closed by a step to a view without a
+  // window.
   d.scenario('layout-range-popover', function () {
+    var verdict = null;
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status' || !verdict) { return text; }
+      var agg = JSON.parse(text);
+      agg.panels.attention.data.verdict = verdict;
+      return JSON.stringify(agg);
+    });
     var trigger = document.getElementById('range-trigger');
     var picker = document.getElementById('windowsel');
+    function reopen() {
+      trigger.click();
+      return d.sleep(50);
+    }
     function reading() {
       var t = trigger.getBoundingClientRect();
       var p = picker.getBoundingClientRect();
@@ -752,7 +768,7 @@
         trigger_text: document.getElementById('range-trigger-text').textContent,
         below: p.top - t.bottom,
         right_gap: t.right - p.right,
-        picker_height: p.height,
+        trigger_top: t.top,
         hash: location.hash
       };
     }
@@ -777,6 +793,29 @@
       return d.sleep(50);
     }).then(function () {
       out.dismissed = reading();
+      return reopen();
+    }).then(function () {
+      document.activeElement.blur();
+      out.blurred_to = document.activeElement === document.body ? 'body' : document.activeElement.id;
+      picker.hidePopover();
+      return d.sleep(50);
+    }).then(function () {
+      out.bare_dismissed = reading();
+      return reopen();
+    }).then(function () {
+      out.before_grow = reading();
+      verdict = WRAPPING_VERDICT;
+      return d.waitUntil('the long verdict', function () {
+        return document.getElementById('verdict-text').textContent === WRAPPING_VERDICT.text;
+      }, 30000);
+    }).then(function () { return framesLater(window); }).then(function () {
+      out.grown = reading();
+      location.hash = '#models';
+      return d.waitUntil('the windowless view', function () {
+        return trigger.disabled;
+      }, 30000);
+    }).then(function () { return d.sleep(50); }).then(function () {
+      out.windowless = reading();
       return out;
     });
   });

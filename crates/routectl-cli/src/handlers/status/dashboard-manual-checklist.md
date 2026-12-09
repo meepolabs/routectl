@@ -571,6 +571,11 @@ banner, no retry signal -- silently mislabeled data.
   longer than two lines grows the bar. A `See <view>` link ends the
   sentence's last line, so switching to the view it names does not move
   the tabs. The tabs row shows no scrollbar at any width.
+- Open the range button's list and press Escape: the list closes, focus is
+  back on the range button and a screen reader announces it as collapsed.
+- Open the range button's list and click a bare spot of the page (not a
+  button or a link): the list closes, focus is back on the range button and
+  it is announced as collapsed.
 - Load each view with the daemon slow to answer (or the browser busy):
   before the first answer the view shows its first section's loading card,
   titled, with no `Loading` line above the view; when the answers land,

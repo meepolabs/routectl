@@ -95,13 +95,15 @@
     return list;
   }
 
-  // Whether the active items hold more than one severity. When they all
-  // hold one, the head's tally names it once and no row repeats it.
+  // Whether the active rows must each say their severity: they hold more
+  // than one, or one the head's tally does not count. When they all hold
+  // one the tally counts, the tally names it once and no row repeats it.
   function severitiesDiffer(items) {
     var first = null;
     return items.some(function (item) {
       if (item.state === 'recovered') { return false; }
       var sev = String(item.severity);
+      if (!Object.prototype.hasOwnProperty.call(SEVERITY_WORDS, sev)) { return true; }
       if (first === null) { first = sev; }
       return sev !== first;
     });

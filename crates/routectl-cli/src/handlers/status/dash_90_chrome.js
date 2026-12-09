@@ -473,7 +473,6 @@
     var trigger = el('range-trigger');
     var span = viewFor(activeTab).span;
     var windowless = !!span;
-    group.setAttribute('data-windowless', windowless ? 'true' : 'false');
     trigger.setAttribute('data-windowless', windowless ? 'true' : 'false');
     trigger.disabled = terminal || windowless;
     var buttons = group.querySelectorAll('button');
@@ -518,7 +517,7 @@
 
   // The popover sits in the top layer, so it is placed from the button's
   // box: just under it, the two right edges aligned. The offsets go into a
-  // stylesheet of their own rather than a style attribute.
+  // stylesheet of their own.
   var rangePopoverSheet = null;
 
   function placeRangePopover() {
@@ -550,8 +549,15 @@
     }
     var active = document.activeElement;
     if (!active || active === document.body || el('windowsel').contains(active)) {
-      el('range-trigger').focus();
+      rangeFocusHome().focus();
     }
+  }
+
+  // Where focus goes when the ranges close: their button, or the selected
+  // tab when the button went inert under them (a view without a window).
+  function rangeFocusHome() {
+    var trigger = el('range-trigger');
+    return trigger.disabled ? el('tab-' + activeTab) : trigger;
   }
 
   function initWindowSel() {
@@ -565,9 +571,6 @@
     });
     group.addEventListener('beforetoggle', onRangePopoverBeforeToggle);
     group.addEventListener('toggle', onRangePopoverToggle);
-    window.addEventListener('resize', function () {
-      if (isRangePopoverOpen()) { placeRangePopover(); }
-    });
     updateWindowSel();
   }
 
@@ -691,6 +694,7 @@
 
   // The tab list scrolls sideways with its scrollbar hidden, so a tab that
   // takes focus is brought fully into the list's view; the list alone moves.
+  // Chrome's own focus scroll leaves a partly visible tab cut off.
   function revealTab(tab) {
     var list = el('tabbar');
     var listBox = list.getBoundingClientRect();
@@ -722,7 +726,10 @@
   function trackTopbarHeight() {
     var bar = el('topbar');
     var root = document.documentElement;
-    function setHeight(px) { root.style.setProperty('--topbar-h', px + 'px'); }
+    function setHeight(px) {
+      root.style.setProperty('--topbar-h', px + 'px');
+      if (isRangePopoverOpen()) { placeRangePopover(); }
+    }
     function measure() { setHeight(bar.getBoundingClientRect().height); }
     measure();
     if (typeof window.ResizeObserver !== 'function') {

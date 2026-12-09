@@ -411,8 +411,8 @@ body {
   width: var(--sp-1);
   height: var(--sp-1);
   margin-right: var(--sp-hair);
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
   transform: translateY(calc(-1 * var(--sp-hair))) rotate(45deg);
 }
 .range-trigger:hover { background: var(--hover); }

@@ -133,7 +133,6 @@
       });
   }
 
-
   // ---- a failed refresh keeps what the source rendered ------------------
 
   var CONFIG_TOGGLE = 'config-models-kglm-toggle';

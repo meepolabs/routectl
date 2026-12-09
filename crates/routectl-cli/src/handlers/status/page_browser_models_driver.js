@@ -168,6 +168,18 @@
     return row;
   }
 
+  // A learned refusal of `capability` as the panel builds one: from the
+  // lane's capability cell, which the learned tier decides as unsupported.
+  function plantRefusal(row, capability) {
+    var cell = row.capabilities.filter(function (c) { return c.capability === capability; })[0];
+    if (!cell) { throw new Error('the lane has no ' + capability + ' cell to refuse'); }
+    cell.verdict = 'broken';
+    cell.supported = false;
+    cell.layer = 'learned';
+    cell.action = 'strip';
+    row.refusals = [{ capability: capability, verdict: 'broken', action: 'strip', value: null }];
+  }
+
   // Once a scenario sets `fleetMoved`, every later answer serves this lane
   // as credential_unusable.
   var MOVED_LANE = 'anthropic-b#claude-opus-5-5';
@@ -182,9 +194,7 @@
     if (opts.fleetBadTransit) { rows[6].transit.changed = rows[6].transit.checked + 1; }
     if (opts.fleetRefusal) {
       rows.forEach(function (row) {
-        if (row.lane === REFUSAL_LANE) {
-          row.refusals = [{ capability: 'web_search', verdict: 'broken', action: 'strip', value: null }];
-        }
+        if (row.lane === REFUSAL_LANE) { plantRefusal(row, 'web_search'); }
       });
     }
     rows.forEach(function (row) {

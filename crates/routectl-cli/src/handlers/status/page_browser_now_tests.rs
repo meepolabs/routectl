@@ -408,23 +408,35 @@ fn tally_parts(head: &Value) -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// Room for four served answers, two poll rounds each.
+const TALLY_BUDGET_MS: u64 = 60_000;
+
 /// Now and Doctor head the needs-attention list one way: "Needs attention",
 /// then per active severity a plain figure and its state word as its own
 /// element in that state's color (never a pill), and the figure 0 alone in
 /// the faint color on Doctor when nothing is active (Now says so in its
 /// all-clear line instead). Every row shows its severity word only while the
-/// rows hold more than one severity. Each case is read on both views.
+/// rows hold more than one severity, or one the tally does not count (that
+/// severity as the daemon wrote it). Each case is read on both views.
 ///
 /// Mutation checks: draw the row word whatever the rows hold (`worded`
 /// always true in attentionList) -> red (the one-severity case shows
-/// words); never draw it -> red (the mixed case shows none); give
+/// words); never draw it -> red (the mixed case shows none); drop the
+/// unknown-severity clause in severitiesDiffer -> red (the unknown case
+/// shows no word); give
 /// `.attn-count--degraded` its pill background again -> red; join the
 /// parts as "2 broken, 1 degraded" text -> red (one part); draw Doctor's
 /// head without the tally (sectionHead alone) -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_needs_attention_heads_one_way_on_now_and_doctor() {
-    let out = now_scenario("now-attention-tally");
+    let out = browser::run_scenario(&browser::Scenario {
+        name: "now-attention-tally",
+        hash: "now",
+        snippets: &[NOW_DRIVER],
+        budget_ms: TALLY_BUDGET_MS,
+    })
+    .result;
     let transparent = "rgba(0, 0, 0, 0)";
 
     for view in ["now", "doctor"] {
@@ -473,6 +485,19 @@ fn page_browser_needs_attention_heads_one_way_on_now_and_doctor() {
         );
         assert!(words.contains(&json!("Broken")), "{view}: {out:#}");
         assert!(words.contains(&json!("Degraded")), "{view}: {out:#}");
+
+        let unknown = &out["unknown"][view];
+        let n = unknown["active_rows"].as_u64().expect("rows");
+        assert!(n >= 2, "{view}: premise, several rows: {out:#}");
+        assert!(
+            tally_parts(unknown).iter().all(|p| p.0 == "none"),
+            "{view}: premise, the tally counts none of them: {out:#}"
+        );
+        assert_eq!(
+            unknown["words"],
+            json!(vec!["critical"; usize::try_from(n).expect("a row count")]),
+            "{view}: a severity the tally does not count is said per row: {out:#}"
+        );
     }
     let clear = &out["clear"];
     assert_eq!(clear["now"]["parts"], json!([]), "{out:#}");

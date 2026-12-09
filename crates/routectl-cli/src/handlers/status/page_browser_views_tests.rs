@@ -123,8 +123,10 @@ fn assert_picker(case: &ViewCase, report: &Value) {
     let disabled = picker["disabled"].as_array().expect("picker buttons");
     assert_eq!(disabled.len(), 6, "the picker has its six windows");
     if case.windowed {
-        assert_eq!(picker["windowless"], "false", "`{id}` dims the picker");
-        assert_eq!(picker["trigger_windowless"], "false", "`{id}`: {picker:#}");
+        assert_eq!(
+            picker["trigger_windowless"], "false",
+            "`{id}` dims the picker"
+        );
         assert_eq!(picker["trigger_disabled"], false, "`{id}`: {picker:#}");
         assert!(
             disabled.iter().all(|d| d == false),
@@ -142,10 +144,9 @@ fn assert_picker(case: &ViewCase, report: &Value) {
         );
     } else {
         assert_eq!(
-            picker["windowless"], "true",
+            picker["trigger_windowless"], "true",
             "`{id}` leaves the picker live"
         );
-        assert_eq!(picker["trigger_windowless"], "true", "`{id}`: {picker:#}");
         assert_eq!(picker["trigger_disabled"], true, "`{id}`: {picker:#}");
         assert!(
             disabled.iter().all(|d| d == true),
@@ -229,7 +230,10 @@ fn page_browser_a_windowless_view_shows_no_range_pressed_and_keeps_it() {
             "{side}: {out:#}"
         );
     }
-    assert_eq!(out["models_picker"]["windowless"], "true", "{out:#}");
+    assert_eq!(
+        out["models_picker"]["trigger_windowless"], "true",
+        "{out:#}"
+    );
     assert!(
         pressed_windows(&out["models"], has_pressed_attribute).is_empty(),
         "{out:#}"

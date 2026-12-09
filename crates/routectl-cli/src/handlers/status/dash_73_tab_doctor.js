@@ -362,28 +362,17 @@
     return rank < PASS_KINDS.length ? PASS_KINDS[rank][1] : String(section);
   }
 
-  // A check that speaks for its whole kind rather than for one model, by
-  // section: it leads its kind instead of sorting among the model names.
-  var PASS_KIND_LEADS = { pricing: 'price tables' };
-
-  function passLeadsKind(section, p) {
-    return Object.prototype.hasOwnProperty.call(PASS_KIND_LEADS, section) &&
-      String(p.name) === PASS_KIND_LEADS[section];
-  }
-
   // The passes by section, each section's checks by sentence: a sentence
   // several checks share is one entry naming them all. A finding carries no
   // message key, so a sentence is its exact detail text and the subject is
   // its separate name; the detail is never cut apart, so a sentence that
   // names its own subject stays one entry per check. Sentences and names keep
-  // the report's order, a kind's lead check (PASS_KIND_LEADS) first; sections
-  // sort by PASS_KINDS, unknown ones after in the report's order.
+  // the report's order; sections sort by PASS_KINDS, unknown ones after in the
+  // report's order.
   function passKindGroups(passes) {
-    var leads = passes.filter(function (p) { return passLeadsKind(String(p.section), p); });
-    var rest = passes.filter(function (p) { return !passLeadsKind(String(p.section), p); });
     var bySection = Object.create(null);
     var groups = [];
-    leads.concat(rest).forEach(function (p) {
+    passes.forEach(function (p) {
       var key = String(p.section);
       var group = bySection[key];
       if (!group) {
@@ -463,11 +452,15 @@
   // listed with the findings above like any other.
   var PRICES_SECTION = 'pricing';
 
+  // The prices section's one check that speaks for the tables, not for a
+  // model, so it is not counted.
+  var PRICES_TABLES_CHECK = 'price tables';
+
   function doctorPricesLine(group) {
     var models = 0;
     group.sentences.forEach(function (sentence) {
       sentence.names.forEach(function (name) {
-        if (!passLeadsKind(group.section, { name: name })) { models += 1; }
+        if (name !== PRICES_TABLES_CHECK) { models += 1; }
       });
     });
     var line = document.createElement('p');

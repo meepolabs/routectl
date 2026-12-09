@@ -328,13 +328,14 @@ pub(super) fn models_panel(config: &Config, state: &CaseState, now_ms: i64) -> P
 }
 
 /// The offline doctor report over `config` at `now_ms`: the anthropic login
-/// present with the pool's five stored seats and the spare one, `seat-4`'s
-/// token expired, the moonshot key unresolved, and the cache section read
-/// from the case ledger.
+/// present with `seats` stored (each `(account, token usable)`), the
+/// moonshot key unresolved, and the cache section read from the case
+/// ledger.
 pub(super) fn doctor_report(
     config: &Config,
     raw_config: &str,
     db_path: &Path,
+    seats: Vec<(String, bool)>,
     now_ms: i64,
 ) -> DoctorReport {
     let now = Instant::now();
@@ -353,10 +354,7 @@ pub(super) fn doctor_report(
             ("xai", LocalProbe::Missing),
             ("antigravity", LocalProbe::Missing),
         ],
-        seats: (1..=5)
-            .map(|n| (format!("anthropic#s{n}"), n != 4))
-            .chain([("anthropic#sp".to_string(), true)])
-            .collect(),
+        seats,
         unresolved: vec![UNRESOLVED_ENTRY],
         cache_ignore,
         learned: learned(now),

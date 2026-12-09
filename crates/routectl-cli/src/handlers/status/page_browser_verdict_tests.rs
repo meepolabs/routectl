@@ -499,10 +499,10 @@ fn page_browser_the_verdict_link_hides_on_the_view_it_names() {
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_request_count_is_shown_only_for_the_span_it_covers() {
-    let out = verdict_scenario("verdict-stats-unanswered", "traffic?range=month", None);
+    let out = verdict_scenario("range-slot-unanswered", "traffic?range=month", None);
 
-    assert_eq!(out["unanswered"]["stats"], "", "{out:#}");
-    let answered = out["answered"]["stats"].as_str().expect("stats text");
+    assert_eq!(out["unanswered"]["slot"], "", "{out:#}");
+    let answered = out["answered"]["slot"].as_str().expect("slot text");
     let count = answered
         .strip_suffix(" req")
         .unwrap_or_else(|| panic!("the count ends in `req`: {out:#}"));
@@ -625,12 +625,14 @@ fn page_browser_the_doctor_badge_counts_active_attention_items() {
 /// no badge reads "stale". A valid round then shows those numbers undimmed
 /// again. A badge that showed nothing stays hidden before, during and after
 /// the outage: Traffic, never opened, gains no badge for a query it never
-/// sent. Positive control: Now, Doctor and Models showed a number before the
-/// outage, so there were badges to keep, and Traffic's badge is on the page,
-/// hidden.
+/// sent, and opened after the recovery with its query held it shows its
+/// loading state, not a failure. Positive control: Now, Doctor and Models
+/// showed a number before the outage, so there were badges to keep, and
+/// Traffic's badge is on the page, hidden.
 ///
-/// Mutation check: put back the `{ label: 'stale', kind: 'warn' }` badge in
-/// markSourceTransport -> red.
+/// Mutation checks: put back the `{ label: 'stale', kind: 'warn' }` badge in
+/// markSourceTransport -> red; drop the skip for a never-requested source
+/// in markQuerySourcesTransport -> red (Traffic opens on a failure card).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_an_outage_keeps_every_badge_number_dimmed() {
@@ -678,6 +680,11 @@ fn page_browser_an_outage_keeps_every_badge_number_dimmed() {
             "`{view}`: {out:#}"
         );
     }
+    assert_eq!(
+        out["traffic_opened"],
+        json!({ "loading": true, "failed": false }),
+        "Traffic opened after the outage: {out:#}"
+    );
 }
 
 /// Traffic, answered once and then left for Now, is marked stale by each of

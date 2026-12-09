@@ -584,9 +584,9 @@ fn page_browser_a_held_answer_for_model_a_never_paints_under_model_b() {
         a_figures.iter().all(|a| !b_figures.contains(a)),
         "positive control: A and B answers carry different figures: {out:#}"
     );
-    let a_stats = out["a_shown"]["stats"].as_str().expect("A's strip text");
+    let a_slot = out["a_shown"]["slot"].as_str().expect("A's strip text");
     assert!(
-        a_figures.iter().any(|f| a_stats == f.as_str()),
+        a_figures.iter().any(|f| a_slot == f.as_str()),
         "positive control: an A figure was on screen before the switch: {out:#}"
     );
 
@@ -597,16 +597,16 @@ fn page_browser_a_held_answer_for_model_a_never_paints_under_model_b() {
         .collect();
     assert!(!under_b.is_empty(), "B's label never showed: {out:#}");
     for sample in &under_b {
-        let stats = sample["stats"].as_str().expect("stats text");
+        let slot = sample["slot"].as_str().expect("slot text");
         assert!(
-            !a_figures.iter().any(|f| stats == f.as_str()),
+            !a_figures.iter().any(|f| slot == f.as_str()),
             "an A figure showed under B: {sample} in {out:#}"
         );
     }
     let last = samples.last().expect("a final sample");
-    let last_stats = last["stats"].as_str().expect("stats text");
+    let last_slot = last["slot"].as_str().expect("slot text");
     assert!(
-        b_figures.iter().any(|f| last_stats == f.as_str()),
+        b_figures.iter().any(|f| last_slot == f.as_str()),
         "B's own answer is on screen at the end: {last}"
     );
 }
@@ -755,8 +755,8 @@ fn assert_trailing_ranges_query(view: &'static str, group_by: &str, bucketed: bo
             assert_eq!(body, &want, "{at}: the body is not the declared shape");
         }
         assert_eq!(pick["trigger"], *name, "{at}: {pick:#}");
-        let stats = pick["stats"].as_str().expect("the count beside the button");
-        assert!(stats.ends_with(" req"), "{at}: the slot reads `{stats}`");
+        let slot = pick["slot"].as_str().expect("the count beside the button");
+        assert!(slot.ends_with(" req"), "{at}: the slot reads `{slot}`");
     }
 }
 

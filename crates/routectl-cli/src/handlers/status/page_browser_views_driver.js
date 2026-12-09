@@ -28,7 +28,6 @@
     var pressed = group.querySelector('button[aria-pressed="true"]');
     var trigger = document.getElementById('range-trigger');
     return {
-      windowless: group.getAttribute('data-windowless'),
       disabled: Array.prototype.map.call(group.querySelectorAll('button'), function (b) {
         return b.disabled;
       }),

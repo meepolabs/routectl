@@ -95,6 +95,20 @@ fn the_one_seat_case_is_one_pool_of_one() {
     assert_eq!(groups[0]["metrics"]["requests"], 2, "{groups:#}");
 }
 
+/// Each pool the health panel counts: `(pool, configured, eligible)`.
+fn pool_counts(aggregate: &Value) -> Vec<(String, u64, u64)> {
+    rows_of(panel(aggregate, "health"), "pools")
+        .iter()
+        .map(|p| {
+            (
+                p["pool"].as_str().expect("a pool").to_string(),
+                p["configured"].as_u64().expect("a configured count"),
+                p["eligible"].as_u64().expect("an eligible count"),
+            )
+        })
+        .collect()
+}
+
 /// Each seat's `(rank, reason)` in the case's one ranking, by account.
 fn standings(aggregate: &Value) -> Vec<(String, Value, String)> {
     let pools = panel(aggregate, "accounts")["placement"]["pools"]
@@ -158,6 +172,10 @@ fn the_paced_case_ranks_every_seat_on_pace() {
     assert_eq!(lengths("anthropic#a"), [18_000]);
     assert_eq!(lengths("anthropic#b"), [18_000]);
     assert_eq!(lengths("anthropic#c"), [18_000, 604_800]);
+    assert_eq!(
+        pool_counts(&agg),
+        [("seats".to_string(), 3, 3), ("standby".to_string(), 1, 1)]
+    );
 }
 
 /// The five-seat case ranks each seat as its reading stands: the roomier
@@ -445,6 +463,10 @@ fn the_dense_case_pool_mixes_usage_and_holds_one_seat_back() {
     );
     let unranked = reasons.iter().filter(|r| r.0.is_null()).count();
     assert_eq!(unranked, 2, "{reasons:?}");
+    assert_eq!(
+        pool_counts(&agg),
+        [("seats".to_string(), 5, 3), ("standby".to_string(), 1, 1)]
+    );
 }
 
 /// The dense case's Models rows: the pool's upstream on seven lanes (the

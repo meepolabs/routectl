@@ -635,9 +635,8 @@
   // The plain-language verdict: ONE sentence the daemon wrote about whether
   // routing works (attention.verdict), a link to the view that shows its
   // cause; with it the request count beside the range picker and the poll
-  // indicator. The page
-  // adds no wording of its own to the sentence. The favicon follows the
-  // verdict, so it is repainted here too.
+  // indicator. The page adds no wording of its own to the sentence. The
+  // favicon follows the verdict, so it is repainted here too.
   // Deliberately carries NO cost figure -- cost is a Now/Traffic reading,
   // and repeating it here would show the same fact twice.
   function renderVerdict() {

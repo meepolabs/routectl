@@ -46,9 +46,8 @@
     return modelsListSection(groups, ctx, held);
   }
 
-  // Until the seven-day read has an answer or has failed, only the models
-  // it cannot place are drawn: drawn before it, a model it places would
-  // jump to the muted section under the operator's pointer.
+  // With the seven-day read pending and no model settled ahead of its first
+  // movable block, the section is its loading state.
   function modelsHeldList(startText) {
     var wrap = markRefreshUnit(document.createElement('div'), 'models-lanes');
     wrap.className = 'ovsection';

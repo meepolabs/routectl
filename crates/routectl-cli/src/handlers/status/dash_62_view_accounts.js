@@ -335,7 +335,7 @@
     tr.appendChild(acctHeadCell(seatHead, null));
     if (!cols.length) { tr.appendChild(acctHeadCell('Usage', null)); }
     cols.forEach(function (col) {
-      tr.appendChild(acctHeadCell(acctColumnHead(col.sample), 'acct-win-head'));
+      tr.appendChild(acctHeadCell(acctColumnHead(col.sample), null));
     });
     tr.appendChild(acctHeadCell('Requests', 'num'));
     tr.appendChild(acctHeadCell('Cost', 'num'));

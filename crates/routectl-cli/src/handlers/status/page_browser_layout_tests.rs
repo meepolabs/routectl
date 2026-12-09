@@ -301,8 +301,8 @@ fn assert_ran_in(setup: &Setup, out: &Value) {
 /// picker, Refresh and the poll indicator ride in it, at every supported
 /// width and at 200% text. Positive control: the page did scroll that far.
 ///
-/// Mutation checks: drop `position: sticky` from `.topbar` -> red (the bar
-/// scrolls away); move `#viewctl` out of the top bar below 80em -> red.
+/// Mutation check: drop `position: sticky` from `.topbar` -> red (the bar
+/// scrolls away).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_top_bar_stays_on_top_with_the_verdict_above_the_tabs() {
@@ -587,12 +587,14 @@ fn assert_controls_hold_across_states(setup: &Setup, out: &Value) {
 /// no badges all six tabs fit. Positive controls: see
 /// assert_control_premises.
 ///
-/// Mutation checks: move `#viewctl` under the bar below 80em -> red (here
-/// at 720 and 1024 px, and in the resize test); `.range-slot` `width: auto`
+/// Mutation checks: move `#viewctl` under the bar below 80em -> red (at 720
+/// and 1024 px); `.range-slot` `width: auto`
 /// -> red (the long count moves Refresh and the poll); the tabs' column
 /// `max-content` without `minmax(0, ...)` -> red (the badged tabs push the
 /// controls out at 720 px); `flex-wrap: wrap` on `.viewctl` -> red (the
-/// reconnecting label wraps the controls at 720 px).
+/// reconnecting label wraps the controls at 720 px); drop the `revealTab`
+/// focus listener in initTabs -> red (at 720 px the badged strip overflows
+/// and a focused Doctor tab, already partly in view, stays cut off).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_view_controls_hold_one_place_at_every_width_and_state() {
@@ -613,8 +615,17 @@ fn page_browser_the_view_controls_hold_one_place_at_every_width_and_state() {
                 px(tabs, &["scroll_width"]) <= px(tabs, &["client_width"]),
                 "at 720 px the six tabs do not fit: {out:#}"
             );
+            let start = &out["focus_start"];
+            assert!(
+                px(start, &["scroll_width"]) > px(start, &["client_width"])
+                    && px(start, &["scroll_left"]) == 0.0,
+                "premise, the badged strip overflows and starts unscrolled: {out:#}"
+            );
+            assert!(
+                px(&out, &["tabs_scrolled"]) > 0.0,
+                "focusing the last tab did not scroll the strip: {out:#}"
+            );
         }
-        eprintln!("{}: {}", setup.name, out["clean"]);
         offsets.push((setup.name, out["clean"].clone()));
     }
     let defaults: Vec<&(&str, Value)> = offsets
@@ -640,8 +651,8 @@ fn page_browser_the_view_controls_hold_one_place_at_every_width_and_state() {
 /// as tall. Positive control: the first width is past 80em and the second
 /// is not.
 ///
-/// Mutation check: move `#viewctl` under the bar below 80em on a media
-/// query change -> red.
+/// Mutation check: a listener that moves `#viewctl` under the bar on a
+/// media query change below 80em, leaving the load-time place alone -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_a_resize_across_80em_leaves_the_view_controls_in_place() {
@@ -662,7 +673,7 @@ fn page_browser_a_resize_across_80em_leaves_the_view_controls_in_place() {
         same_px(px(wide, &["row_height"]), px(narrow, &["row_height"])),
         "{out:#}"
     );
-    for control in ["refresh", "slot", "trigger"] {
+    for control in CONTROLS {
         for key in ["right_offset", "top"] {
             assert!(
                 same_px(px(wide, &[control, key]), px(narrow, &[control, key])),
@@ -672,16 +683,28 @@ fn page_browser_a_resize_across_80em_leaves_the_view_controls_in_place() {
     }
 }
 
+/// How far under its button the range popover opens: the page's `--sp-1`.
+const POPOVER_GAP_PX: f64 = 4.0;
+
 /// The range button opens the six ranges as a native popover just under it,
 /// right edges aligned, with focus on the pressed range and aria-expanded
 /// set; picking Week closes it, returns focus to the button, names Week on
-/// it and puts the range in the address; a close without a pick (the path
-/// Escape and a click elsewhere take) returns focus to the button too.
+/// it and puts the range in the address. A close without a pick returns
+/// focus to the button, also when focus had already left the ranges for
+/// the page (as a click on a bare spot leaves it). While it is open, a
+/// verdict that grows the bar moves the button down and the ranges with
+/// it. A step to a view without a window closes the ranges and puts focus
+/// on that view's tab. Escape and a real click elsewhere need trusted
+/// input this harness cannot send; the manual checklist covers them.
 ///
 /// Mutation checks: drop the `closeRangePopover(true)` call from the range
 /// buttons' click -> red (the picker stays open); drop the aria-expanded
-/// write in onRangePopoverToggle -> red; drop placeRangePopover from the
-/// beforetoggle handler -> red (the popover opens at the window's corner).
+/// write in onRangePopoverBeforeToggle -> red; drop placeRangePopover from
+/// the beforetoggle handler -> red (the popover opens at the window's
+/// corner); drop the close branch of onRangePopoverToggle -> red (focus
+/// stays on the page after the bare close); drop the re-place in
+/// trackTopbarHeight -> red (the ranges stay at their old top); focus the
+/// button even when it is disabled -> red (focus stays on the page).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_the_range_button_opens_the_ranges_under_it_and_closes_on_a_pick() {
@@ -703,12 +726,7 @@ fn page_browser_the_range_button_opens_the_ranges_under_it_and_closes_on_a_pick(
     assert_eq!(opened["open"], true, "{out:#}");
     assert_eq!(opened["expanded"], "true", "{out:#}");
     assert_eq!(opened["focused"], "today", "{out:#}");
-    let below = px(opened, &["below"]);
-    assert!(
-        (0.0..=8.0).contains(&below),
-        "the ranges open {below} px from the button: {out:#}"
-    );
-    assert!(same_px(px(opened, &["right_gap"]), 0.0), "{out:#}");
+    assert_under_the_button(opened, &out);
 
     let picked = &out["picked"];
     assert_eq!(picked["open"], false, "{out:#}");
@@ -718,10 +736,39 @@ fn page_browser_the_range_button_opens_the_ranges_under_it_and_closes_on_a_pick(
     assert_eq!(picked["hash"], "#now?range=week", "{out:#}");
 
     assert_eq!(out["reopened"]["focused"], "week", "{out:#}");
-    let dismissed = &out["dismissed"];
-    assert_eq!(dismissed["open"], false, "{out:#}");
-    assert_eq!(dismissed["expanded"], "false", "{out:#}");
-    assert_eq!(dismissed["focused"], "range-trigger", "{out:#}");
+    for state in ["dismissed", "bare_dismissed"] {
+        let seen = &out[state];
+        assert_eq!(seen["open"], false, "{state}: {out:#}");
+        assert_eq!(seen["expanded"], "false", "{state}: {out:#}");
+        assert_eq!(seen["focused"], "range-trigger", "{state}: {out:#}");
+    }
+    assert_eq!(
+        out["blurred_to"], "body",
+        "premise, focus left the ranges for the page before the bare close: {out:#}"
+    );
+
+    let (before, grown) = (&out["before_grow"], &out["grown"]);
+    assert_eq!(grown["open"], true, "{out:#}");
+    assert!(
+        px(grown, &["trigger_top"]) > px(before, &["trigger_top"]),
+        "premise, the grown verdict moved the button down: {out:#}"
+    );
+    assert_under_the_button(grown, &out);
+
+    let windowless = &out["windowless"];
+    assert_eq!(windowless["open"], false, "{out:#}");
+    assert_eq!(windowless["expanded"], "false", "{out:#}");
+    assert_eq!(windowless["focused"], "tab-models", "{out:#}");
+}
+
+/// The open ranges sit `POPOVER_GAP_PX` under the button, right edges aligned.
+fn assert_under_the_button(seen: &Value, out: &Value) {
+    let below = px(seen, &["below"]);
+    assert!(
+        same_px(below, POPOVER_GAP_PX),
+        "the ranges open {below} px from the button: {out:#}"
+    );
+    assert!(same_px(px(seen, &["right_gap"]), 0.0), "{out:#}");
 }
 
 /// The most layout shift a view's first load may add up to (the "good"
@@ -775,9 +822,10 @@ const WRAPPING_VERDICT_SETUPS: [&Setup; 2] = [&FLOOR, &TEXT_200];
 /// Mutation checks: move the range picker, Refresh and the poll indicator
 /// back into the verdict line (a load handler appending `#viewctl` to
 /// `#verdict`) -> red (Now at 720 px starts at 202 px and settles at
-/// 239 px); drop the `modelsHeldList` return in modelsSection, so the list
-/// draws before the seven-day read answers -> red on Models at 720 px
-/// (0.24: the read places the unused models after the first paint); drop
+/// 239 px); hold nothing in modelsSection (no `modelsHeldList` return and
+/// the list drawn unheld), so the whole list draws before the seven-day
+/// read answers -> red on Models at 720 px (0.49: the read moves the unused
+/// models after the first paint); drop
 /// the two-line `min-height` on `.verdict-lead` -> red at 720 px (the view
 /// starts at 166 px and settles at 187 px); drop the hidden return in
 /// viewSection for a section awaiting its first answer under another such

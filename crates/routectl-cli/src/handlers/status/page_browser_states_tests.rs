@@ -199,7 +199,11 @@ fn page_browser_a_failed_refresh_is_said_on_the_strip_and_the_status_line_only()
             last["traffic_stale"].as_u64().is_some_and(|n| n > 0),
             "{at}: positive control, the seat traffic is marked stale: {result:#}"
         );
-        if steps.len() > 2 {
+        if scenario == "states-fails-overloaded-then-unreachable" {
+            assert!(
+                steps.len() > 2,
+                "{at}: an overload step before the last: {result:#}"
+            );
             assert!(
                 text(&steps[1]["note"], "the overload note").ends_with("the daemon is overloaded"),
                 "{at}: positive control: the note named the overload first: {result:#}"

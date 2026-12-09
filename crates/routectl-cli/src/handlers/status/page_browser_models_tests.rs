@@ -316,7 +316,12 @@ fn page_browser_models_nothing_collapses_before_the_lanes_query_answers() {
         .filter(|r| r["section"] == "unused")
         .map(|r| &r["id"])
         .collect();
-    for row in held_rows.iter().filter(|r| r["kind"] == "model") {
+    let held_models: Vec<&Value> = held_rows.iter().filter(|r| r["kind"] == "model").collect();
+    assert!(
+        !held_models.is_empty(),
+        "positive control: a model the read cannot move is drawn while held: {held:#}"
+    );
+    for row in held_models {
         assert_eq!(row["section"], "used", "{held:#}");
         assert!(
             !moved_later.contains(&&row["id"]),
@@ -1802,6 +1807,10 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
     assert!(
         !strs(&refused_pt["heads"]).contains(&"Refuses"),
         "no refuses heading in the opened panel: {refused_pt:#}"
+    );
+    assert!(
+        strs(&refused_pt["groups"]["Capabilities"]).contains(&"web search refused"),
+        "positive control: the refusal is its capability's row: {refused_pt:#}"
     );
 
     let codex = model_row(&result, "gpt-5.6-sol");

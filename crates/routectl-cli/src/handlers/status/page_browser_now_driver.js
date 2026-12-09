@@ -429,7 +429,7 @@
     panel.data.items.forEach(function (item) {
       if (item.state === 'recovered') { return; }
       item.severity = severities[i % severities.length];
-      counts[item.severity] += 1;
+      if (item.severity in counts) { counts[item.severity] += 1; }
       i += 1;
     });
     if (!severities.length) {
@@ -443,11 +443,13 @@
   var TALLY_CASES = {
     one: ['degraded'],
     mixed: ['broken', 'degraded', 'degraded'],
+    unknown: ['critical'],
     clear: []
   };
 
-  // The Now and Doctor heads and rows over three answers in turn: every
-  // active item degraded, a mix of broken and degraded, then nothing.
+  // The Now and Doctor heads and rows over four answers in turn: every
+  // active item degraded, a mix of broken and degraded, every one at a
+  // severity the page has no word for, then nothing.
   d.scenario('now-attention-tally', function () {
     var current = { which: 'one' };
     rewriteAttention(function (panel) { servedSeverities(panel, TALLY_CASES[current.which]); });

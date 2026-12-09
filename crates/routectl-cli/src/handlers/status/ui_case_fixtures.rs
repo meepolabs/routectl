@@ -305,7 +305,8 @@ const LONG_ENTRY_WEST: &str = "anthropic-northwind-research-team-west";
 struct SeatSpec {
     entry: &'static str,
     label: &'static str,
-    /// A pool of its own apart from the case's pool, with its own model.
+    /// A pool of its own apart from the case's pool, with its own model; the
+    /// seat is that pool's only member, so no two seats share one.
     pool: Option<&'static str>,
     /// Minutes since the seat's credential was marked unusable for `cause`.
     unusable_min: Option<i64>,
@@ -381,6 +382,13 @@ impl SeatSpec {
         format!("anthropic#{}", self.label)
     }
 
+    /// The seat as the doctor finds it stored: its account, and whether its
+    /// token is still good (an expired login's is not).
+    fn stored_token(&self) -> (String, bool) {
+        let expired = self.unusable_min.is_some() && self.cause == UnusableCause::Expired;
+        (self.account(), !expired)
+    }
+
     /// Whether the seat sits in the case's own pool.
     const fn in_case_pool(&self) -> bool {
         self.pool.is_none()
@@ -440,8 +448,11 @@ fn config_text(layout: &Layout) -> String {
             members.join(", ")
         ));
     }
-    for seat in layout.seats.iter().filter(|seat| !seat.in_case_pool()) {
-        let pool = seat.pool.unwrap_or_default();
+    for (seat, pool) in layout
+        .seats
+        .iter()
+        .filter_map(|seat| seat.pool.map(|pool| (seat, pool)))
+    {
         text.push_str(&format!(
             "[pools.{pool}]\nmembers = [\"{}\"]\n[models.{}]\nprovider = \"{pool}\"\n\
              upstream = \"{UPSTREAM}\"\n",
@@ -558,16 +569,17 @@ impl CaseSource {
             })
             .collect();
         let accounts: Vec<String> = layout.seats.iter().map(SeatSpec::account).collect();
+        let models: Vec<String> = layout.seats.iter().map(SeatSpec::model).collect();
         let mut seeds = Vec::new();
         let mut next_id = ids.iter();
-        for (seat, account) in layout.seats.iter().zip(&accounts) {
+        for ((seat, account), model) in layout.seats.iter().zip(&accounts).zip(&models) {
             for &hours in &seat.requests_hours_ago {
                 let id = next_id.next().expect("one id per request");
                 seeds.push((
                     id.as_str(),
                     hours,
-                    SEAT_MODEL,
-                    Some(SEAT_MODEL),
+                    model.as_str(),
+                    Some(model.as_str()),
                     Some(seat.entry),
                     Some(account.as_str()),
                     "ok",
@@ -659,7 +671,17 @@ impl CaseSource {
     /// failing findings.
     fn dense_panels(&self, state: &CaseState, now_ms: i64) -> DensePanels {
         let as_of = utc_rfc3339(now_ms);
-        let report = dense::doctor_report(&self.config, &self.raw_config, &self.db_path, now_ms);
+        let report = dense::doctor_report(
+            &self.config,
+            &self.raw_config,
+            &self.db_path,
+            self.layout
+                .seats
+                .iter()
+                .map(SeatSpec::stored_token)
+                .collect(),
+            now_ms,
+        );
         let failing = dense::failing(&report);
         (
             dense::models_panel(&self.config, state, now_ms),
@@ -702,12 +724,22 @@ impl CaseSource {
                 },
             });
         }
-        for pool in self.layout.seats.iter().filter_map(|seat| seat.pool) {
+        for (seat, pool) in self
+            .layout
+            .seats
+            .iter()
+            .filter_map(|seat| seat.pool.map(|pool| (seat, pool)))
+        {
+            let out = usize::from(seat.unusable_min.is_some());
             state.pools.push(PoolEligibility {
                 pool: pool.to_string(),
                 configured: 1,
-                eligible: 1,
-                by_reason: Vec::new(),
+                eligible: 1 - out,
+                by_reason: if out == 0 {
+                    Vec::new()
+                } else {
+                    vec![(EligibilityReason::CredentialUnusable, out)]
+                },
             });
         }
         if self.layout.hop {

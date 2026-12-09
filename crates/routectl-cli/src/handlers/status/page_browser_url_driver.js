@@ -228,7 +228,7 @@
             hash: location.hash,
             view: activeView(),
             queries: sent.slice(from),
-            stats: document.getElementById('range-slot').textContent,
+            slot: document.getElementById('range-slot').textContent,
             trigger: document.getElementById('range-trigger-text').textContent
           });
         });
@@ -505,7 +505,7 @@
     }).then(function () { return out; });
   });
 
-  function verdictStats() {
+  function rangeSlotText() {
     return document.getElementById('range-slot').textContent;
   }
 
@@ -528,21 +528,21 @@
     var out = {};
     return d.waitUntil('model A on screen', function () {
       return settled() && answers.some(function (a) { return a.body.model === from; }) &&
-        / req$/.test(verdictStats());
+        / req$/.test(rangeSlotText());
     }).then(function () {
-      out.a_shown = { stats: verdictStats(), title: stripTitle() };
+      out.a_shown = { slot: rangeSlotText(), title: stripTitle() };
       holds.push(holdA);
       return d.waitUntil('A held in flight', function () { return holdA.issued; }, 15000);
     }).then(function () {
       holds.push(holdB);
       sampler = setInterval(function () {
-        samples.push({ stats: verdictStats(), title: stripTitle(), hash: location.hash });
+        samples.push({ slot: rangeSlotText(), title: stripTitle(), hash: location.hash });
       }, 10);
       var arrived = nextHashChange();
       location.hash = '#traffic?model=' + encodeURIComponent(to);
       return arrived;
     }).then(function () {
-      samples.push({ stats: verdictStats(), title: stripTitle(), hash: location.hash, first: true });
+      samples.push({ slot: rangeSlotText(), title: stripTitle(), hash: location.hash, first: true });
       return d.waitUntil('both answers handed over', function () {
         return holdA.delivered && holdB.delivered;
       });
@@ -550,7 +550,7 @@
       return d.sleep(300);
     }).then(function () {
       clearInterval(sampler);
-      samples.push({ stats: verdictStats(), title: stripTitle(), hash: location.hash });
+      samples.push({ slot: rangeSlotText(), title: stripTitle(), hash: location.hash });
       out.samples = samples;
       out.answers = answers.map(function (a) {
         return { model: a.body.model || null, held: a.held, requests: a.json.data.totals.requests };

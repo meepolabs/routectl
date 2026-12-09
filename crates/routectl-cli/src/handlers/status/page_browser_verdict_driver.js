@@ -113,7 +113,7 @@
       link_text: anchor ? anchor.textContent : null,
       link_href: anchor ? anchor.getAttribute('href') : null,
       favicon: faviconFill(),
-      stats: document.getElementById('range-slot').textContent
+      slot: document.getElementById('range-slot').textContent
     };
   }
 
@@ -412,7 +412,7 @@
 
   // ---- the request count only for the range it covers ---------------------
 
-  d.scenario('verdict-stats-unanswered', function () {
+  d.scenario('range-slot-unanswered', function () {
     var holding = true;
     d.hold(function (url) { return (holding && url.pathname === '/status/query') ? 8000 : 0; });
     var out = {};
@@ -422,7 +422,7 @@
       out.unanswered = strip();
       holding = false;
       return d.waitUntil('a QUERY answer', function () {
-        return /\d/.test(strip().stats);
+        return /\d/.test(strip().slot);
       }, 45000);
     }).then(function () {
       out.answered = strip();
@@ -485,6 +485,10 @@
     rules.push(onAggregate(withCounts(row)));
     var failing = false;
     rules.push(function (path) { return (failing && path === '/status') ? { fail: true } : null; });
+    var holdingQuery = true;
+    d.hold(function (url) {
+      return (holdingQuery && url.pathname === '/status/query') ? QUERY_HOLD_MS : 0;
+    });
     var out = { failed: [] };
     var step = nextAnswer('/status', 30000).then(function () {
       return nextAnswer('/status', 30000);
@@ -510,6 +514,16 @@
       }, 45000);
     }).then(function () {
       out.recovered = badges();
+      selectView('traffic');
+      return d.waitUntil('the Traffic view', function () {
+        return !!document.querySelector('#body-traffic .skeleton, #body-traffic .unavailable-msg');
+      });
+    }).then(function () {
+      out.traffic_opened = {
+        loading: !!document.querySelector('#body-traffic .skeleton'),
+        failed: !!document.querySelector('#body-traffic .unavailable-msg')
+      };
+      holdingQuery = false;
       return out;
     });
   });
