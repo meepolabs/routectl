@@ -15,8 +15,9 @@ use serde_json::json;
 
 use super::{
     ConversationKeySalt, SALT_FILE, derive_conversation_key, load_conversation_key_salt,
-    load_conversation_key_salt_in, load_with_writer,
+    load_conversation_key_salt_in, load_with_writer, read_bounded,
 };
+use crate::alloc_probe::count_allocs;
 
 const SALT_LEN: usize = 32;
 
@@ -218,6 +219,104 @@ fn changes_outside_the_normalized_opening_keep_the_key() {
         // Assert
         assert_eq!(changed_key.as_ref(), Some(&base), "{name}");
     }
+}
+
+fn image_part(cache_control: Option<CacheControl>) -> ContentPart {
+    ContentPart::Known(KnownContentPart::Image {
+        source: json!({"type": "base64", "media_type": "image/png", "data": "iVBORw0K"}),
+        cache_control,
+        extras: serde_json::Map::new(),
+    })
+}
+
+fn text_part(text: &str, cache_control: Option<CacheControl>) -> ContentPart {
+    ContentPart::Known(KnownContentPart::Text {
+        text: text.into(),
+        citations: None,
+        cache_control,
+        extras: serde_json::Map::new(),
+    })
+}
+
+fn user_with_parts(parts: Vec<ContentPart>) -> Message {
+    Message {
+        content: MessageContent::Parts(parts),
+        ..user_msg("")
+    }
+}
+
+type FirstMessage = fn(Option<CacheControl>) -> Message;
+
+/// The marked first message is written from a stripped copy and the
+/// unmarked one straight from the request, so each row pins that both
+/// writers give the same stream for its shape.
+#[test]
+fn a_cache_annotation_on_the_first_message_never_changes_its_key() {
+    let rows: [(&str, FirstMessage); 4] = [
+        ("non-ASCII text", |cc| {
+            user_parts("R\u{e9}sum\u{e9} the caf\u{e9} \u{65e5}\u{672c} notes.", cc)
+        }),
+        ("empty text", |cc| user_parts("", cc)),
+        ("text then an annotated image", |cc| {
+            user_with_parts(vec![
+                text_part("What is in this picture?", None),
+                image_part(cc),
+            ])
+        }),
+        ("annotated text after an image", |cc| {
+            user_with_parts(vec![image_part(None), text_part("Describe it.", cc)])
+        }),
+    ];
+
+    for (name, first_message) in rows {
+        // Arrange
+        let marked = with_messages(
+            opening(),
+            vec![first_message(Some(CacheControl::ephemeral_5m()))],
+        );
+        let unmarked = with_messages(opening(), vec![first_message(None)]);
+
+        // Act
+        let (marked_key, unmarked_key) = (key(&marked), key(&unmarked));
+
+        // Assert
+        assert!(unmarked_key.is_some(), "{name}: premise keyed");
+        assert_eq!(marked_key, unmarked_key, "{name}");
+    }
+}
+
+#[test]
+fn an_unannotated_opening_is_keyed_without_copying_it() {
+    // Arrange: no system prompt, so the only allocation left is the key.
+    let unmarked = ChatRequest {
+        messages: Arc::from(vec![user_with_parts(vec![
+            text_part("Summarize the repository layout.", None),
+            image_part(None),
+        ])]),
+        ..Default::default()
+    };
+    let marked = ChatRequest {
+        messages: Arc::from(vec![user_with_parts(vec![
+            text_part(
+                "Summarize the repository layout.",
+                Some(CacheControl::ephemeral_5m()),
+            ),
+            image_part(None),
+        ])]),
+        ..Default::default()
+    };
+    let salt = salt(7);
+
+    // Act
+    let (unmarked_key, unmarked_allocs) =
+        count_allocs(|| derive_conversation_key(&salt, &unmarked));
+    let (marked_key, marked_allocs) = count_allocs(|| derive_conversation_key(&salt, &marked));
+
+    // Assert
+    assert_eq!(unmarked_key.map(|k| k.len()), Some(64));
+    assert_eq!(marked_key, derive_conversation_key(&salt, &unmarked));
+    assert_eq!(unmarked_allocs, 1, "only the key string");
+    assert!(marked_allocs > 1, "control: a marked opening is copied");
 }
 
 #[test]
@@ -439,12 +538,21 @@ fn a_missing_salt_file_is_minted_owner_only_and_then_adopted() {
     assert_eq!(mode(&config_dir.join(SALT_FILE)), 0o600);
 }
 
+fn seed_owner_only(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).expect("seed");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    }
+}
+
 #[test]
 fn a_valid_salt_file_is_adopted_unchanged() {
     // Arrange
     let dir = tempfile::tempdir().expect("tempdir");
     let stored: [u8; SALT_LEN] = std::array::from_fn(|i| i as u8);
-    std::fs::write(dir.path().join(SALT_FILE), stored).expect("seed");
+    seed_owner_only(&dir.path().join(SALT_FILE), &stored);
 
     // Act
     let mut adopted = None;
@@ -456,9 +564,55 @@ fn a_valid_salt_file_is_adopted_unchanged() {
     assert!(warnings(&events).is_empty(), "{events:#?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_salt_file_open_to_others_is_adopted_and_narrowed_with_one_warning() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Arrange
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join(SALT_FILE);
+    let stored: [u8; SALT_LEN] = std::array::from_fn(|i| 0x80 + i as u8);
+    std::fs::write(&path, stored).expect("seed");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+
+    // Act
+    let mut adopted = None;
+    let events = capture_events(|| adopted = load_conversation_key_salt_in(dir.path()));
+
+    // Assert
+    assert_eq!(adopted.expect("adopted").0, stored);
+    assert_eq!(salt_bytes(dir.path()), stored);
+    assert_eq!(mode(&path), 0o600);
+    let warned = warnings(&events);
+    assert_eq!(warned.len(), 1, "{events:#?}");
+    let rendered = format!("{warned:?}");
+    for leak in [format!("{stored:?}"), stored[0].to_string()] {
+        assert!(!rendered.contains(&leak), "{rendered} shows {leak}");
+    }
+}
+
+#[test]
+fn a_salt_read_stops_one_byte_past_a_salt() {
+    // Arrange
+    let mut file = std::io::Cursor::new(vec![0x5a; 1 << 20]);
+
+    // Act
+    let bytes = read_bounded(&mut file).expect("read");
+
+    // Assert
+    assert_eq!(bytes.len(), SALT_LEN + 1);
+    assert_eq!(file.position(), SALT_LEN as u64 + 1);
+}
+
 #[test]
 fn an_invalid_salt_file_is_reminted_with_one_warning() {
-    let rows: [(&str, usize); 3] = [("empty", 0), ("one short", 31), ("one long", 33)];
+    let rows: [(&str, usize); 4] = [
+        ("empty", 0),
+        ("one short", 31),
+        ("one long", 33),
+        ("one MiB", 1 << 20),
+    ];
 
     for (name, len) in rows {
         // Arrange
@@ -541,6 +695,53 @@ fn an_unusable_salt_location_gives_no_salt_and_one_warning() {
             .expect("restore for cleanup");
         assert!(loaded.is_none(), "{name}");
         assert_eq!(warnings(&events).len(), 1, "{name}: {events:#?}");
+    }
+}
+
+#[cfg(unix)]
+fn make_fifo(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL in path");
+    // SAFETY: `c_path` is a valid NUL-terminated string that outlives the call.
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo: {}", std::io::Error::last_os_error());
+}
+
+#[cfg(unix)]
+type PlaceNonFile = fn(&Path, &Path);
+
+/// Nothing here may be read through or replaced: a link may point at
+/// another file the process must not adopt or clobber, and opening a FIFO
+/// for reading would block startup until some writer appeared.
+#[cfg(unix)]
+#[test]
+fn a_salt_path_that_is_not_a_regular_file_gives_no_salt_and_one_warning() {
+    let rows: [(&str, PlaceNonFile); 2] = [
+        ("symlink to a valid salt", |dir, path| {
+            let target = dir.join("elsewhere");
+            seed_owner_only(&target, &[0x11; SALT_LEN]);
+            std::os::unix::fs::symlink(&target, path).expect("symlink");
+        }),
+        ("FIFO", |_, path| make_fifo(path)),
+    ];
+
+    for (name, place) in rows {
+        // Arrange
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(SALT_FILE);
+        place(dir.path(), &path);
+        let before = std::fs::symlink_metadata(&path).expect("lstat").file_type();
+
+        // Act
+        let mut loaded = Some(salt(0));
+        let events = capture_events(|| loaded = load_conversation_key_salt_in(dir.path()));
+
+        // Assert
+        assert!(loaded.is_none(), "{name}");
+        assert_eq!(warnings(&events).len(), 1, "{name}: {events:#?}");
+        let after = std::fs::symlink_metadata(&path).expect("lstat").file_type();
+        assert_eq!(after, before, "{name}: left in place, not re-minted");
     }
 }
 

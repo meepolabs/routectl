@@ -190,18 +190,22 @@ fn tool_value(tool: &ToolDef) -> serde_json::Result<Value> {
     }
 }
 
-/// Hash one message with its cache markers removed. The common case -- no
-/// marker anywhere in the message -- serializes the borrowed message
-/// directly; only a marked message pays for a stripped clone. Tool-use
-/// `input` is the model's own argument object and is hashed verbatim.
 fn write_message(sink: &mut HashSink, message: &Message) -> serde_json::Result<()> {
-    if carries_cache_marker(message) {
-        write_projection(&mut *sink, &without_markers(message))?;
-    } else {
-        write_projection(&mut *sink, message)?;
-    }
+    write_normalized_message(&mut *sink, message)?;
     sink.feed(b"\n");
     Ok(())
+}
+
+/// Serialize one message with its cache markers removed. The common case
+/// -- no marker anywhere in the message -- serializes the borrowed message
+/// directly; only a marked message pays for a stripped clone. Tool-use
+/// `input` is the model's own argument object and is written verbatim.
+pub fn write_normalized_message<W: Write>(writer: W, message: &Message) -> serde_json::Result<()> {
+    if carries_cache_marker(message) {
+        write_projection(writer, &without_markers(message))
+    } else {
+        write_projection(writer, message)
+    }
 }
 
 fn carries_cache_marker(message: &Message) -> bool {
@@ -243,8 +247,7 @@ fn is_tool_result_block(block: &Value) -> bool {
         .is_some_and(|tag| TOOL_RESULT_BLOCKS.contains(&tag))
 }
 
-/// `message` with every cache annotation at a recognized position removed.
-pub fn without_markers(message: &Message) -> Message {
+fn without_markers(message: &Message) -> Message {
     let content = match &message.content {
         MessageContent::Parts(parts) => {
             MessageContent::Parts(parts.iter().map(part_without_markers).collect())

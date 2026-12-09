@@ -10,21 +10,24 @@
 //! hashed or how is a new stream version, rotating every key once.
 //!
 //! The salt is 32 random bytes in `<config-dir>/conversation_key_salt`,
-//! read once at startup: adopted when valid, minted owner-only when
-//! missing, re-minted when malformed. When it can be neither read nor
-//! written there is no salt and nothing is derived; the opening is never
-//! hashed unsalted. No prompt text and no salt byte is ever logged.
+//! read once at startup: adopted when valid (narrowed to owner-only when
+//! others can read it), minted owner-only when missing, re-minted when
+//! malformed. A symlink or anything but a regular file at that path is
+//! unreadable, never replaced. When it can be neither read nor written
+//! there is no salt and nothing is derived; the opening is never hashed
+//! unsalted. No prompt text and no salt byte is ever logged.
 
-use std::io::Write as _;
+use std::fs::{File, Metadata};
+use std::io::{self, Read, Write as _};
 use std::path::Path;
 
 use hmac::{Hmac, KeyInit, Mac};
 use rand::TryRng;
 use rand::rngs::SysRng;
-use routectl_core::{ChatRequest, Message, Role, SystemContent, write_projection};
+use routectl_core::{ChatRequest, Message, Role, SystemContent};
 use sha2::Sha256;
 
-use super::anthropic::context_anchor::digest::{HashSink, system_value, without_markers};
+use super::anthropic::context_anchor::digest::{HashSink, system_value, write_normalized_message};
 
 /// Filename under the config dir holding the salt.
 const SALT_FILE: &str = "conversation_key_salt";
@@ -54,7 +57,17 @@ pub fn derive_conversation_key(salt: &ConversationKeySalt, req: &ChatRequest) ->
     sink.feed(STREAM_VERSION);
     write_opening(&mut sink, req.system.as_ref(), first_user).ok()?;
     let tag = sink.into_hasher().finalize().into_bytes();
-    Some(tag.iter().map(|b| format!("{b:02x}")).collect())
+    Some(lower_hex(&tag))
+}
+
+fn lower_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    out
 }
 
 /// Each field is streamed, then followed by its byte length as a fixed
@@ -67,9 +80,7 @@ fn write_opening(
 ) -> serde_json::Result<()> {
     let system = system.map(system_value).transpose()?.flatten();
     delimited(sink, |sink| serde_json::to_writer(sink, &system))?;
-    delimited(sink, |sink| {
-        write_projection(sink, &without_markers(first_user))
-    })
+    delimited(sink, |sink| write_normalized_message(sink, first_user))
 }
 
 fn delimited(
@@ -106,33 +117,112 @@ type SaltWriter = fn(&Path, &[u8]) -> Result<(), String>;
 
 fn load_with_writer(config_dir: &Path, write: SaltWriter) -> Option<ConversationKeySalt> {
     let path = config_dir.join(SALT_FILE);
-    match std::fs::read(&path) {
-        Ok(bytes) => match <[u8; SALT_LEN]>::try_from(bytes.as_slice()) {
-            Ok(salt) => Some(ConversationKeySalt(salt)),
-            Err(_) => remint_malformed(&path, bytes.len(), write),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => mint(&path, write).map_or_else(
-            |reason| {
-                warn_unavailable(&reason);
-                None
-            },
-            Some,
-        ),
+    let found = match read_salt_file(&path) {
+        Ok(found) => found,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return mint(&path, write).map_or_else(
+                |reason| {
+                    warn_unavailable(&reason);
+                    None
+                },
+                Some,
+            );
+        }
         Err(e) => {
             tracing::warn!(
                 error_kind = ?e.kind(),
+                error = %e,
                 "conversation key salt unreadable; derived conversation keys are off this run",
             );
-            None
+            return None;
         }
+    };
+    match <[u8; SALT_LEN]>::try_from(found.bytes.as_slice()) {
+        Ok(salt) => {
+            narrow_to_owner_only(&found.file, &found.metadata);
+            Some(ConversationKeySalt(salt))
+        }
+        Err(_) => remint_malformed(&path, found.metadata.len(), write),
     }
 }
 
-fn remint_malformed(
-    path: &Path,
-    found_len: usize,
-    write: SaltWriter,
-) -> Option<ConversationKeySalt> {
+/// An open salt file and at most one byte more than a salt from it.
+struct SaltFile {
+    file: File,
+    metadata: Metadata,
+    bytes: Vec<u8>,
+}
+
+/// Open without following a final symlink and without blocking on a FIFO,
+/// then refuse anything that is not a regular file.
+fn read_salt_file(path: &Path) -> io::Result<SaltFile> {
+    let file = open_no_follow(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "salt path is not a regular file",
+        ));
+    }
+    let bytes = read_bounded(&file)?;
+    Ok(SaltFile {
+        file,
+        metadata,
+        bytes,
+    })
+}
+
+#[cfg(unix)]
+fn open_no_follow(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_no_follow(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+/// Reads one byte past a salt at most, enough to tell a long file from a
+/// valid one without reading all of it.
+fn read_bounded(reader: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(SALT_LEN + 1);
+    reader.take(SALT_LEN as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Best effort: an adopted salt others can read is narrowed to 0600.
+#[cfg(unix)]
+fn narrow_to_owner_only(file: &File, metadata: &Metadata) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let found_mode = metadata.permissions().mode() & 0o777;
+    let others_can_access = found_mode & 0o077 != 0;
+    if !others_can_access {
+        return;
+    }
+    let found_mode = format!("{found_mode:o}");
+    match file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+        Ok(()) => tracing::warn!(
+            found_mode,
+            "conversation key salt was open to other users; narrowed it to owner-only",
+        ),
+        Err(e) => tracing::warn!(
+            found_mode,
+            error_kind = ?e.kind(),
+            "conversation key salt is open to other users and could not be narrowed",
+        ),
+    }
+}
+
+#[cfg(not(unix))]
+const fn narrow_to_owner_only(_file: &File, _metadata: &Metadata) {}
+
+fn remint_malformed(path: &Path, found_len: u64, write: SaltWriter) -> Option<ConversationKeySalt> {
     match mint(path, write) {
         Ok(salt) => {
             tracing::warn!(
