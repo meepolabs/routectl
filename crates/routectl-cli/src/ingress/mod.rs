@@ -29,13 +29,6 @@ use routectl_providers::{is_billing_attribution_block, is_client_safe_token};
 use serde_json::Value;
 
 pub mod anthropic;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "request handling and the serve bootstrap do not call the derivation yet"
-    )
-)]
 pub(crate) mod conversation_key;
 pub mod openai;
 pub mod openai_responses;
@@ -43,6 +36,7 @@ mod openai_tool_identity;
 mod response_edits;
 pub mod session_key;
 
+pub use conversation_key::ConversationKeySalt;
 pub use response_edits::ResponseEdits;
 
 /// Header used by harnesses that can override the canonical `model`

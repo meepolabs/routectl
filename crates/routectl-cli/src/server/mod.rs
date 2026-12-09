@@ -126,6 +126,11 @@ pub struct AppState {
     /// generation of the Router that served it. In memory only: a restart
     /// starts cold.
     pub context_anchors: Arc<crate::ingress::anthropic::context_anchor::ContextAnchorStore>,
+    /// The per-install secret keying conversation keys derived at arrival
+    /// for clients that send no conversation id. Loaded once at startup;
+    /// `None` when it could be neither read nor written, and then no key is
+    /// derived.
+    pub conversation_key_salt: Option<Arc<crate::ingress::ConversationKeySalt>>,
     /// The refreshed price table file (`prices.json` in the config folder).
     ///
     /// A SIBLING of `router`: nothing in routing reads a price, so a new table
@@ -158,6 +163,18 @@ impl AppState {
     /// that reads back the rows its requests persist.
     #[cfg(test)]
     pub fn for_test_with_usage(router: Arc<ArcSwap<Router>>, usage: UsageHandle) -> Arc<Self> {
+        Self::for_test_with_salt(router, usage, None)
+    }
+
+    /// [`Self::for_test_with_usage`] with the conversation key salt a
+    /// test supplies, so derivation at arrival runs without the serve
+    /// bootstrap touching any config folder.
+    #[cfg(test)]
+    pub(crate) fn for_test_with_salt(
+        router: Arc<ArcSwap<Router>>,
+        usage: UsageHandle,
+        conversation_key_salt: Option<Arc<crate::ingress::ConversationKeySalt>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             router,
             usage,
@@ -167,6 +184,7 @@ impl AppState {
             purge_settlements: Arc::new(purge_settlement::SettlementTracker::new().0),
             confirmation_advances: Arc::new(confirmation_advance::ConfirmationTracker::new()),
             context_anchors: Arc::default(),
+            conversation_key_salt,
             prices: Arc::new(PriceBook::new(
                 crate::test_usage_dir::usage_dir().join("prices.json"),
             )),

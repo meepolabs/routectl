@@ -140,8 +140,19 @@ pub(crate) fn build_usage_draft(
         quota_overage_utilization: None,
         quota_reset: None,
         quota_extras: None,
-        extra: None,
+        extra: conversation_key_source(req),
     }
+}
+
+/// `extra` key marking a row whose session routectl derived from the
+/// conversation's opening, valued with the derivation's version.
+const CONVERSATION_KEY_SOURCE: &str = "conversation_key_source";
+const DERIVED_SOURCE_V1: &str = "derived-v1";
+
+fn conversation_key_source(req: &routectl_core::ChatRequest) -> Option<Value> {
+    req.routectl_internal
+        .inbound_session_key_derived
+        .then(|| serde_json::json!({ CONVERSATION_KEY_SOURCE: DERIVED_SOURCE_V1 }))
 }
 
 /// Derive the `(thinking_req, thinking_req_kind)` columns from the

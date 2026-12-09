@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use routectl_core::wire_check::EgressKind;
 
-use super::{Place, ROWS, Row, conversation_id, mint_fallback_id, row_for, sha256_hex};
+use super::{Place, ROWS, Row, conversation_id, row_for, sha256_hex};
 
 const SESSION: &str = "codex-session-7f3e";
 // printf '%s' codex-session-7f3e | sha256sum
@@ -232,13 +232,11 @@ fn conversation_id_value_rule() {
         place: Place::Header("x-session"),
         ..optional
     };
-    let carried = mint_fallback_id();
 
     struct Case<'a> {
         name: &'static str,
         row: &'a Row,
         key: Option<&'a str>,
-        fallback: Option<&'a str>,
         expected: Option<&'a str>,
     }
     let cases = [
@@ -246,36 +244,26 @@ fn conversation_id_value_rule() {
             name: "optional row with a key sends the key hash",
             row: &optional,
             key: Some(SESSION),
-            fallback: None,
             expected: Some(SESSION_SHA256),
         },
         Case {
-            name: "required row with a key sends the key hash, not the fallback",
+            name: "required row with a key sends the key hash",
             row: &required,
             key: Some(SESSION),
-            fallback: Some(&carried),
             expected: Some(SESSION_SHA256),
         },
         Case {
-            name: "optional row with no key sends nothing even with a fallback",
+            name: "optional row with no key sends nothing",
             row: &optional,
             key: None,
-            fallback: Some(&carried),
             expected: None,
-        },
-        Case {
-            name: "required row with no key sends the carried fallback verbatim",
-            row: &required,
-            key: None,
-            fallback: Some(&carried),
-            expected: Some(&carried),
         },
     ];
 
     let failures: Vec<String> = cases
         .iter()
         .filter_map(|case| {
-            let got = conversation_id(case.row, case.key, case.fallback);
+            let got = conversation_id(case.row, case.key);
             (got.as_deref() != case.expected).then(|| format!("{}: got {got:?}", case.name))
         })
         .collect();
@@ -293,8 +281,8 @@ fn required_row_without_any_id_mints_a_fresh_one_per_call() {
         yields_to_headers: &[],
     };
 
-    let first = conversation_id(&required, None, None).expect("required row sends an id");
-    let second = conversation_id(&required, None, None).expect("required row sends an id");
+    let first = conversation_id(&required, None).expect("required row sends an id");
+    let second = conversation_id(&required, None).expect("required row sends an id");
 
     assert!(is_lower_hex_64(&first), "not 64 lowercase hex: {first}");
     assert!(is_lower_hex_64(&second), "not 64 lowercase hex: {second}");

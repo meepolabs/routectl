@@ -559,6 +559,9 @@ async fn serve_inner(
         crate::server::purge_settlement::SettlementTracker::new();
     let purge_settlements = Arc::new(purge_settlements);
 
+    let conversation_key_salt =
+        crate::ingress::conversation_key::load_conversation_key_salt().map(Arc::new);
+
     let state = Arc::new(AppState {
         router: router_swap.clone(),
         usage: usage_handle.clone(),
@@ -568,6 +571,7 @@ async fn serve_inner(
         purge_settlements: Arc::clone(&purge_settlements),
         confirmation_advances: Arc::clone(&confirmation_advances),
         context_anchors: Arc::default(),
+        conversation_key_salt,
         prices: Arc::new(crate::commands::pricing::default_price_book()),
     });
 

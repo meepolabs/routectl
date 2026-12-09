@@ -120,13 +120,21 @@ struct Rig {
 
 impl Rig {
     fn new(router: Router) -> Self {
+        Self::with_salt(router, None)
+    }
+
+    /// [`Self::new`] whose daemon derives conversation keys under `salt`.
+    fn with_salt(router: Router, salt: Option<Arc<crate::ingress::ConversationKeySalt>>) -> Self {
         router.publish_probe_incarnation();
         let dir = tempfile::tempdir().expect("ledger dir");
         let path = dir.path().join("usage.db");
         let (usage, writer) =
             routectl_usage::UsageWriter::start(path.clone(), routectl_usage::CHANNEL_CAPACITY, 0);
-        let state =
-            AppState::for_test_with_usage(Arc::new(ArcSwap::from_pointee(router)), usage.clone());
+        let state = AppState::for_test_with_salt(
+            Arc::new(ArcSwap::from_pointee(router)),
+            usage.clone(),
+            salt,
+        );
         Self {
             state,
             usage,
@@ -142,11 +150,16 @@ impl Rig {
 
     /// One streamed turn under `request_id`, for `session` or keyless.
     async fn turn(&self, request_id: &str, session: Option<&str>) {
+        self.turn_over(request_id, session, &turn_one()).await;
+    }
+
+    /// [`Self::turn`] over the conversation `messages`.
+    async fn turn_over(&self, request_id: &str, session: Option<&str>, messages: &[Value]) {
         let turn = send_as(
             &self.state,
             AnthropicIngress,
             session_headers(session),
-            &body(&turn_one()),
+            &body(messages),
             Some(request_id),
         )
         .await;
@@ -338,4 +351,39 @@ async fn a_keyless_placement_writes_keyless() {
     let (event, served) = rig.read(1, "keyless", "$.placement.event").await;
     assert_eq!(event.as_deref(), Some("keyless"));
     assert_eq!(served, Some(account("seat-c")));
+}
+
+#[tokio::test]
+async fn two_turns_with_no_client_id_stay_pinned_under_their_derived_key() {
+    // With no salt nothing is derived: the control shows the same two turns
+    // placing keyless, so the warm stay below is the derived key's doing.
+    let salt_dir = tempfile::tempdir().expect("salt dir");
+    let salt = crate::ingress::conversation_key::load_conversation_key_salt_in(salt_dir.path())
+        .map(Arc::new);
+    assert!(salt.is_some(), "premise: a salt was minted");
+    let cases = [
+        ("derived key", salt, Some("birth"), None),
+        ("no salt", None, Some("keyless"), Some("keyless")),
+    ];
+    for (name, salt, first_event, second_event) in cases {
+        // Arrange: seat-b paces best.
+        let upstream = Upstream::start().await;
+        serve_every_seat(&upstream);
+        let router = pool_router(&upstream).await;
+        poll(&router, "seat-a", 60);
+        poll(&router, "seat-b", 10);
+        let rig = Rig::with_salt(router, salt);
+
+        // Act
+        rig.turn_over("first", None, &turn_one()).await;
+        rig.turn_over("second", None, &turn_two()).await;
+
+        // Assert
+        let (first, first_seat) = rig.read(2, "first", "$.placement.event").await;
+        let (second, second_seat) = rig.read(2, "second", "$.placement.event").await;
+        assert_eq!(first.as_deref(), first_event, "{name}: first turn");
+        assert_eq!(second.as_deref(), second_event, "{name}: second turn");
+        assert_eq!(first_seat, Some(account("seat-b")), "{name}");
+        assert_eq!(second_seat, first_seat, "{name}: one seat serves both");
+    }
 }

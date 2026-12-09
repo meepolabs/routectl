@@ -119,3 +119,29 @@ fn custom_probe_max_tokens_threshold_is_inclusive() {
     assert_eq!(disposition.same_target, SameProvider::No);
     assert!(fenced(&disposition), "{:?}", disposition.exclusions);
 }
+
+#[test]
+fn router_is_probe_reads_the_configured_probe_bound() {
+    // Arrange
+    let config = crate::config::Config {
+        retry: RetryPolicy {
+            probe_max_tokens: 2,
+            ..RetryPolicy::default()
+        },
+        ..crate::config::Config::default()
+    };
+    let router = Router::new(Arc::new(config));
+    let cases = [
+        ("at the bound", Some(2), true),
+        ("one above the bound", Some(3), false),
+        ("no max_tokens", None, false),
+    ];
+
+    for (name, max_tokens, expected) in cases {
+        // Act
+        let is_probe = router.is_probe(&req_with_max_tokens(max_tokens));
+
+        // Assert
+        assert_eq!(is_probe, expected, "{name}");
+    }
+}

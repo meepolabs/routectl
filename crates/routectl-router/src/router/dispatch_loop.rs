@@ -302,7 +302,6 @@ impl Router {
         walk: &mut RequestWalk,
     ) -> Result<A::Output> {
         let pairing = record_transcript_defect(&mut req);
-        mint_conversation_fallback(&mut req);
         let (chain, probe_admissions) = self.dispatch_chain_for_request(&req, A::SURFACE)?;
         let probe_admissions = adapter.settle_probe_admissions(self, probe_admissions);
         // Re-probes the chain filter admitted, owned by a request-scoped set
@@ -757,7 +756,8 @@ impl Router {
                         {
                             log_forwarded_auth_terminal(
                                 status,
-                                req.routectl_internal.inbound_session_key.is_some(),
+                                req.routectl_internal.inbound_session_key.is_some()
+                                    && !req.routectl_internal.inbound_session_key_derived,
                             );
                             probe_guard.release();
                             return Err(e);
@@ -1356,17 +1356,6 @@ fn walk_counts(walk: &RequestWalk) -> WalkCounts {
 fn tally_gate_skip(observation: Option<&RequestObservation>, refusal: &Error) {
     if let (Some(observation), Error::LocallyUnavailable { reason, .. }) = (observation, refusal) {
         observation.add_skip(*reason);
-    }
-}
-
-/// Mints the request-scoped conversation fallback once, before the chain
-/// walk, for a request with no inbound session key. Minting per attempt
-/// would hand each retry and fallback a different id.
-fn mint_conversation_fallback(req: &mut ChatRequest) {
-    let internal = &mut req.routectl_internal;
-    if internal.inbound_session_key.is_none() && internal.conversation_fallback_id.is_none() {
-        internal.conversation_fallback_id =
-            Some(routectl_providers::conversation_identity::mint_fallback_id());
     }
 }
 

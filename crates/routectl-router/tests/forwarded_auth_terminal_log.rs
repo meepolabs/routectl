@@ -110,16 +110,25 @@ fn router_with_anthropic_target() -> Router {
     router
 }
 
-fn forwarded_req(with_session: bool) -> ChatRequest {
+/// Which conversation key, if any, the forwarded request carries.
+#[derive(Clone, Copy, Debug)]
+enum SessionKey {
+    None,
+    Client,
+    Derived,
+}
+
+fn forwarded_req(session: SessionKey) -> ChatRequest {
     let mut req = ChatRequest {
         model: "alias".into(),
         ..Default::default()
     };
     req.routectl_internal.forwarded_bearer =
         Some(ForwardedBearer::new(FORWARDED_TOKEN.to_string()));
-    if with_session {
+    if matches!(session, SessionKey::Client | SessionKey::Derived) {
         req.routectl_internal.inbound_session_key = Some(SESSION_KEY.to_string());
     }
+    req.routectl_internal.inbound_session_key_derived = matches!(session, SessionKey::Derived);
     req
 }
 
@@ -164,7 +173,8 @@ fn assert_no_secret_leak(events: &[CapturedEvent]) {
 async fn forwarded_terminal_warn_carries_safe_dimensions_with_session() {
     let router = router_with_anthropic_target();
 
-    let (result, events) = with_capture(Box::pin(router.complete(forwarded_req(true)))).await;
+    let (result, events) =
+        with_capture(Box::pin(router.complete(forwarded_req(SessionKey::Client)))).await;
 
     assert!(
         result.is_err(),
@@ -198,7 +208,8 @@ async fn forwarded_terminal_warn_carries_safe_dimensions_with_session() {
 async fn forwarded_terminal_warn_reports_false_when_no_session_id() {
     let router = router_with_anthropic_target();
 
-    let (result, events) = with_capture(Box::pin(router.complete(forwarded_req(false)))).await;
+    let (result, events) =
+        with_capture(Box::pin(router.complete(forwarded_req(SessionKey::None)))).await;
 
     assert!(result.is_err());
 
@@ -212,5 +223,25 @@ async fn forwarded_terminal_warn_reports_false_when_no_session_id() {
         "no session id was present on the request",
     );
 
+    assert_no_secret_leak(&events);
+}
+
+#[tokio::test]
+async fn forwarded_terminal_warn_reports_false_for_a_derived_session_key() {
+    let router = router_with_anthropic_target();
+
+    let (result, events) = with_capture(Box::pin(
+        router.complete(forwarded_req(SessionKey::Derived)),
+    ))
+    .await;
+
+    assert!(result.is_err());
+    let warns = terminal_warn(&events);
+    assert_eq!(warns.len(), 1, "expected exactly one WARN; got: {events:?}");
+    assert_eq!(
+        warns[0].field("has_client_session_id"),
+        Some("false"),
+        "a key routectl derived is not one the client sent",
+    );
     assert_no_secret_leak(&events);
 }

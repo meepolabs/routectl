@@ -261,9 +261,15 @@ impl Router {
     ///
     /// Keyed on `inbound_session_key` ALONE. A request without one records no
     /// state and produces no WARN (`skipped_no_session`) -- there is nothing to
-    /// compare a later turn against.
+    /// compare a later turn against. A key routectl derived from the opening
+    /// counts as none: two conversations sharing an opening share that key,
+    /// and interleaving them would read as rewrites.
     pub(super) fn observe_prefix_epoch(&self, req: &ChatRequest, meta: &mut DispatchMeta) {
-        let Some(session_key) = req.routectl_internal.inbound_session_key.as_deref() else {
+        let internal = &req.routectl_internal;
+        if internal.inbound_session_key_derived {
+            return;
+        }
+        let Some(session_key) = internal.inbound_session_key.as_deref() else {
             return;
         };
         let observation = self.prefix_epoch_store.observe(session_key, req);

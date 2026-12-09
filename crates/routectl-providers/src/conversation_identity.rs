@@ -10,10 +10,13 @@
 //! kinds have no rows.
 //!
 //! The value is always the lowercase hex SHA-256 of the conversation key
-//! resolved at ingress, never the client's raw value. With no key, an
-//! optional row sends nothing and a required row sends the request-scoped
-//! fallback the router minted with [`mint_fallback_id`] (same 64-hex shape),
-//! or a fresh one when the provider is called outside the router.
+//! resolved at ingress, never the client's raw value; when the client sent
+//! none, that key is the one derived at arrival from the conversation's
+//! opening, so every turn of a conversation sends the same value. With no
+//! key at all (a request kept keyless by design: an availability probe, a
+//! body with no user message, a library caller), an optional row sends
+//! nothing and a required row sends a fresh `mint_fallback_id` per call
+//! (same 64-hex shape) as its last resort.
 //!
 //! A value the client or the operator already set for the row's place (or
 //! for a place the row yields to) wins: routectl then adds nothing.
@@ -54,7 +57,7 @@ pub(crate) struct Row {
     /// Where the id goes.
     pub(crate) place: Place,
     /// Whether an id is sent even when the request carries no conversation
-    /// key (the request-scoped fallback is used then).
+    /// key (a fresh per-call id is used then).
     pub(crate) required: bool,
     /// Body members other than the row's own place whose presence in the
     /// finished body means routectl adds nothing: the upstream ranks them
@@ -119,21 +122,12 @@ pub(crate) fn row_for(base_url: &str, kind: EgressKind) -> Option<&'static Row> 
 
 /// The conversation id to send for `row`, or `None` when nothing is sent.
 ///
-/// `inbound_key` is the conversation key resolved at ingress;
-/// `carried_fallback` is the request-scoped id the router minted when the
-/// request had no key.
-pub(crate) fn conversation_id(
-    row: &Row,
-    inbound_key: Option<&str>,
-    carried_fallback: Option<&str>,
-) -> Option<String> {
-    if let Some(key) = inbound_key {
-        return Some(sha256_hex(key));
+/// `inbound_key` is the conversation key resolved at ingress.
+pub(crate) fn conversation_id(row: &Row, inbound_key: Option<&str>) -> Option<String> {
+    match inbound_key {
+        Some(key) => Some(sha256_hex(key)),
+        None => row.required.then(mint_fallback_id),
     }
-    if !row.required {
-        return None;
-    }
-    Some(carried_fallback.map_or_else(mint_fallback_id, str::to_owned))
 }
 
 /// Add `row`'s body-field conversation id to a finished request body.
@@ -164,12 +158,8 @@ pub(crate) fn add_body_field(
     if obj.contains_key(field) || yields_to_operator_or_client(row, obj, header_extras) {
         return;
     }
-    let internal = &req.routectl_internal;
-    let Some(value) = conversation_id(
-        row,
-        internal.inbound_session_key.as_deref(),
-        internal.conversation_fallback_id.as_deref(),
-    ) else {
+    let Some(value) = conversation_id(row, req.routectl_internal.inbound_session_key.as_deref())
+    else {
         return;
     };
     if let Some(tap) = tap {
@@ -199,10 +189,10 @@ fn yields_to_operator_or_client(
         })
 }
 
-/// A fresh request-scoped conversation id for a request that carries no
-/// conversation key: the hex SHA-256 of a random UUID, so it has the same
-/// 64-hex shape as a hashed key. It is not a session key.
-pub fn mint_fallback_id() -> String {
+/// A fresh conversation id for one call of a required row on a request that
+/// carries no conversation key: the hex SHA-256 of a random UUID, so it has
+/// the same 64-hex shape as a hashed key. It is not a session key.
+pub(crate) fn mint_fallback_id() -> String {
     sha256_hex(&uuid::Uuid::new_v4().to_string())
 }
 

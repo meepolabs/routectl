@@ -529,6 +529,13 @@ impl Router {
         self.config.retry.clone()
     }
 
+    /// Whether `req` is an availability probe under the retry policy its
+    /// dispatch would use: `max_tokens` set and at or below the configured
+    /// `probe_max_tokens`.
+    pub fn is_probe(&self, req: &ChatRequest) -> bool {
+        is_probe_request(req, &self.policy_for(&req.model))
+    }
+
     /// NON-MUTATING would-trim advisory recording, gated by ONE independent
     /// check: the request's estimated token count clears
     /// `params.trigger_tokens`. Below the trigger, records no would-trim

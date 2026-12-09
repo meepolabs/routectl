@@ -402,7 +402,7 @@ pub struct ResponsesCacheBreakpoint {
 /// `responses_input_passthrough`, `responses_cache_breakpoints`,
 /// `responses_namespaces`, `responses_developer_turns`,
 /// `responses_item_members`, `inbound_session_key`,
-/// `conversation_fallback_id`, `forwarded_bearer`, `provenance`, `anthropic_thinking_display`,
+/// `inbound_session_key_derived`, `forwarded_bearer`, `provenance`, `anthropic_thinking_display`,
 /// `anthropic_thinking`), which
 /// egresses read and re-emit deliberately rather than by serialization.
 /// The same holds for the per-request `withheld_betas` the router sets, the
@@ -657,18 +657,16 @@ pub struct RoutectlInternal {
     /// `#[serde(skip)]`). Must not be logged raw.
     pub inbound_session_key: Option<String>,
 
-    /// Request-scoped conversation id for an upstream that requires one
-    /// when the request carries no [`Self::inbound_session_key`]: lowercase
-    /// 64-hex, minted once per client request before the router's chain
-    /// walk, so every same-target retry and chain fallback of that request
-    /// sends the same value and the next client request sends another.
+    /// True only when [`Self::inbound_session_key`] is `Some` and routectl
+    /// derived it from the conversation's opening because the client sent
+    /// no conversation id. Set only by that derivation at request arrival.
     ///
-    /// NOT a session key: it identifies one client request, not a
-    /// conversation, so the usage ledger, the sticky pin and the prefix
-    /// rewrite detector must never read it. `None` whenever the request
-    /// carries an inbound session key, and for library consumers (a
-    /// provider then mints its own value for that call). Never logged.
-    pub conversation_fallback_id: Option<String>,
+    /// Two readers treat a derived key as no key: the prefix rewrite
+    /// detector (two conversations with the same opening share a derived
+    /// key, and interleaving them would read as rewrites) and the
+    /// forwarded-auth WARN's client-session field. Every other reader uses
+    /// the key as a key. Never serialized, never logged.
+    pub inbound_session_key_derived: bool,
 
     /// INBOUND first-party bearer token captured for opt-in passthrough
     /// to the upstream. Wrapped in [`ForwardedBearer`] so the token is

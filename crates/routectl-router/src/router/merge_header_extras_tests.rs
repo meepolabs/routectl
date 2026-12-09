@@ -322,30 +322,6 @@ fn apply_layered_overlays_preserves_inbound_session_key() {
     );
 }
 
-/// The request-scoped conversation fallback must survive the per-attempt
-/// overlay rebuild, or a retry or fallback would send a different id.
-#[test]
-fn apply_layered_overlays_preserves_conversation_fallback_id() {
-    let config = Config::default();
-    let model: Arc<ResolvedModel> = Arc::new(ResolvedModel::new(
-        "nick",
-        "test-prov",
-        Arc::new(StubProvider),
-        "claude-x",
-    ));
-    let target = into_one_dispatch_target(model);
-
-    let mut req = req_with_betas(vec![]);
-    req.routectl_internal.conversation_fallback_id = Some("fallback-abc".into());
-    apply_layered_overlays(&config, &target, &mut req);
-
-    assert_eq!(
-        req.routectl_internal.conversation_fallback_id.as_deref(),
-        Some("fallback-abc"),
-        "conversation fallback id must survive the per-attempt overlay rebuild",
-    );
-}
-
 /// Regression guard for the same per-attempt overlay rebuild hazard:
 /// the ingress-forwarded bearer token must survive the rebuild rather
 /// than reset to `None`, on the first attempt AND every subsequent

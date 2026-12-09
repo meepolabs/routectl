@@ -225,6 +225,43 @@ async fn a_request_without_a_session_key_records_no_state_and_no_warn() {
     assert!(rewrite_warns(&second_events).is_empty());
 }
 
+/// Two conversations that share an opening, interleaved: B's second message
+/// differs from A's, so under one key the second request reads as a rewrite.
+type EventCodes = Vec<Option<i64>>;
+
+const INTERLEAVED: [&[&str]; 3] = [&["a", "b", "c"], &["a", "X", "c"], &["a", "b", "c", "d"]];
+
+#[tokio::test]
+async fn a_derived_key_is_invisible_to_the_detector_while_a_client_key_is_classified() {
+    // A client key on the same interleaving is the positive control: it proves
+    // the sequence reads as a rewrite when the detector sees it.
+    // (case, derived, per-request event codes, stored sessions, warns)
+    let cases: [(&str, bool, EventCodes, usize, usize); 2] = [
+        ("client key", false, vec![None, Some(1), Some(1)], 1, 1),
+        ("derived key", true, vec![None, None, None], 0, 0),
+    ];
+    for (name, derived, expected_events, expected_sessions, expected_warns) in cases {
+        // Arrange
+        let router = router_over(&["m1"], 1);
+        let mut events_seen = Vec::new();
+        let mut warns = 0;
+
+        // Act
+        for texts in INTERLEAVED {
+            let mut req = keyed_req(texts);
+            req.routectl_internal.inbound_session_key_derived = derived;
+            let (meta, events) = Box::pin(complete_once(&router, req)).await;
+            events_seen.push(meta.prefix_epoch_event);
+            warns += rewrite_warns(&events).len();
+        }
+
+        // Assert
+        assert_eq!(events_seen, expected_events, "{name}");
+        assert_eq!(router.prefix_epoch_store.len(), expected_sessions, "{name}");
+        assert_eq!(warns, expected_warns, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn repeated_rewrites_warn_exactly_once_per_process_but_keep_stamping_the_event() {
     // Arrange

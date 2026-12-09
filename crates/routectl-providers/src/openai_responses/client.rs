@@ -252,6 +252,32 @@ impl OpenAiResponsesProvider {
         }
     }
 
+    /// Resolve the configured base URL's host to `addr` and trust the PEM
+    /// root `ca_pem`, with no proxy, so a cross-crate test can keep an exact
+    /// `https` base URL (which host-keyed egress decisions read) while a
+    /// loopback TLS front answers. Only the address dialed and the trusted
+    /// roots change.
+    ///
+    /// # Panics
+    ///
+    /// When the base URL has no host, `ca_pem` is not a PEM certificate, or
+    /// the HTTP client cannot be built.
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn with_host_resolved_to_and_root_ca_for_tests(
+        mut self,
+        addr: std::net::SocketAddr,
+        ca_pem: &[u8],
+    ) -> Self {
+        self.client = crate::http_client::resolved_client_for_tests(
+            &self.cfg.base_url,
+            self.cfg.user_agent.as_deref(),
+            addr,
+            ca_pem,
+        );
+        self
+    }
+
     /// URL for the `/responses` endpoint. ChatgptOauth talks to the
     /// `backend-api/codex` surface; api-key talks to `/v1/responses`
     /// directly. The base_url already encodes the difference -- we

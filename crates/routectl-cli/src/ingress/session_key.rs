@@ -13,6 +13,9 @@
 //! candidates and hands them to [`resolve_session_key`].
 
 use axum::http::HeaderMap;
+use routectl_core::ChatRequest;
+
+use super::conversation_key::{ConversationKeySalt, derive_conversation_key};
 
 /// Header names the OpenAI-shaped ingresses accept as inbound session
 /// identity, in PRECEDENCE ORDER: the first entry with a non-empty,
@@ -152,6 +155,30 @@ pub fn resolve_session_key(header: Option<&str>, body: Option<&str>) -> Option<S
     }
 
     header_key.or(body_key).map(str::to_string)
+}
+
+/// Key a request whose client sent no conversation id by its opening, and
+/// mark the key as derived. Leaves the request untouched when it already
+/// carries a client key, when there is no salt, and for an availability
+/// probe (identical probes would otherwise share one key); a request with
+/// no user message derives nothing and stays keyless.
+pub(crate) fn derive_missing_session_key(
+    req: &mut ChatRequest,
+    salt: Option<&ConversationKeySalt>,
+    is_probe: impl FnOnce(&ChatRequest) -> bool,
+) {
+    if req.routectl_internal.inbound_session_key.is_some() {
+        return;
+    }
+    let Some(salt) = salt else {
+        return;
+    };
+    if is_probe(req) {
+        return;
+    }
+    let key = derive_conversation_key(salt, req);
+    req.routectl_internal.inbound_session_key_derived = key.is_some();
+    req.routectl_internal.inbound_session_key = key;
 }
 
 #[cfg(test)]

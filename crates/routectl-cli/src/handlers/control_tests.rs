@@ -119,6 +119,7 @@ impl Fixture {
                 crate::server::confirmation_advance::ConfirmationTracker::new(),
             ),
             context_anchors: std::sync::Arc::default(),
+            conversation_key_salt: None,
             prices: std::sync::Arc::new(routectl_router::prices::PriceBook::new(
                 crate::test_usage_dir::usage_dir().join("prices.json"),
             )),

@@ -1,7 +1,7 @@
-//! The request-scoped conversation fallback is minted once per client
-//! request, before the chain walk, and rides every attempt of that request:
-//! a same-target retry and a chain fallback see the same value, and the next
-//! client request sees another.
+//! The inbound conversation key and its derived mark ride every attempt of
+//! one client request: a same-target retry and a chain fallback see exactly
+//! what arrival set, so a derived key never turns into a client one (or
+//! back) mid-walk.
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -17,9 +17,10 @@ use crate::config::{AliasValue, RetryPolicy};
 use crate::resolved::ResolvedModel;
 use crate::router::Router;
 
-type Seen = Arc<Mutex<Vec<Option<String>>>>;
+type Seen = Arc<Mutex<Vec<(Option<String>, bool)>>>;
 
-/// Records the fallback id of every request it is handed, then fails with a
+/// Records the conversation key and its derived mark of every request it is
+/// handed, then fails with a
 /// retryable 503 when `fails` is set, or serves a minimal response.
 struct RecordingProvider {
     seen: Seen,
@@ -38,9 +39,11 @@ impl Provider for RecordingProvider {
         Err(Error::normalize_response("recording", "unused"))
     }
     async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
-        self.seen
-            .lock()
-            .push(req.routectl_internal.conversation_fallback_id.clone());
+        let internal = &req.routectl_internal;
+        self.seen.lock().push((
+            internal.inbound_session_key.clone(),
+            internal.inbound_session_key_derived,
+        ));
         if self.fails {
             return Err(Error::upstream("recording", 503, "unavailable"));
         }
@@ -122,9 +125,9 @@ fn flow_request() -> ChatRequest {
     }
 }
 
-/// Every id the two entries saw, in attempt order, after asserting the walk
+/// Every key the two entries saw, in attempt order, after asserting the walk
 /// took one same-target retry and one chain fallback.
-fn attempts_of(first: &Seen, second: &Seen) -> Vec<Option<String>> {
+fn attempts_of(first: &Seen, second: &Seen) -> Vec<(Option<String>, bool)> {
     let first = first.lock();
     let second = second.lock();
     assert_eq!(first.len(), 2, "the first entry is tried and retried once");
@@ -132,15 +135,30 @@ fn attempts_of(first: &Seen, second: &Seen) -> Vec<Option<String>> {
     first.iter().chain(second.iter()).cloned().collect()
 }
 
-fn is_lower_hex_64(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+#[tokio::test]
+async fn every_attempt_carries_the_arrival_key_and_its_derived_mark() {
+    for (case, derived) in [("derived key", true), ("client key", false)] {
+        // Arrange
+        let (router, first, second) = retry_then_fallback_chain();
+        let mut req = flow_request();
+        req.routectl_internal.inbound_session_key = Some("conversation-key".into());
+        req.routectl_internal.inbound_session_key_derived = derived;
+
+        // Act
+        router.complete(req).await.expect("the second entry serves");
+
+        // Assert
+        let expected = (Some("conversation-key".to_owned()), derived);
+        assert_eq!(
+            attempts_of(&first, &second),
+            vec![expected.clone(), expected.clone(), expected],
+            "{case}: the retry and the fallback see what arrival set",
+        );
+    }
 }
 
 #[tokio::test]
-async fn fallback_id_is_stable_across_retry_and_fallback_of_one_request() {
+async fn a_keyless_request_stays_keyless_on_every_attempt() {
     // Arrange
     let (router, first, second) = retry_then_fallback_chain();
 
@@ -151,62 +169,9 @@ async fn fallback_id_is_stable_across_retry_and_fallback_of_one_request() {
         .expect("the second entry serves");
 
     // Assert
-    let seen = attempts_of(&first, &second);
-    let minted = seen[0]
-        .clone()
-        .expect("an unkeyed request carries a fallback id");
-    assert!(
-        is_lower_hex_64(&minted),
-        "fallback id is 64 lowercase hex: {minted}"
-    );
-    for (attempt, id) in seen.iter().enumerate() {
-        assert_eq!(
-            id.as_deref(),
-            Some(minted.as_str()),
-            "attempt {attempt} must carry the id minted for the request",
-        );
-    }
-}
-
-#[tokio::test]
-async fn fallback_id_differs_between_two_requests() {
-    // Arrange
-    let (router, _, second) = retry_then_fallback_chain();
-
-    // Act
-    router
-        .complete(flow_request())
-        .await
-        .expect("first request serves");
-    router
-        .complete(flow_request())
-        .await
-        .expect("second request serves");
-
-    // Assert
-    let first_request = second.lock()[0].clone().expect("first request has an id");
-    let second_request = second.lock()[1].clone().expect("second request has an id");
-    assert_ne!(
-        first_request, second_request,
-        "each client request gets its own fallback id",
-    );
-}
-
-#[tokio::test]
-async fn no_fallback_id_when_the_request_carries_a_session_key() {
-    // Arrange
-    let (router, first, second) = retry_then_fallback_chain();
-    let mut req = flow_request();
-    req.routectl_internal.inbound_session_key = Some("sess-carried".into());
-
-    // Act
-    router.complete(req).await.expect("the second entry serves");
-
-    // Assert
-    let seen = attempts_of(&first, &second);
     assert_eq!(
-        seen,
-        vec![None, None, None],
-        "a keyed request mints no fallback"
+        attempts_of(&first, &second),
+        vec![(None, false), (None, false), (None, false)],
+        "the router mints no conversation id of its own",
     );
 }

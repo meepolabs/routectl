@@ -1,6 +1,6 @@
 //! The openai-compat egress sends `x-opencode-session` to opencode.ai on
-//! every chat request: the hashed conversation key, else the router's carried
-//! fallback id, else a fresh id. An operator `header_extras` value for the
+//! every chat request: the hashed conversation key, else a fresh id per
+//! call. An operator `header_extras` value for the
 //! same header wins, and a host without a row gets no header.
 //!
 //! It also adds the hashed key as body `prompt_cache_key` for api.openai.com
@@ -27,7 +27,6 @@ const SESSION: &str = "opencode-conv-4c1d";
 // printf '%s' opencode-conv-4c1d | sha256sum
 const SESSION_SHA256: &str = "73662590cb8e0301ab080ac60a9d2602a528cfb4a70285b1b61999475fb91d2a";
 const OTHER_SESSION: &str = "opencode-conv-9e02";
-const CARRIED_FALLBACK: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
 
 fn provider(base_url: &str) -> OpenAiCompatProvider {
     OpenAiCompatProvider::new(OpenAiCompatConfig::new(
@@ -37,13 +36,12 @@ fn provider(base_url: &str) -> OpenAiCompatProvider {
     ))
 }
 
-fn request(session: Option<&str>, fallback: Option<&str>) -> ChatRequest {
+fn request(session: Option<&str>) -> ChatRequest {
     let mut req = ChatRequest {
         model: "glm-5".into(),
         ..Default::default()
     };
     req.routectl_internal.inbound_session_key = session.map(str::to_string);
-    req.routectl_internal.conversation_fallback_id = fallback.map(str::to_string);
     req
 }
 
@@ -70,26 +68,14 @@ fn is_lower_hex_64(value: &str) -> bool {
 fn opencode_header_is_the_session_key_hash() {
     let provider = provider(OPENCODE_GO);
 
-    let first = session_header(&headers(&provider, &request(Some(SESSION), None)));
-    let second = session_header(&headers(&provider, &request(Some(SESSION), None)));
-    let other = session_header(&headers(&provider, &request(Some(OTHER_SESSION), None)));
+    let first = session_header(&headers(&provider, &request(Some(SESSION))));
+    let second = session_header(&headers(&provider, &request(Some(SESSION))));
+    let other = session_header(&headers(&provider, &request(Some(OTHER_SESSION))));
 
     assert_eq!(first.as_deref(), Some(SESSION_SHA256));
     assert_eq!(first, second);
     let other = other.expect("another conversation keyed");
     assert_ne!(Some(other), first);
-}
-
-#[test]
-fn opencode_header_prefers_the_key_hash_over_a_carried_fallback() {
-    let provider = provider(OPENCODE_GO);
-
-    let sent = session_header(&headers(
-        &provider,
-        &request(Some(SESSION), Some(CARRIED_FALLBACK)),
-    ));
-
-    assert_eq!(sent.as_deref(), Some(SESSION_SHA256));
 }
 
 #[test]
@@ -102,10 +88,10 @@ fn operator_header_extras_wins_over_opencode_session() {
                 header_extras: vec![(HEADER.to_string(), operator_value.to_string())],
                 ..OpenAiCompatConfig::new("compat-conversation", OPENCODE_GO, "test-key")
             }),
-            request(Some(SESSION), None),
+            request(Some(SESSION)),
         ),
         ("router-composed header_extras", provider(OPENCODE_GO), {
-            let mut req = request(Some(SESSION), None);
+            let mut req = request(Some(SESSION));
             req.routectl_internal.header_extras = Some(BTreeMap::from([(
                 HEADER.to_string(),
                 operator_value.to_string(),
@@ -127,20 +113,11 @@ fn operator_header_extras_wins_over_opencode_session() {
 }
 
 #[test]
-fn opencode_header_without_a_key_uses_the_carried_fallback() {
-    let provider = provider(OPENCODE_GO);
-
-    let sent = session_header(&headers(&provider, &request(None, Some(CARRIED_FALLBACK))));
-
-    assert_eq!(sent.as_deref(), Some(CARRIED_FALLBACK));
-}
-
-#[test]
 fn opencode_header_without_any_id_mints_64_hex() {
     let provider = provider(OPENCODE_GO);
 
-    let first = session_header(&headers(&provider, &request(None, None))).expect("minted");
-    let second = session_header(&headers(&provider, &request(None, None))).expect("minted");
+    let first = session_header(&headers(&provider, &request(None))).expect("minted");
+    let second = session_header(&headers(&provider, &request(None))).expect("minted");
 
     assert!(is_lower_hex_64(&first), "{first}");
     assert!(is_lower_hex_64(&second), "{second}");
@@ -155,7 +132,7 @@ fn no_row_host_gets_no_opencode_header() {
         ("opencode subdomain", "https://api.opencode.ai/zen/go/v1"),
         ("opencode over http", "http://opencode.ai/zen/go/v1"),
     ];
-    let req = request(Some(SESSION), Some(CARRIED_FALLBACK));
+    let req = request(Some(SESSION));
 
     assert_eq!(
         session_header(&headers(&row_host, &req)).as_deref(),
@@ -177,7 +154,7 @@ fn raw_session_key_absent_from_headers_and_events() {
         header_extras: vec![("x-bad-extra".into(), "line\nbreak".into())],
         ..OpenAiCompatConfig::new("compat-conversation", OPENCODE_GO, "test-key")
     });
-    let req = request(Some(raw_key), None);
+    let req = request(Some(raw_key));
     let mut built = None;
 
     let events = routectl_testkit::capture_events(|| {
@@ -278,8 +255,8 @@ fn config_for(host: &str, base_path: &str) -> OpenAiCompatConfig {
     )
 }
 
-fn chat_request(session: Option<&str>, fallback: Option<&str>) -> ChatRequest {
-    let mut req = request(session, fallback);
+fn chat_request(session: Option<&str>) -> ChatRequest {
+    let mut req = request(session);
     req.messages = vec![Message {
         refusal: None,
         role: Role::User,
@@ -384,9 +361,9 @@ fn assert_declares_nothing(sent: &Sent, context: &str) {
 /// Present, the same within one conversation, distinct for another, equal
 /// to the pinned digest, and declared once to the tap.
 async fn assert_body_row_sends_hashed_key(row: BodyRow) {
-    let first = send_row(row, chat_request(Some(SESSION), None), Call::Complete).await;
-    let second = send_row(row, chat_request(Some(SESSION), None), Call::Complete).await;
-    let other = send_row(row, chat_request(Some(OTHER_SESSION), None), Call::Complete).await;
+    let first = send_row(row, chat_request(Some(SESSION)), Call::Complete).await;
+    let second = send_row(row, chat_request(Some(SESSION)), Call::Complete).await;
+    let other = send_row(row, chat_request(Some(OTHER_SESSION)), Call::Complete).await;
 
     assert_eq!(
         first.field(row.field),
@@ -429,7 +406,7 @@ async fn openrouter_row_sends_hashed_session_id() {
 #[tokio::test]
 async fn body_row_is_applied_on_the_stream_path() {
     for row in [OPENAI_CHAT, OPENROUTER] {
-        let sent = send_row(row, chat_request(Some(SESSION), None), Call::Stream).await;
+        let sent = send_row(row, chat_request(Some(SESSION)), Call::Stream).await;
 
         assert_eq!(
             sent.body.get("stream"),
@@ -450,7 +427,7 @@ async fn body_row_is_applied_on_the_stream_path() {
 
 #[tokio::test]
 async fn client_prompt_cache_key_wins_on_openai_api_chat() {
-    let mut req = chat_request(Some(SESSION), None);
+    let mut req = chat_request(Some(SESSION));
     req.provider_extras = Some(json!({ PROMPT_CACHE_KEY: "client-cache-key" }));
 
     let sent = send_row(OPENAI_CHAT, req, Call::Complete).await;
@@ -474,7 +451,7 @@ async fn operator_payload_extras_session_id_wins_on_openrouter() {
     let sent = send(
         OPENROUTER_HOST,
         cfg,
-        chat_request(Some(SESSION), None),
+        chat_request(Some(SESSION)),
         Call::Complete,
     )
     .await;
@@ -490,7 +467,7 @@ async fn operator_payload_extras_session_id_wins_on_openrouter() {
 
 #[tokio::test]
 async fn client_prompt_cache_key_suppresses_openrouter_session_id() {
-    let mut req = chat_request(Some(SESSION), None);
+    let mut req = chat_request(Some(SESSION));
     req.provider_extras = Some(json!({ PROMPT_CACHE_KEY: "client-cache-key" }));
 
     let sent = send_row(OPENROUTER, req, Call::Complete).await;
@@ -513,7 +490,7 @@ async fn operator_header_extras_x_session_id_suppresses_openrouter_session_id() 
         ..config_for(OPENROUTER_HOST, OPENROUTER.base_path)
     };
     let routed = |name: &str| {
-        let mut req = chat_request(Some(SESSION), None);
+        let mut req = chat_request(Some(SESSION));
         req.routectl_internal.header_extras = Some(BTreeMap::from([(
             name.to_string(),
             operator_value.to_string(),
@@ -524,12 +501,12 @@ async fn operator_header_extras_x_session_id_suppresses_openrouter_session_id() 
         (
             "provider config header_extras",
             config_extras("x-session-id"),
-            chat_request(Some(SESSION), None),
+            chat_request(Some(SESSION)),
         ),
         (
             "provider config header_extras, mixed case",
             config_extras("X-Session-Id"),
-            chat_request(Some(SESSION), None),
+            chat_request(Some(SESSION)),
         ),
         (
             "router-composed header_extras",
@@ -561,12 +538,7 @@ async fn operator_header_extras_x_session_id_suppresses_openrouter_session_id() 
 #[tokio::test]
 async fn optional_body_rows_send_nothing_without_a_key() {
     for row in [OPENAI_CHAT, OPENROUTER] {
-        let sent = send_row(
-            row,
-            chat_request(None, Some(CARRIED_FALLBACK)),
-            Call::Complete,
-        )
-        .await;
+        let sent = send_row(row, chat_request(None), Call::Complete).await;
 
         assert!(
             sent.body.get(PROMPT_CACHE_KEY).is_none(),
@@ -586,16 +558,11 @@ async fn optional_body_rows_send_nothing_without_a_key() {
 
 #[tokio::test]
 async fn no_row_host_body_gets_no_conversation_field() {
-    let row_host = send_row(
-        OPENAI_CHAT,
-        chat_request(Some(SESSION), None),
-        Call::Complete,
-    )
-    .await;
+    let row_host = send_row(OPENAI_CHAT, chat_request(Some(SESSION)), Call::Complete).await;
     let no_row = send(
         DEEPSEEK_HOST,
         config_for(DEEPSEEK_HOST, "/v1"),
-        chat_request(Some(SESSION), Some(CARRIED_FALLBACK)),
+        chat_request(Some(SESSION)),
         Call::Complete,
     )
     .await;
@@ -615,7 +582,7 @@ async fn opencode_header_row_adds_no_body_field() {
     let sent = send(
         OPENCODE_HOST,
         config_for(OPENCODE_HOST, "/zen/go/v1"),
-        chat_request(Some(SESSION), None),
+        chat_request(Some(SESSION)),
         Call::Complete,
     )
     .await;
@@ -638,7 +605,7 @@ async fn opencode_header_on_the_wire_follows_the_effective_header_extras() {
         ..config_for(OPENCODE_HOST, "/zen/go/v1")
     };
     let routed = |extras: BTreeMap<String, String>| {
-        let mut req = chat_request(Some(SESSION), None);
+        let mut req = chat_request(Some(SESSION));
         req.routectl_internal.header_extras = Some(extras);
         req
     };
@@ -646,7 +613,7 @@ async fn opencode_header_on_the_wire_follows_the_effective_header_extras() {
         (
             "provider config header_extras, no router",
             config_with_header(),
-            chat_request(Some(SESSION), None),
+            chat_request(Some(SESSION)),
             operator_value,
         ),
         (
@@ -667,7 +634,7 @@ async fn opencode_header_on_the_wire_follows_the_effective_header_extras() {
         (
             "no header_extras anywhere",
             config_for(OPENCODE_HOST, "/zen/go/v1"),
-            chat_request(Some(SESSION), None),
+            chat_request(Some(SESSION)),
             SESSION_SHA256,
         ),
     ];

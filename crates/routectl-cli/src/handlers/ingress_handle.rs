@@ -131,6 +131,11 @@ pub async fn ingress_handle<A: IngressAdapter + 'static>(
     capture_ingress_wire(&headers, &raw_body, &mut req);
 
     capture_forwarded_identity(&headers, &router, &state.mitm_seam_nonce, &mut req);
+    crate::ingress::session_key::derive_missing_session_key(
+        &mut req,
+        state.conversation_key_salt.as_deref(),
+        |req| router.is_probe(req),
+    );
 
     // Compiled-pin drift observation, once per inbound request, AFTER the
     // body parsed and BEFORE dispatch: a request that never parsed is not
@@ -1880,6 +1885,10 @@ mod opening_ratio_e2e_tests;
 #[cfg(test)]
 #[path = "placement_ledger_e2e_tests.rs"]
 mod placement_ledger_e2e_tests;
+
+#[cfg(test)]
+#[path = "conversation_key_arrival_e2e_tests.rs"]
+mod conversation_key_arrival_e2e_tests;
 
 #[cfg(test)]
 #[path = "opening_ledger_rig_tests.rs"]

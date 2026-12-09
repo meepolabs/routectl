@@ -558,7 +558,7 @@ pub(super) fn apply_session_cache_key(
         return;
     };
     let inbound_key = req.routectl_internal.inbound_session_key.as_deref();
-    let Some(value) = conversation_id(row, inbound_key, None) else {
+    let Some(value) = conversation_id(row, inbound_key) else {
         return;
     };
     if let Some(tap) = tap {
