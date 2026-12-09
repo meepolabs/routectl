@@ -1,12 +1,19 @@
-//! Status-subtree-only middleware: an anti-DNS-rebinding `Host` allowlist and
-//! a bounded-concurrency load-shed responder.
+//! An anti-DNS-rebinding `Host` allowlist, and a bounded-concurrency load-shed
+//! responder for the status subtree.
 //!
-//! Everything here scopes to `/status*` ONLY. The ingress `/v1/*` proxy lane
-//! carries none of it: the proxy degrades last, never sheds, and does not
-//! second-guess the `Host` header (an operator points arbitrary clients at
-//! it). The status family is a bounded diagnostic read, so a burst of pollers
-//! or a browser-driven DNS-rebinding probe must never compete with -- or leak
-//! through -- the forwarding path.
+//! The allowlist guards two surfaces with ONE claim check
+//! ([`HostAllowlist`]): the `/status*` subtree always ([`host_guard`]), and
+//! the ingress `/v1/*` routes whenever no listener token is configured
+//! ([`ingress_host_guard`]). With no token, nothing else stands between a
+//! page whose site name was pointed at `127.0.0.1` and the configured
+//! accounts, so `/v1/*` refuses a request naming any host outside the
+//! allowlist. With a token configured the token carries the access decision
+//! and `/v1/*` does not check the `Host`. Both surfaces share one refusal
+//! counter and one sampled WARN, told apart by a closed `surface` field.
+//!
+//! The load-shed half scopes to `/status*` ONLY: the proxy degrades last and
+//! never sheds. The status family is a bounded diagnostic read, so a burst of
+//! pollers must never compete with the forwarding path.
 //!
 //! # The coupled status-timing numbers
 //!
@@ -251,13 +258,14 @@ pub const MODELS_PANEL_ALLOWANCE_MS: u64 = 100;
 /// status surface.
 const GATE_SCHEMA_VERSION: u32 = 1;
 
-/// Resolved `Host` allowlist for the status subtree: the loopback literals
-/// plus the exact address routectl actually bound. Under a wildcard bind
+/// Resolved `Host` allowlist shared by the status subtree and the token-less
+/// `/v1/*` routes: the loopback literals plus the exact address routectl
+/// actually bound. Under a wildcard bind
 /// (`0.0.0.0` / `::`) it degrades to a bound-port check (see `Self::allows`).
 /// Cheap to clone (an `Arc`), as the axum middleware state machinery clones it
 /// per request.
 #[derive(Clone)]
-pub struct StatusHostAllowlist {
+pub struct HostAllowlist {
     inner: Arc<AllowlistInner>,
 }
 
@@ -274,7 +282,7 @@ struct AllowlistInner {
     is_wildcard: bool,
 }
 
-impl StatusHostAllowlist {
+impl HostAllowlist {
     /// Build from the address routectl bound. Loopback binds are covered by
     /// the loopback-literal check regardless; the stored bind address is what
     /// lets a deliberate `--unsafe-public` LAN bind stay reachable.
@@ -294,9 +302,11 @@ impl StatusHostAllowlist {
     /// client can name the unspecified address literally, so the guard
     /// degrades to a PORT check -- a Host is allowed iff its parsed port equals
     /// the bound port (a portless Host fails closed). This weaker anti-rebinding
-    /// posture is acceptable because token auth now sits ABOVE this guard: the
-    /// port check keeps a deliberate public bind reachable while the token, not
-    /// the `Host`, carries the real access decision. Under a concrete
+    /// posture is acceptable because a wildcard bind cannot run without a
+    /// listener token (serve refuses a non-loopback bind with none), and the
+    /// token, not the `Host`, carries the real access decision there: the
+    /// status subtree sits behind the token as well, and `/v1/*` drops this
+    /// guard entirely once a token is configured. Under a concrete
     /// (non-wildcard) bind the exact bound address is required, unchanged.
     fn allows(&self, host: &str) -> bool {
         if is_loopback_authority(host) {
@@ -432,15 +442,14 @@ pub(crate) fn is_loopback_authority(authority: &str) -> bool {
     split_host_port(authority).is_some_and(is_loopback)
 }
 
-/// Process-wide count of `/status*` requests rejected by the host guard for a
-/// disallowed `Host`. A rejected request never reaches a panel handler, so -
-/// like the shed counter - this is the only place a wrong-Host 403 is
-/// observable.
+/// Process-wide count of requests rejected by either host guard (status or
+/// ingress) for a disallowed authority claim. A rejected request never reaches
+/// a handler, so - like the shed counter - this is the only place a
+/// wrong-authority 403 is observable.
 static HOST_403_COUNT: AtomicU64 = AtomicU64::new(0);
 
-/// Reject a request whose claimed authority falls outside the allowlist
-/// (anti-DNS-rebinding). Applied ONLY to the status subtree -- `/v1/*` never
-/// sees it.
+/// The claim that falls outside `allowlist`, or `None` when every claim the
+/// request makes is allowed. The one claim check both host guards run.
 ///
 /// Mirrors the mutating control route (`handlers::control`), which carries the
 /// same three rules for the same reason. Every claim the request makes is
@@ -452,52 +461,102 @@ static HOST_403_COUNT: AtomicU64 = AtomicU64::new(0);
 ///   * a `Host` value that is not valid UTF-8 -- PRESENT but unevaluable. The
 ///     client did claim an authority; this build cannot read it, and a claim that
 ///     cannot be evaluated has not been validated;
-///   * the request URI's authority -- HTTP/2 puts `:authority` there and sends no
-///     `Host` at all, so a Host-only guard sees nothing on an h2c request and the
+///   * the request URI's authority -- an absolute-form HTTP/1 target and
+///     HTTP/2's `:authority` both land there, and h2 sends no `Host` at all, so
+///     a Host-only guard sees nothing on an h2c request and the
 ///     absent-authority allowance becomes a bypass.
 ///
 /// A request claiming NO authority anywhere is permitted: the rebinding vector is
 /// a browser, which always sends one, while a hand-rolled origin-form client
 /// legitimately omits it.
-///
-/// A rejection is counted and logged SAMPLED (1st + every Nth, reusing the shed
-/// sampler) at warn, so an operator can tell a wrong-authority rejection apart
-/// from a bad-token one. Only the running total is logged, never the claimed
-/// value (it is attacker-controlled).
-pub async fn host_guard(
-    State(allowlist): State<StatusHostAllowlist>,
-    req: Request,
-    next: Next,
-) -> Response {
+fn disallowed_claim(allowlist: &HostAllowlist, req: &Request) -> Option<ClaimSite> {
     let host_claims_ok = req
         .headers()
         .get_all(header::HOST)
         .iter()
         .all(|value| value.to_str().is_ok_and(|host| allowlist.allows(host)));
+    if !host_claims_ok {
+        return Some(ClaimSite::HostHeader);
+    }
     let uri_claim_ok = req
         .uri()
         .authority()
         .is_none_or(|authority| allowlist.allows(authority.as_str()));
-    let claim_site = if host_claims_ok {
-        if uri_claim_ok {
-            return next.run(req).await;
+    (!uri_claim_ok).then_some(ClaimSite::UriAuthority)
+}
+
+/// Which host guard refused. A closed set, logged as the `surface` field so
+/// the one shared counter and line still say where the refusal happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuardedSurface {
+    Status,
+    Ingress,
+}
+
+impl GuardedSurface {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Ingress => "ingress",
         }
-        ClaimSite::UriAuthority
-    } else {
-        ClaimSite::HostHeader
-    };
+    }
+}
+
+/// Count one refusal and emit the sampled WARN (1st + every Nth, reusing the
+/// shed sampler). Only the running total, the surface and the claim site are
+/// logged, never the claimed value (it is caller-controlled).
+fn record_refusal(surface: GuardedSurface, claim_site: ClaimSite, req: &Request) {
     let host_403_total = HOST_403_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     if should_log_shed(host_403_total) {
         let request_id = request_id::uncovered_by_span(req.extensions().get::<RequestId>());
         tracing::warn!(
             target: SHED_TARGET,
             host_403_total,
+            surface = surface.as_str(),
             claim_site = claim_site.as_str(),
             request_id,
-            "status surface rejected a request with a disallowed authority claim",
+            "rejected a request with a disallowed authority claim",
         );
     }
+}
+
+/// Reject a status-subtree request whose claimed authority falls outside the
+/// allowlist (anti-DNS-rebinding), with the status surface's own
+/// `forbidden_host` body. The claim rules are `disallowed_claim`'s.
+///
+/// A rejection is counted and logged sampled at warn (see `record_refusal`),
+/// so an operator can tell a wrong-authority rejection apart from a bad-token
+/// one.
+pub async fn host_guard(
+    State(allowlist): State<HostAllowlist>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Some(claim_site) = disallowed_claim(&allowlist, &req) else {
+        return next.run(req).await;
+    };
+    record_refusal(GuardedSurface::Status, claim_site, &req);
     forbidden_host()
+}
+
+/// Reject an ingress `/v1/*` request whose claimed authority falls outside the
+/// allowlist. Mounted only when no listener token is configured; the claim
+/// rules are `disallowed_claim`'s, and the counter and line are the status
+/// guard's with `surface = "ingress"`.
+///
+/// The 403 body is the route's API format error envelope, so a harness parses
+/// it like any other refusal; its message names the fix and never echoes the
+/// claimed host.
+pub async fn ingress_host_guard(
+    State(allowlist): State<HostAllowlist>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Some(claim_site) = disallowed_claim(&allowlist, &req) else {
+        return next.run(req).await;
+    };
+    record_refusal(GuardedSurface::Ingress, claim_site, &req);
+    crate::server::auth::forbidden_host_response(req.uri().path())
 }
 
 /// Which claim a refusal fired on. A CLOSED set of two compile-time tokens, so
@@ -705,8 +764,8 @@ mod tests {
         );
     }
 
-    fn allowlist(bound: &str) -> StatusHostAllowlist {
-        StatusHostAllowlist::new(bound.parse().unwrap())
+    fn allowlist(bound: &str) -> HostAllowlist {
+        HostAllowlist::new(bound.parse().unwrap())
     }
 
     #[test]
@@ -2115,8 +2174,85 @@ mod tests {
                 "a {site} refusal must name that site: {joined}"
             );
             assert!(
+                joined.contains("surface=\"status\""),
+                "a status refusal must name its surface: {joined}"
+            );
+            assert!(
                 !joined.contains("LEAKED") && !joined.contains("evil-"),
                 "the refusal line leaked a caller-controlled value: {joined}"
+            );
+        }
+    }
+
+    /// The ingress guard counts on the SAME counter and logs the SAME line as
+    /// the status guard, naming `surface="ingress"`; its 403 is the route's
+    /// API format envelope and carries no caller value.
+    #[tokio::test]
+    #[serial_test::serial(status_host_403)]
+    async fn the_ingress_guard_shares_the_counter_and_names_its_surface() {
+        use axum::middleware::from_fn_with_state;
+        use routectl_testkit::capture_lines;
+
+        let app = axum::Router::new()
+            .route("/v1/messages", get(|| async { StatusCode::OK }))
+            .route("/v1/models", get(|| async { StatusCode::OK }))
+            .layer(from_fn_with_state(
+                allowlist("127.0.0.1:8787"),
+                ingress_host_guard,
+            ));
+        let before = HOST_403_COUNT.load(Ordering::Relaxed);
+
+        let window = SHED_LOG_SAMPLE_N + 1;
+        let (bodies, lines) = capture_lines(async {
+            let mut bodies = Vec::new();
+            for i in 0..window {
+                let path = if i % 2 == 0 {
+                    "/v1/messages"
+                } else {
+                    "/v1/models"
+                };
+                let request = HttpRequest::builder()
+                    .method("GET")
+                    .uri(path)
+                    .header(header::HOST, "evil-LEAKED.example:8787")
+                    .body(Body::empty())
+                    .unwrap();
+                let resp = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+                let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                bodies.push((path, body));
+            }
+            bodies
+        })
+        .await;
+
+        assert!(
+            HOST_403_COUNT.load(Ordering::Relaxed) - before >= window,
+            "every ingress refusal is counted on the shared counter"
+        );
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("surface=\"ingress\"")
+                && joined.contains("claim_site=\"host_header\"")
+                && joined.contains("rejected a request with a disallowed authority claim"),
+            "the ingress refusal line: {joined}"
+        );
+        assert!(
+            !joined.contains("LEAKED") && !joined.contains("evil-"),
+            "the refusal line leaked a caller-controlled value: {joined}"
+        );
+        for (path, body) in &bodies {
+            assert_eq!(body["error"]["type"], "permission_error", "{path}: {body}");
+            let anthropic = *path == "/v1/messages";
+            assert_eq!(
+                body.get("type").and_then(Value::as_str),
+                anthropic.then_some("error"),
+                "{path} answers its API format envelope: {body}"
+            );
+            assert!(
+                !body.to_string().contains("LEAKED"),
+                "{path}: the 403 echoed the claimed host: {body}"
             );
         }
     }

@@ -1202,25 +1202,29 @@ Both rows share the message string `"upstream auth failed"` and the target `rout
 
 ## Rejected authority claims (anti-DNS-rebinding)
 
-Two surfaces validate the authority a request CLAIMS before serving it: the
-read-only `/status*` subtree and the mutating control route
-(`POST /control/capability/purge`). Both refuse with a fixed 403
-`forbidden_host` envelope and both report the refusal the same way, so a
-rejection can be correlated across them without learning two vocabularies.
+Three surfaces validate the authority a request CLAIMS before serving it: the
+read-only `/status*` subtree, the `/v1/*` routes when no listener token is
+configured (`[server.auth].tokens` unset), and the mutating control route
+(`POST /control/capability/purge`). `/status*` and the control route refuse
+with a fixed 403 `forbidden_host` envelope; `/v1/*` refuses with a 403 in the
+route's API format, error type `permission_error`. All three report the
+refusal the same way, so a rejection can be correlated across them without
+learning two vocabularies.
 
 | Surface | Level | Target | Message |
 |---|---|---|---|
-| `/status*` | WARN (SAMPLED) | `routectl::status::gate` | `status surface rejected a request with a disallowed authority claim` |
+| `/status*` and token-less `/v1/*` | WARN (SAMPLED) | `routectl::status::gate` | `rejected a request with a disallowed authority claim` |
 | control route | WARN | `routectl_cli::handlers::control` | `capability purge refused a request with a disallowed authority claim` |
 
 | Field | Type | Meaning |
 |---|---|---|
-| `claim_site` | string | Which claim failed, from a CLOSED set: `host_header` (a `Host` header value was disallowed, or was not valid UTF-8 and so could not be evaluated) or `uri_authority` (the request URI's authority -- HTTP/2's `:authority` -- was disallowed). |
-| `host_403_total` | integer | Running process-wide total of status-surface authority rejections. Present on the `/status*` line only, and it is what the sampling is keyed on. |
+| `surface` | string | Which guard refused, from a CLOSED set: `status` (`/status*` or the dashboard at `/`) or `ingress` (a `/v1/*` route with no listener token). Present on the `routectl::status::gate` line only. |
+| `claim_site` | string | Which claim failed, from a CLOSED set: `host_header` (a `Host` header value was disallowed, or was not valid UTF-8 and so could not be evaluated) or `uri_authority` (the request URI's authority -- an absolute-form request target, or HTTP/2's `:authority` -- was disallowed). |
+| `host_403_total` | integer | Running process-wide total of authority rejections on both `routectl::status::gate` surfaces together. Present on that line only, and it is what the sampling is keyed on. |
 
 ```
-WARN routectl::status::gate host_403_total=1 claim_site="host_header"
-  "status surface rejected a request with a disallowed authority claim"
+WARN routectl::status::gate host_403_total=1 surface="ingress" claim_site="host_header"
+  "rejected a request with a disallowed authority claim"
 ```
 
 **The claimed value is never logged.** It is attacker-controlled, and the SITE
@@ -1228,11 +1232,16 @@ is the only part an operator needs in order to know where to look. Requests
 carrying no authority at all (origin-form HTTP/1) make no claim and are not
 refused, so they produce no line.
 
-**The status line is SAMPLED** (first, then every Nth) off `host_403_total`, so
-a rejection burst does not emit one line per request -- the count is the
-complete record, the lines are a readable sample. Do not read the line count as
-an event count. The control-route line is not sampled: an operator-initiated
-control call is not a traffic source.
+**The `routectl::status::gate` line is SAMPLED** (first, then every Nth) off
+`host_403_total`, so a rejection burst does not emit one line per request --
+the count is the complete record, the lines are a readable sample. Do not read
+the line count as an event count. The control-route line is not sampled: an
+operator-initiated control call is not a traffic source.
+
+With no listener token, `serve` also logs one INFO line at start, target
+`routectl_cli::server::serve`:
+`listener auth off; /v1 serves only requests naming localhost, 127.0.0.1 or [::1]`.
+With tokens configured it logs `listener auth enabled (x-api-key or Authorization: Bearer required)` instead.
 
 ## Usage accounting log shapes
 
@@ -2782,7 +2791,7 @@ Repeat behavior is noted where the line is latched, sampled, or aggregated
 | WARN | `routectl_cli::server::router_build` | `codex identity warning`, `cloud-code host warning`, `cloud-code model warning`, `auth-reserved header warning` (once per finding at serve startup and at each accepted config reload; a credentials seat-change rebuild repeats none) | A config advisory: adjust or remove the named knob, or accept it. `auth-reserved header warning`: a `[models.X] header_extras` key (`authorization`, `x-api-key`, `anthropic-version`) is dropped from every request; remove it and put credentials in the provider's `credential` / `auth`. |
 | WARN | `routectl_cli::server::secrets` | `OAuth credentials store unavailable ...`, `OAuth credentials store could not be constructed` | `oauth://` references will fail: set HOME/XDG, or fix the credentials directory per `error`. |
 | ERROR / WARN | `routectl_cli::server::serve` | `MITM proxy failed to start`, `usage writer drain task failed`, `usage writer panicked while draining` (ERROR); `graceful drain deadline elapsed`, `failed to install SIGTERM handler`, `usage writer stopped at its drain deadline` (WARN) | MITM down: fix its port or cert per `error`, restart. Drain task failed or writer panicked: queued usage rows may be lost; file a bug. Writer drain deadline: see the `routectl_usage::writer` deadline line just before it. Drain deadline: in-flight requests were cut, recurring means stuck requests. No SIGTERM handler: graceful stop is unavailable. |
-| WARN | `routectl::status::gate` | `status surface rejected a request with a disallowed authority claim`, `status surface overloaded; shed a request` (both sampled) | A foreign `Host` on `/status*` suggests DNS rebinding: find the page polling it. Shedding means a poller is hammering `/status`: slow it down. |
+| WARN | `routectl::status::gate` | `rejected a request with a disallowed authority claim`, `status surface overloaded; shed a request` (both sampled) | A foreign `Host` on `/status*` (`surface="status"`) suggests DNS rebinding: find the page polling it. On `/v1/*` (`surface="ingress"`, no listener token) it is either a web page doing the same or a harness that reaches routectl through another host name: point that harness at `127.0.0.1`, `localhost` or `[::1]`, or set `[server.auth].tokens`. Shedding means a poller is hammering `/status`: slow it down. |
 | WARN | `routectl::status` | `status panel became unavailable` (on the edge only; fields `panel`, `code`) | A `/status` panel stopped serving data because its source is degraded: `code` is `db_busy` (another process holds the usage DB, or on `status_query` / `status_query_series` another query is still reading it), `db_unavailable` (the usage DB is unreadable, or the panel build failed), `query_timeout` (the read outran its deadline: narrow the window), `schema_mismatch` (the usage DB was written by a different routectl version: run the matching binary, or `routectl usage downgrade` a newer file), `config_unavailable` or `doctor_unavailable` (check `routectl config check` and `routectl doctor`). Logged once when the panel turns unavailable, never per poll; `no_data` and `no_config_path` (nothing recorded yet, no config file bound) and the return to available log at DEBUG. |
 | WARN | `routectl_cli::local_time` | `local time zone could not be loaded; local usage windows and timestamps use UTC` (once per command or status request) | The `TZ` value or `/etc/localtime` could not be read (`reason`: `tz_unreadable`, `tz_not_utf8`, `localtime_unreadable`). `routectl usage` windows, `/status/usage`, `/status/query` and `/status/doctor` count local days in UTC until it is fixed. Set `TZ` to a zone name such as `Europe/Berlin` or fix the `/etc/localtime` link. |
 | WARN | `routectl_cli::commands::prices` | `price table written but its directory fsync failed; the write may not survive a crash`; field `io_error` | `routectl prices refresh` replaced `prices.json`, but the config folder could not be flushed to disk, so a crash right after may lose the new file. Check the filesystem that holds the config folder, then run `routectl prices refresh` again. |

@@ -717,6 +717,39 @@ refusing to serve on public bind `<addr>` without [server.auth].tokens; configur
 Loopback binds (127.x.x.x, ::1, ::ffff:127.0.0.1) are exempt so the
 default local-dev workflow requires no auth.
 
+With no listener token, the `/v1/*` routes serve only a request that
+names `localhost`, `127.0.0.1` or `[::1]` (on any port) in its `Host`
+header and in its request target.
+A request naming any other host gets HTTP 403 and never reaches a
+provider. This stops a web page in your browser that points its own
+site name at `127.0.0.1` from using your accounts. A harness that
+reaches routectl through another name (a LAN host name, a container
+name, an `/etc/hosts` alias, a forwarding proxy) gets the same 403. Point
+it at `http://127.0.0.1:8787`, or set `[server.auth].tokens` and give the
+harness the token: with a token configured, the token decides and
+`/v1/*` does not check the host. An SSH tunnel to a loopback-bound
+routectl keeps working when the harness names `localhost`, `127.0.0.1`
+or `[::1]`.
+
+The 403 body is the route's API format error, type `permission_error`,
+on `/v1/messages` and `/v1/messages/count_tokens`:
+
+```json
+{"type": "error", "error": {"type": "permission_error", "message": "this request names a host other than localhost, 127.0.0.1 or [::1], which routectl refuses when no listener token is configured; connect through one of those names or set [server.auth].tokens"}}
+```
+
+and on `/v1/chat/completions`, `/v1/responses` and `/v1/models`:
+
+```json
+{"error": {"type": "permission_error", "message": "this request names a host other than localhost, 127.0.0.1 or [::1], which routectl refuses when no listener token is configured; connect through one of those names or set [server.auth].tokens"}}
+```
+
+`serve` says at start which mode it runs in: `listener auth off; /v1
+serves only requests naming localhost, 127.0.0.1 or [::1]` with no token,
+`listener auth enabled` with one. Each refusal is counted, and a sample
+is logged as a WARN with `surface="ingress"`; see
+[LOGGING.md](LOGGING.md#rejected-authority-claims-anti-dns-rebinding).
+
 **Incompatible with the `[mitm]` Remote Control feature:** Remote
 Control is under development, not ready to use. Enabling
 `[server.auth].tokens` alongside `[mitm]` breaks Remote Control. The

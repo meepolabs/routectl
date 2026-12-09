@@ -8,7 +8,9 @@
 //! resolved at startup via `SecretStore` and held in memory.
 //!
 //! Local-loopback default: when `tokens` is empty (or
-//! `[server.auth]` is absent), the middleware is bypassed entirely.
+//! `[server.auth]` is absent), the middleware is bypassed entirely and
+//! `/v1/*` sits under `status_gate::ingress_host_guard` instead, which
+//! answers a request naming a non-loopback host with the 403 built here.
 
 use std::sync::Arc;
 
@@ -196,6 +198,27 @@ fn unauthorized_response(shape: ErrorEnvelopeShape) -> Response {
         }),
     };
     (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+}
+
+/// Message of the token-less `/v1/*` host refusal. Names the fix and never
+/// the host the request claimed (that value is caller-controlled).
+const FORBIDDEN_HOST_MESSAGE: &str = "this request names a host other than localhost, 127.0.0.1 \
+     or [::1], which routectl refuses when no listener token is configured; connect through \
+     one of those names or set [server.auth].tokens";
+
+/// Render the 403 the ingress host guard answers, in the API format envelope
+/// [`envelope_shape_for_path`] picks for `path` -- the same choice the 401
+/// makes, so a harness parses both refusals the same way.
+pub(crate) fn forbidden_host_response(path: &str) -> Response {
+    let error = json!({
+        "type": "permission_error",
+        "message": FORBIDDEN_HOST_MESSAGE,
+    });
+    let body = match envelope_shape_for_path(path) {
+        ErrorEnvelopeShape::OpenAi => json!({ "error": error }),
+        ErrorEnvelopeShape::Anthropic => json!({ "type": "error", "error": error }),
+    };
+    (StatusCode::FORBIDDEN, Json(body)).into_response()
 }
 
 #[cfg(test)]

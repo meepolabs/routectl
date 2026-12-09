@@ -948,16 +948,21 @@ async fn shutdown_signal() {
 }
 
 pub(super) async fn resolve_listener_tokens(config: &Config) -> Result<Arc<TokenSet>> {
-    let Some(auth) = config.server.auth.as_ref() else {
-        return Ok(Arc::new(TokenSet::default()));
-    };
-    if auth.tokens.is_empty() {
+    let configured = config
+        .server
+        .auth
+        .as_ref()
+        .map_or(&[][..], |auth| auth.tokens.as_slice());
+    if configured.is_empty() {
+        tracing::info!(
+            "listener auth off; /v1 serves only requests naming localhost, 127.0.0.1 or [::1]"
+        );
         return Ok(Arc::new(TokenSet::default()));
     }
 
     let store = MemoryStore::new();
-    let mut resolved: Vec<String> = Vec::with_capacity(auth.tokens.len());
-    for (i, uri) in auth.tokens.iter().enumerate() {
+    let mut resolved: Vec<String> = Vec::with_capacity(configured.len());
+    for (i, uri) in configured.iter().enumerate() {
         // Identify the failing entry by position, never by raw value: a
         // `literal:` token (or a bare misconfigured secret) would otherwise
         // land in startup logs verbatim.
@@ -1025,9 +1030,10 @@ pub(super) const PUBLIC_ROUTES: &[&str] = &["/health"];
 /// Paths that MUST sit behind the listener auth layer whenever tokens are
 /// configured. Two separately-gated groups, by construction:
 ///
-///   * `/v1/*` -- gated iff the resolved token set is non-empty (an empty
-///     set is the token-less loopback dev path, which skips the layer
-///     entirely for zero per-request overhead).
+///   * `/v1/*` -- gated iff the resolved token set is non-empty. With an
+///     empty set (the token-less loopback path) the token layer is skipped
+///     and the routes sit under `status_gate::ingress_host_guard` instead,
+///     which refuses a request naming a host outside the allowlist.
 ///   * `/`, `/status*` -- gated by `status_requires_auth`, which is
 ///     strictly WIDER (tokens configured OR a non-loopback bind) and sits
 ///     under an additional `Host` allowlist. Listed here because the
@@ -1203,12 +1209,12 @@ fn build_axum_router(
     // builder without that declaration fails the inventory test.
     let public = AxumRouter::new().route("/health", get(handlers::health::health));
 
-    // Authenticated routes: /v1/models lists configured aliases (low
-    // sensitivity but still gated when auth is on); /v1/chat/completions,
-    // /v1/messages, and /v1/responses carry the body of every request and
-    // forward upstream. /v1/messages/count_tokens is a probe call
-    // claude-code uses for context-budget display.
-    let mut authed = AxumRouter::new()
+    // Ingress routes: /v1/models lists configured aliases (low sensitivity
+    // but still gated when auth is on); /v1/chat/completions, /v1/messages,
+    // and /v1/responses carry the body of every request and forward
+    // upstream. /v1/messages/count_tokens is a probe call claude-code uses
+    // for context-budget display.
+    let mut ingress = AxumRouter::new()
         .route("/v1/models", get(handlers::models::list_models))
         .route(
             "/v1/chat/completions",
@@ -1219,7 +1225,23 @@ fn build_axum_router(
             "/v1/messages/count_tokens",
             post(handlers::messages_count_tokens::count_tokens),
         )
-        .route("/v1/responses", post(handlers::responses::responses))
+        .route("/v1/responses", post(handlers::responses::responses));
+
+    // With no listener token, nothing else decides who may spend the
+    // configured accounts, so the ingress routes refuse a request naming a
+    // host outside the allowlist `/status*` uses. With a token, the token
+    // decides and the `Host` is not checked. Layered BEFORE the control
+    // route is merged: that route carries its own peer and authority
+    // refusal with its own body and log line.
+    let host_allowlist = status_gate::HostAllowlist::new(bound);
+    if token_set.is_empty() {
+        ingress = ingress.layer(axum::middleware::from_fn_with_state(
+            host_allowlist.clone(),
+            status_gate::ingress_host_guard,
+        ));
+    }
+
+    let mut authed = ingress
         // The one MUTATING route on this server: it removes a single resident
         // learned-capability entry. It rides the SAME auth layer as `/v1/*`
         // (no bespoke scheme -- see `handlers::control`'s module docs) and adds
@@ -1232,8 +1254,8 @@ fn build_axum_router(
         .layer(DefaultBodyLimit::max(max_body_bytes));
 
     // Mount the auth middleware only when tokens are configured.
-    // Loopback dev (empty token list) gets the historical zero-auth
-    // behavior with no per-request overhead.
+    // Loopback dev (empty token list) runs with no token check; the
+    // ingress host guard above stands in for it on `/v1/*`.
     //
     // Clone the `Arc` for the status gate BEFORE `token_set` is moved
     // into the /v1 layer below; the status subtree reuses the same
@@ -1250,10 +1272,11 @@ fn build_axum_router(
     let versioned = public.merge(authed).with_state(state.clone());
 
     // The read-only `/status*` subtree. It carries its OWN state and
-    // subtree-only layers that `/v1/*` never inherits:
-    //   1. a `Host` allowlist (anti-DNS-rebinding), applied OUTERMOST so a
-    //      rejected host is turned away before it can consume a shed permit
-    //      or reach the auth check;
+    // subtree-only layers:
+    //   1. the `Host` allowlist (anti-DNS-rebinding) the token-less ingress
+    //      routes also use, applied here ALWAYS and OUTERMOST so a rejected
+    //      host is turned away before it can consume a shed permit or reach
+    //      the auth check;
     //   2. the listener auth layer, applied beneath the host guard whenever
     //      `status_requires_auth` holds (tokens configured OR non-loopback
     //      bind) -- so status/usage/health/config/doctor and the dashboard
@@ -1277,7 +1300,6 @@ fn build_axum_router(
             .with_legacy_config_dirs(crate::config_folder::legacy_config_dirs_from_env());
     #[cfg(test)]
     let status_state = status_state.with_test_hooks(status_hooks);
-    let status_allowlist = status_gate::StatusHostAllowlist::new(bound);
     let status_json = status_gate::apply_overload_layers(
         crate::handlers::status::status_router().with_state(Arc::new(status_state)),
     );
@@ -1290,7 +1312,7 @@ fn build_axum_router(
         ));
     }
     let status = status_authed.layer(axum::middleware::from_fn_with_state(
-        status_allowlist,
+        host_allowlist,
         status_gate::host_guard,
     ));
 

@@ -167,6 +167,20 @@ routectl config set aliases.default <model-name>
 **A 404 with an empty body.** The harness called an address routectl does not serve, usually `/v1` in the
 wrong place. See [Connect a harness](CONNECT-A-HARNESS.md).
 
+**The harness reached routectl through another host name.**
+
+```
+this request names a host other than localhost, 127.0.0.1 or [::1], which routectl refuses when no listener token is configured; connect through one of those names or set [server.auth].tokens
+```
+
+The status is 403, with error type `permission_error`, and no provider was called. With no listener token,
+routectl serves `/v1` only to a request that names `localhost`, `127.0.0.1` or `[::1]`, so a web page cannot
+use your accounts by pointing its own site name at your machine. A harness that reaches routectl through a
+LAN host name, a container name, an `/etc/hosts` alias or a forwarding proxy names another host and gets this
+403. Point the harness at `http://127.0.0.1:8787`, or set a listener token and give it to the harness; with a
+token configured, routectl does not check the host. See "Listener auth + routing" in the
+[configuration reference](CONFIGURATION.md#listener-auth--routing).
+
 ## routectl will not start
 
 **The port is taken.**

@@ -20,7 +20,7 @@ use routectl_cli::log_sink::{self, Clock};
 use routectl_cli::server::auth::{TokenSet, auth_layer};
 use routectl_cli::server::request_id;
 use routectl_cli::server::status_gate::{
-    STATUS_MAX_INFLIGHT, StatusHostAllowlist, apply_overload_layers, host_guard,
+    HostAllowlist, STATUS_MAX_INFLIGHT, apply_overload_layers, host_guard,
 };
 use tokio::sync::Semaphore;
 use tower::ServiceExt;
@@ -73,7 +73,7 @@ fn host_guarded_status_app() -> Router {
     Router::new()
         .route("/status", get(|| async { "ok" }))
         .layer(axum::middleware::from_fn_with_state(
-            StatusHostAllowlist::new(bound),
+            HostAllowlist::new(bound),
             host_guard,
         ))
         .layer(axum::middleware::from_fn(request_id::middleware))

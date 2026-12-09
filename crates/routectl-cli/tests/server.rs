@@ -1424,7 +1424,8 @@ async fn serve_refuses_non_loopback_bind_without_tokens() {
 }
 
 #[tokio::test]
-async fn host_allowlist_rejects_status_but_not_v1() {
+#[serial_test::serial(status_host_403)]
+async fn host_allowlist_rejects_a_foreign_host_on_status_and_on_tokenless_v1() {
     let base = helpers::spawn_test_server(openai_compat_config(
         "http://127.0.0.1:1",
         "provider1",
@@ -1433,7 +1434,7 @@ async fn host_allowlist_rejects_status_but_not_v1() {
     .await;
     let client = reqwest::Client::new();
 
-    // A disallowed Host to a status path is rejected by the subtree-only guard.
+    // A disallowed Host to a status path is rejected with the status body.
     let resp = client
         .get(format!("{base}/status/health"))
         .header(reqwest::header::HOST, "evil.example.com")
@@ -1448,21 +1449,23 @@ async fn host_allowlist_rejects_status_but_not_v1() {
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["error"]["code"], "forbidden_host");
 
-    // The SAME disallowed Host to a /v1 route is NOT rejected by this layer
-    // (the proxy lane does not carry the host allowlist).
+    // The SAME disallowed Host to a /v1 route is rejected too when no
+    // listener token is configured, with the API format envelope instead.
     let resp = client
         .get(format!("{base}/v1/models"))
         .header(reqwest::header::HOST, "evil.example.com")
         .send()
         .await
         .unwrap();
-    assert_ne!(
+    assert_eq!(
         resp.status(),
         403,
-        "the host allowlist must not apply to /v1/*"
+        "a disallowed Host to a token-less /v1 route must be rejected"
     );
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "permission_error");
 
-    // The default (loopback) Host is allowed on the status subtree.
+    // The default (loopback) Host is allowed on both surfaces.
     let resp = client
         .get(format!("{base}/status/health"))
         .send()
@@ -1473,11 +1476,16 @@ async fn host_allowlist_rejects_status_but_not_v1() {
         200,
         "loopback Host must be allowed on /status"
     );
+    let resp = client
+        .get(format!("{base}/v1/models"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200, "loopback Host must be allowed on /v1");
 
     // The dashboard shell at `GET /` inherits the SAME host allowlist as the
-    // JSON: an off-allowlist Host is turned away at page load, while `/v1/*`
-    // (which never carries the guard) is unaffected, and the default loopback
-    // Host serves the shell.
+    // JSON: an off-allowlist Host is turned away at page load, and the
+    // default loopback Host serves the shell.
     let resp = client
         .get(format!("{base}/"))
         .header(reqwest::header::HOST, "evil.example.com")
@@ -1494,4 +1502,435 @@ async fn host_allowlist_rejects_status_but_not_v1() {
 
     let resp = client.get(format!("{base}/")).send().await.unwrap();
     assert_eq!(resp.status(), 200, "loopback Host must be allowed on GET /");
+}
+
+// ---------------------------------------------------------------------------
+// Ingress host check with no listener token. Driven over raw sockets so the
+// request reaches hyper exactly as written: an absolute-form target and a
+// repeated Host header are shapes reqwest cannot send.
+// ---------------------------------------------------------------------------
+
+mod ingress_host {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use routectl_router::{
+        AliasValue, Config, ModelEntry, ProviderEntry, RetryPolicy, ServerAuth, ServerConfig,
+    };
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use wiremock::matchers::{any, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use crate::{common, helpers};
+
+    const OPENAI_ALIAS: &str = "oa";
+    const ANTHROPIC_ALIAS: &str = "an";
+    const TOKEN: &str = "listener-token";
+
+    /// Which API format envelope a route answers errors in.
+    #[derive(Clone, Copy, Debug)]
+    enum Format {
+        OpenAi,
+        Anthropic,
+    }
+
+    /// One `/v1` route, with a request body that reaches the upstream when
+    /// served. `spends` is false only for the model list, which answers from
+    /// the config.
+    struct Route {
+        method: &'static str,
+        path: &'static str,
+        body: Option<Value>,
+        format: Format,
+        spends: bool,
+    }
+
+    fn routes() -> Vec<Route> {
+        let user = json!([{"role": "user", "content": "hi"}]);
+        vec![
+            Route {
+                method: "GET",
+                path: "/v1/models",
+                body: None,
+                format: Format::OpenAi,
+                spends: false,
+            },
+            Route {
+                method: "POST",
+                path: "/v1/chat/completions",
+                body: Some(json!({"model": OPENAI_ALIAS, "messages": user})),
+                format: Format::OpenAi,
+                spends: true,
+            },
+            Route {
+                method: "POST",
+                path: "/v1/messages",
+                body: Some(json!({"model": ANTHROPIC_ALIAS, "max_tokens": 16, "messages": user})),
+                format: Format::Anthropic,
+                spends: true,
+            },
+            Route {
+                method: "POST",
+                path: "/v1/messages/count_tokens",
+                body: Some(json!({"model": ANTHROPIC_ALIAS, "messages": user})),
+                format: Format::Anthropic,
+                spends: true,
+            },
+            Route {
+                method: "POST",
+                path: "/v1/responses",
+                body: Some(json!({
+                    "model": OPENAI_ALIAS,
+                    "input": [{
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": "hi"}]
+                    }]
+                })),
+                format: Format::OpenAi,
+                spends: true,
+            },
+        ]
+    }
+
+    /// One openai-compat and one anthropic-api entry, both on `upstream`.
+    fn config(upstream: &str, auth: Option<ServerAuth>) -> Arc<Config> {
+        let mut providers = BTreeMap::new();
+        providers.insert(
+            "oa-p".to_string(),
+            ProviderEntry::openai_compat(upstream, common::file_ref("test-key")),
+        );
+        providers.insert(
+            "an-p".to_string(),
+            ProviderEntry::anthropic_api(common::file_ref("test-key")).with_base_url(upstream),
+        );
+        let mut models = BTreeMap::new();
+        models.insert("oa-m".to_string(), ModelEntry::new("oa-p", "gpt-4o"));
+        models.insert(
+            "an-m".to_string(),
+            ModelEntry::new("an-p", "claude-haiku-4-5"),
+        );
+        let mut aliases = BTreeMap::new();
+        aliases.insert(
+            OPENAI_ALIAS.to_string(),
+            AliasValue::Single("oa-m".to_string()),
+        );
+        aliases.insert(
+            ANTHROPIC_ALIAS.to_string(),
+            AliasValue::Single("an-m".to_string()),
+        );
+        Arc::new(Config {
+            server: ServerConfig {
+                auth,
+                ..ServerConfig::default()
+            },
+            providers,
+            aliases,
+            retry: RetryPolicy::default(),
+            models,
+            ..Default::default()
+        })
+    }
+
+    fn token_auth() -> Option<ServerAuth> {
+        Some(ServerAuth {
+            tokens: vec![common::file_ref(TOKEN)],
+        })
+    }
+
+    /// An upstream that must never be called: `verify` fails on any hit.
+    async fn untouchable_upstream() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// An upstream answering every spending route with a success.
+    async fn answering_upstream() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages/count_tokens"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"input_tokens": 3})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-4-5",
+                "content": [{"type": "text", "text": "ok"}],
+                "stop_reason": "end_turn",
+                "stop_sequence": null,
+                "usage": {"input_tokens": 5, "output_tokens": 1}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-4o",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}
+            })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn upstream_hits(server: &MockServer) -> usize {
+        server
+            .received_requests()
+            .await
+            .expect("request recording on")
+            .len()
+    }
+
+    /// Status and body of a response read to EOF.
+    struct RawResponse {
+        status: u16,
+        body: String,
+    }
+
+    impl RawResponse {
+        fn json(&self) -> Value {
+            serde_json::from_str(&self.body)
+                .unwrap_or_else(|e| panic!("body is not JSON ({e}): {}", self.body))
+        }
+    }
+
+    /// Send `route` to the server at `base` with `target` as the request
+    /// target and one `Host` line per entry of `hosts`, written byte for byte.
+    async fn send_raw(
+        base: &str,
+        route: &Route,
+        target: &str,
+        hosts: &[&str],
+        extra: &[(&str, &str)],
+    ) -> RawResponse {
+        let addr = base.strip_prefix("http://").expect("http base url");
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connect to routectl");
+        let body = route
+            .body
+            .as_ref()
+            .map(|b| serde_json::to_vec(b).unwrap())
+            .unwrap_or_default();
+        let mut head = format!("{} {target} HTTP/1.1\r\n", route.method);
+        for host in hosts {
+            head.push_str(&format!("Host: {host}\r\n"));
+        }
+        for (name, value) in extra {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if route.body.is_some() {
+            head.push_str("Content-Type: application/json\r\n");
+        }
+        head.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        ));
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&body).await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let (head, body) = text.split_once("\r\n\r\n").expect("response head");
+        let status = head
+            .split(' ')
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .unwrap_or_else(|| panic!("no status line: {head}"));
+        RawResponse {
+            status,
+            body: body.to_string(),
+        }
+    }
+
+    /// The bound `127.0.0.1:<port>` of the server at `base`.
+    fn bound(base: &str) -> &str {
+        base.strip_prefix("http://").expect("http base url")
+    }
+
+    /// A 403 from the ingress host guard: the route's API format envelope,
+    /// type `permission_error`, a message naming the fix, and no trace of
+    /// the host the request claimed.
+    fn assert_ingress_refusal(response: &RawResponse, route: &Route, case: &str) {
+        assert_eq!(
+            response.status, 403,
+            "{case}: {} must be refused, got {}: {}",
+            route.path, response.status, response.body
+        );
+        let body = response.json();
+        match route.format {
+            Format::OpenAi => assert!(
+                body.get("type").is_none(),
+                "{case}: {} answers the OpenAI envelope: {body}",
+                route.path
+            ),
+            Format::Anthropic => assert_eq!(
+                body["type"], "error",
+                "{case}: {} answers the Anthropic envelope: {body}",
+                route.path
+            ),
+        }
+        assert_eq!(
+            body["error"]["type"], "permission_error",
+            "{case}: {}: {body}",
+            route.path
+        );
+        let message = body["error"]["message"].as_str().expect("message string");
+        assert!(
+            message.contains("listener token") && message.contains("127.0.0.1"),
+            "{case}: the message names the fix: {message}"
+        );
+        assert!(
+            !response.body.contains("evil"),
+            "{case}: the refusal echoed the claimed host: {}",
+            response.body
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(status_host_403)]
+    async fn tokenless_v1_refuses_a_foreign_host_header_before_any_upstream_call() {
+        // Arrange
+        let upstream = untouchable_upstream().await;
+        let base = helpers::spawn_test_server(config(&upstream.uri(), None)).await;
+
+        for route in routes() {
+            // Act
+            let response = send_raw(&base, &route, route.path, &["evil.example:8787"], &[]).await;
+
+            // Assert
+            assert_ingress_refusal(&response, &route, "foreign Host");
+        }
+        upstream.verify().await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(status_host_403)]
+    async fn tokenless_v1_refuses_a_foreign_absolute_form_target() {
+        // Arrange
+        let upstream = untouchable_upstream().await;
+        let base = helpers::spawn_test_server(config(&upstream.uri(), None)).await;
+
+        for route in routes() {
+            // Act: the Host line is the bound address; only the target is foreign.
+            let target = format!("http://evil.example{}", route.path);
+            let response = send_raw(&base, &route, &target, &[bound(&base)], &[]).await;
+
+            // Assert
+            assert_ingress_refusal(&response, &route, "absolute-form target");
+        }
+        upstream.verify().await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(status_host_403)]
+    async fn tokenless_v1_refuses_a_foreign_host_beside_a_loopback_host() {
+        // Arrange
+        let upstream = untouchable_upstream().await;
+        let base = helpers::spawn_test_server(config(&upstream.uri(), None)).await;
+
+        for route in routes() {
+            for hosts in [
+                [bound(&base), "evil.example"],
+                ["evil.example", bound(&base)],
+            ] {
+                // Act
+                let response = send_raw(&base, &route, route.path, &hosts, &[]).await;
+
+                // Assert
+                assert_ingress_refusal(&response, &route, &format!("two Hosts {hosts:?}"));
+            }
+        }
+        upstream.verify().await;
+    }
+
+    #[tokio::test]
+    async fn tokenless_v1_serves_loopback_names_on_any_port() {
+        // Arrange
+        let upstream = answering_upstream().await;
+        let base = helpers::spawn_test_server(config(&upstream.uri(), None)).await;
+
+        for host in ["127.0.0.1:9999", "localhost:1", "[::1]:2"] {
+            for route in routes() {
+                let before = upstream_hits(&upstream).await;
+
+                // Act
+                let response = send_raw(&base, &route, route.path, &[host], &[]).await;
+
+                // Assert: served, and a spending route reached the upstream.
+                assert_eq!(
+                    response.status, 200,
+                    "Host {host}: {} must be served: {}",
+                    route.path, response.body
+                );
+                let expected = before + usize::from(route.spends);
+                assert_eq!(
+                    upstream_hits(&upstream).await,
+                    expected,
+                    "Host {host}: {} upstream calls",
+                    route.path
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn with_a_listener_token_the_token_decides_not_the_host() {
+        // Arrange
+        let upstream = answering_upstream().await;
+        let base = helpers::spawn_test_server(config(&upstream.uri(), token_auth())).await;
+        let bearer = format!("Bearer {TOKEN}");
+
+        for route in routes() {
+            let before = upstream_hits(&upstream).await;
+
+            // Act: a foreign Host with the token, then without it.
+            let with_token = send_raw(
+                &base,
+                &route,
+                route.path,
+                &["evil.example:8787"],
+                &[("Authorization", &bearer)],
+            )
+            .await;
+            let without_token =
+                send_raw(&base, &route, route.path, &["evil.example:8787"], &[]).await;
+
+            // Assert
+            assert_eq!(
+                with_token.status, 200,
+                "{} with a valid token must be served whatever the Host: {}",
+                route.path, with_token.body
+            );
+            assert_eq!(
+                without_token.status, 401,
+                "{} without a token is refused by the token check: {}",
+                route.path, without_token.body
+            );
+            assert_eq!(
+                upstream_hits(&upstream).await,
+                before + usize::from(route.spends),
+                "{}: only the request with the token reaches the upstream",
+                route.path
+            );
+        }
+    }
 }

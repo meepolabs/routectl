@@ -156,6 +156,41 @@ async fn resolve_listener_tokens_accepts_non_empty_token() {
     );
 }
 
+#[tokio::test]
+async fn resolve_listener_tokens_says_at_start_whether_listener_auth_is_off() {
+    use routectl_testkit::with_capture;
+
+    // Arrange
+    let (uri, _file) = file_token_uri("tok-not-empty");
+    let (with_token, _guard) = config_with_single_listener_token(&uri);
+    let off = "listener auth off; /v1 serves only requests naming localhost, 127.0.0.1 or [::1]";
+
+    // Act
+    let (tokens, off_events) = with_capture(resolve_listener_tokens(&Config::default())).await;
+    let (_, on_events) = with_capture(resolve_listener_tokens(&with_token)).await;
+
+    // Assert
+    assert!(tokens.expect("no tokens resolves").is_empty());
+    assert!(
+        off_events
+            .iter()
+            .any(|e| e.level == tracing::Level::INFO && e.message == off),
+        "no token configured logs the off line at INFO: {off_events:?}"
+    );
+    assert!(
+        !on_events
+            .iter()
+            .any(|e| e.message.contains("listener auth off")),
+        "a configured token does not log the off line: {on_events:?}"
+    );
+    assert!(
+        on_events
+            .iter()
+            .any(|e| e.message.contains("listener auth enabled")),
+        "positive control: the token path logs its own line: {on_events:?}"
+    );
+}
+
 // ---- Graceful shutdown: bounded in-flight drain (OPS-08) ----
 
 /// Boot a daemon on `listener` whose graceful shutdown is driven by the returned
@@ -943,6 +978,99 @@ async fn token_less_loopback_serves_auth_gated_routes_without_credentials() {
         StatusCode::UNAUTHORIZED,
         "token-less loopback must keep the zero-auth dev path"
     );
+}
+
+/// With no listener token, every declared auth-gated path refuses a foreign
+/// `Host` through the REAL `build_axum_router` output, and each surface
+/// answers with its own guard: `/v1/*` with the ingress guard's API format
+/// envelope, `/status*` and `/` with the status body, and the control route
+/// with its own refusal (it is merged outside the ingress guard). A loopback
+/// `Host` is let through on every path.
+#[tokio::test]
+#[serial_test::serial(status_host_403)]
+async fn token_less_auth_gated_routes_refuse_a_foreign_host_with_their_own_guard() {
+    use axum::body::{Body, to_bytes};
+    use axum::extract::ConnectInfo;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    // Arrange
+    let router = routectl_router::Router::new(Arc::new(Config::default()));
+    let state = AppState::for_test(Arc::new(ArcSwap::from_pointee(router)));
+    let bound: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap();
+    let app = build_axum_router(
+        state,
+        Arc::new(TokenSet::default()),
+        1024,
+        None,
+        bound,
+        crate::handlers::status::DaemonMeta::for_test(),
+        super::capability_rebuild::WarmReport::not_run(),
+        crate::handlers::status::test_hooks::StatusTestHooks::default(),
+    );
+    // The control route checks the authority inside its POST handler, so it
+    // is driven with POST; every other path refuses in a layer, before the
+    // method is matched.
+    let request = |path: &str, host: &str| {
+        let method = if path.starts_with("/control/") {
+            "POST"
+        } else {
+            "GET"
+        };
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", host)
+            .extension(ConnectInfo(bound))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    for path in AUTH_GATED_ROUTES {
+        // Act
+        let response = app
+            .clone()
+            .oneshot(request(path, "evil.example:8080"))
+            .await
+            .expect("router must respond");
+
+        // Assert
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "{path} served a foreign Host with no listener token"
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .expect("refusal body is JSON");
+        if path.starts_with("/v1/") {
+            assert_eq!(
+                body["error"]["type"], "permission_error",
+                "{path}: ingress guard body: {body}"
+            );
+        } else if path.starts_with("/control/") {
+            assert_eq!(
+                body["error"]["message"], "capability purge request refused",
+                "{path}: the control route keeps its own refusal: {body}"
+            );
+        } else {
+            assert_eq!(
+                body["error"]["message"], "Host header not allowed for the status surface",
+                "{path}: status guard body: {body}"
+            );
+        }
+
+        let response = app
+            .clone()
+            .oneshot(request(path, "localhost:1"))
+            .await
+            .expect("router must respond");
+        assert_ne!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "{path} refused a loopback Host"
+        );
+    }
 }
 
 /// Read `SELECT COUNT(*)` from the usage DB at `path`. Test helper.
