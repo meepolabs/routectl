@@ -1903,16 +1903,16 @@ mod tests {
         );
     }
 
-    /// The Models view's refusal row reads a learned row's `value` in its
-    /// tooltip. A text scan only: that the tooltip renders is on the manual
-    /// checklist.
+    /// The Models view's capability row reads a learned refusal's `value`
+    /// in its tooltip. A text scan only: that the tooltip renders is on the
+    /// manual checklist.
     ///
     /// Mutation check: drop the `value` clause from the builder -> red.
     #[test]
     fn the_learned_tooltip_reads_the_value_field() {
         assert!(
-            function_body("modelsRefusalRow").contains("refusal.value"),
-            "`modelsRefusalRow` must render `refusal.value`"
+            function_body("modelsCapabilityRow").contains("refusal.value"),
+            "`modelsCapabilityRow` must render `refusal.value`"
         );
     }
 

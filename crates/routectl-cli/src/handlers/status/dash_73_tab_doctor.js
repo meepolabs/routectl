@@ -276,7 +276,7 @@
     var head = document.createElement('div');
     head.className = 'docfinding-head';
     head.appendChild(tokLabeled('status', 'status', f.status));
-    head.appendChild(docText('docfinding-name', f.name));
+    head.appendChild(docCheckName('docfinding-name', f.section, f.name));
     return head;
   }
 
@@ -321,7 +321,9 @@
     kinds.className = 'docpass-kinds';
     var cacheCounts = cacheMarkerCounts(panels);
     passKindGroups(passes).forEach(function (group) {
-      kinds.appendChild(doctorPassKind(group, cacheCounts));
+      kinds.appendChild(group.section === PRICES_SECTION
+        ? doctorPricesLine(group)
+        : doctorPassKind(group, cacheCounts));
     });
     wrap.appendChild(buildExpander('doctor-passes',
       countText(passes.length, ' check passed', ' checks passed'), kinds));
@@ -393,7 +395,7 @@
       var detail = String(p.detail);
       var sentence = group.bySentence[detail];
       if (!sentence) {
-        sentence = { detail: detail, names: [] };
+        sentence = { section: key, detail: detail, names: [] };
         group.bySentence[detail] = sentence;
         group.sentences.push(sentence);
       }
@@ -443,14 +445,73 @@
       head.textContent = sentence.detail;
       entry.appendChild(head);
       sentence.names.forEach(function (name) {
-        entry.appendChild(docText('docpass-name', name));
+        entry.appendChild(docCheckName('docpass-name', sentence.section, name));
       });
     } else {
       entry.className = 'docpass';
-      entry.appendChild(docText('docpass-name', sentence.names[0]));
+      entry.appendChild(docCheckName('docpass-name', sentence.section, sentence.names[0]));
       entry.appendChild(docText('docpass-detail', sentence.detail));
     }
     return entry;
+  }
+
+  // ---- doctor: the prices line -----------------------------------------
+
+  // The passed price checks say per model what Config's Models table shows
+  // as rows, so they are one line pointing there: how many models were
+  // checked, and the link. A price check that warns or fails is a finding,
+  // listed with the findings above like any other.
+  var PRICES_SECTION = 'pricing';
+
+  function doctorPricesLine(group) {
+    var models = 0;
+    group.sentences.forEach(function (sentence) {
+      sentence.names.forEach(function (name) {
+        if (!passLeadsKind(group.section, { name: name })) { models += 1; }
+      });
+    });
+    var line = document.createElement('p');
+    line.id = 'doctor-passes-' + idKey(group.section);
+    line.className = 'docpass-line';
+    line.appendChild(docText('docpass-line-name', passKindLabel(group.section)));
+    line.appendChild(document.createTextNode(': '));
+    line.appendChild(docText('docpass-line-text',
+      models + phrase(models, ' model', ' models') + ' checked'));
+    var config = viewFor('config');
+    if (config) {
+      line.appendChild(document.createTextNode(' - '));
+      line.appendChild(viewLink(config));
+    }
+    return line;
+  }
+
+  // ---- doctor: check names ---------------------------------------------
+
+  // A check's name is a name from the config (a provider entry, a seat, a
+  // pool, a model nickname) in the sections that check one each, set in
+  // monospace like every config name on the page; a check named in words
+  // stays in the sans. Tuning and cache-lane checks lead with a word ("model
+  // opus", "lane anthropic#a sonnet"): the word stays sans.
+  var DOC_NAMED_SECTIONS = ['inventory', 'config', 'auth', 'pools', 'seats', 'probe',
+    'pricing', 'knobs', 'tuning', 'cache'];
+  var DOC_WORD_NAMES = ['config schema', 'validation', 'legacy folder', 'reload',
+    'leftover catalog files', 'oauth credentials', 'price tables', 'cache markers',
+    'unobservable providers', 'converse providers'];
+  var DOC_NAME_LEADS = ['parked seat ', 'unusable seat ', 'provider ', 'model ', 'lane '];
+
+  function docCheckName(cls, section, name) {
+    var text = String(name);
+    if (DOC_NAMED_SECTIONS.indexOf(String(section)) < 0 || DOC_WORD_NAMES.indexOf(text) >= 0 ||
+        text === '') {
+      return docText(cls, text);
+    }
+    var node = document.createElement('span');
+    node.className = cls;
+    var lead = DOC_NAME_LEADS.filter(function (w) {
+      return text.indexOf(w) === 0 && text.length > w.length;
+    })[0];
+    node.appendChild(lead ? wordsThenName(lead, text.slice(lead.length)) : cfgName(text));
+    return node;
   }
 
   // ---- doctor: cache-marker counts -------------------------------------

@@ -6,11 +6,12 @@
   // dashboard-manual-checklist.md beside this source, and run it before
   // shipping a change here.
 
-  // Column descriptors: C = text, N = numeric (right-aligned, sans,
-  // tabular), R = row-header column (<th scope="row">) of words,
-  // K = row-header column of identifiers a reader copies (monospace),
-  // W = wrapping prose column.
+  // Column descriptors: C = text, I = text column of identifiers a reader
+  // copies (monospace), N = numeric (right-aligned, sans, tabular),
+  // R = row-header column (<th scope="row">) of words, K = row-header column
+  // of identifiers, W = wrapping prose column.
   function C(label) { return { label: label }; }
+  function I(label) { return { label: label, ident: true }; }
   function N(label) { return { label: label, num: true }; }
   function R(label) { return { label: label, row: true }; }
   function K(label) { return { label: label, row: true, ident: true }; }
@@ -86,6 +87,32 @@
     a.setAttribute('href', viewLinkHash(view.id));
     setAction(a, 'open-view', view.id);
     return a;
+  }
+
+  // A name the operator typed into the config (a provider entry, a seat, a
+  // pool, a model nickname or upstream id). It is an identifier they copy,
+  // so it is set in monospace on every view, at its context's size.
+  function cfgName(name) {
+    var span = document.createElement('span');
+    span.className = 'cfg-name';
+    span.textContent = String(name);
+    return span;
+  }
+
+  // A `tag` of class `cls` holding config name `name` alone.
+  function namedText(tag, cls, name) {
+    var node = document.createElement(tag);
+    node.className = cls;
+    node.appendChild(cfgName(name));
+    return node;
+  }
+
+  // `lead` in words, then config name `name`: "Pool seats".
+  function wordsThenName(lead, name) {
+    var frag = document.createDocumentFragment();
+    frag.appendChild(document.createTextNode(lead));
+    frag.appendChild(cfgName(name));
+    return frag;
   }
 
   // Text a screen reader reads and the eye does not see.
@@ -675,12 +702,13 @@
   // A title + optional hint header row. Shared by `card` and by sections that
   // are deliberately NOT cards (a set of separate objects rather than one
   // reading), so both carry identical header typography.
+  // `title` is text, or a node when part of it is a config name.
   function sectionHead(title, hint) {
     var head = document.createElement('div');
     head.className = 'card-head';
     var h = document.createElement('h2');
     h.className = 'card-title';
-    h.textContent = title;
+    if (title instanceof Node) { h.appendChild(title); } else { h.textContent = title; }
     head.appendChild(h);
     if (hint) {
       var hp = document.createElement('span');

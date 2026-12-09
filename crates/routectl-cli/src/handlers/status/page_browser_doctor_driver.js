@@ -378,6 +378,13 @@
         pass: passHead ? type(passHead) : null
       };
       passes.open = true;
+      var prices = document.getElementById('doctor-passes-kpricing');
+      var link = prices ? prices.querySelector('a.view-link') : null;
+      out.prices_line = prices ? {
+        text: prices.textContent,
+        is_disclosure: prices.tagName === 'DETAILS',
+        link_view: link ? link.getAttribute('data-arg') : null
+      } : null;
       row.open.forEach(function (id) { document.getElementById(id).open = true; });
       out.opened = kinds();
       out.subject_texts = Array.prototype.map.call(

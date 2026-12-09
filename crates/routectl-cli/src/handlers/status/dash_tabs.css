@@ -58,6 +58,7 @@
   color: var(--fg);
   overflow-wrap: anywhere;
 }
+.traffic-stepword { font-family: var(--font-ui); }
 .traffic-count {
   display: inline-flex;
   align-items: baseline;
@@ -268,6 +269,7 @@
 .models-path-count { color: var(--muted); }
 .models-cap-name { font-family: var(--font-ui); color: var(--fg); }
 .models-cap-verdict { color: var(--muted); }
+.models-unseen-text { color: var(--faint); }
 .models-cap--unsupported .models-cap-verdict { color: var(--fg); }
 .models-unused-label {
   font-size: var(--fs-small);
@@ -555,6 +557,14 @@
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
+/* A kind said in one line instead of a list: its name set as a kind's
+   name, then what it covers and where to read it. */
+.docpass-line {
+  margin: 0;
+  padding: var(--sp-1) 0;
+  color: var(--muted);
+}
+.docpass-line-name { font-weight: 600; color: var(--fg); }
 .docpass-list {
   display: grid;
   grid-template-columns: minmax(min(100%, var(--col-docpass)), max-content) minmax(0, 1fr);

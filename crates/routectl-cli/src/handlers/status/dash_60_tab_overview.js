@@ -128,8 +128,9 @@
     var card = markRefreshUnit(document.createElement('div'), id);
     card.id = id;
     card.className = 'glance-pool';
-    card.appendChild(attentionText('div', 'glance-pool-name',
-      pool.name === null ? 'No pool' : 'Pool ' + pool.name));
+    var poolName = attentionText('div', 'glance-pool-name', pool.name === null ? 'No pool' : null);
+    if (pool.name !== null) { poolName.appendChild(wordsThenName('Pool ', pool.name)); }
+    card.appendChild(poolName);
     pool.seats.forEach(function (row) {
       card.appendChild(glanceSeat(row, id, poolHasUsable, nowMs));
     });
@@ -143,7 +144,7 @@
     seat.setAttribute('data-account', String(row.account));
     var head = document.createElement('div');
     head.className = 'glance-seat-head';
-    head.appendChild(attentionText('span', 'glance-seat-name', seatName(row.provider_entry, row.login_label)));
+    head.appendChild(namedText('span', 'glance-seat-name', seatName(row.provider_entry, row.login_label)));
     head.appendChild(glanceLogin(row.credential, poolHasUsable));
     seat.appendChild(head);
     seat.appendChild(glanceReading(row, nowMs));
@@ -341,13 +342,16 @@
   }
 
   // The strip's title for the selection's scope: "model X on provider Y",
-  // or whichever of the two is set.
+  // or whichever of the two is set, each name as the config spells it.
   function scopeTitle() {
-    if (selectedModel && selectedProvider) {
-      return 'Scoped to model ' + selectedModel + ' on provider ' + selectedProvider;
+    var title = document.createDocumentFragment();
+    if (selectedModel) {
+      title.appendChild(wordsThenName('Scoped to model ', selectedModel));
+      if (selectedProvider) { title.appendChild(wordsThenName(' on provider ', selectedProvider)); }
+      return title;
     }
-    if (selectedModel) { return 'Scoped to model ' + selectedModel; }
-    return 'Scoped to ' + selectedProvider;
+    title.appendChild(wordsThenName('Scoped to ', selectedProvider));
+    return title;
   }
 
   function onProviderOverflow() {
@@ -461,9 +465,9 @@
     btn.className = 'provcard-scope';
     btn.setAttribute('aria-pressed', scoped ? 'true' : 'false');
 
-    var nameEl = document.createElement('span');
-    nameEl.className = 'provcard-name';
-    nameEl.textContent = name;
+    var nameEl = label === null || !isScopeLabel(label)
+      ? attentionText('span', 'provcard-name', name)
+      : namedText('span', 'provcard-name', name);
     nameEl.title = name;
     btn.appendChild(nameEl);
 

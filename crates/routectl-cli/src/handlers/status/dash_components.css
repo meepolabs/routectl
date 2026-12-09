@@ -34,7 +34,7 @@ tbody th[scope="row"] {
   font-weight: 600;
   color: var(--fg);
 }
-th.row-ident { font-family: var(--font-mono); }
+.row-ident { font-family: var(--font-mono); }
 tbody td { color: var(--muted); }
 tbody tr:hover th, tbody tr:hover td { background: var(--hover); }
 th.num, td.num {

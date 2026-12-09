@@ -192,9 +192,19 @@
       [K('Alias'), W('Resolved chain'), N('Steps')]);
     aliases.forEach(function (entry) {
       var steps = Array.isArray(entry.chain) ? entry.chain : [];
-      trow(tbl, [entry.alias, steps.length ? steps.join(' then ') : null, steps.length]);
+      trow(tbl, [entry.alias, steps.length ? aliasChainCell(steps) : null, steps.length]);
     });
     return card('Aliases', 'What a client name resolves to, in order', tableScroll(tbl));
+  }
+
+  // The chain's steps, each a config name, joined by the word "then".
+  function aliasChainCell(steps) {
+    var cell = document.createDocumentFragment();
+    steps.forEach(function (step, i) {
+      if (i > 0) { cell.appendChild(document.createTextNode(' then ')); }
+      cell.appendChild(cfgName(step));
+    });
+    return cell;
   }
 
   // The auto-activation inventory: one row per routectl-owned provider, with
@@ -245,8 +255,8 @@
     var table = priceTableInUse(models);
     var tbl = mkTable('config-models', 'Configured models', [
       sortBy(K('Model'), 'model', function (m) { return textSortValue(m.nickname); }),
-      sortBy(C('Provider'), 'provider', function (m) { return textSortValue(m.provider); }),
-      sortBy(C('Upstream'), 'upstream', function (m) { return textSortValue(m.upstream); })
+      sortBy(I('Provider'), 'provider', function (m) { return textSortValue(m.provider); }),
+      sortBy(I('Upstream'), 'upstream', function (m) { return textSortValue(m.upstream); })
     ], { expandable: true, sortable: true, rowKey: function (m) { return m.nickname; } });
     fillRows(tbl, models, function (m, key) { modelRow(tbl, m, key, table); });
     var wrap = card('Models', 'What each name dispatches to, and where its facts come from',
@@ -274,13 +284,22 @@
   // the gate and /v1/models act on, so it reads as such rather than vanishing.
   function windowText(tokens) {
     if (tokens === null || tokens === undefined) { return 'not configured'; }
-    return humanCount(tokens) + ' (model-config)';
+    return humanCount(tokens) + ' (' + sourceWords(MODEL_CONFIG_SOURCE) + ')';
   }
 
   // An absent fill means the egress forwards an omitted limit as omitted.
   function fillText(fill) {
     if (!fill) { return 'not filled'; }
-    return humanCount(fill.tokens) + ' (' + fill.source + ')';
+    return humanCount(fill.tokens) + ' (' + sourceWords(fill.source) + ')';
+  }
+
+  // The wire's source token for a figure the model's own `[models.X]` block
+  // sets, and its words on a row: the note above the table names that block
+  // as the override.
+  var MODEL_CONFIG_SOURCE = 'model-config';
+
+  function sourceWords(source) {
+    return source === MODEL_CONFIG_SOURCE ? 'config override' : String(source);
   }
 
   // ---- config: the price table in use ----------------------------------
@@ -349,7 +368,7 @@
     var label = priceLabel(p.field);
     if (p.per_mtok === null || p.per_mtok === undefined) { return [label, 'unknown']; }
     if (table && p.source === table.source) { return [label, String(p.per_mtok)]; }
-    var source = p.table_date ? p.source + ' ' + p.table_date : p.source;
+    var source = p.table_date ? p.source + ' ' + p.table_date : sourceWords(p.source);
     return [label, String(p.per_mtok) + ' (' + source + ')'];
   }
 

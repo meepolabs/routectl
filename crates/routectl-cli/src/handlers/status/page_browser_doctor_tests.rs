@@ -522,9 +522,9 @@ const PASS_COLUMN_WINDOWS: [&str; 2] = ["--window-size=1440,900", "--window-size
 /// or under a sentence it shares, and every single check's sentence sits on
 /// its name's line, starting at one x right of the names. A shared sentence is a sub-heading: it sits
 /// above the names that share it, starting at their left edge, in a color
-/// other than theirs, and is never itself a name. The Prices rows show the
-/// report's sentences byte for byte, grouped by sentence as served. The page
-/// never scrolls sideways. Positive control: the dense report has kinds with
+/// other than theirs, and is never itself a name. The Output limits rows
+/// show the report's sentences byte for byte, grouped by sentence as
+/// served. The page never scrolls sideways. Positive control: the dense report has kinds with
 /// both a single check and a shared sentence (`no default limit` among the
 /// shared ones).
 ///
@@ -631,9 +631,9 @@ fn page_browser_doctor_pass_subjects_share_one_left_column() {
             "positive control: {window}: `{OWN_LIMIT}` is shared: {out:#}"
         );
         assert_eq!(
-            drawn_rows(&out, "pricing"),
-            served_rows(&out, "pricing"),
-            "{window}: the Prices sentences as served"
+            drawn_rows(&out, "knobs"),
+            served_rows(&out, "knobs"),
+            "{window}: the Output limits sentences as served"
         );
         assert_eq!(out["page_scrolls_sideways"], false, "{window}: {out:#}");
     }
@@ -1008,59 +1008,29 @@ fn prices_config() -> routectl_router::Config {
     cfg
 }
 
-/// The Prices kind, served the sentences `routectl doctor` writes for
-/// `prices_config`, leads with `price tables` (the report sorts it among
-/// the model names: `aaa-haiku` sorts before it); each priced model reads
-/// `in $.., out $..` with no `priced --`, no provider, kind or upstream and
-/// no source token, an own price named by its block, a missing one as
-/// `no price for .. - set in [models.<m>.pricing]`, and a model with no
-/// price reads that clause alone. No passed sentence the page shows carries
-/// a backtick (the Output limits default included).
+/// The sentences `routectl doctor` writes for `prices_config`'s Prices
+/// section: `price tables` among the model names (`aaa-haiku` sorts before
+/// it); each priced model reads `in $.., out $..` with no `priced --`, no
+/// provider, kind or upstream and no source token, an own price named by
+/// its block, a missing one as `no price for .. - set in
+/// [models.<m>.pricing]`, and a model with no price reads that clause
+/// alone. Read from the findings, not the page: Doctor draws them as one
+/// line pointing at Config.
 ///
-/// Mutation checks: drop the leads in passKindGroups (iterate `passes`) ->
-/// red (`aaa-haiku` first); restore the old `priced -- {selector}; {fields}`
-/// form in pricing_finding -> red; restore the `unpriced: no source prices
-/// it -- provider ..` form in unpriced_detail -> red (`nopriced`); put the
-/// backticks back around max_output_tokens in knob_finding -> red.
+/// Mutation checks: restore the old `priced -- {selector}; {fields}` form
+/// in pricing_finding -> red; restore the `unpriced: no source prices it --
+/// provider ..` form in unpriced_detail -> red (`nopriced`).
 #[test]
-#[ignore = "drives a system headless Chrome"]
-fn page_browser_doctor_prices_lead_with_the_tables_and_read_short() {
+fn doctor_price_sentences_read_short() {
     let findings = crate::commands::doctor::pricing_and_knob_findings(prices_config());
-    let pricing: Vec<&routectl_router::Finding> =
-        findings.iter().filter(|f| f.section == "pricing").collect();
-    assert_eq!(
-        pricing.first().map(|f| f.name.as_str()),
-        Some("aaa-haiku"),
-        "premise: the report sorts a model name ahead of the tables: {findings:#?}"
-    );
-    let open_ids = [
-        format!("doctor-passes-{}", id_key("pricing")),
-        format!("doctor-passes-{}", id_key("knobs")),
-    ];
-    let mut served = serde_json::to_value(&findings).expect("findings serialize");
-    served.as_array_mut().expect("a list").push(check(
-        "auth",
-        "expired-seat",
-        "Warn",
-        "access token expired",
-    ));
-    let row = json!({ "findings": served, "open": open_ids });
-    let out = doctor_scenario("doctor-pass-kinds", "doctor", Some(row));
-
-    let opened = out["opened"].as_array().expect("opened kinds");
-    let prices = opened
-        .iter()
-        .find(|k| k["id"] == open_ids[0])
-        .unwrap_or_else(|| panic!("no Prices kind: {out:#}"));
-    let entries = prices["entries"].as_array().expect("entries");
-    assert_eq!(entries[0]["names"], json!(["price tables"]), "{out:#}");
     let detail = |name: &str| {
-        entries
+        findings
             .iter()
-            .find(|e| e["names"] == json!([name]))
-            .and_then(|e| e["detail"].as_str())
-            .unwrap_or_else(|| panic!("no `{name}` entry: {out:#}"))
-            .to_owned()
+            .find(|f| f.section == "pricing" && f.name == name)
+            .map_or_else(
+                || panic!("no `{name}` price check: {findings:#?}"),
+                |f| f.detail.clone(),
+            )
     };
     let haiku = detail("aaa-haiku");
     assert!(haiku.starts_with("in $"), "{haiku}");
@@ -1090,10 +1060,66 @@ fn page_browser_doctor_prices_lead_with_the_tables_and_read_short() {
     assert_eq!(
         detail("nopriced"),
         "no price for input, output, cache read, cache write 5m, cache write 1h - set in \
-         [models.nopriced.pricing]",
+         [models.nopriced.pricing]"
+    );
+}
+
+/// Doctor's passed price checks are one line, not a list of price
+/// sentences: "Prices: 4 models checked - See Config", the count being the
+/// model checks (the `price tables` check is not a model), the link opening
+/// the Config view. No price sentence is drawn anywhere on Doctor and the
+/// line opens nothing. A price check that fails is still drawn as its own
+/// finding, under the Prices kind, and is not counted in the line. No
+/// passed sentence the page shows carries a backtick (the Output limits
+/// default included).
+///
+/// Mutation checks: build the pricing group with doctorPassKind in
+/// doctorPasses (drop the PRICES_SECTION branch) -> red (no line; the
+/// sentences are drawn); count `price tables` in doctorPricesLine -> red
+/// (5 models); pass every finding to doctorPasses -> red (the failing
+/// check is counted in the line).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_doctor_prices_are_one_line_pointing_at_config() {
+    let findings = crate::commands::doctor::pricing_and_knob_findings(prices_config());
+    let models = findings
+        .iter()
+        .filter(|f| f.section == "pricing" && f.name != "price tables")
+        .count();
+    assert_eq!(models, 4, "premise: four model checks: {findings:#?}");
+    let open_ids = [format!("doctor-passes-{}", id_key("knobs"))];
+    let mut served = serde_json::to_value(&findings).expect("findings serialize");
+    served.as_array_mut().expect("a list").push(check(
+        "pricing",
+        "broken-price",
+        "Fail",
+        "price table could not be read",
+    ));
+    let row = json!({ "findings": served, "open": open_ids });
+    let out = doctor_scenario("doctor-pass-kinds", "doctor", Some(row));
+
+    let line = &out["prices_line"];
+    assert_eq!(
+        line["text"], "Prices: 4 models checked - See Config",
         "{out:#}"
     );
+    assert_eq!(line["link_view"], "config", "{out:#}");
+    assert_eq!(line["is_disclosure"], false, "{out:#}");
     let passes_text = out["passes_text"].as_str().expect("passes text");
+    for f in findings.iter().filter(|f| f.section == "pricing") {
+        assert!(
+            !passes_text.contains(&f.detail),
+            "a price sentence drawn: `{}`: {out:#}",
+            f.detail
+        );
+    }
+    let prices = out["finding_kinds"]
+        .as_array()
+        .expect("finding kinds")
+        .iter()
+        .find(|k| k["title"] == "Prices")
+        .unwrap_or_else(|| panic!("the failing price check is a finding: {out:#}"));
+    assert_eq!(prices["names"], json!(["broken-price"]), "{out:#}");
     assert!(
         passes_text.contains("max_output_tokens"),
         "positive control: the Output limits sentence is drawn: {out:#}"

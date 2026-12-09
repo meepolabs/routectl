@@ -350,6 +350,9 @@
       } else if (row.classList.contains('models-cap') || row.classList.contains('models-path')) {
         groups[head].push(name + ' ' + value);
         return;
+      } else if (row.classList.contains('models-unseen')) {
+        groups[head].push(name);
+        return;
       }
       if (name !== '' && !(name in pairs)) { pairs[name] = value; }
     });
@@ -586,8 +589,13 @@
     var caps = block.querySelectorAll(':scope > .models-lane-rows > .models-cap');
     var capText = Array.prototype.map.call(caps, function (n) { return n.textContent; }).join('|');
     var heads = laneOf(block).heads;
+    var unseen = block.querySelectorAll(':scope > .models-lane-rows > .models-unseen');
     return {
       id: block.id,
+      heads: heads,
+      unseen: Array.prototype.map.call(unseen, function (row) {
+        return { text: d.shownText(row), keys: row.title.split('\n') };
+      }),
       cap_blocks: heads.filter(function (h) { return h === 'Capabilities'; }).length,
       caps: listRows(block, ':scope > .models-lane-rows > .models-cap', '.models-cap-name', '.models-cap-verdict'),
       paths: listRows(block, ':scope > .models-lane-rows > .models-path', '.models-path-name', '.models-path-count'),
@@ -740,6 +748,62 @@
     });
     return best;
   }
+
+  // ---- a long id's last line ---------------------------------------------------
+
+  // The text of each line `node` draws, top to bottom.
+  function lineTexts(node) {
+    var lines = [];
+    var walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (var t = walker.nextNode(); t; t = walker.nextNode()) {
+      for (var i = 0; i < t.data.length; i++) {
+        var range = document.createRange();
+        range.setStart(t, i);
+        range.setEnd(t, i + 1);
+        var rect = range.getClientRects()[0];
+        if (!rect) { continue; }
+        var last = lines[lines.length - 1];
+        if (!last || rect.top - last.top > rect.height / 2) {
+          lines.push({ top: rect.top, text: t.data.charAt(i) });
+        } else {
+          last.text += t.data.charAt(i);
+        }
+      }
+    }
+    return lines.map(function (l) { return l.text; });
+  }
+
+  // `node` squeezed to each width from `fromCh` to `toCh` characters in
+  // turn, as a narrow column or a large text size would squeeze it, with the
+  // lines it draws at each width that wraps it.
+  function squeezed(node, fromCh, toCh) {
+    var out = [];
+    var keep = node.getAttribute('style');
+    node.style.display = 'inline-block';
+    for (var ch = fromCh; ch <= toCh; ch++) {
+      node.style.width = ch + 'ch';
+      var lines = lineTexts(node);
+      if (lines.length > 1) { out.push({ width_ch: ch, lines: lines }); }
+    }
+    if (keep === null) { node.removeAttribute('style'); } else { node.setAttribute('style', keep); }
+    return out;
+  }
+
+  // The dense case's longest model id, picked, and squeezed in the list and
+  // in the pane's title.
+  d.scenario('models-id-tail', function () {
+    var id = window.routectlLongId;
+    return settled().then(function () { return pick(id); }).then(function () {
+      var item = itemOf(id).querySelector('.models-upstream');
+      var title = document.querySelector('#' + PANE + '-title .models-upstream');
+      return {
+        list: squeezed(item, 4, id.length + 2),
+        pane: title ? squeezed(title, 4, id.length + 2) : null,
+        list_text: item.textContent,
+        pane_text: title ? title.textContent : null
+      };
+    });
+  });
 
   // Every model picked in turn, reading, per kind of word, how many were
   // drawn and every one split across lines mid-word, in the list and pane.

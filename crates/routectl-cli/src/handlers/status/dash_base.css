@@ -662,6 +662,8 @@ main { display: block; }
   font-size: var(--fs-small);
   color: var(--faint);
 }
+/* A name the operator typed into the config, inside sans text. */
+.cfg-name { font-family: var(--font-mono); }
 .code-inline {
   font-family: var(--font-mono);
   font-size: inherit;

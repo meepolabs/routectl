@@ -88,10 +88,7 @@
         pools_hint: textIn(body, '[data-unit="accounts-pools"] > .card-head .card-hint'),
         codex_login: textIn(byId(CODEX_ROW), '.acct-login'),
         codex_cause: textIn(byId(CODEX_ROW), '.acct-cause'),
-        codex_nowin: textIn(byId(CODEX_ROW), '.acct-nowin'),
-        api_key_nowin: textIn(byId(API_KEY_ROW), '.acct-nowin'),
         api_key_login: textIn(byId(API_KEY_ROW), '.acct-login'),
-        cloud_nowin: textIn(byId(CLOUD_ROW), '.acct-nowin'),
         cloud_cause: textIn(byId(CLOUD_ROW), '.acct-cause'),
         compat_poll: textIn(byId(COMPAT_ROW), '.acct-poll'),
         compat_cause: textIn(byId(COMPAT_ROW), '.acct-cause'),
@@ -107,6 +104,43 @@
         error_cards: body.querySelectorAll('.unavailable-msg, .incompatible-msg').length
       };
     });
+  });
+
+  // ---- the accounts in no pool -------------------------------------------
+
+  // What the "Not in a pool" table says about usage windows: its head's
+  // hint, and per account its window cells (a dash with its spoken words,
+  // or the row's own words). With `codexLoose`, Codex (a subscription login
+  // whose reading had no windows) is moved out of its pool too.
+  function looseSeen() {
+    var group = byId('accounts-nopool');
+    var heads = group.querySelectorAll('thead th');
+    return {
+      hint: textIn(group, ':scope > .card-head .card-hint'),
+      heads: Array.prototype.map.call(heads, function (th) { return th.textContent; }),
+      rows: Array.prototype.map.call(group.querySelectorAll('.acct-seat'), function (seat) {
+        return {
+          name: textIn(seat, '.acct-name'),
+          words: textIn(seat, '.acct-nowin'),
+          cells: Array.prototype.map.call(seat.querySelectorAll('td.acct-win'), function (td) {
+            var none = td.querySelector('.acct-win-none');
+            return { shown: none ? d.shownText(none) : null, spoken: none ? d.accessibleName(none) : null };
+          })
+        };
+      })
+    };
+  }
+
+  d.scenario('accounts-loose', function () {
+    var codexLoose = !!window.routectlCodexLoose;
+    rewriteAccounts(function (data) {
+      if (codexLoose) { row(data, 'codex').pools = []; }
+    });
+    return settled().then(function () {
+      return d.waitUntil('the accounts in no pool', function () {
+        return !codexLoose || !!document.getElementById('accounts-row-kcodex');
+      });
+    }).then(looseSeen);
   });
 
   // The raw token of a row's poll line, as an operator reaches it: the

@@ -913,12 +913,11 @@ fn page_browser_models_the_models_sit_in_a_card() {
 /// reads as itself with its underscores spaced: a non-string token reads as
 /// its string, and a prefixed token (a `field` path, a `beta` flag) keeps
 /// its prefix. The raw tokens stay at the head of the row's tooltip, and a
-/// refusal keeps its own mark. A capability with no result yet is a row like
-/// the others. A tooltip leaves out a routing action of `none`. No chip is
-/// drawn anywhere on the view.
+/// refusal keeps its own mark and, in its tooltip, the value it applies.
+/// A tooltip leaves out a routing action of `none`. No chip is drawn
+/// anywhere on the view.
 ///
-/// Mutation checks: drop `unknown` from MODELS_VERDICT_WORDS -> red
-/// (`forced tool choice` reads `unknown`); drop the underscore replacement
+/// Mutation checks: drop the underscore replacement
 /// from modelsSpacedToken -> red (the unknown token keeps its underscores);
 /// drop `broken` from MODELS_VERDICT_WORDS -> red (`web search` reads
 /// `broken`); drop `String` from modelsSpacedToken -> red (no `7` row);
@@ -989,13 +988,6 @@ fn page_browser_models_capability_rows_read_plain_words() {
             "{case}: the action `none` is left out"
         );
     }
-    let unseen = cap("forced tool choice", "not yet seen");
-    assert!(
-        unseen["title"]
-            .as_str()
-            .is_some_and(|t| t.starts_with("forced_tool_choice - unknown")),
-        "{unseen:#}"
-    );
     let refusal = caps
         .iter()
         .find(|c| {
@@ -1012,6 +1004,7 @@ fn page_browser_models_capability_rows_read_plain_words() {
             let text = c[part].as_str().expect("row text");
             assert!(!text.contains('_'), "a raw token on a row: {c:#}");
             assert_ne!(text, "unknown", "an unknown result reads raw: {c:#}");
+            assert_ne!(text, "not yet seen", "an unseen capability is a row: {c:#}");
         }
     }
     assert_eq!(result["chips"], 0, "no chip on the view: {result:#}");
@@ -1032,18 +1025,30 @@ const SEVEN_CAPABILITIES: [&str; 7] = [
     "forced tool choice",
 ];
 
-/// Every lane block draws its own capability rows, one capability per row
-/// in two aligned columns: each row on its own line, every name cell ending
-/// at one right edge and every verdict starting at one left edge past it.
-/// Every lane keeps all seven capabilities, a capability with no result yet
-/// included as a `not yet seen` row. A capability name is words, so it is
-/// in the UI sans; a field path is copied, so it is in monospace. No chip
-/// draws and no comma joins capabilities.
-/// Positive control: the names differ in length (the longest is three times
-/// the shortest), and a lane lists changed fields.
+/// The capability keys a lane's `N not yet seen` line stands for, from its
+/// tooltip; empty with no line.
+fn unseen_keys(lane: &Value) -> Vec<String> {
+    lane["unseen"]
+        .as_array()
+        .expect("the unseen lines")
+        .iter()
+        .flat_map(|u| strs(&u["keys"]).into_iter().map(str::to_owned))
+        .collect()
+}
+
+/// Every lane block draws its own capability rows, one seen capability per
+/// row in two aligned columns: each row on its own line, every name cell
+/// ending at one right edge and every verdict starting at one left edge
+/// past it. Every lane accounts for all seven capabilities: each seen one
+/// is a row, the rest are the lane's one `N not yet seen` line. A
+/// capability name is words, so it is in the UI sans; a field path is
+/// copied, so it is in monospace. No chip draws and no comma joins
+/// capabilities. Positive control: the names differ in length (the
+/// longest is three times the shortest), and a lane lists changed fields.
 ///
-/// Mutation check: skip a cell whose verdict is `unknown` in
-/// modelsLaneRows -> red (a lane has fewer than seven).
+/// Mutation checks: drop the `modelsIsUnseen` skip in modelsLaneRows -> red
+/// (a capability counted twice); drop the modelsUnseenRow line and draw
+/// every cell as a row (the old form) -> red (a `not yet seen` row).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
@@ -1067,10 +1072,29 @@ fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
             .iter()
             .map(|r| r["name"].as_str().expect("a name"))
             .collect();
-        for cap in SEVEN_CAPABILITIES {
-            assert!(names.contains(&cap), "`{cap}` kept: {lane:#}");
+        let unseen = unseen_keys(lane);
+        saw_unseen |= !unseen.is_empty();
+        assert!(
+            rows.iter().all(|r| r["value"] != "not yet seen"),
+            "an unseen capability drawn as its own row: {lane:#}"
+        );
+        let lines = lane["unseen"].as_array().expect("the unseen lines");
+        assert!(lines.len() <= 1, "one line per lane: {lane:#}");
+        if let Some(line) = lines.first() {
+            assert_eq!(
+                line["text"],
+                format!("{} not yet seen", unseen.len()),
+                "{lane:#}"
+            );
         }
-        saw_unseen |= rows.iter().any(|r| r["value"] == "not yet seen");
+        for cap in SEVEN_CAPABILITIES {
+            let counted = usize::from(names.contains(&cap))
+                + usize::from(unseen.contains(&cap.replace(' ', "_")));
+            assert_eq!(
+                counted, 1,
+                "`{cap}` once, as a row or in the line: {lane:#}"
+            );
+        }
         let lengths: Vec<usize> = names.iter().map(|n| n.len()).collect();
         let longest = lengths.iter().copied().max().unwrap_or(0);
         let shortest = lengths.iter().copied().min().unwrap_or(0);
@@ -1109,7 +1133,7 @@ fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
         saw_paths,
         "positive control: a lane lists changed fields: {result:#}"
     );
-    assert!(saw_unseen, "a `not yet seen` row is drawn: {result:#}");
+    assert!(saw_unseen, "a `not yet seen` line is drawn: {result:#}");
     let ids: std::collections::BTreeSet<&str> = lanes
         .iter()
         .map(|l| l["id"].as_str().expect("a lane id"))
@@ -1430,6 +1454,66 @@ fn page_browser_models_words_wrap_only_at_spaces_on_the_dense_case() {
     }
 }
 
+/// The fewest characters a long model id's last line may hold.
+const ID_TAIL_MIN: usize = 4;
+
+/// A long model id never ends on a line of three characters or fewer: on
+/// the dense case its longest id (`anthropic.claude-sonnet-4-5-20250929-v1:0`),
+/// in the list and as the pane's title, is squeezed to every width from 4
+/// characters to its own length, as a narrow column or 200% text squeezes
+/// it, and at every width that wraps it the last line holds at least four
+/// characters, the `0` kept with the `v1:` before it. The text is the id
+/// exactly. Positive controls: both places wrap at some width, and the
+/// squeeze reaches widths narrower than the id's segment before the colon,
+/// where a break after the colon would leave the `0` alone.
+///
+/// Mutation check: set `MODELS_SHORT_TAIL = 0` -> red (a lone `0`).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_long_id_never_ends_on_a_short_line() {
+    let set: &'static str =
+        Box::leak(format!("window.routectlLongId = '{DENSE_LONGEST_ID}';").into_boxed_str());
+    let out = case_named(
+        UiCase::Dense,
+        "models-id-tail",
+        Box::leak(vec![set, MODELS_DRIVER].into_boxed_slice()),
+    );
+
+    assert_eq!(out["list_text"], DENSE_LONGEST_ID, "{out:#}");
+    assert_eq!(out["pane_text"], DENSE_LONGEST_ID, "{out:#}");
+    let before_colon = DENSE_LONGEST_ID
+        .rsplit_once('.')
+        .and_then(|(_, rest)| rest.rsplit_once(':'))
+        .map_or(0, |(head, _)| head.len() + 1);
+    for place in ["list", "pane"] {
+        let widths = out[place].as_array().expect("squeezed widths");
+        assert!(
+            !widths.is_empty(),
+            "positive control: {place} wraps: {out:#}"
+        );
+        let narrowest = widths
+            .iter()
+            .filter_map(|at| at["width_ch"].as_u64())
+            .min()
+            .unwrap_or(u64::MAX);
+        assert!(
+            narrowest < before_colon as u64,
+            "positive control: {place} squeezed past `...v1:`: {out:#}"
+        );
+        for at in widths {
+            let lines = strs(&at["lines"]);
+            assert_eq!(lines.concat(), DENSE_LONGEST_ID, "{place}: {at:#}");
+            let tail = lines.last().expect("a last line").len();
+            assert!(
+                tail >= ID_TAIL_MIN,
+                "{place} at {}ch ends on `{}`: {at:#}",
+                at["width_ch"],
+                lines.last().expect("a last line")
+            );
+        }
+    }
+}
+
 /// On the dense case at 1024 and 1440 px, every list item's state sits in
 /// one column: its right edge at one x for every row, and level with the
 /// first line of the model id, also on a row whose id wraps. Positive
@@ -1647,17 +1731,14 @@ fn page_browser_models_a_mixed_model_names_every_lane_not_ok_and_counts_stay_lan
 /// lane, on its provider entry's own key, names no account: the block's
 /// title already names the entry (codex and pt show the account).
 ///
-/// A lane block leaves out the refusals with no refusal, so no row reads
-/// `-`; changed in transit reads its counts where responses were checked
-/// and `no requests checked` where none were. A lane with a refusal draws
-/// it as a row under `Refuses`.
+/// No row reads `-`; changed in transit reads its counts where responses
+/// were checked and `no requests checked` where none were. No lane draws a
+/// `Refuses` heading, a lane with a learned refusal included: the refusal
+/// is its capability's own row.
 ///
 /// Mutation checks: pass `false` for `isOnly` in modelsPane (always draw
 /// the state) -> red (codex's lane repeats its state); make
-/// modelsUsesOwnKey return false -> red (gem lists `#gem`); push the
-/// `Refuses` heading unconditionally in modelsLaneRows -> red (a lane with
-/// no refusal has the heading); never push it -> red (the fleetRefusal
-/// lane has none).
+/// modelsUsesOwnKey return false -> red (gem lists `#gem`).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
@@ -1718,10 +1799,9 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
         .find(|l| l["label"] == "pt")
         .cloned()
         .expect("the passthrough lane");
-    assert_eq!(
-        refused_pt["groups"]["Refuses"],
-        json!(["web search refused"]),
-        "positive control: a lane with a refusal shows it: {refused_pt:#}"
+    assert!(
+        !strs(&refused_pt["heads"]).contains(&"Refuses"),
+        "no refuses heading in the opened panel: {refused_pt:#}"
     );
 
     let codex = model_row(&result, "gpt-5.6-sol");
@@ -2231,9 +2311,11 @@ fn page_browser_models_list_and_pane_sit_side_by_side_or_stack() {
 /// On the dense case, every model picked in turn, the pane joins no two
 /// values with `, ` in any text node, draws no chip, and every row holds one
 /// name cell and one value cell with at most one element in it. Every lane
-/// keeps its seven capability rows, and a refused capability is a row under
-/// `Refuses`. Positive control: a planted lane with a comma-joined row and a
-/// row of two value elements is reported twice.
+/// accounts for its seven capabilities, each seen one a row and the rest
+/// one counted line, and no lane draws a `Refuses` group; a refused
+/// capability is its own row, marked `refused`. Positive control: a planted
+/// lane with a comma-joined row and a row of two value elements is reported
+/// twice.
 ///
 /// Mutation check: draw a lane's refusals as one row of comma-joined
 /// capability names in modelsLaneRows -> red (a comma).
@@ -2251,29 +2333,24 @@ fn page_browser_models_pane_has_no_comma_list_or_chip_row() {
     let mut saw_refusal = false;
     for pane in panes {
         assert_eq!(pane["faults"], json!([]), "{pane:#}");
-        assert!(pane["rows"].as_u64() >= Some(9), "{pane:#}");
+        assert!(pane["rows"].as_u64() >= Some(4), "{pane:#}");
         for lane in pane["lanes"].as_array().expect("lanes") {
             let caps = strs(&lane["groups"]["Capabilities"]);
-            assert_eq!(caps.len(), 7, "seven capability rows: {lane:#}");
-            for cap in SEVEN_CAPABILITIES {
-                assert!(
-                    caps.iter().any(|c| c.starts_with(&format!("{cap} "))),
-                    "`{cap}` kept: {lane:#}"
-                );
-            }
-            if let Some(refused) = lane["groups"]["Refuses"].as_array() {
-                saw_refusal = true;
-                assert!(!refused.is_empty(), "{lane:#}");
-                for row in refused {
-                    assert!(
-                        row.as_str().is_some_and(|r| r.ends_with(" refused")),
-                        "{lane:#}"
-                    );
-                }
-            }
+            let seen = caps
+                .iter()
+                .filter(|c| !c.ends_with(" not yet seen"))
+                .count();
+            let unseen: usize = caps
+                .iter()
+                .filter_map(|c| c.strip_suffix(" not yet seen"))
+                .map(|n| n.parse::<usize>().expect("a count"))
+                .sum();
+            assert_eq!(seen + unseen, 7, "seven capabilities: {lane:#}");
+            assert!(lane["groups"]["Refuses"].is_null(), "{lane:#}");
+            saw_refusal |= caps.iter().any(|c| c.ends_with(" refused"));
         }
     }
-    assert!(saw_refusal, "positive control: a refuses row: {out:#}");
+    assert!(saw_refusal, "positive control: a refused row: {out:#}");
 }
 
 /// A lane with two nicknames draws one link per row: the first row named

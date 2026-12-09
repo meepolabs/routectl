@@ -44,9 +44,9 @@ fn fixture_row(account: &str) -> Value {
 }
 
 /// The fixture's rows grouped as the page groups them: each pool sorted,
-/// with its usable count from the health fixture, then the rows in no pool.
-/// A seat in two pools is a row in each; the names read
-/// "provider_entry (login_label)".
+/// with its usable count from the health fixture, then the rows in no pool,
+/// whose head says they have no usage windows. A seat in two pools is a row
+/// in each; the names read "provider_entry (login_label)".
 ///
 /// Mutation check: name a row by `row.provider_entry` alone in acctHead ->
 /// red (the labeled seat reads `claude-seat`).
@@ -63,7 +63,7 @@ fn page_browser_accounts_lists_every_credential_by_pool() {
     );
     assert_eq!(
         out["pool_hints"],
-        serde_json::json!(["1 of 2 usable", "1 of 3 usable"]),
+        serde_json::json!(["1 of 2 usable", "1 of 3 usable", "No usage windows"]),
         "{out:#}"
     );
     assert_eq!(
@@ -214,23 +214,76 @@ fn page_browser_accounts_a_correction_is_plain_text_not_a_fix_command() {
     assert!(out["seat_remediation"].is_null(), "{out:#}");
 }
 
-/// An API-key and a cloud row say the provider reports no usage windows; a
-/// subscription login whose reading carried none says that instead, so the
-/// API-key words are not the fallback for every empty row.
+/// The accounts in no pool, every one an API-key or cloud entry with no
+/// usage windows, say "no usage windows" once, as the head of their table,
+/// and each draws a dash in every window column spoken as those words; no
+/// row repeats them. Moved out of its pool, a subscription login whose
+/// reading carried no windows keeps its own words on its row
+/// ("last reading had no usage windows"), and the head still speaks for the
+/// others. Positive control: the table has the pool tables' window
+/// columns, so there is a cell per column to hold a dash.
 ///
-/// Mutation check: drop the `subscription` test in acctNoWindowText -> red
-/// (the Codex row reads as an API-key row).
+/// Mutation checks: pass `false` for the head in acctLooseGroup (never say
+/// it in the head) -> red (no hint; every row repeats the words); drop the
+/// `reason === ACCT_NO_WINDOWS` test in acctWindowCells -> red (Codex
+/// loses its words to dashes); drop the `subscription` test in
+/// acctNoWindowText -> red (Codex reads as an API-key row).
 #[test]
 #[ignore = "drives a system headless Chrome"]
-fn page_browser_accounts_api_key_row_reports_no_usage_windows() {
-    let out = accounts_scenario("accounts-rows");
+fn page_browser_accounts_not_in_a_pool_says_no_usage_windows_once() {
+    let out = accounts_scenario("accounts-loose");
 
-    let words = "no usage windows";
-    assert_eq!(out["api_key_nowin"], words, "{out:#}");
-    assert_eq!(out["cloud_nowin"], words, "{out:#}");
+    assert_eq!(out["hint"], "No usage windows", "{out:#}");
+    let windows = out["heads"]
+        .as_array()
+        .expect("heads")
+        .iter()
+        .filter(|h| {
+            h.as_str()
+                .is_some_and(|h| h.ends_with(" used") || h.contains(" used - "))
+        })
+        .count();
+    assert!(windows >= 2, "positive control: window columns: {out:#}");
+    let rows = out["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 3, "{out:#}");
+    for row in rows {
+        assert!(row["words"].is_null(), "a row repeats the words: {row:#}");
+        let cells = row["cells"].as_array().expect("cells");
+        assert_eq!(cells.len(), windows, "a cell per window column: {row:#}");
+        for cell in cells {
+            assert_eq!(cell["shown"], "-", "{row:#}");
+            assert_eq!(cell["spoken"], "no usage windows", "{row:#}");
+        }
+    }
+
+    let set: &'static str = "window.routectlCodexLoose = true;";
+    let with_codex = browser::run_scenario(&browser::Scenario {
+        name: "accounts-loose",
+        hash: "accounts",
+        snippets: Box::leak(vec![set, ACCOUNTS_DRIVER].into_boxed_slice()),
+        budget_ms: ACCOUNTS_BUDGET_MS,
+    })
+    .result;
+    assert_eq!(with_codex["hint"], "No usage windows", "{with_codex:#}");
+    let codex = with_codex["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["name"] == "codex")
+        .unwrap_or_else(|| panic!("codex is in no pool: {with_codex:#}"));
     assert_eq!(
-        out["codex_nowin"], "last reading had no usage windows",
-        "positive control: a subscription row with no windows reads differently: {out:#}"
+        codex["words"], "last reading had no usage windows",
+        "{with_codex:#}"
+    );
+    let dashed = with_codex["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|r| r["words"].is_null())
+        .count();
+    assert_eq!(
+        dashed, 3,
+        "the API-key and cloud rows keep their dashes: {with_codex:#}"
     );
 }
 

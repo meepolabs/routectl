@@ -88,6 +88,20 @@
     });
   }
 
+  // Each model's value for the detail pair labelled `label`, where it has one.
+  function modelPairs(tbl, label) {
+    var out = [];
+    Array.prototype.forEach.call(tbl.querySelectorAll('tr.exp-row'), function (tr) {
+      var detail = document.getElementById(tr.id + '-detail');
+      Array.prototype.forEach.call(detail.querySelectorAll('.deflist .def'), function (def) {
+        if (def.querySelector('dt').textContent === label) {
+          out.push({ model: tr.children[1].textContent, value: def.querySelector('dd').textContent });
+        }
+      });
+    });
+    return out;
+  }
+
   d.scenario('config-price-note', function () {
     var opts = window.routectlConfigPrices || { mode: 'served' };
     d.rewrite(function (url, text) {
@@ -105,7 +119,11 @@
         note_before_table: !!wrap && wrap.parentNode === note.parentNode &&
           !!(note.compareDocumentPosition(wrap) & Node.DOCUMENT_POSITION_FOLLOWING),
         codes: Array.prototype.map.call(note.querySelectorAll('code'), codeChip),
-        models: modelPrices(document.getElementById('config-models'))
+        models: modelPrices(document.getElementById('config-models')),
+        windows: modelPairs(document.getElementById('config-models'), 'Context window'),
+        detail_text: Array.prototype.map.call(
+          document.querySelectorAll('#config-models .detail-row'),
+          function (row) { return row.textContent; }).join('\n')
       };
     });
   });

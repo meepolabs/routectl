@@ -1409,13 +1409,15 @@ fn a_disclosure_summary_keeps_four_and_a_half_to_one_in_both_themes() {
 }
 
 /// The selectors allowed the monospace face: what a reader copies (code,
-/// commands, model ids, paths, config keys, and the row heads of the tables
+/// commands, model ids, paths, config keys, a name the operator typed into
+/// the config wherever it is drawn, and the cells of the table columns
 /// keyed by an identifier: model, alias, provider, pool and capability
 /// target names).
 const MONOSPACE_SELECTORS: &[&str] = &[
     ".acct-fix-code",
     ".acct-place-key",
     ".attn-fix-code",
+    ".cfg-name",
     ".cfgfact--path .cfgfact-value",
     ".cfgpool-entry",
     ".code-inline",
@@ -1426,7 +1428,7 @@ const MONOSPACE_SELECTORS: &[&str] = &[
     ".traffic-key",
     ".traffic-stepname",
     ".unavailable-code",
-    "th.row-ident",
+    ".row-ident",
 ];
 
 /// Every selector in `css` that sets the monospace face and is not in the

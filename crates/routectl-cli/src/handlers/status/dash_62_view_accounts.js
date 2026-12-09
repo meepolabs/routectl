@@ -250,19 +250,30 @@
     var group = document.createElement('div');
     group.id = 'accounts-pool-' + idKey(pool);
     group.className = 'card acct-pool';
-    group.appendChild(sectionHead(pool, acctUsableText(pool, counts)));
+    group.appendChild(sectionHead(cfgName(pool), acctUsableText(pool, counts)));
     group.appendChild(acctTable(group.id, 'Seats in ' + pool, 'Seat', members, ctx, pool));
     return group;
   }
 
+  // When no account here reports a window and some provider here has none
+  // to report, the head says "no usage windows" once and each such account
+  // shows a dash per window column; an account with a reason of its own (a
+  // subscription login not read yet) still says it on its row.
   function acctLooseGroup(rows, ctx) {
     var group = document.createElement('div');
     group.id = 'accounts-nopool';
     group.className = 'card acct-pool';
-    group.appendChild(sectionHead('Not in a pool', null));
-    group.appendChild(acctTable(group.id, 'Accounts not in a pool', 'Account', rows, ctx, null));
+    var saidInHead = rows.every(function (row) { return !row.windows.length; }) &&
+      rows.some(function (row) { return acctNoWindowText(row) === ACCT_NO_WINDOWS; });
+    group.appendChild(sectionHead('Not in a pool', saidInHead ? ACCT_NO_WINDOWS_HEAD : null));
+    var loose = Object.create(ctx);
+    loose.saidInHead = saidInHead;
+    group.appendChild(acctTable(group.id, 'Accounts not in a pool', 'Account', rows, loose, null));
     return group;
   }
+
+  var ACCT_NO_WINDOWS = 'no usage windows';
+  var ACCT_NO_WINDOWS_HEAD = 'No usage windows';
 
   // ---- one table per pool --------------------------------------------------
 
@@ -413,7 +424,7 @@
     var tr = document.createElement('tr');
     tr.className = 'acct-seat-row';
     tr.appendChild(acctHead(row, kind));
-    acctWindowCells(row, windows, cols, id, ctx.nowMs).forEach(function (td) { tr.appendChild(td); });
+    acctWindowCells(row, windows, cols, id, ctx).forEach(function (td) { tr.appendChild(td); });
     acctTrafficCells(row, ctx.traffic, id + '-traffic').forEach(function (td) { tr.appendChild(td); });
     seat.appendChild(tr);
     acctSeatLines(row, ctx).forEach(function (line) { seat.appendChild(acctLine(line, span)); });
@@ -461,9 +472,7 @@
     var th = document.createElement('th');
     th.scope = 'row';
     th.className = 'acct-seat-head';
-    var name = acctText('span', 'acct-name', row.login_label
-      ? row.provider_entry + ' (' + row.login_label + ')'
-      : row.provider_entry);
+    var name = namedText('span', 'acct-name', seatName(row.provider_entry, row.login_label));
     name.title = row.account;
     th.appendChild(name);
     var login = document.createElement('span');
@@ -519,13 +528,16 @@
   // A cell per window column: the account's meter for that window, or a
   // dash that says the account reports no such window. An account with no
   // window at all says why in one cell across the window columns, never a
-  // meter at zero.
-  function acctWindowCells(row, windows, cols, rowId, nowMs) {
+  // meter at zero, unless its section's head already says it: then a dash
+  // per column.
+  function acctWindowCells(row, windows, cols, rowId, ctx) {
     if (!row.windows.length) {
+      var reason = acctNoWindowText(row);
+      if (ctx.saidInHead && reason === ACCT_NO_WINDOWS) { return acctDashCells(cols.length); }
       var none = document.createElement('td');
       none.className = 'acct-nowin-cell';
       none.colSpan = Math.max(cols.length, 1);
-      none.appendChild(acctText('span', 'acct-nowin', acctNoWindowText(row)));
+      none.appendChild(acctText('span', 'acct-nowin', reason));
       return [none];
     }
     return cols.map(function (col) {
@@ -533,26 +545,36 @@
       td.className = 'acct-win';
       var w = windows[col.key];
       td.appendChild(w
-        ? acctWindow(w, rowId + '-win-' + idKey(col.key), nowMs)
-        : acctNoWindow(col.sample));
+        ? acctWindow(w, rowId + '-win-' + idKey(col.key), ctx.nowMs)
+        : acctNoWindow('no window of ' + windowLabel(col.sample)));
       return td;
     });
   }
 
-  // The dash in a column the account has no window for, spoken as what it
-  // means.
-  function acctNoWindow(sample) {
+  function acctDashCells(colCount) {
+    var cells = [];
+    for (var i = 0; i < Math.max(colCount, 1); i++) {
+      var td = document.createElement('td');
+      td.className = 'acct-win';
+      td.appendChild(acctNoWindow(ACCT_NO_WINDOWS));
+      cells.push(td);
+    }
+    return cells;
+  }
+
+  // A dash in a window column, spoken as what it means.
+  function acctNoWindow(spoken) {
     var dash = document.createElement('span');
     dash.className = 'acct-win-none';
     var shown = acctText('span', 'acct-win-dash', '-');
     shown.setAttribute('aria-hidden', 'true');
     dash.appendChild(shown);
-    dash.appendChild(srOnlyText('no window of ' + windowLabel(sample)));
+    dash.appendChild(srOnlyText(spoken));
     return dash;
   }
 
   function acctNoWindowText(row) {
-    if (row.subscription !== true) { return 'no usage windows'; }
+    if (row.subscription !== true) { return ACCT_NO_WINDOWS; }
     if (row.report === 'no_windows') { return 'last reading had no usage windows'; }
     return 'no reading yet';
   }

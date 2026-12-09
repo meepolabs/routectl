@@ -304,6 +304,117 @@
     return step.then(function () { return { views: seen }; });
   });
 
+  // ---- config names: one face on every view -----------------------------------
+
+  // Where each view draws a config name the operator typed, by kind, and
+  // where it draws a figure or words beside one: each selector's text and
+  // the face of the innermost element holding it.
+  var NAME_PLACES = {
+    now: [
+      ['pool', '.glance-pool-name'],
+      ['seat', '.glance-seat-name'],
+      ['attention seat', '[id^="now-attention-kaccount_5f_"] .attn-subject'],
+      ['provider', '.provcard:not(.provcard--all):not(.provcard--more) .provcard-name'],
+      ['words', '.provcard--all .provcard-name']
+    ],
+    accounts: [
+      ['pool', '.acct-pool:not(#accounts-nopool) > .card-head .card-title'],
+      ['words', '#accounts-nopool > .card-head .card-title'],
+      ['seat', '.acct-name'],
+      ['figure', '.acct-traffic-req']
+    ],
+    traffic: [
+      ['model', '#traffic-groups tbody th[scope="row"]'],
+      ['figure', '#traffic-groups tbody td.num']
+    ],
+    models: [
+      ['upstream', '#models-lanes .models-upstream'],
+      ['provider', '#models-lanes-detail .models-lane-head'],
+      ['nickname', '#models-lanes-detail .models-link'],
+      ['words', '#models-lanes-detail .models-row:not(.models-path) > .models-row-name']
+    ],
+    config: [
+      ['nickname', '#config-models tbody th[scope="row"]'],
+      ['provider', '#config-models tbody td:nth-child(3)'],
+      ['upstream', '#config-models tbody td:nth-child(4)'],
+      ['pool', '#config-pools tbody th[scope="row"]'],
+      ['seat', '#config-pools .cfgpool-entry'],
+      ['words', '#config-pools tbody td:nth-child(2)']
+    ],
+    doctor: [
+      ['seat', '#doctor-passes-kauth .docpass-name'],
+      ['nickname', '#doctor-passes-kknobs .docpass-name'],
+      ['words', '#doctor-passes-kcache .docpass-name'],
+      ['figure', '.docreach-value']
+    ]
+  };
+
+  // The face a reader sees `node`'s text in: the deepest descendant that
+  // holds all of its text. A node of words around one name ("Pool seats")
+  // is read at the name, `name` its text.
+  function faceOf(node) {
+    var at = node;
+    while (at.children.length === 1 && at.children[0].textContent === at.textContent) {
+      at = at.children[0];
+    }
+    var mono = function (n) { return /monospace/.test(getComputedStyle(n).fontFamily); };
+    var named = Array.prototype.filter.call(at.children, mono);
+    if (named.length === 1) {
+      return { text: node.textContent.trim(), name: named[0].textContent, face: 'mono',
+        words_face: mono(at) ? 'mono' : 'sans' };
+    }
+    return { text: node.textContent.trim(), face: mono(at) ? 'mono' : 'sans' };
+  }
+
+  function namesOn(view) {
+    var body = document.getElementById('body-' + view);
+    return NAME_PLACES[view].map(function (place) {
+      var nodes = Array.prototype.filter.call(body.querySelectorAll(place[1]), function (n) {
+        return n.getClientRects().length > 0 && n.textContent.trim() !== '';
+      });
+      return {
+        view: view,
+        kind: place[0],
+        selector: place[1],
+        drawn: nodes.length,
+        faces: nodes.map(faceOf),
+        size: nodes.length ? getComputedStyle(nodes[0]).fontSize : null
+      };
+    });
+  }
+
+  function openView(view, ready) {
+    document.getElementById('tab-' + view).click();
+    return d.waitUntil('the ' + view + ' names', function () {
+      var b = document.getElementById('body-' + view);
+      return !!b && !b.querySelector('.skeleton') && !!b.querySelector(ready);
+    }, 30000);
+  }
+
+  d.scenario('case-name-faces', function () {
+    var out = [];
+    var steps = [
+      ['now', '.glance-seat-name'],
+      ['accounts', '.acct-traffic-req'],
+      ['traffic', '#traffic-groups tbody tr.exp-row'],
+      ['models', '#models-lanes-detail .models-link'],
+      ['config', '#config-pools tbody tr'],
+      ['doctor', '#doctor-passes .docpass-kind']
+    ];
+    var step = Promise.resolve();
+    steps.forEach(function (s) {
+      step = step.then(function () { return openView(s[0], s[1]); }).then(function () {
+        if (s[0] === 'doctor') {
+          document.getElementById('doctor-passes').open = true;
+          Array.prototype.forEach.call(document.querySelectorAll('#doctor-passes .docpass-kind'),
+            function (kind) { kind.open = true; });
+        }
+        out = out.concat(namesOn(s[0]));
+      });
+    });
+    return step.then(function () { return { places: out }; });
+  });
+
   // ---- table rows: one pitch, figures in one right-aligned column -----------
 
   function flatText(el) {

@@ -88,13 +88,16 @@ fn served_refreshed_date() -> String {
 /// With every table-priced field from the shipped table, the note names that
 /// table and the payload's date, and no price row repeats the date or the
 /// table; the fields the table does not supply keep their marks: the model's
-/// own price `(model-config)`, the 1h write `(derived)`, an unpriced field
-/// `unknown`.
+/// own price `(config override)`, the 1h write `(derived)`, an unpriced
+/// field `unknown`. No row of the table's detail reads the wire token
+/// `model-config`: the context window the model's block sets reads
+/// `(config override)` too.
 ///
 /// Mutation checks: return the payload's date as a literal in
 /// `priceTableNote` -> red (the planted date); drop the
 /// `p.source === table.source` early return in `pricePair` -> red (rows
-/// repeat the date).
+/// repeat the date); return `String(source)` from `sourceWords` -> red
+/// (`(model-config)`).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_config_price_note_names_the_shipped_table_once() {
@@ -113,12 +116,31 @@ fn page_browser_config_price_note_names_the_shipped_table_once() {
         "3",
         "a table-priced field reads its figure alone"
     );
-    assert_eq!(value_of(&report, "sonnet", "Output"), "15 (model-config)");
+    assert_eq!(
+        value_of(&report, "sonnet", "Output"),
+        "15 (config override)"
+    );
     assert_eq!(value_of(&report, "sonnet", "Cache write 1h"), "6 (derived)");
     assert_eq!(value_of(&report, "sonnet", "Cache read"), "unknown");
     assert_eq!(
         value_of(&report, "glm", "Cache write 30m"),
-        "1.5 (model-config)"
+        "1.5 (config override)"
+    );
+    let window = report["windows"]
+        .as_array()
+        .expect("context windows")
+        .iter()
+        .find(|w| w["model"] == "sonnet")
+        .unwrap_or_else(|| panic!("sonnet's window: {report:#}"));
+    assert_eq!(window["value"], "200K (config override)", "{report:#}");
+    assert_eq!(
+        report["detail_text"]
+            .as_str()
+            .expect("the detail text")
+            .matches("model-config")
+            .count(),
+        0,
+        "{report:#}"
     );
 }
 

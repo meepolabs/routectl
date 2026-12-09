@@ -536,6 +536,101 @@ fn page_browser_case_number_column_heads_are_muted_like_the_others() {
     }
 }
 
+/// Where each view draws a config name, by kind: `mono` for the names, and
+/// `sans` for the figures and words drawn beside them (a positive control
+/// that the face reading can say sans).
+const NAME_FACES: [(&str, &str, &str); 22] = [
+    ("now", "pool", "mono"),
+    ("now", "seat", "mono"),
+    ("now", "attention seat", "mono"),
+    ("now", "provider", "mono"),
+    ("now", "words", "sans"),
+    ("accounts", "pool", "mono"),
+    ("accounts", "words", "sans"),
+    ("accounts", "seat", "mono"),
+    ("accounts", "figure", "sans"),
+    ("traffic", "model", "mono"),
+    ("traffic", "figure", "sans"),
+    ("models", "upstream", "mono"),
+    ("models", "provider", "mono"),
+    ("models", "nickname", "mono"),
+    ("models", "words", "sans"),
+    ("config", "nickname", "mono"),
+    ("config", "provider", "mono"),
+    ("config", "upstream", "mono"),
+    ("config", "pool", "mono"),
+    ("config", "seat", "mono"),
+    ("doctor", "seat", "mono"),
+    ("doctor", "nickname", "mono"),
+];
+
+/// A name the operator typed into the config (a provider entry, a seat, a
+/// pool, a model nickname or upstream id) is set in monospace on every view
+/// of the dense case, Now, Accounts, Traffic, Models, Config and Doctor,
+/// each kind in each place it is drawn, a name inside words ("Pool seats")
+/// with its words in the sans; the words and figures beside them stay in
+/// the sans ("All providers", "Not in a pool", Doctor's "cache markers").
+/// Positive controls: every place drew at least one name, the sans places
+/// read sans, and a pool title read as words around one name.
+///
+/// Mutation checks: drop `.cfg-name { font-family: var(--font-mono) }` ->
+/// red (every wrapped name reads sans, from Now's seats on); author the
+/// Config Provider column with `C(` instead of `I(` -> red (config
+/// provider); return `attentionText` in `docCheckName` -> red (doctor seat);
+/// return `attentionText` in `attentionSubject` -> red (attention seat).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_config_names_are_monospace_on_every_view() {
+    let out = case_scenario(
+        UiCase::Dense,
+        "case-name-faces",
+        "now",
+        &[CASES_DRIVER],
+        DENSE_BUDGET_MS,
+    );
+
+    let places = out["places"].as_array().expect("places read");
+    let mut wrong = Vec::new();
+    for (view, kind, want) in NAME_FACES {
+        let place = places
+            .iter()
+            .find(|p| p["view"] == view && p["kind"] == kind)
+            .unwrap_or_else(|| panic!("no {view} {kind} read: {out:#}"));
+        let faces = place["faces"].as_array().expect("faces");
+        assert!(
+            !faces.is_empty(),
+            "positive control: {view} drew a {kind}: {place:#}"
+        );
+        wrong.extend(
+            faces
+                .iter()
+                .filter(|f| f["face"] != want || f.get("words_face").is_some_and(|w| w != "sans"))
+                .map(|f| format!("{view} {kind} `{}` is not {want}", f["text"])),
+        );
+    }
+    let cache_lanes = places
+        .iter()
+        .find(|p| p["view"] == "doctor" && p["kind"] == "words")
+        .expect("the cache checks read");
+    let words: Vec<&Value> = cache_lanes["faces"]
+        .as_array()
+        .expect("faces")
+        .iter()
+        .filter(|f| f["text"] == "cache markers")
+        .collect();
+    assert_eq!(words.len(), 1, "a check named in words: {cache_lanes:#}");
+    assert_eq!(words[0]["face"], "sans", "{cache_lanes:#}");
+    let pools = places
+        .iter()
+        .find(|p| p["view"] == "now" && p["kind"] == "pool")
+        .expect("the Now pools read");
+    assert_eq!(
+        pools["faces"][0]["name"], "seats",
+        "positive control: the name inside its words: {pools:#}"
+    );
+    assert_eq!(wrong, Vec::<String>::new(), "{out:#}");
+}
+
 #[test]
 fn the_page_id_key_is_mirrored_for_attention_rows() {
     assert_eq!(

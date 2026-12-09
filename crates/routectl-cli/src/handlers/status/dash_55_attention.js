@@ -148,7 +148,7 @@
   // alike, so the age never reads as part of the cause.
   function recoveredLine(row, item, nowMs) {
     row.className = 'attn-item ' + ATTN_ENTER_CLASS + ' attn-item--recovered';
-    row.appendChild(attentionText('span', 'attn-subject', item.subject));
+    row.appendChild(attentionSubject('attn-subject', item));
     row.appendChild(document.createTextNode(' '));
     row.appendChild(attentionText('span', 'attn-cause', item.cause));
     row.appendChild(document.createTextNode(' - '));
@@ -164,7 +164,7 @@
     dot.setAttribute('aria-hidden', 'true');
     head.appendChild(dot);
     if (worded) { head.appendChild(attentionText('span', 'attn-sev', severityWord(item.severity))); }
-    head.appendChild(attentionText('span', 'attn-subject', item.subject));
+    head.appendChild(attentionSubject('attn-subject', item));
     var link = attentionTargetLink(item.target);
     if (link) { head.appendChild(link); }
     return head;
@@ -188,6 +188,19 @@
     wrap.appendChild(attentionText('span', 'attn-label', 'Fix'));
     wrap.appendChild(attentionText('span', 'attn-remediation-text', text));
     return wrap;
+  }
+
+  // The item kinds whose subject is a name from the config: a seat, a pool,
+  // a provider entry or a lane (`entry#upstream`). Any other kind's subject
+  // is words (a background job, the usage ledger) or a doctor check's name.
+  var ATTN_NAMED_KINDS = ['pool_empty', 'provider_failing', 'route_circuit_open',
+    'account_unusable', 'account_parked', 'account_refresh_failing', 'account_near_limit',
+    'account_overage', 'usage_poll_failing'];
+
+  function attentionSubject(cls, item) {
+    return ATTN_NAMED_KINDS.indexOf(item.kind) >= 0
+      ? namedText('span', cls, item.subject)
+      : attentionText('span', cls, item.subject);
   }
 
   var SEVERITY_WORDS = { broken: 'Broken', degraded: 'Degraded' };

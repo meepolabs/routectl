@@ -413,8 +413,13 @@
   var MODELS_ID_BREAKS = '.:';
   var MODELS_PATH_BREAKS = '_' + String.fromCharCode(47);
 
+  // The longest last piece that is not given a line of its own: a shorter
+  // one (the `0` of `...-v1:0`) stays joined to the piece before it.
+  var MODELS_SHORT_TAIL = 3;
+
   // `text` cut after each character of `breaks` that ends a named run, so a
-  // run of them stays with the piece before it.
+  // run of them stays with the piece before it, and never before a short
+  // last piece.
   function modelsBreakPieces(text, breaks) {
     var pieces = [];
     var piece = '';
@@ -431,6 +436,10 @@
       }
     }
     if (piece !== '') { pieces.push(piece); }
+    var last = pieces.length - 1;
+    if (last > 0 && pieces[last].length <= MODELS_SHORT_TAIL) {
+      return pieces.slice(0, last - 1).concat([pieces[last - 1] + pieces[last]]);
+    }
     return pieces;
   }
 
@@ -457,7 +466,7 @@
     line.className = 'models-cause';
     var item = modelsCauseItem(group.key, ctx.items);
     var count = group.rows.length + phrase(group.rows.length, ' lane', ' lanes');
-    if (item) { line.appendChild(attentionText('span', 'models-cause-subject', item.subject)); }
+    if (item) { line.appendChild(attentionSubject('models-cause-subject', item)); }
     line.appendChild(attentionText('span', 'models-cause-count', count));
     if (item) {
       line.appendChild(attentionText('span', 'models-cause-text', item.cause));
@@ -515,7 +524,7 @@
   function modelsUnlistedLane(row, ctx) {
     var line = document.createElement('span');
     line.className = 'models-state models-state-lane';
-    line.appendChild(attentionText('span', 'models-lane-name', row.provider));
+    line.appendChild(namedText('span', 'models-lane-name', row.provider));
     modelsAppendSince(line, modelsSinceText(row, ctx));
     return line;
   }
@@ -560,7 +569,7 @@
     var block = document.createElement('div');
     block.id = id;
     block.className = 'models-lane';
-    block.appendChild(attentionText('h4', 'models-lane-head', row.provider));
+    block.appendChild(namedText('h4', 'models-lane-head', row.provider));
     var rows = document.createElement('div');
     rows.className = 'models-lane-rows';
     modelsLaneRows(row, ctx, isOnly).forEach(function (line) { rows.appendChild(line); });
@@ -569,25 +578,50 @@
   }
 
   // One thing per row: the state (left out on a model's only lane, whose
-  // list item shows it), a nickname per row, the account, then each
-  // refusal, the transit count over one changed path per row, and every
-  // capability cell.
+  // list item shows it), a nickname per row, the account, the transit count
+  // over one changed path per row, and every capability with a result, one
+  // per row. The capabilities with no result yet are one counted line under
+  // them. A learned refusal is a capability row like the others, marked.
   function modelsLaneRows(row, ctx, isOnly) {
     var out = isOnly ? [] : [modelsRow('State', modelsStateCell(row, ctx))];
     row.nicknames.forEach(function (nickname, i) {
       out.push(modelsRow(i === 0 ? 'Model' : '', modelsNicknameLink(row, nickname)));
     });
     if (!modelsUsesOwnKey(row)) { out.push(modelsRow('Account', modelsAccountText(row))); }
-    if (row.refusals.length) {
-      out.push(modelsGroupHead('Refuses', null));
-      row.refusals.forEach(function (refusal) { out.push(modelsRefusalRow(refusal)); });
-    }
     out.push(modelsGroupHead('Changed in transit', modelsTransitCell(row.transit)));
     row.transit.top_paths.forEach(function (p) { out.push(modelsPathRow(p)); });
+    var unseen = row.capabilities.filter(modelsIsUnseen);
     out.push(modelsGroupHead('Capabilities',
       row.capabilities.length ? null : modelsAbsent('none')));
-    row.capabilities.forEach(function (cell) { out.push(modelsCapabilityRow(cell)); });
+    row.capabilities.forEach(function (cell) {
+      if (!modelsIsUnseen(cell)) { out.push(modelsCapabilityRow(cell, modelsRefusalOf(row, cell))); }
+    });
+    if (unseen.length) { out.push(modelsUnseenRow(unseen)); }
     return out;
+  }
+
+  // The lane's learned refusal of `cell`'s capability, or null.
+  function modelsRefusalOf(row, cell) {
+    return row.refusals.filter(function (r) { return r.capability === cell.capability; })[0] || null;
+  }
+
+  // The verdict of a capability no request has shown a result for yet.
+  var MODELS_UNSEEN_VERDICT = 'unknown';
+
+  function modelsIsUnseen(cell) {
+    return cell.verdict === MODELS_UNSEEN_VERDICT;
+  }
+
+  // "7 not yet seen" in the capability column, its value cell empty; the
+  // capabilities it stands for, by key, in its tooltip.
+  function modelsUnseenRow(cells) {
+    var row = document.createElement('div');
+    row.className = 'models-row models-unseen';
+    row.title = cells.map(function (cell) { return String(cell.capability); }).join('\n');
+    row.appendChild(attentionText('span', 'models-row-name models-unseen-text',
+      cells.length + ' ' + MODELS_VERDICT_WORDS[MODELS_UNSEEN_VERDICT]));
+    row.appendChild(modelsRowValue('models-row-value', null));
+    return row;
   }
 
   // A row: its name in the name column, one value in the value column.
@@ -630,7 +664,7 @@
     if (state.range === 'today') { state.range = modelsFoldRange(); }
     var a = document.createElement('a');
     a.className = 'models-link';
-    a.textContent = String(nickname);
+    a.appendChild(cfgName(nickname));
     a.setAttribute('href', formatViewHash(state));
     a.title = 'Traffic for ' + nickname + ' on ' + row.provider;
     setAction(a, 'traffic-link', null);
@@ -650,7 +684,7 @@
 
   function modelsAccountText(row) {
     if (typeof row.account !== 'string') { return 'client credential'; }
-    return typeof row.login_label === 'string' ? row.login_label : row.account;
+    return cfgName(typeof row.login_label === 'string' ? row.login_label : row.account);
   }
 
   // The lane's raw state with how long it has held, and, on a lane whose
@@ -732,14 +766,6 @@
     return row;
   }
 
-  // The bare key, the one to copy into `force_supported`, leads the tooltip
-  // with the verdict, routing action and learned value.
-  function modelsRefusalRow(refusal) {
-    return modelsCapRow(refusal.capability, refusal.verdict,
-      refusal.capability + ' - ' + refusal.verdict + ', ' + refusal.action +
-      ', value ' + (refusal.value || '-'), true);
-  }
-
   // How many of the responses the wire check sampled on the lane changed
   // in transit, or that it sampled none; the heading says what they count.
   function modelsTransitCell(transit) {
@@ -764,18 +790,20 @@
     return line;
   }
 
-  // One capability cell, a cell with no result yet included: its
-  // capability and display verdict in plain words, the raw tokens, tier and
-  // routing action (left out when it is none) in its tooltip. A cell
-  // resolved as unsupported is marked.
+  // One capability cell: its capability and display verdict in plain
+  // words, the raw tokens, tier and routing action (left out when it is
+  // none) in its tooltip, and for a learned refusal the value it applies.
+  // The bare key, the one to copy into `force_supported`, leads the tooltip.
+  // A cell resolved as unsupported is marked.
   var MODELS_NO_ACTION = 'none';
 
-  function modelsCapabilityRow(cell) {
+  function modelsCapabilityRow(cell, refusal) {
     return modelsCapRow(cell.capability, cell.verdict,
       cell.capability + ' - ' + cell.verdict +
       (cell.action && cell.action !== MODELS_NO_ACTION ? ', ' + cell.action : '') +
       (cell.layer ? ', decided by ' + cell.layer : '') +
-      (cell.source ? ', ' + cell.source + ' evidence' : ''),
+      (cell.source ? ', ' + cell.source + ' evidence' : '') +
+      (refusal ? ', value ' + (refusal.value || '-') : ''),
       cell.supported === false);
   }
 

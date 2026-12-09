@@ -387,8 +387,11 @@
       block.appendChild(chainLine(null, 'this name resolves to no configured chain', null, total));
     }
     g.steps.forEach(function (s, i) {
-      var name = s.kind === ALIAS_STEP_KIND ? 'via alias ' + s.step : s.step;
-      var line = chainLine('Step ' + (i + 1), name, s.requests, total);
+      var line = chainLine('Step ' + (i + 1), s.step, s.requests, total);
+      if (s.kind === ALIAS_STEP_KIND) {
+        var via = line.querySelector('.traffic-stepname');
+        via.insertBefore(attentionText('span', 'traffic-stepword', 'via alias '), via.firstChild);
+      }
       var hint = globStepHint(s);
       if (hint) {
         var nameEl = line.querySelector('.traffic-stepname');
