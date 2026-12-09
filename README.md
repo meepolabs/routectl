@@ -99,7 +99,8 @@ routectl --version
 ## Get started
 
 [Getting started](docs/GETTING-STARTED.md) goes from an installed routectl to a first answered request,
-with one Anthropic API key. Each step shows what routectl prints. The commands are:
+with one Anthropic API key, and ends with Claude Code answering through routectl. Each step shows what
+routectl prints. The commands are:
 
 ```bash
 export ANTHROPIC_API_KEY=<your-api-key>
@@ -135,9 +136,17 @@ One page per setup:
 - [Pool several accounts](docs/SETUP-POOL.md): two or more accounts of the same provider as one pool.
 - [Set up a Bedrock provider](docs/SETUP-BEDROCK.md): models on AWS Bedrock with your AWS credentials.
 
+Once a provider works:
+
+- [Use your harness with a different model](docs/USE-ANOTHER-MODEL.md): send the model names your harness
+  asks for to the models you set up.
+- [Set up fallback](docs/SETUP-FALLBACK.md): the models routectl tries next when one fails.
+
 And for running it day to day:
 
 - [Run routectl in the background](docs/RUN-IN-BACKGROUND.md): as a service that starts at login.
+- [See usage and cost](docs/USAGE-AND-COST.md): the dashboard and `routectl usage`.
+- [Update or uninstall routectl](docs/UPDATE-AND-UNINSTALL.md): for each way of installing it.
 - [Troubleshooting](docs/TROUBLESHOOTING.md): what to do when a request fails, and how to report a problem.
 
 ## How it works

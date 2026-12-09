@@ -114,6 +114,12 @@ upstream = "claude-sonnet-4-6"
 
 `sonnet` is the model name your harness asks for. `upstream` is the provider's own name for the model.
 
+Take the `upstream` value from the provider's own model list and type it exactly as it is listed there. For
+Claude that list is Anthropic's [Models overview](https://platform.claude.com/docs/en/models/overview), in
+the rows named `Claude API ID` (read 2026-12-08). A provider changes its model ids over time, so treat an id
+on this page as an example and check the list before you copy it. [Tested models](TESTED_MODELS.md) lists
+the ids the release run covered.
+
 To send every model name routectl does not know to this model, point the `default` alias at it:
 
 ```bash
@@ -160,6 +166,28 @@ oauth seat pools:
 
 ok.
 ```
+
+Check that routectl finds a stored login for the provider entry:
+
+```bash
+routectl provider probe
+```
+
+```
+PASS anthropic-default: reachable
+```
+
+For a subscription account, `provider probe` reads the stored logins and sends nothing to the provider. So
+`reachable` here means that a login for that provider is stored, not that the provider accepted it.
+
+To send one short request to the model without starting routectl or a harness:
+
+```bash
+routectl test sonnet
+```
+
+It prints the name of the provider entry that answered, the answer, and a token count. It is a real
+request, so it uses your plan like any other request.
 
 Start routectl, or leave it running if it already is. A running routectl picks up the new login and the
 config change by itself.
@@ -220,6 +248,11 @@ The steps are the same, with these differences:
 provider = "codex"
 upstream = "gpt-5.4"
 ```
+
+- Take the `upstream` value from OpenAI's [Models](https://learn.chatgpt.com/docs/models) page for Codex.
+  That page says: "The `gpt-5.4` and `gpt-5.4-mini` models retired from Codex with ChatGPT sign-in on August
+  31, 2026." (Read 2026-12-08.) So the id above shows only the shape of the entry. Use an id that page lists
+  for your plan.
 
 - Send the test request from step 4 with `"model":"gpt"`. routectl translates between the API formats, so
   the same request works.

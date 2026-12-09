@@ -12,6 +12,14 @@ The examples add DeepSeek. For another service, change the name, the address and
 - `routectl --version` prints a version.
 - `routectl config check` ends with `ok.`
 
+If there is no config file yet, `routectl config check` prints `error: the config file could not be read`.
+Create a config that holds only the version line:
+
+```bash
+mkdir -p ~/.config/routectl
+printf 'version = 5\n' > ~/.config/routectl/config.toml
+```
+
 ## 1. Put the key where routectl can read it
 
 routectl never stores a key in its config. The config holds a reference, and routectl reads the key when it
@@ -69,6 +77,11 @@ upstream = "deepseek-chat"
 
 `fast` is the model name your harness asks for. `upstream` is the name the service itself uses.
 
+Take the `upstream` value from the service's own model list and type it exactly as it is listed there. For
+DeepSeek that list is [Models & Pricing](https://api-docs.deepseek.com/quick_start/pricing) (read
+2026-12-08). A service changes its model ids over time, so treat an id on this page as an example and check
+the list before you copy it. [Tested models](TESTED_MODELS.md) lists the ids the release run covered.
+
 Check the file:
 
 ```bash
@@ -83,6 +96,36 @@ config check:
 
 ok.
 ```
+
+The two counts depend on what your config already held. `config check` reads the file and contacts nobody.
+Two more commands check the service itself. Run them in the terminal where the key variable is set. Neither
+needs a running routectl. Each prints a few log lines with a timestamp before its result.
+
+```bash
+routectl provider probe deepseek
+```
+
+```
+PASS deepseek: reachable
+```
+
+`provider probe` asks the service for its model list with your key and reports whether the service
+answered. It sends no request to a model, and it does not print the list.
+
+```bash
+routectl test fast
+```
+
+```
+[provider: deepseek, model: fast]
+<the answer>
+
+[tokens: prompt <n> + completion <n> = total <n>]
+```
+
+`test` sends one short request to the model and prints the answer and a token count. The line in brackets
+names the provider entry that answered; here it must be `deepseek`. It is a real request, billed like any
+other.
 
 ## 4. Send a request
 
@@ -207,7 +250,18 @@ of your terminal. See [Run routectl in the background](RUN-IN-BACKGROUND.md).
 not set in this terminal. Export it and run the command again.
 
 **`error: config: cannot read config ... No such file or directory`** from `provider add`. There is no
-config file yet. Run `routectl init` first; see [Getting started](GETTING-STARTED.md).
+config file yet. Create one as under [Before you start](#before-you-start).
+
+**`FAIL deepseek: provider rejected the probe credential`** from `routectl provider probe`. The service
+answered and refused the key. Check the key that the variable holds.
+
+**`FAIL deepseek: provider could not be built for probing`** from `routectl provider probe`. routectl could
+not read the key. The variable is not set in this terminal.
+
+**`WARN deepseek: endpoint answered HTTP 404; reachability not confirmed`** from `routectl provider probe`.
+The service answered, but not at the address where routectl asks for the model list, which is
+`<base_url>/models` for an OpenAI-compatible service. Either the service has no model list, or the
+`base_url` of the entry is wrong. Run `routectl test fast` to see which.
 
 **`aborted; nothing written.`** You declined the confirmation, or the command ran where it could not ask,
 such as a script. Run it again and confirm, or pass `--yes`.

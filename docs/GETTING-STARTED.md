@@ -1,12 +1,30 @@
 # Getting started
 
-This page takes you from an installed routectl to one request answered through it, using one Anthropic API
-key. If routectl is not installed yet, see [Install](../README.md#install) first.
+This page takes you from an installed routectl to your own harness answering through it, using one Anthropic
+API key. A harness is the client program you work in; this page uses Claude Code. If routectl is not
+installed yet, see [Install](../README.md#install) first.
+
+If you have a Claude or ChatGPT plan and no API key, this page is not your path. Start with
+[Set up a subscription account](SETUP-SUBSCRIPTION.md).
+
+## Which page do I need
+
+| You have | Start with | First routectl command |
+|---|---|---|
+| An Anthropic API key | This page | `routectl init` |
+| An API key for another service, such as DeepSeek, OpenRouter or any OpenAI-compatible API | [Set up a provider with an API key](SETUP-API-KEY.md) | `routectl provider add` |
+| A Claude or ChatGPT plan | [Set up a subscription account](SETUP-SUBSCRIPTION.md) | `routectl login anthropic` for Claude, `routectl login codex` for ChatGPT |
+| Several subscription accounts of one provider | [Pool several accounts](SETUP-POOL.md), once the first account works | `routectl login anthropic --label <label>` |
+| Models on AWS Bedrock | [Set up a Bedrock provider](SETUP-BEDROCK.md) | `routectl provider add` |
+
+Each page gives the command with its arguments.
 
 ## Before you start
 
 - `routectl --version` prints a version.
 - You have an Anthropic API key.
+- Claude Code is installed: `claude --version` prints a version. Step 6 uses it. With another harness, do
+  steps 1 to 5 here and then follow [Connect a harness](CONNECT-A-HARNESS.md).
 
 ## 1. Put the key in the environment
 
@@ -101,7 +119,45 @@ The reply is a chat completion. Its text is in `choices[0].message.content`, and
 
 That request went from `curl` to routectl, and from routectl to Anthropic with your key.
 
+## 6. Connect your harness
+
+In the second terminal, set routectl's address and a placeholder key, then start Claude Code:
+
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+export ANTHROPIC_API_KEY=routectl-local
+claude
+```
+
+The key is a placeholder: routectl holds your real key and adds it when it forwards a request. Type these
+lines in the second terminal only. In the terminal that runs `routectl serve`, `ANTHROPIC_API_KEY` must keep
+holding your real key.
+
+The first time, Claude Code asks whether to use this API key. Choose `Yes`; in Claude Code 2.1.340 the
+answer selected at first is `No`. Then send a message. Claude Code answers, and the terminal that runs
+`routectl serve` prints a line like this for each request:
+
+```
+request finished ... outcome=ok http_status=200 harness=claude_code ... alias="<the model name Claude Code asked for>" model="anthropic-api" upstream="claude-sonnet-4-6" provider="anthropic-api" ...
+```
+
+Claude Code asked for a model name of its own, and routectl sent the request to your model through the
+`default` alias that `routectl init` wrote.
+
+If no `request finished` line appears, Claude Code is still talking to Anthropic directly. See
+[What commonly goes wrong](CONNECT-A-HARNESS.md#what-commonly-goes-wrong).
+
+Lines marked `WARN` can appear next to it. One of them contains
+`client self-reports a Claude Code version this build does not mint`. It changes nothing about the request;
+see "Client versions" in the [support policy](SUPPORT.md#client-versions). [Logging](LOGGING.md) describes
+the others.
+
+The two `export` lines last as long as that terminal. [Connect a harness](CONNECT-A-HARNESS.md) shows how to
+keep the setting.
+
 ## Next
 
-- [Connect a harness](CONNECT-A-HARNESS.md) points Claude Code, Codex or another client at routectl.
-- [Set up a subscription account](SETUP-SUBSCRIPTION.md) uses a Claude or ChatGPT plan instead of an API key.
+- [Use your harness with a different model](USE-ANOTHER-MODEL.md) sends the model names your harness asks
+  for to the models you choose.
+- [Set up fallback](SETUP-FALLBACK.md) names the models routectl tries next when one fails.
+- [See usage and cost](USAGE-AND-COST.md) shows what your requests used.

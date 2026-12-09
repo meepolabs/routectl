@@ -12,6 +12,14 @@ with a config file; if you have neither, start with [Getting started](GETTING-ST
   want is available to your account there. AWS decides both; see
   [Access Amazon Bedrock foundation models](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html).
 
+If there is no config file yet, `routectl config check` prints `error: the config file could not be read`.
+Create a config that holds only the version line:
+
+```bash
+mkdir -p ~/.config/routectl
+printf 'version = 5\n' > ~/.config/routectl/config.toml
+```
+
 ## 1. Add the provider
 
 ```bash
@@ -58,6 +66,11 @@ upstream = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 `sonnet-bedrock` is the model name your harness asks for. `upstream` is the model id or inference profile
 id exactly as AWS lists it for your account and region.
 
+AWS gives both ids on each model's page, reached from
+[Models at a glance](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.html) (read
+2026-12-08). AWS changes its model ids over time, so treat the id on this page as an example and check that
+page before you copy it. [Tested models](TESTED_MODELS.md) lists the ids the release run covered.
+
 Check the file:
 
 ```bash
@@ -66,6 +79,28 @@ routectl config check
 
 The output ends with `ok.` This check does not contact AWS, so it passes even when the credentials or the
 model id are wrong. Step 3 is the real test.
+
+Two more commands check more than the file. Neither needs a running routectl. Each prints a few log lines
+with a timestamp before its result.
+
+```bash
+routectl provider probe bedrock
+```
+
+```
+PASS bedrock: reachable
+```
+
+For Bedrock, `reachable` means that routectl found the credentials the entry names. `provider probe` sends
+no request to Bedrock, so it says nothing about the model id or about your access to the model.
+
+```bash
+routectl test sonnet-bedrock
+```
+
+`test` sends one short request to the model and prints the name of the provider entry that answered, the
+answer, and a token count. It is a real request, billed by AWS like any other. It tests the credentials,
+the region and the model id together.
 
 ## 3. Send a request
 

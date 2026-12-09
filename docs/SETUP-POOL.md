@@ -104,6 +104,14 @@ oauth seat pools:
 ok.
 ```
 
+To send one short request through the pool without a harness, run `routectl test sonnet`, with the model
+name from your config. It prints the name of the provider entry that answered, the answer, and a token
+count. It is a real request, so it uses that account's plan like any other request.
+
+`routectl provider probe` does not tell the accounts of a pool apart. It reports each account's entry as
+`reachable` as long as one login for that provider is stored. To check each account, use `routectl whoami`
+as above, or `routectl doctor`.
+
 Send requests as before. The Accounts tab of the dashboard at `http://127.0.0.1:8787/` shows each account
 and its usage.
 
@@ -158,6 +166,8 @@ default = "sonnet"
 - `accepts_new_logins = true` lets a later `routectl login anthropic --label <label>` add its account to
   the pool. Without it, routectl adds the entry but leaves the member list alone.
 - The model's `provider` is the pool name.
+- `upstream` is the provider's own id for the model.
+  [Set up a subscription account](SETUP-SUBSCRIPTION.md#3-add-a-model) says where to find the ids.
 
 ## Remove an account
 

@@ -64,6 +64,7 @@ The details are under "Listener auth + routing" in the [configuration reference]
 has a `default` alias, routectl sends every name it does not recognize to that alias. `routectl init` writes
 one. To send different names to different models, add aliases; see "Model routing" in the
 [configuration reference](CONFIGURATION.md).
+[Use your harness with a different model](USE-ANOTHER-MODEL.md) walks through it.
 
 ## Claude Code
 
@@ -98,6 +99,16 @@ credential.
 Export the placeholder in a different terminal from the one that runs `routectl serve`. After
 [Getting started](GETTING-STARTED.md), routectl reads its own Anthropic key from `ANTHROPIC_API_KEY`. Started
 from a terminal where that variable holds the placeholder, routectl sends the placeholder to Anthropic.
+
+Claude Code can ask for more than one model name in a session. Besides the model you picked, it uses a Haiku
+model for background work: Anthropic's documentation describes the setting `ANTHROPIC_DEFAULT_HAIKU_MODEL` as
+"The model to use for `haiku`, or background functionality". The same page says that Claude Code's own short
+names, such as `opus`, `sonnet` and `haiku`, "point to the recommended version for your provider and update
+over time", so the full names Claude Code sends change with its version.
+([Model configuration](https://code.claude.com/docs/en/model-config), read 2026-12-08.) When `default` is the
+only alias in your config, routectl sends every one of those names to the same model. To send them to
+different models, for example the Haiku requests to a smaller model, see
+[Use your harness with a different model](USE-ANOTHER-MODEL.md).
 
 Claude Code's Remote Control does not work while Claude Code is pointed at routectl this way. A mode that
 keeps it working is under development, not ready to use.
@@ -155,6 +166,10 @@ The setting names are in [opencode's provider documentation](https://opencode.ai
 ## An SDK or another client
 
 Status: SHOULD WORK.
+
+One rule covers every client this page does not name: a tool that lets you set a base URL for the Anthropic
+API or the OpenAI API SHOULD WORK. The setting is usually an environment variable, such as
+`ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`, or a base URL field in the tool's provider settings.
 
 Any client that speaks one of the three API formats can use routectl. Give it the address from the table
 above and a placeholder key. To see the exact request shape for a format, send one by hand.
