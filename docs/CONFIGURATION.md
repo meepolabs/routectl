@@ -294,9 +294,9 @@ token they were written with.
 under development, not ready to use: the config accepts them and
 requests route to them, but neither has been validated against its live
 upstream. The managed xAI login on `openai-chat` (see
-[xAI (Grok) provider](#xai-grok-provider)) also parses and routes
-without having been validated against its live upstream for this
-release. Treat it as best-effort.
+[xAI (Grok) provider](#xai-grok-provider)) is under development, not
+ready to use, for the same reason: it parses and routes, but has not been
+validated against its live upstream for this release.
 
 ### `base_url` and `cloud`
 
@@ -5736,7 +5736,8 @@ same rule, each pinned to its own first-party lane:
   `account_id_ref`) is accepted only with `format = "openai-responses"`,
   `auth = "bearer"`, and a `base_url` that is `https://` on exactly
   `chatgpt.com`.
-- `oauth://xai` or `oauth://xai#<label>` is accepted only with
+- `oauth://xai` or `oauth://xai#<label>` (the xAI subscription login,
+  under development, not ready to use) is accepted only with
   `format = "openai-chat"`, `auth = "bearer"`, and a `base_url` that is
   `https://` on exactly `api.x.ai` (the path is free, so both
   `https://api.x.ai/v1`, which `routectl login xai` writes, and
@@ -5942,7 +5943,7 @@ While `routectl serve` runs, a background seat driver checks once a minute
 every Anthropic and Codex managed login (`oauth://anthropic[#label]`,
 `oauth://codex[#label]`) that a `[models]` entry reaches, directly or through
 a `[pools]` member. Logins no entry names, and the other managed providers
-(xAI, and Antigravity, which is under development, not ready to use), are
+(xAI and Antigravity, both under development, not ready to use), are
 left alone. A login is refreshed only when it is due:
 its access token expires within the same 5-minute lead window a request-time
 refresh uses. Otherwise the check sends nothing.
@@ -6840,16 +6841,16 @@ auth          = "bearer"
 
 ## xAI (Grok) provider
 
-Not part of the release run: the managed xAI login parses, is host-contained
-and routes, but it has not been validated against the live upstream for
-this release.
+**Under development, not ready to use.** The managed xAI login parses, is
+host-contained and routes, but it has not been validated against the live
+upstream for this release.
 
 routectl can route to xAI's OpenAI-compatible API (`https://api.x.ai/v1`) using
 an xAI OAuth bearer. The credential is managed the same way as the Codex flow --
 PKCE, local callback server, credentials persisted to
 `~/.config/routectl/credentials.json`.
 
-### routectl-managed OAuth for xAI (recommended)
+### routectl-managed OAuth for xAI
 
 Run `routectl login xai` once. routectl spawns a local callback server on port
 **56121** -- the only redirect URI xAI registers for the public PKCE client

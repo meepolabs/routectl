@@ -17,7 +17,7 @@ differs.
 |---|---|---|
 | `anthropic` | Claude | Covered on this page |
 | `codex` | ChatGPT | Covered on this page |
-| `xai` | xAI (Grok) | See "xAI (Grok) provider" in the [configuration reference](CONFIGURATION.md) |
+| `xai` | xAI (Grok) | Under development, not ready to use |
 | `antigravity` | Gemini | Under development, not ready to use |
 
 ## Before you start

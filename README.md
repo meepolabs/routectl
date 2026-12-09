@@ -171,7 +171,7 @@ The pages above cover first use. The reference pages:
 
 [docs/README.md](docs/README.md) lists every page, including the ones for contributors.
 
-Gemini subscription accounts and Remote Control for Claude Code are under development, not ready to use
+Gemini and xAI (Grok) subscription accounts and Remote Control for Claude Code are under development, not ready to use
 (see the [support policy](docs/SUPPORT.md#under-development)).
 
 ## Responsible use

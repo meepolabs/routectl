@@ -99,9 +99,9 @@ provider. It changes nothing about those requests.
 
 ## Under development
 
-Gemini subscription accounts and Remote Control for Claude Code are under development, not ready to use.
-Their settings exist in the config and the commands, and the pages that describe them say the same. Do not
-depend on either.
+Gemini and xAI (Grok) subscription accounts and Remote Control for Claude Code are under development, not
+ready to use. Their settings exist in the config and the commands, and the pages that describe them say the
+same. Do not depend on any of them.
 
 ## Report a problem
 

@@ -89,8 +89,8 @@ enum Cmd {
     /// routes requests to the new account. If you decline it, or there is
     /// no config file to edit, the login is still stored and the command
     /// exits 0. A run without a terminal declines the offer unless you pass
-    /// `--yes`. The `antigravity` (Gemini) login is under development, not
-    /// ready to use.
+    /// `--yes`. The `antigravity` (Gemini) and `xai` (Grok) logins are under
+    /// development, not ready to use.
     Login {
         /// Which provider to log into.
         #[arg(value_parser = provider_value_parser())]
@@ -1879,7 +1879,7 @@ mod tests {
     }
 
     #[test]
-    fn login_help_names_no_fixed_path_or_provider_subset_and_labels_gemini() {
+    fn login_help_names_no_fixed_path_or_provider_subset_and_labels_gemini_and_xai() {
         let (summary, prose, rendered) = subcommand_help("login");
 
         assert!(
@@ -1893,13 +1893,15 @@ mod tests {
         for id in routectl_auth::oauth::known_provider_ids() {
             assert_eq!(
                 prose.contains(id),
-                *id == "antigravity",
+                ["antigravity", "xai"].contains(id),
                 "{id} in prose: {prose}"
             );
             assert!(rendered.contains(id), "possible value {id}: {rendered}");
         }
         assert!(
-            prose.contains("`antigravity` (Gemini) login is under development, not ready to use"),
+            prose.contains(
+                "`antigravity` (Gemini) and `xai` (Grok) logins are under development, not ready to use"
+            ),
             "{prose}"
         );
         assert!(
