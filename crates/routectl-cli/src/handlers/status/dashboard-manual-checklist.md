@@ -74,7 +74,7 @@ has not verified the failure that matters most.
   `page_browser_config_tests.rs` (one note above the table names the price
   table most prices come from with the payload's date, the refresh command
   and the override key as copyable code; a row names its source only where
-  it differs: the other table with its date, `model-config`, `derived`, and
+  it differs: the other table with its date, `config override`, `derived`, and
   `unknown` for an unpriced field; no table at all claims no date).
 - **The address and the views** (`dash_90_chrome.js`):
   `page_browser_url_tests.rs` and `page_browser_views_tests.rs`.
@@ -231,8 +231,8 @@ banner, no retry signal -- silently mislabeled data.
   the refreshed table, dated <the date routectl prices refresh printed>`, then
   `routectl prices refresh` and `[models.X.pricing]` as code chips (Tab
   reaches each; Ctrl+A on one selects it alone). Expand both rows: the first
-  reads its window with `(model-config)`, output fill `64K (default)`, input
-  as a bare figure (no source, no date), output with `(model-config)`, and the
+  reads its window with `(config override)`, output fill `64K (default)`, input
+  as a bare figure (no source, no date), output with `(config override)`, and the
   1h write `(derived)`; the second reads `not configured`, `not filled`, and
   `unknown` for every price it has no row for, never `0`. No price row
   repeats the table date. Remove `prices.json` and wait one refresh: the note
@@ -303,16 +303,18 @@ banner, no retry signal -- silently mislabeled data.
 ## 5. Doctor tab
 
 - With a logged-out seat (one degraded item), the Doctor tab opens on the
-  "Needs attention" head with an amber dot and `1`, the same number as the
-  tab badge, and no separate count card above it. The doctor checks read as
+  "Needs attention" head followed by `1 degraded` in amber (the figure and
+  its state word, no dot), the same number as the tab badge, and no separate
+  count card above it; the head reads the same way as on Now. When every
+  item shares one state, the rows do not repeat the state word. The doctor checks read as
   one line, `No check reported a problem.`, not as the large "Every check
   passed" card. A finding's fix reads under the label `Fix`, as on Now and
   Accounts. Findings sit under their kind's name (Logins, Prices, ...), in
   the same order as the passed checks' kinds, each kind name set in the
   same size and weight as the passed checks' kind names, with no rule under
   it.
-- On a healthy daemon the head reads `Needs attention` with a green dot and a
-  faint `0` and nothing under it; the "Every check passed" card shows, its
+- On a healthy daemon the head reads `Needs attention` with a faint `0` and
+  nothing under it; the "Every check passed" card shows, its
   title alone. No model-problem line shows while the Models badge is empty.
 - Opening `N checks passed` shows one closed line per kind (Providers,
   Config, Logins, Prices, Output limits, ...) with its count. Opening Output
@@ -324,11 +326,10 @@ banner, no retry signal -- silently mislabeled data.
   warning or failure is listed. Opening Prompt cache shows `cache markers` as labelled numbers
   (lanes evaluated with the window, markers sent with no cache activity,
   with cache activity, too few turns to judge), a zero faint; on a daemon
-  whose ledger could not answer it reads `unavailable: <class>`. Opening Prices
-  shows `price tables` first, then each model's prices as `in $.., out $..,
-  cache read $.., write 5m $.. / 1h $..`, a source named only for prices
-  its own `[models.X.pricing]` sets; models that share one price sentence sit
-  under it as its names; no sentence shows a backtick. Two kinds left
+  whose ledger could not answer it reads `unavailable: <class>`. Prices is one
+  line, `Prices: <n> models checked - See Config`, whose link opens Config
+  (where the prices are rows); a failing price check still shows as its own
+  finding. Two kinds left
   open stay open across several refreshes.
 - `Lanes since start` heads three rows, `Reachable`, `Degraded` and `Not
   used yet`, each with its count in a right-aligned figure column (a zero
@@ -364,11 +365,12 @@ banner, no retry signal -- silently mislabeled data.
   id with `<n> lanes` muted under it. Picking the pooled model lists each
   seat and the passthrough entry as its own block, its entry name on the
   left and one thing per row beside it: `State`, `Model` (one nickname link
-  per row), `Account`, then `Refuses` with each refusal on its own row (only
-  when there is one, never a `-` row), `Changed in transit` with
+  per row), `Account`, then `Changed in transit` with
   `<changed> of <checked>` (or `no requests checked`) and one changed path
-  per row with its count right-aligned, then `Capabilities` with its seven
-  rows. The single-entry model's block has all of these too and leaves out
+  per row with its count right-aligned, then `Capabilities` with one row per
+  capability seen so far and one faint `<n> not yet seen` line for the rest
+  (its tooltip lists them). No `Refuses` rows: a refusal is its capability's
+  row reading `refused`. The single-entry model's block has all of these too and leaves out
   only the state its item shows. No row holds two values, a chip or a
   comma list.
 - Log one seat out and open another lane's breaker on that model: its item
@@ -393,21 +395,21 @@ banner, no retry signal -- silently mislabeled data.
   a third nickname on a different upstream, against a learned store holding a
   `broken` row for the shared `<provider>#<upstream>` lane and nothing for the
   other. The shared model's lane names each nickname on its own row and its
-  `Refuses` heading has the capability as a row under it (`web search`, then
-  `refused`); the other lane has no `Refuses` heading. A lane with no
+  `Capabilities` rows show the capability as `web search` beside `refused`;
+  the other lane has no `refused` row and no `Refuses` heading on either. A lane with no
   capability cell shows a faint `-` beside `Capabilities`, which a screen
   reader reads as `none`.
-- Seed a learned output ceiling (`ceiling:<n>`) on a lane. Hover its
-  Refuses row: the tooltip ends in `value ceiling:<n>`; a row for a
+- Seed a learned output ceiling (`ceiling:<n>`) on a lane. Hover that
+  capability's row: the tooltip ends in `value ceiling:<n>`; a row for a
   capability whose verdict writes no value ends in `value -`. The row reads
   the capability and verdict in plain words (`web search` beside
   `refused`); its tooltip starts with the bare capability key, the one to
   copy into `force_supported`. The pane gives each lane its own
   `Capabilities` rows: one capability per row, the name in one column and
   its verdict (`works`, `not yet seen`, `refused`, ...) in a second column
-  that starts at one left edge. Every lane keeps all seven; a capability
-  with no result yet is such a row, never a comma list; no chip draws; the
-  refused ones are marked. No row shows an underscore.
+  that starts at one left edge. Capabilities with no result yet are not
+  rows: one faint `<n> not yet seen` line per lane counts them, its tooltip
+  naming them; no comma list, no chip; the refused ones are marked. No row shows an underscore.
 - A `verified` row on the same lane must not render as a refused row. Seed
   it with a recognized `evidence_class` (for example `schema_parse`): replay
   skips a `verified` row whose class is missing or unrecognized, so a row
@@ -491,7 +493,8 @@ banner, no retry signal -- silently mislabeled data.
   file); within one poll the header reads `2 of 2 usable`, the row reads
   `logged in` and the fix is gone, with no restart. A seat named by two pools
   is listed under each; an API-key or cloud entry is listed under "Not in a
-  pool" and reads `no usage windows`, with no poll line.
+  pool", whose head says `No usage windows` once; each such row reads `-` in
+  each window column, with no poll line.
 - Each window is a column of the pool's table, headed by its reported
   length and `used` (`5 h used`, `7 days used`; a Codex five-hour window
   reads `5 h`, never `weekly`); `used` is said only there. Each cell holds
@@ -704,7 +707,7 @@ signature in headless Chrome:
 | `paced-pool` | Six seats in pool `seats`, every one ranked on usage pace (two tied first): no placement line on any seat. Four sit on long entry names (hyphenated, snake_case, with no separator, and ending in an underscore), two of them with long labels (`team_research_west`, `northbound_lab`): each wraps inside the account column, breaking after its separators, with the label never alone on a line and never running past the column. Only the seat labelled `(c)` has a 7 day window: the others read `-` in the `7 days used` column. A second pool `standby` holds one short-named seat, `spare (sp)`: its `5 h used` and `7 days used` columns start at the same x as the first pool's. |
 | `logged-out` | Two seats in pool `seats`, `seat-b (b)` logged out for 40 min: its plain cause, its login fix and an `account_unusable` item on Now. |
 | `poll-failing` | One seat whose usage poll has failed for 15 min: a `usage_poll_failing` item on Now. |
-| `dense` | Every view at daily density. Accounts: five seats in pool `seats` (one on a long hyphenated entry name), each with a 5 h and a 7-day window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings), a second pool `standby` with one short-named seat, beside eight API-key, cloud and local entries. Models: the pool's upstream on six lanes (five seats and the `relay` entry that forwards the client's credential), and `sonnet-standby` on the standby seat's lane, reading 2 unusable, 1 retrying, 3 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 31 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, the `cache markers` counts, and warnings and a failure in three sections. Traffic: 10 models on 9 entries (`sonnet` on three seats), each token column ordering them differently, with errors and priced, subscription and unpriced rows. |
+| `dense` | Every view at daily density. Accounts: five seats in pool `seats` (one on a long hyphenated entry name), each with a 5 h and a 7-day window (one 93% used and held back as low on room, one at 100% with an expired login, one window not started, one revoked with stale readings), a second pool `standby` with one short-named seat, beside eight API-key, cloud and local entries. Models: the pool's upstream on seven lanes (the five seats, the `standby` pool's seat and the `relay` entry that forwards the client's credential) reading 2 unusable, 1 retrying, 4 ok; `seat-1`'s lane changed in transit on 12 paths, most first; learned capabilities on three seats in every verdict. Config: 31 models priced from the shipped table with its date, `glm-5` priced in its own block, derived 1 h writes, two local models unpriced. Doctor: about 100 passes over every section, the `cache markers` counts, and warnings and a failure in three sections. Traffic: 10 models on 9 entries (`sonnet` on three seats), each token column ordering them differently, with errors and priced, subscription and unpriced rows. |
 
 ### Serving a case to a browser
 
