@@ -2,10 +2,10 @@
 
 use routectl_auth::{ManagedSecretStore, SecretRef, SecretScheme, default_secret_dir, env_ref};
 use routectl_core::{Error, Result};
-use routectl_router::Format;
+use routectl_router::{Format, ProviderEntry};
 
 use super::{AddIo, ProviderAddArgs};
-use crate::commands::provider_env::env_var_for_kind;
+use crate::commands::provider_env::env_var_offer_for_entry;
 
 /// The secret side effect deferred until AFTER the confirmation, so a
 /// declined confirm writes no secret file and runs no login. The ref
@@ -105,14 +105,14 @@ pub(super) fn capture_from_stdin(
 }
 
 /// Interactive resolution for a missing key: on a TTY, offer the
-/// already-resolvable conventional env var of the entry's `family` token
-/// (none for an entry on a cloud, whose key is not the vendor's own),
+/// already-resolvable conventional env var for `entry` (none unless the
+/// entry is on that var's vendor host, see [`env_var_offer_for_entry`]),
 /// else prompt hidden and capture; off a TTY, error actionably (naming the
 /// selected `format`) rather than hang.
 pub(super) fn resolve_interactive(
     args: &ProviderAddArgs,
     format: Format,
-    family: Option<&str>,
+    entry: &ProviderEntry,
     io: &dyn AddIo,
 ) -> Result<(String, &'static str, PendingSecret)> {
     if !io.stdin_is_terminal() {
@@ -123,7 +123,7 @@ pub(super) fn resolve_interactive(
             format.as_str()
         )));
     }
-    if let Some(var) = family.and_then(env_var_for_kind)
+    if let Some(var) = env_var_offer_for_entry(entry)
         && let Ok(sref) = env_ref(var)
         && io.confirm_env_offer(var)
     {

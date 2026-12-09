@@ -166,8 +166,7 @@ pub(super) fn build_entry(
     let (credential, cred_class, pending) = if forwarded {
         forwarded_credential(args, &shape)?
     } else {
-        let family = shape.cloud.is_none().then(|| shape.kind_str());
-        resolve_secret(args, format, family, io)?
+        resolve_secret(args, format, &shape, io)?
     };
     let auth =
         explicit_auth.unwrap_or_else(|| default_auth(format, shape.cloud.is_some(), &credential));
@@ -334,13 +333,14 @@ const fn has_secret_flag(args: &ProviderAddArgs) -> bool {
 /// through the redacting `Display`; a `literal:` ref is rejected at parse,
 /// and `forwarded` is `--credential-source forwarded`'s); `--api-key-stdin`
 /// captures the piped value to the managed store; with no flag on a TTY, an
-/// already-resolvable conventional env var for the `family` token (if any) is
-/// OFFERED, else a hidden prompt captures the value. A missing key with no
+/// already-resolvable conventional env var for `entry` (if any, see
+/// [`crate::commands::provider_env::env_var_offer_for_entry`]) is OFFERED, else a hidden prompt captures the
+/// value. A missing key with no
 /// TTY errors actionably, naming `format`, rather than hanging.
 pub(super) fn resolve_secret(
     args: &ProviderAddArgs,
     format: Format,
-    family: Option<&str>,
+    entry: &ProviderEntry,
     io: &dyn AddIo,
 ) -> Result<(String, &'static str, PendingSecret)> {
     if args.api_key_env.is_some() && args.secret_ref.is_some() {
@@ -370,5 +370,5 @@ pub(super) fn resolve_secret(
     if args.api_key_stdin {
         return capture_from_stdin(args, io);
     }
-    resolve_interactive(args, format, family, io)
+    resolve_interactive(args, format, entry, io)
 }

@@ -179,10 +179,11 @@ API key for provider `deepseek`:
 
 The key then goes into no command line and no shell history.
 
-If a standard variable such as `OPENAI_API_KEY` is set, routectl first offers to use that variable. It makes
-the offer for any OpenAI-compatible service, whichever service you are adding. Answer `n` unless the variable
-holds the key for this service: with `y`, or with Enter alone, routectl sends that variable's key to this
-provider's address.
+If you are adding a provider at the vendor's own address and that vendor's standard variable is set, routectl
+first offers to use the variable instead of asking. The variables are `ANTHROPIC_API_KEY` for
+`https://api.anthropic.com`, `OPENAI_API_KEY` for `https://api.openai.com`, and `GEMINI_API_KEY` for the
+built-in Gemini address. For any other address, such as `https://api.deepseek.com`, routectl makes no offer and
+asks for the key.
 
 To store a key in a file without typing it on the command line, pipe it in:
 

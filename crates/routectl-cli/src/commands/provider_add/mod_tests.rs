@@ -99,7 +99,7 @@ fn resolve_secret_env_yields_scheme_ref_not_the_value() {
     let (ref_str, class, _pending) = resolve_secret(
         &a,
         Format::AnthropicMessages,
-        Some("anthropic-api"),
+        &ProviderEntry::anthropic_api(String::new()),
         &FakeIo::default(),
     )
     .unwrap();
@@ -123,7 +123,7 @@ fn resolve_secret_rejects_literal_ref() {
     let err = match resolve_secret(
         &a,
         Format::OpenaiChat,
-        Some("openai-compat"),
+        &ProviderEntry::openai_compat("https://api.example.com/v1", String::new()),
         &FakeIo::default(),
     ) {
         Ok(_) => panic!("a literal: secret-ref must be rejected"),
@@ -715,6 +715,7 @@ struct FakeIo {
     oauth_failure: Option<fn(String) -> routectl_auth::OAuthError>,
     stdin_reads: std::sync::Mutex<u32>,
     prompt_calls: std::sync::Mutex<u32>,
+    offer_calls: std::sync::Mutex<u32>,
 }
 
 impl Default for FakeIo {
@@ -731,6 +732,7 @@ impl Default for FakeIo {
             oauth_failure: None,
             stdin_reads: std::sync::Mutex::new(0),
             prompt_calls: std::sync::Mutex::new(0),
+            offer_calls: std::sync::Mutex::new(0),
         }
     }
 }
@@ -748,6 +750,7 @@ impl AddIo for FakeIo {
         Ok(self.stdin_value.clone())
     }
     fn confirm_env_offer(&self, _var: &str) -> bool {
+        *self.offer_calls.lock().unwrap() += 1;
         self.offer_env
     }
     fn prompt_hidden(&self, _provider_name: &str) -> Result<String> {
@@ -1032,6 +1035,136 @@ async fn interactive_does_not_offer_an_empty_env_var() {
     );
 
     restore_env(var, prev_var);
+}
+
+/// One `provider add` run on a TTY with no key flag, `var` set to a made-up
+/// value and an `io` that accepts any offer. Returns the written credential,
+/// how often the env offer was made, and how often the hidden prompt fired.
+async fn add_with_env_set(format: &str, base_url: Option<&str>, var: &str) -> (String, u32, u32) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_config(dir.path(), &current_base());
+    let xdg = tempfile::tempdir().unwrap();
+    let (_xdg_env, _secrets) = scoped_secret_dir(xdg.path());
+    let _var_env = ScopedEnv::set(var, "env-value-not-real");
+
+    let mut a = args(format, "added");
+    a.base_url = base_url.map(str::to_string);
+    let io = FakeIo {
+        is_tty: true,
+        offer_env: true,
+        prompt_value: "prompted-key-not-real".to_string(),
+        ..Default::default()
+    };
+
+    let result = run_with_io(&path, a, &io).await.expect("provider add");
+    assert_eq!(result, AddResult::Written);
+    let config = parse_config(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let credential = config
+        .providers
+        .get("added")
+        .and_then(ProviderEntry::api_key_ref)
+        .unwrap()
+        .to_string();
+    let offers = *io.offer_calls.lock().unwrap();
+    let prompts = *io.prompt_calls.lock().unwrap();
+    (credential, offers, prompts)
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn interactive_never_offers_a_vendor_env_var_for_an_entry_off_that_vendors_host() {
+    let rows: &[(&str, &str, &str, &str)] = &[
+        (
+            "openai-chat on another host",
+            "openai-chat",
+            "https://api.deepseek.com",
+            "OPENAI_API_KEY",
+        ),
+        (
+            "anthropic-messages on another host",
+            "anthropic-messages",
+            "https://api.deepseek.com/anthropic",
+            "ANTHROPIC_API_KEY",
+        ),
+        (
+            "openai-responses on another host",
+            "openai-responses",
+            "https://responses.example.com/v1",
+            "OPENAI_API_KEY",
+        ),
+        (
+            "openai-chat on the vendor host over http",
+            "openai-chat",
+            "http://api.openai.com/v1",
+            "OPENAI_API_KEY",
+        ),
+        (
+            "openai-chat on the vendor host with a port",
+            "openai-chat",
+            "https://api.openai.com:8443/v1",
+            "OPENAI_API_KEY",
+        ),
+        (
+            "openai-chat on a suffix of the vendor host",
+            "openai-chat",
+            "https://api.openai.com.example.net/v1",
+            "OPENAI_API_KEY",
+        ),
+        (
+            "anthropic-messages on the vendor host over http",
+            "anthropic-messages",
+            "http://api.anthropic.com",
+            "ANTHROPIC_API_KEY",
+        ),
+    ];
+    for (row, format, base_url, var) in rows {
+        let (credential, offers, prompts) = add_with_env_set(format, Some(base_url), var).await;
+
+        assert_eq!(offers, 0, "{row}: the env var must not be offered");
+        assert_eq!(prompts, 1, "{row}: the hidden prompt must capture instead");
+        assert!(
+            credential.starts_with("file://"),
+            "{row}: credential must be the captured key, got {credential}"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn interactive_offers_the_vendor_env_var_for_an_entry_on_that_vendors_host() {
+    let rows: &[(&str, &str, Option<&str>, &str)] = &[
+        (
+            "anthropic-messages on its default base",
+            "anthropic-messages",
+            None,
+            "ANTHROPIC_API_KEY",
+        ),
+        (
+            "openai-chat on the OpenAI API",
+            "openai-chat",
+            Some("https://api.openai.com/v1"),
+            "OPENAI_API_KEY",
+        ),
+        (
+            "openai-responses on the OpenAI API",
+            "openai-responses",
+            Some("https://api.openai.com/v1"),
+            "OPENAI_API_KEY",
+        ),
+        (
+            "gemini on its built-in base",
+            "gemini",
+            None,
+            "GEMINI_API_KEY",
+        ),
+    ];
+    for (row, format, base_url, var) in rows {
+        let (credential, offers, prompts) = add_with_env_set(format, *base_url, var).await;
+
+        assert_eq!(offers, 1, "{row}: the env var must be offered once");
+        assert_eq!(prompts, 0, "{row}: an accepted offer must not prompt");
+        assert_eq!(credential, format!("env://{var}"), "{row}");
+    }
 }
 
 #[tokio::test]

@@ -21,20 +21,35 @@
 //! config-nameable kind can have zero rows in (today `gemini`) while still
 //! being fully configurable.
 
+use routectl_core::identity::anthropic::ANTHROPIC_API_HOST;
+use routectl_core::identity::is_exact_https_host_in;
 use routectl_core::provider_kind::config as kind;
+use routectl_router::ProviderEntry;
+
+/// The OpenAI API host, where `OPENAI_API_KEY` is issued for.
+const OPENAI_API_HOST: &str = "api.openai.com";
+
+/// The public Gemini REST host, where `GEMINI_API_KEY` is issued for.
+const GEMINI_API_HOST: &str = "generativelanguage.googleapis.com";
 
 /// Config-nameable provider kinds paired with their single conventional
-/// credential env var. Keys are the stable `kind_str()` discriminants
-/// (`anthropic-api`, `openai-compat`, ...). Both openai-family kinds share
-/// `OPENAI_API_KEY`, the vendor's conventional variable. `gemini`'s
-/// `api-key` auth mode uses `GEMINI_API_KEY` (its `cloud-code` auth mode is
-/// oauth-only and has no env var to offer, but this table names one
-/// convention per kind, not per auth mode).
-static ENV_VAR_TABLE: &[(&str, &str)] = &[
-    (kind::ANTHROPIC_API, "ANTHROPIC_API_KEY"),
-    (kind::OPENAI_COMPAT, "OPENAI_API_KEY"),
-    (kind::OPENAI_RESPONSES, "OPENAI_API_KEY"),
-    (kind::GEMINI, "GEMINI_API_KEY"),
+/// credential env var and the vendor host(s) that var's key belongs to.
+/// Keys are the stable `kind_str()` discriminants (`anthropic-api`,
+/// `openai-compat`, ...). Both openai-family kinds share `OPENAI_API_KEY`,
+/// the vendor's conventional variable. `gemini`'s `api-key` auth mode uses
+/// `GEMINI_API_KEY` (its `cloud-code` auth mode is oauth-only and has no env
+/// var to offer, but this table names one convention per kind, not per auth
+/// mode). The kind names the wire format, not the vendor, so the var is
+/// offered only to an entry on one of its row's hosts.
+static ENV_VAR_TABLE: &[(&str, &str, &[&str])] = &[
+    (
+        kind::ANTHROPIC_API,
+        "ANTHROPIC_API_KEY",
+        &[ANTHROPIC_API_HOST],
+    ),
+    (kind::OPENAI_COMPAT, "OPENAI_API_KEY", &[OPENAI_API_HOST]),
+    (kind::OPENAI_RESPONSES, "OPENAI_API_KEY", &[OPENAI_API_HOST]),
+    (kind::GEMINI, "GEMINI_API_KEY", &[GEMINI_API_HOST]),
 ];
 
 /// Config-nameable provider kinds deliberately omitted from
@@ -60,10 +75,33 @@ pub fn env_var_for_kind(kind: &str) -> Option<&'static str> {
     if !routectl_router::is_config_provider_kind(kind) {
         return None;
     }
+    table_row(kind).map(|(_, var, _)| *var)
+}
+
+/// The conventional env var to offer as `entry`'s credential: its kind's
+/// var (see [`env_var_for_kind`]) only when `entry` is on no cloud and its
+/// `base_url` is that vendor's own host (https, no userinfo, no port, exact
+/// host). `None` for every other entry, so one vendor's key is never offered
+/// to another vendor's address.
+#[must_use]
+pub fn env_var_offer_for_entry(entry: &ProviderEntry) -> Option<&'static str> {
+    if entry.cloud.is_some() {
+        return None;
+    }
+    let base_url = entry.base_url.as_deref()?;
+    let kind = entry.kind_str();
+    if !routectl_router::is_config_provider_kind(kind) {
+        return None;
+    }
+    table_row(kind)
+        .filter(|(_, _, hosts)| is_exact_https_host_in(base_url, hosts))
+        .map(|(_, var, _)| *var)
+}
+
+fn table_row(kind: &str) -> Option<&'static (&'static str, &'static str, &'static [&'static str])> {
     ENV_VAR_TABLE
         .iter()
-        .find(|(table_kind, _)| *table_kind == kind)
-        .map(|(_, var)| *var)
+        .find(|(table_kind, _, _)| *table_kind == kind)
 }
 
 #[cfg(test)]
@@ -97,7 +135,7 @@ mod tests {
     fn every_table_kind_is_config_nameable() {
         // Drift guard: the table may only name kinds this build's config
         // schema knows.
-        for (kind, _) in ENV_VAR_TABLE {
+        for (kind, _, _) in ENV_VAR_TABLE {
             assert!(
                 routectl_router::is_config_provider_kind(kind),
                 "table kind {kind:?} is not config-nameable",
@@ -115,7 +153,7 @@ mod tests {
             assert!(
                 !ENV_VAR_TABLE
                     .iter()
-                    .any(|(table_kind, _)| table_kind == kind),
+                    .any(|(table_kind, _, _)| table_kind == kind),
                 "excluded kind {kind:?} also appears in the table",
             );
         }
@@ -134,13 +172,75 @@ mod tests {
         for kind in config_kinds {
             let in_table = ENV_VAR_TABLE
                 .iter()
-                .any(|(table_kind, _)| *table_kind == kind);
+                .any(|(table_kind, _, _)| *table_kind == kind);
             let excluded = EXCLUDED_KINDS.contains(&kind);
             assert!(
                 in_table ^ excluded,
                 "config kind {kind:?} must be classified in exactly one of \
                  the table or the exclusion list (in_table={in_table}, \
                  excluded={excluded})",
+            );
+        }
+    }
+
+    #[test]
+    fn each_table_host_is_the_host_its_entry_builder_produces() {
+        use routectl_providers::openai_responses::AuthKind as ResponsesAuthKind;
+
+        let rows: &[(&str, ProviderEntry, &str)] = &[
+            (
+                "anthropic-api builder",
+                ProviderEntry::anthropic_api(String::new()),
+                ANTHROPIC_API_HOST,
+            ),
+            (
+                "openai-responses api-key builder",
+                ProviderEntry::openai_responses(String::new())
+                    .with_openai_responses_auth_kind(ResponsesAuthKind::ApiKey),
+                OPENAI_API_HOST,
+            ),
+            (
+                "gemini builder",
+                ProviderEntry::gemini(String::new()),
+                GEMINI_API_HOST,
+            ),
+        ];
+        for (row, entry, host) in rows {
+            let base_url = entry.base_url.as_deref().expect("builder sets a base_url");
+            assert!(
+                is_exact_https_host_in(base_url, &[host]),
+                "{row}: base {base_url:?} is not on {host:?}",
+            );
+            assert!(
+                env_var_offer_for_entry(entry).is_some(),
+                "{row}: an entry on its builder base must get the offer",
+            );
+        }
+        assert!(
+            env_var_offer_for_entry(&ProviderEntry::openai_compat(
+                "https://api.openai.com/v1",
+                String::new()
+            ))
+            .is_some(),
+            "openai-compat on the OpenAI API host must get the offer",
+        );
+    }
+
+    #[test]
+    fn env_var_offer_for_entry_is_none_for_an_entry_on_a_cloud() {
+        use routectl_router::{Auth, Format};
+
+        for format in [
+            Format::AnthropicMessages,
+            Format::OpenaiChat,
+            Format::OpenaiResponses,
+        ] {
+            let entry = ProviderEntry::cloud_aws(format, "us-east-1", String::new(), Auth::Bearer);
+            assert_eq!(
+                env_var_offer_for_entry(&entry),
+                None,
+                "{}: an entry on a cloud gets no offer",
+                format.as_str(),
             );
         }
     }
