@@ -246,9 +246,25 @@
       bars: bars,
       names: Array.prototype.map.call(table.querySelectorAll('.acct-name'), function (n) {
         return { text: n.textContent, height: n.getBoundingClientRect().height,
-          lines: drawnLines(n) };
+          lines: drawnLines(n), right: drawnRight(n),
+          cell_right: contentRight(n.closest('th')) };
       })
     };
+  }
+
+  // The right edge of what `node` draws: its text and boxes, including any
+  // that run past the node's own box.
+  function drawnRight(node) {
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect().right;
+  }
+
+  // The right edge of `cell`'s content box.
+  function contentRight(cell) {
+    var style = getComputedStyle(cell);
+    return cell.getBoundingClientRect().right - parseFloat(style.paddingRight) -
+      parseFloat(style.borderRightWidth);
   }
 
   d.scenario('case-accounts-template', function () {

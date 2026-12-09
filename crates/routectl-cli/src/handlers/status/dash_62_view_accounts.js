@@ -468,12 +468,19 @@
   // The characters a seat's entry name may break after.
   var SEAT_NAME_SEPARATORS = ['-', '_', '.'];
 
+  // The most characters of a login label held to the entry's last
+  // character; a label this short is held whole with its brackets.
+  var SEAT_LABEL_GLUE = 4;
+
   // A seat's name in a narrow account column: the entry may break after
   // any of its separators, but its last piece and the label after it move
-  // to a new line as one; an entry with no separator inside it (or only one
-  // at its end) is all last piece. The label is held to the entry's last
-  // character, so no line holds a label alone, and a short tail moves whole.
-  // The text is the name exactly, so a copy of it reads as one.
+  // to a new line as one. The last piece starts after the last separator
+  // with another character after it, so trailing separators stay with it,
+  // and an entry with no such separator is all last piece. The label's
+  // opening is held to the entry's last character and its close to its own
+  // last character, so no line holds a label alone; a long label breaks
+  // after its separators. The text is the name exactly, so a copy of it
+  // reads as one.
   function acctSeatName(entry, label) {
     var whole = String(entry);
     var cut = seatNameCut(whole);
@@ -482,7 +489,7 @@
     if (cut > 0) { name.appendChild(seatNameHead(whole.slice(0, cut))); }
     var tail = acctText('span', 'acct-name-tail', null);
     if (rest.length > 1) { tail.appendChild(acctText('span', '', rest.slice(0, -1))); }
-    tail.appendChild(acctText('span', 'acct-name-end', seatName(rest.slice(-1), label)));
+    appendSeatLabel(tail, rest.slice(-1), label ? String(label) : '');
     name.appendChild(tail);
     var node = document.createElement('span');
     node.className = 'acct-name';
@@ -490,32 +497,69 @@
     return node;
   }
 
-  // Where an entry's last piece starts: after its last separator, or 0
-  // when it has none or ends in one.
+  function isSeatNameSeparator(ch) {
+    return SEAT_NAME_SEPARATORS.indexOf(ch) >= 0;
+  }
+
+  // Where an entry's last piece starts: after its last separator that is
+  // followed by a character other than a separator, or 0 when none is.
   function seatNameCut(entry) {
-    var cut = 0;
-    SEAT_NAME_SEPARATORS.forEach(function (sep) {
-      cut = Math.max(cut, entry.lastIndexOf(sep) + 1);
-    });
-    return cut < entry.length ? cut : 0;
+    for (var i = entry.length - 1; i > 0; i--) {
+      if (isSeatNameSeparator(entry.charAt(i - 1)) && !isSeatNameSeparator(entry.charAt(i))) {
+        return i;
+      }
+    }
+    return 0;
   }
 
   // The pieces before the last, each free to end a line after its
-  // separator: a hyphen offers that break and an underscore or a dot does
-  // not, so each separator is followed by a <wbr>, which adds no character.
+  // separator.
   function seatNameHead(head) {
     var node = acctText('span', 'acct-name-head', null);
+    appendSeparated(node, head);
+    return node;
+  }
+
+  // `text` into `node`, a <wbr> after each separator: a hyphen offers that
+  // break and an underscore or a dot does not, and a <wbr> adds no
+  // character.
+  function appendSeparated(node, text) {
     var piece = '';
-    for (var i = 0; i < head.length; i++) {
-      piece += head.charAt(i);
-      if (SEAT_NAME_SEPARATORS.indexOf(head.charAt(i)) >= 0) {
+    for (var i = 0; i < text.length; i++) {
+      piece += text.charAt(i);
+      if (isSeatNameSeparator(text.charAt(i))) {
         node.appendChild(document.createTextNode(piece));
         node.appendChild(document.createElement('wbr'));
         piece = '';
       }
     }
     if (piece) { node.appendChild(document.createTextNode(piece)); }
-    return node;
+  }
+
+  // The entry's last character and " (label)" after it: a short label is
+  // held whole; a long one holds its opening to the entry and its last
+  // character to the close, and breaks after its separators between, or
+  // anywhere when a piece alone is wider than the column.
+  function appendSeatLabel(tail, last, label) {
+    var glue = seatLabelGlue(label);
+    if (glue >= label.length) {
+      tail.appendChild(acctText('span', 'acct-name-end', seatName(last, label)));
+      return;
+    }
+    tail.appendChild(acctText('span', 'acct-name-end', last + ' (' + label.slice(0, glue)));
+    appendSeparated(tail, label.slice(glue, -1));
+    tail.appendChild(acctText('span', 'acct-name-end', label.slice(-1) + ')'));
+  }
+
+  // How many leading characters of `label` are held to the entry: the whole
+  // of a short label, else its first piece up to its first separator, at
+  // most SEAT_LABEL_GLUE characters.
+  function seatLabelGlue(label) {
+    if (label.length <= SEAT_LABEL_GLUE) { return label.length; }
+    for (var i = 1; i < SEAT_LABEL_GLUE; i++) {
+      if (isSeatNameSeparator(label.charAt(i))) { return i; }
+    }
+    return SEAT_LABEL_GLUE;
   }
 
   // "provider_entry (login_label)", or the entry alone for an unlabeled

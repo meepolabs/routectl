@@ -1776,13 +1776,14 @@ fn assert_all_equal(at: &str, what: &str, values: &[f64], out: &Value) {
 /// `bed-claude`) draws on one line, and no line of a long name that wraps
 /// holds fewer than `SEAT_LINE_MIN` characters (no dash alone on a line).
 /// The paced pool's long names cover each shape a name breaks by: hyphens,
-/// underscores, no separator at all, and a hyphen at the end; each breaks
-/// only after a separator when it has one inside it, its label is never
-/// alone on a line, and its lines spell it with its spaces
-/// (assert_seat_names_break_cleanly). Positive controls: the setup applied,
-/// at least two tables drew bars, each head appears in every table, and the
+/// underscores, no separator at all, and an underscore at the end, and two
+/// carry a long login label (`team_research_west`, `northbound_lab`); each
+/// breaks only after a separator when it has one inside it, no line starts
+/// with its label, its lines spell it with its spaces, and it draws inside
+/// its cell (assert_seat_names_break_cleanly). Positive controls: the setup applied,
+/// at least two tables drew bars, each head appears in every table, the
 /// long name wraps (it draws taller than the shortest name, one line, and
-/// over more than one line box).
+/// over more than one line box), and the paced pool drew a long label.
 ///
 /// Mutation checks: let the account column size to its content (drop
 /// `table-layout: fixed` from `.acct-table`) -> red (the window columns start
@@ -1790,14 +1791,15 @@ fn assert_all_equal(at: &str, what: &str, values: &[f64], out: &Value) {
 /// own width (`.acct-col-win + .acct-col-win { width: 14rem; }`) -> red (the
 /// 7 days bars draw wider than the 5 h bars); drop the floor from
 /// `.acct-col-seat` (`width: calc(var(--col-acct-seat-share) * 100cqi)`) ->
-/// red at 720 px (`seat-1 (s1)` on two lines); draw the seat name's last
-/// piece inline (drop `display: inline-block` from `.acct-name-tail`) ->
-/// red (the paced pool's `(c)` alone on a line); cut seat names at `-`
+/// red at 720 px (`seat-1 (s1)` on two lines); cut seat names at `-`
 /// alone in seatNameCut -> red (the underscore name breaks inside a piece);
-/// drop the `.acct-name-end` rule -> red (the trailing-hyphen name's `(f)`
-/// alone on a line); cut at the end of an entry that ends in a separator
-/// (drop the `cut < entry.length` test) -> red (the trailing-hyphen name
-/// loses the space before its label).
+/// hold a long label whole to the entry's last character (seatLabelGlue
+/// returning `label.length`) -> red at 720 px (the long label runs out of
+/// its cell); cut an entry that ends in a separator at 0 again -> red (the
+/// trailing-underscore name breaks inside a piece); write a long label's
+/// middle without its <wbr>s -> red (`t)` alone on a line); drop the
+/// `.acct-name-end` rule, or hold none of a long label's opening to the
+/// entry -> red (`(northbound_` starts a line).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_accounts_tables_share_one_column_template() {
@@ -1852,6 +1854,14 @@ fn page_browser_accounts_tables_share_one_column_template() {
                 "positive control: {at}: the long name does not wrap: {out:#}"
             );
             assert_seat_names_break_cleanly(&at, &names, &out);
+            if matches!(case, UiCase::PacedPool) {
+                assert!(
+                    names.iter().any(|n| n["text"]
+                        .as_str()
+                        .is_some_and(|t| t.ends_with(" (team_research_west)"))),
+                    "positive control: {at}: no long label: {out:#}"
+                );
+            }
         }
     }
 }
@@ -1862,11 +1872,12 @@ const SEAT_LINE_MIN: usize = 4;
 /// The characters a seat's entry name may break after.
 const SEAT_NAME_SEPARATORS: [char; 3] = ['-', '_', '.'];
 
-/// Each short name in `names` draws on one line, and each line of a long
-/// one (a name holding `northwind`) holds at least `SEAT_LINE_MIN`
-/// characters. The lines read as the name with its spaces, a space dropped
-/// only where a line breaks; the label shares its line with the entry; and
-/// a name with a separator inside its entry breaks only after one.
+/// Each name in `names` draws inside its cell's content box. Each short
+/// name draws on one line, and each line of a long one (a name holding
+/// `northwind`) holds at least `SEAT_LINE_MIN` characters. The lines read
+/// as the name with its spaces, a space dropped only where a line breaks;
+/// no line starts with the label; and a name with a separator inside its
+/// entry breaks only after one.
 fn assert_seat_names_break_cleanly(at: &str, names: &[&Value], out: &Value) {
     let mut wrapped = 0;
     for name in names {
@@ -1876,6 +1887,10 @@ fn assert_seat_names_break_cleanly(at: &str, names: &[&Value], out: &Value) {
             .map(|l| l.as_str().expect("a line").trim())
             .collect();
         assert_lines_spell(text, &lines, &format!("{at}: {name:#}"));
+        assert!(
+            edge(name, "right") <= edge(name, "cell_right") + LAYOUT_SLACK_PX,
+            "{at}: a seat name runs out of its cell: {name:#}"
+        );
         if !text.contains("northwind") {
             assert_eq!(lines.len(), 1, "{at}: a short name wraps: {name:#}");
             continue;
@@ -1888,11 +1903,12 @@ fn assert_seat_names_break_cleanly(at: &str, names: &[&Value], out: &Value) {
                 "{at}: a seat name line holds only `{line}`: {name:#}"
             );
         }
-        let last = lines.last().expect("a line");
-        assert!(
-            !last.starts_with('('),
-            "{at}: the label is alone on its line: {name:#}"
-        );
+        for line in &lines {
+            assert!(
+                !line.starts_with('('),
+                "{at}: the label is alone on its line: {name:#}"
+            );
+        }
         let entry = text.split(" (").next().expect("an entry");
         let inner = entry.trim_end_matches(SEAT_NAME_SEPARATORS);
         if inner.contains(SEAT_NAME_SEPARATORS) {

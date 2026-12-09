@@ -177,8 +177,8 @@ impl UiCase {
                         standing: Some(ranked(2, "roomy", 0.8, "pace")),
                         ..SeatSpec::new(LONG_ENTRY_EAST, "c")
                     },
-                    paced_long_seat(LONG_ENTRY_SNAKE, "d"),
-                    paced_long_seat(LONG_ENTRY_UNBROKEN, "e"),
+                    paced_long_seat(LONG_ENTRY_SNAKE, LONG_LABEL_SNAKE),
+                    paced_long_seat(LONG_ENTRY_UNBROKEN, LONG_LABEL_LAB),
                     paced_long_seat(LONG_ENTRY_OPEN_END, "f"),
                     spare_seat(),
                 ],
@@ -310,12 +310,18 @@ fn paced_long_seat(entry: &'static str, label: &'static str) -> SeatSpec {
 
 /// Seat entry names long enough to wrap in an Accounts table's account
 /// column at every supported width, beside the short ones: hyphenated,
-/// snake_case, with no separator at all, and ending in a hyphen.
+/// snake_case, with no separator at all, and ending in an underscore.
 const LONG_ENTRY_EAST: &str = "anthropic-northwind-research-team-east";
 const LONG_ENTRY_WEST: &str = "anthropic-northwind-research-team-west";
 const LONG_ENTRY_SNAKE: &str = "anthropic_northwind_research_team_south";
 const LONG_ENTRY_UNBROKEN: &str = "anthropicnorthwindresearchteamnorthbound";
-const LONG_ENTRY_OPEN_END: &str = "anthropic-northwind-research-team-";
+const LONG_ENTRY_OPEN_END: &str = "anthropic_northwind_research_team_";
+
+/// Login labels too long to share a line with their entry's last piece in
+/// the account column at 720 px: one whose first piece is short, one whose
+/// first piece is long.
+const LONG_LABEL_SNAKE: &str = "team_research_west";
+const LONG_LABEL_LAB: &str = "northbound_lab";
 
 /// One `oauth://anthropic#<label>` seat and the state the daemon holds for
 /// it.

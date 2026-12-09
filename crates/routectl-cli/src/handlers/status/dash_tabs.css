@@ -713,13 +713,15 @@
   color: var(--fg);
   overflow-wrap: anywhere;
 }
-/* Moved whole, and cut only when it alone is wider than the column. */
+/* Moved whole; inside it a long label breaks after its separators, and
+   anything still wider than the column is cut. */
 .acct-name-tail {
   display: inline-block;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-/* The entry's last character and the label: never parted. */
+/* The entry's last character with the label's opening, and the label's
+   last character with its close: never parted. */
 .acct-name-end { white-space: nowrap; }
 .acct-login {
   display: flex;
