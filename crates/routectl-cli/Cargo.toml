@@ -69,6 +69,10 @@ parking_lot = "0.12"
 # here because the daemon-owned store lives in this crate.
 sha2.workspace = true
 lru.workspace = true
+# Conversation key at arrival (ingress::conversation_key): a salted
+# HMAC-SHA-256 over the normalized opening. Already in the graph (via
+# aws-sigv4) on the same `digest` as sha2.
+hmac.workspace = true
 # The `/status/usage` panel classifies a SQLite busy/lock into the distinct
 # `db_busy` shed code (vs `db_unavailable`) by reading the underlying
 # `rusqlite` error code. Already in the graph via routectl-usage; a direct

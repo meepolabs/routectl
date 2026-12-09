@@ -71,7 +71,7 @@
 //! generation, both live in memory only, and neither feeds the router's
 //! lane calibration.
 
-mod digest;
+pub(crate) mod digest;
 mod opening;
 pub mod ratio;
 mod store;

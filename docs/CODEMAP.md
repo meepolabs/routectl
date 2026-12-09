@@ -8339,6 +8339,15 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   capture/admission read sites so the two cannot drift on the literal;
   `StreamErrorClass` (the stream terminal's error class; drops an upstream
   type / code failing `is_client_safe_token`)
+- `src/ingress/conversation_key.rs` -- conversation key for clients that
+  send no conversation id: `derive_conversation_key` (lowercase hex
+  HMAC-SHA-256 of the `conversation-key/v1` stream: the system prompt with its
+  billing block dropped and the first user message with its cache annotations
+  removed, each length-delimited; `None` without a user message) and the
+  per-install salt `<config-dir>/conversation_key_salt` (`ConversationKeySalt`,
+  redacting `Debug`; `load_conversation_key_salt` adopts 32 bytes, mints 0600
+  when missing, re-mints a malformed file with one WARN, and gives `None` with
+  one WARN when it can be neither read nor written)
 - `src/ingress/response_edits.rs` -- `ResponseEdits`: collector a renderer
   declares its intended response edits into (`render_response_declared` /
   `render_chunk_declared` / `declare_early_frame_edits` on `IngressAdapter`,

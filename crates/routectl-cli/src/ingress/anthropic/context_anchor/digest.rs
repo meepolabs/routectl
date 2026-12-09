@@ -30,6 +30,7 @@ use routectl_core::{
 };
 use serde::Serialize;
 use serde_json::Value;
+use sha2::digest::Update;
 use sha2::{Digest, Sha256};
 
 use super::PrefixDigest;
@@ -153,7 +154,7 @@ fn stable_fields(req: &ChatRequest) -> serde_json::Result<Value> {
 /// The system prompt as the upstream sees it: billing blocks removed, and
 /// `None` when nothing else remains, so a billing-only system hashes and
 /// counts exactly like an absent one. Non-billing text is kept verbatim.
-fn system_value(system: &SystemContent) -> serde_json::Result<Option<Value>> {
+pub fn system_value(system: &SystemContent) -> serde_json::Result<Option<Value>> {
     match system {
         SystemContent::Text(text) if is_billing_block(text) => Ok(None),
         SystemContent::Text(text) => Ok(Some(Value::String(text.clone()))),
@@ -242,7 +243,8 @@ fn is_tool_result_block(block: &Value) -> bool {
         .is_some_and(|tag| TOOL_RESULT_BLOCKS.contains(&tag))
 }
 
-fn without_markers(message: &Message) -> Message {
+/// `message` with every cache annotation at a recognized position removed.
+pub fn without_markers(message: &Message) -> Message {
     let content = match &message.content {
         MessageContent::Parts(parts) => {
             MessageContent::Parts(parts.iter().map(part_without_markers).collect())
@@ -323,19 +325,32 @@ fn without_cache_control(value: Value) -> Value {
 /// `io::Write` adapter feeding serialized bytes straight into the hasher
 /// and the byte count, so no serialized copy of the request is ever held.
 #[derive(Default)]
-struct HashSink {
-    hasher: Sha256,
+pub struct HashSink<H = Sha256> {
+    hasher: H,
     bytes: u64,
 }
 
-impl HashSink {
-    fn feed(&mut self, buf: &[u8]) {
+impl<H: Update> HashSink<H> {
+    pub const fn new(hasher: H) -> Self {
+        Self { hasher, bytes: 0 }
+    }
+
+    pub fn feed(&mut self, buf: &[u8]) {
         self.hasher.update(buf);
         self.bytes = self.bytes.saturating_add(buf.len() as u64);
     }
+
+    /// Bytes fed so far.
+    pub const fn byte_count(&self) -> u64 {
+        self.bytes
+    }
+
+    pub fn into_hasher(self) -> H {
+        self.hasher
+    }
 }
 
-impl Write for HashSink {
+impl<H: Update> Write for HashSink<H> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.feed(buf);
         Ok(buf.len())
