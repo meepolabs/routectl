@@ -639,7 +639,8 @@ license.
   User-Agent override, and the host-keyed proxy policy (every builder takes
   the client's base URL; a loopback host gets `no_proxy()`); public
   `is_valid_user_agent` (the builder's own header-value parse, re-exported at
-  the crate root for config validation); tests in
+  the crate root for config validation); `resolved_client_for_tests` (behind
+  `test-utils`) builds the openai lanes' host-pinned test client; tests in
   `src/http_client_tests.rs`; also owns the response-body cap cluster shared by
   all five provider egresses: `read_body_capped` (two-guard buffered read --
   fast-reject on an honest over-cap `Content-Length` plus a mid-transfer
@@ -1103,7 +1104,9 @@ license.
   cfg `bedrock` `refuse_unforwardable_mantle_media` walks the finished
   `messages`); resolves its `conversation_identity` row once in `new` and
   places the id as a header (`insert_conversation_header`, before
-  `header_extras`) or a body field (`add_conversation_body_field`)
+  `header_extras`) or a body field (`add_conversation_body_field`);
+  `with_host_resolved_to_and_root_ca_for_tests` (behind `test-utils`) pins the
+  host to a stub trusting an extra PEM root
 - `src/openai_compat/carriers.rs` -- merges message and content-part
   carriers back onto the serialized `messages` when the request speaks the
   Chat dialect (`forwards_unknowns`); typed, managed and dialect-written
@@ -1252,7 +1255,9 @@ license.
   builds a no-redirect client (`http_client::build_no_redirect`) with no
   Cloudflare cookie jar, `sign_mantle` post-build signs via
   `crate::mantle::sign`, and `record_mantle_span_fields` stamps
-  `lane`/`auth_mode`/`region` on the request span
+  `lane`/`auth_mode`/`region` on the request span;
+  `with_host_resolved_to_and_root_ca_for_tests` (behind `test-utils`) pins the
+  host to a stub trusting an extra PEM root
 - `src/openai_responses/types.rs` -- request wire types: `ResponsesRequest`,
   `ResponseInput` wrapper (`Item(ResponseInputItem)` | untagged
   `Passthrough(Value)` re-emitting preserved unknown input kinds),
@@ -2677,9 +2682,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   walk's shared shaping and retry helpers: `apply_context_reduction` (+
   `reduction_strategy_token`), the forwarded-credential guards
   (`missing_forwarded_bearer_error`, `forwarded_terminal_status`,
-  `log_forwarded_auth_terminal`), `add_jitter`/`mul_duration`, and
-  `mint_conversation_fallback` (one `conversation_fallback_id` per client
-  request with no inbound session key, minted before the chain walk);
+  `log_forwarded_auth_terminal`), and `add_jitter`/`mul_duration`;
   `dispatch` and `count_tokens` import them from
   here, and the loop imports nothing from `dispatch`
 - `src/router/dispatch.rs` -- the two message surfaces of the dispatch walk
@@ -2703,7 +2706,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   from `outcome_rule::decide` applied through `apply_breaker_outcome`, the
   completion-only same-target retry where a small honored reset becomes the next sleep's floor and a
   larger one parks the provider via the breaker instead) lives in
-  `dispatch_loop`. `policy_for` resolves the retry policy; each adapter's
+  `dispatch_loop`. `policy_for` resolves the retry policy and `is_probe`
+  answers availability-probe detection under it; each adapter's
   `deadline` reads the target's stamped `ResolvedTuning`. Failure-class
   routing in the walk threads
   `routectl_core::failure_class::classify` through every error arm (the
@@ -4303,7 +4307,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `cache_prefix_rewritten_in_epoch` WARN via `warn_prefix_rewritten`
   (`PREFIX_REWRITE_EVENT`) -- salted session-key hash + prev/current lengths +
   epoch, deduped per-process by the `Router.prefix_rewrite_warned` latch. A
-  request with no session key records no state and no WARN. The store's
+  request with no session key, or only a derived one, records no state and no WARN. The store's
   classification fingerprint runs OUTSIDE the LRU mutex (it serializes a whole
   request history) and the commit re-checks the baseline it compared against,
   re-running when a concurrent observation advanced it.
@@ -6237,7 +6241,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   compiled-pin drift guard, and the daemon-owned `context_anchors`
   `ContextAnchorStore`, kept across hot reload and cold on restart, and the
   `prices` `Arc<PriceBook>` over `<config_dir>/prices.json` that the status
-  surface's pricer reads per query, outside the Router), the
+  surface's pricer reads per query, outside the Router, and the
+  `conversation_key_salt` loaded once at startup), the
   `check_bind_safety` loopback guard, the per-concern submodule declarations,
   and the `server::` re-exports callers use. Unit tests are paired
   per-concern: the `#[path]`-included hub sidecar `tests.rs` keeps only the
@@ -7072,7 +7077,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   real ledger in `opening_ledger_accuracy_tests.rs` (sources, numbers,
   timings, terminal labels, vendor verification) and
   `opening_ledger_exit_tests.rs` (no-opening rows, disconnects and errors
-  after an opening), over the shared `opening_ledger_rig_tests.rs`
+  after an opening), over the shared `opening_ledger_rig_tests.rs`. Calls
+  `ingress::session_key::derive_missing_session_key` before dispatch; tested
+  through the handler in `conversation_key_arrival_e2e_tests.rs` (who gets a
+  derived key) and `conversation_key_reader_e2e_tests.rs` (the readers using it)
 - `src/handlers/opening_diagnostics.rs` -- the usage-ledger vocabulary of a
   metered stream's opening, stored in the existing `extra` JSON column (no
   schema change): `key` (`opening_present`, `opening_source`,
@@ -7126,7 +7134,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   pre-content dispatch failure distinct from a mid-stream cut (both are
   `UpstreamError`), and stamps `extra.placement` from
   `DispatchMeta::placement` (the pace-rule record of a won birth, move or
-  keyless placement). Also owns the `http_status` transport-status contract (the
+  keyless placement), and `extra.conversation_key_source` on a row whose
+  session key was derived at arrival. Also owns the `http_status` transport-status contract (the
   status the CLIENT received): `observe_response` stamps a fixed 200,
   `mark_stream_http_committed` stamps 200 at the first SSE event enqueue
   (idempotent -- writes only while `http_status` is unset; its first call
@@ -8364,7 +8373,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   otherwise spoof the ledger `session_id` column an operator later renders --
   `MAX_INBOUND_SESSION_KEY_BYTES` bound, and one raw-value-free
   `session_key_source_conflict` WARN when header and body disagree). Each
-  dialect keeps only its own VOCABULARY and delegates the tail here
+  dialect keeps only its own VOCABULARY and delegates the tail here.
+  `derive_missing_session_key` fills a keyless request's key from
+  `conversation_key` at arrival and sets `inbound_session_key_derived`
 - `src/ingress/openai.rs` -- OpenAI Chat Completions ingress; lifts
   `role:"system"` and `role:"developer"` messages into `req.system`
   (preserving per-block `cache_control`), promotes the Cursor-style
@@ -8415,7 +8426,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   -> `Served` / `UnresolvedServed`), and the lane builders
   `AnchorLane::from(OpeningLane)` / `AnchorLane::served(&DispatchMeta, gen)`
 - `src/ingress/anthropic/context_anchor/digest.rs` -- one-pass streaming
-  SHA-256 and byte count over the normalized prompt-affecting request stream
+  SHA-256 and byte count over the normalized prompt-affecting request stream;
+  `HashSink`, `system_value` and `write_normalized_message` are shared with
+  `ingress::conversation_key`
 - `src/ingress/anthropic/context_anchor/ratio.rs` -- learned real/raw input
   ratio math for the opening count: named constants (sample floor, model
   band, average weight, model capacity), `RatioSample::admit`, saturating
