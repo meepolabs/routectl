@@ -6161,8 +6161,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `<file>.pre-v<N>-<YYYYMMDDTHHMMSSZ>.bak` (written as `.partial`, verified,
   renamed; `COPIES_KEPT` = 2 kept, the new copy always and otherwise the
   newest by the name's stamp);
-  a failed copy is `OpenError::CopyAside` and no step runs. Also
-  `restore_steps`, the restore text both `VersionTooNew` errors carry
+  a failed copy is `OpenError::CopyAside` and no step runs. A symlinked
+  ledger is resolved to its target for the copy and the path
+  `OpenError::VersionTooNew` names. Also `restore_steps`, the restore text
+  both `VersionTooNew` errors carry
 - `src/schema.rs` -- the ledger DDL (`requests`, `capability_learn_events`,
   `capability_events`, `ledger_gaps`, `meta`) and `SCHEMA_VERSION` (23); each
   version's columns are commented in the DDL itself. The v23
@@ -6264,7 +6266,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   pass without editing that expectation in the same change; a second
   `NON_MITM_INFERENCE_ROUTES` test-only const partitions the same served
   surface against `proxy::split::ANTHROPIC_INFERENCE_PATHS`, so a new
-  Anthropic-dialect route that forgets the MITM const fails a test too),
+  Anthropic-dialect route that forgets the MITM const fails a test too;
+  the `/v1/*` routes take `status_gate::ingress_host_guard` when the resolved
+  token set is empty, and `resolve_listener_tokens` logs one INFO line saying so),
   the graceful
   bounded-drain shutdown
   (`serve_with_bounded_drain` + `drain_deadline_watcher` + `DRAIN_DEADLINE`),
@@ -6675,7 +6679,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   carrying secrets; `compute_max_body_bytes` converts the body-limit knob
   (zero is refused upstream by `validate_server_body_limit`)
 - `src/server/auth.rs` -- listener middleware enforcing `[server.auth].tokens`
-  via constant-time comparison
+  via constant-time comparison; also `forbidden_host_response`, the token-less
+  `/v1/*` host refusal (403) in the route's API-format error envelope
 - `src/server/file_watch.rs` -- `notify-debouncer-full` fs-watch task; watches
   the parent dirs of `config.toml` / `credentials.json`, basename-routes
   events back to a `ReloadRequest::{Config,Credentials}` channel; debounce
@@ -6703,10 +6708,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   DEBUG for read-only polling paths (`/health`, `/status`, and the declared
   `/status/*` routes) and INFO otherwise; `uncovered_by_span` gives a
   rejection WARN its explicit `request_id` field only when that span is off
-- `src/server/status_gate.rs` -- status-subtree-ONLY middleware (`/v1/*`
-  carries none of it). `StatusHostAllowlist` + `host_guard`
-  (anti-DNS-rebinding: rejects a claimed authority outside {loopback literals
-  with/without port, the bound `host:port`} with a fixed 403 `forbidden_host`).
+- `src/server/status_gate.rs` -- anti-DNS-rebinding `HostAllowlist` (rejects a
+  claimed authority outside {loopback literals with/without port, the bound
+  `host:port`}) with ONE claim check, `disallowed_claim`, run by two guards:
+  `host_guard` on `/status*` always (fixed 403 `forbidden_host`) and
+  `ingress_host_guard` on the five `/v1/*` routes only when no listener token
+  is configured (403 from `auth::forbidden_host_response`); both share the
+  `HOST_403_COUNT` counter and one sampled WARN with a closed `surface` field
+  (`status` / `ingress`). The load-shed half is status-subtree-ONLY.
   It validates EVERY claim the request makes, sharing all three rules with the
   mutating control route (`handlers::control`): every `Host` header value via
   `get_all` (not just the first), a non-UTF-8 `Host` value as a fail-CLOSED
@@ -7225,7 +7234,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   source failure OR panic renders only THAT panel unavailable and leaves
   siblings intact. Merged into the serve process by
   `server::build_axum_router`, behind the `server::status_gate` subtree-only
-  middleware (`/v1/*` inherits none of it) and, whenever
+  middleware (`/v1/*` inherits none of it; with no token it carries its own
+  `ingress_host_guard`) and, whenever
   `status_requires_auth` holds (tokens configured OR a non-loopback bind),
   beneath the same listener auth layer as `/v1/*` (the auth layer sits UNDER
   the host guard); token-less loopback keeps the zero-auth dev path
@@ -8685,10 +8695,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `render_provider_block` prints that same table. Also owns `toml_key` /
   `toml_string`. Never rewrites an existing block
 - `src/commands/provider_env.rs` -- conventional per-provider-kind credential
-  env-var table (`env_var_for_kind`), gated on
-  `routectl_router::is_config_provider_kind`; a drift test forces every
+  env-var table (`env_var_for_kind`; each row also names its vendor host),
+  gated on `routectl_router::is_config_provider_kind`; a drift test forces every
   config-nameable kind into the table or the `EXCLUDED_KINDS` list.
-  Suggest-only: never reads the environment, never auto-routes
+  `env_var_offer_for_entry` decides the `provider add` offer: the kind's var
+  only for a cloud-less entry whose `base_url` is exactly that vendor's https
+  host. Suggest-only: never reads the environment, never auto-routes
 - `src/commands/provider_add/mod.rs` -- `routectl provider add` entry +
   orchestration: the `ProviderAddArgs` flag surface, the injectable `AddIo`
   seam (stdin / hidden prompt / env offer / oauth login) with production
@@ -8717,8 +8729,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   codex via `ProviderEntry::for_managed_login`, `oauth://<vendor>[#<label>]`;
   `--label` and `--pool` only valid here, login deferred),
   then the direct api-key path (`resolve_secret` -> `env://` /
-  `--secret-ref` verbatim / stdin / interactive, keyed on the entry's family
-  token) or `build_forwarded` (`anthropic-messages` with
+  `--secret-ref` verbatim / stdin / interactive, given the built entry) or
+  `build_forwarded` (`anthropic-messages` with
   `credential = "forwarded"` and `auth = "bearer"`). Returns the
   `ProviderEntry` + credential CLASS label + the `PendingSecret` owed
   post-confirm
@@ -8726,9 +8738,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   deferred execution: the `PendingSecret` enum {None/File/OAuth} and
   `execute_pending` (managed-store `put` / oauth login, run post-confirm),
   plus `capture_from_stdin` (piped `--api-key-stdin`; errors immediately if
-  stdin is a TTY), `resolve_interactive` (`env_var_for_kind` env-detect OFFER
-  for the entry's family token,
-  never auto-routed, then a hidden `rpassword` prompt), and `capture_value`
+  stdin is a TTY), `resolve_interactive` (`env_var_offer_for_entry` env-detect
+  OFFER for the entry, never auto-routed, then a hidden `rpassword` prompt), and `capture_value`
   which opens the managed 0600 `file://` store ONCE and computes the ref via
   `ManagedSecretStore::ref_path` so the pre-confirm ref string and the
   post-confirm `put` share one canonical base
