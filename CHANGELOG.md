@@ -578,7 +578,7 @@ list with more narrative.
 
 - **The dashboard's Config tab shows the whole config path and says when pool order matters.** The config file sits on its own row of the version strip and wraps only after a path separator (`/`, or `\` in a Windows path), so a long path is never cut and copies exactly; it no longer carries a tooltip duplicate. The Pools members column is headed `Members`, and only a `fill-first` pool adds `tried in the order listed` under its members (a `sticky-least-loaded` pool lists them without numbering).
 
-- **The Models table draws an absent value as a faint dash.** A lane with no refusal reads a faint `-` in Refuses, and a lane nothing was checked on a faint `-` in Changed in transit; a screen reader still reads `none` and `unmeasured`. Refuses is now as wide as its content, so at 1024 px the whole table fits its card. Column order is unchanged.
+- **The Models table draws an absent value as a faint dash.** A lane nothing was checked on reads a faint `-` in Changed in transit; a screen reader still reads `unmeasured`. Column order is unchanged.
 
 - **The sort hint on a dashboard table header sits inside its focus ring.** Each sortable header keeps room for its mark beside the label (after it on a text column, before it on a numeric column, so a numeric header still ends on its figures' right edge), so the faint `^v` shown on hover or keyboard focus, and the sorted header's `^` or `v`, draw inside the focus ring, and a header never changes width when the hint appears. On a numeric column the hint and the sorted mark sit the same distance from the label, half an em, so neither reads as part of it.
 
