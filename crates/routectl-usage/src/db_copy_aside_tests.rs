@@ -162,6 +162,38 @@ fn copy_version_of(name: &str, ledger: &str) -> Option<i64> {
     rest.split_once('-')?.0.parse().ok()
 }
 
+/// The rule the restore text states for a release that supports
+/// `supported`, as it appears in the text.
+fn restore_rule(supported: i64) -> String {
+    format!(
+        "whose <N> is the highest that is {supported} or lower (if two copies share \
+         that <N>, the one with the later UTC time)"
+    )
+}
+
+/// The copy of `ledger` among `names` that the restore text's rule selects
+/// for a release that supports `supported`: the highest `<N>` at most
+/// `supported`, then the later stamp.
+fn copy_the_rule_selects(names: &[String], ledger: &str, supported: i64) -> Option<String> {
+    names
+        .iter()
+        .filter_map(|n| {
+            let version = copy_version_of(n, ledger).filter(|v| *v <= supported)?;
+            Some(((version, copy_stamp_of(n, ledger)?), n))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, n)| n.clone())
+}
+
+/// The copy of `ledger` among `names` with the latest stamp, version aside.
+fn copy_with_the_latest_stamp(names: &[String], ledger: &str) -> Option<String> {
+    names
+        .iter()
+        .filter_map(|n| Some((copy_stamp_of(n, ledger)?, n)))
+        .max_by(|a, b| a.0.cmp(b.0))
+        .map(|(_, n)| n.clone())
+}
+
 /// Lift the closed ledger at `path` past this binary's schema, as a newer
 /// release would leave it.
 fn stamp_newer(path: &Path) {
@@ -643,8 +675,9 @@ fn version_too_new_names_the_ledger_file_and_its_sidecars() {
             let dir_text = dir.path().display().to_string();
             let wanted = [
                 "newer than supported".to_owned(),
-                format!("stop routectl; in {dir_text}, replace {ledger} with the newest"),
-                format!("{ledger}.pre-v<N>-<UTC time>.bak whose <N> is {SCHEMA_VERSION} or lower"),
+                format!("stop routectl; in {dir_text}, replace {ledger} with the copy"),
+                format!("{ledger}.pre-v<N>-<UTC time>.bak whose <N> is the highest"),
+                restore_rule(SCHEMA_VERSION),
                 format!("delete {ledger}-wal and {ledger}-shm"),
                 "start the previous routectl again".to_owned(),
             ];
@@ -674,7 +707,7 @@ fn migrate_version_too_new_names_no_file() {
 
     // Assert
     assert!(
-        message.contains("replace <ledger> with the newest <ledger>.pre-v<N>"),
+        message.contains("replace <ledger> with the copy <ledger>.pre-v<N>"),
         "{message}"
     );
     assert!(
@@ -699,14 +732,17 @@ fn restore_after_a_skipped_version_upgrade_finds_the_copy_the_text_names() {
 
     // Assert: the text's rule picks out an existing copy, and no copy is
     // named for the supported version.
-    let rule = format!("whose <N> is {SCHEMA_VERSION} or lower");
-    assert!(message.contains(&rule), "{message}");
+    assert!(message.contains(&restore_rule(SCHEMA_VERSION)), "{message}");
     let copies = bak_names(dir.path());
     let matching: Vec<&String> = copies
         .iter()
         .filter(|n| copy_version_of(n, "usage.db").is_some_and(|v| v <= SCHEMA_VERSION))
         .collect();
     assert_eq!(matching, vec![&copy_name(20, "20261208T101500Z")]);
+    assert_eq!(
+        copy_the_rule_selects(&copies, "usage.db", SCHEMA_VERSION).as_ref(),
+        Some(matching[0])
+    );
     let supported_infix = format!(".pre-v{SCHEMA_VERSION}-");
     assert!(
         !copies.iter().any(|n| n.contains(&supported_infix)),
@@ -740,4 +776,102 @@ fn restore_after_a_skipped_version_upgrade_finds_the_copy_the_text_names() {
         .map(|row| row[..width].to_vec())
         .collect();
     assert_eq!(rows_after, rows_before);
+}
+
+#[test]
+fn restore_rule_selects_the_highest_version_before_the_later_stamp() {
+    // Each row: (name, copy already beside the ledger, copy the rule must
+    // select, whether the latest stamp alone would select another copy). The
+    // ledger is upgraded from the previous version at `now`, so the copy just
+    // made is `pre-v<PREVIOUS>-<now>`; the release going back supports
+    // `PREVIOUS`.
+    let now = "20261208T101500Z";
+    let just_made = copy_name(PREVIOUS, now);
+    let cases = [
+        (
+            "clock set back: an older version carries the later stamp",
+            copy_name(PREVIOUS - 1, "20261209T101500Z"),
+            just_made.clone(),
+            true,
+        ),
+        (
+            "two copies of the same version: the later stamp",
+            copy_name(PREVIOUS, "20261207T101500Z"),
+            just_made.clone(),
+            false,
+        ),
+    ];
+
+    for (name, existing, want, stamp_alone_differs) in cases {
+        // Arrange
+        let (dir, path) = temp_db_path();
+        previous_ledger(&path);
+        std::fs::write(dir.path().join(&existing), "existing").expect("existing");
+        drop(open_at(&path, at(0), no_prepare).expect("upgrade"));
+        let copies = bak_names(dir.path());
+        assert_eq!(
+            copies.len(),
+            2,
+            "{name}: premise, both copies kept: {copies:?}"
+        );
+        assert_eq!(
+            copy_with_the_latest_stamp(&copies, "usage.db").as_ref() != Some(&want),
+            stamp_alone_differs,
+            "{name}: premise, {copies:?}"
+        );
+
+        // Act: the text the release going back shows for the upgraded file.
+        let message = OpenError::VersionTooNew {
+            path: path.display().to_string(),
+            found: SCHEMA_VERSION,
+            supported: PREVIOUS,
+        }
+        .to_string();
+
+        // Assert: the text states the rule, the rule selects the copy just
+        // made, and that copy is the previous-version ledger.
+        assert!(
+            message.contains(&restore_rule(PREVIOUS)),
+            "{name}: {message}"
+        );
+        let selected = copy_the_rule_selects(&copies, "usage.db", PREVIOUS);
+        assert_eq!(selected.as_ref(), Some(&want), "{name}");
+        assert_eq!(user_version_of(&dir.path().join(&want)), PREVIOUS, "{name}");
+    }
+}
+
+#[test]
+fn restore_text_names_an_absolute_directory_for_a_relative_ledger_path() {
+    // Each row: (name, ledger path, directory the text must name).
+    let cwd = std::env::current_dir().expect("current dir");
+    let elsewhere = TempDir::new().expect("tempdir");
+    let cases = [
+        ("bare file name", PathBuf::from("usage.db"), cwd.clone()),
+        (
+            "relative parent",
+            PathBuf::from("data/usage.db"),
+            cwd.join("data"),
+        ),
+        (
+            "relative path with spaces",
+            PathBuf::from("my data/usage ledger.db"),
+            cwd.join("my data"),
+        ),
+        (
+            "absolute path",
+            elsewhere.path().join("usage.db"),
+            elsewhere.path().to_path_buf(),
+        ),
+    ];
+
+    for (name, ledger, want_dir) in cases {
+        // Act
+        let text = restore_steps(Some(&ledger), SCHEMA_VERSION);
+
+        // Assert
+        assert!(want_dir.is_absolute(), "{name}: premise");
+        let file = ledger.file_name().expect("file name").to_string_lossy();
+        let phrase = format!("in {}, replace {file} with the copy", want_dir.display());
+        assert!(text.contains(&phrase), "{name}: {phrase:?} in {text}");
+    }
 }

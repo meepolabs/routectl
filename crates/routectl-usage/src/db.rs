@@ -345,30 +345,50 @@ const STAMP_FORMAT: &[time::format_description::BorrowedFormatItem<'static>] =
 /// understands up to `supported`. `ledger` is the forward-versioned file when
 /// the caller knows it; without it the steps name the file `<ledger>`.
 ///
-/// The copy to restore is the newest one whose version is at most
+/// The copy to restore is the one with the highest version at most
 /// `supported`, not one named for `supported`: a ledger that skipped
 /// releases was copied under the version it had, and this binary upgrades
-/// an older copy itself.
+/// an older copy itself. The version decides before the stamp because
+/// pruning keeps the copy just made whatever its stamp, so after the clock
+/// was set back an older-version copy can carry the later stamp.
+///
+/// A relative ledger path is shown made absolute against the current
+/// directory, so the steps still name the right directory when read from
+/// another shell.
 pub fn restore_steps(ledger: Option<&Path>, supported: i64) -> String {
     let (dir, name) = ledger.map_or_else(
         || ("the ledger's directory".to_owned(), "<ledger>".to_owned()),
-        |path| {
-            let dir = match path.parent() {
-                Some(parent) if !parent.as_os_str().is_empty() => parent.display().to_string(),
-                _ => ".".to_owned(),
-            };
-            let name = path.file_name().map_or_else(
-                || path.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            (dir, name)
-        },
+        |path| (shown_dir(path), shown_name(path)),
     );
     format!(
         "To return to the ledger as it was before the upgrade, stop routectl; in {dir}, \
-         replace {name} with the newest {name}{COPY_INFIX}<N>-<UTC time>{COPY_SUFFIX} \
-         whose <N> is {supported} or lower, delete {name}-wal and {name}-shm, and start \
-         the previous routectl again. Usage recorded since the upgrade is not in that copy."
+         replace {name} with the copy {name}{COPY_INFIX}<N>-<UTC time>{COPY_SUFFIX} \
+         whose <N> is the highest that is {supported} or lower (if two copies share that \
+         <N>, the one with the later UTC time), delete {name}-wal and {name}-shm, and \
+         start the previous routectl again. Usage recorded since the upgrade is not in \
+         that copy."
+    )
+}
+
+/// The directory holding `ledger`, absolute when the current directory can
+/// be read; symlinks are left as written.
+fn shown_dir(ledger: &Path) -> String {
+    let absolute = if ledger.is_absolute() {
+        None
+    } else {
+        std::path::absolute(ledger).ok()
+    };
+    match absolute.as_deref().unwrap_or(ledger).parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.display().to_string(),
+        _ => ".".to_owned(),
+    }
+}
+
+/// The file name of `ledger` as shown, or the whole path when it has none.
+fn shown_name(ledger: &Path) -> String {
+    ledger.file_name().map_or_else(
+        || ledger.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
     )
 }
 

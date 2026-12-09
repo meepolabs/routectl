@@ -5026,14 +5026,18 @@ use `usage.db`; if `[usage] db_path` names another file, use that file's
 name instead.
 
 1. Stop routectl.
-2. In the database's directory, replace `usage.db` with the newest
-   `usage.db.pre-v<N>-<time>.bak` whose `<N>` is no higher than the
-   schema version the older release supports. The older release's error
-   message names that version as `supported`. A copy with a lower `<N>`
-   is fine: the older release upgrades it when it starts. The copy is
-   named for the version the database had, so after an upgrade that
-   skipped releases there may be no copy named for the older release's
-   own version.
+2. In the database's directory, pick a copy
+   `usage.db.pre-v<N>-<time>.bak` by its `<N>`, not by its time. Take
+   the highest `<N>` that is no higher than the schema version the older
+   release supports. The older release's error message names that
+   version as `supported`. If two copies share that `<N>`, take the one
+   with the later time. Replace `usage.db` with that copy. A copy with a
+   lower `<N>` is fine: the older release upgrades it when it starts.
+   The copy is named for the version the database had, so after an
+   upgrade that skipped releases there may be no copy named for the
+   older release's own version. Do not pick by time alone: if the
+   computer's clock was set back, an older copy can carry the later
+   time.
 3. Delete `usage.db-wal` and `usage.db-shm`. If you keep them, they can
    carry the newer layout back into the restored file.
 4. Install and start the older release.
