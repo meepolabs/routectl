@@ -40,6 +40,8 @@ const SETUP_POOL_MD: &str = include_str!("../../../docs/SETUP-POOL.md");
 const SETUP_BEDROCK_MD: &str = include_str!("../../../docs/SETUP-BEDROCK.md");
 const USE_ANOTHER_MODEL_MD: &str = include_str!("../../../docs/USE-ANOTHER-MODEL.md");
 const SETUP_FALLBACK_MD: &str = include_str!("../../../docs/SETUP-FALLBACK.md");
+const USAGE_AND_COST_MD: &str = include_str!("../../../docs/USAGE-AND-COST.md");
+const UPDATE_AND_UNINSTALL_MD: &str = include_str!("../../../docs/UPDATE-AND-UNINSTALL.md");
 
 /// One documentation page held to the config-block bar, with the least it
 /// must yield so a scanner or classifier regression cannot leave it
@@ -96,6 +98,20 @@ const DOC_PAGES: &[DocPage] = &[
         source: SETUP_FALLBACK_MD,
         min_blocks: 2,
         min_whole_configs: 1,
+    },
+    DocPage {
+        label: "docs/USAGE-AND-COST.md",
+        source: USAGE_AND_COST_MD,
+        min_blocks: 1,
+        min_whole_configs: 0,
+    },
+    // Carries no config block today; scanned so one added later is held
+    // to the same bar.
+    DocPage {
+        label: "docs/UPDATE-AND-UNINSTALL.md",
+        source: UPDATE_AND_UNINSTALL_MD,
+        min_blocks: 0,
+        min_whole_configs: 0,
     },
 ];
 

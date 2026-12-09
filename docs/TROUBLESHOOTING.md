@@ -61,7 +61,8 @@ The lines you are most likely to act on:
 ## Read the dashboard and the log
 
 The dashboard at `http://127.0.0.1:8787/` has six tabs: Now, Accounts, Traffic, Models, Config and Doctor.
-Now shows what needs attention. Traffic lists recent requests with their outcome.
+Now shows what needs attention. Traffic shows the requests of the chosen range in groups, by model, alias,
+provider or account, with the error rate of each group; it does not list single requests.
 
 routectl writes its log to the terminal, on standard error. Every request ends with one line that contains
 `request finished`, the outcome and the HTTP status. When a provider refused the request, `WARN` lines above

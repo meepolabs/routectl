@@ -205,7 +205,8 @@ Each returns an answer in its own format, whichever provider served it.
 
 Send one message from the harness, then look in either place:
 
-- Open `http://127.0.0.1:8787/` in a browser. The dashboard lists the request under Traffic.
+- Open `http://127.0.0.1:8787/` in a browser. On the Traffic tab, the Requests figure of the model that
+  answered goes up by one.
 - Read the terminal where `routectl serve` runs. Each request ends with a log line that contains
   `request finished` and `http_status=200`.
 

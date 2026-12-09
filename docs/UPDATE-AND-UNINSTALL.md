@@ -102,22 +102,24 @@ built into routectl), and then exits. The two service recipes are in
 
 ## 3. What the first start after an update does
 
-**It may upgrade the usage database.** A new version can change the format of the usage database. routectl
-upgrades the file by itself when it starts and keeps your history. For each step, the log has a line that
-contains:
+**It may upgrade the usage database.** A new version can change the format of the usage database. Before
+routectl changes the file, it copies the database to a file beside it, named
+`usage.db.pre-v<N>-<UTC time>.bak`, where `<N>` is the format number the database had. Then it upgrades the
+file and keeps your history. The log has these two lines:
 
 ```
+copied usage db aside before upgrading it path=/home/user/.config/routectl/usage.db.pre-v<N>-<UTC time>.bak from_version=<N> to_version=<n>
 applied usage schema migration to_version=<n>
 ```
 
-A version from before the update cannot read the upgraded file. If you may want to go back, copy the config
-folder while routectl is stopped, before the first start of the new version:
+- The copy holds the usage database only, not your config, logins or keys. It is as large as the database.
+- routectl keeps the two newest copies and removes older ones.
+- A new database, and one that is already in the current format, gets no copy.
+- When routectl cannot make the copy, for example because the disk is full, it does not upgrade the
+  database. It keeps answering requests and records no usage until you free the space and restart it.
 
-```bash
-cp -a ~/.config/routectl ~/routectl-backup
-```
-
-The copy holds your stored logins and keys. Keep it as private as the original.
+A version from before the update cannot read the upgraded file. To go back to it, put the copy in the
+place of the database; see the last entry under [What commonly goes wrong](#what-commonly-goes-wrong).
 
 **It may refuse your config.** A release can retire a config key. routectl then refuses to start and names
 the key; see [What commonly goes wrong](#what-commonly-goes-wrong).
@@ -201,6 +203,7 @@ the key; see [What commonly goes wrong](#what-commonly-goes-wrong).
 | `credentials.json` | The stored logins of your subscription accounts. |
 | `secrets/` | API keys that `routectl provider add` or `routectl init` stored for you, one file for each key. |
 | `usage.db`, `usage.db-wal`, `usage.db-shm` | The usage history, what routectl learned about each model from live traffic, and earlier readings of the usage limits of subscription accounts. |
+| `usage.db.pre-v<N>-<UTC time>.bak` | Copies of the usage database that routectl made before it upgraded the format. At most two. |
 | `prices.json` | The price table that `routectl prices refresh` downloaded. |
 | `installation_id` | A random id that routectl sends with the requests of a ChatGPT subscription account. Present only with such an account. |
 | `cookies/chatgpt.json` | Cookies from the ChatGPT address that routectl keeps between starts. They hold no login. Written for a ChatGPT subscription account; another provider in the OpenAI Responses format can create it too. |
@@ -269,17 +272,26 @@ mv ~/Library/Application\ Support/routectl/* ~/.config/routectl/
 On Windows, move them from `%APPDATA%\routectl` to `%USERPROFILE%\.config\routectl`.
 
 **After going back to an older version, usage is no longer recorded.** The older version cannot read the
-upgraded database. `routectl usage` prints:
+upgraded database. `routectl usage` prints an error that starts with:
 
 ```
 error: usage db schema version <n> is newer than supported <n>
 ```
 
 `routectl serve` still answers requests. It logs an error that contains
-`usage db open failed -- running degraded (records will be dropped)` and records nothing. Stop routectl and
-put back the copy you made before the update. Without a copy, move `usage.db`, and the `usage.db-wal` and
-`usage.db-shm` files beside it if they exist, out of the config folder. The next start creates a new, empty
-database.
+`usage db open failed -- running degraded (records will be dropped)` and records nothing. Put back the copy
+that routectl made before the upgrade:
+
+1. Stop routectl.
+2. In the config folder, find the copies named `usage.db.pre-v<N>-<UTC time>.bak` whose `<N>` is no higher
+   than the second number in the error. Take the one with the highest `<N>`.
+3. Replace `usage.db` with that copy, and delete `usage.db-wal` and `usage.db-shm` if they exist.
+4. Start the older version again.
+
+Usage recorded since the upgrade is not in the copy. A version that makes these copies prints the same
+steps in the error itself. "Restoring the usage database" in the
+[configuration reference](CONFIGURATION.md#restoring-the-usage-database) has the details, among them what
+to do when no copy fits: leave the three files as they are and run a version that can read them.
 
 ## Next
 
