@@ -462,3 +462,6 @@ fn a_refused_poll_warns_with_the_credential_account_map_released() {
         );
     }
 }
+
+#[path = "polled_usage_warn_tests.rs"]
+mod polled_usage_warn_tests;

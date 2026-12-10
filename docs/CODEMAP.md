@@ -2418,6 +2418,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `rate_limit.primary_window` / `secondary_window`. Duplicate JSON keys at any
   depth, missing or mistyped members and a percent outside 0-100 are errors,
   never `NoWindows`
+- `src/quota/body_refusal.rs` -- what a refused usage body may say in the
+  `quota_observation_rejected` WARN: the `BodyError` variant as one word, the
+  member path the reducer was reading, and the top-level member names with
+  their JSON types, never a value. Names keep only `[A-Za-z0-9_-]` (anything
+  else is `?`), cut at 64 characters with `~`, at most 32 listed
 - `src/quota/key.rs` -- `SeatKey`, the store key, and the ONE derivation both
   sides share. Keyed on `seat_pool::seat_identity`'s OAuth `provider#label`
   ACCOUNT identity, NEVER on `seat_state_key`'s model-scoped

@@ -56,9 +56,10 @@
 //! A rejected observation is counted by fixed reason and reported through one
 //! rate-limited WARN carrying the running totals. Nothing here logs a raw
 //! header, a quota `extras` pair, a credential, a session key, an account id
-//! or email, a token, or any part of a body: the only identifier that reaches
-//! a log line is the routectl-internal account key, and the only figures are
-//! counters.
+//! or email, a token, or any value from a body: the only identifiers that
+//! reach a log line are the routectl-internal account key and, for a refused
+//! usage body, its member names in the canonical layout of
+//! [`super::body_refusal`]; the only figures are counters.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -67,6 +68,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 
+use super::body_refusal::BodyRefusal;
 use super::freshness::ObservationStamp;
 use super::key::SeatKey;
 #[cfg(test)]
@@ -452,15 +454,31 @@ impl QuotaStore {
     /// The account key is a routectl-internal identifier; no header, `extras`
     /// pair, credential, token, session key or body byte reaches the line.
     pub fn record_rejection(&self, key: &SeatKey, reason: RejectionReason) {
+        self.count_and_warn(key, reason, None);
+    }
+
+    /// [`QuotaStore::record_rejection`] for a usage body the reducer refused,
+    /// with the refusal's variant, member path and the body's top-level
+    /// member names and types on the WARN. Never a value.
+    pub fn record_body_refusal(&self, key: &SeatKey, refusal: &BodyRefusal) {
+        self.count_and_warn(key, refusal.error.reason(), Some(refusal));
+    }
+
+    fn count_and_warn(&self, key: &SeatKey, reason: RejectionReason, body: Option<&BodyRefusal>) {
         self.rejections.incr(reason);
         if !self.rejections.claim_warn(now_epoch_secs()) {
             return;
         }
         let totals = self.rejections.totals();
+        let members = body.and_then(|refusal| refusal.members.as_ref());
         tracing::warn!(
             event = "quota_observation_rejected",
             seat = %routectl_core::sanitize_for_log(key.as_str()),
             reason = ?reason,
+            body_error = body.map(BodyRefusal::error_word),
+            body_member = body.and_then(|refusal| refusal.member.as_deref()),
+            body_members = members.map(|list| list.listed.as_str()),
+            body_members_omitted = members.map(|list| list.omitted as u64),
             invalid_utilization_total = totals.invalid_utilization,
             expired_reset_total = totals.expired_reset,
             implausible_reset_total = totals.implausible_reset,

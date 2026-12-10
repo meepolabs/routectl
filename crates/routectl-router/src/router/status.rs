@@ -226,7 +226,7 @@ impl Router {
         if self.quota_store.check_admission(&key).is_err() {
             return Err(PolledUsageRejection::NotAdmitted);
         }
-        let reduced = vendor.reduce(body, ObservationStamp::now());
+        let reduced = vendor.reduce_explained(body, ObservationStamp::now());
         // The merge runs under the generation check's lock, so a re-login
         // cannot land between the check and the merge. Every dispatch
         // admission takes that lock, so a refusal is counted (and its WARN
@@ -238,15 +238,15 @@ impl Router {
                     .observe_account_uncounted(&key, observation)
                     .map(|()| AcceptedReading::of(observation))
                     .map_err(PolledUsageRejection::from),
-                Err(error) => Err(PolledUsageRejection::Body(*error)),
+                Err(refusal) => Err(PolledUsageRejection::Body(refusal.error)),
             })
             .ok_or(PolledUsageRejection::Superseded)?;
-        match outcome {
-            Err(PolledUsageRejection::Body(error)) => {
-                self.quota_store.record_rejection(&key, error.reason());
+        match (&outcome, &reduced) {
+            (Err(PolledUsageRejection::Body(_)), Err(refusal)) => {
+                self.quota_store.record_body_refusal(&key, refusal);
             }
-            Err(PolledUsageRejection::Rejected(reason)) => {
-                self.quota_store.record_rejection(&key, reason);
+            (Err(PolledUsageRejection::Rejected(reason)), _) => {
+                self.quota_store.record_rejection(&key, *reason);
             }
             _ => {}
         }
