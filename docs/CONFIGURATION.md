@@ -5632,13 +5632,16 @@ Two structured panels render after the sections:
   snapshot placement reads; null when it can), `cause` the unusable cause
   (`not_logged_in`, `unreadable`, `expired` or `revoked`), `since_ms` when
   the reason began (the first unusable mark or the breaker opening; null for
-  a park or a rate limit, whose start is not recorded), and `fix` the exact
-  command that readmits an unusable seat: `routectl login <provider> --label
-  <label>` for a labeled `oauth://` seat, `routectl login <provider>` for an
-  unlabeled one, and for an `env://` or `file://` credential the provider
-  entry and scheme (never the variable name, path or value). The label is
+  a park or a rate limit, whose start is not recorded), and what readmits an
+  unusable seat: `fix`, the bare command copyable as is (`routectl login
+  <provider> --label <label>` for a labeled `oauth://` seat, `routectl login
+  <provider>` for an unlabeled one), or, for an API-key, cloud or other seat
+  no single command readmits, a null `fix` and `remediation`, the correction
+  in plain words (the provider entry and credential scheme to fix before a
+  config reload; never the variable name, path or value). The label is
   quoted and an unknown OAuth provider handled as in the doctor's `auth`
-  section above. Every key is
+  section above. `fix` and `remediation` are never both set, and both are
+  null for every reason but `credential_unusable`. Every key is
   always present. `pools` lists each pool's `configured` and `eligible` seat
   counts and `by_reason` (`reason`, `seats`) for the others, highest
   priority first; `seat_driver` is the background refresh driver's health (see

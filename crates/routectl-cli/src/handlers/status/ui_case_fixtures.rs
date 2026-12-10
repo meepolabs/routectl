@@ -59,6 +59,10 @@ pub enum UiCase {
     PacedPool,
     /// A two-seat pool with one seat logged out.
     LoggedOut,
+    /// The logged-out pool beside the API-key and cloud entries, one API-key
+    /// entry's credential unreadable: a login to run beside a correction in
+    /// words.
+    KeyUnusable,
     /// One seat whose usage poll has failed for 15 minutes.
     PollFailing,
     /// Three models on one passthrough entry, each its own upstream, all
@@ -74,12 +78,13 @@ pub enum UiCase {
 }
 
 impl UiCase {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Empty,
         Self::OneSeat,
         Self::FiveSeatPool,
         Self::PacedPool,
         Self::LoggedOut,
+        Self::KeyUnusable,
         Self::PollFailing,
         Self::PassthroughHop,
         Self::Dense,
@@ -93,6 +98,7 @@ impl UiCase {
             Self::FiveSeatPool => "five-seat-pool",
             Self::PacedPool => "paced-pool",
             Self::LoggedOut => "logged-out",
+            Self::KeyUnusable => "key-unusable",
             Self::PollFailing => "poll-failing",
             Self::PassthroughHop => "passthrough-hop",
             Self::Dense => "dense",
@@ -109,6 +115,7 @@ impl UiCase {
                 pool: None,
                 seats: Vec::new(),
                 keyed_entries: true,
+                unusable_keyed: None,
                 hop: false,
                 dense: false,
             },
@@ -120,6 +127,7 @@ impl UiCase {
                     ..SeatSpec::new("claude", "main")
                 }],
                 keyed_entries: false,
+                unusable_keyed: None,
                 hop: false,
                 dense: false,
             },
@@ -154,6 +162,7 @@ impl UiCase {
                     },
                 ],
                 keyed_entries: false,
+                unusable_keyed: None,
                 hop: false,
                 dense: false,
             },
@@ -183,25 +192,19 @@ impl UiCase {
                     spare_seat(),
                 ],
                 keyed_entries: false,
+                unusable_keyed: None,
                 hop: false,
                 dense: false,
             },
             Self::LoggedOut => Layout {
-                pool: Some("seats"),
-                seats: vec![
-                    SeatSpec {
-                        windows: vec![(FIVE_HOURS, 0.30, 1, false)],
-                        requests_hours_ago: vec![1, 2],
-                        ..SeatSpec::new("seat-a", "a")
-                    },
-                    SeatSpec {
-                        unusable_min: Some(40),
-                        ..SeatSpec::new("seat-b", "b")
-                    },
-                ],
                 keyed_entries: false,
-                hop: false,
-                dense: false,
+                unusable_keyed: None,
+                ..logged_out_layout()
+            },
+            Self::KeyUnusable => Layout {
+                keyed_entries: true,
+                unusable_keyed: Some(UNUSABLE_KEYED_ENTRY),
+                ..logged_out_layout()
             },
             Self::PollFailing => Layout {
                 pool: Some("main"),
@@ -212,6 +215,7 @@ impl UiCase {
                     ..SeatSpec::new("claude", "main")
                 }],
                 keyed_entries: false,
+                unusable_keyed: None,
                 hop: false,
                 dense: false,
             },
@@ -219,6 +223,7 @@ impl UiCase {
                 pool: Some("seats"),
                 seats: vec![SeatSpec::new("seat-a", "a"), SeatSpec::new("seat-b", "b")],
                 keyed_entries: false,
+                unusable_keyed: None,
                 hop: true,
                 dense: false,
             },
@@ -226,10 +231,33 @@ impl UiCase {
                 pool: Some("seats"),
                 seats: dense_seats(),
                 keyed_entries: false,
+                unusable_keyed: None,
                 hop: false,
                 dense: true,
             },
         }
+    }
+}
+
+/// A two-seat pool, `seat-a` carrying traffic and `seat-b` logged out.
+fn logged_out_layout() -> Layout {
+    Layout {
+        pool: Some("seats"),
+        seats: vec![
+            SeatSpec {
+                windows: vec![(FIVE_HOURS, 0.30, 1, false)],
+                requests_hours_ago: vec![1, 2],
+                ..SeatSpec::new("seat-a", "a")
+            },
+            SeatSpec {
+                unusable_min: Some(40),
+                ..SeatSpec::new("seat-b", "b")
+            },
+        ],
+        keyed_entries: false,
+        unusable_keyed: None,
+        hop: false,
+        dense: false,
     }
 }
 
@@ -239,6 +267,9 @@ struct Layout {
     pool: Option<&'static str>,
     seats: Vec<SeatSpec>,
     keyed_entries: bool,
+    /// The API-key entry whose credential is marked unreadable, when the
+    /// case has the API-key entries and one of them is out.
+    unusable_keyed: Option<&'static str>,
     /// Whether it also has the passthrough hop and the busy entry.
     hop: bool,
     /// Whether it also has the dense case's entries, state and report.
@@ -425,6 +456,10 @@ impl SeatSpec {
         )
     }
 }
+
+/// The API-key entry a case marks unreadable, and for how many minutes.
+const UNUSABLE_KEYED_ENTRY: &str = "compat";
+const UNUSABLE_KEYED_MIN: i64 = 15;
 
 /// The API-key and cloud entries of the empty case: `(entry, model, block)`.
 const KEYED_ENTRIES: [(&str, &str, &str); 3] = [
@@ -778,16 +813,39 @@ impl CaseSource {
         }
         if self.layout.keyed_entries {
             for (entry, model, _) in KEYED_ENTRIES {
-                let account = format!("#{entry}");
-                state
-                    .targets
-                    .push(target(model, entry, None, &account, closed(false)));
-                state
-                    .credentials
-                    .insert(account, AccountCredential::usable());
+                self.add_keyed_entry(&mut state, entry, model, now_ms);
             }
         }
         state
+    }
+
+    /// One API-key or cloud entry's target and credential: usable, or
+    /// unreadable for the case's marked entry.
+    fn add_keyed_entry(&self, state: &mut CaseState, entry: &str, model: &str, now_ms: i64) {
+        let account = format!("#{entry}");
+        let (gate, credential) = if self.layout.unusable_keyed == Some(entry) {
+            let cause = UnusableCause::Unreadable;
+            let gate = ProviderGateStatus {
+                reason: Some(EligibilityReason::CredentialUnusable),
+                credential_unusable: Some(CredentialUnusableStatus {
+                    cause,
+                    since_elapsed: Duration::from_mins(UNUSABLE_KEYED_MIN.unsigned_abs()),
+                }),
+                ..closed(false)
+            };
+            let credential = AccountCredential::unusable(
+                cause,
+                now_ms - UNUSABLE_KEYED_MIN * MIN_MS,
+                &SeatFix::of(&self.config, entry),
+            );
+            (gate, credential)
+        } else {
+            (closed(false), AccountCredential::usable())
+        };
+        state
+            .targets
+            .push(target(model, entry, None, &account, gate));
+        state.credentials.insert(account, credential);
     }
 
     fn add_seat(&self, state: &mut CaseState, seat: &SeatSpec, now_ms: i64) {

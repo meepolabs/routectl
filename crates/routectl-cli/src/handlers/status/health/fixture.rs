@@ -10,6 +10,7 @@ use routectl_core::wire_check::{
     EgressKind, IngressDialect, Lane, Leg, PathClass, RejectionProvenance, WirePath,
 };
 use routectl_router::router::RouteTargetStatus;
+use routectl_router::runtime_state::{CredentialUnusableStatus, ProviderGateStatus, UnusableCause};
 use routectl_router::wire_check_state::{FieldRepairOutcome, WireCheckParams, WireCheckState};
 use routectl_router::{
     BetaSeedScope, Config, LearnedRegistryEntry, OverrideRegistry, PoolEligibility, VerdictValue,
@@ -33,20 +34,22 @@ pub fn populated_health() -> Value {
     serde_json::to_value(populated_health_panel()).expect("the health panel serializes")
 }
 
-/// Every target state the panel distinguishes (eligible, unusable with its
-/// fix, breaker open, parked), two pools, both seat drivers running, a learned
-/// negative an override outranks, a verified positive, a learned value, and
-/// one row of each wire-check section.
+/// Every target state the panel distinguishes (eligible, unusable with a
+/// login to run, unusable with a correction in words, breaker open, parked),
+/// two pools, both seat drivers running, a learned negative an override
+/// outranks, a verified positive, a learned value, and one row of each
+/// wire-check section.
 pub fn populated_health_panel() -> Panel<HealthPanel> {
     let config = fixture_config();
     let targets = fixture_targets()
         .into_iter()
+        .chain([unusable_api_key_target()])
         .map(|target| {
             let fix = target
                 .gate
                 .credential_unusable
-                .map(|_| SeatFix::of(&config, &target.provider_name).command());
-            map_target(target, FIXTURE_NOW_MS, fix)
+                .map(|_| SeatFix::of(&config, &target.provider_name));
+            map_target(target, FIXTURE_NOW_MS, fix.as_ref())
         })
         .collect();
     let dto = HealthPanel {
@@ -74,6 +77,27 @@ pub fn populated_health_panel() -> Panel<HealthPanel> {
     Panel::available(SCHEMA_VERSION, fixture_as_of(), dto)
 }
 
+/// The API-key `sonnet` target with its credential unreadable: no command
+/// readmits it, so its row carries a correction rather than a fix.
+fn unusable_api_key_target() -> RouteTargetStatus {
+    let sonnet = fixture_targets()
+        .into_iter()
+        .find(|target| target.provider_name == "anthropic")
+        .expect("the fixture has the API-key sonnet target");
+    RouteTargetStatus {
+        state_key: "sonnet-unreadable".to_string(),
+        gate: ProviderGateStatus {
+            reason: Some(EligibilityReason::CredentialUnusable),
+            credential_unusable: Some(CredentialUnusableStatus {
+                cause: UnusableCause::Unreadable,
+                since_elapsed: Duration::from_mins(5),
+            }),
+            ..sonnet.gate
+        },
+        ..sonnet
+    }
+}
+
 /// The panel at `now_ms` over `targets` and `pools`, each unusable target
 /// carrying the fix `config` gives its entry, both seat drivers as given
 /// (refresh, then poll), no learned row and an empty wire check.
@@ -91,8 +115,8 @@ pub fn health_panel_for(
             let fix = target
                 .gate
                 .credential_unusable
-                .map(|_| SeatFix::of(config, &target.provider_name).command());
-            map_target(target, now_ms, fix)
+                .map(|_| SeatFix::of(config, &target.provider_name));
+            map_target(target, now_ms, fix.as_ref())
         })
         .collect();
     let dto = HealthPanel {

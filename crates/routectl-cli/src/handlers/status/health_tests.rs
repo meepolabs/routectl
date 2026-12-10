@@ -11,7 +11,9 @@ use axum::http::{Request, StatusCode};
 use futures::stream::BoxStream;
 use routectl_core::capability::{EvidenceSource, FailurePhase, SignalTier, Verdict};
 use routectl_core::{ChatChunk, ChatRequest, ChatResponse, Error, Provider, UpstreamReason};
-use routectl_router::runtime_state::{CredentialParkStatus, ProviderGateStatus};
+use routectl_router::runtime_state::{
+    CredentialParkStatus, CredentialUnusableStatus, ProviderGateStatus,
+};
 use routectl_router::{Config, LearnedRegistryEntry, RECHECK_BACKSTOP, Router, StateKey};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -287,6 +289,47 @@ impl Provider for Unused {
         _: ChatRequest,
     ) -> routectl_core::Result<BoxStream<'static, routectl_core::Result<ChatChunk>>> {
         Err(Error::upstream("p", 500, "unused"))
+    }
+}
+
+/// `fix` and `remediation` are filled only for an unusable credential: a
+/// parked or rate-limited target given the same correction carries both keys
+/// as null, while the unusable row (the control) carries the correction in
+/// `remediation` and never in `fix`.
+#[test]
+fn only_an_unusable_credential_carries_a_fix_or_remediation() {
+    let correction = SeatFix::Credential {
+        entry: "gamma".into(),
+        scheme: Some("env://"),
+    };
+    let unusable = Some(CredentialUnusableStatus {
+        cause: UnusableCause::Unreadable,
+        since_elapsed: Duration::from_secs(5),
+    });
+    let rows: [(&str, EligibilityReason, Value); 3] = [
+        (
+            "unusable credential",
+            EligibilityReason::CredentialUnusable,
+            correction.correction().into(),
+        ),
+        (
+            "parked account",
+            EligibilityReason::AccountParked,
+            Value::Null,
+        ),
+        ("rate limited", EligibilityReason::RateLimited, Value::Null),
+    ];
+    for (name, reason, remediation) in rows {
+        let mut target = sample_target(CircuitPhase::Closed);
+        target.gate.reason = Some(reason);
+        target.gate.credential_unusable = unusable;
+
+        let wire = serde_json::to_value(map_target(target, 10_000, Some(&correction))).unwrap();
+
+        let eligibility = wire["eligibility"].as_object().unwrap();
+        assert!(eligibility["fix"].is_null(), "{name}: {wire}");
+        assert!(eligibility.contains_key("remediation"), "{name}: {wire}");
+        assert_eq!(eligibility["remediation"], remediation, "{name}");
     }
 }
 

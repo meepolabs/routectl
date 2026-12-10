@@ -18,7 +18,7 @@ use routectl_core::{
 use routectl_router::runtime_state::UnusableCause;
 use routectl_router::{CURRENT_CONFIG_VERSION, Config, ResolvedModel, Router};
 use routectl_testkit::ScopedEnv;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tower::ServiceExt;
 
@@ -215,15 +215,19 @@ fn marked_direct_router() -> Router {
 }
 
 /// Each unusable seat's row names the reason, its cause, when it was marked,
-/// and the exact command that readmits it; an unmarked seat's row is all
-/// null. An env or file seat's row names the entry and scheme only, and the
-/// serialized payload carries neither the variable name nor the file path.
-/// A seat whose `oauth://` provider `routectl login` does not accept names a
-/// config correction, never a login command.
+/// and what readmits it: a login seat's bare command in `fix` with a null
+/// `remediation`, and for an env, file or unknown-provider seat a null `fix`
+/// with the correction in `remediation`, so a sentence is never offered as a
+/// command. An unmarked seat's row is all null. An env or file seat's row
+/// names the entry and scheme only, and the serialized payload carries
+/// neither the variable name nor the file path. A seat whose `oauth://`
+/// provider `routectl login` does not accept names a config correction,
+/// never a login command.
 ///
 /// Mutation check: make `oauth_login_command` drop the label -> the two
 /// labeled rows go red; make `SeatFix::for_oauth_ref` skip the registry check
-/// -> the unknown-provider row goes red.
+/// -> the unknown-provider row goes red; fill `fix` from `SeatFix::command`
+/// -> the env, file and unknown-provider rows go red.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_unusable_seat_row_names_its_reason_cause_since_and_exact_fix() {
     // Arrange
@@ -236,51 +240,68 @@ async fn each_unusable_seat_row_names_its_reason_cause_since_and_exact_fix() {
     let after_ms = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
 
     // Assert
-    let rows: [(Seat, &str, &str); 7] = [
+    let rows: [(Seat, &str, Option<&str>, Option<&str>); 7] = [
         (
             ANTHROPIC_LABELED,
             "anthropic#seat-a",
-            "routectl login anthropic --label seat-a",
+            Some("routectl login anthropic --label seat-a"),
+            None,
         ),
-        (ANTHROPIC_DEFAULT, "anthropic", "routectl login anthropic"),
+        (
+            ANTHROPIC_DEFAULT,
+            "anthropic",
+            Some("routectl login anthropic"),
+            None,
+        ),
         (
             CODEX_LABELED,
             "codex#seat-c",
-            "routectl login codex --label seat-c",
+            Some("routectl login codex --label seat-c"),
+            None,
         ),
-        (CODEX_DEFAULT, "codex", "routectl login codex"),
+        (CODEX_DEFAULT, "codex", Some("routectl login codex"), None),
         (
             ENV_SEAT,
             "#gamma",
-            "provide a readable env:// credential for provider entry `gamma`, then reload the \
-             config",
+            None,
+            Some(
+                "provide a readable env:// credential for provider entry `gamma`, then reload \
+                 the config",
+            ),
         ),
         (
             FILE_SEAT,
             "#delta",
-            "provide a readable file:// credential for provider entry `delta`, then reload the \
-             config",
+            None,
+            Some(
+                "provide a readable file:// credential for provider entry `delta`, then reload \
+                 the config",
+            ),
         ),
         (
             UNKNOWN_PROVIDER,
             "made-up#seat-e",
-            "correct the unknown oauth provider `made-up` of provider entry `epsilon`, then \
-             reload the config",
+            None,
+            Some(
+                "correct the unknown oauth provider `made-up` of provider entry `epsilon`, then \
+                 reload the config",
+            ),
         ),
     ];
-    for ((seat, account, fix), (_, cause)) in rows.into_iter().zip(MARKED) {
+    for ((seat, account, fix, remediation), (_, cause)) in rows.into_iter().zip(MARKED) {
         let target = row(&json, seat.0);
         let eligibility = &target["eligibility"];
         assert_eq!(target["account"], account, "{}", seat.0);
         assert_eq!(eligibility["reason"], "credential_unusable", "{}", seat.0);
         assert_eq!(eligibility["cause"], cause.as_str(), "{}", seat.0);
-        assert_eq!(eligibility["fix"], fix, "{}", seat.0);
+        assert_eq!(eligibility["fix"], json!(fix), "{}", seat.0);
+        assert_eq!(eligibility["remediation"], json!(remediation), "{}", seat.0);
         assert_in_window(&eligibility["since_ms"], before_ms, after_ms, seat.0);
     }
     let free = row(&json, FREE.0);
     assert_eq!(free["account"], "anthropic#seat-free");
     let free_eligibility = free["eligibility"].as_object().expect("eligibility object");
-    for key in ["reason", "cause", "since_ms", "fix"] {
+    for key in ["reason", "cause", "since_ms", "fix", "remediation"] {
         assert!(
             free_eligibility.get(key).is_some_and(Value::is_null),
             "{key} is present and null on a dispatchable target: {free}"
@@ -394,6 +415,7 @@ async fn pool_counts_seat_rows_and_driver_health_match_the_fixture() {
         placeholder["fix"],
         "routectl login anthropic --label seat-b"
     );
+    assert!(placeholder["remediation"].is_null(), "{placeholder}");
     assert_in_window(
         &placeholder["since_ms"],
         before_ms,
@@ -402,7 +424,10 @@ async fn pool_counts_seat_rows_and_driver_health_match_the_fixture() {
     );
     let open = &row(&json, "pooled#seat-c")["eligibility"];
     assert_eq!(open["reason"], "breaker_open");
-    assert!(open["cause"].is_null() && open["fix"].is_null(), "{open}");
+    assert!(
+        open["cause"].is_null() && open["fix"].is_null() && open["remediation"].is_null(),
+        "{open}"
+    );
     assert_in_window(&open["since_ms"], before_ms, after_ms, "breaker since");
     assert!(row(&json, "pooled#seat-a")["eligibility"]["reason"].is_null());
 

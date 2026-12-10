@@ -392,6 +392,29 @@
     };
   }
 
+  // A copyable element as drawn: its tag, focus order and copy marker.
+  function codeOf(node) {
+    if (!node) { return null; }
+    return { tag: node.tagName.toLowerCase(), tab_index: node.tabIndex,
+      copy: node.hasAttribute('data-copy') };
+  }
+
+  // A cause line's correction in words: its label and text, how many code or
+  // copy elements it holds, and whether it stays inside the cause box.
+  function remediationOf(cause) {
+    var node = cause.querySelector('.models-cause-remediation');
+    if (!node) { return null; }
+    var outer = box(cause);
+    var inner = box(node);
+    return {
+      label: textIn(node, '.models-cause-label'),
+      text: textIn(node, '.models-cause-remediation-text'),
+      codes: node.querySelectorAll('code, [data-copy]').length,
+      inside: inner.left >= outer.left - 1 && inner.right <= outer.right + 1,
+      overflows: cause.scrollWidth > cause.clientWidth + 1 || node.scrollWidth > node.clientWidth + 1
+    };
+  }
+
   // Every entry of the list, in document order: a cause line, the muted
   // label, or a model item, with where the model's item sits.
   function rows() {
@@ -403,7 +426,9 @@
       if (cause) {
         out.push({ kind: 'cause', id: cause.id, text: textIn(cause, '.models-cause-text'),
           subject: textIn(cause, '.models-cause-subject'), lead: cause.firstElementChild.className,
-          count: textIn(cause, '.models-cause-count'), fix: textIn(cause, '.models-cause-fix') });
+          count: textIn(cause, '.models-cause-count'), fix: textIn(cause, '.models-cause-fix'),
+          fix_code: codeOf(cause.querySelector('.models-cause-fix')),
+          remediation: remediationOf(cause) });
         return;
       }
       if (li.querySelector(':scope > .models-unused-label')) { section = 'unused'; return; }

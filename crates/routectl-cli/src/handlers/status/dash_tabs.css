@@ -155,6 +155,14 @@
   user-select: all;
 }
 .models-cause-fix:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--sp-half); }
+.models-cause-remediation {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.models-cause-label { flex: none; font-size: var(--fs-small); color: var(--faint); }
+.models-cause-remediation-text { color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 .models-link { color: var(--accent-ink); font-weight: 400; text-decoration: none; }
 .models-link:hover,
 .models-link:focus-visible { text-decoration: underline; }

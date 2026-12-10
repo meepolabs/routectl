@@ -29,6 +29,7 @@ use super::router_view::StatusRouterView;
 use super::vocabulary::codes;
 use super::wire_check_rows::{WireCheckRows, project as project_wire_check};
 use super::{Panel, StatusState, guard_panel, now_utc_rfc3339};
+use crate::commands::doctor::SeatFix;
 use crate::lane_cell::{ResolvedEntry, lapse_deadline_ms};
 use crate::server::seat_driver::SeatDriverHealthSnapshot;
 
@@ -68,12 +69,17 @@ struct TargetEligibility {
     /// credential was first marked unusable, or when the breaker opened.
     /// `None` for a park or a rate limit, whose start is not recorded.
     since_ms: Option<i64>,
-    /// What readmits a `credential_unusable` target: the exact
-    /// `routectl login` command for an `oauth://` seat whose provider
-    /// `routectl login` accepts, a correction naming the entry and provider
-    /// token for one it does not, else the provider entry and its credential
-    /// scheme (never a value or path). `None` for every other reason.
+    /// The bare command that readmits a `credential_unusable` target,
+    /// copyable as is: the `routectl login` command for an `oauth://` seat
+    /// whose provider `routectl login` accepts. `None` when no single command
+    /// readmits it, and for every other reason.
     fix: Option<String>,
+    /// The correction that readmits a `credential_unusable` target no bare
+    /// command does, in plain words: the entry and provider token for an
+    /// `oauth://` provider `routectl login` does not accept, else the provider
+    /// entry and its credential scheme (never a value or path). `None` for a
+    /// login fix, and for every other reason. Never set together with `fix`.
+    remediation: Option<String>,
 }
 
 /// One pool's live seat counts.
@@ -267,26 +273,28 @@ pub(super) fn eligibility_reading(target: &RouteTargetStatus, now_ms: i64) -> El
     }
 }
 
-/// A target's eligibility row from its gate status. `fix` is the line that
-/// readmits the seat, kept only when the reason is an unusable credential.
+/// A target's eligibility row from its gate status. `fix` is what readmits
+/// the seat, kept only when the reason is an unusable credential.
 fn eligibility_of(
     target: &RouteTargetStatus,
     now_ms: i64,
-    fix: Option<String>,
+    fix: Option<&SeatFix>,
 ) -> TargetEligibility {
     let reading = eligibility_reading(target, now_ms);
+    let fix = reading.cause.and(fix);
     TargetEligibility {
         reason: reading.reason.map(EligibilityReason::as_str),
         cause: reading.cause.map(UnusableCause::as_str),
         since_ms: reading.since_ms,
-        fix: reading.cause.and(fix),
+        fix: fix.and_then(SeatFix::bare_command),
+        remediation: fix.and_then(SeatFix::correction),
     }
 }
 
-/// Map one target to its row. `fix` is the line that readmits the target's
-/// seat, derived by the caller from the served config; it is shown only when
-/// the target's credential is unusable.
-fn map_target(target: RouteTargetStatus, now_ms: i64, fix: Option<String>) -> TargetHealth {
+/// Map one target to its row. `fix` is what readmits the target's seat,
+/// derived by the caller from the served config; it is shown only when the
+/// target's credential is unusable.
+fn map_target(target: RouteTargetStatus, now_ms: i64, fix: Option<&SeatFix>) -> TargetHealth {
     let park = target.gate.credential_park;
     let eligibility = eligibility_of(&target, now_ms, fix);
     TargetHealth {
@@ -423,8 +431,8 @@ fn build_from_view(
             let fix = target
                 .gate
                 .credential_unusable
-                .map(|_| view.seat_fix(&target.provider_name).command());
-            map_target(target, now_ms, fix)
+                .map(|_| view.seat_fix(&target.provider_name));
+            map_target(target, now_ms, fix.as_ref())
         })
         .collect();
     let pools = view

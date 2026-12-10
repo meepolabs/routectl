@@ -259,6 +259,109 @@ fn page_browser_models_one_cause_line_over_the_hop_and_a_used_lane_keeps_its_mod
     assert_eq!(result["error_cards"], 0, "{result:#}");
 }
 
+/// 1024 px at default text, for the cause line's wrap.
+const MIDDLE_SCREEN: Setup = Setup {
+    name: "1024 px, default text",
+    width: 1024,
+    font_px: 16,
+};
+
+/// The key-unusable case's cause lines as drawn in the setup's window and
+/// text size.
+fn key_unusable_causes_in(setup: &Setup) -> Vec<Value> {
+    let window = format!("--window-size={},900", setup.width);
+    let preferences = json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+    let result = browser::run_case_scenario_in_profile(
+        &browser::Scenario {
+            name: "models-rows",
+            hash: "models",
+            snippets: &[MODELS_DRIVER],
+            budget_ms: MODELS_BUDGET_MS,
+        },
+        browser::CaseServed {
+            source: CaseSource::open(UiCase::KeyUnusable, FIXTURE_NOW_MS, "127.0.0.1:8787"),
+            now_ms: Some(FIXTURE_NOW_MS),
+        },
+        &[&window],
+        &preferences,
+    )
+    .result;
+    drawn(&result)
+        .iter()
+        .filter(|r| r["kind"] == "cause")
+        .cloned()
+        .collect()
+}
+
+/// The served attention item `key` of the key-unusable case.
+fn key_unusable_item(key: &str) -> Value {
+    let agg = CaseSource::open(UiCase::KeyUnusable, FIXTURE_NOW_MS, "127.0.0.1:8787")
+        .aggregate(FIXTURE_NOW_MS);
+    agg["panels"]["attention"]["data"]["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["key"] == key)
+        .unwrap_or_else(|| panic!("no item {key}: {agg:#}"))
+        .clone()
+}
+
+/// A cause line names what fixes it in the form the attention item gives:
+/// an API-key account whose credential is unreadable shows `Fix` and the
+/// served correction as plain text, with no code element to copy; a
+/// logged-out seat shows its bare login command as copyable code and no
+/// correction. The correction wraps inside the cause box at 720, 1024 and
+/// 1440 px and at 1440 px with 200% text. Premise: the served items carry
+/// exactly one of `fix` and `remediation` each.
+///
+/// Mutation check: drop the `item.remediation` line in modelsCauseLine ->
+/// red (the API-key line has no correction).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_cause_line_shows_a_correction_as_text_and_a_login_as_code() {
+    let key_item = key_unusable_item("account_unusable:#compat");
+    let login_item = key_unusable_item("account_unusable:anthropic#b");
+    let correction = key_item["remediation"].as_str().expect("a correction");
+    assert!(key_item["fix"].is_null(), "premise: {key_item:#}");
+    let login = login_item["fix"].as_str().expect("a login command");
+    assert!(
+        login_item["remediation"].is_null(),
+        "premise: {login_item:#}"
+    );
+
+    for setup in [&FLOOR, &MIDDLE_SCREEN, &DEFAULT_TEXT, &TEXT_200] {
+        let name = setup.name;
+        let causes = key_unusable_causes_in(setup);
+        let line = |key: &str| {
+            causes
+                .iter()
+                .find(|c| c["id"] == format!("models-cause-{}", id_key(key)))
+                .unwrap_or_else(|| panic!("{name}: no cause line for {key}: {causes:#?}"))
+        };
+
+        let keyed = line("account_unusable:#compat");
+        let remediation = &keyed["remediation"];
+        assert_eq!(remediation["label"], "Fix", "{name}: {keyed:#}");
+        assert_eq!(remediation["text"], correction, "{name}: {keyed:#}");
+        assert_eq!(
+            remediation["codes"], 0,
+            "{name}: no copy element: {keyed:#}"
+        );
+        assert_eq!(keyed["fix_code"], Value::Null, "{name}: {keyed:#}");
+        assert_eq!(remediation["inside"], true, "{name}: {keyed:#}");
+        assert_eq!(remediation["overflows"], false, "{name}: {keyed:#}");
+
+        let seat = line("account_unusable:anthropic#b");
+        assert_eq!(seat["fix"], login, "{name}: {seat:#}");
+        assert_eq!(
+            seat["fix_code"],
+            json!({ "tag": "code", "tab_index": 0, "copy": true }),
+            "{name}: {seat:#}"
+        );
+        assert_eq!(seat["remediation"], Value::Null, "{name}: {seat:#}");
+    }
+}
+
 /// Each model's list button is named by its upstream id alone, never by a
 /// `#`-joined lane key or its state words, and points at the one pane.
 /// Positive control: the first model's pane is the one drawn, headed by its

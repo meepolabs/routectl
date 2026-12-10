@@ -457,10 +457,21 @@
     return node;
   }
 
+  // A correction no single command makes is an instruction in words, so it
+  // is plain text inside the cause line, never a code element offered for
+  // copying.
+  function modelsCauseRemediation(text) {
+    var wrap = document.createElement('span');
+    wrap.className = 'models-cause-remediation';
+    wrap.appendChild(attentionText('span', 'models-cause-label', 'Fix'));
+    wrap.appendChild(attentionText('span', 'models-cause-remediation-text', text));
+    return wrap;
+  }
+
   // One line over the models a cause names, an entry of the list but not
   // an item to pick: the attention item's subject, how many lanes it names,
-  // its own words and the command that fixes it, or the bare key while the
-  // list is not available.
+  // its own words and what fixes it (the command to copy, or the correction
+  // in words), or the bare key while the list is not available.
   function modelsCauseLine(group, ctx) {
     var line = document.createElement('div');
     line.id = 'models-cause-' + idKey(group.key);
@@ -472,6 +483,7 @@
     if (item) {
       line.appendChild(attentionText('span', 'models-cause-text', item.cause));
       if (item.fix) { line.appendChild(copyableCode('models-cause-fix', item.fix)); }
+      if (item.remediation) { line.appendChild(modelsCauseRemediation(item.remediation)); }
     } else {
       line.appendChild(attentionText('span', 'models-cause-text',
         ctx.items ? 'listed under ' + group.key : 'cause not available - ' + group.key));
