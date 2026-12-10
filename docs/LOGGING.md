@@ -380,7 +380,13 @@ there. Prompt redaction does not reach a non-JSON upstream error body,
 which has no structure to walk. Every upstream error body and excerpt,
 JSON or not, still passes the upstream-text scrub (below) before any
 cap, which also redacts a credential-named query parameter
-(`?token=...`) and the token after `Bearer `. The WARN `body_excerpt`
+(`?token=...`) and the token after `Bearer `. The bearer token, a
+credential-named key's quoted value, an echoed `x-amz-security-token`
+value and an account id after the word `account` are found after any
+run of blanks: any whitespace character (line breaks included), any
+character the log sink escapes (a control, format or other invisible
+character, the same set this page's escaping rule covers), or a JSON
+escape of one (`\t`, `\n`, `\r`, `\f`, `\b`, `\uXXXX`). The WARN `body_excerpt`
 renders the upstream `error.message`, or the redacted body when it
 carries none, uncut until the scrub has run. Where a lane carries its
 own client excerpt in place of an error body it will not pass on (512
@@ -394,21 +400,21 @@ recognizes that either cut split. An excerpt whose text ran past its
 cut always ends in `... [truncated]`, even when the scrub alone
 shortened it; a Cloud Code onboarding excerpt the scrub lengthens past
 256 characters is cut and marked too. The WARN excerpt is bounded the
-same way, stepping back at 65,536 bytes. Two residuals: the Bedrock request-fault envelope a 400
-or 422 carries, and the message a Bedrock in-stream exception carries,
-are cut at 65,536 bytes with no step back, so a credential straddling
-that cut can show its first part. The envelope is cut once it reaches
+same way, stepping back at 65,536 bytes. The Bedrock request-fault
+envelope a 400 or 422 carries, and the message a Bedrock in-stream
+exception carries, are bounded at 65,536 bytes the same way, stepping
+back to the last byte no scrub rule takes, so neither shows part of a
+credential that bound splits. The envelope is bounded once it reaches
 65,536 bytes after prompt and credential-key redaction, which can grow a
-smaller raw body past it. A rendered request-fault error redacts a
-bearer token that cut leaves short only when the kept part, counted
-with the dots of its `... [truncated]` marker, still reaches the bearer
-rule's length; a shorter kept part shows as it would without the
-marker. The scrub
+smaller raw body past it. The scrub
 matches shapes, so upstream text still keeps a secret under a query
 parameter or key whose name is not credential-like (`?sig=...`), an
 opaque secret with no known vendor prefix, a bearer token shorter than
-6 characters (or under 20 with no digit), and a 12-digit account id not
-written after the word `account`.
+6 characters (or under 20 with no digit), a 12-digit account id not
+written after the word `account`, an IAM action field holding an
+alphanumeric string that starts with an upper-case letter and matches
+no known credential shape, and a JSON surrogate-pair escape of a
+supplementary-plane invisible character between `Bearer` and a token.
 
 Two known residual leaks even with the knob ON:
 - `<redacted len=N>` reveals the char count of the original content.
@@ -1191,13 +1197,13 @@ No secret values, ever:
 | Surface | Log line |
 |---|---|
 | Listener auth (wrong `x-api-key` / `Bearer`) | `WARN routectl_cli::server::auth has_x_api_key=<bool> has_bearer=<bool> route=<path> "listener auth rejected"` |
-| Bad secret ref (`env://NONEXISTENT`) | `WARN routectl_auth::memory_store scheme=env:// var=<NAME> reason="not set" "secret resolution failed"` |
+| Bad secret ref (`env://NONEXISTENT`) | `WARN routectl_auth::memory_store scheme=env:// var=<NAME> reason="not set" "secret resolution failed"` -- `var` is the name when it is an environment variable name (ASCII letters, digits and `_`, not starting with a digit), else the fixed text `<a value that is not an environment variable name>` |
 | Bad secret ref (file perm too open) | `WARN routectl_auth::memory_store scheme=file:// path=<P> mode=<oct> reason="group/other readable; chmod 600 or 400" "secret resolution failed"` |
 | Bedrock SigV4 / cred chain failed (Profile) | `WARN routectl_providers::bedrock::auth auth_kind=Profile profile=<name> region=<r> error=... "bedrock credential resolution failed"` -- `credential = "aws://profile/<name>"`; the `auth_kind` log field names the AWS credential source |
 | Bedrock SigV4 / cred chain failed (DefaultChain) | `WARN routectl_providers::bedrock::auth auth_kind=DefaultChain region=<r> error=... "bedrock credential resolution failed"` -- `credential = "aws://chain"` |
 | Bedrock upstream 401 | `WARN routectl_providers::bedrock provider=<id> status=401 body_excerpt=... "bedrock upstream auth rejected"` |
 | Bedrock SigV4 sign failure | `ERROR routectl_providers::bedrock::signing failure_kind=<kind> ... "bedrock auth failed"` -- where `<kind>` is one of `bearer_header_invalid`, `creds_unavailable`, `body_unbuffered`, `signing_params_build`, `non_ascii_header`, `signable_request_build`, `sigv4_sign`, `signed_header_name_invalid`, `signed_header_value_invalid`, `unexpected_query_params` |
-| Bedrock 403 (IAM denied) | `WARN routectl_providers::bedrock provider=<id> status=403 action=<bedrock-runtime:InvokeModel...> principal_present=<bool> "bedrock IAM access denied"` -- `action` extracted from the AWS error body so you immediately see WHICH IAM action your role lacks |
+| Bedrock 403 (IAM denied) | `WARN routectl_providers::bedrock provider=<id> status=403 action=<bedrock-runtime:InvokeModel...> principal_present=<bool> "bedrock IAM access denied"` -- `action` extracted from the AWS error body so you immediately see WHICH IAM action your role lacks; shown only in the IAM `service:Action` form (a service of lower-case letters, digits and `-`, up to 40 characters, then `*` or an action name starting with an upper-case letter, up to 128 characters, optionally ending in `*`) and only when the upstream scrub leaves it unchanged, otherwise `None` |
 | Bedrock in-stream auth event | `WARN routectl_providers::bedrock::eventstream provider=<id> event_type=accessDeniedException\|unauthorizedException\|authentication_error\|permission_error message=... "bedrock in-stream auth/permission exception"` |
 | Anthropic upstream 401/403 | `WARN routectl_providers::upstream_log provider=<id> status=<401\|403> auth_kind=<ApiKey\|OauthBearer> context=anthropic body_excerpt=... "upstream auth failed"` -- the `auth_kind` log field is `ApiKey` for `auth = "x-api-key"` and `OauthBearer` for `auth = "bearer"` |
 | OpenAI-compat upstream 401/403 | `WARN routectl_providers::upstream_log provider=<id> status=<401\|403> context=openai-compat body_excerpt=... "upstream auth failed"` |
