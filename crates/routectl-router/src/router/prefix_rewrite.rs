@@ -246,7 +246,7 @@ impl PrefixRewriteStore {
     }
 }
 
-/// Message / event name of the prefix-rewrite advisory WARN. Stable,
+/// Message / event name of the prefix-rewrite advisory line. Stable,
 /// greppable, closed-set.
 const PREFIX_REWRITE_EVENT: &str = "cache_prefix_rewritten_in_epoch";
 
@@ -257,10 +257,10 @@ impl Router {
     /// Called above the `'chain` loop off the ORIGINAL request, so the detector
     /// adds no per-target state to the emission path and cannot influence
     /// marker bytes: it reads the request, never mutates it, and its output is
-    /// consumed only by the meta stamp and the WARN below.
+    /// consumed only by the meta stamp and the advisory line below.
     ///
     /// Keyed on `inbound_session_key` ALONE. A request without one records no
-    /// state and produces no WARN (`skipped_no_session`) -- there is nothing to
+    /// state and produces no line (`skipped_no_session`) -- there is nothing to
     /// compare a later turn against. A key routectl derived from the opening
     /// counts as none: two conversations sharing an opening share that key,
     /// and interleaving them would read as rewrites.
@@ -282,13 +282,15 @@ impl Router {
         // it rather than defaulting a length that never occurs.
         if let (EpochEvent::Rewritten, Some(prev_prefix_len)) = (event, observation.prev_prefix_len)
         {
-            self.warn_prefix_rewritten(session_key, prev_prefix_len, &observation);
+            self.log_prefix_rewritten(session_key, prev_prefix_len, &observation);
         }
     }
 
-    /// Advisory WARN for an in-epoch prefix rewrite. Edge-triggered
-    /// per-process (not per-session, the settled trade for a warn-only
-    /// diagnostic): the first rewrite any session shows warns, later ones stay
+    /// Advisory INFO line for an in-epoch prefix rewrite. INFO, not WARN: an
+    /// ordinary client session can rewrite its prefix on its first streamed
+    /// request, so the line is not by itself a fault. Edge-triggered
+    /// per-process (not per-session, the settled trade for a log-only
+    /// diagnostic): the first rewrite any session shows logs, later ones stay
     /// silent and the `prefix_epoch_event` column carries the unsuppressed
     /// volume. The latch is shared across a hot-reload, so "per-process" holds
     /// literally rather than per-Router.
@@ -296,20 +298,20 @@ impl Router {
     /// A compaction reseed NEVER reaches here -- classifying legitimate
     /// compaction as a rewrite is exactly the false positive the detector is
     /// built to avoid.
-    fn warn_prefix_rewritten(
+    fn log_prefix_rewritten(
         &self,
         session_key: &str,
         prev_prefix_len: usize,
         observation: &EpochObservation,
     ) {
-        if self.prefix_rewrite_warned.swap(true, Ordering::Relaxed) {
+        if self.prefix_rewrite_logged.swap(true, Ordering::Relaxed) {
             return;
         }
         // `inbound_session_key` is caller-controlled and never-log-raw, but the
-        // WARN is only actionable if an operator can correlate the same session
+        // line is only actionable if an operator can correlate the same session
         // across lines -- so it rides as a per-process-salted hash. Lengths and
         // the epoch are counts; no prompt bytes and no content fingerprint.
-        tracing::warn!(
+        tracing::info!(
             session_key_hash = crate::log_hash::salted_log_hash(session_key),
             previous_prefix_len = prev_prefix_len,
             prefix_len = observation.prefix_len,

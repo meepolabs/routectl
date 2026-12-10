@@ -1250,8 +1250,9 @@ With tokens configured it logs `listener auth enabled (x-api-key or Authorizatio
 ## Usage accounting log shapes
 
 The `routectl-usage` writer subsystem emits the following lines.
-All have `target: "routectl_usage::writer"`, `"routectl_usage::handle"` or
-`"routectl_usage::db"` (the database open, which runs on the opener's thread)
+All have `target: "routectl_usage::writer"`, `"routectl_usage::handle"`,
+`"routectl_usage::db"` or `"routectl_usage::migrate"` (the database open and
+its schema upgrade, which run on the opener's thread)
 and inherit no `request_id` span (the writer runs on a dedicated OS thread).
 
 | Level | Module target | Key fields | Message |
@@ -1261,6 +1262,7 @@ and inherit no `request_id` span (the writer runs on a dedicated OS thread).
 | INFO  | `routectl_usage::writer` | (none) | `"usage writer recovered -- persisting rows again"` (degraded->healthy recovery edge) |
 | ERROR | `routectl_usage::writer` | `error=...` | `"usage db open failed -- running degraded (records will be dropped)"` |
 | INFO  | `routectl_usage::db` | `path=<copy> from_version=<N> to_version=<N>` | `"copied usage db aside before upgrading it"` (once per schema upgrade of an existing database, before any step runs; a failed copy refuses the upgrade and surfaces as the open-failed line above) |
+| INFO  | `routectl_usage::migrate` | `from_version=<N> to_version=<N> steps=<N>` | `"applied usage schema migrations"` (once per open that upgraded the schema, after the last step; a new database logs `from_version=0`; a database already in the current format logs nothing) |
 | WARN  | `routectl_usage::db` | `path=... error=...` | `"could not remove an old usage db copy"` / `"could not list old usage db copies"` (cleanup of older copies failed; the upgrade still ran) |
 | WARN  | `routectl_usage::handle` | `dropped_total=<N>` | `"usage channel full -- dropping record (capture lags writer)"` (rate-limited: first drop + every 1024 thereafter) |
 | WARN  | `routectl_usage::handle` | `dropped_total=<N>` | `"usage writer channel closed -- dropping record (writer stopped)"` (rate-limited: first drop + every 1024 thereafter) |
@@ -1558,7 +1560,7 @@ default level the [`request finished`](#request-finished-info) line carries
 Counts, ids, and fixed tokens only -- never bodies, prompt content, or
 secrets.
 
-### `cache_prefix_rewritten_in_epoch` (WARN)
+### `cache_prefix_rewritten_in_epoch` (INFO)
 
 Emitted when the prefix-rewrite detector observes that the CLIENT rewrote
 history inside its own conversation prefix. The detector runs once per client
@@ -1569,6 +1571,10 @@ A rewritten prefix invalidates the upstream cache from the rewrite point
 onward, so every later turn pays full input price on bytes that were already
 cached.
 
+The line is INFO because an ordinary client session can produce it on its
+first streamed request; one line is not a fault. Versions before this one
+logged it at WARN, with the same message and fields.
+
 | Field                 | Meaning                                                                |
 |-----------------------|------------------------------------------------------------------------|
 | `session_key_hash`    | Per-process-salted hash of the inbound session key. Stable within one run so an operator can correlate lines, unpredictable across runs. The raw key is never logged. |
@@ -1577,20 +1583,20 @@ cached.
 | `epoch`               | Rewrites observed for this session within its tracked lifetime.        |
 
 Dedup is per-process edge-triggered: the FIRST in-epoch rewrite any session
-shows emits this WARN, and later rewrites stay silent (same trade as
+shows emits this line, and later rewrites stay silent (same trade as
 `cache_volatile_in_caller_prefix`). The unsuppressed volume rides the usage
 DB's `prefix_epoch_event` column instead -- 0 stable, 1 rewritten, 2 reseeded.
 
 Never a false positive, by construction:
 
 - A prefix that SHORTENED is recognized by length alone as the compaction shape
-  (a summary replacing history) -- recorded as a reseed, never warned. The
+  (a summary replacing history) -- recorded as a reseed, never logged. The
   accepted residual is a bounded false NEGATIVE: a rewrite that also shortens
   the prefix is unobservable.
 - A first-seen session (including the first turn after a process restart, and a
   session evicted from the bounded store) is recorded as a baseline with no
-  classification and no WARN.
-- A request carrying no session key produces no state and no WARN -- there is
+  classification and no line.
+- A request carrying no session key produces no state and no line -- there is
   nothing to compare a later turn against. A key routectl derived from the
   conversation's opening counts as none here: two conversations with the
   same opening share that key, and interleaving them would read as
@@ -2873,7 +2879,6 @@ not ready to use.
 | WARN | `routectl_router::router::count_tokens` | `alias chain has no count_tokens-capable provider` | Add a token-count-capable provider to the alias, or expect 501s. |
 | WARN | `routectl_router::router::{field_preflight,field_repair}` | `envelope_field_preflight` (acted), `envelope_field_repaired` (once per repair) | A learned verdict rewrote a client request, or an upstream rejected a field that was then dropped: review `field_path`, `lane` and provenance, and purge the verdict if it is wrong. |
 | WARN | `routectl_router::wire_check` | `wire check found an unexplained difference` (once per `lane`, `path` and `path_class`), `upstream rejected a request field and it was not repaired` (once per `lane` and `path`), `wire check warning dedup is full; new paths are counted but no longer warned` (once per kind, at 1024 entries) | Unexplained difference: routectl changed a body in a way none of its transforms declared; file a bug with `lane`, `leg`, `path` and `path_class`. Not repaired: the client received the upstream's rejection of the field at `path`. `provenance` says where the field came from: on `client_unchanged` fix the client or route the alias to a provider that accepts the field; on `client_changed` or `routectl_added` the rejected field is one routectl wrote, so file a bug. Dedup full: later findings of that `kind` are still listed under `wire_check` in `/status/health`. See [Live wire-check WARNs](#live-wire-check-warns-routectl_routerwire_check). |
-| WARN | `routectl_router::router::prefix_rewrite` | `cache_prefix_rewritten_in_epoch` (once per process) | A client rewrote its cached prefix mid-session, so later turns pay full price: investigate the client. |
 | WARN | `routectl_router::router::{probe_lifecycle,probe_payload_capture}` | `probe_activation_refused`, `probe_payload_retention_refused` (once per router incarnation) | The probe queue is full (check `queued` / `in_flight` / `backing_off` for a stuck upstream), or a client's beta context breached retention bounds (review `payload_refusals_total`). |
 | WARN | `routectl_router::router::window_gate` | `window_gate_skip` (throttled); fields `state_key`, `model`, `estimated_tokens`, `corrected_tokens`, `reserve_tokens`, `window_tokens`, `skips_total` | Requests exceed the target model's context window: add a larger-window target or reduce request size. |
 | WARN | `routectl_router::router::{capability_learn,capability_observe,beta_report_learn,feature_filter,capability_purge}` | capability events `learn`, `observe`, `route_away` (tail-only arm), `strip`, `suppression`, `purge_abandoned` | Learned state changed which target serves traffic or what a request carries: review `capability_key` on `state_key` and `routectl capability purge` it if wrong. `suppression`: remove a contradicted `force_supported` override; the `phase=f2` variant needs no action, it records that a rejection was not learned because the same request had already seen that capability refused on an earlier target. `purge_abandoned`: the purge did not persist; check the capability store writer and retry. See [Capability intelligence events](#capability-intelligence-events). |
@@ -2938,6 +2943,7 @@ identified. None of them needs action on this version.
 | WARN | `routectl_router::learned_capability` | `capability boundary rollback ignored ...`, `capability boundary commit ignored ...` | A stale settlement of a reload boundary was ignored. |
 | WARN | `routectl_router::learned_capability` | `capability boundary refused: another boundary is admitted ...`, `capability boundary refused: an operator purge holds a key's lease ...` | The reload kept the previous router because another boundary or a purge was in flight. |
 | ERROR | `routectl_router::learned_capability` | `capability boundary generation exhausted ...`, `capability boundary receipt counter exhausted`, `pending capability generation did not strictly advance ...` | A reload that needed a boundary was refused because an internal counter ran out or did not advance. |
+| WARN | `routectl_router::router::prefix_rewrite` | `cache_prefix_rewritten_in_epoch` (once per process) | A client rewrote its cached prefix mid-session. This version logs the same line at INFO: see [`cache_prefix_rewritten_in_epoch` (INFO)](#cache_prefix_rewritten_in_epoch-info). |
 | WARN | `routectl_router::router` | `invalidation` event (reload) | A catalog or overlay change across a reload evicted the learned capabilities other than the envelope-field verdicts, which were then learned again. See [`invalidation` (WARN)](#invalidation-warn). |
 | WARN | `routectl_router::catalog` | `cache-pricing override is degenerate; falling back to the baked row` | A `[cache_pricing]` override was unusable and the built-in row was used. `[cache_pricing]` is now refused when the config loads. |
 | WARN | `routectl_router::catalog` | `cache-pricing override provider_kind is not a known baked kind` | A `[cache_pricing]` override named a `provider_kind` that matched no built-in kind. |

@@ -507,17 +507,17 @@ pub struct Router {
     /// hot-reload), which is benign.
     volatile_prefix_warned: Mutex<HashSet<(PrefixComponent, VolatileKind)>>,
     /// Edge-trigger dedup for the `cache_prefix_rewritten_in_epoch` advisory
-    /// WARN. A single latch, not a keyed set: the detector has one component,
-    /// so the first in-epoch rewrite ANY session shows warns and later ones
-    /// stay silent. Per-PROCESS rather than per-session for the same reason as
-    /// `volatile_prefix_warned`, and the `prefix_epoch_event` ledger column
-    /// carries the suppressed volume.
+    /// INFO line. A single latch, not a keyed set: the detector has one
+    /// component, so the first in-epoch rewrite ANY session shows logs and
+    /// later ones stay silent. Per-PROCESS rather than per-session for the
+    /// same reason as `volatile_prefix_warned`, and the `prefix_epoch_event`
+    /// ledger column carries the suppressed volume.
     ///
     /// Shared across a hot-reload alongside `prefix_epoch_store` (see
     /// `carry_over_prefix_epochs_from`), so once-per-process holds through a
-    /// reload -- a per-Router latch would re-warn on every config reload and
+    /// reload -- a per-Router latch would re-log on every config reload and
     /// turn a one-shot diagnostic into a reload-frequency signal.
-    prefix_rewrite_warned: Arc<AtomicBool>,
+    prefix_rewrite_logged: Arc<AtomicBool>,
     /// The sanitized per-pool build reports this Router was built from. Empty
     /// for a config with no pools, and for any caller that built the resolved
     /// table through the report-discarding entry point.
@@ -2145,7 +2145,7 @@ impl Router {
             prefix_impact_admitted_for_tests: false,
             has_forwarded_provider,
             volatile_prefix_warned: Mutex::new(HashSet::new()),
-            prefix_rewrite_warned: Arc::new(AtomicBool::new(false)),
+            prefix_rewrite_logged: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -2567,7 +2567,7 @@ impl Router {
     /// the line's frequency track reloads rather than rewrites.
     pub fn carry_over_prefix_epochs_from(&mut self, previous: &Self) {
         self.prefix_epoch_store = Arc::clone(&previous.prefix_epoch_store);
-        self.prefix_rewrite_warned = Arc::clone(&previous.prefix_rewrite_warned);
+        self.prefix_rewrite_logged = Arc::clone(&previous.prefix_rewrite_logged);
     }
 
     /// Carry the previous Router's observability counters into this

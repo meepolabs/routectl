@@ -790,9 +790,11 @@ fn seed_meta(conn: &Connection, now_ms: i64) -> Result<(), rusqlite::Error> {
 /// the unchanged version. Each step is responsible for bumping
 /// `PRAGMA user_version` atomically with its own DDL, so this loop does
 /// not set the version itself. `now_ms` seeds the `meta` creation
-/// timestamp when the v0 -> v1 step runs.
+/// timestamp when the v0 -> v1 step runs. A run that applied any step logs
+/// one INFO summary line; a current DB logs nothing.
 pub fn migrate_to_current(conn: &Connection, now_ms: i64) -> Result<i64, MigrateError> {
-    let mut version = read_user_version(conn)?;
+    let from_version = read_user_version(conn)?;
+    let mut version = from_version;
 
     if version > SCHEMA_VERSION {
         return Err(MigrateError::VersionTooNew {
@@ -829,7 +831,16 @@ pub fn migrate_to_current(conn: &Connection, now_ms: i64) -> Result<i64, Migrate
             other => unreachable!("no migration step from version {other}"),
         }
         version = read_user_version(conn)?;
-        tracing::info!(target: "routectl_usage::migrate", to_version = version, "applied usage schema migration");
+    }
+
+    if version > from_version {
+        tracing::info!(
+            target: "routectl_usage::migrate",
+            from_version,
+            to_version = version,
+            steps = version - from_version,
+            "applied usage schema migrations",
+        );
     }
 
     Ok(version)

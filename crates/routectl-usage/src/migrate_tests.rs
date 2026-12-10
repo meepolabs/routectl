@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
+use tracing_test::traced_test;
 
 /// The vocabulary version stamped on non-legacy fixture rows.
 const CURRENT_VOCAB: i64 = 2;
@@ -635,4 +636,87 @@ fn an_injected_failure_after_the_first_v21_alter_rolls_back_the_columns_and_both
         &columns[columns.len() - 2..],
         ["cache_write_tokens", "cache_write_lifetimes"]
     );
+}
+
+/// The message of the one summary line a migration run logs.
+const SUMMARY_MESSAGE: &str = ": applied usage schema migrations ";
+/// The message of the retired per-step line; the trailing space keeps it from
+/// matching the summary message, which extends it.
+const PER_STEP_MESSAGE: &str = ": applied usage schema migration ";
+
+/// The captured summary lines, each reduced to its three fields.
+fn summary_lines(lines: &[&str]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|l| l.contains(SUMMARY_MESSAGE))
+        .map(|l| {
+            assert!(l.contains(" INFO "), "the summary must be INFO: {l}");
+            assert!(
+                l.contains("routectl_usage::migrate:"),
+                "the summary must carry the migrate target: {l}",
+            );
+            let (_, fields) = l.split_once(SUMMARY_MESSAGE).expect("message present");
+            fields.trim().to_string()
+        })
+        .collect()
+}
+
+fn per_step_line_count(lines: &[&str]) -> usize {
+    lines
+        .iter()
+        .filter(|l| l.contains(PER_STEP_MESSAGE))
+        .count()
+}
+
+#[test]
+#[traced_test]
+fn a_migration_run_logs_one_summary_line_naming_where_it_started() {
+    // (case, starting connection, starting version)
+    let (_dir, path) = temp_db_path();
+    let cases: [(&str, Connection, i64); 2] = [
+        ("empty", Connection::open_in_memory().expect("in-memory"), 0),
+        ("v20", v20_file(&path), 20),
+    ];
+    let mut expected = Vec::new();
+    for (name, conn, from) in cases {
+        // Act
+        let version = migrate_to_current(&conn, 0).expect(name);
+
+        // Assert
+        assert_eq!(version, SCHEMA_VERSION, "{name}");
+        let steps = SCHEMA_VERSION - from;
+        expected.push(format!(
+            "from_version={from} to_version={SCHEMA_VERSION} steps={steps}"
+        ));
+    }
+
+    // Assert: one summary per run, in run order, and no per-step line at all.
+    logs_assert(|lines: &[&str]| {
+        let summaries = summary_lines(lines);
+        if summaries != expected {
+            return Err(format!("summaries {summaries:?}, expected {expected:?}"));
+        }
+        match per_step_line_count(lines) {
+            0 => Ok(()),
+            n => Err(format!("{n} per-step migration lines logged")),
+        }
+    });
+}
+
+#[test]
+#[traced_test]
+fn migrating_a_current_database_logs_nothing() {
+    // Arrange: the first run is the control that the capture sees the line.
+    let conn = Connection::open_in_memory().expect("in-memory");
+    migrate_to_current(&conn, 0).expect("first run");
+
+    // Act
+    let version = migrate_to_current(&conn, 0).expect("second run");
+
+    // Assert
+    assert_eq!(version, SCHEMA_VERSION);
+    logs_assert(|lines: &[&str]| match summary_lines(lines).len() {
+        1 => Ok(()),
+        n => Err(format!("{n} summary lines, expected only the first run's")),
+    });
 }

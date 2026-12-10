@@ -4315,10 +4315,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   ONCE per client request above the walk's chain loop, so no per-target state reaches
   the emission path and the detector can never influence marker bytes) stamps
   `DispatchMeta.prefix_epoch_event` and, on a rewrite only, emits the
-  `cache_prefix_rewritten_in_epoch` WARN via `warn_prefix_rewritten`
+  `cache_prefix_rewritten_in_epoch` INFO via `log_prefix_rewritten`
   (`PREFIX_REWRITE_EVENT`) -- salted session-key hash + prev/current lengths +
-  epoch, deduped per-process by the `Router.prefix_rewrite_warned` latch. A
-  request with no session key, or only a derived one, records no state and no WARN. The store's
+  epoch, deduped per-process by the `Router.prefix_rewrite_logged` latch. A
+  request with no session key, or only a derived one, records no state and no line. The store's
   classification fingerprint runs OUTSIDE the LRU mutex (it serializes a whole
   request history) and the commit re-checks the baseline it compared against,
   re-running when a concurrent observation advanced it.

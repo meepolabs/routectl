@@ -105,11 +105,12 @@ built into routectl), then writes the last usage records and exits. The two serv
 **It may upgrade the usage database.** A new version can change the format of the usage database. Before
 routectl changes the file, it copies the database to a file beside it, named
 `usage.db.pre-v<N>-<UTC time>.bak`, where `<N>` is the format number the database had. Then it upgrades the
-file and keeps your history. The log has these lines, the second one once for each format step:
+file and keeps your history. The log has these two lines, the second one after the last format step,
+with the number of steps in `steps`:
 
 ```
 copied usage db aside before upgrading it path=/home/user/.config/routectl/usage.db.pre-v<N>-<UTC time>.bak from_version=<N> to_version=<n>
-applied usage schema migration to_version=<n>
+applied usage schema migrations from_version=<N> to_version=<n> steps=<k>
 ```
 
 - The copy holds the usage database only, not your config, logins or keys. It is as large as the database.

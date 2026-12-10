@@ -5,7 +5,8 @@
 //! (above the chain loop, so retries and fallback hops cannot mint extra
 //! epochs), keyed on the inbound session key alone, stamped onto
 //! `meta.prefix_epoch_event` on both the completion and streaming paths,
-//! WARNing at most once per process and never for a compaction reseed, and
+//! logging the INFO advisory at most once per process and never for a
+//! compaction reseed, and
 //! carried across a hot-reload rebuild by SHARING the store and the latch.
 
 use super::*;
@@ -17,8 +18,8 @@ use routectl_testkit::{CapturedEvent, with_capture};
 /// A caller-controlled value distinctive enough that any raw rendering of it
 /// is unambiguous in a captured event.
 const RAW_SESSION_KEY: &str = "sess-prefix-rewrite-canary-4c71";
-/// Marker of the advisory WARN. Matches the emit in `prefix_rewrite.rs`.
-const WARN_NEEDLE: &str = "cache_prefix_rewritten_in_epoch";
+/// Message of the advisory line. Matches the emit in `prefix_rewrite.rs`.
+const REWRITE_NEEDLE: &str = "cache_prefix_rewritten_in_epoch";
 
 /// Every entry fails fallbackably, so the chain is always walked to the end
 /// and every retry / hop runs. The detector must be unaffected by that.
@@ -130,11 +131,19 @@ fn unkeyed_req(texts: &[&str]) -> ChatRequest {
     }
 }
 
-fn rewrite_warns(events: &[CapturedEvent]) -> Vec<&CapturedEvent> {
-    events
+/// The advisory lines among `events`. Asserts first that none of them is a
+/// WARN: the line fires on an ordinary session's first rewrite, so it must not
+/// read as something needing attention.
+fn rewrite_lines(events: &[CapturedEvent]) -> Vec<&CapturedEvent> {
+    let lines: Vec<&CapturedEvent> = events
         .iter()
-        .filter(|e| e.level == tracing::Level::WARN && e.message.contains(WARN_NEEDLE))
-        .collect()
+        .filter(|e| e.message == REWRITE_NEEDLE)
+        .collect();
+    assert!(
+        lines.iter().all(|e| e.level == tracing::Level::INFO),
+        "the advisory line must be INFO, got: {lines:?}",
+    );
+    lines
 }
 
 /// Drive one completion request and return its meta plus the captured events.
@@ -155,9 +164,10 @@ async fn first_request_for_a_session_records_a_baseline_without_classifying() {
     let (meta, events) = Box::pin(complete_once(&router, keyed_req(&["a", "b", "c"]))).await;
 
     // Assert: a first-seen session has nothing to compare against, so no
-    // event code and no WARN -- the bounded false negative a restart accepts.
+    // event code and no advisory line -- the bounded false negative a restart
+    // accepts.
     assert_eq!(meta.prefix_epoch_event, None);
-    assert!(rewrite_warns(&events).is_empty());
+    assert!(rewrite_lines(&events).is_empty());
     assert_eq!(router.prefix_epoch_store.len(), 1);
 }
 
@@ -172,7 +182,7 @@ async fn a_pure_append_turn_stamps_stable() {
 
     // Assert
     assert_eq!(meta.prefix_epoch_event, Some(0));
-    assert!(rewrite_warns(&events).is_empty());
+    assert!(rewrite_lines(&events).is_empty());
 }
 
 #[tokio::test]
@@ -194,7 +204,7 @@ async fn the_detector_observes_once_per_client_request_not_once_per_attempt() {
     assert_eq!(meta.prefix_epoch_event, Some(1));
     assert_eq!(meta.attempt_count, 3);
     assert_eq!(
-        rewrite_warns(&events).len(),
+        rewrite_lines(&events).len(),
         1,
         "retries and fallback hops must not each emit an observation",
     );
@@ -207,7 +217,7 @@ async fn the_detector_observes_once_per_client_request_not_once_per_attempt() {
 }
 
 #[tokio::test]
-async fn a_request_without_a_session_key_records_no_state_and_no_warn() {
+async fn a_request_without_a_session_key_records_no_state_and_no_line() {
     // Arrange
     let router = router_over(&["m1"], 1);
 
@@ -221,8 +231,8 @@ async fn a_request_without_a_session_key_records_no_state_and_no_warn() {
     assert_eq!(first.prefix_epoch_event, None);
     assert_eq!(second.prefix_epoch_event, None);
     assert!(router.prefix_epoch_store.is_empty());
-    assert!(rewrite_warns(&first_events).is_empty());
-    assert!(rewrite_warns(&second_events).is_empty());
+    assert!(rewrite_lines(&first_events).is_empty());
+    assert!(rewrite_lines(&second_events).is_empty());
 }
 
 /// Two conversations that share an opening, interleaved: B's second message
@@ -235,16 +245,16 @@ const INTERLEAVED: [&[&str]; 3] = [&["a", "b", "c"], &["a", "X", "c"], &["a", "b
 async fn a_derived_key_is_invisible_to_the_detector_while_a_client_key_is_classified() {
     // A client key on the same interleaving is the positive control: it proves
     // the sequence reads as a rewrite when the detector sees it.
-    // (case, derived, per-request event codes, stored sessions, warns)
+    // (case, derived, per-request event codes, stored sessions, lines)
     let cases: [(&str, bool, EventCodes, usize, usize); 2] = [
         ("client key", false, vec![None, Some(1), Some(1)], 1, 1),
         ("derived key", true, vec![None, None, None], 0, 0),
     ];
-    for (name, derived, expected_events, expected_sessions, expected_warns) in cases {
+    for (name, derived, expected_events, expected_sessions, expected_lines) in cases {
         // Arrange
         let router = router_over(&["m1"], 1);
         let mut events_seen = Vec::new();
-        let mut warns = 0;
+        let mut lines = 0;
 
         // Act
         for texts in INTERLEAVED {
@@ -252,18 +262,18 @@ async fn a_derived_key_is_invisible_to_the_detector_while_a_client_key_is_classi
             req.routectl_internal.inbound_session_key_derived = derived;
             let (meta, events) = Box::pin(complete_once(&router, req)).await;
             events_seen.push(meta.prefix_epoch_event);
-            warns += rewrite_warns(&events).len();
+            lines += rewrite_lines(&events).len();
         }
 
         // Assert
         assert_eq!(events_seen, expected_events, "{name}");
         assert_eq!(router.prefix_epoch_store.len(), expected_sessions, "{name}");
-        assert_eq!(warns, expected_warns, "{name}");
+        assert_eq!(lines, expected_lines, "{name}");
     }
 }
 
 #[tokio::test]
-async fn repeated_rewrites_warn_exactly_once_per_process_but_keep_stamping_the_event() {
+async fn repeated_rewrites_log_exactly_once_per_process_but_keep_stamping_the_event() {
     // Arrange
     let router = router_over(&["m1"], 1);
     Box::pin(complete_once(&router, keyed_req(&["a", "b", "c"]))).await;
@@ -273,23 +283,23 @@ async fn repeated_rewrites_warn_exactly_once_per_process_but_keep_stamping_the_e
     let (second, second_events) =
         Box::pin(complete_once(&router, keyed_req(&["B", "b", "c"]))).await;
 
-    // Assert: the WARN is edge-triggered per process; the event code carries
+    // Assert: the line is edge-triggered per process; the event code carries
     // the unsuppressed volume.
-    assert_eq!(rewrite_warns(&first_events).len(), 1);
+    assert_eq!(rewrite_lines(&first_events).len(), 1);
     assert!(
-        rewrite_warns(&second_events).is_empty(),
-        "a second rewrite must not re-WARN in the same process",
+        rewrite_lines(&second_events).is_empty(),
+        "a second rewrite must not log again in the same process",
     );
     assert_eq!(first.prefix_epoch_event, Some(1));
     assert_eq!(
         second.prefix_epoch_event,
         Some(1),
-        "every rewritten turn stamps the code even when the WARN is suppressed",
+        "every rewritten turn stamps the code even when the line is suppressed",
     );
 }
 
 #[tokio::test]
-async fn a_shortening_turn_reseeds_with_no_warn() {
+async fn a_shortening_turn_reseeds_with_no_line() {
     // Arrange: a summary-replaces-history compaction -- shorter AND different
     // bytes, which must never read as a client rewrite.
     let router = router_over(&["m1"], 1);
@@ -309,8 +319,8 @@ async fn a_shortening_turn_reseeds_with_no_warn() {
         "the reseed is still recorded for the ledger",
     );
     assert!(
-        rewrite_warns(&events).is_empty(),
-        "compaction must never produce a false-positive WARN",
+        rewrite_lines(&events).is_empty(),
+        "compaction must never produce a false-positive rewrite line",
     );
 }
 
@@ -332,11 +342,11 @@ async fn the_streaming_path_stamps_the_event_too() {
 
     // Assert
     assert_eq!(dispatched.meta.prefix_epoch_event, Some(1));
-    assert_eq!(rewrite_warns(&events).len(), 1);
+    assert_eq!(rewrite_lines(&events).len(), 1);
 }
 
 #[tokio::test]
-async fn the_warn_carries_only_a_hashed_session_key_lengths_and_the_epoch() {
+async fn the_line_carries_only_a_hashed_session_key_lengths_and_the_epoch() {
     // Arrange
     let router = router_over(&["m1"], 1);
     Box::pin(complete_once(&router, keyed_req(&["a", "b", "c"]))).await;
@@ -346,12 +356,13 @@ async fn the_warn_carries_only_a_hashed_session_key_lengths_and_the_epoch() {
 
     // Assert: the payload identifies the session only through the salted
     // hash, and no captured event renders the raw key anywhere.
-    let warns = rewrite_warns(&events);
-    let warn = warns
+    let lines = rewrite_lines(&events);
+    let line = lines
         .first()
-        .unwrap_or_else(|| panic!("expected a rewrite WARN, got events: {events:?}"));
+        .unwrap_or_else(|| panic!("expected a rewrite line, got events: {events:?}"));
+    assert_eq!(line.target, "routectl_router::router::prefix_rewrite");
     assert_eq!(
-        warn.field("session_key_hash"),
+        line.field("session_key_hash"),
         Some(
             crate::log_hash::salted_log_hash(RAW_SESSION_KEY)
                 .to_string()
@@ -359,7 +370,7 @@ async fn the_warn_carries_only_a_hashed_session_key_lengths_and_the_epoch() {
         ),
     );
     assert_ne!(
-        warn.field("session_key_hash"),
+        line.field("session_key_hash"),
         Some(
             crate::context_trim::fnv1a_hash(RAW_SESSION_KEY.as_bytes())
                 .to_string()
@@ -367,10 +378,10 @@ async fn the_warn_carries_only_a_hashed_session_key_lengths_and_the_epoch() {
         ),
         "the logged hash must be salted, not the invertible fingerprint hash",
     );
-    assert_eq!(warn.field("previous_prefix_len"), Some("2"));
-    assert_eq!(warn.field("prefix_len"), Some("2"));
-    assert_eq!(warn.field("epoch"), Some("1"));
-    let field_names: Vec<&str> = warn.fields.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(line.field("previous_prefix_len"), Some("2"));
+    assert_eq!(line.field("prefix_len"), Some("2"));
+    assert_eq!(line.field("epoch"), Some("1"));
+    let field_names: Vec<&str> = line.fields.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
         field_names,
         vec![
@@ -379,7 +390,7 @@ async fn the_warn_carries_only_a_hashed_session_key_lengths_and_the_epoch() {
             "prefix_len",
             "epoch",
         ],
-        "no prompt bytes and no content fingerprint may ride the WARN",
+        "no prompt bytes and no content fingerprint may ride the line",
     );
     for event in &events {
         assert!(!event.message.contains(RAW_SESSION_KEY));
@@ -406,7 +417,7 @@ async fn a_fresh_router_starts_from_a_first_seen_baseline() {
 
     // Assert
     assert_eq!(meta.prefix_epoch_event, None);
-    assert!(rewrite_warns(&events).is_empty());
+    assert!(rewrite_lines(&events).is_empty());
 }
 
 #[tokio::test]
@@ -457,9 +468,9 @@ async fn the_carry_over_shares_the_store_rather_than_snapshotting_it() {
 }
 
 #[tokio::test]
-async fn the_warn_stays_once_per_process_across_a_hot_reload() {
+async fn the_line_stays_once_per_process_across_a_hot_reload() {
     // The latch rides the same carry-over as the store: a per-Router latch
-    // would re-warn on every config reload, so the line's frequency would
+    // would log again on every config reload, so the line's frequency would
     // track reloads rather than rewrites.
     // Arrange: one rewrite on the outgoing Router burns the latch.
     let before = router_over(&["m1"], 1);
@@ -467,19 +478,19 @@ async fn the_warn_stays_once_per_process_across_a_hot_reload() {
     let (rewritten, before_events) =
         Box::pin(complete_once(&before, keyed_req(&["A", "b", "c"]))).await;
     assert_eq!(rewritten.prefix_epoch_event, Some(1));
-    assert_eq!(rewrite_warns(&before_events).len(), 1);
+    assert_eq!(rewrite_lines(&before_events).len(), 1);
     let mut after = router_over(&["m1"], 1);
 
     // Act
     after.carry_over_prefix_epochs_from(&before);
     let (again, after_events) = Box::pin(complete_once(&after, keyed_req(&["B", "b", "c"]))).await;
 
-    // Assert: the event code still records the rewrite, the WARN does not
+    // Assert: the event code still records the rewrite, the line does not
     // repeat.
     assert_eq!(again.prefix_epoch_event, Some(1));
     assert!(
-        rewrite_warns(&after_events).is_empty(),
-        "a reload must not re-arm the once-per-process WARN",
+        rewrite_lines(&after_events).is_empty(),
+        "a reload must not re-arm the once-per-process line",
     );
 }
 
