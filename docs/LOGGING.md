@@ -1573,8 +1573,9 @@ onward, so every later turn pays full input price on bytes that were already
 cached.
 
 The line is INFO because an ordinary client session can produce it early
-on, when the client re-renders an earlier turn; one line is not a fault. Versions before this one
-logged it at WARN, with the same message and fields.
+on, when the client re-renders an earlier turn; one line is not a fault.
+Development builds before this change logged it at WARN, with the same
+message and fields; no release did.
 
 | Field                 | Meaning                                                                |
 |-----------------------|------------------------------------------------------------------------|

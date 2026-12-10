@@ -1418,7 +1418,7 @@ list with more narrative.
 
 - **The dashboard Config tab reads a provider with no `rpm_limit` of its own as "not set here", not "unlimited".** A pool or default may still cap that entry, so the cell no longer claims no cap runs; its tooltip points at `config show --effective` for the resolved value and its source. `/status/config` is unchanged: the field still carries an explicit `null` and the panel stays at schema 5.
 
-- **A daemon that starts while the previous one is still writing keeps its usage ledger.** The usage database's schema upgrade now waits for the other writer's lock, up to the 5 s busy timeout, instead of failing at once and leaving usage accounting off for the daemon's lifetime. At shutdown the `usage writer drained` line now appears only when the drain finished; a drain that hit its deadline logs a WARN saying whether queued rows were abandoned (and how many) or a sender was still open with nothing queued, and a writer panic logs an ERROR.
+- **A daemon that starts while the previous one is still writing keeps its usage ledger.** The usage database's schema upgrade now waits for the other writer's lock, up to the 5 s busy timeout, instead of failing at once and leaving usage accounting off for the daemon's lifetime. At shutdown the `usage writer drained` line now appears only when the drain finished; a drain that hit its deadline logs whether queued rows were abandoned (WARN, with how many) or a sender was still open with nothing queued (INFO), and a writer panic logs an ERROR.
 
 - **A successful `/v1/messages/count_tokens` row records `http_status` 200.** The usage ledger stamped no status on a delivered count, so usage reports read the row as missing data; a failed count keeps the status its error left.
 
