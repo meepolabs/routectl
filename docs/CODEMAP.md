@@ -7865,7 +7865,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (`--fs-small` / `--fs-base` / `--fs-section` / `--fs-title`), spacing
   (`--sp-*`), radii (`--r-*`), motion durations (`--dur-*`) and layout
   dimensions (`--col-*` column widths, `--meter-cols` / `--meter-cols-cell`
-  for the usage meter, `--row-min`, `--topbar-h`); no rule carries a size,
+  for the usage meter, `--row-min`, `--topbar-h`, and the tabs row's
+  spacing `--tab-grow` / `--tab-pad-x` / `--tab-gap` / `--poll-room`, which
+  grows smoothly with the window's width past 45rem); no rule carries a size,
   space, radius or duration literal outside them. System sans for UI, mono
   only for identifiers, one accent plus series hues, semantic
   green/amber/red reserved for good/degraded/broken. Also the sticky top bar,
@@ -7891,8 +7893,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the list beside one detail pane (`.lp`, drawn by `dash_52_list_pane.js`):
   the list in a `--col-list` column and the picked item's pane beside it,
   held under the top bar on a wide window; below 56em (so at large text too)
-  the pane stacks under the list. The picked item is marked by its surface
-  and a start bar
+  the pane stacks under the list, and a held pane (`.lp-detail--held`) is
+  not displayed. The picked item is marked by its surface and a start bar
 - `src/handlers/status/dash_tabs.css` -- dashboard STYLE part 4 of 4: the
   per-tab layouts, the Models list items and lane blocks, and the Accounts
   view's per-pool tables (one column template every table shares) and driver
@@ -8000,7 +8002,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `data-v` figures; scroll is held and restored around it, and
   `settleEntrances` runs after it so an entrance plays only on a node's first
   paint. `keepLiveText` writes a live region only when its text changes, and
-  `getPicked` / `setPicked` hold each list's picked item. `viewSection` is the
+  `getPicked` / `setPicked` hold each list's picked item. `skeletonCard` is
+  the page's one loading card, `appendSkeleton` the same loading form drawn
+  into an existing card. `viewSection` is the
   host-owned section boundary every view composes through: it draws the
   loading / unavailable / invalid / stale / pending states (a failed read as
   `failedReadCard`: the per-section `failedText` sentence or `FAILED_READ_TEXT`,
@@ -8065,10 +8069,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `onListKey` moves focus with Up / Down / Home / End and picks on Enter /
   Space, `onListPick` (the `pick` action) records the key through
   `setPicked`, redraws, and announces the pane through `#pick-announce` (or
-  focuses its heading when stacked). A render never announces, focuses,
-  scrolls or animates; `listPaneHoldFocus` returns focus to the shown item
-  after a redraw that held it. An optional `spec.held` node ends a list whose
-  remaining items are not drawn yet, and holds back the pane
+  focuses its heading when stacked; a pane not displayed gets neither). A
+  render never announces, focuses, scrolls or animates; `listPaneHoldFocus`
+  returns focus to the shown item after a redraw that held it. An optional
+  `spec.held` node ends a list whose remaining items are not drawn yet, and
+  `listPaneDetail` then draws the pane `aria-busy` with the picked item's
+  heading over the loading form (`appendSkeleton`)
 - `src/handlers/status/dash_55_attention.js` -- dashboard SCRIPT part 9 of
   18: the shared needs-attention renderer. `attentionSection(rec, idPrefix)`
   (source `attention`) draws the daemon's list as sent: `attentionHead`, the
@@ -8344,7 +8350,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `sources`, `now`, `accounts`, `models`, `traffic`, `cases`, `doctor`,
   `config`); among them
   `now` covers needs attention and accounts at a glance, `accounts` the
-  Accounts view's per-pool tables, `models` the Models view's list items, picked pane, lanes, cause lines, unused section,
+  Accounts view's per-pool tables, `layout` the page at each width and text size (among it the
+  tabs row's spacing growing with the width), `models` the Models view's list
+  items, picked pane (and its held loading pane), lanes, cause lines, unused section,
   transit wording and nickname links, `traffic` the Traffic table's sort,
   opened rows, pending height, alias steps and missing-price keys, `tiles`
   the KPI tiles' gaps, cost figure and empty ledger, `sources` the attention and
