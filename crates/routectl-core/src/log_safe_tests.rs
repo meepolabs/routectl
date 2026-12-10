@@ -206,46 +206,50 @@ fn upstream_body_with_cap_respects_explicit_limit() {
     assert!(got.starts_with("<html error page"));
 }
 
-/// The byte-cap variant truncates on a UTF-8 char boundary so all-multi-byte
-/// input cannot blow past the byte ceiling. A char-count cap would emit up to
-/// `4 * cap` bytes for 4-byte-char input; the byte cap keeps the TOTAL output
-/// (excerpt plus marker) at or under `cap` bytes and always valid UTF-8.
-/// `\u{1F600}` is a 4-byte UTF-8 sequence (written as an escape to keep the
-/// source ASCII-only).
+/// Over the byte cap, the excerpt ends at the last ASCII space (a byte no
+/// scrub span takes) before the budget, so the TOTAL output (excerpt plus
+/// marker) stays within `cap` bytes and valid UTF-8; multi-byte text with
+/// no such byte before the budget is dropped whole, leaving the marker.
+/// A char-count cap would emit up to `4 * cap` bytes for 4-byte-char input.
 #[test]
-fn upstream_body_byte_cap_truncates_on_char_boundary() {
+fn upstream_body_byte_cap_cuts_at_a_space_or_leaves_only_the_marker() {
     use super::sanitize_upstream_body_with_byte_cap;
     const MARKER: &str = "... [truncated]";
     let cap = crate::MAX_ERROR_BODY_BYTES;
+    let head = "\u{1F600}".repeat(16_000);
+    let rows = [
+        (
+            "four-byte text with no ascii byte",
+            "\u{1F600}".repeat(20_000),
+            MARKER.to_owned(),
+        ),
+        (
+            "four-byte text with a space before the budget",
+            format!("{head} {}", "\u{1F600}".repeat(2_000)),
+            format!("{head}{MARKER}"),
+        ),
+    ];
+    for (name, input, expected) in &rows {
+        assert!(input.len() > cap, "{name}: sanity, input exceeds the cap");
 
-    // Well ABOVE the byte boundary: 20000 * 4 = 80000 bytes for a 64 KB cap.
-    let over = "\u{1F600}".repeat(20_000);
-    assert!(over.len() > cap, "sanity: input exceeds the byte cap");
-    let got = sanitize_upstream_body_with_byte_cap(&over, cap);
-    assert!(
-        got.ends_with(MARKER),
-        "oversized input must carry the marker"
-    );
-    // The TOTAL output (excerpt + marker) is a strict byte ceiling.
-    assert!(
-        got.len() <= cap,
-        "byte-cap total output {} exceeded the {cap}-byte ceiling",
-        got.len()
-    );
-    // Slicing a &str on a non-boundary would have panicked; reaching here and
-    // round-tripping the bytes confirms the output is valid UTF-8.
-    assert_eq!(
-        String::from_utf8(got.clone().into_bytes()).unwrap(),
-        got,
-        "byte-cap output must be valid UTF-8"
-    );
+        let got = sanitize_upstream_body_with_byte_cap(input, cap);
 
-    // Exactly AT the byte boundary passes through whole (no marker): 16384 * 4
-    // = 65536 bytes == cap.
+        assert_eq!(got, *expected, "{name}");
+        assert!(got.len() <= cap, "{name}: {} bytes", got.len());
+    }
+}
+
+/// A body exactly at the byte cap passes through whole, with no marker.
+#[test]
+fn upstream_body_at_the_byte_cap_passes_through_whole() {
+    use super::sanitize_upstream_body_with_byte_cap;
+    let cap = crate::MAX_ERROR_BODY_BYTES;
     let at = "\u{1F600}".repeat(cap / 4);
     assert_eq!(at.len(), cap, "sanity: input is exactly at the byte cap");
-    let got_at = sanitize_upstream_body_with_byte_cap(&at, cap);
-    assert_eq!(got_at, at, "an at-cap body must pass through unchanged");
+
+    let got = sanitize_upstream_body_with_byte_cap(&at, cap);
+
+    assert_eq!(got, at);
 }
 
 // -----------------------------------------------------------------

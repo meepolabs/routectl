@@ -105,18 +105,36 @@ fn bearer_token() -> String {
     ["k9", "Xq", "4Lm", "Zp7"].concat()
 }
 
-/// A 400 whose message names a bearer token after `blank`: the token leaves
+/// A 400 whose message names a bearer token after a blank: the token leaves
 /// no trace in the status WARN excerpt or in the error's Display and Debug,
-/// and the clean text beside it stays.
+/// and the clean text beside it stays. JSON encoding writes a tab, line feed
+/// or carriage return as its escape, and every other row's character as
+/// itself; a row written as `\uXXXX` text reaches the body as that escape.
 #[test]
 fn a_bearer_token_after_any_blank_reaches_no_rendering() {
     let token = bearer_token();
-    let rows = [("ascii space", " "), ("no-break space", "\u{a0}")];
+    let rows = [
+        ("ascii space", " "),
+        ("no-break space", "\u{a0}"),
+        ("next line", "\u{85}"),
+        ("line separator", "\u{2028}"),
+        ("zero-width non-joiner", "\u{200c}"),
+        ("zero-width joiner", "\u{200d}"),
+        ("word joiner", "\u{2060}"),
+        ("mongolian vowel separator", "\u{180e}"),
+        ("tab, escaped in the body", "\t"),
+        ("line feed, escaped in the body", "\n"),
+        ("carriage return line feed, escaped in the body", "\r\n"),
+        ("escaped no-break space", r"\u00a0"),
+        ("escaped line separator", r"\u2028"),
+    ];
     for (name, blank) in rows {
-        let body = serde_json::json!({
-            "message": format!("Authorization: Bearer{blank}{token} was rejected. {CLEAN}"),
-        })
-        .to_string();
+        let message = serde_json::to_string(&format!(
+            "Authorization: Bearer{blank}{token} was rejected. {CLEAN}"
+        ))
+        .expect("message encodes")
+        .replace(r"\\u", r"\u");
+        let body = format!(r#"{{"message":{message}}}"#);
         let read =
             UpstreamErrorRead::from_parts(400, &reqwest::header::HeaderMap::new(), body, false);
         let mut err = None;

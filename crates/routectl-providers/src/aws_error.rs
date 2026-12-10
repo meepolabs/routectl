@@ -440,8 +440,8 @@ impl AccessDeniedDetail {
 /// segment, so a type carrying an ARN or free text never reaches either
 /// surface. The reason is the fixed vocabulary token, never upstream text.
 ///
-/// The action is only surfaced if it matches an IAM `service:Action`
-/// shape (`^[A-Za-z0-9._-]+:[A-Za-z0-9*]+$`). A malformed upstream 403
+/// The action is only surfaced if it matches the IAM `service:Action`
+/// layout [`is_iam_action_shape`] accepts. A malformed upstream 403
 /// could leave ARN/account text as the post-`perform:` token; an ARN
 /// (`arn:aws:...` -- multiple colons, digit-only account segments,
 /// slashes) fails the shape check and the segment is dropped so no
@@ -464,28 +464,43 @@ pub fn access_denied_message(detail: &AccessDeniedDetail, action: Option<String>
     message
 }
 
-/// True if `s` matches an IAM `service:Action` shape: a service segment
-/// of `[A-Za-z0-9._-]+`, a single colon, then an action segment of
-/// `[A-Za-z0-9*]+`, with no run of 12 or more digits anywhere (an account
-/// id fits both segment charsets), and [`routectl_core::scrub_upstream_text`]
-/// leaves it unchanged, so no credential shape the scrub recognizes passes.
-/// Pure char scan otherwise (no regex dependency, matching
-/// `extract_iam_action`'s rationale). An ARN fails because it has more than
-/// one colon and the resource segment carries `/`.
+/// True if `s` is an IAM action in its canonical layout, and
+/// [`routectl_core::scrub_upstream_text`] leaves it unchanged: a service
+/// of 1-40 `[a-z0-9-]`, a single `:`, then `*` or an action of an
+/// upper-case letter and up to 127 `[A-Za-z0-9]`, optionally ending in one
+/// `*`, with no run of 12 or more digits (an account id). Pure char scan
+/// (no regex dependency, matching `extract_iam_action`'s rationale). An
+/// ARN fails because it has more than one colon and the resource segment
+/// carries `/`.
 pub fn is_iam_action_shape(s: &str) -> bool {
     let Some((service, action)) = s.split_once(':') else {
         return false;
     };
-    !has_account_id_run(s)
+    is_iam_service(service)
+        && is_iam_action_name(action)
+        && !has_account_id_run(s)
         && matches!(routectl_core::scrub_upstream_text(s), Cow::Borrowed(_))
-        && !service.is_empty()
-        && !action.is_empty()
+}
+
+/// 1-40 of `[a-z0-9-]`.
+fn is_iam_service(service: &str) -> bool {
+    (1..=40).contains(&service.len())
         && service
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        && action
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '*')
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// `*`, or an upper-case letter then up to 127 `[A-Za-z0-9]`, with an
+/// optional trailing `*`.
+fn is_iam_action_name(action: &str) -> bool {
+    if action == "*" {
+        return true;
+    }
+    let name = action.strip_suffix('*').unwrap_or(action);
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_uppercase())
+        && name.len() <= 128
+        && bytes.all(|b| b.is_ascii_alphanumeric())
 }
 
 /// Build the body string emitted to the DEBUG `upstream error body` line.
@@ -885,25 +900,68 @@ mod tests {
     }
 
     #[test]
-    fn is_iam_action_shape_accepts_service_action_rejects_arn() {
-        // Well-formed IAM actions pass; anything ARN-shaped (multiple
-        // colons, slashes) or empty-segmented fails.
-        assert!(is_iam_action_shape("bedrock:InvokeModel"));
-        assert!(is_iam_action_shape(
-            "bedrock-runtime:InvokeModelWithResponseStream"
-        ));
-        assert!(is_iam_action_shape("bedrock:*"));
-        assert!(!is_iam_action_shape("arn:aws:iam::123456789012:role/x"));
-        assert!(!is_iam_action_shape("noColon"));
-        assert!(!is_iam_action_shape(":InvokeModel"));
-        assert!(!is_iam_action_shape("bedrock:"));
-        assert!(!is_iam_action_shape("svc:action/with/slash"));
+    fn is_iam_action_shape_accepts_the_canonical_service_action_layout() {
+        for action in [
+            "bedrock:InvokeModel",
+            "bedrock-runtime:InvokeModelWithResponseStream",
+            "bedrock-mantle:CreateInference",
+            "execute-api:Invoke",
+            "ec2:AssignIpv6Addresses",
+            "s3:Get*",
+            "bedrock:*",
+        ] {
+            assert!(is_iam_action_shape(action), "{action}");
+        }
+    }
+
+    #[test]
+    fn is_iam_action_shape_refuses_any_other_layout() {
+        let github_pat = format!("{}_{}", ["git", "hub"].concat(), "pat_Q1w2E3r4T5y6U7i8O9p0");
+        let stripe_key = format!("{}_{}", ["s", "k"].concat(), "live_Q1w2E3r4T5y6U7i8O9p0");
+        let lower_first_action = format!("bedrock:q1w2E3r4T5{}", "Q1w2E3r4T5".repeat(3));
+        let digit_first_action = format!("bedrock:71w2E3r4T5{}", "Q1w2E3r4T5".repeat(3));
+        let rows = [
+            (
+                "token prefix as the service",
+                format!("{github_pat}:Invoke"),
+            ),
+            ("vendor key as the service", format!("{stripe_key}:Foo")),
+            ("lower-case-first 40-char action", lower_first_action),
+            ("digit-first 40-char action", digit_first_action),
+            ("upper-case service", "Bedrock:InvokeModel".to_owned()),
+            ("dotted service", "bedrock.runtime:InvokeModel".to_owned()),
+            ("41-char service", format!("{}:Invoke", "b".repeat(41))),
+            ("129-char action", format!("bedrock:I{}", "n".repeat(128))),
+            ("star inside the action", "s3:Get*Object".to_owned()),
+            ("two trailing stars", "s3:Get**".to_owned()),
+            ("arn", "arn:aws:iam::123456789012:role/x".to_owned()),
+            ("no colon", "noColon".to_owned()),
+            ("empty service", ":InvokeModel".to_owned()),
+            ("empty action", "bedrock:".to_owned()),
+            ("slash in the action", "svc:Action/with/slash".to_owned()),
+            ("non-ascii action", "bedrock:Invoke\u{e9}".to_owned()),
+            ("empty", String::new()),
+        ];
+        let accepted: Vec<&str> = rows
+            .iter()
+            .filter(|(_, action)| is_iam_action_shape(action))
+            .map(|(name, _)| *name)
+            .collect();
+        assert!(accepted.is_empty(), "accepted: {accepted:?}");
+        assert!(
+            is_iam_action_shape(&format!("bedrock:I{}", "n".repeat(127))),
+            "a 128-char action stays"
+        );
+        assert!(
+            is_iam_action_shape(&format!("{}:Invoke", "b".repeat(40))),
+            "a 40-char service stays"
+        );
     }
 
     #[test]
     fn is_iam_action_shape_rejects_an_account_id_run_in_either_segment() {
         let rows = [
-            ("action segment", "s3:123456789012"),
+            ("action segment", "s3:A123456789012"),
             ("service segment", "123456789012:InvokeModel"),
             ("run inside the action", "bedrock:Invoke123456789012Model"),
         ];

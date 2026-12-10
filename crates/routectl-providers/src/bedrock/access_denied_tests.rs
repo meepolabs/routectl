@@ -211,9 +211,16 @@ fn the_403_warn_action_field_keeps_a_hyphenated_service_prefix() {
 fn the_403_warn_action_field_is_none_for_a_credential_shaped_action() {
     let vendor_key = format!("{}{}", ["sk", "ant", "api03-"].join("-"), "Q".repeat(24));
     let access_key = format!("{}{}", ["AK", "IA"].concat(), "Q".repeat(16));
+    let github_pat = format!("{}_{}", ["git", "hub"].concat(), "pat_Q1w2E3r4T5y6U7i8O9p0");
+    let lower_first_action = format!("bedrock:q1w2E3r4T5{}", "Q1w2E3r4T5".repeat(3));
     let rows = [
         ("vendor key as the service", format!("{vendor_key}:Foo")),
         ("access key as the action", format!("svc:{access_key}")),
+        (
+            "token prefix as the service",
+            format!("{github_pat}:Invoke"),
+        ),
+        ("lower-case-first 40-char action", lower_first_action),
     ];
     for (name, action) in &rows {
         let field = warn_action(&iam_deny_body(action));

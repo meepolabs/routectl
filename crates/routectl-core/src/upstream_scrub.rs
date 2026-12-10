@@ -28,9 +28,6 @@ const PLACEHOLDER: &str = "[redacted]";
 /// Length of an AWS account id.
 const ACCOUNT_ID_DIGITS: usize = 12;
 
-/// No-break space, skipped as an account-id separator.
-const NBSP: &[u8] = "\u{a0}".as_bytes();
-
 /// Replace every credential- or principal-shaped substring of `s` with
 /// `[redacted]`. Deterministic; borrows `s` unchanged when nothing matches.
 ///
@@ -75,7 +72,7 @@ const NBSP: &[u8] = "\u{a0}".as_bytes();
 ///   and so on) then `=`. A bare key directly followed by `=` takes a quoted
 ///   value or, unquoted, the run up to `&`, `,`, `;`, `)`, `}`, whitespace,
 ///   a control character or a quote (a query or form pair, or a `k=v` list
-///   such as a Python repr or a Java `toString`); a bare key with spaces
+///   such as a Python repr or a Java `toString`); a bare key with blanks
 ///   before `=` takes a quoted value only. Prose such as `unexpected token: '}'` and an
 ///   unquoted `max_tokens: 5` stay. A value already `[redacted]` (or
 ///   `[redacted]@` and a host, a URL whose userinfo was redacted) is left
@@ -84,9 +81,14 @@ const NBSP: &[u8] = "\u{a0}".as_bytes();
 ///   quote, one preceded by an even run of backslashes), or else to the
 ///   next control character or the end of the text.
 ///
-/// A blank is an ASCII space or tab, a Unicode space separator (U+00A0,
-/// U+1680, U+2000 to U+200A, U+202F, U+205F, U+3000), the zero-width space
-/// U+200B or the zero-width no-break space U+FEFF, each taken whole.
+/// Every gap a rule skips between a name and its value is a run of blanks.
+/// A blank is one whitespace character (Rust's `char::is_whitespace`: ASCII
+/// space, tab, line feed, carriage return, vertical tab and form feed, NEL
+/// U+0085, every Unicode space separator, U+2028 and U+2029), one invisible
+/// format character (U+180E, U+200B to U+200D, U+2060, U+FEFF), or one JSON
+/// escape of either: `\t`, `\n`, `\r`, `\f`, `\b`, or `\u` and four hex
+/// digits (any case) naming one of those characters. Each is taken whole; a
+/// backslash escaping another backslash starts no blank.
 ///
 /// Every rule sees every byte not already inside a redacted span, so a
 /// credential-shaped key before its value is redacted too. A span that ends
@@ -432,10 +434,10 @@ fn redact_leading_account_id(text: &mut String) -> bool {
 /// (`arn%253aaws`), any case, then `:`, `%3a` or `%253a`; or a 12-digit
 /// account id after the word `account` (any case), optionally followed by
 /// the word `id` or `number` (any case). Between `account`, the optional
-/// word and the digits, only these separators are skipped: space, tab,
-/// no-break space (U+00A0), `:`, `=`, `#`, `_`, `-`, `"`, `'`, `(`, `)`,
-/// `\`, the JSON escape `\t`, and the JSON escapes `\u0020`, `\u0009`,
-/// `\u00a0`, `\u0022`, `\u0027`, `\u0028` and `\u0029` (any hex case).
+/// word and the digits, only these separators are skipped: a blank (as
+/// [`scrub_upstream_text`] defines it), `:`, `=`, `#`, `_`, `-`, `"`, `'`,
+/// `(`, `)`, `\`, and the JSON escapes `\u0022`, `\u0027`, `\u0028` and
+/// `\u0029` (any hex case).
 /// A loose marker (a word ending in `arn:`, a long number such as a
 /// timestamp, an 11- or 13-digit run) is not one.
 #[must_use]
@@ -593,19 +595,18 @@ fn account_digits_from(bytes: &[u8], from: usize) -> Option<Range<usize>> {
     (digits == ACCOUNT_ID_DIGITS).then_some(pos..pos + digits)
 }
 
-/// JSON `\u` escapes of the account-id separators, lowercase hex.
-const ESCAPED_ACCOUNT_SEPARATORS: [&[u8]; 7] = [
-    b"\\u0020", b"\\u0009", b"\\u00a0", b"\\u0022", b"\\u0027", b"\\u0028", b"\\u0029",
-];
+/// JSON `\u` escapes of the account-id punctuation, lowercase hex.
+const ESCAPED_ACCOUNT_PUNCTUATION: [&[u8]; 4] = [b"\\u0022", b"\\u0027", b"\\u0028", b"\\u0029"];
 
 /// Skips the separators [`names_aws_principal`] documents.
 fn skip_account_separators(bytes: &[u8], mut at: usize) -> usize {
     loop {
-        if bytes.get(at..at + 2) == Some(b"\\t") {
-            at += 2;
+        let blank = blank_len(bytes, at);
+        if blank > 0 {
+            at += blank;
             continue;
         }
-        if let Some(escape) = ESCAPED_ACCOUNT_SEPARATORS
+        if let Some(escape) = ESCAPED_ACCOUNT_PUNCTUATION
             .iter()
             .find(|escape| has_prefix_ci(bytes, at, escape))
         {
@@ -613,11 +614,7 @@ fn skip_account_separators(bytes: &[u8], mut at: usize) -> usize {
             continue;
         }
         match bytes.get(at) {
-            Some(
-                b' ' | b'\t' | b':' | b'=' | b'#' | b'_' | b'-' | b'"' | b'\'' | b'(' | b')'
-                | b'\\',
-            ) => at += 1,
-            _ if bytes.get(at..at + NBSP.len()) == Some(NBSP) => at += NBSP.len(),
+            Some(b':' | b'=' | b'#' | b'_' | b'-' | b'"' | b'\'' | b'(' | b')' | b'\\') => at += 1,
             _ => return at,
         }
     }
@@ -1050,15 +1047,11 @@ const fn is_key_char(b: u8) -> bool {
     is_token_char(b) || b == b'.'
 }
 
-/// Length of the run of blanks at `at`: ASCII spaces and tabs, and the
-/// non-ASCII blanks [`unicode_blank_len`] takes, each consumed whole.
+/// Length of the run of blanks at `at` (see [`blank_len`]).
 fn blank_run_len(bytes: &[u8], mut at: usize) -> usize {
     let start = at;
     loop {
-        let len = match bytes.get(at) {
-            Some(b' ' | b'\t') => 1,
-            _ => unicode_blank_len(bytes, at),
-        };
+        let len = blank_len(bytes, at);
         if len == 0 {
             return at - start;
         }
@@ -1066,30 +1059,62 @@ fn blank_run_len(bytes: &[u8], mut at: usize) -> usize {
     }
 }
 
-/// Byte length of the non-ASCII blank whose encoding starts at `at`, else
-/// 0: a Unicode space separator (U+00A0, U+1680, U+2000-U+200A, U+202F,
-/// U+205F, U+3000), the zero-width space U+200B or the zero-width no-break
-/// space U+FEFF. Only a whole character starting at `at` counts, so the
-/// tail bytes of another character never read as one.
-fn unicode_blank_len(bytes: &[u8], at: usize) -> usize {
-    let width = match bytes.get(at) {
-        Some(0xC0..=0xDF) => 2,
-        Some(0xE0..=0xEF) => 3,
-        Some(0xF0..=0xF7) => 4,
-        _ => return 0,
-    };
-    let is_blank = bytes
-        .get(at..at + width)
-        .and_then(|encoded| std::str::from_utf8(encoded).ok())
-        .and_then(|encoded| encoded.chars().next())
-        .is_some_and(|c| {
-            matches!(
-                c,
-                '\u{a0}' | '\u{1680}' | '\u{2000}'
-                    ..='\u{200b}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
-            )
-        });
-    if is_blank { width } else { 0 }
+/// Byte length of the one blank starting at `at`, else 0. A blank is a
+/// character [`is_blank_char`] takes, or a JSON escape of one: `\t`, `\n`,
+/// `\r`, `\f`, `\b`, or `\u` and four hex digits (any case). Only a whole
+/// character or escape starting at `at` counts, so the tail bytes of
+/// another character never read as one, and a backslash escaping another
+/// backslash starts no blank.
+fn blank_len(bytes: &[u8], at: usize) -> usize {
+    match bytes.get(at) {
+        None => 0,
+        Some(b'\\') => escaped_blank_len(bytes, at),
+        Some(&b) if b.is_ascii() => usize::from(is_blank_char(char::from(b))),
+        Some(&lead) => {
+            let width = match lead {
+                0xC0..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                0xF0..=0xF7 => 4,
+                _ => return 0,
+            };
+            let is_blank = bytes
+                .get(at..at + width)
+                .and_then(|encoded| std::str::from_utf8(encoded).ok())
+                .and_then(|encoded| encoded.chars().next())
+                .is_some_and(is_blank_char);
+            if is_blank { width } else { 0 }
+        }
+    }
+}
+
+/// Byte length of the JSON-escaped blank at the backslash `at`, else 0.
+fn escaped_blank_len(bytes: &[u8], at: usize) -> usize {
+    match bytes.get(at + 1) {
+        Some(b't' | b'n' | b'r' | b'f' | b'b') => 2,
+        Some(b'u') => {
+            let decoded = bytes.get(at + 2..at + 6).and_then(|hex| {
+                hex.iter().try_fold(0_u32, |code, &digit| {
+                    char::from(digit).to_digit(16).map(|d| code * 16 + d)
+                })
+            });
+            if decoded.and_then(char::from_u32).is_some_and(is_blank_char) {
+                6
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// True for every whitespace character ([`char::is_whitespace`]) and the
+/// invisible format characters U+180E, U+200B to U+200D, U+2060 and U+FEFF.
+const fn is_blank_char(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{180e}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+        )
 }
 
 /// A quote mark preceded by `backslashes` backslashes, ending at `end`.

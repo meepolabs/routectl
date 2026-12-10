@@ -109,10 +109,26 @@ fn redacts_account_id_after_each_separator_and_word() {
 }
 
 #[test]
-fn redacts_account_id_after_no_break_space() {
-    let input = "account\u{a0}123456789012 is suspended";
-    assert_redacts("nbsp", input, "123456789012");
-    assert!(names_aws_principal(input));
+fn redacts_account_id_after_any_blank() {
+    let id = "123456789012";
+    let rows = [
+        ("no-break space", format!("account\u{a0}{id} is suspended")),
+        (
+            "narrow no-break space",
+            format!("account\u{202f}{id} is suspended"),
+        ),
+        (
+            "ideographic space",
+            format!("account\u{3000}{id} is suspended"),
+        ),
+        ("line feed", format!("account\n{id} is suspended")),
+        ("zero-width joiner", format!("account id\u{200d}{id}")),
+        ("escaped line feed", format!(r"account id:\n{id}")),
+    ];
+    for (name, input) in &rows {
+        assert_redacts(name, input, id);
+        assert!(names_aws_principal(input), "{name}: not named a principal");
+    }
 }
 
 #[test]
@@ -398,6 +414,14 @@ fn near_misses_return_borrowed() {
         ("arn other partition word", "arn:partner:thing"),
         ("eleven digits", "account 12345678901 not found"),
         ("thirteen digits", "account 1234567890123 not found"),
+        (
+            "thirteen digits after a line feed",
+            "account\n1234567890123 not found",
+        ),
+        (
+            "eleven digits after an escaped blank",
+            r"account\u20281234567890 1",
+        ),
         (
             "timestamp without account",
             "request at 202611061230 failed",
@@ -1177,9 +1201,17 @@ fn redacts_the_token_after_bearer() {
     }
 }
 
-/// Every non-ASCII blank the scrub's name-to-value gaps take: each Unicode
-/// space separator, the zero-width space and the zero-width no-break space.
-const UNICODE_BLANKS: [(&str, &str); 18] = [
+/// Every literal blank the scrub's name-to-value gaps take beyond the ASCII
+/// space: the other whitespace characters, each Unicode space separator,
+/// the line and paragraph separators and the invisible format characters.
+const LITERAL_BLANKS: [(&str, &str); 31] = [
+    ("tab", "\t"),
+    ("line feed", "\n"),
+    ("carriage return", "\r"),
+    ("carriage return line feed", "\r\n"),
+    ("vertical tab", "\u{b}"),
+    ("form feed", "\u{c}"),
+    ("next line", "\u{85}"),
     ("no-break space", "\u{a0}"),
     ("ogham space mark", "\u{1680}"),
     ("en quad", "\u{2000}"),
@@ -1193,11 +1225,37 @@ const UNICODE_BLANKS: [(&str, &str); 18] = [
     ("punctuation space", "\u{2008}"),
     ("thin space", "\u{2009}"),
     ("hair space", "\u{200a}"),
+    ("line separator", "\u{2028}"),
+    ("paragraph separator", "\u{2029}"),
     ("narrow no-break space", "\u{202f}"),
     ("medium mathematical space", "\u{205f}"),
     ("ideographic space", "\u{3000}"),
+    ("mongolian vowel separator", "\u{180e}"),
     ("zero-width space", "\u{200b}"),
+    ("zero-width non-joiner", "\u{200c}"),
+    ("zero-width joiner", "\u{200d}"),
+    ("word joiner", "\u{2060}"),
     ("zero-width no-break space", "\u{feff}"),
+];
+
+/// JSON escapes the scrub takes as one blank each: the short whitespace
+/// escapes and a `\u` escape (any hex case) of a literal blank.
+const ESCAPED_BLANKS: [(&str, &str); 15] = [
+    ("escaped tab", r"\t"),
+    ("escaped line feed", r"\n"),
+    ("escaped carriage return", r"\r"),
+    ("escaped form feed", r"\f"),
+    ("escaped backspace", r"\b"),
+    ("escaped carriage return line feed", r"\r\n"),
+    ("unicode escape of a space", r"\u0020"),
+    ("unicode escape of a line feed", r"\u000a"),
+    ("unicode escape of a no-break space", r"\u00a0"),
+    ("upper hex no-break space", r"\u00A0"),
+    ("unicode escape of a line separator", r"\u2028"),
+    ("unicode escape of a zero-width space", r"\u200b"),
+    ("mixed hex zero-width joiner", r"\u200D"),
+    ("unicode escape of a next line", r"\u0085"),
+    ("unicode escape of a byte order mark", r"\uFeFf"),
 ];
 
 /// An opaque bearer token carrying a digit, assembled at runtime.
@@ -1206,9 +1264,9 @@ fn opaque_token() -> String {
 }
 
 #[test]
-fn redacts_the_token_after_bearer_and_any_unicode_blank() {
+fn redacts_the_token_after_bearer_and_any_literal_blank() {
     let token = opaque_token();
-    let mut rows: Vec<(String, String)> = UNICODE_BLANKS
+    let mut rows: Vec<(String, String)> = LITERAL_BLANKS
         .iter()
         .map(|(name, blank)| ((*name).to_owned(), (*blank).to_owned()))
         .collect();
@@ -1228,12 +1286,39 @@ fn redacts_the_token_after_bearer_and_any_unicode_blank() {
 }
 
 #[test]
-fn bearer_after_a_unicode_blank_leaves_prose_and_other_characters() {
+fn redacts_the_token_after_bearer_and_any_json_escaped_blank() {
+    let token = opaque_token();
+    let mut rows: Vec<(String, String)> = ESCAPED_BLANKS
+        .iter()
+        .map(|(name, blank)| ((*name).to_owned(), (*blank).to_owned()))
+        .collect();
+    rows.push(("space then escaped tab".to_owned(), r" \t".to_owned()));
+    rows.push(("ascii space control".to_owned(), " ".to_owned()));
+    for (name, blank) in &rows {
+        let input = format!(r#"{{"message":"Authorization: Bearer{blank}{token} was rejected"}}"#);
+
+        let out = scrub_upstream_text(&input);
+
+        assert_eq!(
+            out,
+            format!(r#"{{"message":"Authorization: Bearer{blank}[redacted] was rejected"}}"#),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn bearer_after_a_blank_leaves_prose_and_other_characters() {
     let token = opaque_token();
     let rows = [
         (
             "prose after a no-break space",
             "the bearer\u{a0}of bad news".to_owned(),
+        ),
+        ("prose after a line feed", "Bearer\nof bad news".to_owned()),
+        (
+            "prose after an escaped line feed",
+            r"Bearer\nof bad news".to_owned(),
         ),
         (
             "letter whose encoding ends in the no-break byte",
@@ -1241,10 +1326,30 @@ fn bearer_after_a_unicode_blank_leaves_prose_and_other_characters() {
         ),
         ("accented letter", format!("Bearer\u{e9}{token}")),
         ("cjk letter", format!("Bearer\u{4e2d}{token}")),
+        ("four-byte character", format!("Bearer\u{1f600}{token}")),
+        ("soft hyphen", format!("Bearer\u{ad}{token}")),
+        ("escaped backslash then n", format!(r"Bearer\\n{token}")),
         (
-            "line separator is not a blank",
-            format!("Bearer\u{2028}{token}"),
+            "escaped backslash then u escape text",
+            format!(r"Bearer\\u00a0{token}"),
         ),
+        (
+            "unicode escape of a letter",
+            format!(r"Bearer\u0041{token}"),
+        ),
+        (
+            "unicode escape of a surrogate",
+            format!(r"Bearer\ud800{token}"),
+        ),
+        ("escaped quote", format!(r#"Bearer\"{token}"#)),
+        ("unicode escape cut short", format!(r"Bearer\u00 {token}")),
+        ("unicode escape cut at the end", r"Bearer\u00".to_owned()),
+        ("blank at the end of the text", "Bearer\n".to_owned()),
+        ("escape at the end of the text", r"Bearer\n".to_owned()),
+        ("backslash at the end of the text", "Bearer\\".to_owned()),
+        ("only blanks", "\n\r\n\u{2028}\u{200d} \t".to_owned()),
+        ("only escaped blanks", r"\n\t\u00a0\u2028".to_owned()),
+        ("empty", String::new()),
     ];
     for (name, input) in &rows {
         assert_clean(name, input);
@@ -1252,7 +1357,7 @@ fn bearer_after_a_unicode_blank_leaves_prose_and_other_characters() {
 }
 
 #[test]
-fn credential_key_and_session_token_separators_take_unicode_blanks() {
+fn credential_key_and_session_token_separators_take_any_blank() {
     let session = key("Tok", "Ab+/9=", 6);
     let rows = [
         (
@@ -1273,10 +1378,55 @@ fn credential_key_and_session_token_separators_take_unicode_blanks() {
             "x-amz-security-token:\u{a0}[redacted]".to_owned(),
             session.clone(),
         ),
+        (
+            "quoted key, line feed before the value",
+            "{\"password\":\n\"abc123\"}".to_owned(),
+            "{\"password\":\n\"[redacted]\"}".to_owned(),
+            "abc123".to_owned(),
+        ),
+        (
+            "quoted key, escaped line feeds around the colon",
+            r#"{\"api_key\"\n:\n\"abc123\"}"#.to_owned(),
+            r#"{\"api_key\"\n:\n\"[redacted]\"}"#.to_owned(),
+            "abc123".to_owned(),
+        ),
+        (
+            "bare key, word joiners around the equals",
+            "password\u{2060}=\u{2060}'abc123' rejected".to_owned(),
+            "password\u{2060}=\u{2060}'[redacted]' rejected".to_owned(),
+            "abc123".to_owned(),
+        ),
+        (
+            "session token value after an escaped no-break space",
+            format!(r"x-amz-security-token:\u00a0{session}"),
+            r"x-amz-security-token:\u00a0[redacted]".to_owned(),
+            session.clone(),
+        ),
+        (
+            "session token value after a carriage return line feed",
+            format!("x-amz-security-token:\r\n{session}"),
+            "x-amz-security-token:\r\n[redacted]".to_owned(),
+            session.clone(),
+        ),
     ];
     for (name, input, expected, planted) in &rows {
         assert_redacts(name, input, planted);
         assert_eq!(scrub_upstream_text(input), *expected, "{name}");
+    }
+}
+
+#[test]
+fn prose_naming_a_credential_key_across_a_line_break_stays() {
+    let rows = [
+        ("colon then a line feed", "unexpected token:\n'}'"),
+        ("unquoted value after a line feed", "max_tokens:\n5"),
+        (
+            "bare key, line feed then an unquoted value",
+            "api_key\n= unset",
+        ),
+    ];
+    for (name, input) in rows {
+        assert_clean(name, input);
     }
 }
 
