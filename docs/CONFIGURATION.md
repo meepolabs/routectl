@@ -3905,9 +3905,9 @@ use (see [Gemini](#gemini-gemini-gemini-cloud-code)).
   names the exact `routectl provider add --login ... --label ...` command
   to run again, with any value the shell would split single-quoted and
   `--config <path>` when the file was chosen with `--config` or
-  `ROUTECTL_CONFIG`. When a value holds a control character, no command is
-  printed: the error says to re-run the same `routectl provider add`
-  command instead.
+  `ROUTECTL_CONFIG`. When a value holds a control or invisible character,
+  no command is printed: the error says to re-run the same `routectl
+  provider add` command instead.
 - **`--pool <name>`** (only with `--login`) puts the new entry in a
   pool in the same write: the provider block and the pool edit are one
   candidate, validated, confirmed and committed together, so either both

@@ -532,6 +532,8 @@ list with more narrative.
 
 - **Internal:** routectl-core adds `render_operator_text`, the character rule of `render_operator_name` without its length ceiling, for a caller that bounds the rendered text itself. No change for `routectl` binary users.
 
+- **Internal:** routectl-auth adds `env_name_for_display`, `secret_uri_for_display` and the `NOT_AN_ENV_NAME` / `NOT_AN_ENV_NAME_SHOWN` constants, the one rule for how the text after `env://` is printed. routectl-core adds `is_hidden_or_control` (the character set the log sink escapes and the terminal rule removes) and `bound_for_scrub` (the 65,536-byte bound that steps back to a point no redaction spans). No change for `routectl` binary users.
+
 ### Changed
 
 - **The usage writer's stop line warns only when rows were or may have been lost.** When `routectl serve` stops and the usage writer reaches its drain deadline with nothing queued or in the writer's hands, the daemon now logs INFO `usage writer stopped at its drain deadline; no queued rows were lost`, and the writer's own `usage writer drain deadline exceeded -- senders still open, queue empty` line is INFO too. With rows still queued, or a row the writer had taken but not yet written, the daemon logs WARN `usage writer stopped at its drain deadline; queued rows were abandoned` with the count in `abandoned` (writer messages: a batch or an account-readings message counts once); when the count cannot be read it still logs WARN `usage writer stopped at its drain deadline; queued rows may be lost`. Library callers: `ShutdownOutcome::TimedOut` now carries `queue`, a new `QueueAtDeadline` (`Empty`, `Abandoned(n)`, `Unknown`). See [docs/LOGGING.md](docs/LOGGING.md#warn-and-error-catalog).
