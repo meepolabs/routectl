@@ -86,7 +86,7 @@ fn a_credential_across_the_field_cap_is_redacted_not_cut() {
 /// action token is not an IAM action, so the excerpt names no action and
 /// keeps the rendering around it.
 #[test]
-fn the_403_excerpt_is_the_access_denied_rendering_scrubbed() {
+fn the_403_excerpt_names_no_credential_shaped_action() {
     let key = format!("AKIA{}", "Q".repeat(16));
     let body = format!(
         r#"{{"message":"User: arn:aws:iam::123456789012:role/ops-role is not authorized to perform: svc:{key} on resource: x"}}"#

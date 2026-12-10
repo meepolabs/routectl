@@ -175,18 +175,6 @@ impl SeatFix {
         }
     }
 
-    /// The bare line: the exact `routectl login` command for a login fix,
-    /// else the sentence saying what to do instead. Names the entry, scheme
-    /// or provider token, never the ref's value.
-    pub fn command(&self) -> String {
-        match self {
-            Self::Login { provider, label } => oauth_login_command(provider, label.as_deref())
-                .unwrap_or_else(|| NO_EXACT_LOGIN_COMMAND.to_string()),
-            Self::UnknownProvider { entry, provider } => unknown_provider_sentence(entry, provider),
-            Self::Credential { entry, scheme } => credential_sentence(entry, *scheme),
-        }
-    }
-
     /// The bare command that readmits the seat, copyable as is: the exact
     /// login command for a login fix, `None` for a correction or for a seat
     /// whose login command has no exact printable form.
@@ -199,9 +187,18 @@ impl SeatFix {
 
     /// The sentence for a fix no bare command makes: the correction, or for a
     /// login seat with no exact command the sentence saying so. `None`
-    /// exactly when [`Self::bare_command`] is set.
+    /// exactly when [`Self::bare_command`] is set. Names the entry, scheme or
+    /// provider token, never the ref's value.
     pub fn correction(&self) -> Option<String> {
-        self.bare_command().is_none().then(|| self.command())
+        match self {
+            Self::Login { provider, label } => oauth_login_command(provider, label.as_deref())
+                .is_none()
+                .then(|| NO_EXACT_LOGIN_COMMAND.to_string()),
+            Self::UnknownProvider { entry, provider } => {
+                Some(unknown_provider_sentence(entry, provider))
+            }
+            Self::Credential { entry, scheme } => Some(credential_sentence(entry, *scheme)),
+        }
     }
 
     /// The line as a doctor remediation: the login command wrapped as an

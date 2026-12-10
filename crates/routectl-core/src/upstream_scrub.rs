@@ -20,7 +20,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::ops::Range;
 
-use crate::log_safe::{body_key_looks_credential, sanitize_for_log};
+use crate::log_safe::{body_key_looks_credential, is_hidden_or_control, sanitize_for_log};
 
 /// The one replacement every match gets.
 const PLACEHOLDER: &str = "[redacted]";
@@ -84,11 +84,12 @@ const ACCOUNT_ID_DIGITS: usize = 12;
 /// Every gap a rule skips between a name and its value is a run of blanks.
 /// A blank is one whitespace character (Rust's `char::is_whitespace`: ASCII
 /// space, tab, line feed, carriage return, vertical tab and form feed, NEL
-/// U+0085, every Unicode space separator, U+2028 and U+2029), one invisible
-/// format character (U+180E, U+200B to U+200D, U+2060, U+FEFF), or one JSON
-/// escape of either: `\t`, `\n`, `\r`, `\f`, `\b`, or `\u` and four hex
-/// digits (any case) naming one of those characters. Each is taken whole; a
-/// backslash escaping another backslash starts no blank.
+/// U+0085, every Unicode space separator, U+2028 and U+2029), one character
+/// the log sink escapes (a control, format or other invisible character,
+/// [`is_hidden_or_control`]), or one JSON escape of either: `\t`, `\n`,
+/// `\r`, `\f`, `\b`, or `\u` and four hex digits (any case) naming one of
+/// those characters. Each is taken whole; a backslash escaping another
+/// backslash starts no blank.
 ///
 /// Every rule sees every byte not already inside a redacted span, so a
 /// credential-shaped key before its value is redacted too. A span that ends
@@ -1059,12 +1060,13 @@ fn blank_run_len(bytes: &[u8], mut at: usize) -> usize {
     }
 }
 
-/// Byte length of the one blank starting at `at`, else 0. A blank is a
-/// character [`is_blank_char`] takes, or a JSON escape of one: `\t`, `\n`,
-/// `\r`, `\f`, `\b`, or `\u` and four hex digits (any case). Only a whole
-/// character or escape starting at `at` counts, so the tail bytes of
-/// another character never read as one, and a backslash escaping another
-/// backslash starts no blank.
+/// Byte length of the one blank starting at `at`, else 0. A blank is
+/// whitespace, or a character the log sink escapes (control, format,
+/// invisible), or a JSON escape of one: `\t`, `\n`, `\r`, `\f`, `\b`, or
+/// `\u` and four hex digits (any case) naming one ([`is_blank_char`]).
+/// Only a whole character or escape starting at `at` counts, so the tail
+/// bytes of another character never read as one, and a backslash escaping
+/// another backslash starts no blank.
 fn blank_len(bytes: &[u8], at: usize) -> usize {
     match bytes.get(at) {
         None => 0,
@@ -1087,7 +1089,9 @@ fn blank_len(bytes: &[u8], at: usize) -> usize {
     }
 }
 
-/// Byte length of the JSON-escaped blank at the backslash `at`, else 0.
+/// Byte length of the JSON-escaped blank at the backslash `at`, else 0:
+/// a short escape of whitespace or a control (`\t`, `\n`, `\r`, `\f`,
+/// `\b`), or a `\u` escape naming a character [`is_blank_char`] takes.
 fn escaped_blank_len(bytes: &[u8], at: usize) -> usize {
     match bytes.get(at + 1) {
         Some(b't' | b'n' | b'r' | b'f' | b'b') => 2,
@@ -1107,14 +1111,10 @@ fn escaped_blank_len(bytes: &[u8], at: usize) -> usize {
     }
 }
 
-/// True for every whitespace character ([`char::is_whitespace`]) and the
-/// invisible format characters U+180E, U+200B to U+200D, U+2060 and U+FEFF.
-const fn is_blank_char(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(
-            c,
-            '\u{180e}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
-        )
+/// True for every whitespace character ([`char::is_whitespace`]) and every
+/// character the log sink escapes ([`is_hidden_or_control`]).
+fn is_blank_char(c: char) -> bool {
+    c.is_whitespace() || is_hidden_or_control(c)
 }
 
 /// A quote mark preceded by `backslashes` backslashes, ending at `end`.

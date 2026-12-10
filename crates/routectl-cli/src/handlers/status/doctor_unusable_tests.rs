@@ -27,12 +27,21 @@ const UNLABELED: (&str, &str, &str) = ("seat-b", "alpha", "oauth://anthropic");
 const ENV_SEAT: (&str, &str, &str) = ("seat-env", "beta", "env://BETA_KEY_FOR_TESTS");
 const UNKNOWN_PROVIDER: (&str, &str, &str) = ("seat-unknown", "gamma", "oauth://made-up");
 const FREE: (&str, &str, &str) = ("seat-free", "alpha-free", "oauth://anthropic#seat-free");
-const SEATS: [(&str, &str, &str); 5] = [LABELED, UNLABELED, ENV_SEAT, UNKNOWN_PROVIDER, FREE];
-const MARKED: [((&str, &str, &str), UnusableCause); 4] = [
+const BACKTICK: (&str, &str, &str) = ("seat-tick", "alpha-tick", "oauth://anthropic#a`x`b");
+const SEATS: [(&str, &str, &str); 6] = [
+    LABELED,
+    UNLABELED,
+    ENV_SEAT,
+    UNKNOWN_PROVIDER,
+    FREE,
+    BACKTICK,
+];
+const MARKED: [((&str, &str, &str), UnusableCause); 5] = [
     (LABELED, UnusableCause::Revoked),
     (UNLABELED, UnusableCause::NotLoggedIn),
     (ENV_SEAT, UnusableCause::Unreadable),
     (UNKNOWN_PROVIDER, UnusableCause::Unreadable),
+    (BACKTICK, UnusableCause::Revoked),
 ];
 
 struct Unused;
@@ -218,10 +227,13 @@ async fn the_served_doctor_names_each_unusable_seat_and_the_offline_doctor_names
 /// `--label` for a labeled OAuth seat, without it for an unlabeled one, the
 /// entry and scheme, never the value, for an env seat, and a config correction,
 /// never a login command, for an `oauth://` provider `routectl login` rejects.
+/// A seat whose command holds a backtick gets the sentence naming no command,
+/// since the remediation quotes the command in backticks.
 ///
 /// Mutation check: make the labeled arm of `oauth_login_command` drop the
 /// label -> the seat-a row goes red; make `SeatFix::for_oauth_ref` skip the
-/// registry check -> the seat-unknown row goes red.
+/// registry check -> the seat-unknown row goes red; drop the backtick check
+/// -> the seat-tick row goes red.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn each_unusable_seat_names_the_command_that_readmits_it() {
@@ -242,8 +254,9 @@ async fn each_unusable_seat_names_the_command_that_readmits_it() {
             .unwrap_or_else(|| panic!("{key} carries a fix"))
             .to_string()
     };
-    let rows: [(&str, &str); 4] = [
+    let rows: [(&str, &str); 5] = [
         (LABELED.0, "run `routectl login anthropic --label seat-a`"),
+        (BACKTICK.0, crate::commands::rerun::NO_EXACT_LOGIN_COMMAND),
         (UNLABELED.0, "run `routectl login anthropic`"),
         (
             ENV_SEAT.0,

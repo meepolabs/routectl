@@ -20,7 +20,7 @@ use crate::commands::pricing::{
 };
 use crate::commands::probe::{UNKNOWN_OAUTH_PROVIDER_REASON, login_hint_for, probe_finding};
 use crate::commands::rerun::{
-    NO_EXACT_LOGIN_COMMAND, RerunCommand, seat_login_command, seat_login_hint,
+    NO_EXACT_LOGIN_COMMAND, RerunCommand, backtick_quotable, seat_login_command, seat_login_hint,
 };
 use crate::commands::seat_report::{
     PoolHealth, PoolRow, describe_pool, describe_row, pool_rows, safe, stored_seat_pool_rows,
@@ -453,12 +453,12 @@ fn check_login_remediation(check: &SecretCheck) -> String {
 /// The remediation line naming [`oauth_login_command`] for an
 /// `oauth://<provider>[#<label>]` ref, the generic form when the ref names
 /// no provider, or [`NO_EXACT_LOGIN_COMMAND`] when the seat has no exact
-/// command.
+/// command or its command cannot sit inside backticks.
 pub(super) fn oauth_login_remediation(provider: Option<&str>, label: Option<&str>) -> String {
     provider.map_or_else(
         || "run `routectl login <provider>`".to_string(),
         |provider| {
-            oauth_login_command(provider, label).map_or_else(
+            backtick_quotable(oauth_login_command(provider, label)).map_or_else(
                 || NO_EXACT_LOGIN_COMMAND.to_string(),
                 |command| format!("run `{command}`"),
             )
@@ -612,31 +612,32 @@ pub(super) fn section_seat_orphans(ctx: &DoctorContext) -> Vec<Finding> {
 /// Reference the orphan seat, or remove it with the `routectl logout`
 /// command that removes exactly this seat: a labelled seat needs `--label`,
 /// or the bare form would remove the default seat instead and leave the
-/// orphan in place. A seat with no exact printable form gets no command.
+/// orphan in place. A seat with no exact printable form, or whose command
+/// cannot sit inside backticks, gets no command.
 fn orphan_seat_remediation(seat_key: &str) -> String {
     let (provider, label) = seat_key
         .split_once('#')
         .map_or((seat_key, None), |(provider, label)| {
             (provider, Some(label))
         });
-    RerunCommand::routectl(None)
+    let command = RerunCommand::routectl(None)
         .word("logout")
         .value(provider)
         .option("--label", label)
-        .render()
-        .map_or_else(
-            || {
-                "reference this seat from a provider `credential` or remove it \
-                 (its exact logout command cannot be printed)"
-                    .to_string()
-            },
-            |command| {
-                format!(
-                    "reference this seat from a provider `credential` or run `{command}` to \
-                     remove it"
-                )
-            },
-        )
+        .render();
+    backtick_quotable(command).map_or_else(
+        || {
+            "reference this seat from a provider `credential` or remove it \
+             (its exact logout command cannot be printed)"
+                .to_string()
+        },
+        |command| {
+            format!(
+                "reference this seat from a provider `credential` or run `{command}` to \
+                 remove it"
+            )
+        },
+    )
 }
 
 pub(super) fn section_auth(ctx: &DoctorContext) -> Vec<Finding> {
@@ -703,7 +704,7 @@ fn auth_finding(
             status: Status::Warn,
             detail: "access token expired".to_string(),
             remediation: Some(seat_login_hint(
-                seat_login_command(provider, label, login_config),
+                backtick_quotable(seat_login_command(provider, label, login_config)),
                 "to renew this seat",
             )),
         }

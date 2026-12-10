@@ -482,16 +482,23 @@ pub fn is_iam_action_shape(s: &str) -> bool {
         && matches!(routectl_core::scrub_upstream_text(s), Cow::Borrowed(_))
 }
 
-/// 1-40 of `[a-z0-9-]`.
+/// Longest IAM service prefix [`is_iam_action_shape`] accepts.
+const MAX_IAM_SERVICE_LEN: usize = 40;
+
+/// Longest IAM action name [`is_iam_action_shape`] accepts, before an
+/// optional trailing `*`.
+const MAX_IAM_ACTION_LEN: usize = 128;
+
+/// 1 to [`MAX_IAM_SERVICE_LEN`] of `[a-z0-9-]`.
 fn is_iam_service(service: &str) -> bool {
-    (1..=40).contains(&service.len())
+    (1..=MAX_IAM_SERVICE_LEN).contains(&service.len())
         && service
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// `*`, or an upper-case letter then up to 127 `[A-Za-z0-9]`, with an
-/// optional trailing `*`.
+/// `*`, or an upper-case letter then `[A-Za-z0-9]`, at most
+/// [`MAX_IAM_ACTION_LEN`] in all, with an optional trailing `*`.
 fn is_iam_action_name(action: &str) -> bool {
     if action == "*" {
         return true;
@@ -499,7 +506,7 @@ fn is_iam_action_name(action: &str) -> bool {
     let name = action.strip_suffix('*').unwrap_or(action);
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_uppercase())
-        && name.len() <= 128
+        && name.len() <= MAX_IAM_ACTION_LEN
         && bytes.all(|b| b.is_ascii_alphanumeric())
 }
 
@@ -930,8 +937,14 @@ mod tests {
             ("digit-first 40-char action", digit_first_action),
             ("upper-case service", "Bedrock:InvokeModel".to_owned()),
             ("dotted service", "bedrock.runtime:InvokeModel".to_owned()),
-            ("41-char service", format!("{}:Invoke", "b".repeat(41))),
-            ("129-char action", format!("bedrock:I{}", "n".repeat(128))),
+            (
+                "service one past the bound",
+                format!("{}:Invoke", "b".repeat(MAX_IAM_SERVICE_LEN + 1)),
+            ),
+            (
+                "action one past the bound",
+                format!("bedrock:I{}", "n".repeat(MAX_IAM_ACTION_LEN)),
+            ),
             ("star inside the action", "s3:Get*Object".to_owned()),
             ("two trailing stars", "s3:Get**".to_owned()),
             ("arn", "arn:aws:iam::123456789012:role/x".to_owned()),
@@ -949,12 +962,12 @@ mod tests {
             .collect();
         assert!(accepted.is_empty(), "accepted: {accepted:?}");
         assert!(
-            is_iam_action_shape(&format!("bedrock:I{}", "n".repeat(127))),
-            "a 128-char action stays"
+            is_iam_action_shape(&format!("bedrock:I{}", "n".repeat(MAX_IAM_ACTION_LEN - 1))),
+            "an action at the bound stays"
         );
         assert!(
-            is_iam_action_shape(&format!("{}:Invoke", "b".repeat(40))),
-            "a 40-char service stays"
+            is_iam_action_shape(&format!("{}:Invoke", "b".repeat(MAX_IAM_SERVICE_LEN))),
+            "a service at the bound stays"
         );
     }
 

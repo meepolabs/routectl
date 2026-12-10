@@ -112,6 +112,13 @@ pub fn seat_login_command(
         .render()
 }
 
+/// `command` for a sentence that quotes it in backticks, or `None` when it
+/// holds a backtick: that would end the quote partway, so the sentence
+/// would show part of the command as if it were the whole.
+pub fn backtick_quotable(command: Option<String>) -> Option<String> {
+    command.filter(|command| !command.contains('`'))
+}
+
 /// What to do for a seat whose login command has no exact printable form.
 /// It names no command, not even a partial one, since one without the seat's
 /// label or config file would log in a different seat.

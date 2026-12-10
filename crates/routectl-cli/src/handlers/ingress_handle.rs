@@ -1760,9 +1760,8 @@ pub(crate) fn error_response(
     // immediately, which contradicts a 429/503 backoff. A zero is
     // reachable from `retry-after-ms: 0`, `Retry-After: 0`, or a past
     // HTTP-date clamped to zero, so gate the header on a non-zero duration.
-    // The cap is one hour, the longest wait a local refusal advertises, so a
-    // far-off or bogus upstream reset never parks a client for longer than
-    // one answer's worth.
+    // The bound is `local_unavailable::retry_after_secs`, the one a local
+    // refusal uses: at most one hour.
     if let Some(hint) = retry_after.filter(|d| !d.is_zero()) {
         response.headers_mut().insert(
             RETRY_AFTER,

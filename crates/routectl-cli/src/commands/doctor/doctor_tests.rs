@@ -391,10 +391,12 @@ fn expired_seat_warns_valid_seat_passes() {
 /// An expired seat's remediation logs in that same seat: the labeled seat's
 /// command carries its `--label`, a label the shell would split is quoted, a
 /// non-default config file is named, and a label with no exact printable form
-/// gets no command at all, not even a partial one.
+/// gets no command at all, not even a partial one. The command sits inside
+/// backticks, so one holding a backtick is not shown either.
 ///
 /// Mutation check: drop `.option("--label", label)` from
-/// `seat_login_command` -> the labeled rows go red.
+/// `seat_login_command` -> the labeled rows go red; drop the backtick check
+/// -> the backtick row goes red.
 #[test]
 fn an_expired_seat_remediation_names_the_login_for_that_seat() {
     const UNPRINTABLE: &str = "log this seat in again (its exact login command cannot be printed)";
@@ -420,6 +422,12 @@ fn an_expired_seat_remediation_names_the_login_for_that_seat() {
         (
             "label with a control character",
             "anthropic#wo\u{1b}[2Jrk",
+            None,
+            UNPRINTABLE,
+        ),
+        (
+            "label with a backtick",
+            "anthropic#a`x`b",
             None,
             UNPRINTABLE,
         ),
@@ -1590,11 +1598,14 @@ fn a_missing_labeled_oauth_ref_names_the_labeled_login() {
 
 /// The login remediation shows a plain label bare and single-quotes any other,
 /// so the command pastes into a shell as written. A label holding a character
-/// with no exact printable form gets no command, only a sentence saying so.
+/// with no exact printable form gets no command, only a sentence saying so,
+/// and so does one holding a backtick, which would end the backtick quote
+/// around the command.
 ///
 /// Mutation check: make `shell_word` return its input unchanged -> the
 /// space row goes red; make `oauth_login_command` ignore exactness -> the
-/// invisible-character rows go red.
+/// invisible-character rows go red; drop the backtick check -> the backtick
+/// rows go red.
 #[test]
 fn a_labeled_login_remediation_is_the_exact_command_or_none() {
     let rows = [
@@ -1605,6 +1616,8 @@ fn a_labeled_login_remediation_is_the_exact_command_or_none() {
         ("U+200B", "seat\u{200b}a", None),
         ("U+200D", "\u{1f469}\u{200d}\u{1f4bb}", None),
         ("U+FE0F", "\u{2764}\u{fe0f}", None),
+        ("two backticks", "a`x`b", None),
+        ("one backtick", "a`b", None),
     ];
     for (name, label, shown) in rows {
         // Arrange
@@ -1994,10 +2007,13 @@ fn labelled_orphan_remediation_carries_the_label() {
 /// The orphan-seat `logout` hint pastes as one command naming exactly that
 /// seat: the label is one shell word, quoted when the shell would split it.
 /// A seat whose provider or label holds a character with no exact printable
-/// form gets no command at all, only a sentence saying so.
+/// form gets no command at all, only a sentence saying so, and so does one
+/// whose command holds a backtick, which would end the backtick quote around
+/// it.
 ///
 /// Mutation check: put back `shell_word(&safe(label))` in the logout hint ->
-/// the invisible-character label rows go red.
+/// the invisible-character label rows go red; drop the backtick check -> the
+/// backtick rows go red.
 #[test]
 fn orphan_seat_logout_hint_is_the_exact_command_or_none() {
     const NO_COMMAND: &str = "reference this seat from a provider `credential` or remove it \
@@ -2033,6 +2049,8 @@ fn orphan_seat_logout_hint_is_the_exact_command_or_none() {
         ("label with U+FE0F", "anthropic#\u{2764}\u{fe0f}", None),
         ("label of only U+200B", "anthropic#\u{200b}", None),
         ("provider with U+200B", "anthro\u{200b}pic", None),
+        ("label with two backticks", "anthropic#a`x`b", None),
+        ("label with one backtick", "anthropic#a`b", None),
     ];
     for (row, seat, command) in rows {
         // Arrange

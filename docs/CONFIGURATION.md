@@ -5641,11 +5641,10 @@ Two structured panels render after the sections:
   config reload; never the variable name, path or value). A login seat
   whose label holds a control or invisible character has a null `fix` too,
   and `remediation` reads `log this seat in again (its exact login command
-  cannot be printed)`. The label is
-  quoted and an unknown OAuth provider handled as in the doctor's `auth`
-  section above. `fix` and `remediation` are never both set, and both are
-  null for every reason but `credential_unusable`. Every key is
-  always present. `pools` lists each pool's `configured` and `eligible` seat
+  cannot be printed)`. The label is quoted and an unknown OAuth provider
+  handled as in the doctor's `auth` section above. `fix` and `remediation`
+  are never both set, and both are null for every reason but
+  `credential_unusable`. Every key is always present. `pools` lists each pool's `configured` and `eligible` seat
   counts and `by_reason` (`reason`, `seats`) for the others, highest
   priority first; `seat_driver` is the background refresh driver's health (see
   [Background refresh of managed logins](#background-refresh-of-managed-logins))
@@ -5749,11 +5748,11 @@ log lines:
 `config show` prints the post-merge view: `env://`, `file://`, and
 `oauth://` references remain as opaque URIs (they are non-secret
 pointers, not credential values), except that an `env://` reference
-whose text is not an environment variable name (letters, digits and
-`_`, not starting with a digit) prints as
-`env://<a value that is not an environment variable name>`; defaults are filled in; layered
-overlays NOT yet applied
-(those compose per request, not at startup). Credential-bearing values
+whose text is not an environment variable name (ASCII letters, digits
+and `_`, not starting with a digit) prints as
+`env://<a value that is not an environment variable name>`; defaults
+are filled in; layered overlays NOT yet applied (those compose per
+request, not at startup). Credential-bearing values
 are redacted and `base_url` is reduced to its origin, as listed under
 [Inspecting the effective config](#inspecting-the-effective-config-config-show---effective).
 Useful when

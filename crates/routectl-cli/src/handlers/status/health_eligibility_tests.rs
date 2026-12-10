@@ -232,10 +232,11 @@ fn router_marking(marked: &[(Seat, UnusableCause)]) -> Router {
 ///
 /// Mutation check: make `oauth_login_command` drop the label -> the two
 /// labeled rows go red; make `SeatFix::for_oauth_ref` skip the registry check
-/// -> the unknown-provider row goes red; fill `fix` from `SeatFix::command`
-/// -> the env, file and unknown-provider rows go red.
+/// -> the unknown-provider row goes red; make `SeatFix::bare_command` return
+/// the correction sentence for a non-login seat -> the env, file and
+/// unknown-provider rows go red.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_unusable_seat_row_names_its_reason_cause_since_and_exact_fix() {
+async fn each_unusable_seat_row_names_its_reason_cause_since_and_fix_or_remediation() {
     // Arrange
     let before_ms = crate::local_time::unix_ms(time::OffsetDateTime::now_utc());
     let swap = Arc::new(ArcSwap::from_pointee(marked_direct_router()));
@@ -324,8 +325,8 @@ async fn each_unusable_seat_row_names_its_reason_cause_since_and_exact_fix() {
 
 /// A login seat whose label holds a character with no exact printable form
 /// has a null `fix` and the sentence saying its command cannot be printed as
-/// its `remediation`; a plain and a spaced label still get their exact bare
-/// command.
+/// its `remediation`; a plain, a spaced and a backticked label still get
+/// their exact bare command, which no backtick quote surrounds.
 ///
 /// Mutation check: make `oauth_login_command` ignore exactness -> the
 /// invisible-character rows go red.
@@ -356,9 +357,16 @@ async fn a_login_seat_with_no_exact_command_serves_no_fix() {
         "anthropic-api",
         "oauth://anthropic#\u{2764}\u{fe0f}",
     );
+    const BACKTICK: Seat = (
+        "tick",
+        "alpha-tick",
+        "anthropic-api",
+        "oauth://anthropic#a`x`b",
+    );
     let marked = [
         (ANTHROPIC_LABELED, UnusableCause::Revoked),
         (SPACED, UnusableCause::Revoked),
+        (BACKTICK, UnusableCause::Revoked),
         (ZERO_WIDTH, UnusableCause::Revoked),
         (JOINER, UnusableCause::Revoked),
         (SELECTOR, UnusableCause::Revoked),
@@ -371,7 +379,7 @@ async fn a_login_seat_with_no_exact_command_serves_no_fix() {
 
     // Assert
     let no_command = crate::commands::rerun::NO_EXACT_LOGIN_COMMAND;
-    let rows: [(Seat, Option<&str>, Option<&str>); 5] = [
+    let rows: [(Seat, Option<&str>, Option<&str>); 6] = [
         (
             ANTHROPIC_LABELED,
             Some("routectl login anthropic --label seat-a"),
@@ -380,6 +388,11 @@ async fn a_login_seat_with_no_exact_command_serves_no_fix() {
         (
             SPACED,
             Some("routectl login anthropic --label 'my seat'"),
+            None,
+        ),
+        (
+            BACKTICK,
+            Some("routectl login anthropic --label 'a`x`b'"),
             None,
         ),
         (ZERO_WIDTH, None, Some(no_command)),

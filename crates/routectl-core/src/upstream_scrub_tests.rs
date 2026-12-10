@@ -123,6 +123,14 @@ fn redacts_account_id_after_any_blank() {
         ),
         ("line feed", format!("account\n{id} is suspended")),
         ("zero-width joiner", format!("account id\u{200d}{id}")),
+        (
+            "left-to-right mark",
+            format!("account\u{200e}{id} is suspended"),
+        ),
+        (
+            "right-to-left override",
+            format!("account\u{202e}{id} is suspended"),
+        ),
         ("escaped line feed", format!(r"account id:\n{id}")),
     ];
     for (name, input) in &rows {
@@ -1203,8 +1211,9 @@ fn redacts_the_token_after_bearer() {
 
 /// Every literal blank the scrub's name-to-value gaps take beyond the ASCII
 /// space: the other whitespace characters, each Unicode space separator,
-/// the line and paragraph separators and the invisible format characters.
-const LITERAL_BLANKS: [(&str, &str); 31] = [
+/// the line and paragraph separators, and characters the log sink escapes
+/// (controls, format characters and other invisible characters).
+const LITERAL_BLANKS: [(&str, &str); 40] = [
     ("tab", "\t"),
     ("line feed", "\n"),
     ("carriage return", "\r"),
@@ -1236,11 +1245,20 @@ const LITERAL_BLANKS: [(&str, &str); 31] = [
     ("zero-width joiner", "\u{200d}"),
     ("word joiner", "\u{2060}"),
     ("zero-width no-break space", "\u{feff}"),
+    ("left-to-right mark", "\u{200e}"),
+    ("right-to-left override", "\u{202e}"),
+    ("left-to-right isolate", "\u{2066}"),
+    ("soft hyphen", "\u{ad}"),
+    ("variation selector sixteen", "\u{fe0f}"),
+    ("combining grapheme joiner", "\u{34f}"),
+    ("tag space", "\u{e0020}"),
+    ("nul", "\u{0}"),
+    ("escape", "\u{1b}"),
 ];
 
-/// JSON escapes the scrub takes as one blank each: the short whitespace
-/// escapes and a `\u` escape (any hex case) of a literal blank.
-const ESCAPED_BLANKS: [(&str, &str); 15] = [
+/// JSON escapes the scrub takes as one blank each: the short escapes
+/// and a `\u` escape (any hex case) of a literal blank.
+const ESCAPED_BLANKS: [(&str, &str); 17] = [
     ("escaped tab", r"\t"),
     ("escaped line feed", r"\n"),
     ("escaped carriage return", r"\r"),
@@ -1256,6 +1274,8 @@ const ESCAPED_BLANKS: [(&str, &str); 15] = [
     ("mixed hex zero-width joiner", r"\u200D"),
     ("unicode escape of a next line", r"\u0085"),
     ("unicode escape of a byte order mark", r"\uFeFf"),
+    ("unicode escape of a backspace", r"\u0008"),
+    ("unicode escape of a left-to-right mark", r"\u200e"),
 ];
 
 /// An opaque bearer token carrying a digit, assembled at runtime.
@@ -1327,7 +1347,6 @@ fn bearer_after_a_blank_leaves_prose_and_other_characters() {
         ("accented letter", format!("Bearer\u{e9}{token}")),
         ("cjk letter", format!("Bearer\u{4e2d}{token}")),
         ("four-byte character", format!("Bearer\u{1f600}{token}")),
-        ("soft hyphen", format!("Bearer\u{ad}{token}")),
         ("escaped backslash then n", format!(r"Bearer\\n{token}")),
         (
             "escaped backslash then u escape text",
@@ -1400,6 +1419,24 @@ fn credential_key_and_session_token_separators_take_any_blank() {
             "session token value after an escaped no-break space",
             format!(r"x-amz-security-token:\u00a0{session}"),
             r"x-amz-security-token:\u00a0[redacted]".to_owned(),
+            session.clone(),
+        ),
+        (
+            "quoted key, left-to-right mark before the value",
+            "{\"api_key\":\u{200e}\"abc123\"}".to_owned(),
+            "{\"api_key\":\u{200e}\"[redacted]\"}".to_owned(),
+            "abc123".to_owned(),
+        ),
+        (
+            "bare key, right-to-left overrides around the equals",
+            "password\u{202e}=\u{202e}'abc123' rejected".to_owned(),
+            "password\u{202e}=\u{202e}'[redacted]' rejected".to_owned(),
+            "abc123".to_owned(),
+        ),
+        (
+            "session token value after a left-to-right mark",
+            format!("x-amz-security-token:\u{200e}{session}"),
+            "x-amz-security-token:\u{200e}[redacted]".to_owned(),
             session.clone(),
         ),
         (
