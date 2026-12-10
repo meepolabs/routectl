@@ -86,7 +86,10 @@ license.
   char literals, and panics on a module that never closes
 - `src/upstream_scrub.rs` -- `scrub_upstream_text`, `scrub_upstream_value`,
   `upstream_text_for_log`, `names_aws_principal`, crate-internal
-  `ends_every_span`: credential redaction of upstream-authored text
+  `ends_every_span`: credential redaction of upstream-authored text; one
+  blank class every rule skips (`blank_run_len` / `blank_len` /
+  `escaped_blank_len` / `is_blank_char`: whitespace, every
+  `is_hidden_or_control` character, and their JSON escapes)
 - `src/warn_dedup.rs` -- `CappedWarnSet<K>::admit`: the bounded warn-once
   dedup decision shared by the cli's `proxy::metrics::WarnOnce` and
   `server::cc_pin_drift` and the router's wire-check WARN. Decides only --
@@ -388,7 +391,11 @@ license.
   `redact_error_body_text`, `sanitize_upstream_body*`, `upstream_excerpt_for_log`
   and the env-only log knob resolvers and boot status lines: log-safe
   rendering of untrusted text; also `render_operator_name` /
-  `render_operator_text` (terminal-safe operator-written names) and
+  `render_operator_text` (terminal-safe operator-written names, every
+  `is_hidden_or_control` character removed), `is_hidden_or_control` (the
+  one control / format / separator / default-ignorable character table, also
+  the cli log sink's escape set), `bound_for_scrub` (the
+  `MAX_ERROR_BODY_BYTES` cut stepped back so no scrub span is split) and
   `MAX_PROVIDER_NAME_BYTES`; `redact_prompts_in` is the prompt-redaction
   walker, which also redacts tool-call payloads and text on typed items
   (Responses, Chat, Anthropic and Gemini item kinds) and a bare-string
@@ -776,7 +783,10 @@ license.
   error envelopes: single `classify_bedrock_error` source drives both
   `classify_client_error_message` (client-facing) and `sanitized_debug_body`
   (DEBUG log), so a 403 AccessDenied body surfaces only the IAM action and
-  never the caller principal ARN / account id / resource ARN; also owns
+  never the caller principal ARN / account id / resource ARN, an action kept
+  only when `is_iam_action_shape` accepts its canonical layout
+  (`is_iam_service` / `is_iam_action_name` under `MAX_IAM_SERVICE_LEN` /
+  `MAX_IAM_ACTION_LEN`, no account-id digit run); also owns
   `lift_aws_error_tokens` (flat `__type` namespace-stripped + top-level `code`
   -> `upstream_type`/`upstream_code`, inert on native nested `{"error":{...}}`
   bodies; each token is bounded at the lift boundary via
@@ -1544,7 +1554,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   per attempt) and `end_of_input_items` for the close. Also owns `frame_type` (protocol frame classification from
   `:message-type` / `:event-type` / `:exception-type`) and `exception_error`
   (builds the in-stream error, status from
-  `aws_error::aws_stream_exception_status`), shared by both lanes
+  `aws_error::aws_stream_exception_status`, message bounded by
+  `routectl_core::bound_for_scrub`), shared by both lanes
 - `src/bedrock/eventstream.rs` -- InvokeModel-stream frame handler / payload
   interpreter (base64-unwrap of Anthropic SSE per frame, parsed by the shared
   `anthropic_api::sse::SseState` labelled `OpeningUsageOrigin::BedrockInvoke`,
@@ -1941,7 +1952,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `ReasoningDialect` / `HistoryReasoning`, and `RetryPolicy` (`classes:
   BTreeMap<ConfigFailureClass, u32>`, the `[retry.classes] <class> = <n>`
   same-target retry counts; `hard_retry_cap`, `max_honored_retry_after`);
-  `redact_secrets` / `secret_uris` for display. The whole `Config` tree
+  `redact_secrets` / `secret_uris` for display (an `env://` ref through
+  `routectl_auth::secret_uri_for_display`). The whole `Config` tree
   derives `schemars::JsonSchema` so `schema_gen.rs` can render the committed
   `routectl.schema.json`
 - `src/config/validate.rs` -- Config version preflight + non-schema
@@ -5583,7 +5595,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/lib.rs` -- crate root; the public facade. `memory_store`,
   `secret_capture`, `secret_ref`, and `store` are crate-internal modules
   surfaced only through root re-exports: `MemoryStore`, `SecretRef`,
-  `CredentialRef`, `SecretScheme`, `SecretStore`, and the secret-capture surface (`ManagedSecretStore`,
+  `CredentialRef`, `SecretScheme`, the `env://` display surface
+  (`env_name_for_display`, `secret_uri_for_display`, `NOT_AN_ENV_NAME`,
+  `NOT_AN_ENV_NAME_SHOWN`), `SecretStore`, and the secret-capture surface (`ManagedSecretStore`,
   `SecretCaptureError`, `SecretCaptureResult`, `default_secret_dir`,
   `env_ref`); feature-gated re-exports of `LocalProbe`, `LoginOptions`,
   `OAuthError`, `OAuthStore`, `OAuthStoreProjectCache`, `OpenOutcome` under
@@ -5602,9 +5616,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   pool; cli `config`, `doctor`, `provider add`), an off-list ref rendering as
   `unknown`; plus `CredentialRef` (root re-export), the parse of a provider's
   one `credential` string into a `SecretRef`, `aws://profile/<name>`,
-  `aws://chain` or `forwarded`, with a closed `scheme_label` vocabulary
+  `aws://chain` or `forwarded`, with a closed `scheme_label` vocabulary;
+  plus `is_env_name` (crate-internal: the portable env var name) and the
+  `env://` display rule `env_name_for_display` / `secret_uri_for_display`
+  (a name prints as written, anything else as `NOT_AN_ENV_NAME_SHOWN`), which
+  `SecretRef`'s Debug also uses
 - `src/memory_store.rs` -- default in-process `SecretStore` resolving
-  env/file/literal references at read-time
+  env/file/literal references at read-time; an unset var is named through
+  `env_name_for_display`
 - `src/atomic_write.rs` -- crate-internal (`pub(crate)`), unconditional (not
   behind the `oauth` feature) `write_0600_atomic(path, bytes)`: the ONE
   temp-file + fsync + rename + force-`0o600` + parent-dir-fsync (unix only)
@@ -6989,8 +7008,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `Router::has_forwarded_provider()`; a spoofed seam header with a
   non-matching nonce is treated as seam-absent). `map_error` -> `error_response`
   also echoes an `Error::Upstream.retry_after` reset hint onto a client-facing
-  `Retry-After` header (RFC 7231 integer seconds, sub-second hints rounded UP to
-  at least 1s) so a client SDK's own 429/503 backoff keeps the upstream hint.
+  `Retry-After` header (RFC 7231 integer seconds via
+  `local_unavailable::retry_after_secs`: rounded UP, clamped 1..=3600) so a
+  client SDK's own 429/503 backoff keeps the upstream hint.
   An `Error::LocalRefusal` renders as a 400 `invalid_request_error` whose
   envelope and stream terminal match an upstream 400 carrying the same
   refusal (pinned in `local_refusal_envelope_tests.rs`). An
@@ -7352,8 +7372,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/handlers/status/usage/fixture.rs` -- `cfg(test)` `populated_usage()`: the
   usage envelope folded by the panel's own `assemble`
 - `src/handlers/status/health/fixture.rs` -- `cfg(test)` `populated_health()`:
-  every target eligibility state, pools, seat driver, learned rows and wire-check
-  rows, through the panel's own mappers
+  every target eligibility state (an unusable seat with a login `fix` and an
+  unusable API-key target with a `remediation`), pools, seat driver, learned
+  rows and wire-check rows, through the panel's own mappers
 - `src/handlers/status/config/fixture.rs` -- `cfg(test)` `populated_config()`:
   the fixture config's effective view priced by a refreshed and a shipped table,
   through the panel's `build_panel`
@@ -7370,7 +7391,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   through the panel's own `build_from_sources`
 - `src/handlers/status/ui_case_fixtures.rs` -- `cfg(test)` review cases for
   Now, Accounts and Models (empty, one seat, five-seat pool, paced pool with
-  long seat names, logged out, failing poll, passthrough hop, dense; the
+  long seat names, logged out, key unusable, failing poll, passthrough hop,
+  dense; the
   paced and dense cases add a one-seat `standby` pool): a case config, a
   seeded ledger and daemon state, served as the
   aggregate and QUERY answers through the panels' own builders at any
@@ -7588,8 +7610,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   reads `route_targets`, `pool_eligibility` + `learned_capabilities` from that
   single view, mapping to `HealthPanel` (per-target
   `state_key`/`learned_lane`/`nickname`/`provider_name`/`upstream`/`seat_label`/`account`/`circuit`/`rpm_available`/`half_open_probe_in_flight`/`open_since_ms`/`last_outcome`/`last_outcome_at_ms`/`park_reason`/`parked_until_ms`
-  and an `eligibility` object `{reason, cause, since_ms, fix}` (fix from
-  `seat_fix`, only for `credential_unusable`); `pools` rows
+  and an `eligibility` object `{reason, cause, since_ms, fix, remediation}`
+  (from `seat_fix`, only for `credential_unusable`: `fix` the copyable
+  `SeatFix::bare_command`, `remediation` the `SeatFix::correction` sentence,
+  never both); `pools` rows
   `{pool, configured, eligible, by_reason}`; `seat_driver` and
   `usage_poll_driver` rows from the daemon's two `SeatDriverHealth`s;
   per-target `login_label`;
@@ -8214,7 +8238,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `modelsGroupState`, and the lane count); cause lines
   (`models-cause-<key>`, laid out by `modelsCauseLayout` before the first
   model a cause names, `modelsCauseLeads`) lead with the attention item's
-  subject, then the lane count, its words and fix; a model none of whose
+  subject, then the lane count, its words and fix (the copyable `fix`
+  command, or a `remediation` in plain words, `modelsCauseRemediation`); a
+  model none of whose
   lanes' nicknames carried a request moves under the muted `models-unused`
   label at the end of the list. The picked model's pane (`modelsPane`) holds
   one lane block per provider entry (`modelsLaneBlock`, `modelsLaneRows`:
@@ -8773,7 +8799,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   with serde, drops empty collections, and rebuilds it with identity keys first
   (`format`, `base_url` or an inline `cloud`, `credential`, `auth`,
   `account_id_ref`, `cloud_project_id`) then the rest in declaration order;
-  `render_provider_block` prints that same table. Also owns `toml_key` /
+  `render_provider_block` prints that same table, an `env://` value through
+  `routectl_auth::secret_uri_for_display` (`displayed_value`). Also owns
+  `toml_key` /
   `toml_string`. Never rewrites an existing block
 - `src/commands/provider_env.rs` -- conventional per-provider-kind credential
   env-var table (`env_var_for_kind`; each row also names its vendor host),
@@ -8988,7 +9016,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/log_sink.rs` -- the production tracing sink: `subscriber` (the one
   builder `main` installs via `init`) and `EscapingFields`, the field
   formatter that escapes control, format, separator and default-ignorable
-  characters
+  characters (`needs_escape`, per `routectl_core::is_hidden_or_control`)
 - `src/test_tz.rs` -- `in_zone(tz, module, test, body)` (`cfg(test)`): runs a
   test body in a child copy of the test binary with `TZ` set, so a local-time
   assertion is pinned to a named zone without touching the shared process
@@ -9114,7 +9142,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/commands/whoami.rs` -- `routectl whoami` -- prints OAuth seat state
   grouped by provider (default seat as `<provider> (default)`, labeled seats
   as `<provider>#<label>`), each with its own expiry; exits 0 when at least
-  one seat is logged in, 2 otherwise. `run` takes the chosen config path only
+  one seat is logged in, 2 otherwise; each provider and label through
+  `render_operator_text`. `run` takes the chosen config path only
   so an expired seat's login hint (`commands::rerun::seat_login_hint`) names
   that seat's `--label` and a non-default `--config`
 - `src/commands/rerun.rs` -- the literal rerun command a failure message
@@ -9124,15 +9153,17 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   character, non-UTF-8 path); `chosen_config_path` leaves the default file
   unnamed; `instruction` falls back to "re-run the same `...` command";
   `seat_login_command` builds `routectl [--config <path>] login <provider>
-  [--label <name>]` for one stored seat and `seat_login_hint` wraps it as "run `...` <purpose>", or a
-  sentence naming no command when it has no exact printable form.
+  [--label <name>]` for one stored seat (`None` when it has no exact
+  printable form) and `seat_login_hint` wraps it as "run `...` <purpose>",
+  else `NO_EXACT_LOGIN_COMMAND`, the sentence naming no command;
+  `backtick_quotable` drops a command a backtick quote would cut.
   Used by `login`, `refresh`, `whoami`, doctor's auth section, `provider add
   --login` and `init`
 - `src/commands/seat.rs` -- shared `--label` handling for the seat-aware
   OAuth commands: `validate_label` (rejects empty/whitespace labels,
   mirroring the `oauth://` ref parser) and `shell_word` (one POSIX shell
-  word for a printed command; used by doctor's login remediation and
-  `commands::rerun`)
+  word for a printed command; used by `login`, `refresh`, the login surface
+  and `commands::rerun`)
 - `src/commands/seat_report.rs` -- shared OAuth seat-pool report: pure
   `pool_rows(config, Option<&[seat_key]>)` joins every `[pools.<name>]` block
   against its members' refs (`PoolRow`/`PoolMember`/`PoolHealth`
@@ -9459,8 +9490,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   each naming the reason and the RFC3339 deadline; `with_unusable_seats`
   likewise attaches `UnusableSeat`s (state key, cause, since, fix line from
   `SeatFix` / `unusable_seat_fix`; `SeatFix::bare_command` is the copyable
-  login command and `SeatFix::correction` the sentence for a fix no command
-  makes), rendered by `unusable_seat_finding` as one
+  login command, `None` without an exact printable form, and
+  `SeatFix::correction` the sentence for a fix no command makes, including
+  `NO_EXACT_LOGIN_COMMAND` for such a login seat), rendered by `unusable_seat_finding` as one
   `unusable seat <state_key>` Warn each. `ServedInputs` also carries the
   daemon's boot-time `usage_db_path` (the cache section reads that ledger,
   never a reloaded config's path) and the per-read ledger budget both of its
@@ -9549,8 +9581,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (`leftover_catalog_files_finding`) naming the old catalog files still in the
   config folder, absent when none is, auth (no seats/expired -> WARN, store-open error ->
   FAIL, plus the served gather's parked and unusable seat findings; a login
-  remediation names `oauth_login_command`, `--label` and shell-quoting
-  included; an expired seat's names `rerun::seat_login_hint` for that seat
+  remediation names `oauth_login_command` (`None`, and then
+  `NO_EXACT_LOGIN_COMMAND`, without an exact printable form), `--label` and
+  shell-quoting included; an expired seat's names `rerun::seat_login_hint` for that seat
   and the context's `login_config`), pools
   (`section_seat_pools` + `pool_finding`: one finding per `[pools.<name>]`
   block from `seat_report::describe_pool` -- Warn naming a member with no
@@ -9560,9 +9593,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   config-plus-store only, since a doctor pass builds no router; an
   `auth_store_error` yields unknown presence and neither Warn nor Fail), seats
   (`section_seat_orphans`: a stored OAuth seat no provider entry references ->
-  WARN naming the seat key, remediation via `logout_target` so a labelled
-  seat's `routectl logout` hint carries `--label` rather than wiping the
-  default), secrets
+  WARN naming the seat key, remediation via `orphan_seat_remediation` so a
+  labelled seat's `routectl logout` hint carries `--label` rather than wiping
+  the default, and names no command when it has no exact printable form or
+  cannot sit in backticks), secrets
   (orphan managed file -> WARN, never auto-deleted), probe via the shared
   `probe_finding` seam, and `capability` -- the config-unavailable
   degradation line, or for a config that loads one Warn `learning` finding when
