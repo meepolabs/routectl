@@ -58,8 +58,8 @@
 //! header, a quota `extras` pair, a credential, a session key, an account id
 //! or email, a token, or any value from a body: the only identifiers that
 //! reach a log line are the routectl-internal account key and, for a refused
-//! usage body, its member names in the canonical layout of
-//! [`super::body_refusal`]; the only figures are counters.
+//! usage body or a member the poll reducer skipped, member names in the
+//! canonical layout of [`super::body_refusal`]; the only figures are counters.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -68,7 +68,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 
-use super::body_refusal::BodyRefusal;
+use super::body_refusal::{BodyRefusal, MemberList, SkippedMember};
 use super::freshness::ObservationStamp;
 use super::key::SeatKey;
 #[cfg(test)]
@@ -95,6 +95,11 @@ pub const MAX_OBSERVATION_AGE: Duration = Duration::from_hours(24 * 8);
 /// diagnostic into an unbounded log stream. The counters stay exact regardless;
 /// the WARN reports their running totals.
 const REJECTION_WARN_INTERVAL_SECS: u64 = 300;
+
+/// How many distinct skipped member names one store logs. The names are
+/// vendor-chosen, so the set is bounded rather than trusted to stay small;
+/// once it is full, no new name is remembered or logged.
+pub const MAX_LOGGED_SKIPPED_NAMES: usize = 32;
 
 /// Exact per-reason rejection counters plus the throttle stamp for their
 /// shared WARN.
@@ -215,6 +220,9 @@ pub struct QuotaStore {
     refused_by_admission: AtomicU64,
     /// Stored windows replaced by a confirmed run of lower readings.
     corrections_confirmed: AtomicU64,
+    /// The sanitized skipped member names already logged, at most
+    /// [`MAX_LOGGED_SKIPPED_NAMES`].
+    skipped_logged: Mutex<HashSet<String>>,
 }
 
 impl QuotaStore {
@@ -461,7 +469,35 @@ impl QuotaStore {
     /// with the refusal's variant, member path and the body's top-level
     /// member names and types on the WARN. Never a value.
     pub fn record_body_refusal(&self, key: &SeatKey, refusal: &BodyRefusal) {
-        self.count_and_warn(key, refusal.error.reason(), Some(refusal));
+        self.count_and_warn(key, refusal.error().reason(), Some(refusal));
+    }
+
+    /// Log each member a usage-body reducer skipped as not being a window,
+    /// once per sanitized name for the life of this store. Never a value.
+    pub fn record_skipped_members(&self, skipped: &[SkippedMember]) {
+        for member in skipped {
+            if !self.claim_skipped_name(member.member()) {
+                continue;
+            }
+            tracing::info!(
+                event = "usage_body_member_skipped",
+                vendor = member.vendor(),
+                member = member.member(),
+                members = member.members().listed(),
+                members_omitted = member.members().omitted() as u64,
+                "a usage body member is not a window and was skipped",
+            );
+        }
+    }
+
+    /// Claim the one line for `name`: true the first time it is seen while
+    /// the set has room.
+    fn claim_skipped_name(&self, name: &str) -> bool {
+        let mut logged = self.skipped_logged.lock();
+        if logged.len() >= MAX_LOGGED_SKIPPED_NAMES || logged.contains(name) {
+            return false;
+        }
+        logged.insert(name.to_owned())
     }
 
     fn count_and_warn(&self, key: &SeatKey, reason: RejectionReason, body: Option<&BodyRefusal>) {
@@ -470,15 +506,15 @@ impl QuotaStore {
             return;
         }
         let totals = self.rejections.totals();
-        let members = body.and_then(|refusal| refusal.members.as_ref());
+        let members = body.and_then(BodyRefusal::members);
         tracing::warn!(
             event = "quota_observation_rejected",
             seat = %routectl_core::sanitize_for_log(key.as_str()),
             reason = ?reason,
             body_error = body.map(BodyRefusal::error_word),
-            body_member = body.and_then(|refusal| refusal.member.as_deref()),
-            body_members = members.map(|list| list.listed.as_str()),
-            body_members_omitted = members.map(|list| list.omitted as u64),
+            body_member = body.and_then(BodyRefusal::member),
+            body_members = members.map(MemberList::listed),
+            body_members_omitted = members.map(|list| list.omitted() as u64),
             invalid_utilization_total = totals.invalid_utilization,
             expired_reset_total = totals.expired_reset,
             implausible_reset_total = totals.implausible_reset,

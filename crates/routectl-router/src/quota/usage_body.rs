@@ -31,7 +31,7 @@ use serde_json::{Map, Number, Value};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::body_refusal::{BodyRefusal, InMember, Refusal};
+use super::body_refusal::{BodyRefusal, InMember, Refusal, SkippedMember};
 use super::freshness::ObservationStamp;
 use super::reading::{
     AccountObservation, MAX_WINDOWS_PER_OBSERVATION, ObservationReport, ReadingSource, Scope,
@@ -118,30 +118,70 @@ impl UsageVendor {
         }
     }
 
-    /// [`UsageVendor::reduce`], with a refusal described for the log line:
-    /// the member it was reading and the body's top-level member names.
+    /// [`UsageVendor::reduce`], described for the log line: a refusal names
+    /// the member it was reading and the body's top-level member names, and
+    /// an observation carries the members the reducer skipped.
     pub(crate) fn reduce_explained(
         self,
         body: &[u8],
         observed: ObservationStamp,
-    ) -> Result<AccountObservation, BodyRefusal> {
+    ) -> Result<Explained, BodyRefusal> {
+        let members = parse_object(body).map_err(|error| BodyRefusal::new(error.into(), None))?;
+        let reduced = self.members_reducer()(&members, observed)
+            .map_err(|refusal| BodyRefusal::new(refusal, Some(&members)))?;
+        Ok(Explained {
+            skipped: reduced
+                .skipped
+                .iter()
+                .map(|(name, object)| SkippedMember::of(self.log_word(), name, object))
+                .collect(),
+            observation: reduced.observation,
+        })
+    }
+
+    const fn members_reducer(self) -> MembersReducer {
         match self {
-            Self::Anthropic => reduce_parsed(body, observed, reduce_anthropic_members),
-            Self::Codex => reduce_parsed(body, observed, reduce_codex_members),
+            Self::Anthropic => reduce_anthropic_members,
+            Self::Codex => reduce_codex_members,
+        }
+    }
+
+    /// The vendor as one fixed lowercase word for a log line.
+    pub(crate) const fn log_word(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::Codex => "codex",
         }
     }
 }
 
-type MembersReducer =
-    fn(&Map<String, Value>, ObservationStamp) -> Result<AccountObservation, Refusal>;
+/// An accepted body's observation plus every member the reducer skipped.
+#[derive(Debug)]
+pub struct Explained {
+    pub observation: AccountObservation,
+    pub skipped: Vec<SkippedMember>,
+}
 
-fn reduce_parsed(
+/// A reduced body: its observation and the members skipped as not being a
+/// window, each with its own object.
+struct Reduced<'a> {
+    observation: AccountObservation,
+    skipped: Vec<(&'a str, &'a Map<String, Value>)>,
+}
+
+type MembersReducer =
+    for<'a> fn(&'a Map<String, Value>, ObservationStamp) -> Result<Reduced<'a>, Refusal>;
+
+/// Reduce `body` with `reducer`, keeping only the variant of a refusal.
+fn reduce_plain(
     body: &[u8],
     observed: ObservationStamp,
     reducer: MembersReducer,
-) -> Result<AccountObservation, BodyRefusal> {
-    let members = parse_object(body).map_err(|error| BodyRefusal::new(error.into(), None))?;
-    reducer(&members, observed).map_err(|refusal| BodyRefusal::new(refusal, Some(&members)))
+) -> Result<AccountObservation, BodyError> {
+    let members = parse_object(body)?;
+    reducer(&members, observed)
+        .map(|reduced| reduced.observation)
+        .map_err(|refusal| refusal.error())
 }
 
 impl BodyError {
@@ -167,23 +207,31 @@ pub fn reduce_anthropic_body(
     body: &[u8],
     observed: ObservationStamp,
 ) -> Result<AccountObservation, BodyError> {
-    reduce_parsed(body, observed, reduce_anthropic_members).map_err(|refusal| refusal.error)
+    reduce_plain(body, observed, reduce_anthropic_members)
 }
 
 fn reduce_anthropic_members(
     members: &Map<String, Value>,
     observed: ObservationStamp,
-) -> Result<AccountObservation, Refusal> {
+) -> Result<Reduced<'_>, Refusal> {
     for name in ANTHROPIC_REQUIRED_MEMBERS {
         member(members, name)?;
     }
     let mut windows = Vec::new();
+    let mut skipped = Vec::new();
     for (name, value) in members {
-        if let Some(window) = anthropic_member_window(name, value, &observed).in_member(name)? {
+        if let Some(object) = scoped_non_window(name, value) {
+            skipped.push((name.as_str(), object));
+        } else if let Some(window) =
+            anthropic_member_window(name, value, &observed).in_member(name)?
+        {
             push_bounded(&mut windows, window)?;
         }
     }
-    complete(windows, observed)
+    Ok(Reduced {
+        observation: complete(windows, observed)?,
+        skipped,
+    })
 }
 
 /// The window one top-level member reports, if it is a window member at all.
@@ -192,9 +240,6 @@ fn anthropic_member_window(
     value: &Value,
     observed: &ObservationStamp,
 ) -> Result<Option<WindowReading>, Refusal> {
-    if is_scoped_non_window(name, value) {
-        return Ok(None);
-    }
     let Some(key) = anthropic_window_key(name)? else {
         return Ok(None);
     };
@@ -204,15 +249,17 @@ fn anthropic_member_window(
     anthropic_window(key, window, observed).map(Some)
 }
 
-/// True for a `seven_day_<x>` object with neither window member: a window in
-/// this body is by definition an object with those members.
-fn is_scoped_non_window(name: &str, value: &Value) -> bool {
-    name.starts_with(ANTHROPIC_SCOPED_WEEKLY_PREFIX)
-        && value.as_object().is_some_and(|object| {
-            ANTHROPIC_WINDOW_MEMBERS
-                .iter()
-                .all(|window_member| !object.contains_key(*window_member))
-        })
+/// The object of a `seven_day_<x>` member with neither window member: a
+/// window in this body is by definition an object with those members.
+fn scoped_non_window<'a>(name: &str, value: &'a Value) -> Option<&'a Map<String, Value>> {
+    if !name.starts_with(ANTHROPIC_SCOPED_WEEKLY_PREFIX) {
+        return None;
+    }
+    value.as_object().filter(|object| {
+        ANTHROPIC_WINDOW_MEMBERS
+            .iter()
+            .all(|window_member| !object.contains_key(*window_member))
+    })
 }
 
 /// Reduce a Codex usage body read at `observed`.
@@ -231,37 +278,45 @@ pub fn reduce_codex_body(
     body: &[u8],
     observed: ObservationStamp,
 ) -> Result<AccountObservation, BodyError> {
-    reduce_parsed(body, observed, reduce_codex_members).map_err(|refusal| refusal.error)
+    reduce_plain(body, observed, reduce_codex_members)
 }
 
 fn reduce_codex_members(
     members: &Map<String, Value>,
     observed: ObservationStamp,
-) -> Result<AccountObservation, Refusal> {
+) -> Result<Reduced<'_>, Refusal> {
     let rate_limit = member(members, "rate_limit")?
         .as_object()
         .ok_or(BodyError::WrongType)
         .in_member("rate_limit")?;
     let mut windows = Vec::new();
-    for window in codex_windows(rate_limit, None, &observed).in_member("rate_limit")? {
-        push_bounded(&mut windows, window)?;
-    }
+    push_codex_windows(&mut windows, rate_limit, None, &observed, &["rate_limit"])?;
     for entry in codex_additional_limits(members).in_member("additional_rate_limits")? {
-        for window in
-            codex_additional_windows(entry, &observed).in_member("additional_rate_limits")?
-        {
-            push_bounded(&mut windows, window)?;
-        }
+        let Some((rate_limit, scope)) =
+            codex_additional_limit(entry).in_member("additional_rate_limits")?
+        else {
+            continue;
+        };
+        push_codex_windows(
+            &mut windows,
+            rate_limit,
+            Some(&scope),
+            &observed,
+            &["additional_rate_limits", "rate_limit"],
+        )?;
     }
-    complete(windows, observed)
+    Ok(Reduced {
+        observation: complete(windows, observed)?,
+        skipped: Vec::new(),
+    })
 }
 
-/// The windows of one `additional_rate_limits` entry, scoped by its
-/// `metered_feature`.
-fn codex_additional_windows(
-    entry: &Map<String, Value>,
-    observed: &ObservationStamp,
-) -> Result<Vec<WindowReading>, Refusal> {
+/// An additional limit's `rate_limit` object and the scope it is read under.
+type ScopedLimit<'a> = (&'a Map<String, Value>, Scope);
+
+/// One `additional_rate_limits` entry's `rate_limit` object, if it has one,
+/// with the scope its `metered_feature` names.
+fn codex_additional_limit(entry: &Map<String, Value>) -> Result<Option<ScopedLimit<'_>>, Refusal> {
     let feature = member(entry, "metered_feature")?
         .as_str()
         .ok_or(BodyError::WrongType)
@@ -269,39 +324,58 @@ fn codex_additional_windows(
     let scope = Scope::new(feature)
         .map_err(|_| BodyError::NonCanonicalScope)
         .in_member("metered_feature")?;
-    let Some(rate_limit) = object_or_null(member(entry, "rate_limit")?).in_member("rate_limit")?
-    else {
-        return Ok(Vec::new());
-    };
-    codex_windows(rate_limit, Some(&scope), observed).in_member("rate_limit")
+    let rate_limit = object_or_null(member(entry, "rate_limit")?).in_member("rate_limit")?;
+    Ok(rate_limit.map(|rate_limit| (rate_limit, scope)))
 }
 
-/// The primary and secondary windows of one `rate_limit` object. Both members
-/// are required on the account's own limit (`scope` is `None`) and optional
-/// on an additional limit.
-fn codex_windows(
+/// Append the primary and secondary windows of one `rate_limit` object, read
+/// at member `path`, one at a time so the window bound refuses the body
+/// before the next window is read.
+fn push_codex_windows(
+    windows: &mut Vec<WindowReading>,
     rate_limit: &Map<String, Value>,
     scope: Option<&Scope>,
     observed: &ObservationStamp,
-) -> Result<Vec<WindowReading>, Refusal> {
-    let mut windows = Vec::new();
+    path: &[&str],
+) -> Result<(), Refusal> {
     for name in CODEX_WINDOW_MEMBERS {
-        let value = if scope.is_none() {
-            Some(member(rate_limit, name)?)
-        } else {
-            rate_limit.get(name)
-        };
-        let Some(window) = value
-            .map(object_or_null)
-            .transpose()
-            .in_member(name)?
-            .flatten()
-        else {
-            continue;
-        };
-        windows.push(codex_window(window, scope.cloned(), observed).in_member(name)?);
+        let read = codex_rate_limit_window(rate_limit, name, scope, observed);
+        let window = path
+            .iter()
+            .rev()
+            .fold(read, |read, segment| read.in_member(segment))?;
+        if let Some(window) = window {
+            push_bounded(windows, window)?;
+        }
     }
-    Ok(windows)
+    Ok(())
+}
+
+/// The window `rate_limit` reports under `name`. The member is required on
+/// the account's own limit (`scope` is `None`) and optional on an additional
+/// limit.
+fn codex_rate_limit_window(
+    rate_limit: &Map<String, Value>,
+    name: &str,
+    scope: Option<&Scope>,
+    observed: &ObservationStamp,
+) -> Result<Option<WindowReading>, Refusal> {
+    let value = if scope.is_none() {
+        Some(member(rate_limit, name)?)
+    } else {
+        rate_limit.get(name)
+    };
+    let Some(window) = value
+        .map(object_or_null)
+        .transpose()
+        .in_member(name)?
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    codex_window(window, scope.cloned(), observed)
+        .in_member(name)
+        .map(Some)
 }
 
 /// The `additional_rate_limits` entries; an absent or `null` member is none.

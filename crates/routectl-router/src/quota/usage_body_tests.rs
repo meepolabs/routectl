@@ -793,7 +793,13 @@ fn codex_additional_rate_limits_that_carry_no_window_add_none() {
 #[test]
 fn a_malformed_codex_additional_rate_limit_refuses_the_whole_body() {
     let window = codex_five_hour("12");
-    let rows: [(&str, String, BodyError); 5] = [
+    let unstarted_with_usage = codex_window_json(
+        "50",
+        "604800",
+        "604800",
+        &(OBSERVED_EPOCH_SECS + 604_800).to_string(),
+    );
+    let rows: [(&str, String, BodyError); 6] = [
         (
             "non-canonical metered feature",
             codex_with_additional(&format!(
@@ -829,6 +835,18 @@ fn a_malformed_codex_additional_rate_limit_refuses_the_whole_body() {
                     .map(|i| additional_entry(&format!("codex_{i}"), &window, "null"))
                     .collect::<Vec<_>>()
                     .join(", ")
+            )),
+            BodyError::TooManyWindows,
+        ),
+        (
+            "a refused window past the bound is counted as too many windows",
+            codex_with_additional(&format!(
+                "[{}, {}]",
+                (1..MAX_WINDOWS_PER_OBSERVATION)
+                    .map(|i| additional_entry(&format!("codex_{i}"), &window, "null"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                additional_entry("codex_over", &window, &unstarted_with_usage)
             )),
             BodyError::TooManyWindows,
         ),

@@ -39,7 +39,7 @@ fn detail(event: &CapturedEvent) -> [Option<&str>; 4] {
 
 #[test]
 fn a_refused_body_names_the_variant_the_member_and_the_typed_top_level_members() {
-    let rows: [(&str, UsageVendor, &str, [Option<&str>; 4]); 6] = [
+    let rows: [(&str, UsageVendor, &str, [Option<&str>; 4]); 7] = [
         (
             "array under a scoped weekly",
             UsageVendor::Anthropic,
@@ -59,6 +59,17 @@ fn a_refused_body_names_the_variant_the_member_and_the_typed_top_level_members()
                 Some("missing_member"),
                 Some("seven_day_sonnet.resets_at"),
                 Some("five_hour:null,plan:string,seven_day:null,seven_day_sonnet:object"),
+                Some("0"),
+            ],
+        ),
+        (
+            "required weekly is a non-window object",
+            UsageVendor::Anthropic,
+            r#"{"five_hour": null, "seven_day": {}}"#,
+            [
+                Some("missing_member"),
+                Some("seven_day.utilization"),
+                Some("five_hour:null,seven_day:object"),
                 Some("0"),
             ],
         ),

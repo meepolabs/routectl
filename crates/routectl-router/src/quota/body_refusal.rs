@@ -1,8 +1,12 @@
-//! What a refused usage body may say about itself in a log line.
+//! What a usage body may say about itself in a log line.
 //!
 //! A refusal names the [`BodyError`] variant, the member path the reducer was
-//! reading, and the body's top-level member names with their JSON types.
-//! Never a value: no number, no string content, no token.
+//! reading, and the body's top-level member names with their JSON types. A
+//! member the reducer skipped names itself and its own member names with
+//! their JSON types. Never a value: no number, no string content, no token.
+//!
+//! Every name these types hold went through [`sanitize_member_name`]: their
+//! fields are private, so the sanitizing constructors are the only way in.
 //!
 //! # The name rule
 //!
@@ -22,7 +26,7 @@ use super::usage_body::BodyError;
 /// The longest member name written to a log line, in characters.
 pub const MAX_LOGGED_NAME_CHARS: usize = 64;
 
-/// The most top-level member names one refusal lists.
+/// The most member names one list carries.
 pub const MAX_LOGGED_MEMBERS: usize = 32;
 
 const NAME_REPLACEMENT: char = '?';
@@ -31,11 +35,15 @@ const NAME_CUT_MARK: char = '~';
 /// A reducer refusal plus the member path it was reading, already sanitized.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
-    pub error: BodyError,
-    pub member: Option<String>,
+    error: BodyError,
+    member: Option<String>,
 }
 
 impl Refusal {
+    pub const fn error(&self) -> BodyError {
+        self.error
+    }
+
     /// A member the shape requires was absent from its object.
     pub fn missing(name: &str) -> Self {
         Self::from(BodyError::MissingMember).within(name)
@@ -84,12 +92,9 @@ impl<T, E: Into<Refusal>> InMember<T> for Result<T, E> {
 /// A refused body, described for the log line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodyRefusal {
-    pub error: BodyError,
-    /// The sanitized member path the reducer was reading, when the refusal
-    /// is about one member.
-    pub member: Option<String>,
-    /// The body's top-level members, when it parsed to an object.
-    pub members: Option<MemberList>,
+    error: BodyError,
+    member: Option<String>,
+    members: Option<MemberList>,
 }
 
 impl BodyRefusal {
@@ -100,6 +105,21 @@ impl BodyRefusal {
             member: refusal.member,
             members: members.map(MemberList::of),
         }
+    }
+
+    pub const fn error(&self) -> BodyError {
+        self.error
+    }
+
+    /// The sanitized member path the reducer was reading, when the refusal
+    /// is about one member.
+    pub fn member(&self) -> Option<&str> {
+        self.member.as_deref()
+    }
+
+    /// The body's top-level members, when it parsed to an object.
+    pub const fn members(&self) -> Option<&MemberList> {
+        self.members.as_ref()
     }
 
     /// The variant as one fixed snake_case word. A refusal by the window
@@ -122,16 +142,59 @@ impl BodyRefusal {
     }
 }
 
-/// Top-level member names with their JSON types, bounded by count.
+/// A member the reducer skipped as not being a window, described for the
+/// log line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedMember {
+    vendor: &'static str,
+    member: String,
+    members: MemberList,
+}
+
+impl SkippedMember {
+    /// Describe `vendor`'s skipped member `name`, an object whose own members
+    /// are `object`.
+    pub fn of(vendor: &'static str, name: &str, object: &Map<String, Value>) -> Self {
+        Self {
+            vendor,
+            member: sanitize_member_name(name),
+            members: MemberList::of(object),
+        }
+    }
+
+    pub const fn vendor(&self) -> &'static str {
+        self.vendor
+    }
+
+    /// The skipped member's sanitized name.
+    pub fn member(&self) -> &str {
+        &self.member
+    }
+
+    /// The skipped object's own member names and types.
+    pub const fn members(&self) -> &MemberList {
+        &self.members
+    }
+}
+
+/// Member names with their JSON types, bounded by count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberList {
-    /// `name:type` pairs joined by `,`, in the map's iteration order.
-    pub listed: String,
-    /// How many names the count cap left out.
-    pub omitted: usize,
+    listed: String,
+    omitted: usize,
 }
 
 impl MemberList {
+    /// `name:type` pairs joined by `,`, in the map's iteration order.
+    pub fn listed(&self) -> &str {
+        &self.listed
+    }
+
+    /// How many names the count cap left out.
+    pub const fn omitted(&self) -> usize {
+        self.omitted
+    }
+
     fn of(members: &Map<String, Value>) -> Self {
         let listed = members
             .iter()

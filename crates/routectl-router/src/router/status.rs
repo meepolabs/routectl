@@ -233,22 +233,21 @@ impl Router {
         // written) only after it is released.
         let outcome = self
             .under_current_generation(account, generation, || match &reduced {
-                Ok(observation) => self
+                Ok(explained) => self
                     .quota_store
-                    .observe_account_uncounted(&key, observation)
-                    .map(|()| AcceptedReading::of(observation))
+                    .observe_account_uncounted(&key, &explained.observation)
+                    .map(|()| AcceptedReading::of(&explained.observation))
                     .map_err(PolledUsageRejection::from),
-                Err(refusal) => Err(PolledUsageRejection::Body(refusal.error)),
+                Err(refusal) => Err(PolledUsageRejection::Body(refusal.error())),
             })
             .ok_or(PolledUsageRejection::Superseded)?;
-        match (&outcome, &reduced) {
-            (Err(PolledUsageRejection::Body(_)), Err(refusal)) => {
-                self.quota_store.record_body_refusal(&key, refusal);
-            }
-            (Err(PolledUsageRejection::Rejected(reason)), _) => {
-                self.quota_store.record_rejection(&key, *reason);
-            }
-            _ => {}
+        if let Err(refusal) = &reduced {
+            self.quota_store.record_body_refusal(&key, refusal);
+        } else if let Err(PolledUsageRejection::Rejected(reason)) = &outcome {
+            self.quota_store.record_rejection(&key, *reason);
+        }
+        if let Ok(explained) = &reduced {
+            self.quota_store.record_skipped_members(&explained.skipped);
         }
         outcome
     }

@@ -56,3 +56,34 @@ fn each_seat_naming_line_escapes_control_bytes_in_the_key() {
         assert!(!seat.contains(['\u{1b}', '\n']), "row: {event}: {seat:?}");
     }
 }
+
+#[test]
+fn the_skipped_member_log_stops_remembering_names_at_its_cap() {
+    let store = QuotaStore::default();
+    let object = serde_json::Map::new();
+    let names: Vec<String> = (0..=MAX_LOGGED_SKIPPED_NAMES)
+        .map(|i| format!("seven_day_s{i:02}"))
+        .collect();
+    let skipped: Vec<SkippedMember> = names
+        .iter()
+        .map(|name| SkippedMember::of("anthropic", name, &object))
+        .collect();
+
+    let first = routectl_testkit::capture_events(|| store.record_skipped_members(&skipped));
+    let again = routectl_testkit::capture_events(|| store.record_skipped_members(&skipped));
+
+    let logged: Vec<&str> = first
+        .iter()
+        .filter(|e| e.field("event") == Some("usage_body_member_skipped"))
+        .filter_map(|e| e.field("member"))
+        .collect();
+    let expected: Vec<&str> = names[..MAX_LOGGED_SKIPPED_NAMES]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(logged, expected);
+    assert!(
+        again.is_empty(),
+        "nothing logs once the set is full: {again:?}"
+    );
+}

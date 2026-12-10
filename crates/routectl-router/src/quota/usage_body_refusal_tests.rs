@@ -107,6 +107,29 @@ fn a_scoped_weekly_object_with_one_window_member_is_a_window_and_stays_strict() 
 }
 
 #[test]
+fn a_required_window_that_is_a_non_window_object_still_refuses_the_body() {
+    let rows = [
+        (
+            "empty weekly object",
+            r#"{"five_hour": null, "seven_day": {}}"#,
+        ),
+        (
+            "weekly object holding rows",
+            r#"{"five_hour": null, "seven_day": {"rows": []}}"#,
+        ),
+        (
+            "five-hour object holding rows",
+            r#"{"five_hour": {"rows": []}, "seven_day": null}"#,
+        ),
+    ];
+    for (name, body) in rows {
+        let outcome = reduce_anthropic_body(body.as_bytes(), observed()).map(|_| ());
+
+        assert_eq!(outcome, Err(BodyError::MissingMember), "row: {name}");
+    }
+}
+
+#[test]
 fn a_scoped_weekly_member_that_is_not_an_object_or_null_refuses_the_body() {
     let rows = [
         (
