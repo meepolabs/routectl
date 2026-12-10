@@ -39,9 +39,11 @@ people log in to the machine, and when routectl runs all the time, even on a mac
 To set one, store a long random value in a file that only you can read:
 
 ```bash
-umask 077
-openssl rand -hex 32 > ~/.config/routectl/listener-token
+(umask 077 && openssl rand -hex 32 > ~/.config/routectl/listener-token)
 ```
+
+The parentheses keep the owner-only `umask` to that one command. If the file already exists, also run
+`chmod 600 ~/.config/routectl/listener-token`.
 
 Then name the file in `~/.config/routectl/config.toml` by its full path, which
 `echo ~/.config/routectl/listener-token` prints. Put that path directly after `file://`:
@@ -78,7 +80,8 @@ Status: TESTED.
    claude
    ```
 
-2. The first time, Claude Code asks whether to use this API key. Answer yes.
+2. The first time, Claude Code asks whether to use this API key. Choose `Yes`; in Claude Code 2.1.340 the
+   answer selected at first is `No`.
 
 3. Run `/status` inside Claude Code. The `Anthropic base URL` line shows `http://127.0.0.1:8787`.
 

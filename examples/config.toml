@@ -160,14 +160,14 @@ auth       = "aws-sigv4"
 # share a provider; Bedrock builds a separate provider instance per model
 # so each gets its own circuit breaker.
 
-# Adaptive-thinking model on the Anthropic subscription POOL (Opus 4.7+),
+# Adaptive-thinking model on the Anthropic subscription POOL (Opus 4.8),
 # so dispatch spreads across both seats.
 # A client's own thinking object is forwarded as sent; routectl repairs and
 # learns the enabled-thinking rejection per lane. An effort-only request
 # (no thinking object) gets no thinking added.
 [models.opus-direct]
 provider = "anthropic"
-upstream = "claude-opus-4-7-20260301"
+upstream = "claude-opus-4-8"
 
 # Bedrock-hosted Sonnet 4.5 (legacy fixed-budget thinking shape).
 # A client's thinking object is forwarded as sent, and a request from
@@ -186,7 +186,7 @@ upstream      = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 # Reasoning-tier model on DeepSeek.
 [models.deepseek-r]
 provider          = "deepseek"
-upstream          = "deepseek-reasoner"
+upstream          = "deepseek-v4-pro"
 # deepseek v4+ requires reasoning echo-back on multi-turn history.
 history_reasoning = "preserve"
 # DeepSeek uses its own reasoning_content field, not standard effort.
@@ -195,19 +195,19 @@ reasoning_dialect = "deepseek"
 # OpenRouter passthrough; OpenRouter decides its own effort translation.
 [models.opus-or]
 provider = "openrouter"
-upstream = "anthropic/claude-opus-4-7-20260301"
+upstream = "anthropic/claude-opus-4.8"
 
 # Heavy-tier on the Codex POOL (OpenAI Responses API, OpenAI-shape
 # egress). An effort level the upstream refuses is repaired and learned
 # per lane.
 [models.codex-deep]
 provider = "codex"
-upstream = "gpt-5.4"
+upstream = "gpt-6.2-astra"
 
 # Cost-tier on the same pool.
 [models.codex-fast]
 provider = "codex"
-upstream = "gpt-5.4"
+upstream = "gpt-6.2-sol"
 
 # A model's token limits are set here and nowhere else. `context_window`
 # (total tokens) lets the window gate skip a model a request cannot fit
@@ -241,7 +241,7 @@ heavy = ["opus-direct", "sonnet-bedrock"]
 "claude-haiku-*" = "haiku-bedrock-cheap"
 
 # Specific exact match -- wins over any glob that also matches.
-"deepseek-reasoner" = "deepseek-r"
+"deepseek-v4-pro" = "deepseek-r"
 
 # Default: any wire model that doesn't match exact or glob lands here.
 default = "codex-deep"
@@ -350,7 +350,7 @@ inferred_window_hours = 1       # window for a second observation to confirm an 
 
 # [models.deepseek-r1]
 # provider          = "deepseek-anthropic"
-# upstream          = "deepseek-reasoner"
+# upstream          = "deepseek-v4-pro"
 # history_reasoning = "preserve"
 
 # ---- MITM front-proxy (optional, default off) ----

@@ -67,13 +67,13 @@ routectl's DeepSeek handling is built on this upstream behavior (not re-verified
 ```toml
 [providers.example-deepseek-host]
 format = "openai-chat"
-base_url = "https://opencode.ai/zen/go/v1"
+base_url = "https://opencode.ai/inference/go/openai/v1"
 credential = "env://OPENCODE_GO_API_KEY"
 auth = "bearer"
 
 [models.ds-v4]
 provider          = "example-deepseek-host"
-upstream          = "deepseek-v4-flash"
+upstream          = "deepseek-v4.1-flash"
 reasoning_dialect = "deepseek"          # so response reasoning lifts correctly
 history_reasoning = "preserve"          # echoes reasoning_content back to upstream
 ```
@@ -406,7 +406,7 @@ OpenRouter uses `HTTP-Referer` to identify your app in its rankings and `X-Title
 
 ### opencode (opencode.ai)
 
-An `openai-chat` entry whose `base_url` is on `opencode.ai` (the DeepSeek example above uses `https://opencode.ai/zen/go/v1`) sends an `x-opencode-session` header on every chat-completion request (the `routectl provider probe` model list gets none). Its value is the lowercase hex SHA-256 of the request's conversation key. When the harness sends no conversation id, that key is usually the one routectl derives from the conversation's opening, so every turn of a conversation sends the same value. A request that stays keyless (an availability probe, a request with no user message, or any request when routectl has no salt) gets a random id of the same shape, new on every upstream call. A value for `x-opencode-session` in the entry's `header_extras` replaces it. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
+An `openai-chat` entry whose `base_url` is on `opencode.ai` (the DeepSeek example above uses `https://opencode.ai/inference/go/openai/v1`) sends an `x-opencode-session` header on every chat-completion request (the `routectl provider probe` model list gets none). Its value is the lowercase hex SHA-256 of the request's conversation key. When the harness sends no conversation id, that key is usually the one routectl derives from the conversation's opening, so every turn of a conversation sends the same value. A request that stays keyless (an availability probe, a request with no user message, or any request when routectl has no salt) gets a random id of the same shape, new on every upstream call. A value for `x-opencode-session` in the entry's `header_extras` replaces it. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
 
 ### OpenAI / o-series / GPT-5
 
@@ -812,7 +812,7 @@ its own `[models.X]` row and chain the nicknames in `[aliases]`:
 ```toml
 [providers.example-deepseek-host]
 format     = "openai-chat"
-base_url   = "https://opencode.ai/zen/go/v1"
+base_url   = "https://opencode.ai/inference/go/openai/v1"
 credential = "env://OPENCODE_GO_API_KEY"
 auth       = "bearer"
 
@@ -830,7 +830,7 @@ auth       = "bearer"
 
 [models.ds-go]
 provider = "example-deepseek-host"
-upstream = "deepseek-v4-flash"
+upstream = "deepseek-v4.1-flash"
 
 [models.ds-or]
 provider = "openrouter"

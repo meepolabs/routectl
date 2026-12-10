@@ -84,11 +84,15 @@ Other ways to get it:
   the release binary through cargo. This path checks neither a checksum nor a signature.
 - **Windows (x86_64).** Download `routectl-<version>-windows-x86_64.exe` from the
   [releases page](https://github.com/meepolabs/routectl/releases/latest). There is no installer for
-  Windows, and Windows is not part of the release run (see the [support policy](docs/SUPPORT.md#platforms)).
+  Windows.
 - **From source.** With Rust 1.95: `git clone https://github.com/meepolabs/routectl`, then
   `cargo build --release` inside it. The binary is `target/release/routectl`.
 
 The Linux binaries need glibc 2.35 or later. There is no binary for systems built on musl, such as Alpine.
+
+The release run covers Linux x86_64 only. The Linux aarch64, macOS and Windows binaries are built and
+started once to check their version; they are not part of the release run (see the
+[support policy](docs/SUPPORT.md#platforms)).
 
 Check the install:
 

@@ -817,11 +817,11 @@ locally (`tool-pairing`) and the chain moves to the next target; when no
 other target remains the client gets a **local HTTP 400**
 (`invalid_request_error` on the Anthropic envelope, `validation_error` on
 the OpenAI one) naming the defect class and the offending message index,
-never a tool id or tool content. Separately, the `anthropic-api` egress
-refuses a tool result turn from a translating ingress (an OpenAI
-`role: tool` message or a Responses `function_call_output`) whose tool-call
-id is missing or empty locally (`tool-call-id-missing`), since it builds
-that result's block from the id, and the chain likewise moves on. A
+never a tool id or tool content. Separately, an
+`anthropic-messages` or `bedrock-invoke` entry refuses a tool result turn
+(for example an OpenAI `role: tool` message or a Responses
+`function_call_output`) whose tool-call id is missing or empty locally (`tool-call-id-missing`), since it builds that
+result's block from the id, and the chain likewise moves on. A
 `tool_result` block a client sends on `/v1/messages` is relayed as is, so
 an empty or absent `tool_use_id` there reaches the upstream. Either way,
 when the id-less result follows a tool call turn, the pairing defect is
@@ -1174,8 +1174,10 @@ key counts as a conversation key in every row.
 - The key is salted with a random secret made once per install and kept
   owner-only (`0600`) in `conversation_key_salt` in the config folder
   (`$XDG_CONFIG_HOME/routectl`, else `~/.config/routectl`). routectl reads
-  it once at startup, creates it when it is missing and replaces it when it
-  is not a valid salt. Deleting the file changes every derived key once,
+  it once at startup and creates it when it is missing. When it is a regular
+  file of the wrong size, routectl replaces it. When it is a symlink or not a
+  regular file, routectl leaves it in place and derives no key for that run.
+  Deleting the file changes every derived key once,
   from the next start.
 - If the salt file cannot be read, or cannot be created, routectl derives
   no key for that run and logs one warning at startup.
@@ -2108,8 +2110,8 @@ accounting is per-attempt (not per-request).
 
 | Field                          | Type       | Default         | Effect |
 |--------------------------------|------------|-----------------|--------|
-| `rpm_limit`                    | Option<u32> | None (disabled) | Maximum requests per minute to this provider. When exceeded the router treats this provider as a fallbackable failure and tries the next chain entry. Resolution order: per-provider > claiming pool > None. |
-| `circuit_failures`             | Option<u32> | 5               | Trip the circuit breaker after this many consecutive failed attempts. Once tripped, the router skips this provider for `circuit_cooldown_ms`. Resolution order: per-provider > claiming pool > 5. `0` turns the breaker off and stops the walk: a provider `0` wins over its pool's value, and a pool `0` wins over the default. |
+| `rpm_limit`                    | Option<u32> | None (disabled) | Maximum requests per minute to each model on this provider (each model's account, in a pool). When exceeded the router treats that model as a fallbackable failure and tries the next chain entry. Resolution order: per-provider > claiming pool > None. |
+| `circuit_failures`             | Option<u32> | 5               | Trip the circuit breaker after this many consecutive failed attempts. Once tripped, the router skips that model (that model's account, in a pool) for `circuit_cooldown_ms`; other models on the same provider are not affected. Resolution order: per-provider > claiming pool > 5. `0` turns the breaker off and stops the walk: a provider `0` wins over its pool's value, and a pool `0` wins over the default. |
 | `circuit_cooldown_ms`          | Option<u64> | 60000 (60s)     | How long to keep the circuit open once tripped. Resolution order: per-provider > claiming pool > 60s. Unused while the breaker is off. |
 | `request_timeout_ms`           | Option<u64> | 1800000 (30 min) | Per-attempt timeout on complete and count-tokens requests; a stream that has committed content is not cut by it. Resolution order: per-provider `request_timeout_ms` > claiming pool > global `[retry] request_timeout_ms` > 1800000 (30 min). Per-alias retry overrides were removed in v0.6; to vary timeouts per route, split into distinct `[providers.X]` entries. |
 | `stream_first_byte_timeout_ms` | Option<u64> | 300000 (5 min)  | Per-provider first-content timeout for streaming responses (content-free leading chunks do not satisfy it). Resolution order: per-model > per-provider > claiming pool > global `[retry] stream_first_byte_timeout_ms` > 300000 (5 min). |
@@ -2197,8 +2199,8 @@ max_attempts                  = 3
 initial_backoff_ms            = 250
 backoff_multiplier            = 2.0
 jitter_ms                     = 50
-request_timeout_ms            = 300000        # 5 min per attempt
-stream_first_byte_timeout_ms  = 90000         # 90s -- thinking models stall
+request_timeout_ms            = 1800000       # 30 min per attempt
+stream_first_byte_timeout_ms  = 300000        # 5 min to the first content
 probe_max_tokens              = 1             # keep availability probes in their pool
 
 # Same-target retry count per failure kind; a class named here takes
@@ -3379,12 +3381,13 @@ a fourth section: an ADVISORY projection of whether breaking a warm
 prompt-cache to apply a proposed prefix cut would be net-positive. It is
 offline-only and never mutates a request, resolves a secret, or touches
 the network -- it is advice, computed from fixed cache rules per
-`[providers.X] kind` (the same rules the would-trim advisory and the
-K-gate read): `anthropic-api` and `bedrock` write at 1.25x and read at
-0.1x with a 5-minute TTL and a 4096-token floor; `openai-compat` caches
-automatically (1.0x / 0.1x, 5 minutes, 4096 tokens); `openai-responses`
-caches automatically (0.1x reads, 24 hours, 1024 tokens); `gemini` (under
-development, not ready to use) has no rules. The model and any per-model
+`[providers.X] format` (the same rules the would-trim advisory and the
+K-gate read): `anthropic-messages`, `bedrock-invoke` and `bedrock-converse`
+write at 1.25x and read at 0.1x with a 5-minute TTL and a 4096-token floor;
+`openai-chat` caches automatically (1.0x / 0.1x, 5 minutes, 4096 tokens);
+`openai-responses` caches automatically (0.1x reads, 24 hours, 1024
+tokens); `gemini` and `gemini-cloud-code` (under development, not ready to
+use) have no rules. The model and any per-model
 prices play no part.
 
 ```sh
@@ -3601,7 +3604,7 @@ catalog`. That catalog is gone. What replaced each part:
   context_window` and `max_output_tokens`. With no `max_output_tokens`, an
   egress that must send `max_tokens` fills 64000.
 - **Cache rules** (write and read multipliers, TTL, minimum cacheable
-  prefix) are fixed per `[providers.X] kind`; see the
+  prefix) are fixed per `[providers.X] format`; see the
   [cache-break economics projection](#cache-break-economics-projection-advisory).
 
 Cells in a leftover `catalog_overlay.json` are **not migrated**: they stop
