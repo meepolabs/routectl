@@ -5644,8 +5644,9 @@ Two structured panels render after the sections:
   cannot be printed)`. The label is quoted and an unknown OAuth provider
   handled as in the doctor's `auth` section above. `fix` and `remediation`
   are never both set, and both are null for every reason but
-  `credential_unusable`. Every key is always present. `pools` lists each pool's `configured` and `eligible` seat
-  counts and `by_reason` (`reason`, `seats`) for the others, highest
+  `credential_unusable`. Every key is always present. `pools` lists each
+  pool's `configured` and `eligible` seat counts and `by_reason` (`reason`,
+  `seats`) for the others, highest
   priority first; `seat_driver` is the background refresh driver's health (see
   [Background refresh of managed logins](#background-refresh-of-managed-logins))
   and `usage_poll_driver` the background usage poll's, with the same keys
