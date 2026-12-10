@@ -5767,7 +5767,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   closed-channel and disabled-gate drops are counted, not surfaced.
 
 - `src/lib.rs` -- crate root and public facade: the producer handle, record
-  types, writer (`UsageWriter`/`ShutdownOutcome`), DB opens and migrations,
+  types, writer (`UsageWriter`/`ShutdownOutcome`/`QueueAtDeadline`), DB opens and migrations,
   the read-side query surface and cost estimation; see its `pub use` list
 - `src/record.rs` -- `UsageRecord` (one field per WRITTEN capture column, the
   v18 request-observation fields, the v19 per-reason skip counts, the v20
@@ -5882,8 +5882,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `UsageCounters` (enqueued / dropped_full / dropped_closed / persisted /
   write_errors / prune_errors plus the capability-event trio capability_events_enqueued /
   capability_events_dropped_full / capability_events_persisted, and the five
-  `account_readings_*` history counters); `try_send_account_readings` hands one
-  observation's history rows to the writer, best effort
+  `account_readings_*` history counters, and the in-hand flag: `begin_handling_message`
+  returns the crate-internal `HandlingMessage` guard that clears it on drop, unwind included,
+  and the shutdown drain reads it through `is_handling_message`); `try_send_account_readings`
+  hands one observation's history rows to the writer, best effort
 - `src/ledger_gap.rs` -- `GapTracker`: the writer thread's record of
   queue-full request drops, appended to `ledger_gaps` as they occur
   (`QUEUE_FULL_CAUSE` is the crate-internal cause token)
@@ -6156,7 +6158,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `src/writer.rs` -- `UsageWriter`, the single writer thread: opens the DB at
   boot (no-op drain on failure), drains the opaque `WriterMessage` channel into
   `requests` / `capability_events` / `account_readings`, records `ledger_gaps`,
-  and `shutdown` -> `ShutdownOutcome`; see its module doc
+  and `shutdown` -> `ShutdownOutcome` (`TimedOut { queue: QueueAtDeadline }` is
+  `Empty`, `Abandoned(n)` with n = queued writer messages plus the one in hand, or
+  `Unknown`; `queue_at_deadline` computes it and `log_drain_timed_out` logs INFO for
+  `Empty`, WARN otherwise); see its module doc
 - `src/account_reading.rs` -- `AccountReadingRow` (one `account_readings`
   history row; `report()` derives `windows` / `no_windows` from whether it
   carries an `AccountReadingWindow`) and the token enums
@@ -6201,7 +6206,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   non-tombstone `capability_events` rows below the latest tombstone's rowid,
   guarded by the `META_LEGACY_CAPABILITY_PURGE` marker (value = deleted count,
   marker and delete in one transaction); called from the writer's open, not
-  from `db::open`
+  from `db::open`. `migrate_to_current` steps through `apply_step` and logs one
+  INFO summary (`from_version`, `to_version`, `steps`) when any step ran;
+  `log_stopped_partway` logs a WARN with `reached_version` when a step fails
+  after an earlier one of the same run committed
 - `src/retention.rs` -- `prune` (startup-only, best-effort) dropping
   `requests` rows older than the configured retention window, and
   `prune_capability_events` (same shape for the `capability_events` ledger)
@@ -6289,7 +6297,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   bounded-drain shutdown
   (`serve_with_bounded_drain` + `drain_deadline_watcher` + `DRAIN_DEADLINE`),
   MITM front-proxy spawn (`start_mitm_proxy`), and the usage-writer lifecycle
-  (`build_usage_writer` / `drain_usage_writer`). Boot resolves the bound
+  (`build_usage_writer` / `drain_usage_writer`; `log_usage_drain_outcome` maps the
+  outcome to the stop line: INFO for an empty queue, WARN with `abandoned` for
+  abandoned messages, WARN "may be lost" when the count is unknown). Boot resolves the bound
   address and the listener tokens, then applies BOTH security refuses (the
   `[mitm]`-on-non-loopback hard refuse, then the token-less public-bind refuse)
   BEFORE any ledger-reading warm and before the writer starts, so a doomed boot
