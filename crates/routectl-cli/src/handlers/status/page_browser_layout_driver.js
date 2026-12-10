@@ -611,6 +611,17 @@
   var TWO_DIGIT_TALLY = { broken: 12, degraded: 30 };
   var WIDE_TALLY = { broken: 9000000, degraded: 9000000 };
 
+  // The aggregate answer `agg` badged by `tally`, or with no badge at all
+  // for a null tally.
+  function serveTally(agg, tally) {
+    var attention = agg.panels.attention.data;
+    attention.counts.broken = tally ? tally.broken : 0;
+    attention.counts.degraded = tally ? tally.degraded : 0;
+    agg.panels.models.data.rows.forEach(function (row, i) {
+      row.state = tally && i < 3 ? 'degraded' : 'ok';
+    });
+  }
+
   // The served state the controls are read under, step by step: a daemon
   // down from the start (the poll label reconnecting through the real
   // back-off), then up again with no badges, then the dense case's badges,
@@ -628,17 +639,8 @@
       }
       if (url.pathname !== '/status') { return text; }
       var agg = JSON.parse(text);
-      var attention = agg.panels.attention.data;
-      attention.verdict = mode.verdict;
-      if (mode.tally) {
-        attention.counts.broken = mode.tally.broken;
-        attention.counts.degraded = mode.tally.degraded;
-        agg.panels.models.data.rows.forEach(function (row, i) { if (i < 3) { row.state = 'degraded'; } });
-      } else {
-        attention.counts.broken = 0;
-        attention.counts.degraded = 0;
-        agg.panels.models.data.rows.forEach(function (row) { row.state = 'ok'; });
-      }
+      agg.panels.attention.data.verdict = mode.verdict;
+      serveTally(agg, mode.tally);
       return JSON.stringify(agg);
     });
     var label = document.getElementById('poll-label');
@@ -1353,6 +1355,139 @@
         traffic_rows: body.querySelectorAll('#traffic-groups tr.exp-row').length
       };
       return out;
+    });
+  });
+
+  // ---- the tabs row's spacing across widths --------------------------------
+
+  // The window widths the spacing is read at, one frame resized through
+  // them in turn: 720 to 1440 px in 20 px steps.
+  var SPACING_SWEEP = { from: 720, to: 1440, step: 20 };
+  // A timer, not two frames: an animation frame in the frame waits seconds
+  // of virtual time. The spacing is CSS alone; a reading lays the frame out.
+  var SPACING_SETTLE_MS = 50;
+
+  function badgesTwoDigit(doc) {
+    return Array.prototype.filter.call(doc.querySelectorAll('.tab-badge'), function (b) {
+      return !b.hidden && /^[0-9]{2}$/.test(b.textContent);
+    }).length >= 2;
+  }
+
+  // Where a tab's label is drawn: from its text's first glyph to the end
+  // of its badge, or of its text when no badge shows.
+  function labelSpan(tab) {
+    var text = Array.prototype.filter.call(tab.childNodes, function (n) {
+      return n.nodeType === Node.TEXT_NODE && n.textContent.trim() !== '';
+    })[0];
+    var range = tab.ownerDocument.createRange();
+    range.selectNodeContents(text);
+    var glyphs = Array.prototype.filter.call(range.getClientRects(), function (r) {
+      return r.width > 0;
+    });
+    var badge = tab.querySelector('.tab-badge');
+    var end = badge && !badge.hidden ? badge.getBoundingClientRect().right
+      : Math.max.apply(null, glyphs.map(function (r) { return r.right; }));
+    return { left: Math.min.apply(null, glyphs.map(function (r) { return r.left; })), right: end };
+  }
+
+  // The tabs row's spacing in `doc`: each tab's side padding, the strip's
+  // gap, the distance from one tab's label end to the next one's start, the
+  // controls' left padding and the room from the last tab's box to the poll
+  // dot, with where the first label starts against the view's content edge,
+  // how much room the strip has past its tabs, and where the controls sit.
+  function tabSpacing(doc) {
+    var win = doc.defaultView;
+    var strip = doc.getElementById('tabbar');
+    var row = doc.getElementById('tabrow');
+    var ctl = doc.getElementById('viewctl');
+    var tabs = Array.prototype.slice.call(strip.querySelectorAll('[role="tab"]'));
+    var spans = tabs.map(labelSpan);
+    var pane = doc.getElementById('pane-now');
+    var width = doc.documentElement.clientWidth;
+    var rowBox = row.getBoundingClientRect();
+    function place(id) {
+      var r = doc.getElementById(id).getBoundingClientRect();
+      return { right_offset: width - r.right, top: r.top - rowBox.top };
+    }
+    var natural = ctl.style.width;
+    ctl.style.width = 'min-content';
+    var controlsLeast = ctl.getBoundingClientRect().width;
+    ctl.style.width = natural;
+    return {
+      inner_width: win.innerWidth,
+      tab_pad: tabs.map(function (t) {
+        var cs = win.getComputedStyle(t);
+        return [parseFloat(cs.paddingLeft), parseFloat(cs.paddingRight)];
+      }),
+      gap: parseFloat(win.getComputedStyle(strip).columnGap),
+      label_gaps: spans.slice(1).map(function (s, i) { return s.left - spans[i].right; }),
+      first_label_left: spans[0].left,
+      content_left: pane.getBoundingClientRect().left + parseFloat(win.getComputedStyle(pane).paddingLeft),
+      poll_floor: parseFloat(win.getComputedStyle(ctl).paddingLeft),
+      poll_room: doc.querySelector('#poll .poll-dot').getBoundingClientRect().left -
+        tabs[tabs.length - 1].getBoundingClientRect().right,
+      strip_overflows: strip.scrollWidth > strip.clientWidth,
+      strip_spare: row.clientWidth - strip.scrollWidth - controlsLeast,
+      badges: Array.prototype.filter.call(strip.querySelectorAll('.tab-badge'), function (b) {
+        return !b.hidden;
+      }).map(function (b) { return b.textContent; }),
+      poll: place('poll'),
+      refresh: place('refresh'),
+      slot: place('range-slot'),
+      trigger: place('range-trigger')
+    };
+  }
+
+  function servedTwoDigit() {
+    d.rewrite(function (url, text) {
+      if (url.pathname !== '/status') { return text; }
+      var agg = JSON.parse(text);
+      serveTally(agg, TWO_DIGIT_TALLY);
+      return JSON.stringify(agg);
+    });
+  }
+
+  // The spacing read in the window itself, with two-digit badges.
+  d.scenario('layout-tab-spacing', function () {
+    servedTwoDigit();
+    return d.waitUntil('two-digit badges', function () {
+      return badgesTwoDigit(document);
+    }, 30000).then(function () { return d.sleep(100); }).then(function () {
+      var out = tabSpacing(document);
+      out.root_font_px = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      return out;
+    });
+  });
+
+  // The spacing read in a frame resized through the sweep's widths, with
+  // two-digit badges, one reading per width.
+  d.scenario('layout-tab-spacing-sweep', function () {
+    servedTwoDigit();
+    if (window.top !== window) { return new Promise(function () {}); }
+    var frame = document.createElement('iframe');
+    frame.style.width = SPACING_SWEEP.from + 'px';
+    frame.style.height = '600px';
+    frame.style.border = '0';
+    frame.src = location.href;
+    document.body.insertBefore(frame, document.body.firstChild);
+    var out = {
+      root_font_px: parseFloat(getComputedStyle(document.documentElement).fontSize),
+      inner_width: window.innerWidth,
+      sweep: []
+    };
+    function readFrom(width) {
+      if (width > SPACING_SWEEP.to) { return out; }
+      frame.style.width = width + 'px';
+      return d.sleep(SPACING_SETTLE_MS).then(function () {
+        out.sweep.push(tabSpacing(frame.contentDocument));
+        return readFrom(width + SPACING_SWEEP.step);
+      });
+    }
+    return d.waitUntil('the framed page with two-digit badges', function () {
+      var doc = frame.contentDocument;
+      return !!doc && !!doc.getElementById('tabbar') && badgesTwoDigit(doc);
+    }, 30000).then(function () { return d.sleep(200); }).then(function () {
+      return readFrom(SPACING_SWEEP.from);
     });
   });
 })(window.routectlDriver);

@@ -791,6 +791,227 @@ fn page_browser_a_resize_across_80em_leaves_the_view_controls_in_place() {
     }
 }
 
+/// The tabs row's spacing at 720 px and default text, where six tabs with
+/// two-digit badges and the controls just fit: each tab's side padding, the
+/// gap between tabs, the room from one label's end to the next one's start
+/// (padding, gap, padding), and the controls' left padding before the poll.
+const TIGHT_TAB_PAD_PX: f64 = 4.0;
+const TIGHT_TAB_GAP_PX: f64 = 2.0;
+const TIGHT_LABEL_GAP_PX: f64 = 10.0;
+const TIGHT_POLL_ROOM_PX: f64 = 4.0;
+
+/// The room between two tab labels before the tabs row was tightened to
+/// fit 720 px: tab side padding 12 px on each side of a 4 px gap.
+const ROOMY_LABEL_GAP_PX: f64 = 28.0;
+
+/// How much steeper than its even rise across the sweep one step of the
+/// spacing may be: a continuous rise passes, a step at one width does not.
+const SPACING_RATE_HEADROOM: f64 = 2.0;
+
+/// Each control's right offset at default text: the row's right padding
+/// (`--sp-4`), then the 5rem range button and slot with the controls' 8 px
+/// gaps. The poll's offset follows Refresh's text width, so the sweep pins
+/// it by its equality across widths.
+const CONTROL_RIGHT_OFFSETS_PX: [(&str, f64); 3] =
+    [("trigger", 16.0), ("slot", 104.0), ("refresh", 192.0)];
+
+/// The numbers of a list in a reading.
+fn numbers(reading: &Value, key: &str) -> Vec<f64> {
+    reading[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("no list at {key}: {reading:#}"))
+        .iter()
+        .flat_map(|v| v.as_array().cloned().unwrap_or_else(|| vec![v.clone()]))
+        .map(|v| v.as_f64().expect("a number"))
+        .collect()
+}
+
+/// The spacing values of one reading, by name: each tab's left and right
+/// padding, the gap, one label gap per pair of neighboring tabs, and the
+/// controls' left padding.
+fn spacing_values(reading: &Value) -> Vec<(String, f64)> {
+    let pads = numbers(reading, "tab_pad");
+    let mut values: Vec<(String, f64)> = pads
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (format!("tab {} padding {}", i / 2, i % 2), *v))
+        .collect();
+    values.push(("tab gap".to_string(), px(reading, &["gap"])));
+    for (i, gap) in numbers(reading, "label_gaps").into_iter().enumerate() {
+        values.push((format!("label gap {i}"), gap));
+    }
+    values.push(("poll floor".to_string(), px(reading, &["poll_floor"])));
+    values
+}
+
+/// One reading holds the tight spacing of 720 px: tab padding, gap, label
+/// gaps and the poll's floor.
+fn assert_tight_spacing(at: &str, reading: &Value) {
+    for (name, value) in spacing_values(reading) {
+        let want = match name.as_str() {
+            "tab gap" => TIGHT_TAB_GAP_PX,
+            "poll floor" => TIGHT_POLL_ROOM_PX,
+            n if n.starts_with("label gap") => TIGHT_LABEL_GAP_PX,
+            _ => TIGHT_TAB_PAD_PX,
+        };
+        assert!(
+            same_px(value, want),
+            "{at}: the {name} is {value} px, not {want}: {reading:#}"
+        );
+    }
+}
+
+/// The first tab's label starts at the view's content edge, and the six
+/// tabs with their two-digit badges fit the strip with room to spare.
+fn assert_edge_and_fit(at: &str, reading: &Value) {
+    assert!(
+        same_px(
+            px(reading, &["first_label_left"]),
+            px(reading, &["content_left"])
+        ),
+        "{at}: the first tab's label left the page's left edge: {reading:#}"
+    );
+    assert!(
+        reading["badges"].as_array().is_some_and(|b| b
+            .iter()
+            .filter(|b| b.as_str().is_some_and(|t| t.len() == 2))
+            .count()
+            >= 2),
+        "{at}: premise, two badges hold two digits: {reading:#}"
+    );
+    let spare = px(reading, &["strip_spare"]);
+    assert!(
+        reading["strip_overflows"] == false && spare >= TAB_FIT_MARGIN_PX,
+        "{at}: the six tabs fit with {spare} px to spare: {reading:#}"
+    );
+}
+
+/// Across a frame resized from 720 to 1440 px at default text in 20 px
+/// steps, with two-digit badges: the tabs' side padding, the gap between
+/// tabs, the room between neighboring labels and the controls' left padding
+/// (the least room before the poll) are today's tight values at 720 px; at
+/// 1440 px the labels sit at least as far apart as before the row was
+/// tightened; each value rises with the width and no step between two
+/// widths rises more than `SPACING_RATE_HEADROOM` times its even rise; the
+/// room measured to the poll dot rises with the width and never falls under
+/// the controls' padding. At every width the first tab's label starts at the
+/// view's content edge, the six tabs fit with `TAB_FIT_MARGIN_PX` to spare,
+/// the controls keep one right offset (the range button, slot and Refresh
+/// at `CONTROL_RIGHT_OFFSETS_PX`) and one top over the tabs row, and the
+/// poll room grows faster than the room between labels. Positive control:
+/// the sweep read every width.
+///
+/// Mutation checks: the spacing set by a media query at 1100 px instead of
+/// the clamp -> red (the step); the 720 px values kept at every width -> red
+/// (1440 px is not roomy); the strip's left padding back to `--sp-5` less
+/// `--sp-1` -> red (the first label off the edge); the poll room's floor
+/// raised to `--sp-2` -> red (720 px); the poll room held at `--sp-1` ->
+/// red (it grows no faster than the label gap); the controls' right padding
+/// changed to `--sp-3` -> red (the right offsets) or `--sp-5` -> red (the
+/// tabs no longer fit at 720 px).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tab_spacing_grows_with_the_width_without_a_step() {
+    let out = run_in_setup(
+        &DEFAULT_TEXT,
+        "layout-tab-spacing-sweep",
+        "now",
+        VERDICT_OUTAGE_BUDGET_MS,
+    );
+
+    assert_ran_in(&DEFAULT_TEXT, &out);
+    let sweep = out["sweep"].as_array().expect("the sweep's readings");
+    let widths: Vec<f64> = sweep.iter().map(|r| px(r, &["inner_width"])).collect();
+    let want: Vec<f64> = (0..=36).map(|i| f64::from(720 + 20 * i)).collect();
+    assert_eq!(widths, want, "premise, the sweep read every width: {out:#}");
+    let (first, last) = (&sweep[0], &sweep[sweep.len() - 1]);
+
+    assert_tight_spacing("720 px", first);
+    for gap in numbers(last, "label_gaps") {
+        assert!(
+            gap >= ROOMY_LABEL_GAP_PX - LAYOUT_SLACK_PX,
+            "1440 px: labels {gap} px apart, not roomy: {last:#}"
+        );
+    }
+
+    let (rise_first, rise_last) = (spacing_values(first), spacing_values(last));
+    let steps = (sweep.len() - 1) as f64;
+    for pair in sweep.windows(2) {
+        let at = format!(
+            "{} -> {} px",
+            pair[0]["inner_width"], pair[1]["inner_width"]
+        );
+        let (before, after) = (spacing_values(&pair[0]), spacing_values(&pair[1]));
+        for (i, ((name, was), (_, now))) in before.iter().zip(&after).enumerate() {
+            let even = (rise_last[i].1 - rise_first[i].1) / steps;
+            assert!(
+                *now >= was - LAYOUT_SLACK_PX,
+                "{at}: the {name} fell from {was} to {now}: {out:#}"
+            );
+            assert!(
+                now - was <= SPACING_RATE_HEADROOM.mul_add(even, LAYOUT_SLACK_PX),
+                "{at}: the {name} jumped from {was} to {now} (even step {even}): {out:#}"
+            );
+        }
+        assert!(
+            px(&pair[1], &["poll_room"]) >= px(&pair[0], &["poll_room"]) - LAYOUT_SLACK_PX,
+            "{at}: the room before the poll dot fell: {out:#}"
+        );
+    }
+
+    for reading in sweep {
+        let at = format!("{} px", reading["inner_width"]);
+        assert_edge_and_fit(&at, reading);
+        assert!(
+            px(reading, &["poll_room"]) >= px(reading, &["poll_floor"]) - LAYOUT_SLACK_PX,
+            "{at}: the poll dot sits inside the controls' padding: {reading:#}"
+        );
+        let label_grew = numbers(reading, "label_gaps")[0] - numbers(first, "label_gaps")[0];
+        let floor_grew = px(reading, &["poll_floor"]) - px(first, &["poll_floor"]);
+        assert!(
+            label_grew <= LAYOUT_SLACK_PX || floor_grew > label_grew,
+            "{at}: the poll room grew no faster than the label gap: {reading:#}"
+        );
+        for control in CONTROLS {
+            for key in ["right_offset", "top"] {
+                assert!(
+                    same_px(px(reading, &[control, key]), px(first, &[control, key])),
+                    "{at}: the {control} {key} moved: {out:#}"
+                );
+            }
+        }
+        for (control, offset) in CONTROL_RIGHT_OFFSETS_PX {
+            assert!(
+                same_px(px(reading, &[control, "right_offset"]), offset),
+                "{at}: the {control} sits {} px from the right, not {offset}: {reading:#}",
+                px(reading, &[control, "right_offset"])
+            );
+        }
+    }
+    assert!(
+        same_px(px(first, &["poll_room"]), TIGHT_POLL_ROOM_PX),
+        "720 px: the room before the poll dot changed: {first:#}"
+    );
+}
+
+/// At 1440 px with 200% text the window is 45em wide, as 720 px is at
+/// default text, and the tabs are twice as wide: the tabs row keeps the
+/// tight spacing of 720 px, the first label starts at the view's content
+/// edge, and six tabs with two-digit badges fit with room to spare.
+///
+/// Mutation check: the spacing grown over the window's px width rather
+/// than its rem width (`100vw - 720px`) -> red (the spacing at 200% text is
+/// no longer the tight one).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_tab_spacing_at_double_text_keeps_the_narrow_fit() {
+    let out = run_in_setup(&TEXT_200, "layout-tab-spacing", "now", LAYOUT_BUDGET_MS);
+
+    assert_ran_in(&TEXT_200, &out);
+    assert_tight_spacing(TEXT_200.name, &out);
+    assert_edge_and_fit(TEXT_200.name, &out);
+}
+
 /// How far under its button the range popover opens: the page's `--sp-1`.
 const POPOVER_GAP_PX: f64 = 4.0;
 
