@@ -127,61 +127,99 @@ fn access_denied_403_carries_its_envelope_not_the_raw_principal_body() {
     );
 }
 
-/// A carryable 400 envelope whose message ends in `Bearer {token}`, with
-/// 200 empty `*_token` keys the credential-key redaction grows, padded so
-/// the lane's carried cut keeps exactly `kept` chars of the token.
-fn envelope_cut_inside_bearer(token: &str, kept: usize) -> String {
+const CLEAN: &str = "SENTINEL-CLEAN-TEXT";
+const MARKER: &str = "... [truncated]";
+
+/// `(shape, text before the credential, credential, bytes of it a cut at
+/// the cap would keep)`, each credential assembled at runtime and long
+/// enough for its scrub rule.
+fn straddling_credentials() -> [(&'static str, &'static str, String, usize); 5] {
+    let bearer_digit = ["a1b2c3", "d4e5f6g7", "h8i9j0"].concat();
+    [
+        (
+            "vendor access key",
+            "key ",
+            format!("{}{}", ["AK", "IA"].concat(), "Q7".repeat(10)),
+            8,
+        ),
+        ("bearer token, digit", "Bearer ", bearer_digit.clone(), 8),
+        ("bearer token, digit, 4 kept", "Bearer ", bearer_digit, 4),
+        (
+            "bearer token, no digit, 17 kept",
+            "Bearer ",
+            ["abcdefghijklm", "nopqrstuvwxyz", "ABCDEFGHIJ"].concat(),
+            17,
+        ),
+        (
+            "session token",
+            "x-amz-security-token=",
+            format!("{}{}", "FQoG", "ZXIvYXdz".repeat(4)),
+            8,
+        ),
+    ]
+}
+
+/// A carryable 400 envelope whose message runs `{CLEAN}`, padding, then
+/// `{before}{credential}`, with 200 empty `*_token` keys the credential-key
+/// redaction grows, padded so a cut at the byte cap less the marker falls
+/// `kept` bytes into the credential of the redacted text.
+fn envelope_with_credential_across_the_cap(before: &str, credential: &str, kept: usize) -> String {
     let envelope = |pad: usize| {
         let mut map = serde_json::Map::new();
         map.insert("__type".into(), "ValidationException".into());
         for i in 0..200 {
             map.insert(format!("k{i:03}_token"), "".into());
         }
-        let message = format!("{} Bearer {token}", "x".repeat(pad));
+        let message = format!("{CLEAN} {} {before}{credential} tail", "x".repeat(pad));
         map.insert("message".into(), message.into());
         Value::Object(map)
     };
     let redacted = routectl_core::redact_prompts_in(&envelope(0)).to_string();
-    let token_at = redacted
-        .find(token)
-        .expect("token in the redacted envelope");
-    let pad = MAX_ERROR_BODY_BYTES - "... [truncated]".len() - kept - token_at;
+    let at = redacted
+        .find(credential)
+        .expect("credential in the redacted envelope");
+    let pad = MAX_ERROR_BODY_BYTES - MARKER.len() - kept - at;
     envelope(pad).to_string()
 }
 
 #[test]
-fn request_fault_display_of_an_envelope_cut_inside_a_bearer_token_redacts_it() {
-    let rows = [
-        (
-            "no digit, 17 chars kept",
-            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ",
-            17,
-        ),
-        ("digit, 4 chars kept", "a1b2c3d4e5f6g7h8i9j0", 4),
-    ];
-    for (row, token, kept) in rows {
-        let raw = envelope_cut_inside_bearer(token, kept);
+fn request_fault_envelope_across_the_byte_cap_carries_no_part_of_a_credential() {
+    for (shape, before, credential, kept) in straddling_credentials() {
+        let raw = envelope_with_credential_across_the_cap(before, &credential, kept);
         assert!(
             raw.len() < MAX_ERROR_BODY_BYTES,
-            "{row}: raw body under the cut"
+            "{shape}: raw body is parsed"
         );
 
-        let err = read(400, raw);
+        let err = read(400, raw.clone());
 
         let Error::Upstream { body: carried, .. } = &err else {
-            panic!("{row}: expected Error::Upstream, got {err:?}");
+            panic!("{shape}: expected Error::Upstream, got {err:?}");
         };
+        let planted = &credential[..kept];
+        let client = err.parsed_body().map(|p| p.value().to_string());
+        for (surface, text) in [
+            ("carried", carried.clone()),
+            ("Display", err.to_string()),
+            ("Debug", format!("{err:?}")),
+            ("client parse", client.unwrap_or_default()),
+        ] {
+            assert!(!text.contains(planted), "{shape}: {surface} kept {planted}");
+        }
         assert!(
-            carried.ends_with(&format!(" Bearer {}... [truncated]", &token[..kept])),
-            "{row}: the carried cut keeps {kept} token chars"
+            carried.len() <= MAX_ERROR_BODY_BYTES,
+            "{shape}: byte ceiling"
+        );
+        let head = carried.strip_suffix(MARKER).expect("marked cut");
+        let upstream = UpstreamBody::new(raw.as_str());
+        let redacted = crate::aws_error::redacted_body_text(&upstream);
+        assert_eq!(
+            redacted.as_bytes().get(head.len()),
+            Some(&b' '),
+            "{shape}: the cut lands before the space that ends every span"
         );
         let display = err.to_string();
-        assert!(
-            display.ends_with(" Bearer [redacted]... [truncated]")
-                && display.matches("... [truncated]").count() == 1,
-            "{row}: {:?}",
-            &display[display.len() - 60..]
-        );
-        assert!(!display.contains(&token[..3]), "{row}: token run survives");
+        assert_eq!(display.matches(MARKER).count(), 1, "{shape}: one marker");
+        assert!(display.contains(CLEAN), "{shape}: clean text lost");
     }
 }

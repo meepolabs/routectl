@@ -1177,6 +1177,109 @@ fn redacts_the_token_after_bearer() {
     }
 }
 
+/// Every non-ASCII blank the scrub's name-to-value gaps take: each Unicode
+/// space separator, the zero-width space and the zero-width no-break space.
+const UNICODE_BLANKS: [(&str, &str); 18] = [
+    ("no-break space", "\u{a0}"),
+    ("ogham space mark", "\u{1680}"),
+    ("en quad", "\u{2000}"),
+    ("em quad", "\u{2001}"),
+    ("en space", "\u{2002}"),
+    ("em space", "\u{2003}"),
+    ("three-per-em space", "\u{2004}"),
+    ("four-per-em space", "\u{2005}"),
+    ("six-per-em space", "\u{2006}"),
+    ("figure space", "\u{2007}"),
+    ("punctuation space", "\u{2008}"),
+    ("thin space", "\u{2009}"),
+    ("hair space", "\u{200a}"),
+    ("narrow no-break space", "\u{202f}"),
+    ("medium mathematical space", "\u{205f}"),
+    ("ideographic space", "\u{3000}"),
+    ("zero-width space", "\u{200b}"),
+    ("zero-width no-break space", "\u{feff}"),
+];
+
+/// An opaque bearer token carrying a digit, assembled at runtime.
+fn opaque_token() -> String {
+    ["k9", "Xq", "4Lm", "Zp7"].concat()
+}
+
+#[test]
+fn redacts_the_token_after_bearer_and_any_unicode_blank() {
+    let token = opaque_token();
+    let mut rows: Vec<(String, String)> = UNICODE_BLANKS
+        .iter()
+        .map(|(name, blank)| ((*name).to_owned(), (*blank).to_owned()))
+        .collect();
+    rows.push(("space then no-break space".to_owned(), " \u{a0}".to_owned()));
+    rows.push(("ascii space control".to_owned(), " ".to_owned()));
+    for (name, blank) in &rows {
+        let input = format!("Authorization: Bearer{blank}{token} was rejected");
+
+        let out = scrub_upstream_text(&input);
+
+        assert_eq!(
+            out,
+            format!("Authorization: Bearer{blank}[redacted] was rejected"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn bearer_after_a_unicode_blank_leaves_prose_and_other_characters() {
+    let token = opaque_token();
+    let rows = [
+        (
+            "prose after a no-break space",
+            "the bearer\u{a0}of bad news".to_owned(),
+        ),
+        (
+            "letter whose encoding ends in the no-break byte",
+            format!("Bearer\u{e0}{token}"),
+        ),
+        ("accented letter", format!("Bearer\u{e9}{token}")),
+        ("cjk letter", format!("Bearer\u{4e2d}{token}")),
+        (
+            "line separator is not a blank",
+            format!("Bearer\u{2028}{token}"),
+        ),
+    ];
+    for (name, input) in &rows {
+        assert_clean(name, input);
+    }
+}
+
+#[test]
+fn credential_key_and_session_token_separators_take_unicode_blanks() {
+    let session = key("Tok", "Ab+/9=", 6);
+    let rows = [
+        (
+            "quoted key, no-break spaces around the colon",
+            "{\"api_key\"\u{a0}:\u{3000}\"abc123\"}".to_owned(),
+            "{\"api_key\"\u{a0}:\u{3000}\"[redacted]\"}".to_owned(),
+            "abc123".to_owned(),
+        ),
+        (
+            "bare key, thin spaces around the equals",
+            "password\u{2009}=\u{2009}'abc123' rejected".to_owned(),
+            "password\u{2009}=\u{2009}'[redacted]' rejected".to_owned(),
+            "abc123".to_owned(),
+        ),
+        (
+            "session token value after a no-break space",
+            format!("x-amz-security-token:\u{a0}{session}"),
+            "x-amz-security-token:\u{a0}[redacted]".to_owned(),
+            session.clone(),
+        ),
+    ];
+    for (name, input, expected, planted) in &rows {
+        assert_redacts(name, input, planted);
+        assert_eq!(scrub_upstream_text(input), *expected, "{name}");
+    }
+}
+
 #[test]
 fn query_form_and_bearer_rules_leave_ordinary_text() {
     let rows = [

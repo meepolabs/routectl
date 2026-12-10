@@ -467,14 +467,17 @@ pub fn access_denied_message(detail: &AccessDeniedDetail, action: Option<String>
 /// True if `s` matches an IAM `service:Action` shape: a service segment
 /// of `[A-Za-z0-9._-]+`, a single colon, then an action segment of
 /// `[A-Za-z0-9*]+`, with no run of 12 or more digits anywhere (an account
-/// id fits both segment charsets). Pure char scan (no regex dependency,
-/// matching `extract_iam_action`'s rationale). An ARN fails because it has
-/// more than one colon and the resource segment carries `/`.
+/// id fits both segment charsets), and [`routectl_core::scrub_upstream_text`]
+/// leaves it unchanged, so no credential shape the scrub recognizes passes.
+/// Pure char scan otherwise (no regex dependency, matching
+/// `extract_iam_action`'s rationale). An ARN fails because it has more than
+/// one colon and the resource segment carries `/`.
 pub fn is_iam_action_shape(s: &str) -> bool {
     let Some((service, action)) = s.split_once(':') else {
         return false;
     };
     !has_account_id_run(s)
+        && matches!(routectl_core::scrub_upstream_text(s), Cow::Borrowed(_))
         && !service.is_empty()
         && !action.is_empty()
         && service

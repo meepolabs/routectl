@@ -465,17 +465,26 @@ pub(crate) fn scrub_marked_excerpt(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// `text` bounded at [`crate::MAX_ERROR_BODY_BYTES`]. When the bound cuts
-/// it, the cut steps back to the last byte that ends every scrub span
-/// ([`crate::upstream_scrub::ends_every_span`]), so the scrub never sees
-/// part of a token the bound split; with no such byte the whole bounded
-/// text is dropped.
-fn bound_for_scrub(text: &str) -> &str {
+/// `text` bounded at [`crate::MAX_ERROR_BODY_BYTES`] bytes, stepping back
+/// to the last byte that ends every scrub span, so the scrub never sees
+/// part of a token the bound split. The result is valid UTF-8 and at most
+/// that many bytes.
+#[must_use]
+pub fn bound_for_scrub(text: &str) -> &str {
+    bound_for_scrub_at(text, crate::MAX_ERROR_BODY_BYTES)
+}
+
+/// `text` bounded at `limit` bytes. When the bound cuts it, the cut steps
+/// back to the last byte that ends every scrub span
+/// ([`crate::upstream_scrub::ends_every_span`]), an ASCII byte, so the cut
+/// lands on a char boundary and the scrub never sees part of a token the
+/// bound split; with no such byte the whole bounded text is dropped.
+fn bound_for_scrub_at(text: &str, limit: usize) -> &str {
     let bytes = text.as_bytes();
-    if bytes.len() <= crate::MAX_ERROR_BODY_BYTES {
+    if bytes.len() <= limit {
         return text;
     }
-    let end = bytes[..=crate::MAX_ERROR_BODY_BYTES]
+    let end = bytes[..=limit]
         .iter()
         .rposition(|&b| crate::upstream_scrub::ends_every_span(b))
         .unwrap_or(0);
@@ -484,8 +493,10 @@ fn bound_for_scrub(text: &str) -> &str {
 
 /// Variant of [`sanitize_upstream_body_with_cap`] whose `cap` is a hard
 /// TOTAL BYTE ceiling: the ENTIRE returned string (excerpt plus any
-/// truncation marker) never exceeds `cap` bytes, and the truncation always
-/// lands on a UTF-8 char boundary so the output stays valid UTF-8. Unlike
+/// truncation marker) never exceeds `cap` bytes, and the cut steps back to
+/// the last byte no scrub span takes (as [`bound_for_scrub`] does), so it lands
+/// on a UTF-8 char boundary and never inside a token a later scrub of the
+/// carried text would redact whole. The text is not scrubbed here. Unlike
 /// the char-cap sibling, `4 * cap`-byte blowups on all-multi-byte input
 /// cannot happen -- so this is the variant used where the resulting body is
 /// bounded by a byte ceiling and re-parsed downstream (the request-fault
@@ -505,8 +516,7 @@ pub fn sanitize_upstream_body_with_byte_cap(body: &str, cap: usize) -> String {
     // Reserve room for the marker so excerpt + marker together stay within
     // `cap`, not `cap + MARKER.len()`.
     let budget = cap.saturating_sub(MARKER.len());
-    let end = floor_char_boundary(trimmed, budget);
-    format!("{}{MARKER}", &trimmed[..end])
+    format!("{}{MARKER}", bound_for_scrub_at(trimmed, budget))
 }
 
 /// Cap on the full upstream error body emitted at `tracing::debug!`.

@@ -413,10 +413,11 @@ fn upstream_error_rendering_of_a_carried_cut_inside_a_redacted_value_keeps_one_m
 
 /// A flat Bedrock-style validation envelope whose message ends in
 /// `Bearer {token}`, plus 200 empty `*_token` keys the credential-key
-/// redaction grows by 16 bytes each, padded so the carried text routectl
-/// builds from it (redacted, then cut at [`MAX_ERROR_BODY_BYTES`] bytes)
-/// keeps exactly `kept` chars of the token before the marker. Returns the
-/// raw body and the carried text.
+/// redaction grows by 16 bytes each, padded so a cut of the redacted text at
+/// [`MAX_ERROR_BODY_BYTES`] bytes less the marker falls `kept` chars into
+/// the token. The carried text routectl builds from it steps back from that
+/// cut and keeps none of the token. Returns the raw body and the carried
+/// text.
 fn bedrock_envelope_cut_inside_bearer(token: &str, kept: usize) -> (String, String) {
     let envelope = |pad: usize| {
         let mut map = serde_json::Map::new();
@@ -447,8 +448,8 @@ fn bedrock_envelope_cut_inside_bearer(token: &str, kept: usize) -> (String, Stri
         "raw body is under the cut"
     );
     assert!(
-        carried.ends_with(&format!(" Bearer {}{MARKER}", &token[..kept])),
-        "the cut keeps {kept} token chars: {:?}",
+        carried.ends_with(&format!(" Bearer{MARKER}")),
+        "the cut steps back past the token: {:?}",
         &carried[carried.len() - 60..]
     );
     (raw, carried)
@@ -463,7 +464,7 @@ fn surviving_windows<'a>(kept: &'a str, text: &str) -> Vec<&'a str> {
 }
 
 #[test]
-fn upstream_error_display_of_an_envelope_cut_inside_a_bearer_token_redacts_it() {
+fn upstream_error_display_of_an_envelope_bounded_inside_a_bearer_token_shows_none_of_it() {
     const PLAIN: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
     const DIGIT: &str = "a1b2c3d4e5f6g7h8i9j0";
     let rows = [
@@ -483,8 +484,7 @@ fn upstream_error_display_of_an_envelope_cut_inside_a_bearer_token_redacts_it() 
         let survivors = surviving_windows(&token[..kept], &display);
         assert!(survivors.is_empty(), "{row}: {survivors:?} survive");
         assert!(
-            display.ends_with(&format!(" Bearer [redacted]{MARKER}"))
-                && display.matches(MARKER).count() == 1,
+            display.ends_with(&format!(" Bearer{MARKER}")) && display.matches(MARKER).count() == 1,
             "{row}: {:?}",
             &display[display.len() - 60..]
         );

@@ -175,3 +175,49 @@ fn the_403_warn_action_field_is_none_for_an_arn_shaped_target() {
         assert_no_principal("WARN field", value);
     }
 }
+
+fn iam_deny_body(action: &str) -> String {
+    format!(r#"{{"message":"User: x is not authorized to perform: {action} on resource: y"}}"#)
+}
+
+fn warn_action(body: &str) -> String {
+    let (_, events) = map(UpstreamErrorRead::from_parts(
+        403,
+        &HeaderMap::new(),
+        body,
+        false,
+    ));
+    events
+        .iter()
+        .find(|e| e.message == "bedrock IAM access denied")
+        .and_then(|e| e.field("action"))
+        .expect("the 403 WARN carries an action field")
+        .to_string()
+}
+
+#[test]
+fn the_403_warn_action_field_keeps_a_hyphenated_service_prefix() {
+    for action in [
+        "bedrock-runtime:InvokeModelWithResponseStream",
+        "execute-api:Invoke",
+    ] {
+        let field = warn_action(&iam_deny_body(action));
+
+        assert_eq!(field, format!("Some({action:?})"), "{action}");
+    }
+}
+
+#[test]
+fn the_403_warn_action_field_is_none_for_a_credential_shaped_action() {
+    let vendor_key = format!("{}{}", ["sk", "ant", "api03-"].join("-"), "Q".repeat(24));
+    let access_key = format!("{}{}", ["AK", "IA"].concat(), "Q".repeat(16));
+    let rows = [
+        ("vendor key as the service", format!("{vendor_key}:Foo")),
+        ("access key as the action", format!("svc:{access_key}")),
+    ];
+    for (name, action) in &rows {
+        let field = warn_action(&iam_deny_body(action));
+
+        assert_eq!(field, "None", "{name}");
+    }
+}

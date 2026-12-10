@@ -82,9 +82,9 @@ fn a_credential_across_the_field_cap_is_redacted_not_cut() {
     assert!(excerpt.contains("[redacted]"), "{excerpt}");
 }
 
-/// The 403 excerpt is the access-denied rendering, scrubbed too: an
-/// action token that passes the IAM shape check but is credential-shaped
-/// does not reach the excerpt, while the rendering around it does.
+/// The 403 excerpt is the access-denied rendering: a credential-shaped
+/// action token is not an IAM action, so the excerpt names no action and
+/// keeps the rendering around it.
 #[test]
 fn the_403_excerpt_is_the_access_denied_rendering_scrubbed() {
     let key = format!("AKIA{}", "Q".repeat(16));
@@ -96,9 +96,60 @@ fn the_403_excerpt_is_the_access_denied_rendering_scrubbed() {
 
     assert_eq!(warn.message, "bedrock IAM access denied");
     let excerpt = warn.field("body_excerpt").expect("body_excerpt field");
-    assert_eq!(
-        excerpt,
-        "bedrock access denied: missing IAM action svc:[redacted]"
-    );
+    assert_eq!(excerpt, "bedrock access denied");
     assert_eq!(warn.field("principal_present"), Some("true"));
+}
+
+/// An opaque bearer token carrying a digit, assembled at runtime.
+fn bearer_token() -> String {
+    ["k9", "Xq", "4Lm", "Zp7"].concat()
+}
+
+/// A 400 whose message names a bearer token after `blank`: the token leaves
+/// no trace in the status WARN excerpt or in the error's Display and Debug,
+/// and the clean text beside it stays.
+#[test]
+fn a_bearer_token_after_any_blank_reaches_no_rendering() {
+    let token = bearer_token();
+    let rows = [("ascii space", " "), ("no-break space", "\u{a0}")];
+    for (name, blank) in rows {
+        let body = serde_json::json!({
+            "message": format!("Authorization: Bearer{blank}{token} was rejected. {CLEAN}"),
+        })
+        .to_string();
+        let read =
+            UpstreamErrorRead::from_parts(400, &reqwest::header::HeaderMap::new(), body, false);
+        let mut err = None;
+
+        let events = capture_events(|| {
+            err = Some(map_bedrock_upstream_error("bedrock-invoke", "prov", read));
+        });
+
+        let err = err.expect("mapper ran");
+        let warn = events
+            .iter()
+            .find(|e| e.message == "bedrock validation error")
+            .expect("the 400 WARN fires");
+        let excerpt = warn.field("body_excerpt").expect("body_excerpt field");
+        for (surface, text) in [
+            ("WARN excerpt", excerpt.to_owned()),
+            ("Display", err.to_string()),
+            ("Debug", format!("{err:?}")),
+        ] {
+            assert!(!text.contains(&token), "{name}: {surface} kept it: {text}");
+            assert!(text.contains(CLEAN), "{name}: {surface} lost: {text}");
+        }
+    }
+}
+
+/// The prose reading of `bearer` after a no-break space is not a token.
+#[test]
+fn bearer_prose_after_a_no_break_space_stays_in_the_excerpt() {
+    let body = serde_json::json!({"message": "the bearer\u{a0}of bad news"}).to_string();
+
+    let warn = status_warn(400, &body);
+
+    let excerpt = warn.field("body_excerpt").expect("body_excerpt field");
+    assert!(excerpt.contains("of bad news"), "{excerpt}");
+    assert!(!excerpt.contains("[redacted]"), "{excerpt}");
 }

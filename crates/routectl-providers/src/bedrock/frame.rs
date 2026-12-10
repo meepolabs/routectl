@@ -207,11 +207,12 @@ pub fn exception_error(provider_id: &str, exception_type: &str, payload: &[u8]) 
         .unwrap_or(exception_type);
     // Bound the carried message at the shared error-body ceiling, matching
     // the non-stream lane (`bedrock::mod`). The only other bound here is the
-    // 8 MiB frame cap -- 128x this ceiling -- so without the truncation a
+    // 8 MiB frame cap -- 128x this ceiling -- so without the bound a
     // hostile or misconfigured upstream could make every failed stream carry
     // a multi-megabyte String that is then cloned along the retry/fallback
-    // chain.
-    let msg = truncate_on_char_boundary(raw, routectl_core::MAX_ERROR_BODY_BYTES);
+    // chain. The bound steps back to where no scrub span is open, so the
+    // Display scrub never sees part of a credential the bound split.
+    let msg = routectl_core::bound_for_scrub(raw).to_owned();
     // An unrecognized exception still ends the stream, failing closed as a
     // generic server fault.
     let status = crate::aws_error::aws_stream_exception_status(exception_type).unwrap_or(500);
@@ -228,20 +229,6 @@ pub fn exception_error(provider_id: &str, exception_type: &str, payload: &[u8]) 
     }
     // No HTTP headers exist at the eventstream frame layer.
     Error::upstream(provider_id, status, msg)
-}
-
-/// Truncate `s` to at most `max` bytes without splitting a UTF-8 char
-/// (`&s[..max]` panics on a multi-byte boundary, and an exception message is
-/// upstream-controlled text that may be non-ASCII).
-fn truncate_on_char_boundary(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_string();
-    }
-    let mut end = max;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
 }
 
 /// Outcome of one decode attempt over the buffered bytes.
@@ -709,6 +696,54 @@ mod tests {
                 message.contains("SENTINEL-CLEAN-TEXT"),
                 "{exception}: {message}"
             );
+        }
+    }
+
+    /// An in-stream exception message running past the error-body ceiling
+    /// is bounded where no scrub rule's span is open: a credential the
+    /// ceiling would split reaches neither the carried text nor its Display
+    /// or Debug, and the clean text before it stays.
+    #[test]
+    fn in_stream_message_across_the_ceiling_carries_no_part_of_a_credential() {
+        const CLEAN: &str = "SENTINEL-CLEAN-TEXT";
+        let rows = [
+            (
+                "vendor access key",
+                "key ",
+                format!("{}{}", ["AK", "IA"].concat(), "Q7".repeat(10)),
+            ),
+            (
+                "bearer token",
+                "Bearer ",
+                ["a1b2c3", "d4e5f6g7", "h8i9j0"].concat(),
+            ),
+        ];
+        for (shape, before, credential) in rows {
+            let kept = 8;
+            let head = format!("{CLEAN} ");
+            let pad = routectl_core::MAX_ERROR_BODY_BYTES - kept - head.len() - before.len();
+            let message = format!("{head}{}{before}{credential} tail", "x".repeat(pad));
+            let payload = serde_json::json!({ "message": message }).to_string();
+
+            let err = exception_error("test", "validationException", payload.as_bytes());
+
+            let Error::Upstream { body, .. } = &err else {
+                panic!("{shape}: expected Upstream, got {err:?}");
+            };
+            let planted = &credential[..kept];
+            for (surface, text) in [
+                ("carried", body.clone()),
+                ("Display", err.to_string()),
+                ("Debug", format!("{err:?}")),
+            ] {
+                assert!(!text.contains(planted), "{shape}: {surface} kept {planted}");
+            }
+            assert!(
+                body.len() <= routectl_core::MAX_ERROR_BODY_BYTES,
+                "{shape}: ceiling"
+            );
+            assert!(err.parsed_body().is_none(), "{shape}: no client parse");
+            assert!(err.to_string().contains(CLEAN), "{shape}: clean text lost");
         }
     }
 

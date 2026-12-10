@@ -51,16 +51,15 @@ const NBSP: &[u8] = "\u{a0}".as_bytes();
 ///   (16+), and `sk-` plus an opaque run carrying `T3BlbkFJ` with 8+ run
 ///   chars before it and 16+ after;
 /// - the value of an echoed `x-amz-security-token` (any case; then an
-///   optional `"`, `'` or `\"`; `:` or `=`; optional spaces or tabs; an
-///   optional `"`, `'` or `\"`; then 20+ of `[A-Za-z0-9+/=_%-]`), keeping
-///   the name;
+///   optional `"`, `'` or `\"`; `:` or `=`; optional blanks; an optional
+///   `"`, `'` or `\"`; then 20+ of `[A-Za-z0-9+/=_%-]`), keeping the name;
 /// - the userinfo after any `://` (or JSON-escaped `:\/\/`), keeping what
 ///   precedes it and the `@`. No scheme is required: the text is displayed,
 ///   not parsed, so `://user:pass@` is redacted whatever stands before it.
 ///   The authority runs to `/` (so to an escaped `\/`), never to a bare `\`, so
 ///   a domain user such as `CORP\alice:pw@` is userinfo;
 /// - the opaque token after the word `bearer` (any case, starting a token)
-///   and spaces or tabs: a run of `[A-Za-z0-9._~+/-]` and trailing `=` of
+///   and one or more blanks: a run of `[A-Za-z0-9._~+/-]` and trailing `=` of
 ///   6+ characters carrying a digit, or of 20+ characters, keeping the
 ///   word, so prose such as `bearer of bad news` stays;
 /// - the value of a credential-named key (as judged for request bodies:
@@ -71,8 +70,8 @@ const NBSP: &[u8] = "\u{a0}".as_bytes();
 ///   `cls_token` and `mask_token` (whole, or as the last dotted segment)
 ///   are not credential-named. The key, of `[A-Za-z0-9_.-]`, is either
 ///   quoted with `"` or `'` (each optionally backslash-escaped, any depth)
-///   then `:` or `=` and a quoted value, with optional spaces or tabs around
-///   the separator; or bare (starting a token, so after `?`, `&`, a space
+///   then `:` or `=` and a quoted value, with optional blanks around the
+///   separator; or bare (starting a token, so after `?`, `&`, a space
 ///   and so on) then `=`. A bare key directly followed by `=` takes a quoted
 ///   value or, unquoted, the run up to `&`, `,`, `;`, `)`, `}`, whitespace,
 ///   a control character or a quote (a query or form pair, or a `k=v` list
@@ -84,6 +83,10 @@ const NBSP: &[u8] = "\u{a0}".as_bytes();
 ///   no more backslashes than the opening one; after an unescaped opening
 ///   quote, one preceded by an even run of backslashes), or else to the
 ///   next control character or the end of the text.
+///
+/// A blank is an ASCII space or tab, a Unicode space separator (U+00A0,
+/// U+1680, U+2000 to U+200A, U+202F, U+205F, U+3000), the zero-width space
+/// U+200B or the zero-width no-break space U+FEFF, each taken whole.
 ///
 /// Every rule sees every byte not already inside a redacted span, so a
 /// credential-shaped key before its value is redacted too. A span that ends
@@ -786,7 +789,7 @@ fn session_token_span_at(bytes: &[u8], at: usize, run: &mut RunCache) -> Option<
     if !matches!(bytes.get(sep), Some(b':' | b'=')) {
         return None;
     }
-    let value_at = sep + 1 + run_len(bytes, sep + 1, |b| b == b' ' || b == b'\t');
+    let value_at = sep + 1 + blank_run_len(bytes, sep + 1);
     let start = after_optional_quote(bytes, value_at);
     let end = run.end_from(start, |from| {
         from + run_len(bytes, from, session_token_char)
@@ -935,13 +938,13 @@ fn quoted_value_after_separator(
     pos: usize,
     quoted_key: bool,
 ) -> Option<Range<usize>> {
-    let sep = pos + run_len(bytes, pos, is_blank);
+    let sep = pos + blank_run_len(bytes, pos);
     match bytes.get(sep) {
         Some(b'=') => {}
         Some(b':') if quoted_key => {}
         _ => return None,
     }
-    let value_quote = quote_at(bytes, sep + 1 + run_len(bytes, sep + 1, is_blank))?;
+    let value_quote = quote_at(bytes, sep + 1 + blank_run_len(bytes, sep + 1))?;
     Some(quoted_value(bytes, &value_quote))
 }
 
@@ -984,16 +987,16 @@ const fn ends_form_value(b: u8) -> bool {
 }
 
 /// The opaque token after `Bearer` (any case, starting a token) and one or
-/// more spaces or tabs; the span is the token alone. The token is the run
-/// of `[A-Za-z0-9._~+/-]` plus trailing `=`, and counts only when it runs
-/// 6+ characters carrying a digit, or 20+ characters, so prose such as
-/// `bearer of bad news` stays.
+/// more blanks ([`blank_run_len`]); the span is the token alone. The token
+/// is the run of `[A-Za-z0-9._~+/-]` plus trailing `=`, and counts only
+/// when it runs 6+ characters carrying a digit, or 20+ characters, so prose
+/// such as `bearer of bad news` stays.
 fn bearer_token_at(bytes: &[u8], at: usize) -> Option<Range<usize>> {
     const NAME: &[u8] = b"bearer";
     if !has_prefix_ci(bytes, at, NAME) || !starts_token(bytes, at) {
         return None;
     }
-    let gap = run_len(bytes, at + NAME.len(), is_blank);
+    let gap = blank_run_len(bytes, at + NAME.len());
     if gap == 0 {
         return None;
     }
@@ -1047,8 +1050,46 @@ const fn is_key_char(b: u8) -> bool {
     is_token_char(b) || b == b'.'
 }
 
-const fn is_blank(b: u8) -> bool {
-    b == b' ' || b == b'\t'
+/// Length of the run of blanks at `at`: ASCII spaces and tabs, and the
+/// non-ASCII blanks [`unicode_blank_len`] takes, each consumed whole.
+fn blank_run_len(bytes: &[u8], mut at: usize) -> usize {
+    let start = at;
+    loop {
+        let len = match bytes.get(at) {
+            Some(b' ' | b'\t') => 1,
+            _ => unicode_blank_len(bytes, at),
+        };
+        if len == 0 {
+            return at - start;
+        }
+        at += len;
+    }
+}
+
+/// Byte length of the non-ASCII blank whose encoding starts at `at`, else
+/// 0: a Unicode space separator (U+00A0, U+1680, U+2000-U+200A, U+202F,
+/// U+205F, U+3000), the zero-width space U+200B or the zero-width no-break
+/// space U+FEFF. Only a whole character starting at `at` counts, so the
+/// tail bytes of another character never read as one.
+fn unicode_blank_len(bytes: &[u8], at: usize) -> usize {
+    let width = match bytes.get(at) {
+        Some(0xC0..=0xDF) => 2,
+        Some(0xE0..=0xEF) => 3,
+        Some(0xF0..=0xF7) => 4,
+        _ => return 0,
+    };
+    let is_blank = bytes
+        .get(at..at + width)
+        .and_then(|encoded| std::str::from_utf8(encoded).ok())
+        .and_then(|encoded| encoded.chars().next())
+        .is_some_and(|c| {
+            matches!(
+                c,
+                '\u{a0}' | '\u{1680}' | '\u{2000}'
+                    ..='\u{200b}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+            )
+        });
+    if is_blank { width } else { 0 }
 }
 
 /// A quote mark preceded by `backslashes` backslashes, ending at `end`.
