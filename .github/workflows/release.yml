@@ -154,9 +154,8 @@ jobs:
     # ci.yml's release-build job builds and starts it on every PR.
     #
     # Limits: 60 for the job, 40 for the test step, 15 for cargo-audit.
-    # Every one of these numbers is UNMEASURED: no run on this profile
-    # has reached the end of this job yet. Size them again from the next
-    # dry run's timings.
+    # On current code the whole job took 14m27s; the step limits are
+    # not measured on their own.
     timeout-minutes: 60
 
     steps:
@@ -278,7 +277,7 @@ jobs:
             cross: true
           - target: aarch64-apple-darwin
             name: macos-aarch64
-            os: macos-14
+            os: macos-15
             cross: false
           - target: x86_64-pc-windows-msvc
             name: windows-x86_64
@@ -286,8 +285,9 @@ jobs:
             cross: false
     runs-on: ${{ matrix.os }}
     # A build that hangs fails in minutes instead of holding the release
-    # for hours. A healthy build leg has taken 3.5 to 6 minutes; 30 is
-    # UNMEASURED on current code, so size it again from the next dry run.
+    # for hours. On current code the Linux legs took 3m48s and 3m54s and
+    # the Windows leg 5m27s. The macOS leg is unmeasured until the next
+    # dry run.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -318,8 +318,8 @@ jobs:
       # the checkout alone.
 
       # apt-get has hung in this step for six hours before. 10 fails a
-      # hang early; it is UNMEASURED, so size it again from the next dry
-      # run.
+      # hang early; the whole linux-aarch64 leg, this step included, took
+      # 3m54s on current code.
       - name: install aarch64 cross toolchain
         if: ${{ matrix.cross }}
         timeout-minutes: 10
