@@ -96,10 +96,30 @@ pub const MAX_OBSERVATION_AGE: Duration = Duration::from_hours(24 * 8);
 /// the WARN reports their running totals.
 const REJECTION_WARN_INTERVAL_SECS: u64 = 300;
 
-/// How many distinct skipped member names one store logs. The names are
-/// vendor-chosen, so the set is bounded rather than trusted to stay small;
-/// once it is full, no new name is remembered or logged.
+/// How many distinct skipped members one store logs, each keyed by its
+/// sanitized name and logged inner list. The names are vendor-chosen, so the
+/// set is bounded rather than trusted to stay small; once it is full, one
+/// line says so and no new key is remembered or logged.
 pub const MAX_LOGGED_SKIPPED_NAMES: usize = 32;
+
+/// A skipped member as its line shows it: sanitized name, listed inner
+/// members, omitted count.
+type SkippedKey = (String, String, usize);
+
+/// The skipped-member keys already logged, and whether the line saying the
+/// set is full has been written.
+#[derive(Debug, Default)]
+struct SkippedLog {
+    logged: HashSet<SkippedKey>,
+    full_noted: bool,
+}
+
+/// What a skipped member's claim allows the caller to write.
+enum SkippedClaim {
+    Line,
+    FullNotice,
+    Nothing,
+}
 
 /// Exact per-reason rejection counters plus the throttle stamp for their
 /// shared WARN.
@@ -220,9 +240,9 @@ pub struct QuotaStore {
     refused_by_admission: AtomicU64,
     /// Stored windows replaced by a confirmed run of lower readings.
     corrections_confirmed: AtomicU64,
-    /// The sanitized skipped member names already logged, at most
+    /// The skipped members already logged, at most
     /// [`MAX_LOGGED_SKIPPED_NAMES`].
-    skipped_logged: Mutex<HashSet<String>>,
+    skipped_logged: Mutex<SkippedLog>,
 }
 
 impl QuotaStore {
@@ -473,11 +493,21 @@ impl QuotaStore {
     }
 
     /// Log each member a usage-body reducer skipped as not being a window,
-    /// once per sanitized name for the life of this store. Never a value.
+    /// once per sanitized name and logged inner list for the life of this
+    /// store. Never a value.
     pub fn record_skipped_members(&self, skipped: &[SkippedMember]) {
         for member in skipped {
-            if !self.claim_skipped_name(member.member()) {
-                continue;
+            match self.claim_skipped_name(member) {
+                SkippedClaim::Line => {}
+                SkippedClaim::FullNotice => {
+                    tracing::info!(
+                        event = "usage_body_member_skipped_log_full",
+                        cap = MAX_LOGGED_SKIPPED_NAMES as u64,
+                        "the skipped usage body member log is full; later skipped members are not logged",
+                    );
+                    continue;
+                }
+                SkippedClaim::Nothing => continue,
             }
             tracing::info!(
                 event = "usage_body_member_skipped",
@@ -490,14 +520,28 @@ impl QuotaStore {
         }
     }
 
-    /// Claim the one line for `name`: true the first time it is seen while
-    /// the set has room.
-    fn claim_skipped_name(&self, name: &str) -> bool {
-        let mut logged = self.skipped_logged.lock();
-        if logged.len() >= MAX_LOGGED_SKIPPED_NAMES || logged.contains(name) {
-            return false;
+    /// Claim the one line for `member`'s key: a line the first time the key
+    /// is seen while the set has room, the full notice the first time a new
+    /// key finds it full.
+    fn claim_skipped_name(&self, member: &SkippedMember) -> SkippedClaim {
+        let key: SkippedKey = (
+            member.member().to_owned(),
+            member.members().listed().to_owned(),
+            member.members().omitted(),
+        );
+        let mut log = self.skipped_logged.lock();
+        if log.logged.contains(&key) {
+            return SkippedClaim::Nothing;
         }
-        logged.insert(name.to_owned())
+        if log.logged.len() < MAX_LOGGED_SKIPPED_NAMES {
+            log.logged.insert(key);
+            return SkippedClaim::Line;
+        }
+        if log.full_noted {
+            return SkippedClaim::Nothing;
+        }
+        log.full_noted = true;
+        SkippedClaim::FullNotice
     }
 
     fn count_and_warn(&self, key: &SeatKey, reason: RejectionReason, body: Option<&BodyRefusal>) {

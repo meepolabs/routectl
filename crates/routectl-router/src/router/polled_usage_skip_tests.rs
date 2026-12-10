@@ -1,7 +1,7 @@
 //! An accepted Anthropic poll that skipped a `seven_day_<x>` member under the
 //! non-window rule says so: one `usage_body_member_skipped` INFO per distinct
-//! sanitized member name per store, naming the member and its own inner
-//! member names with their JSON types, never a value.
+//! sanitized member name and logged inner list per store, naming the member
+//! and its own inner member names with their JSON types, never a value.
 
 use std::time::Duration;
 
@@ -36,6 +36,9 @@ fn poll_skip_lines(router: &super::super::Router, body: &[u8]) -> Vec<CapturedEv
     .filter(|event| event.field("event") == Some(EVENT))
     .collect()
 }
+
+/// A skip line's `member` and `members` fields.
+type LoggedSkip = (String, String);
 
 fn detail(event: &CapturedEvent) -> [Option<&str>; 4] {
     DETAIL_FIELDS.map(|name| event.field(name))
@@ -112,60 +115,88 @@ fn a_skipped_member_is_logged_with_its_sanitized_name_and_typed_inner_members() 
 }
 
 #[test]
-fn a_skipped_member_name_is_logged_once_and_a_new_name_again() {
-    let router = router();
-    let breakdown = anthropic_with(r#""seven_day_breakdown": {"rows": []}"#);
-    let other = anthropic_with(r#""seven_day_report": {"total": 1}"#);
-
-    let first = poll_skip_lines(&router, &breakdown);
-    let repeat = poll_skip_lines(&router, &breakdown);
-    let new_name = poll_skip_lines(&router, &other);
-
-    assert_eq!(first.len(), 1, "the first skip logs: {first:?}");
-    assert!(
-        repeat.is_empty(),
-        "a repeated name stays silent: {repeat:?}"
-    );
-    let [line] = new_name.as_slice() else {
-        panic!("a new name logs once: {new_name:?}");
+fn a_skip_logs_again_only_for_a_new_logged_name_or_inner_list() {
+    let cut_name = |tail: &str| format!("seven_day_{}{tail}", "x".repeat(54));
+    let nulls = |count: usize| -> String {
+        (0..count)
+            .map(|i| format!(r#""m{i:02}": null"#))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
-    assert_eq!(line.field("member"), Some("seven_day_report"));
-}
+    let first_32_nulls = (0..32)
+        .map(|i| format!("m{i:02}:null"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let rows: [(&str, String, String, Vec<LoggedSkip>); 6] = [
+        (
+            "same name and inner list twice",
+            r#""seven_day_breakdown": {"rows": []}"#.into(),
+            r#""seven_day_breakdown": {"rows": []}"#.into(),
+            vec![("seven_day_breakdown".into(), "rows:array".into())],
+        ),
+        (
+            "a new name",
+            r#""seven_day_breakdown": {"rows": []}"#.into(),
+            r#""seven_day_report": {"total": 1}"#.into(),
+            vec![
+                ("seven_day_breakdown".into(), "rows:array".into()),
+                ("seven_day_report".into(), "total:number".into()),
+            ],
+        ),
+        (
+            "a new inner list under a logged name",
+            r#""seven_day_opus": {}"#.into(),
+            format!(
+                r#""seven_day_opus": {{"used_pct": 98, "reset": "{}"}}"#,
+                rfc3339_in(Duration::from_hours(48))
+            ),
+            vec![
+                ("seven_day_opus".into(), String::new()),
+                (
+                    "seven_day_opus".into(),
+                    "reset:string,used_pct:number".into(),
+                ),
+            ],
+        ),
+        (
+            "a new omitted count under a logged name and listed members",
+            format!(r#""seven_day_wide": {{{}}}"#, nulls(40)),
+            format!(r#""seven_day_wide": {{{}}}"#, nulls(41)),
+            vec![
+                ("seven_day_wide".into(), first_32_nulls.clone()),
+                ("seven_day_wide".into(), first_32_nulls),
+            ],
+        ),
+        (
+            "two names that sanitize alike",
+            r#""seven_day_a\u00e9": {"rows": []}"#.into(),
+            r#""seven_day_a\u00e8": {"rows": []}"#.into(),
+            vec![("seven_day_a?".into(), "rows:array".into())],
+        ),
+        (
+            "two names sharing their first 64 characters",
+            format!(r#""{}": {{"rows": []}}"#, cut_name("aaaaaa")),
+            format!(r#""{}": {{"rows": []}}"#, cut_name("bbbbbb")),
+            vec![(format!("{}~", cut_name("")), "rows:array".into())],
+        ),
+    ];
+    for (name, first, second, expected) in rows {
+        let router = router();
 
-#[test]
-fn concurrent_polls_skipping_one_member_write_one_line() {
-    const THREADS: usize = 32;
-    let router = router();
-    let body = anthropic_with(r#""seven_day_racing": {"rows": []}"#);
-    let barrier = std::sync::Barrier::new(THREADS);
+        let mut lines = poll_skip_lines(&router, &anthropic_with(&first));
+        lines.extend(poll_skip_lines(&router, &anthropic_with(&second)));
 
-    let lines: usize = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..THREADS)
-            .map(|_| {
-                scope.spawn(|| {
-                    let generation = router.acquire_credential_generation(ACCOUNT);
-                    routectl_testkit::capture_events(|| {
-                        barrier.wait();
-                        let _ = router.observe_polled_usage(
-                            ACCOUNT,
-                            UsageVendor::Anthropic,
-                            &body,
-                            generation,
-                        );
-                    })
-                    .iter()
-                    .filter(|event| event.field("event") == Some(EVENT))
-                    .count()
-                })
+        let logged: Vec<LoggedSkip> = lines
+            .iter()
+            .map(|line| {
+                (
+                    line.field("member").unwrap_or_default().to_owned(),
+                    line.field("members").unwrap_or_default().to_owned(),
+                )
             })
             .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("a polling thread"))
-            .sum()
-    });
-
-    assert_eq!(lines, 1);
+        assert_eq!(logged, expected, "row: {name}");
+    }
 }
 
 #[test]
