@@ -102,7 +102,7 @@ upstream error (HTTP 429): This request would exceed your organization's rate li
 ```
 
 The provider is limiting your account. routectl passes on the provider's `retry-after` value when there is
-one. Wait that long. If this happens often, add a second model to an alias as a fallback; see "Model
+one, capped at one hour. Wait that long. If this happens often, add a second model to an alias as a fallback; see "Model
 routing" in the [configuration reference](CONFIGURATION.md).
 
 **The provider did not accept the request.**

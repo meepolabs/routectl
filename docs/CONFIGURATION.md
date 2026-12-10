@@ -2176,10 +2176,11 @@ A stream whose SSE head already went out ends with one terminal error
 event carrying the same token.
 
 If a target was dialed and failed, its own error is returned instead. An
-upstream 429 is passed through unchanged, with the upstream's status,
-error type and `Retry-After`. A token count stops at the first target
-whose breaker or RPM gate refuses it rather than trying the next one; it
-still answers 503 with that target's token.
+upstream 429 is passed through with the upstream's status and error type,
+and its `Retry-After` rounded up to whole seconds and capped at 3600 s. A
+token count stops at the first target whose breaker or RPM gate refuses it
+rather than trying the next one; it still answers 503 with that target's
+token.
 
 ## Retry and fallback defaults
 

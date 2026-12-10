@@ -1694,7 +1694,8 @@ pub(crate) fn error_status_and_type(e: &Error) -> (StatusCode, &'static str) {
 /// RFC 7231 `Retry-After` header (integer seconds) so a client SDK
 /// running its own 429 backoff keeps the upstream reset hint. A
 /// sub-second hint (e.g. from a `retry-after-ms` upstream header) rounds
-/// UP to at least 1s, since the header is second-granular. Only
+/// UP to at least 1s, since the header is second-granular, and a hint past
+/// one hour is capped at 3600. Only
 /// `Error::Upstream` on a rate-limit / overload path and
 /// `Error::LocallyUnavailable` with a known recovery carry this value;
 /// every other caller passes `None`.
@@ -1759,10 +1760,13 @@ pub(crate) fn error_response(
     // immediately, which contradicts a 429/503 backoff. A zero is
     // reachable from `retry-after-ms: 0`, `Retry-After: 0`, or a past
     // HTTP-date clamped to zero, so gate the header on a non-zero duration.
+    // The cap is one hour, the longest wait a local refusal advertises, so a
+    // far-off or bogus upstream reset never parks a client for longer than
+    // one answer's worth.
     if let Some(hint) = retry_after.filter(|d| !d.is_zero()) {
         response.headers_mut().insert(
             RETRY_AFTER,
-            HeaderValue::from(retry_after_header_secs(hint)),
+            HeaderValue::from(super::local_unavailable::retry_after_secs(hint)),
         );
     }
     // Echo the upstream provider's correlation id when the mapped error
@@ -1776,19 +1780,6 @@ pub(crate) fn error_response(
             .insert(UPSTREAM_REQUEST_ID_HEADER, value);
     }
     response
-}
-
-/// Convert a reset [`Duration`] to the whole-second value carried by the
-/// second-granular RFC 7231 `Retry-After` header. A sub-second hint
-/// rounds UP (ceiling) so a `retry-after-ms` value like 250ms surfaces
-/// as `1` rather than being floored to `0` and losing the hint.
-const fn retry_after_header_secs(hint: Duration) -> u64 {
-    let secs = hint.as_secs();
-    if hint.subsec_nanos() > 0 {
-        secs + 1
-    } else {
-        secs
-    }
 }
 
 /// Map routectl's internal `err_type` tag (the second field in

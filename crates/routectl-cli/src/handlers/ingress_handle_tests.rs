@@ -678,75 +678,70 @@ async fn anthropic_envelope_existing_mappings_intact_and_other_statuses_api_erro
     }
 }
 
-#[tokio::test]
-async fn map_error_upstream_echoes_retry_after_header_from_hint() {
-    // Arrange: a 429 upstream carrying a multi-second reset hint.
-    let err =
-        Error::upstream_with_retry_after("p", 429, "rate limited", Some(Duration::from_secs(30)));
-
-    // Act
-    let resp = map_error(ErrorEnvelopeShape::OpenAi, err);
-
-    // Assert: the client response carries an integer-second Retry-After.
-    let hdr = resp
-        .headers()
-        .get(RETRY_AFTER)
-        .expect("client response must carry a Retry-After header");
-    assert_eq!(hdr.to_str().expect("ascii header"), "30");
-}
-
-#[tokio::test]
-async fn map_error_upstream_rounds_sub_second_hint_up_to_one_second() {
-    // Arrange: a sub-second hint (as from a `retry-after-ms` upstream
-    // header) must not floor to 0 on the second-granular Retry-After.
-    let err =
-        Error::upstream_with_retry_after("p", 503, "overloaded", Some(Duration::from_millis(250)));
-
-    // Act
-    let resp = map_error(ErrorEnvelopeShape::Anthropic, err);
-
-    // Assert: rounded UP to at least 1s.
-    let hdr = resp
-        .headers()
-        .get(RETRY_AFTER)
-        .expect("sub-second hint must still yield a Retry-After header");
-    assert_eq!(hdr.to_str().expect("ascii header"), "1");
-}
-
-#[tokio::test]
-async fn map_error_upstream_omits_retry_after_header_without_hint() {
-    // Arrange: a rate-limit upstream with no parsed reset hint.
-    let err = Error::upstream("p", 429, "rate limited");
-
-    // Act
-    let resp = map_error(ErrorEnvelopeShape::OpenAi, err);
-
-    // Assert: no header fabricated when the upstream sent no hint.
-    assert!(
-        resp.headers().get(RETRY_AFTER).is_none(),
-        "no Retry-After header without an upstream hint"
+/// The reset hint the provider egress lifts from an upstream `Retry-After`
+/// header, through the same parser.
+fn upstream_hint_from_retry_after(value: &str) -> Option<Duration> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        RETRY_AFTER,
+        HeaderValue::from_str(value).expect("header value"),
     );
+    routectl_providers::parse_retry_after(&headers)
 }
 
 #[tokio::test]
-async fn map_error_upstream_omits_retry_after_header_on_zero_hint() {
-    // Arrange: a zero reset hint. Reachable from `retry-after-ms: 0`,
-    // `Retry-After: 0`, or a past HTTP-date clamped to zero -- all funnel
-    // to Some(Duration::ZERO). `Retry-After: 0` means "retry now", which
-    // contradicts a 429/503 backoff, so no header must be emitted.
-    for status in [429u16, 503u16] {
-        let err =
-            Error::upstream_with_retry_after("p", status, "rate limited", Some(Duration::ZERO));
+async fn map_error_upstream_retry_after_header_rounds_up_and_caps_at_one_hour() {
+    let far_future_date = upstream_hint_from_retry_after("Fri, 01 Jan 9999 00:00:00 GMT");
+    assert!(
+        far_future_date.is_some_and(|d| d > Duration::from_hours(1)),
+        "the far-future date row needs a parsed hint past the cap"
+    );
+    let rows: [(&str, Option<Duration>, Option<&str>); 8] = [
+        ("far-future HTTP-date", far_future_date, Some("3600")),
+        (
+            "u64::MAX delta-seconds",
+            Some(Duration::from_secs(u64::MAX)),
+            Some("3600"),
+        ),
+        (
+            "one past the cap",
+            Some(Duration::from_secs(3601)),
+            Some("3600"),
+        ),
+        (
+            "exactly the cap",
+            Some(Duration::from_hours(1)),
+            Some("3600"),
+        ),
+        ("whole seconds", Some(Duration::from_secs(30)), Some("30")),
+        ("sub-second", Some(Duration::from_millis(250)), Some("1")),
+        ("zero", Some(Duration::ZERO), None),
+        ("no hint", None, None),
+    ];
+    let mut mismatches = Vec::new();
+    for shape in [ErrorEnvelopeShape::OpenAi, ErrorEnvelopeShape::Anthropic] {
+        for status in [429u16, 503] {
+            for (name, hint, expected) in rows {
+                // Arrange
+                let err = Error::upstream_with_retry_after("p", status, "rate limited", hint);
 
-        // Act
-        let resp = map_error(ErrorEnvelopeShape::OpenAi, err);
+                // Act
+                let resp = map_error(shape, err);
 
-        // Assert: no Retry-After header on a zero hint.
-        assert!(
-            resp.headers().get(RETRY_AFTER).is_none(),
-            "zero hint must emit no Retry-After header (status {status})"
-        );
+                // Assert
+                let got = resp
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .map(|v| v.to_str().expect("ascii header").to_string());
+                if got.as_deref() != expected {
+                    mismatches.push(format!(
+                        "{name} ({shape:?}, {status}): got {got:?}, expected {expected:?}"
+                    ));
+                }
+            }
+        }
     }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
 #[tokio::test]
