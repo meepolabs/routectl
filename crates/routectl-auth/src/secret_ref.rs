@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -108,6 +109,42 @@ impl SecretRef {
         Err(Error::Auth(
             "unrecognized secret URI scheme (expected env://, file://, or oauth://)".into(),
         ))
+    }
+}
+
+/// What routectl prints in place of the text after `env://` when that text
+/// is not an environment variable name. Nothing of the text itself is
+/// printed: a value that is not a name may be a key pasted in its place.
+pub const NOT_AN_ENV_NAME: &str = "a value that is not an environment variable name";
+
+/// `[A-Za-z_][A-Za-z0-9_]*`: the portable environment variable name.
+pub fn is_env_name(var: &str) -> bool {
+    let mut bytes = var.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// The text after `env://` as it may be printed or logged: the name itself
+/// when it is an environment variable name, else [`NOT_AN_ENV_NAME`] in
+/// angle brackets.
+#[must_use]
+pub fn env_name_for_display(var: &str) -> Cow<'_, str> {
+    if is_env_name(var) {
+        Cow::Borrowed(var)
+    } else {
+        Cow::Owned(format!("<{NOT_AN_ENV_NAME}>"))
+    }
+}
+
+/// A secret URI as it may be printed: an `env://` reference goes through
+/// [`env_name_for_display`]; any other text is returned unchanged.
+#[must_use]
+pub fn secret_uri_for_display(uri: &str) -> Cow<'_, str> {
+    match uri.strip_prefix("env://").map(env_name_for_display) {
+        Some(Cow::Owned(shown)) => Cow::Owned(format!("env://{shown}")),
+        _ => Cow::Borrowed(uri),
     }
 }
 
@@ -293,7 +330,10 @@ impl fmt::Debug for SecretRef {
     /// to `literal:[REDACTED]`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Env(v) => f.debug_tuple("Env").field(v).finish(),
+            Self::Env(v) => f
+                .debug_tuple("Env")
+                .field(&env_name_for_display(v))
+                .finish(),
             Self::File(p) => f.debug_tuple("File").field(p).finish(),
             Self::OAuth { provider, label } => f
                 .debug_struct("OAuth")
@@ -309,13 +349,14 @@ impl fmt::Display for SecretRef {
     /// Renders a SecretRef without revealing the underlying secret
     /// value. The `env://`, `file://`, and `oauth://` arms are pointers
     /// (the referenced material is the secret, not the URI), so they
-    /// round-trip safely. The `literal:` arm IS the secret material
+    /// round-trip, except an `env://` value that is not a variable name,
+    /// which prints per [`env_name_for_display`]. The `literal:` arm IS the secret material
     /// in-line, so we redact it here -- any caller that `format!`s
     /// or logs a SecretRef would otherwise leak the inline value.
     /// Resolution still happens normally via `SecretStore::get`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Env(var) => write!(f, "env://{var}"),
+            Self::Env(var) => write!(f, "env://{}", env_name_for_display(var)),
             Self::File(path) => write!(f, "file://{}", path.display()),
             Self::Literal(val) if val.is_empty() => write!(f, "literal:"),
             Self::Literal(_) => write!(f, "literal:[REDACTED]"),
@@ -586,6 +627,93 @@ mod tests {
                 ("literal:", "literal"),
             ]
         );
+    }
+
+    /// A value built at runtime that is not an environment variable name.
+    fn planted_non_name() -> String {
+        format!("fake-not-a-name-{}", "SENTINEL0000")
+    }
+
+    #[test]
+    fn env_name_for_display_shows_a_name_and_withholds_anything_else() {
+        let planted = planted_non_name();
+        let withheld = format!("<{NOT_AN_ENV_NAME}>");
+        let rows: [(&str, &str, &str); 9] = [
+            (
+                "upper name",
+                "ROUTECTL_TEST_CONFORMING_NAME",
+                "ROUTECTL_TEST_CONFORMING_NAME",
+            ),
+            (
+                "lower name",
+                "routectl_test_lowercase_name",
+                "routectl_test_lowercase_name",
+            ),
+            ("leading underscore", "_K1", "_K1"),
+            ("planted value", &planted, &withheld),
+            ("leading digit", "1KEY", &withheld),
+            ("space", "MY KEY", &withheld),
+            ("non-ascii", "CL\u{c9}", &withheld),
+            ("control char", "K\u{1b}[31m", &withheld),
+            ("empty", "", &withheld),
+        ];
+        for (row, var, expected) in rows {
+            assert_eq!(env_name_for_display(var), expected, "row `{row}`");
+        }
+    }
+
+    #[test]
+    fn secret_uri_for_display_rewrites_only_a_non_name_env_reference() {
+        let planted = planted_non_name();
+        let env_planted = format!("env://{planted}");
+        let withheld = format!("env://<{NOT_AN_ENV_NAME}>");
+        let rows: [(&str, &str, &str); 5] = [
+            (
+                "env name",
+                "env://ROUTECTL_TEST_CONFORMING_NAME",
+                "env://ROUTECTL_TEST_CONFORMING_NAME",
+            ),
+            (
+                "env lowercase",
+                "env://routectl_test_lowercase_name",
+                "env://routectl_test_lowercase_name",
+            ),
+            ("env non-name", &env_planted, &withheld),
+            ("file path", "file:///abs/key", "file:///abs/key"),
+            ("oauth", "oauth://anthropic#a", "oauth://anthropic#a"),
+        ];
+        for (row, uri, expected) in rows {
+            assert_eq!(secret_uri_for_display(uri), expected, "row `{row}`");
+        }
+    }
+
+    #[test]
+    fn env_ref_display_and_debug_never_carry_a_non_name() {
+        let planted = planted_non_name();
+        let sr = SecretRef::parse(&format!("env://{planted}")).expect("a non-name still parses");
+
+        let shown = [sr.to_string(), format!("{sr:?}")];
+
+        assert_eq!(sr, SecretRef::Env(planted.clone()), "parse keeps the value");
+        for text in shown {
+            assert!(!text.contains(&planted), "{text}");
+            assert!(text.contains(NOT_AN_ENV_NAME), "{text}");
+        }
+    }
+
+    #[test]
+    fn env_ref_display_and_debug_show_a_name() {
+        for name in [
+            "ROUTECTL_TEST_CONFORMING_NAME",
+            "routectl_test_lowercase_name",
+        ] {
+            let sr = SecretRef::Env(name.into());
+
+            let shown = [sr.to_string(), format!("{sr:?}")];
+
+            assert_eq!(shown[0], format!("env://{name}"));
+            assert!(shown[1].contains(name), "{}", shown[1]);
+        }
     }
 
     #[test]

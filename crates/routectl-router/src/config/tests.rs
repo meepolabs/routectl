@@ -1493,6 +1493,12 @@ fn redact_secrets_withholds_a_ref_off_the_pointer_schemes() {
         ("unknown scheme", "vault:sk-scheme-FAKE", "[REDACTED]"),
         ("literal value", "literal:sk-lit-FAKE", "literal:[REDACTED]"),
         ("env pointer", "env://KEY", "env://KEY"),
+        ("env lowercase pointer", "env://key_1", "env://key_1"),
+        (
+            "env non-name",
+            "env://fake-not-a-name-SENTINEL0000",
+            "env://<a value that is not an environment variable name>",
+        ),
         ("file pointer", "file:///k", "file:///k"),
         (
             "oauth pointer",

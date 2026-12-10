@@ -59,7 +59,8 @@ pub(crate) fn provider_entry_table(entry: &ProviderEntry) -> Result<Table> {
 
 /// Render `table` as a pasteable `[providers.<name>]` block: the header
 /// plus one `key = value` line per field, `=` aligned, the same values the
-/// written table carries.
+/// written table carries, except that an `env://` reference is shown per
+/// [`routectl_auth::secret_uri_for_display`].
 pub(crate) fn render_provider_block(name: &str, table: &Table) -> String {
     let width = table.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
     let mut out = format!("[providers.{}]\n", toml_key(name));
@@ -67,11 +68,25 @@ pub(crate) fn render_provider_block(name: &str, table: &Table) -> String {
         let Some(value) = item.as_value() else {
             continue;
         };
-        let mut value = value.clone();
-        value.decor_mut().clear();
+        let value = displayed_value(value);
         out.push_str(&format!("{key:<width$} = {value}\n"));
     }
     out
+}
+
+/// `value` as the printed block shows it: decor cleared, and a string that
+/// is an `env://` reference passed through
+/// [`routectl_auth::secret_uri_for_display`].
+fn displayed_value(value: &Value) -> Value {
+    let mut shown = match value {
+        Value::String(s) => match routectl_auth::secret_uri_for_display(s.value()) {
+            std::borrow::Cow::Owned(display) => Value::from(display),
+            std::borrow::Cow::Borrowed(_) => value.clone(),
+        },
+        _ => value.clone(),
+    };
+    shown.decor_mut().clear();
+    shown
 }
 
 /// The entry serialized as one inline table, in serde's field order. The

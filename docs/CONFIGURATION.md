@@ -5740,7 +5740,10 @@ log lines:
 
 `config show` prints the post-merge view: `env://`, `file://`, and
 `oauth://` references remain as opaque URIs (they are non-secret
-pointers, not credential values); defaults are filled in; layered
+pointers, not credential values), except that an `env://` reference
+whose text is not an environment variable name (letters, digits and
+`_`, not starting with a digit) prints as
+`env://<a value that is not an environment variable name>`; defaults are filled in; layered
 overlays NOT yet applied
 (those compose per request, not at startup). Credential-bearing values
 are redacted and `base_url` is reduced to its origin, as listed under

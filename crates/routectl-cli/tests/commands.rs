@@ -1058,6 +1058,105 @@ fn serve_rejects_semantically_invalid_config_fail_fast() {
     );
 }
 
+// -- What `config check` and `config show` print for an `env://` reference:
+// the name when it is an environment variable name, else one fixed phrase.
+
+/// A value built at runtime that is not an environment variable name.
+fn planted_non_name() -> String {
+    format!("fake-not-a-name-{}", "SENTINEL0000")
+}
+
+/// Write a config whose routed provider reads its key from `env://{var}`.
+fn write_env_ref_config(dir: &std::path::Path, var: &str) -> std::path::PathBuf {
+    let config_path = dir.join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "version = {CURRENT}\n\
+             [providers.envref]\n\
+             format = \"openai-chat\"\n\
+             base_url = \"http://127.0.0.1:1/v1\"\n\
+             credential = \"env://{var}\"\n\
+             auth = \"bearer\"\n\
+             [models.m]\n\
+             provider = \"envref\"\n\
+             upstream = \"gpt-4o\"\n\
+             [aliases]\n\
+             default = \"m\"\n"
+        ),
+    )
+    .expect("write config");
+    config_path
+}
+
+/// Run `routectl --config <config> <args...>` with `var` absent from the
+/// environment and the default log filter, returning stdout + stderr.
+fn env_ref_command_output(var: &str, args: &[&str]) -> String {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_path = write_env_ref_config(tmp.path(), var);
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_routectl"));
+    sandboxed(&mut command, tmp.path())
+        .env_remove("ROUTECTL_LOG")
+        .arg("--config")
+        .arg(&config_path)
+        .args(args);
+    if var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        command.env_remove(var);
+    }
+    let out = command.output().expect("spawn routectl binary");
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+const NOT_A_NAME: &str = "a value that is not an environment variable name";
+
+#[test]
+fn config_check_and_show_never_print_an_env_value_that_is_not_a_name() {
+    let planted = planted_non_name();
+    for (row, args) in [
+        ("check", &["config", "check"][..]),
+        ("show", &["config", "show"][..]),
+    ] {
+        let output = env_ref_command_output(&planted, args);
+
+        assert!(
+            !output.contains(&planted),
+            "row `{row}` printed the value: {output}"
+        );
+        assert!(
+            output.contains(NOT_A_NAME),
+            "row `{row}` lacks the fixed phrase: {output}"
+        );
+    }
+}
+
+#[test]
+fn config_check_and_show_print_a_conforming_env_name() {
+    for name in [
+        "ROUTECTL_TEST_CONFORMING_NAME",
+        "routectl_test_lowercase_name",
+    ] {
+        for (row, args) in [
+            ("check", &["config", "check"][..]),
+            ("show", &["config", "show"][..]),
+        ] {
+            let output = env_ref_command_output(name, args);
+
+            assert!(
+                output.contains(name),
+                "row `{row}` / `{name}`: name missing: {output}"
+            );
+            assert!(
+                !output.contains(NOT_A_NAME),
+                "row `{row}` / `{name}`: phrase used for a name: {output}"
+            );
+        }
+    }
+}
+
 // -- `config check`'s informational OAuth seat-pool block. Spawned through
 // the real binary so the assertions cover what an operator actually reads,
 // including the exit code the block must never move.

@@ -231,3 +231,55 @@ fn a_control_character_in_a_value_is_escaped_on_one_line() {
     let credential = reparsed["providers"]["p"]["credential"].as_str();
     assert_eq!(credential, Some("oauth://x#a\nb"));
 }
+
+/// The printed block shows an `env://` reference's text only when it is an
+/// environment variable name, in every secret-reference key; the fixed
+/// phrase takes the place of any other text.
+#[test]
+fn a_printed_block_shows_an_env_reference_only_by_a_variable_name() {
+    let planted = format!("fake-not-a-name-{}", "SENTINEL0000");
+    let phrase = routectl_auth::NOT_AN_ENV_NAME;
+    let rows = [
+        (
+            "credential non-name",
+            format!("env://{planted}"),
+            None,
+            false,
+        ),
+        (
+            "account_id_ref non-name",
+            "env://ROUTECTL_TEST_CONFORMING_NAME".to_string(),
+            Some(format!("env://{planted}")),
+            false,
+        ),
+        (
+            "upper name",
+            "env://ROUTECTL_TEST_CONFORMING_NAME".to_string(),
+            Some("env://ROUTECTL_TEST_CONFORMING_ACCOUNT".to_string()),
+            true,
+        ),
+        (
+            "lowercase name",
+            "env://routectl_test_lowercase_name".to_string(),
+            None,
+            true,
+        ),
+    ];
+    for (row, credential, account_id_ref, names_shown) in rows {
+        // Arrange
+        let mut entry = ProviderEntry::openai_compat("https://api.x.example/v1", &credential);
+        entry.account_id_ref = account_id_ref.clone();
+
+        // Act
+        let block = rendered("p", &entry);
+
+        // Assert
+        assert!(!block.contains(&planted), "row `{row}`: {block}");
+        assert_eq!(block.contains(phrase), !names_shown, "row `{row}`: {block}");
+        if names_shown {
+            for written in std::iter::once(&credential).chain(account_id_ref.as_ref()) {
+                assert!(block.contains(written.as_str()), "row `{row}`: {block}");
+            }
+        }
+    }
+}

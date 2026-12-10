@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::secret_ref::SecretRef;
+use crate::secret_ref::{SecretRef, env_name_for_display, is_env_name};
 
 /// Errors from the secret-capture primitive. Mapped to
 /// [`routectl_core::Error::Auth`] at the CLI boundary via the `From`
@@ -89,14 +89,14 @@ pub enum SecretCaptureError {
     /// The named environment variable is not set.
     #[error("environment variable `{var}` is not set")]
     EnvNotSet {
-        /// Name of the environment variable.
+        /// The variable as it may be printed (`env_name_for_display`).
         var: String,
     },
 
     /// The named environment variable is set but empty.
     #[error("environment variable `{var}` is set but empty")]
     EnvEmpty {
-        /// Name of the environment variable.
+        /// The variable as it may be printed (`env_name_for_display`).
         var: String,
     },
 
@@ -113,7 +113,7 @@ pub enum SecretCaptureError {
     /// The named environment variable holds a non-Unicode value.
     #[error("environment variable `{var}` contains invalid unicode")]
     EnvNotUnicode {
-        /// Name of the environment variable.
+        /// The variable as it may be printed (`env_name_for_display`).
         var: String,
     },
 }
@@ -259,27 +259,15 @@ pub fn env_ref(var: &str) -> SecretCaptureResult<SecretRef> {
     if !is_env_name(var) {
         return Err(SecretCaptureError::NotAnEnvName);
     }
+    let shown = || env_name_for_display(var).into_owned();
     match std::env::var(var) {
         Ok(v) if !v.is_empty() => Ok(SecretRef::Env(var.to_string())),
-        Ok(_) => Err(SecretCaptureError::EnvEmpty {
-            var: var.to_string(),
-        }),
-        Err(std::env::VarError::NotUnicode(_)) => Err(SecretCaptureError::EnvNotUnicode {
-            var: var.to_string(),
-        }),
-        Err(std::env::VarError::NotPresent) => Err(SecretCaptureError::EnvNotSet {
-            var: var.to_string(),
-        }),
+        Ok(_) => Err(SecretCaptureError::EnvEmpty { var: shown() }),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(SecretCaptureError::EnvNotUnicode { var: shown() })
+        }
+        Err(std::env::VarError::NotPresent) => Err(SecretCaptureError::EnvNotSet { var: shown() }),
     }
-}
-
-/// `[A-Za-z_][A-Za-z0-9_]*`: the portable environment variable name.
-fn is_env_name(var: &str) -> bool {
-    let mut bytes = var.bytes();
-    bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Sentinel filename for an empty `name`. A lone `%` can never be produced

@@ -161,6 +161,57 @@ async fn env_get_missing_is_error() {
     assert!(err.to_string().contains("not set"));
 }
 
+/// A value built at runtime that is not an environment variable name.
+fn planted_non_name() -> String {
+    format!("fake-not-a-name-{}", "SENTINEL0000")
+}
+
+/// Resolve `env://<var>` (never set) and return the error text plus every
+/// captured log line.
+async fn unresolved_env_output(var: &str) -> (String, Vec<String>) {
+    let store = MemoryStore::new();
+    let r = SecretRef::Env(var.to_string());
+    let (result, lines) = routectl_testkit::capture_lines(store.get(&r)).await;
+    (result.unwrap_err().to_string(), lines)
+}
+
+#[tokio::test]
+async fn env_get_failure_never_prints_or_logs_a_non_name() {
+    let planted = planted_non_name();
+
+    let (msg, lines) = unresolved_env_output(&planted).await;
+
+    let warn = lines
+        .iter()
+        .find(|l| l.contains("secret resolution failed"))
+        .unwrap_or_else(|| panic!("no WARN line captured: {lines:?}"));
+    assert!(!msg.contains(&planted), "error echoes the value: {msg}");
+    assert!(msg.contains(routectl_auth::NOT_AN_ENV_NAME), "{msg}");
+    assert!(
+        lines.iter().all(|l| !l.contains(&planted)),
+        "log echoes the value: {lines:?}"
+    );
+    assert!(warn.contains(routectl_auth::NOT_AN_ENV_NAME), "{warn}");
+}
+
+#[tokio::test]
+async fn env_get_failure_names_a_conforming_variable() {
+    for name in [
+        "ROUTECTL_TEST_CONFORMING_NAME_UNSET",
+        "routectl_test_lowercase_name_unset",
+    ] {
+        let (msg, lines) = unresolved_env_output(name).await;
+
+        let warn = lines
+            .iter()
+            .find(|l| l.contains("secret resolution failed"))
+            .unwrap_or_else(|| panic!("{name}: no WARN line captured: {lines:?}"));
+        assert!(msg.contains(name) && msg.contains("not set"), "{msg}");
+        assert!(warn.contains(name), "{warn}");
+        assert!(!msg.contains(routectl_auth::NOT_AN_ENV_NAME), "{msg}");
+    }
+}
+
 // --- MemoryStore: literal path is refused ---
 
 #[tokio::test]

@@ -32,13 +32,14 @@ impl SecretStore for MemoryStore {
     async fn get(&self, secret_ref: &SecretRef) -> Result<String> {
         match secret_ref {
             SecretRef::Env(var) => std::env::var(var).map_err(|_| {
+                let shown = crate::env_name_for_display(var);
                 tracing::warn!(
                     scheme = "env://",
-                    var = %var,
+                    var = %shown,
                     reason = "not set",
                     "secret resolution failed",
                 );
-                Error::Auth(format!("env var {var} not set"))
+                Error::Auth(format!("env var {shown} not set"))
             }),
             SecretRef::Literal(_) => Err(crate::secret_ref::literal_rejected()),
             SecretRef::File(path) => read_secret_file(path).await,

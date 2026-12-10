@@ -1699,8 +1699,9 @@ fn redact_credential(credential: &str) -> String {
 /// What a redacted credential-bearing value prints as.
 const REDACTED: &str = "[REDACTED]";
 
-/// A secret ref as it may be displayed: an `env://`, `file://` or `oauth://`
-/// pointer and an empty slot print as written; a `literal:` value keeps only
+/// A secret ref as it may be displayed: a `file://` or `oauth://` pointer and
+/// an empty slot print as written; an `env://` pointer prints per
+/// [`routectl_auth::secret_uri_for_display`]; a `literal:` value keeps only
 /// its scheme; anything else (a bare value is most likely a pasted key) is
 /// withheld whole.
 fn redact_literal_secret(uri: &str) -> String {
@@ -1708,11 +1709,12 @@ fn redact_literal_secret(uri: &str) -> String {
         return String::new();
     }
     match routectl_auth::SecretScheme::classify(uri) {
-        Some(
-            routectl_auth::SecretScheme::Env
-            | routectl_auth::SecretScheme::File
-            | routectl_auth::SecretScheme::OAuth,
-        ) => uri.to_string(),
+        Some(routectl_auth::SecretScheme::Env) => {
+            routectl_auth::secret_uri_for_display(uri).into_owned()
+        }
+        Some(routectl_auth::SecretScheme::File | routectl_auth::SecretScheme::OAuth) => {
+            uri.to_string()
+        }
         Some(routectl_auth::SecretScheme::Literal) if uri == "literal:" => uri.to_string(),
         Some(routectl_auth::SecretScheme::Literal) => format!("literal:{REDACTED}"),
         _ => REDACTED.to_string(),

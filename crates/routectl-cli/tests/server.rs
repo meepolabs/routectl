@@ -966,6 +966,59 @@ async fn server_fails_startup_when_referenced_provider_cannot_build() {
     }
 }
 
+/// The startup refusal for a routed provider whose `env://` reference does
+/// not resolve, as `serve` reports it.
+async fn startup_refusal_for_env_ref(var: &str) -> String {
+    use tokio::net::TcpListener;
+    let mut providers = BTreeMap::new();
+    providers.insert(
+        "envref".into(),
+        ProviderEntry::openai_compat("http://127.0.0.1:1", format!("env://{var}")),
+    );
+    let mut models = BTreeMap::new();
+    models.insert("m".into(), ModelEntry::new("envref", "gpt-4o"));
+    let mut aliases = BTreeMap::new();
+    aliases.insert("fast".into(), AliasValue::Single("m".into()));
+    let config = Arc::new(Config {
+        server: ServerConfig::default(),
+        providers,
+        aliases,
+        retry: RetryPolicy::default(),
+        models,
+        ..Default::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    match routectl_cli::server::serve_on_listener(config, listener, None).await {
+        Err(e) => e.to_string(),
+        Ok(()) => panic!("serve must refuse a routed provider it cannot build"),
+    }
+}
+
+const NOT_A_NAME: &str = "a value that is not an environment variable name";
+
+#[tokio::test]
+async fn serve_startup_refusal_never_prints_an_env_value_that_is_not_a_name() {
+    let planted = format!("fake-not-a-name-{}", "SENTINEL0000");
+
+    let msg = startup_refusal_for_env_ref(&planted).await;
+
+    assert!(!msg.contains(&planted), "{msg}");
+    assert!(msg.contains(NOT_A_NAME), "{msg}");
+}
+
+#[tokio::test]
+async fn serve_startup_refusal_names_a_conforming_env_variable() {
+    for name in [
+        "ROUTECTL_TEST_CONFORMING_NAME_SERVE",
+        "routectl_test_lowercase_name_serve",
+    ] {
+        let msg = startup_refusal_for_env_ref(name).await;
+
+        assert!(msg.contains(name) && msg.contains("not set"), "{msg}");
+        assert!(!msg.contains(NOT_A_NAME), "{msg}");
+    }
+}
+
 #[tokio::test]
 async fn server_starts_when_unbuildable_provider_is_unreferenced() {
     // Counterpart: an unused-but-declared provider whose creds
