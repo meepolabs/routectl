@@ -169,7 +169,7 @@ fn the_served_path_names_no_disk_load_or_replay() {
     ];
     let gather = include_str!("gather.rs");
     let served = include_str!("served.rs");
-    let shared_body = fn_body(gather, "gather_context_no_network");
+    let shared_body = fn_body(gather, "gather_context_no_network_at");
     let disk_body = fn_body(gather, "disk_layers");
 
     for token in disk_only {

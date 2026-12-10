@@ -1,21 +1,21 @@
 //! `provider probe` and doctor read the credential store the same strict way
 //! and must agree, entry by entry, on whether that entry's own login is
 //! stored and still usable. Both sides run their real store reads against a
-//! scratch config folder.
+//! scratch credentials file passed by path, so no case changes the process
+//! environment.
 
 use std::path::{Path, PathBuf};
 
 use routectl_auth::oauth::types::unix_now;
 use routectl_core::ProbeOutcome;
 use routectl_router::{CURRENT_CONFIG_VERSION, Finding, Status};
-use routectl_testkit::ScopedEnv;
 
-use super::gather::gather_context;
+use super::gather::gather_context_at;
 use super::sections::{section_auth, section_config, section_probe, section_seat_pools};
 use super::tests::ctx;
 use super::{Config, DoctorContext};
 use crate::commands::probe::fixture::{Seat, seed_seats};
-use crate::commands::probe::{PROBE_DEADLINE, login_hint_for, probe_default_stores, probe_finding};
+use crate::commands::probe::{PROBE_DEADLINE, login_hint_for, probe_finding, probe_stores_at};
 use crate::local_time::LocalZone;
 
 /// What a surface says about one entry's own seat.
@@ -25,6 +25,7 @@ enum Verdict {
     Expired,
     NotStored,
     StoreUnknown,
+    UnknownProvider,
 }
 
 const ENTRY: &str = "entry";
@@ -45,6 +46,11 @@ fn probe_verdict(outcome: &ProbeOutcome) -> Verdict {
         ProbeOutcome::Unreachable(reason) if reason == "oauth credential store unavailable" => {
             Verdict::StoreUnknown
         }
+        ProbeOutcome::Unreachable(reason)
+            if reason == "oauth provider is not recognized by this build" =>
+        {
+            Verdict::UnknownProvider
+        }
         other => panic!("unexpected probe outcome {other:?}"),
     }
 }
@@ -60,6 +66,7 @@ fn config_verdict(config: &[Finding]) -> Verdict {
         "oauth:// credential is expired" => Verdict::Expired,
         "oauth:// reference does not resolve" => Verdict::NotStored,
         "oauth credential store is unavailable" => Verdict::StoreUnknown,
+        "oauth provider is not recognized by this build" => Verdict::UnknownProvider,
         other => panic!("unexpected config finding detail {other:?}"),
     }
 }
@@ -92,7 +99,9 @@ enum Store {
     /// A valid credentials file holding these seats as
     /// `(key, expired, has refresh token)`.
     Seats(&'static [(&'static str, bool, bool)]),
-    /// No usable config folder at all: neither `XDG_CONFIG_HOME` nor `HOME`.
+    /// A config folder holding no credentials file.
+    NoFile,
+    /// No config folder to hold a credentials file at all.
     NoConfigFolder,
     /// A credentials file readable by everyone, which the store refuses.
     TooPermissive,
@@ -105,7 +114,11 @@ struct Row {
     credential: &'static str,
     seat: &'static str,
     store: Store,
+    /// What `provider probe` and doctor's config and probe sections say.
     expected: Verdict,
+    /// What doctor's seat-pools and auth sections say. They report the
+    /// seat's presence and know no provider ids.
+    expected_seat: Verdict,
 }
 
 const ROWS: &[Row] = &[
@@ -115,6 +128,7 @@ const ROWS: &[Row] = &[
         seat: "anthropic",
         store: Store::Seats(&[("anthropic", false, true)]),
         expected: Verdict::Usable,
+        expected_seat: Verdict::Usable,
     },
     Row {
         name: "unlabelled entry, only a labelled seat stored",
@@ -122,6 +136,7 @@ const ROWS: &[Row] = &[
         seat: "anthropic",
         store: Store::Seats(&[("anthropic#work", false, true)]),
         expected: Verdict::NotStored,
+        expected_seat: Verdict::NotStored,
     },
     Row {
         name: "labelled entry, its seat stored",
@@ -129,6 +144,7 @@ const ROWS: &[Row] = &[
         seat: "anthropic#work",
         store: Store::Seats(&[("anthropic#work", false, true)]),
         expected: Verdict::Usable,
+        expected_seat: Verdict::Usable,
     },
     Row {
         name: "labelled entry, only the default seat stored",
@@ -136,6 +152,7 @@ const ROWS: &[Row] = &[
         seat: "anthropic#work",
         store: Store::Seats(&[("anthropic", false, true)]),
         expected: Verdict::NotStored,
+        expected_seat: Verdict::NotStored,
     },
     Row {
         name: "expired without refresh token, a sibling seat usable",
@@ -146,6 +163,7 @@ const ROWS: &[Row] = &[
             ("anthropic#home", false, true),
         ]),
         expected: Verdict::Expired,
+        expected_seat: Verdict::Expired,
     },
     Row {
         name: "expired with a refresh token",
@@ -153,6 +171,23 @@ const ROWS: &[Row] = &[
         seat: "anthropic#work",
         store: Store::Seats(&[("anthropic#work", true, true)]),
         expected: Verdict::Usable,
+        expected_seat: Verdict::Usable,
+    },
+    Row {
+        name: "config folder present, no credentials file",
+        credential: "oauth://anthropic#work",
+        seat: "anthropic#work",
+        store: Store::NoFile,
+        expected: Verdict::NotStored,
+        expected_seat: Verdict::NotStored,
+    },
+    Row {
+        name: "unknown provider id",
+        credential: "oauth://made-up#work",
+        seat: "made-up#work",
+        store: Store::Seats(&[("anthropic#work", false, true)]),
+        expected: Verdict::UnknownProvider,
+        expected_seat: Verdict::NotStored,
     },
     Row {
         name: "store unavailable: no config folder",
@@ -160,6 +195,7 @@ const ROWS: &[Row] = &[
         seat: "anthropic#work",
         store: Store::NoConfigFolder,
         expected: Verdict::StoreUnknown,
+        expected_seat: Verdict::StoreUnknown,
     },
     Row {
         name: "credentials file unreadable: too permissive",
@@ -167,6 +203,7 @@ const ROWS: &[Row] = &[
         seat: "anthropic#work",
         store: Store::TooPermissive,
         expected: Verdict::StoreUnknown,
+        expected_seat: Verdict::StoreUnknown,
     },
     Row {
         name: "credentials file unreadable: corrupt",
@@ -174,14 +211,14 @@ const ROWS: &[Row] = &[
         seat: "anthropic#work",
         store: Store::Corrupt,
         expected: Verdict::StoreUnknown,
+        expected_seat: Verdict::StoreUnknown,
     },
 ];
 
-/// Lay out `store` under `xdg/routectl` beside a config naming
-/// `credential`, and return the config path.
-fn lay_out(xdg: &Path, credential: &str, store: &Store) -> PathBuf {
-    let dir = xdg.join("routectl");
-    std::fs::create_dir_all(&dir).unwrap();
+/// Lay out `store` in `dir` beside a config naming `credential`. Returns the
+/// config path and the credentials path both commands read, `None` when
+/// there is no config folder to hold one.
+fn lay_out(dir: &Path, credential: &str, store: &Store) -> (PathBuf, Option<PathBuf>) {
     let config_path = dir.join("config.toml");
     std::fs::write(&config_path, config_text(credential)).unwrap();
     let creds = dir.join("credentials.json");
@@ -198,7 +235,8 @@ fn lay_out(xdg: &Path, credential: &str, store: &Store) -> PathBuf {
                 .collect();
             seed_seats(&creds, &seats);
         }
-        Store::NoConfigFolder => {}
+        Store::NoFile => {}
+        Store::NoConfigFolder => return (config_path, None),
         Store::TooPermissive => {
             seed_seats(
                 &creds,
@@ -215,7 +253,7 @@ fn lay_out(xdg: &Path, credential: &str, store: &Store) -> PathBuf {
             set_mode(&creds, 0o600);
         }
     }
-    config_path
+    (config_path, Some(creds))
 }
 
 #[cfg(unix)]
@@ -236,13 +274,14 @@ struct Verdicts {
     doctor_probe: Verdict,
 }
 
-async fn verdicts_for(row: &Row, config_path: &Path) -> Verdicts {
+async fn verdicts_for(row: &Row, config_path: &Path, credentials: Option<&Path>) -> Verdicts {
     let config: Config = toml::from_str(&std::fs::read_to_string(config_path).unwrap())
         .expect("the row's config parses");
-    let probe = probe_default_stores(&config, PROBE_DEADLINE)
+    let probe = probe_stores_at(&config, credentials, PROBE_DEADLINE)
         .await
         .expect("the composite store opens");
-    let doctor: DoctorContext = gather_context(config_path, &[], &LocalZone::utc()).await;
+    let doctor: DoctorContext =
+        gather_context_at(config_path, &[], &LocalZone::utc(), credentials).await;
     let (_, doctor_outcome) = doctor
         .probe_results
         .iter()
@@ -261,26 +300,14 @@ async fn verdicts_for(row: &Row, config_path: &Path) -> Verdicts {
 }
 
 #[tokio::test]
-#[serial_test::serial]
 async fn provider_probe_and_doctor_agree_on_each_entrys_own_seat() {
     for row in ROWS {
         // Arrange
         let tmp = tempfile::tempdir().unwrap();
-        let config_path = lay_out(tmp.path(), row.credential, &row.store);
-        let _config_env = ScopedEnv::unset("ROUTECTL_CONFIG");
-        let (_xdg, _home) = match row.store {
-            Store::NoConfigFolder => (
-                ScopedEnv::unset("XDG_CONFIG_HOME"),
-                ScopedEnv::unset("HOME"),
-            ),
-            _ => (
-                ScopedEnv::set("XDG_CONFIG_HOME", tmp.path()),
-                ScopedEnv::set("HOME", tmp.path()),
-            ),
-        };
+        let (config_path, credentials) = lay_out(tmp.path(), row.credential, &row.store);
 
         // Act
-        let verdicts = verdicts_for(row, &config_path).await;
+        let verdicts = verdicts_for(row, &config_path, credentials.as_deref()).await;
 
         // Assert
         assert_eq!(verdicts.probe, row.expected, "{}: provider probe", row.name);
@@ -290,13 +317,13 @@ async fn provider_probe_and_doctor_agree_on_each_entrys_own_seat() {
             row.name
         );
         assert_eq!(
-            verdicts.doctor_seat, verdicts.probe,
-            "{}: doctor's seat sections disagree with provider probe",
+            verdicts.doctor_probe, verdicts.probe,
+            "{}: doctor's probe section disagrees with provider probe",
             row.name
         );
         assert_eq!(
-            verdicts.doctor_probe, verdicts.probe,
-            "{}: doctor's probe section disagrees with provider probe",
+            verdicts.doctor_seat, row.expected_seat,
+            "{}: doctor's seat sections",
             row.name
         );
     }

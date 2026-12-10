@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use routectl_auth::LocalProbe;
+use routectl_auth::oauth::credentials_default_path;
 use routectl_auth::oauth::types::{TokenRecord, seat_key, unix_now};
 use routectl_auth::{CredentialRef, SecretRef, SecretScheme, default_secret_dir};
 use routectl_auth::{OAuthError, OAuthStore};
@@ -47,8 +48,28 @@ pub(super) async fn gather_context(
     legacy_dirs: &[LegacyConfigDir],
     zone: &LocalZone,
 ) -> DoctorContext {
-    let ctx = gather_context_no_network(config_path, GatherSources::Disk, legacy_dirs, zone).await;
-    let probe_results = gather_probe_results(&ctx.config, ctx.seat_snapshot()).await;
+    let credentials = credentials_default_path().ok();
+    gather_context_at(config_path, legacy_dirs, zone, credentials.as_deref()).await
+}
+
+/// [`gather_context`] with the oauth credential store read from
+/// `credentials`, the credentials file (`None` when there is no config folder
+/// to hold one).
+pub(super) async fn gather_context_at(
+    config_path: &Path,
+    legacy_dirs: &[LegacyConfigDir],
+    zone: &LocalZone,
+    credentials: Option<&Path>,
+) -> DoctorContext {
+    let ctx = gather_context_no_network_at(
+        config_path,
+        GatherSources::Disk,
+        legacy_dirs,
+        zone,
+        credentials,
+    )
+    .await;
+    let probe_results = gather_probe_results(&ctx.config, ctx.seat_snapshot(), ctx.now_unix).await;
     DoctorContext {
         probe_results,
         ..ctx
@@ -82,6 +103,27 @@ pub async fn gather_context_no_network(
     legacy_dirs: &[LegacyConfigDir],
     zone: &LocalZone,
 ) -> DoctorContext {
+    let credentials = credentials_default_path().ok();
+    gather_context_no_network_at(
+        config_path,
+        sources,
+        legacy_dirs,
+        zone,
+        credentials.as_deref(),
+    )
+    .await
+}
+
+/// [`gather_context_no_network`] with the oauth credential store read from
+/// `credentials`, the credentials file (`None` when there is no config folder
+/// to hold one).
+async fn gather_context_no_network_at(
+    config_path: &Path,
+    sources: GatherSources,
+    legacy_dirs: &[LegacyConfigDir],
+    zone: &LocalZone,
+    credentials: Option<&Path>,
+) -> DoctorContext {
     let raw_config = std::fs::read_to_string(config_path).ok();
     let ledger_read_budget = read_budget(&sources);
     let layers = match sources {
@@ -110,9 +152,9 @@ pub async fn gather_context_no_network(
         panel_unavailable: config_parse_error,
     };
 
-    let (probes, seats, auth_store_error) = gather_auth().await;
+    let (probes, seats, auth_store_error) = gather_auth_at(credentials).await;
     let now_unix = unix_now();
-    let seat_snapshot = auth_store_error.is_none().then_some(seats.as_slice());
+    let seat_snapshot = seat_snapshot(&seats, auth_store_error.as_ref());
     let secret_checks = gather_secret_checks(&config, seat_snapshot, now_unix);
     let orphan_secrets = gather_orphan_secrets(&config);
     let orphan_seats = gather_orphan_seats(&config, &seats);
@@ -479,38 +521,52 @@ pub(super) const fn replay_summary(
 async fn gather_probe_results(
     config: &Config,
     seats: Option<&[(String, TokenRecord)]>,
+    now: u64,
 ) -> Vec<(String, ProbeOutcome)> {
     match CompositeStore::open_default().await {
-        Ok(store) => probe_all(config, &store, seats, PROBE_DEADLINE).await,
-        Err(_) => {
-            let now = unix_now();
-            config
-                .providers
-                .iter()
-                .map(|(name, entry)| {
-                    let outcome = oauth_entry_outcome(entry, seats, now).unwrap_or_else(|| {
-                        ProbeOutcome::Unreachable("credential store unavailable".into())
-                    });
-                    (name.clone(), outcome)
-                })
-                .collect()
-        }
+        Ok(store) => probe_all(config, &store, seats, now, PROBE_DEADLINE).await,
+        Err(_) => config
+            .providers
+            .iter()
+            .map(|(name, entry)| {
+                let outcome = oauth_entry_outcome(entry, seats, now).unwrap_or_else(|| {
+                    ProbeOutcome::Unreachable("credential store unavailable".into())
+                });
+                (name.clone(), outcome)
+            })
+            .collect(),
     }
 }
 
+/// The stored seats as one strict credential-store read, `None` when the
+/// store could not be opened (`store_error` is set).
+pub(super) fn seat_snapshot<'a>(
+    seats: &'a [(String, TokenRecord)],
+    store_error: Option<&String>,
+) -> Option<&'a [(String, TokenRecord)]> {
+    store_error.is_none().then_some(seats)
+}
+
 /// Probe every routectl-owned OAuth id and list stored seats through the
-/// default store. Read-only: `probe_all_local` performs no network or refresh
-/// and `list` no writes. A store that fails to OPEN (schema mismatch,
-/// corrupted file) returns a sanitized, path-free error string (see
-/// [`sanitize_store_open_error`]) rather than being masked as an absent
-/// store; probes then read `StoreUnavailable`.
-async fn gather_auth() -> (
+/// store at `credentials`, the credentials file (`None` when there is no
+/// config folder to hold one). Read-only: `probe_all_local` performs no
+/// network or refresh and `list` no writes. A store that fails to OPEN
+/// (schema mismatch, corrupted file, no config folder) returns a sanitized,
+/// path-free error string (see [`sanitize_store_open_error`]) rather than
+/// being masked as an absent store; probes then read `StoreUnavailable`.
+async fn gather_auth_at(
+    credentials: Option<&Path>,
+) -> (
     Vec<(&'static str, LocalProbe)>,
     Vec<(String, TokenRecord)>,
     Option<String>,
 ) {
     let ids = routectl_auth::oauth::known_provider_ids();
-    match OAuthStore::open_default().await {
+    let opened = match credentials {
+        Some(path) => OAuthStore::open(path).await,
+        None => Err(OAuthError::Internal("no config folder".into())),
+    };
+    match opened {
         Ok(store) => {
             let probes = store.probe_all_local().await;
             (probes, store.list().await, None)

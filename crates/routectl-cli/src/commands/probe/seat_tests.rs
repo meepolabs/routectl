@@ -45,7 +45,7 @@ async fn pool_member_without_its_own_login_fails_while_the_logged_in_member_pass
     let config = two_login_pool();
 
     // Act
-    let results = probe_all(&config, &store, Some(&seats), PROBE_DEADLINE).await;
+    let results = probe_all(&config, &store, Some(&seats), unix_now(), PROBE_DEADLINE).await;
     let lines = render_human(&config, &results, None);
 
     // Assert

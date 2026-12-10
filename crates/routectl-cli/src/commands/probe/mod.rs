@@ -12,7 +12,7 @@
 //!   - an `oauth://` ref -> the ONE seat that ref names (the labelled seat
 //!     for `oauth://<vendor>#<label>`, the default seat for a bare ref),
 //!     looked up by seat key in one strict read of the credential store
-//!     (`read_stored_seats`), so a pool member whose own login is missing
+//!     (`read_stored_seats_at`), so a pool member whose own login is missing
 //!     fails even when a sibling seat of the same vendor is stored, and a
 //!     credentials file that cannot be opened reads as an unavailable store
 //!     rather than as no login. Doctor judges its oauth entries with the same
@@ -31,12 +31,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
-use routectl_auth::oauth::known_provider_ids;
 use routectl_auth::oauth::types::{TokenRecord, seat_key, unix_now};
+use routectl_auth::oauth::{credentials_default_path, known_provider_ids};
 use routectl_auth::{LocalProbe, OAuthStore, SecretRef, SecretStore};
 use routectl_core::ProbeOutcome;
 use routectl_router::{Config, Finding, ProviderEntry, Status, build_provider, overall_exit};
 
+use crate::commands::doctor::unknown_provider_sentence;
 use crate::commands::rerun::{chosen_config_path, seat_login_command, seat_login_hint};
 use crate::server::CompositeStore;
 
@@ -70,23 +71,35 @@ const LOGIN_PURPOSE: &str = "to re-authenticate this provider";
 
 const UNREACHABLE_REMEDIATION: &str = "verify the provider's base URL and network reachability";
 
+/// Reason recorded for an `oauth://` entry when the credential store cannot
+/// be opened. Doctor names the cause, so the remediation points there.
+const STORE_UNAVAILABLE_REASON: &str = "oauth credential store unavailable";
+
+const STORE_UNAVAILABLE_REMEDIATION: &str =
+    "run `routectl doctor` to see why the credential store cannot be opened";
+
+/// Reason recorded for an `oauth://` entry whose provider id `routectl login`
+/// does not accept, in the words doctor's config section uses.
+pub(crate) const UNKNOWN_OAUTH_PROVIDER_REASON: &str =
+    "oauth provider is not recognized by this build";
+
 /// Probe every provider in `config`, read-only, under one shared deadline.
 /// THE shared orchestration: the per-credential branch logic lives here
 /// once so `provider probe` and the doctor aggregator agree on every
 /// classification. `seats` is the strict credential-store read every
-/// `oauth://` entry is judged from (`None` when the store could not be
-/// opened, see [`read_stored_seats`]); every other entry is built over
+/// `oauth://` entry is judged from at `now` (`None` when the store could not
+/// be opened, see [`read_stored_seats_at`]); every other entry is built over
 /// `store`. Results are sorted by provider name so the output (and any
 /// downstream diff) is deterministic regardless of completion order.
 pub(crate) async fn probe_all(
     config: &Config,
     store: &CompositeStore,
     seats: Option<&[(String, TokenRecord)]>,
+    now: u64,
     deadline: Duration,
 ) -> Vec<(String, ProbeOutcome)> {
     let secrets: Arc<dyn SecretStore> = Arc::new(store.clone());
     let deadline_at = tokio::time::Instant::now() + deadline;
-    let now = unix_now();
 
     let mut results: Vec<(String, ProbeOutcome)> = stream::iter(config.providers.iter())
         .map(|(name, entry)| {
@@ -137,8 +150,8 @@ async fn probe_entry(
 }
 
 /// The probe outcome of an `oauth://` entry, judged from `seats` alone by
-/// [`own_seat_probe`]; `None` when the entry's credential is not an
-/// `oauth://` ref.
+/// [`own_seat_probe`], or unreachable when `routectl login` does not know its
+/// provider id; `None` when the entry's credential is not an `oauth://` ref.
 pub(crate) fn oauth_entry_outcome(
     entry: &ProviderEntry,
     seats: Option<&[(String, TokenRecord)]>,
@@ -147,6 +160,11 @@ pub(crate) fn oauth_entry_outcome(
     let SecretRef::OAuth { provider, label } = SecretRef::parse(entry.api_key_ref()?).ok()? else {
         return None;
     };
+    if !known_provider_ids().contains(&provider.as_str()) {
+        return Some(ProbeOutcome::Unreachable(
+            UNKNOWN_OAUTH_PROVIDER_REASON.into(),
+        ));
+    }
     Some(map_local_probe(own_seat_probe(
         &provider,
         label.as_deref(),
@@ -177,27 +195,39 @@ pub(crate) fn own_seat_probe(
     }
 }
 
-/// One strict, read-only read of the default oauth credential store: every
-/// stored seat, or `None` when the store cannot be opened (no config folder,
-/// or a credentials file that is unreadable, corrupt, too permissive or of
-/// another schema). Never refreshes and never writes.
-pub(crate) async fn read_stored_seats() -> Option<Vec<(String, TokenRecord)>> {
-    match OAuthStore::open_default().await {
-        Ok(store) => Some(store.list().await),
-        Err(_) => None,
-    }
+/// One strict, read-only read of the credential store at `credentials`, the
+/// credentials file (`None` when there is no config folder to hold one):
+/// every stored seat (none when the file does not exist), or `None` when the
+/// store cannot be opened (no config folder, or a file that is unreadable,
+/// corrupt, too permissive or of another schema). Never refreshes and never
+/// writes.
+pub(crate) async fn read_stored_seats_at(
+    credentials: Option<&Path>,
+) -> Option<Vec<(String, TokenRecord)>> {
+    let store = OAuthStore::open(credentials?).await.ok()?;
+    Some(store.list().await)
 }
 
-/// [`probe_all`] over the default stores: `oauth://` entries judged from
-/// [`read_stored_seats`], every other entry built over the composite secret
-/// store.
+/// [`probe_all`] over the default stores; see [`probe_stores_at`].
 pub(crate) async fn probe_default_stores(
     config: &Config,
     deadline: Duration,
 ) -> routectl_core::Result<Vec<(String, ProbeOutcome)>> {
+    let credentials = credentials_default_path().ok();
+    probe_stores_at(config, credentials.as_deref(), deadline).await
+}
+
+/// [`probe_all`] now: `oauth://` entries judged from
+/// [`read_stored_seats_at`] over `credentials`, every other entry built over
+/// the default composite secret store.
+pub(crate) async fn probe_stores_at(
+    config: &Config,
+    credentials: Option<&Path>,
+    deadline: Duration,
+) -> routectl_core::Result<Vec<(String, ProbeOutcome)>> {
     let store = CompositeStore::open_default().await?;
-    let seats = read_stored_seats().await;
-    Ok(probe_all(config, &store, seats.as_deref(), deadline).await)
+    let seats = read_stored_seats_at(credentials).await;
+    Ok(probe_all(config, &store, seats.as_deref(), unix_now(), deadline).await)
 }
 
 /// Map a read-only [`LocalProbe`] to a [`ProbeOutcome`]. The reason string
@@ -209,9 +239,7 @@ fn map_local_probe(probe: LocalProbe) -> ProbeOutcome {
         LocalProbe::Present => ProbeOutcome::Reachable,
         LocalProbe::Expired => ProbeOutcome::AuthFailed("token expired".into()),
         LocalProbe::Missing => ProbeOutcome::AuthFailed("not logged in".into()),
-        LocalProbe::StoreUnavailable => {
-            ProbeOutcome::Unreachable("oauth credential store unavailable".into())
-        }
+        LocalProbe::StoreUnavailable => ProbeOutcome::Unreachable(STORE_UNAVAILABLE_REASON.into()),
         _ => ProbeOutcome::Unreachable("oauth probe returned an unrecognized state".into()),
     }
 }
@@ -290,13 +318,13 @@ fn to_findings(results: &[(String, ProbeOutcome)]) -> Vec<Finding> {
 }
 
 /// The remediation naming the `routectl login` command for `name`'s own seat,
-/// label included, or `None` when the provider is not oauth-backed (a
-/// static-credential scheme names no login command) or names an oauth id the
-/// login parser would reject. Resolving against [`known_provider_ids`]
-/// guarantees the suggested command round-trips through login's clap
-/// value-parser instead of naming the config key, which may differ from the
-/// oauth login id. `login_config` is the config file the command must name
-/// with `--config` (`None` for the default file).
+/// label included; for an oauth id the login parser would reject, doctor's
+/// sentence asking to correct that id instead; `None` when the provider is not
+/// oauth-backed (a static-credential scheme names no login command).
+/// Resolving against [`known_provider_ids`] guarantees a suggested command
+/// round-trips through login's clap value-parser instead of naming the config
+/// key, which may differ from the oauth login id. `login_config` is the config
+/// file the command must name with `--config` (`None` for the default file).
 pub(crate) fn login_hint_for(
     config: &Config,
     name: &str,
@@ -306,10 +334,13 @@ pub(crate) fn login_hint_for(
     let SecretRef::OAuth { provider, label } = SecretRef::parse(entry.api_key_ref()?).ok()? else {
         return None;
     };
-    let id = known_provider_ids()
+    let Some(id) = known_provider_ids()
         .iter()
         .copied()
-        .find(|id| *id == provider)?;
+        .find(|id| *id == provider)
+    else {
+        return Some(unknown_provider_sentence(name, &provider));
+    };
     Some(seat_login_hint(
         seat_login_command(id, label.as_deref(), login_config),
         LOGIN_PURPOSE,
@@ -364,9 +395,10 @@ fn describe(outcome: &ProbeOutcome, login_hint: Option<&str>) -> (String, Option
         ProbeOutcome::AuthFailed(reason) => {
             (reason.clone(), Some(auth_failed_remediation(login_hint)))
         }
-        ProbeOutcome::Unreachable(reason) => {
-            (reason.clone(), Some(unreachable_remediation(reason)))
-        }
+        ProbeOutcome::Unreachable(reason) => (
+            reason.clone(),
+            Some(unreachable_remediation(reason, login_hint)),
+        ),
         ProbeOutcome::IndeterminateHttp { status } => (
             format!("endpoint answered HTTP {status}; reachability not confirmed"),
             Some(indeterminate_remediation(*status)),
@@ -384,11 +416,12 @@ fn describe(outcome: &ProbeOutcome, login_hint: Option<&str>) -> (String, Option
     }
 }
 
-fn unreachable_remediation(reason: &str) -> String {
-    if reason == BUILD_FAILED_REASON {
-        BUILD_FAILED_REMEDIATION.to_string()
-    } else {
-        UNREACHABLE_REMEDIATION.to_string()
+fn unreachable_remediation(reason: &str, entry_hint: Option<&str>) -> String {
+    match (reason, entry_hint) {
+        (BUILD_FAILED_REASON, _) => BUILD_FAILED_REMEDIATION.to_string(),
+        (STORE_UNAVAILABLE_REASON, _) => STORE_UNAVAILABLE_REMEDIATION.to_string(),
+        (UNKNOWN_OAUTH_PROVIDER_REASON, Some(hint)) => hint.to_string(),
+        _ => UNREACHABLE_REMEDIATION.to_string(),
     }
 }
 
@@ -533,7 +566,7 @@ mod tests {
         let entry = ProviderEntry::anthropic_api("forwarded").with_auth(Auth::Bearer);
         let config = config_with(&[("fwd", entry)]);
 
-        let results = probe_all(&config, &store, None, PROBE_DEADLINE).await;
+        let results = probe_all(&config, &store, None, unix_now(), PROBE_DEADLINE).await;
 
         assert_eq!(results.len(), 1);
         assert_eq!(
@@ -564,7 +597,7 @@ mod tests {
             ProviderEntry::anthropic_api("oauth://anthropic"),
         )]);
 
-        let results = probe_all(&config, &store, Some(&seats), PROBE_DEADLINE).await;
+        let results = probe_all(&config, &store, Some(&seats), unix_now(), PROBE_DEADLINE).await;
 
         assert_eq!(results[0].1, ProbeOutcome::Reachable);
         assert_eq!(
@@ -584,7 +617,7 @@ mod tests {
             ProviderEntry::anthropic_api("oauth://anthropic"),
         )]);
 
-        let results = probe_all(&config, &store, Some(&[]), PROBE_DEADLINE).await;
+        let results = probe_all(&config, &store, Some(&[]), unix_now(), PROBE_DEADLINE).await;
 
         let outcome = &results[0].1;
         match outcome {
@@ -638,15 +671,47 @@ mod tests {
     #[test]
     fn map_local_probe_store_unavailable_is_unreachable_with_remediation() {
         let outcome = map_local_probe(LocalProbe::StoreUnavailable);
-        assert!(
-            matches!(outcome, ProbeOutcome::Unreachable(_)),
-            "expected Unreachable, got {outcome:?}"
+        assert_eq!(
+            outcome,
+            ProbeOutcome::Unreachable("oauth credential store unavailable".into())
         );
-        let finding = probe_finding("anthropic", &outcome, None);
+        let config = config_with(&[(
+            "anthropic",
+            ProviderEntry::anthropic_api("oauth://anthropic"),
+        )]);
+        let hint = login_hint_for(&config, "anthropic", None);
+        let finding = probe_finding("anthropic", &outcome, hint.as_deref());
         assert_eq!(finding.status, Status::Fail);
-        assert!(
-            finding.remediation.is_some(),
-            "an Unreachable finding must carry a remediation"
+        assert_eq!(
+            finding.remediation.as_deref(),
+            Some("run `routectl doctor` to see why the credential store cannot be opened")
+        );
+    }
+
+    #[test]
+    fn unknown_oauth_provider_fails_with_doctors_correction() {
+        // Arrange
+        let config = config_with(&[("weird", ProviderEntry::anthropic_api("oauth://made-up"))]);
+        let seats = [];
+
+        // Act
+        let outcome = oauth_entry_outcome(&config.providers["weird"], Some(&seats), 1_000)
+            .expect("an oauth ref has an outcome");
+        let hint = login_hint_for(&config, "weird", None);
+        let finding = probe_finding("weird", &outcome, hint.as_deref());
+
+        // Assert
+        assert_eq!(finding.status, Status::Fail);
+        assert_eq!(
+            finding.detail,
+            "oauth provider is not recognized by this build"
+        );
+        assert_eq!(
+            finding.remediation.as_deref(),
+            Some(
+                "correct the unknown oauth provider `made-up` of provider entry `weird`, then \
+                 reload the config"
+            )
         );
     }
 
@@ -685,7 +750,7 @@ mod tests {
         let entry = ProviderEntry::openai_compat("http://127.0.0.1:1", format!("env://{var}"));
         let config = config_with(&[("p", entry)]);
 
-        let results = probe_all(&config, &store, None, PROBE_DEADLINE).await;
+        let results = probe_all(&config, &store, None, unix_now(), PROBE_DEADLINE).await;
 
         assert_eq!(
             results[0].1,
@@ -706,18 +771,15 @@ mod tests {
     }
 
     #[test]
-    fn other_unreachable_reasons_keep_the_base_url_remediation() {
-        for reason in [
-            "probe deadline exceeded",
-            "oauth credential store unavailable",
-        ] {
-            let finding = probe_finding("p", &ProbeOutcome::Unreachable(reason.into()), None);
-            assert_eq!(
-                finding.remediation.as_deref(),
-                Some("verify the provider's base URL and network reachability"),
-                "reason {reason:?}"
-            );
-        }
+    fn a_probe_deadline_keeps_the_base_url_remediation() {
+        let outcome = ProbeOutcome::Unreachable("probe deadline exceeded".into());
+
+        let finding = probe_finding("p", &outcome, None);
+
+        assert_eq!(
+            finding.remediation.as_deref(),
+            Some("verify the provider's base URL and network reachability")
+        );
     }
 
     // -----------------------------------------------------------------
@@ -771,18 +833,6 @@ mod tests {
         assert!(
             !rem.contains("routectl login"),
             "a non-oauth remediation must not suggest `routectl login`: {rem}"
-        );
-    }
-
-    #[test]
-    fn oauth_ref_the_login_parser_rejects_yields_no_login_suggestion() {
-        // `made-up` parses as an oauth ref but is not a known login id, so
-        // suggesting `routectl login made-up` would be rejected by clap.
-        let config = config_with(&[("weird", ProviderEntry::anthropic_api("oauth://made-up"))]);
-        assert_eq!(
-            login_hint_for(&config, "weird", None),
-            None,
-            "an oauth id the login parser would reject yields no login suggestion"
         );
     }
 
@@ -851,7 +901,7 @@ mod tests {
         let fwd = ProviderEntry::anthropic_api("forwarded").with_auth(Auth::Bearer);
         let config = config_with(&[("zeta", fwd.clone()), ("alpha", fwd)]);
 
-        let results = probe_all(&config, &store, None, PROBE_DEADLINE).await;
+        let results = probe_all(&config, &store, None, unix_now(), PROBE_DEADLINE).await;
 
         let names: Vec<&str> = results.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, vec!["alpha", "zeta"], "results must be name-sorted");
@@ -879,7 +929,14 @@ mod tests {
             ProviderEntry::openai_compat(server.uri(), crate::test_secret::file_ref("probe-key"));
         let config = config_with(&[("slow", entry)]);
 
-        let results = probe_all(&config, &store, None, Duration::from_millis(150)).await;
+        let results = probe_all(
+            &config,
+            &store,
+            None,
+            unix_now(),
+            Duration::from_millis(150),
+        )
+        .await;
 
         assert_eq!(
             results[0].1,

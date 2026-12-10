@@ -18,7 +18,7 @@ use crate::commands::config_effective::{tuning_kind, tuning_overrides};
 use crate::commands::pricing::{
     CacheWriteSpellingConflict, dimension_label, missing_equivalence_dimensions,
 };
-use crate::commands::probe::{login_hint_for, probe_finding};
+use crate::commands::probe::{UNKNOWN_OAUTH_PROVIDER_REASON, login_hint_for, probe_finding};
 use crate::commands::rerun::{seat_login_command, seat_login_hint};
 use crate::commands::seat::shell_word;
 use crate::commands::seat_report::{
@@ -400,7 +400,7 @@ pub(super) fn secret_finding(check: &SecretCheck) -> Finding {
         ),
         SecretPresence::UnknownOauthProvider => (
             Status::Warn,
-            "oauth provider is not recognized by this build".to_string(),
+            UNKNOWN_OAUTH_PROVIDER_REASON.to_string(),
             Some(unknown_oauth_provider_remediation(check)),
         ),
         SecretPresence::Unreadable => (

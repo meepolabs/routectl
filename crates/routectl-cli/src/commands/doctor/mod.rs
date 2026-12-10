@@ -113,7 +113,7 @@ pub(crate) use self::gather::gather_context_no_network;
 pub(crate) use self::matrix::capability_columns;
 pub(crate) use self::served::{
     GatherSources, ParkedSeat, ResidentLearned, SeatFix, ServedInputs, ServedPrices, UnusableSeat,
-    unusable_seat_fix,
+    unknown_provider_sentence, unusable_seat_fix,
 };
 
 /// UNSTABLE report schema version. An added field, section or token does not
@@ -479,9 +479,7 @@ impl DoctorContext {
     /// The stored seats as one strict credential-store read, `None` when the
     /// store could not be opened.
     fn seat_snapshot(&self) -> Option<&[(String, TokenRecord)]> {
-        self.auth_store_error
-            .is_none()
-            .then_some(self.seats.as_slice())
+        gather::seat_snapshot(&self.seats, self.auth_store_error.as_ref())
     }
 }
 
