@@ -496,7 +496,8 @@
   }
 
   // Where each entry of the list and the section head sit on the page, by
-  // id (a cause line's or an item's), with the pane's presence.
+  // id (a cause line's or an item's), with the pane's presence and how it
+  // is drawn.
   function listPlaces() {
     var places = {};
     var head = document.querySelector('#body-models [data-unit="models-lanes"] > .card-head');
@@ -505,7 +506,34 @@
       var node = li.querySelector('[id]');
       if (node) { places[node.id] = layoutPlace(node); }
     });
-    return { places: places, pane: !!document.getElementById(PANE), rows: rows() };
+    return { places: places, pane: !!document.getElementById(PANE), pane_drawn: paneDrawn(), rows: rows() };
+  }
+
+  // The pane as laid out: null when it is absent or not displayed, else its
+  // box and its heading's, what it holds, and whether it sits in the list's
+  // grid beside or under the list.
+  function paneDrawn() {
+    var pane = document.getElementById(PANE);
+    if (!pane || !pane.offsetParent) { return null; }
+    var title = document.getElementById(PANE + '-title');
+    var grid = pane.parentElement;
+    var list = document.getElementById(LIST);
+    return {
+      box: layoutPlace(pane),
+      title: title ? { box: layoutPlace(title), text: title.textContent } : null,
+      in_grid: !!grid && grid.classList.contains('lp') && !!list && list.parentElement === grid,
+      card: pane.classList.contains('card'),
+      busy: pane.getAttribute('aria-busy'),
+      skeleton: !!pane.querySelector(':scope > .skeleton'),
+      loading_text: Array.prototype.map.call(pane.querySelectorAll(':scope > .sr-only'), function (n) {
+        return n.textContent;
+      }),
+      lanes: pane.querySelectorAll('.models-lane').length,
+      current: (function () {
+        var cur = document.querySelector('#' + LIST + ' .lp-item[aria-current="true"]');
+        return cur ? textIn(cur, '.models-upstream') : null;
+      })()
+    };
   }
 
   // The list while the seven-day read is held, and again once it answered.

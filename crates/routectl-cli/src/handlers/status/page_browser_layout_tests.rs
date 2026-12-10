@@ -24,25 +24,25 @@ const VIEWS: &[(&str, &str)] = &[
 ];
 
 /// One browser setup: the window and the profile's default font size.
-struct Setup {
-    name: &'static str,
-    width: u32,
-    font_px: u32,
+pub(super) struct Setup {
+    pub(super) name: &'static str,
+    pub(super) width: u32,
+    pub(super) font_px: u32,
 }
 
-const TEXT_200: Setup = Setup {
+pub(super) const TEXT_200: Setup = Setup {
     name: "1440 px, 200% text",
     width: 1440,
     font_px: 32,
 };
 
-const DEFAULT_TEXT: Setup = Setup {
+pub(super) const DEFAULT_TEXT: Setup = Setup {
     name: "1440 px, default text",
     width: 1440,
     font_px: 16,
 };
 
-const FLOOR: Setup = Setup {
+pub(super) const FLOOR: Setup = Setup {
     name: "720 px, default text",
     width: 720,
     font_px: 16,
@@ -273,7 +273,7 @@ const TOP_BAR_SETUPS: [&Setup; 4] = [&FLOOR, &MIDDLE, &DEFAULT_TEXT, &TEXT_200];
 
 /// How far apart two layout readings may sit and still be the same length:
 /// the browser rounds a box to a fraction of a pixel.
-const LAYOUT_SLACK_PX: f64 = 0.5;
+pub(super) const LAYOUT_SLACK_PX: f64 = 0.5;
 
 fn px(out: &Value, path: &[&str]) -> f64 {
     path.iter()

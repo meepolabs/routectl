@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
 use crate::handlers::status::ui_case_fixtures::{CaseSource, UiCase};
 
+use super::browser_layout::{DEFAULT_TEXT, FLOOR, LAYOUT_SLACK_PX, Setup, TEXT_200};
+
 const MODELS_DRIVER: &str = include_str!("page_browser_models_driver.js");
 
 const MODELS_BUDGET_MS: u64 = 40_000;
@@ -359,17 +361,16 @@ const FLEET_CAUSES: usize = 2;
 /// While the seven-day per-model read is pending, the list draws at once
 /// the cause lines /status already has and the models under them, with
 /// every model before the first one that read could move, and ends in a
-/// loading entry; no pane is drawn yet. When the read lands, everything
-/// drawn stays where it was: each cause line and item has the same top and
-/// left, side by side at 1440 px and stacked at 800 px. Positive controls:
-/// the read was still out while the held list was read, and it brought
-/// more models (and the muted section) once it answered.
+/// loading entry. When the read lands, everything drawn stays where it was:
+/// each cause line and item has the same top and left, side by side at
+/// 1440 px and stacked at 800 px. Positive controls: the read was still out
+/// while the held list was read, and it brought more models (and the muted
+/// section) once it answered.
 ///
 /// Mutation checks: put back the whole-list hold (return modelsHeldList
 /// whenever the read is loading) -> red (no cause line is drawn while the
 /// read is held); hold nothing (settled count = every model) -> red (a model
-/// the read collapses is drawn, then moves); drop the `!spec.held` guard on
-/// the pane in listPane -> red (the pane is drawn while held).
+/// the read collapses is drawn, then moves).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_cause_lines_draw_before_the_lanes_query_and_stay_put() {
@@ -398,7 +399,6 @@ fn page_browser_models_cause_lines_draw_before_the_lanes_query_and_stay_put() {
         assert_eq!(kinds.last(), Some(&"held"), "{window}: {out:#}");
         let held_models = kinds.iter().filter(|k| **k == "model").count();
         assert!(held_models > 0, "{window}: {out:#}");
-        assert_eq!(held["pane"], false, "{window}: no pane while held: {out:#}");
 
         let (was, now) = (&held["places"], &landed["places"]);
         let places = was.as_object().expect("held places");
@@ -430,6 +430,151 @@ fn page_browser_models_cause_lines_draw_before_the_lanes_query_and_stay_put() {
             models_of(landed).iter().any(|r| r["section"] == "unused"),
             "{window}: positive control, the read moved some models: {out:#}"
         );
+    }
+}
+
+/// A list-and-pane setup: the browser setup and whether the pane stands
+/// beside the list there (wider than 56em of the page's text).
+struct PaneSetup {
+    setup: &'static Setup,
+    side_by_side: bool,
+}
+
+/// Half a 1920 px display at default text: list and pane side by side.
+const HALF_SCREEN: Setup = Setup {
+    name: "960 px, default text",
+    width: 960,
+    font_px: 16,
+};
+
+const HELD_PANE_SETUPS: [PaneSetup; 4] = [
+    PaneSetup {
+        setup: &DEFAULT_TEXT,
+        side_by_side: true,
+    },
+    PaneSetup {
+        setup: &HALF_SCREEN,
+        side_by_side: true,
+    },
+    PaneSetup {
+        setup: &FLOOR,
+        side_by_side: false,
+    },
+    PaneSetup {
+        setup: &TEXT_200,
+        side_by_side: false,
+    },
+];
+
+/// `models-held-causes` in the setup's window and text size.
+fn held_causes_in(setup: &Setup) -> Value {
+    let window = format!("--window-size={},900", setup.width);
+    let preferences = json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
+    browser::run_scenario_in_profile(
+        &browser::Scenario {
+            name: "models-held-causes",
+            hash: "models",
+            snippets: &[FLEET_LANES_HELD, MODELS_DRIVER],
+            budget_ms: MODELS_BUDGET_MS,
+        },
+        &[&window],
+        &preferences,
+    )
+    .result
+}
+
+fn assert_kept_place(what: &str, was: &Value, now: &Value, out: &Value) {
+    for key in ["top", "left"] {
+        let (a, b) = (
+            was[key].as_f64().expect("a place"),
+            now[key].as_f64().expect("a place"),
+        );
+        assert!(
+            (a - b).abs() <= LAYOUT_SLACK_PX,
+            "{what} {key} moved from {a} to {b}: {out:#}"
+        );
+    }
+}
+
+/// While the seven-day per-model read is pending and the list stands beside
+/// the pane (1440 and 960 px), the pane is drawn in its own card in the
+/// list's grid: the picked model's heading over the page's loading form,
+/// marked busy. When the read lands its lanes replace the loading form, and
+/// nothing drawn while held moves: the list's entries, the pane's box and
+/// its heading keep their left and top. Stacked (720 px, and 1440 px at
+/// 200% text) the list's rest lands above the pane, so any pane drawn while
+/// held must equally keep its place, and the list's own loading entry
+/// stands for the wait. Positive controls: the landed pane is no longer
+/// busy, holds lanes and no loading form; the read was out while held.
+///
+/// Mutation checks: draw no pane while held (restore the `!spec.held` guard
+/// in listPane) -> red (no loading pane beside the list); give the held pane
+/// `grid-column: 1` -> red (it sits under the list and moves when the rest
+/// lands); drop the stacked `.lp-detail--held { display: none }` -> red
+/// (the stacked loading pane is pushed down when the rest lands).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_the_pane_shows_loading_while_the_lanes_query_is_held_and_stays_put() {
+    for PaneSetup {
+        setup,
+        side_by_side,
+    } in &HELD_PANE_SETUPS
+    {
+        let out = held_causes_in(setup);
+        let name = setup.name;
+        let (held, landed) = (&out["held"], &out["landed"]);
+        assert_eq!(
+            held["query_answered"], false,
+            "{name}: premise, the read was out: {out:#}"
+        );
+        let (was, now) = (&held["pane_drawn"], &landed["pane_drawn"]);
+
+        assert!(!now.is_null(), "{name}: the landed pane is drawn: {out:#}");
+        assert_eq!(now["busy"], Value::Null, "{name}: {out:#}");
+        assert_eq!(now["skeleton"], false, "{name}: {out:#}");
+        assert!(
+            now["lanes"].as_u64().expect("a lane count") > 0,
+            "{name}: positive control, the landed pane holds lanes: {out:#}"
+        );
+
+        if *side_by_side {
+            assert!(!was.is_null(), "{name}: a pane while held: {out:#}");
+            assert_eq!(was["card"], true, "{name}: {out:#}");
+            assert_eq!(was["in_grid"], true, "{name}: {out:#}");
+            assert_eq!(was["busy"], "true", "{name}: {out:#}");
+            assert_eq!(was["skeleton"], true, "{name}: {out:#}");
+            assert_eq!(was["loading_text"], json!(["Loading"]), "{name}: {out:#}");
+            assert_eq!(was["lanes"], 0, "{name}: {out:#}");
+            assert_eq!(
+                was["title"]["text"], was["current"],
+                "{name}: the held pane names the shown model: {out:#}"
+            );
+        }
+        if !was.is_null() {
+            assert_eq!(
+                was["title"]["text"], now["title"]["text"],
+                "{name}: {out:#}"
+            );
+            assert_kept_place(&format!("{name}: the pane"), &was["box"], &now["box"], &out);
+            assert_kept_place(
+                &format!("{name}: the pane heading"),
+                &was["title"]["box"],
+                &now["title"]["box"],
+                &out,
+            );
+        }
+
+        let places = held["places"].as_object().expect("held places");
+        assert!(places.len() > FLEET_CAUSES, "{name}: {out:#}");
+        for (id, place) in places {
+            let after = &landed["places"][id.as_str()];
+            assert!(!after.is_null(), "{name}: `{id}` left the list: {out:#}");
+            if id == "head" {
+                assert_eq!(after, place, "{name}: the head moved: {out:#}");
+                continue;
+            }
+            assert_kept_place(&format!("{name}: `{id}`"), place, after, &out);
+        }
     }
 }
 

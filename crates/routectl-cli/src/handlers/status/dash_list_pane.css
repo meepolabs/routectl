@@ -89,6 +89,9 @@
     max-height: none;
     overflow-y: visible;
   }
+  /* Stacked, the held list's rest lands above the pane and would push a
+     loading pane down; the list's own loading entry says it is loading. */
+  .lp-detail--held { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .lp-fade { animation: none; }

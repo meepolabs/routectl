@@ -76,8 +76,9 @@
   // it names, then the rest under one muted label. A model is in one place
   // or the other, whole. A `held` list is the settled part of one the
   // seven-day read has not answered for: it ends in a loading entry, and
-  // the pane waits with the rest of the list, so that nothing drawn moves
-  // when they land, whether the pane stands beside the list or under it.
+  // the pane shows its loading form until the rest of the list lands, so
+  // that nothing drawn moves when they do, whether the pane stands beside
+  // the list or under it (dash_list_pane.css).
   function modelsListSection(groups, ctx, held) {
     var kept = [];
     var unused = [];

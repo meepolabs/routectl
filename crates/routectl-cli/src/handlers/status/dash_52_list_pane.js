@@ -33,8 +33,9 @@
   //                     list entries of their own (a heading, a cause line)
   //   spec.itemClass    optional, item -> a class for its button, or null
   //   spec.held         optional, a node standing for items not drawn yet:
-  //                     it ends the list as an entry of its own, and no
-  //                     pane is drawn until those items are
+  //                     it ends the list as an entry of its own, and the
+  //                     pane shows the item's heading over the loading form
+  //                     until those items are drawn
   function listPane(spec) {
     var keyed = spec.items.map(function (item) { return { row: item, key: spec.itemKey(item) }; });
     checkRowKeys(spec.id, keyed);
@@ -56,7 +57,7 @@
     });
     if (spec.held) { list.appendChild(listPaneEntry('lp-held', spec.held)); }
     grid.appendChild(list);
-    if (shown && !spec.held) {
+    if (shown) {
       grid.appendChild(listPaneDetail(spec, shown.row));
       listPaneHoldFocus(spec.id, spec.id + '-item-' + idKey(shown.key));
     }
@@ -106,10 +107,8 @@
     btn.id = id;
     btn.className = 'lp-item' + (cls ? ' ' + cls : '');
     btn.tabIndex = isShown ? 0 : -1;
-    if (!spec.held) {
-      btn.setAttribute('aria-controls', spec.id + '-detail');
-      if (isShown) { btn.setAttribute('aria-current', 'true'); }
-    }
+    btn.setAttribute('aria-controls', spec.id + '-detail');
+    if (isShown) { btn.setAttribute('aria-current', 'true'); }
     setAction(btn, 'pick', k.key);
     btn.appendChild(listPanePart('lp-name', id + '-name', row.name));
     btn.setAttribute('aria-labelledby', id + '-name');
@@ -134,11 +133,15 @@
 
   // The pane: a region named by its heading, the heading focusable so a
   // pick on a narrow window can move focus to it. On a wide window it
-  // scrolls on its own, so it is a tab stop too.
+  // scrolls on its own, so it is a tab stop too. While the list is held the
+  // pane is the same box with the loading form under its heading, so the
+  // content that replaces the form lands without moving the box or the
+  // heading.
   function listPaneDetail(spec, item) {
     var pane = document.createElement('section');
     pane.id = spec.id + '-detail';
-    pane.className = 'lp-detail card';
+    pane.className = 'lp-detail card' + (spec.held ? ' lp-detail--held' : '');
+    if (spec.held) { pane.setAttribute('aria-busy', 'true'); }
     pane.tabIndex = 0;
     pane.setAttribute('aria-labelledby', spec.id + '-detail-title');
     var title = document.createElement('h3');
@@ -148,7 +151,8 @@
     if (spec.buildTitle) { title.appendChild(spec.buildTitle(item)); }
     else { title.textContent = spec.itemLabel(item); }
     pane.appendChild(title);
-    pane.appendChild(spec.buildPane(item));
+    if (spec.held) { appendSkeleton(pane); }
+    else { pane.appendChild(spec.buildPane(item)); }
     return pane;
   }
 

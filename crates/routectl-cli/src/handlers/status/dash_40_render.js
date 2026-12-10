@@ -572,13 +572,18 @@
   function skeletonCard() {
     var card = document.createElement('div');
     card.className = 'card';
+    appendSkeleton(card);
+    return card;
+  }
+
+  // The page's one loading form, drawn into a card that already exists.
+  function appendSkeleton(card) {
     var sk = document.createElement('div');
     sk.className = 'skeleton';
     sk.setAttribute('aria-hidden', 'true');
     for (var i = 0; i < 3; i++) { sk.appendChild(document.createElement('span')); }
     card.appendChild(sk);
     card.appendChild(srOnlyText('Loading'));
-    return card;
   }
 
   // A version mismatch is a build / cached-asset fault, not a broken
