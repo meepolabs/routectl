@@ -1210,6 +1210,74 @@ fn only_fix_commands_select_whole_on_click() {
     );
 }
 
+/// The class of every copyable code element the script builds, read from
+/// its `copyableCode('<class>', ...)` calls, sorted and deduplicated.
+fn copyable_code_classes(script: &str) -> Vec<String> {
+    let mut classes: Vec<String> = script
+        .split("copyableCode('")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('\'').map(|(class, _)| class.to_string()))
+        .collect();
+    classes.sort();
+    classes.dedup();
+    classes
+}
+
+/// The copyable classes in `script` whose top-level rules in `css` do not
+/// keep a run of spaces as written.
+fn copyable_classes_collapsing_spaces(script: &str, css: &str) -> Vec<String> {
+    let decls = css_decls(css);
+    copyable_code_classes(script)
+        .into_iter()
+        .filter(|class| {
+            let selector = format!(".{class}");
+            !decls.iter().any(|d| {
+                d.context.len() == 1
+                    && d.context[0] == selector
+                    && d.prop == "white-space"
+                    && matches!(d.value.as_str(), "pre" | "pre-wrap" | "break-spaces")
+            })
+        })
+        .collect()
+}
+
+/// Every copyable code element shows and copies its text exactly: each class
+/// the script hands `copyableCode` keeps a run of spaces. Positive controls:
+/// the scan finds the fix and base URL classes, and a planted copyable class
+/// with no such rule is the one reported.
+///
+/// Mutation checks: drop `white-space: pre-wrap` from `.models-cause-fix`
+/// -> red; drop it from `.code-inline` -> red.
+#[test]
+fn every_copyable_code_class_keeps_its_spaces() {
+    let css = style();
+    let js = script();
+    let classes = copyable_code_classes(&js);
+    for expected in [
+        "acct-fix-code",
+        "attn-fix-code",
+        "code-inline",
+        "docfix-code",
+        "models-cause-fix",
+    ] {
+        assert!(
+            classes.iter().any(|c| c == expected),
+            "positive control: {expected} in {classes:?}"
+        );
+    }
+    let planted = format!("{js}\ncopyableCode('planted-code', 'a  b');");
+    assert_eq!(
+        copyable_classes_collapsing_spaces(&planted, &css),
+        vec!["planted-code".to_string()],
+        "positive control: an unstyled copyable class is reported"
+    );
+
+    assert_eq!(
+        copyable_classes_collapsing_spaces(&js, &css),
+        Vec::<String>::new()
+    );
+}
+
 /// A Doctor remediation reads as prose in the UI face with no box of its
 /// own; only the commands it quotes are code, each in the chip the
 /// attention fix uses (its surface, border and radius).

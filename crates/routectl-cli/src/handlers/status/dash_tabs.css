@@ -151,6 +151,9 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--r-sm);
   padding: 0 var(--sp-1);
+  white-space: pre-wrap;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
   overflow-wrap: anywhere;
   user-select: all;
 }

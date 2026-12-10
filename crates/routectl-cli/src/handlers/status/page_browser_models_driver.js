@@ -399,6 +399,14 @@
       copy: node.hasAttribute('data-copy') };
   }
 
+  // A cause line's command as the page shows it: innerText follows the
+  // element's computed white-space, so a collapsed run of spaces reads
+  // collapsed here too.
+  function fixShownOf(node) {
+    if (!node) { return null; }
+    return { text: node.innerText, white_space: getComputedStyle(node).whiteSpace };
+  }
+
   // A cause line's correction in words: its label and text, how many code or
   // copy elements it holds, and whether it stays inside the cause box.
   function remediationOf(cause) {
@@ -428,6 +436,7 @@
           subject: textIn(cause, '.models-cause-subject'), lead: cause.firstElementChild.className,
           count: textIn(cause, '.models-cause-count'), fix: textIn(cause, '.models-cause-fix'),
           fix_code: codeOf(cause.querySelector('.models-cause-fix')),
+          fix_shown: fixShownOf(cause.querySelector('.models-cause-fix')),
           remediation: remediationOf(cause) });
         return;
       }

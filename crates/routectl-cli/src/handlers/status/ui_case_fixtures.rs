@@ -61,7 +61,8 @@ pub enum UiCase {
     LoggedOut,
     /// The logged-out pool beside the API-key and cloud entries, one API-key
     /// entry's credential unreadable: a login to run beside a correction in
-    /// words.
+    /// words. A third seat, logged out too, has a label with two spaces in
+    /// a row.
     KeyUnusable,
     /// One seat whose usage poll has failed for 15 minutes.
     PollFailing,
@@ -201,11 +202,18 @@ impl UiCase {
                 unusable_keyed: None,
                 ..logged_out_layout()
             },
-            Self::KeyUnusable => Layout {
-                keyed_entries: true,
-                unusable_keyed: Some(UNUSABLE_KEYED_ENTRY),
-                ..logged_out_layout()
-            },
+            Self::KeyUnusable => {
+                let mut layout = logged_out_layout();
+                layout.seats.push(SeatSpec {
+                    unusable_min: Some(20),
+                    ..SeatSpec::new("seat-c", SPACED_LABEL)
+                });
+                Layout {
+                    keyed_entries: true,
+                    unusable_keyed: Some(UNUSABLE_KEYED_ENTRY),
+                    ..layout
+                }
+            }
             Self::PollFailing => Layout {
                 pool: Some("main"),
                 seats: vec![SeatSpec {
@@ -460,6 +468,10 @@ impl SeatSpec {
 /// The API-key entry a case marks unreadable, and for how many minutes.
 const UNUSABLE_KEYED_ENTRY: &str = "compat";
 const UNUSABLE_KEYED_MIN: i64 = 15;
+
+/// A login label holding a run of two spaces, which its copyable login
+/// command keeps as written.
+pub const SPACED_LABEL: &str = "night  shift";
 
 /// The API-key and cloud entries of the empty case: `(entry, model, block)`.
 const KEYED_ENTRIES: [(&str, &str, &str); 3] = [

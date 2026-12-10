@@ -706,6 +706,9 @@ main { display: block; }
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
   padding: var(--sp-hair) calc(var(--sp-1) + var(--sp-half));
+  white-space: pre-wrap;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 .unavailable-msg {

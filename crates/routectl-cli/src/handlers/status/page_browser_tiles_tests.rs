@@ -409,11 +409,13 @@ fn page_browser_tiles_cost_is_one_estimated_figure_on_the_tile_and_cards() {
 
 /// With nothing ever routed (the series answer's `earliest_ms` null), Now
 /// says "No requests yet" and names the configured listener as the base URL,
-/// in a focusable code element under the label "Base URL".
+/// in a focusable code element under the label "Base URL", drawn to keep
+/// its text as written.
 ///
 /// Mutation checks: ledgerIsEmpty returning false -> red (the window's empty
 /// state is drawn); clientBaseAddress reading another field -> red; author
-/// the label in lowercase -> red.
+/// the label in lowercase -> red; drop `white-space: pre-wrap` from
+/// `.code-inline` -> red.
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_tiles_an_empty_ledger_names_the_base_url() {
@@ -435,6 +437,11 @@ fn page_browser_tiles_an_empty_ledger_names_the_base_url() {
     assert_eq!(text(obs, "base_url"), Some(FIXTURE_BASE_URL), "{obs:#}");
     assert_eq!(text(obs, "base_url_label"), Some("Base URL"), "{obs:#}");
     assert_eq!(obs["base_url_focusable"], true, "{obs:#}");
+    assert_eq!(
+        text(obs, "base_url_white_space"),
+        Some("pre-wrap"),
+        "{obs:#}"
+    );
 }
 
 /// The control: a window with no traffic over a ledger that has some (the

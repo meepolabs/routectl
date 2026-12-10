@@ -12,7 +12,7 @@
 use serde_json::{Value, json};
 
 use crate::handlers::status::panel_fixtures::FIXTURE_NOW_MS;
-use crate::handlers::status::ui_case_fixtures::{CaseSource, UiCase};
+use crate::handlers::status::ui_case_fixtures::{CaseSource, SPACED_LABEL, UiCase};
 
 use super::browser_layout::{DEFAULT_TEXT, FLOOR, LAYOUT_SLACK_PX, Setup, TEXT_200};
 
@@ -311,22 +311,32 @@ fn key_unusable_item(key: &str) -> Value {
 /// served correction as plain text, with no code element to copy; a
 /// logged-out seat shows its bare login command as copyable code and no
 /// correction. The correction wraps inside the cause box at 720, 1024 and
-/// 1440 px and at 1440 px with 200% text. Premise: the served items carry
-/// exactly one of `fix` and `remediation` each.
+/// 1440 px and at 1440 px with 200% text. A seat whose label holds two
+/// spaces in a row shows its login command with both spaces, as served.
+/// Premise: the served items carry exactly one of `fix` and `remediation`
+/// each, and the spaced seat's command holds the run of two spaces.
 ///
-/// Mutation check: drop the `item.remediation` line in modelsCauseLine ->
-/// red (the API-key line has no correction).
+/// Mutation checks: drop the `item.remediation` line in modelsCauseLine ->
+/// red (the API-key line has no correction); drop `white-space: pre-wrap`
+/// from `.models-cause-fix` -> red (the spaced command shows one space).
 #[test]
 #[ignore = "drives a system headless Chrome"]
 fn page_browser_models_a_cause_line_shows_a_correction_as_text_and_a_login_as_code() {
     let key_item = key_unusable_item("account_unusable:#compat");
     let login_item = key_unusable_item("account_unusable:anthropic#b");
+    let spaced_key = format!("account_unusable:anthropic#{SPACED_LABEL}");
+    let spaced_item = key_unusable_item(&spaced_key);
     let correction = key_item["remediation"].as_str().expect("a correction");
     assert!(key_item["fix"].is_null(), "premise: {key_item:#}");
     let login = login_item["fix"].as_str().expect("a login command");
     assert!(
         login_item["remediation"].is_null(),
         "premise: {login_item:#}"
+    );
+    let spaced_login = spaced_item["fix"].as_str().expect("a login command");
+    assert!(
+        spaced_login.contains("  "),
+        "premise: a run of two spaces: {spaced_item:#}"
     );
 
     for setup in [&FLOOR, &MIDDLE_SCREEN, &DEFAULT_TEXT, &TEXT_200] {
@@ -359,6 +369,13 @@ fn page_browser_models_a_cause_line_shows_a_correction_as_text_and_a_login_as_co
             "{name}: {seat:#}"
         );
         assert_eq!(seat["remediation"], Value::Null, "{name}: {seat:#}");
+
+        let spaced = line(&spaced_key);
+        assert_eq!(
+            spaced["fix_shown"],
+            json!({ "text": spaced_login, "white_space": "pre-wrap" }),
+            "{name}: {spaced:#}"
+        );
     }
 }
 

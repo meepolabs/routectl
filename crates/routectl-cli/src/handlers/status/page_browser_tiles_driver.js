@@ -296,7 +296,8 @@
       facts: card.querySelectorAll('.empty-facts').length,
       base_url: code ? code.textContent : null,
       base_url_label: textOr(card, '.empty-baseurl span'),
-      base_url_focusable: code ? code.tabIndex === 0 : false
+      base_url_focusable: code ? code.tabIndex === 0 : false,
+      base_url_white_space: code ? getComputedStyle(code).whiteSpace : null
     };
   }
 
