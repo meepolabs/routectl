@@ -21,7 +21,7 @@ use crate::commands::pricing::{
     CacheWriteSpellingConflict, PriceSnapshot, cache_write_spelling_conflicts, default_price_book,
     is_subscription,
 };
-use crate::commands::probe::{PROBE_DEADLINE, probe_all};
+use crate::commands::probe::{PROBE_DEADLINE, oauth_entry_outcome, own_seat_probe, probe_all};
 use crate::commands::rerun::chosen_config_path;
 use crate::config_folder::LegacyConfigDir;
 use crate::local_time::LocalZone;
@@ -48,7 +48,7 @@ pub(super) async fn gather_context(
     zone: &LocalZone,
 ) -> DoctorContext {
     let ctx = gather_context_no_network(config_path, GatherSources::Disk, legacy_dirs, zone).await;
-    let probe_results = gather_probe_results(&ctx.config).await;
+    let probe_results = gather_probe_results(&ctx.config, ctx.seat_snapshot()).await;
     DoctorContext {
         probe_results,
         ..ctx
@@ -111,7 +111,9 @@ pub async fn gather_context_no_network(
     };
 
     let (probes, seats, auth_store_error) = gather_auth().await;
-    let secret_checks = gather_secret_checks(&config, &probes);
+    let now_unix = unix_now();
+    let seat_snapshot = auth_store_error.is_none().then_some(seats.as_slice());
+    let secret_checks = gather_secret_checks(&config, seat_snapshot, now_unix);
     let orphan_secrets = gather_orphan_secrets(&config);
     let orphan_seats = gather_orphan_seats(&config, &seats);
     let now = time::OffsetDateTime::now_utc();
@@ -145,7 +147,7 @@ pub async fn gather_context_no_network(
         probe_results: Vec::new(),
         would_trim,
         cache_ignore,
-        now_unix: unix_now(),
+        now_unix,
         login_config: chosen_config_path(config_path).map(Path::to_path_buf),
         binary_version: env!("CARGO_PKG_VERSION"),
         capability,
@@ -464,26 +466,35 @@ pub(super) const fn replay_summary(
 
 /// Probe every configured provider read-only through the shared `probe_all`
 /// orchestration, under the same bounded deadline the standalone `provider
-/// probe` uses. Fail-closed: if the composite credential store cannot open,
-/// every provider collapses to an `Unreachable` outcome (a WARN/FAIL finding
-/// with a reason) rather than being dropped to a silent pass. That `Err` arm is
+/// probe` uses. `seats` is the strict credential-store read the auth gather
+/// already took (`None` when the store could not be opened): every
+/// `oauth://` entry is judged from it, the same read `provider probe` takes.
+/// Fail-closed: if the composite credential store cannot open, every other
+/// provider collapses to an `Unreachable` outcome (a WARN/FAIL finding with
+/// a reason) rather than being dropped to a silent pass. That `Err` arm is
 /// defensive and currently unreachable -- `CompositeStore::open_default`
 /// degrades a store failure to an in-memory store (with a warning) and always
 /// returns `Ok` -- but it is kept so a future non-degrading open path still
 /// fails closed here.
-async fn gather_probe_results(config: &Config) -> Vec<(String, ProbeOutcome)> {
+async fn gather_probe_results(
+    config: &Config,
+    seats: Option<&[(String, TokenRecord)]>,
+) -> Vec<(String, ProbeOutcome)> {
     match CompositeStore::open_default().await {
-        Ok(store) => probe_all(config, &store, PROBE_DEADLINE).await,
-        Err(_) => config
-            .providers
-            .keys()
-            .map(|name| {
-                (
-                    name.clone(),
-                    ProbeOutcome::Unreachable("credential store unavailable".into()),
-                )
-            })
-            .collect(),
+        Ok(store) => probe_all(config, &store, seats, PROBE_DEADLINE).await,
+        Err(_) => {
+            let now = unix_now();
+            config
+                .providers
+                .iter()
+                .map(|(name, entry)| {
+                    let outcome = oauth_entry_outcome(entry, seats, now).unwrap_or_else(|| {
+                        ProbeOutcome::Unreachable("credential store unavailable".into())
+                    });
+                    (name.clone(), outcome)
+                })
+                .collect()
+        }
     }
 }
 
@@ -581,22 +592,19 @@ pub(super) fn scheme_label(uri: &str) -> &'static str {
 }
 
 /// Classify one secret ref without resolving its value or refreshing any
-/// credential. `oauth://` reads the pre-gathered local probes (no network,
-/// no token refresh); `env://` / `file://` / `literal:` do a non-mutating
-/// existence / parse check.
+/// credential. `oauth://` judges the ONE seat the ref names in the
+/// pre-gathered strict seat read `seats` (`None` when the store could not be
+/// opened) by the rule `provider probe` applies, [`own_seat_probe`]; no
+/// network, no token refresh. `env://` / `file://` / `literal:` do a
+/// non-mutating existence / parse check.
 fn classify_secret_ref(
     uri: &str,
-    probes: &[(&'static str, LocalProbe)],
+    seats: Option<&[(String, TokenRecord)]>,
+    now: u64,
 ) -> (SecretPresence, Option<(String, Option<String>)>) {
     match SecretRef::parse(uri) {
         Ok(SecretRef::OAuth { provider, label }) => {
-            let presence = match probes.iter().find(|p| p.0 == provider.as_str()) {
-                Some((_, LocalProbe::Present)) => SecretPresence::Present,
-                Some((_, LocalProbe::Expired)) => SecretPresence::Expired,
-                Some((_, LocalProbe::Missing)) => SecretPresence::Missing,
-                Some((_, LocalProbe::StoreUnavailable)) => SecretPresence::StoreUnavailable,
-                Some(_) | None => SecretPresence::UnknownOauthProvider,
-            };
+            let presence = oauth_presence(&provider, label.as_deref(), seats, now);
             (presence, Some((provider, label)))
         }
         Ok(SecretRef::Env(var)) => {
@@ -619,6 +627,27 @@ fn classify_secret_ref(
     }
 }
 
+/// The presence of the one seat an `oauth://<provider>[#<label>]` ref names.
+/// A provider id `routectl login` does not know is reported as such whatever
+/// the store holds.
+pub(super) fn oauth_presence(
+    provider: &str,
+    label: Option<&str>,
+    seats: Option<&[(String, TokenRecord)]>,
+    now: u64,
+) -> SecretPresence {
+    if !routectl_auth::oauth::known_provider_ids().contains(&provider) {
+        return SecretPresence::UnknownOauthProvider;
+    }
+    match own_seat_probe(provider, label, seats, now) {
+        LocalProbe::Present => SecretPresence::Present,
+        LocalProbe::Expired => SecretPresence::Expired,
+        LocalProbe::Missing => SecretPresence::Missing,
+        LocalProbe::StoreUnavailable => SecretPresence::StoreUnavailable,
+        _ => SecretPresence::UnknownOauthProvider,
+    }
+}
+
 /// Read-only existence + readability check of a `file://` secret path.
 fn classify_file(path: &Path) -> SecretPresence {
     match std::fs::metadata(path) {
@@ -634,15 +663,19 @@ fn classify_file(path: &Path) -> SecretPresence {
     }
 }
 
+/// One presence check per provider secret reference. `seats` is the strict
+/// credential-store read (`None` when the store could not be opened) that
+/// every `oauth://` ref is judged from at `now`.
 pub(super) fn gather_secret_checks(
     config: &Config,
-    probes: &[(&'static str, LocalProbe)],
+    seats: Option<&[(String, TokenRecord)]>,
+    now: u64,
 ) -> Vec<SecretCheck> {
     let mut out = Vec::new();
     for (name, entry) in &config.providers {
         for uri in entry.secret_uris() {
             let scheme = scheme_label(uri);
-            let (presence, oauth) = classify_secret_ref(uri, probes);
+            let (presence, oauth) = classify_secret_ref(uri, seats, now);
             let (oauth_id, oauth_label) = oauth.unzip();
             out.push(SecretCheck {
                 provider: name.clone(),

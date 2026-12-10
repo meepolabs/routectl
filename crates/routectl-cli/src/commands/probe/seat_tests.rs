@@ -1,57 +1,15 @@
 //! An `oauth://` entry's probe answers for the one seat that entry names, not
 //! for the vendor as a whole.
 
-use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
-
+use routectl_auth::OAuthStore;
+use routectl_auth::oauth::types::unix_now;
 use routectl_core::ProbeOutcome;
 use routectl_router::config::PoolEntry;
 use routectl_router::{Config, ProviderEntry};
 
+use super::fixture::{Seat, seed_seats};
 use super::{PROBE_DEADLINE, probe_all, render_human};
 use crate::server::CompositeStore;
-
-pub fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-
-/// One stored seat: its key (`<vendor>` or `<vendor>#<label>`), when its
-/// access token expires, and whether a refresh token is stored with it.
-pub struct Seat<'a> {
-    pub key: &'a str,
-    pub expires_at: u64,
-    pub refresh: bool,
-}
-
-/// Write a credentials.json holding `seats` at 0600 (the store refuses a
-/// world-readable file). Every token is a made-up value.
-pub fn seed_seats(path: &Path, seats: &[Seat<'_>]) {
-    let providers: serde_json::Map<String, serde_json::Value> = seats
-        .iter()
-        .map(|seat| {
-            let record = serde_json::json!({
-                "access_token": "tok-not-real",
-                "refresh_token": if seat.refresh { "rtok-not-real" } else { "" },
-                "token_type": "Bearer",
-                "expires_at_unix": seat.expires_at,
-                "scopes": ["user:inference"],
-                "account": { "email": "a@example.com", "account_id": "acct-x" },
-                "obtained_at_unix": 0,
-            });
-            (seat.key.to_string(), record)
-        })
-        .collect();
-    let file = serde_json::json!({ "schema_version": 1, "providers": providers });
-    std::fs::write(path, serde_json::to_vec(&file).unwrap()).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-}
 
 /// Two entries of one vendor, each pinned to its own login, pooled together.
 fn two_login_pool() -> Config {
@@ -78,15 +36,16 @@ async fn pool_member_without_its_own_login_fails_while_the_logged_in_member_pass
         &creds,
         &[Seat {
             key: "anthropic#work",
-            expires_at: now_unix() + 3_600,
+            expires_at: unix_now() + 3_600,
             refresh: true,
         }],
     );
     let store = CompositeStore::open_at(&creds).await.expect("open store");
+    let seats = OAuthStore::open(&creds).await.expect("open").list().await;
     let config = two_login_pool();
 
     // Act
-    let results = probe_all(&config, &store, PROBE_DEADLINE).await;
+    let results = probe_all(&config, &store, Some(&seats), PROBE_DEADLINE).await;
     let lines = render_human(&config, &results, None);
 
     // Assert

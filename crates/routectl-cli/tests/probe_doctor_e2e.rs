@@ -903,3 +903,109 @@ fn provider_probe_help_still_resolves() {
 
     assert_eq!(run.code, 0, "{}", run.context());
 }
+
+// ---------------------------------------------------------------------
+// A pool of two logins of one vendor with only one stored: each entry is
+// judged by its own login, the missing one's fix names that login with the
+// config file in use, and doctor's config and probe sections agree.
+// ---------------------------------------------------------------------
+
+const TWO_LOGIN_POOL_BODY: &str = "\
+[providers.work]
+format = \"anthropic-messages\"
+base_url = \"https://api.anthropic.com\"
+credential = \"oauth://anthropic#work\"
+auth = \"bearer\"
+
+[providers.home]
+format = \"anthropic-messages\"
+base_url = \"https://api.anthropic.com\"
+credential = \"oauth://anthropic#home\"
+auth = \"bearer\"
+
+[pools.claude]
+members = [\"work\", \"home\"]
+
+[models.sonnet]
+provider = \"claude\"
+upstream = \"claude-sonnet-4-5\"
+";
+
+/// The rendered lines under the `[<title>]` header of a doctor human report.
+fn doctor_section<'a>(stdout: &'a str, title: &str) -> Vec<&'a str> {
+    let header = format!("[{title}]");
+    stdout
+        .lines()
+        .skip_while(|line| *line != header)
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .collect()
+}
+
+/// The status word of the finding line for `entry` in `lines`.
+fn status_of<'a>(lines: &[&'a str], entry: &str) -> Option<&'a str> {
+    let suffix = format!(" {entry}:");
+    lines.iter().find_map(|line| {
+        let (status, rest) = line.trim_start().split_once(' ')?;
+        format!(" {rest}").starts_with(&suffix).then_some(status)
+    })
+}
+
+#[test]
+fn a_pool_member_without_its_own_login_fails_in_probe_and_doctor_alike() {
+    // Arrange: the config lives outside the default path, so a login
+    // command must name it with `--config`.
+    let xdg = tempfile::tempdir().unwrap();
+    seed_credentials(xdg.path(), "anthropic#work");
+    let alt = xdg.path().join("alt");
+    std::fs::create_dir_all(&alt).unwrap();
+    let config = alt.join("pool.toml");
+    std::fs::write(
+        &config,
+        format!("version = {CURRENT}\n{TWO_LOGIN_POOL_BODY}"),
+    )
+    .unwrap();
+
+    // Act
+    let probe = run_bounded(xdg.path(), &config, &["provider", "probe"]);
+    let doctor = run_bounded(xdg.path(), &config, &["doctor"]);
+
+    // Assert: provider probe.
+    let lines: Vec<&str> = probe.stdout.lines().collect();
+    assert!(
+        lines.contains(&"PASS work: reachable"),
+        "{}",
+        probe.context()
+    );
+    let home = lines
+        .iter()
+        .position(|line| *line == "FAIL home: not logged in")
+        .unwrap_or_else(|| panic!("no FAIL line for home:\n{}", probe.context()));
+    let fix = lines.get(home + 1).copied().unwrap_or_default();
+    assert!(
+        fix.starts_with("       fix: run `routectl --config ")
+            && fix.contains(&config.display().to_string())
+            && fix.contains(" login anthropic --label home`"),
+        "the fix must name home's own login with the config in use: {fix:?}\n{}",
+        probe.context()
+    );
+
+    // Assert: doctor's config section and probe section both flag home.
+    let config_status = status_of(&doctor_section(&doctor.stdout, "Config validation"), "home");
+    let probe_status = status_of(
+        &doctor_section(&doctor.stdout, "Provider reachability"),
+        "home",
+    );
+    assert_eq!(
+        config_status,
+        Some("WARN"),
+        "doctor's config section must flag home:\n{}",
+        doctor.context()
+    );
+    assert_eq!(
+        probe_status,
+        Some("FAIL"),
+        "doctor's probe section must fail home:\n{}",
+        doctor.context()
+    );
+}

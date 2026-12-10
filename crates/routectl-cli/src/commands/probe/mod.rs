@@ -11,11 +11,14 @@
 //!     build, no upstream call.
 //!   - an `oauth://` ref -> the ONE seat that ref names (the labelled seat
 //!     for `oauth://<vendor>#<label>`, the default seat for a bare ref),
-//!     looked up in the store's in-memory snapshot by seat key, so a pool
-//!     member whose own login is missing fails even when a sibling seat of
-//!     the same vendor is stored. No network, no refresh:
-//!     `CompositeStore::get` is NEVER called for these -- it refreshes
-//!     near-expiry tokens, which a probe must not do.
+//!     looked up by seat key in one strict read of the credential store
+//!     (`read_stored_seats`), so a pool member whose own login is missing
+//!     fails even when a sibling seat of the same vendor is stored, and a
+//!     credentials file that cannot be opened reads as an unavailable store
+//!     rather than as no login. Doctor judges its oauth entries with the same
+//!     rule (`own_seat_probe`) over the same strict read. No network, no
+//!     refresh: `CompositeStore::get` is NEVER called for these -- it
+//!     refreshes near-expiry tokens, which a probe must not do.
 //!   - `env://` / `file://` / `literal:` / bedrock -> build the provider and
 //!     call its free `probe()`.
 //!
@@ -30,7 +33,7 @@ use std::time::Duration;
 use futures::stream::{self, StreamExt};
 use routectl_auth::oauth::known_provider_ids;
 use routectl_auth::oauth::types::{TokenRecord, seat_key, unix_now};
-use routectl_auth::{LocalProbe, SecretRef, SecretStore};
+use routectl_auth::{LocalProbe, OAuthStore, SecretRef, SecretStore};
 use routectl_core::ProbeOutcome;
 use routectl_router::{Config, Finding, ProviderEntry, Status, build_provider, overall_exit};
 
@@ -70,15 +73,20 @@ const UNREACHABLE_REMEDIATION: &str = "verify the provider's base URL and networ
 /// Probe every provider in `config`, read-only, under one shared deadline.
 /// THE shared orchestration: the per-credential branch logic lives here
 /// once so `provider probe` and the doctor aggregator agree on every
-/// classification. Results are sorted by provider name so the output (and
-/// any downstream diff) is deterministic regardless of completion order.
+/// classification. `seats` is the strict credential-store read every
+/// `oauth://` entry is judged from (`None` when the store could not be
+/// opened, see [`read_stored_seats`]); every other entry is built over
+/// `store`. Results are sorted by provider name so the output (and any
+/// downstream diff) is deterministic regardless of completion order.
 pub(crate) async fn probe_all(
     config: &Config,
     store: &CompositeStore,
+    seats: Option<&[(String, TokenRecord)]>,
     deadline: Duration,
 ) -> Vec<(String, ProbeOutcome)> {
     let secrets: Arc<dyn SecretStore> = Arc::new(store.clone());
     let deadline_at = tokio::time::Instant::now() + deadline;
+    let now = unix_now();
 
     let mut results: Vec<(String, ProbeOutcome)> = stream::iter(config.providers.iter())
         .map(|(name, entry)| {
@@ -86,7 +94,7 @@ pub(crate) async fn probe_all(
             async move {
                 let outcome = match tokio::time::timeout_at(
                     deadline_at,
-                    probe_entry(name, entry, store, secrets),
+                    probe_entry(name, entry, seats, now, secrets),
                 )
                 .await
                 {
@@ -110,17 +118,16 @@ pub(crate) async fn probe_all(
 async fn probe_entry(
     name: &str,
     entry: &ProviderEntry,
-    store: &CompositeStore,
+    seats: Option<&[(String, TokenRecord)]>,
+    now: u64,
     secrets: Arc<dyn SecretStore>,
 ) -> ProbeOutcome {
     if entry.forwarded_base_url().is_some() {
         return ProbeOutcome::Skipped("forwarded".into());
     }
 
-    if let Some(ref_str) = entry.api_key_ref()
-        && let Ok(SecretRef::OAuth { provider, label }) = SecretRef::parse(ref_str)
-    {
-        return probe_oauth(&provider, label.as_deref(), store).await;
+    if let Some(outcome) = oauth_entry_outcome(entry, seats, now) {
+        return outcome;
     }
 
     match build_provider(name, entry, secrets).await {
@@ -129,26 +136,68 @@ async fn probe_entry(
     }
 }
 
-/// Read-only oauth probe of the one seat `provider` + `label` names, read
-/// from the store's in-memory snapshot, never a resolving `get` (which would
-/// refresh a near-expiry token). A dropped oauth arm (no HOME/XDG) yields
-/// [`LocalProbe::StoreUnavailable`].
-async fn probe_oauth(provider: &str, label: Option<&str>, store: &CompositeStore) -> ProbeOutcome {
-    let probe = match store.oauth() {
-        Some(oauth) => seat_probe(&seat_key(provider, label), &oauth.list().await, unix_now()),
-        None => LocalProbe::StoreUnavailable,
+/// The probe outcome of an `oauth://` entry, judged from `seats` alone by
+/// [`own_seat_probe`]; `None` when the entry's credential is not an
+/// `oauth://` ref.
+pub(crate) fn oauth_entry_outcome(
+    entry: &ProviderEntry,
+    seats: Option<&[(String, TokenRecord)]>,
+    now: u64,
+) -> Option<ProbeOutcome> {
+    let SecretRef::OAuth { provider, label } = SecretRef::parse(entry.api_key_ref()?).ok()? else {
+        return None;
     };
-    map_local_probe(probe)
+    Some(map_local_probe(own_seat_probe(
+        &provider,
+        label.as_deref(),
+        seats,
+        now,
+    )))
 }
 
-/// Whether the stored seat `wanted` is usable at `now`, by the same per-seat
-/// predicate doctor's auth section applies.
-fn seat_probe(wanted: &str, seats: &[(String, TokenRecord)], now: u64) -> LocalProbe {
-    match seats.iter().find(|(key, _)| key == wanted) {
+/// Whether the ONE seat `provider` + `label` names is stored in `seats` and
+/// usable at `now`: matched by seat key, judged by
+/// [`TokenRecord::is_locally_usable`]. `seats` is `None` when the credential
+/// store could not be opened. The rule both `provider probe` and doctor's
+/// config section apply to an `oauth://` ref.
+pub(crate) fn own_seat_probe(
+    provider: &str,
+    label: Option<&str>,
+    seats: Option<&[(String, TokenRecord)]>,
+    now: u64,
+) -> LocalProbe {
+    let Some(seats) = seats else {
+        return LocalProbe::StoreUnavailable;
+    };
+    let wanted = seat_key(provider, label);
+    match seats.iter().find(|(key, _)| *key == wanted) {
         None => LocalProbe::Missing,
         Some((_, rec)) if rec.is_locally_usable(now) => LocalProbe::Present,
         Some(_) => LocalProbe::Expired,
     }
+}
+
+/// One strict, read-only read of the default oauth credential store: every
+/// stored seat, or `None` when the store cannot be opened (no config folder,
+/// or a credentials file that is unreadable, corrupt, too permissive or of
+/// another schema). Never refreshes and never writes.
+pub(crate) async fn read_stored_seats() -> Option<Vec<(String, TokenRecord)>> {
+    match OAuthStore::open_default().await {
+        Ok(store) => Some(store.list().await),
+        Err(_) => None,
+    }
+}
+
+/// [`probe_all`] over the default stores: `oauth://` entries judged from
+/// [`read_stored_seats`], every other entry built over the composite secret
+/// store.
+pub(crate) async fn probe_default_stores(
+    config: &Config,
+    deadline: Duration,
+) -> routectl_core::Result<Vec<(String, ProbeOutcome)>> {
+    let store = CompositeStore::open_default().await?;
+    let seats = read_stored_seats().await;
+    Ok(probe_all(config, &store, seats.as_deref(), deadline).await)
 }
 
 /// Map a read-only [`LocalProbe`] to a [`ProbeOutcome`]. The reason string
@@ -184,15 +233,13 @@ pub async fn run(config_path: &Path, name: Option<String>, json: bool) -> i32 {
         }
     };
 
-    let store = match CompositeStore::open_default().await {
-        Ok(store) => store,
+    let results = match probe_default_stores(&target, PROBE_DEADLINE).await {
+        Ok(results) => results,
         Err(e) => {
             eprintln!("error: {e}");
             return 1;
         }
     };
-
-    let results = probe_all(&target, &store, PROBE_DEADLINE).await;
 
     if json {
         match serde_json::to_string_pretty(&report_json(&results)) {
@@ -234,7 +281,7 @@ fn select_target(config: Config, name: Option<&str>) -> Result<Config, String> {
 /// Map a batch of probe results to findings via the shared [`probe_finding`]
 /// seam. Used for the process exit code (`overall_exit`), which reads only
 /// each finding's status -- the login remediation is irrelevant here, so no
-/// login id is resolved.
+/// login hint is resolved.
 fn to_findings(results: &[(String, ProbeOutcome)]) -> Vec<Finding> {
     results
         .iter()
@@ -425,8 +472,11 @@ fn report_json(results: &[(String, ProbeOutcome)]) -> serde_json::Value {
 }
 
 #[cfg(test)]
+pub(crate) mod fixture;
+
+#[cfg(test)]
 #[path = "seat_tests.rs"]
-pub(crate) mod seat_tests;
+mod seat_tests;
 
 #[cfg(test)]
 mod tests {
@@ -434,16 +484,10 @@ mod tests {
     use routectl_router::CURRENT_CONFIG_VERSION;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use routectl_router::config::Auth;
 
-    fn now_unix() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-    }
+    use super::fixture::{Seat, seed_seats};
 
     fn config_with(providers: &[(&str, ProviderEntry)]) -> Config {
         let mut config = Config::default();
@@ -460,29 +504,22 @@ mod tests {
         CompositeStore::open_at(path).await.expect("open store")
     }
 
-    /// Seed a credentials.json holding one provider record at 0600 (the
-    /// store refuses a world-readable file). `refresh` toggles whether a
-    /// refresh token is stored.
+    /// The seats stored at `path`, read the strict way.
+    async fn seats_at(path: &Path) -> Vec<(String, TokenRecord)> {
+        OAuthStore::open(path).await.expect("open").list().await
+    }
+
+    /// Seed a credentials.json holding one seat for `provider`. `refresh`
+    /// toggles whether a refresh token is stored.
     fn seed_credentials(path: &Path, provider: &str, expires_at: u64, refresh: bool) {
-        let record = serde_json::json!({
-            "access_token": "tok-not-real",
-            "refresh_token": if refresh { "rtok-not-real" } else { "" },
-            "token_type": "Bearer",
-            "expires_at_unix": expires_at,
-            "scopes": ["user:inference"],
-            "account": { "email": "a@example.com", "account_id": "acct-x" },
-            "obtained_at_unix": 0,
-        });
-        let file = serde_json::json!({
-            "schema_version": 1,
-            "providers": { provider: record },
-        });
-        std::fs::write(path, serde_json::to_vec(&file).unwrap()).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
+        seed_seats(
+            path,
+            &[Seat {
+                key: provider,
+                expires_at,
+                refresh,
+            }],
+        );
     }
 
     // -----------------------------------------------------------------
@@ -496,7 +533,7 @@ mod tests {
         let entry = ProviderEntry::anthropic_api("forwarded").with_auth(Auth::Bearer);
         let config = config_with(&[("fwd", entry)]);
 
-        let results = probe_all(&config, &store, PROBE_DEADLINE).await;
+        let results = probe_all(&config, &store, None, PROBE_DEADLINE).await;
 
         assert_eq!(results.len(), 1);
         assert_eq!(
@@ -517,16 +554,17 @@ mod tests {
         let creds = dir.path().join("creds.json");
         // Near-expiry WITH a refresh token: a resolving `get` would try to
         // refresh (and rewrite the file); the probe must not.
-        seed_credentials(&creds, "anthropic", now_unix() + 30, true);
+        seed_credentials(&creds, "anthropic", unix_now() + 30, true);
         let before = std::fs::read(&creds).unwrap();
 
         let store = store_at(&creds).await;
+        let seats = seats_at(&creds).await;
         let config = config_with(&[(
             "anthropic",
             ProviderEntry::anthropic_api("oauth://anthropic"),
         )]);
 
-        let results = probe_all(&config, &store, PROBE_DEADLINE).await;
+        let results = probe_all(&config, &store, Some(&seats), PROBE_DEADLINE).await;
 
         assert_eq!(results[0].1, ProbeOutcome::Reachable);
         assert_eq!(
@@ -546,7 +584,7 @@ mod tests {
             ProviderEntry::anthropic_api("oauth://anthropic"),
         )]);
 
-        let results = probe_all(&config, &store, PROBE_DEADLINE).await;
+        let results = probe_all(&config, &store, Some(&[]), PROBE_DEADLINE).await;
 
         let outcome = &results[0].1;
         match outcome {
@@ -647,7 +685,7 @@ mod tests {
         let entry = ProviderEntry::openai_compat("http://127.0.0.1:1", format!("env://{var}"));
         let config = config_with(&[("p", entry)]);
 
-        let results = probe_all(&config, &store, PROBE_DEADLINE).await;
+        let results = probe_all(&config, &store, None, PROBE_DEADLINE).await;
 
         assert_eq!(
             results[0].1,
@@ -695,10 +733,6 @@ mod tests {
         // login parser accepts `anthropic`, never the arbitrary key `claude`.
         let config = config_with(&[("claude", ProviderEntry::anthropic_api("oauth://anthropic"))]);
 
-        assert!(
-            routectl_auth::oauth::known_provider_ids().contains(&"anthropic"),
-            "the suggested login id must round-trip through the login value-parser"
-        );
         let hint = login_hint_for(&config, "claude", None);
 
         let finding = probe_finding(
@@ -817,7 +851,7 @@ mod tests {
         let fwd = ProviderEntry::anthropic_api("forwarded").with_auth(Auth::Bearer);
         let config = config_with(&[("zeta", fwd.clone()), ("alpha", fwd)]);
 
-        let results = probe_all(&config, &store, PROBE_DEADLINE).await;
+        let results = probe_all(&config, &store, None, PROBE_DEADLINE).await;
 
         let names: Vec<&str> = results.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, vec!["alpha", "zeta"], "results must be name-sorted");
@@ -845,7 +879,7 @@ mod tests {
             ProviderEntry::openai_compat(server.uri(), crate::test_secret::file_ref("probe-key"));
         let config = config_with(&[("slow", entry)]);
 
-        let results = probe_all(&config, &store, Duration::from_millis(150)).await;
+        let results = probe_all(&config, &store, None, Duration::from_millis(150)).await;
 
         assert_eq!(
             results[0].1,

@@ -9330,6 +9330,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   defaults, errors on an unknown `<name>`, renders human or `--json`
   (`{schema_version, providers:[{name, outcome}]}`, `SCHEMA_VERSION = 1`,
   UNSTABLE pre-1.0), and returns `overall_exit`
+- `src/commands/probe/fixture.rs` -- `cfg(test)` `Seat` + `seed_seats`: a
+  0600 credentials.json holding made-up tokens for the seats a probe or
+  doctor test needs
 - `src/commands/doctor/mod.rs` -- `routectl doctor` entry (`run`) + report
   assembly. Read-only posture: a doctor run changes nothing on disk
   (config/credentials/usage DB byte-identical); beside the gather it reads the

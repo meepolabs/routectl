@@ -475,6 +475,16 @@ pub(crate) struct DoctorContext {
     legacy_folders: Vec<LegacyFolder>,
 }
 
+impl DoctorContext {
+    /// The stored seats as one strict credential-store read, `None` when the
+    /// store could not be opened.
+    fn seat_snapshot(&self) -> Option<&[(String, TokenRecord)]> {
+        self.auth_store_error
+            .is_none()
+            .then_some(self.seats.as_slice())
+    }
+}
+
 /// Files earlier releases kept in the config folder for the model catalog.
 /// Nothing reads them now; doctor names the ones still present.
 const LEFTOVER_CATALOG_FILES: [&str; 4] = [

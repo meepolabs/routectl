@@ -13,7 +13,8 @@ use routectl_router::{
 };
 
 use super::gather::{
-    SecretCheck, SecretPresence, derive_knob_rows, derive_pricing_rows, scheme_label,
+    SecretCheck, SecretPresence, derive_knob_rows, derive_pricing_rows, oauth_presence,
+    scheme_label,
 };
 use super::{
     CapabilityInputs, CapabilityMatrixSource, DoctorContext, MatrixOrigin, NO_NETWORK_SECTIONS,
@@ -49,24 +50,26 @@ pub fn offline_report(inputs: OfflineInputs) -> DoctorReport {
         seed_clears: Vec::new(),
     };
     let view = derive_effective_view(&inputs.config, None, shipped_table());
+    let seats: Vec<(String, TokenRecord)> = inputs
+        .seats
+        .into_iter()
+        .map(|(key, usable)| (key, token(usable, now_ms)))
+        .collect();
+    let now_unix = unix_secs(now_ms);
     let ctx = DoctorContext {
         raw_config: Some(inputs.raw_config),
         config_load_error: None,
         accepted_config_version: Some(routectl_router::CURRENT_CONFIG_VERSION),
-        secret_checks: secret_checks(&inputs.config, &inputs.probes, &inputs.unresolved),
+        secret_checks: secret_checks(&inputs.config, &seats, now_unix, &inputs.unresolved),
         probes: inputs.probes,
-        seats: inputs
-            .seats
-            .into_iter()
-            .map(|(key, usable)| (key, token(usable, now_ms)))
-            .collect(),
+        seats,
         auth_store_error: None,
         orphan_secrets: Vec::new(),
         orphan_seats: Vec::new(),
         probe_results: Vec::new(),
         would_trim: None,
         cache_ignore: inputs.cache_ignore,
-        now_unix: unix_secs(now_ms),
+        now_unix,
         login_config: None,
         binary_version: env!("CARGO_PKG_VERSION"),
         capability: CapabilityInputs {
@@ -92,12 +95,13 @@ pub fn offline_report(inputs: OfflineInputs) -> DoctorReport {
     build_report_over(&ctx, NO_NETWORK_SECTIONS)
 }
 
-/// One check per provider secret reference: an `oauth://` ref as its
-/// provider's probe found it, any other ref resolving unless its entry is
-/// listed in `unresolved`.
+/// One check per provider secret reference: an `oauth://` ref by its own
+/// seat in `seats` at `now` (the rule the real gather applies), any other
+/// ref resolving unless its entry is listed in `unresolved`.
 fn secret_checks(
     config: &Config,
-    probes: &[(&'static str, LocalProbe)],
+    seats: &[(String, TokenRecord)],
+    now: u64,
     unresolved: &[&str],
 ) -> Vec<SecretCheck> {
     let mut out = Vec::new();
@@ -108,10 +112,9 @@ fn secret_checks(
                 _ => None,
             };
             let presence = match &oauth {
-                Some((provider, _)) => match probes.iter().find(|p| p.0 == provider.as_str()) {
-                    Some((_, LocalProbe::Present)) => SecretPresence::Present,
-                    _ => SecretPresence::Missing,
-                },
+                Some((provider, label)) => {
+                    oauth_presence(provider, label.as_deref(), Some(seats), now)
+                }
                 None if unresolved.contains(&name.as_str()) => SecretPresence::Missing,
                 None => SecretPresence::Present,
             };

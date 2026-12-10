@@ -466,9 +466,9 @@ async fn one_credential_state_agrees_across_report_surfaces() {
     // A credential with an expired access token but a stored refresh
     // token is locally usable -- it can be renewed without a fresh
     // login. Every report surface derives that one state from the shared
-    // `is_locally_usable` predicate (config / inventory via the real
-    // `probe_local`, auth directly), so they cannot contradict one
-    // another for the same credential.
+    // `is_locally_usable` predicate (inventory via the real `probe_local`,
+    // config via the stored seat the ref names, auth directly), so they
+    // cannot contradict one another for the same credential.
     use routectl_auth::oauth::types::CredentialsFile;
 
     let now = routectl_auth::oauth::types::unix_now();
@@ -492,7 +492,7 @@ async fn one_credential_state_agrees_across_report_surfaces() {
     );
 
     let cfg = config_referencing_anthropic();
-    let secret_checks = gather_secret_checks(&cfg, &[("anthropic", probe)]);
+    let secret_checks = gather_secret_checks(&cfg, Some(&store.list().await), now);
     let mut context = ctx(
         cfg,
         Some(&current_version_stamp()),
@@ -752,7 +752,7 @@ fn unknown_oauth_provider_remediation_matches_the_served_seat_fix() {
          auth = \"x-api-key\"\n",
     )
     .expect("unknown-provider fixture parses");
-    let checks = gather_secret_checks(&cfg, &[("anthropic", LocalProbe::Present)]);
+    let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
 
     // Act
     let finding = secret_finding(&checks[0]);
@@ -1498,7 +1498,7 @@ fn a_control_byte_bearing_config_key_cannot_forge_a_finding_line_through_a_warni
 #[test]
 fn config_load_error_short_circuits_to_warn_not_pass() {
     let cfg = config_referencing_anthropic();
-    let secret_checks = gather_secret_checks(&cfg, &[("anthropic", LocalProbe::Missing)]);
+    let secret_checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
     assert!(
         !secret_checks.is_empty(),
         "fixture must produce at least one secret check"
@@ -1534,19 +1534,21 @@ fn config_load_error_short_circuits_to_warn_not_pass() {
     );
 }
 
-/// An `oauth://` ref resolves via the pre-gathered local probe: Present
-/// -> Pass; Missing -> Warn with a `routectl login` remediation. The
-/// classification reads the probe only -- it never resolves the token.
+/// An `oauth://` ref resolves by the stored seat it names: stored and
+/// usable -> Pass; not stored -> Warn with a `routectl login` remediation.
+/// The classification reads the seat snapshot only -- it never resolves the
+/// token.
 #[test]
 fn oauth_secret_present_passes_missing_warns_with_login() {
     let cfg = config_referencing_anthropic();
 
-    let present = gather_secret_checks(&cfg, &[("anthropic", LocalProbe::Present)]);
+    let stored = [("anthropic".to_string(), token_record(2_000))];
+    let present = gather_secret_checks(&cfg, Some(&stored), 1_000);
     let f = secret_finding(&present[0]);
     assert_eq!(f.status, Status::Pass);
     assert!(f.remediation.is_none());
 
-    let missing = gather_secret_checks(&cfg, &[("anthropic", LocalProbe::Missing)]);
+    let missing = gather_secret_checks(&cfg, Some(&[]), 1_000);
     let f = secret_finding(&missing[0]);
     assert_eq!(f.status, Status::Warn);
     assert!(
@@ -1575,7 +1577,7 @@ fn a_missing_labeled_oauth_ref_names_the_labeled_login() {
     .expect("labeled fixture parses");
 
     // Act
-    let checks = gather_secret_checks(&cfg, &[("anthropic", LocalProbe::Missing)]);
+    let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
     let finding = secret_finding(&checks[0]);
 
     // Assert
@@ -1611,7 +1613,7 @@ fn a_labeled_login_remediation_quotes_a_label_the_shell_would_split() {
         .unwrap_or_else(|e| panic!("{name}: fixture parses: {e}"));
 
         // Act
-        let checks = gather_secret_checks(&cfg, &[("anthropic", LocalProbe::Missing)]);
+        let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
         let finding = secret_finding(&checks[0]);
 
         // Assert
@@ -1623,12 +1625,13 @@ fn a_labeled_login_remediation_quotes_a_label_the_shell_would_split() {
     }
 }
 
-/// An `oauth://` ref whose local probe reports an expired, non-revivable
-/// credential is a Warn carrying a `routectl login` remediation.
+/// An `oauth://` ref whose stored seat is expired with no refresh token is a
+/// Warn carrying a `routectl login` remediation.
 #[test]
 fn oauth_secret_expired_warns_with_login() {
     let cfg = config_referencing_anthropic();
-    let checks = gather_secret_checks(&cfg, &[("anthropic", LocalProbe::Expired)]);
+    let stored = [("anthropic".to_string(), token_record_no_refresh(500))];
+    let checks = gather_secret_checks(&cfg, Some(&stored), 1_000);
     let f = secret_finding(&checks[0]);
     assert_eq!(f.status, Status::Warn);
     assert!(
@@ -1654,7 +1657,7 @@ fn unreadable_file_ref_warns_without_leaking_path() {
             format!("file://{}", tmp.path().display()),
         ),
     );
-    let checks = gather_secret_checks(&cfg, &[]);
+    let checks = gather_secret_checks(&cfg, None, 1_000);
     let f = secret_finding(&checks[0]);
     assert_eq!(f.status, Status::Warn);
     assert!(f.remediation.is_some());
@@ -1678,14 +1681,14 @@ fn env_ref_resolves_passes_unset_warns_without_leaking_name() {
 
     {
         let _var = ScopedEnv::set("ROUTECTL_DOCTOR_TEST_KEY", "sk-secret-value");
-        let checks = gather_secret_checks(&cfg, &[]);
+        let checks = gather_secret_checks(&cfg, None, 1_000);
         let f = secret_finding(&checks[0]);
         assert_eq!(f.status, Status::Pass);
     }
 
     // The guard above restored the variable to its prior (unset) state on
     // drop, so the ref no longer resolves here.
-    let checks = gather_secret_checks(&cfg, &[]);
+    let checks = gather_secret_checks(&cfg, None, 1_000);
     let f = secret_finding(&checks[0]);
     assert_eq!(f.status, Status::Warn);
     assert!(f.remediation.is_some());
@@ -1706,7 +1709,7 @@ fn missing_file_ref_warns_without_leaking_path() {
         "compat".to_string(),
         ProviderEntry::openai_compat("https://example.test/v1", format!("file://{secret_path}")),
     );
-    let checks = gather_secret_checks(&cfg, &[]);
+    let checks = gather_secret_checks(&cfg, None, 1_000);
     let f = secret_finding(&checks[0]);
     assert_eq!(f.status, Status::Warn);
     assert!(f.remediation.is_some());
@@ -1739,7 +1742,7 @@ fn config_findings_never_leak_secret_material() {
         Vec::new(),
         Vec::new(),
     );
-    context.secret_checks = gather_secret_checks(&cfg, &[]);
+    context.secret_checks = gather_secret_checks(&cfg, None, 1_000);
     let findings = section_config(&context);
     let blob = findings
         .iter()

@@ -29,7 +29,7 @@ fn rendered(key: &str) -> Vec<String> {
         .next()
         .expect("one provider")
         .clone();
-    let secret_checks = gather_secret_checks(&config, &[]);
+    let secret_checks = gather_secret_checks(&config, None, 1_000);
     let context = DoctorContext {
         secret_checks,
         probe_results: vec![(name.clone(), ProbeOutcome::Reachable)],
