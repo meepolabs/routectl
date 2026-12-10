@@ -154,8 +154,8 @@ jobs:
     # ci.yml's release-build job builds and starts it on every PR.
     #
     # Limits: 60 for the job, 40 for the test step, 15 for cargo-audit.
-    # On current code the whole job took 14m27s; the step limits are
-    # not measured on their own.
+    # On current code the whole job took 14m27s, the test step 9m53s
+    # and cargo-audit 1m51s.
     timeout-minutes: 60
 
     steps:
@@ -277,6 +277,9 @@ jobs:
             cross: true
           - target: aarch64-apple-darwin
             name: macos-aarch64
+            # The macos-15 image is retired on 2027-11-29, with brownouts
+            # from 2027-11-01 (actions/runner-images#15456). Move to the
+            # next versioned arm64 label before then.
             os: macos-15
             cross: false
           - target: x86_64-pc-windows-msvc
@@ -332,10 +335,15 @@ jobs:
           linker = "aarch64-linux-gnu-gcc"
           EOF
 
+      # Without MACOSX_DEPLOYMENT_TARGET, cc compiles the C dependencies
+      # (AWS-LC, ring, SQLite) for the runner SDK's macOS version, which is
+      # newer than the 11.0 floor rustc links the binary for. Only Apple
+      # targets read it, so the other legs are unaffected.
       - name: cargo build --release
         run: cargo build --release --target ${{ matrix.target }} -p routectl-cli
         env:
           CARGO_PROFILE_RELEASE_DEBUG: "0"
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
 
       # Rename the built binary to its release-facing name and compute
       # SHA256. The `.sha256` sidecar is uploaded as a workflow artifact
