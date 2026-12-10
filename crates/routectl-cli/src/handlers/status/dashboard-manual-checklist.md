@@ -438,6 +438,14 @@ banner, no retry signal -- silently mislabeled data.
   answers, nothing moves there. Pick a model in that section, then block
   `/status/query` in devtools for two polls: it stays in the section and
   stays picked, and nothing moves back up.
+- Load Models at 1440 px with the seven-day read slow: delay the page's
+  fetch of `/status/query` from before the page loads (a scripted browser's
+  init script that wraps `fetch`; blocking the request in devtools fails the
+  read instead, and the list then draws whole). While it waits, the pane
+  beside the list shows the picked model's name over a loading placeholder;
+  when it answers the lanes fill the pane with nothing moving. At 720 px the
+  pane appears only once the read lands, and picking a model while it waits
+  moves only the list's mark.
 - Changed in transit reads `<changed> of <checked>` in the pane for a lane
   the wire check sampled and `no requests checked` for one it never did; at
   1024 px on the `passthrough-hop` review case each pane sits beside the
@@ -568,6 +576,11 @@ banner, no retry signal -- silently mislabeled data.
   button sit at the right end of the tabs line at every width (720, 1024,
   1440 px and 1440 px with 200% text), never on a line of their own; drag
   the window edge from 1440 px to 720 px and back and they never jump.
+  Through the same drag the tabs' spacing and the room before the poll dot
+  widen and narrow smoothly, never in a jump: at 720 px the tabs sit tight
+  (on the `dense` review case, whose badges fill the line, the poll dot sits
+  about 8 px past the last badge); at 1440 px the labels sit about 28 px
+  apart; at 1440 px with 200% text they sit as tight as at 720 px.
   The range button names the range (`Today`, `24 h`, `Week`, `7 days`,
   `Month`, `All`) and opens the six ranges under it; picking one closes
   the list and names it on the button. At 720 px the poll label may
