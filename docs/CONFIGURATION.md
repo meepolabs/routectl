@@ -5495,7 +5495,7 @@ it never makes a billed upstream call and never mutates a credential.
   `log this seat in again (its exact login command cannot be printed)`.
   When the credential store cannot be opened (no config folder, or a
   credentials file that is unreadable, corrupt or readable by other
-  users), every `oauth://` entry reports FAIL
+  users), each `oauth://` entry whose provider this build knows reports FAIL
   `oauth credential store unavailable` with the fix
   ``run `routectl doctor` to see why the credential store cannot be
   opened``; doctor's auth section names the cause. An entry whose
