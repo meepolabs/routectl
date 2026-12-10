@@ -397,6 +397,9 @@ impl UsageWriter {
     /// attached, because only a live sender can read the queue depth. The
     /// count adds the message the consumer already took off the channel and
     /// is still handling: receiving it freed its slot, but it is not written.
+    /// A message received in the instant between the channel releasing its
+    /// slot and the flag being set is not counted, and a receive between the
+    /// two reads can count one message twice.
     fn queue_at_deadline(&self) -> QueueAtDeadline {
         let live_sender = self.queue_view.as_ref().and_then(mpsc::WeakSender::upgrade);
         let Some(tx) = live_sender else {

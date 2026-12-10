@@ -19,8 +19,9 @@ use crate::writer::WriterMessage;
 
 /// Shared, lock-free health counters. The producer side bumps
 /// `enqueued` / `dropped_full` / `dropped_closed`; the consumer thread bumps the persist /
-/// error / prune counters. All reads are relaxed snapshots for
-/// observability -- never used for control flow.
+/// error / prune counters. The counters are relaxed snapshots for
+/// observability. `handling_message` is the exception: the shutdown drain
+/// reads it to count the message the consumer has in hand.
 #[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct UsageCounters {

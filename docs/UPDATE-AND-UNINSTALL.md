@@ -113,6 +113,10 @@ copied usage db aside before upgrading it path=/home/user/.config/routectl/usage
 applied usage schema migrations from_version=<N> to_version=<n> steps=<k>
 ```
 
+If a format step fails after earlier steps of the same upgrade finished, the log has
+`usage schema migration stopped before the current format`, with the format number reached in
+`reached_version`. The next start continues from that format.
+
 - The copy holds the usage database only, not your config, logins or keys. It is as large as the database.
 - routectl keeps the two newest copies and removes older ones.
 - A new database, and one that is already in the current format, gets no copy.
