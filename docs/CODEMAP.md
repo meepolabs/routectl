@@ -9309,27 +9309,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   with no config folder it fails with `PricesError::NoConfigFolder` and writes
   nothing. Logs the URL without userinfo, query or fragment; output
   is counts and the table date. Tests in `prices_tests.rs`
-- `src/commands/probe/mod.rs` -- `routectl provider probe [<name>]`: the
-  read-only, free-only reachability report. `probe_all(config, store,
-  deadline)` is THE shared orchestration (reused by the doctor aggregator) --
-  the per-credential branch lives here once so both surfaces classify a
-  provider identically: `credential = "forwarded"` -> `Skipped` (no
-  build, no upstream call); an `oauth://` ref -> the in-memory-only
-  `OAuthStore::probe_local` (never a resolving `get`, so no near-expiry
-  refresh, credentials byte-identical); `env://`/`file://`/`literal:`/`aws://`
-  -> `build_provider` + its free `probe()`. Bounded by one shared wall-clock
-  deadline (`PROBE_DEADLINE = 20s`, above the 10s per-probe timeout) with an
-  8-way concurrency cap; an overrun collapses to `Unreachable`.
-  `probe_finding(name, &ProbeOutcome) -> Finding` is THE shared
-  outcome->finding seam (also called by `doctor`'s probe section):
-  `outcome_status` maps `Reachable`/`Skipped` -> `Pass`,
-  `AuthFailed`/`Unreachable` -> `Fail`, `UnsupportedFreeProbe` (and any future
-  variant) -> `Warn`; the remediation text lives here (attached once for both
-  callers), never baked into the outcome reason. Results sort by name for
-  deterministic output + exit code. `run` degrades a config-load failure to
-  defaults, errors on an unknown `<name>`, renders human or `--json`
-  (`{schema_version, providers:[{name, outcome}]}`, `SCHEMA_VERSION = 1`,
-  UNSTABLE pre-1.0), and returns `overall_exit`
+- `src/commands/probe/mod.rs` -- `routectl provider probe [<name>]` (`run`):
+  the read-only reachability report. `probe_all(config, store, seats, now,
+  deadline)` is the orchestration doctor reuses (`probe_default_stores` /
+  `probe_stores_at` open the stores); `oauth_entry_outcome` / `own_seat_probe`
+  judge an `oauth://` entry by its own seat in `read_stored_seats_at`'s strict
+  read; `probe_finding(name, &ProbeOutcome, login_hint)` + `login_hint_for` are
+  the outcome->finding seam doctor's probe section shares
 - `src/commands/probe/fixture.rs` -- `cfg(test)` `Seat` + `seed_seats`: a
   0600 credentials.json holding made-up tokens for the seats a probe or
   doctor test needs
@@ -9488,8 +9474,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   version preflight that never stamps the file is applied in `sections.rs`
   from `accepted_config_version`); `gather_context(config_path, legacy_dirs, zone)` =
   that body PLUS one `gather_probe_results` `probe_all` pass (the only
-  `CompositeStore` dial), so the two entry points cannot drift. `gather_auth`
-  takes read-only oauth probes + seats; `sanitize_store_open_error` reduces a
+  `CompositeStore` dial), so the two entry points cannot drift; the
+  `gather_context_at` / `gather_context_no_network_at` variants take the
+  credentials file path. `gather_auth_at` takes read-only oauth probes + seats,
+  `seat_snapshot` turns them into the strict seat read the secret checks
+  (`oauth_presence`, via `probe::own_seat_probe`) and the probe pass judge
+  `oauth://` refs from; `sanitize_store_open_error` reduces a
   store-open failure to a path-free class message. Secret presence:
   `gather_secret_checks`/`classify_secret_ref`/`classify_file`/`scheme_label`
   (SCHEME label only, never a value/path/env var/AWS profile name; the
