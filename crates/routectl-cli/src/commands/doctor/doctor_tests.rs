@@ -1981,6 +1981,57 @@ fn labelled_orphan_remediation_carries_the_label() {
     );
 }
 
+/// The orphan-seat `logout` hint pastes as one command naming exactly that
+/// seat: the label is one shell word, quoted when the shell would split it.
+#[test]
+fn orphan_seat_logout_hint_passes_the_label_as_one_shell_word() {
+    let rows: &[(&str, &str, &str)] = &[
+        ("default seat", "codex", "routectl logout codex"),
+        (
+            "plain label",
+            "anthropic#seat-a",
+            "routectl logout anthropic --label seat-a",
+        ),
+        (
+            "label with a space",
+            "anthropic#my seat",
+            "routectl logout anthropic --label 'my seat'",
+        ),
+        (
+            "label with a single quote",
+            "anthropic#bob's seat",
+            "routectl logout anthropic --label 'bob'\\''s seat'",
+        ),
+    ];
+    for (row, seat, command) in rows {
+        // Arrange
+        let mut context = ctx(
+            Config::default(),
+            Some(&current_version_stamp()),
+            Vec::new(),
+            Vec::new(),
+        );
+        context.orphan_seats = vec![(*seat).to_string()];
+
+        // Act
+        let findings = section_seat_orphans(&context);
+
+        // Assert
+        assert_eq!(findings.len(), 1, "row `{row}`: {findings:?}");
+        assert_eq!(
+            findings[0].remediation.as_deref(),
+            Some(
+                format!(
+                    "reference this seat from a provider `credential` or run \
+                     `{command}` to remove it"
+                )
+                .as_str()
+            ),
+            "row `{row}`"
+        );
+    }
+}
+
 /// A seat label is operator-written (`login --label`), so neither the orphan
 /// finding nor its copy-pasteable `logout` remediation may carry control bytes:
 /// a label embedding a newline plus an ANSI sequence would otherwise forge a

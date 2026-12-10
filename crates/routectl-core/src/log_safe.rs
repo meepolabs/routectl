@@ -123,10 +123,12 @@ const ESC: char = '\u{1b}';
 const C1_CSI: char = '\u{9b}';
 
 /// Render an operator-written name (a provider, pool or model key) for a
-/// terminal line: C0, C1 and DEL characters are removed, and an ESC or C1 CSI
-/// takes the control sequence it introduces with it, so the name cannot move
-/// the cursor or recolor the rest of the line. Printable characters, non-ASCII
-/// included, pass through unchanged.
+/// terminal line: every [`is_hidden_or_control`] character is removed (C0,
+/// C1, DEL, bidirectional and zero-width format characters among them), and
+/// an ESC or C1 CSI takes the control sequence it introduces with it, so the
+/// name cannot move the cursor, recolor the rest of the line, or reorder or
+/// hide what is shown. Other characters, non-ASCII included, pass through
+/// unchanged.
 ///
 /// A name longer than [`MAX_PROVIDER_NAME_BYTES`] (counted on the raw bytes)
 /// renders as a placeholder stating its length and none of its content.
@@ -141,7 +143,7 @@ pub fn render_operator_name(name: &str) -> std::borrow::Cow<'_, str> {
 /// for a caller that bounds the rendered text itself (a dotted key path
 /// built from several names).
 pub fn render_operator_text(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.chars().any(char::is_control) {
+    if !text.chars().any(is_hidden_or_control) {
         return std::borrow::Cow::Borrowed(text);
     }
     std::borrow::Cow::Owned(strip_terminal_controls(text))
@@ -158,11 +160,57 @@ fn strip_terminal_controls(name: &str) -> String {
         };
         if opens_csi {
             skip_csi_body(&mut chars);
-        } else if !c.is_control() {
+        } else if !is_hidden_or_control(c) {
             out.push(c);
         }
     }
     out
+}
+
+/// Inclusive code point ranges of [`is_hidden_or_control`], sorted and
+/// non-overlapping: the union of general categories Cc, Cf, Zl and Zp
+/// (`extracted/DerivedGeneralCategory.txt`), `Default_Ignorable_Code_Point`
+/// (`DerivedCoreProperties.txt`), and the interlinear annotation controls
+/// U+FFF9..U+FFFB, from the Unicode 18.0.0 UCD.
+const HIDDEN_OR_CONTROL_RANGES: &[(u32, u32)] = &[
+    (0x0000, 0x001F),
+    (0x007F, 0x009F),
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x2028, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+];
+
+/// Whether `c` is a control, format, line or paragraph separator, or
+/// default-ignorable character: one that can break a line or a record,
+/// drive the terminal, reorder the text around it, or print as nothing.
+/// Covers the Unicode general categories Cc, Cf, Zl and Zp, every
+/// `Default_Ignorable_Code_Point`, and U+FFF9..U+FFFB.
+pub fn is_hidden_or_control(c: char) -> bool {
+    let c = u32::from(c);
+    let after = HIDDEN_OR_CONTROL_RANGES.partition_point(|&(lo, _)| lo <= c);
+    after > 0 && c <= HIDDEN_OR_CONTROL_RANGES[after - 1].1
 }
 
 /// Consume a CSI's parameter and intermediate bytes (0x20-0x3F) and its final

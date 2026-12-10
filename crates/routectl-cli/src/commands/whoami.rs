@@ -13,7 +13,7 @@ use std::path::Path;
 
 use routectl_auth::OAuthStore;
 use routectl_auth::oauth::types::{TokenRecord, unix_now};
-use routectl_core::{Error, Result};
+use routectl_core::{Error, Result, render_operator_text};
 
 use crate::commands::rerun::{chosen_config_path, seat_login_command, seat_login_hint};
 
@@ -65,7 +65,8 @@ fn split_seat_key(key: &str) -> (&str, Option<&str>) {
 /// seats under their provider. Pure so the grouping and per-seat
 /// rendering are unit-testable without opening a store. A blank line
 /// separates seats; the default seat is labeled `<provider> (default)`
-/// and labeled seats as `<provider>#<label>`.
+/// and labeled seats as `<provider>#<label>`, each name rendered through
+/// [`render_operator_text`].
 fn render_whoami(
     entries: &[(String, TokenRecord)],
     now: u64,
@@ -79,9 +80,10 @@ fn render_whoami(
     let mut by_provider: BTreeMap<&str, Vec<SeatView<'_>>> = BTreeMap::new();
     for (key, rec) in entries {
         let (provider, label) = split_seat_key(key);
+        let shown_provider = render_operator_text(provider);
         let heading = match label {
-            None => format!("{provider} (default)"),
-            Some(label) => format!("{provider}#{label}"),
+            None => format!("{shown_provider} (default)"),
+            Some(label) => format!("{shown_provider}#{}", render_operator_text(label)),
         };
         by_provider.entry(provider).or_default().push(SeatView {
             provider,
@@ -366,6 +368,42 @@ mod tests {
             2,
             "each seat must show its own expiry: {joined}"
         );
+    }
+
+    /// The seat heading shows the provider and label through the terminal
+    /// rule: escape sequences, bidirectional and zero-width characters are
+    /// dropped, and an ordinary name prints as stored.
+    #[test]
+    fn seat_heading_renders_names_without_terminal_or_invisible_characters() {
+        let rows: &[(&str, &str, &str)] = &[
+            ("plain label", "anthropic#seat-b", "seat: anthropic#seat-b"),
+            ("default seat", "anthropic", "seat: anthropic (default)"),
+            (
+                "ordinary non-ascii label",
+                "anthropic#caf\u{e9}-\u{65e5}\u{672c}",
+                "seat: anthropic#caf\u{e9}-\u{65e5}\u{672c}",
+            ),
+            (
+                "label with escape, bidi override and zero width space",
+                "anthropic#\u{1b}[31mwo\u{202e}rk\u{200b}-b",
+                "seat: anthropic#work-b",
+            ),
+            (
+                "provider with a bidi isolate",
+                "anthro\u{2066}pic",
+                "seat: anthropic (default)",
+            ),
+        ];
+        for (row, key, heading) in rows {
+            // Arrange
+            let entries = vec![((*key).to_string(), rec("a@example.com", 4000))];
+
+            // Act
+            let lines = render_whoami(&entries, 1000, None);
+
+            // Assert
+            assert_eq!(lines[0], *heading, "row `{row}`");
+        }
     }
 
     #[test]

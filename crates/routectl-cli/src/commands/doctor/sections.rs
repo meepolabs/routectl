@@ -606,20 +606,24 @@ pub(super) fn section_seat_orphans(ctx: &DoctorContext) -> Vec<Finding> {
                 remediation: Some(format!(
                     "reference this seat from a provider `credential` or run \
                      `routectl logout {}` to remove it",
-                    safe(&logout_target(seat))
+                    logout_target(seat)
                 )),
             }
         })
         .collect()
 }
 
-/// The `routectl logout` invocation that removes exactly this seat: a
+/// The `routectl logout` arguments that remove exactly this seat: a
 /// labelled seat needs `--label`, or the bare form would remove the DEFAULT
-/// seat instead and leave the orphan in place.
+/// seat instead and leave the orphan in place. Each half is rendered through
+/// the log-safe helper first and the label is then shell-quoted, so the
+/// quoted word is exactly the text printed.
 fn logout_target(seat_key: &str) -> String {
     match seat_key.split_once('#') {
-        Some((provider, label)) => format!("{provider} --label {label}"),
-        None => seat_key.to_string(),
+        Some((provider, label)) => {
+            format!("{} --label {}", safe(provider), shell_word(&safe(label)))
+        }
+        None => safe(seat_key),
     }
 }
 
