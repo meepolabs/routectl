@@ -249,8 +249,8 @@ plans, so routectl may not understand the one your account gets.
 - Your requests are still served. The poll never takes an account out of use.
 - After `answer not understood`, the account has no fresh reading, so it ranks below the accounts that have
   one when routectl places a new conversation in a pool. After `read, no usage windows`, routectl treats the
-  account as having no usage limit, so it can place new conversations there first. Neither moves a
-  conversation that is already on an account.
+  account as having no usage limit for as long as that reading is fresh, so it can place new conversations
+  there first. Neither moves a conversation that is already on an account.
 - When the provider's answers to your requests carry its usage headers, the bars fill from them as you use
   the account.
 
@@ -263,11 +263,12 @@ a usage body member is not a window and was skipped
 ```
 
 The fields that describe the answer, `body_error`, `body_member`, `body_members`, `member` and `members`,
-carry member names and JSON types only, never a value from the answer. The `seat` field names your account as you
-configured it, so check it before you paste. The first line is written at most once every 5 minutes for all
-accounts together, so it can describe another account. The second is written once per member name for each
-run of routectl, so look for it from the last start of routectl, not only at the time of the problem. The
-log reference is in [Quota reading INFO lines](LOGGING.md#quota-reading-info-lines) and the
+carry member names and JSON types only, never a value from the answer. The `seat` field names your account as
+you configured it, so check it before you paste. The first line is written at most once every 5 minutes for
+all accounts together, so it can describe another account. The second is written the first time routectl skips
+a member of a given name and shape, at most 32 times in each run of routectl, so look for it from the last
+start of routectl, not only at the time of the problem. The log reference is in
+[Quota reading INFO lines](LOGGING.md#quota-reading-info-lines) and the
 [WARN and ERROR catalog](LOGGING.md#warn-and-error-catalog).
 
 ## Report a problem

@@ -817,11 +817,11 @@ locally (`tool-pairing`) and the chain moves to the next target; when no
 other target remains the client gets a **local HTTP 400**
 (`invalid_request_error` on the Anthropic envelope, `validation_error` on
 the OpenAI one) naming the defect class and the offending message index,
-never a tool id or tool content. Separately, an
-`anthropic-messages` or `bedrock-invoke` entry refuses locally
-(`tool-call-id-missing`) a tool result turn whose tool-call id is missing
-or empty (for example an OpenAI `role: tool` message or a Responses
-`function_call_output`), since it builds that result's block from the id, and the chain likewise moves on. A
+never a tool id or tool content. Separately, an `anthropic-messages` or
+`bedrock-invoke` entry refuses locally (`tool-call-id-missing`) a tool
+result turn whose tool-call id is missing or empty (for example an OpenAI
+`role: tool` message or a Responses `function_call_output`), since it
+builds that result's block from the id, and the chain likewise moves on. A
 `tool_result` block a client sends on `/v1/messages` is relayed as is, so
 an empty or absent `tool_use_id` there reaches the upstream. Either way,
 when the id-less result follows a tool call turn, the pairing defect is
@@ -2345,9 +2345,8 @@ routectl WHEN it resets -- via the `Retry-After` header, or the Codex
 routectl honors that reset instead of re-probing on the flat backoff
 schedule. A small reset is folded into the next in-loop retry sleep;
 a larger one parks that model's circuit breaker (that account's, in a
-pool) open until the reset
-elapses, so the fallback chain skips that exhausted seat rather than
-hammering it.
+pool) open until the reset elapses, so the fallback chain skips that
+exhausted seat rather than hammering it.
 
 | Field                       | Type        | Default     | Effect |
 |-----------------------------|-------------|-------------|--------|
