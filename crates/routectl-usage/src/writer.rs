@@ -153,9 +153,24 @@ pub enum ShutdownOutcome {
     Drained,
     /// The drain deadline passed first. The consumer thread is left detached;
     /// any row it had not handled yet may never be written.
-    TimedOut,
+    TimedOut {
+        /// What the writer saw queued when the deadline passed.
+        queue: QueueAtDeadline,
+    },
     /// The consumer thread panicked. Rows still queued were lost.
     Panicked,
+}
+
+/// What a timed-out drain left queued, as the writer saw it at the deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueAtDeadline {
+    /// Producers were still attached but nothing was queued: no row was lost.
+    Empty,
+    /// This many rows were still queued and are abandoned.
+    Abandoned(u64),
+    /// No producer was attached to read the queue depth, so rows may have
+    /// been abandoned.
+    Unknown,
 }
 
 /// Log an ERROR about write failures at most this often (every Nth
@@ -352,8 +367,9 @@ impl UsageWriter {
             }
             Err(RecvTimeoutError::Disconnected) => self.join_after_lost_done_signal(),
             Err(RecvTimeoutError::Timeout) => {
-                self.warn_drain_timed_out(self.counters.persisted() - persisted_before);
-                ShutdownOutcome::TimedOut
+                let queue = self.queue_at_deadline();
+                self.log_drain_timed_out(queue, self.counters.persisted() - persisted_before);
+                ShutdownOutcome::TimedOut { queue }
             }
         }
     }
@@ -374,28 +390,36 @@ impl UsageWriter {
         }
     }
 
-    /// Say why the drain ran out of time. Producers still attached with
-    /// nothing queued abandon no row; queued messages are counted when a
-    /// producer is still attached, because only a live sender can read the
-    /// queue depth.
-    fn warn_drain_timed_out(&self, flushed: u64) {
-        let deadline_ms = u64::try_from(self.drain_deadline.as_millis()).unwrap_or(u64::MAX);
+    /// Queued messages are counted only while a producer is still attached,
+    /// because only a live sender can read the queue depth.
+    fn queue_at_deadline(&self) -> QueueAtDeadline {
         let live_sender = self.queue_view.as_ref().and_then(mpsc::WeakSender::upgrade);
         match live_sender.map(|tx| tx.max_capacity() - tx.capacity()) {
-            Some(0) => tracing::warn!(
+            Some(0) => QueueAtDeadline::Empty,
+            Some(depth) => QueueAtDeadline::Abandoned(u64::try_from(depth).unwrap_or(u64::MAX)),
+            None => QueueAtDeadline::Unknown,
+        }
+    }
+
+    /// Say why the drain ran out of time; only a lost or possibly lost row
+    /// warns.
+    fn log_drain_timed_out(&self, queue: QueueAtDeadline, flushed: u64) {
+        let deadline_ms = u64::try_from(self.drain_deadline.as_millis()).unwrap_or(u64::MAX);
+        match queue {
+            QueueAtDeadline::Empty => tracing::info!(
                 target: "routectl_usage::writer",
                 deadline_ms,
                 flushed,
                 "usage writer drain deadline exceeded -- senders still open, queue empty"
             ),
-            Some(abandoned) => tracing::warn!(
+            QueueAtDeadline::Abandoned(abandoned) => tracing::warn!(
                 target: "routectl_usage::writer",
                 deadline_ms,
                 flushed,
                 abandoned,
                 "usage writer drain deadline exceeded -- queued rows abandoned"
             ),
-            None => tracing::warn!(
+            QueueAtDeadline::Unknown => tracing::warn!(
                 target: "routectl_usage::writer",
                 deadline_ms,
                 flushed,

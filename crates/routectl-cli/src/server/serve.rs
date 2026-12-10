@@ -14,7 +14,9 @@ use axum::Router as AxumRouter;
 use routectl_auth::{MemoryStore, SecretRef, SecretStore};
 use routectl_core::{Error, Result};
 use routectl_router::{ActivationState, Config};
-use routectl_usage::{CHANNEL_CAPACITY, ShutdownOutcome, UsageHandle, UsageWriter};
+use routectl_usage::{
+    CHANNEL_CAPACITY, QueueAtDeadline, ShutdownOutcome, UsageHandle, UsageWriter,
+};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -802,7 +804,18 @@ pub(super) async fn drain_usage_writer(usage_writer: UsageWriter) {
 fn log_usage_drain_outcome(outcome: ShutdownOutcome) {
     match outcome {
         ShutdownOutcome::Drained => tracing::info!("usage writer drained"),
-        ShutdownOutcome::TimedOut => {
+        ShutdownOutcome::TimedOut {
+            queue: QueueAtDeadline::Empty,
+        } => tracing::info!("usage writer stopped at its drain deadline; no queued rows were lost"),
+        ShutdownOutcome::TimedOut {
+            queue: QueueAtDeadline::Abandoned(abandoned),
+        } => tracing::warn!(
+            abandoned,
+            "usage writer stopped at its drain deadline; queued rows were abandoned"
+        ),
+        ShutdownOutcome::TimedOut {
+            queue: QueueAtDeadline::Unknown,
+        } => {
             tracing::warn!("usage writer stopped at its drain deadline; queued rows may be lost");
         }
         ShutdownOutcome::Panicked => {

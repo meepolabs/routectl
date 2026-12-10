@@ -82,4 +82,4 @@ pub use schema::SCHEMA_VERSION;
 pub use writer::CapabilityEventWrite;
 #[doc(hidden)]
 pub use writer::WriterMessage;
-pub use writer::{CHANNEL_CAPACITY, ShutdownOutcome, UsageWriter};
+pub use writer::{CHANNEL_CAPACITY, QueueAtDeadline, ShutdownOutcome, UsageWriter};
