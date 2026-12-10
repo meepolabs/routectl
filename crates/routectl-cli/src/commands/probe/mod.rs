@@ -9,9 +9,13 @@
 //! The credential branch (BINDING, read-only):
 //!   - `credential = "forwarded"` -> [`ProbeOutcome::Skipped`]: no
 //!     build, no upstream call.
-//!   - an `oauth://` ref -> the in-memory-only [`routectl_auth::OAuthStore::probe_local`]
-//!     (no network, no refresh). `CompositeStore::get` is NEVER called for
-//!     these -- it refreshes near-expiry tokens, which a probe must not do.
+//!   - an `oauth://` ref -> the ONE seat that ref names (the labelled seat
+//!     for `oauth://<vendor>#<label>`, the default seat for a bare ref),
+//!     looked up in the store's in-memory snapshot by seat key, so a pool
+//!     member whose own login is missing fails even when a sibling seat of
+//!     the same vendor is stored. No network, no refresh:
+//!     `CompositeStore::get` is NEVER called for these -- it refreshes
+//!     near-expiry tokens, which a probe must not do.
 //!   - `env://` / `file://` / `literal:` / bedrock -> build the provider and
 //!     call its free `probe()`.
 //!
@@ -25,10 +29,12 @@ use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
 use routectl_auth::oauth::known_provider_ids;
+use routectl_auth::oauth::types::{TokenRecord, seat_key, unix_now};
 use routectl_auth::{LocalProbe, SecretRef, SecretStore};
 use routectl_core::ProbeOutcome;
 use routectl_router::{Config, Finding, ProviderEntry, Status, build_provider, overall_exit};
 
+use crate::commands::rerun::{chosen_config_path, seat_login_command, seat_login_hint};
 use crate::server::CompositeStore;
 
 /// UNSTABLE report schema version for `--json`. Bumped only when the JSON
@@ -55,6 +61,9 @@ const BUILD_FAILED_REASON: &str = "provider could not be built for probing";
 const BUILD_FAILED_REMEDIATION: &str = "check that the provider's credential can be read (the \
      environment variable, file, login or AWS profile it names), then its base URL and network \
      reachability";
+
+/// What running the login command named in an `AuthFailed` remediation does.
+const LOGIN_PURPOSE: &str = "to re-authenticate this provider";
 
 const UNREACHABLE_REMEDIATION: &str = "verify the provider's base URL and network reachability";
 
@@ -109,9 +118,9 @@ async fn probe_entry(
     }
 
     if let Some(ref_str) = entry.api_key_ref()
-        && let Ok(SecretRef::OAuth { provider, .. }) = SecretRef::parse(ref_str)
+        && let Ok(SecretRef::OAuth { provider, label }) = SecretRef::parse(ref_str)
     {
-        return probe_oauth(&provider, store).await;
+        return probe_oauth(&provider, label.as_deref(), store).await;
     }
 
     match build_provider(name, entry, secrets).await {
@@ -120,15 +129,26 @@ async fn probe_entry(
     }
 }
 
-/// Read-only oauth probe: the in-memory-cache-only `probe_local`, never a
-/// resolving `get` (which would refresh a near-expiry token). A dropped
-/// oauth arm (no HOME/XDG) yields [`LocalProbe::StoreUnavailable`].
-async fn probe_oauth(provider: &str, store: &CompositeStore) -> ProbeOutcome {
+/// Read-only oauth probe of the one seat `provider` + `label` names, read
+/// from the store's in-memory snapshot, never a resolving `get` (which would
+/// refresh a near-expiry token). A dropped oauth arm (no HOME/XDG) yields
+/// [`LocalProbe::StoreUnavailable`].
+async fn probe_oauth(provider: &str, label: Option<&str>, store: &CompositeStore) -> ProbeOutcome {
     let probe = match store.oauth() {
-        Some(oauth) => oauth.probe_local(provider).await,
+        Some(oauth) => seat_probe(&seat_key(provider, label), &oauth.list().await, unix_now()),
         None => LocalProbe::StoreUnavailable,
     };
     map_local_probe(probe)
+}
+
+/// Whether the stored seat `wanted` is usable at `now`, by the same per-seat
+/// predicate doctor's auth section applies.
+fn seat_probe(wanted: &str, seats: &[(String, TokenRecord)], now: u64) -> LocalProbe {
+    match seats.iter().find(|(key, _)| key == wanted) {
+        None => LocalProbe::Missing,
+        Some((_, rec)) if rec.is_locally_usable(now) => LocalProbe::Present,
+        Some(_) => LocalProbe::Expired,
+    }
 }
 
 /// Map a read-only [`LocalProbe`] to a [`ProbeOutcome`]. The reason string
@@ -183,7 +203,7 @@ pub async fn run(config_path: &Path, name: Option<String>, json: bool) -> i32 {
             }
         }
     } else {
-        for line in render_human(&target, &results) {
+        for line in render_human(&target, &results, chosen_config_path(config_path)) {
             println!("{line}");
         }
     }
@@ -222,21 +242,31 @@ fn to_findings(results: &[(String, ProbeOutcome)]) -> Vec<Finding> {
         .collect()
 }
 
-/// The canonical `routectl login` argument for `name`, or `None` when the
-/// provider is not oauth-backed (a static-credential scheme names no login
-/// command) or names an oauth id the login parser would reject. Resolving
-/// against [`known_provider_ids`] guarantees the suggested command round-trips
-/// through login's clap value-parser instead of naming the config key, which
-/// may differ from the oauth login id.
-pub(crate) fn login_id_for(config: &Config, name: &str) -> Option<&'static str> {
+/// The remediation naming the `routectl login` command for `name`'s own seat,
+/// label included, or `None` when the provider is not oauth-backed (a
+/// static-credential scheme names no login command) or names an oauth id the
+/// login parser would reject. Resolving against [`known_provider_ids`]
+/// guarantees the suggested command round-trips through login's clap
+/// value-parser instead of naming the config key, which may differ from the
+/// oauth login id. `login_config` is the config file the command must name
+/// with `--config` (`None` for the default file).
+pub(crate) fn login_hint_for(
+    config: &Config,
+    name: &str,
+    login_config: Option<&Path>,
+) -> Option<String> {
     let entry = config.providers.get(name)?;
-    let SecretRef::OAuth { provider, .. } = SecretRef::parse(entry.api_key_ref()?).ok()? else {
+    let SecretRef::OAuth { provider, label } = SecretRef::parse(entry.api_key_ref()?).ok()? else {
         return None;
     };
-    known_provider_ids()
+    let id = known_provider_ids()
         .iter()
         .copied()
-        .find(|id| *id == provider)
+        .find(|id| *id == provider)?;
+    Some(seat_login_hint(
+        seat_login_command(id, label.as_deref(), login_config),
+        LOGIN_PURPOSE,
+    ))
 }
 
 /// THE shared `ProbeOutcome` -> [`Finding`] classification. Both the
@@ -245,11 +275,15 @@ pub(crate) fn login_id_for(config: &Config, name: &str) -> Option<&'static str> 
 /// outcome. Every non-clean outcome (Fail or Warn) carries a populated
 /// `remediation`; the remediation text lives HERE, not baked into the
 /// outcome's reason string, so it is attached once for both callers.
-/// `login_id` is the oauth login argument to suggest for an `AuthFailed`
-/// outcome (see [`login_id_for`]); `None` suppresses the login suggestion for
-/// a non-oauth credential.
-pub(crate) fn probe_finding(name: &str, outcome: &ProbeOutcome, login_id: Option<&str>) -> Finding {
-    let (detail, remediation) = describe(outcome, login_id);
+/// `login_hint` is the login remediation for an `AuthFailed` outcome (see
+/// [`login_hint_for`]); `None` suppresses the login suggestion for a non-oauth
+/// credential.
+pub(crate) fn probe_finding(
+    name: &str,
+    outcome: &ProbeOutcome,
+    login_hint: Option<&str>,
+) -> Finding {
+    let (detail, remediation) = describe(outcome, login_hint);
     Finding {
         section: "probe",
         name: name.to_string(),
@@ -273,15 +307,15 @@ pub(crate) const fn outcome_status(outcome: &ProbeOutcome) -> Status {
 
 /// Operator-facing detail line + remediation for a probe outcome. The
 /// remediation is `Some` for every Fail/Warn outcome and `None` for clean
-/// ones; it never carries a token, path, or env value. `login_id` is the
-/// oauth login argument to name for an `AuthFailed` outcome; `None` (a
-/// non-oauth credential) points at the configured api key instead.
-fn describe(outcome: &ProbeOutcome, login_id: Option<&str>) -> (String, Option<String>) {
+/// ones; it never carries a token or env value. `login_hint` is the oauth
+/// login remediation for an `AuthFailed` outcome; `None` (a non-oauth
+/// credential) points at the configured api key instead.
+fn describe(outcome: &ProbeOutcome, login_hint: Option<&str>) -> (String, Option<String>) {
     match outcome {
         ProbeOutcome::Reachable => ("reachable".to_string(), None),
         ProbeOutcome::Skipped(reason) => (format!("skipped ({reason})"), None),
         ProbeOutcome::AuthFailed(reason) => {
-            (reason.clone(), Some(auth_failed_remediation(login_id)))
+            (reason.clone(), Some(auth_failed_remediation(login_hint)))
         }
         ProbeOutcome::Unreachable(reason) => {
             (reason.clone(), Some(unreachable_remediation(reason)))
@@ -311,15 +345,14 @@ fn unreachable_remediation(reason: &str) -> String {
     }
 }
 
-/// Remediation for an `AuthFailed` outcome. An oauth credential names the
-/// exact `routectl login` argument (already resolved to a parser-valid login
-/// id); a non-oauth credential points at the configured api key instead of a
-/// login command that would not apply.
-fn auth_failed_remediation(login_id: Option<&str>) -> String {
-    match login_id {
-        Some(id) => format!("run `routectl login {id}` to re-authenticate this provider"),
-        None => "verify this provider's configured api key".to_string(),
-    }
+/// Remediation for an `AuthFailed` outcome. An oauth credential carries the
+/// login hint for its own seat; a non-oauth credential points at the
+/// configured api key instead of a login command that would not apply.
+fn auth_failed_remediation(login_hint: Option<&str>) -> String {
+    login_hint.map_or_else(
+        || "verify this provider's configured api key".to_string(),
+        str::to_string,
+    )
 }
 
 /// Status-family remediation for an `IndeterminateHttp` outcome. The probe
@@ -354,13 +387,20 @@ const fn status_label(status: Status) -> &'static str {
     }
 }
 
-fn render_human(config: &Config, results: &[(String, ProbeOutcome)]) -> Vec<String> {
+/// `login_config` is the config file a login command must name with
+/// `--config`, under the same rule doctor applies (`None` for the default).
+fn render_human(
+    config: &Config,
+    results: &[(String, ProbeOutcome)],
+    login_config: Option<&Path>,
+) -> Vec<String> {
     if results.is_empty() {
         return vec!["no providers configured".to_string()];
     }
     let mut out = Vec::new();
     for (name, outcome) in results {
-        let finding = probe_finding(name, outcome, login_id_for(config, name));
+        let hint = login_hint_for(config, name, login_config);
+        let finding = probe_finding(name, outcome, hint.as_deref());
         out.push(format!(
             "{} {}: {}",
             status_label(finding.status),
@@ -383,6 +423,10 @@ fn report_json(results: &[(String, ProbeOutcome)]) -> serde_json::Value {
             .collect::<Vec<_>>(),
     })
 }
+
+#[cfg(test)]
+#[path = "seat_tests.rs"]
+pub(crate) mod seat_tests;
 
 #[cfg(test)]
 mod tests {
@@ -472,7 +516,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let creds = dir.path().join("creds.json");
         // Near-expiry WITH a refresh token: a resolving `get` would try to
-        // refresh (and rewrite the file); `probe_local` must not.
+        // refresh (and rewrite the file); the probe must not.
         seed_credentials(&creds, "anthropic", now_unix() + 30, true);
         let before = std::fs::read(&creds).unwrap();
 
@@ -514,7 +558,8 @@ mod tests {
             }
             other => panic!("expected AuthFailed for a missing seat, got {other:?}"),
         }
-        let finding = probe_finding(&results[0].0, outcome, login_id_for(&config, &results[0].0));
+        let hint = login_hint_for(&config, &results[0].0, None);
+        let finding = probe_finding(&results[0].0, outcome, hint.as_deref());
         assert_eq!(finding.status, Status::Fail);
         assert!(
             finding
@@ -534,7 +579,12 @@ mod tests {
             ProbeOutcome::AuthFailed(reason) => assert_eq!(reason, "token expired"),
             other => panic!("expected AuthFailed for an expired token, got {other:?}"),
         }
-        let finding = probe_finding("anthropic", &outcome, Some("anthropic"));
+        let config = config_with(&[(
+            "anthropic",
+            ProviderEntry::anthropic_api("oauth://anthropic"),
+        )]);
+        let hint = login_hint_for(&config, "anthropic", None);
+        let finding = probe_finding("anthropic", &outcome, hint.as_deref());
         assert_eq!(finding.status, Status::Fail);
         assert!(
             finding
@@ -645,21 +695,16 @@ mod tests {
         // login parser accepts `anthropic`, never the arbitrary key `claude`.
         let config = config_with(&[("claude", ProviderEntry::anthropic_api("oauth://anthropic"))]);
 
-        let login_id = login_id_for(&config, "claude");
-        assert_eq!(
-            login_id,
-            Some("anthropic"),
-            "the login suggestion must map the oauth ref to its login id, not the config key"
-        );
         assert!(
-            routectl_auth::oauth::known_provider_ids().contains(&login_id.unwrap()),
+            routectl_auth::oauth::known_provider_ids().contains(&"anthropic"),
             "the suggested login id must round-trip through the login value-parser"
         );
+        let hint = login_hint_for(&config, "claude", None);
 
         let finding = probe_finding(
             "claude",
             &ProbeOutcome::AuthFailed("not logged in".into()),
-            login_id,
+            hint.as_deref(),
         );
         let rem = finding
             .remediation
@@ -678,16 +723,13 @@ mod tests {
     fn non_oauth_authfailed_omits_the_login_suggestion() {
         let config = config_with(&[("static", ProviderEntry::anthropic_api("literal:k"))]);
 
-        let login_id = login_id_for(&config, "static");
-        assert_eq!(
-            login_id, None,
-            "a non-oauth credential names no login command"
-        );
+        let hint = login_hint_for(&config, "static", None);
+        assert_eq!(hint, None, "a non-oauth credential names no login command");
 
         let finding = probe_finding(
             "static",
             &ProbeOutcome::AuthFailed("provider rejected the probe credential".into()),
-            login_id,
+            hint.as_deref(),
         );
         let rem = finding
             .remediation
@@ -704,7 +746,7 @@ mod tests {
         // suggesting `routectl login made-up` would be rejected by clap.
         let config = config_with(&[("weird", ProviderEntry::anthropic_api("oauth://made-up"))]);
         assert_eq!(
-            login_id_for(&config, "weird"),
+            login_hint_for(&config, "weird", None),
             None,
             "an oauth id the login parser would reject yields no login suggestion"
         );

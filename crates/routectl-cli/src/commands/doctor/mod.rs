@@ -64,6 +64,10 @@ mod tuning_section_tests;
 mod price_fill_section_tests;
 
 #[cfg(test)]
+#[path = "probe_seat_agreement_tests.rs"]
+mod probe_seat_agreement_tests;
+
+#[cfg(test)]
 #[path = "leftover_catalog_files_tests.rs"]
 mod leftover_catalog_files_tests;
 
@@ -407,10 +411,10 @@ pub(crate) struct DoctorContext {
     /// material or a storage path.
     orphan_seats: Vec<String>,
     /// One read-only reachability outcome per configured provider, gathered
-    /// through the shared `probe_all` orchestration (oauth via `probe_local`,
-    /// no refresh; forwarded short-circuited). The probe section maps each
-    /// via the shared `probe_finding` seam so it never drifts from the
-    /// standalone `provider probe` classification.
+    /// through the shared `probe_all` orchestration (oauth via the entry's own
+    /// stored seat, no refresh; forwarded short-circuited). The probe section
+    /// maps each via the shared `probe_finding` seam so it never drifts from
+    /// the standalone `provider probe` classification.
     probe_results: Vec<(String, ProbeOutcome)>,
     /// The steady-state would-trim opportunity panel, computed read-only from
     /// the usage DB. `None` when there is no DB / no migrated schema to read.

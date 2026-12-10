@@ -18,7 +18,7 @@ use crate::commands::config_effective::{tuning_kind, tuning_overrides};
 use crate::commands::pricing::{
     CacheWriteSpellingConflict, dimension_label, missing_equivalence_dimensions,
 };
-use crate::commands::probe::{login_id_for, probe_finding};
+use crate::commands::probe::{login_hint_for, probe_finding};
 use crate::commands::rerun::{seat_login_command, seat_login_hint};
 use crate::commands::seat::shell_word;
 use crate::commands::seat_report::{
@@ -40,11 +40,8 @@ pub(super) fn section_probe(ctx: &DoctorContext) -> Vec<Finding> {
     ctx.probe_results
         .iter()
         .map(|(name, outcome)| {
-            probe_finding(
-                &render_operator_name(name),
-                outcome,
-                login_id_for(&ctx.config, name),
-            )
+            let hint = login_hint_for(&ctx.config, name, ctx.login_config.as_deref());
+            probe_finding(&render_operator_name(name), outcome, hint.as_deref())
         })
         .collect()
 }
