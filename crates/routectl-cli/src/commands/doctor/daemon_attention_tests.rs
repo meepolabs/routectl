@@ -485,24 +485,18 @@ fn an_over_cap_cause_is_truncated_at_the_module_cap() {
 #[test]
 fn every_command_the_daemon_serves_as_a_fix_is_accepted() {
     // Arrange: the producer's own output, so the accepted set tracks it.
+    let served = |provider, label| {
+        oauth_login_command(provider, label).expect("an exact command exists for this seat")
+    };
     let rows = [
-        ("plain", oauth_login_command("claude-seat", None)),
-        (
-            "labeled plain",
-            oauth_login_command("claude-seat", Some("work.2")),
-        ),
-        (
-            "labeled quoted",
-            oauth_login_command("claude-seat", Some("my seat")),
-        ),
+        ("plain", served("claude-seat", None)),
+        ("labeled plain", served("claude-seat", Some("work.2"))),
+        ("labeled quoted", served("claude-seat", Some("my seat"))),
         (
             "labeled with an escaped quote",
-            oauth_login_command("claude-seat", Some("bob's seat")),
+            served("claude-seat", Some("bob's seat")),
         ),
-        (
-            "labeled empty",
-            oauth_login_command("claude-seat", Some("")),
-        ),
+        ("labeled empty", served("claude-seat", Some(""))),
     ];
     assert_eq!(rows[2].1, "routectl login claude-seat --label 'my seat'");
     assert_eq!(
@@ -578,6 +572,37 @@ fn a_fix_outside_the_login_shape_is_not_shown_as_a_command() {
             "row {name}: {line}"
         );
         assert!(!line.starts_with("      fix: "), "row {name}: {line}");
+    }
+}
+
+/// A served command the terminal filter would change is not shown as one:
+/// the changed text would name a different seat.
+///
+/// Mutation check: drop the `fix == raw` test from `fix_line` -> red here.
+#[test]
+fn a_fix_the_filter_changes_is_not_shown_as_a_command() {
+    // Arrange
+    let long_label = "a".repeat(MAX_FIX_CHARS);
+    let rows = [
+        (
+            "non-ASCII label",
+            oauth_login_command("anthropic", Some("caf\u{e9}")).expect("an exact command"),
+        ),
+        (
+            "label cut at the cap",
+            oauth_login_command("anthropic", Some(&long_label)).expect("an exact command"),
+        ),
+    ];
+
+    for (name, fix) in rows {
+        // Act
+        let line = fix_line(&fix);
+
+        // Assert
+        assert!(
+            line.starts_with("      fix (not a recognized command, not shown as one): "),
+            "row {name}: {line}"
+        );
     }
 }
 

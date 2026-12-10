@@ -112,14 +112,98 @@ pub fn seat_login_command(
         .render()
 }
 
+/// What to do for a seat whose login command has no exact printable form.
+/// It names no command, not even a partial one, since one without the seat's
+/// label or config file would log in a different seat.
+pub const NO_EXACT_LOGIN_COMMAND: &str =
+    "log this seat in again (its exact login command cannot be printed)";
+
 /// A hint to log a stored seat in again, for a report the operator did not
 /// produce by running `routectl login`: an instruction to run `command`
-/// followed by `purpose`, else a sentence that names no command, not even a
-/// partial one, since one without the seat's label or config file would log
-/// in a different seat.
+/// followed by `purpose`, else [`NO_EXACT_LOGIN_COMMAND`].
 pub fn seat_login_hint(command: Option<String>, purpose: &str) -> String {
     command.map_or_else(
-        || "log this seat in again (its exact login command cannot be printed)".to_string(),
+        || NO_EXACT_LOGIN_COMMAND.to_string(),
         |command| format!("run `{command}` {purpose}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NO_EXACT_LOGIN_COMMAND, seat_login_command, seat_login_hint};
+
+    /// A seat's login command names exactly the stored seat: a label the
+    /// shell would split is quoted, and a label or provider holding a
+    /// character with no exact printable form gets no command at all.
+    ///
+    /// Mutation check: make `RerunCommand::value` skip its exactness check ->
+    /// the invisible-character rows go red.
+    #[test]
+    fn a_seat_login_command_is_exact_or_absent() {
+        let rows: &[(&str, &str, Option<&str>, Option<&str>)] = &[
+            (
+                "default seat",
+                "anthropic",
+                None,
+                Some("routectl login anthropic"),
+            ),
+            (
+                "plain label",
+                "anthropic",
+                Some("work"),
+                Some("routectl login anthropic --label work"),
+            ),
+            (
+                "label with a space",
+                "anthropic",
+                Some("my seat"),
+                Some("routectl login anthropic --label 'my seat'"),
+            ),
+            (
+                "label with a single quote and a space",
+                "anthropic",
+                Some("bob's seat"),
+                Some("routectl login anthropic --label 'bob'\\''s seat'"),
+            ),
+            (
+                "label with a colon",
+                "anthropic",
+                Some("work:eu"),
+                Some("routectl login anthropic --label 'work:eu'"),
+            ),
+            ("label with U+200B", "anthropic", Some("wo\u{200b}rk"), None),
+            (
+                "label with U+200D",
+                "anthropic",
+                Some("\u{1f469}\u{200d}\u{1f4bb}"),
+                None,
+            ),
+            (
+                "label with U+FE0F",
+                "anthropic",
+                Some("\u{2764}\u{fe0f}"),
+                None,
+            ),
+            ("label of only U+200B", "anthropic", Some("\u{200b}"), None),
+            ("provider with U+200B", "anthro\u{200b}pic", None, None),
+        ];
+        for (row, provider, label, expected) in rows {
+            // Act
+            let command = seat_login_command(provider, *label, None);
+
+            // Assert
+            assert_eq!(command.as_deref(), *expected, "row `{row}`");
+        }
+    }
+
+    /// With no exact command, the hint names no command at all.
+    #[test]
+    fn a_seat_login_hint_without_a_command_names_none() {
+        // Act
+        let hint = seat_login_hint(None, "to renew this seat");
+
+        // Assert
+        assert_eq!(hint, NO_EXACT_LOGIN_COMMAND);
+        assert!(!hint.contains('`') && !hint.contains("routectl"), "{hint}");
+    }
 }

@@ -22,6 +22,7 @@ use routectl_router::{Config, Finding, LearnedRegistryEntry, MatrixWarm, SeedCle
 use routectl_router::prices::PriceBook;
 
 use crate::commands::pricing::PriceSnapshot;
+use crate::commands::rerun::NO_EXACT_LOGIN_COMMAND;
 use crate::commands::seat_report::safe;
 use crate::server::capability_rebuild::{WarmOutcome, WarmReport};
 use crate::server::reload_failure::ReloadFailureSnapshot;
@@ -175,38 +176,36 @@ impl SeatFix {
     }
 
     /// The bare line: the exact `routectl login` command for a login fix,
-    /// else the correction sentence. Names the entry, scheme or provider
-    /// token, never the ref's value.
+    /// else the sentence saying what to do instead. Names the entry, scheme
+    /// or provider token, never the ref's value.
     pub fn command(&self) -> String {
         match self {
-            Self::Login { provider, label } => oauth_login_command(provider, label.as_deref()),
+            Self::Login { provider, label } => oauth_login_command(provider, label.as_deref())
+                .unwrap_or_else(|| NO_EXACT_LOGIN_COMMAND.to_string()),
             Self::UnknownProvider { entry, provider } => unknown_provider_sentence(entry, provider),
             Self::Credential { entry, scheme } => credential_sentence(entry, *scheme),
         }
     }
 
-    /// The bare command that readmits the seat, copyable as is: the login
-    /// command for a login fix, `None` for a correction.
+    /// The bare command that readmits the seat, copyable as is: the exact
+    /// login command for a login fix, `None` for a correction or for a seat
+    /// whose login command has no exact printable form.
     pub fn bare_command(&self) -> Option<String> {
         match self {
-            Self::Login { provider, label } => {
-                Some(oauth_login_command(provider, label.as_deref()))
-            }
+            Self::Login { provider, label } => oauth_login_command(provider, label.as_deref()),
             Self::UnknownProvider { .. } | Self::Credential { .. } => None,
         }
     }
 
-    /// The correction sentence for a fix no bare command makes, `None` for a
-    /// login fix.
+    /// The sentence for a fix no bare command makes: the correction, or for a
+    /// login seat with no exact command the sentence saying so. `None`
+    /// exactly when [`Self::bare_command`] is set.
     pub fn correction(&self) -> Option<String> {
-        match self {
-            Self::Login { .. } => None,
-            Self::UnknownProvider { .. } | Self::Credential { .. } => Some(self.command()),
-        }
+        self.bare_command().is_none().then(|| self.command())
     }
 
     /// The line as a doctor remediation: the login command wrapped as an
-    /// instruction to run it, else the credential sentence.
+    /// instruction to run it, else the sentence of [`Self::correction`].
     pub fn remediation(&self) -> String {
         match self {
             Self::Login { provider, label } => {

@@ -575,6 +575,45 @@ async fn an_unusable_key_account_carries_its_correction_as_remediation_not_fix()
     assert!(login["remediation"].is_null(), "{login}");
 }
 
+/// A login account whose label holds a character with no exact printable
+/// form carries a null `fix` and the sentence saying its command cannot be
+/// printed as `remediation`; no partial command is served.
+///
+/// Mutation check: make `oauth_login_command` ignore exactness -> red here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unusable_account_with_no_exact_login_command_serves_no_fix() {
+    // Arrange
+    let uri = "oauth://anthropic#work\u{200b}";
+    let config = parse_config(&format!(
+        "version = {CURRENT_CONFIG_VERSION}\n\
+         [providers.seat-zw]\n{ANTHROPIC}credential = \"{uri}\"\n\
+         [models.m-zw]\nprovider = \"seat-zw\"\nupstream = \"u\"\n"
+    ))
+    .expect("fixture parses");
+    let mut router = Router::new(Arc::new(config));
+    let model = ResolvedModel::new("m-zw", "seat-zw", Arc::new(Failing), "u")
+        .with_auth_secret_ref(SecretRef::parse(uri).expect("fixture ref parses"));
+    router.install_resolved_models(BTreeMap::from([("m-zw".to_string(), Arc::new(model))]));
+    assert!(router.mark_credential_unusable_for_tests("m-zw", UnusableCause::Revoked));
+    let (state, _app) = state_over(swap_of(router), DaemonMeta::for_test(), None, LONG_UP);
+
+    // Act
+    let json = read(&state).await;
+
+    // Assert
+    let item = items(&json)
+        .iter()
+        .find(|item| item["kind"] == "account_unusable")
+        .unwrap_or_else(|| panic!("listed: {json}"));
+    assert!(item["fix"].is_null(), "{item}");
+    assert_eq!(
+        item["remediation"],
+        crate::commands::rerun::NO_EXACT_LOGIN_COMMAND,
+        "{item}"
+    );
+    assert!(!json.to_string().contains("routectl login"), "{json}");
+}
+
 /// The refresh driver's current failure on a usable account is listed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refresh_failure_on_a_usable_account_is_listed() {

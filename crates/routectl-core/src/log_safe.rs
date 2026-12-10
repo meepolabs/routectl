@@ -202,6 +202,19 @@ const HIDDEN_OR_CONTROL_RANGES: &[(u32, u32)] = &[
     (0xE0000, 0xE0FFF),
 ];
 
+const _: () = {
+    let ranges = HIDDEN_OR_CONTROL_RANGES;
+    let mut i = 0;
+    while i < ranges.len() {
+        assert!(ranges[i].0 <= ranges[i].1, "a range ends before it starts");
+        assert!(
+            i == 0 || ranges[i - 1].1 < ranges[i].0,
+            "ranges must be ascending and must not overlap"
+        );
+        i += 1;
+    }
+};
+
 /// Whether `c` is a control, format, line or paragraph separator, or
 /// default-ignorable character: one that can break a line or a record,
 /// drive the terminal, reorder the text around it, or print as nothing.

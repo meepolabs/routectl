@@ -28,8 +28,8 @@ pub use secret_capture::{
     ManagedSecretStore, SecretCaptureError, SecretCaptureResult, default_secret_dir, env_ref,
 };
 pub use secret_ref::{
-    CredentialRef, NOT_AN_ENV_NAME, SecretRef, SecretScheme, env_name_for_display,
-    secret_uri_for_display,
+    CredentialRef, NOT_AN_ENV_NAME, NOT_AN_ENV_NAME_SHOWN, SecretRef, SecretScheme,
+    env_name_for_display, secret_uri_for_display,
 };
 pub use store::{CredentialProbeFailure, SecretStore};
 

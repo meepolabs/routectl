@@ -112,10 +112,20 @@ impl SecretRef {
     }
 }
 
+macro_rules! not_an_env_name {
+    () => {
+        "a value that is not an environment variable name"
+    };
+}
+
 /// What routectl prints in place of the text after `env://` when that text
 /// is not an environment variable name. Nothing of the text itself is
 /// printed: a value that is not a name may be a key pasted in its place.
-pub const NOT_AN_ENV_NAME: &str = "a value that is not an environment variable name";
+pub const NOT_AN_ENV_NAME: &str = not_an_env_name!();
+
+/// [`NOT_AN_ENV_NAME`] as [`env_name_for_display`] renders it, in angle
+/// brackets.
+pub const NOT_AN_ENV_NAME_SHOWN: &str = concat!("<", not_an_env_name!(), ">");
 
 /// `[A-Za-z_][A-Za-z0-9_]*`: the portable environment variable name.
 pub fn is_env_name(var: &str) -> bool {
@@ -127,14 +137,13 @@ pub fn is_env_name(var: &str) -> bool {
 }
 
 /// The text after `env://` as it may be printed or logged: the name itself
-/// when it is an environment variable name, else [`NOT_AN_ENV_NAME`] in
-/// angle brackets.
+/// when it is an environment variable name, else [`NOT_AN_ENV_NAME_SHOWN`].
 #[must_use]
 pub fn env_name_for_display(var: &str) -> Cow<'_, str> {
     if is_env_name(var) {
         Cow::Borrowed(var)
     } else {
-        Cow::Owned(format!("<{NOT_AN_ENV_NAME}>"))
+        Cow::Borrowed(NOT_AN_ENV_NAME_SHOWN)
     }
 }
 
@@ -142,8 +151,8 @@ pub fn env_name_for_display(var: &str) -> Cow<'_, str> {
 /// [`env_name_for_display`]; any other text is returned unchanged.
 #[must_use]
 pub fn secret_uri_for_display(uri: &str) -> Cow<'_, str> {
-    match uri.strip_prefix("env://").map(env_name_for_display) {
-        Some(Cow::Owned(shown)) => Cow::Owned(format!("env://{shown}")),
+    match uri.strip_prefix("env://") {
+        Some(var) if !is_env_name(var) => Cow::Owned(format!("env://{NOT_AN_ENV_NAME_SHOWN}")),
         _ => Cow::Borrowed(uri),
     }
 }
@@ -637,7 +646,7 @@ mod tests {
     #[test]
     fn env_name_for_display_shows_a_name_and_withholds_anything_else() {
         let planted = planted_non_name();
-        let withheld = format!("<{NOT_AN_ENV_NAME}>");
+        let withheld = NOT_AN_ENV_NAME_SHOWN;
         let rows: [(&str, &str, &str); 9] = [
             (
                 "upper name",
@@ -650,12 +659,12 @@ mod tests {
                 "routectl_test_lowercase_name",
             ),
             ("leading underscore", "_K1", "_K1"),
-            ("planted value", &planted, &withheld),
-            ("leading digit", "1KEY", &withheld),
-            ("space", "MY KEY", &withheld),
-            ("non-ascii", "CL\u{c9}", &withheld),
-            ("control char", "K\u{1b}[31m", &withheld),
-            ("empty", "", &withheld),
+            ("planted value", &planted, withheld),
+            ("leading digit", "1KEY", withheld),
+            ("space", "MY KEY", withheld),
+            ("non-ascii", "CL\u{c9}", withheld),
+            ("control char", "K\u{1b}[31m", withheld),
+            ("empty", "", withheld),
         ];
         for (row, var, expected) in rows {
             assert_eq!(env_name_for_display(var), expected, "row `{row}`");
@@ -666,7 +675,7 @@ mod tests {
     fn secret_uri_for_display_rewrites_only_a_non_name_env_reference() {
         let planted = planted_non_name();
         let env_planted = format!("env://{planted}");
-        let withheld = format!("env://<{NOT_AN_ENV_NAME}>");
+        let withheld = format!("env://{NOT_AN_ENV_NAME_SHOWN}");
         let rows: [(&str, &str, &str); 5] = [
             (
                 "env name",

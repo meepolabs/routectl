@@ -193,7 +193,13 @@ fn direct_config(seats: &[Seat]) -> Config {
 /// One non-pooled model per seat, each on its own credential account, with
 /// every seat in [`MARKED`] marked unusable.
 fn marked_direct_router() -> Router {
-    let seats: Vec<Seat> = MARKED.iter().map(|(seat, _)| *seat).chain([FREE]).collect();
+    router_marking(&MARKED)
+}
+
+/// One non-pooled model per seat of `marked` plus [`FREE`], each on its own
+/// credential account, with every seat of `marked` marked unusable.
+fn router_marking(marked: &[(Seat, UnusableCause)]) -> Router {
+    let seats: Vec<Seat> = marked.iter().map(|(seat, _)| *seat).chain([FREE]).collect();
     let mut router = Router::new(Arc::new(direct_config(&seats)));
     let provider: Arc<dyn Provider> = Arc::new(Unused);
     let models: BTreeMap<String, Arc<ResolvedModel>> = seats
@@ -205,7 +211,7 @@ fn marked_direct_router() -> Router {
         })
         .collect();
     router.install_resolved_models(models);
-    for ((key, _, _, _), cause) in MARKED {
+    for &((key, _, _, _), cause) in marked {
         assert!(
             router.mark_credential_unusable_for_tests(key, cause),
             "{key}"
@@ -313,6 +319,77 @@ async fn each_unusable_seat_row_names_its_reason_cause_since_and_exact_fix() {
             !text.contains(secret),
             "the payload names `{secret}`: {text}"
         );
+    }
+}
+
+/// A login seat whose label holds a character with no exact printable form
+/// has a null `fix` and the sentence saying its command cannot be printed as
+/// its `remediation`; a plain and a spaced label still get their exact bare
+/// command.
+///
+/// Mutation check: make `oauth_login_command` ignore exactness -> the
+/// invisible-character rows go red.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_seat_with_no_exact_command_serves_no_fix() {
+    // Arrange
+    const SPACED: Seat = (
+        "spaced",
+        "alpha-sp",
+        "anthropic-api",
+        "oauth://anthropic#my seat",
+    );
+    const ZERO_WIDTH: Seat = (
+        "zw",
+        "alpha-zw",
+        "anthropic-api",
+        "oauth://anthropic#work\u{200b}",
+    );
+    const JOINER: Seat = (
+        "zwj",
+        "alpha-zwj",
+        "anthropic-api",
+        "oauth://anthropic#\u{1f469}\u{200d}\u{1f4bb}",
+    );
+    const SELECTOR: Seat = (
+        "vs",
+        "alpha-vs",
+        "anthropic-api",
+        "oauth://anthropic#\u{2764}\u{fe0f}",
+    );
+    let marked = [
+        (ANTHROPIC_LABELED, UnusableCause::Revoked),
+        (SPACED, UnusableCause::Revoked),
+        (ZERO_WIDTH, UnusableCause::Revoked),
+        (JOINER, UnusableCause::Revoked),
+        (SELECTOR, UnusableCause::Revoked),
+    ];
+    let swap = Arc::new(ArcSwap::from_pointee(router_marking(&marked)));
+    let state = status_state(swap, DaemonMeta::for_test());
+
+    // Act
+    let json = read_health(&state).await;
+
+    // Assert
+    let no_command = crate::commands::rerun::NO_EXACT_LOGIN_COMMAND;
+    let rows: [(Seat, Option<&str>, Option<&str>); 5] = [
+        (
+            ANTHROPIC_LABELED,
+            Some("routectl login anthropic --label seat-a"),
+            None,
+        ),
+        (
+            SPACED,
+            Some("routectl login anthropic --label 'my seat'"),
+            None,
+        ),
+        (ZERO_WIDTH, None, Some(no_command)),
+        (JOINER, None, Some(no_command)),
+        (SELECTOR, None, Some(no_command)),
+    ];
+    for (seat, fix, remediation) in rows {
+        let eligibility = &row(&json, seat.0)["eligibility"];
+        assert_eq!(eligibility["fix"], json!(fix), "{}", seat.0);
+        assert_eq!(eligibility["remediation"], json!(remediation), "{}", seat.0);
     }
 }
 

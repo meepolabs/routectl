@@ -19,8 +19,9 @@ use crate::commands::pricing::{
     CacheWriteSpellingConflict, dimension_label, missing_equivalence_dimensions,
 };
 use crate::commands::probe::{UNKNOWN_OAUTH_PROVIDER_REASON, login_hint_for, probe_finding};
-use crate::commands::rerun::{seat_login_command, seat_login_hint};
-use crate::commands::seat::shell_word;
+use crate::commands::rerun::{
+    NO_EXACT_LOGIN_COMMAND, RerunCommand, seat_login_command, seat_login_hint,
+};
 use crate::commands::seat_report::{
     PoolHealth, PoolRow, describe_pool, describe_row, pool_rows, safe, stored_seat_pool_rows,
 };
@@ -450,30 +451,29 @@ fn check_login_remediation(check: &SecretCheck) -> String {
 }
 
 /// The remediation line naming [`oauth_login_command`] for an
-/// `oauth://<provider>[#<label>]` ref, or the generic form when the ref names
-/// no provider.
+/// `oauth://<provider>[#<label>]` ref, the generic form when the ref names
+/// no provider, or [`NO_EXACT_LOGIN_COMMAND`] when the seat has no exact
+/// command.
 pub(super) fn oauth_login_remediation(provider: Option<&str>, label: Option<&str>) -> String {
     provider.map_or_else(
         || "run `routectl login <provider>`".to_string(),
-        |provider| format!("run `{}`", oauth_login_command(provider, label)),
+        |provider| {
+            oauth_login_command(provider, label).map_or_else(
+                || NO_EXACT_LOGIN_COMMAND.to_string(),
+                |command| format!("run `{command}`"),
+            )
+        },
     )
 }
 
 /// The `routectl login` command that stores a fresh credential for an
-/// `oauth://<provider>[#<label>]` ref. A labeled seat needs `--label`, or the
-/// bare form would log in the default seat and leave this one unchanged. The
-/// label is operator-written, so both halves route through the log-safe
-/// helper, and the label is shell-quoted, before they reach a copy-pasteable
-/// command.
-pub(super) fn oauth_login_command(provider: &str, label: Option<&str>) -> String {
-    match label {
-        Some(label) => format!(
-            "routectl login {} --label {}",
-            safe(provider),
-            shell_word(&safe(label))
-        ),
-        None => format!("routectl login {}", safe(provider)),
-    }
+/// `oauth://<provider>[#<label>]` ref, with no `--config`: the daemon that
+/// serves it knows no config path, and the bare form is what doctor has
+/// always printed. A labeled seat needs `--label`, or the bare form would log
+/// in the default seat and leave this one unchanged. `None` when a value has
+/// no exact printable form.
+pub(super) fn oauth_login_command(provider: &str, label: Option<&str>) -> Option<String> {
+    seat_login_command(provider, label, None)
 }
 
 /// Orphan-secret section: each managed secret file not referenced by any
@@ -603,28 +603,40 @@ pub(super) fn section_seat_orphans(ctx: &DoctorContext) -> Vec<Finding> {
                 detail: format!(
                     "seat `{shown}` has stored credentials but no provider entry uses it"
                 ),
-                remediation: Some(format!(
-                    "reference this seat from a provider `credential` or run \
-                     `routectl logout {}` to remove it",
-                    logout_target(seat)
-                )),
+                remediation: Some(orphan_seat_remediation(seat)),
             }
         })
         .collect()
 }
 
-/// The `routectl logout` arguments that remove exactly this seat: a
-/// labelled seat needs `--label`, or the bare form would remove the DEFAULT
-/// seat instead and leave the orphan in place. Each half is rendered through
-/// the log-safe helper first and the label is then shell-quoted, so the
-/// quoted word is exactly the text printed.
-fn logout_target(seat_key: &str) -> String {
-    match seat_key.split_once('#') {
-        Some((provider, label)) => {
-            format!("{} --label {}", safe(provider), shell_word(&safe(label)))
-        }
-        None => safe(seat_key),
-    }
+/// Reference the orphan seat, or remove it with the `routectl logout`
+/// command that removes exactly this seat: a labelled seat needs `--label`,
+/// or the bare form would remove the default seat instead and leave the
+/// orphan in place. A seat with no exact printable form gets no command.
+fn orphan_seat_remediation(seat_key: &str) -> String {
+    let (provider, label) = seat_key
+        .split_once('#')
+        .map_or((seat_key, None), |(provider, label)| {
+            (provider, Some(label))
+        });
+    RerunCommand::routectl(None)
+        .word("logout")
+        .value(provider)
+        .option("--label", label)
+        .render()
+        .map_or_else(
+            || {
+                "reference this seat from a provider `credential` or remove it \
+                 (its exact logout command cannot be printed)"
+                    .to_string()
+            },
+            |command| {
+                format!(
+                    "reference this seat from a provider `credential` or run `{command}` to \
+                     remove it"
+                )
+            },
+        )
 }
 
 pub(super) fn section_auth(ctx: &DoctorContext) -> Vec<Finding> {

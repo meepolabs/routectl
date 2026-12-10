@@ -22,6 +22,7 @@ use super::sections::{
     section_seat_orphans, section_seat_pools, section_secret_orphans, section_version,
 };
 use super::*;
+use crate::commands::rerun::NO_EXACT_LOGIN_COMMAND;
 
 pub(super) fn token_record(expires_at: u64) -> TokenRecord {
     token_record_with_refresh(expires_at, "rtok")
@@ -1588,17 +1589,22 @@ fn a_missing_labeled_oauth_ref_names_the_labeled_login() {
 }
 
 /// The login remediation shows a plain label bare and single-quotes any other,
-/// so the command pastes into a shell as written.
+/// so the command pastes into a shell as written. A label holding a character
+/// with no exact printable form gets no command, only a sentence saying so.
 ///
 /// Mutation check: make `shell_word` return its input unchanged -> the
-/// space row goes red.
+/// space row goes red; make `oauth_login_command` ignore exactness -> the
+/// invisible-character rows go red.
 #[test]
-fn a_labeled_login_remediation_quotes_a_label_the_shell_would_split() {
+fn a_labeled_login_remediation_is_the_exact_command_or_none() {
     let rows = [
-        ("plain", "seat-a.1_b", "seat-a.1_b"),
-        ("space", "seat a", "'seat a'"),
-        ("single quote", "seat'a", "'seat'\\''a'"),
-        ("redirect", "seat>a", "'seat>a'"),
+        ("plain", "seat-a.1_b", Some("seat-a.1_b")),
+        ("space", "seat a", Some("'seat a'")),
+        ("single quote", "seat'a", Some("'seat'\\''a'")),
+        ("redirect", "seat>a", Some("'seat>a'")),
+        ("U+200B", "seat\u{200b}a", None),
+        ("U+200D", "\u{1f469}\u{200d}\u{1f4bb}", None),
+        ("U+FE0F", "\u{2764}\u{fe0f}", None),
     ];
     for (name, label, shown) in rows {
         // Arrange
@@ -1617,9 +1623,13 @@ fn a_labeled_login_remediation_quotes_a_label_the_shell_would_split() {
         let finding = secret_finding(&checks[0]);
 
         // Assert
+        let expected = shown.map_or_else(
+            || NO_EXACT_LOGIN_COMMAND.to_string(),
+            |shown| format!("run `routectl login anthropic --label {shown}`"),
+        );
         assert_eq!(
             finding.remediation.as_deref(),
-            Some(format!("run `routectl login anthropic --label {shown}`").as_str()),
+            Some(expected.as_str()),
             "{name}"
         );
     }
@@ -1983,25 +1993,46 @@ fn labelled_orphan_remediation_carries_the_label() {
 
 /// The orphan-seat `logout` hint pastes as one command naming exactly that
 /// seat: the label is one shell word, quoted when the shell would split it.
+/// A seat whose provider or label holds a character with no exact printable
+/// form gets no command at all, only a sentence saying so.
+///
+/// Mutation check: put back `shell_word(&safe(label))` in the logout hint ->
+/// the invisible-character label rows go red.
 #[test]
-fn orphan_seat_logout_hint_passes_the_label_as_one_shell_word() {
-    let rows: &[(&str, &str, &str)] = &[
-        ("default seat", "codex", "routectl logout codex"),
+fn orphan_seat_logout_hint_is_the_exact_command_or_none() {
+    const NO_COMMAND: &str = "reference this seat from a provider `credential` or remove it \
+                              (its exact logout command cannot be printed)";
+    let rows: &[(&str, &str, Option<&str>)] = &[
+        ("default seat", "codex", Some("routectl logout codex")),
         (
             "plain label",
             "anthropic#seat-a",
-            "routectl logout anthropic --label seat-a",
+            Some("routectl logout anthropic --label seat-a"),
         ),
         (
             "label with a space",
             "anthropic#my seat",
-            "routectl logout anthropic --label 'my seat'",
+            Some("routectl logout anthropic --label 'my seat'"),
         ),
         (
-            "label with a single quote",
+            "label with a single quote and a space",
             "anthropic#bob's seat",
-            "routectl logout anthropic --label 'bob'\\''s seat'",
+            Some("routectl logout anthropic --label 'bob'\\''s seat'"),
         ),
+        (
+            "label with a colon",
+            "anthropic#work:eu",
+            Some("routectl logout anthropic --label 'work:eu'"),
+        ),
+        ("label with U+200B", "anthropic#work\u{200b}", None),
+        (
+            "label with U+200D",
+            "anthropic#\u{1f469}\u{200d}\u{1f4bb}",
+            None,
+        ),
+        ("label with U+FE0F", "anthropic#\u{2764}\u{fe0f}", None),
+        ("label of only U+200B", "anthropic#\u{200b}", None),
+        ("provider with U+200B", "anthro\u{200b}pic", None),
     ];
     for (row, seat, command) in rows {
         // Arrange
@@ -2018,15 +2049,18 @@ fn orphan_seat_logout_hint_passes_the_label_as_one_shell_word() {
 
         // Assert
         assert_eq!(findings.len(), 1, "row `{row}`: {findings:?}");
-        assert_eq!(
-            findings[0].remediation.as_deref(),
-            Some(
+        let expected = command.map_or_else(
+            || NO_COMMAND.to_string(),
+            |command| {
                 format!(
                     "reference this seat from a provider `credential` or run \
                      `{command}` to remove it"
                 )
-                .as_str()
-            ),
+            },
+        );
+        assert_eq!(
+            findings[0].remediation.as_deref(),
+            Some(expected.as_str()),
             "row `{row}`"
         );
     }

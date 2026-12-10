@@ -399,11 +399,12 @@ fn safe(raw: &str, cap: usize) -> String {
 }
 
 /// The line for an item's fix. A `fix:` line is copied and run as is, so
-/// only text in the closed shape the daemon emits ([`is_login_command`]) is
-/// shown as one; anything else is labeled as not a command.
+/// only text in the closed shape the daemon emits ([`is_login_command`]),
+/// and shown exactly as served, is shown as one; anything else is labeled as
+/// not a command, since a filtered or cut command names a different seat.
 fn fix_line(raw: &str) -> String {
     let fix = safe(raw, MAX_FIX_CHARS);
-    if is_login_command(&fix) {
+    if fix == raw && is_login_command(&fix) {
         format!("      fix: {fix}")
     } else {
         format!("      fix (not a recognized command, not shown as one): {fix}")
