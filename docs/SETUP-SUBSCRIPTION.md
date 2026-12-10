@@ -178,7 +178,7 @@ PASS anthropic-default: reachable
 ```
 
 For a subscription account, `provider probe` reads the stored logins and sends nothing to the provider. So
-`reachable` here means that a login for that provider is stored, not that the provider accepted it.
+`reachable` here means that the login this entry's account uses is stored, not that the provider accepted it.
 
 To send one short request to the model without starting routectl or a harness:
 

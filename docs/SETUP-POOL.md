@@ -108,9 +108,25 @@ To send one short request through the pool without a harness, run `routectl test
 name from your config. It prints the name of the provider entry that answered, the answer, and a token
 count. It is a real request, so it uses that account's plan like any other request.
 
-`routectl provider probe` does not tell the accounts of a pool apart. It reports each account's entry as
-`reachable` as long as one login for that provider is stored. To check each account, use `routectl whoami`
-as above, or `routectl doctor`.
+To check that every account of the pool has its own login, run:
+
+```bash
+routectl provider probe
+```
+
+```
+PASS anthropic-default: reachable
+PASS anthropic-work: reachable
+```
+
+Each entry is checked against its own account only. When an account has no stored login, its entry fails
+and the next line names the command that logs that account in:
+
+```
+PASS anthropic-default: reachable
+FAIL anthropic-work: not logged in
+       fix: run `routectl login anthropic --label work` to re-authenticate this provider
+```
 
 Send requests as before. The Accounts tab of the dashboard at `http://127.0.0.1:8787/` shows each account
 and its usage.

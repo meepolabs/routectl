@@ -5478,11 +5478,32 @@ it never makes a billed upstream call and never mutates a credential.
   short-circuits before any build or upstream call and renders an
   informational PASS line -- there is no routectl-managed credential to
   probe.
-- **OAuth is probed read-only.** An `oauth://` provider is checked against
-  the in-memory credential cache only: a present seat reports reachable, a
-  missing or expired one reports a FAIL with a `routectl login`
-  remediation. The probe never refreshes a near-expiry token, so the
-  credentials store is byte-identical afterward.
+- **OAuth is probed read-only, one account per entry.** An `oauth://`
+  provider is checked against the stored login its own reference names:
+  the account labeled `<label>` for `oauth://<provider>#<label>`, the
+  default account for a bare `oauth://<provider>`. Another stored login
+  of the same provider does not count, so each entry of a pool is checked
+  on its own account. A stored login that is usable reports `reachable`.
+  A missing one reports FAIL `not logged in`, and one whose access token
+  has expired with no refresh token stored reports FAIL `token expired`.
+  Both name the login command for that entry, with `--label <label>` for
+  a labeled account and `--config <path>` when the file was chosen with
+  `--config` or `ROUTECTL_CONFIG`, for example
+  `` run `routectl login anthropic --label work` to re-authenticate this
+  provider ``. When the label or path holds a control character, no
+  command is printed and the fix line reads
+  `log this seat in again (its exact login command cannot be printed)`.
+  When the credential store cannot be opened (no config folder, or a
+  credentials file that is unreadable, corrupt or readable by other
+  users), every `oauth://` entry reports FAIL
+  `oauth credential store unavailable` with the fix
+  ``run `routectl doctor` to see why the credential store cannot be
+  opened``; doctor's auth section names the cause. An entry whose
+  `oauth://` provider this build does not know reports FAIL
+  `oauth provider is not recognized by this build`, with the same
+  correction `routectl doctor` prints.
+  The probe reads the credential store without network access and never
+  refreshes a token, so the store is byte-identical afterward.
 - **Static-credential and bedrock providers** (`env://` / `file://`,
   bedrock) build the provider and call its free reachability
   check.
