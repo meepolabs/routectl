@@ -166,8 +166,8 @@ auth       = "aws-sigv4"
 # A client's own thinking object is forwarded as sent; routectl repairs and
 # learns the enabled- and disabled-thinking rejections per lane (a disabled
 # request is retried as adaptive). An effort-only request (no thinking
-# object) gets no thinking object added; the model still thinks at its
-# default effort.
+# object) gets no thinking object added; the model still thinks, at the
+# effort the request sent.
 [models.opus-direct]
 provider = "anthropic"
 upstream = "claude-opus-5-5"
