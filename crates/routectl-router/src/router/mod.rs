@@ -2558,12 +2558,12 @@ impl Router {
     /// false-negative, never a false positive); a config reload must not.
     ///
     /// Carried by SHARING the `Arc`s rather than copying entries -- both the
-    /// store and the WARN latch. Sharing rather than snapshotting is what makes
+    /// store and the rewrite-line latch. Sharing rather than snapshotting is what makes
     /// the carry-over safe against in-flight requests: a request that read the
     /// outgoing Router observes into the same store the incoming one reads, so
     /// an observation racing the swap is neither lost nor re-classified against
-    /// a stale baseline. Sharing the latch is what keeps the WARN
-    /// once-per-PROCESS: a fresh latch would re-warn on every reload, making
+    /// a stale baseline. Sharing the latch is what keeps the line
+    /// once-per-PROCESS: a fresh latch would log again on every reload, making
     /// the line's frequency track reloads rather than rewrites.
     pub fn carry_over_prefix_epochs_from(&mut self, previous: &Self) {
         self.prefix_epoch_store = Arc::clone(&previous.prefix_epoch_store);

@@ -207,6 +207,57 @@ fn deadline_with_queued_rows_warns_with_the_abandoned_count() {
     assert_never_logs_drained(&events);
 }
 
+fn wait_handling(handle: &UsageHandle, want: bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while handle.counters().is_handling_message() != want {
+        assert!(
+            Instant::now() < deadline,
+            "the writer never reached handling={want}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn deadline_while_the_writer_holds_the_last_row_warns_it_abandoned() {
+    // Arrange: an idle writer takes one row off the channel and waits in the
+    // busy handler, because another connection holds the write lock. The
+    // channel is empty, but that row is not written.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("usage.db");
+    drop(routectl_usage::open(&path).expect("seed db"));
+    let (handle, writer) = UsageWriter::start(path.clone(), CHANNEL_CAPACITY, 0);
+    handle.try_send(row("before-lock"));
+    wait_persisted(&handle, 1);
+    wait_handling(&handle, false);
+    let lock = Connection::open(&path).expect("lock connection");
+    lock.execute_batch("BEGIN IMMEDIATE")
+        .expect("take the write lock");
+    handle.try_send(row("held-by-the-writer"));
+    wait_handling(&handle, true);
+
+    // Act
+    let (outcome, events) = shut_down_held_open(writer, (handle, lock));
+
+    // Assert
+    assert_eq!(
+        outcome,
+        ShutdownOutcome::TimedOut {
+            queue: QueueAtDeadline::Abandoned(1)
+        }
+    );
+    let writer_line = writer_deadline_line(&events);
+    assert_eq!(
+        (writer_line.level, writer_line.field("abandoned")),
+        (Level::WARN, Some("1"))
+    );
+    let stop_line = serve_stop_line(&events);
+    assert_eq!(
+        (stop_line.level, stop_line.field("abandoned")),
+        (Level::WARN, Some("1"))
+    );
+}
+
 #[test]
 fn deadline_without_a_queue_view_warns_rows_may_be_lost() {
     // Arrange: a writer over a channel the test owns cannot read the queue

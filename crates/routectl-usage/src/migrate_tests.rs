@@ -720,3 +720,90 @@ fn migrating_a_current_database_logs_nothing() {
         n => Err(format!("{n} summary lines, expected only the first run's")),
     });
 }
+
+/// The message of the line a run that stopped partway logs.
+const STOPPED_MESSAGE: &str = ": usage schema migration stopped before the current format ";
+
+/// A v20 file whose connection refuses one schema change, so the step that
+/// makes it fails.
+fn v20_file_refusing(path: &Path, refused: &'static str) -> Connection {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    let mut conn = v20_file(path);
+    conn.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::CreateTable { table_name } | AuthAction::AlterTable { table_name, .. }
+            if table_name == refused =>
+        {
+            Authorization::Deny
+        }
+        _ => Authorization::Allow,
+    }))
+    .expect("install authorizer");
+    conn
+}
+
+#[test]
+#[traced_test]
+fn a_run_that_fails_after_committing_a_step_warns_how_far_it_got() {
+    // (case, refused table, the stop line's fields; None when no step committed)
+    let cases: [(&str, &'static str, Option<&str>); 2] = [
+        (
+            "last step fails",
+            "account_readings",
+            Some("from_version=20 reached_version=22 error="),
+        ),
+        ("first step fails", "requests", None),
+    ];
+    let mut expected = Vec::new();
+    for (name, refused, stop_fields) in cases {
+        // Arrange
+        let dir = TempDir::new().expect("tempdir");
+        let conn = v20_file_refusing(&dir.path().join("usage.db"), refused);
+
+        // Act
+        let result = migrate_to_current(&conn, 0);
+
+        // Assert: the step's own error comes back unchanged.
+        assert!(
+            matches!(result, Err(MigrateError::Sqlite(_))),
+            "{name}: {result:?}"
+        );
+        expected.extend(stop_fields);
+    }
+
+    // Assert: one WARN per run that committed a step, and no summary.
+    logs_assert(|lines: &[&str]| {
+        let stops: Vec<&str> = lines
+            .iter()
+            .filter_map(|l| {
+                l.split_once(STOPPED_MESSAGE)
+                    .map(|(head, f)| (head, f.trim()))
+            })
+            .map(|(head, fields)| {
+                assert!(
+                    head.contains(" WARN "),
+                    "the stop line must be WARN: {head}"
+                );
+                assert!(
+                    head.ends_with(" routectl_usage::migrate"),
+                    "the stop line must carry the migrate target: {head}",
+                );
+                fields
+            })
+            .collect();
+        let prefixes_match = stops.len() == expected.len()
+            && stops
+                .iter()
+                .zip(&expected)
+                .all(|(got, want)| got.starts_with(want));
+        if !prefixes_match {
+            return Err(format!(
+                "stop lines {stops:?}, expected prefixes {expected:?}"
+            ));
+        }
+        match summary_lines(lines).len() {
+            0 => Ok(()),
+            n => Err(format!("{n} summary lines for runs that failed")),
+        }
+    });
+}

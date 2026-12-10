@@ -8,7 +8,7 @@
 //! caller returns immediately.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use tokio::sync::mpsc::Sender;
 
@@ -76,6 +76,10 @@ pub struct UsageCounters {
     account_readings_dropped_closed: AtomicU64,
     account_readings_persisted: AtomicU64,
     account_readings_write_errors: AtomicU64,
+    /// Set while the consumer holds a message it took off the channel and has
+    /// not finished handling. The channel frees a message's slot when the
+    /// consumer receives it, so the queue depth alone cannot see that message.
+    handling_message: AtomicBool,
 }
 
 impl UsageCounters {
@@ -165,6 +169,19 @@ impl UsageCounters {
         self.account_readings_write_errors.load(Ordering::Relaxed)
     }
 
+    /// True while the consumer is handling a message it already took off the
+    /// channel.
+    pub fn is_handling_message(&self) -> bool {
+        self.handling_message.load(Ordering::Acquire)
+    }
+
+    /// Mark a received message as in hand until the returned guard drops,
+    /// including when its handling unwinds.
+    pub(crate) fn begin_handling_message(&self) -> HandlingMessage<'_> {
+        self.handling_message.store(true, Ordering::Release);
+        HandlingMessage { counters: self }
+    }
+
     pub(crate) fn incr_account_readings_enqueued(&self) {
         self.account_readings_enqueued
             .fetch_add(1, Ordering::Relaxed);
@@ -237,6 +254,19 @@ impl UsageCounters {
     pub(crate) fn incr_capability_writer_unavailable(&self) -> u64 {
         self.capability_writer_unavailable
             .fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+/// Clears [`UsageCounters::is_handling_message`] when dropped.
+pub struct HandlingMessage<'a> {
+    counters: &'a UsageCounters,
+}
+
+impl Drop for HandlingMessage<'_> {
+    fn drop(&mut self) {
+        self.counters
+            .handling_message
+            .store(false, Ordering::Release);
     }
 }
 

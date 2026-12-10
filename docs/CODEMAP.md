@@ -4322,8 +4322,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   classification fingerprint runs OUTSIDE the LRU mutex (it serializes a whole
   request history) and the commit re-checks the baseline it compared against,
   re-running when a concurrent observation advanced it.
-  `carry_over_prefix_epochs_from` SHARES both `Arc`s -- the store and the WARN
-  latch -- rather than copying entries, so an observation racing the router swap
+  `carry_over_prefix_epochs_from` SHARES both `Arc`s -- the store and the
+  rewrite-line latch -- rather than copying entries, so an observation racing the router swap
   is neither lost nor reclassified against a stale baseline, and
   once-per-process holds literally across a reload
 - `src/router/credential_park.rs` -- account credential park, router side:

@@ -164,9 +164,12 @@ pub enum ShutdownOutcome {
 /// What a timed-out drain left queued, as the writer saw it at the deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueAtDeadline {
-    /// Producers were still attached but nothing was queued: no row was lost.
+    /// Producers were still attached, nothing was queued and the writer held
+    /// no message it had not finished: no row was lost.
     Empty,
-    /// This many rows were still queued and are abandoned.
+    /// This many writer messages were not written: those still queued plus
+    /// the one the writer was handling, if any. It counts messages, not rows:
+    /// a batch or an account-readings message counts once.
     Abandoned(u64),
     /// No producer was attached to read the queue depth, so rows may have
     /// been abandoned.
@@ -390,14 +393,20 @@ impl UsageWriter {
         }
     }
 
-    /// Queued messages are counted only while a producer is still attached,
-    /// because only a live sender can read the queue depth.
+    /// Unwritten messages are counted only while a producer is still
+    /// attached, because only a live sender can read the queue depth. The
+    /// count adds the message the consumer already took off the channel and
+    /// is still handling: receiving it freed its slot, but it is not written.
     fn queue_at_deadline(&self) -> QueueAtDeadline {
         let live_sender = self.queue_view.as_ref().and_then(mpsc::WeakSender::upgrade);
-        match live_sender.map(|tx| tx.max_capacity() - tx.capacity()) {
-            Some(0) => QueueAtDeadline::Empty,
-            Some(depth) => QueueAtDeadline::Abandoned(u64::try_from(depth).unwrap_or(u64::MAX)),
-            None => QueueAtDeadline::Unknown,
+        let Some(tx) = live_sender else {
+            return QueueAtDeadline::Unknown;
+        };
+        let queued = u64::try_from(tx.max_capacity() - tx.capacity()).unwrap_or(u64::MAX);
+        let in_hand = u64::from(self.counters.is_handling_message());
+        match queued.saturating_add(in_hand) {
+            0 => QueueAtDeadline::Empty,
+            unwritten => QueueAtDeadline::Abandoned(unwritten),
         }
     }
 
@@ -495,6 +504,7 @@ fn run_writer(
     state.prune_once(retention_days, &counters);
 
     while let Some(msg) = rx.blocking_recv() {
+        let _handling = counters.begin_handling_message();
         match msg.into_command() {
             WriterCommand::Request(record) => state.persist(&record, &counters),
             WriterCommand::CapabilityEvent(event, stamp) => {

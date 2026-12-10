@@ -6,8 +6,8 @@
 //! epochs), keyed on the inbound session key alone, stamped onto
 //! `meta.prefix_epoch_event` on both the completion and streaming paths,
 //! logging the INFO advisory at most once per process and never for a
-//! compaction reseed, and
-//! carried across a hot-reload rebuild by SHARING the store and the latch.
+//! compaction reseed, and carried across a hot-reload rebuild by SHARING the
+//! store and the latch.
 
 use super::*;
 use crate::config::{ProviderEntry, RetryPolicy};
@@ -361,6 +361,7 @@ async fn the_line_carries_only_a_hashed_session_key_lengths_and_the_epoch() {
         .first()
         .unwrap_or_else(|| panic!("expected a rewrite line, got events: {events:?}"));
     assert_eq!(line.target, "routectl_router::router::prefix_rewrite");
+    assert_eq!(line.level, tracing::Level::INFO);
     assert_eq!(
         line.field("session_key_hash"),
         Some(

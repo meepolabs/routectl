@@ -287,8 +287,8 @@ impl Router {
     }
 
     /// Advisory INFO line for an in-epoch prefix rewrite. INFO, not WARN: an
-    /// ordinary client session can rewrite its prefix on its first streamed
-    /// request, so the line is not by itself a fault. Edge-triggered
+    /// ordinary client session can produce it early on, when the client
+    /// re-renders an earlier turn, so the line is not by itself a fault. Edge-triggered
     /// per-process (not per-session, the settled trade for a log-only
     /// diagnostic): the first rewrite any session shows logs, later ones stay
     /// silent and the `prefix_epoch_event` column carries the unsuppressed

@@ -791,7 +791,9 @@ fn seed_meta(conn: &Connection, now_ms: i64) -> Result<(), rusqlite::Error> {
 /// `PRAGMA user_version` atomically with its own DDL, so this loop does
 /// not set the version itself. `now_ms` seeds the `meta` creation
 /// timestamp when the v0 -> v1 step runs. A run that applied any step logs
-/// one INFO summary line; a current DB logs nothing.
+/// one INFO summary line; a current DB logs nothing. A step that fails after
+/// earlier steps of the same run committed logs one WARN naming the version
+/// reached, then returns its error.
 pub fn migrate_to_current(conn: &Connection, now_ms: i64) -> Result<i64, MigrateError> {
     let from_version = read_user_version(conn)?;
     let mut version = from_version;
@@ -804,31 +806,9 @@ pub fn migrate_to_current(conn: &Connection, now_ms: i64) -> Result<i64, Migrate
     }
 
     while version < SCHEMA_VERSION {
-        match version {
-            0 => migrate_v0_to_v1(conn, now_ms)?,
-            1 => migrate_v1_to_v2(conn)?,
-            2 => migrate_v2_to_v3(conn)?,
-            3 => migrate_v3_to_v4(conn)?,
-            4 => migrate_v4_to_v5(conn)?,
-            5 => migrate_v5_to_v6(conn)?,
-            6 => migrate_v6_to_v7(conn)?,
-            7 => migrate_v7_to_v8(conn)?,
-            8 => migrate_v8_to_v9(conn)?,
-            9 => migrate_v9_to_v10(conn)?,
-            10 => migrate_v10_to_v11(conn)?,
-            11 => migrate_v11_to_v12(conn)?,
-            12 => migrate_v12_to_v13(conn)?,
-            13 => migrate_v13_to_v14(conn)?,
-            14 => migrate_v14_to_v15(conn)?,
-            15 => migrate_v15_to_v16(conn)?,
-            16 => migrate_v16_to_v17(conn)?,
-            17 => migrate_v17_to_v18(conn)?,
-            18 => migrate_v18_to_v19(conn)?,
-            19 => migrate_v19_to_v20(conn)?,
-            20 => migrate_v20_to_v21(conn)?,
-            21 => migrate_v21_to_v22(conn)?,
-            22 => migrate_v22_to_v23(conn)?,
-            other => unreachable!("no migration step from version {other}"),
+        if let Err(err) = apply_step(conn, version, now_ms) {
+            log_stopped_partway(from_version, version, &err);
+            return Err(err.into());
         }
         version = read_user_version(conn)?;
     }
@@ -844,6 +824,51 @@ pub fn migrate_to_current(conn: &Connection, now_ms: i64) -> Result<i64, Migrate
     }
 
     Ok(version)
+}
+
+/// Apply the one forward step that starts at `version`. Each step commits on
+/// its own, together with its version stamps.
+fn apply_step(conn: &Connection, version: i64, now_ms: i64) -> Result<(), rusqlite::Error> {
+    match version {
+        0 => migrate_v0_to_v1(conn, now_ms),
+        1 => migrate_v1_to_v2(conn),
+        2 => migrate_v2_to_v3(conn),
+        3 => migrate_v3_to_v4(conn),
+        4 => migrate_v4_to_v5(conn),
+        5 => migrate_v5_to_v6(conn),
+        6 => migrate_v6_to_v7(conn),
+        7 => migrate_v7_to_v8(conn),
+        8 => migrate_v8_to_v9(conn),
+        9 => migrate_v9_to_v10(conn),
+        10 => migrate_v10_to_v11(conn),
+        11 => migrate_v11_to_v12(conn),
+        12 => migrate_v12_to_v13(conn),
+        13 => migrate_v13_to_v14(conn),
+        14 => migrate_v14_to_v15(conn),
+        15 => migrate_v15_to_v16(conn),
+        16 => migrate_v16_to_v17(conn),
+        17 => migrate_v17_to_v18(conn),
+        18 => migrate_v18_to_v19(conn),
+        19 => migrate_v19_to_v20(conn),
+        20 => migrate_v20_to_v21(conn),
+        21 => migrate_v21_to_v22(conn),
+        22 => migrate_v22_to_v23(conn),
+        other => unreachable!("no migration step from version {other}"),
+    }
+}
+
+/// A run that committed at least one step before a later one failed leaves the
+/// file at an intermediate version; say which, since the error does not.
+fn log_stopped_partway(from_version: i64, reached_version: i64, error: &rusqlite::Error) {
+    if reached_version > from_version {
+        tracing::warn!(
+            target: "routectl_usage::migrate",
+            from_version,
+            reached_version,
+            error = %error,
+            "usage schema migration stopped before the current format",
+        );
+    }
 }
 
 /// Delete the legacy capability observations that precede the replay
