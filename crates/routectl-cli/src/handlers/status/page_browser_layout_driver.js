@@ -611,14 +611,16 @@
   var TWO_DIGIT_TALLY = { broken: 12, degraded: 30 };
   var WIDE_TALLY = { broken: 9000000, degraded: 9000000 };
 
-  // The aggregate answer `agg` badged by `tally`, or with no badge at all
-  // for a null tally.
+  // The aggregate answer `agg` badged by `tally`: the first three model
+  // rows degraded and the rest left as served; a null tally clears every
+  // badge and sets every model row ok.
   function serveTally(agg, tally) {
     var attention = agg.panels.attention.data;
     attention.counts.broken = tally ? tally.broken : 0;
     attention.counts.degraded = tally ? tally.degraded : 0;
     agg.panels.models.data.rows.forEach(function (row, i) {
-      row.state = tally && i < 3 ? 'degraded' : 'ok';
+      if (!tally) { row.state = 'ok'; }
+      else if (i < 3) { row.state = 'degraded'; }
     });
   }
 
@@ -1462,6 +1464,7 @@
   // The spacing read in a frame resized through the sweep's widths, with
   // two-digit badges, one reading per width.
   d.scenario('layout-tab-spacing-sweep', function () {
+    // Before the frame guard: the framed copy is the page the sweep reads.
     servedTwoDigit();
     if (window.top !== window) { return new Promise(function () {}); }
     var frame = document.createElement('iframe');

@@ -497,7 +497,8 @@
 
   // Where each entry of the list and the section head sit on the page, by
   // id (a cause line's or an item's), with the pane's presence and how it
-  // is drawn.
+  // is drawn, and how many columns the list's grid lays out (two when the
+  // pane stands beside the list, one when it stacks).
   function listPlaces() {
     var places = {};
     var head = document.querySelector('#body-models [data-unit="models-lanes"] > .card-head');
@@ -506,12 +507,20 @@
       var node = li.querySelector('[id]');
       if (node) { places[node.id] = layoutPlace(node); }
     });
-    return { places: places, pane: !!document.getElementById(PANE), pane_drawn: paneDrawn(), rows: rows() };
+    var list = document.getElementById(LIST);
+    var grid = list ? list.parentElement : null;
+    return {
+      places: places,
+      pane: !!document.getElementById(PANE),
+      pane_drawn: paneDrawn(),
+      grid_columns: grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : null,
+      rows: rows()
+    };
   }
 
   // The pane as laid out: null when it is absent or not displayed, else its
-  // box and its heading's, what it holds, and whether it sits in the list's
-  // grid beside or under the list.
+  // box and its heading's, what it holds, and whether it is a child of the
+  // list's grid.
   function paneDrawn() {
     var pane = document.getElementById(PANE);
     if (!pane || !pane.offsetParent) { return null; }
@@ -550,6 +559,59 @@
       return d.sleep(300);
     }).then(function () {
       out.landed = listPlaces();
+      out.inner_width = window.innerWidth;
+      return out;
+    });
+  });
+
+  // What a pick leaves: the marked item, focus, the announcement, whether
+  // the pane is displayed and fading, and the page's scroll.
+  function pickTrace() {
+    var pane = document.getElementById(PANE);
+    var p = picture();
+    return {
+      current: p.current,
+      focused: p.focused,
+      announce: p.announce,
+      fading: p.fading,
+      scroll_y: p.scroll_y,
+      pane_displayed: !!pane && !!pane.offsetParent,
+      pane_upstream: p.pane_upstream
+    };
+  }
+
+  // The second model picked from the keyboard's place while the seven-day
+  // read is held, then the third once it answered.
+  d.scenario('models-held-pick', function () {
+    var out = {};
+    var body = document.getElementById('body-models');
+    function pickFocused(at) {
+      var target = itemButtons()[at];
+      var upstream = textIn(target, '.models-upstream');
+      target.focus();
+      target.click();
+      return d.sleep(100).then(function () {
+        var trace = pickTrace();
+        trace.target = upstream;
+        trace.focus_on_target = document.activeElement === itemOf(upstream);
+        return trace;
+      });
+    }
+    return d.waitUntil('the held list', function () {
+      return !!document.getElementById(LIST) && !!body.querySelector('.skeleton');
+    }).then(function () {
+      out.before = pickTrace();
+      return pickFocused(1);
+    }).then(function (trace) {
+      out.held = trace;
+      out.held.query_answered = !!window.routectlModelsAnswered;
+      return d.waitUntil('the whole list', lanesDrawn, 30000);
+    }).then(function () {
+      return d.sleep(300);
+    }).then(function () {
+      return pickFocused(2);
+    }).then(function (trace) {
+      out.landed = trace;
       out.inner_width = window.innerWidth;
       return out;
     });

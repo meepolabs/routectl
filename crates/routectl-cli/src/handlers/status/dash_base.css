@@ -88,18 +88,19 @@
      nor a range moves the controls left of them. */
   --col-range-slot: 5rem;
   --col-range-trigger: 5rem;
-  /* What the window's width adds to the tabs row's spacing: nothing at
-     45rem, where six badged tabs and the controls just fit, rising evenly
-     (8 px per 720 px of width) to --sp-2 at 90rem, so the tabs open up as
-     the window widens with no width at which they jump. */
+  /* What the window's width adds to the tabs row's spacing: nothing up to
+     45rem, where six badged tabs and the controls just fit, then 1 px per
+     90 px of width past 45rem up to --sp-2 (720 px past 45rem: 90rem at
+     default text, 2160 px at 200% text), so the tabs open up as the window
+     widens with no width at which they jump. */
   --tab-grow: clamp(0px, calc((100vw - 45rem) / 90), var(--sp-2));
-  /* A tab's side padding and the gap between tabs: 4 and 2 px at 45rem,
-     12 and 4 px from 90rem on. */
+  /* A tab's side padding and the gap between tabs: 4 and 2 px up to 45rem,
+     12 and 4 px once the growth is full. */
   --tab-pad-x: calc(var(--sp-1) + var(--tab-grow));
   --tab-gap: calc(var(--sp-half) + var(--tab-grow) / 4);
-  /* The least room before the poll dot: 4 px at 45rem, 28 px from 90rem
-     on, growing faster than the tabs' spacing so the dot reads apart from
-     the last tab. */
+  /* The least room before the poll dot: 4 px up to 45rem, 28 px once the
+     growth is full, growing faster than the tabs' spacing so the dot reads
+     apart from the last tab. */
   --poll-room: calc(var(--sp-1) + 3 * var(--tab-grow));
   /* A usage meter list's columns: the window label, the bar (never
      narrower than 4rem, so a long label wraps before the bar collapses)

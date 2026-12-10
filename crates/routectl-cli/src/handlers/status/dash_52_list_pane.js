@@ -34,8 +34,9 @@
   //   spec.itemClass    optional, item -> a class for its button, or null
   //   spec.held         optional, a node standing for items not drawn yet:
   //                     it ends the list as an entry of its own, and the
-  //                     pane shows the item's heading over the loading form
-  //                     until those items are drawn
+  //                     pane holds the item's heading over the loading form
+  //                     until those items are drawn (shown beside the list,
+  //                     hidden while stacked: dash_list_pane.css)
   function listPane(spec) {
     var keyed = spec.items.map(function (item) { return { row: item, key: spec.itemKey(item) }; });
     checkRowKeys(spec.id, keyed);
@@ -134,9 +135,9 @@
   // The pane: a region named by its heading, the heading focusable so a
   // pick on a narrow window can move focus to it. On a wide window it
   // scrolls on its own, so it is a tab stop too. While the list is held the
-  // pane is the same box with the loading form under its heading, so the
-  // content that replaces the form lands without moving the box or the
-  // heading.
+  // pane is the same box with the loading form under its heading, so beside
+  // the list the content that replaces the form lands without moving the
+  // box or the heading; stacked, the held pane is not displayed.
   function listPaneDetail(spec, item) {
     var pane = document.createElement('section');
     pane.id = spec.id + '-detail';
@@ -167,7 +168,9 @@
   // render path, then show the change. On a wide window the pane is in view
   // beside the list, so the pick is announced and the pane fades in from
   // its top; on a narrow one the pane is scrolled to and its heading takes
-  // focus, which a screen reader reads, so nothing is announced.
+  // focus, which a screen reader reads, so nothing is announced. A pane not
+  // displayed (held while stacked) counts as none: the pick moves the list's
+  // mark alone, and the list's loading entry already says what is pending.
   function onListPick(node, key) {
     var list = node.closest('.lp-list');
     if (!list) { return; }
@@ -181,7 +184,7 @@
     renderActiveTab();
     var pane = el(list.id + '-detail');
     var title = el(list.id + '-detail-title');
-    if (!pane || !title) { return; }
+    if (!pane || !title || !pane.offsetParent) { return; }
     pane.scrollTop = 0;
     pane.classList.remove(LIST_PANE_FADE);
     void pane.offsetWidth;

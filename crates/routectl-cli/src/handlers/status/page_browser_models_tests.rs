@@ -410,16 +410,7 @@ fn page_browser_models_cause_lines_draw_before_the_lanes_query_and_stay_put() {
                 assert_eq!(after, place, "{window}: the head moved: {out:#}");
                 continue;
             }
-            for key in ["top", "left"] {
-                let (a, b) = (
-                    place[key].as_f64().expect("a place"),
-                    after[key].as_f64().expect("a place"),
-                );
-                assert!(
-                    (a - b).abs() <= 0.5,
-                    "{window}: `{id}` {key} moved from {a} to {b}: {out:#}"
-                );
-            }
+            assert_kept_place(&format!("{window}: `{id}`"), place, after, &out);
         }
         assert_eq!(landed["pane"], true, "{window}: {out:#}");
         assert!(
@@ -466,13 +457,14 @@ const HELD_PANE_SETUPS: [PaneSetup; 4] = [
     },
 ];
 
-/// `models-held-causes` in the setup's window and text size.
-fn held_causes_in(setup: &Setup) -> Value {
+/// A scenario of the held seven-day read in the setup's window and text
+/// size.
+fn held_lanes_in(name: &'static str, setup: &Setup) -> Value {
     let window = format!("--window-size={},900", setup.width);
     let preferences = json!({ "webkit": { "webprefs": { "default_font_size": setup.font_px } } });
     browser::run_scenario_in_profile(
         &browser::Scenario {
-            name: "models-held-causes",
+            name,
             hash: "models",
             snippets: &[FLEET_LANES_HELD, MODELS_DRIVER],
             budget_ms: MODELS_BUDGET_MS,
@@ -520,7 +512,7 @@ fn page_browser_models_the_pane_shows_loading_while_the_lanes_query_is_held_and_
         side_by_side,
     } in &HELD_PANE_SETUPS
     {
-        let out = held_causes_in(setup);
+        let out = held_lanes_in("models-held-causes", setup);
         let name = setup.name;
         let (held, landed) = (&out["held"], &out["landed"]);
         assert_eq!(
@@ -528,6 +520,11 @@ fn page_browser_models_the_pane_shows_loading_while_the_lanes_query_is_held_and_
             "{name}: premise, the read was out: {out:#}"
         );
         let (was, now) = (&held["pane_drawn"], &landed["pane_drawn"]);
+        let columns = if *side_by_side { 2 } else { 1 };
+        assert_eq!(
+            held["grid_columns"], columns,
+            "{name}: premise, the list's grid lays out {columns} column(s): {out:#}"
+        );
 
         assert!(!now.is_null(), "{name}: the landed pane is drawn: {out:#}");
         assert_eq!(now["busy"], Value::Null, "{name}: {out:#}");
@@ -575,6 +572,75 @@ fn page_browser_models_the_pane_shows_loading_while_the_lanes_query_is_held_and_
             }
             assert_kept_place(&format!("{name}: `{id}`"), place, after, &out);
         }
+    }
+}
+
+/// A pick while the seven-day per-model read is held. Stacked (720 px) the
+/// held pane is not displayed, so it counts as no pane: the pick marks the
+/// item and draws that model's heading in the hidden pane, but the page
+/// does not scroll, focus stays on the picked item, nothing is announced and
+/// the pane is not set fading. Beside the list (1440 px) the held pane shows
+/// the picked model's heading over the loading form, marked busy, so the
+/// pick is announced as on a landed pane. Positive controls: once the read
+/// lands, a stacked pick scrolls to the pane and moves focus to its heading,
+/// and a pick beside the list is announced.
+///
+/// Mutation check: drop the not-displayed test from onListPick's pane guard
+/// -> red (stacked and held, the hidden pane is set fading).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_pick_while_the_lanes_query_is_held_and_stacked_moves_nothing() {
+    for (setup, side_by_side) in [(&FLOOR, false), (&DEFAULT_TEXT, true)] {
+        let out = held_lanes_in("models-held-pick", setup);
+        let name = setup.name;
+        let (before, held, landed) = (&out["before"], &out["held"], &out["landed"]);
+        assert_eq!(
+            held["query_answered"], false,
+            "{name}: premise, the read was out: {out:#}"
+        );
+        let target = held["target"].as_str().expect("a held target");
+        assert_eq!(held["current"], json!([target]), "{name}: {out:#}");
+        assert_eq!(
+            held["pane_upstream"], target,
+            "{name}: positive control, the pick drew its pane: {out:#}"
+        );
+        assert_eq!(held["pane_displayed"], side_by_side, "{name}: {out:#}");
+
+        let landed_target = landed["target"].as_str().expect("a landed target");
+        assert_eq!(landed["pane_displayed"], true, "{name}: {out:#}");
+        assert_eq!(landed["fading"], true, "{name}: {out:#}");
+        if side_by_side {
+            assert_eq!(
+                held["announce"],
+                format!("Details for {target}"),
+                "{name}: {out:#}"
+            );
+            assert_eq!(held["fading"], true, "{name}: {out:#}");
+            assert_eq!(
+                landed["announce"],
+                format!("Details for {landed_target}"),
+                "{name}: {out:#}"
+            );
+            continue;
+        }
+        assert_eq!(
+            held["focus_on_target"], true,
+            "{name}: focus stays on the picked item: {out:#}"
+        );
+        assert_eq!(held["scroll_y"], before["scroll_y"], "{name}: {out:#}");
+        assert_eq!(held["announce"], before["announce"], "{name}: {out:#}");
+        assert_eq!(
+            held["fading"], false,
+            "{name}: the hidden pane fades: {out:#}"
+        );
+        assert_eq!(
+            landed["focused"], "models-lanes-detail-title",
+            "{name}: positive control, a landed pick focuses the heading: {out:#}"
+        );
+        assert!(
+            landed["scroll_y"].as_f64() > before["scroll_y"].as_f64(),
+            "{name}: positive control, a landed pick scrolls to the pane: {out:#}"
+        );
     }
 }
 

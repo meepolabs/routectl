@@ -75,10 +75,11 @@
   // still in use in the view's order, each cause line over the first model
   // it names, then the rest under one muted label. A model is in one place
   // or the other, whole. A `held` list is the settled part of one the
-  // seven-day read has not answered for: it ends in a loading entry, and
-  // the pane shows its loading form until the rest of the list lands, so
-  // that nothing drawn moves when they do, whether the pane stands beside
-  // the list or under it (dash_list_pane.css).
+  // seven-day read has not answered for: it ends in a loading entry, so
+  // that nothing drawn moves when the rest lands. Beside the list the pane
+  // shows the picked model's heading over the loading form; stacked, the
+  // rest lands above the pane, so the pane is hidden while held
+  // (dash_list_pane.css) and the list's loading entry stands for the wait.
   function modelsListSection(groups, ctx, held) {
     var kept = [];
     var unused = [];
