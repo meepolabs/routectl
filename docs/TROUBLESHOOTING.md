@@ -237,20 +237,22 @@ Run `routectl init`; see [Getting started](GETTING-STARTED.md).
 
 ## An account shows no usage reading
 
-On the dashboard's Accounts tab, each subscription account shows bars for how much of its usage windows is
-left. routectl fills them from two sources: the headers of the provider's answers to your requests, and a
-background usage poll that asks the provider's usage address about an account that has gone 5 minutes
-without a reading.
+On the dashboard's Accounts tab, each Claude or ChatGPT account shows bars for how much of each usage window
+is used. routectl fills them from two sources: the usage headers on the provider's answers to your requests,
+and a background usage poll that asks the provider's usage endpoint about an account that has gone 5 minutes
+without a reading (see [Background usage poll](CONFIGURATION.md#background-usage-poll)).
 
 The Accounts tab can show the poll line `usage poll failed (answer not understood)`, or
 `usage poll read, no usage windows` with no bars. The provider's usage answer differs between accounts and
 plans, so routectl may not understand the one your account gets.
 
-- Your requests are still served. The poll never makes an account unusable, and it never trips a breaker.
-  With no fresh reading, an account ranks below the accounts that have one when routectl places a new
-  conversation in a pool. A conversation already on an account stays on it.
-- The bars fill from the answer headers as you use the account, so a reading appears with your next
-  requests.
+- Your requests are still served. The poll never takes an account out of use.
+- After `answer not understood`, the account has no fresh reading, so it ranks below the accounts that have
+  one when routectl places a new conversation in a pool. After `read, no usage windows`, routectl treats the
+  account as having no usage limit, so it can place new conversations there first. Neither moves a
+  conversation that is already on an account.
+- When the provider's answers to your requests carry its usage headers, the bars fill from them as you use
+  the account.
 
 Report it, so routectl can be taught your account's answer. In the bug report, quote the log lines that
 contain these texts. Both are in the log at the default level:
@@ -262,9 +264,11 @@ a usage body member is not a window and was skipped
 
 The fields that describe the answer, `body_error`, `body_member`, `body_members`, `member` and `members`,
 carry member names and JSON types only, never a value from the answer. The `seat` field names your account as you
-configured it, so check it before you paste. The first line is written at most once every 5 minutes, so it
-can describe another account's poll; quote every one from the time of the problem. The log reference is in
-[Background usage poll lines](LOGGING.md#background-usage-poll-lines).
+configured it, so check it before you paste. The first line is written at most once every 5 minutes for all
+accounts together, so it can describe another account. The second is written once per member name for each
+run of routectl, so look for it from the last start of routectl, not only at the time of the problem. The
+log reference is in [Quota reading INFO lines](LOGGING.md#quota-reading-info-lines) and the
+[WARN and ERROR catalog](LOGGING.md#warn-and-error-catalog).
 
 ## Report a problem
 

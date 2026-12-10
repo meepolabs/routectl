@@ -256,8 +256,8 @@ jitter_ms                     = 50
 # Every failure class but an unknown one falls back to the next chain
 # entry; the one per-class setting is the same-target retry count, which
 # replaces max_attempts for the classes it names. See docs/CONFIGURATION.md.
-request_timeout_ms            = 300000        # 5 min per attempt
-stream_first_byte_timeout_ms  = 90000         # 90s -- thinking models stall
+request_timeout_ms            = 1800000       # the default: 30 min per attempt
+stream_first_byte_timeout_ms  = 300000        # the default: 5 min to the first content
 
 # [retry.classes]
 # server-error = 2

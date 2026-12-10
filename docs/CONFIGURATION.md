@@ -818,10 +818,10 @@ other target remains the client gets a **local HTTP 400**
 (`invalid_request_error` on the Anthropic envelope, `validation_error` on
 the OpenAI one) naming the defect class and the offending message index,
 never a tool id or tool content. Separately, an
-`anthropic-messages` or `bedrock-invoke` entry refuses a tool result turn
-(for example an OpenAI `role: tool` message or a Responses
-`function_call_output`) whose tool-call id is missing or empty locally (`tool-call-id-missing`), since it builds that
-result's block from the id, and the chain likewise moves on. A
+`anthropic-messages` or `bedrock-invoke` entry refuses locally
+(`tool-call-id-missing`) a tool result turn whose tool-call id is missing
+or empty (for example an OpenAI `role: tool` message or a Responses
+`function_call_output`), since it builds that result's block from the id, and the chain likewise moves on. A
 `tool_result` block a client sends on `/v1/messages` is relayed as is, so
 an empty or absent `tool_use_id` there reaches the upstream. Either way,
 when the id-less result follows a tool call turn, the pairing defect is
@@ -2117,7 +2117,7 @@ accounting is per-attempt (not per-request).
 | `stream_first_byte_timeout_ms` | Option<u64> | 300000 (5 min)  | Per-provider first-content timeout for streaming responses (content-free leading chunks do not satisfy it). Resolution order: per-model > per-provider > claiming pool > global `[retry] stream_first_byte_timeout_ms` > 300000 (5 min). |
 
 `rpm_limit` is unlimited when no tier sets it. The circuit breaker is
-on for every provider and pool seat: with nothing configured, 5
+on for every model and every account of a pool: with nothing configured, 5
 consecutive failed attempts open it for 60s, after which one request
 re-tests the seat. A failed re-test opens it for another window; only a
 successful request closes it, so the status surfaces list the seat as
@@ -2344,7 +2344,8 @@ routectl WHEN it resets -- via the `Retry-After` header, or the Codex
 `usage_limit_reached` `resets_at` / `resets_in_seconds` fields --
 routectl honors that reset instead of re-probing on the flat backoff
 schedule. A small reset is folded into the next in-loop retry sleep;
-a larger one parks the provider's circuit breaker open until the reset
+a larger one parks that model's circuit breaker (that account's, in a
+pool) open until the reset
 elapses, so the fallback chain skips that exhausted seat rather than
 hammering it.
 

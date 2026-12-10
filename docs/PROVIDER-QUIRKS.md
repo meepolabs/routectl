@@ -894,7 +894,7 @@ context_management = true
 
 [models.ds-claude]
 provider          = "deepseek-anthropic"
-upstream          = "deepseek-reasoner"
+upstream          = "deepseek-v4-pro"
 history_reasoning = "preserve"
 ```
 

@@ -164,7 +164,7 @@ A running routectl applies this change to the next request. No restart is needed
 ## A whole config, for reference
 
 This is a complete config with two key-backed providers. It holds the `deepseek` provider, the `fast` model
-and the `default` alias from the steps above, plus an Anthropic provider, a second model and a fallback
+(with `reasoning_dialect = "deepseek"` added) and the `default` alias from the steps above, plus an Anthropic provider, a second model and a fallback
 alias that the steps do not add. It loads as it stands once both variables are set. It belongs in `~/.config/routectl/config.toml`.
 
 ```toml

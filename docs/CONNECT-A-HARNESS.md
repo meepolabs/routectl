@@ -80,8 +80,7 @@ Status: TESTED.
    claude
    ```
 
-2. The first time, Claude Code asks whether to use this API key. Choose `Yes`; in Claude Code 2.1.340 the
-   answer selected at first is `No`.
+2. The first time, Claude Code asks whether to use this API key. Choose `Yes`.
 
 3. Run `/status` inside Claude Code. The `Anthropic base URL` line shows `http://127.0.0.1:8787`.
 
