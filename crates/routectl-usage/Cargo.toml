@@ -34,7 +34,7 @@ tokio = { workspace = true, features = ["sync"] }
 # from inside SQLite's VM loop (no watchdog thread).
 # `backup` is the online backup API that copies the ledger aside before a
 # schema step runs.
-rusqlite = { version = "0.41", features = ["backup", "bundled", "fallible_uint", "hooks"] }
+rusqlite = { version = "0.43", features = ["backup", "bundled", "fallible_uint", "hooks"] }
 time.workspace = true
 
 [dev-dependencies]
