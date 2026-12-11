@@ -182,8 +182,8 @@ pub enum SeatSurface {
 /// accepts.
 pub const NO_EXACT_LOGIN_COMMAND: &str = "this seat's label holds a character that cannot be \
      shown, so its login command cannot be printed; in the provider entry's oauth:// reference, \
-     change the label to ASCII letters, digits, hyphens and underscores only, then log in with \
-     that label";
+     delete the label and type it again using only ASCII letters, digits, hyphens and \
+     underscores, then log in with that label";
 
 /// For a seat whose command fails to print only because of the config path.
 pub const NO_EXACT_CONFIG_PATH: &str = "the config file's path holds a character that cannot be \
