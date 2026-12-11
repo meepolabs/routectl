@@ -697,46 +697,10 @@ fn surface_against(
     label: Option<&str>,
     yes: bool,
 ) -> Result<SurfaceOutcome> {
-    let snapshot_text = match String::from_utf8(snapshot.clone()) {
-        Ok(text) => text,
-        Err(e) => {
-            return Ok(skip(
-                SkipReason::Unparseable {
-                    detail: format!("config is not UTF-8: {e}"),
-                },
-                family,
-                label,
-            ));
-        }
+    let (snapshot_text, prev) = match plannable(&snapshot) {
+        Ok(pair) => pair,
+        Err(reason) => return Ok(skip(reason, family, label)),
     };
-    if let Err(e) = preflight(&snapshot_text) {
-        return Ok(skip(
-            SkipReason::Unwritable {
-                detail: e.to_string(),
-            },
-            family,
-            label,
-        ));
-    }
-    let prev = match parse_config(&snapshot_text) {
-        Ok(config) => config,
-        Err(e) => {
-            return Ok(skip(
-                SkipReason::Unparseable {
-                    detail: redact_parse_error(&e),
-                },
-                family,
-                label,
-            ));
-        }
-    };
-    // A join is derived from the snapshot's pools and members, so a snapshot
-    // the validator refuses would have its defects planned around and
-    // copied forward rather than reported.
-    let invalid = validation_report(&prev, Some(&snapshot_text)).errors;
-    if !invalid.is_empty() {
-        return Ok(skip(SkipReason::Invalid { errors: invalid }, family, label));
-    }
 
     // `plan`'s only `Err` is an oauth id with no known provider shape, which
     // the CLI's accepted set (the login registry) cannot produce. It is still
@@ -840,6 +804,55 @@ fn surface_against(
     // candidate.
     print_availability(&next, &entry_name);
     Ok(SurfaceOutcome::Written { entry_name })
+}
+
+/// The text and parsed config `snapshot` holds, when it passes every check
+/// [`surface`] makes before it plans; otherwise why it does not.
+fn plannable(snapshot: &[u8]) -> std::result::Result<(String, Config), SkipReason> {
+    let text = String::from_utf8(snapshot.to_vec()).map_err(|e| SkipReason::Unparseable {
+        detail: format!("config is not UTF-8: {e}"),
+    })?;
+    preflight(&text).map_err(|e| SkipReason::Unwritable {
+        detail: e.to_string(),
+    })?;
+    let config = parse_config(&text).map_err(|e| SkipReason::Unparseable {
+        detail: redact_parse_error(&e),
+    })?;
+    // A join is derived from the snapshot's pools and members, so a snapshot
+    // the validator refuses would have its defects planned around and
+    // copied forward rather than reported.
+    let invalid = validation_report(&config, Some(&text)).errors;
+    if !invalid.is_empty() {
+        return Err(SkipReason::Invalid { errors: invalid });
+    }
+    Ok((text, config))
+}
+
+/// The refusal [`surface`] would give a seat of `family` labelled `label`
+/// for the label's name alone (a character no entry name takes, or the
+/// reserved label), planned against the file at `config_path` as it is now.
+///
+/// `None` whenever [`surface`] would not reach that refusal: no plannable
+/// file (it skips instead), an entry that already carries the seat's ref
+/// (the label is never checked), or any refusal that depends on the rest of
+/// the config. Pure apart from reading the file, so a login can ask this
+/// before it starts.
+pub fn label_name_refusal(
+    config_path: &Path,
+    family: &str,
+    label: Option<&str>,
+) -> Option<SeatNamingError> {
+    let snapshot = read_snapshot(config_path).ok()?;
+    let (_, config) = plannable(&snapshot).ok()?;
+    match plan(&config, family, label).ok()? {
+        SurfacePlan::Refuse(RefuseReason::Naming(
+            refusal @ (SeatNamingError::UnusableToken {
+                kind: "seat label", ..
+            }
+            | SeatNamingError::ReservedLabel { .. }),
+        )) => Some(refusal),
+        _ => None,
+    }
 }
 
 /// How the post-commit failure tells the operator to be offered the change

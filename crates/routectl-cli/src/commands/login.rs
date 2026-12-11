@@ -13,10 +13,12 @@
 //! own byte snapshot and its own commit, so a config-writing login there
 //! would make every oauth `provider add` fail its snapshot check.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use routectl_auth::{LoginOptions, OAuthError, OAuthStore};
 use routectl_core::{Error, Result, render_operator_text};
+use routectl_router::seat_naming::SeatNamingError;
 
 use crate::commands::login_provider_block::provider_block;
 use crate::commands::login_surface;
@@ -58,6 +60,33 @@ pub async fn run(
     label: Option<&str>,
     surface: ConfigSurface<'_>,
 ) -> Result<()> {
+    let browser_login = async |opts: LoginOptions| {
+        let store = OAuthStore::open_default().await?;
+        routectl_auth::oauth::run_login(provider, &store, opts)
+            .await
+            .map(drop)
+    };
+    run_with(
+        provider,
+        print_url,
+        callback_port,
+        label,
+        surface,
+        browser_login,
+    )
+    .await
+}
+
+/// [`run`] with the step that opens the credential store and logs in passed
+/// as `log_in`, so everything around that step is testable without one.
+async fn run_with(
+    provider: &str,
+    print_url: bool,
+    callback_port: Option<u16>,
+    label: Option<&str>,
+    surface: ConfigSurface<'_>,
+    log_in: impl AsyncFnOnce(LoginOptions) -> std::result::Result<(), OAuthError>,
+) -> Result<()> {
     if print_url && !provider_supports_print_url(provider) {
         return Err(Error::Auth(format!(
             "{provider} login does not support --print-url; run the default \
@@ -65,9 +94,11 @@ pub async fn run(
         )));
     }
     let label = validate_label(label)?;
-    let store = OAuthStore::open_default()
-        .await
-        .map_err(|e| Error::Auth(e.to_string()))?;
+    if let (ConfigSurface::Auto { config_path, .. }, Some(label)) = (surface, label)
+        && let Some(refusal) = login_surface::label_name_refusal(config_path, provider, Some(label))
+    {
+        return Err(label_refusal_error(provider, label, &refusal));
+    }
     let opts = LoginOptions::new()
         .with_print_url(print_url)
         .with_callback_port(callback_port)
@@ -78,7 +109,7 @@ pub async fn run(
         print_url,
         callback_port,
     };
-    routectl_auth::oauth::run_login(provider, &store, opts)
+    log_in(opts)
         .await
         .map_err(|e| login_error(e, &invocation, surface))?;
     match surface {
@@ -88,6 +119,44 @@ pub async fn run(
         ConfigSurface::Skip { .. } => print_next_step(provider, label),
     }
     Ok(())
+}
+
+/// The error for a `--label` the config step would refuse for its name,
+/// returned before any login starts. It names no command line: the label to
+/// use instead is the operator's choice.
+fn label_refusal_error(provider: &str, label: &str, refusal: &SeatNamingError) -> Error {
+    let rerun = format!(
+        "Run the same `routectl login {}` command again",
+        shell_word(&render_operator_text(provider))
+    );
+    let (why, instead) = match refusal {
+        SeatNamingError::ReservedLabel { .. } => (
+            "it is reserved for the unlabeled seat",
+            "with another label".to_string(),
+        ),
+        _ => (
+            "a new provider entry is named after its label, and only ASCII letters, \
+             digits, `-` and `_` are usable in that name",
+            "with a label made only of those characters (a label that a provider \
+             entry's oauth:// reference already names is accepted as written)"
+                .to_string(),
+        ),
+    };
+    Error::Config(format!(
+        "{} cannot be used: {why}. Nothing was stored and no login was started. \
+         {rerun} {instead}",
+        label_phrase(label)
+    ))
+}
+
+/// How a message names `label`: in backticks when it prints exactly as
+/// written and holds no backtick, else without showing it, since a label
+/// with characters stripped, or a quote cut short, would read as another.
+fn label_phrase(label: &str) -> String {
+    match render_operator_text(label) {
+        Cow::Borrowed(shown) if !shown.contains('`') => format!("--label `{shown}`"),
+        _ => "the --label value, which holds a character that cannot be shown,".to_string(),
+    }
 }
 
 /// The flags of one login run, as the operator gave them.
@@ -196,6 +265,10 @@ fn print_next_step(provider: &str, label: Option<&str>) {
 fn provider_supports_print_url(provider: &str) -> bool {
     !matches!(provider, "codex")
 }
+
+#[cfg(test)]
+#[path = "login_label_tests.rs"]
+mod label_tests;
 
 #[cfg(test)]
 mod tests {
