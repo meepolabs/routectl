@@ -177,8 +177,9 @@ pub enum SeatSurface {
 /// For a configured seat whose label has no exact printable form. It names no
 /// command, not even a partial one, since one without the seat's exact label
 /// would log in a different seat; it names where the label is written (an
-/// entry's `credential` or its `account_id_ref`, whichever holds the
-/// `oauth://` reference) and what a label `routectl login --label` accepts.
+/// entry's `credential` or its `account_id_ref`, the one holding this
+/// seat's `oauth://` reference) and what a label `routectl login --label`
+/// accepts.
 pub const NO_EXACT_LOGIN_COMMAND: &str = "this seat's label holds a character that cannot be \
      shown, so its login command cannot be printed; in the provider entry's oauth:// reference, \
      change the label to ASCII letters, digits, hyphens and underscores only, then log in with \
