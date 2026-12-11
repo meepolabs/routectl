@@ -1690,6 +1690,43 @@ fn a_labeled_login_remediation_is_the_exact_command_or_none() {
     }
 }
 
+/// A seat named by an entry's `account_id_ref`, beside a credential that is
+/// not an `oauth://` ref, gets the label sentence when its label has no
+/// exact printable form: the sentence names the entry's `oauth://`
+/// reference, which is where that label is written, not its `credential`.
+///
+/// Mutation check: drop `account_id_ref` from `ProviderEntry::secret_uris`
+/// -> no finding reaches the seat and the row goes red.
+#[test]
+fn a_label_in_account_id_ref_gets_the_label_sentence() {
+    // Arrange
+    let cfg: Config = toml::from_str(
+        "version = 3\n\
+         [providers.codex-work]\n\
+         format = \"openai-responses\"\n\
+         base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+         credential = \"env://CODEX_JWT\"\n\
+         auth = \"bearer\"\n\
+         account_id_ref = \"oauth://codex#wo\u{200b}rk\"\n",
+    )
+    .expect("fixture parses");
+
+    // Act
+    let checks = gather_secret_checks(&cfg, Some(&[]), 1_000);
+    let oauth_check = checks
+        .iter()
+        .find(|check| check.scheme == "oauth://")
+        .unwrap_or_else(|| panic!("no oauth:// check among {} checks", checks.len()));
+    let finding = secret_finding(oauth_check);
+
+    // Assert
+    assert_eq!(finding.remediation.as_deref(), Some(NO_EXACT_LOGIN_COMMAND));
+    assert!(
+        NO_EXACT_LOGIN_COMMAND.contains("oauth:// reference"),
+        "{NO_EXACT_LOGIN_COMMAND}"
+    );
+}
+
 /// An `oauth://` ref whose stored seat is expired with no refresh token is a
 /// Warn carrying a `routectl login` remediation.
 #[test]

@@ -176,11 +176,13 @@ pub enum SeatSurface {
 
 /// For a configured seat whose label has no exact printable form. It names no
 /// command, not even a partial one, since one without the seat's exact label
-/// would log in a different seat; it names where the label is written and
-/// what a label `routectl login --label` accepts looks like.
+/// would log in a different seat; it names where the label is written (an
+/// entry's `credential` or its `account_id_ref`, whichever holds the
+/// `oauth://` reference) and what a label `routectl login --label` accepts.
 pub const NO_EXACT_LOGIN_COMMAND: &str = "this seat's label holds a character that cannot be \
-     shown, so its login command cannot be printed; in the provider entry's credential, change \
-     the label to ASCII letters, digits, hyphens and underscores only, then log in with that label";
+     shown, so its login command cannot be printed; in the provider entry's oauth:// reference, \
+     change the label to ASCII letters, digits, hyphens and underscores only, then log in with \
+     that label";
 
 /// For a seat whose command fails to print only because of the config path.
 pub const NO_EXACT_CONFIG_PATH: &str = "the config file's path holds a character that cannot be \
