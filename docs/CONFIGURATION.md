@@ -6624,6 +6624,15 @@ routectl logout  anthropic --label seat-b   # leaves the default intact
 routectl logout anthropic
 ```
 
+A label is made of ASCII letters, digits, `-` and `_`, and is not
+`default` (that names the unlabeled seat), because the provider entry a
+login offers is named after it (`<family>-<label>`). A label an existing
+entry's `oauth://` reference already names is accepted as written. When
+`routectl login` would offer to edit a config file, it checks the label
+against that file before the login starts, and refuses a label it could
+not name an entry for with nothing stored; with no config file the check
+does not run.
+
 Each seat carries its own credential and its own stable per-credential
 identity (the openai-responses `session-id` is minted per seat), so
 seats refresh and rotate independently. `routectl whoami` lists every
