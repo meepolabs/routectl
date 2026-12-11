@@ -96,6 +96,33 @@ EXIT_TOOL=3
 # shell for a case that requires an author to write both on one line.
 CONTROL_FIXTURE_MARKER='placeholder-slug.'
 
+# Second LINE-level exemption, also deliberately not a path entry: an npm
+# lock file's checksum line.
+#
+# An `"integrity"` value is random base64 written by npm, not by an author,
+# and it cannot be reworded: a short run in it can land on a bare-label core
+# (`/T8/` is a `T<n>` token to the hyphen-excluding tier). Excluding the
+# whole lock file would blind its names, versions and resolved URLs too.
+#
+# An ADDED line is skipped only when BOTH hold (`is_lock_integrity_line`):
+#   - the path from the diff's `+++ ` header has the final component exactly
+#     `package-lock.json`, in any directory (`x-package-lock.json` and
+#     `package-lock.json.bak` are scanned);
+#   - the WHOLE line, after optional leading blanks, is
+#     `"integrity": "sha<digits>-<base64>"` with optional `=` padding and an
+#     optional trailing comma. Both ends are anchored, so a second key, a
+#     comment or any other text on the line keeps it scanned. The base64
+#     characters are ASCII only, whatever the caller's locale.
+# The same line in any other file is scanned as usual.
+#
+# RESIDUAL COST, accepted: a label spelled inside the checksum value of such
+# a line rides through. The value admits only letters, digits, `+`, `/` and
+# `=`, so the cores that can sit there are the ones spelled in letters and
+# digits alone (`D<nn>`, `M<n>`, `T<n>`); every other core needs a hyphen,
+# a period, a space, an apostrophe, a parenthesis or an underscore.
+LOCK_FILE_NAME='package-lock.json'
+LOCK_INTEGRITY_LINE='^[[:blank:]]*"integrity": "sha[0-9]+-[A-Za-z0-9+/]+={0,2}",?$'
+
 # True (0) when a path is excluded. Directory entries (ending in `/`)
 # exclude any path UNDER that prefix; file entries match by EXACT
 # equality only, so `scripts/check-internal-ids.test.sh` does not also
@@ -448,15 +475,31 @@ append_line() {
     printf '%s\n' "$2" >>"$1" || tool_error "could not write $1"
 }
 
+is_lock_file() {
+    [[ "${1##*/}" == "$LOCK_FILE_NAME" ]]
+}
+
+# True (0) when LINE, added to a lock file, is exempt from the scan. The
+# match runs in the C locale: in a UTF-8 locale the bracket ranges also
+# admit non-ASCII letters, which would widen the exemption on one machine
+# and not on another.
+is_lock_integrity_line() {
+    local LC_ALL=C
+    local in_lock="$1" line="$2"
+    [[ "$in_lock" -eq 1 && "$line" =~ $LOCK_INTEGRITY_LINE ]]
+}
+
 # Split the ADDED lines (without the leading '+') of the unified diff in
 # DIFF into SCANNED (every non-excluded path) and SOURCES (the scanner's own
-# sources). The target path comes from the `+++ ` header, which is honoured
-# only inside a file header -- before the first hunk, or after a
-# `diff --git` line and before that file's first `@@` -- so an added line
-# whose content begins `++ ` cannot re-home the lines after it.
+# sources), dropping a lock file's checksum lines. The target path comes
+# from the `+++ ` header, which is honoured only inside a file header --
+# before the first hunk, or after a `diff --git` line and before that
+# file's first `@@` -- so an added line whose content begins `++ ` cannot
+# re-home the lines after it. The lock-file flag follows the same
+# header-only attribution as the destination.
 split_added_lines() {
     local diff="$1" scanned="$2" sources="$3"
-    local in_header=1 dest="$scanned" line path
+    local in_header=1 in_lock=0 dest="$scanned" line path added
     [[ -r "$diff" ]] || tool_error "could not read diff $diff"
     : >"$scanned" || tool_error "could not write $scanned"
     : >"$sources" || tool_error "could not write $sources"
@@ -468,24 +511,26 @@ split_added_lines() {
             '@@'*)
                 in_header=0
                 ;;
-            '+++ '*)
-                if [[ "$in_header" -eq 1 ]]; then
+            '+'*)
+                if [[ "$in_header" -eq 1 && "$line" == '+++ '* ]]; then
                     path="${line#+++ }"
                     path="${path#b/}"
+                    in_lock=0
                     if is_scanner_source "$path"; then
                         dest="$sources"
                     elif is_excluded "$path"; then
                         dest=""
+                    elif is_lock_file "$path"; then
+                        dest="$scanned"
+                        in_lock=1
                     else
                         dest="$scanned"
                     fi
-                elif [[ -n "$dest" ]]; then
-                    append_line "$dest" "${line#+}"
+                    continue
                 fi
-                ;;
-            '+'*)
-                if [[ -n "$dest" ]]; then
-                    append_line "$dest" "${line#+}"
+                added="${line#+}"
+                if [[ -n "$dest" ]] && ! is_lock_integrity_line "$in_lock" "$added"; then
+                    append_line "$dest" "$added"
                 fi
                 ;;
         esac

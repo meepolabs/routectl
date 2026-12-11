@@ -472,6 +472,93 @@ assert_diff_caught "the same ordinary-source line with the bare directory is cau
 "+++ b/crates/routectl-router/src/prices/models_dev.rs
 +// cached under $DOCS_DIR/window"
 
+# LOCK-FILE CHECKSUM LINES. An npm `integrity` value is random base64, so a
+# short run in it can spell a bare-label core: `/T5/` below is a `T<n>`
+# token. Such a line is skipped only in a file named exactly
+# `package-lock.json` and only when the whole line is the checksum entry.
+# The `notes.txt` pair shows the `/T5/` run is what trips the line.
+# Each row is `<verdict>|<path>|<added line>`.
+LOCK_CHECKSUM="sha512-Fgg9mQkXAQ6eV+Mi/T5/ND+T0ovgffeQfdylMNHtu9Rfw06ziRUtPhByNKPGKnOphytIyrHzFZZl6pkLdQ=="
+LOCK_LINE="      \"integrity\": \"$LOCK_CHECKSUM\","
+LOCK_ROWS=(
+    "clean|some/dir/package-lock.json|$LOCK_LINE"
+    "clean|package-lock.json|$LOCK_LINE"
+    "clean|some/dir/package-lock.json|\"integrity\": \"$LOCK_CHECKSUM\""
+    "caught|notes.txt|$LOCK_LINE"
+    "clean|notes.txt|${LOCK_LINE//\/T5\//\/Tx\/}"
+    "caught|some/dir/x-package-lock.json|$LOCK_LINE"
+    "caught|some/dir/package-lock.json.bak|$LOCK_LINE"
+    "caught|some/dir/package-lock.jsonc|$LOCK_LINE"
+    "caught|some/dir/package-lock.json|      \"resolved\": \"https://registry.npmjs.org/x/-/x-1.0.0.tgz#RV-99\","
+    "caught|some/dir/package-lock.json|      \"name\": \"RV-99\","
+    "caught|some/dir/package-lock.json|      \"name\": \"T5\","
+    "caught|some/dir/package-lock.json|$LOCK_LINE \"note\": \"RV-99\""
+    "caught|some/dir/package-lock.json|$LOCK_LINE // RV-99"
+    "caught|some/dir/package-lock.json|      \"note\": \"RV-99\", $LOCK_LINE"
+    "caught|some/dir/package-lock.json|      \"integrity\": \"RV-99\","
+    "caught|some/dir/package-lock.json|      \"integrity\": \"sha512-x RV-99\","
+)
+# Value-boundary rows. The first six hold a label in the value with no
+# space, each with exactly one kind of character the base64 class must keep
+# refusing: a hyphen, a period, an apostrophe, parentheses, an underscore
+# (the private-docs directory name), and a non-ASCII letter. The last three
+# pin the digit run after `sha`, the key, and the separator between the key
+# and the value.
+NON_ASCII_LETTER="$(printf '\303\251')"
+NON_ASCII_LOCK_LINE="      \"integrity\": \"sha512-ab${NON_ASCII_LETTER}/T5/cd==\","
+LOCK_ROWS+=(
+    "caught|some/dir/package-lock.json|      \"integrity\": \"sha512-ab/RV-99/cd==\","
+    "caught|some/dir/package-lock.json|      \"integrity\": \"sha512-ab/M1.2/cd==\","
+    "caught|some/dir/package-lock.json|      \"integrity\": \"sha512-ab/f3's/cd==\","
+    "caught|some/dir/package-lock.json|      \"integrity\": \"sha512-ab/TODO(M99)/cd==\","
+    "caught|some/dir/package-lock.json|      \"integrity\": \"sha512-ab/$DOCS_DIR/cd==\","
+    "caught|some/dir/package-lock.json|$NON_ASCII_LOCK_LINE"
+    "caught|some/dir/package-lock.json|      \"integrity\": \"sha512/M1.2/x-abcd==\","
+    "caught|some/dir/package-lock.json|      \"RV-99\": \"$LOCK_CHECKSUM\","
+    "caught|some/dir/package-lock.json|      \"integrity\": \"RV-99\", \"x\": \"$LOCK_CHECKSUM\","
+)
+for row in "${LOCK_ROWS[@]}"; do
+    IFS='|' read -r verdict lock_path lock_added <<<"$row"
+    lock_diff="+++ b/$lock_path
++$lock_added"
+    if [[ "$verdict" == clean ]]; then
+        assert_diff_clean "lock checksum row: $lock_path: $lock_added" "$lock_diff"
+    else
+        assert_diff_caught "lock checksum row: $lock_path: $lock_added" "$lock_diff"
+    fi
+done
+
+# The non-ASCII row only bites in a locale whose bracket ranges admit
+# non-ASCII letters, so it is asserted again under each installed locale of
+# that kind, whatever locale this self-test was started in.
+NON_ASCII_LOCK_DIFF="+++ b/some/dir/package-lock.json
++$NON_ASCII_LOCK_LINE"
+for loc in $(locale -a 2>/dev/null | grep -iE '^en_US\.utf-?8$'); do
+    LC_ALL="$loc" diff_stdin_status "$NON_ASCII_LOCK_DIFF" && rc=0 || rc=$?
+    expect_status "caught under $loc -- non-ASCII letter in a lock checksum value" "$EXIT_FOUND" "$rc"
+done
+
+# The exemption belongs to the lock file's own lines: the next file in the
+# same diff is scanned as usual. The first case is its control.
+assert_diff_clean "a lock checksum line followed by another lock file is clean" \
+"diff --git a/a/package-lock.json b/a/package-lock.json
++++ b/a/package-lock.json
+@@ -0,0 +1 @@
++$LOCK_LINE
+diff --git a/b/package-lock.json b/b/package-lock.json
++++ b/b/package-lock.json
+@@ -0,0 +1 @@
++$LOCK_LINE"
+assert_diff_caught "a lock file does not exempt the next file's checksum-shaped line" \
+"diff --git a/a/package-lock.json b/a/package-lock.json
++++ b/a/package-lock.json
+@@ -0,0 +1 @@
++$LOCK_LINE
+diff --git a/notes.txt b/notes.txt
++++ b/notes.txt
+@@ -0,0 +1 @@
++$LOCK_LINE"
+
 # PORTABLE mktemp. BSD / macOS mktemp has no `-p DIR` and no long options;
 # a GNU-only spelling in the self-test turns every commit-msg case into a
 # scanner error there. The stand-in refuses exactly those spellings and
