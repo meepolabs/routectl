@@ -79,6 +79,10 @@ mod name_render_tests;
 #[path = "doctor_attention_run_tests.rs"]
 mod doctor_attention_run_tests;
 
+#[cfg(test)]
+#[path = "unprintable_seat_tests.rs"]
+mod unprintable_seat_tests;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 

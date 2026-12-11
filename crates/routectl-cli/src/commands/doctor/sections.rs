@@ -20,7 +20,9 @@ use crate::commands::pricing::{
 };
 use crate::commands::probe::{UNKNOWN_OAUTH_PROVIDER_REASON, login_hint_for, probe_finding};
 use crate::commands::rerun::{
-    NO_EXACT_LOGIN_COMMAND, RerunCommand, backtick_quotable, seat_login_command, seat_login_hint,
+    NO_EXACT_LOGIN_COMMAND, NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT,
+    NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT, RerunCommand, backtick_quotable, no_exact_login_sentence,
+    seat_login_command, seat_login_hint,
 };
 use crate::commands::seat_report::{
     PoolHealth, PoolRow, describe_pool, describe_row, pool_rows, safe, stored_seat_pool_rows,
@@ -613,7 +615,8 @@ pub(super) fn section_seat_orphans(ctx: &DoctorContext) -> Vec<Finding> {
 /// command that removes exactly this seat: a labelled seat needs `--label`,
 /// or the bare form would remove the default seat instead and leave the
 /// orphan in place. A seat with no exact printable form, or whose command
-/// cannot sit inside backticks, gets no command.
+/// cannot sit inside backticks, gets no command, only the sentence saying the
+/// unused seat is safe to leave.
 fn orphan_seat_remediation(seat_key: &str) -> String {
     let (provider, label) = seat_key
         .split_once('#')
@@ -626,11 +629,7 @@ fn orphan_seat_remediation(seat_key: &str) -> String {
         .option("--label", label)
         .render();
     backtick_quotable(command).map_or_else(
-        || {
-            "reference this seat from a provider `credential` or remove it \
-             (its exact logout command cannot be printed)"
-                .to_string()
-        },
+        || NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT.to_string(),
         |command| {
             format!(
                 "reference this seat from a provider `credential` or run `{command}` to \
@@ -671,19 +670,31 @@ fn oauth_seat_findings(ctx: &DoctorContext) -> Vec<Finding> {
     }
     ctx.seats
         .iter()
-        .map(|(key, rec)| auth_finding(key, rec, ctx.now_unix, ctx.login_config.as_deref()))
+        .map(|(key, rec)| {
+            let is_unused = ctx.orphan_seats.contains(key);
+            auth_finding(
+                key,
+                rec,
+                ctx.now_unix,
+                ctx.login_config.as_deref(),
+                is_unused,
+            )
+        })
         .collect()
 }
 
 /// One seat's auth finding. The seat key's label half is operator-written, so
 /// the finding name routes through the shared log-safe helper -- same reason
 /// as the orphan section -- and the `login` remediation names the seat's
-/// exact command, or none when it has no exact printable form.
+/// exact command, or none when it has no exact printable form. A seat no
+/// provider entry uses (`is_unused`) cannot be fixed through an entry, so its
+/// sentence for a label with no exact form says it is safe to leave.
 fn auth_finding(
     seat_key: &str,
     rec: &TokenRecord,
     now: u64,
     login_config: Option<&Path>,
+    is_unused: bool,
 ) -> Finding {
     if rec.is_locally_usable(now) {
         Finding {
@@ -706,6 +717,15 @@ fn auth_finding(
             remediation: Some(seat_login_hint(
                 backtick_quotable(seat_login_command(provider, label, login_config)),
                 "to renew this seat",
+                no_exact_login_sentence(
+                    provider,
+                    label,
+                    if is_unused {
+                        NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT
+                    } else {
+                        NO_EXACT_LOGIN_COMMAND
+                    },
+                ),
             )),
         }
     }

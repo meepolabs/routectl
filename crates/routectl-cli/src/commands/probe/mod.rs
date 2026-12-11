@@ -38,7 +38,10 @@ use routectl_core::ProbeOutcome;
 use routectl_router::{Config, Finding, ProviderEntry, Status, build_provider, overall_exit};
 
 use crate::commands::doctor::unknown_provider_sentence;
-use crate::commands::rerun::{chosen_config_path, seat_login_command, seat_login_hint};
+use crate::commands::rerun::{
+    NO_EXACT_LOGIN_COMMAND, chosen_config_path, no_exact_login_sentence, seat_login_command,
+    seat_login_hint,
+};
 use crate::server::CompositeStore;
 
 /// UNSTABLE report schema version for `--json`. Bumped only when the JSON
@@ -344,6 +347,7 @@ pub(crate) fn login_hint_for(
     Some(seat_login_hint(
         seat_login_command(id, label.as_deref(), login_config),
         LOGIN_PURPOSE,
+        no_exact_login_sentence(id, label.as_deref(), NO_EXACT_LOGIN_COMMAND),
     ))
 }
 

@@ -15,7 +15,10 @@ use routectl_auth::OAuthStore;
 use routectl_auth::oauth::types::{TokenRecord, unix_now};
 use routectl_core::{Error, Result, render_operator_text};
 
-use crate::commands::rerun::{chosen_config_path, seat_login_command, seat_login_hint};
+use crate::commands::rerun::{
+    NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR, chosen_config_path, no_exact_login_sentence,
+    seat_login_command, seat_login_hint,
+};
 
 /// `config_path` is the file the global `--config` flag or `ROUTECTL_CONFIG`
 /// named, `None` when neither was given. whoami never reads it; an expired
@@ -142,6 +145,7 @@ fn format_expires_in(
         let hint = seat_login_hint(
             seat_login_command(seat.provider, seat.label, login_config),
             "to refresh",
+            no_exact_login_sentence(seat.provider, seat.label, NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR),
         );
         return format!("expired {} ago ({hint})", format_duration(ago));
     }
@@ -217,14 +221,15 @@ mod tests {
     /// An expired seat's hint logs in that same seat: the labeled seat's
     /// command carries its `--label`, a label the shell would split is
     /// quoted, a non-default config file is named, and a label with no exact
-    /// printable form gets no command at all, not even a partial one.
+    /// printable form gets no command at all, not even a partial one: the
+    /// sentence names what has no exact form, the label before the path.
     ///
     /// Mutation check: drop `.option("--label", label)` from
     /// `seat_login_command` -> the labeled rows go red.
     #[test]
     fn an_expired_seat_names_the_login_for_that_seat() {
-        const UNPRINTABLE: &str =
-            "log this seat in again (its exact login command cannot be printed)";
+        use crate::commands::rerun::{NO_EXACT_CONFIG_PATH, NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR};
+        const UNPRINTABLE: &str = NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR;
         let rows: &[(&str, &str, Option<&str>, &str)] = &[
             (
                 "default seat",
@@ -248,6 +253,18 @@ mod tests {
                 "label with a control character",
                 "anthropic#wo\u{1b}[2Jrk",
                 None,
+                UNPRINTABLE,
+            ),
+            (
+                "config path with U+200B",
+                "anthropic#work",
+                Some("/srv/rc/my\u{200b}config.toml"),
+                NO_EXACT_CONFIG_PATH,
+            ),
+            (
+                "label and config path both with U+200B",
+                "anthropic#wo\u{200b}rk",
+                Some("/srv/rc/my\u{200b}config.toml"),
                 UNPRINTABLE,
             ),
             (
@@ -275,9 +292,9 @@ mod tests {
                 format!("  expires_in:  expired 1h 1m ago ({hint})"),
                 "row `{row}`"
             );
-            if *hint == UNPRINTABLE {
+            if [UNPRINTABLE, NO_EXACT_CONFIG_PATH].contains(hint) {
                 assert!(
-                    !expires.contains('`') && !expires.contains("routectl "),
+                    !expires.contains('`') && !expires.contains("routectl login"),
                     "row `{row}`: a command was printed: {expires:?}"
                 );
             }

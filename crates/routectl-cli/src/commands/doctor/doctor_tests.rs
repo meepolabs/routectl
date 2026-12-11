@@ -22,7 +22,9 @@ use super::sections::{
     section_seat_orphans, section_seat_pools, section_secret_orphans, section_version,
 };
 use super::*;
-use crate::commands::rerun::NO_EXACT_LOGIN_COMMAND;
+use crate::commands::rerun::{
+    NO_EXACT_CONFIG_PATH, NO_EXACT_LOGIN_COMMAND, NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT,
+};
 
 pub(super) fn token_record(expires_at: u64) -> TokenRecord {
     token_record_with_refresh(expires_at, "rtok")
@@ -399,7 +401,7 @@ fn expired_seat_warns_valid_seat_passes() {
 /// -> the backtick row goes red.
 #[test]
 fn an_expired_seat_remediation_names_the_login_for_that_seat() {
-    const UNPRINTABLE: &str = "log this seat in again (its exact login command cannot be printed)";
+    const UNPRINTABLE: &str = NO_EXACT_LOGIN_COMMAND;
     let rows: &[(&str, &str, Option<&str>, &str)] = &[
         (
             "default seat",
@@ -438,6 +440,18 @@ fn an_expired_seat_remediation_names_the_login_for_that_seat() {
             "run `routectl --config '/srv/rc/my config.toml' login anthropic --label work` \
              to renew this seat",
         ),
+        (
+            "config path with U+200B",
+            "anthropic#work",
+            Some("/srv/rc/my\u{200b}config.toml"),
+            NO_EXACT_CONFIG_PATH,
+        ),
+        (
+            "label and config path both with U+200B",
+            "anthropic#wo\u{200b}rk",
+            Some("/srv/rc/my\u{200b}config.toml"),
+            UNPRINTABLE,
+        ),
     ];
     for (row, key, config, remediation) in rows {
         // Arrange
@@ -460,7 +474,7 @@ fn an_expired_seat_remediation_names_the_login_for_that_seat() {
             Some(*remediation),
             "row `{row}`"
         );
-        if *remediation == UNPRINTABLE {
+        if [UNPRINTABLE, NO_EXACT_CONFIG_PATH].contains(remediation) {
             let printed = findings[0].remediation.as_deref().unwrap_or_default();
             assert!(
                 !printed.contains('`') && !printed.contains("routectl "),
@@ -2016,8 +2030,7 @@ fn labelled_orphan_remediation_carries_the_label() {
 /// backtick rows go red.
 #[test]
 fn orphan_seat_logout_hint_is_the_exact_command_or_none() {
-    const NO_COMMAND: &str = "reference this seat from a provider `credential` or remove it \
-                              (its exact logout command cannot be printed)";
+    const NO_COMMAND: &str = NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT;
     let rows: &[(&str, &str, Option<&str>)] = &[
         ("default seat", "codex", Some("routectl logout codex")),
         (
