@@ -6631,7 +6631,9 @@ login offers is named after it (`<family>-<label>`). When `routectl
 login` would offer to edit a config file, it checks the label against
 that file before the login starts, and refuses a label that breaks this
 rule with nothing stored. With no config file, or one it would not edit
-(one that does not parse or fails validation), the check does not run.
+(unreadable, not UTF-8, a missing or unsupported `version` or a removed
+key, a parse error, or a validation error), the check does not run and
+the login proceeds as before.
 
 Each seat carries its own credential and its own stable per-credential
 identity (the openai-responses `session-id` is minted per seat), so
