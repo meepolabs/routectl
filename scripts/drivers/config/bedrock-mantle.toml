@@ -80,9 +80,9 @@ upstream = "anthropic.claude-opus-5-5"
 provider = "mantle-responses"
 upstream = "openai.gpt-6-sol"
 
-[models.mantle-gpt-6-1-sol]
+[models.mantle-gpt-6-2-astra]
 provider = "mantle-responses"
-upstream = "openai.gpt-6.1-sol"
+upstream = "openai.gpt-6.2-astra"
 
 [models.mantle-gpt-oss-120b]
 provider = "mantle-chat"
@@ -96,9 +96,9 @@ upstream = "google.gemma-4-26b-a4b"
 provider = "mantle-chat"
 upstream = "mistral.ministral-3-14b-instruct"
 
-[models.mantle-qwen3-32b]
+[models.mantle-qwen3-235b-a22b]
 provider = "mantle-chat"
-upstream = "qwen.qwen3-32b"
+upstream = "qwen.qwen3-235b-a22b-2507"
 
 # A driver selects a candidate by passing its nickname as the model, so no
 # glob below may prefix a nickname: a glob outranks a direct nickname and

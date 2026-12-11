@@ -233,10 +233,10 @@ expect_rc "a config model with no models.tsv row fails" 1 \
 expect_output "the failure names the unlisted model" "[models.converse-unlisted] has no models.tsv row"
 
 fresh_copy
-drop_model bedrock-mantle mantle-gpt-6-1-sol
+drop_model bedrock-mantle mantle-gpt-6-2-astra
 expect_rc "an extra row with no config model fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg" "$WORK/sources.tsv" "$WORK/paid.tsv"
-expect_output "the failure names the unconfigured nickname" "mantle-gpt-6-1-sol has no [models.mantle-gpt-6-1-sol]"
+expect_output "the failure names the unconfigured nickname" "mantle-gpt-6-2-astra has no [models.mantle-gpt-6-2-astra]"
 
 fresh_copy
 add_model bedrock-converse converse-nova-pro bedrock us.amazon.nova-pro-v1:0
@@ -385,11 +385,11 @@ expect_rc "an alias glob that prefixes a nickname fails" 1 \
 expect_output "the failure names the shadowing glob" "alias glob 'invoke-claude-*' shadows nickname"
 
 fresh_copy
-sed 's/^upstream = "openai.gpt-6.1-sol"$/upstream = "openai.gpt-6.1-solar"/' \
+sed 's/^upstream = "openai.gpt-6.2-astra"$/upstream = "openai.gpt-6.2-astral"/' \
     "$HERE/bedrock-mantle.toml" >"$WORK/cfg/bedrock-mantle.toml"
 expect_rc "a config upstream that differs from models.tsv fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg" "$WORK/sources.tsv" "$WORK/paid.tsv"
-expect_output "the failure names the mismatched upstream" "mantle-gpt-6-1-sol upstream 'openai.gpt-6.1-sol' != config 'openai.gpt-6.1-solar'"
+expect_output "the failure names the mismatched upstream" "mantle-gpt-6-2-astra upstream 'openai.gpt-6.2-astra' != config 'openai.gpt-6.2-astral'"
 
 # --- switch aliases: both or neither, run-tier targets, two formats -----
 # set_switch FROM TARGET -- the scratch bedrock-mantle config's switch
@@ -409,7 +409,7 @@ set_switch mantle-claude-opus-5-5 mantle-gpt-oss-120b
 expect_rc "switch aliases across anthropic-messages and openai-chat pass" 0 weld_scratch
 
 fresh_copy
-set_switch mantle-gpt-oss-120b mantle-qwen3-32b
+set_switch mantle-gpt-oss-120b mantle-qwen3-235b-a22b
 expect_rc "switch aliases whose targets share a format fail" 1 weld_scratch
 expect_output "the failure names the lane and the shared format" \
     "lane bedrock-mantle: aliases 'switch-from' and 'switch-target' share format 'openai-chat'"
@@ -566,10 +566,10 @@ sources_rows() {
 rows_total="$(sources_rows | wc -l)"
 rows_hand="$(sources_rows | awk -F'\t' '$2 == "hand" && $5 == "hand-unverified"' | wc -l)"
 rows_refreshed="$(sources_rows | awk -F'\t' '$2 == "refreshed" && $5 != "hand-unverified"' | wc -l)"
-if [ "$rows_total" -eq 14 ] && [ "$rows_hand" -eq 8 ] && [ "$rows_refreshed" -eq 6 ]; then
-    pass "the committed model_sources.tsv has 14 rows: 8 hand and hand-unverified, 6 refreshed with a lookup window"
+if [ "$rows_total" -eq 14 ] && [ "$rows_hand" -eq 7 ] && [ "$rows_refreshed" -eq 7 ]; then
+    pass "the committed model_sources.tsv has 14 rows: 7 hand and hand-unverified, 7 refreshed with a lookup window"
 else
-    fail "the committed model_sources.tsv has $rows_total rows, $rows_hand hand and hand-unverified, $rows_refreshed refreshed; want 14, 8 and 6"
+    fail "the committed model_sources.tsv has $rows_total rows, $rows_hand hand and hand-unverified, $rows_refreshed refreshed; want 14, 7 and 7"
 fi
 
 if leaks="$(source_leaks "$SOURCES_TSV")"; then

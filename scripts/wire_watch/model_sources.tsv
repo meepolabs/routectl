@@ -34,5 +34,5 @@ openai-compat.ollama	refreshed	2026-12-11	ollama.com v1/models list	vendor-list
 openai-compat.openrouter	hand	2026-12-06	openrouter.ai models page free and tools filter	hand-unverified
 bedrock-invoke	refreshed	2026-12-11	bedrock.us-west-2.amazonaws.com ListFoundationModels and system-defined inference list	bedrock-lifecycle-active
 bedrock-converse	refreshed	2026-12-11	bedrock.us-west-2.amazonaws.com ListFoundationModels and system-defined inference list	bedrock-lifecycle-active
-bedrock-mantle	hand	2026-10-12	docs.aws.amazon.com/bedrock model cards	hand-unverified
+bedrock-mantle	refreshed	2026-12-11	bedrock-mantle.us-east-1.api.aws v1/models list	vendor-list
 openai-compat.nim	hand	2026-12-06	build.nvidia.com models catalog	hand-unverified

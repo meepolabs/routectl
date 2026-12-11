@@ -388,7 +388,7 @@ class CellTimeLimitTests(PlanCase):
 # The lanes whose committed model_sources.tsv row is `refreshed`, by hand.
 COMMITTED_REFRESHED_LANES = {
     "anthropic-api", "anthropic-api.front-proxy", "openai-responses",
-    "openai-compat.ollama", "bedrock-invoke", "bedrock-converse",
+    "openai-compat.ollama", "bedrock-invoke", "bedrock-converse", "bedrock-mantle",
 }
 
 
@@ -421,7 +421,7 @@ class RecordedInputsTests(PlanCase):
         for lane, row in zip(lanes, rows):
             marker = ": refreshed; " if lane in COMMITTED_REFRESHED_LANES else f": hand {sources_summary.NOT_REFRESHED}; "
             self.assertIn(marker, row)
-        self.assertIn("models refreshed: 6 of 14 lanes", before)
+        self.assertIn("models refreshed: 7 of 14 lanes", before)
 
 
 TABLE_ANCHOR = "# A driver selects a candidate"

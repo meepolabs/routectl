@@ -415,7 +415,7 @@ class ModelsTierTests(MatrixTestCase):
                 self.assertLessEqual(tiers.count("extra"), 6)
         counts = [sum(1 for m in models if m["lane"] == lane) for lane in
                   ("bedrock-invoke", "bedrock-converse", "bedrock-mantle")]
-        self.assertEqual(counts, [26, 104, 55])
+        self.assertEqual(counts, [26, 104, 63])
 
 
 PLANTED_OPENROUTER_LANE = "openai-compat.openrouter-planted"
@@ -484,7 +484,7 @@ class LaneConfigWeldRuleTests(MatrixTestCase):
         matrix.load_rows(self.paths)
 
     def test_switch_aliases_sharing_a_format_are_refused(self) -> None:
-        self.add_switch_aliases("mantle-gpt-oss-120b", "mantle-qwen3-32b")
+        self.add_switch_aliases("mantle-gpt-oss-120b", "mantle-qwen3-235b-a22b")
 
         self.assertTrue(
             any("lane bedrock-mantle: aliases 'switch-from' and 'switch-target' share format" in f
@@ -617,7 +617,7 @@ class ExpansionTests(MatrixTestCase):
         got = Counter(s.lane for s in self.expand())
 
         self.assertEqual(dict(got), COMMITTED_LANE_CELLS)
-        self.assertEqual(sum(got.values()), 826)
+        self.assertEqual(sum(got.values()), 828)
 
     def test_every_deepseek_cell_precedes_every_other_cell(self) -> None:
         lanes = [s.lane for s in self.expand()]
@@ -736,8 +736,8 @@ COMMITTED_LANE_CELLS = {
     "anthropic-api.front-proxy": 2 * 9,
     "openai-responses": 9 * 9,
     "bedrock-invoke": 9 * 9 + 6 * 3,
-    "bedrock-converse": 9 * 9 + 4 * 3 + 2 * 2,
-    "bedrock-mantle": 9 * 9 + 5 + 4 * 3 + 2 * 2,
+    "bedrock-converse": 9 * 9 + 5 * 3 + 1 * 2,
+    "bedrock-mantle": 9 * 9 + 5 + 5 * 3 + 1 * 2,
     "openai-compat.ollama": 3 * 9,
     "openai-compat.openrouter": 3 * 9,
     "openai-compat.openrouter-paid": 3 * 9,

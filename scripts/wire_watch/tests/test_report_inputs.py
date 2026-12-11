@@ -197,7 +197,7 @@ class SourcesTableTests(RunCase):
         refreshed = sum(1 for row in sources if row.state == "refreshed")
 
         self.assertEqual(len(table_rows(text, "Model sources")), len(sources))
-        self.assertEqual(refreshed, 6)
+        self.assertEqual(refreshed, 7)
         self.assertIn(f"\nmodels refreshed: {refreshed} of {len(sources)} lanes\n", text)
 
     def test_a_recorded_string_reaches_the_table_through_the_escaper(self) -> None:
