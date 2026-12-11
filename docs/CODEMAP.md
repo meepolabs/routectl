@@ -9155,10 +9155,17 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `seat_login_command` builds `routectl [--config <path>] login <provider>
   [--label <name>]` for one stored seat (`None` when it has no exact
   printable form) and `seat_login_hint` wraps it as "run `...` <purpose>",
-  else `NO_EXACT_LOGIN_COMMAND`, the sentence naming no command;
-  `backtick_quotable` drops a command a backtick quote would cut.
-  Used by `login`, `refresh`, `whoami`, doctor's auth section, `provider add
-  --login` and `init`
+  else the caller's sentence naming no command (it applies
+  `backtick_quotable` itself, which drops a command a backtick quote would
+  cut). `no_exact_login_sentence` picks that sentence from two inputs:
+  `inexact_part` (`InexactPart`: the label, the config path, or neither,
+  with a provider that has no exact form checked first) and the
+  `SeatSurface` it is shown on (`Configured`, `Listed`, `Unused`,
+  `UnusedLogout`, `ConfigUnloaded`), through the `no_exact_command_sentence`
+  table over the `NO_EXACT_*` constants; only the label sentence for a
+  configured seat (`NO_EXACT_LOGIN_COMMAND`) says where to change the label.
+  Used by `login`, `refresh`, `whoami`, `provider probe`, doctor's config,
+  auth and unused-seat sections, `SeatFix`, `provider add --login` and `init`
 - `src/commands/seat.rs` -- shared `--label` handling for the seat-aware
   OAuth commands: `validate_label` (rejects empty/whitespace labels,
   mirroring the `oauth://` ref parser) and `shell_word` (one POSIX shell
@@ -9492,7 +9499,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `SeatFix` / `unusable_seat_fix`; `SeatFix::bare_command` is the copyable
   login command, `None` without an exact printable form, and
   `SeatFix::correction` the sentence for a fix no command makes, including
-  `NO_EXACT_LOGIN_COMMAND` for such a login seat), rendered by `unusable_seat_finding` as one
+  `rerun::no_exact_login_sentence` on the `Configured` surface for such a
+  login seat), rendered by `unusable_seat_finding` as one
   `unusable seat <state_key>` Warn each. `ServedInputs` also carries the
   daemon's boot-time `usage_db_path` (the cache section reads that ledger,
   never a reloaded config's path) and the per-read ledger budget both of its
@@ -9582,9 +9590,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   config folder, absent when none is, auth (no seats/expired -> WARN, store-open error ->
   FAIL, plus the served gather's parked and unusable seat findings; a login
   remediation names `oauth_login_command` (`None`, and then
-  `NO_EXACT_LOGIN_COMMAND`, without an exact printable form), `--label` and
+  `rerun::no_exact_login_sentence`, without an exact printable form), `--label` and
   shell-quoting included; an expired seat's names `rerun::seat_login_hint` for that seat
-  and the context's `login_config`), pools
+  and the context's `login_config`, on the `SeatSurface` the context gives it:
+  `ConfigUnloaded` when the config did not load, else `Unused` for a seat in
+  `orphan_seats`, else `Configured`), pools
   (`section_seat_pools` + `pool_finding`: one finding per `[pools.<name>]`
   block from `seat_report::describe_pool` -- Warn naming a member with no
   stored credential, Fail when no member has one, so this section CAN move the
@@ -9596,7 +9606,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   WARN naming the seat key, remediation via `orphan_seat_remediation` so a
   labelled seat's `routectl logout` hint carries `--label` rather than wiping
   the default, and names no command when it has no exact printable form or
-  cannot sit in backticks), secrets
+  cannot sit in backticks; it reports nothing when the config did not load,
+  since no seat can then be called unused), secrets
   (orphan managed file -> WARN, never auto-deleted), probe via the shared
   `probe_finding` seam, and `capability` -- the config-unavailable
   degradation line, or for a config that loads one Warn `learning` finding when
