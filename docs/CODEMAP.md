@@ -10520,7 +10520,8 @@ new section or a second doc.
   pre-commit, commit-msg, and CI stages (`--staged`, `--commit-msg`,
   `--range`, `--history`, `--commit-range`), plus `--push-inputs`, which
   resolves the CI job's per-scan inputs; the single source of truth for
-  the pattern set
+  the pattern set and for its two line-level exemptions (the self-test's
+  control slug, and a `package-lock.json` integrity checksum line)
 - `check-internal-ids.test.sh` -- self-test for the internal-ID scanner, its
   exit contract, and its gate wiring
 - `check-log-display.sh` -- production log-sink inventory entry point: fails
