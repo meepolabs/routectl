@@ -206,7 +206,7 @@ else
     fail "the anthropic-api twins differ outside [mitm]"
 fi
 fresh_copy
-sed 's/^upstream = "claude-opus-4-8"$/upstream = "claude-opus-4-7"/' "$HERE/anthropic-api.front-proxy.toml" \
+sed 's/^upstream = "claude-opus-5-5"$/upstream = "claude-opus-4-7"/' "$HERE/anthropic-api.front-proxy.toml" \
     >"$WORK/cfg/anthropic-api.front-proxy.toml"
 if twins_agree "$HERE/anthropic-api.toml" "$WORK/cfg/anthropic-api.front-proxy.toml"; then
     fail "the twin comparison missed an upstream drift on one twin"
@@ -261,12 +261,12 @@ expect_output "the failure names the unconfigured non-Bedrock nickname" \
     "fixture-codex-planted has no [models.fixture-codex-planted]"
 
 fresh_copy
-sed 's/^anthropic-api\tfixture-sonnet\tclaude-opus-4-8\t/anthropic-api\tfixture-sonnet\tclaude-opus-4-7\t/' \
+sed 's/^anthropic-api\tfixture-sonnet\tclaude-opus-5-5\t/anthropic-api\tfixture-sonnet\tclaude-opus-4-7\t/' \
     "$MODELS_TSV" >"$WORK/models.tsv"
 expect_rc "a non-Bedrock upstream that differs from the config fails" 1 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg" "$WORK/sources.tsv" "$WORK/paid.tsv"
 expect_output "the failure names the mismatched non-Bedrock upstream" \
-    "fixture-sonnet upstream 'claude-opus-4-7' != config 'claude-opus-4-8'"
+    "fixture-sonnet upstream 'claude-opus-4-7' != config 'claude-opus-5-5'"
 
 fresh_copy
 sed 's/^default  = "fixture-codex"$/default  = "gpt-5-other"/' \

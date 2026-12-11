@@ -55,7 +55,7 @@ auth       = "bearer"
 
 [models.fixture-sonnet]
 provider = "anthropic"
-upstream = "claude-opus-4-8"
+upstream = "claude-opus-5-5"
 
 # `claude-*` catches the model ids the installed Anthropic clients ask for
 # by name, so a driver does not have to know routectl's alias vocabulary.

@@ -204,7 +204,7 @@ class ChangesTests(unittest.TestCase):
         changed = got["Models changed"]
         self.assertEqual(len(changed), 2)
         self.assertRegex(changed[0], r"^- \S+ \S+: tier listed -> extra$")
-        self.assertRegex(changed[1], r"^- anthropic-api \S+: upstream `claude-opus-4-7` -> `claude-opus-4-8` "
+        self.assertRegex(changed[1], r"^- anthropic-api \S+: upstream `claude-opus-4-7` -> `claude-opus-5-5` "
                                      r"\(a different model: its cells have no baseline\)$")
         self.assertEqual(got["Harness versions changed"], [f"- codex: `0.173.0` -> `{harness.codex}`"])
         self.assertEqual(got["Compiled-client versions changed"],

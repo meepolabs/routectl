@@ -15,7 +15,9 @@
 #            lifecycle state), vendor-list (the vendor's model list),
 #            codex-client-endpoint (the models the Codex client endpoint
 #            offers), or hand-unverified (no rule applied). A hand row is
-#            always hand-unverified and a refreshed row never is
+#            always hand-unverified and a refreshed row never is. A row
+#            the models.tsv header names as pinned is the exception: a
+#            project decision, not the window, put it in the list
 #
 # Read by lane_configs.read_model_sources; welded to models.tsv by
 # scripts/drivers/config/lane_configs.test.sh and checked by

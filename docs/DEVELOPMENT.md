@@ -1099,7 +1099,8 @@ NOT REFRESHED but never refuses it. `as_of` is the date the list was
 taken, `source` the public host and what was read or run there (never a
 key, profile name, account id or local path; `lane_configs.py`
 `SOURCE_RE` fixes its characters), and `window` the support-window rule
-that decided the list: `bedrock-lifecycle-active`, `vendor-list`,
+that decided the list, except for a row pinned by project decision, which
+the models.tsv header names: `bedrock-lifecycle-active`, `vendor-list`,
 `codex-client-endpoint`, or `hand-unverified` (no rule applied). A `hand`
 row is always `hand-unverified` and a `refreshed` row never is.
 `lane_configs.read_model_sources` is its one reader. `scripts/drivers/config/lane_configs.test.sh`

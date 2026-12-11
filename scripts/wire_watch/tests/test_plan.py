@@ -483,9 +483,9 @@ class WeldRefusalTests(PlanCase):
         self.assertIn(f"lane {SEAT_LANE}: 9 cells planned", out)
 
     def test_an_upstream_that_differs_from_the_lane_config_is_refused(self) -> None:
-        self.edit_config(SEAT_LANE, 'upstream = "claude-opus-4-8"', 'upstream = "claude-planted-9"')
+        self.edit_config(SEAT_LANE, 'upstream = "claude-opus-5-5"', 'upstream = "claude-planted-9"')
 
-        self.assert_refused("fixture-sonnet upstream 'claude-opus-4-8' != config 'claude-planted-9'")
+        self.assert_refused("fixture-sonnet upstream 'claude-opus-5-5' != config 'claude-planted-9'")
 
     def test_a_seventh_extra_on_a_lane_is_refused(self) -> None:
         self.set_tier("invoke-claude-opus-5", "extra")

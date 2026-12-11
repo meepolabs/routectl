@@ -80,9 +80,9 @@ upstream = "us.moonshotai.kimi-k3.1"
 provider = "bedrock"
 upstream = "us.amazon.nova-2-lite-v1:0"
 
-[models.converse-qwen3-235b]
+[models.converse-ergo-1-0]
 provider = "bedrock"
-upstream = "qwen.qwen3-235b-a22b-2507-v1:0"
+upstream = "us.amazon.ergo-1.0"
 
 # A driver selects a candidate by passing its nickname as the model, so no
 # glob below may prefix a nickname: a glob outranks a direct nickname and

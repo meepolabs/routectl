@@ -55,6 +55,12 @@
 # lane provider table that a cells.tsv row sweeps must keep at least one
 # extra.
 #
+# A model pinned as an extra by project decision takes its place first,
+# and the round-by-round rule fills the remaining places. One pin:
+# bedrock-converse converse-ergo-1-0. It is served only through
+# cross-Region profiles, so the regional foundation-model listing does not
+# carry its base id and the window rule alone gives it no row.
+#
 lane	nickname	upstream	tier	family	thinking
 openai-compat.deepseek	ds-flash-chat	deepseek-flash	primary	deepseek	yes
 openai-compat.deepseek	ds-v4-pro-anthropic	deepseek-v4-pro	extra	deepseek	yes
@@ -64,28 +70,28 @@ openai-compat.opencode	oc-deepseek-v4-1-flash	deepseek-v4.1-flash	primary	deepse
 openai-compat.opencode	oc-glm-5-3-flash	glm-5.3-flash	extra	glm	yes
 openai-compat.opencode	oc-qwen3-8-flash	qwen3.8-flash	extra	qwen	no
 openai-compat.openrouter-paid	orp-deepseek-v4-1-flash	deepseek/deepseek-v4.1-flash	primary	deepseek	yes
-anthropic-api	fixture-sonnet	claude-opus-4-8	primary	claude	yes
+anthropic-api	fixture-sonnet	claude-opus-5-5	primary	claude	yes
 anthropic-api	fixture-claude-fable-5-2	claude-fable-5-2	listed	claude	yes
 anthropic-api	fixture-claude-haiku-5-5	claude-haiku-5-5	listed	claude	yes
 anthropic-api	fixture-claude-sonnet-5-5	claude-sonnet-5-5	listed	claude	yes
-anthropic-api	fixture-claude-opus-5-5	claude-opus-5-5	listed	claude	yes
 anthropic-api	fixture-claude-fable-5-1	claude-fable-5-1	listed	claude	yes
 anthropic-api	fixture-claude-opus-5	claude-opus-5	listed	claude	yes
 anthropic-api	fixture-claude-sonnet-5	claude-sonnet-5	listed	claude	yes
 anthropic-api	fixture-claude-fable-5	claude-fable-5	listed	claude	yes
+anthropic-api	fixture-claude-opus-4-8	claude-opus-4-8	listed	claude	yes
 anthropic-api	fixture-claude-opus-4-7	claude-opus-4-7	listed	claude	yes
 anthropic-api	fixture-claude-sonnet-4-6	claude-sonnet-4-6	listed	claude	yes
 anthropic-api	fixture-claude-opus-4-6	claude-opus-4-6	listed	claude	yes
 anthropic-api	fixture-claude-haiku-4-5	claude-haiku-4-5-20251001	listed	claude	yes
-anthropic-api.front-proxy	fixture-sonnet	claude-opus-4-8	primary	claude	yes
+anthropic-api.front-proxy	fixture-sonnet	claude-opus-5-5	primary	claude	yes
 anthropic-api.front-proxy	fixture-claude-fable-5-2	claude-fable-5-2	listed	claude	yes
 anthropic-api.front-proxy	fixture-claude-haiku-5-5	claude-haiku-5-5	listed	claude	yes
 anthropic-api.front-proxy	fixture-claude-sonnet-5-5	claude-sonnet-5-5	listed	claude	yes
-anthropic-api.front-proxy	fixture-claude-opus-5-5	claude-opus-5-5	listed	claude	yes
 anthropic-api.front-proxy	fixture-claude-fable-5-1	claude-fable-5-1	listed	claude	yes
 anthropic-api.front-proxy	fixture-claude-opus-5	claude-opus-5	listed	claude	yes
 anthropic-api.front-proxy	fixture-claude-sonnet-5	claude-sonnet-5	listed	claude	yes
 anthropic-api.front-proxy	fixture-claude-fable-5	claude-fable-5	listed	claude	yes
+anthropic-api.front-proxy	fixture-claude-opus-4-8	claude-opus-4-8	listed	claude	yes
 anthropic-api.front-proxy	fixture-claude-opus-4-7	claude-opus-4-7	listed	claude	yes
 anthropic-api.front-proxy	fixture-claude-sonnet-4-6	claude-sonnet-4-6	listed	claude	yes
 anthropic-api.front-proxy	fixture-claude-opus-4-6	claude-opus-4-6	listed	claude	yes
@@ -238,7 +244,7 @@ bedrock-converse	converse-nemotron-super-3-120b	nvidia.nemotron-super-3-120b	lis
 bedrock-converse	converse-nemotron-nano-3-30b	nvidia.nemotron-nano-3-30b	listed	nemotron	no
 bedrock-converse	converse-nemotron-nano-12b-v2	nvidia.nemotron-nano-12b-v2	listed	nemotron	no
 bedrock-converse	converse-nemotron-nano-9b-v2	nvidia.nemotron-nano-9b-v2	listed	nemotron	no
-bedrock-converse	converse-qwen3-235b	qwen.qwen3-235b-a22b-2507-v1:0	extra	qwen	yes
+bedrock-converse	converse-qwen3-235b	qwen.qwen3-235b-a22b-2507-v1:0	listed	qwen	yes
 bedrock-converse	converse-qwen3-32b	qwen.qwen3-32b-v1:0	listed	qwen	yes
 bedrock-converse	converse-qwen3-next-80b	qwen.qwen3-next-80b-a3b	listed	qwen	yes
 bedrock-converse	converse-qwen3-vl-235b	qwen.qwen3-vl-235b-a22b	listed	qwen	no
@@ -260,6 +266,8 @@ bedrock-converse	converse-nova-lite	amazon.nova-lite-v1:0	listed	nova	no
 bedrock-converse	converse-nova-micro	us.amazon.nova-micro-v1:0	listed	nova	no
 bedrock-converse	converse-nova-2-lite-global	global.amazon.nova-2-lite-v1:0	listed	nova	yes
 bedrock-converse	converse-nova-lite-us	us.amazon.nova-lite-v1:0	listed	nova	no
+bedrock-converse	converse-ergo-1-0	us.amazon.ergo-1.0	extra	ergo	yes
+bedrock-converse	converse-ergo-1-0-global	global.amazon.ergo-1.0	listed	ergo	yes
 bedrock-mantle	mantle-claude-opus-5-5	anthropic.claude-opus-5-5	extra	claude	yes
 bedrock-mantle	mantle-claude-opus-5	anthropic.claude-opus-5	listed	claude	yes
 bedrock-mantle	mantle-claude-sonnet-5	anthropic.claude-sonnet-5	listed	claude	yes
