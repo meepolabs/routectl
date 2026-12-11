@@ -9058,7 +9058,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   the `login_surface` auto-surface, `Skip` (provider add's `RealAddIo::login`)
   only prints the pasteable entry -- a config-writing login there would
   invalidate provider add's own byte snapshot. `Auto` carries the path, so a
-  `Skip` caller cannot supply a placeholder one
+  `Skip` caller cannot supply a placeholder one. `run` is a thin wrapper over
+  `run_with`, which takes the store-open-and-login step as an async closure
+  (the test seam). Under `Auto` with a `--label`, `run_with` asks
+  `login_surface::label_name_refusal` BEFORE that step and returns an error
+  naming the label rule (nonzero exit, nothing stored, no browser) when the
+  plan would refuse the label for its name; the label is named only when it
+  prints exactly and holds no backtick, and no full command line is printed
+  (the label to use instead is the user's choice)
 - `src/commands/login_provider_block.rs` -- the ready-to-paste
   `[providers.<name>]` entry for a logged-in seat, built by
   `ProviderEntry::for_managed_login` (`credential` via `SecretRef::Display` so
@@ -9100,10 +9107,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   typed plan data only, never a byte diff -- writes
   `accepts_new_logins = true` ONLY on a pool the plan creates, and renders no
   pool block at all for a skipped pool half. `surface(path,
-  family, label, yes) -> SurfaceOutcome` is the one impure half: byte snapshot
-  -> `edit_pipeline::preflight` -> parse -> `config::validation_report` (an
-  invalid snapshot is skipped with its findings, never planned around) ->
-  plan -> print the delta (`--yes`
+  family, label, yes) -> SurfaceOutcome` owns the confirmed write: byte
+  snapshot -> `plannable` (UTF-8, `edit_pipeline::preflight`, parse,
+  `config::validation_report`; an invalid snapshot is skipped with its
+  findings, never planned around) -> plan -> print the delta (`--yes`
   bypasses the PROMPT, never the print) -> `confirm_high_consequence` ->
   `edit_config_toml` against that exact snapshot (`apply_delta` mirrors
   `render_delta`, so the shown TOML and the written bytes cannot disagree; a
@@ -9116,7 +9123,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `Err`, whose message states the credential remains stored and was never
   rolled back, names the exact `login` rerun (`commands::rerun`), and
   carries the same `render_delta` as a recovery block. A
-  snapshot conflict NEVER retries against fresh bytes. Every message here is
+  snapshot conflict NEVER retries against fresh bytes.
+  `label_name_refusal(path, family, label) -> Option<SeatNamingError>` is the
+  second reader of the file: the same snapshot, `plannable` and `plan`, run
+  read-only before a login, returning only a label-name refusal (an unusable
+  label character, or the reserved label); every other plan or skip is `None`,
+  so a seat an entry's ref already names is never refused. Every message here is
   path-FREE (`write_failure_class` maps each `ConfigWriteError` variant to its
   class; the unreadable skip reuses `parse_error_redaction::CONFIG_UNREADABLE`)
   -- login resolves the config path itself, and its output gets pasted into bug
@@ -9163,7 +9175,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `SeatSurface` it is shown on (`Configured`, `Listed`, `Unused`,
   `UnusedLogout`, `ConfigUnloaded`), through the `no_exact_command_sentence`
   table over the `NO_EXACT_*` constants; only the label sentence for a
-  configured seat (`NO_EXACT_LOGIN_COMMAND`) says where to change the label.
+  configured seat (`NO_EXACT_LOGIN_COMMAND`) says where to delete and retype the
+  label.
   Used by `login`, `refresh`, `whoami`, `provider probe`, doctor's config,
   auth and unused-seat sections, `SeatFix`, `provider add --login` and `init`
 - `src/commands/seat.rs` -- shared `--label` handling for the seat-aware
