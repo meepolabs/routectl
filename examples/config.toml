@@ -322,11 +322,11 @@ inferred_window_hours = 1       # window for a second observation to confirm an 
 # Models pointing at the POOL, so a later second seat serves them too.
 # [models.anthropic-haiku]
 # provider = "anthropic"
-# upstream = "claude-haiku-4-5-20251001"
+# upstream = "claude-haiku-5-5"
 
 # [models.anthropic-sonnet]
 # provider = "anthropic"
-# upstream = "claude-sonnet-4-6"
+# upstream = "claude-sonnet-5-5"
 
 # [models.anthropic-opus]
 # provider = "anthropic"

@@ -107,7 +107,7 @@ auth       = "x-api-key"
 
 [models.heavy]
 provider = "anthropic-api-key"
-upstream = "claude-opus-4-20250514"
+upstream = "claude-opus-5-5"
 
 [aliases]
 "claude-opus-*" = "heavy"
@@ -937,7 +937,7 @@ nickname; nothing else in the config does.
 [models.heavy]
 provider   = "anthropic-api-key"          # required; a [providers] or
                                           # [pools] key
-upstream   = "claude-opus-4-20250514"     # required; the upstream wire id
+upstream   = "claude-opus-5-5"            # required; the upstream wire id
 ```
 
 - **`provider`** (string, required) -- the `[providers.X]` entry or
@@ -5980,9 +5980,10 @@ auth       = "x-api-key"
 **Step 3. Add models and aliases** for the model names claude-code sends.
 claude-code 2.1.x has been seen to send `claude-haiku-4-5-...`,
 `claude-sonnet-4-...` and `claude-opus-4-...` names; the glob aliases
-below match each family whatever the version suffix. The names and the
-`upstream` ids here are examples and were not checked against a client or
-against Anthropic for this release, so use the ids your account can call.
+below match each family whatever the version suffix. The alias names are
+examples and were not checked against a client for this release. The
+`upstream` ids are ones Anthropic lists as current; use the ids your account
+can call.
 Point the models at the pool, not at the member entry, so a second
 subscription account added by a later login serves the same models with no
 further edit:
@@ -5990,15 +5991,15 @@ further edit:
 ```toml
 [models.anthropic-haiku]
 provider = "anthropic"
-upstream = "claude-haiku-4-5-20251001"
+upstream = "claude-haiku-5-5"
 
 [models.anthropic-sonnet]
 provider = "anthropic"
-upstream = "claude-sonnet-4-6"
+upstream = "claude-sonnet-5-5"
 
 [models.anthropic-opus]
 provider = "anthropic"
-upstream = "claude-opus-4-7"
+upstream = "claude-opus-5-5"
 
 [aliases]
 "claude-haiku-*"  = "anthropic-haiku"
