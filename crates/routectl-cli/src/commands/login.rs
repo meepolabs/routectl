@@ -125,9 +125,10 @@ async fn run_with(
 /// returned before any login starts. It names no command line: the label to
 /// use instead is the operator's choice.
 fn label_refusal_error(provider: &str, label: &str, refusal: &SeatNamingError) -> Error {
+    let provider = render_operator_text(provider);
     let rerun = format!(
         "Run the same `routectl login {}` command again",
-        shell_word(&render_operator_text(provider))
+        shell_word(&provider)
     );
     let (why, instead) = match refusal {
         SeatNamingError::ReservedLabel { .. } => (
@@ -137,9 +138,11 @@ fn label_refusal_error(provider: &str, label: &str, refusal: &SeatNamingError) -
         _ => (
             "a new provider entry is named after its label, and only ASCII letters, \
              digits, `-` and `_` are usable in that name",
-            "with a label made only of those characters (a label that a provider \
-             entry's oauth:// reference already names is accepted as written)"
-                .to_string(),
+            format!(
+                "with a label made only of those characters (a label that a provider \
+                 entry's `oauth://{provider}` reference already names is accepted as \
+                 written)"
+            ),
         ),
     };
     Error::Config(format!(

@@ -6624,13 +6624,14 @@ routectl logout  anthropic --label seat-b   # leaves the default intact
 routectl logout anthropic
 ```
 
-Unless an existing entry's `oauth://` reference already names the seat,
-a label is made of ASCII letters, digits, `-` and `_`, and is not
-`default` (that names the unlabeled seat), because the provider entry a
-login offers is named after it (`<family>-<label>`). When `routectl
-login` would offer to edit a config file, it checks the label against
-that file before the login starts, and refuses a label that breaks this
-rule with nothing stored. With no config file, or one it would not edit
+`routectl login` names the provider entry it offers after the label
+(`<family>-<label>`), so for that offer a label is made of ASCII letters,
+digits, `-` and `_`, and is not `default` (that names the unlabeled
+seat). A seat an existing entry's `oauth://` reference already names
+needs no new entry, so its label is not checked. When `routectl login`
+would offer to edit a config file, it checks the label against that file
+before the login starts, and refuses a label that breaks this rule with
+nothing stored. With no config file, or one it would not edit
 (unreadable, not UTF-8, a missing or unsupported `version` or a removed
 key, a parse error, or a validation error), the check does not run and
 the login proceeds as before.

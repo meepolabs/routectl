@@ -14,6 +14,7 @@ use routectl_router::CURRENT_CONFIG_VERSION;
 use routectl_testkit::ScopedEnv;
 
 use super::{ConfigSurface, run_with};
+use crate::commands::login_surface::{SurfaceOutcome, surface};
 
 /// A minimal config at the version this build writes.
 fn base() -> String {
@@ -25,22 +26,52 @@ fn base() -> String {
     )
 }
 
-/// `base()` plus a hand-written entry whose oauth reference names the seat
-/// `my seat`, already in a growth pool, so a login of that seat has nothing
-/// to write.
-fn base_with_spaced_seat() -> String {
+/// A hand-written Anthropic subscription entry named `name` whose
+/// credential is `credential`.
+fn anthropic_entry(name: &str, credential: &str) -> String {
     format!(
-        "{}\n\
-         [providers.anthropic-mine]\n\
+        "\n[providers.{name}]\n\
          format = \"anthropic-messages\"\n\
          base_url = \"https://api.anthropic.com\"\n\
-         credential = \"oauth://anthropic#my seat\"\n\
+         credential = \"{credential}\"\n\
+         auth = \"bearer\"\n"
+    )
+}
+
+/// A hand-written Codex subscription entry named `name` whose credential is
+/// `credential` and whose account id comes from `account_id_ref`.
+fn codex_entry(name: &str, credential: &str, account_id_ref: Option<&str>) -> String {
+    let account_id = account_id_ref
+        .map(|r| format!("account_id_ref = \"{r}\"\n"))
+        .unwrap_or_default();
+    format!(
+        "\n[providers.{name}]\n\
+         format = \"openai-responses\"\n\
+         base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+         credential = \"{credential}\"\n\
          auth = \"bearer\"\n\
-         \n\
-         [pools.anthropic]\n\
-         members = [\"anthropic-mine\"]\n\
-         accepts_new_logins = true\n",
-        base()
+         {account_id}"
+    )
+}
+
+/// A growth pool `name` holding `member`.
+fn growth_pool(name: &str, member: &str) -> String {
+    format!(
+        "\n[pools.{name}]\n\
+         members = [\"{member}\"]\n\
+         accepts_new_logins = true\n"
+    )
+}
+
+/// `base()` plus a hand-written entry whose oauth reference names the
+/// anthropic seat `label`, already in a growth pool, so a login of that seat
+/// has nothing to write.
+fn base_with_anthropic_seat(label: &str) -> String {
+    format!(
+        "{}{}{}",
+        base(),
+        anthropic_entry("anthropic-mine", &format!("oauth://anthropic#{label}")),
+        growth_pool("anthropic", "anthropic-mine")
     )
 }
 
@@ -74,9 +105,9 @@ fn folder(body: Option<&str>) -> Folder {
     }
 }
 
-/// Store a made-up seat under `label` where a real login would.
-fn store_fake_seat(credentials: &Path, label: Option<&str>) {
-    let seat = routectl_auth::oauth::types::seat_key("anthropic", label);
+/// Store a made-up `provider` seat under `label` where a real login would.
+fn store_fake_seat(credentials: &Path, provider: &str, label: Option<&str>) {
+    let seat = routectl_auth::oauth::types::seat_key(provider, label);
     let doc = serde_json::json!({
         "schema_version": 1,
         "providers": {
@@ -95,21 +126,31 @@ fn store_fake_seat(credentials: &Path, label: Option<&str>) {
         .expect("write credentials");
 }
 
-/// Run `routectl login anthropic --label <label>` against `folder`'s config
-/// with `--yes`, through a login step that records each label it was asked
-/// to log in and stores a fake seat. Returns the result and those labels.
+/// Run `routectl login anthropic --label <label>`; see [`login_as`].
 async fn login(
     folder: &Folder,
     label: &str,
     surface: ConfigSurface<'_>,
 ) -> (routectl_core::Result<()>, Vec<Option<String>>) {
+    login_as(folder, "anthropic", label, surface).await
+}
+
+/// Run `routectl login <provider> --label <label>` against `folder`'s config
+/// with `--yes`, through a login step that records each label it was asked
+/// to log in and stores a fake seat. Returns the result and those labels.
+async fn login_as(
+    folder: &Folder,
+    provider: &str,
+    label: &str,
+    surface: ConfigSurface<'_>,
+) -> (routectl_core::Result<()>, Vec<Option<String>>) {
     let calls = Mutex::new(Vec::new());
     let stub = async |opts: LoginOptions| -> Result<(), OAuthError> {
-        store_fake_seat(&folder.credentials, opts.label.as_deref());
+        store_fake_seat(&folder.credentials, provider, opts.label.as_deref());
         calls.lock().expect("calls lock").push(opts.label);
         Ok(())
     };
-    let result = run_with("anthropic", false, None, Some(label), surface, stub).await;
+    let result = run_with(provider, false, None, Some(label), surface, stub).await;
     (result, calls.into_inner().expect("calls lock"))
 }
 
@@ -124,7 +165,7 @@ const CHARACTER_RULE: &str = "--label `my seat` cannot be used: a new provider e
      after its label, and only ASCII letters, digits, `-` and `_` are usable in that name. \
      Nothing was stored and no login was started. Run the same `routectl login anthropic` \
      command again with a label made only of those characters (a label that a provider \
-     entry's oauth:// reference already names is accepted as written)";
+     entry's `oauth://anthropic` reference already names is accepted as written)";
 
 const RESERVED: &str = "--label `default` cannot be used: it is reserved for the unlabeled \
      seat. Nothing was stored and no login was started. Run the same `routectl login \
@@ -134,31 +175,42 @@ const UNSHOWABLE: &str = "the --label value, which holds a character that cannot
      cannot be used: a new provider entry is named after its label, and only ASCII letters, \
      digits, `-` and `_` are usable in that name. Nothing was stored and no login was \
      started. Run the same `routectl login anthropic` command again with a label made only \
-     of those characters (a label that a provider entry's oauth:// reference already names \
-     is accepted as written)";
+     of those characters (a label that a provider entry's `oauth://anthropic` reference \
+     already names is accepted as written)";
 
 const BACKTICK: &str = "the --label value, which holds a backtick, cannot be used: a new \
      provider entry is named after its label, and only ASCII letters, digits, `-` and `_` are \
      usable in that name. Nothing was stored and no login was started. Run the same `routectl \
      login anthropic` command again with a label made only of those characters (a label that \
-     a provider entry's oauth:// reference already names is accepted as written)";
+     a provider entry's `oauth://anthropic` reference already names is accepted as written)";
 
 /// A label the config step would refuse for its name fails before the login
 /// step: nothing is stored, the config is untouched, and the message states
 /// the rule without echoing a hidden character.
+///
+/// The `other vendor` row: an entry naming the label under another
+/// provider's reference does not name this provider's seat, so the label is
+/// still checked, and the message's exemption is scoped to this provider.
 #[tokio::test]
 #[serial_test::serial]
 async fn a_label_the_config_step_refuses_fails_before_any_login() {
+    let other_vendor = format!(
+        "{}{}{}",
+        base(),
+        codex_entry("codex-mine", "oauth://codex#my seat", None),
+        growth_pool("codex", "codex-mine")
+    );
     let rows = [
-        ("space", "my seat", CHARACTER_RULE),
-        ("reserved", "default", RESERVED),
-        ("escape", "wo\u{1b}[2Jrk", UNSHOWABLE),
-        ("control", "my\u{7}seat", UNSHOWABLE),
-        ("backtick", "my`seat", BACKTICK),
+        ("space", base(), "my seat", CHARACTER_RULE),
+        ("other vendor", other_vendor, "my seat", CHARACTER_RULE),
+        ("reserved", base(), "default", RESERVED),
+        ("escape", base(), "wo\u{1b}[2Jrk", UNSHOWABLE),
+        ("control", base(), "my\u{7}seat", UNSHOWABLE),
+        ("backtick", base(), "my`seat", BACKTICK),
     ];
-    for (row, label, expected) in rows {
+    for (row, body, label, expected) in rows {
         // Arrange
-        let folder = folder(Some(&base()));
+        let folder = folder(Some(&body));
         let before = std::fs::read(&folder.config).expect("read config");
 
         // Act
@@ -184,27 +236,108 @@ async fn a_label_the_config_step_refuses_fails_before_any_login() {
     }
 }
 
-/// A label an existing entry already names by its oauth reference is
-/// matched by that reference, so the login runs and the config step finds
-/// nothing to write.
+/// A label an existing entry already names by this provider's oauth
+/// reference, in `credential` or in a Codex entry's `account_id_ref`, is
+/// matched by that reference, so the login runs and the config is left as
+/// it was. The `reserved` row is the label `default`, which is refused only
+/// when no entry names `oauth://anthropic#default`. The `account_id_ref`
+/// entry is in no pool (a pool member authenticates through `oauth://`), so
+/// the config step offers to create one and the gate rejects that.
 #[tokio::test]
 #[serial_test::serial]
 async fn a_label_an_existing_entry_names_still_logs_in() {
+    let account_id_ref = format!(
+        "{}{}",
+        base(),
+        codex_entry(
+            "codex-mine",
+            "env://CODEX_JWT",
+            Some("oauth://codex#my seat")
+        ),
+    );
+    let rows = [
+        (
+            "credential",
+            "anthropic",
+            base_with_anthropic_seat("my seat"),
+            "my seat",
+            SurfaceOutcome::Nothing,
+        ),
+        (
+            "account_id_ref",
+            "codex",
+            account_id_ref,
+            "my seat",
+            SurfaceOutcome::Rejected,
+        ),
+        (
+            "reserved",
+            "anthropic",
+            base_with_anthropic_seat("default"),
+            "default",
+            SurfaceOutcome::Nothing,
+        ),
+    ];
+    for (row, provider, body, label, planned) in rows {
+        // Arrange
+        let folder = folder(Some(&body));
+        let before = std::fs::read(&folder.config).expect("read config");
+
+        // Act
+        let (result, calls) = login_as(&folder, provider, label, auto(&folder.config)).await;
+
+        // Assert
+        result.unwrap_or_else(|e| panic!("row `{row}`: {e}"));
+        assert_eq!(calls, [Some(label.to_string())], "row `{row}`");
+        assert!(
+            folder.credentials.exists(),
+            "row `{row}`: the seat was stored"
+        );
+        assert_eq!(
+            std::fs::read(&folder.config).expect("read config"),
+            before,
+            "row `{row}`: the entry already routes the seat, so nothing was written"
+        );
+        assert_eq!(
+            surface(&folder.config, provider, Some(label), true).expect("surface"),
+            planned,
+            "row `{row}`: the config step planned against the file and matched the entry"
+        );
+    }
+}
+
+/// Two entries naming the seat make the config step ambiguous, which is a
+/// refusal that depends on the rest of the config, not on the label: the
+/// login runs, the seat is stored, and the later config step writes nothing.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_label_two_entries_name_logs_in_and_writes_nothing() {
     // Arrange
-    let folder = folder(Some(&base_with_spaced_seat()));
+    let body = format!(
+        "{}{}{}",
+        base(),
+        anthropic_entry("anthropic-one", "oauth://anthropic#my seat"),
+        anthropic_entry("anthropic-two", "oauth://anthropic#my seat")
+    );
+    let folder = folder(Some(&body));
     let before = std::fs::read(&folder.config).expect("read config");
 
     // Act
     let (result, calls) = login(&folder, "my seat", auto(&folder.config)).await;
 
     // Assert
-    result.expect("the login of an entry's own seat succeeds");
+    result.expect("an ambiguous config does not fail the login");
     assert_eq!(calls, [Some("my seat".to_string())]);
     assert!(folder.credentials.exists(), "the seat was stored");
     assert_eq!(
         std::fs::read(&folder.config).expect("read config"),
         before,
-        "the entry already routes the seat, so nothing was written"
+        "two entries carry the seat, so nothing was written"
+    );
+    assert_eq!(
+        surface(&folder.config, "anthropic", Some("my seat"), true).expect("surface"),
+        SurfaceOutcome::Refused,
+        "the config step refuses the seat as ambiguous"
     );
 }
 
@@ -255,9 +388,10 @@ async fn a_label_is_not_refused_where_the_config_step_would_not_refuse_it() {
     }
 }
 
-/// A config file the config step would skip rather than plan against (one
-/// that does not parse, or one that parses but fails validation) refuses no
-/// label: the login runs, the seat is stored, and the file is left as it was.
+/// A config file the config step would skip rather than plan against (not
+/// UTF-8, refused by the preflight, unparseable, or parsed but invalid)
+/// refuses no label: the login runs, the seat is stored, and the file is
+/// left as it was.
 #[tokio::test]
 #[serial_test::serial]
 async fn a_label_is_not_refused_against_a_config_the_config_step_skips() {
@@ -267,13 +401,23 @@ async fn a_label_is_not_refused_against_a_config_the_config_step_skips() {
          upstream = \"x\"\n",
         base()
     );
+    let unsupported_version = base().replacen(
+        &format!("version = {CURRENT_CONFIG_VERSION}"),
+        &format!("version = {}", CURRENT_CONFIG_VERSION + 1),
+        1,
+    );
+    let mut not_utf8 = base().into_bytes();
+    not_utf8.extend_from_slice(b"# \xff\n");
     let rows = [
-        ("unparseable", "version = = [\n".to_string()),
-        ("invalid", invalid),
+        ("not UTF-8", not_utf8),
+        ("unsupported version", unsupported_version.into_bytes()),
+        ("unparseable", b"version = = [\n".to_vec()),
+        ("invalid", invalid.into_bytes()),
     ];
     for (row, body) in rows {
         // Arrange
-        let folder = folder(Some(&body));
+        let folder = folder(None);
+        std::fs::write(&folder.config, &body).expect("write fixture config");
         let before = std::fs::read(&folder.config).expect("read config");
 
         // Act

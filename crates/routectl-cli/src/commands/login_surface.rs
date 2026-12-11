@@ -4,9 +4,11 @@
 //!
 //! [`plan`] and [`render_delta`] are PURE over a parsed [`Config`] -- no
 //! IO, no credential store, no clock -- so everything judgment-bearing is
-//! testable as a table. [`surface`] is the one impure half: it owns the
-//! byte snapshot, the preflights, the confirmation and the write, and it
-//! decides nothing the planner could have decided.
+//! testable as a table. Two functions read the file: [`surface`] owns the
+//! byte snapshot, the preflights, the confirmation and the write, and
+//! [`label_name_refusal`] runs the same preflights and [`plan`] read-only,
+//! before any login, to find a label the plan would refuse for its name.
+//! Neither decides anything the planner could have decided.
 //!
 //! Reconciliation is by CREDENTIAL REF, never by generated name.
 //! [`ref_matches`] finds the entries that already consume the seat's
@@ -35,10 +37,13 @@
 //! no entry, so an unrelated entry squatting `<family>-default` must not
 //! turn a determined join into a pool creation.
 //!
-//! Every refusal is a PLAN VALUE, not an error: login already succeeded
-//! and the credential is stored, so a refusal prints and exits clean. The
-//! one `Err` is an oauth id with no known provider shape, which the CLI's
-//! accepted set (the login registry) cannot produce.
+//! Every refusal is a PLAN VALUE, not an error. When [`surface`] runs,
+//! login already succeeded and the credential is stored, so a refusal
+//! prints and exits clean. The exception is a refusal for the label's name
+//! alone: [`label_name_refusal`] finds it before the login, and `routectl
+//! login` turns it into a nonzero exit with nothing stored. The one `Err`
+//! from [`plan`] is an oauth id with no known provider shape, which the
+//! CLI's accepted set (the login registry) cannot produce.
 
 use std::path::Path;
 
