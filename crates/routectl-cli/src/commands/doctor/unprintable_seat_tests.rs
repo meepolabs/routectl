@@ -18,8 +18,8 @@ use super::{
 use crate::commands::pricing::PriceSnapshot;
 use crate::commands::probe::fixture::{Seat, seed_seats};
 use crate::commands::rerun::{
-    NO_EXACT_CONFIG_PATH, NO_EXACT_LOGIN_COMMAND, NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT,
-    NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT,
+    NO_EXACT_CONFIG_PATH, NO_EXACT_LOGIN_COMMAND, NO_EXACT_LOGIN_COMMAND_CONFIG_UNLOADED,
+    NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT, NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT,
 };
 use crate::local_time::LocalZone;
 use crate::server::capability_rebuild::{WarmOutcome, WarmReport};
@@ -38,21 +38,26 @@ struct Layout {
 }
 
 fn lay_out(file_name: &str, credential: &str, seats: &[&str]) -> Layout {
+    lay_out_text(
+        file_name,
+        &format!(
+            "version = {CURRENT_CONFIG_VERSION}\n[providers.anthropic-work]\n\
+             format = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\n\
+             credential = \"{credential}\"\nauth = \"bearer\"\n"
+        ),
+        seats,
+    )
+}
+
+/// [`lay_out`] with the config file holding `config_text` as written.
+fn lay_out_text(file_name: &str, config_text: &str, seats: &[&str]) -> Layout {
     let dir = tempfile::tempdir().unwrap();
     let xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
     let config_env = ScopedEnv::unset("ROUTECTL_CONFIG");
     let folder = dir.path().join("routectl");
     std::fs::create_dir_all(&folder).unwrap();
     let config_path = folder.join(file_name);
-    std::fs::write(
-        &config_path,
-        format!(
-            "version = {CURRENT_CONFIG_VERSION}\n[providers.anthropic-work]\n\
-             format = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\n\
-             credential = \"{credential}\"\nauth = \"bearer\"\n"
-        ),
-    )
-    .unwrap();
+    std::fs::write(&config_path, config_text).unwrap();
     let expired = unix_now() - 3_600;
     let seats: Vec<Seat<'_>> = seats
         .iter()
@@ -111,8 +116,8 @@ fn remediation<'a>(findings: &'a [Finding], section: &str, seat: &str) -> &'a st
 /// unused and safe to leave, in the auth section and in the unused-seat
 /// section alike.
 ///
-/// Mutation check: pass `is_unused` as `false` in `oauth_seat_findings` ->
-/// the unused seat's auth line goes red.
+/// Mutation check: never choose `SeatSurface::Unused` in
+/// `oauth_seat_findings` -> the unused seat's auth line goes red.
 #[tokio::test]
 #[serial_test::serial]
 async fn a_named_and_an_unused_unprintable_seat_get_their_own_sentences() {
@@ -179,4 +184,35 @@ async fn a_config_path_without_an_exact_form_gets_the_path_sentence_on_both_gath
             "row `{row}`"
         );
     }
+}
+
+/// With a config that does not load, whether an entry names a stored seat
+/// is unknown, so an unprintable seat is never called unused: its auth line
+/// points to doctor once the config loads, and no unused-seat line is shown.
+///
+/// Mutation check: drop the `config_load_error` arm in
+/// `oauth_seat_findings` -> the auth assertion goes red; drop the early
+/// return in `section_seat_orphans` -> the unused-seat assertion goes red.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_config_that_does_not_load_calls_no_seat_unused() {
+    // Arrange
+    let layout = lay_out_text("config.toml", "version = [unterminated\n", &[NAMED_SEAT]);
+
+    // Act
+    let findings = findings(&layout.config_path, GatherSources::Disk).await;
+
+    // Assert
+    assert_eq!(
+        remediation(&findings, "auth", NAMED_SEAT),
+        NO_EXACT_LOGIN_COMMAND_CONFIG_UNLOADED
+    );
+    let seats_lines: Vec<&Finding> = findings.iter().filter(|f| f.section == "seats").collect();
+    assert!(seats_lines.is_empty(), "{seats_lines:#?}");
+    let unused_anywhere = findings.iter().any(|f| {
+        f.remediation
+            .as_deref()
+            .is_some_and(|r| r.contains("no provider entry uses this seat"))
+    });
+    assert!(!unused_anywhere, "{findings:#?}");
 }

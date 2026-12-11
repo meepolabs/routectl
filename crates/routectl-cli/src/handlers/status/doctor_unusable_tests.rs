@@ -256,7 +256,7 @@ async fn each_unusable_seat_names_the_command_that_readmits_it() {
     };
     let rows: [(&str, &str); 5] = [
         (LABELED.0, "run `routectl login anthropic --label seat-a`"),
-        (BACKTICK.0, crate::commands::rerun::NO_EXACT_LOGIN_COMMAND),
+        (BACKTICK.0, crate::commands::rerun::NO_EXACT_COMMAND),
         (UNLABELED.0, "run `routectl login anthropic`"),
         (
             ENV_SEAT.0,

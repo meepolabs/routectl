@@ -20,9 +20,8 @@ use crate::commands::pricing::{
 };
 use crate::commands::probe::{UNKNOWN_OAUTH_PROVIDER_REASON, login_hint_for, probe_finding};
 use crate::commands::rerun::{
-    NO_EXACT_LOGIN_COMMAND, NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT,
-    NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT, RerunCommand, backtick_quotable, no_exact_login_sentence,
-    seat_login_command, seat_login_hint,
+    RerunCommand, SeatSurface, backtick_quotable, no_exact_login_sentence, seat_login_command,
+    seat_login_hint,
 };
 use crate::commands::seat_report::{
     PoolHealth, PoolRow, describe_pool, describe_row, pool_rows, safe, stored_seat_pool_rows,
@@ -454,14 +453,14 @@ fn check_login_remediation(check: &SecretCheck) -> String {
 
 /// The remediation line naming [`oauth_login_command`] for an
 /// `oauth://<provider>[#<label>]` ref, the generic form when the ref names
-/// no provider, or [`NO_EXACT_LOGIN_COMMAND`] when the seat has no exact
-/// command or its command cannot sit inside backticks.
+/// no provider, or the sentence naming why the seat's command cannot be
+/// printed when it has no exact form or cannot sit inside backticks.
 pub(super) fn oauth_login_remediation(provider: Option<&str>, label: Option<&str>) -> String {
     provider.map_or_else(
         || "run `routectl login <provider>`".to_string(),
         |provider| {
             backtick_quotable(oauth_login_command(provider, label)).map_or_else(
-                || NO_EXACT_LOGIN_COMMAND.to_string(),
+                || no_exact_login_sentence(provider, label, None, SeatSurface::Configured).into(),
                 |command| format!("run `{command}`"),
             )
         },
@@ -593,7 +592,13 @@ fn pool_finding(row: &PoolRow) -> Finding {
 /// shared log-safe helper: a label bearing a newline and an ANSI sequence would
 /// otherwise forge a whole finding line in the human render, and a
 /// copy-pasteable remediation is the worst place to hand one back.
+///
+/// A config that did not load names no seat the section can trust, so then
+/// it reports nothing; the config section already reports the load error.
 pub(super) fn section_seat_orphans(ctx: &DoctorContext) -> Vec<Finding> {
+    if ctx.config_load_error.is_some() {
+        return Vec::new();
+    }
     ctx.orphan_seats
         .iter()
         .map(|seat| {
@@ -616,7 +621,8 @@ pub(super) fn section_seat_orphans(ctx: &DoctorContext) -> Vec<Finding> {
 /// or the bare form would remove the default seat instead and leave the
 /// orphan in place. A seat with no exact printable form, or whose command
 /// cannot sit inside backticks, gets no command, only the sentence saying the
-/// unused seat is safe to leave.
+/// unused seat is safe to leave. Only called when the config loaded, since
+/// otherwise no seat is known to be unused.
 fn orphan_seat_remediation(seat_key: &str) -> String {
     let (provider, label) = seat_key
         .split_once('#')
@@ -629,7 +635,7 @@ fn orphan_seat_remediation(seat_key: &str) -> String {
         .option("--label", label)
         .render();
     backtick_quotable(command).map_or_else(
-        || NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT.to_string(),
+        || no_exact_login_sentence(provider, label, None, SeatSurface::UnusedLogout).to_string(),
         |command| {
             format!(
                 "reference this seat from a provider `credential` or run `{command}` to \
@@ -671,14 +677,14 @@ fn oauth_seat_findings(ctx: &DoctorContext) -> Vec<Finding> {
     ctx.seats
         .iter()
         .map(|(key, rec)| {
-            let is_unused = ctx.orphan_seats.contains(key);
-            auth_finding(
-                key,
-                rec,
-                ctx.now_unix,
-                ctx.login_config.as_deref(),
-                is_unused,
-            )
+            let surface = if ctx.config_load_error.is_some() {
+                SeatSurface::ConfigUnloaded
+            } else if ctx.orphan_seats.contains(key) {
+                SeatSurface::Unused
+            } else {
+                SeatSurface::Configured
+            };
+            auth_finding(key, rec, ctx.now_unix, ctx.login_config.as_deref(), surface)
         })
         .collect()
 }
@@ -686,15 +692,14 @@ fn oauth_seat_findings(ctx: &DoctorContext) -> Vec<Finding> {
 /// One seat's auth finding. The seat key's label half is operator-written, so
 /// the finding name routes through the shared log-safe helper -- same reason
 /// as the orphan section -- and the `login` remediation names the seat's
-/// exact command, or none when it has no exact printable form. A seat no
-/// provider entry uses (`is_unused`) cannot be fixed through an entry, so its
-/// sentence for a label with no exact form says it is safe to leave.
+/// exact command, or none when it has no exact printable form, with the
+/// sentence `surface` makes true for the seat.
 fn auth_finding(
     seat_key: &str,
     rec: &TokenRecord,
     now: u64,
     login_config: Option<&Path>,
-    is_unused: bool,
+    surface: SeatSurface,
 ) -> Finding {
     if rec.is_locally_usable(now) {
         Finding {
@@ -715,17 +720,9 @@ fn auth_finding(
             status: Status::Warn,
             detail: "access token expired".to_string(),
             remediation: Some(seat_login_hint(
-                backtick_quotable(seat_login_command(provider, label, login_config)),
+                seat_login_command(provider, label, login_config),
                 "to renew this seat",
-                no_exact_login_sentence(
-                    provider,
-                    label,
-                    if is_unused {
-                        NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT
-                    } else {
-                        NO_EXACT_LOGIN_COMMAND
-                    },
-                ),
+                no_exact_login_sentence(provider, label, login_config, surface),
             )),
         }
     }

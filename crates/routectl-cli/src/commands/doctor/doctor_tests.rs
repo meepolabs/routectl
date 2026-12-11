@@ -23,7 +23,8 @@ use super::sections::{
 };
 use super::*;
 use crate::commands::rerun::{
-    NO_EXACT_CONFIG_PATH, NO_EXACT_LOGIN_COMMAND, NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT,
+    NO_EXACT_COMMAND, NO_EXACT_CONFIG_PATH, NO_EXACT_LOGIN_COMMAND,
+    NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT, NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT_OTHER,
 };
 
 pub(super) fn token_record(expires_at: u64) -> TokenRecord {
@@ -428,12 +429,6 @@ fn an_expired_seat_remediation_names_the_login_for_that_seat() {
             UNPRINTABLE,
         ),
         (
-            "label with a backtick",
-            "anthropic#a`x`b",
-            None,
-            UNPRINTABLE,
-        ),
-        (
             "non-default config file",
             "anthropic#work",
             Some("/srv/rc/my config.toml"),
@@ -451,6 +446,36 @@ fn an_expired_seat_remediation_names_the_login_for_that_seat() {
             "anthropic#wo\u{200b}rk",
             Some("/srv/rc/my\u{200b}config.toml"),
             UNPRINTABLE,
+        ),
+        (
+            "label with a backtick",
+            "anthropic#a`x`b",
+            None,
+            NO_EXACT_COMMAND,
+        ),
+        (
+            "config path with a backtick",
+            "anthropic#work",
+            Some("/srv/rc/my`config.toml"),
+            NO_EXACT_COMMAND,
+        ),
+        (
+            "provider with U+200B, plain label",
+            "anthro\u{200b}pic#work",
+            None,
+            NO_EXACT_COMMAND,
+        ),
+        (
+            "provider with U+200B, no label",
+            "anthro\u{200b}pic",
+            None,
+            NO_EXACT_COMMAND,
+        ),
+        (
+            "provider and label with U+200B",
+            "anthro\u{200b}pic#wo\u{200b}rk",
+            None,
+            NO_EXACT_COMMAND,
         ),
     ];
     for (row, key, config, remediation) in rows {
@@ -474,7 +499,7 @@ fn an_expired_seat_remediation_names_the_login_for_that_seat() {
             Some(*remediation),
             "row `{row}`"
         );
-        if [UNPRINTABLE, NO_EXACT_CONFIG_PATH].contains(remediation) {
+        if [UNPRINTABLE, NO_EXACT_CONFIG_PATH, NO_EXACT_COMMAND].contains(remediation) {
             let printed = findings[0].remediation.as_deref().unwrap_or_default();
             assert!(
                 !printed.contains('`') && !printed.contains("routectl "),
@@ -1612,9 +1637,9 @@ fn a_missing_labeled_oauth_ref_names_the_labeled_login() {
 
 /// The login remediation shows a plain label bare and single-quotes any other,
 /// so the command pastes into a shell as written. A label holding a character
-/// with no exact printable form gets no command, only a sentence saying so,
-/// and so does one holding a backtick, which would end the backtick quote
-/// around the command.
+/// with no exact printable form gets no command, only the sentence naming
+/// the label, and one holding a backtick, which would end the backtick quote
+/// around the command, gets no command and a sentence naming no cause.
 ///
 /// Mutation check: make `shell_word` return its input unchanged -> the
 /// space row goes red; make `oauth_login_command` ignore exactness -> the
@@ -1623,15 +1648,19 @@ fn a_missing_labeled_oauth_ref_names_the_labeled_login() {
 #[test]
 fn a_labeled_login_remediation_is_the_exact_command_or_none() {
     let rows = [
-        ("plain", "seat-a.1_b", Some("seat-a.1_b")),
-        ("space", "seat a", Some("'seat a'")),
-        ("single quote", "seat'a", Some("'seat'\\''a'")),
-        ("redirect", "seat>a", Some("'seat>a'")),
-        ("U+200B", "seat\u{200b}a", None),
-        ("U+200D", "\u{1f469}\u{200d}\u{1f4bb}", None),
-        ("U+FE0F", "\u{2764}\u{fe0f}", None),
-        ("two backticks", "a`x`b", None),
-        ("one backtick", "a`b", None),
+        ("plain", "seat-a.1_b", Ok("seat-a.1_b")),
+        ("space", "seat a", Ok("'seat a'")),
+        ("single quote", "seat'a", Ok("'seat'\\''a'")),
+        ("redirect", "seat>a", Ok("'seat>a'")),
+        ("U+200B", "seat\u{200b}a", Err(NO_EXACT_LOGIN_COMMAND)),
+        (
+            "U+200D",
+            "\u{1f469}\u{200d}\u{1f4bb}",
+            Err(NO_EXACT_LOGIN_COMMAND),
+        ),
+        ("U+FE0F", "\u{2764}\u{fe0f}", Err(NO_EXACT_LOGIN_COMMAND)),
+        ("two backticks", "a`x`b", Err(NO_EXACT_COMMAND)),
+        ("one backtick", "a`b", Err(NO_EXACT_COMMAND)),
     ];
     for (name, label, shown) in rows {
         // Arrange
@@ -1650,10 +1679,9 @@ fn a_labeled_login_remediation_is_the_exact_command_or_none() {
         let finding = secret_finding(&checks[0]);
 
         // Assert
-        let expected = shown.map_or_else(
-            || NO_EXACT_LOGIN_COMMAND.to_string(),
-            |shown| format!("run `routectl login anthropic --label {shown}`"),
-        );
+        let expected = shown.map_or_else(str::to_string, |shown| {
+            format!("run `routectl login anthropic --label {shown}`")
+        });
         assert_eq!(
             finding.remediation.as_deref(),
             Some(expected.as_str()),
@@ -2023,47 +2051,53 @@ fn labelled_orphan_remediation_carries_the_label() {
 /// A seat whose provider or label holds a character with no exact printable
 /// form gets no command at all, only a sentence saying so, and so does one
 /// whose command holds a backtick, which would end the backtick quote around
-/// it.
+/// it. The sentence names the label as the cause only when the label is.
 ///
 /// Mutation check: put back `shell_word(&safe(label))` in the logout hint ->
 /// the invisible-character label rows go red; drop the backtick check -> the
 /// backtick rows go red.
 #[test]
 fn orphan_seat_logout_hint_is_the_exact_command_or_none() {
-    const NO_COMMAND: &str = NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT;
-    let rows: &[(&str, &str, Option<&str>)] = &[
-        ("default seat", "codex", Some("routectl logout codex")),
+    const LABEL: Result<&str, &str> = Err(NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT);
+    const OTHER: Result<&str, &str> = Err(NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT_OTHER);
+    let rows: &[(&str, &str, Result<&str, &str>)] = &[
+        ("default seat", "codex", Ok("routectl logout codex")),
         (
             "plain label",
             "anthropic#seat-a",
-            Some("routectl logout anthropic --label seat-a"),
+            Ok("routectl logout anthropic --label seat-a"),
         ),
         (
             "label with a space",
             "anthropic#my seat",
-            Some("routectl logout anthropic --label 'my seat'"),
+            Ok("routectl logout anthropic --label 'my seat'"),
         ),
         (
             "label with a single quote and a space",
             "anthropic#bob's seat",
-            Some("routectl logout anthropic --label 'bob'\\''s seat'"),
+            Ok("routectl logout anthropic --label 'bob'\\''s seat'"),
         ),
         (
             "label with a colon",
             "anthropic#work:eu",
-            Some("routectl logout anthropic --label 'work:eu'"),
+            Ok("routectl logout anthropic --label 'work:eu'"),
         ),
-        ("label with U+200B", "anthropic#work\u{200b}", None),
+        ("label with U+200B", "anthropic#work\u{200b}", LABEL),
         (
             "label with U+200D",
             "anthropic#\u{1f469}\u{200d}\u{1f4bb}",
-            None,
+            LABEL,
         ),
-        ("label with U+FE0F", "anthropic#\u{2764}\u{fe0f}", None),
-        ("label of only U+200B", "anthropic#\u{200b}", None),
-        ("provider with U+200B", "anthro\u{200b}pic", None),
-        ("label with two backticks", "anthropic#a`x`b", None),
-        ("label with one backtick", "anthropic#a`b", None),
+        ("label with U+FE0F", "anthropic#\u{2764}\u{fe0f}", LABEL),
+        ("label of only U+200B", "anthropic#\u{200b}", LABEL),
+        ("provider with U+200B", "anthro\u{200b}pic", OTHER),
+        (
+            "provider with U+200B, plain label",
+            "anthro\u{200b}pic#work",
+            OTHER,
+        ),
+        ("label with two backticks", "anthropic#a`x`b", OTHER),
+        ("label with one backtick", "anthropic#a`b", OTHER),
     ];
     for (row, seat, command) in rows {
         // Arrange
@@ -2081,7 +2115,7 @@ fn orphan_seat_logout_hint_is_the_exact_command_or_none() {
         // Assert
         assert_eq!(findings.len(), 1, "row `{row}`: {findings:?}");
         let expected = command.map_or_else(
-            || NO_COMMAND.to_string(),
+            |sentence| sentence.to_string(),
             |command| {
                 format!(
                     "reference this seat from a provider `credential` or run \
@@ -3918,5 +3952,49 @@ mod seeded_matrix_surfaces {
         );
         assert_eq!(unavailable_avail["state"], Value::from("unavailable"));
         assert_eq!(unavailable_avail["code"], Value::from("revision_mismatch"));
+    }
+}
+
+/// Each sentence for a seat with no printable command that
+/// `docs/CONFIGURATION.md` quotes is the one the code prints: every quoted
+/// span saying a command "cannot be printed" equals one of the constants, and
+/// each constant the docs describe is quoted at least once.
+///
+/// Mutation check: change one word of [`NO_EXACT_LOGIN_COMMAND`] -> red
+/// (the docs quote no longer matches any constant).
+#[test]
+fn the_documented_no_command_sentences_are_the_printed_ones() {
+    use crate::commands::rerun::{
+        NO_EXACT_LOGIN_COMMAND_CONFIG_UNLOADED, NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT,
+    };
+    const CONFIGURATION_MD: &str = include_str!("../../../../../docs/CONFIGURATION.md");
+    let documented = [
+        NO_EXACT_LOGIN_COMMAND,
+        NO_EXACT_CONFIG_PATH,
+        NO_EXACT_COMMAND,
+        NO_EXACT_LOGIN_COMMAND_CONFIG_UNLOADED,
+        NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT,
+    ];
+
+    // Arrange: every backtick-quoted span in the docs that says so.
+    let quoted: Vec<&str> = CONFIGURATION_MD
+        .lines()
+        .flat_map(|line| line.split('`').skip(1).step_by(2))
+        .filter(|span| span.contains("cannot be printed"))
+        .collect();
+
+    // Assert
+    assert!(!quoted.is_empty(), "the docs quote no such sentence");
+    for span in &quoted {
+        assert!(
+            documented.contains(span),
+            "undocumented sentence quoted: {span:?}"
+        );
+    }
+    for sentence in documented {
+        assert!(
+            quoted.contains(&sentence),
+            "sentence not quoted in the docs: {sentence:?}"
+        );
     }
 }

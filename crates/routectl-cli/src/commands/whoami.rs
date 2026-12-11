@@ -16,8 +16,7 @@ use routectl_auth::oauth::types::{TokenRecord, unix_now};
 use routectl_core::{Error, Result, render_operator_text};
 
 use crate::commands::rerun::{
-    NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR, chosen_config_path, no_exact_login_sentence,
-    seat_login_command, seat_login_hint,
+    SeatSurface, chosen_config_path, no_exact_login_sentence, seat_login_command, seat_login_hint,
 };
 
 /// `config_path` is the file the global `--config` flag or `ROUTECTL_CONFIG`
@@ -145,7 +144,7 @@ fn format_expires_in(
         let hint = seat_login_hint(
             seat_login_command(seat.provider, seat.label, login_config),
             "to refresh",
-            no_exact_login_sentence(seat.provider, seat.label, NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR),
+            no_exact_login_sentence(seat.provider, seat.label, login_config, SeatSurface::Listed),
         );
         return format!("expired {} ago ({hint})", format_duration(ago));
     }
@@ -228,7 +227,9 @@ mod tests {
     /// `seat_login_command` -> the labeled rows go red.
     #[test]
     fn an_expired_seat_names_the_login_for_that_seat() {
-        use crate::commands::rerun::{NO_EXACT_CONFIG_PATH, NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR};
+        use crate::commands::rerun::{
+            NO_EXACT_COMMAND, NO_EXACT_CONFIG_PATH, NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR,
+        };
         const UNPRINTABLE: &str = NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR;
         let rows: &[(&str, &str, Option<&str>, &str)] = &[
             (
@@ -268,6 +269,36 @@ mod tests {
                 UNPRINTABLE,
             ),
             (
+                "label with a backtick",
+                "anthropic#a`b",
+                None,
+                NO_EXACT_COMMAND,
+            ),
+            (
+                "config path with a backtick",
+                "anthropic#work",
+                Some("/srv/rc/my`config.toml"),
+                NO_EXACT_COMMAND,
+            ),
+            (
+                "provider with U+200B, plain label",
+                "anthro\u{200b}pic#work",
+                None,
+                NO_EXACT_COMMAND,
+            ),
+            (
+                "provider with U+200B, no label",
+                "anthro\u{200b}pic",
+                None,
+                NO_EXACT_COMMAND,
+            ),
+            (
+                "provider and label with U+200B",
+                "anthro\u{200b}pic#wo\u{200b}rk",
+                None,
+                NO_EXACT_COMMAND,
+            ),
+            (
                 "non-default config file",
                 "anthropic#work",
                 Some("/srv/rc/my config.toml"),
@@ -292,7 +323,7 @@ mod tests {
                 format!("  expires_in:  expired 1h 1m ago ({hint})"),
                 "row `{row}`"
             );
-            if [UNPRINTABLE, NO_EXACT_CONFIG_PATH].contains(hint) {
+            if [UNPRINTABLE, NO_EXACT_CONFIG_PATH, NO_EXACT_COMMAND].contains(hint) {
                 assert!(
                     !expires.contains('`') && !expires.contains("routectl login"),
                     "row `{row}`: a command was printed: {expires:?}"

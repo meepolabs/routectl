@@ -645,8 +645,9 @@ fn the_page_id_key_is_mirrored_for_attention_rows() {
 
 /// Serve one review case to a browser until killed: the released page and
 /// the case's payloads at the wall clock, on a loopback port the OS picks.
-/// Its name keeps it out of the browser test filter, so only a run naming
-/// it starts it.
+/// Run it by name with `ROUTECTL_UI_CASE` set. A broad filter such as
+/// `handlers::status::page -- --ignored` also matches it, so such a run
+/// needs `--skip ui_review_case_server`.
 #[test]
 #[ignore = "serves a review case until killed; run it by name with ROUTECTL_UI_CASE set"]
 fn ui_review_case_server() {

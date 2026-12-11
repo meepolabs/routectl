@@ -22,7 +22,7 @@ use routectl_router::{Config, Finding, LearnedRegistryEntry, MatrixWarm, SeedCle
 use routectl_router::prices::PriceBook;
 
 use crate::commands::pricing::PriceSnapshot;
-use crate::commands::rerun::NO_EXACT_LOGIN_COMMAND;
+use crate::commands::rerun::{SeatSurface, no_exact_login_sentence};
 use crate::commands::seat_report::safe;
 use crate::server::capability_rebuild::{WarmOutcome, WarmReport};
 use crate::server::reload_failure::ReloadFailureSnapshot;
@@ -193,7 +193,15 @@ impl SeatFix {
         match self {
             Self::Login { provider, label } => oauth_login_command(provider, label.as_deref())
                 .is_none()
-                .then(|| NO_EXACT_LOGIN_COMMAND.to_string()),
+                .then(|| {
+                    no_exact_login_sentence(
+                        provider,
+                        label.as_deref(),
+                        None,
+                        SeatSurface::Configured,
+                    )
+                    .to_string()
+                }),
             Self::UnknownProvider { entry, provider } => {
                 Some(unknown_provider_sentence(entry, provider))
             }

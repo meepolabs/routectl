@@ -26,6 +26,12 @@ pub fn chosen_config_path(config_path: &Path) -> Option<&Path> {
     (!is_default).then_some(config_path)
 }
 
+/// Whether `value` prints exactly as written: nothing is filtered out when it
+/// is rendered for a terminal.
+fn has_exact_form(value: &str) -> bool {
+    matches!(render_operator_text(value), Cow::Borrowed(_))
+}
+
 /// A `routectl` command line built word by word. Each operator-written
 /// value becomes one shell word holding exactly that value. A value with no
 /// exact printable form (a control character, a path that is not UTF-8)
@@ -60,7 +66,7 @@ impl RerunCommand {
 
     /// An operator-written value, as one exact shell word.
     pub fn value(mut self, value: &str) -> Self {
-        let is_exact = matches!(render_operator_text(value), Cow::Borrowed(_));
+        let is_exact = has_exact_form(value);
         self.words = self.words.filter(|_| is_exact).map(|mut words| {
             words.push(shell_word(value));
             words
@@ -119,25 +125,82 @@ pub fn backtick_quotable(command: Option<String>) -> Option<String> {
     command.filter(|command| !command.contains('`'))
 }
 
-/// What to do for a configured seat whose label has no exact printable form.
-/// It names no command, not even a partial one, since one without the seat's
-/// exact label would log in a different seat; it names where the label is
-/// written and what a label `routectl login --label` accepts looks like.
+/// Why a seat's login or logout command cannot be printed exactly inside a
+/// backtick-quoted sentence. Checked in this order, so the first value
+/// without an exact form is the one named: a provider without one makes no
+/// label fix produce a command, and a label fix comes before a path fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InexactPart {
+    /// The seat's label holds a character with no exact printable form.
+    Label,
+    /// The config file's path has no exact printable form.
+    ConfigPath,
+    /// Anything else: the provider has no exact form, or every value prints
+    /// but one holds a backtick, which would cut the sentence's quote.
+    Other,
+}
+
+/// The value of a seat's command that keeps it from printing exactly.
+pub fn inexact_part(
+    provider: &str,
+    label: Option<&str>,
+    config_path: Option<&Path>,
+) -> InexactPart {
+    if !has_exact_form(provider) {
+        InexactPart::Other
+    } else if label.is_some_and(|label| !has_exact_form(label)) {
+        InexactPart::Label
+    } else if config_path.is_some_and(|path| !path.to_str().is_some_and(has_exact_form)) {
+        InexactPart::ConfigPath
+    } else {
+        InexactPart::Other
+    }
+}
+
+/// Where a sentence for a seat with no exact command is shown, which decides
+/// what it can truthfully say about the seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatSurface {
+    /// A seat a provider entry names.
+    Configured,
+    /// A report that lists stored seats without reading the config.
+    Listed,
+    /// A stored seat no provider entry names, by its login command.
+    Unused,
+    /// A stored seat no provider entry names, by its logout command.
+    UnusedLogout,
+    /// A stored seat, from a run whose config did not load, so whether an
+    /// entry names it is unknown.
+    ConfigUnloaded,
+}
+
+/// For a configured seat whose label has no exact printable form. It names no
+/// command, not even a partial one, since one without the seat's exact label
+/// would log in a different seat; it names where the label is written and
+/// what a label `routectl login --label` accepts looks like.
 pub const NO_EXACT_LOGIN_COMMAND: &str = "this seat's label holds a character that cannot be \
      shown, so its login command cannot be printed; in the provider entry's credential, change \
      the label to ASCII letters, digits, hyphens and underscores only, then log in with that label";
 
-/// What to do for a seat whose label prints exactly but whose config file
-/// path does not.
+/// For a seat whose command fails to print only because of the config path.
 pub const NO_EXACT_CONFIG_PATH: &str = "the config file's path holds a character that cannot be \
      shown, so this seat's login command cannot be printed; run the login against that same \
      config file";
 
-/// [`NO_EXACT_LOGIN_COMMAND`] for a report that lists stored seats without
-/// reading the config, so it cannot tell whether an entry names the seat.
+/// For a seat whose command cannot be printed for any other reason. It claims
+/// no cause, since none of the values a user can correct is at fault.
+pub const NO_EXACT_COMMAND: &str =
+    "this seat's login command cannot be printed exactly, so none is shown";
+
+/// [`NO_EXACT_LOGIN_COMMAND`] for a report that does not read the config.
 pub const NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR: &str = "this seat's label holds a character that \
      cannot be shown, so its login command cannot be printed; routectl doctor says what to do for \
      this seat";
+
+/// [`NO_EXACT_LOGIN_COMMAND`] for a run whose config did not load.
+pub const NO_EXACT_LOGIN_COMMAND_CONFIG_UNLOADED: &str = "this seat's label holds a character \
+     that cannot be shown, so its login command cannot be printed; once the config loads, \
+     routectl doctor says what to do for this seat";
 
 /// [`NO_EXACT_LOGIN_COMMAND`] for a stored seat no provider entry names:
 /// changing an entry's label would not reach it.
@@ -145,31 +208,55 @@ pub const NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT: &str = "no provider entry uses thi
      safe to leave; its label holds a character that cannot be shown, so its login command \
      cannot be printed";
 
+/// [`NO_EXACT_COMMAND`] for a stored seat no provider entry names.
+pub const NO_EXACT_COMMAND_UNUSED_SEAT: &str = "no provider entry uses this seat, so it is safe \
+     to leave; its login command cannot be printed exactly";
+
 /// The logout counterpart of [`NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT`].
 pub const NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT: &str = "no provider entry uses this seat, so it \
      is safe to leave; its label holds a character that cannot be shown, so its logout command \
      cannot be printed";
 
-/// The sentence for a seat whose login command has no exact form:
-/// [`NO_EXACT_CONFIG_PATH`] when the seat's own command prints exactly
-/// without the config file, else `label_sentence`. A label without an exact
-/// form wins over a path without one, since fixing the label comes first.
+/// The logout counterpart of [`NO_EXACT_COMMAND_UNUSED_SEAT`].
+pub const NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT_OTHER: &str = "no provider entry uses this seat, \
+     so it is safe to leave; its logout command cannot be printed exactly";
+
+/// The sentence shown on `surface` for a seat whose command cannot be printed
+/// because of `part`. None holds a command.
+pub const fn no_exact_command_sentence(surface: SeatSurface, part: InexactPart) -> &'static str {
+    match (surface, part) {
+        (SeatSurface::UnusedLogout, InexactPart::Label) => NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT,
+        (SeatSurface::UnusedLogout, _) => NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT_OTHER,
+        (_, InexactPart::ConfigPath) => NO_EXACT_CONFIG_PATH,
+        (SeatSurface::Configured, InexactPart::Label) => NO_EXACT_LOGIN_COMMAND,
+        (SeatSurface::Listed, InexactPart::Label) => NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR,
+        (SeatSurface::ConfigUnloaded, InexactPart::Label) => NO_EXACT_LOGIN_COMMAND_CONFIG_UNLOADED,
+        (SeatSurface::Unused, InexactPart::Label) => NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT,
+        (SeatSurface::Unused, InexactPart::Other) => NO_EXACT_COMMAND_UNUSED_SEAT,
+        (
+            SeatSurface::Configured | SeatSurface::Listed | SeatSurface::ConfigUnloaded,
+            InexactPart::Other,
+        ) => NO_EXACT_COMMAND,
+    }
+}
+
+/// The sentence on `surface` for the seat `provider` + `label` against
+/// `config_path`, when its command cannot be printed exactly.
 pub fn no_exact_login_sentence(
     provider: &str,
     label: Option<&str>,
-    label_sentence: &'static str,
+    config_path: Option<&Path>,
+    surface: SeatSurface,
 ) -> &'static str {
-    match backtick_quotable(seat_login_command(provider, label, None)) {
-        Some(_) => NO_EXACT_CONFIG_PATH,
-        None => label_sentence,
-    }
+    no_exact_command_sentence(surface, inexact_part(provider, label, config_path))
 }
 
 /// A hint to log a stored seat in again, for a report the operator did not
 /// produce by running `routectl login`: an instruction to run `command`
-/// followed by `purpose`, else `inexact`, the sentence naming no command.
+/// followed by `purpose`, else `inexact`, the sentence naming no command. A
+/// command holding a backtick is not shown, since it would cut the quote.
 pub fn seat_login_hint(command: Option<String>, purpose: &str, inexact: &str) -> String {
-    command.map_or_else(
+    backtick_quotable(command).map_or_else(
         || inexact.to_string(),
         |command| format!("run `{command}` {purpose}"),
     )
@@ -177,11 +264,9 @@ pub fn seat_login_hint(command: Option<String>, purpose: &str, inexact: &str) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        NO_EXACT_CONFIG_PATH, NO_EXACT_LOGIN_COMMAND, NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR,
-        NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT, NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT,
-        no_exact_login_sentence, seat_login_command, seat_login_hint,
-    };
+    use std::path::Path;
+
+    use super::*;
 
     /// A seat's login command names exactly the stored seat: a label the
     /// shell would split is quoted, and a label or provider holding a
@@ -247,6 +332,29 @@ mod tests {
         }
     }
 
+    /// Every sentence for a seat with no exact command, by name.
+    const SENTENCES: [(&str, &str); 10] = [
+        ("label, configured seat", NO_EXACT_LOGIN_COMMAND),
+        ("config path", NO_EXACT_CONFIG_PATH),
+        ("other cause", NO_EXACT_COMMAND),
+        ("label, listed seat", NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR),
+        (
+            "label, config unloaded",
+            NO_EXACT_LOGIN_COMMAND_CONFIG_UNLOADED,
+        ),
+        ("label, unused seat", NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT),
+        ("other cause, unused seat", NO_EXACT_COMMAND_UNUSED_SEAT),
+        (
+            "label, unused seat logout",
+            NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT,
+        ),
+        (
+            "other cause, unused seat logout",
+            NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT_OTHER,
+        ),
+        ("config path, listed seat", NO_EXACT_CONFIG_PATH),
+    ];
+
     /// With no exact command, the hint names no command at all: no backtick,
     /// no login or logout command line and no flag, in any of the sentences.
     ///
@@ -254,17 +362,7 @@ mod tests {
     /// back into [`NO_EXACT_LOGIN_COMMAND`] -> its row goes red.
     #[test]
     fn a_seat_login_hint_without_a_command_names_none() {
-        let rows = [
-            ("configured seat", NO_EXACT_LOGIN_COMMAND),
-            ("config path", NO_EXACT_CONFIG_PATH),
-            (
-                "seat listed without the config",
-                NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR,
-            ),
-            ("unused seat, login", NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT),
-            ("unused seat, logout", NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT),
-        ];
-        for (row, sentence) in rows {
+        for (row, sentence) in SENTENCES {
             // Act
             let hint = seat_login_hint(None, "to renew this seat", sentence);
 
@@ -284,27 +382,161 @@ mod tests {
         }
     }
 
-    /// A seat with no exact login command gets the sentence for the value
-    /// that has no exact form: the label's sentence when the label has none
-    /// (whether or not the config path has one), else the config path's.
+    /// A command holding a backtick is not quoted into the hint, which would
+    /// cut the quote partway; the sentence is shown instead.
     ///
-    /// Mutation check: return `label_sentence` unconditionally from
-    /// `no_exact_login_sentence` -> the path row goes red; return
-    /// `NO_EXACT_CONFIG_PATH` unconditionally -> the label rows go red.
+    /// Mutation check: drop `backtick_quotable` from `seat_login_hint` ->
+    /// red.
     #[test]
-    fn a_seat_without_an_exact_command_names_what_has_no_exact_form() {
-        let rows: &[(&str, Option<&str>, &str)] = &[
-            ("label only", Some("wo\u{200b}rk"), NO_EXACT_LOGIN_COMMAND),
-            ("label with a backtick", Some("a`b"), NO_EXACT_LOGIN_COMMAND),
-            ("config path only", Some("work"), NO_EXACT_CONFIG_PATH),
-            ("default seat, config path only", None, NO_EXACT_CONFIG_PATH),
+    fn a_seat_login_hint_never_quotes_a_command_holding_a_backtick() {
+        // Act
+        let hint = seat_login_hint(
+            seat_login_command("anthropic", Some("a`b"), None),
+            "to renew this seat",
+            NO_EXACT_COMMAND,
+        );
+
+        // Assert
+        assert_eq!(hint, NO_EXACT_COMMAND);
+    }
+
+    /// The value named as the cause is the one with no exact form: the
+    /// provider first (no label fix helps then), then the label, then the
+    /// config path; a value that prints but holds a backtick, or a provider
+    /// with no exact form, is named as no cause at all.
+    ///
+    /// Mutation check: drop the provider check from `inexact_part` -> the
+    /// provider-and-label row goes red; swap the label and path checks ->
+    /// the label-and-path row goes red; drop the path check -> the path rows
+    /// go red.
+    #[test]
+    fn the_inexact_part_is_the_value_with_no_exact_form() {
+        let path_zw = Path::new("/srv/rc/my\u{200b}config.toml");
+        let path_tick = Path::new("/srv/rc/my`config.toml");
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            Option<&'a str>,
+            Option<&'a Path>,
+            InexactPart,
+        );
+        let rows: &[Row<'_>] = &[
+            (
+                "label with U+200B",
+                "anthropic",
+                Some("wo\u{200b}rk"),
+                None,
+                InexactPart::Label,
+            ),
+            (
+                "label with a backtick",
+                "anthropic",
+                Some("a`b"),
+                None,
+                InexactPart::Other,
+            ),
+            (
+                "config path with U+200B",
+                "anthropic",
+                Some("work"),
+                Some(path_zw),
+                InexactPart::ConfigPath,
+            ),
+            (
+                "default seat, config path with U+200B",
+                "anthropic",
+                None,
+                Some(path_zw),
+                InexactPart::ConfigPath,
+            ),
+            (
+                "config path with a backtick",
+                "anthropic",
+                Some("work"),
+                Some(path_tick),
+                InexactPart::Other,
+            ),
+            (
+                "provider with U+200B, plain label",
+                "anthro\u{200b}pic",
+                Some("work"),
+                None,
+                InexactPart::Other,
+            ),
+            (
+                "provider with U+200B, no label",
+                "anthro\u{200b}pic",
+                None,
+                None,
+                InexactPart::Other,
+            ),
+            (
+                "provider and label with U+200B",
+                "anthro\u{200b}pic",
+                Some("wo\u{200b}rk"),
+                None,
+                InexactPart::Other,
+            ),
+            (
+                "label and config path with U+200B",
+                "anthropic",
+                Some("wo\u{200b}rk"),
+                Some(path_zw),
+                InexactPart::Label,
+            ),
         ];
-        for (row, label, expected) in rows {
+        for (row, provider, label, path, expected) in rows {
             // Act
-            let sentence = no_exact_login_sentence("anthropic", *label, NO_EXACT_LOGIN_COMMAND);
+            let part = inexact_part(provider, *label, *path);
 
             // Assert
-            assert_eq!(sentence, *expected, "row `{row}`");
+            assert_eq!(part, *expected, "row `{row}`");
+        }
+    }
+
+    /// Each surface gets the sentence true for it: a label fix only where an
+    /// entry names the seat, a pointer to doctor where the config is not read
+    /// or did not load, and no cause where the cause is neither the label
+    /// nor the config path.
+    ///
+    /// Mutation check: map `(Configured, Other)` to
+    /// [`NO_EXACT_LOGIN_COMMAND`] -> its row goes red; map
+    /// `(ConfigUnloaded, Label)` to [`NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT`] ->
+    /// its row goes red.
+    #[test]
+    fn each_surface_gets_the_sentence_true_for_it() {
+        use InexactPart::{ConfigPath, Label, Other};
+        use SeatSurface::{ConfigUnloaded, Configured, Listed, Unused, UnusedLogout};
+        let rows = [
+            (Configured, Label, NO_EXACT_LOGIN_COMMAND),
+            (Configured, ConfigPath, NO_EXACT_CONFIG_PATH),
+            (Configured, Other, NO_EXACT_COMMAND),
+            (Listed, Label, NO_EXACT_LOGIN_COMMAND_SEE_DOCTOR),
+            (Listed, ConfigPath, NO_EXACT_CONFIG_PATH),
+            (Listed, Other, NO_EXACT_COMMAND),
+            (
+                ConfigUnloaded,
+                Label,
+                NO_EXACT_LOGIN_COMMAND_CONFIG_UNLOADED,
+            ),
+            (ConfigUnloaded, ConfigPath, NO_EXACT_CONFIG_PATH),
+            (ConfigUnloaded, Other, NO_EXACT_COMMAND),
+            (Unused, Label, NO_EXACT_LOGIN_COMMAND_UNUSED_SEAT),
+            (Unused, ConfigPath, NO_EXACT_CONFIG_PATH),
+            (Unused, Other, NO_EXACT_COMMAND_UNUSED_SEAT),
+            (UnusedLogout, Label, NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT),
+            (
+                UnusedLogout,
+                Other,
+                NO_EXACT_LOGOUT_COMMAND_UNUSED_SEAT_OTHER,
+            ),
+        ];
+        for (surface, part, expected) in rows {
+            // Act
+            let sentence = no_exact_command_sentence(surface, part);
+
+            // Assert
+            assert_eq!(sentence, expected, "row {surface:?} {part:?}");
         }
     }
 }
