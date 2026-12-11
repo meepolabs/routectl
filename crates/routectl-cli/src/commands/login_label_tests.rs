@@ -137,6 +137,12 @@ const UNSHOWABLE: &str = "the --label value, which holds a character that cannot
      of those characters (a label that a provider entry's oauth:// reference already names \
      is accepted as written)";
 
+const BACKTICK: &str = "the --label value, which holds a backtick, cannot be used: a new \
+     provider entry is named after its label, and only ASCII letters, digits, `-` and `_` are \
+     usable in that name. Nothing was stored and no login was started. Run the same `routectl \
+     login anthropic` command again with a label made only of those characters (a label that \
+     a provider entry's oauth:// reference already names is accepted as written)";
+
 /// A label the config step would refuse for its name fails before the login
 /// step: nothing is stored, the config is untouched, and the message states
 /// the rule without echoing a hidden character.
@@ -147,6 +153,8 @@ async fn a_label_the_config_step_refuses_fails_before_any_login() {
         ("space", "my seat", CHARACTER_RULE),
         ("reserved", "default", RESERVED),
         ("escape", "wo\u{1b}[2Jrk", UNSHOWABLE),
+        ("control", "my\u{7}seat", UNSHOWABLE),
+        ("backtick", "my`seat", BACKTICK),
     ];
     for (row, label, expected) in rows {
         // Arrange
@@ -244,5 +252,44 @@ async fn a_label_is_not_refused_where_the_config_step_would_not_refuse_it() {
             assert!(folder.credentials.exists(), "{at}: the seat was stored");
             assert_eq!(folder.config.exists(), has_config, "{at}");
         }
+    }
+}
+
+/// A config file the config step would skip rather than plan against (one
+/// that does not parse, or one that parses but fails validation) refuses no
+/// label: the login runs, the seat is stored, and the file is left as it was.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_label_is_not_refused_against_a_config_the_config_step_skips() {
+    let invalid = format!(
+        "{}[models.ghost]\n\
+         provider = \"nobody\"\n\
+         upstream = \"x\"\n",
+        base()
+    );
+    let rows = [
+        ("unparseable", "version = = [\n".to_string()),
+        ("invalid", invalid),
+    ];
+    for (row, body) in rows {
+        // Arrange
+        let folder = folder(Some(&body));
+        let before = std::fs::read(&folder.config).expect("read config");
+
+        // Act
+        let (result, calls) = login(&folder, "my seat", auto(&folder.config)).await;
+
+        // Assert
+        result.unwrap_or_else(|e| panic!("row `{row}`: {e}"));
+        assert_eq!(calls, [Some("my seat".to_string())], "row `{row}`");
+        assert!(
+            folder.credentials.exists(),
+            "row `{row}`: the seat was stored"
+        );
+        assert_eq!(
+            std::fs::read(&folder.config).expect("read config"),
+            before,
+            "row `{row}`: the config changed"
+        );
     }
 }

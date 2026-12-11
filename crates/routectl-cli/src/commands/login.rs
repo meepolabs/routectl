@@ -150,12 +150,18 @@ fn label_refusal_error(provider: &str, label: &str, refusal: &SeatNamingError) -
 }
 
 /// How a message names `label`: in backticks when it prints exactly as
-/// written and holds no backtick, else without showing it, since a label
-/// with characters stripped, or a quote cut short, would read as another.
+/// written and holds no backtick, else by what keeps it from being quoted,
+/// since a label with characters stripped, or a quote cut short, would read
+/// as another.
 fn label_phrase(label: &str) -> String {
     match render_operator_text(label) {
-        Cow::Borrowed(shown) if !shown.contains('`') => format!("--label `{shown}`"),
-        _ => "the --label value, which holds a character that cannot be shown,".to_string(),
+        Cow::Owned(_) => {
+            "the --label value, which holds a character that cannot be shown,".to_string()
+        }
+        Cow::Borrowed(shown) if shown.contains('`') => {
+            "the --label value, which holds a backtick,".to_string()
+        }
+        Cow::Borrowed(shown) => format!("--label `{shown}`"),
     }
 }
 
