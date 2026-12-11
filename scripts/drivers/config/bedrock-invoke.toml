@@ -67,17 +67,17 @@ upstream = "us.anthropic.claude-sonnet-5-5"
 provider = "bedrock"
 upstream = "us.anthropic.claude-opus-5-5"
 
-[models.invoke-claude-fable-5-1]
+[models.invoke-claude-fable-5-2]
 provider = "bedrock"
-upstream = "us.anthropic.claude-fable-5-1"
-
-[models.invoke-claude-mythos-5-1]
-provider = "bedrock"
-upstream = "us.anthropic.claude-mythos-5-1"
+upstream = "us.anthropic.claude-fable-5-2"
 
 [models.invoke-claude-opus-5-5-global]
 provider = "bedrock"
 upstream = "global.anthropic.claude-opus-5-5"
+
+[models.invoke-claude-haiku-5-5-global]
+provider = "bedrock"
+upstream = "global.anthropic.claude-haiku-5-5"
 
 [models.invoke-claude-sonnet-5-5-global]
 provider = "bedrock"

@@ -64,25 +64,25 @@ upstream = "us.anthropic.claude-haiku-5-5"
 provider = "bedrock"
 upstream = "us.anthropic.claude-sonnet-5-5"
 
-[models.converse-gpt-6-1-sol]
+[models.converse-gpt-6-2-astra]
 provider = "bedrock"
-upstream = "us.openai.gpt-6.1-sol"
-
-[models.converse-llama-4-maverick]
-provider = "bedrock"
-upstream = "us.meta.llama4-maverick-17b-instruct-v1:0"
+upstream = "us.openai.gpt-6.2-astra"
 
 [models.converse-ministral-3-14b]
 provider = "bedrock"
 upstream = "mistral.ministral-3-14b-instruct"
 
+[models.converse-kimi-k3-1]
+provider = "bedrock"
+upstream = "us.moonshotai.kimi-k3.1"
+
+[models.converse-nova-2-lite]
+provider = "bedrock"
+upstream = "us.amazon.nova-2-lite-v1:0"
+
 [models.converse-qwen3-235b]
 provider = "bedrock"
 upstream = "qwen.qwen3-235b-a22b-2507-v1:0"
-
-[models.converse-glm-5-3]
-provider = "bedrock"
-upstream = "us.zai.glm-5.3"
 
 # A driver selects a candidate by passing its nickname as the model, so no
 # glob below may prefix a nickname: a glob outranks a direct nickname and

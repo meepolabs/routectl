@@ -385,6 +385,13 @@ class CellTimeLimitTests(PlanCase):
                 self.assertEqual(limits, [f"Cell time limit: {shown} s"])
 
 
+# The lanes whose committed model_sources.tsv row is `refreshed`, by hand.
+COMMITTED_REFRESHED_LANES = {
+    "anthropic-api", "anthropic-api.front-proxy", "openai-responses",
+    "openai-compat.ollama", "bedrock-invoke", "bedrock-converse",
+}
+
+
 class RecordedInputsTests(PlanCase):
     def test_the_plan_prints_the_committed_pins_image_compiled_lines_and_sources_before_the_counts(self) -> None:
         pins = matrix.harness_pins.read(REPO)
@@ -408,8 +415,13 @@ class RecordedInputsTests(PlanCase):
         rows = [line for line in before if line.startswith("sources ")]
         self.assertEqual(len(lanes), 14)
         self.assertEqual([row.split(":", 1)[0] for row in rows], [f"sources {lane}" for lane in lanes])
-        self.assertTrue(all(f": hand {sources_summary.NOT_REFRESHED}; " in row for row in rows), rows)
-        self.assertIn("models refreshed: 0 of 14 lanes", before)
+        refreshed = {row.lane for row in matrix.run_inputs(matrix.Paths.from_root(REPO)).model_sources
+                     if row.state == "refreshed"}
+        self.assertEqual(refreshed, COMMITTED_REFRESHED_LANES)
+        for lane, row in zip(lanes, rows):
+            marker = ": refreshed; " if lane in COMMITTED_REFRESHED_LANES else f": hand {sources_summary.NOT_REFRESHED}; "
+            self.assertIn(marker, row)
+        self.assertIn("models refreshed: 6 of 14 lanes", before)
 
 
 TABLE_ANCHOR = "# A driver selects a candidate"
@@ -482,9 +494,9 @@ class WeldRefusalTests(PlanCase):
         self.assert_refused("lane bedrock-invoke: 7 extras, at most 6")
 
     def test_a_second_extra_of_a_family_while_another_has_none_is_refused(self) -> None:
-        self.set_tier("converse-glm-5-3", "listed")
-        self.edit_config("bedrock-converse", '[models.converse-glm-5-3]\nprovider = "bedrock"\n'
-                         'upstream = "us.zai.glm-5.3"\n\n', "")
+        self.set_tier("converse-nova-2-lite", "listed")
+        self.edit_config("bedrock-converse", '[models.converse-nova-2-lite]\nprovider = "bedrock"\n'
+                         'upstream = "us.amazon.nova-2-lite-v1:0"\n\n', "")
         self.set_tier("converse-claude-opus-5-5", "extra")
         self.add_table("bedrock-converse", "converse-claude-opus-5-5", "us.anthropic.claude-opus-5-5")
 

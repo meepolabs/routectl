@@ -312,7 +312,7 @@ class RefusalTests(MatrixTestCase):
         with open(self.paths.model_sources_tsv, encoding="utf-8") as handle:
             text = handle.read()
         with open(self.paths.model_sources_tsv, "w", encoding="utf-8") as handle:
-            handle.write(text.replace("anthropic-api\thand\t", "anthropic-api\tstale\t", 1))
+            handle.write(text.replace("gemini-cloud-code\thand\t", "gemini-cloud-code\tstale\t", 1))
 
         proc = subprocess.run(
             [sys.executable, "-I", MATRIX, "validate", "--root", self.root], capture_output=True, text=True
@@ -415,7 +415,7 @@ class ModelsTierTests(MatrixTestCase):
                 self.assertLessEqual(tiers.count("extra"), 6)
         counts = [sum(1 for m in models if m["lane"] == lane) for lane in
                   ("bedrock-invoke", "bedrock-converse", "bedrock-mantle")]
-        self.assertEqual(counts, [21, 85, 55])
+        self.assertEqual(counts, [26, 104, 55])
 
 
 PLANTED_OPENROUTER_LANE = "openai-compat.openrouter-planted"

@@ -291,7 +291,7 @@ VENDORED_FINDINGS="$(cat <<'LIST'
 f6e22d23d57d86c1e613ce26ef1eb4e997e81663987a8127eef758ce5f20a655 /opt/node/lib/node_modules/npm/node_modules/undici/lib/llhttp/llhttp-wasm.js provider-key
 3d7ab66995737862524d4d9d43da48e60a915fc673042f644dc24db5b0cd03fe /opt/pi/node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleCommand.d.ts provider-key
 fcd637ca89b240cc3a7271fcffdbf58c33c87489d92348135d8147649f3bc0b7 /opt/pi/node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleWithWebIdentityCommand.d.ts provider-key
-4120cb71e00fc51c29cadc41933984f8db9b524c87e21954d5d27c9d01f494b0 /opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/chunk-F5RK6SS3.js provider-key
+51015c8db0fa74b173978caa82180ee18dd8a94d4f36014578b80c74e175d3d4 /opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/chunks/chunk-6RC3ZVZ7.js provider-key
 ece090d1e2e962e0de7428bf542b900b373876e5cf1d7eda43e5cd08a92bf9b7 /opt/pi/node_modules/undici/lib/milo/no-simd.js provider-key
 3bc5b7120aa8732d6a1fb2692714d549d4025aa27482ba3b47e7b80ff74f23cc /opt/pi/node_modules/undici/lib/milo/simd.js provider-key
 a3f30f3307ab3c191720cb636d570febb3610c420bc7077f2e225dacfcad3295 /opt/pi/node_modules/undici/lib/llhttp/llhttp_simd-wasm.js provider-key

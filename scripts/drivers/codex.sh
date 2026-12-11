@@ -58,7 +58,7 @@ export DISABLE_AUTOUPDATER=1
 # computed straight off the runner's own env var rather than off
 # DRIVER_REQUEST_MODEL, which common.sh has already defaulted to
 # claude-opus-4-8 by the time this line runs.
-CODEX_MODEL="${ROUTECTL_DRIVER_REQUEST_MODEL:-gpt-5.6-sol}"
+CODEX_MODEL="${ROUTECTL_DRIVER_REQUEST_MODEL:-gpt-6.2-sol}"
 SWITCHES="$(driver_case_switches "$CASE_FILE")"
 
 # Only a case's own effort knob reaches codex: a thinking case with no

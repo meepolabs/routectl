@@ -77,11 +77,11 @@ RUN apt-get update \
 # PINS_AS_OF is the date the pins were last refreshed. It selects nothing in
 # the build; it is read alongside the pins so a report can say how old they
 # are.
-ARG PINS_AS_OF=2026-12-04
+ARG PINS_AS_OF=2026-12-11
 
 # The install step below fails the build unless `claude --version` prints
 # exactly the pin in the client's own format (`<version> (Claude Code)`).
-ARG CLAUDE_VERSION=2.1.332
+ARG CLAUDE_VERSION=2.1.341
 
 # The official installer takes the version as its first argument and lands the
 # client under $HOME/.local/bin. HOME is pinned for the duration of THIS layer
@@ -127,7 +127,7 @@ RUN mkdir -p /opt/claude \
 # the install root so the unprivileged run-time uid can traverse and execute,
 # and an absolute symlink into /usr/local/bin so the binary is reachable
 # regardless of HOME.
-ARG CODEX_VERSION=0.174.0
+ARG CODEX_VERSION=0.177.1
 
 # The release asset name encodes the arch, matching this Dockerfile's
 # existing single-arch (x86_64) assumption -- no TARGETARCH here either.
@@ -266,8 +266,8 @@ WORKDIR /
 # The uv binary, its cache, and the lock files uv leaves in /tmp and in the
 # venv are removed in the same layer; the smoke test runs as the unprivileged
 # uid and requires the pinned version in the output.
-ARG HERMES_VERSION=v0.23.6
-ARG HERMES_COMMIT=a6d60eda2aa6d0bf59189a79647ca8e35600a141
+ARG HERMES_VERSION=v1.0.2
+ARG HERMES_COMMIT=750c82d8c6ea29fe0d431cd71d4baef86692eb64
 
 RUN set -eu \
     && git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$HERMES_VERSION" \

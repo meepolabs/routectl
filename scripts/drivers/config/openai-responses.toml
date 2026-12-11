@@ -47,10 +47,10 @@ account_id_ref = "env://ROUTECTL_DRIVER_OPENAI_ACCOUNT_ID"
 
 [models.fixture-codex]
 provider = "codex"
-upstream = "gpt-5.6-sol"
+upstream = "gpt-6.2-sol"
 
-# `gpt-5*` catches the model ids the codex CLI asks for by name, so a
+# `gpt-*` catches the model ids the codex CLI asks for by name, so a
 # driver does not have to know routectl's alias vocabulary.
 [aliases]
-"gpt-5*" = "fixture-codex"
+"gpt-*"   = "fixture-codex"
 default  = "fixture-codex"

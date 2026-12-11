@@ -2645,9 +2645,9 @@ if [ -f "$work/client.txt" ]; then
     # the default request model and the lane's fixture upstream are both a
     # current Codex tier; a retired id fails every openai-responses cell.
     check "codex: the client asks for the current Codex tier by default" \
-        "yes" "$(grep -qE 'argv=.*--model gpt-5\.6-sol( |$)' "$work/client.txt" && echo yes || echo no)"
+        "yes" "$(grep -qE 'argv=.*--model gpt-6\.2-sol( |$)' "$work/client.txt" && echo yes || echo no)"
     check "codex: the lane config routes the fixture alias to the same tier" \
-        "gpt-5.6-sol" \
+        "gpt-6.2-sol" \
         "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import lane_configs as lc; print(lc.string_value(lc.read_config(sys.argv[2])["models.fixture-codex"]["upstream"]))' \
             "$DRIVERS/config" "$DRIVERS/config/openai-responses.toml" 2>&1)"
     check "codex: the throwaway cwd was seeded for the case" \
@@ -4294,7 +4294,7 @@ argv_has() {
 
 # driver|lane|ingress|model flag|resume fragment|request model
 SWITCH_ROWS='claude-code-print.sh|anthropic-api|anthropic|--model|--resume|claude-opus-4-8
-codex.sh|anthropic-api|openai-responses|--model|exec resume --last|gpt-5.6-sol
+codex.sh|anthropic-api|openai-responses|--model|exec resume --last|gpt-6.2-sol
 pi-anthropic.sh|anthropic-api|anthropic|--model|-c|claude-opus-4-8
 pi-responses.sh|openai-responses|openai-responses|--model|-c|claude-opus-4-8
 pi-chat.sh|openai-compat|openai|--model|-c|claude-opus-4-8

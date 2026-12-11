@@ -26,13 +26,13 @@ openai-compat.deepseek	hand	2026-12-06	api-docs.deepseek.com quick_start/pricing
 anthropic-api.deepseek	hand	2026-12-06	api-docs.deepseek.com guides/anthropic_api model list	hand-unverified
 openai-compat.opencode	hand	2026-12-06	opencode.ai docs/console/models and console/go	hand-unverified
 openai-compat.openrouter-paid	hand	2026-12-06	openrouter.ai models page and rankings	hand-unverified
-anthropic-api	hand	2026-10-08	hand-picked in lane config	hand-unverified
-anthropic-api.front-proxy	hand	2026-10-08	hand-picked in lane config	hand-unverified
-openai-responses	hand	2026-10-15	hand-picked in lane config	hand-unverified
+anthropic-api	refreshed	2026-12-11	api.anthropic.com v1/models active models	vendor-list
+anthropic-api.front-proxy	refreshed	2026-12-11	api.anthropic.com v1/models active models	vendor-list
+openai-responses	refreshed	2026-12-11	chatgpt.com backend-api codex models read by the pinned Codex client	codex-client-endpoint
 gemini-cloud-code	hand	2026-12-06	routectl docs/TESTED_MODELS.md Cloud Code rows	hand-unverified
-openai-compat.ollama	hand	2026-10-12	hand-picked in lane config	hand-unverified
+openai-compat.ollama	refreshed	2026-12-11	ollama.com v1/models list	vendor-list
 openai-compat.openrouter	hand	2026-12-06	openrouter.ai models page free and tools filter	hand-unverified
-bedrock-invoke	hand	2026-10-12	docs.aws.amazon.com/bedrock model cards	hand-unverified
-bedrock-converse	hand	2026-10-12	docs.aws.amazon.com/bedrock model cards	hand-unverified
+bedrock-invoke	refreshed	2026-12-11	bedrock.us-west-2.amazonaws.com ListFoundationModels and system-defined inference list	bedrock-lifecycle-active
+bedrock-converse	refreshed	2026-12-11	bedrock.us-west-2.amazonaws.com ListFoundationModels and system-defined inference list	bedrock-lifecycle-active
 bedrock-mantle	hand	2026-10-12	docs.aws.amazon.com/bedrock model cards	hand-unverified
 openai-compat.nim	hand	2026-12-06	build.nvidia.com models catalog	hand-unverified

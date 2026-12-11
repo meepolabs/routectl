@@ -306,10 +306,10 @@ expect_rc "a second extra in a family while another family has none fails" 1 \
 expect_output "the failure names the doubled family" "lane bedrock-converse: family claude holds 2 extras while"
 
 fresh_copy
-set_tier converse-glm-5-3 listed
-drop_model bedrock-converse converse-glm-5-3
-set_tier converse-nova-2-lite extra
-add_model bedrock-converse converse-nova-2-lite bedrock us.amazon.nova-2-lite-v1:0
+set_tier converse-nova-2-lite listed
+drop_model bedrock-converse converse-nova-2-lite
+set_tier converse-glm-5-3 extra
+add_model bedrock-converse converse-glm-5-3 bedrock us.zai.glm-5.3
 expect_rc "six extras over six distinct families pass" 0 \
     python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg" "$WORK/sources.tsv" "$WORK/paid.tsv"
 
@@ -565,10 +565,11 @@ sources_rows() {
 }
 rows_total="$(sources_rows | wc -l)"
 rows_hand="$(sources_rows | awk -F'\t' '$2 == "hand" && $5 == "hand-unverified"' | wc -l)"
-if [ "$rows_total" -eq 14 ] && [ "$rows_hand" -eq 14 ]; then
-    pass "the committed model_sources.tsv has 14 rows, all hand and hand-unverified"
+rows_refreshed="$(sources_rows | awk -F'\t' '$2 == "refreshed" && $5 != "hand-unverified"' | wc -l)"
+if [ "$rows_total" -eq 14 ] && [ "$rows_hand" -eq 8 ] && [ "$rows_refreshed" -eq 6 ]; then
+    pass "the committed model_sources.tsv has 14 rows: 8 hand and hand-unverified, 6 refreshed with a lookup window"
 else
-    fail "the committed model_sources.tsv has $rows_total rows, $rows_hand hand and hand-unverified; want 14 and 14"
+    fail "the committed model_sources.tsv has $rows_total rows, $rows_hand hand and hand-unverified, $rows_refreshed refreshed; want 14, 8 and 6"
 fi
 
 if leaks="$(source_leaks "$SOURCES_TSV")"; then
@@ -624,10 +625,20 @@ planted_source "a source with a home path" openai-responses source "$TILDE/lists
 planted_source "a source with an account id" bedrock-mantle source "bedrock list 123456789012" "hold no 12-digit run"
 planted_source "an empty window" anthropic-api window "" "window is empty"
 planted_source "an unknown window token" anthropic-api window vendor-lists "window 'vendor-lists' not in"
-planted_source "a hand row claiming a lookup window" bedrock-invoke window bedrock-lifecycle-active \
+fresh_copy
+set_source bedrock-invoke state hand
+set_source bedrock-invoke window bedrock-lifecycle-active
+expect_rc "a hand row claiming a lookup window fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg" "$WORK/sources.tsv" "$WORK/paid.tsv"
+expect_output "the failure names a hand row claiming a lookup window" \
     "a hand list cannot claim window 'bedrock-lifecycle-active'"
-planted_source "a refreshed row with no lookup window" bedrock-invoke state refreshed \
-    "a refreshed list must name its window"
+
+fresh_copy
+set_source bedrock-invoke state refreshed
+set_source bedrock-invoke window hand-unverified
+expect_rc "a refreshed row with no lookup window fails" 1 \
+    python3 -I "$CHECKER" weld "$WORK/models.tsv" "$WORK/cells.tsv" "$WORK/cfg" "$WORK/sources.tsv" "$WORK/paid.tsv"
+expect_output "the failure names a refreshed row with no lookup window" "a refreshed list must name its window"
 
 fresh_copy
 set_source bedrock-invoke state refreshed

@@ -191,12 +191,14 @@ class SourcesTableTests(RunCase):
             "fixture-codex", "-", "0",
         ])
 
-    def test_the_committed_sources_render_every_lane_as_not_refreshed(self) -> None:
+    def test_the_committed_sources_render_with_their_refreshed_count(self) -> None:
         text = self.build([plant("clean-control")]).files[report.REPORT_MD]
-        lanes = len(rc.matrix.run_inputs(rc.PATHS).model_sources)
+        sources = rc.matrix.run_inputs(rc.PATHS).model_sources
+        refreshed = sum(1 for row in sources if row.state == "refreshed")
 
-        self.assertEqual(len(table_rows(text, "Model sources")), lanes)
-        self.assertIn(f"\nmodels refreshed: 0 of {lanes} lanes\n", text)
+        self.assertEqual(len(table_rows(text, "Model sources")), len(sources))
+        self.assertEqual(refreshed, 6)
+        self.assertIn(f"\nmodels refreshed: {refreshed} of {len(sources)} lanes\n", text)
 
     def test_a_recorded_string_reaches_the_table_through_the_escaper(self) -> None:
         models = (replace(TWO_LANE_MODELS[0], nickname="x|`[a](b)` www.example.com"),) + TWO_LANE_MODELS[1:]
