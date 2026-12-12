@@ -435,10 +435,12 @@ fn insert_thinking(req: &ChatRequest, bag: &mut Map<String, Value>) {
 
 /// The bag's `output_config.effort`.
 ///
-/// Without an Anthropic client's thinking carrier, the Anthropic egress's
-/// `build_output_config` decides it (adaptive thinking only). With one, the
-/// client's effort is forwarded as sent beside whatever thinking type it
-/// sent, including "none"; a carrier request with no effort gets none.
+/// Without a thinking carrier, the Anthropic egress's `build_output_config`
+/// decides it (adaptive thinking only). With one, an effort the client sent
+/// in its own `output_config` is forwarded as sent beside whatever thinking
+/// type ships, including "none". Otherwise the canonical effort is
+/// translated: a carrier can stand on a request whose effort came from
+/// another dialect's reasoning switch, where "none" means omit.
 fn output_config_effort(req: &ChatRequest, thinking: Option<&WireThinking>) -> Option<String> {
     if matches!(
         req.routectl_internal.anthropic_thinking,
@@ -446,7 +448,11 @@ fn output_config_effort(req: &ChatRequest, thinking: Option<&WireThinking>) -> O
     ) {
         return build_output_config(req, thinking).map(|oc| oc.effort);
     }
-    req.reasoning.as_ref().and_then(|r| r.effort.clone())
+    let effort = req.reasoning.as_ref()?.effort.as_deref()?;
+    if client_sent_output_config_effort(req) {
+        return Some(effort.to_string());
+    }
+    crate::effort::wire_effort(effort).map(str::to_string)
 }
 
 /// The canonical `anthropic_beta` (header-lifted by the Anthropic ingress,

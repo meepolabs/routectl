@@ -861,6 +861,80 @@ mod bedrock_thinking_off {
         }
     }
 
+    /// A chat client's `reasoning_effort: "none"` as the chat ingress parses
+    /// it: canonical effort "none", no Anthropic thinking carrier, no
+    /// `output_config` of its own.
+    fn chat_off_req() -> ChatRequest {
+        let mut req = req_on(ALIAS);
+        req.max_tokens = Some(4096);
+        req.reasoning = Some(ReasoningConfig {
+            effort: Some("none".into()),
+            ..Default::default()
+        });
+        req.provider_extras = None;
+        req.routectl_internal.anthropic_thinking_display = None;
+        req.routectl_internal.anthropic_thinking = routectl_core::AnthropicThinking::NotCaptured;
+        req.routectl_internal.ingress_wire = Some(routectl_core::wire_check::IngressWire {
+            dialect: routectl_core::wire_check::IngressDialect::Chat,
+            client_version: None,
+            bytes: serde_json::to_vec(&json!({
+                "model": ALIAS,
+                "max_tokens": 4096,
+                "messages": [{"role": "user", "content": "hello"}],
+                "reasoning_effort": "none",
+            }))
+            .expect("serialize")
+            .into(),
+        });
+        req
+    }
+
+    /// The repair writes a thinking carrier onto a request that had none;
+    /// the chat client's "none" is a reasoning switch, never an
+    /// `output_config.effort` value, so the repaired retry carries no effort.
+    ///
+    /// Mutation check: on Converse, forward the canonical effort beside any
+    /// carrier again -> red (the retry carries effort "none").
+    #[tokio::test]
+    async fn a_chat_clients_effort_none_repaired_to_between_tools_ships_no_effort() {
+        for shape in SHAPES {
+            let lane = Lane::start(shape, Retry::Serve).await;
+
+            let dispatched = lane
+                .router
+                .complete_with_options(chat_off_req(), RouterOptions::new())
+                .await;
+
+            let sent = lane.sent().await;
+            assert_eq!(
+                sent,
+                vec![
+                    (json!({"type": "disabled"}), serde_json::Value::Null),
+                    (json!({"type": "between_tools"}), serde_json::Value::Null),
+                ],
+                "{shape:?}: one refused attempt, one retry, neither with an effort",
+            );
+            assert!(
+                dispatched.result.is_ok(),
+                "{shape:?}: {:?}",
+                dispatched.result.err()
+            );
+            assert_eq!(
+                dispatched
+                    .meta
+                    .learned_capabilities
+                    .iter()
+                    .map(|event| (event.capability_key.clone(), event.value))
+                    .collect::<Vec<_>>(),
+                vec![(
+                    thinking_disabled_key(),
+                    Some(crate::VerdictValue::Shape("thinking.type.between_tools")),
+                )],
+                "{shape:?}",
+            );
+        }
+    }
+
     /// The repair budget, not the row, bounds a lane that refuses the
     /// repaired shape too: the retry is the request's one repair, and its
     /// failure commits nothing.
