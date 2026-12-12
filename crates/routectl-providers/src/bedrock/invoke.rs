@@ -64,6 +64,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     let mut response_format = crate::anthropic_api::request::ResponseFormatTally::default();
     let mut foreign = crate::anthropic_api::request::ForeignDialectExtraTally::default();
     let mut system_parts = crate::anthropic_api::request::SystemPartDropTally::default();
+    let mut hosted = crate::anthropic_api::request::HostedToolWithholdTally::default();
     let assembled = crate::anthropic_api::request::normalize_deferring_format_key_warn(
         &cfg.id,
         req,
@@ -90,9 +91,10 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
         // the anthropic lane instead would credit that lane with this one's
         // volume, so the tally is driven and dropped.
         &mut crate::anthropic_api::request::ClientFingerprintStripTally::default(),
-        // Same reason: the hosted-MCP tool withhold still happens on this
-        // lane's body and is not counted on it yet.
-        &mut crate::anthropic_api::request::HostedMcpToolWithholdTally::default(),
+        // The hosted web search withhold is counted on this lane below; the
+        // hosted-MCP withhold in the same tally still happens on this lane's
+        // body and is not counted on it yet.
+        &mut hosted,
         &mut response_format,
         &mut foreign,
         &mut system_parts,
@@ -103,6 +105,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     flush_response_format_tally(&response_format);
     flush_foreign_dialect_tally(&cfg.id, &foreign);
     flush_system_part_tally(&cfg.id, &system_parts);
+    flush_hosted_web_search_tally(&hosted, req);
     let (mut body, deferred) = assembled?;
     let obj = body.as_object_mut().ok_or_else(|| {
         Error::Internal(format!(
@@ -257,6 +260,24 @@ fn flush_foreign_dialect_tally(
             keys = %tally.keys_for_log(),
             "bedrock-invoke egress: client extras from another ingress dialect dropped",
         );
+    }
+}
+
+/// Count this request's withheld Responses hosted web search tool on the
+/// Invoke lane and report it on the attempt's translation report. The shared
+/// Anthropic assembly withheld it: Bedrock refuses the whole request on that
+/// tool type. A background probe records nothing.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=hosted_web_search_unrepresentable test=a_bedrock_invoke_withhold_counts_once_on_its_own_lane
+fn flush_hosted_web_search_tally(
+    tally: &crate::anthropic_api::request::HostedToolWithholdTally,
+    req: &ChatRequest,
+) {
+    if tally.web_search_withheld() && !req.routectl_internal.background_probe {
+        crate::translation_drop_metrics::record_translation_drop(
+            LANE,
+            "hosted_web_search_unrepresentable",
+        );
+        crate::anthropic_api::request::report_hosted_web_search_withheld(tally, req);
     }
 }
 

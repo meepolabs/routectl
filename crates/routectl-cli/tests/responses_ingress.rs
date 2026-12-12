@@ -1057,3 +1057,121 @@ async fn same_dialect_sends_top_level_namespaces_back_in_their_original_order() 
         "{upstream_body}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The Responses hosted web search tool on an Anthropic-format upstream
+// ---------------------------------------------------------------------------
+
+/// The 400 the Anthropic Messages API returns for the undated Responses
+/// hosted web search type.
+fn anthropic_web_search_tag_rejection() -> Value {
+    json!({
+        "type": "error",
+        "error": {
+            "type": "invalid_request_error",
+            "message": "tools.3: Input tag 'web_search' found using 'type' does not match any of \
+                        the expected tags: 'bash_20250124', 'custom', 'text_editor_20250124', \
+                        'web_search_20250305'"
+        }
+    })
+}
+
+/// A Responses request shaped like Codex's: function tools, the hosted web
+/// search tool last, `tool_choice: "auto"`, `parallel_tool_calls`, and
+/// `reasoning`.
+fn codex_shaped_web_search_body() -> Value {
+    json!({
+        "model": "tool-chain",
+        "instructions": "you are a coding agent",
+        "input": [user_input_item()],
+        "tools": [
+            ns_function("shell"),
+            ns_function("apply_patch"),
+            ns_function("view_image"),
+            {"type": "web_search", "external_web_access": true}
+        ],
+        "tool_choice": "auto",
+        "parallel_tool_calls": false,
+        "reasoning": {"effort": "medium", "summary": "auto"},
+        "store": false,
+        "stream": false
+    })
+}
+
+#[tokio::test]
+async fn a_codex_turn_with_hosted_web_search_completes_on_an_anthropic_upstream() {
+    // Arrange -- the upstream refuses any request still carrying the
+    // undated type, as the real one does.
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(wiremock::matchers::body_string_contains(
+            r#""type":"web_search""#,
+        ))
+        .respond_with(
+            ResponseTemplate::new(400).set_body_json(anthropic_web_search_tag_rejection()),
+        )
+        .with_priority(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(anthropic_response_body()))
+        .with_priority(2)
+        .mount(&upstream)
+        .await;
+    let mut providers = BTreeMap::new();
+    providers.insert(
+        "anthropic-mock".to_string(),
+        ProviderEntry::anthropic_api(common::file_ref("test-key")).with_base_url(upstream.uri()),
+    );
+    let mut models = BTreeMap::new();
+    models.insert(
+        "haiku".to_string(),
+        ModelEntry::new("anthropic-mock", "claude-haiku-4-5"),
+    );
+    let mut aliases = BTreeMap::new();
+    aliases.insert("tool-chain".to_string(), AliasValue::Single("haiku".into()));
+    let base = helpers::spawn(single_alias_config(providers, models, aliases)).await;
+    let client = reqwest::Client::new();
+
+    // Act -- two turns: a refusal learned from the first would turn the
+    // second away before dispatch.
+    let mut statuses = Vec::new();
+    for _ in 0..2 {
+        let resp = client
+            .post(format!("{base}/v1/responses"))
+            .json(&codex_shaped_web_search_body())
+            .send()
+            .await
+            .unwrap();
+        statuses.push(resp.status().as_u16());
+    }
+
+    // Assert
+    assert_eq!(statuses, [200, 200]);
+    let received = upstream.received_requests().await.expect("requests");
+    assert_eq!(received.len(), 2);
+    for request in &received {
+        let upstream_body: Value = serde_json::from_slice(&request.body).unwrap();
+        let names: Vec<&str> = upstream_body["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["shell", "apply_patch", "view_image"],
+            "{upstream_body}"
+        );
+        assert!(
+            !upstream_body.to_string().contains("web_search"),
+            "{upstream_body}"
+        );
+        assert_eq!(
+            upstream_body["tool_choice"]["type"], "auto",
+            "{upstream_body}"
+        );
+    }
+}

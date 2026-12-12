@@ -8,8 +8,10 @@
 //! (so callers that bypass the OpenAI ingress still get a working body);
 //! anything else passes through verbatim as `AnthropicTool::Builtin`.
 //! `translate_tools` runs that over a request's list after withholding
-//! any OpenAI Responses hosted-MCP tool (`type: "mcp"`), whose
-//! credentials must not reach an Anthropic-shaped upstream; a
+//! the OpenAI Responses hosted tools: the hosted-MCP tool (`type: "mcp"`),
+//! whose credentials must not reach an Anthropic-shaped upstream, and the
+//! hosted web search tool (`type: "web_search"` and its preview and dated
+//! forms), whose type an Anthropic-format upstream rejects; a
 //! `tool_choice` naming one is withheld with it.
 //! `translate_tool_choice` maps OpenAI / Anthropic tool_choice shapes
 //! onto the Anthropic `{type:auto|any|tool}` form. `translate_tool` is
@@ -18,7 +20,7 @@
 use serde_json::{Value, json};
 
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
-use routectl_core::{CustomTool, ToolDef};
+use routectl_core::{CustomTool, ToolDef, TranslationKey};
 
 use super::carriers::Carriers;
 use super::types::AnthropicTool;
@@ -73,109 +75,200 @@ fn translate_tool_carrying(td: &ToolDef, carriers: Carriers) -> AnthropicTool {
 /// not matched.
 pub(super) const RESPONSES_HOSTED_MCP_TYPE: &str = "mcp";
 
-fn is_responses_hosted_mcp(td: &ToolDef) -> bool {
+/// The OpenAI Responses hosted web search tool `type`s, exactly as the
+/// Responses API reference lists them (`WebSearch` and `WebSearchPreview`).
+/// Anthropic's own server tool is typed `web_search_<8 digits>` and matches
+/// none of them.
+const RESPONSES_HOSTED_WEB_SEARCH_TYPES: &[&str] = &[
+    "web_search",
+    "web_search_2025_08_26",
+    "web_search_preview",
+    "web_search_preview_2025_03_11",
+];
+
+/// A Responses hosted tool an Anthropic-shaped body withholds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostedTool {
+    /// Carries the caller's remote-server credentials; no Anthropic
+    /// equivalent.
+    Mcp,
+    /// An Anthropic-format upstream refuses the whole request on its type.
+    WebSearch,
+}
+
+fn hosted_tool_of_type(tool_type: &str) -> Option<HostedTool> {
+    if tool_type == RESPONSES_HOSTED_MCP_TYPE {
+        Some(HostedTool::Mcp)
+    } else if RESPONSES_HOSTED_WEB_SEARCH_TYPES.contains(&tool_type) {
+        Some(HostedTool::WebSearch)
+    } else {
+        None
+    }
+}
+
+fn type_tag(v: &Value) -> Option<&str> {
+    v.as_object()?.get("type")?.as_str()
+}
+
+fn responses_hosted_tool(td: &ToolDef) -> Option<(HostedTool, &str)> {
     match td {
         ToolDef::Other(v) => {
-            v.get("type").and_then(Value::as_str) == Some(RESPONSES_HOSTED_MCP_TYPE)
+            let tool_type = type_tag(v)?;
+            hosted_tool_of_type(tool_type).map(|kind| (kind, tool_type))
         }
-        ToolDef::Custom(_) => false,
+        ToolDef::Custom(_) => None,
     }
 }
 
-/// Per-request record of the Responses hosted-MCP surfaces withheld from an
+/// What one request withheld of one hosted tool.
+#[derive(Debug, Default)]
+struct WithheldCount {
+    tools: usize,
+    tool_choice: bool,
+}
+
+impl WithheldCount {
+    const fn any(&self) -> bool {
+        self.tools > 0 || self.tool_choice
+    }
+}
+
+/// Per-request record of the Responses hosted tools withheld from an
 /// Anthropic-shaped body: the tools themselves and a `tool_choice` naming
 /// one. Recorded by [`translate_tools`] and
-/// [`translate_tool_choice_withholding_hosted_mcp`]; [`Self::warn`] emits the
-/// request's one WARN, and only the caller that owns the request's telemetry
-/// lane counts it.
+/// [`translate_tool_choice_withholding_hosted_tools`]; [`Self::warn`] emits
+/// the request's WARNs, and only the caller that owns the request's
+/// telemetry lane counts it.
 #[must_use = "a withhold tally counts nothing until its lane flushes it"]
 #[derive(Debug, Default)]
-pub struct HostedMcpToolWithholdTally {
-    tools_withheld: usize,
-    tool_choice_withheld: bool,
+pub struct HostedToolWithholdTally {
+    mcp: WithheldCount,
+    web_search: WithheldCount,
+    web_search_types: Vec<TranslationKey>,
 }
 
-impl HostedMcpToolWithholdTally {
-    pub const fn withheld(&self) -> bool {
-        self.tools_withheld > 0 || self.tool_choice_withheld
+impl HostedToolWithholdTally {
+    pub const fn mcp_withheld(&self) -> bool {
+        self.mcp.any()
     }
 
-    /// One WARN per request, carrying only counts: the label, URL, tool name
-    /// and credentials are never logged.
-    pub(super) fn warn(&self, provider_id: &str) {
-        if !self.withheld() {
-            return;
-        }
-        tracing::warn!(
-            provider = provider_id,
-            tool_type = RESPONSES_HOSTED_MCP_TYPE,
-            count = self.tools_withheld,
-            tool_choice_withheld = self.tool_choice_withheld,
-            "anthropic-shaped egress: Responses hosted-MCP tool withheld (no Anthropic \
-             equivalent; its credentials are not forwarded)",
-        );
+    pub const fn web_search_withheld(&self) -> bool {
+        self.web_search.any()
     }
+
+    /// The capability key of each withheld web search type, first-seen order.
+    pub fn web_search_keys(&self) -> &[TranslationKey] {
+        &self.web_search_types
+    }
+
+    fn record(&mut self, kind: HostedTool, tool_type: &str, site: Site) {
+        let count = match kind {
+            HostedTool::Mcp => &mut self.mcp,
+            HostedTool::WebSearch => {
+                if let Some(key) = TranslationKey::from_tool_type(tool_type)
+                    && !self.web_search_types.contains(&key)
+                {
+                    self.web_search_types.push(key);
+                }
+                &mut self.web_search
+            }
+        };
+        match site {
+            Site::Tool => count.tools += 1,
+            Site::ToolChoice => count.tool_choice = true,
+        }
+    }
+
+    /// At most one WARN per hosted tool kind per request, carrying only
+    /// counts: the label, URL, tool name, filters and credentials are never
+    /// logged.
+    pub(super) fn warn(&self, provider_id: &str) {
+        if self.mcp.any() {
+            tracing::warn!(
+                provider = provider_id,
+                tool_type = RESPONSES_HOSTED_MCP_TYPE,
+                count = self.mcp.tools,
+                tool_choice_withheld = self.mcp.tool_choice,
+                "anthropic-shaped egress: Responses hosted-MCP tool withheld (no Anthropic \
+                 equivalent; its credentials are not forwarded)",
+            );
+        }
+        if self.web_search.any() {
+            tracing::warn!(
+                provider = provider_id,
+                count = self.web_search.tools,
+                tool_choice_withheld = self.web_search.tool_choice,
+                "anthropic-shaped egress: Responses hosted web search tool withheld (the \
+                 Anthropic Messages format has no tool of that type); the turn runs without it",
+            );
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Site {
+    Tool,
+    ToolChoice,
 }
 
 /// Translate the request's tool list for an Anthropic-shaped body.
 ///
-/// A Responses hosted-MCP tool carries the caller's remote-server
-/// credentials (`authorization`, `headers`) and has no Anthropic
-/// equivalent, so it is withheld rather than forwarded as a builtin.
+/// The Responses hosted tools are withheld rather than forwarded as
+/// builtins: a hosted-MCP tool carries the caller's remote-server
+/// credentials (`authorization`, `headers`) and has no Anthropic equivalent,
+/// and an Anthropic-format upstream rejects the whole request on the
+/// undated hosted web search type.
 pub(super) fn translate_tools(
     tools: &[ToolDef],
-    tally: &mut HostedMcpToolWithholdTally,
+    tally: &mut HostedToolWithholdTally,
     tap: Option<&WireTap>,
     carriers: Carriers,
 ) -> Vec<AnthropicTool> {
-    for (index, _) in tools
-        .iter()
-        .enumerate()
-        .filter(|(_, td)| is_responses_hosted_mcp(td))
-    {
-        tally.tools_withheld += 1;
-        super::wire_edits::declare(
-            tap,
-            EditSite::HostedToolWithhold,
-            format!("/tools/{index}"),
-            EditKind::Remove,
-        );
+    let mut out = Vec::with_capacity(tools.len());
+    for (index, td) in tools.iter().enumerate() {
+        match responses_hosted_tool(td) {
+            Some((kind, tool_type)) => {
+                tally.record(kind, tool_type, Site::Tool);
+                super::wire_edits::declare(
+                    tap,
+                    EditSite::HostedToolWithhold,
+                    format!("/tools/{index}"),
+                    EditKind::Remove,
+                );
+            }
+            None => out.push(translate_tool_carrying(td, carriers)),
+        }
     }
-    tools
-        .iter()
-        .filter(|td| !is_responses_hosted_mcp(td))
-        .map(|td| translate_tool_carrying(td, carriers))
-        .collect()
+    out
 }
 
-/// [`translate_tool_choice`], except that a Responses hosted-MCP choice
-/// (`{"type":"mcp","server_label":..,"name":..}`) names a tool
-/// [`translate_tools`] withheld. Forwarding it would leak the label and force
-/// a tool the upstream never received, so it becomes `{"type":"auto"}`, or no
+/// [`translate_tool_choice`], except that a Responses hosted-tool choice
+/// (`{"type":"mcp","server_label":..,"name":..}`, `{"type":"web_search_preview"}`
+/// and the other hosted web search types) names a tool [`translate_tools`]
+/// withheld. Forwarding it would force a tool the upstream never received
+/// (and, for MCP, leak the label), so it becomes `{"type":"auto"}`, or no
 /// `tool_choice` at all when no tool reaches the wire (Anthropic rejects a
 /// `tool_choice` without `tools`).
-pub(super) fn translate_tool_choice_withholding_hosted_mcp(
+pub(super) fn translate_tool_choice_withholding_hosted_tools(
     tc: Option<&Value>,
     has_tools: bool,
     has_wire_tools: bool,
-    tally: &mut HostedMcpToolWithholdTally,
+    tally: &mut HostedToolWithholdTally,
     tap: Option<&WireTap>,
 ) -> Option<Value> {
-    let is_hosted_mcp = tc
-        .and_then(Value::as_object)
-        .and_then(|map| map.get("type"))
-        .and_then(Value::as_str)
-        == Some(RESPONSES_HOSTED_MCP_TYPE);
-    if !is_hosted_mcp {
+    let hosted = tc
+        .and_then(type_tag)
+        .and_then(|tool_type| hosted_tool_of_type(tool_type).map(|kind| (kind, tool_type)));
+    let Some((kind, tool_type)) = hosted else {
         return translate_tool_choice(tc, has_tools);
-    }
-    tally.tool_choice_withheld = true;
-    let kind = if has_wire_tools {
+    };
+    tally.record(kind, tool_type, Site::ToolChoice);
+    let edit = if has_wire_tools {
         EditKind::Rewrite
     } else {
         EditKind::Remove
     };
-    super::wire_edits::declare(tap, EditSite::HostedToolWithhold, "/tool_choice", kind);
+    super::wire_edits::declare(tap, EditSite::HostedToolWithhold, "/tool_choice", edit);
     has_wire_tools.then(|| json!({"type": "auto"}))
 }
 
@@ -278,7 +371,7 @@ fn map_tool_choice(tc: Option<&Value>) -> Option<Value> {
 
 /// The forcing type (`any` or `tool`) of the `tool_choice` this egress
 /// ships for the canonical `tc`; `None` when it does not force tool use. A
-/// Responses hosted-MCP choice ships as `auto` or not at all, and
+/// Responses hosted-tool choice ships as `auto` or not at all, and
 /// `parallel_tool_calls` only adds a flag, so the mapping alone decides.
 pub(super) fn forced_tool_choice_type(tc: Option<&Value>) -> Option<&'static str> {
     match map_tool_choice(tc)?.get("type").and_then(Value::as_str)? {

@@ -413,6 +413,11 @@ mod streaming_role_parity_tests;
 ))]
 mod hosted_mcp_tool_egress_tests;
 
+// Cross-lane guard: the Responses hosted web search tool is withheld from an
+// Anthropic-shaped body, while Anthropic's own dated tool still ships.
+#[cfg(all(test, feature = "anthropic-api", feature = "bedrock"))]
+mod hosted_web_search_tool_egress_tests;
+
 // Every lane's request entry counts a client request once per observation
 // slot, and once per call without one.
 #[cfg(all(

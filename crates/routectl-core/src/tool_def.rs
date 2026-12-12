@@ -48,7 +48,8 @@ pub enum ToolDef {
     /// Forward-compat catchall for any other tool kind (Anthropic
     /// built-in tools, server-side tools, future wire shapes).
     /// Preserved verbatim through Anthropic / Bedrock-Invoke egresses
-    /// (except an OpenAI Responses hosted-MCP tool, which they withhold);
+    /// (except the OpenAI Responses hosted-MCP and hosted web search
+    /// tools, which they withhold);
     /// OpenAI-compat egresses drop with a warn.
     Other(Value),
 }

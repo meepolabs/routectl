@@ -2095,7 +2095,12 @@ both reduce to `web_search`; the computer tool (`computer_20250124`)
 keys as `computer_use`, while `computer_toolset_*` keeps its own
 `computer_toolset` key; user-defined custom tools contribute no key. If every chain entry is skipped this way, the router returns
 `501 not_implemented` with the message `no provider in chain supports
-features: <keys>`. Config version 5 retired the per-provider and
+features: <keys>`. An OpenAI Responses client's hosted web search tool
+(`web_search`, as Codex sends on every request) keys as `web_search`
+too, so `unsupported = ["web_search"]` also skips the target for those
+requests, even though an `anthropic-messages` or Bedrock Invoke target
+would withhold that tool and run the turn without it (see
+[WIRE-GOTCHAS.md](WIRE-GOTCHAS.md#anthropic-api-surface)). Config version 5 retired the per-provider and
 per-model `unsupported_features` lists this used to be written as; write
 them as `[capability.overrides]` entries instead (see
 [Version 5 retires the capability lists](#version-5-retires-the-capability-lists)).

@@ -23,8 +23,8 @@
 //!   a tool_result block, same as today.
 //! - Tools: ToolDef::Custom -> AnthropicTool::Custom (cache_control,
 //!   defer_loading, strict, optional type_tag); ToolDef::Other ->
-//!   AnthropicTool::Builtin (passthrough Value), except an OpenAI
-//!   Responses hosted-MCP tool, which is withheld.
+//!   AnthropicTool::Builtin (passthrough Value), except the OpenAI
+//!   Responses hosted-MCP and hosted web search tools, which are withheld.
 //! - Top-level cache_control and anthropic_beta are set on the body.
 //! - cache_control::validate runs before serialization
 //!   unconditionally (release builds too): it protects direct /
@@ -41,7 +41,7 @@
 use serde_json::Value;
 
 use routectl_core::cache_control::{self, BreakpointPosition};
-use routectl_core::wire_check::{EgressKind, WireTap};
+use routectl_core::wire_check::{EditKind, EditSite, EgressKind, WireTap};
 use routectl_core::{
     ChatRequest, ContentPart, CoreHistoryReasoning, Error, Message, MessageContent, Result, Role,
     TranslationKey, TranslationReason,
@@ -68,7 +68,7 @@ use super::extras::{
 use super::messages::{SystemTurnPolicy, normalize_replay_invariants, translate_messages};
 use super::tools::{
     apply_parallel_tool_use, parallel_tool_calls_extra,
-    translate_tool_choice_withholding_hosted_mcp, translate_tools,
+    translate_tool_choice_withholding_hosted_tools, translate_tools,
 };
 
 // Re-exports for callers outside this module. The Bedrock egress reuses
@@ -115,7 +115,7 @@ use super::extras::effort_ratio;
 // system turns. The two system-field surfaces are exclusive in one assembly
 // today -- the lift runs only when no canonical system survives -- but the
 // class is counted per request, not per branch.
-pub(crate) use super::tools::HostedMcpToolWithholdTally;
+pub(crate) use super::tools::HostedToolWithholdTally;
 pub(crate) use crate::managed_keys::ForeignDialectExtraTally;
 pub(crate) use crate::translation_drop_metrics::ClientFingerprintStripTally;
 
@@ -126,22 +126,48 @@ pub(crate) use crate::translation_drop_metrics::ClientFingerprintStripTally;
 /// of it. Takes the request so a background probe records nothing -- see
 /// `super::probe_aware_metrics`.
 /// TRANSLATION-DROP: policy-action class=hosted_mcp_tool_withheld test=an_anthropic_request_carrying_a_hosted_mcp_tool_counts_one_policy_action
-fn flush_hosted_mcp_tally(hosted_mcp: &HostedMcpToolWithholdTally, req: &ChatRequest) {
-    if hosted_mcp.withheld() && super::is_client_traffic(req) {
-        crate::translation_drop_metrics::record_translation_policy_action(
-            super::LANE,
-            "hosted_mcp_tool_withheld",
-        );
-        report_hosted_mcp_withheld(req);
+fn flush_hosted_mcp_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
+    if !(hosted.mcp_withheld() && super::is_client_traffic(req)) {
+        return;
     }
-}
-
-fn report_hosted_mcp_withheld(req: &ChatRequest) {
+    crate::translation_drop_metrics::record_translation_policy_action(
+        super::LANE,
+        "hosted_mcp_tool_withheld",
+    );
     let Some(report) = req.routectl_internal.translation_report.as_ref() else {
         return;
     };
     if let Some(key) = TranslationKey::from_tool_type(super::tools::RESPONSES_HOSTED_MCP_TYPE) {
         report.record(TranslationReason::HostedToolWithheld(key));
+    }
+}
+
+/// Count this request's hosted web search tool withhold on the anthropic lane
+/// and report it on the attempt's translation report. The Anthropic Messages
+/// format has no tool of the Responses hosted web search type, so the
+/// upstream would refuse the whole request. A background probe records
+/// nothing.
+/// TRANSLATION-DROP: lane=anthropic class=hosted_web_search_unrepresentable test=an_anthropic_request_carrying_the_hosted_web_search_counts_one_drop
+fn flush_hosted_web_search_withheld(hosted: &HostedToolWithholdTally, req: &ChatRequest) {
+    if hosted.web_search_withheld() && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "hosted_web_search_unrepresentable",
+        );
+        report_hosted_web_search_withheld(hosted, req);
+    }
+}
+
+/// Record each withheld hosted web search type on the attempt's translation
+/// report, under the capability key the router derives from the same type.
+pub(crate) fn report_hosted_web_search_withheld(
+    hosted: &HostedToolWithholdTally,
+    req: &ChatRequest,
+) {
+    if let Some(report) = req.routectl_internal.translation_report.as_ref() {
+        for key in hosted.web_search_keys() {
+            report.record(TranslationReason::HostedToolWithheld(key.clone()));
+        }
     }
 }
 
@@ -786,8 +812,8 @@ const fn anthropic_tool_cache_control(t: &AnthropicTool) -> Option<&routectl_cor
 /// here: the flush belongs to whoever owns the request's lifetime AND knows
 /// which telemetry lane the request is on, and this function serves two
 /// (anthropic-api through [`normalize`], bedrock-invoke through its own
-/// seam). `hosted_mcp` is the same shape of caller-owned tally for the
-/// Responses hosted-MCP tools withheld from the translated `tools` list, and
+/// seam). `hosted` is the same shape of caller-owned tally for the
+/// Responses hosted tools withheld from the translated `tools` list, and
 /// `response_format` for a structured-output directive dropped for an
 /// unrecognized type tag or converted without its `name` / `strict`, and
 /// `foreign` for client extras withheld because
@@ -805,7 +831,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     terminal_anthropic_host: bool,
     forward_system_turns: bool,
     fingerprint: &mut ClientFingerprintStripTally,
-    hosted_mcp: &mut HostedMcpToolWithholdTally,
+    hosted: &mut HostedToolWithholdTally,
     response_format: &mut ResponseFormatTally,
     foreign: &mut ForeignDialectExtraTally,
     system_parts: &mut SystemPartDropTally,
@@ -1015,9 +1041,11 @@ pub(crate) fn normalize_deferring_format_key_warn(
     let tools = if suppress_tools {
         None
     } else {
+        // A list the hosted-tool withholds emptied ships as `[]`, so each
+        // removal stays a declared `/tools/<i>` edit.
         req.tools
             .as_ref()
-            .map(|ts| translate_tools(ts, hosted_mcp, tap, carriers))
+            .map(|ts| translate_tools(ts, hosted, tap, carriers))
     };
 
     let thinking_type = thinking
@@ -1038,17 +1066,32 @@ pub(crate) fn normalize_deferring_format_key_warn(
     let has_wire_tools = tools.as_ref().is_some_and(|t| !t.is_empty());
     let tool_choice = apply_parallel_tool_use(
         id,
-        translate_tool_choice_withholding_hosted_mcp(
+        translate_tool_choice_withholding_hosted_tools(
             req.tool_choice.as_ref(),
             has_tools,
             has_wire_tools,
-            hosted_mcp,
+            hosted,
             tap,
         ),
         parallel,
         has_wire_tools,
     );
-    hosted_mcp.warn(id);
+    // A choice left over once the withholds emptied the list has no tool to
+    // select, so it is withheld with them.
+    let tool_choice = if has_tools && !suppress_tools && !has_wire_tools {
+        if tool_choice.is_some() {
+            super::wire_edits::declare(
+                tap,
+                EditSite::HostedToolWithhold,
+                "/tool_choice",
+                EditKind::Remove,
+            );
+        }
+        None
+    } else {
+        tool_choice
+    };
+    hosted.warn(id);
 
     let ar = AnthropicRequest {
         model: req.model.clone(),
@@ -1239,7 +1282,7 @@ pub(crate) fn normalize(
         crate::translation_drop_metrics::record_translation_lane_seen(super::LANE);
     }
     let mut fingerprint = ClientFingerprintStripTally::default();
-    let mut hosted_mcp = HostedMcpToolWithholdTally::default();
+    let mut hosted = HostedToolWithholdTally::default();
     let mut response_format = ResponseFormatTally::default();
     let mut foreign = ForeignDialectExtraTally::default();
     let mut system_parts = SystemPartDropTally::default();
@@ -1251,7 +1294,7 @@ pub(crate) fn normalize(
         terminal_anthropic_host,
         forward_system_turns,
         &mut fingerprint,
-        &mut hosted_mcp,
+        &mut hosted,
         &mut response_format,
         &mut foreign,
         &mut system_parts,
@@ -1263,7 +1306,8 @@ pub(crate) fn normalize(
     // Either shape missing from the numerator reads the action rate low for
     // precisely the requests that withhold the most.
     flush_fingerprint_tally(&fingerprint, req);
-    flush_hosted_mcp_tally(&hosted_mcp, req);
+    flush_hosted_mcp_withheld(&hosted, req);
+    flush_hosted_web_search_withheld(&hosted, req);
     flush_response_format_tally(&response_format, req);
     flush_foreign_dialect_tally(&foreign, id, req);
     flush_system_part_tally(&system_parts, id, req);

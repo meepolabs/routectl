@@ -150,6 +150,28 @@ Surfaces: [openai-compat](#openai-compat-surface) -
 
 ## Anthropic API surface
 
+- **The undated Responses `web_search` tool type fails the whole request.**
+  The Anthropic Messages API types its own web search server tool with a
+  date (`web_search_20250305`) and answers 400 `tools.<N>: Input tag
+  'web_search' found using 'type' does not match any of the expected tags`
+  for the Responses hosted tool Codex sends on every request (`{"type":
+  "web_search", "external_web_access": true}`); Bedrock Invoke answers 400
+  `tool type 'web_search' is not supported for this model`. The
+  anthropic-api and bedrock-invoke egresses withhold the four Responses
+  hosted web search types the Responses API reference lists
+  (`web_search`, `web_search_2025_08_26`, `web_search_preview`,
+  `web_search_preview_2025_03_11`), matched exactly, so a dated Anthropic
+  type still ships byte for byte. A `tool_choice` naming one becomes
+  `{"type":"auto"}` when other tools ship, so a turn the client limited
+  to a search may call any of its other declared tools; when the withhold
+  leaves no tool (for this tool or the hosted-MCP one), the body carries
+  `"tools": []` and no `tool_choice`. Each client request counts once as
+  the `hosted_web_search_unrepresentable` drop class on its lane and is
+  reported on its translation report; a background probe request is
+  withheld the same way but not counted or reported
+  (`RESPONSES_HOSTED_WEB_SEARCH_TYPES` in
+  `crates/routectl-providers/src/anthropic_api/tools.rs`).
+
 - **A mispaired tool transcript is forwarded; of its pairing defects only
   a Gemini target refuses one.** A transcript whose tool calls and tool
   results carry ids but do not pair up (a result answering no call, a call
