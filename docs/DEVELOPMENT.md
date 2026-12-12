@@ -1464,10 +1464,12 @@ entry alone does not count), and select it with `--provider` on every turn.
 All three clear the inherited routing variables hermes reads, so a stray
 `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` or `HERMES_TUI_GATEWAY_URL` cannot
 steer a turn past the daemon, and all three refuse front-proxy mode. A
-hermes turn starts a detached gateway daemon for the run's hermes home;
-the driver stops it with `hermes gateway stop` when it exits, scoped to
-that home and bounded in time, so it neither outlives the cell nor keeps
-writing into a run workspace the runner is removing. The self-test
+hermes turn starts a detached gateway daemon for the run's hermes home
+that would otherwise idle on after the cell and keep writing into a run
+workspace the runner is removing; the driver stops it with `hermes
+gateway stop` when it exits, scoped to that home. The stop is bounded in
+time and best effort: when it fails or times out the driver exits with
+its own status and does not check that the daemon is gone. The self-test
 injects a stub `hermes` through PATH; none of them names a binary
 override.
 
