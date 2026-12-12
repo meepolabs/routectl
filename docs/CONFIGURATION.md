@@ -6770,11 +6770,11 @@ request. The values come from `crates/routectl-core/src/identity/anthropic.rs`:
 
 | Header | Value |
 |---|---|
-| `User-Agent` | `claude-cli/2.1.294 (external, cli)` |
+| `User-Agent` | `claude-cli/2.1.341 (external, cli)` |
 | `x-app` | `cli` |
 | `x-stainless-lang` | `js` |
 | `x-stainless-runtime` | `node` |
-| `x-stainless-runtime-version` | `v26.3.0` |
+| `x-stainless-runtime-version` | `v26.12.1` |
 | `x-stainless-package-version` | `0.128.0` |
 | `x-stainless-timeout` | `600` |
 | `x-stainless-retry-count` | `0` |

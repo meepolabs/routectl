@@ -257,7 +257,7 @@ driver_seed_workspace() {
 # the lane config's business (`[aliases]` there catches this id by glob and
 # maps it to the lane's own entry). Overridable for a lane whose alias
 # vocabulary differs.
-DRIVER_REQUEST_MODEL="${ROUTECTL_DRIVER_REQUEST_MODEL:-claude-opus-4-8}"
+DRIVER_REQUEST_MODEL="${ROUTECTL_DRIVER_REQUEST_MODEL:-claude-opus-5-5}"
 
 # The two ids a switch_model case asks for: the first on turn 1, the second
 # on every later turn. A switch lane's `[aliases]` maps each to a model on a

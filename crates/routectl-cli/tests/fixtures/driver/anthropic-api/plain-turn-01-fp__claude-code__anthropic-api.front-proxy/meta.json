@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
-  "request_id": "01a15f80-c7c1-7bd3-821b-7cc53948265c",
-  "captured_at_ts": "2026-10-21T17:27:18.857633Z",
+  "request_id": "01a267d9-00e3-74f2-ad3a-1a668d20f26c",
+  "captured_at_ts": "2026-12-12T01:23:25.098626Z",
   "routectl_version": "0.9.0",
-  "alias": "claude-opus-4-8",
-  "model": "claude-opus-4-8",
+  "alias": "claude-opus-5-5",
+  "model": "claude-opus-5-5",
   "case_id": "plain-turn-01-fp",
-  "config_sha": "3ea82b7462ea82cb3b847eb49d9248b646556e9cb67d4e4682a1bc784d4b6cc7",
+  "config_sha": "8ac8b2985710e9e167aa3969a1ceb1085d93c55c51466c3a6a1376c4f6d9f7b9",
   "wire_pattern": "baseline",
   "config_variant": "anthropic-api.front-proxy",
-  "client_config_sha": "",
+  "client_config_sha": "9cd232d108dd9f931b96d84222f60ec6af14b5ecfef203e1e84868b16046e5c4",
   "client": {
     "name": "claude-cli",
     "driver": "claude-code",
-    "version": "2.1.306",
-    "binary_version": "2.1.306 (Claude Code)",
+    "version": "2.1.341",
+    "binary_version": "2.1.341 (Claude Code)",
     "connection_mode": "front-proxy"
   },
   "ingress_kind": "anthropic",
@@ -22,7 +22,7 @@
   "lane": "anthropic-api",
   "stream": true,
   "finish_reason": "stop",
-  "input_tokens": 2542,
+  "input_tokens": 2881,
   "output_tokens": 7,
-  "total_tokens": 2549
+  "total_tokens": 2888
 }

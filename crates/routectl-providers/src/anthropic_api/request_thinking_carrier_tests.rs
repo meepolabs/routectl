@@ -113,13 +113,14 @@ fn driver_fixture(case: &str, file: &str) -> Value {
 }
 
 /// The committed captures as positive controls: what the client sent is
-/// what the upstream received. Both shapes are also ones the canonical
-/// translation reproduces, so the carrier-only rows below are what pin the
-/// forwarding path.
+/// what the upstream received, an absent `thinking` included. Each shape is
+/// also one the canonical translation reproduces, so the carrier-only rows
+/// below are what pin the forwarding path.
 #[test]
 fn committed_driver_captures_reach_the_wire_byte_identical() {
     for case in [
         "thinking-01__claude-code-print__anthropic-api",
+        "tools-multiturn-01__claude-code-print__anthropic-api",
         "plain-turn-01__claude-code__anthropic-api",
     ] {
         // Arrange
@@ -129,7 +130,7 @@ fn committed_driver_captures_reach_the_wire_byte_identical() {
             .pointer("/output_config/effort")
             .and_then(Value::as_str);
         let max_tokens = ingress["max_tokens"].as_u64().expect("max_tokens") as u32;
-        let req = ingress_request(Some(ingress["thinking"].clone()), effort, max_tokens);
+        let req = ingress_request(ingress.get("thinking").cloned(), effort, max_tokens);
 
         // Act
         let wire = body(&req);

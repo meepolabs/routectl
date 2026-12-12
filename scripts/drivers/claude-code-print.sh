@@ -75,11 +75,17 @@ fi
 EFFORT="$(driver_case_effort "$CASE_FILE" high)"
 [ -z "$EFFORT" ] || common_argv+=(--effort "$EFFORT")
 if [ "$(driver_case_field "$CASE_FILE" thinking)" = true ]; then
+  unset CLAUDE_CODE_DISABLE_THINKING
   export MAX_THINKING_TOKENS="${ROUTECTL_DRIVER_THINKING_TOKENS:-8192}"
 else
-  # A zero budget is what turns the request's thinking block from
-  # {"type":"enabled",...} into {"type":"disabled"}.
+  # A zero budget turns the thinking block from {"type":"enabled",...} into
+  # {"type":"disabled"} on a model the client gives a fixed budget. On a model
+  # it runs with adaptive thinking the client ignores a zero budget and still
+  # sends an adaptive block. CLAUDE_CODE_DISABLE_THINKING=1 makes the client
+  # omit the thinking parameter from its requests; the client documents that
+  # a model which thinks by default may still think.
   export MAX_THINKING_TOKENS=0
+  export CLAUDE_CODE_DISABLE_THINKING=1
 fi
 
 if [ "$(driver_case_field "$CASE_FILE" cache_breakpoints)" != true ]; then

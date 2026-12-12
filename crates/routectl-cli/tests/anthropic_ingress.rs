@@ -1346,10 +1346,11 @@ async fn legacy_output_format_preserves_existing_output_config_effort() {
     assert_eq!(oc["format"]["type"], "json_schema");
 }
 
-/// The committed Claude Code plain turn sends `thinking: {type: disabled}`
-/// beside `output_config.effort`; both reach the upstream as sent.
+/// The committed Claude Code plain turn sends `output_config.effort` with no
+/// `thinking` field; the effort reaches the upstream as sent and no thinking
+/// is added beside it.
 #[tokio::test]
-async fn plain_turn_capture_ships_disabled_thinking_beside_its_effort() {
+async fn plain_turn_capture_ships_its_effort_without_adding_thinking() {
     // Arrange
     let upstream = MockServer::start().await;
     Mock::given(method("POST"))
@@ -1363,12 +1364,8 @@ async fn plain_turn_capture_ships_disabled_thinking_beside_its_effort() {
     let mut body: Value =
         serde_json::from_str(&std::fs::read_to_string(fixture).expect("fixture reads"))
             .expect("fixture parses");
-    assert_eq!(
-        body["thinking"],
-        json!({"type": "disabled"}),
-        "precondition"
-    );
-    assert_eq!(body["output_config"]["effort"], "high", "precondition");
+    assert!(body.get("thinking").is_none(), "precondition");
+    assert_eq!(body["output_config"]["effort"], "medium", "precondition");
     body["stream"] = json!(false);
     let model = body["model"].as_str().expect("model").to_string();
     let config = anthropic_proxy_config(
@@ -1377,6 +1374,43 @@ async fn plain_turn_capture_ships_disabled_thinking_beside_its_effort() {
         BTreeMap::from([(model, "haiku".to_string())]),
     );
     let base = helpers::spawn(config).await;
+
+    // Act
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/v1/messages"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!(resp.status(), 200);
+    let received = upstream.received_requests().await.unwrap();
+    let up: Value = serde_json::from_slice(&received[0].body).unwrap();
+    assert!(up.get("thinking").is_none(), "{up}");
+    assert_eq!(up["output_config"], json!({"effort": "medium"}), "{up}");
+}
+
+/// A client's `thinking: {type: disabled}` sent beside `output_config.effort`
+/// reaches the upstream with both values as sent.
+#[tokio::test]
+async fn anthropic_ingress_ships_disabled_thinking_beside_its_effort() {
+    // Arrange
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(anthropic_response_body()))
+        .mount(&upstream)
+        .await;
+    let config = anthropic_proxy_config(&upstream.uri(), None, BTreeMap::new());
+    let base = helpers::spawn(config).await;
+    let body = json!({
+        "model": "heavy",
+        "max_tokens": 4096,
+        "messages": [{"role": "user", "content": "hi"}],
+        "thinking": {"type": "disabled"},
+        "output_config": {"effort": "high"}
+    });
 
     // Act
     let resp = reqwest::Client::new()

@@ -194,9 +194,9 @@ mod forwarded_effort {
         let effort = ingress
             .pointer("/output_config/effort")
             .and_then(Value::as_str);
-        assert_eq!(effort, Some("high"), "precondition: the capture's effort");
+        assert_eq!(effort, Some("medium"), "precondition: the capture's effort");
         let max_tokens = ingress["max_tokens"].as_u64().expect("max_tokens") as u32;
-        ingress_request(Some(ingress["thinking"].clone()), effort, max_tokens)
+        ingress_request(ingress.get("thinking").cloned(), effort, max_tokens)
     }
 
     /// The committed plain turn ships its thinking and effort as sent, and
@@ -221,17 +221,14 @@ mod forwarded_effort {
             .map(|edit| edit.path().to_string())
             .collect();
         assert!(effort_edits.is_empty(), "{effort_edits:?}: {wire}");
-        assert_eq!(wire["thinking"], ingress["thinking"], "{wire}");
+        assert_eq!(wire.get("thinking"), ingress.get("thinking"), "{wire}");
         assert_eq!(wire["output_config"], ingress["output_config"], "{wire}");
     }
 
     #[cfg(feature = "bedrock")]
-    #[test]
-    fn the_plain_turn_ships_its_effort_on_bedrock_invoke() {
+    fn invoke_cfg() -> crate::bedrock::BedrockConfig {
         use crate::bedrock::{BedrockApiShape, BedrockConfig, BedrockCreds};
-
-        // Arrange
-        let cfg = BedrockConfig {
+        BedrockConfig {
             id: "bedrock:test".into(),
             region: "us-west-2".into(),
             model_id: "anthropic.claude-test".into(),
@@ -239,8 +236,32 @@ mod forwarded_effort {
             creds: BedrockCreds::BearerKey { key: "test".into() },
             user_agent: None,
             header_extras: Vec::new(),
-        };
+        }
+    }
+
+    #[cfg(feature = "bedrock")]
+    #[test]
+    fn the_plain_turn_ships_its_effort_on_bedrock_invoke() {
+        // Arrange
+        let cfg = invoke_cfg();
         let req = plain_turn_request();
+
+        // Act
+        let wire = crate::bedrock::invoke::normalize_request(&cfg, &req).expect("invoke body");
+
+        // Assert
+        assert!(wire.get("thinking").is_none(), "{wire}");
+        assert_eq!(wire["output_config"], json!({"effort": "medium"}), "{wire}");
+    }
+
+    /// A client's disabled thinking sent beside a positive effort reaches the
+    /// Bedrock Invoke body with both values as sent.
+    #[cfg(feature = "bedrock")]
+    #[test]
+    fn bedrock_invoke_ships_disabled_thinking_beside_its_effort() {
+        // Arrange
+        let cfg = invoke_cfg();
+        let req = sent(json!({"type": "disabled"}), Some("high"));
 
         // Act
         let wire = crate::bedrock::invoke::normalize_request(&cfg, &req).expect("invoke body");

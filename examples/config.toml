@@ -303,7 +303,7 @@ inferred_window_hours = 1       # window for a second observation to confirm an 
 # seat: that makes a later login ambiguous, and it refuses to guess which
 # of the two a pool should grow around.
 
-# user_agent = "claude-cli/2.1.294 (external, cli)"
+# user_agent = "claude-cli/2.1.341 (external, cli)"
 # forward_client_headers = ["x-claude-code-session-id", "x-claude-code-agent-id", "x-claude-code-parent-agent-id"]
 
 # [providers.anthropic-default.header_extras]
@@ -315,7 +315,7 @@ inferred_window_hours = 1       # window for a second observation to confirm an 
 # "x-stainless-os"                            = "Linux"
 # "x-stainless-package-version"               = "0.128.0"
 # "x-stainless-runtime"                       = "node"
-# "x-stainless-runtime-version"               = "v26.3.0"
+# "x-stainless-runtime-version"               = "v26.12.1"
 # "x-stainless-timeout"                       = "600"
 # "x-stainless-retry-count"                   = "0"
 

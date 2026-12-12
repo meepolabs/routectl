@@ -106,12 +106,18 @@ fn driver_fixture(case: &str, file: &str) -> Value {
 fn known_thinking_types_match_the_committed_driver_captures_on_every_lane() {
     for case in [
         "thinking-01__claude-code-print__anthropic-api",
+        "tools-multiturn-01__claude-code-print__anthropic-api",
         "plain-turn-01__claude-code__anthropic-api",
     ] {
         // Arrange
         let ingress = driver_fixture(case, "ingress_request.json");
         let outgoing = driver_fixture(case, "outgoing_request.json");
         let mut body = request_with(ingress["thinking"].clone());
+        if ingress.get("thinking").is_none() {
+            body.as_object_mut()
+                .expect("object body")
+                .remove("thinking");
+        }
         if let Some(output_config) = ingress.get("output_config") {
             body["output_config"] = output_config.clone();
         }

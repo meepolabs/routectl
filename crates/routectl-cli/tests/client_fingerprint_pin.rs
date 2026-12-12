@@ -75,12 +75,12 @@ const MIN_FIXTURES: usize = 7;
 
 // -- OBSERVED SETS, exact-pinned ------------------------------------------
 //
-// Derived from the committed corpus on 2026-10-21 and pinned as EXACTLY
+// Derived from the committed corpus on 2026-12-11 and pinned as EXACTLY
 // these values. Extend a list here in the same commit that lands a capture
 // carrying a new value, having read what changed.
 
 /// Stable Claude CLI versions the corpus self-reports.
-const OBSERVED_CLI_VERSIONS: &[&str] = &["2.1.246", "2.1.304", "2.1.306"];
+const OBSERVED_CLI_VERSIONS: &[&str] = &["2.1.246", "2.1.341"];
 
 /// `User-Agent` surface tokens the corpus self-reports -- the trailing word
 /// in the `(external, <surface>)` parenthetical. Its own dimension because
@@ -92,7 +92,7 @@ const OBSERVED_UA_SURFACES: &[&str] = &["cli", "sdk-cli"];
 const OBSERVED_STAINLESS_PACKAGE_VERSIONS: &[&str] = &["0.112.1", "0.128.0"];
 
 /// `x-stainless-runtime-version` values the corpus self-reports.
-const OBSERVED_STAINLESS_RUNTIME_VERSIONS: &[&str] = &["v26.3.0"];
+const OBSERVED_STAINLESS_RUNTIME_VERSIONS: &[&str] = &["v26.12.1", "v26.3.0"];
 
 /// `x-stainless-timeout` values the corpus self-reports, in seconds.
 const OBSERVED_STAINLESS_TIMEOUTS: &[&str] = &["600"];
@@ -111,19 +111,23 @@ const OBSERVED_CLIENT_BETAS: &[&str] = &[
     "interleaved-thinking-2025-05-14",
     "mid-conversation-system-clear-at-2026-08-21",
     "mid-conversation-tool-changes-2026-07-01",
+    "per-turn-control-2026-07-01",
     "prompt-caching-scope-2026-01-05",
     "redact-thinking-2026-02-12",
+    "thinking-binding-controls-2026-08-01",
     "thinking-token-count-2026-05-13",
 ];
 
 /// Distinct `anthropic-beta` sets the corpus carries. Pinned as a count so
 /// a capture that collapses or splits the populations is a review moment.
-/// Three, one per release: the 2.1.246 base set; the 2.1.304 set, which also
-/// requests redacted thinking and opts into several model-gated flags (it no
-/// longer sends the mid-conversation system flag that 2.1.294 did); and the
-/// 2.1.306 set, which keeps the redacted-thinking and effort flags, drops the
-/// afk-mode and dangerous-tool-use flags, and adds the cache-diagnosis flag
-/// and a mid-conversation system clear-at flag.
+/// Three: the 2.1.246 base set every SDK-driven capture sends, and two 2.1.341
+/// sets, one per plain turn. Both 2.1.341 sets add redacted thinking, effort,
+/// the per-turn control flag and the mid-conversation tool-changes flag to the
+/// base; the base-url turn also sends the afk-mode and dangerous-tool-use flags
+/// and omits the prompt-caching-scope flag, while the front-proxy turn keeps
+/// prompt-caching-scope and adds the cache-diagnosis flag, a mid-conversation
+/// system clear-at flag and the thinking-binding controls flag. One release sending two sets is
+/// why the pin is a union and a count, never a per-release set.
 const OBSERVED_DISTINCT_BETA_SETS: usize = 3;
 
 /// Reviewed rows the register must hold. Pinned so DELETING a row is a red
@@ -239,21 +243,19 @@ fn register() -> Vec<RegisterRow> {
             minted: vec![
                 routectl_core::identity::anthropic::compiled_claude_cli_version().to_string(),
             ],
-            relation: Relation::Diverges,
-            reason: "the corpus spans an older SDK-driven 2.1.246 release and the 2.1.304 \
-                     and 2.1.306 plain turns, while routectl still mints 2.1.294: the client \
-                     released past the minted constant and no capture of the minted release \
-                     remains. Rolling the constant forward moves this row back to \
-                     ObservedSpansMinted; until then the ingress drift warning reports the \
-                     live gap",
+            relation: Relation::ObservedSpansMinted,
+            reason: "the corpus spans an older SDK-driven 2.1.246 release and the 2.1.341 \
+                     plain turns, and routectl mints 2.1.341: the newest captured release \
+                     is the minted one. When the client releases past it and a capture of \
+                     the newer release replaces these, the row moves to Diverges",
         },
         RegisterRow {
             dimension: Dimension::UaSurface,
             observed: sorted(OBSERVED_UA_SURFACES),
             minted: vec![routectl_core::identity::anthropic::MINTED_UA_SURFACE.to_string()],
             relation: Relation::ObservedSpansMinted,
-            reason: "the 2.1.246 captures report the SDK-driven surface while the 2.1.304 \
-                     and 2.1.306 captures report the plain CLI surface routectl mints -- the \
+            reason: "the 2.1.246 captures report the SDK-driven surface while the 2.1.341 \
+                     captures report the plain CLI surface routectl mints -- the \
                      surface is a fingerprint difference independent of the version, so \
                      pinning the version alone would leave it unreviewed",
         },
@@ -263,16 +265,17 @@ fn register() -> Vec<RegisterRow> {
             minted: minted_header("x-stainless-package-version"),
             relation: Relation::ObservedSpansMinted,
             reason: "the SDK version travels with the client release: the 2.1.246 captures \
-                     carry the older SDK and the 2.1.304 and 2.1.306 captures carry the one \
-                     routectl now mints, which both releases still bundle",
+                     carry the older SDK and the 2.1.341 captures carry the one routectl \
+                     mints",
         },
         RegisterRow {
             dimension: Dimension::StainlessRuntimeVersion,
             observed: sorted(OBSERVED_STAINLESS_RUNTIME_VERSIONS),
             minted: minted_header("x-stainless-runtime-version"),
-            relation: Relation::Matches,
-            reason: "every corpus release bundles the same runtime, which routectl mints as \
-                     a fixed literal without reading the host runtime",
+            relation: Relation::ObservedSpansMinted,
+            reason: "the runtime travels with the client release: the 2.1.246 captures \
+                     carry the older runtime and the 2.1.341 captures carry the one routectl \
+                     mints, as a fixed literal without reading the host runtime",
         },
         RegisterRow {
             dimension: Dimension::StainlessTimeout,
@@ -293,10 +296,12 @@ fn register() -> Vec<RegisterRow> {
                 .map(|s| (*s).to_string())
                 .collect(),
             relation: Relation::PartialOverlapByDesign,
-            reason: "the client opts into model-gated flags the floor omits on purpose \
-                     (forcing them rejects models that lack the capability), and the floor \
-                     carries capability flags this client's requests do not need, while both \
-                     carry the base flags -- overlapping populations, never an equality",
+            reason: "the client sends flags the floor does not carry -- the model-gated ones \
+                     the floor omits on purpose (forcing them rejects models that lack the \
+                     capability) and per-session feature flags only the client can decide -- \
+                     and the floor carries capability flags no captured client request sends, \
+                     while both carry the base flags: overlapping populations, never an \
+                     equality",
         },
     ]
 }

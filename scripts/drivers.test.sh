@@ -2117,6 +2117,7 @@ stdin_bytes="$(cat | wc -c | tr -d ' ')"
     printf 'invocation https_proxy=%s\n' "${HTTPS_PROXY:-}"
     printf 'invocation node_ca=%s\n' "${NODE_EXTRA_CA_CERTS:-}"
     printf 'invocation thinking_tokens=%s\n' "${MAX_THINKING_TOKENS-unset}"
+    printf 'invocation thinking_disabled=%s\n' "${CLAUDE_CODE_DISABLE_THINKING-unset}"
     printf 'invocation caching_disabled=%s\n' "${DISABLE_PROMPT_CACHING-unset}"
     printf 'invocation cwd=%s\n' "$PWD"
     printf 'invocation home=%s\n' "$HOME"
@@ -3085,7 +3086,7 @@ while IFS='|' read -r driver trace lane ingress route provider suffix api; do
         if [ "$api" != - ]; then
             check "$driver: models.json pins api to $api" "$api" \
                 "$(pi_json_get "$models" "providers.$provider.api")"
-            check "$driver: models.json declares the requested model" "claude-opus-4-8" \
+            check "$driver: models.json declares the requested model" "claude-opus-5-5" \
                 "$(pi_json_get "$models" "providers.$provider.models.0.id")"
         fi
         check "$driver: models.json holds no credential value" "no" \
@@ -3521,6 +3522,18 @@ done
 # front-proxy whose shape is base-url, and every later cross-mode diff
 # would read as client drift.
 
+# The runner forwards the caller's environment, so a thinking case must
+# clear an inherited thinking switch, not merely decline to set one.
+work="$(make_work)"
+canned_trace_thinking >"$work/canned-trace.log"
+CLAUDE_CODE_DISABLE_THINKING=1 \
+    driver_run "$work" claude-code.sh thinking-01 --connection-mode base-url || true
+check "claude-code: a thinking case clears an inherited thinking switch" "unset" \
+    "$(client_get "$work" thinking_disabled | head -1)"
+kept="$(kept_run "$work")"
+[ -n "$kept" ] && rm -rf "$kept"
+rm -rf "$work"
+
 work="$(make_work)"
 # The case claims `thinking`, and the rig refuses to promote a fixture whose
 # captured structural line shows no active thinking block.
@@ -3532,6 +3545,8 @@ rc=0
 ANTHROPIC_AUTH_TOKEN="inherited-carrier-must-not-survive" \
     driver_run "$work" claude-code.sh thinking-01 --connection-mode base-url || rc=$?
 check "claude-code: a base-url run exits 0" "0" "$rc"
+check "claude-code: a thinking case leaves the client's thinking switch unset" "unset" \
+    "$(client_get "$work" thinking_disabled | head -1)"
 check "claude-code: base-url reaches the client as ANTHROPIC_BASE_URL" \
     "yes" "$([ -n "$(client_get "$work" base_url | head -1)" ] && echo yes || echo no)"
 check "claude-code: base-url sets no proxy in the client's environment" \
@@ -3630,6 +3645,8 @@ canned_trace_tools >"$work/canned-trace.log"
 rc=0
 driver_run "$work" claude-code.sh tools-multiturn-01 || rc=$?
 check "claude-code: a multi-turn run exits 0" "0" "$rc"
+check "claude-code: a no-thinking case switches the client's thinking off" "1" \
+    "$(client_get "$work" thinking_disabled | head -1)"
 kept="$(kept_run "$work")"
 keys_verdict="$(python3 - "$kept/keystrokes.sh" "$CASES/tools-multiturn-01.json" <<'PY'
 import json
@@ -4098,6 +4115,8 @@ else
 fi
 check "a no-thinking case forces the thinking budget to zero" "0" \
     "$(client_get "$work" thinking_tokens | head -1)"
+check "a no-thinking case switches the client's thinking off" "1" \
+    "$(client_get "$work" thinking_disabled | head -1)"
 kept="$(kept_run "$work")"
 [ -n "$kept" ] && rm -rf "$kept"
 rm -rf "$work"
@@ -4137,6 +4156,8 @@ else
 fi
 check "a thinking case hands the client a non-zero thinking budget" "8192" \
     "$(client_get "$work" thinking_tokens | head -1)"
+check "a thinking case leaves the client's thinking switch unset" "unset" \
+    "$(client_get "$work" thinking_disabled | head -1)"
 # The wildcard, not a name list: an enumeration cannot deny a tool the
 # client grew after this file was written, and the list it replaced leaked
 # 16 tools onto the wire under a case asking for none.
@@ -4147,6 +4168,14 @@ else
 fi
 check "a no-cache case forces prompt caching off in the client's environment" "1" \
     "$(client_get "$work" caching_disabled | head -1)"
+kept="$(kept_run "$work")"
+[ -n "$kept" ] && rm -rf "$kept"
+rm -rf "$work"
+
+work="$(make_work)"
+CLAUDE_CODE_DISABLE_THINKING=1 driver_run "$work" claude-code-print.sh thinking-01 || true
+check "a thinking case clears an inherited thinking switch" "unset" \
+    "$(client_get "$work" thinking_disabled | head -1)"
 kept="$(kept_run "$work")"
 [ -n "$kept" ] && rm -rf "$kept"
 rm -rf "$work"
@@ -4293,12 +4322,12 @@ argv_has() {
 }
 
 # driver|lane|ingress|model flag|resume fragment|request model
-SWITCH_ROWS='claude-code-print.sh|anthropic-api|anthropic|--model|--resume|claude-opus-4-8
+SWITCH_ROWS='claude-code-print.sh|anthropic-api|anthropic|--model|--resume|claude-opus-5-5
 codex.sh|anthropic-api|openai-responses|--model|exec resume --last|gpt-6.2-sol
-pi-anthropic.sh|anthropic-api|anthropic|--model|-c|claude-opus-4-8
-pi-responses.sh|openai-responses|openai-responses|--model|-c|claude-opus-4-8
-pi-chat.sh|openai-compat|openai|--model|-c|claude-opus-4-8
-external-agent-cli.sh|anthropic-api|anthropic|-m|--continue|claude-opus-4-8'
+pi-anthropic.sh|anthropic-api|anthropic|--model|-c|claude-opus-5-5
+pi-responses.sh|openai-responses|openai-responses|--model|-c|claude-opus-5-5
+pi-chat.sh|openai-compat|openai|--model|-c|claude-opus-5-5
+external-agent-cli.sh|anthropic-api|anthropic|-m|--continue|claude-opus-5-5'
 
 while IFS='|' read -r driver lane ingress flag resume request; do
     work="$(make_work)"
@@ -4332,7 +4361,7 @@ while IFS='|' read -r driver lane ingress flag resume request; do
     kept="$(kept_run "$work")"
     case "$driver" in
         pi-responses.sh|pi-chat.sh)
-            check "$driver: a non-switch case lists only the request model in models.json" '["claude-opus-4-8"]' \
+            check "$driver: a non-switch case lists only the request model in models.json" '["claude-opus-5-5"]' \
                 "$(python3 -c 'import json,sys; print(json.dumps([m["id"] for m in json.load(open(sys.argv[1]))["providers"]["routectl"]["models"]]))' \
                     "$kept/client-home/.pi/agent/models.json" 2>&1)"
             ;;

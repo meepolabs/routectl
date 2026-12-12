@@ -76,10 +76,11 @@ fn the_client_thinking_object_reaches_the_bag_as_sent() {
     }
 }
 
-/// The committed plain-turn capture: disabled thinking beside a positive
-/// effort, the shape a real client sends for a turn that should not think.
+/// The committed plain-turn capture: a positive effort with no `thinking`
+/// field, the shape a real client sends for a turn that should not think.
+/// The bag carries the effort and gains no thinking.
 #[test]
-fn the_plain_turn_capture_keeps_its_effort_beside_disabled_thinking() {
+fn the_plain_turn_capture_keeps_its_effort_without_adding_thinking() {
     // Arrange
     let ingress = driver_fixture(
         "plain-turn-01__claude-code__anthropic-api",
@@ -93,13 +94,17 @@ fn the_plain_turn_capture_keeps_its_effort_beside_disabled_thinking() {
         "precondition: the capture carries an effort"
     );
     let max_tokens = ingress["max_tokens"].as_u64().expect("max_tokens") as u32;
-    let req = ingress_request(Some(ingress["thinking"].clone()), effort, max_tokens);
+    assert!(
+        ingress.get("thinking").is_none(),
+        "precondition: the capture sends no thinking"
+    );
+    let req = ingress_request(None, effort, max_tokens);
 
     // Act
     let body = converse_body(&req);
 
     // Assert
-    assert_eq!(bag(&body)["thinking"], ingress["thinking"], "{body}");
+    assert!(bag(&body).get("thinking").is_none(), "{body}");
     assert_eq!(bag_effort(&body), effort, "{body}");
 }
 

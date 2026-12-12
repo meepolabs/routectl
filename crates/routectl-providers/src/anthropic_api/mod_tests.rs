@@ -498,7 +498,7 @@ fn api_key_path_emits_no_stainless_defaults() {
 fn client_identity_user_agent_defaults_to_claude_cli() {
     assert_eq!(
         resolve_user_agent(None, true).as_deref(),
-        Some("claude-cli/2.1.294 (external, cli)"),
+        Some("claude-cli/2.1.341 (external, cli)"),
         "client_identity with no override must default to the Claude Code SDK UA",
     );
     assert_eq!(
