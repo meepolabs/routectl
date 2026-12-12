@@ -45,4 +45,6 @@ export ROUTECTL_DRIVER_AGENT_EXTRA_ARGS="--provider anthropic"
 # hermes does not read it, the export closes the class for every driver.
 export DISABLE_AUTOUPDATER=1
 
-exec "$HERE/external-agent-cli.sh"
+# A child, not an exec: an exec would drop the EXIT trap lib/hermes.sh
+# armed, and with it the stop of the gateway daemon the turns start.
+"$HERE/external-agent-cli.sh"

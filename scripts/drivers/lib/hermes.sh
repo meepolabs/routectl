@@ -9,8 +9,19 @@
 #
 # The client binary is always `hermes` resolved from PATH. The self-test
 # injects a stub by prepending its directory to PATH.
+#
+# A hermes turn starts a detached gateway daemon for its HERMES_HOME that
+# would outlive the driver by its idle window, writing under the run home.
+# The driver stops that daemon, and only that one, when it exits.
 
 HERMES_BIN="hermes"
+
+# Bound on the exit-time gateway stop; it normally takes under a second.
+HERMES_GATEWAY_STOP_SECONDS=10
+
+# The HERMES_HOME hermes_use_run_home set, once its guard has passed.
+# Empty until then, and the gateway stop does nothing while it is.
+HERMES_RUN_HOME=""
 
 # The custom provider the written config declares and every turn selects.
 HERMES_PROVIDER_NAME="routectl"
@@ -25,19 +36,23 @@ HERMES_LOCAL_KEY_VAR="HERMES_ROUTECTL_LOCAL_API_KEY"
 # placeholder in the client's reach. The anthropic credential pool is
 # seeded from the first three, the OpenAI-shaped and Bedrock endpoints
 # read the next six, and the HERMES_* trio picks a default provider, a
-# default model, or a Codex endpoint override. Inherited from an operator
+# default model, or a Codex endpoint override. HERMES_TUI_GATEWAY_URL
+# hands the whole turn to a remote gateway instead of the local one, so
+# the written config never applies. Inherited from an operator
 # shell, any of them could carry a real credential onto the wire of the
 # run's daemon -- and so into a fixture -- or route a turn past it.
 HERMES_INHERITED_CARRIERS="ANTHROPIC_TOKEN CLAUDE_CODE_OAUTH_TOKEN
 ANTHROPIC_API_KEY ANTHROPIC_BASE_URL OPENAI_BASE_URL OPENAI_API_KEY
 OPENROUTER_BASE_URL OPENROUTER_API_KEY AWS_BEARER_TOKEN_BEDROCK
-HERMES_INFERENCE_PROVIDER HERMES_INFERENCE_MODEL HERMES_CODEX_BASE_URL"
+HERMES_INFERENCE_PROVIDER HERMES_INFERENCE_MODEL HERMES_CODEX_BASE_URL
+HERMES_TUI_GATEWAY_URL"
 
 # hermes keeps its config, session store, and credential pool under
 # HERMES_HOME, defaulting to ~/.hermes. An inherited HERMES_HOME would
 # point the run at the operator's real profile -- its stored credentials
 # and its configured endpoints -- so it is always re-pointed, and only
-# ever inside the run workspace.
+# ever inside the run workspace. The gateway stop is armed here, after the
+# guard, so it can only ever address the run's own home.
 hermes_use_run_home() {
   case "$HOME" in
     "$ROUTECTL_DRIVER_RUN"/*) ;;
@@ -45,6 +60,26 @@ hermes_use_run_home() {
   esac
   export HERMES_HOME="$HOME/.hermes"
   mkdir -p "$HERMES_HOME"
+  HERMES_RUN_HOME="$HERMES_HOME"
+  [ -z "$(trap -p EXIT)" ] ||
+    driver_die "an EXIT trap is already set; the hermes gateway stop would replace it" 2
+  trap hermes_stop_run_gateway EXIT
+}
+
+# Stop the gateway daemon hermes started for the run's HERMES_HOME. Runs
+# from the EXIT trap, so it is best effort: bounded, its output kept in the
+# turn log, and never a change to the driver's exit status. `gateway stop`
+# without --all addresses only the daemon serving the current HERMES_HOME,
+# so the home is checked again here rather than trusted.
+hermes_stop_run_gateway() {
+  [ -n "$HERMES_RUN_HOME" ] && [ -n "${ROUTECTL_DRIVER_RUN:-}" ] || return 0
+  [ "${HERMES_HOME:-}" = "$HERMES_RUN_HOME" ] || return 0
+  case "$HERMES_RUN_HOME" in
+    "$ROUTECTL_DRIVER_RUN"/*) ;;
+    *) return 0 ;;
+  esac
+  timeout -k 2 "$HERMES_GATEWAY_STOP_SECONDS" "$HERMES_BIN" gateway stop -y \
+    </dev/null >>"$ROUTECTL_DRIVER_RUN/hermes-turns.log" 2>&1 || true
 }
 
 hermes_clear_inherited_carriers() {
@@ -62,6 +97,13 @@ hermes_clear_inherited_carriers() {
 #       chat_completions / codex_responses / anthropic_messages, and an
 #       explicit one is honored as given; key_env names the env var the
 #       key is read from.
+#   model.provider: <name> -- hermes from 0.23 on refuses a one-shot
+#       turn as unconfigured (its first-run setup gate, which exits 1
+#       without a TTY) unless a provider key is in the environment or
+#       `model` names
+#       a provider; a `providers:` entry alone does not count. Naming the
+#       same custom provider every turn selects with `--provider` passes
+#       the gate without a key variable hermes would read on its own.
 #   platform_toolsets.cli: [] -- an explicitly saved EMPTY list is
 #       authoritative and enables no toolset, which is how a false `tools`
 #       knob is forced off rather than left to the default toolset.
@@ -91,6 +133,7 @@ if api_mode:
             "key_env": key_env,
         }
     }
+    config["model"] = {"provider": name}
 if tools != "true":
     config["platform_toolsets"] = {"cli": []}
 if cache != "true":

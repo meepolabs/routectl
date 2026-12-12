@@ -1457,11 +1457,19 @@ chat dialects have no base-url environment carrier in hermes, so those two
 drivers write a hermes config under the run's throwaway HOME declaring one
 custom provider (`base_url` = the daemon's `/v1`, `api_mode`
 `codex_responses` or `chat_completions`, `key_env` naming the local
-placeholder's variable) and select it with `--provider` on every turn. All
-three clear the inherited routing variables hermes reads, so a stray
-`OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` cannot steer a turn past the
-daemon, and all three refuse front-proxy mode. The self-test injects a stub
-`hermes` through PATH; none of them names a binary override.
+placeholder's variable), name that provider as `model.provider` (hermes
+refuses a non-interactive turn as an unconfigured first run unless `model`
+names a provider or a provider key is in the environment; a `providers:`
+entry alone does not count), and select it with `--provider` on every turn.
+All three clear the inherited routing variables hermes reads, so a stray
+`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL` or `HERMES_TUI_GATEWAY_URL` cannot
+steer a turn past the daemon, and all three refuse front-proxy mode. A
+hermes turn starts a detached gateway daemon for the run's hermes home;
+the driver stops it with `hermes gateway stop` when it exits, scoped to
+that home and bounded in time, so it neither outlives the cell nor keeps
+writing into a run workspace the runner is removing. The self-test
+injects a stub `hermes` through PATH; none of them names a binary
+override.
 
 The pi drivers share `scripts/drivers/lib/pi.sh`. pi has no base-url
 environment carrier on any dialect -- its anthropic provider ignores

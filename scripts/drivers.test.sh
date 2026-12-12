@@ -2176,11 +2176,19 @@ SH
 #   * `--provider <name>` reaches the custom provider of that name in
 #     `$HERMES_HOME/config.yaml`, on the route its `api_mode` selects,
 #     authenticating with the variable its `key_env` names.
-# It is deliberately HOSTILE in one place: an `OPENAI_BASE_URL` in its
-# environment wins over the config. That is the inherited carrier the
-# drivers must clear, so a driver that forgot to would send this stub's
-# request to whatever the variable names -- which the decoy listener in
-# the tests is there to see.
+#   * The first-run setup gate: with no provider key or OPENAI_BASE_URL in
+#     the environment and no `model.provider` / `model.base_url` /
+#     `model.api_key` in the config, a turn prints the non-interactive
+#     setup notice and exits 1 without sending anything. A `providers:`
+#     entry alone does not pass it.
+#   * `gateway stop` stops the gateway daemon of the current HERMES_HOME;
+#     the stub records that HERMES_HOME as a `gateway_stop` line.
+# It is deliberately HOSTILE in two places: an `OPENAI_BASE_URL` in its
+# environment wins over the config, and a `HERMES_TUI_GATEWAY_URL` wins
+# over everything (the real client hands the turn to that remote gateway).
+# Those are inherited carriers the drivers must clear, so a driver that
+# forgot one would send this stub's request to whatever the variable
+# names -- which the decoy listener in the tests is there to see.
 #
 # Each turn REALLY posts to the endpoint it resolved, and the listener on
 # the other end logs the path: which daemon a client reached is asserted
@@ -2202,6 +2210,10 @@ for arg in "$@"; do
             ;;
     esac
 done
+if [ "${1:-}" = gateway ] && [ "${2:-}" = stop ]; then
+    printf 'gateway_stop hermes_home=%s argv=%s\n' "${HERMES_HOME:-}" "$*" >>"$CLIENT_OUT"
+    exit "${STUB_HERMES_GATEWAY_STOP_RC:-0}"
+fi
 stdin_bytes="$(cat | wc -c | tr -d ' ')"
 provider="" usage="" resume=no prev=""
 for arg in "$@"; do
@@ -2221,11 +2233,32 @@ session_file="${HERMES_HOME:-$HOME/.hermes}/stub-last-session"
     printf 'invocation cwd=%s\n' "$PWD"
     printf 'invocation notes_alpha=%s\n' "$([ -f notes-alpha.txt ] && echo yes || echo no)"
 } >>"$CLIENT_OUT"
+configured="$(python3 - "${HERMES_HOME:-}/config.yaml" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        model = json.load(fh).get("model")
+except (OSError, ValueError, AttributeError):
+    model = None
+keys = ("provider", "base_url", "api_key")
+print("yes" if isinstance(model, dict) and any(str(model.get(k) or "").strip() for k in keys) else "no")
+PY
+)"
+if [ "$configured" != yes ] && [ -z "${OPENROUTER_API_KEY:-}${OPENAI_API_KEY:-}${ANTHROPIC_API_KEY:-}${ANTHROPIC_TOKEN:-}${OPENAI_BASE_URL:-}" ] &&
+    [ -z "${HERMES_TUI_GATEWAY_URL:-}" ]; then
+    echo "No interactive TTY detected for the first-run setup prompt." >&2
+    exit 1
+fi
 if [ "$resume" = yes ] && [ ! -s "$session_file" ]; then
     echo "No previous CLI session to continue." >&2
     exit 1
 fi
-if [ "$provider" = anthropic ]; then
+if [ -n "${HERMES_TUI_GATEWAY_URL:-}" ]; then
+    target="$HERMES_TUI_GATEWAY_URL"
+    key=""
+elif [ "$provider" = anthropic ]; then
     target="${ANTHROPIC_BASE_URL:+$ANTHROPIC_BASE_URL/v1/messages}"
     key="${ANTHROPIC_API_KEY:-}"
 elif [ -n "${OPENAI_BASE_URL:-}" ]; then
@@ -2743,11 +2776,67 @@ check "control: an uncleared OPENAI_BASE_URL takes the stub hermes to the decoy"
 (
     cd "$control_work" || exit 2
     CLIENT_OUT="$control_work/client.txt" \
-    ANTHROPIC_BASE_URL="$DECOY_URL" \
+    ANTHROPIC_BASE_URL="$DECOY_URL" ANTHROPIC_API_KEY="control-key" \
         "$control_work/hermes-bin/hermes" --provider anthropic -m m -z hi </dev/null
 ) >/dev/null 2>&1
 check "control: an uncleared ANTHROPIC_BASE_URL takes the stub hermes to the decoy" \
     "/v1/messages" "$(cat "$decoy_log")"
+: >"$decoy_log"
+(
+    cd "$control_work" || exit 2
+    CLIENT_OUT="$control_work/client.txt" HERMES_HOME="$control_work/h" \
+    HERMES_TUI_GATEWAY_URL="$DECOY_URL/gateway" \
+        "$control_work/hermes-bin/hermes" --provider routectl -m m -z hi </dev/null
+) >/dev/null 2>&1
+check "control: an uncleared HERMES_TUI_GATEWAY_URL takes the stub hermes to the decoy" \
+    "/gateway" "$(cat "$decoy_log")"
+rm -rf "$control_work"
+
+# The stub's first-run gate, pinned on its own: a config that declares the
+# custom provider but names no `model.provider` is refused before any
+# request, and naming it is what lets the same turn through. Without this
+# pair the driver rows below could pass on a stub that never gated.
+control_work="$(make_work)"
+gate_log="$(mktemp)"
+gate_port="$(free_port)"
+STUB_REQUEST_LOG="$gate_log" python3 "$control_work/bin/listener.py" "$gate_port" \
+    >/dev/null 2>&1 &
+gate_pid=$!
+i=0
+while [ "$i" -lt 40 ] && ! curl -fsS -m 1 "http://127.0.0.1:$gate_port/health" >/dev/null 2>&1; do
+    sleep 0.1
+    i=$((i + 1))
+done
+for model_block in none provider; do
+    mkdir -p "$control_work/gate-$model_block"
+    python3 - "$control_work/gate-$model_block/config.yaml" "http://127.0.0.1:$gate_port/v1" \
+        "$model_block" <<'PY'
+import json
+import sys
+
+config = {"providers": {"routectl": {"name": "routectl", "base_url": sys.argv[2],
+                                     "api_mode": "chat_completions", "key_env": "GATE_KEY"}}}
+if sys.argv[3] == "provider":
+    config["model"] = {"provider": "routectl"}
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump(config, fh)
+PY
+    : >"$gate_log"
+    rc=0
+    out="$(cd "$control_work" && CLIENT_OUT="$control_work/client.txt" \
+        HERMES_HOME="$control_work/gate-$model_block" GATE_KEY=k \
+        "$control_work/hermes-bin/hermes" --provider routectl -m m -z hi </dev/null 2>&1)" || rc=$?
+    if [ "$model_block" = none ]; then
+        check "control: a config with no model.provider stops at the stub's setup gate" \
+            "1:yes:" "$rc:$(printf '%s' "$out" | grep -qF 'first-run setup' && echo yes || echo no):$(cat "$gate_log")"
+    else
+        check "control: naming model.provider lets the stub's turn through" \
+            "0:/v1/chat/completions" "$rc:$(cat "$gate_log")"
+    fi
+done
+kill "$gate_pid" 2>/dev/null || true
+wait "$gate_pid" 2>/dev/null || true
+rm -f "$gate_log"
 rm -rf "$control_work"
 
 # The written hermes config, read back out of a kept run.
@@ -2791,6 +2880,7 @@ while IFS='|' read -r driver trace lane ingress route api_mode; do
     OPENAI_API_KEY="inherited-decoy-key" \
     ANTHROPIC_BASE_URL="$DECOY_URL" \
     HERMES_INFERENCE_PROVIDER="openrouter" \
+    HERMES_TUI_GATEWAY_URL="$DECOY_URL/gateway" \
         driver_run "$work" "$driver" tools-multiturn-01 || rc=$?
     check "$driver: a run against the stub daemon exits 0" "0" "$rc"
 
@@ -2823,6 +2913,15 @@ while IFS='|' read -r driver trace lane ingress route api_mode; do
     esac
     check "$driver: the inherited operator HERMES_HOME was left untouched" "" \
         "$(ls -A "$work/operator-hermes")"
+    # The gateway daemon the turns started is stopped once, after the last
+    # turn, and the stop addresses the run's own hermes home.
+    check "$driver: the run's gateway is stopped once" "1" \
+        "$(grep -c '^gateway_stop ' "$work/client.txt")"
+    check "$driver: the gateway stop comes after the last turn" "gateway_stop" \
+        "$(grep -E '^(invocation argv|gateway_stop) ' "$work/client.txt" | tail -1 | cut -d' ' -f1)"
+    check "$driver: the gateway stop addresses the run's hermes home" \
+        "$kept/client-home/.hermes" \
+        "$(sed -n 's/^gateway_stop hermes_home=\([^ ]*\) .*/\1/p' "$work/client.txt" | head -1)"
 
     if [ "$api_mode" != - ]; then
         check "$driver: the written config pins api_mode to $api_mode" \
@@ -2830,6 +2929,11 @@ while IFS='|' read -r driver trace lane ingress route api_mode; do
         check "$driver: the written config points at the run's daemon" \
             "$(client_get "$work" target | head -1 | sed "s|${route#/v1}\$||")" \
             "$(hermes_config_get "$kept" "providers.routectl.base_url")"
+        check "$driver: the written config names the custom provider as configured" \
+            "routectl" "$(hermes_config_get "$kept" "model.provider")"
+    else
+        check "$driver: the written config names no model provider" "" \
+            "$(hermes_config_get "$kept" "model")"
     fi
     config="$kept/client-home/.hermes/config.yaml"
     if [ -f "$config" ]; then
@@ -2943,6 +3047,38 @@ else
 fi
 check "the chat driver refused before invoking turn 2" "1" \
     "$(client_get "$work" argv | wc -l)"
+kept="$(kept_run "$work")"
+[ -n "$kept" ] && rm -rf "$kept"
+rm -rf "$work"
+
+# A FAILED TURN STILL STOPS THE GATEWAY. The stub posts and then exits 9
+# on turn 1, so the driver exits on its failure path; the run's gateway
+# is stopped all the same, in the run's own home, and the driver's exit
+# status is the turn's, not the stop's.
+while IFS='|' read -r driver trace lane ingress route api_mode; do
+    work="$(make_work)"
+    "$trace" >"$work/canned-trace.log"
+    rc=0
+    STUB_CLIENT_RC=9 DRIVER_LANE="$lane" DRIVER_EXPECTED_INGRESS="$ingress" \
+        driver_run "$work" "$driver" tools-multiturn-01 || rc=$?
+    kept="$(kept_run "$work")"
+    check "$driver: a failed turn fails the run with the driver's own exit" "4:9" \
+        "$rc:$(sed -n 's/.*driver command exited //p' "$work/runner.log" | head -1)"
+    check "$driver: a failed turn still stops the run's gateway" \
+        "$kept/client-home/.hermes" \
+        "$(sed -n 's/^gateway_stop hermes_home=\([^ ]*\) .*/\1/p' "$work/client.txt" | head -1)"
+    [ -n "$kept" ] && rm -rf "$kept"
+    rm -rf "$work"
+done <<<"$HERMES_ROWS"
+
+# A gateway stop that fails changes nothing about the run.
+work="$(make_work)"
+canned_trace_openai_chat_tools >"$work/canned-trace.log"
+rc=0
+STUB_HERMES_GATEWAY_STOP_RC=5 DRIVER_LANE=openai-compat DRIVER_EXPECTED_INGRESS=openai \
+    driver_run "$work" hermes-chat.sh tools-multiturn-01 || rc=$?
+check "a failing hermes gateway stop leaves a clean run exiting 0" "0:1" \
+    "$rc:$(grep -c '^gateway_stop ' "$work/client.txt")"
 kept="$(kept_run "$work")"
 [ -n "$kept" ] && rm -rf "$kept"
 rm -rf "$work"
