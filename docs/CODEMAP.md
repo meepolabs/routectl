@@ -842,6 +842,11 @@ license.
   hosted-MCP tool's credentials reach no anthropic-api, Bedrock Invoke, or
   Converse body, still ship unchanged to a Responses upstream, and count one
   anthropic-lane policy action per client request
+- `src/hosted_web_search_tool_egress_tests.rs` -- cross-lane guard: a
+  Responses hosted web search tool reaches no anthropic-api or Bedrock
+  Invoke body while Anthropic's dated web search tool still ships unchanged,
+  each withhold is declared, counted once per client request and reported,
+  and a fidelity-lane withhold leaves no undeclared tools difference
 - `src/aws_region.rs` -- crate-private canonical AWS region parser behind
   every region-derived endpoint builder and signer; exports only
   `validate_aws_region` / `InvalidAwsRegion` for the router's config-load check
@@ -964,10 +969,12 @@ license.
   re-exported `pub(crate)` via `request.rs` for Bedrock reuse
 - `src/anthropic_api/tools.rs` -- tool + tool_choice translation:
   `translate_tool` (`ToolDef` -> `AnthropicTool`, incl. legacy OpenAI-shape
-  rewrite) + `translate_tools` (the request's list, withholding OpenAI
-  Responses hosted-MCP tools into `HostedMcpToolWithholdTally`) +
+  rewrite) + `translate_tools` (the request's list, withholding the OpenAI
+  Responses hosted MCP and hosted web search tools into
+  `HostedToolWithholdTally`) +
   `translate_tool_choice` (OpenAI/Anthropic shape mapping; the
-  `_withholding_hosted_mcp` wrapper turns a hosted-MCP choice into `auto`) +
+  `_withholding_hosted_tools` wrapper turns a choice naming a withheld
+  hosted tool into `auto`) +
   `forced_tool_choice_type` (the forcing type, `any` or `tool`, of the
   shipped choice)
 - `src/anthropic_api/messages.rs` -- per-role content-block translation:
