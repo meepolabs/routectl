@@ -10426,6 +10426,8 @@ new section or a second doc.
   from the descriptor `matrix.open_key_file` checked
 - `wire_watch/scratch_size.py` -- `tree_size` / `runner_log_bytes`: a
   cell's scratch size, measured by descriptor without following links
+- `wire_watch/seat_horizon.py` -- `read_expiry` / `cell_life`: the Claude
+  seat token's expiry, read on the host, and the time one seat cell needs
 - `wire_watch/report.py` -- turns a run dir into a dated `report-<stamp>/`
   holding `report.md` (run identity, cell time limit, image, harness pins,
   baseline, changes, new findings, lane verdict, harness x lane table, wire

@@ -204,23 +204,30 @@
 # `oauth://anthropic`, because routectl presents the Claude Code identity
 # only for a managed login. So inside the cell, before the daemon starts,
 # capture_driver.sh writes exactly ONE file: a one-entry routectl login
-# file at `$XDG_CONFIG_HOME/routectl/credentials.json` under the run's
-# throwaway config root (in the cell's /tmp tmpfs), mode 0600, seat key
-# `anthropic`, holding the forwarded access token, its expiry and an EMPTY
-# refresh token. It is removed with the run workspace when the runner
-# exits, and the container's /tmp dies with the container. It holds no
-# refresh token and no other seat.
+# file at `$XDG_CONFIG_HOME/routectl/credentials.json` under the DAEMON's
+# throwaway config root (in the cell's /tmp tmpfs; the driven client runs
+# on a separate, empty config root), mode 0600, seat key `anthropic`,
+# holding the forwarded access token, its expiry and an EMPTY refresh
+# token. The runner removes it with the run workspace when it exits. That
+# removal is an exit trap, which a SIGKILL skips; the file still dies with
+# the cell, because /tmp is a tmpfs and the container runs with --rm. (A
+# capture_driver.sh run directly on a host has no such backstop: SIGKILLed,
+# it leaves the file in its 0700 mktemp workspace.) It holds no refresh
+# token and no other seat.
 #
 # The expiry crosses as ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT and comes
 # from the SAME source as the token: the seat record's `expires_at_unix`
-# for a seat token, the host environment for an env token, never one
-# from each. It must be a real one, so a missing or malformed expiry is
-# refused (exit 20) by name. And because routectl refreshes a managed
-# login inside its last 300 seconds (on a request, or from the daemon's
-# background seat refresh), a token that expires before the cell's own
-# wall-clock bound (--max-seconds) plus those 300 seconds is also refused
-# (exit 20): no refresh can fall due inside a cell. Renew the seat on the
-# host and rerun. An upstream 401 inside a cell still makes routectl try a
+# for a seat token (read in the same single read of the seat as the
+# token, so a refresh rewriting the seat between two reads cannot mix
+# records), the host environment for an env token, never one from each.
+# It must be a real one, so a missing or malformed expiry is refused
+# (exit 20) by name. And because routectl refreshes a managed login
+# inside its last 300 seconds (on a request, or from the daemon's
+# background seat refresh), a token that expires before the cell's whole
+# possible life -- a 60 s start margin, the wall-clock bound
+# (--max-seconds), the 120 s kill-after grace -- plus those 300 seconds is
+# refused with its own exit 21: no refresh can fall due inside a cell.
+# Renew the seat on the host and rerun. An upstream 401 inside a cell still makes routectl try a
 # refresh; with an empty refresh token that attempt is refused by the
 # token endpoint, cannot rotate or sign out the seat, and the request
 # fails like any other auth failure.
@@ -250,8 +257,9 @@
 #   19  the seat file is unreadable
 #   20  an asked-for provider has neither a seat entry nor its env var,
 #       or (bedrock) its AWS profile inputs are absent or refused, or
-#       (anthropic) the token's expiry is missing, malformed, or too
-#       close to run the cell (THE CELL LOGIN)
+#       (anthropic) the token's expiry is missing or malformed
+#   21  (anthropic) the token expires too soon to outlast this cell:
+#       renew the seat on the host (THE CELL LOGIN)
 #
 # The first four exist because each one individually dissolves the
 # isolation the cell is for, and a shared exit code would let a caller who
@@ -359,6 +367,10 @@ DEFAULT_TMP_SIZE="1g"
 # Covers the runner's cleanup trap after the bound's SIGTERM: a daemon
 # stop of up to 60 s and the evidence write after it.
 KILL_AFTER_SECONDS=120
+# The near-expiry refusal: a usable token that cannot outlast this cell.
+# Its own code, apart from 20, because the fix is "renew the seat", not
+# "supply a credential", and a caller acts on the number.
+EXIT_SEAT_EXPIRING=21
 
 # The provider vocabulary, and the ONLY place a credential variable name is
 # spelled. Three tables rather than one because they answer three different
@@ -733,33 +745,51 @@ else
     SEAT="${HOME:-}/.config/routectl/credentials.json"
 fi
 
-# Read-only, one field, nothing else. The seat is not rewritten, not
-# locked, and no lock file is created beside it: the live daemon holds the
-# same file open and this run has no business perturbing it. Errors go to
-# /dev/null on purpose -- a parse failure must not spill neighbouring seat
-# content into this script's stderr.
+# Read-only, the named fields, nothing else. The seat is not rewritten,
+# not locked, and no lock file is created beside it: the live daemon holds
+# the same file open and this run has no business perturbing it. Errors go
+# to /dev/null on purpose -- a parse failure must not spill neighbouring
+# seat content into this script's stderr.
 #
-# The field is addressed by a dotted path from `providers.<seat-key>`, so
+# Each field is addressed by a dotted path from `providers.<seat-key>`, so
 # one reader serves the access token, the account id and the token's
 # expiry (a positive integer, printed in decimal) and none has a second
-# copy of the traversal.
-extract_seat_field() {
-    python3 - "$1" "$2" "$3" <<'PY' 2>/dev/null
+# copy of the traversal. Every field asked for in one call comes from ONE
+# open and parse of the file: the seat is rewritten by atomic rename on
+# every refresh, so two reads could pair one record's token with
+# another's expiry. The fields print in order, separated by SEAT_FIELD_SEP
+# and ended by a newline; a field that is absent or not a non-empty
+# string or positive integer prints empty, and so does a value holding
+# the separator or a newline. An unreadable file or seat key exits 1.
+SEAT_FIELD_SEP=$'\x1f'
+read_seat_fields() {
+    python3 - "$@" <<'PY' 2>/dev/null
 import json, sys
 
-seat_path, seat_key, field_path = sys.argv[1], sys.argv[2], sys.argv[3]
+SEP = "\x1f"
+seat_path, seat_key, field_paths = sys.argv[1], sys.argv[2], sys.argv[3:]
 try:
     with open(seat_path, encoding="utf-8") as fh:
-        node = json.load(fh)["providers"][seat_key]
-    for part in field_path.split("."):
-        node = node[part]
+        record = json.load(fh)["providers"][seat_key]
 except Exception:
     raise SystemExit(1)
-if isinstance(node, int) and not isinstance(node, bool) and node > 0:
-    node = str(node)
-if not isinstance(node, str) or not node:
-    raise SystemExit(1)
-sys.stdout.write(node)
+
+
+def field(path):
+    node = record
+    try:
+        for part in path.split("."):
+            node = node[part]
+    except Exception:
+        return ""
+    if isinstance(node, int) and not isinstance(node, bool) and node > 0:
+        node = str(node)
+    if not isinstance(node, str) or SEP in node or "\n" in node:
+        return ""
+    return node
+
+
+sys.stdout.write(SEP.join(field(p) for p in field_paths) + "\n")
 PY
 }
 
@@ -812,6 +842,9 @@ FORWARD_VARS=""
 # The account-id decision below keys on it, so it is a return value rather
 # than a diagnostic.
 CREDENTIAL_SOURCE=""
+# The token's expiry from the SAME seat read as the token, when the last
+# `resolve_credential` read the seat; empty otherwise. Not a secret.
+SEAT_EXPIRY=""
 
 # Resolve ONE variable for one provider and export it, so `docker run
 # -e NAME` can forward it BY NAME. `$3` is the seat field path relative to
@@ -824,8 +857,10 @@ resolve_credential() {
 
     value="$(env_value_of "$var")"
     CREDENTIAL_SOURCE="env"
+    SEAT_EXPIRY=""
     if [ -z "$value" ] && seat_key="$(seat_key_for "$provider")" && [ -r "$SEAT" ]; then
-        value="$(extract_seat_field "$SEAT" "$seat_key" "$field_path")" || value=""
+        IFS="$SEAT_FIELD_SEP" read -r value SEAT_EXPIRY \
+            < <(read_seat_fields "$SEAT" "$seat_key" "$field_path" "expires_at_unix") || true
         CREDENTIAL_SOURCE="seat"
     fi
     [ -n "$value" ] || { CREDENTIAL_SOURCE=""; return 1; }
@@ -838,20 +873,28 @@ resolve_credential() {
 # (REFRESH_LEAD_SECS in the credential store). A cell must end before its
 # token enters that window.
 REFRESH_LEAD_SECONDS=300
+# Allowance for the time between the expiry check here and the bound's
+# clock starting inside the container (docker create and start).
+START_MARGIN_SECONDS=60
 # Twelve digits reach past the year 33000: anything longer is not an
 # expiry, and shell arithmetic on it would overflow.
 EXPIRY_MAX_DIGITS=12
 
 # Resolve and export the token's expiry for `$1`, from the source its token
-# came from (`$2`: env or seat), and refuse a cell its token cannot outlast.
-# The expiry is not a secret, but it is read the same way as the token and
-# crosses by name like every other forwarded variable.
+# came from (`$2`: env or seat; a seat expiry is the one read beside the
+# token), and refuse a cell its token cannot outlast. The expiry is not a
+# secret, but it crosses by name like every other forwarded variable.
+#
+# The cell can live, from this check on: the start margin, the bound
+# (--max-seconds), and the kill-after grace past it. The token must still
+# be outside routectl's refresh lead at the end of all that, so no refresh
+# can fall due inside the cell.
 resolve_expiry() {
-    local provider="$1" source="$2" var seat_key expires_at now deadline
+    local provider="$1" source="$2" var seat_key expires_at now deadline lifetime
     var="$(expires_at_var_for "$provider")"
     if [ "$source" = "seat" ]; then
         seat_key="$(seat_key_for "$provider")"
-        expires_at="$(extract_seat_field "$SEAT" "$seat_key" "expires_at_unix")" || expires_at=""
+        expires_at="$SEAT_EXPIRY"
         source="the seat file's providers.$seat_key.expires_at_unix"
     else
         expires_at="$(env_value_of "$var")"
@@ -860,9 +903,10 @@ resolve_expiry() {
     valid_positive_int "$expires_at" && [ "${#expires_at}" -le "$EXPIRY_MAX_DIGITS" ] ||
         die "provider '$provider' has a token but no usable expiry: $source is missing or not a unix time in seconds. the cell login needs the token's real expiry; refusing the cell." 20
     now="$(date +%s)"
-    deadline=$((now + REFRESH_LEAD_SECONDS + MAX_SECONDS))
+    lifetime=$((START_MARGIN_SECONDS + MAX_SECONDS + KILL_AFTER_SECONDS + REFRESH_LEAD_SECONDS))
+    deadline=$((now + lifetime))
     [ "$expires_at" -gt "$deadline" ] ||
-        die "provider '$provider': the seat token is too close to expiry for this cell (it expires in $((expires_at - now)) s; a cell bounded at $MAX_SECONDS s needs more than $((REFRESH_LEAD_SECONDS + MAX_SECONDS)) s so no refresh falls due inside it). renew the seat on the host (routectl refresh anthropic) and rerun." 20
+        die "provider '$provider': the seat token is too close to expiry for this cell (it expires in $((expires_at - now)) s; a cell bounded at $MAX_SECONDS s needs more than $lifetime s so no refresh falls due inside it). renew the seat on the host (routectl refresh anthropic) and rerun." "$EXIT_SEAT_EXPIRING"
     export "$var=$expires_at"
     FORWARD_VARS="${FORWARD_VARS:+$FORWARD_VARS }$var"
 }

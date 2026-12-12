@@ -846,8 +846,9 @@ What each run then does, in order:
 
 1. Builds a throwaway workspace: a fresh `HOME` (empty), a fresh cwd that
    is a git repo with a SYNTHETIC author (`Fixture Driver
-   <driver@fixtures.invalid>`), and a fresh `XDG_CONFIG_HOME` carrying
-   `routectl/config.toml` copied from the lane's committed config. A
+   <driver@fixtures.invalid>`), a fresh daemon config root carrying
+   `routectl/config.toml` copied from the lane's committed config, and a
+   separate, empty `XDG_CONFIG_HOME` for the driven client. A
    driven client runs tools and reads their output back into its own
    request bodies, so hermeticity is what keeps anything personal out of
    a fixture in the first place -- the scrub gate is the proof half of
@@ -1736,19 +1737,30 @@ token (`ROUTECTL_DRIVER_ANTHROPIC_API_KEY`) and its expiry
 `expires_at_unix`) by name, from the same source: an exported token needs an
 exported expiry, never the seat's. Inside the cell, before `routectl serve`
 starts, `capture_driver.sh` writes the cell login: one file,
-`$XDG_CONFIG_HOME/routectl/credentials.json` under the run's throwaway config
-root, mode 0600, holding the one seat `anthropic` with that token, that
-expiry and an EMPTY refresh token. It is never logged or put on an argument
-vector, and it is removed with the run workspace when the run exits (even
-under `--keep`). The refresh token never enters the container, so nothing a
-cell runs can rotate the seat's grant or sign it out.
+`$XDG_CONFIG_HOME/routectl/credentials.json` under the daemon's throwaway
+config root, mode 0600, holding the one seat `anthropic` with that token,
+that expiry and an EMPTY refresh token. The driven client runs on a separate,
+empty config root, so the file is not in its own config tree. It is never
+logged or put on an argument vector, and it is removed with the run workspace
+when the run exits (even under `--keep`). That removal is an exit trap, which
+SIGKILL skips: in the capture cell the file still dies with the container
+(its /tmp is a tmpfs and the container runs with `--rm`), but a
+`capture_driver.sh` run directly on a host that is SIGKILLed leaves it in the
+0700 mktemp workspace. The refresh token never enters the container, so
+nothing a cell runs can rotate the seat's grant or sign it out. The token and
+its expiry are taken from one read of the seat record.
 
 The wrapper refuses the cell (exit 20, by name) when the expiry is missing or
-not a unix time, and when the token expires before the cell's wall-clock
-bound (`--max-seconds`) plus the 300 seconds before expiry in which routectl
-refreshes a managed login: no refresh can fall due inside a cell. Renew the
-seat on the host and rerun. The runner itself refuses (exit 2) a seat lane
-started without either value. An upstream 401 inside a cell still makes
+not a unix time. It refuses it with exit 21 when the token expires before the
+cell's whole possible life is over: a 60 s start margin, the wall-clock bound
+(`--max-seconds`), the 120 s kill-after grace, and the 300 seconds before
+expiry in which routectl refreshes a managed login. No refresh can fall due
+inside a cell. Renew the seat on the host and rerun. The wire-watch rig reads
+the same expiry before its first cell: it shortens its deadline so every seat
+cell it admits can finish inside the token's life, refuses the whole run
+(exit 6) when the token cannot cover one cell, and records a cell that still
+hits exit 21 as `CAP_REACHED(seat-expiry)`, which leaves the run INCOMPLETE.
+The runner itself refuses (exit 2) a seat lane started without either value. An upstream 401 inside a cell still makes
 routectl attempt one refresh; with an empty refresh token the token endpoint
 refuses it, it cannot touch the seat, and the request fails as an auth
 failure.
@@ -1762,7 +1774,10 @@ daemon run under the same uid in the same container as the client, so
 their `/proc/<pid>/environ` still holds every forwarded
 `ROUTECTL_DRIVER_<PROVIDER>_*` value, including the seat access token on
 anthropic and openai cells, and a shell tool in the driven agent can
-read it. This is accepted: a cell runs the project's fixed prompts, and
+read it. The same goes for the cell login on a managed-login lane: it is in
+the daemon's config root, not the client's, but the client shares the uid
+and can open it by absolute path under `ROUTECTL_DRIVER_RUN`. This is
+accepted: a cell runs the project's fixed prompts, and
 the agent has the access the operator's own client already has. Stronger
 isolation would need a separate uid for the client, or key delivery that
 never enters a process environment. `scripts/container/run_capture.test.sh`
@@ -1863,7 +1878,8 @@ refusal reads identically on a box with no docker installed:
 | 17 | docker is not installed or not on PATH |
 | 18 | the image is not present locally |
 | 19 | the seat file is unreadable (only when a seat-backed provider was asked for) |
-| 20 | an asked-for provider has neither a seat entry nor its env var, or (bedrock) its AWS profile inputs are absent or refused, or (anthropic) the token's expiry is missing, not a unix time, or too close to run the cell |
+| 20 | an asked-for provider has neither a seat entry nor its env var, or (bedrock) its AWS profile inputs are absent or refused, or (anthropic) the token's expiry is missing or not a unix time |
+| 21 | (anthropic) the token expires too soon to outlast the cell; renew the seat on the host |
 
 The first four get their own codes rather than sharing one because each
 independently dissolves the isolation the cell exists for, and a caller who

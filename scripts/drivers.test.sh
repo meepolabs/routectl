@@ -4126,7 +4126,7 @@ case "$proxy_url" in
         ;;
 esac
 case "$(client_get "$work" node_ca | head -1)" in
-    */xdg/routectl/mitm-certs/current/mitm-ca-cert.pem)
+    */daemon-xdg/routectl/mitm-certs/current/mitm-ca-cert.pem)
         echo "PASS: claude-code: front-proxy points the client at the run-minted CA" ;;
     *)
         fail "claude-code: NODE_EXTRA_CA_CERTS is '$(client_get "$work" node_ca | head -1)'"

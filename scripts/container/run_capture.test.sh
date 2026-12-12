@@ -275,6 +275,7 @@ daemon_credential() {
     daemon_credential bedrock_key "${ROUTECTL_DRIVER_BEDROCK_API_KEY:-}"
     printf 'aws_config_file=%s\n' "${AWS_CONFIG_FILE:-}"
     login="${XDG_CONFIG_HOME:-/nonexistent}/routectl/credentials.json"
+    printf 'daemon_xdg=%s\n' "${XDG_CONFIG_HOME:-}"
     printf 'boot_login_present=%s\n' "$([ -f "$login" ] && echo yes || echo no)"
     printf 'boot_login_mode=%s\n' "$(stat -c %a "$login" 2>/dev/null)"
     python3 -I -c '
@@ -397,6 +398,8 @@ report_credential() {
     report_credential pid1_bedrock_key \
         "$(tr '\0' '\n' </proc/1/environ 2>/dev/null |
             sed -n 's/^ROUTECTL_DRIVER_BEDROCK_API_KEY=//p' | head -1)"
+    printf 'client_xdg=%s\n' "${XDG_CONFIG_HOME:-}"
+    printf 'client_xdg_entries=%s\n' "$(ls -A "${XDG_CONFIG_HOME:-/nonexistent}" 2>/dev/null | tr '\n' ',')"
     printf 'seat_at_xdg=%s\n' "$([ -e "$seat_xdg" ] && echo yes || echo no)"
     printf 'xdg_login_refresh=%s\n' "$(python3 -I -c '
 import json, sys
@@ -1107,7 +1110,8 @@ check "no -e flag in the docker invocation carries a value beyond the two paths"
 # A resolved credential value is named by exactly ONE variable in the
 # wrapper (`$value`), which makes "where can a credential go?" a question
 # with a readable answer: every line that mentions it must be one of three
-# shapes -- the emptiness test, the seat read, and the single export.
+# shapes -- the two emptiness tests and the single export. The seat read
+# assigns it through `read -r value`, which never expands it.
 #
 # Asserted as a WHITELIST rather than as a count of the export line. A count
 # stays green against an ADDED leak (an `echo "$value"`, a `printf "$value"
@@ -1115,7 +1119,7 @@ check "no -e flag in the docker invocation carries a value beyond the two paths"
 # mutation-verifying, where a file write beside the export failed to turn a
 # count-based assertion red.
 VALUE_LINES="$(grep -nE '[$][{]?value[}]?' "$WRAPPER" |
-    grep -cvE ':( +)(if \[ -z "[$]value" \]|\[ -n "[$]value" \] \|\||export "[$]var=[$]value"$|value="[$]\(extract_seat_field)')"
+    grep -cvE ':( +)(if \[ -z "[$]value" \]|\[ -n "[$]value" \] \|\||export "[$]var=[$]value"$)')"
 check "no line in the wrapper puts a credential value anywhere but the export" \
     "0" "$VALUE_LINES"
 
@@ -1546,12 +1550,14 @@ check "a zero seat expiry is refused with exit 20" "20" "$EXPIRY_RC"
 expiry_run true --
 check "a boolean seat expiry is refused with exit 20" "20" "$EXPIRY_RC"
 
-# Too near: within the cell's own bound plus the refresh lead (300 s). The
-# default bound is 3600 s, so 3600 s left is refused and a run bounded at
-# 60 s with the same token is accepted.
+# Too near: within the refresh lead (300 s), the cell's own bound, the
+# 120 s kill-after grace and a 60 s start margin. The default bound is
+# 3600 s, so 3600 s left is refused and a run bounded at 60 s with the
+# same token is accepted. A too-near token has its own exit code, 21, so
+# a caller can tell "renew the seat" apart from "no credential".
 NEAR_EXPIRY="$(( $(date +%s) + 3600 ))"
 expiry_run "$NEAR_EXPIRY" --
-check "a token expiring inside the cell bound plus 300 s is refused with exit 20" "20" "$EXPIRY_RC"
+check "a token expiring inside the cell's whole lifetime is refused with exit 21" "21" "$EXPIRY_RC"
 check_refusal "the near-expiry refusal says the token is too close to expiry" \
     "too close to expiry" "$EXPIRY_ROOT.log"
 check_refusal "the near-expiry refusal says to renew the seat on the host" \
@@ -1560,12 +1566,21 @@ check "the near-expiry refusal reached no docker run" "no" \
     "$([ -e "$EXPIRY_ROOT.argv" ] && echo yes || echo no)"
 expiry_run "$NEAR_EXPIRY" -- --max-seconds 60
 check "the same token is accepted for a cell bounded well inside it" "0" "$EXPIRY_RC"
-# The refresh lead is part of the margin, not only the bound: 200 s past a
-# 60 s bound is still inside the lead.
+# Each term of the margin counts. With a 60 s bound the whole lifetime is
+# 300 + 60 + 120 + 60 = 540 s. Dropping the lead leaves 240 s, dropping the
+# kill-after grace 420 s, dropping the start margin 480 s: the 260 s row is
+# let through by the first alone, the 450 s row by the second alone, and the
+# 510 s row by the third (and, since it is the smaller term, the second).
 expiry_run "$(( $(date +%s) + 260 ))" -- --max-seconds 60
-check "a token that outlives the bound but not the refresh lead is refused" "20" "$EXPIRY_RC"
+check "a token that outlives the bound but not the refresh lead is refused" "21" "$EXPIRY_RC"
+expiry_run "$(( $(date +%s) + 450 ))" -- --max-seconds 60
+check "a token that outlives lead and bound but not the kill-after grace is refused" "21" "$EXPIRY_RC"
+expiry_run "$(( $(date +%s) + 510 ))" -- --max-seconds 60
+check "a token that outlives lead, bound and grace but not the start margin is refused" "21" "$EXPIRY_RC"
+expiry_run "$(( $(date +%s) + 600 ))" -- --max-seconds 60
+check "a token that outlives the whole lifetime is accepted (control)" "0" "$EXPIRY_RC"
 expiry_run "$(( $(date +%s) - 60 ))" -- --max-seconds 60
-check "an already expired token is refused with exit 20" "20" "$EXPIRY_RC"
+check "an already expired token is refused with exit 21" "21" "$EXPIRY_RC"
 
 # Same source: an env token takes its expiry from the env, never the seat.
 FAKE_ENV_ANTHROPIC="$(fake_key 'stub-env-oat-' "${FAKE_RUN}ENVENVEN")"
@@ -1578,6 +1593,36 @@ expiry_run null "ROUTECTL_DRIVER_ANTHROPIC_API_KEY=$FAKE_ENV_ANTHROPIC" \
 check "an env token with an env expiry is accepted" "0" "$EXPIRY_RC"
 check "the env token's value is absent from the docker argv" "0" \
     "$(grep -cF -- "$FAKE_ENV_ANTHROPIC" "$EXPIRY_ROOT.argv" || true)"
+
+# One snapshot: the token and its expiry come from ONE read of the seat
+# record, so a seat rewritten between two reads can never pair one
+# record's token with another's expiry. The seat here is a FIFO fed once:
+# a wrapper that opened the seat a second time would block on it and be
+# stopped by the bound, never reaching docker.
+SNAPSHOT_FIFO="$WORK/seat-once.fifo"
+SNAPSHOT_SRC="$WORK/seat-once.json"
+write_expiry_seat "$SNAPSHOT_SRC" "$FAKE_TOKEN" "$FAR_EXPIRY"
+rm -f "$SNAPSHOT_FIFO"
+mkfifo "$SNAPSHOT_FIFO"
+( timeout 30 cat "$SNAPSHOT_SRC" >"$SNAPSHOT_FIFO" ) 2>/dev/null &
+snapshot_writer=$!
+SNAPSHOT_ROOT="$(new_scratch)"
+rc=0
+(
+    export REPO_ROOT WRAPPER IMAGE SEAT FAKE_DOCKER_BIN
+    LEG_SEAT="$SNAPSHOT_FIFO" timeout 20 bash -c "$(declare -f provider_run fake_docker_run); \
+        fake_docker_run \"\$@\"" _ "$SNAPSHOT_ROOT" -- \
+        --scratch "$SNAPSHOT_ROOT/land" -- \
+        --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+        -- "/scratch/$ASSETS_REL/driver.sh"
+) || rc=$?
+wait "$snapshot_writer" 2>/dev/null || true
+check "a seat that can be read only once still yields a token and its expiry" "0" "$rc"
+check "the once-read seat's token crossed by name" "yes" \
+    "$(argv_has_pair "$SNAPSHOT_ROOT" -e ROUTECTL_DRIVER_ANTHROPIC_API_KEY)"
+check "the once-read seat's expiry crossed by name" "yes" \
+    "$(argv_has_pair "$SNAPSHOT_ROOT" -e "$EXPIRY_VAR")"
+rm -f "$SNAPSHOT_FIFO"
 # A non-anthropic run forwards no expiry: the cell login is anthropic's.
 expiry_run "$FAR_EXPIRY" "ROUTECTL_DRIVER_OLLAMA_API_KEY=$FAKE_OLLAMA_KEY" -- --provider ollama
 check "an ollama-only run reaches docker run" "0" "$EXPIRY_RC"
@@ -1672,8 +1717,21 @@ run_container_legs() {
         "$FAKE_TOKEN_SHA" "$(daemon_get "$land" boot_login_token_sha)"
     check "the cell login holds the seat's expiry" "4102444800" \
         "$(daemon_get "$land" boot_login_expiry)"
-    check "the file at the path routectl resolves is that cell login" "anthropic:[]" \
+    # The login lives in the DAEMON's config root. The driven client has a
+    # config root of its own, empty, so the file is not in its config tree;
+    # the boot_login rows above are the positive control that it existed.
+    daemon_xdg="$(daemon_get "$land" daemon_xdg)"
+    client_xdg="$(probe_get "$land" client_xdg)"
+    check "the daemon's and the client's config roots are both recorded (control)" "yes" \
+        "$([ -n "$daemon_xdg" ] && [ -n "$client_xdg" ] && echo yes || echo no)"
+    check "the client's config root is not the daemon's" "yes" \
+        "$([ "$daemon_xdg" != "$client_xdg" ] && echo yes || echo no)"
+    check "the client's config root holds no login file" "no" \
+        "$(probe_get "$land" seat_at_xdg)"
+    check "nothing parses as a login at the client's config path" "" \
         "$(probe_get "$land" xdg_login_refresh)"
+    check "the client's config root is empty" "" \
+        "$(probe_get "$land" client_xdg_entries)"
     check "no seat file exists under the container's HOME either" "no" \
         "$(probe_get "$land" seat_at_home)"
     check "no credentials.json exists anywhere in the container" "" \

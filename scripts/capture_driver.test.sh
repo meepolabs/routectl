@@ -350,6 +350,9 @@ while [ $# -gt 0 ]; do
 done
 printf '%s\n' "$$" >"$STUB_PID_FILE"
 printf '%s\n' "${NO_COLOR-unset}" >"$STUB_PID_FILE.no-color"
+printf '%s\n' "$XDG_CONFIG_HOME" >"$STUB_PID_FILE.xdg"
+printf '%s\n' "$([ -f "$XDG_CONFIG_HOME/routectl/config.toml" ] && echo yes || echo no)" \
+    >"$STUB_PID_FILE.config"
 if [ -n "${STUB_ENV_DUMP:-}" ]; then
     env -0 >"$STUB_ENV_DUMP"
 fi
@@ -429,8 +432,10 @@ set -u
     printf 'git_repo=%s\n' "$(git rev-parse --is-inside-work-tree 2>/dev/null || echo no)"
     printf 'home_entries=%s\n' "$(ls -A "$HOME" | tr '\n' ',')"
     printf 'xdg=%s\n' "$XDG_CONFIG_HOME"
-    printf 'xdg_config_present=%s\n' \
-        "$([ -f "$XDG_CONFIG_HOME/routectl/config.toml" ] && echo yes || echo no)"
+    printf 'xdg_is_dir=%s\n' "$([ -d "$XDG_CONFIG_HOME" ] && echo yes || echo no)"
+    printf 'xdg_entries=%s\n' "$(ls -A "$XDG_CONFIG_HOME" 2>/dev/null | tr '\n' ',')"
+    printf 'xdg_login_present=%s\n' \
+        "$([ -e "$XDG_CONFIG_HOME/routectl/credentials.json" ] && echo yes || echo no)"
     printf 'base_url=%s\n' "$ROUTECTL_BASE_URL"
     printf 'port=%s\n' "$ROUTECTL_DRIVER_PORT"
     printf 'case_id=%s\n' "$ROUTECTL_FIXTURE_CASE_ID"
@@ -744,8 +749,17 @@ if [ -f "$work/probe.txt" ]; then
     # The config path the daemon resolves is
     # `$XDG_CONFIG_HOME/routectl/config.toml`; an XDG root without the
     # `routectl/` subdir boots the daemon against the caller's real config.
-    check "XDG carries the routectl/ subdir with the lane config" "yes" \
-        "$(probe_get "$work" xdg_config_present)"
+    check "the daemon's XDG carries the routectl/ subdir with the lane config" "yes" \
+        "$(cat "$work/stub.pid.config" 2>/dev/null)"
+    # The driven client gets a config root of its own, EMPTY: the daemon's
+    # root holds the lane config, the MITM CA and, on a managed-login lane,
+    # the login file, none of which a client tool should find in its own
+    # config tree.
+    daemon_xdg="$(cat "$work/stub.pid.xdg" 2>/dev/null)"
+    check_ne "the daemon's XDG root is recorded (control)" "" "$daemon_xdg"
+    check_ne "the driven XDG is not the daemon's XDG" "$daemon_xdg" "$(probe_get "$work" xdg)"
+    check "the driven XDG exists" "yes" "$(probe_get "$work" xdg_is_dir)"
+    check "the driven XDG is empty" "" "$(probe_get "$work" xdg_entries)"
 
     # The five pins plus the base URL are the driver's whole interface.
     check "the case id pin reaches the driver" "driver-selftest-01" \
@@ -892,8 +906,8 @@ fi
 check "the proxy url carrier names the MITM port" \
     "http://127.0.0.1:$mitm_port" "$(probe_get "$work" proxy_url)"
 case "$(probe_get "$work" proxy_ca)" in
-    */xdg/routectl/mitm-certs/current/mitm-ca-cert.pem)
-        echo "PASS: the proxy ca carrier names the run-XDG minted CA path" ;;
+    */daemon-xdg/routectl/mitm-certs/current/mitm-ca-cert.pem)
+        echo "PASS: the proxy ca carrier names the daemon-XDG minted CA path" ;;
     *)
         echo "FAIL: the proxy ca carrier is '$(probe_get "$work" proxy_ca)'"
         fails=$((fails + 1))
@@ -3624,11 +3638,17 @@ for lane_mode in "anthropic-api base-url" "anthropic-api.front-proxy front-proxy
     kept="$(sed -n 's/^capture_driver: run workspace kept at //p' "$work/runner.log" | head -1)"
     check_ne "$lane: the kept workspace is named" "" "$kept"
     check "$lane: the login file is removed even from a kept workspace" "no" \
-        "$([ -n "$kept" ] && [ -e "$kept/xdg/routectl/credentials.json" ] && echo yes || echo no)"
+        "$([ -n "$kept" ] && [ -e "$kept/daemon-xdg/routectl/credentials.json" ] && echo yes || echo no)"
     check "$lane: the kept workspace still holds the copied config (control)" "yes" \
-        "$([ -n "$kept" ] && [ -f "$kept/xdg/routectl/config.toml" ] && echo yes || echo no)"
+        "$([ -n "$kept" ] && [ -f "$kept/daemon-xdg/routectl/config.toml" ] && echo yes || echo no)"
     check "$lane: the token value appears nowhere in the runner's output" "0" \
         "$(grep -cF -- "$SELFTEST_CELL_TOKEN" "$work/runner.log" || true)"
+    # The login file lives in the daemon's config root only: the driven
+    # client's own XDG root has none, while the daemon's had one at boot
+    # (the present=yes row above is the positive control).
+    check "$lane: the driven client's XDG root holds no login file" "no" \
+        "$(probe_get "$work" xdg_login_present)"
+    check "$lane: the driven client's XDG root is empty" "" "$(probe_get "$work" xdg_entries)"
     rm -rf "$work"
 done
 

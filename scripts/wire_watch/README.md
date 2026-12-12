@@ -26,6 +26,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `harness_pins.py` | Reads the harness versions the capture image builds (claude, codex, pi, hermes, hermes commit) and their `PINS_AS_OF` date from a routectl source tree, from the same Dockerfile ARG defaults and pi lock `scripts/container/build.sh` reads (a missing or malformed pin refuses) |
 | `launch_key.py` | Reads one cell's key at launch from the descriptor `matrix.open_key_file` checked |
 | `scratch_size.py` | Measures a cell's scratch tree without trusting it: walked by descriptor, never through a link, each inode once, by allocated blocks |
+| `seat_horizon.py` | Reads the Claude seat token's expiry on the host (never the token) and the time one seat cell needs, so `run.py` can shorten its deadline or refuse the run |
 | `report.py` | Turns a run into a dated report dir: `report.md`, `cells.jsonl` and a byte copy of `run.json` (see Report) |
 | `harness_summary.py` | The five harness pins with labels, and per client routectl presents (Claude Code, Codex) the compiled version, the harness version and the gap (`same`, `differs`, `not compared`); the one definition the report header and the plan both render |
 | `cells_record.py` | Writes and strictly loads `cells.jsonl`, one record per cell of a run (outcome, reason, driver exit, findings with their source, markers), kept with a report so a later run can be compared cell by cell (see Cells record) |
@@ -468,7 +469,7 @@ Bounds:
 |---|---|
 | `--concurrency` | at most this many cells run at once |
 | `--cell-timeout` (default 600 s) | SIGTERM to the cell's process group, a grace period, SIGKILL, `docker rm -f <name>`, then a bounded reap -> `TIMEOUT` |
-| `--deadline` | no cell starts after it; the rest are `CAP_REACHED(deadline)` |
+| `--deadline` | no cell starts after it; the rest are `CAP_REACHED(deadline)`. With a Claude seat cell pending, it is shortened, before any cell, to what the seat token's expiry can cover (one `deadline-shortened` log line names the new value); a token that cannot cover one seat cell exits 6 (see `run.py`, The seat token) |
 | `--cell-cap-bytes` | a cell whose scratch tree plus `cells/<cell-id>.runner.log` grows past it, or whose tree has more than 20000 entries, is stopped the same way -> `CAP_REACHED(size)` |
 | `--run-cap-bytes` | once every cell's scratch tree plus `runner.log` together reach it (measured afresh before every launch), no cell starts; the rest are `CAP_REACHED(run-size)` |
 
@@ -478,8 +479,10 @@ cell can overshoot either cap by about its write rate times --size-poll-seconds.
 The runner's exit code becomes the cell's state: 9 (the daemon outlived
 SIGKILL) is always `EXITED(9)`; a stop made by `run.py` is `TIMEOUT`,
 `CAP_REACHED(size)` or `INTERRUPTED`; 20 (a credential refused by name) is
-`NOT_RUN(credential)`; 129 / 130 / 143 are `INTERRUPTED`; anything else is
-`EXITED(rc)` as is. A cell that ended any way but a clean exit (0 or 2-20)
+`NOT_RUN(credential)`; 21 (the seat token expires too soon for the cell)
+is `CAP_REACHED(seat-expiry)`, which makes the run and its report
+INCOMPLETE; 129 / 130 / 143 are `INTERRUPTED`; anything else is
+`EXITED(rc)` as is. A cell that ended any way but a clean exit (0 or 2-21)
 also has its container removed with `docker rm -f`, so a runner killed from
 outside leaves no container behind; `rm -f` also removes a container that
 was created but never started, which still holds the key in its
@@ -509,7 +512,9 @@ usage (a missing or malformed `--commit`, `--binary-sha256` or
 `--seat-label`, and a refused `--token-budget` or paid-lanes table,
 included); 3 another run holds the lock; 4 a refused report
 dir; 5 a refused binary (its sha256 is not `--binary-sha256`, or it cannot
-be snapshot), before `run.json` and before any cell.
+be snapshot), before `run.json` and before any cell; 6 the Claude seat
+token cannot outlast even one seat cell, before `run.json` and before any
+cell.
 
 `run.json` carries a top-level `run_stop`: `null`, or the first reason the
 run as a whole is INCOMPLETE whatever its cells say. Later reasons are

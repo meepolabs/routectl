@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -34,6 +35,7 @@ import ledger  # noqa: E402
 import matrix  # noqa: E402
 import report  # noqa: E402
 import run  # noqa: E402
+import seat_horizon  # noqa: E402
 from ledger import CellState  # noqa: E402
 
 LEFTOVER_ID = "0123456789ab" + "cdef" * 13
@@ -236,6 +238,11 @@ def alive(pid: int) -> bool:
     except (FileNotFoundError, ProcessLookupError):
         return False
     return text.rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+
+
+def write_json_file(path: str, doc: dict) -> None:
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(doc, handle)
 
 
 def sha256_of(path: str) -> str:
@@ -1137,6 +1144,144 @@ class CredentialTests(RunTestCase):
         self.assertEqual((entry.state, entry.reason), (CellState.NOT_RUN, "credential"))
 
 
+PLANTED_SEAT_TOKEN = "PLANTEDSEATTOKEN-7d2e91c4a0b35f68-do-not-echo"
+
+
+class SeatExpiryTests(RunTestCase):
+    """The seat token's expiry, read once on the host before any cell."""
+
+    def seat(self, expires_in: Optional[float], key: str = "anthropic") -> str:
+        record = {"access_token": PLANTED_SEAT_TOKEN, "refresh_token": "PLANTEDREFRESH-do-not-echo"}
+        if expires_in is not None:
+            record["expires_at_unix"] = int(time.time() + expires_in)
+        path = os.path.join(self.rig.root, "seat.json")
+        write_json_file(path, {"schema_version": 1, "providers": {key: record}})
+        return path
+
+    def life(self) -> int:
+        return seat_horizon.cell_life(math.ceil(run.DEFAULT_CELL_TIMEOUT_S + 0.3 + run.CELL_BOUND_MARGIN_S))
+
+    def assert_token_unprinted(self, done: subprocess.CompletedProcess) -> None:
+        self.assertNotIn(PLANTED_SEAT_TOKEN, done.stdout + done.stderr)
+        self.assertNotIn("PLANTEDREFRESH", done.stdout + done.stderr)
+
+    def test_runner_exit_21_is_cap_reached_seat_expiry_and_the_report_is_not_complete(self) -> None:
+        cells = ids_matching(SEAT_PAIRING)[:2]
+        self.rig.behave({cells[0]: {"rc": 21}}, default={"full_evidence": {"reasoning_tokens": 0}})
+
+        done = self.rig.run(cells, "--concurrency", "1")
+
+        self.assertEqual(done.returncode, run.EXIT_INCOMPLETE, done.stderr)
+        states = self.states()
+        self.assertEqual((states[cells[0]].state, states[cells[0]].reason), (CellState.CAP_REACHED, "seat-expiry"))
+        self.assertIs(states[cells[1]].state, CellState.EXITED, "the control cell did not run")
+        self.assertNotIn(f"rm -f {self.rig.records('start')[cells[0]]['name']}", self.rig.container_ops())
+        paths = matrix.Paths.from_root(REPO)
+        built = report.build(self.rig.report, paths, report.context(paths, None), "2026-01-01T00:00:00Z")
+        self.assertFalse(built.complete)
+        report_md = built.files[report.REPORT_MD]
+        self.assertNotIn("Status: COMPLETE", report_md)
+        self.assertIn("Status: INCOMPLETE", report_md)
+        self.assertIn("- 1 cell(s) CAP_REACHED", report_md)
+
+    def test_a_seat_that_cannot_outlast_one_cell_refuses_the_run_before_run_json(self) -> None:
+        seat = self.seat(self.life() - 60)
+
+        done = self.rig.run(ids_matching(SEAT_PAIRING)[:1], "--seat", seat)
+
+        self.assertEqual(done.returncode, run.EXIT_SEAT_HORIZON, done.stderr)
+        self.assertIn("renew the seat or shorten the run", done.stderr)
+        self.assertFalse(os.path.lexists(os.path.join(self.rig.report, "run.json")))
+        self.assertEqual(self.rig.records("start"), {})
+        self.assert_token_unprinted(done)
+
+    def test_a_near_seat_shortens_the_deadline_and_the_cut_run_is_not_complete(self) -> None:
+        cells = ids_matching(SEAT_PAIRING)[:4]
+        self.rig.behave({}, default={"sleep": 0.8, "full_evidence": {"reasoning_tokens": 0}})
+        seat = self.seat(self.life() + 2)
+
+        done = self.rig.run(cells, "--concurrency", "1", "--seat", seat)
+
+        self.assertEqual(done.returncode, run.EXIT_INCOMPLETE, done.stderr)
+        self.assertRegex(done.stderr, r"event=deadline-shortened deadline_s=[12] requested_s=43200 ")
+        states = self.states()
+        capped = [c for c in cells if states[c].state is CellState.CAP_REACHED]
+        self.assertTrue(capped, "the shortened deadline capped nothing")
+        self.assertTrue(all(states[c].reason == "deadline" for c in capped))
+        self.assertIs(states[cells[0]].state, CellState.EXITED)
+        paths = matrix.Paths.from_root(REPO)
+        built = report.build(self.rig.report, paths, report.context(paths, None), "2026-01-01T00:00:00Z")
+        self.assertFalse(built.complete)
+        self.assertNotIn("Status: COMPLETE", built.files[report.REPORT_MD])
+        self.assert_token_unprinted(done)
+
+    def test_a_far_seat_leaves_the_deadline_alone(self) -> None:
+        cells = ids_matching(SEAT_PAIRING)[:2]
+        seat = self.seat(self.life() + 2 * run.DEFAULT_DEADLINE_S)
+
+        done = self.rig.run(cells, "--seat", seat)
+
+        self.assertEqual(done.returncode, run.EXIT_OK, done.stderr)
+        self.assertNotIn("deadline-shortened", done.stderr)
+        self.assertNotIn("seat-expiry-unread", done.stderr)
+
+    def test_the_clamp_reads_the_labelled_seat(self) -> None:
+        seat = self.seat(self.life() - 60, key="anthropic#b.2")
+
+        labelled = self.rig.run(ids_matching(SEAT_PAIRING)[:1], "--seat", seat, "--seat-label", "b.2")
+
+        self.assertEqual(labelled.returncode, run.EXIT_SEAT_HORIZON, labelled.stderr)
+
+    def test_a_plan_without_a_seat_cell_skips_the_check(self) -> None:
+        seat = self.seat(self.life() - 60)
+
+        done = self.rig.run(ids_matching(OTHER_SEAT_PAIRING)[:1], "--seat", seat)
+
+        self.assertEqual(done.returncode, run.EXIT_OK, done.stderr)
+        self.assertNotIn("seat-expiry-unread", done.stderr)
+
+    def test_an_unreadable_expiry_warns_and_runs(self) -> None:
+        cell = ids_matching(SEAT_PAIRING)[:1]
+        for name, seat in (("no expiry", self.seat(None)), ("no seat file", os.path.join(self.rig.root, "absent"))):
+            with self.subTest(name):
+                self.fresh_report()
+                done = self.rig.run(cell, "--seat", seat)
+
+                self.assertEqual(done.returncode, run.EXIT_OK, done.stderr)
+                self.assertIn("event=seat-expiry-unread", done.stderr)
+                self.assert_token_unprinted(done)
+
+    def fresh_report(self) -> None:
+        if os.path.exists(self.rig.report):
+            shutil.rmtree(self.rig.report)
+        log = os.path.join(self.rig.stub_dir, "log")
+        for name in os.listdir(log):
+            os.unlink(os.path.join(log, name))
+
+
+class SeatHorizonWeldTests(unittest.TestCase):
+    """seat_horizon's per-cell terms are run_capture.sh's, by name."""
+
+    def test_the_terms_match_run_capture(self) -> None:
+        with open(RUN_CAPTURE, encoding="utf-8") as handle:
+            text = handle.read()
+        for shell_name, value in (
+            ("START_MARGIN_SECONDS", seat_horizon.START_MARGIN_S),
+            ("KILL_AFTER_SECONDS", seat_horizon.KILL_AFTER_S),
+            ("REFRESH_LEAD_SECONDS", seat_horizon.REFRESH_LEAD_S),
+            ("EXIT_SEAT_EXPIRING", run.RC_SEAT_EXPIRING),
+        ):
+            with self.subTest(shell_name):
+                self.assertIn(f"\n{shell_name}={value}\n", text)
+
+    def test_the_seat_file_lookup_follows_run_capture(self) -> None:
+        self.assertEqual(seat_horizon.seat_path("/s", {"XDG_CONFIG_HOME": "/x"}), "/s")
+        self.assertEqual(seat_horizon.seat_path(None, {"XDG_CONFIG_HOME": "/x", "HOME": "/h"}),
+                         "/x/routectl/credentials.json")
+        self.assertEqual(seat_horizon.seat_path(None, {"XDG_CONFIG_HOME": "", "HOME": "/h"}),
+                         "/h/.config/routectl/credentials.json")
+
+
 class LaunchShapeTests(RunTestCase):
     def test_each_cell_gets_its_own_0700_scratch_and_the_driver_command(self) -> None:
         cells = ids_matching(KEYED_PAIRING)[:2]
@@ -1227,6 +1372,7 @@ class ClassifyTests(unittest.TestCase):
             ("daemon survived a timeout", 9, run.STOP_TIMEOUT, (CellState.EXITED, 9, None, "timeout")),
             ("daemon survived an interrupt", 9, run.STOP_INTERRUPT, (CellState.EXITED, 9, None, "interrupted")),
             ("credential refused", 20, None, (CellState.NOT_RUN, None, "credential", "refused")),
+            ("seat token too near expiry", 21, None, (CellState.CAP_REACHED, None, "seat-expiry", None)),
             ("timed out", -9, run.STOP_TIMEOUT, (CellState.TIMEOUT, None, None, None)),
             ("timed out but exit 20", 20, run.STOP_TIMEOUT, (CellState.TIMEOUT, None, None, None)),
             ("size cap", 143, run.STOP_SIZE, (CellState.CAP_REACHED, None, "size", None)),
@@ -1249,7 +1395,7 @@ class ClassifyTests(unittest.TestCase):
 
     def test_every_verdict_is_a_legal_move_from_running(self) -> None:
         spec = all_specs()[0]
-        for rc in (0, 2, 5, 9, 20, 129, -9, None):
+        for rc in (0, 2, 5, 9, 20, 21, 129, -9, None):
             for stopped in (None, run.STOP_TIMEOUT, run.STOP_SIZE, run.STOP_INTERRUPT):
                 with self.subTest(rc=rc, stopped=stopped):
                     v = run.classify(rc, stopped)

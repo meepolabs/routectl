@@ -109,6 +109,21 @@ A held or not-opted-in cell is never launched and its driver, key file and
 AWS inputs are never looked at. Such cells stay in run.json, so the run is
 not partial.
 
+The seat token. When a cell that reads the Claude seat (provider anthropic)
+is still PENDING after those steps, the seat record's expires_at_unix is
+read once on the host, from the file run_capture.sh will read (--seat,
+else $XDG_CONFIG_HOME, else ~/.config) under the key --seat-label selects;
+the token is never read. One seat cell needs the token to outlast its
+whole life (seat_horizon.cell_life: run_capture.sh's start margin, the
+cell bound, its kill-after grace and the refresh lead, plus a small
+admission slack). When the token cannot cover even one cell the run exits
+6 before run.json ("renew the seat or shorten the run"). When it covers
+less than --deadline, the deadline is shortened to what it covers and one
+`deadline-shortened` line names the new value; cells left unstarted at it
+are CAP_REACHED(deadline), so the run is INCOMPLETE. An expiry that cannot
+be read is logged as `seat-expiry-unread` and the deadline is kept; each
+cell's runner then refuses by name (exit 20).
+
 Paid lanes. run.json records token_budgets with identity before the first
 cell. A paid lane runs one cell at a time (its next cell waits while one
 is in flight; free lanes keep --concurrency). Right before a paid cell
@@ -159,7 +174,7 @@ launch.
 
 Stop sequence (timeout, size cap, interrupt), in cell_process.py: SIGTERM
 to the cell's process group, grace, SIGKILL, `docker rm -f <name>`, then a
-bounded reap. A runner that ended on its own other than cleanly (0, 2-20)
+bounded reap. A runner that ended on its own other than cleanly (0, 2-21)
 also has its container removed. However the run ends (normally, on a
 signal, or on an exception) one sweep removes every container named
 routectl-cell-<run-id>-* and records "leftover-containers" or
@@ -172,6 +187,8 @@ Exit code -> state, in precedence order:
   stopped here                     TIMEOUT | CAP_REACHED(size) | INTERRUPTED
   leader not reaped                INTERRUPTED, detail unreaped
   20 (credential refused by name)  NOT_RUN(credential)
+  21 (seat token too near expiry)  CAP_REACHED(seat-expiry), which makes the
+                                   run and its report INCOMPLETE
   129 / 130 / 143, or a signal     INTERRUPTED (signalled by someone else)
   anything else                    EXITED(rc), recorded as is
 An EXITED(5) cell whose traced ingress tokens lack its expected ingress
@@ -190,7 +207,8 @@ crossing sets run.json's top-level run_stop to "run-size".
 Exit status: 0 when every cell is terminal, none was stopped by a bound or
 a signal and run_stop is null; 1 otherwise; 2 usage; 3 another run holds
 the lock; 4 the report dir is refused; 5 the binary is refused (its hash
-is not --binary-sha256, or it cannot be read); 128 + signum on SIGHUP, SIGINT,
+is not --binary-sha256, or it cannot be read); 6 the seat token
+cannot outlast one seat cell (see The seat token); 128 + signum on SIGHUP, SIGINT,
 SIGQUIT, SIGUSR1, SIGUSR2, SIGALRM or SIGTERM (e.g. 129 / 130 / 131 / 143),
 each of which stops every running cell and sweeps first.
 """
@@ -229,6 +247,7 @@ import ledger  # noqa: E402
 import matrix  # noqa: E402
 import paid_lanes  # noqa: E402
 import scratch_size  # noqa: E402
+import seat_horizon  # noqa: E402
 from ledger import CapReason, CellSpec, CellState, NotRunReason, RunIdentity, RunLedger  # noqa: E402
 
 LOG = logging.getLogger("wire_watch.run")
@@ -239,6 +258,7 @@ EXIT_USAGE = 2
 EXIT_LOCKED = 3
 EXIT_REPORT_DIR = 4
 EXIT_BINARY = 5
+EXIT_SEAT_HORIZON = 6
 # Every signal whose default action would end run.py without its sweep.
 EXIT_FOR_SIGNAL = {
     sig: 128 + int(sig)
@@ -278,12 +298,13 @@ CELL_NAME_RE = re.compile(r"^routectl-cell-[a-z0-9][a-z0-9_.-]{0,62}$")
 RC_DAEMON_SURVIVED = 9
 RC_INGRESS_OR_REFUSAL = 5
 RC_CREDENTIAL_REFUSED = 20
+RC_SEAT_EXPIRING = 21
 RC_SIGNALLED = frozenset({129, 130, 143})
 # The codes a runner that ended on its own returns after its container is
 # gone (or before it ever started): capture_driver.sh's 0 and 2-9 and
-# run_capture.sh's pre-docker refusals 10-20. Any other end, a signal from
+# run_capture.sh's pre-docker refusals 10-21. Any other end, a signal from
 # outside included, may have left the container running.
-RC_CLEAN_EXIT = frozenset({0, *range(2, 21)})
+RC_CLEAN_EXIT = frozenset({0, *range(2, 22)})
 
 # What the child (run_capture.sh, then docker) may inherit: docker's own
 # client settings. Everything else, credentials and the caller's
@@ -404,8 +425,13 @@ def cell_vars(binary: str, seat_label: Optional[str]) -> Dict[str, str]:
     return env
 
 
+def cell_bound_seconds(opts: Options) -> int:
+    """run_capture.sh's --max-seconds for every cell of this run."""
+    return math.ceil(opts.cell_timeout + opts.kill_grace + CELL_BOUND_MARGIN_S)
+
+
 def capture_argv(opts: Options, spec: CellSpec, name: str, scratch: str) -> List[str]:
-    max_seconds = math.ceil(opts.cell_timeout + opts.kill_grace + CELL_BOUND_MARGIN_S)
+    max_seconds = cell_bound_seconds(opts)
     argv = [
         opts.run_capture, "--scratch", scratch, "--image", opts.image, "--name", name,
         "--max-seconds", str(max_seconds),
@@ -465,6 +491,8 @@ def classify(rc: Optional[int], stopped: Optional[str]) -> Verdict:
         return Verdict(CellState.INTERRUPTED, detail="unreaped")
     if rc == RC_CREDENTIAL_REFUSED:
         return Verdict(CellState.NOT_RUN, reason=NotRunReason.CREDENTIAL.value, detail="refused")
+    if rc == RC_SEAT_EXPIRING:
+        return Verdict(CellState.CAP_REACHED, reason=CapReason.SEAT_EXPIRY.value)
     if rc < 0:
         return Verdict(CellState.INTERRUPTED, detail=f"signal-{-rc}")
     if rc in RC_SIGNALLED:
@@ -1112,9 +1140,46 @@ def refusal_code(step: Callable[[], int]) -> int:
         return EXIT_INCOMPLETE
 
 
+def has_pending_seat_cell(led: RunLedger) -> bool:
+    return any(
+        e.state is CellState.PENDING and seat_horizon.SEAT_PROVIDER in e.spec.providers for e in led.entries
+    )
+
+
+def clamp_to_seat(opts: Options, led: RunLedger, environ: Dict[str, str], now: float) -> Options:
+    """Options whose deadline ends seat-cell admission while the seat token
+    can still outlast a cell. Unchanged when no seat cell is pending, when
+    the expiry cannot be read (each cell's runner then refuses by name), or
+    when --deadline already ends earlier. Refused when the token cannot
+    outlast even one cell. The token itself is never read."""
+    if not has_pending_seat_cell(led):
+        return opts
+    key = seat_horizon.seat_key(opts.identity.seat_label)
+    expiry, problem = seat_horizon.read_expiry(seat_horizon.seat_path(opts.seat, environ), key)
+    if expiry is None:
+        LOG.warning("event=seat-expiry-unread problem=%r hint=%r", problem, "the deadline is not shortened to cover the seat")
+        return opts
+    life = seat_horizon.cell_life(cell_bound_seconds(opts))
+    horizon = math.floor(expiry - now - life)
+    if horizon <= 0:
+        raise Refused(
+            EXIT_SEAT_HORIZON,
+            f"the seat token expires in {math.floor(expiry - now)} s, and one seat cell needs more than {life} s; "
+            "renew the seat or shorten the run",
+        )
+    if horizon >= opts.deadline:
+        return opts
+    LOG.warning(
+        "event=deadline-shortened deadline_s=%d requested_s=%s why=%r",
+        horizon, f"{opts.deadline:g}", "the seat token must outlast every seat cell admitted; renew the seat for a longer run",
+    )
+    return replace(opts, deadline=float(horizon))
+
+
 def start_run(opts: Options, report_dir: str, environ: Dict[str, str], signals: "Signals") -> int:
     refuse_earlier_run(report_dir)
     led = plan(opts).with_identity(opts.identity)
+    opts = clamp_to_seat(opts, led, environ, time.time())
     binary = snapshot_binary(opts, environ)
     run = Run(opts, led, new_run_id(), environ, signals, binary)
     ledger.write_atomic(run.path, led)

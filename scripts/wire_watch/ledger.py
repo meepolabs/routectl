@@ -12,7 +12,8 @@ Vocabulary
                INCOMPLETE. NOT_RUN is never PASS.
   NotRunReason driver | credential | ingress | model-access | token-budget |
                held.
-  CapReason    deadline | size | run-size.
+  CapReason    deadline | size | run-size | seat-expiry (the seat token
+               expired too soon for the cell to start).
 
 State machine (anything else raises LedgerError):
   PENDING -> RUNNING | NOT_RUN | CAP_REACHED | INTERRUPTED
@@ -204,14 +205,18 @@ class NotRunReason(str, enum.Enum):
     HELD = "held"
 
 
-# The NOT_RUN reasons schema 2 added; a schema 1 run.json never carries them.
-_SCHEMA_2_REASONS = frozenset({NotRunReason.TOKEN_BUDGET.value, NotRunReason.HELD.value})
-
 
 class CapReason(str, enum.Enum):
     DEADLINE = "deadline"
     SIZE = "size"
     RUN_SIZE = "run-size"
+    SEAT_EXPIRY = "seat-expiry"
+
+
+# The reasons schema 2 added; a schema 1 run.json never carries them.
+_SCHEMA_2_REASONS = frozenset(
+    {NotRunReason.TOKEN_BUDGET.value, NotRunReason.HELD.value, CapReason.SEAT_EXPIRY.value}
+)
 
 
 class RunStop(str, enum.Enum):

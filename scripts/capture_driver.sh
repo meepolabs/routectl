@@ -100,10 +100,12 @@
 #   ROUTECTL_DRIVER_RUN               the run workspace root
 #   ROUTECTL_DRIVER_WORK              the throwaway git repo (also cwd)
 #   HOME                              throwaway home, empty at boot
-#   XDG_CONFIG_HOME                   throwaway config root (on a lane
-#                                     using the managed anthropic login
-#                                     it also holds the run's 0600 login
-#                                     file; see THE CELL LOGIN below)
+#   XDG_CONFIG_HOME                   the client's own throwaway config
+#                                     root, EMPTY at boot. The daemon
+#                                     runs on a separate one (lane
+#                                     config, MITM CA, and the run's
+#                                     login file on a managed-login
+#                                     lane; see THE CELL LOGIN below)
 #   ROUTECTL_FIXTURE_CASE_ID          the five driver-mode pins, so a
 #   ROUTECTL_FIXTURE_CONFIG_SHA       driver can echo them into its own
 #   ROUTECTL_FIXTURE_CONNECTION_MODE  logs and read them back
@@ -124,9 +126,9 @@
 # The MITM port is a SECOND probed port, distinct from the HTTP one
 # (`validate_mitm_config` refuses a collision at startup), passed as
 # `serve --mitm-port` so the committed config bytes -- and their sha --
-# stay untouched. The CA path points into the run's throwaway XDG root:
-# the daemon mints that CA itself at listener start, so no pre-mint step
-# exists and no host CA is ever consumed.
+# stay untouched. The CA path points into the daemon's throwaway config
+# root: the daemon mints that CA itself at listener start, so no pre-mint
+# step exists and no host CA is ever consumed.
 #
 # The wire pattern is DERIVED from the case file, never taken on argv: a
 # flag would let a caller declare a pattern the case does not claim, and
@@ -535,14 +537,20 @@ esac
 
 # THE CELL LOGIN. A lane config whose credential is the managed login
 # `oauth://anthropic` (the anthropic-api twins) boots against a one-entry
-# routectl login file this script writes into the run's throwaway config
-# root before the daemon starts: the access token and its expiry, both
-# forwarded by NAME (the capture-cell wrapper resolves them on the
-# host), and an EMPTY refresh token, so nothing in the run can rotate or
-# sign out the seat the token came from. Both values are checked here,
-# before any daemon boots, and an absent or malformed one refuses the run
-# by name. The file is written owner-only (0600), never logged, never on
-# argv, and removed by `cleanup` with the workspace (even under --keep).
+# routectl login file this script writes into the DAEMON's throwaway
+# config root (never the driven client's) before the daemon starts: the
+# access token and its expiry, both forwarded by NAME (the capture-cell
+# wrapper resolves them on the host), and an EMPTY refresh token, so
+# nothing in the run can rotate or sign out the seat the token came from.
+# Both values are checked here, before any daemon boots, and an absent or
+# malformed one refuses the run by name. The file is written owner-only
+# (0600), never logged, never on argv, and removed by `cleanup` with the
+# workspace (even under --keep). That removal runs from the exit trap,
+# which SIGKILL skips. Inside the capture cell that costs nothing: the
+# workspace is on the cell's /tmp tmpfs, which is discarded with the cell
+# (the capture-cell wrapper's THE CELL LOGIN). A run of this script
+# directly on a host that is SIGKILLed leaves the 0600 file in its mktemp
+# workspace until someone deletes it.
 CELL_LOGIN_TOKEN_VAR="ROUTECTL_DRIVER_ANTHROPIC_API_KEY"
 CELL_LOGIN_EXPIRY_VAR="ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT"
 CELL_LOGIN_SEAT="anthropic"
@@ -652,8 +660,13 @@ fi
 # over-approximate; the runner's job is to keep the string out of the
 # fixture, not to carve an exception through the gate.
 RUN_HOME="$RUN/client-home"
-RUN_XDG="$RUN/xdg"
-CELL_LOGIN="$RUN_XDG/routectl/credentials.json"
+# Two config roots. The daemon's holds what it reads and writes (the lane
+# config, the MITM CA it mints, and on a managed-login lane the login
+# file); the driven client's is a separate one, empty at boot, so none of
+# that sits in the client's own config tree.
+DAEMON_XDG="$RUN/daemon-xdg"
+CLIENT_XDG="$RUN/client-xdg"
+CELL_LOGIN="$DAEMON_XDG/routectl/credentials.json"
 RUN_WORK="$RUN/work"
 TRACE="$RUN/trace.log"
 
@@ -788,7 +801,8 @@ cleanup() {
   stop_daemon || rc=9
   finalize_evidence "$rc"
   # The login file holds a live access token, so it never outlives the run,
-  # not even in a workspace kept for debugging.
+  # not even in a workspace kept for debugging. SIGKILL skips this trap;
+  # see THE CELL LOGIN for what that leaves on a host run.
   rm -f "$CELL_LOGIN"
   if [ "$KEEP" = 1 ]; then
     echo "capture_driver: run workspace kept at $RUN" >&2
@@ -802,13 +816,13 @@ trap "trap '' INT TERM HUP; cleanup 130" INT
 trap "trap '' INT TERM HUP; cleanup 143" TERM
 trap "trap '' INT TERM HUP; cleanup 129" HUP
 
-mkdir -p "$RUN_HOME" "$RUN_WORK" "$RUN_XDG/routectl"
+mkdir -p "$RUN_HOME" "$RUN_WORK" "$CLIENT_XDG" "$DAEMON_XDG/routectl"
 
 # The config path the daemon resolves is
 # `$XDG_CONFIG_HOME/routectl/config.toml` -- the `routectl/` SUBDIR is
 # part of it, and an XDG root without it boots against the caller's real
 # config instead of the lane's.
-cp "$LANE_CONFIG" "$RUN_XDG/routectl/config.toml"
+cp "$LANE_CONFIG" "$DAEMON_XDG/routectl/config.toml"
 
 # The values come from this process's environment, never from argv, and
 # the file is created 0600 and exclusive, so no other mode ever exists on
@@ -849,7 +863,7 @@ fi
 (
   cd "$RUN_WORK"
   export HOME="$RUN_HOME"
-  export XDG_CONFIG_HOME="$RUN_XDG"
+  export XDG_CONFIG_HOME="$CLIENT_XDG"
   git init -q -b main .
   git config user.name "Fixture Driver"
   git config user.email "driver@fixtures.invalid"
@@ -916,11 +930,12 @@ if [ "$CONNECTION_MODE" = "front-proxy" ]; then
   [ "$MITM_PORT" != "$PORT" ] ||
     die "internal error: MITM port draw returned the HTTP port $PORT" 6
   PROXY_URL="http://127.0.0.1:$MITM_PORT"
-  # The daemon mints this CA itself at listener start, under the run's
-  # fresh XDG root -- there is no pre-mint step and no host CA is ever
+  # The daemon mints this CA itself at listener start, under its own
+  # fresh config root -- there is no pre-mint step and no host CA is ever
   # consumed. The `current` segment is the generation symlink the cert
-  # store swaps atomically on re-mint.
-  PROXY_CA="$RUN_XDG/routectl/mitm-certs/current/mitm-ca-cert.pem"
+  # store swaps atomically on re-mint. The client reaches it through this
+  # path alone, never through its own config root.
+  PROXY_CA="$DAEMON_XDG/routectl/mitm-certs/current/mitm-ca-cert.pem"
 fi
 
 # ---------------------------------------------------------------------
@@ -960,7 +975,7 @@ fi
     export AWS_SHARED_CREDENTIALS_FILE=/dev/null
   fi
   HOME="$RUN_HOME" \
-  XDG_CONFIG_HOME="$RUN_XDG" \
+  XDG_CONFIG_HOME="$DAEMON_XDG" \
   ROUTECTL_LOG="routectl=info,routectl_core::log_safe=trace" \
   ROUTECTL_TRACE_HEADERS=1 \
   ROUTECTL_TRACE_BODY_BYTES=2097152 \
@@ -1075,7 +1090,12 @@ fi
 # the same uid in the same capture cell as the client, so their
 # /proc/<pid>/environ still holds every forwarded upstream credential,
 # including the seat access token on anthropic and openai cells, and a
-# shell tool in the driven agent can read it. That is accepted: a cell
+# shell tool in the driven agent can read it. The same holds for the
+# daemon's login file on a managed-login lane: it sits in the daemon's
+# config root, not in the client's (which is a separate, empty root), so
+# a client looking through its own config tree does not come across it,
+# but the client shares the uid and can still open it by absolute path
+# under ROUTECTL_DRIVER_RUN. That is accepted: a cell
 # runs fixed project prompts, with the access the operator's own client
 # already has. Stronger isolation would need a separate uid for the
 # client, or key delivery that never enters a process environment.
@@ -1151,7 +1171,7 @@ driver_rc=0
     unset ROUTECTL_DRIVER_PROXY_URL ROUTECTL_DRIVER_PROXY_CA
   fi
   HOME="$RUN_HOME" \
-  XDG_CONFIG_HOME="$RUN_XDG" \
+  XDG_CONFIG_HOME="$CLIENT_XDG" \
   ROUTECTL_BASE_URL="$BASE_URL" \
   ROUTECTL_DRIVER_PORT="$PORT" \
   ROUTECTL_DRIVER_RUN="$RUN" \
