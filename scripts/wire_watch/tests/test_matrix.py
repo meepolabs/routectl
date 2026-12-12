@@ -204,12 +204,14 @@ class AwsProfileLaneTests(MatrixTestCase):
             hits = matrix.AWS_PROFILE_CREDENTIAL_RE.findall(handle.read())
         self.assertEqual(len(hits), 3)
 
-    def test_only_the_antigravity_login_declares_the_gemini_provider(self) -> None:
+    def test_each_managed_login_declares_its_own_provider(self) -> None:
         rows = [
             ("antigravity", 'credential = "oauth://antigravity"\n', {"gemini"}),
             ("antigravity with a label", 'credential = "oauth://antigravity#work"\n', {"gemini"}),
-            ("another vendor", 'credential = "oauth://anthropic"\n', set()),
+            ("anthropic", 'credential = "oauth://anthropic"\n', {"anthropic"}),
+            ("another vendor", 'credential = "oauth://codex"\n', set()),
             ("a vendor sharing the prefix", 'credential = "oauth://antigravity-x"\n', set()),
+            ("a vendor sharing the anthropic prefix", 'credential = "oauth://anthropic-x"\n', set()),
         ]
         for name, text, want in rows:
             with self.subTest(name):

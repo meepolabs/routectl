@@ -100,7 +100,10 @@
 #   ROUTECTL_DRIVER_RUN               the run workspace root
 #   ROUTECTL_DRIVER_WORK              the throwaway git repo (also cwd)
 #   HOME                              throwaway home, empty at boot
-#   XDG_CONFIG_HOME                   throwaway config root
+#   XDG_CONFIG_HOME                   throwaway config root (on a lane
+#                                     using the managed anthropic login
+#                                     it also holds the run's 0600 login
+#                                     file; see THE CELL LOGIN below)
 #   ROUTECTL_FIXTURE_CASE_ID          the five driver-mode pins, so a
 #   ROUTECTL_FIXTURE_CONFIG_SHA       driver can echo them into its own
 #   ROUTECTL_FIXTURE_CONNECTION_MODE  logs and read them back
@@ -280,6 +283,9 @@
 #   ROUTECTL_DRIVER_CLIENT_BEARER         client holds locally, which
 #                                         never reaches an upstream
 #   ROUTECTL_DRIVER_ANTHROPIC_API_KEY     the REAL upstream credentials,
+#   ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT  (with the anthropic token's
+#                                         expiry, which the cell login
+#                                         needs),
 #   ROUTECTL_DRIVER_OPENAI_API_KEY        under the per-provider
 #   ROUTECTL_DRIVER_OPENAI_ACCOUNT_ID     convention
 #   ROUTECTL_DRIVER_OLLAMA_API_KEY
@@ -527,6 +533,37 @@ case "$CONNECTION_MODE" in
     ;;
 esac
 
+# THE CELL LOGIN. A lane config whose credential is the managed login
+# `oauth://anthropic` (the anthropic-api twins) boots against a one-entry
+# routectl login file this script writes into the run's throwaway config
+# root before the daemon starts: the access token and its expiry, both
+# forwarded by NAME (the capture-cell wrapper resolves them on the
+# host), and an EMPTY refresh token, so nothing in the run can rotate or
+# sign out the seat the token came from. Both values are checked here,
+# before any daemon boots, and an absent or malformed one refuses the run
+# by name. The file is written owner-only (0600), never logged, never on
+# argv, and removed by `cleanup` with the workspace (even under --keep).
+CELL_LOGIN_TOKEN_VAR="ROUTECTL_DRIVER_ANTHROPIC_API_KEY"
+CELL_LOGIN_EXPIRY_VAR="ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT"
+CELL_LOGIN_SEAT="anthropic"
+# Twelve digits reach past the year 33000; anything longer is not an
+# expiry.
+CELL_LOGIN_EXPIRY_MAX_DIGITS=12
+lane_uses_cell_login=0
+grep -Eq '^credential[[:space:]]*=[[:space:]]*"oauth://anthropic"[[:space:]]*$' "$LANE_CONFIG" &&
+  lane_uses_cell_login=1
+if [ "$lane_uses_cell_login" = 1 ]; then
+  [ -n "${ROUTECTL_DRIVER_ANTHROPIC_API_KEY:-}" ] ||
+    die "lane '$LANE' runs on the managed anthropic login, and \$$CELL_LOGIN_TOKEN_VAR is unset or empty; there is no access token to write into the run's login file" 2
+  cell_login_expiry="${ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT:-}"
+  case "$cell_login_expiry" in
+    ""|0*|*[!0123456789]*) cell_login_expiry="" ;;
+  esac
+  [ -n "$cell_login_expiry" ] && [ "${#cell_login_expiry}" -le "$CELL_LOGIN_EXPIRY_MAX_DIGITS" ] ||
+    die "lane '$LANE' runs on the managed anthropic login, and \$$CELL_LOGIN_EXPIRY_VAR is missing or not a unix time in seconds; the run's login file needs the token's real expiry" 2
+  unset cell_login_expiry
+fi
+
 # The sha is of the COMMITTED lane config, not of the copy the run boots
 # from. The two differ only by the port the run selected, and hashing the
 # patched copy would give every run a unique sha -- which would make
@@ -616,6 +653,7 @@ fi
 # fixture, not to carve an exception through the gate.
 RUN_HOME="$RUN/client-home"
 RUN_XDG="$RUN/xdg"
+CELL_LOGIN="$RUN_XDG/routectl/credentials.json"
 RUN_WORK="$RUN/work"
 TRACE="$RUN/trace.log"
 
@@ -749,6 +787,9 @@ cleanup() {
   # holding its port and writing its trace is the fault the caller must see.
   stop_daemon || rc=9
   finalize_evidence "$rc"
+  # The login file holds a live access token, so it never outlives the run,
+  # not even in a workspace kept for debugging.
+  rm -f "$CELL_LOGIN"
   if [ "$KEEP" = 1 ]; then
     echo "capture_driver: run workspace kept at $RUN" >&2
   else
@@ -768,6 +809,33 @@ mkdir -p "$RUN_HOME" "$RUN_WORK" "$RUN_XDG/routectl"
 # part of it, and an XDG root without it boots against the caller's real
 # config instead of the lane's.
 cp "$LANE_CONFIG" "$RUN_XDG/routectl/config.toml"
+
+# The values come from this process's environment, never from argv, and
+# the file is created 0600 and exclusive, so no other mode ever exists on
+# disk. The format is routectl's own login file (schema 1, one record).
+write_cell_login() {
+  python3 -I -c '
+import json, os, sys, time
+path, seat = sys.argv[1], sys.argv[2]
+record = {
+    "access_token": os.environ["ROUTECTL_DRIVER_ANTHROPIC_API_KEY"],
+    "refresh_token": "",
+    "token_type": "Bearer",
+    "expires_at_unix": int(os.environ["ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT"]),
+    "scopes": [],
+    "account": {},
+    "obtained_at_unix": int(time.time()),
+}
+body = json.dumps({"schema_version": 1, "providers": {seat: record}})
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as handle:
+    handle.write(body)
+' "$CELL_LOGIN" "$CELL_LOGIN_SEAT"
+}
+if [ "$lane_uses_cell_login" = 1 ]; then
+  write_cell_login 2>/dev/null ||
+    die "could not write the run's login file under the throwaway config root" 2
+fi
 
 # A synthetic git identity, in a throwaway repo, under a throwaway HOME:
 # a client that shells out to `git` sees this and nothing else. The values
@@ -1020,7 +1088,9 @@ fi
 # the local daemon. A plural `_TOKENS` is a budget knob, not a credential,
 # and is deliberately not a suffix here.
 # ANTHROPIC_PROFILE selects a stored credential without matching any
-# suffix, so it is named outright. Every AWS_* name is removed: the AWS SDKs
+# suffix, so it is named outright. A forwarded token's expiry
+# (`ROUTECTL_DRIVER_<PROVIDER>_EXPIRES_AT`) is not a secret, but it belongs
+# to the daemon's login file alone, so it goes with its token. Every AWS_* name is removed: the AWS SDKs
 # the clients embed read profile, config-file and region selectors under
 # that prefix (AWS_PROFILE, AWS_DEFAULT_PROFILE, AWS_CONFIG_FILE, ...), and
 # a client talking only to the local daemon needs none of them.
@@ -1029,6 +1099,7 @@ is_upstream_credential_name() {
     ROUTECTL_DRIVER_CLIENT_API_KEY|ROUTECTL_DRIVER_CLIENT_BEARER) return 1 ;;
     AWS_*|ANTHROPIC_PROFILE) return 0 ;;
     API_KEY|TOKEN|*_KEY|*_KEYS|*_ACCOUNT_ID|*_ACCESS_KEY_ID) return 0 ;;
+    ROUTECTL_DRIVER_*_EXPIRES_AT) return 0 ;;
     *_TOKEN|*_TOKEN_*|*_SECRET|*_SECRET_*|*_BEARER|*_PASSWORD|*_PASSPHRASE) return 0 ;;
     *CREDENTIALS*) return 0 ;;
   esac

@@ -274,6 +274,22 @@ daemon_credential() {
     daemon_credential gemini_key "${ROUTECTL_DRIVER_GEMINI_API_KEY:-}"
     daemon_credential bedrock_key "${ROUTECTL_DRIVER_BEDROCK_API_KEY:-}"
     printf 'aws_config_file=%s\n' "${AWS_CONFIG_FILE:-}"
+    login="${XDG_CONFIG_HOME:-/nonexistent}/routectl/credentials.json"
+    printf 'boot_login_present=%s\n' "$([ -f "$login" ] && echo yes || echo no)"
+    printf 'boot_login_mode=%s\n' "$(stat -c %a "$login" 2>/dev/null)"
+    python3 -I -c '
+import hashlib, json, sys
+try:
+    doc = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+seats = doc.get("providers", {})
+rec = seats.get("anthropic", {})
+print("boot_login_seats=" + ",".join(sorted(seats)))
+print("boot_login_refresh=[" + str(rec.get("refresh_token", "<absent>")) + "]")
+print("boot_login_token_sha=" + hashlib.sha256(rec.get("access_token", "").encode()).hexdigest())
+print("boot_login_expiry=" + str(rec.get("expires_at_unix")))
+' "$login"
     printf 'aws_shared_credentials_file=%s\n' "${AWS_SHARED_CREDENTIALS_FILE:-}"
     # What the SDK's credential_process would print, run the way it runs it
     # (`sh -c <command>`), as a digest: the in-cell path and /bin/cat work.
@@ -382,6 +398,14 @@ report_credential() {
         "$(tr '\0' '\n' </proc/1/environ 2>/dev/null |
             sed -n 's/^ROUTECTL_DRIVER_BEDROCK_API_KEY=//p' | head -1)"
     printf 'seat_at_xdg=%s\n' "$([ -e "$seat_xdg" ] && echo yes || echo no)"
+    printf 'xdg_login_refresh=%s\n' "$(python3 -I -c '
+import json, sys
+try:
+    doc = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+print(",".join("%s:[%s]" % (k, v.get("refresh_token", "<absent>")) for k, v in sorted(doc.get("providers", {}).items())))
+' "$seat_xdg" 2>/dev/null)"
     printf 'seat_at_home=%s\n' "$([ -e "$seat_home" ] && echo yes || echo no)"
     printf 'seat_anywhere=%s\n' \
         "$(find / -xdev -name credentials.json -print 2>/dev/null | head -3 | tr '\n' ' ')"
@@ -815,7 +839,7 @@ rc=0
 provider_run "$GEMINI_OK_ROOT" \
     "ROUTECTL_DRIVER_GEMINI_API_KEY=$FAKE_GEMINI_KEY" -- \
     --scratch "$GEMINI_OK_ROOT/land" --provider gemini -- \
-    --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+    --lane openai-compat --case plain-turn-01 --expected-ingress anthropic \
     --timeout 20 \
     -- "/scratch/$ASSETS_REL/driver.sh" || rc=$?
 if container_available; then
@@ -1419,6 +1443,147 @@ check_refusal "the nvidia-nim refusal names it an unknown provider" \
 check "the nvidia-nim refusal reached no docker run" "no" \
     "$([ -e "$MISSPELT_ROOT.argv" ] && echo yes || echo no)"
 
+# ---------------------------------------------------------------------
+# Part 5d: the anthropic token's expiry, for the cell login
+# ---------------------------------------------------------------------
+#
+# The anthropic lanes run on a managed login the runner writes inside the
+# cell, so the token's expiry crosses beside it, BY NAME, from the SAME
+# source as the token. A missing, malformed or too-near expiry is refused
+# with exit 20 before docker. Every leg runs against the argv-recording
+# docker stand-in, so none needs a container.
+
+# Usage: write_expiry_seat <path> <access-token> <expires_at_unix JSON value>
+write_expiry_seat() {
+    python3 - "$1" "$2" "$3" <<'PY'
+import json, sys
+path, token, expiry = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+record = {
+    "access_token": token,
+    "refresh_token": "stub-refresh-value",
+    "token_type": "Bearer",
+    "account": {"email": "stub@example.invalid"},
+}
+if expiry is not None:
+    record["expires_at_unix"] = expiry
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump({"schema_version": 1, "providers": {"anthropic": record}}, fh)
+PY
+}
+
+EXPIRY_SEAT="$WORK/seat-expiry.json"
+# Usage: expiry_run <expires_at JSON value> [VAR=value]... -- [wrapper args...]
+expiry_run() {
+    local expiry="$1"
+    shift
+    write_expiry_seat "$EXPIRY_SEAT" "$FAKE_TOKEN" "$expiry"
+    EXPIRY_ROOT="$(new_scratch)"
+    EXPIRY_RC=0
+    local pairs=()
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+        pairs+=("$1")
+        shift
+    done
+    shift
+    LEG_SEAT="$EXPIRY_SEAT" fake_docker_run "$EXPIRY_ROOT" ${pairs[@]+"${pairs[@]}"} -- \
+        --scratch "$EXPIRY_ROOT/land" "$@" -- \
+        --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+        -- "/scratch/$ASSETS_REL/driver.sh" || EXPIRY_RC=$?
+}
+EXPIRY_VAR="ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT"
+FAR_EXPIRY="$(( $(date +%s) + 8 * 3600 ))"
+
+# The accept control: a seat token with a real, far expiry crosses with it.
+expiry_run "$FAR_EXPIRY" --
+check "a seat token with a far expiry reaches docker run" "0" "$EXPIRY_RC"
+check "the expiry crosses by name" "yes" "$(argv_has_pair "$EXPIRY_ROOT" -e "$EXPIRY_VAR")"
+check "the expiry puts no VAR=value word in the docker argv" "0" \
+    "$(grep -c -- "^$EXPIRY_VAR=" "$EXPIRY_ROOT.argv" || true)"
+check "the token still crosses by name beside it" "yes" \
+    "$(argv_has_pair "$EXPIRY_ROOT" -e ROUTECTL_DRIVER_ANTHROPIC_API_KEY)"
+check "no refresh token value is in the docker argv" "0" \
+    "$(grep -cF -- "stub-refresh-value" "$EXPIRY_ROOT.argv" || true)"
+check "no refresh token value is in the wrapper's output" "0" \
+    "$(grep -cF -- "stub-refresh-value" "$EXPIRY_ROOT.log" || true)"
+
+# The value the docker child receives is the seat's, read from the stand-in's
+# own environment: the wrapper exports it under the name it forwards.
+EXPIRY_DOCKER_BIN="$WORK/expiry-docker-bin"
+mkdir -p "$EXPIRY_DOCKER_BIN"
+cat >"$EXPIRY_DOCKER_BIN/docker" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+    run)
+        printf '%s\n' "${ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT:-}" >"$EXPIRY_SEEN"
+        printf '%s\n' "${ROUTECTL_DRIVER_ANTHROPIC_REFRESH_TOKEN:-absent}" >>"$EXPIRY_SEEN"
+        ;;
+esac
+exit 0
+SH
+chmod +x "$EXPIRY_DOCKER_BIN/docker"
+write_expiry_seat "$EXPIRY_SEAT" "$FAKE_TOKEN" "$FAR_EXPIRY"
+EXPIRY_VALUE_ROOT="$(new_scratch)"
+rc=0
+LEG_SEAT="$EXPIRY_SEAT" provider_run "$EXPIRY_VALUE_ROOT" \
+    "PATH=$EXPIRY_DOCKER_BIN:$PATH" "EXPIRY_SEEN=$EXPIRY_VALUE_ROOT.seen" -- \
+    --scratch "$EXPIRY_VALUE_ROOT/land" -- \
+    --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+    -- "/scratch/$ASSETS_REL/driver.sh" || rc=$?
+check "the docker child receives the seat's expiry" "$FAR_EXPIRY" \
+    "$(sed -n 1p "$EXPIRY_VALUE_ROOT.seen" 2>/dev/null)"
+
+expiry_run null --
+check "a seat token with no expires_at_unix is refused with exit 20" "20" "$EXPIRY_RC"
+check_refusal "the missing-expiry refusal names the seat field" \
+    "providers.anthropic.expires_at_unix is missing" "$EXPIRY_ROOT.log"
+check "the missing-expiry refusal reached no docker run" "no" \
+    "$([ -e "$EXPIRY_ROOT.argv" ] && echo yes || echo no)"
+
+expiry_run '"soon"' --
+check "a non-numeric seat expiry is refused with exit 20" "20" "$EXPIRY_RC"
+expiry_run 0 --
+check "a zero seat expiry is refused with exit 20" "20" "$EXPIRY_RC"
+expiry_run true --
+check "a boolean seat expiry is refused with exit 20" "20" "$EXPIRY_RC"
+
+# Too near: within the cell's own bound plus the refresh lead (300 s). The
+# default bound is 3600 s, so 3600 s left is refused and a run bounded at
+# 60 s with the same token is accepted.
+NEAR_EXPIRY="$(( $(date +%s) + 3600 ))"
+expiry_run "$NEAR_EXPIRY" --
+check "a token expiring inside the cell bound plus 300 s is refused with exit 20" "20" "$EXPIRY_RC"
+check_refusal "the near-expiry refusal says the token is too close to expiry" \
+    "too close to expiry" "$EXPIRY_ROOT.log"
+check_refusal "the near-expiry refusal says to renew the seat on the host" \
+    "renew the seat on the host" "$EXPIRY_ROOT.log"
+check "the near-expiry refusal reached no docker run" "no" \
+    "$([ -e "$EXPIRY_ROOT.argv" ] && echo yes || echo no)"
+expiry_run "$NEAR_EXPIRY" -- --max-seconds 60
+check "the same token is accepted for a cell bounded well inside it" "0" "$EXPIRY_RC"
+# The refresh lead is part of the margin, not only the bound: 200 s past a
+# 60 s bound is still inside the lead.
+expiry_run "$(( $(date +%s) + 260 ))" -- --max-seconds 60
+check "a token that outlives the bound but not the refresh lead is refused" "20" "$EXPIRY_RC"
+expiry_run "$(( $(date +%s) - 60 ))" -- --max-seconds 60
+check "an already expired token is refused with exit 20" "20" "$EXPIRY_RC"
+
+# Same source: an env token takes its expiry from the env, never the seat.
+FAKE_ENV_ANTHROPIC="$(fake_key 'stub-env-oat-' "${FAKE_RUN}ENVENVEN")"
+expiry_run "$FAR_EXPIRY" "ROUTECTL_DRIVER_ANTHROPIC_API_KEY=$FAKE_ENV_ANTHROPIC" --
+check "an env token with no env expiry is refused, the seat's never borrowed" "20" "$EXPIRY_RC"
+check_refusal "the env refusal names the expiry variable" \
+    "\$$EXPIRY_VAR (the token came from the environment" "$EXPIRY_ROOT.log"
+expiry_run null "ROUTECTL_DRIVER_ANTHROPIC_API_KEY=$FAKE_ENV_ANTHROPIC" \
+    "$EXPIRY_VAR=$FAR_EXPIRY" --
+check "an env token with an env expiry is accepted" "0" "$EXPIRY_RC"
+check "the env token's value is absent from the docker argv" "0" \
+    "$(grep -cF -- "$FAKE_ENV_ANTHROPIC" "$EXPIRY_ROOT.argv" || true)"
+# A non-anthropic run forwards no expiry: the cell login is anthropic's.
+expiry_run "$FAR_EXPIRY" "ROUTECTL_DRIVER_OLLAMA_API_KEY=$FAKE_OLLAMA_KEY" -- --provider ollama
+check "an ollama-only run reaches docker run" "0" "$EXPIRY_RC"
+check "an ollama-only run forwards no anthropic expiry" "no" \
+    "$(argv_has_pair "$EXPIRY_ROOT" -e "$EXPIRY_VAR")"
+
 # shellcheck source=scripts/container/run_capture_aws.test.sh
 . "$HERE/run_capture_aws.test.sh"
 
@@ -1490,8 +1655,25 @@ run_container_legs() {
         "$(daemon_get "$land" openai_key_present)"
     check "a default run forwards no openai account id" "no" \
         "$(daemon_get "$land" openai_account_present)"
-    check "no seat file exists at the path routectl resolves" "no" \
-        "$(probe_get "$land" seat_at_xdg)"
+    # The ONE login file in the cell is the cell login the runner wrote
+    # before the daemon started: the forwarded token and expiry, an EMPTY
+    # refresh token, owner-only, and only the anthropic seat. The seat
+    # this suite wrote holds a refresh token and a codex seat, so a copy
+    # of it would fail every row below.
+    check "the cell login existed when the daemon started" "yes" \
+        "$(daemon_get "$land" boot_login_present)"
+    check "the cell login is owner-only (0600)" "600" \
+        "$(daemon_get "$land" boot_login_mode)"
+    check "the cell login holds the anthropic seat alone" "anthropic" \
+        "$(daemon_get "$land" boot_login_seats)"
+    check "the cell login holds an EMPTY refresh token" "[]" \
+        "$(daemon_get "$land" boot_login_refresh)"
+    check "the cell login holds the seat's access token, by digest" \
+        "$FAKE_TOKEN_SHA" "$(daemon_get "$land" boot_login_token_sha)"
+    check "the cell login holds the seat's expiry" "4102444800" \
+        "$(daemon_get "$land" boot_login_expiry)"
+    check "the file at the path routectl resolves is that cell login" "anthropic:[]" \
+        "$(probe_get "$land" xdg_login_refresh)"
     check "no seat file exists under the container's HOME either" "no" \
         "$(probe_get "$land" seat_at_home)"
     check "no credentials.json exists anywhere in the container" "" \
@@ -1547,7 +1729,7 @@ run_container_legs() {
     root="$(new_scratch healthy)"
     rc=0
     provider_run "$root" -- --scratch "$root/land" --provider openai -- \
-        --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+        --lane openai-compat --case plain-turn-01 --expected-ingress anthropic \
         --timeout 20 \
         -- "/scratch/$ASSETS_REL/driver.sh" || rc=$?
     check "a run asking for openai alone exits 0" "0" "$rc"
@@ -1582,7 +1764,7 @@ run_container_legs() {
     provider_run "$root" \
         "ROUTECTL_DRIVER_OPENAI_API_KEY=$FAKE_GEMINI_KEY" -- \
         --scratch "$root/land" --provider openai -- \
-        --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+        --lane openai-compat --case plain-turn-01 --expected-ingress anthropic \
         --timeout 20 \
         -- "/scratch/$ASSETS_REL/driver.sh" || rc=$?
     check "an env-sourced openai token is not refused for want of an account id" \
@@ -1605,7 +1787,7 @@ run_container_legs() {
         --scratch "$root/land" --provider bedrock \
         --aws-profile "$AWS_FIX_PROFILE" --aws-config "$AWS_GOOD_CONFIG" \
         --aws-credential-file "$AWS_CRED" -- \
-        --lane anthropic-api --case plain-turn-01 --expected-ingress anthropic \
+        --lane openai-compat --case plain-turn-01 --expected-ingress anthropic \
         --timeout 20 \
         -- "/scratch/$ASSETS_REL/driver.sh" || rc=$?
     check "a run asking for bedrock alone exits 0" "0" "$rc"

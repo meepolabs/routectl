@@ -96,7 +96,10 @@
 #   writes elsewhere (its HOME, /var/tmp) can grow outside the caps.
 #   per --provider     -> ROUTECTL_DRIVER_<PROVIDER>_API_KEY (by NAME)
 #                         plus ROUTECTL_DRIVER_<PROVIDER>_ACCOUNT_ID for a
-#                         provider whose egress requires an account id
+#                         provider whose egress requires an account id,
+#                         and ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT (the
+#                         access token's expiry, unix seconds) for
+#                         anthropic -- see THE CELL LOGIN below
 #   with --provider bedrock only:
 #     a generated one-profile config -> /etc/routectl-aws/config      READ-ONLY
 #     the credential_process file    -> /etc/routectl-aws/credential  READ-ONLY
@@ -144,8 +147,10 @@
 #       fake values in scripts/drivers/lib/common.sh, and correctly so.
 #   ROUTECTL_DRIVER_<PROVIDER>_API_KEY
 #       The REAL upstream credential routectl injects on egress. A lane
-#       config names it as `credential = "env://..."`. Never defaulted,
-#       never placeheld: an absent one refuses the run.
+#       config names it as `credential = "env://..."`, except anthropic,
+#       whose token reaches the daemon through the cell login (THE CELL
+#       LOGIN below). Never defaulted, never placeheld: an absent one
+#       refuses the run.
 #
 # A provider whose egress needs more than a bearer gets ONE additional
 # variable per extra field, same keying:
@@ -182,23 +187,51 @@
 #                                indistinguishable from a case that
 #                                produced no request at all.
 #
-# THE SEAT FILE IS NOT MOUNTED and none exists inside the container. A
-# seat-backed credential is extracted HERE, on the host, and passed as the
-# `env://` ref the lane config names. Read-only mounting the seat was
+# THE SEAT FILE IS NOT MOUNTED and no copy of it exists inside the
+# container; the one login file a cell holds is the cell login (below),
+# written inside the cell from forwarded values. A seat-backed credential
+# is extracted HERE, on the host, and passed as an environment variable.
+# Read-only mounting the seat was
 # measured to make a token refresh UN-RECORDABLE rather than impossible --
 # the refresh POST rotates the token upstream first and only then fails to
 # persist -- so the exact harm the read-only mount existed to prevent is
 # reachable through it. A plain env read has no refresh path at all, which
-# makes "mid-run expiry is a hard stop, never a refresh" true by
-# construction: expiry is a clean upstream 401, rig exit 3, runner exit 7,
-# already modelled.
+# keeps the seat out of reach of anything the cell runs: no refresh token
+# ever crosses the boundary, so nothing inside the cell can rotate the
+# seat's grant or sign it out.
+#
+# THE CELL LOGIN. The anthropic lane configs name the managed login
+# `oauth://anthropic`, because routectl presents the Claude Code identity
+# only for a managed login. So inside the cell, before the daemon starts,
+# capture_driver.sh writes exactly ONE file: a one-entry routectl login
+# file at `$XDG_CONFIG_HOME/routectl/credentials.json` under the run's
+# throwaway config root (in the cell's /tmp tmpfs), mode 0600, seat key
+# `anthropic`, holding the forwarded access token, its expiry and an EMPTY
+# refresh token. It is removed with the run workspace when the runner
+# exits, and the container's /tmp dies with the container. It holds no
+# refresh token and no other seat.
+#
+# The expiry crosses as ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT and comes
+# from the SAME source as the token: the seat record's `expires_at_unix`
+# for a seat token, the host environment for an env token, never one
+# from each. It must be a real one, so a missing or malformed expiry is
+# refused (exit 20) by name. And because routectl refreshes a managed
+# login inside its last 300 seconds (on a request, or from the daemon's
+# background seat refresh), a token that expires before the cell's own
+# wall-clock bound (--max-seconds) plus those 300 seconds is also refused
+# (exit 20): no refresh can fall due inside a cell. Renew the seat on the
+# host and rerun. An upstream 401 inside a cell still makes routectl try a
+# refresh; with an empty refresh token that attempt is refused by the
+# token endpoint, cannot rotate or sign out the seat, and the request
+# fails like any other auth failure.
 #
 # Every credential is passed to `docker run` BY NAME (`-e VAR`, no
 # `=value`), so no value ever appears in an argument vector --
 # /proc/<pid>/cmdline is world readable and a value on a command line is
-# readable by every account on the box. None is ever written to a file and
-# none is ever logged. The account id is handled identically: it is not a
-# bearer, but it identifies an account and belongs in no log either.
+# readable by every account on the box. The wrapper writes none to a file
+# (the cell login above is written inside the cell) and none is ever
+# logged. The account id is handled identically: it is not a bearer, but
+# it identifies an account and belongs in no log either.
 #
 # WHAT THIS REFUSES, each with its own exit code, before docker is
 # consulted at all -- so a refusal reads identically on a box with no
@@ -216,7 +249,9 @@
 #   18  the image is not present locally
 #   19  the seat file is unreadable
 #   20  an asked-for provider has neither a seat entry nor its env var,
-#       or (bedrock) its AWS profile inputs are absent or refused
+#       or (bedrock) its AWS profile inputs are absent or refused, or
+#       (anthropic) the token's expiry is missing, malformed, or too
+#       close to run the cell (THE CELL LOGIN)
 #
 # The first four exist because each one individually dissolves the
 # isolation the cell is for, and a shared exit code would let a caller who
@@ -340,10 +375,13 @@ KILL_AFTER_SECONDS=120
 #                       `codex`. A provider absent here is not an OAuth
 #                       provider and takes the env-passthrough path.
 #   ACCOUNT_ID_PROVIDERS  which providers additionally need an account id.
+#   EXPIRY_PROVIDERS    which providers additionally need the token's
+#                       expiry (their lane runs on the cell login).
 #
 DEFAULT_PROVIDERS="anthropic"
 KNOWN_PROVIDERS="anthropic openai gemini bedrock ollama deepseek opencode nvidia openrouter"
 ACCOUNT_ID_PROVIDERS="openai"
+EXPIRY_PROVIDERS="anthropic"
 AWS_PROFILE_PROVIDERS="bedrock"
 
 # `case` rather than an associative array: this script runs under `set -eu`
@@ -381,6 +419,17 @@ api_key_var_for() {
 
 account_id_var_for() {
     printf 'ROUTECTL_DRIVER_%s_ACCOUNT_ID' "$(provider_slug "$1")"
+}
+
+expires_at_var_for() {
+    printf 'ROUTECTL_DRIVER_%s_EXPIRES_AT' "$(provider_slug "$1")"
+}
+
+needs_expiry() {
+    case " $EXPIRY_PROVIDERS " in
+        *" $1 "*) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 needs_account_id() {
@@ -691,8 +740,9 @@ fi
 # content into this script's stderr.
 #
 # The field is addressed by a dotted path from `providers.<seat-key>`, so
-# one reader serves the access token and the account id and neither has a
-# second copy of the traversal.
+# one reader serves the access token, the account id and the token's
+# expiry (a positive integer, printed in decimal) and none has a second
+# copy of the traversal.
 extract_seat_field() {
     python3 - "$1" "$2" "$3" <<'PY' 2>/dev/null
 import json, sys
@@ -705,6 +755,8 @@ try:
         node = node[part]
 except Exception:
     raise SystemExit(1)
+if isinstance(node, int) and not isinstance(node, bool) and node > 0:
+    node = str(node)
 if not isinstance(node, str) or not node:
     raise SystemExit(1)
 sys.stdout.write(node)
@@ -782,12 +834,49 @@ resolve_credential() {
     FORWARD_VARS="${FORWARD_VARS:+$FORWARD_VARS }$var"
 }
 
+# Seconds before expiry inside which routectl refreshes a managed login
+# (REFRESH_LEAD_SECS in the credential store). A cell must end before its
+# token enters that window.
+REFRESH_LEAD_SECONDS=300
+# Twelve digits reach past the year 33000: anything longer is not an
+# expiry, and shell arithmetic on it would overflow.
+EXPIRY_MAX_DIGITS=12
+
+# Resolve and export the token's expiry for `$1`, from the source its token
+# came from (`$2`: env or seat), and refuse a cell its token cannot outlast.
+# The expiry is not a secret, but it is read the same way as the token and
+# crosses by name like every other forwarded variable.
+resolve_expiry() {
+    local provider="$1" source="$2" var seat_key expires_at now deadline
+    var="$(expires_at_var_for "$provider")"
+    if [ "$source" = "seat" ]; then
+        seat_key="$(seat_key_for "$provider")"
+        expires_at="$(extract_seat_field "$SEAT" "$seat_key" "expires_at_unix")" || expires_at=""
+        source="the seat file's providers.$seat_key.expires_at_unix"
+    else
+        expires_at="$(env_value_of "$var")"
+        source="\$$var (the token came from the environment, so its expiry must too)"
+    fi
+    valid_positive_int "$expires_at" && [ "${#expires_at}" -le "$EXPIRY_MAX_DIGITS" ] ||
+        die "provider '$provider' has a token but no usable expiry: $source is missing or not a unix time in seconds. the cell login needs the token's real expiry; refusing the cell." 20
+    now="$(date +%s)"
+    deadline=$((now + REFRESH_LEAD_SECONDS + MAX_SECONDS))
+    [ "$expires_at" -gt "$deadline" ] ||
+        die "provider '$provider': the seat token is too close to expiry for this cell (it expires in $((expires_at - now)) s; a cell bounded at $MAX_SECONDS s needs more than $((REFRESH_LEAD_SECONDS + MAX_SECONDS)) s so no refresh falls due inside it). renew the seat on the host (routectl refresh anthropic) and rerun." 20
+    export "$var=$expires_at"
+    FORWARD_VARS="${FORWARD_VARS:+$FORWARD_VARS }$var"
+}
+
 for provider in $PROVIDERS; do
     uses_aws_profile "$provider" && continue
     api_key_var="$(api_key_var_for "$provider")"
     seat_key="$(seat_key_for "$provider")" || seat_key="$provider"
     resolve_credential "$provider" "$api_key_var" "access_token" ||
         die "provider '$provider' has no credential: \$$api_key_var is unset or empty and the seat file '$SEAT' carries no usable providers.$seat_key.access_token. refusing to forward an empty credential, which would 401 at the upstream after booting a daemon and report as a retryable exit 7." 20
+
+    if needs_expiry "$provider"; then
+        resolve_expiry "$provider" "$CREDENTIAL_SOURCE"
+    fi
 
     # The account id rides ONLY with a SEAT token. That is the
     # chatgpt-oauth shape, which requires it; an env token is the api-key

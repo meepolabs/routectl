@@ -46,6 +46,17 @@ EMITTER_SRC="$(structural_emitter_source "$HERE/..")"
 
 fails=0
 
+# The anthropic-api lanes run on the managed login, so the runner writes a
+# one-entry login file from these two forwarded values before it boots the
+# daemon, and refuses a run without them. Every case here runs those lanes,
+# so the suite carries them the way a capture cell does. The token is FAKE
+# and assembled at run time (no full key shape on any line of this file);
+# the expiry is a fixed far-future time.
+SELFTEST_CELL_TOKEN="$(printf '%s%s' 'stub-cell-oat-' 'AbCdEf0123456789ABCDEFGHIJKL')"
+SELFTEST_CELL_EXPIRY=4102444800
+export ROUTECTL_DRIVER_ANTHROPIC_API_KEY="$SELFTEST_CELL_TOKEN"
+export ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT="$SELFTEST_CELL_EXPIRY"
+
 check() {
     local label="$1" expected="$2" actual="$3"
     if [ "$expected" = "$actual" ]; then
@@ -342,6 +353,30 @@ printf '%s\n' "${NO_COLOR-unset}" >"$STUB_PID_FILE.no-color"
 if [ -n "${STUB_ENV_DUMP:-}" ]; then
     env -0 >"$STUB_ENV_DUMP"
 fi
+if [ -n "${STUB_LOGIN_REPORT:-}" ]; then
+    python3 -I - "$XDG_CONFIG_HOME/routectl/credentials.json" >"$STUB_LOGIN_REPORT" <<'PY'
+import hashlib, json, os, stat, sys
+path = sys.argv[1]
+if not os.path.lexists(path):
+    print("present=no")
+    raise SystemExit(0)
+st = os.lstat(path)
+print("present=yes")
+print("regular=%s" % ("yes" if stat.S_ISREG(st.st_mode) else "no"))
+print("mode=%o" % stat.S_IMODE(st.st_mode))
+with open(path, encoding="utf-8") as handle:
+    doc = json.load(handle)
+seats = doc.get("providers", {})
+print("schema=%s" % doc.get("schema_version"))
+print("seats=%s" % ",".join(sorted(seats)))
+rec = seats.get("anthropic", {})
+token = rec.get("access_token", "")
+print("token_sha=%s" % hashlib.sha256(token.encode()).hexdigest())
+print("refresh_token=[%s]" % rec.get("refresh_token", "<absent>"))
+print("expires_at=%s" % rec.get("expires_at_unix"))
+print("fields=%s" % ",".join(sorted(rec)))
+PY
+fi
 printf '%s\n' "$port" >"$STUB_PORT_FILE"
 if [ -r "${STUB_TRACE_FILE:-}" ]; then
     cat "$STUB_TRACE_FILE" >&2
@@ -566,6 +601,7 @@ runner_run() {
         STUB_USAGE_LAG="${STUB_USAGE_LAG-}" \
         STUB_STATUS_MODE="${STUB_STATUS_MODE-}" \
         STUB_TERM_EXIT="${STUB_TERM_EXIT-}" \
+        STUB_LOGIN_REPORT="${STUB_LOGIN_REPORT-}" \
         PROBE_OUT="$work/probe.txt" \
         PROBE_CLIENT_VERSION="${PROBE_CLIENT_VERSION-}" \
         PROBE_CLIENT_NAME="${PROBE_CLIENT_NAME-probe}" \
@@ -3398,6 +3434,7 @@ STRIPPED_NAMES=(
     ROUTECTL_DRIVER_ANTHROPIC_API_KEY ROUTECTL_DRIVER_OPENAI_API_KEY
     ROUTECTL_DRIVER_OPENAI_ACCOUNT_ID ROUTECTL_DRIVER_GEMINI_API_KEY
     ROUTECTL_DRIVER_BEDROCK_API_KEY ROUTECTL_DRIVER_OLLAMA_API_KEY
+    ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT
     AWS_BEARER_TOKEN_BEDROCK AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
     AWS_SESSION_TOKEN AWS_PROFILE AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE
     AWS_WEB_IDENTITY_TOKEN_FILE AWS_CONTAINER_CREDENTIALS_FULL_URI
@@ -3422,6 +3459,8 @@ strip_env=()
 for name in "${STRIPPED_NAMES[@]}" "${KEPT_NAMES[@]}"; do
     strip_env+=("$name=selftest-value-$name")
 done
+# The expiry must parse for the managed-login lane to boot at all.
+strip_env+=("ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT=$SELFTEST_CELL_EXPIRY")
 rc=0
 env "${strip_env[@]}" \
     STUB_ENV_DUMP="$work/daemon.env" PROBE_ENV_DUMP="$work/driver.env" \
@@ -3543,6 +3582,116 @@ runner_run "$work" --lane anthropic-api --case driver-selftest-18 \
 check "a repeated --aws-config is a usage error" "2" "$rc"
 check "the repeated --aws-config refusal names itself" "yes" \
     "$(grep -qF -- '--aws-config given twice' "$work/runner.log" && echo yes || echo no)"
+rm -rf "$work"
+
+# --- Case 21: the managed-login lanes boot on a throwaway login file -----
+# The anthropic-api twins name `oauth://anthropic`, so the runner writes a
+# one-entry routectl login file into the run's throwaway config root BEFORE
+# `serve` starts. The stub daemon reports that file as it finds it at boot,
+# which is the boundary the property is about: written after the daemon
+# starts, the daemon would boot logged out.
+login_get() {
+    sed -n "s/^$2=//p" "$1/login.txt" | head -1
+}
+SELFTEST_CELL_TOKEN_SHA="$(printf '%s' "$SELFTEST_CELL_TOKEN" | sha256sum | cut -d' ' -f1)"
+
+for lane_mode in "anthropic-api base-url" "anthropic-api.front-proxy front-proxy"; do
+    set -- $lane_mode
+    lane="$1" mode="$2"
+    work="$(make_work)"
+    [ "$mode" = base-url ] || canned_trace_front_proxy >"$work/canned-trace.log"
+    port_l="$(free_port_pair)"
+    rc=0
+    STUB_LOGIN_REPORT="$work/login.txt" \
+        ROUTECTL_DRIVER_PORT_MIN="$port_l" ROUTECTL_DRIVER_PORT_MAX="$((port_l + 1))" \
+        runner_run "$work" --lane "$lane" --connection-mode "$mode" \
+        --case driver-selftest-18 --keep || rc=$?
+    check "$lane: a managed-login run exits 0" "0" "$rc"
+    check "$lane: the login file exists when the daemon starts" "yes" "$(login_get "$work" present)"
+    check "$lane: the login file is a regular file" "yes" "$(login_get "$work" regular)"
+    check "$lane: the login file is owner-only (0600)" "600" "$(login_get "$work" mode)"
+    check "$lane: the login file is routectl's schema 1" "1" "$(login_get "$work" schema)"
+    check "$lane: the login file holds exactly the anthropic seat" "anthropic" "$(login_get "$work" seats)"
+    check "$lane: the seat holds the forwarded token, compared by digest" \
+        "$SELFTEST_CELL_TOKEN_SHA" "$(login_get "$work" token_sha)"
+    check "$lane: the seat's refresh token is EMPTY" "[]" "$(login_get "$work" refresh_token)"
+    check "$lane: the seat's expiry is the forwarded one" "$SELFTEST_CELL_EXPIRY" \
+        "$(login_get "$work" expires_at)"
+    check "$lane: the record has the fields routectl requires" \
+        "access_token,account,expires_at_unix,obtained_at_unix,refresh_token,scopes,token_type" \
+        "$(login_get "$work" fields)"
+    # --keep keeps the workspace for debugging, never the token.
+    kept="$(sed -n 's/^capture_driver: run workspace kept at //p' "$work/runner.log" | head -1)"
+    check_ne "$lane: the kept workspace is named" "" "$kept"
+    check "$lane: the login file is removed even from a kept workspace" "no" \
+        "$([ -n "$kept" ] && [ -e "$kept/xdg/routectl/credentials.json" ] && echo yes || echo no)"
+    check "$lane: the kept workspace still holds the copied config (control)" "yes" \
+        "$([ -n "$kept" ] && [ -f "$kept/xdg/routectl/config.toml" ] && echo yes || echo no)"
+    check "$lane: the token value appears nowhere in the runner's output" "0" \
+        "$(grep -cF -- "$SELFTEST_CELL_TOKEN" "$work/runner.log" || true)"
+    rm -rf "$work"
+done
+
+# The driven client never sees either value: both are stripped from its
+# environment like every other upstream credential, and only the daemon's
+# login file holds the token.
+work="$(make_work)"
+port_l="$(free_port)"
+rc=0
+STUB_ENV_DUMP="$work/daemon.env" PROBE_ENV_DUMP="$work/driver.env" \
+    ROUTECTL_DRIVER_PORT_MIN="$port_l" ROUTECTL_DRIVER_PORT_MAX="$port_l" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-18 || rc=$?
+check "a managed-login run with the driver env dumped exits 0" "0" "$rc"
+check "the driven client holds no expiry variable" "0" \
+    "$(tr '\0' '\n' <"$work/driver.env" 2>/dev/null | grep -c '^ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT=' || true)"
+check "the driven client holds no anthropic token variable" "0" \
+    "$(tr '\0' '\n' <"$work/driver.env" 2>/dev/null | grep -c '^ROUTECTL_DRIVER_ANTHROPIC_API_KEY=' || true)"
+check "the dumped driver env is non-empty (control)" "yes" \
+    "$([ -s "$work/driver.env" ] && echo yes || echo no)"
+rm -rf "$work"
+
+# A missing or malformed expiry, or a missing token, refuses the run by
+# name before any daemon boots. Each row runs one value away from the
+# accepted run above.
+login_refusal() {
+    local label="$1" needle="$2"
+    shift 2
+    local work rc=0
+    work="$(make_work)"
+    env "$@" bash -c "$(declare -f runner_run); runner_run \"\$1\" --lane anthropic-api --case driver-selftest-18" \
+        _ "$work" || rc=$?
+    check "$label is refused with exit 2" "2" "$rc"
+    check "$label: the refusal names the variable" "yes" \
+        "$(grep -qF -- "$needle" "$work/runner.log" && echo yes || echo no)"
+    check "$label: no daemon started" "no" "$([ -s "$work/stub.pid" ] && echo yes || echo no)"
+    rm -rf "$work"
+}
+login_refusal "an unset expiry" '$ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT is missing' \
+    -u ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT
+login_refusal "an empty expiry" '$ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT is missing' \
+    ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT=
+login_refusal "a non-numeric expiry" '$ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT is missing' \
+    ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT=soon
+login_refusal "a zero expiry" '$ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT is missing' \
+    ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT=0
+login_refusal "a thirteen-digit expiry" '$ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT is missing' \
+    ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT=4102444800000
+login_refusal "an unset token" '$ROUTECTL_DRIVER_ANTHROPIC_API_KEY is unset or empty' \
+    -u ROUTECTL_DRIVER_ANTHROPIC_API_KEY
+
+# A lane that does not name the managed login writes no login file and
+# needs neither value: the cell login is the managed-login lanes' alone.
+work="$(make_work)"
+sed 's|^credential = "oauth://anthropic"$|credential = "env://ROUTECTL_DRIVER_ANTHROPIC_API_KEY"|' \
+    "$LANE_CONFIG" >"$work/repo/scripts/drivers/config/static-selftest.toml"
+port_l="$(free_port)"
+rc=0
+env -u ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT STUB_LOGIN_REPORT="$work/login.txt" \
+    ROUTECTL_DRIVER_PORT_MIN="$port_l" ROUTECTL_DRIVER_PORT_MAX="$port_l" \
+    bash -c "$(declare -f runner_run); runner_run \"\$1\" --lane static-selftest --case driver-selftest-18" \
+    _ "$work" || rc=$?
+check "a static-credential lane runs without an expiry" "0" "$rc"
+check "a static-credential lane boots with no login file" "no" "$(login_get "$work" present)"
 rm -rf "$work"
 
 if [ "$fails" -gt 0 ]; then

@@ -1711,7 +1711,7 @@ apart in intent, and this is the confusion that costs an afternoon:
 | Variable | What it is |
 |---|---|
 | `ROUTECTL_DRIVER_CLIENT_API_KEY`, `ROUTECTL_DRIVER_CLIENT_BEARER` | PLACEHOLDERS. What the driven CLIENT presents to the LOCAL daemon; never reaches an upstream. Defaulted to obviously-fake values in `scripts/drivers/lib/common.sh`, and correctly so -- the MITM seam only checks that a bearer is PRESENT. |
-| `ROUTECTL_DRIVER_<PROVIDER>_API_KEY` | The REAL upstream credential routectl injects on egress. A lane config names it as `credential = "env://..."`. Never defaulted, never placeheld: an absent one refuses the run. |
+| `ROUTECTL_DRIVER_<PROVIDER>_API_KEY` | The REAL upstream credential routectl injects on egress. A lane config names it as `credential = "env://..."`, except the Claude seat lanes (see "The Claude seat lanes" below). Never defaulted, never placeheld: an absent one refuses the run. |
 
 A provider whose egress needs more than a bearer gets one additional
 variable per extra field, same keying:
@@ -1720,6 +1720,38 @@ it -- an `openai-responses` entry on the `chatgpt.com` Codex host with a
 static credential REQUIRES the seat's ChatGPT account id, so a codex lane
 config pairs `credential = "env://ROUTECTL_DRIVER_OPENAI_API_KEY"` with
 `account_id_ref = "env://ROUTECTL_DRIVER_OPENAI_ACCOUNT_ID"`.
+
+**The Claude seat lanes.** `anthropic-api.toml` and its twin
+`anthropic-api.front-proxy.toml` name the managed login
+`credential = "oauth://anthropic"`, the way the live service does, because
+routectl presents the generated Claude Code identity (and with it the cloak)
+only for a managed Anthropic login on `api.anthropic.com`; a static `env://`
+credential on the same host presents none of it, and a non-Claude-Code client
+on such a lane reaches Anthropic as plain API traffic. Both set
+`[usage] poll = false`, so no cell daemon polls the seat's usage endpoint.
+
+The login is not the operator's seat. The wrapper forwards the seat's access
+token (`ROUTECTL_DRIVER_ANTHROPIC_API_KEY`) and its expiry
+(`ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT`, unix seconds, from the seat record's
+`expires_at_unix`) by name, from the same source: an exported token needs an
+exported expiry, never the seat's. Inside the cell, before `routectl serve`
+starts, `capture_driver.sh` writes the cell login: one file,
+`$XDG_CONFIG_HOME/routectl/credentials.json` under the run's throwaway config
+root, mode 0600, holding the one seat `anthropic` with that token, that
+expiry and an EMPTY refresh token. It is never logged or put on an argument
+vector, and it is removed with the run workspace when the run exits (even
+under `--keep`). The refresh token never enters the container, so nothing a
+cell runs can rotate the seat's grant or sign it out.
+
+The wrapper refuses the cell (exit 20, by name) when the expiry is missing or
+not a unix time, and when the token expires before the cell's wall-clock
+bound (`--max-seconds`) plus the 300 seconds before expiry in which routectl
+refreshes a managed login: no refresh can fall due inside a cell. Renew the
+seat on the host and rerun. The runner itself refuses (exit 2) a seat lane
+started without either value. An upstream 401 inside a cell still makes
+routectl attempt one refresh; with an empty refresh token the token endpoint
+refuses it, it cannot touch the seat, and the request fails as an auth
+failure.
 
 **Residual credential exposure in a cell.** The runner strips every
 upstream credential from the driven client's own environment, so no
@@ -1787,16 +1819,14 @@ provider:
   wrapper passes `--out /scratch` and `--out-root /scratch` to the runner and
   sets `ROUTECTL_DRIVER_OUT_ROOT` so `/scratch` is a member of the runner's
   closed set of allowed landing roots.
-- **NO SEAT FILE IS MOUNTED**, and none exists inside the container. For a
-  seat-backed provider the wrapper reads the access token on the HOST and
-  forwards it under the environment variable name the lane config already
-  resolves, passing it to `docker run` by NAME rather than as a value in an
-  argument vector. Nothing
-  in the container can refresh, rewrite, or perturb the operator's seat
-  store, and mid-run token expiry is therefore a HARD STOP rather than a
-  refresh: a clean upstream 401, the rig lands no fixture, and the wrapper
-  reports the runner's exit 7. Recapture with a fresh token. Mounting the
-  seat read-only was measured to be worse than not mounting it, so do not
+- **NO SEAT FILE IS MOUNTED**, and no copy of it exists inside the
+  container; the only login file a cell holds is the cell login above,
+  written inside the cell from forwarded values and holding no refresh
+  token. For a seat-backed provider the wrapper reads the access token on
+  the HOST and forwards it by environment variable NAME rather than as a
+  value in an argument vector. Nothing in the container can refresh,
+  rewrite, or perturb the operator's seat store. Mounting the seat
+  read-only was measured to be worse than not mounting it, so do not
   reintroduce a mount for it.
   `ROUTECTL_CAPTURE_CELL_SEAT` overrides which seat file is read, and
   `ROUTECTL_BIN` which host binary is mounted; both exist so the self-test
@@ -1833,7 +1863,7 @@ refusal reads identically on a box with no docker installed:
 | 17 | docker is not installed or not on PATH |
 | 18 | the image is not present locally |
 | 19 | the seat file is unreadable (only when a seat-backed provider was asked for) |
-| 20 | an asked-for provider has neither a seat entry nor its env var |
+| 20 | an asked-for provider has neither a seat entry nor its env var, or (bedrock) its AWS profile inputs are absent or refused, or (anthropic) the token's expiry is missing, not a unix time, or too close to run the cell |
 
 The first four get their own codes rather than sharing one because each
 independently dissolves the isolation the cell exists for, and a caller who

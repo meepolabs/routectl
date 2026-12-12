@@ -16,8 +16,9 @@ cells.tsv (tab-separated, `#` comments, one header row) has one row per
                     declares, plus `bedrock` when it declares an AWS
                     profile credential (`aws://profile/<name>`) and
                     `gemini` when it declares the `oauth://antigravity`
-                    login (OAUTH_PROVIDERS; another oauth:// vendor
-                    declares none)
+                    login and `anthropic` when it declares the
+                    `oauth://anthropic` login (OAUTH_PROVIDERS; another
+                    oauth:// vendor declares none)
   key_file          a file name in the key directory holding the one
                     provider's API key, or `-` when the credential is a seat,
                     an OAuth login or an AWS profile (always `-` for
@@ -206,9 +207,12 @@ AWS_PROFILE_PROVIDER = "bedrock"
 # Managed OAuth logins a lane config may name, by vendor, and the provider
 # each declares. routectl accepts only such a login for some formats
 # (gemini-cloud-code takes `oauth://antigravity` and refuses env://), so
-# the lane has no key file. Any other vendor declares no provider.
+# the lane has no key file. The Claude seat lanes name `oauth://anthropic`
+# so they present the Claude Code identity; run_capture.sh forwards that
+# provider's token and expiry from the seat, and the runner writes the
+# cell's login file from them. Any other vendor declares no provider.
 OAUTH_CREDENTIAL_RE = re.compile(r'^credential\s*=\s*"oauth://([a-z0-9-]+)(?:#[^"]*)?"\s*$', re.MULTILINE)
-OAUTH_PROVIDERS = {"antigravity": "gemini"}
+OAUTH_PROVIDERS = {"antigravity": "gemini", "anthropic": "anthropic"}
 # Providers whose credential never comes from a key file, with how they
 # authenticate.
 KEYLESS_PROVIDERS = {AWS_PROFILE_PROVIDER: "AWS profile", "gemini": "OAuth login"}

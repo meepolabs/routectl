@@ -239,6 +239,10 @@ mod tests;
 #[path = "plan_identity_wire_tests.rs"]
 mod identity_wire_tests;
 
+#[cfg(test)]
+#[path = "plan_lane_config_tests.rs"]
+mod lane_config_tests;
+
 #[cfg(all(
     test,
     feature = "bedrock",

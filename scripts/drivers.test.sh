@@ -69,6 +69,17 @@ DRIVER_LIBS=(
 
 fails=0
 
+# The anthropic-api lanes run on the managed login, so the runner writes a
+# one-entry login file from these two forwarded values before it boots the
+# daemon, and refuses a run without them. Every case here runs those lanes,
+# so the suite carries them the way a capture cell does. The token is FAKE
+# and assembled at run time (no full key shape on any line of this file);
+# the expiry is a fixed far-future time.
+SELFTEST_CELL_TOKEN="$(printf '%s%s' 'stub-cell-oat-' 'AbCdEf0123456789ABCDEFGHIJKL')"
+SELFTEST_CELL_EXPIRY=4102444800
+export ROUTECTL_DRIVER_ANTHROPIC_API_KEY="$SELFTEST_CELL_TOKEN"
+export ROUTECTL_DRIVER_ANTHROPIC_EXPIRES_AT="$SELFTEST_CELL_EXPIRY"
+
 check() {
     local label="$1" expected="$2" actual="$3"
     if [ "$expected" = "$actual" ]; then
