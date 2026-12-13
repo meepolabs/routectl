@@ -163,6 +163,83 @@ pub(super) fn declare_tool_id_sanitize(
     }
 }
 
+/// Declare what the legacy lift does to the client's `Role::System` turns,
+/// each at its canonical index (the client's own on the Anthropic ingress,
+/// the one lane whose diff reads them), and `lifted_block`, the index of the
+/// block the lifted text was appended as after a client `system` array.
+/// Lifted text that replaces an absent `system` or turns a `system` string
+/// into an array names no element, so that change still surfaces.
+///
+/// A turn with no text is removed as `DialectFieldStrip`. A turn whose every
+/// non-blank part is plain text is removed as `SystemMessageLift`: all of it
+/// is in `system`. Its carried members are declared and counted at their
+/// own paths elsewhere. A turn with a non-text part, a text part carrying a
+/// cache marker or citations the flat lift cannot keep, or a billing block
+/// gets no whole-turn edit, so the diff still reports it.
+pub(super) fn declare_system_turn_lift(
+    tap: Option<&WireTap>,
+    messages: &[Message],
+    lifted_block: Option<usize>,
+) {
+    let Some(tap) = tap else {
+        return;
+    };
+    for (index, msg) in messages.iter().enumerate() {
+        if !matches!(msg.role, Role::System) {
+            continue;
+        }
+        if let Some(site) = lifted_turn_site(&msg.content) {
+            declare(
+                Some(tap),
+                site,
+                format!("/messages/{index}"),
+                EditKind::Remove,
+            );
+        }
+    }
+    if let Some(block) = lifted_block {
+        declare(
+            Some(tap),
+            EditSite::SystemMessageLift,
+            format!("/system/{block}"),
+            EditKind::Add,
+        );
+    }
+}
+
+/// The whole-turn site for a lifted system turn's content, or `None` when
+/// the lift cannot carry all of it into `system`.
+fn lifted_turn_site(content: &MessageContent) -> Option<EditSite> {
+    let texts: Vec<&str> = match content {
+        MessageContent::Null => Vec::new(),
+        MessageContent::Text(text) => vec![text.as_str()],
+        MessageContent::Parts(parts) => {
+            let mut texts = Vec::with_capacity(parts.len());
+            for part in parts {
+                let ContentPart::Known(KnownContentPart::Text {
+                    text,
+                    citations: None,
+                    cache_control: None,
+                    ..
+                }) = part
+                else {
+                    return None;
+                };
+                texts.push(text.as_str());
+            }
+            texts
+        }
+    };
+    let mut kept = texts.into_iter().filter(|text| !text.trim().is_empty());
+    let Some(first) = kept.next() else {
+        return Some(EditSite::DialectFieldStrip);
+    };
+    let carries_billing = std::iter::once(first)
+        .chain(kept)
+        .any(crate::system_filter::is_billing_attribution_block);
+    (!carries_billing).then_some(EditSite::SystemMessageLift)
+}
+
 /// Declare each `additionalProperties: false` the output-schema repair
 /// injected, at its exact pointer: property names masked, schema keywords
 /// and indices verbatim, so a key added anywhere else in the schema stays a

@@ -94,7 +94,6 @@ use super::system::translate_system_carrying;
 // that it merges both sources, an unfiltered lift would forward a
 // client-fingerprinting block to a third-party upstream whenever both are
 // present.
-use super::system::kept_system_turns;
 pub(crate) use super::system::lift_legacy_system_stripped;
 
 // `effort_ratio` is surfaced only for the inline test modules below (via
@@ -1019,16 +1018,13 @@ pub(crate) fn normalize_deferring_format_key_warn(
         // the log line one-per-strip: the req.system branch above already
         // warned if it dropped.
         //
-        // With a canonical system present the lift takes only the turns an
-        // ingress kept in place (non-text parts or carried members): their
-        // text was never hoisted into the canonical system, so it would
-        // otherwise be lost with them.
+        // Every Role::System turn still in the messages is lifted, with or
+        // without a canonical system: a translating ingress already hoisted
+        // the turns it could into the canonical system and removed them, and
+        // the Anthropic ingress hoists none, so the text of each turn left
+        // here would otherwise be lost with it.
         let mut legacy_dropped = false;
-        let lifted_content = if primary.is_some() {
-            lift_legacy_system_stripped(&kept_system_turns(&req.messages), &mut legacy_dropped)
-        } else {
-            lift_legacy_system_stripped(&req.messages, &mut legacy_dropped)
-        };
+        let lifted_content = lift_legacy_system_stripped(&req.messages, &mut legacy_dropped);
         if legacy_dropped {
             tracing::debug!(
                 provider = id,
@@ -1043,7 +1039,15 @@ pub(crate) fn normalize_deferring_format_key_warn(
         }
         lifted_content.as_ref().map(translate_system)
     });
-    let system = super::system::append_system(primary, legacy.flatten());
+    let legacy = legacy.flatten();
+    if system_turns == SystemTurnPolicy::Lift {
+        let lifted_block = match (&primary, &legacy) {
+            (Some(AnthropicSystem::Blocks(blocks)), Some(_)) => Some(blocks.len()),
+            _ => None,
+        };
+        super::wire_edits::declare_system_turn_lift(tap, &req.messages, lifted_block);
+    }
+    let system = super::system::append_system(primary, legacy);
 
     let mut anthropic_messages =
         translate_messages(id, &messages, system_turns, fingerprint, tap, carriers)?;

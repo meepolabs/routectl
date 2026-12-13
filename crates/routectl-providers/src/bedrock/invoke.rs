@@ -892,11 +892,9 @@ mod tests {
     /// false`, so a canonical system present ALONGSIDE `Role::System`
     /// messages still leaves the messages array free of the wire role --
     /// a default flip on the anthropic-api side cannot leak the shape
-    /// here. With the canonical system present the legacy lift takes only a
-    /// turn carrying a non-text part (an ingress kept it in place), so this
-    /// text-only turn is LOST from the body: a measured loss, not an intended
-    /// edit. `tests/mid_conversation_tool_changes.rs` measures the non-text
-    /// case against the anthropic-api lane.
+    /// here. The plain turn's text is appended to the canonical system
+    /// instead. `tests/mid_conversation_tool_changes.rs` measures the
+    /// non-text case against the anthropic-api lane.
     #[test]
     fn system_role_turns_stay_absent_from_the_invoke_body() {
         // Arrange
@@ -944,7 +942,13 @@ mod tests {
         let body = normalize_request(&cfg, &req).unwrap();
 
         // Assert
-        assert_eq!(body["system"], json!("be brief"));
+        assert_eq!(
+            body["system"],
+            json!([
+                {"type": "text", "text": "be brief"},
+                {"type": "text", "text": "mid-conversation note"},
+            ])
+        );
         let msgs = body["messages"].as_array().expect("messages array");
         assert_eq!(msgs.len(), 2, "got: {body}");
         assert!(

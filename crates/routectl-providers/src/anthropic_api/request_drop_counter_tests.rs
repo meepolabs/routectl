@@ -650,11 +650,11 @@ fn system_turn_with_members(text: &str) -> Message {
 }
 
 /// On a lane that lifts system turns (no Messages-API system role), with a
-/// canonical system present, a kept text-only turn's text is appended to the
-/// wire `system` rather than consumed. Its carried members have no home
-/// there, so the request counts one system-part drop. The plain text-only
-/// turn beside it was hoisted by the ingress already, so it is consumed and
-/// its text must not appear twice.
+/// canonical system present, every system turn left in the messages has its
+/// text appended to the wire `system`: a translating ingress removes the
+/// turns it hoists, so none left here is already in the canonical system.
+/// The kept turn's carried members have no home there, so the request counts
+/// one system-part drop.
 #[test]
 fn a_kept_text_only_system_turn_reaches_the_lifted_system_and_counts_its_members_once() {
     let req = ChatRequest {
@@ -662,7 +662,7 @@ fn a_kept_text_only_system_turn_reaches_the_lifted_system_and_counts_its_members
         messages: vec![
             user_turn("hi"),
             system_turn_with_members("kept rule"),
-            system_turn("already hoisted"),
+            system_turn("plain rule"),
             user_turn("again"),
         ]
         .into(),
@@ -679,11 +679,10 @@ fn a_kept_text_only_system_turn_reaches_the_lifted_system_and_counts_its_members
         body["system"],
         serde_json::json!([
             {"type": "text", "text": "be brief"},
-            {"type": "text", "text": "kept rule"}
+            {"type": "text", "text": "kept rule\nplain rule"}
         ]),
         "{body}"
     );
-    assert!(!body.to_string().contains("already hoisted"), "{body}");
     assert!(!body.to_string().contains("msg_kept"), "{body}");
 }
 

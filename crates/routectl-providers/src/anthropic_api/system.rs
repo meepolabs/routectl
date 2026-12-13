@@ -9,8 +9,8 @@
 //! the fingerprint never reaches a third-party host via the lift. With a
 //! canonical system present the anthropic-api egress forwards the
 //! `Role::System` turns in place (see `messages::SystemTurnPolicy`); a
-//! lane that cannot forward them lifts the turns an ingress kept in place
-//! (`kept_system_turns`) and appends them after it (`append_system`).
+//! lane that cannot forward them lifts every turn left in the messages and
+//! appends the lifted text after it (`append_system`).
 //! All are `pub(crate)` so the Bedrock Converse egress can reuse the
 //! canonical-side mapping (single source of truth).
 
@@ -52,8 +52,9 @@ pub fn translate_system_carrying(s: &SystemContent, carriers: Carriers) -> Anthr
     }
 }
 
-/// Fallback for a request with no canonical `req.system`: lifts the text of
-/// the Role::System messages into one flat system text, dropping every text
+/// The legacy lift, for a lane or request whose `Role::System` turns do not
+/// ride the wire: lifts the text of the Role::System messages into one flat
+/// system text, dropping every text
 /// part that is a Claude Code billing/attribution block BEFORE joining. The
 /// strip must run per PART -- once joined, a billing block that follows
 /// legitimate text (in another part or another message) is no longer at the
@@ -82,18 +83,6 @@ pub fn lift_legacy_system_stripped(
     } else {
         Some(SystemContent::Text(kept.join("\n")))
     }
-}
-
-/// The `Role::System` turns that stay in place ([`Message::stays_in_place`]).
-/// An ingress keeps such a turn in place instead of hoisting its text into
-/// the canonical system, so a lane that cannot ship the turn lifts its text
-/// from here.
-pub fn kept_system_turns(messages: &[Message]) -> Vec<Message> {
-    messages
-        .iter()
-        .filter(|m| matches!(m.role, Role::System) && m.stays_in_place())
-        .cloned()
-        .collect()
 }
 
 /// The wire system: the canonical system, then the lifted text after it. With

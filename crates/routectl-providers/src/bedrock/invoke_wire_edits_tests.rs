@@ -247,3 +247,295 @@ fn an_operator_pinned_scope_beta_keeps_scope_on_invoke() {
     );
     assert_eq!(body["anthropic_beta"], json!([SCOPE_BETA]));
 }
+
+/// `body` parsed the way the Anthropic ingress parses it: each message's
+/// unmodeled members split out first and kept in its `extras`.
+fn anthropic_ingress_request(body: &serde_json::Value) -> ChatRequest {
+    let mut body = body.clone();
+    let extras = body
+        .get_mut("messages")
+        .and_then(serde_json::Value::as_array_mut)
+        .map(|messages| routectl_core::split_message_extras(messages))
+        .unwrap_or_default();
+    let mut req: ChatRequest =
+        serde_json::from_value(body).expect("fixture is a canonical request");
+    let mut messages = req.messages.to_vec();
+    for (message, extras) in messages.iter_mut().zip(extras) {
+        message.extras = extras;
+    }
+    req.messages = messages.into();
+    req.routectl_internal.provenance = routectl_core::RequestProvenance::AnthropicIngress;
+    req
+}
+
+/// An Anthropic-ingress request with `system` (none when null) and
+/// `messages` as sent.
+fn system_turn_request(system: serde_json::Value, messages: serde_json::Value) -> ChatRequest {
+    let mut body = json!({"model": "claude-x", "max_tokens": 1024, "messages": messages});
+    if !system.is_null()
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert("system".into(), system);
+    }
+    anthropic_ingress_request(&body)
+}
+
+fn system_part_drops() -> u64 {
+    crate::translation_drop_metrics::translation_drop_snapshot()
+        .into_iter()
+        .find(|e| e.lane == super::LANE && e.drop_class == "system_part_unrepresentable")
+        .map_or(0, |e| e.drop_count)
+}
+
+/// user, a system turn with `content` and the `members` beside it, then an
+/// assistant turn.
+fn around_system_turn(content: serde_json::Value, members: serde_json::Value) -> serde_json::Value {
+    let mut turn = json!({"role": "system", "content": content});
+    if let (Some(turn), Some(members)) = (turn.as_object_mut(), members.as_object()) {
+        turn.extend(members.clone());
+    }
+    json!([
+        {"role": "user", "content": "hi"},
+        turn,
+        {"role": "assistant", "content": "ok"},
+    ])
+}
+
+/// A named row: the client `system`, the system turn's content, and the
+/// lift edits expected.
+type LiftRow = (
+    &'static str,
+    serde_json::Value,
+    serde_json::Value,
+    &'static [(EditKind, &'static str)],
+);
+
+#[test]
+fn a_plain_system_turn_is_lifted_into_the_invoke_system_and_declared() {
+    let rows: [LiftRow; 4] = [
+        (
+            "string turn after a system array",
+            json!([{"type": "text", "text": "rules"}]),
+            json!("note"),
+            &[
+                (EditKind::Remove, "/messages/1"),
+                (EditKind::Add, "/system/1"),
+            ],
+        ),
+        (
+            "text parts after a system array",
+            json!([{"type": "text", "text": "rules"}]),
+            json!([{"type": "text", "text": "note"}, {"type": "text", "text": " "}]),
+            &[
+                (EditKind::Remove, "/messages/1"),
+                (EditKind::Add, "/system/1"),
+            ],
+        ),
+        (
+            "string turn after a system string",
+            json!("rules"),
+            json!("note"),
+            &[(EditKind::Remove, "/messages/1")],
+        ),
+        (
+            "string turn with no system",
+            serde_json::Value::Null,
+            json!("note"),
+            &[(EditKind::Remove, "/messages/1")],
+        ),
+    ];
+    for (name, system, content, expected) in rows {
+        let req = system_turn_request(system, around_system_turn(content, json!({})));
+
+        let body = normalize_request(&cfg(), &req).expect("assembles");
+        let lifts = site_edits(req, EditSite::SystemMessageLift);
+
+        assert!(body.to_string().contains("note"), "{name}: {body}");
+        assert_eq!(body["messages"].as_array().map(Vec::len), Some(2), "{name}");
+        assert_eq!(lifts, owned(expected), "{name}");
+    }
+}
+
+#[test]
+fn an_empty_or_blank_lifted_system_turn_is_declared_a_field_strip() {
+    let rows: [(&str, serde_json::Value); 3] = [
+        ("empty parts", json!([])),
+        ("blank string", json!("  ")),
+        ("blank text part", json!([{"type": "text", "text": "\n"}])),
+    ];
+    for (name, content) in rows {
+        let req = system_turn_request(
+            json!([{"type": "text", "text": "rules"}]),
+            around_system_turn(content, json!({})),
+        );
+
+        let body = normalize_request(&cfg(), &req).expect("assembles");
+        let strips = site_edits(req.clone(), EditSite::DialectFieldStrip);
+        let lifts = site_edits(req, EditSite::SystemMessageLift);
+
+        assert_eq!(
+            body["system"],
+            json!([{"type": "text", "text": "rules"}]),
+            "{name}"
+        );
+        assert_eq!(
+            strips,
+            owned(&[(EditKind::Remove, "/messages/1")]),
+            "{name}"
+        );
+        assert!(lifts.is_empty(), "{name}: {lifts:?}");
+    }
+}
+
+#[test]
+fn an_output_config_member_keeps_its_declaration_and_count_beside_the_whole_turn_edit() {
+    let rows: [(&str, serde_json::Value, EditSite); 2] = [
+        ("text turn", json!("note"), EditSite::SystemMessageLift),
+        ("empty turn", json!([]), EditSite::DialectFieldStrip),
+    ];
+    for (name, content, whole_turn_site) in rows {
+        let req = system_turn_request(
+            json!([{"type": "text", "text": "rules"}]),
+            around_system_turn(content, json!({"output_config": {"effort": "medium"}})),
+        );
+
+        let before = system_part_drops();
+        let whole_turn = site_edits(req.clone(), whole_turn_site);
+        let counted = system_part_drops() - before;
+        let strips = site_edits(req, EditSite::DialectFieldStrip);
+
+        assert_eq!(counted, 1, "{name}");
+        assert!(
+            strips.contains(&(EditKind::Remove, "/messages/1/output_config".to_owned())),
+            "{name}: {strips:?}"
+        );
+        assert!(
+            whole_turn.contains(&(EditKind::Remove, "/messages/1".to_owned())),
+            "{name}: {whole_turn:?}"
+        );
+    }
+}
+
+#[test]
+fn a_system_turn_the_lift_cannot_wholly_carry_gets_no_whole_turn_edit() {
+    let image = json!({"type": "image", "source": {"type": "base64",
+        "media_type": "image/png", "data": "iVBORw0KGgo="}});
+    let rows: [(&str, serde_json::Value, u64); 3] = [
+        (
+            "non-text part",
+            json!([{"type": "text", "text": "match this"}, image]),
+            1,
+        ),
+        (
+            "cache marker on a text part",
+            json!([{"type": "text", "text": "note", "cache_control": {"type": "ephemeral"}}]),
+            0,
+        ),
+        (
+            "billing block",
+            json!([{"type": "text", "text": "x-anthropic-billing-header: v=1; fp=abc"},
+                   {"type": "text", "text": "note"}]),
+            0,
+        ),
+    ];
+    for (name, content, expected_count) in rows {
+        let req = system_turn_request(
+            json!([{"type": "text", "text": "rules"}]),
+            around_system_turn(content, json!({})),
+        );
+
+        let before = system_part_drops();
+        let lifts = site_edits(req.clone(), EditSite::SystemMessageLift);
+        let counted = system_part_drops() - before;
+        let strips = site_edits(req, EditSite::DialectFieldStrip);
+
+        assert_eq!(lifts, owned(&[(EditKind::Add, "/system/1")]), "{name}");
+        assert!(
+            !strips.contains(&(EditKind::Remove, "/messages/1".to_owned())),
+            "{name}: {strips:?}"
+        );
+        assert_eq!(counted, expected_count, "{name}");
+    }
+}
+
+const CLAUDE_CODE_BILLING: &str = "x-anthropic-billing-header: cc_version=2.0.0; cc_entrypoint=cli";
+
+/// Claude Code's shape: a billing block leading the system array, and a
+/// string system turn carrying `output_config` after the user turn.
+fn claude_code_body(turn_content: serde_json::Value) -> serde_json::Value {
+    json!({
+        "model": "claude-x",
+        "max_tokens": 1024,
+        "system": [
+            {"type": "text", "text": CLAUDE_CODE_BILLING},
+            {"type": "text", "text": "You are a coding agent."},
+            {"type": "text", "text": "\nWork in the repository."},
+        ],
+        "messages": [
+            {"role": "user", "content": [
+                {"type": "text", "text": "context"},
+                {"type": "text", "text": "fix the test"},
+            ]},
+            {"role": "system", "content": turn_content, "output_config": {"effort": "medium"}},
+        ],
+    })
+}
+
+/// pi's shape: empty system turns carrying `output_config` at messages 1
+/// and 4.
+fn pi_body(last_turn_content: serde_json::Value) -> serde_json::Value {
+    let config = json!({"effort": "high"});
+    json!({
+        "model": "claude-x",
+        "max_tokens": 1024,
+        "system": [{"type": "text", "text": "You are pi."}],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "list files"}]},
+            {"role": "system", "content": [], "output_config": config},
+            {"role": "assistant", "content": [{"type": "text", "text": "done"}]},
+            {"role": "user", "content": [{"type": "text", "text": "thanks"}]},
+            {"role": "system", "content": last_turn_content, "output_config": config},
+        ],
+    })
+}
+
+/// The Fidelity findings under `/messages` and `/system` of `client` sent
+/// over the Invoke lane from the Anthropic ingress.
+fn system_and_message_findings(client: &serde_json::Value) -> Vec<String> {
+    use routectl_core::wire_check::{LaneClass, diff};
+
+    let mut req = anthropic_ingress_request(client);
+    let tap = WireTap::admitted();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+    let body = normalize_request(&cfg(), &req).expect("assembles");
+    let edits = tap.take_request().edits(Leg::Request).to_vec();
+    diff(client, &body, LaneClass::Fidelity, &edits)
+        .findings
+        .iter()
+        .map(|finding| finding.path.as_str().to_string())
+        .filter(|path| path.starts_with("/messages") || path.starts_with("/system"))
+        .collect()
+}
+
+#[test]
+fn the_claude_code_and_pi_system_turn_shapes_leave_no_system_or_message_findings() {
+    let image = json!([{"type": "image", "source": {"type": "base64",
+        "media_type": "image/png", "data": "iVBORw0KGgo="}}]);
+    let rows: [(&str, serde_json::Value, Vec<&str>); 4] = [
+        (
+            "claude code",
+            claude_code_body(json!("# Environment\nYou run in a sandbox.")),
+            vec![],
+        ),
+        ("pi", pi_body(json!([])), vec![]),
+        (
+            "claude code turn with an image",
+            claude_code_body(image.clone()),
+            vec!["/messages/1"],
+        ),
+        ("pi turn with an image", pi_body(image), vec!["/messages/4"]),
+    ];
+    for (name, client, expected) in rows {
+        assert_eq!(system_and_message_findings(&client), expected, "{name}");
+    }
+}
