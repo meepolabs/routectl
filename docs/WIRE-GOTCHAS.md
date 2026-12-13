@@ -139,6 +139,17 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   The top-level `usage.reasoning_tokens` the lift writes is declared to
   the wire check (`UsageCountLift`).
 
+- **The Chat render rebuilds the usage detail objects from the typed
+  counts.** On every lane, `prompt_tokens_details` gets `cached_tokens`
+  and `cache_write_tokens` and `completion_tokens_details` gets
+  `reasoning_tokens` from the canonical counts, so a Chat client served by
+  another format still reads them where it looks. A typed count wins over
+  a member of the same name the host sent, and the host's other members
+  stay. An object with any nonzero member is kept with its zeros; one
+  holding only zeros is left out. Both are declared to the wire check
+  (`CachedTokensAdd` for `cached_tokens`, `UsageDetailsRebuild` for the
+  rest).
+
 - **A content block no OpenAI chat type matches is dropped on a
   translated request.** A client that is not a Chat Completions client
   can send blocks this wire has no type for: Claude Code announces a tool

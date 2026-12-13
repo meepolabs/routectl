@@ -871,6 +871,17 @@ fn chat_stream_with(chunk_extra: Option<(&str, Value)>, finish_reason: &str) -> 
     format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n")
 }
 
+/// A Chat stream whose trailing chunk carries `usage`.
+fn chat_stream_with_usage(usage: &Value) -> String {
+    let body = chat_stream_with(None, "stop");
+    let usage_chunk = json!({"id": "c1", "object": "chat.completion.chunk",
+        "created": 1_700_000_000_i64, "model": "upstream", "choices": [], "usage": usage});
+    body.replace(
+        "data: [DONE]",
+        &format!("data: {usage_chunk}\n\ndata: [DONE]"),
+    )
+}
+
 async fn chat_run(template: ResponseTemplate, stream: bool) -> WireCheckSnapshot {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -900,6 +911,9 @@ async fn each_declared_chat_exception_explains_only_its_own_change() {
     let usage = json!({"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4});
     let cached = json!({"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4,
                         "cache_read_input_tokens": 2});
+    let zero_details = json!({"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4,
+                              "prompt_tokens_details": {"cached_tokens": 0, "audio_tokens": 0},
+                              "completion_tokens_details": {"reasoning_tokens": 0}});
     let rows: Vec<(&str, ResponseTemplate, bool)> = vec![
         (
             "finish_reason rewrite fires (complete)",
@@ -920,6 +934,17 @@ async fn each_declared_chat_exception_explains_only_its_own_change() {
             "cached_tokens added",
             ResponseTemplate::new(200).set_body_json(chat_complete_with("stop", cached)),
             false,
+        ),
+        (
+            "all-zero usage details left out (complete)",
+            ResponseTemplate::new(200)
+                .set_body_json(chat_complete_with("stop", zero_details.clone())),
+            false,
+        ),
+        (
+            "all-zero usage details left out (stream)",
+            sse(chat_stream_with_usage(&zero_details)),
+            true,
         ),
         (
             "complete envelope stamped over upstream values",

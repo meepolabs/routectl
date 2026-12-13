@@ -535,6 +535,99 @@ fn chat_stream_with_vendor_detail_usage() -> ResponseTemplate {
     ))
 }
 
+/// A Chat `usage` object whose details objects hold only zeros.
+fn zero_detail_usage() -> Value {
+    json!({"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9,
+           "prompt_tokens_details": {"cached_tokens": 0, "audio_tokens": 0},
+           "completion_tokens_details": {"reasoning_tokens": 0, "audio_tokens": 0}})
+}
+
+fn chat_complete_with_zero_detail_usage() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "id": "c1", "object": "chat.completion", "created": 1_700_000_000_i64,
+        "model": UPSTREAM, "system_fingerprint": null,
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     "message": {"role": "assistant", "content": "ok"}}],
+        "usage": zero_detail_usage()
+    }))
+}
+
+fn chat_stream_with_zero_detail_usage() -> ResponseTemplate {
+    sse_response(sse(
+        &[
+            (
+                None,
+                json!({"id": "c1", "object": "chat.completion.chunk",
+                       "created": 1_700_000_000_i64, "model": UPSTREAM,
+                       "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"},
+                                    "finish_reason": "stop"}]}),
+            ),
+            (
+                None,
+                json!({"id": "c1", "object": "chat.completion.chunk",
+                       "created": 1_700_000_000_i64, "model": UPSTREAM, "choices": [],
+                       "usage": zero_detail_usage()}),
+            ),
+        ],
+        true,
+    ))
+}
+
+/// An Anthropic answer whose usage reports thinking and cache-write counts.
+fn anthropic_usage_with_thinking_and_cache_write() -> Value {
+    json!({"input_tokens": 3, "output_tokens": 20,
+           "cache_creation_input_tokens": 12, "cache_read_input_tokens": 5,
+           "output_tokens_details": {"thinking_tokens": 7}})
+}
+
+fn anthropic_complete_with_thinking_and_cache_write() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn", "stop_sequence": null,
+        "usage": anthropic_usage_with_thinking_and_cache_write()
+    }))
+}
+
+fn anthropic_stream_with_thinking_and_cache_write() -> ResponseTemplate {
+    let usage = anthropic_usage_with_thinking_and_cache_write();
+    let mut opening = usage.clone();
+    opening["output_tokens"] = json!(0);
+    sse_response(sse(
+        &[
+            (
+                Some("message_start"),
+                json!({"type": "message_start", "message": {
+                    "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
+                    "content": [], "stop_reason": null, "stop_sequence": null,
+                    "usage": opening}}),
+            ),
+            (
+                Some("content_block_start"),
+                json!({"type": "content_block_start", "index": 0,
+                       "content_block": {"type": "text", "text": ""}}),
+            ),
+            (
+                Some("content_block_delta"),
+                json!({"type": "content_block_delta", "index": 0,
+                       "delta": {"type": "text_delta", "text": "ok"}}),
+            ),
+            (
+                Some("content_block_stop"),
+                json!({"type": "content_block_stop", "index": 0}),
+            ),
+            (
+                Some("message_delta"),
+                json!({"type": "message_delta",
+                       "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+                       "usage": usage}),
+            ),
+            (Some("message_stop"), json!({"type": "message_stop"})),
+        ],
+        false,
+    ))
+}
+
 fn deepseek_model() -> ModelEntry {
     ModelEntry::new(PROVIDER, UPSTREAM)
         .with_reasoning_dialect(routectl_router::ReasoningDialect::Deepseek)
@@ -1094,6 +1187,21 @@ fn chat_cases() -> Vec<Case> {
             json!({"model": ALIAS, "stream": true,
                    "stream_options": {"include_usage": true}, "messages": hi}),
             chat_stream_with_vendor_detail_usage(),
+            chat_provider,
+        ),
+        case(
+            "chat/complete-zero-detail-usage",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi}),
+            chat_complete_with_zero_detail_usage(),
+            chat_provider,
+        ),
+        case(
+            "chat/stream-zero-detail-usage",
+            Ingress::Chat,
+            json!({"model": ALIAS, "stream": true,
+                   "stream_options": {"include_usage": true}, "messages": hi}),
+            chat_stream_with_zero_detail_usage(),
             chat_provider,
         ),
         case(
@@ -3543,6 +3651,51 @@ async fn only_a_chat_client_receives_the_vendor_usage_detail_members() {
             assert_eq!(usage["cache_read_input_tokens"], 60, "{row}: {usage}");
             assert_eq!(usage["output_tokens"], 20, "{row}: {usage}");
         }
+    }
+}
+
+/// A Chat client served by an Anthropic upstream gets the thinking and
+/// cache-write counts in the Chat details objects, streamed and complete.
+#[tokio::test]
+async fn a_chat_client_on_an_anthropic_lane_gets_the_nested_reasoning_and_cache_write_counts() {
+    let hi = json!([{"role": "user", "content": "hi"}]);
+    // (row, request body, upstream, streamed)
+    let rows = [
+        (
+            "complete",
+            json!({"model": ALIAS, "messages": hi}),
+            anthropic_complete_with_thinking_and_cache_write(),
+            false,
+        ),
+        (
+            "stream",
+            json!({"model": ALIAS, "stream": true,
+                   "stream_options": {"include_usage": true}, "messages": hi}),
+            anthropic_stream_with_thinking_and_cache_write(),
+            true,
+        ),
+    ];
+    for (row, body, upstream, streamed) in rows {
+        // Arrange
+        let probe = case(row, Ingress::Chat, body, upstream, anthropic_provider);
+
+        // Act
+        let (_swap, client) = serve(&probe).await;
+
+        // Assert
+        let usage = client_usage(&client, streamed);
+        assert_eq!(
+            usage["completion_tokens_details"]["reasoning_tokens"], 7,
+            "{row}: {usage}"
+        );
+        assert_eq!(
+            usage["prompt_tokens_details"]["cache_write_tokens"], 12,
+            "{row}: {usage}"
+        );
+        assert_eq!(
+            usage["prompt_tokens_details"]["cached_tokens"], 5,
+            "{row}: {usage}"
+        );
     }
 }
 

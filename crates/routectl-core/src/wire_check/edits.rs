@@ -183,11 +183,14 @@ pub enum EditSite {
     /// object, written at the top level of `usage` where canonical models
     /// it.
     UsageCountLift,
+    /// Response: a Chat usage details object rebuilt from the canonical
+    /// counts, or an all-zero one left out.
+    UsageDetailsRebuild,
 }
 
 impl EditSite {
     /// Every site, in declaration order.
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 51] = [
         Self::ModelRename,
         Self::OperatorPayloadExtras,
         Self::ContextReduction,
@@ -238,6 +241,7 @@ impl EditSite {
         Self::StreamStragglerDrop,
         Self::ResponsesNamespaceStamp,
         Self::UsageCountLift,
+        Self::UsageDetailsRebuild,
     ];
 
     /// Static label for logs and counters.
@@ -293,6 +297,7 @@ impl EditSite {
             Self::StreamStragglerDrop => "stream_straggler_drop",
             Self::ResponsesNamespaceStamp => "responses_namespace_stamp",
             Self::UsageCountLift => "usage_count_lift",
+            Self::UsageDetailsRebuild => "usage_details_rebuild",
         }
     }
 }

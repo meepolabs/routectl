@@ -1177,6 +1177,10 @@ mod openai_message_extras_tests;
 mod openai_chat_carriers_render_tests;
 
 #[cfg(test)]
+#[path = "openai_usage_details_tests.rs"]
+mod openai_usage_details_tests;
+
+#[cfg(test)]
 #[path = "thinking_carrier_ingress_tests.rs"]
 mod thinking_carrier_ingress_tests;
 

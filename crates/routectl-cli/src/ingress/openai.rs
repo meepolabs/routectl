@@ -318,7 +318,7 @@ impl IngressAdapter for OpenAiIngress {
         {
             merge_carried_usage_members(&mut value, &usage.extras);
         }
-        surface_cached_tokens_in_usage(&mut value, edits);
+        rebuild_usage_details(&mut value, edits);
         // Stamp the OpenAI streaming envelope a strict SDK requires on
         // `ChatCompletionChunk`: `object:"chat.completion.chunk"`, a
         // stream-stable `id`, a `created` stamp (the canonical chunk
@@ -421,7 +421,7 @@ fn render_openai_response_value(resp: ChatResponse, edits: &mut ResponseEdits) -
     // `prompt_tokens_details` key. Lives in the OpenAI dialect, not
     // the canonical type, so the Anthropic ingress keeps its own
     // vocabulary.
-    surface_cached_tokens_in_usage(&mut value, edits);
+    rebuild_usage_details(&mut value, edits);
     // Stamp the OpenAI Chat-Completions envelope literals a strict SDK
     // (openai-python) and dialect peers require: `object`, a non-empty
     // `id`, a non-zero `created`, and a (nullable) `system_fingerprint`.
@@ -1046,43 +1046,136 @@ fn declare_finish_reason_rewrite(edits: &mut ResponseEdits) {
     );
 }
 
-/// Mirror the canonical Anthropic-vocabulary `usage.cache_read_input_tokens`
-/// into the standard OpenAI `usage.prompt_tokens_details.cached_tokens` on
-/// the serialized response body. Runs on the already-serialized `Value`
-/// (rather than the canonical type) so this stays an OpenAI-dialect
-/// concern: the Anthropic ingress must keep the Anthropic names.
-///
-/// Only acts when `cache_read_input_tokens` is present and non-zero; a
-/// zero or absent value leaves the usage object untouched (no empty
-/// `prompt_tokens_details`). If an upstream already supplied
-/// `prompt_tokens_details`, only the `cached_tokens` sub-key is set,
-/// preserving any sibling fields. `cache_read_input_tokens` is left in
-/// place (additive).
-fn surface_cached_tokens_in_usage(value: &mut Value, edits: &mut ResponseEdits) {
-    let Some(usage) = value.get_mut("usage").and_then(|u| u.as_object_mut()) else {
-        return;
-    };
-    let cached = usage
-        .get("cache_read_input_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    if cached == 0 {
-        return;
-    }
-    let (path, kind) = match usage.get("prompt_tokens_details") {
-        None => ("/usage/prompt_tokens_details", EditKind::Add),
-        Some(details) if details.get("cached_tokens").is_some() => (
+/// One leaf of a Chat usage details object the render rebuilds from a
+/// canonical count: the count's canonical name, the leaf's name, and the
+/// site that declares the change.
+struct DetailLeaf {
+    canonical: &'static str,
+    leaf: &'static str,
+    site: EditSite,
+}
+
+/// A Chat usage details object and the canonical counts it carries.
+struct DetailsBag {
+    name: &'static str,
+    path: &'static str,
+    leaves: &'static [(DetailLeaf, &'static str)],
+}
+
+const PROMPT_TOKENS_DETAILS: DetailsBag = DetailsBag {
+    name: "prompt_tokens_details",
+    path: "/usage/prompt_tokens_details",
+    leaves: &[
+        (
+            DetailLeaf {
+                canonical: "cache_read_input_tokens",
+                leaf: "cached_tokens",
+                site: EditSite::CachedTokensAdd,
+            },
             "/usage/prompt_tokens_details/cached_tokens",
-            EditKind::Rewrite,
         ),
-        Some(_) => ("/usage/prompt_tokens_details/cached_tokens", EditKind::Add),
+        (
+            DetailLeaf {
+                canonical: "cache_creation_input_tokens",
+                leaf: "cache_write_tokens",
+                site: EditSite::UsageDetailsRebuild,
+            },
+            "/usage/prompt_tokens_details/cache_write_tokens",
+        ),
+    ],
+};
+
+const COMPLETION_TOKENS_DETAILS: DetailsBag = DetailsBag {
+    name: "completion_tokens_details",
+    path: "/usage/completion_tokens_details",
+    leaves: &[(
+        DetailLeaf {
+            canonical: "reasoning_tokens",
+            leaf: "reasoning_tokens",
+            site: EditSite::UsageDetailsRebuild,
+        },
+        "/usage/completion_tokens_details/reasoning_tokens",
+    )],
+};
+
+/// Rebuild the Chat `usage` details objects on a serialized response body
+/// or chunk from its canonical counts: `prompt_tokens_details` takes
+/// `cached_tokens` and `cache_write_tokens`, `completion_tokens_details`
+/// takes `reasoning_tokens`. A canonical count replaces a carried leaf of
+/// the same name, and the carried object's other members stay. An object
+/// with a nonzero member is kept whole, its zeros included; one whose
+/// members are all zero is left out. The canonical counts stay at the top
+/// level of `usage`, in the vocabulary the other dialects read.
+fn rebuild_usage_details(value: &mut Value, edits: &mut ResponseEdits) {
+    let Some(usage) = value.get_mut("usage").and_then(Value::as_object_mut) else {
+        return;
     };
-    edits.declare(EditSite::CachedTokensAdd, path, kind);
-    let details = usage
-        .entry("prompt_tokens_details")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Some(obj) = details.as_object_mut() {
-        obj.insert("cached_tokens".into(), Value::from(cached));
+    for bag in [&PROMPT_TOKENS_DETAILS, &COMPLETION_TOKENS_DETAILS] {
+        rebuild_details_bag(usage, bag, edits);
+    }
+}
+
+fn rebuild_details_bag(
+    usage: &mut Map<String, Value>,
+    bag: &DetailsBag,
+    edits: &mut ResponseEdits,
+) {
+    let carried = match usage.remove(bag.name) {
+        Some(Value::Object(carried)) => Some(carried),
+        Some(other) => {
+            usage.insert(bag.name.to_owned(), other);
+            return;
+        }
+        None => None,
+    };
+    let mut rebuilt = Map::new();
+    for (leaf, _) in bag.leaves {
+        if let Some(count) = usage.get(leaf.canonical).and_then(Value::as_u64) {
+            rebuilt.insert(leaf.leaf.to_owned(), Value::from(count));
+        }
+    }
+    if let Some(carried) = carried.as_ref() {
+        merge_absent_members(&mut rebuilt, carried.iter());
+    }
+    let kept = has_nonzero_member(&rebuilt);
+    declare_details_rebuild(bag, carried.as_ref(), kept.then_some(&rebuilt), edits);
+    if kept {
+        usage.insert(bag.name.to_owned(), Value::Object(rebuilt));
+    }
+}
+
+/// True when some member of `bag` is anything but the number zero.
+fn has_nonzero_member(bag: &Map<String, Value>) -> bool {
+    bag.values().any(|v| v.as_f64() != Some(0.0))
+}
+
+/// Declare how the client's details object differs from the carried one.
+fn declare_details_rebuild(
+    bag: &DetailsBag,
+    carried: Option<&Map<String, Value>>,
+    rebuilt: Option<&Map<String, Value>>,
+    edits: &mut ResponseEdits,
+) {
+    match (carried, rebuilt) {
+        (None, None) => {}
+        (Some(_), None) => edits.declare(EditSite::UsageDetailsRebuild, bag.path, EditKind::Remove),
+        (None, Some(rebuilt)) => {
+            for (leaf, _) in bag.leaves {
+                if rebuilt.contains_key(leaf.leaf) {
+                    edits.declare(leaf.site, bag.path, EditKind::Add);
+                }
+            }
+        }
+        (Some(carried), Some(rebuilt)) => {
+            for (leaf, path) in bag.leaves {
+                let kind = match (carried.get(leaf.leaf), rebuilt.get(leaf.leaf)) {
+                    (None, Some(_)) => EditKind::Add,
+                    (Some(was), Some(now)) if was != now => EditKind::Rewrite,
+                    _ => continue,
+                };
+                edits.declare(leaf.site, path, kind);
+            }
+        }
     }
 }
 
