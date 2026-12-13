@@ -99,9 +99,6 @@ pub(crate) use tools::PARALLEL_TOOL_CALLS_KEY;
 use crate::stream_completion::StreamCompletion;
 use sse::SseState;
 
-/// The stream parser state for a response from `base_url`. Only the
-/// first-party endpoint's first event counts as the vendor's own input
-/// measurement; an Anthropic-compatible proxy's is unverified.
 /// The cloak sent the upstream `mcp__`-prefixed tool names; the reply's
 /// `tool_use` names are restored to the ones the client declared.
 fn declare_tool_name_restore(tap: Option<&routectl_core::wire_check::WireTap>) {
@@ -113,6 +110,9 @@ fn declare_tool_name_restore(tap: Option<&routectl_core::wire_check::WireTap>) {
     );
 }
 
+/// The stream parser state for a response from `base_url`. Only the
+/// first-party endpoint's first event counts as the vendor's own input
+/// measurement; an Anthropic-compatible proxy's is unverified.
 fn stream_state_for(provider_id: &str, base_url: &str) -> SseState {
     let state = SseState::new(provider_id);
     if is_anthropic_api_host(base_url) {

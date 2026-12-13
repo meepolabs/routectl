@@ -266,11 +266,6 @@ impl OpenAiCompatProvider {
         )
     }
 
-    /// True when this provider egresses on the Bedrock mantle lane. On
-    /// this lane the signer owns auth (no `Authorization: Bearer
-    /// <token>`), the body is serialized to signable bytes, and a
-    /// no-redirect client is used. Always `false` in a build without the
-    /// `bedrock` feature.
     /// The egress this provider speaks: the Mantle surface or the direct
     /// Chat Completions wire.
     const fn egress_kind(&self) -> EgressKind {
@@ -281,6 +276,11 @@ impl OpenAiCompatProvider {
         }
     }
 
+    /// True when this provider egresses on the Bedrock mantle lane. On
+    /// this lane the signer owns auth (no `Authorization: Bearer
+    /// <token>`), the body is serialized to signable bytes, and a
+    /// no-redirect client is used. Always `false` in a build without the
+    /// `bedrock` feature.
     const fn is_mantle(&self) -> bool {
         #[cfg(feature = "bedrock")]
         {
