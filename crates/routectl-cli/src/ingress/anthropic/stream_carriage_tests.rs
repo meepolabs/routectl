@@ -6,7 +6,6 @@ use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use routectl_core::{ChatChunk, ChunkChoice, ChunkDelta, OpaqueSseEvent, UpstreamMeta, UsageDelta};
 use routectl_providers::anthropic_api::sse::SseState;
 use serde_json::{Map, Value, json};
-use serial_test::serial;
 
 use crate::ingress::anthropic::AnthropicIngress;
 use crate::ingress::{IngressAdapter, ResponseEdits, SseEvent};
@@ -364,10 +363,8 @@ fn closing_delta(events: &[SseEvent]) -> Value {
 }
 
 #[test]
-#[serial(anthropic_unknown_member_withheld)]
 fn late_message_start_members_reach_the_client_on_the_closing_message_delta() {
     // Arrange
-    let before = withheld_count();
     let chunks = vec![
         role(vec![extras(
             "message_start",
@@ -379,7 +376,7 @@ fn late_message_start_members_reach_the_client_on_the_closing_message_delta() {
     ];
 
     // Act
-    let (events, edits) = render_warm_held(chunks);
+    let ((events, edits), withheld) = counting_withheld(|| render_warm_held(chunks));
 
     // Assert
     let delta = closing_delta(&events);
@@ -387,7 +384,7 @@ fn late_message_start_members_reach_the_client_on_the_closing_message_delta() {
     assert_eq!(delta["diagnostics"], json!({"cache": "miss"}), "{delta}");
     assert_eq!(delta["delta"]["stop_reason"], "tool_use");
     assert!(removed_paths(&edits).is_empty(), "{:?}", edits.as_slice());
-    assert_eq!(withheld_count(), before);
+    assert_eq!(withheld, 0);
 }
 
 /// Upstream events through the Anthropic-API parser a same-dialect client
@@ -407,7 +404,6 @@ fn parsed(events: &[Value]) -> Vec<ChatChunk> {
 /// The warm-hold shape of a live stream: placeholder nulls on the
 /// `message_start`, the real values on the `message_delta`.
 #[test]
-#[serial(anthropic_unknown_member_withheld)]
 fn a_warm_held_stream_gives_the_client_the_message_delta_values_over_start_nulls() {
     // Arrange
     let upstream = [
@@ -452,7 +448,6 @@ fn a_warm_held_stream_gives_the_client_the_message_delta_values_over_start_nulls
 }
 
 #[test]
-#[serial(anthropic_unknown_member_withheld)]
 fn the_message_delta_top_level_wins_over_a_late_start_member_and_the_render_over_both() {
     // Arrange
     let chunks = vec![
@@ -533,7 +528,6 @@ fn the_render_message_delta_keys_win_over_carried_top_level_members() {
 }
 
 #[test]
-#[serial(anthropic_unknown_member_withheld)]
 fn late_start_members_of_a_stream_with_no_message_delta_are_withheld_declared_and_counted() {
     // Arrange
     let before = withheld_count();
@@ -547,8 +541,11 @@ fn late_start_members_of_a_stream_with_no_message_delta_are_withheld_declared_an
     )]);
 
     // Act
-    let mut events = render_chunk_declared(chunk, &mut state, &mut edits).expect("renders");
-    events.extend(AnthropicIngress.render_eos_declared(&mut state, &mut edits));
+    let (events, withheld) = counting_withheld(|| {
+        let mut events = render_chunk_declared(chunk, &mut state, &mut edits).expect("renders");
+        events.extend(AnthropicIngress.render_eos_declared(&mut state, &mut edits));
+        events
+    });
 
     // Assert
     assert!(named(&events, "message_delta").is_empty(), "{events:?}");
@@ -557,23 +554,23 @@ fn late_start_members_of_a_stream_with_no_message_delta_are_withheld_declared_an
         "{events:?}"
     );
     assert_eq!(removed_paths(&edits), ["/container", "/context_management"]);
-    assert_eq!(withheld_count(), before + 1);
+    assert_eq!(withheld, 1);
+    assert!(withheld_count() > before);
 }
 
 #[test]
-#[serial(anthropic_unknown_member_withheld)]
 fn a_stream_with_no_start_members_after_the_early_frame_counts_nothing() {
     // Arrange
-    let before = withheld_count();
     let mut state = AnthropicStreamState::default();
     let _ = AnthropicIngress.early_frame(&mut state);
 
     // Act
-    let (_, edits) = render_into(&mut state, vec![role(Vec::new()), text("ok")]);
+    let ((_, edits), withheld) =
+        counting_withheld(|| render_into(&mut state, vec![role(Vec::new()), text("ok")]));
 
     // Assert
     assert!(removed_paths(&edits).is_empty(), "{:?}", edits.as_slice());
-    assert_eq!(withheld_count(), before);
+    assert_eq!(withheld, 0);
 }
 
 /// The reserved key lists are what `emit_message_delta` writes when every
@@ -765,11 +762,30 @@ fn an_unknown_event_name_that_is_not_a_token_is_not_emitted() {
     assert!(events.iter().all(|e| !e.data.contains("bad")), "{events:?}");
 }
 
+/// The census count of streams that withheld members. Shared by every test
+/// in the process and only ever rises, so a test reads it as a lower bound
+/// and takes its own exact count from [`counting_withheld`].
 fn withheld_count() -> u64 {
     routectl_providers::translation_drop_metrics::translation_drop_snapshot()
         .into_iter()
         .find(|e| e.lane == "anthropic" && e.drop_class == "unknown_member_withheld")
         .map_or(0, |e| e.drop_count)
+}
+
+/// Run `act` and return its result with how many times it counted a stream
+/// as withholding members, read from the event the count logs on this
+/// thread.
+fn counting_withheld<T>(act: impl FnOnce() -> T) -> (T, usize) {
+    let mut out = None;
+    let logged = routectl_testkit::capture_events(|| out = Some(act()));
+    let counted = logged
+        .iter()
+        .filter(|e| {
+            e.target.ends_with("ingress::anthropic::stream_carriage")
+                && e.field("withheld").is_some()
+        })
+        .count();
+    (out.expect("act ran"), counted)
 }
 
 /// Carried events on a chunk not parsed from an Anthropic body never reach
@@ -1009,14 +1025,12 @@ fn a_render_usage_count_wins_over_a_carried_opening_usage_member() {
 /// frame gives them to the closing `message_delta.usage`, not to its top
 /// level.
 #[test]
-#[serial(anthropic_unknown_member_withheld)]
 fn late_opening_usage_members_reach_the_closing_message_delta_usage() {
     // Arrange
-    let before = withheld_count();
     let chunks = parsed(&stream_with_opening_usage_members(true));
 
     // Act
-    let (events, edits) = render_warm_held(chunks);
+    let ((events, edits), withheld) = counting_withheld(|| render_warm_held(chunks));
 
     // Assert
     let delta = closing_delta(&events);
@@ -1026,7 +1040,7 @@ fn late_opening_usage_members_reach_the_closing_message_delta_usage() {
     }
     assert_eq!(delta["usage"]["output_tokens"], 1, "{delta}");
     assert!(removed_paths(&edits).is_empty(), "{:?}", edits.as_slice());
-    assert_eq!(withheld_count(), before);
+    assert_eq!(withheld, 0);
 }
 
 /// Late opening usage members with no closing usage to carry them do not
@@ -1035,7 +1049,6 @@ fn late_opening_usage_members_reach_the_closing_message_delta_usage() {
 /// `message_delta` or with none at all, no `usage` object is made up to
 /// hold them. A late top-level member is still declared.
 #[test]
-#[serial(anthropic_unknown_member_withheld)]
 fn late_opening_usage_members_with_no_closing_usage_are_reported_not_declared() {
     let usage_less_close = || {
         let mut finish = closing(Vec::new());
@@ -1062,11 +1075,15 @@ fn late_opening_usage_members_with_no_closing_usage_are_reported_not_declared() 
         let mut edits = ResponseEdits::recording();
 
         // Act
-        let mut events = Vec::new();
-        for chunk in chunks {
-            events.extend(render_chunk_declared(chunk, &mut state, &mut edits).expect("renders"));
-        }
-        events.extend(AnthropicIngress.render_eos_declared(&mut state, &mut edits));
+        let (events, withheld) = counting_withheld(|| {
+            let mut events = Vec::new();
+            for chunk in chunks {
+                events
+                    .extend(render_chunk_declared(chunk, &mut state, &mut edits).expect("renders"));
+            }
+            events.extend(AnthropicIngress.render_eos_declared(&mut state, &mut edits));
+            events
+        });
 
         // Assert
         assert_eq!(named(&events, "message_delta").len(), deltas, "{row}");
@@ -1082,14 +1099,14 @@ fn late_opening_usage_members_with_no_closing_usage_are_reported_not_declared() 
         assert!(usage_less, "{row}: no usage object made up: {events:?}");
         let expected_removed: &[&str] = if deltas == 0 { &["/container"] } else { &[] };
         assert_eq!(removed_paths(&edits), expected_removed, "{row}");
-        assert_eq!(withheld_count(), before + 1, "{row}");
+        assert_eq!(withheld, 1, "{row}");
+        assert!(withheld_count() > before, "{row}");
     }
 }
 
 /// The closing usage's own member wins over a late opening usage member of
 /// the same name: the closing value is the later one.
 #[test]
-#[serial(anthropic_unknown_member_withheld)]
 fn the_closing_usage_member_wins_over_a_late_opening_usage_member() {
     // Arrange
     let chunks = vec![
