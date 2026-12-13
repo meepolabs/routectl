@@ -9,8 +9,9 @@ use crate::router::stream_commit::{
 use async_trait::async_trait;
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
-    AnthropicUnifiedQuota, ChunkChoice, ChunkDelta, OpaqueSseEvent, ReasoningDetail,
-    ReasoningDetailKind, ResponsesEnvelope, ResponsesItemMembers, Role, UpstreamMeta, UsageDelta,
+    AnthropicUnifiedQuota, ChunkChoice, ChunkDelta, OpaqueSseEvent, OpenAiChatEnvelope,
+    ReasoningDetail, ReasoningDetailKind, ResponsesEnvelope, ResponsesItemMembers, Role,
+    UpstreamMeta, UsageDelta,
 };
 use serde_json::Value;
 
@@ -556,6 +557,38 @@ fn item_members_carriage() -> ChatChunk {
     }
 }
 
+/// `meta` holding Chat chunk and choice members, stamped as the Chat parser
+/// stamps them, with `fingerprint` beside them when given.
+fn chat_members_meta(fingerprint: Option<&str>) -> UpstreamMeta {
+    let object = |value: Value| value.as_object().cloned().expect("object");
+    let mut envelope = OpenAiChatEnvelope::default();
+    envelope.system_fingerprint = fingerprint.map(str::to_owned);
+    envelope.members = object(serde_json::json!({"provider": "p", "obfuscation": "x1"}));
+    envelope
+        .choice_members
+        .insert(0, object(serde_json::json!({"native_finish_reason": null})));
+    let mut meta = UpstreamMeta::default().with_wire_dialect(IngressDialect::Chat);
+    meta.openai_chat = Some(envelope);
+    meta
+}
+
+/// An empty-reasoning chunk whose meta is `meta`.
+fn empty_reasoning_with(meta: UpstreamMeta) -> ChatChunk {
+    ChatChunk {
+        upstream_meta: Some(meta),
+        ..stamped_empty_reasoning()
+    }
+}
+
+/// A chunk carrying only Chat envelope members: one empty choice and the
+/// members on its meta.
+fn chat_members_carriage() -> ChatChunk {
+    ChatChunk {
+        upstream_meta: Some(chat_members_meta(None)),
+        ..choice_chunk(ChunkDelta::default(), None)
+    }
+}
+
 /// An Anthropic block-stop carrier: no choices, one known-event member set.
 fn block_stop_carriage() -> ChatChunk {
     ChatChunk {
@@ -579,6 +612,7 @@ fn carriage_only_chunks_are_classed_apart_and_anything_else_beside_them_is_not()
         ("event members", event_carriage()),
         ("item members", item_members_carriage()),
         ("block stop, no choices", block_stop_carriage()),
+        ("chat envelope members", chat_members_carriage()),
     ];
     let not_carriage: Vec<(&str, ChatChunk)> = vec![
         (
@@ -614,6 +648,13 @@ fn carriage_only_chunks_are_classed_apart_and_anything_else_beside_them_is_not()
         (
             "quota meta",
             with(|c| c.upstream_meta = meta_only().upstream_meta),
+        ),
+        (
+            "chat members beside a system_fingerprint",
+            ChatChunk {
+                upstream_meta: Some(chat_members_meta(Some("fp_x"))),
+                ..choice_chunk(ChunkDelta::default(), None)
+            },
         ),
         (
             "created_at",
@@ -760,4 +801,35 @@ async fn without_carriage_the_buffer_retains_at_most_twice_the_cap_plus_one() {
     // Assert
     assert_eq!(yielded.len() - 1, 2 * MAX_PRECONTENT_CHUNKS + 1);
     assert_eq!(yielded.len() - 1, 17);
+}
+
+/// A long thinking run whose every chunk carries only Chat envelope members
+/// is liveness, not metadata: the stream commits on its first content. A
+/// run whose chunks also carry a `system_fingerprint` is metadata and
+/// overflows the cap.
+#[tokio::test]
+async fn chat_envelope_members_on_empty_reasoning_do_not_spend_the_metadata_cap() {
+    // Arrange
+    let run = |meta: fn() -> UpstreamMeta| -> Vec<ChatChunk> {
+        let mut chunks = vec![role()];
+        chunks.extend(std::iter::repeat_with(|| empty_reasoning_with(meta())).take(60));
+        chunks.push(text("hi"));
+        chunks
+    };
+
+    // Act
+    let committed = guard_commit(run(|| chat_members_meta(None))).await;
+    let overflowed = guard_error(run(|| chat_members_meta(Some("fp_x")))).await;
+
+    // Assert
+    assert_eq!(
+        committed
+            .last()
+            .and_then(|c| c.choices[0].delta.content.as_deref()),
+        Some("hi")
+    );
+    assert!(
+        overflowed.starts_with("p1 emitted more than 8 content-free chunks"),
+        "{overflowed}"
+    );
 }

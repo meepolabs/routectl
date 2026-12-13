@@ -158,7 +158,7 @@ impl UpstreamMeta {
 
     /// Construct an `UpstreamMeta` carrying only the upstream OpenAI Chat
     /// Completions `system_fingerprint`.
-    pub const fn from_system_fingerprint(fingerprint: String) -> Self {
+    pub fn from_system_fingerprint(fingerprint: String) -> Self {
         Self {
             anthropic_unified: None,
             codex: None,
@@ -167,6 +167,7 @@ impl UpstreamMeta {
             usage_from_vendor_endpoint: None,
             openai_chat: Some(OpenAiChatEnvelope {
                 system_fingerprint: Some(fingerprint),
+                ..OpenAiChatEnvelope::default()
             }),
             openai_responses: None,
             wire_dialect: None,
@@ -469,15 +470,38 @@ pub struct CodexQuota {
 pub struct OpenAiChatEnvelope {
     /// The raw `system_fingerprint` value.
     pub system_fingerprint: Option<String>,
+    /// Chunk top-level members canonical does not model, for the Chat
+    /// render alone to re-emit.
+    pub members: Map<String, Value>,
+    /// Members of each choice canonical does not model, keyed by the
+    /// choice `index`, for the Chat render alone to re-emit.
+    pub choice_members: BTreeMap<u32, Map<String, Value>>,
 }
 
 impl OpenAiChatEnvelope {
-    /// Combine two envelopes that describe the same chunk. Each field is
-    /// taken from `self` when present there, otherwise from `other`.
+    /// True when the envelope carries members and nothing else: no
+    /// `system_fingerprint`.
+    pub fn carries_only_members(&self) -> bool {
+        self.system_fingerprint.is_none()
+            && (!self.members.is_empty() || !self.choice_members.is_empty())
+    }
+
+    /// Combine two envelopes that describe the same chunk. The fingerprint
+    /// is taken from `self` when present there, otherwise from `other`; the
+    /// members are united, `self` winning a key both carry, per choice for
+    /// the choice members.
     #[must_use]
     pub fn merge(self, other: Self) -> Self {
+        let mut members = other.members;
+        members.extend(self.members);
+        let mut choice_members = other.choice_members;
+        for (index, mine) in self.choice_members {
+            choice_members.entry(index).or_default().extend(mine);
+        }
         Self {
             system_fingerprint: self.system_fingerprint.or(other.system_fingerprint),
+            members,
+            choice_members,
         }
     }
 
@@ -735,7 +759,151 @@ mod tests {
     fn envelope(fingerprint: Option<&str>) -> OpenAiChatEnvelope {
         OpenAiChatEnvelope {
             system_fingerprint: fingerprint.map(str::to_string),
+            ..OpenAiChatEnvelope::default()
         }
+    }
+
+    fn object(value: serde_json::Value) -> Map<String, Value> {
+        match value {
+            Value::Object(map) => map,
+            other => panic!("not an object: {other}"),
+        }
+    }
+
+    fn carrying(members: Value, choice_members: &[(u32, Value)]) -> OpenAiChatEnvelope {
+        OpenAiChatEnvelope {
+            members: object(members),
+            choice_members: choice_members
+                .iter()
+                .map(|(index, members)| (*index, object(members.clone())))
+                .collect(),
+            ..OpenAiChatEnvelope::default()
+        }
+    }
+
+    #[test]
+    fn envelope_merge_unites_members_with_self_winning_a_key() {
+        // Arrange
+        let mine = carrying(
+            serde_json::json!({"provider": "mine", "service_tier": "flex"}),
+            &[(0, serde_json::json!({"native_finish_reason": "mine"}))],
+        );
+        let theirs = carrying(
+            serde_json::json!({"provider": "theirs", "obfuscation": "x"}),
+            &[
+                (
+                    0,
+                    serde_json::json!({"native_finish_reason": "theirs", "logprobs_note": 1}),
+                ),
+                (1, serde_json::json!({"native_finish_reason": "second"})),
+            ],
+        );
+
+        // Act
+        let merged = mine.merge(theirs);
+
+        // Assert
+        assert_eq!(
+            Value::Object(merged.members),
+            serde_json::json!({"provider": "mine", "service_tier": "flex", "obfuscation": "x"})
+        );
+        assert_eq!(
+            Value::Object(merged.choice_members[&0].clone()),
+            serde_json::json!({"native_finish_reason": "mine", "logprobs_note": 1})
+        );
+        assert_eq!(
+            Value::Object(merged.choice_members[&1].clone()),
+            serde_json::json!({"native_finish_reason": "second"})
+        );
+    }
+
+    #[test]
+    fn clearing_the_fingerprint_reports_empty_only_when_no_member_is_carried() {
+        let rows = [
+            ("fingerprint only", envelope(Some("fp_x")), true),
+            (
+                "fingerprint and top-level members",
+                OpenAiChatEnvelope {
+                    system_fingerprint: Some("fp_x".into()),
+                    ..carrying(serde_json::json!({"provider": "p"}), &[])
+                },
+                false,
+            ),
+            (
+                "fingerprint and choice members",
+                OpenAiChatEnvelope {
+                    system_fingerprint: Some("fp_x".into()),
+                    ..carrying(
+                        serde_json::json!({}),
+                        &[(0, serde_json::json!({"native_finish_reason": "stop"}))],
+                    )
+                },
+                false,
+            ),
+        ];
+        for (name, mut envelope, expected) in rows {
+            // Act
+            let empty = envelope.clear_system_fingerprint();
+
+            // Assert
+            assert_eq!(empty, expected, "{name}");
+            assert_eq!(envelope.system_fingerprint, None, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_envelope_carries_only_members_when_it_holds_members_and_no_fingerprint() {
+        let rows = [
+            ("empty", OpenAiChatEnvelope::default(), false),
+            ("fingerprint only", envelope(Some("fp_x")), false),
+            (
+                "top-level members",
+                carrying(serde_json::json!({"provider": "p"}), &[]),
+                true,
+            ),
+            (
+                "choice members",
+                carrying(
+                    serde_json::json!({}),
+                    &[(0, serde_json::json!({"native_finish_reason": "stop"}))],
+                ),
+                true,
+            ),
+            (
+                "members and fingerprint",
+                OpenAiChatEnvelope {
+                    system_fingerprint: Some("fp_x".into()),
+                    ..carrying(serde_json::json!({"provider": "p"}), &[])
+                },
+                false,
+            ),
+        ];
+        for (name, envelope, expected) in rows {
+            assert_eq!(envelope.carries_only_members(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn without_the_fingerprint_a_meta_keeps_its_carried_chat_members() {
+        // Arrange
+        let members = carrying(serde_json::json!({"provider": "p"}), &[]);
+        let meta = UpstreamMeta {
+            openai_chat: Some(OpenAiChatEnvelope {
+                system_fingerprint: Some("fp_x".into()),
+                ..members.clone()
+            }),
+            ..UpstreamMeta::default()
+        };
+
+        // Act
+        let cleared = meta.without_system_fingerprint();
+
+        // Assert
+        assert_eq!(
+            cleared.and_then(|meta| meta.openai_chat),
+            Some(members),
+            "the members survive the fingerprint dedup"
+        );
     }
 
     #[test]

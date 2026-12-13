@@ -6,7 +6,9 @@
 //! fallback WARN shows the stream's opening shape without carrying any
 //! text, ids, model names or token counts.
 
-use routectl_core::{ChatChunk, OpaqueSseEvent, ResponsesEnvelope, UpstreamMeta};
+use routectl_core::{
+    ChatChunk, OpaqueSseEvent, OpenAiChatEnvelope, ResponsesEnvelope, UpstreamMeta,
+};
 
 /// Stable label for a chunk that is NOT content-bearing. First match wins:
 /// carriage > role > empty_text > empty_reasoning > finish > usage >
@@ -39,9 +41,9 @@ pub(super) fn precontent_kind(chunk: &ChatChunk) -> &'static str {
 
 /// True when `chunk` has exactly one choice, at index 0, carrying only an
 /// empty reasoning string, and the chunk carries nothing else besides its
-/// id/model stamps. A long thinking block streams many of these before its
-/// first typed detail; they show the upstream is alive and are not
-/// metadata. Multi-choice chunks never match, so each choice keeps its own
+/// id/model stamps and Chat envelope members (see [`is_chat_member_carriage`]).
+/// A long thinking block streams many of these before its first typed
+/// detail; they show the upstream is alive and are not metadata. Multi-choice chunks never match, so each choice keeps its own
 /// buffered entry for replay.
 pub(super) fn is_empty_reasoning_only(chunk: &ChatChunk) -> bool {
     let [choice] = chunk.choices.as_slice() else {
@@ -49,7 +51,10 @@ pub(super) fn is_empty_reasoning_only(chunk: &ChatChunk) -> bool {
     };
     let delta = &choice.delta;
     chunk.usage.is_none()
-        && chunk.upstream_meta.is_none()
+        && chunk
+            .upstream_meta
+            .as_ref()
+            .is_none_or(is_chat_member_carriage)
         && chunk.opaque_events.is_empty()
         && choice.index == 0
         && choice.finish_reason.is_none()
@@ -63,8 +68,8 @@ pub(super) fn is_empty_reasoning_only(chunk: &ChatChunk) -> bool {
 
 /// True when everything `chunk` carries besides its id/model stamps is
 /// carriage for a same-dialect client: unmodeled members of a known event
-/// (`OpaqueSseEvent::KnownEventExtras`), Responses output item members, and
-/// the wire-dialect stamp that routes them. Such a chunk exists only because
+/// (`OpaqueSseEvent::KnownEventExtras`), Responses output item members, Chat
+/// chunk and choice members, and the wire-dialect stamp that routes them. Such a chunk exists only because
 /// the upstream event produced nothing canonical, so the same stream without
 /// carriage would not have had it.
 pub(super) fn is_carriage_only(chunk: &ChatChunk) -> bool {
@@ -93,19 +98,36 @@ pub(super) fn is_carriage_only(chunk: &ChatChunk) -> bool {
 }
 
 /// Whether `meta` holds nothing but carriage, and whether it carries any
-/// Responses output item members.
+/// Responses output item members or Chat envelope members. A Chat envelope
+/// holding a `system_fingerprint` is metadata, not carriage.
 fn carriage_meta(meta: &UpstreamMeta) -> (bool, bool) {
     let mut rest = meta.clone();
     rest.wire_dialect = None;
+    let chat = rest.openai_chat.take();
+    let carries_chat = chat
+        .as_ref()
+        .is_some_and(OpenAiChatEnvelope::carries_only_members);
     let envelope = rest.openai_responses.take().unwrap_or_default();
     let carries_items =
         !envelope.added_item_members.is_empty() || !envelope.item_members.is_empty();
     let mut envelope_rest = envelope;
     envelope_rest.added_item_members = Default::default();
     envelope_rest.item_members = Default::default();
-    let only_carriage =
-        rest == UpstreamMeta::default() && envelope_rest == ResponsesEnvelope::default();
-    (only_carriage, carries_items)
+    let only_carriage = rest == UpstreamMeta::default()
+        && envelope_rest == ResponsesEnvelope::default()
+        && (chat.is_none() || carries_chat);
+    (only_carriage, carries_items || carries_chat)
+}
+
+/// True when `meta` holds only Chat chunk or choice members and the
+/// wire-dialect stamp that routes them.
+fn is_chat_member_carriage(meta: &UpstreamMeta) -> bool {
+    meta.openai_responses.is_none()
+        && meta
+            .openai_chat
+            .as_ref()
+            .is_some_and(OpenAiChatEnvelope::carries_only_members)
+        && carriage_meta(meta).0
 }
 
 /// Ordered run-length summary of the kinds of `chunks`, e.g.
