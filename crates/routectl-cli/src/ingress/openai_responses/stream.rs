@@ -343,15 +343,19 @@ fn emit_text_delta(
     state.current_text.push_str(text);
     let part = state.message_part;
     note_part(&mut state.current_parts, part);
+    let item_id = state.message_source.id.clone();
     push_event(
         state,
         events,
         "response.output_text.delta",
-        json!({
-            "output_index": output_index,
-            "content_index": 0,
-            "delta": text,
-        }),
+        with_item_id(
+            item_id.as_deref(),
+            json!({
+                "output_index": output_index,
+                "content_index": 0,
+                "delta": text,
+            }),
+        ),
     );
 }
 
@@ -442,15 +446,19 @@ fn ensure_text_item(
             "item": added,
         }),
     );
+    let item_id = source_id(&opened);
     push_event(
         state,
         events,
         "response.content_part.added",
-        json!({
-            "output_index": output_index,
-            "content_index": 0,
-            "part": output_text_block(""),
-        }),
+        with_item_id(
+            item_id.as_deref(),
+            json!({
+                "output_index": output_index,
+                "content_index": 0,
+                "part": output_text_block(""),
+            }),
+        ),
     );
     replay_held(&opened, state, events, edits);
     output_index
@@ -500,18 +508,16 @@ fn emit_reasoning_detail(
     // `summary[]` / `content[]` positions one-for-one.
     let is_summary = matches!(d.kind, ReasoningDetailKind::Summary);
     let part_index = enter_reasoning_part(ReasoningPartKey::of(d), is_summary, text, state, events);
-    let data = match d.kind {
-        ReasoningDetailKind::Summary => json!({
-            "output_index": output_index,
-            "summary_index": part_index,
-            "delta": text,
-        }),
-        _ => json!({
-            "output_index": output_index,
-            "content_index": part_index,
-            "delta": text,
-        }),
+    let index_key = if is_summary {
+        "summary_index"
+    } else {
+        "content_index"
     };
+    let data = reasoning_part_event(
+        (output_index, d.id.as_deref()),
+        (index_key, part_index),
+        ("delta", json!(text)),
+    );
     push_event(state, events, event_name, data);
 }
 
@@ -561,7 +567,13 @@ fn enter_reasoning_part(
     let closed = open_part.replace(opened);
     let (output_index, item_id) = (*output_index, detail_id.clone());
     if let Some(closed) = closed {
-        close_reasoning_part(output_index, item_id.as_deref(), closed, state, events);
+        close_reasoning_part(
+            (output_index, item_id.as_deref()),
+            closed,
+            false,
+            state,
+            events,
+        );
     }
     open_reasoning_part(
         (output_index, item_id.as_deref()),
@@ -648,11 +660,13 @@ fn reasoning_part_event(
 }
 
 /// Close `part` of the reasoning item at `output_index`: its whole text,
-/// then the part itself.
+/// then the part itself. A summary part `interrupted` by a stream failure
+/// closes with `status: "incomplete"`; the content part event has no such
+/// member.
 fn close_reasoning_part(
-    output_index: u64,
-    item_id: Option<&str>,
+    (output_index, item_id): (u64, Option<&str>),
     part: OpenReasoningPart,
+    interrupted: bool,
     state: &mut ResponsesStreamState,
     events: &mut Vec<SseEvent>,
 ) {
@@ -665,16 +679,18 @@ fn close_reasoning_part(
         event_name.text_done,
         reasoning_part_event(item, index, ("text", json!(part.text))),
     );
-    push_event(
-        state,
-        events,
-        event_name.done,
-        reasoning_part_event(
-            item,
-            index,
-            ("part", json!({"type": part_type, "text": part.text})),
-        ),
+    let mut done = reasoning_part_event(
+        item,
+        index,
+        ("part", json!({"type": part_type, "text": part.text})),
     );
+    if interrupted
+        && part.is_summary
+        && let Some(obj) = done.as_object_mut()
+    {
+        obj.insert("status".into(), Value::String("incomplete".into()));
+    }
+    push_event(state, events, event_name.done, done);
 }
 
 /// Open a `reasoning` item if one is not already open, closing any
@@ -792,19 +808,26 @@ fn flush_tool_calls(
             json!({"output_index": output_index, "item": item.clone()}),
         );
         replay_held(&item, state, events, edits);
+        let item_id = source_id(&item);
         if !buf.arguments.is_empty() {
             push_event(
                 state,
                 events,
                 "response.function_call_arguments.delta",
-                json!({"output_index": output_index, "delta": buf.arguments}),
+                with_item_id(
+                    item_id.as_deref(),
+                    json!({"output_index": output_index, "delta": buf.arguments}),
+                ),
             );
         }
         push_event(
             state,
             events,
             "response.function_call_arguments.done",
-            json!({"output_index": output_index, "arguments": buf.arguments}),
+            with_item_id(
+                item_id.as_deref(),
+                json!({"output_index": output_index, "arguments": buf.arguments}),
+            ),
         );
         let done_item = with_function_call_members(
             stamp_namespace(
@@ -885,6 +908,16 @@ fn emit_carried_item(
 // ---------------------------------------------------------------------------
 
 fn close_open_item(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>) {
+    close_open_item_as(state, events, false);
+}
+
+/// Close the open item; `interrupted` when a stream failure cuts it short,
+/// so a reasoning summary part still open closes as incomplete.
+fn close_open_item_as(
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<SseEvent>,
+    interrupted: bool,
+) {
     match state.open.take() {
         Some(OpenOutputItem::Text {
             output_index,
@@ -911,25 +944,32 @@ fn close_open_item(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>)
                 &item_members,
                 sole_part.as_ref(),
             );
+            let item_id = source_id(&done_item);
             push_event(
                 state,
                 events,
                 "response.output_text.done",
-                json!({
-                    "output_index": output_index,
-                    "content_index": 0,
-                    "text": text,
-                }),
+                with_item_id(
+                    item_id.as_deref(),
+                    json!({
+                        "output_index": output_index,
+                        "content_index": 0,
+                        "text": text,
+                    }),
+                ),
             );
             push_event(
                 state,
                 events,
                 "response.content_part.done",
-                json!({
-                    "output_index": output_index,
-                    "content_index": 0,
-                    "part": done_part,
-                }),
+                with_item_id(
+                    item_id.as_deref(),
+                    json!({
+                        "output_index": output_index,
+                        "content_index": 0,
+                        "part": done_part,
+                    }),
+                ),
             );
             push_event(
                 state,
@@ -948,7 +988,13 @@ fn close_open_item(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>)
             ..
         }) => {
             if let Some(part) = open_part {
-                close_reasoning_part(output_index, detail_id.as_deref(), part, state, events);
+                close_reasoning_part(
+                    (output_index, detail_id.as_deref()),
+                    part,
+                    interrupted,
+                    state,
+                    events,
+                );
             }
             push_event(
                 state,
@@ -1195,7 +1241,7 @@ pub(super) fn render_error_eos_internal(
     // A client that never saw `response.created` would reject a bare
     // `response.failed`; open the envelope first if needed.
     ensure_created(state, &mut events);
-    close_open_item(state, &mut events);
+    close_open_item_as(state, &mut events, true);
 
     let msg = routectl_core::sanitize_for_log_with_cap(
         &error.to_string(),
@@ -1279,6 +1325,19 @@ fn usage_from_delta(u: &UsageDelta) -> Usage {
         server_tool_use: u.server_tool_use.clone(),
         extras: Default::default(),
     }
+}
+
+/// The `id` of the output item `item`, which its events name as `item_id`.
+fn source_id(item: &Value) -> Option<String> {
+    item.get("id").and_then(Value::as_str).map(str::to_owned)
+}
+
+/// `data` naming the item it belongs to by `item_id`, when the item has one.
+fn with_item_id(item_id: Option<&str>, mut data: Value) -> Value {
+    if let (Some(id), Some(obj)) = (item_id, data.as_object_mut()) {
+        obj.insert("item_id".into(), Value::String(id.to_owned()));
+    }
+    data
 }
 
 /// Push an event whose `data` is `{type, sequence_number, ...extras}`,

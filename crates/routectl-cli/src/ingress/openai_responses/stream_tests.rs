@@ -2134,6 +2134,8 @@ const PART_KINDS: [PartKind; 2] = [
 
 const REASONING_DONE: &str = "reasoning item done";
 
+const SUMMARY_PART_DONE: &str = "response.reasoning_summary_part.done";
+
 /// The reasoning events of the item at `output_index`, in order, each as
 /// its type, part index and text: the delta, the done text, or the part's
 /// text. The item's own close reads as [`REASONING_DONE`].
@@ -2207,14 +2209,18 @@ fn reasoning_parts_stream_their_open_and_close_events_in_vendor_order() {
             "{}",
             kind.row
         );
-        let part_events = all_data(&events).into_iter().filter(|d| {
-            d["output_index"] == 0
-                && [kind.added, kind.text_done, kind.part_done]
-                    .contains(&d["type"].as_str().unwrap())
-        });
+        let part_events: Vec<Value> = all_data(&events)
+            .into_iter()
+            .filter(|d| {
+                d["output_index"] == 0
+                    && [kind.added, kind.delta, kind.text_done, kind.part_done]
+                        .contains(&d["type"].as_str().unwrap())
+            })
+            .collect();
+        assert_eq!(part_events.len(), 10, "{}", kind.row);
         for d in part_events {
             assert_eq!(d["item_id"], "rs_1", "{}: {d}", kind.row);
-            if d["type"] != kind.text_done {
+            if [kind.added, kind.part_done].contains(&d["type"].as_str().unwrap()) {
                 assert_eq!(d["part"]["type"], kind.part_type, "{}: {d}", kind.row);
             }
         }
@@ -2222,7 +2228,9 @@ fn reasoning_parts_stream_their_open_and_close_events_in_vendor_order() {
 }
 
 /// However the reasoning item closes, its open part closes first with its
-/// text `done` and part `done` events.
+/// text `done` and part `done` events. Only a stream error marks the summary
+/// part `done` incomplete; no other close, and no content part, carries a
+/// status.
 #[test]
 fn an_open_reasoning_part_closes_on_every_item_close_path() {
     type Closer = fn(&mut ResponsesStreamState) -> Vec<SseEvent>;
@@ -2261,7 +2269,75 @@ fn an_open_reasoning_part_closes_on_every_item_close_path() {
                 "{}: {row}",
                 kind.row
             );
+            let part_done = events_named(&events, kind.part_done);
+            assert_eq!(part_done.len(), 1, "{}: {row}", kind.row);
+            let interrupted_summary = row == "stream error" && kind.part_done == SUMMARY_PART_DONE;
+            let expected_status = interrupted_summary.then(|| json!("incomplete"));
+            assert_eq!(
+                part_done[0].get("status").cloned(),
+                expected_status,
+                "{}: {row}: {}",
+                kind.row,
+                part_done[0]
+            );
         }
+    }
+}
+
+/// A message item and a function call item, each opened with an id, then
+/// the stream's end.
+fn stream_items_with_ids(message_id: Option<&str>, call_id: Option<&str>) -> Vec<SseEvent> {
+    let mut state = fresh();
+    let mut chunks = vec![item_text_chunk(message_id, "hi")];
+    if let Some(id) = call_id {
+        let dialect = Some(routectl_core::wire_check::IngressDialect::Responses);
+        chunks.push(item_members_chunk(dialect, true, |m| {
+            m.function_call
+                .insert("call_1".into(), members_of(json!({"id": id})));
+        }));
+    }
+    chunks.push(tool_chunk(0, "call_1", "f", "{}"));
+    chunks.push(finish_chunk("tool_calls", None));
+    let mut events = Vec::new();
+    for chunk in chunks {
+        events.extend(render(&mut state, chunk));
+    }
+    events.extend(render_eos_internal(&mut state));
+    events
+}
+
+/// Every text and argument event names the item it belongs to by
+/// `item_id`, the item's own id, when the item has one; an item with no id
+/// gives its events none.
+#[test]
+fn text_and_argument_events_name_their_item_when_it_has_an_id() {
+    // (event, the item's id)
+    let rows = [
+        ("response.content_part.added", "m1"),
+        ("response.output_text.delta", "m1"),
+        ("response.output_text.done", "m1"),
+        ("response.content_part.done", "m1"),
+        ("response.function_call_arguments.delta", "fc_1"),
+        ("response.function_call_arguments.done", "fc_1"),
+    ];
+    // Arrange
+    let with_ids = stream_items_with_ids(Some("m1"), Some("fc_1"));
+    let without_ids = stream_items_with_ids(None, None);
+
+    for (event, item_id) in rows {
+        // Act
+        let named = events_named(&with_ids, event);
+        let unnamed = events_named(&without_ids, event);
+
+        // Assert
+        assert_eq!(named.len(), 1, "{event}");
+        assert_eq!(named[0]["item_id"], item_id, "{event}: {}", named[0]);
+        assert_eq!(unnamed.len(), 1, "{event}");
+        assert!(
+            unnamed[0].get("item_id").is_none(),
+            "{event}: {}",
+            unnamed[0]
+        );
     }
 }
 
