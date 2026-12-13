@@ -136,8 +136,9 @@ pub use tool_def::{CustomTool, ToolDef};
 pub use tool_pairing::{ToolPairingDefect, ToolPairingError, validate_tool_pairing};
 pub use translation_report::{TranslationKey, TranslationReason, TranslationReport};
 pub use upstream_meta::{
-    AnthropicUnifiedQuota, CodexQuota, OpenAiChatEnvelope, OpeningUsage, OpeningUsageOrigin,
-    ResponsesEnvelope, ResponsesItemMembers, UpstreamMeta, UsageInputSource, renders_unknowns,
+    AnthropicUnifiedQuota, CodexQuota, MessageItemKey, MessageItemKeys, OpenAiChatEnvelope,
+    OpeningUsage, OpeningUsageOrigin, ResponsesEnvelope, ResponsesItemMembers, UpstreamMeta,
+    UsageInputSource, renders_unknowns,
 };
 pub use upstream_reason::UpstreamReason;
 pub use upstream_scrub::{

@@ -28,16 +28,16 @@ use uuid::Uuid;
 
 use routectl_core::{
     CacheCreation, ChatRequest, ChatResponse, Choice, ContentPart, Error, KnownContentPart,
-    Message, MessageContent, ReasoningDetail, ReasoningDetailKind, RequestObservation,
-    ResponsesEnvelope, ResponsesItemMembers, Result, Role, UpstreamMeta, Usage,
+    Message, MessageContent, MessageItemKey, MessageItemKeys, ReasoningDetail, ReasoningDetailKind,
+    RequestObservation, ResponsesEnvelope, ResponsesItemMembers, Result, Role, UpstreamMeta, Usage,
     parse_cache_lifetime_member, sanitize_for_log,
     wire_check::{IngressDialect, WireTap},
 };
 
 use super::empty_optional::EmptyOptionalFilter;
 use super::response_types::{
-    IncompleteDetails, ReasoningContent, ReasoningSummary, ResponseOutputItem,
-    ResponsesOutputContent, ResponsesResponse, ResponsesUsage,
+    IncompleteDetails, OUTPUT_TEXT_PART_KEYS, ReasoningContent, ReasoningSummary,
+    ResponseOutputItem, ResponsesOutputContent, ResponsesResponse, ResponsesUsage,
 };
 use super::{AuthKind, client_carries_unmodeled_items, lane_format_tag};
 
@@ -244,7 +244,14 @@ fn complete_meta(
 /// its `call_id`.
 fn output_item_members(output: &[ResponseOutputItem]) -> ResponsesItemMembers {
     let mut item_members = ResponsesItemMembers::default();
+    let mut message_keys = MessageItemKeys::default();
     for item in output {
+        if let ResponseOutputItem::Message { id, content, .. } = item {
+            let key = message_keys.next(id);
+            item_members
+                .message_parts
+                .extend(output_text_part_members(&key, content));
+        }
         let (by_identity, identity, members) = match item {
             ResponseOutputItem::Message { id, members, .. } => {
                 (&mut item_members.message, id, members)
@@ -264,6 +271,23 @@ fn output_item_members(output: &[ResponseOutputItem]) -> ResponsesItemMembers {
         }
     }
     item_members
+}
+
+/// The carried members of each `output_text` part of the message item
+/// keyed `key`, by the part's position in its `content`.
+fn output_text_part_members<'a>(
+    key: &'a MessageItemKey,
+    content: &'a [ResponsesOutputContent],
+) -> impl Iterator<Item = ((MessageItemKey, u32), serde_json::Map<String, Value>)> + 'a {
+    content.iter().enumerate().filter_map(move |(index, part)| {
+        let ResponsesOutputContent::OutputText { members, .. } = part else {
+            return None;
+        };
+        let mut members = members.clone();
+        members.retain(|name, _| !OUTPUT_TEXT_PART_KEYS.contains(&name.as_str()));
+        let index = u32::try_from(index).ok()?;
+        (!members.is_empty()).then(|| ((key.clone(), index), members))
+    })
 }
 
 /// The id of the first `message` output item, when the upstream sent a

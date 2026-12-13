@@ -923,3 +923,109 @@ fn a_forward_compat_output_item_type_tag_is_scrubbed_in_its_debug_line() {
         );
     }
 }
+
+/// The part members a complete body carried, by item key and part index.
+fn part_members(resp: ChatResponse) -> Vec<((MessageItemKey, u32), Value)> {
+    resp.upstream_meta
+        .and_then(|meta| meta.openai_responses)
+        .map(|envelope| envelope.item_members.message_parts)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(key, members)| (key, Value::Object(members)))
+        .collect()
+}
+
+fn message_item(id: Option<&str>, logprobs: i64) -> Value {
+    let mut item = json!({"type": "message", "role": "assistant", "status": "completed",
+        "content": [{"type": "output_text", "text": "a", "annotations": [],
+                     "logprobs": [{"token": "a", "logprob": logprobs}]}]});
+    if let Some(id) = id {
+        item["id"] = json!(id);
+    }
+    item
+}
+
+fn logprobs(value: i64) -> Value {
+    json!({"logprobs": [{"token": "a", "logprob": value}]})
+}
+
+/// Each message item's `output_text` logprobs are carried under that item's
+/// own key and the part's index: its id, else its position among the
+/// message items when the id is missing or an earlier item used it.
+#[test]
+fn translate_carries_output_text_part_members_under_each_items_own_key() {
+    let rows = [
+        (
+            "two items",
+            vec![
+                message_item(Some("msg_1"), -1),
+                message_item(Some("msg_2"), -2),
+            ],
+            vec![
+                (MessageItemKey::Id("msg_1".into()), logprobs(-1)),
+                (MessageItemKey::Id("msg_2".into()), logprobs(-2)),
+            ],
+        ),
+        (
+            "missing id",
+            vec![message_item(Some("msg_1"), -1), message_item(None, -2)],
+            vec![
+                (MessageItemKey::Id("msg_1".into()), logprobs(-1)),
+                (MessageItemKey::Ordinal(1), logprobs(-2)),
+            ],
+        ),
+        (
+            "duplicate id",
+            vec![
+                message_item(Some("msg_1"), -1),
+                message_item(Some("msg_1"), -2),
+            ],
+            vec![
+                (MessageItemKey::Id("msg_1".into()), logprobs(-1)),
+                (MessageItemKey::Ordinal(1), logprobs(-2)),
+            ],
+        ),
+    ];
+    for (row, output, expected) in rows {
+        // Arrange
+        let body = json!({"id": "resp_01", "status": "completed", "model": "m",
+                          "output": output});
+
+        // Act
+        let carried = part_members(parse(body));
+
+        // Assert
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(key, members)| ((key, 0), members))
+            .collect();
+        assert_eq!(carried, expected, "{row}");
+    }
+}
+
+/// A part's `type`, `text` and `annotations` are the render's own and are
+/// never carried; a part with nothing else carries nothing, and a part
+/// after a refusal keeps its own index.
+#[test]
+fn translate_never_carries_the_typed_output_text_names() {
+    // Arrange
+    let body = json!({"id": "resp_01", "status": "completed", "model": "m",
+        "output": [{"type": "message", "id": "msg_1", "role": "assistant",
+                    "content": [
+                        {"type": "output_text", "text": "a", "annotations": [{"k": 1}]},
+                        {"type": "refusal", "refusal": "no"},
+                        {"type": "output_text", "text": "b", "annotations": [],
+                         "logprobs": []}]}]});
+
+    // Act
+    let carried = part_members(parse(body));
+
+    // Assert
+    assert_eq!(
+        carried,
+        [(
+            (MessageItemKey::Id("msg_1".into()), 2),
+            json!({"logprobs": []})
+        )]
+    );
+}

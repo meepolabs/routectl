@@ -3,7 +3,7 @@
 //! carried it; any other client gets nothing.
 
 use routectl_core::wire_check::IngressDialect;
-use routectl_core::{ChatChunk, OpaqueSseEvent, RequestProvenance};
+use routectl_core::{ChatChunk, MessageItemKey, OpaqueSseEvent, RequestProvenance};
 use serde_json::{Map, Value, json};
 
 use super::ResponsesStreamState;
@@ -412,6 +412,116 @@ fn a_library_stream_carries_no_item_members_and_no_events() {
             !carried(&chunks).is_empty(),
             expected,
             "{row}: carried events"
+        );
+    }
+}
+
+fn message_item_events(output_index: u32, id: Option<&str>, logprobs: i64) -> [Value; 2] {
+    let mut item = json!({"type": "message", "role": "assistant", "content": []});
+    if let Some(id) = id {
+        item["id"] = json!(id);
+    }
+    let added = json!({"type": "response.output_item.added", "output_index": output_index,
+                       "item": item.clone()});
+    item["status"] = json!("completed");
+    item["content"] = json!([{"type": "output_text", "text": "a", "annotations": [],
+                              "logprobs": [{"token": "a", "logprob": logprobs}]}]);
+    let done = json!({"type": "response.output_item.done", "output_index": output_index,
+                      "item": item});
+    [added, done]
+}
+
+/// The part members the stream carried, by item key and part index.
+fn streamed_part_members(chunks: &[Vec<ChatChunk>]) -> Vec<((MessageItemKey, u32), Value)> {
+    chunks
+        .iter()
+        .flatten()
+        .filter_map(|c| c.upstream_meta.as_ref()?.openai_responses.as_ref())
+        .flat_map(|envelope| envelope.item_members.message_parts.clone())
+        .map(|(key, members)| (key, Value::Object(members)))
+        .collect()
+}
+
+/// Each streamed message item's `output_text` logprobs ride its done event
+/// under that item's own key: its id, else its position among the message
+/// items when the id is missing or an earlier item used it.
+#[test]
+fn output_text_part_members_ride_the_item_done_under_each_items_own_key() {
+    let logprobs = |value: i64| json!({"logprobs": [{"token": "a", "logprob": value}]});
+    let rows = [
+        (
+            "two items",
+            [Some("msg_1"), Some("msg_2")],
+            [
+                MessageItemKey::Id("msg_1".into()),
+                MessageItemKey::Id("msg_2".into()),
+            ],
+        ),
+        (
+            "missing id",
+            [Some("msg_1"), None],
+            [
+                MessageItemKey::Id("msg_1".into()),
+                MessageItemKey::Ordinal(1),
+            ],
+        ),
+        (
+            "duplicate id",
+            [Some("msg_1"), Some("msg_1")],
+            [
+                MessageItemKey::Id("msg_1".into()),
+                MessageItemKey::Ordinal(1),
+            ],
+        ),
+    ];
+    for (row, ids, keys) in rows {
+        // Arrange
+        let mut state = state(RequestProvenance::ResponsesIngress);
+        let [first_added, first_done] = message_item_events(0, ids[0], -1);
+        let [second_added, second_done] = message_item_events(1, ids[1], -2);
+
+        // Act
+        let per_event = drive(
+            &mut state,
+            &[
+                created(),
+                first_added,
+                second_added,
+                first_done,
+                second_done,
+            ],
+        );
+
+        // Assert
+        let [first, second] = keys;
+        assert_eq!(
+            streamed_part_members(&per_event),
+            [((first, 0), logprobs(-1)), ((second, 0), logprobs(-2))],
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn only_a_responses_client_gets_output_text_part_members() {
+    for (provenance, expected) in [
+        (RequestProvenance::ResponsesIngress, 1),
+        (RequestProvenance::OpenaiIngress, 0),
+        (RequestProvenance::AnthropicIngress, 0),
+        (RequestProvenance::Library, 0),
+    ] {
+        // Arrange
+        let mut state = state(provenance);
+        let [added, done] = message_item_events(0, Some("msg_1"), -1);
+
+        // Act
+        let per_event = drive(&mut state, &[created(), added, done]);
+
+        // Assert
+        assert_eq!(
+            streamed_part_members(&per_event).len(),
+            expected,
+            "{provenance:?}"
         );
     }
 }

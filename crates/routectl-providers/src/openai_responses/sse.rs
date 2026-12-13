@@ -39,9 +39,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use routectl_core::{
-    ChatChunk, Error, OpaqueSseEvent, ReasoningDetail, ReasoningDetailKind, RequestObservation,
-    RequestProvenance, ResponsesEnvelope, ResponsesItemMembers, Result, Role, ToolDef,
-    UpstreamMeta, UsageInputSource,
+    ChatChunk, Error, MessageItemKey, MessageItemKeys, OpaqueSseEvent, ReasoningDetail,
+    ReasoningDetailKind, RequestObservation, RequestProvenance, ResponsesEnvelope,
+    ResponsesItemMembers, Result, Role, ToolDef, UpstreamMeta, UsageInputSource,
     schema::{ChunkChoice, ChunkDelta, UsageDelta},
     wire_check::{IngressDialect, WireTap},
 };
@@ -64,7 +64,7 @@ use super::empty_optional::EmptyOptionalFilter;
 use super::response::{cache_details, map_finish_reason, upstream_error_from_failed};
 use super::response_types::{
     OUTPUT_FUNCTION_CALL_ITEM_KEYS, OUTPUT_MESSAGE_ITEM_KEYS, ResponsesResponse,
-    ResponsesStreamEvent, item_members, reasoning_item_members,
+    ResponsesStreamEvent, item_members, output_text_part_members, reasoning_item_members,
 };
 use super::{AuthKind, lane_format_tag};
 
@@ -86,8 +86,12 @@ enum ReasoningPart {
 /// Per-output-item streaming state.
 #[derive(Debug, Clone)]
 enum BlockState {
-    /// Assistant message item streaming text deltas.
-    Text { item_id: String },
+    /// Assistant message item streaming text deltas, and the key its
+    /// content parts' members are carried under.
+    Text {
+        item_id: String,
+        key: MessageItemKey,
+    },
     /// Reasoning item. Accumulates summary + content text for forward-
     /// compat tracing; the actual chunks are emitted as the deltas
     /// arrive. `encrypted_content` is captured at item.added (if
@@ -167,6 +171,8 @@ pub struct ResponsesStreamState {
     next_call_index: u32,
     /// Dense counter for `reasoning_details[].index`.
     next_detail_index: u32,
+    /// The keys of the message items opened so far.
+    message_keys: MessageItemKeys,
     /// True once `response.created` has been processed; used to emit
     /// the opening `delta.role="assistant"` chunk exactly once per
     /// stream, before any content delta.
@@ -407,7 +413,8 @@ impl ResponsesStreamState {
         let carrier = self.item_members_chunk(item, ItemEvent::Added);
         match item_type {
             "message" => {
-                self.blocks.insert(idx, BlockState::Text { item_id });
+                let key = self.message_keys.next(&item_id);
+                self.blocks.insert(idx, BlockState::Text { item_id, key });
             }
             "reasoning" => {
                 let detail_index = self.next_detail_index;
@@ -491,7 +498,7 @@ impl ResponsesStreamState {
         };
         let switches_item = self.last_text_index != Some(output_index);
         let opening_item_id = match self.blocks.get(&output_index) {
-            Some(BlockState::Text { item_id }) => {
+            Some(BlockState::Text { item_id, .. }) => {
                 (switches_item && !item_id.is_empty()).then(|| item_id.clone())
             }
             Some(state) => {
@@ -770,6 +777,9 @@ impl ResponsesStreamState {
         ) && let Some(item) = event.item.as_ref()
         {
             chunks.extend(self.item_members_chunk(item, ItemEvent::Done));
+            if let Some(BlockState::Text { key, .. }) = self.blocks.get(&idx) {
+                chunks.extend(self.part_members_chunk(key, item));
+            }
         }
         self.blocks.remove(&idx);
         chunks
@@ -818,6 +828,30 @@ impl ResponsesStreamState {
             ItemEvent::Added => envelope.added_item_members = by_item,
             ItemEvent::Done => envelope.item_members = by_item,
         }
+        Some(
+            self.carrier_chunk(
+                UpstreamMeta::from_responses_envelope(envelope)
+                    .with_wire_dialect(IngressDialect::Responses),
+            ),
+        )
+    }
+
+    /// The chunk carrying the members of the finished `message` item's
+    /// `output_text` parts, under the item's `key`. `None` when no part has
+    /// one, or for a client of another dialect.
+    fn part_members_chunk(&self, key: &MessageItemKey, item: &Value) -> Option<ChatChunk> {
+        if !self.carries_unmodeled() {
+            return None;
+        }
+        let parts = output_text_part_members(item.get("content")?);
+        if parts.is_empty() {
+            return None;
+        }
+        let mut envelope = ResponsesEnvelope::default();
+        envelope.item_members.message_parts = parts
+            .into_iter()
+            .map(|(index, members)| ((key.clone(), index), members))
+            .collect();
         Some(
             self.carrier_chunk(
                 UpstreamMeta::from_responses_envelope(envelope)

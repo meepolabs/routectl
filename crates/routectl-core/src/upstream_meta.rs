@@ -583,15 +583,22 @@ pub struct ResponsesItemMembers {
     pub function_call: BTreeMap<String, Map<String, Value>>,
     /// `reasoning` item members, keyed by the item `id`.
     pub reasoning: BTreeMap<String, Map<String, Value>>,
+    /// Members of a `message` item's content parts, keyed by the item's
+    /// [`MessageItemKey`] and the part's position in its `content`.
+    pub message_parts: BTreeMap<(MessageItemKey, u32), Map<String, Value>>,
 }
 
 impl ResponsesItemMembers {
-    /// True when no item carries a member.
+    /// True when no item or part carries a member.
     pub fn is_empty(&self) -> bool {
-        self.message.is_empty() && self.function_call.is_empty() && self.reasoning.is_empty()
+        self.message.is_empty()
+            && self.function_call.is_empty()
+            && self.reasoning.is_empty()
+            && self.message_parts.is_empty()
     }
 
-    /// Unite two sets of item members, `self` winning an item both carry.
+    /// Unite two sets of item members, `self` winning an item or part both
+    /// carry.
     #[must_use]
     pub fn merge(self, other: Self) -> Self {
         let mut message = other.message;
@@ -600,10 +607,50 @@ impl ResponsesItemMembers {
         function_call.extend(self.function_call);
         let mut reasoning = other.reasoning;
         reasoning.extend(self.reasoning);
+        let mut message_parts = other.message_parts;
+        message_parts.extend(self.message_parts);
         Self {
             message,
             function_call,
             reasoning,
+            message_parts,
+        }
+    }
+}
+
+/// Which `message` output item of one response a carried part belongs to.
+/// An upstream may send an item with no `id`, or two items with the same
+/// one, so the id alone cannot tell them apart.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum MessageItemKey {
+    /// The item's `id`: non-empty, and the first message item of the
+    /// response to carry it.
+    Id(String),
+    /// The item's position among the message items of the response, for an
+    /// item with no `id` or one an earlier message item already used.
+    Ordinal(u32),
+}
+
+/// Hands out the [`MessageItemKey`] of each `message` output item of one
+/// response, in the order the items appear. The parser that captures part
+/// members and the render that emits them each walk the items through one
+/// of these, so both derive the same key for the same item.
+#[derive(Debug, Clone, Default)]
+pub struct MessageItemKeys {
+    seen: std::collections::BTreeSet<String>,
+    next_ordinal: u32,
+}
+
+impl MessageItemKeys {
+    /// The key of the next message item, whose `id` is `id`.
+    pub fn next(&mut self, id: &str) -> MessageItemKey {
+        let ordinal = self.next_ordinal;
+        self.next_ordinal = self.next_ordinal.saturating_add(1);
+        if !id.is_empty() && self.seen.insert(id.to_owned()) {
+            MessageItemKey::Id(id.to_owned())
+        } else {
+            MessageItemKey::Ordinal(ordinal)
         }
     }
 }
@@ -779,6 +826,72 @@ mod tests {
                 .collect(),
             ..OpenAiChatEnvelope::default()
         }
+    }
+
+    fn part_members(key: MessageItemKey, index: u32, logprobs: i64) -> ResponsesItemMembers {
+        let mut members = ResponsesItemMembers::default();
+        members.message_parts.insert(
+            (key, index),
+            Map::from_iter([("logprobs".to_owned(), Value::from(logprobs))]),
+        );
+        members
+    }
+
+    #[test]
+    fn item_members_with_only_a_part_member_are_not_empty() {
+        // Arrange
+        let parts = part_members(MessageItemKey::Ordinal(0), 0, 1);
+
+        // Act + Assert
+        assert!(!parts.is_empty());
+        assert!(ResponsesItemMembers::default().is_empty());
+    }
+
+    #[test]
+    fn item_members_merge_unites_parts_with_self_winning_a_part() {
+        // Arrange
+        let shared = MessageItemKey::Id("msg_1".into());
+        let mine = part_members(shared.clone(), 0, 1);
+        let theirs = part_members(shared.clone(), 0, 2).merge(part_members(
+            MessageItemKey::Ordinal(1),
+            0,
+            3,
+        ));
+
+        // Act
+        let merged = mine.merge(theirs);
+
+        // Assert
+        assert_eq!(merged.message_parts.len(), 2);
+        assert_eq!(merged.message_parts[&(shared, 0)]["logprobs"], 1);
+        assert_eq!(
+            merged.message_parts[&(MessageItemKey::Ordinal(1), 0)]["logprobs"],
+            3
+        );
+    }
+
+    /// Each message item gets its own key: its id when it is non-empty and
+    /// unused, its position among the message items otherwise.
+    #[test]
+    fn message_item_keys_never_share_a_key_or_use_an_empty_id() {
+        // Arrange
+        let ids = ["msg_a", "", "msg_a", "msg_b", ""];
+        let mut keys = MessageItemKeys::default();
+
+        // Act
+        let handed: Vec<MessageItemKey> = ids.iter().map(|id| keys.next(id)).collect();
+
+        // Assert
+        assert_eq!(
+            handed,
+            [
+                MessageItemKey::Id("msg_a".into()),
+                MessageItemKey::Ordinal(1),
+                MessageItemKey::Ordinal(2),
+                MessageItemKey::Id("msg_b".into()),
+                MessageItemKey::Ordinal(4),
+            ]
+        );
     }
 
     #[test]

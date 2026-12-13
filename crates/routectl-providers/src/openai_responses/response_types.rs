@@ -224,6 +224,27 @@ impl<'de> Deserialize<'de> for ResponseOutputItem {
 /// lifecycle. Every other member is carried back to a Responses client.
 pub const OUTPUT_MESSAGE_ITEM_KEYS: &[&str] = &["type", "id", "role", "status", "content"];
 
+/// The `output_text` part members the Responses render writes itself.
+/// Every other member of the part is carried back to a Responses client.
+pub const OUTPUT_TEXT_PART_KEYS: &[&str] = &["type", "text", "annotations"];
+
+/// The carried members of each `output_text` part of the `message` item
+/// `content`, keyed by the part's position in it.
+pub(super) fn output_text_part_members(content: &Value) -> Vec<(u32, Map<String, Value>)> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, part)| part.get("type").and_then(Value::as_str) == Some("output_text"))
+        .filter_map(|(index, part)| {
+            let members = item_members(part, OUTPUT_TEXT_PART_KEYS);
+            let index = u32::try_from(index).ok()?;
+            (!members.is_empty()).then_some((index, members))
+        })
+        .collect()
+}
+
 /// The `reasoning` output item members the Responses render writes itself,
 /// whether or not it emits them. The item's `status` is not among them, so
 /// it is carried.
@@ -328,6 +349,9 @@ pub enum ResponsesOutputContent {
         #[serde(default)]
         #[allow(dead_code)]
         annotations: Vec<Value>,
+        /// The part's members beyond [`OUTPUT_TEXT_PART_KEYS`].
+        #[serde(flatten)]
+        members: Map<String, Value>,
     },
     Refusal {
         #[serde(default)]
