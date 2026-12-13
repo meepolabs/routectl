@@ -1,7 +1,7 @@
 //! The openai-compat response normalization declares, on a tap that checks
 //! the response, exactly the edits it makes: the `reasoning_content` rename
-//! and lift, and `cache_read_input_tokens` / `cache_creation_input_tokens`
-//! lifted from a usage sub-bag. A tap that does not check the response
+//! and lift, and `reasoning_tokens`, `cache_read_input_tokens` and
+//! `cache_creation_input_tokens` lifted from a usage sub-bag. A tap that does not check the response
 //! records nothing. The cache-write lift itself gives the same total on the
 //! complete and the streaming path.
 
@@ -40,7 +40,7 @@ type LiftRow = (
 #[test]
 fn each_response_lift_is_declared_only_when_it_fires() {
     use EditKind::{Add, Remove};
-    use EditSite::{CachedTokensAdd, ReasoningContentLift};
+    use EditSite::{CachedTokensAdd, ReasoningContentLift, UsageCountLift};
 
     let reasoning = json!({"role": "assistant", "content": "x", "reasoning_content": "why"});
     let plain = json!({"role": "assistant", "content": "x"});
@@ -50,7 +50,8 @@ fn each_response_lift_is_declared_only_when_it_fires() {
     let r = "/choices/*/message/reasoning";
     let cache = "/usage/cache_read_input_tokens";
     let write = "/usage/cache_creation_input_tokens";
-    let rows: [LiftRow; 9] = [
+    let reasoning_count = "/usage/reasoning_tokens";
+    let rows: [LiftRow; 12] = [
         (
             "lifting dialect, complete body",
             body(reasoning.clone(), no_usage.clone()),
@@ -129,6 +130,35 @@ fn each_response_lift_is_declared_only_when_it_fires() {
                 plain.clone(),
                 json!({"cache_creation_input_tokens": 4,
                        "prompt_tokens_details": {"cache_write_tokens": 4}}),
+            ),
+            ReasoningDialect::OpenAi,
+            false,
+            vec![],
+        ),
+        (
+            "reasoning tokens lifted from the completion sub-bag",
+            body(
+                plain.clone(),
+                json!({"completion_tokens_details": {"reasoning_tokens": 7}}),
+            ),
+            ReasoningDialect::OpenAi,
+            false,
+            vec![(UsageCountLift, reasoning_count, Add)],
+        ),
+        (
+            "reasoning tokens lifted on a stream's usage chunk",
+            json!({"choices": [],
+                   "usage": {"completion_tokens_details": {"reasoning_tokens": 7}}}),
+            ReasoningDialect::OpenAi,
+            true,
+            vec![(UsageCountLift, reasoning_count, Add)],
+        ),
+        (
+            "reasoning tokens already top-level",
+            body(
+                plain.clone(),
+                json!({"reasoning_tokens": 7,
+                       "completion_tokens_details": {"reasoning_tokens": 7}}),
             ),
             ReasoningDialect::OpenAi,
             false,
@@ -256,4 +286,60 @@ fn cache_write_total_lifts_equally_on_complete_and_stream() {
     for (name, usage, want) in rows {
         assert_eq!(cache_write_totals(&usage), (want, want), "{name}");
     }
+}
+
+/// What the wire check reports for a Chat upstream whose usage reports
+/// reasoning only inside `completion_tokens_details`, against the body a
+/// Chat client gets back: the lifted top-level count, and every detail
+/// member as sent. Declared, nothing is reported; undeclared, the added
+/// count is; a second change beside it is reported either way.
+#[test]
+fn the_wire_check_explains_the_lifted_reasoning_count_and_only_it() {
+    use routectl_core::wire_check::{LaneClass, PathClass, diff};
+
+    // Arrange
+    let usage = json!({"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30,
+                       "prompt_cache_hit_tokens": 4, "prompt_cache_miss_tokens": 6,
+                       "completion_tokens_details": {"reasoning_tokens": 7}});
+    let upstream = body(json!({"role": "assistant", "content": "x"}), usage);
+    let mut client = upstream.clone();
+    client["usage"]["reasoning_tokens"] = json!(7);
+    client["usage"]["cache_read_input_tokens"] = json!(4);
+    let mut client_with_other_change = client.clone();
+    client_with_other_change["usage"]["prompt_cache_miss_tokens"] = json!(0);
+    let tap = WireTap::checking_response(IngressDialect::Chat);
+    declare_response_lifts(Some(&tap), &upstream, ReasoningDialect::DeepSeek, false);
+    let contents = tap.take_response();
+    let edits = contents.edits(Leg::Response);
+    let findings = |output: &Value, edits: &[_]| -> Vec<(String, PathClass)> {
+        diff(&upstream, output, LaneClass::Fidelity, edits)
+            .findings
+            .into_iter()
+            .map(|f| (f.path.as_str().to_string(), f.class))
+            .collect()
+    };
+    let without_reasoning: Vec<_> = edits
+        .iter()
+        .filter(|e| e.site() != EditSite::UsageCountLift)
+        .cloned()
+        .collect();
+
+    // Act
+    let declared = findings(&client, edits);
+    let undeclared = findings(&client, &without_reasoning);
+    let control = findings(&client_with_other_change, edits);
+
+    // Assert
+    assert_eq!(declared, []);
+    assert_eq!(
+        undeclared,
+        [("/usage/reasoning_tokens".to_string(), PathClass::Added)]
+    );
+    assert_eq!(
+        control,
+        [(
+            "/usage/prompt_cache_miss_tokens".to_string(),
+            PathClass::Changed
+        )]
+    );
 }

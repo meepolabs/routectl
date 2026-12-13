@@ -2825,8 +2825,9 @@ async fn cross_anthropic_explicit_effort_wins_over_derived_on_deepseek() {
 //
 // Pins that openai-compat envelope / vendor / usage sub-bag fields do
 // NOT leak through canonical's `extras` flatten catchall to the
-// Anthropic client. See the strip+lift logic in
-// `openai_compat/response.rs::lift_and_strip_usage_extras` +
+// Anthropic client. See the lift in
+// `openai_compat/response.rs::lift_usage_extras` (the sub-bags then ride
+// usage extras stamped as Chat, which this render never emits) and
 // `strip_envelope_extras`. The unit tests in that module cover the
 // helper in isolation; this integration test pins the full stack:
 // wiremock noisy openai-compat body -> openai_compat normalize ->

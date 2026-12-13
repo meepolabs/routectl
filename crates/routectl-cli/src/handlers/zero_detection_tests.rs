@@ -483,6 +483,58 @@ fn chat_stream_with_reasoning_content() -> ResponseTemplate {
     ))
 }
 
+/// A Chat `usage` object carrying every vendor detail member: DeepSeek's
+/// cache hit and miss counts, nonzero audio and video prompt tokens beside
+/// the cache counts, and a completion details bag.
+fn vendor_detail_usage() -> Value {
+    json!({"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120,
+           "prompt_cache_hit_tokens": 60, "prompt_cache_miss_tokens": 40,
+           "prompt_tokens_details": {"cached_tokens": 60, "cache_write_tokens": 12,
+                                     "audio_tokens": 3, "video_tokens": 5},
+           "completion_tokens_details": {"reasoning_tokens": 7, "audio_tokens": 0,
+                                         "accepted_prediction_tokens": 2}})
+}
+
+/// The `usage` members a Chat client must get as [`vendor_detail_usage`]
+/// sent them.
+const VENDOR_DETAIL_MEMBERS: [&str; 4] = [
+    "prompt_cache_hit_tokens",
+    "prompt_cache_miss_tokens",
+    "prompt_tokens_details",
+    "completion_tokens_details",
+];
+
+fn chat_complete_with_vendor_detail_usage() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "id": "c1", "object": "chat.completion", "created": 1_700_000_000_i64,
+        "model": UPSTREAM, "system_fingerprint": null,
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     "message": {"role": "assistant", "content": "ok"}}],
+        "usage": vendor_detail_usage()
+    }))
+}
+
+fn chat_stream_with_vendor_detail_usage() -> ResponseTemplate {
+    sse_response(sse(
+        &[
+            (
+                None,
+                json!({"id": "c1", "object": "chat.completion.chunk",
+                       "created": 1_700_000_000_i64, "model": UPSTREAM,
+                       "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"},
+                                    "finish_reason": "stop"}]}),
+            ),
+            (
+                None,
+                json!({"id": "c1", "object": "chat.completion.chunk",
+                       "created": 1_700_000_000_i64, "model": UPSTREAM, "choices": [],
+                       "usage": vendor_detail_usage()}),
+            ),
+        ],
+        true,
+    ))
+}
+
 fn deepseek_model() -> ModelEntry {
     ModelEntry::new(PROVIDER, UPSTREAM)
         .with_reasoning_dialect(routectl_router::ReasoningDialect::Deepseek)
@@ -991,6 +1043,21 @@ fn chat_cases() -> Vec<Case> {
                 chat_provider,
             )
         },
+        case(
+            "chat/complete-vendor-detail-usage",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi}),
+            chat_complete_with_vendor_detail_usage(),
+            chat_provider,
+        ),
+        case(
+            "chat/stream-vendor-detail-usage",
+            Ingress::Chat,
+            json!({"model": ALIAS, "stream": true,
+                   "stream_options": {"include_usage": true}, "messages": hi}),
+            chat_stream_with_vendor_detail_usage(),
+            chat_provider,
+        ),
         case(
             "chat/complete-cached-tokens",
             Ingress::Chat,
@@ -3226,6 +3293,135 @@ async fn only_an_anthropic_client_receives_invoke_reply_members() {
         assert!(text.contains(output), "{row}: output usage: {text}");
         for member in members {
             assert_eq!(text.contains(member), expected, "{row}: {member}: {text}");
+        }
+    }
+}
+
+/// The `usage` object a client got: the complete body's, or the last one
+/// a stream carried.
+fn client_usage(body: &[u8], streamed: bool) -> Value {
+    if streamed {
+        return event_payloads(body)
+            .into_iter()
+            .filter_map(|payload| payload.get("usage").filter(|u| !u.is_null()).cloned())
+            .next_back()
+            .unwrap_or(Value::Null);
+    }
+    serde_json::from_slice::<Value>(body).expect("complete body")["usage"].clone()
+}
+
+/// A Chat client gets every vendor usage detail member the upstream sent,
+/// exactly as sent, on the complete and the streamed answer, beside the
+/// typed counts lifted from them.
+#[tokio::test]
+async fn a_chat_client_gets_the_vendor_usage_detail_members_as_sent() {
+    let hi = json!([{"role": "user", "content": "hi"}]);
+    let rows = [
+        (
+            "complete",
+            json!({"model": ALIAS, "messages": hi}),
+            chat_complete_with_vendor_detail_usage(),
+            false,
+        ),
+        (
+            "stream",
+            json!({"model": ALIAS, "stream": true,
+                   "stream_options": {"include_usage": true}, "messages": hi}),
+            chat_stream_with_vendor_detail_usage(),
+            true,
+        ),
+    ];
+    for (row, body, upstream, streamed) in rows {
+        // Arrange
+        let probe = case(row, Ingress::Chat, body, upstream, chat_provider);
+
+        // Act
+        let (_swap, client) = serve(&probe).await;
+
+        // Assert
+        let usage = client_usage(&client, streamed);
+        let sent = vendor_detail_usage();
+        for member in VENDOR_DETAIL_MEMBERS {
+            assert_eq!(usage[member], sent[member], "{row}: {member}: {usage}");
+        }
+        assert_eq!(usage["cache_read_input_tokens"], 60, "{row}: {usage}");
+        assert_eq!(usage["cache_creation_input_tokens"], 12, "{row}: {usage}");
+    }
+}
+
+/// A client of another dialect served by openai-compat never sees the
+/// vendor usage detail members, streamed or complete, and gets the typed
+/// counts lifted from them. Positive control: a Chat client gets them.
+#[tokio::test]
+async fn only_a_chat_client_receives_the_vendor_usage_detail_members() {
+    let hi = json!([{"role": "user", "content": "hi"}]);
+    let input = json!([{"type": "message", "role": "user",
+                        "content": [{"type": "input_text", "text": "hi"}]}]);
+    // (row, ingress, request body, upstream, streamed, members expected)
+    let rows = [
+        (
+            "anthropic client",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
+            chat_complete_with_vendor_detail_usage(),
+            false,
+            false,
+        ),
+        (
+            "anthropic stream client",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            chat_stream_with_vendor_detail_usage(),
+            true,
+            false,
+        ),
+        (
+            "responses client",
+            Ingress::Responses,
+            json!({"model": ALIAS, "input": input}),
+            chat_complete_with_vendor_detail_usage(),
+            false,
+            false,
+        ),
+        (
+            "chat client",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi}),
+            chat_complete_with_vendor_detail_usage(),
+            false,
+            true,
+        ),
+    ];
+    for (row, ingress, body, upstream, streamed, expected) in rows {
+        // Arrange
+        let probe = case(row, ingress, body, upstream, chat_provider);
+
+        // Act
+        let (_swap, client) = serve(&probe).await;
+
+        // Assert
+        let text = String::from_utf8_lossy(&client);
+        for member in [
+            "prompt_cache_hit_tokens",
+            "prompt_cache_miss_tokens",
+            "audio_tokens",
+            "video_tokens",
+            "accepted_prediction_tokens",
+        ] {
+            assert_eq!(text.contains(member), expected, "{row}: {member}: {text}");
+        }
+        if ingress == Ingress::Anthropic {
+            let usage = if streamed {
+                event_payloads(&client)
+                    .into_iter()
+                    .find(|p| p["type"] == "message_delta")
+                    .map(|p| p["usage"].clone())
+                    .expect("closing usage")
+            } else {
+                serde_json::from_slice::<Value>(&client).expect("body")["usage"].clone()
+            };
+            assert_eq!(usage["cache_read_input_tokens"], 60, "{row}: {usage}");
+            assert_eq!(usage["output_tokens"], 20, "{row}: {usage}");
         }
     }
 }

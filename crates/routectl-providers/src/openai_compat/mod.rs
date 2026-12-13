@@ -2218,6 +2218,10 @@ mod conversation_identity_tests;
 mod mantle_identity_tests;
 
 #[cfg(all(test, feature = "bedrock"))]
+#[path = "mantle_usage_detail_tests.rs"]
+mod mantle_usage_detail_tests;
+
+#[cfg(all(test, feature = "bedrock"))]
 mod mantle_header_tests {
     use super::{OpenAiCompatConfig, OpenAiCompatProvider};
     use crate::bedrock::auth::ResolvedCreds;

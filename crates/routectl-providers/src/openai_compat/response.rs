@@ -36,13 +36,12 @@ use super::dialect::ReasoningDialect;
 /// silently goes stale the next time a key is added here.
 pub const OPENAI_COMPAT_ENVELOPE_KEYS: &[&str] = &["object", "system_fingerprint", "cost"];
 
-/// OpenAI/DeepSeek usage sub-bag keys that must NOT round-trip through
-/// `Usage.extras`. Two of them carry information canonical models in
-/// typed fields (`reasoning_tokens`, `cache_read_input_tokens`) and we
-/// lift the value into those before stripping; the other two are
-/// either redundant (`prompt_cache_miss_tokens` = `prompt_tokens -
-/// cache_read`) or pure OpenAI-vendor detail that does not map to any
-/// canonical concept.
+/// OpenAI/DeepSeek usage detail members. Canonical models some of their
+/// counts in typed fields (`reasoning_tokens`, `cache_read_input_tokens`,
+/// `cache_creation_input_tokens`), lifted from them; the members themselves
+/// stay on `Usage.extras` as the upstream sent them, stamped as Chat, so
+/// a Chat client gets them back and a render of any other dialect, which
+/// reads only the typed counts, never emits them.
 ///
 /// `pub` for the same cross-crate-test reason as
 /// `OPENAI_COMPAT_ENVELOPE_KEYS`.
@@ -69,7 +68,7 @@ pub fn normalize(id: &str, raw: Value, dialect: ReasoningDialect) -> Result<Chat
 
     let lifted_usage_subkeys = if let Some(usage) = resp.usage.as_mut() {
         usage.derive_total_if_absent();
-        lift_and_strip_usage_extras(usage)
+        lift_usage_extras(usage)
     } else {
         Vec::new()
     };
@@ -87,7 +86,7 @@ pub fn normalize(id: &str, raw: Value, dialect: ReasoningDialect) -> Result<Chat
             id,
             dropped_envelope_keys = ?dropped_envelope_keys,
             lifted_usage_subkeys = ?lifted_usage_subkeys,
-            "openai-compat normalize: stripped vendor keys"
+            "openai-compat normalize: stripped envelope keys, lifted usage counts"
         );
     }
 
@@ -95,9 +94,9 @@ pub fn normalize(id: &str, raw: Value, dialect: ReasoningDialect) -> Result<Chat
 }
 
 /// Lift OpenAI / DeepSeek usage sub-bag values that canonical models
-/// in typed fields, then strip the now-redundant sub-bags from
-/// `Usage.extras`. Idempotent: callers can run it more than once on
-/// the same `Usage` without losing data.
+/// in typed fields, leaving the sub-bags on `Usage.extras`. Idempotent:
+/// callers can run it more than once on the same `Usage` without losing
+/// data.
 ///
 /// Lifts (when the canonical field is still `None`):
 ///   - `completion_tokens_details.reasoning_tokens` -> `reasoning_tokens`.
@@ -115,11 +114,10 @@ pub fn normalize(id: &str, raw: Value, dialect: ReasoningDialect) -> Result<Chat
 /// to ship both. Either way the cumulative semantics align with
 /// Anthropic's `cache_read_input_tokens`.
 ///
-/// Returns the list of `OPENAI_COMPAT_USAGE_SUBKEYS` that were
-/// actually present (and therefore stripped) on this call. The
-/// caller (`normalize`) uses the list for an audit DEBUG line; an
-/// empty Vec means no-op.
-pub(crate) fn lift_and_strip_usage_extras(usage: &mut Usage) -> Vec<&'static str> {
+/// Returns the list of `OPENAI_COMPAT_USAGE_SUBKEYS` present on this
+/// call. The caller (`normalize`) uses the list for an audit DEBUG line;
+/// an empty Vec means no-op.
+pub(crate) fn lift_usage_extras(usage: &mut Usage) -> Vec<&'static str> {
     if usage.reasoning_tokens.is_none() {
         usage.reasoning_tokens = usage
             .extras
@@ -150,13 +148,11 @@ pub(crate) fn lift_and_strip_usage_extras(usage: &mut Usage) -> Vec<&'static str
             .and_then(serde_json::Value::as_u64)
             .map(|n| u32::try_from(n).unwrap_or(u32::MAX));
     }
-    let mut stripped: Vec<&'static str> = Vec::new();
-    for k in OPENAI_COMPAT_USAGE_SUBKEYS {
-        if usage.extras.remove(*k).is_some() {
-            stripped.push(*k);
-        }
-    }
-    stripped
+    OPENAI_COMPAT_USAGE_SUBKEYS
+        .iter()
+        .copied()
+        .filter(|k| usage.extras.contains_key(*k))
+        .collect()
 }
 
 /// Split the members a canonical message does not model out of each
@@ -407,6 +403,21 @@ pub(crate) fn declare_response_lifts(
         }
     }
     let usage = raw.get("usage");
+    let lifts_reasoning = usage
+        .and_then(|u| u.get("reasoning_tokens"))
+        .is_none_or(Value::is_null)
+        && usage.is_some_and(|u| {
+            u.pointer("/completion_tokens_details/reasoning_tokens")
+                .is_some_and(Value::is_u64)
+        });
+    if lifts_reasoning {
+        crate::wire_declare::declare_response(
+            tap,
+            EditSite::UsageCountLift,
+            "/usage/reasoning_tokens",
+            EditKind::Add,
+        );
+    }
     let lifts_cache_read = usage
         .and_then(|u| u.get("cache_read_input_tokens"))
         .is_none_or(Value::is_null)
@@ -658,7 +669,7 @@ mod tests {
     }
 
     /// `completion_tokens_details.reasoning_tokens` lifts into
-    /// canonical `Usage.reasoning_tokens` and the sub-bag is stripped.
+    /// canonical `Usage.reasoning_tokens` and the sub-bag stays as sent.
     #[test]
     fn usage_lifts_reasoning_tokens_from_completion_details() {
         let raw = json!({
@@ -676,13 +687,16 @@ mod tests {
         let resp = normalize("test", raw, ReasoningDialect::OpenAi).unwrap();
         let usage = resp.usage.expect("usage present");
         assert_eq!(usage.reasoning_tokens, Some(7));
-        assert!(!usage.extras.contains_key("completion_tokens_details"));
+        assert_eq!(
+            usage.extras.get("completion_tokens_details"),
+            Some(&json!({"reasoning_tokens": 7}))
+        );
     }
 
     /// DeepSeek's `prompt_cache_hit_tokens` lifts into canonical
-    /// `Usage.cache_read_input_tokens`. The vendor sibling
-    /// `prompt_cache_miss_tokens` is stripped without a lift (no
-    /// canonical slot; equivalent to `prompt_tokens - cache_read`).
+    /// `Usage.cache_read_input_tokens`. Both it and the vendor sibling
+    /// `prompt_cache_miss_tokens`, which has no canonical slot, stay as
+    /// sent.
     #[test]
     fn usage_lifts_cache_read_from_deepseek_prompt_cache_hit() {
         let raw = json!({
@@ -701,8 +715,14 @@ mod tests {
         let resp = normalize("test", raw, ReasoningDialect::DeepSeek).unwrap();
         let usage = resp.usage.expect("usage present");
         assert_eq!(usage.cache_read_input_tokens, Some(80));
-        assert!(!usage.extras.contains_key("prompt_cache_hit_tokens"));
-        assert!(!usage.extras.contains_key("prompt_cache_miss_tokens"));
+        assert_eq!(
+            usage.extras.get("prompt_cache_hit_tokens"),
+            Some(&json!(80))
+        );
+        assert_eq!(
+            usage.extras.get("prompt_cache_miss_tokens"),
+            Some(&json!(20))
+        );
     }
 
     /// OpenAI's `prompt_tokens_details.cached_tokens` lifts into
@@ -725,7 +745,10 @@ mod tests {
         let resp = normalize("test", raw, ReasoningDialect::OpenAi).unwrap();
         let usage = resp.usage.expect("usage present");
         assert_eq!(usage.cache_read_input_tokens, Some(64));
-        assert!(!usage.extras.contains_key("prompt_tokens_details"));
+        assert_eq!(
+            usage.extras.get("prompt_tokens_details"),
+            Some(&json!({"cached_tokens": 64}))
+        );
     }
 
     /// When both DeepSeek-style and OpenAI-style cache-hit fields are
@@ -881,7 +904,7 @@ mod tests {
 
         // Act
         let dropped = strip_envelope_extras(&mut extras);
-        let lifted = lift_and_strip_usage_extras(&mut usage);
+        let lifted = lift_usage_extras(&mut usage);
 
         // Assert: only keys actually present are reported.
         assert!(dropped.contains(&"object"), "got {dropped:?}");
@@ -915,7 +938,7 @@ mod tests {
 
         // Act
         let dropped = strip_envelope_extras(&mut extras);
-        let lifted = lift_and_strip_usage_extras(&mut usage);
+        let lifted = lift_usage_extras(&mut usage);
 
         // Assert
         assert!(

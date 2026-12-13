@@ -65,7 +65,8 @@ fn deepseek_raw_with_envelope_and_thinking() -> Value {
             // cache_read_input_tokens.
             "prompt_cache_hit_tokens": 80,
             "prompt_cache_miss_tokens": 20,
-            // OpenAI vendor sub-bags -- must be stripped after lift.
+            // OpenAI vendor sub-bags -- lifted, and carried for a Chat
+            // render only.
             "prompt_tokens_details": {"cached_tokens": 64},
             "completion_tokens_details": {"reasoning_tokens": 7}
         }
@@ -120,7 +121,8 @@ fn openai_compat_to_anthropic_render_strips_vendor_keys_and_omits_null_signature
         );
     }
 
-    // Assert (2): usage sub-bags do not leak; canonical lift surfaces
+    // Assert (2): usage sub-bags, carried for a Chat render only, do not
+    // leak to this Anthropic render; canonical lift surfaces
     // the values via Anthropic-shape fields. Same allow-list pivot:
     // iterate `OPENAI_COMPAT_USAGE_SUBKEYS` rather than a copy.
     let usage = body.get("usage").expect("usage rendered");

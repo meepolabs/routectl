@@ -350,8 +350,8 @@ const USAGE_DELTA_MEMBERS: [&str; 8] = [
 ];
 
 /// Move the members of the chunk's `usage` object that [`UsageDelta`] does
-/// not model out of `val`. Run after the sub-bag lift, so a lifted sub-bag is
-/// never carried.
+/// not model out of `val`. Run after the sub-bag lift, so the typed counts
+/// are read from each sub-bag before it is carried whole.
 fn split_usage_members(val: &mut Value) -> Map<String, Value> {
     let Some(usage) = val.get_mut("usage").and_then(Value::as_object_mut) else {
         return Map::new();
@@ -530,12 +530,11 @@ fn extract_chunk_usage(
     }
 }
 
-/// JSON-side mirror of `response::lift_and_strip_usage_extras` for the
-/// SSE path. Operates on the chunk JSON before serde deserialization
-/// because `UsageDelta` has no extras catchall; deserialization would
-/// otherwise silently drop the sub-bags. Idempotent: only writes the
-/// top-level fields when they are not already populated by the
-/// upstream.
+/// JSON-side mirror of `response::lift_usage_extras` for the SSE path.
+/// Operates on the chunk JSON before serde deserialization, which reads
+/// only the typed counts. The sub-bags stay in place and are carried with
+/// the other usage members. Idempotent: only writes the top-level fields
+/// when they are not already populated by the upstream.
 fn lift_chunk_usage_subbags(val: &mut Value) {
     // Fast path: non-terminal chunks (the vast majority) carry no `usage`
     // sub-object. Skip the mutable borrow + sub-bag walk entirely for them.
@@ -593,19 +592,6 @@ fn lift_chunk_usage_subbags(val: &mut Value) {
         usage
             .entry("cache_creation_input_tokens")
             .or_insert(Value::from(n));
-    }
-
-    // Sub-bags themselves are unknown to UsageDelta and would be
-    // dropped by serde regardless; an explicit remove makes the
-    // intention readable in the trace and keeps any future extras
-    // flatten on UsageDelta from accidentally readmitting them.
-    for k in [
-        "prompt_cache_hit_tokens",
-        "prompt_cache_miss_tokens",
-        "prompt_tokens_details",
-        "completion_tokens_details",
-    ] {
-        usage.remove(k);
     }
 }
 
@@ -2380,7 +2366,8 @@ mod tests {
 
     /// A terminal usage object's unmodeled members ride the usage delta, and
     /// the chunk is stamped as Chat beside its explicit-final usage source.
-    /// A lifted sub-bag is never carried, and a modeled count stays typed.
+    /// A sub-bag a count is lifted from is carried whole, and the lifted
+    /// count stays typed.
     #[test]
     fn a_usage_chunk_carries_its_members_with_both_the_chat_stamp_and_its_source() {
         let raw = json!({"id": "c", "model": "m", "choices": [],
@@ -2401,7 +2388,12 @@ mod tests {
             assert_eq!(usage.prompt_tokens, Some(10), "{path}");
             assert_eq!(usage.cache_read_input_tokens, Some(4), "{path}");
             let carried: Vec<&str> = usage.extras.keys().map(String::as_str).collect();
-            assert_eq!(carried, ["cost", "note"], "{path}");
+            assert_eq!(carried, ["cost", "note", "prompt_tokens_details"], "{path}");
+            assert_eq!(
+                usage.extras["prompt_tokens_details"],
+                json!({"cached_tokens": 4}),
+                "{path}"
+            );
             assert_eq!(usage.extras["note"], json!("caf\u{e9}"), "{path}");
         }
     }
@@ -2412,7 +2404,7 @@ mod tests {
     fn a_usage_chunk_without_unmodeled_members_is_left_unstamped() {
         let raw = json!({"id": "c", "model": "m", "choices": [],
             "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12,
-                      "completion_tokens_details": {"reasoning_tokens": 1}}})
+                      "reasoning_tokens": 1}})
         .to_string();
 
         for (path, chunk) in parse_on_both_paths(&raw) {

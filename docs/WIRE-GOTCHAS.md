@@ -121,12 +121,23 @@ Surfaces: [openai-compat](#openai-compat-surface) -
 - **Cache writes arrive as `prompt_tokens_details.cache_write_tokens`.**
   OpenAI-format hosts report cache reads as `cached_tokens` and may report
   writes as `cache_write_tokens` in the same sub-bag, with no lifetime.
-  Both the complete normalizer (`lift_and_strip_usage_extras`) and the
+  Both the complete normalizer (`lift_usage_extras`) and the
   stream chunk lift (`lift_chunk_usage_subbags`) lift it into
   `cache_creation_input_tokens` as a total with no split, so its lifetime
   is unknown. A host that sends no write field records no write (never
   0). DeepSeek's `prompt_cache_miss_tokens` counts uncached input, not
   writes, and is never read as one.
+
+- **The usage detail objects stay on the reply.** The lift reads
+  `completion_tokens_details.reasoning_tokens`, `prompt_cache_hit_tokens`
+  and the `prompt_tokens_details` counts into the typed usage fields and
+  leaves the members themselves in place: `prompt_tokens_details`,
+  `completion_tokens_details`, `prompt_cache_hit_tokens` and
+  `prompt_cache_miss_tokens` reach a Chat Completions client as the host
+  sent them, complete and streamed, on a first-party host and on Bedrock
+  Mantle alike. A client of another format gets only the typed counts.
+  The top-level `usage.reasoning_tokens` the lift writes is declared to
+  the wire check (`UsageCountLift`).
 
 - **A content block no OpenAI chat type matches is dropped on a
   translated request.** A client that is not a Chat Completions client
