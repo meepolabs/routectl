@@ -50,6 +50,7 @@ use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use routectl_core::wire_check::{EgressKind, captures_stream_unknowns};
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Error, Provider, Result, TokenCount, UpstreamBody,
     sanitize_for_log,
@@ -540,6 +541,7 @@ impl BedrockProvider {
             &self.cfg.region,
             &endpoint,
             resp.bytes_stream(),
+            captures_stream_unknowns(req.routectl_internal.provenance, EgressKind::BedrockInvoke),
             crate::wire_declare::response_tap(req),
             req.routectl_internal.observation.clone(),
         );

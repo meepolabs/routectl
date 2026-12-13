@@ -119,13 +119,14 @@ pub fn invoke_stream<S>(
 where
     S: Stream<Item = std::result::Result<Bytes, reqwest::Error>> + Send + 'static,
 {
-    invoke_stream_from(provider_id, byte_stream, true, None, None)
+    invoke_stream_from(provider_id, byte_stream, true, false, None, None)
 }
 
 fn invoke_stream_from<S>(
     provider_id: String,
     byte_stream: S,
     from_vendor_endpoint: bool,
+    captures_unknowns: bool,
     response_tap: Option<WireTap>,
     observation: Option<RequestObservation>,
 ) -> BoxStream<'static, Result<ChatChunk>>
@@ -135,6 +136,11 @@ where
     let sse_state = SseState::default().with_opening_origin(OpeningUsageOrigin::BedrockInvoke);
     let sse_state = if from_vendor_endpoint {
         sse_state.with_vendor_opening()
+    } else {
+        sse_state
+    };
+    let sse_state = if captures_unknowns {
+        sse_state.with_unmodeled_carriage()
     } else {
         sse_state
     };
@@ -151,13 +157,17 @@ where
 /// Decode a Bedrock streaming response body for `shape`, attributing its
 /// usage to the vendor only when `endpoint` -- the URL that actually
 /// answered -- is the Bedrock-runtime endpoint for `region`. A stream that
-/// ends before its terminal event is counted on `observation`.
+/// ends before its terminal event is counted on `observation`. An Invoke
+/// stream keeps the members the canonical chunk has no slot for when
+/// `captures_unknowns`; a Converse stream never does.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn response_stream<S>(
     shape: BedrockApiShape,
     provider_id: String,
     region: &str,
     endpoint: &reqwest::Url,
     byte_stream: S,
+    captures_unknowns: bool,
     response_tap: Option<WireTap>,
     observation: Option<RequestObservation>,
 ) -> BoxStream<'static, Result<ChatChunk>>
@@ -170,6 +180,7 @@ where
             provider_id,
             byte_stream,
             from_vendor,
+            captures_unknowns,
             response_tap,
             observation,
         ),
@@ -1076,3 +1087,7 @@ mod eventstream_opening_usage_tests;
 #[cfg(test)]
 #[path = "eventstream_vendor_origin_tests.rs"]
 mod eventstream_vendor_origin_tests;
+
+#[cfg(test)]
+#[path = "eventstream_reply_members_tests.rs"]
+mod eventstream_reply_members_tests;

@@ -254,7 +254,7 @@ fn a_checked_anthropic_stream_traces_each_document_once_in_its_request_span() {
 }
 
 /// An Invoke event-stream frame wrapping one Anthropic stream event.
-fn invoke_chunk(event: &serde_json::Value) -> Vec<u8> {
+pub(in crate::handlers) fn invoke_chunk(event: &serde_json::Value) -> Vec<u8> {
     use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
     let payload = serde_json::json!({"bytes": B64.encode(event.to_string())}).to_string();
     let message = Message::new(payload.into_bytes())

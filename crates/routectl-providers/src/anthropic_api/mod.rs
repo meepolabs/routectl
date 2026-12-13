@@ -18,7 +18,7 @@ use futures::stream::{BoxStream, StreamExt};
 use serde_json::Value;
 
 use routectl_core::identity::anthropic::is_anthropic_api_host;
-use routectl_core::wire_check::{EditKind, EditSite};
+use routectl_core::wire_check::{EditKind, EditSite, EgressKind, captures_stream_unknowns};
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Error, ParsedErrorBody, Provider, Result, TokenCount,
     debug_upstream_error_body, sanitize_for_log, trace_outgoing_body, trace_upstream_success_body,
@@ -605,9 +605,12 @@ impl Provider for AnthropicApiProvider {
         let tool_reverse = cloak_result.map(|r| r.tool_reverse).unwrap_or_default();
 
         let base_state = stream_state_for(&provider_id, &self.cfg.base_url);
-        let base_state = if req.routectl_internal.provenance
-            == routectl_core::RequestProvenance::AnthropicIngress
-        {
+        let egress = if self.is_mantle() {
+            EgressKind::AnthropicApiMantle
+        } else {
+            EgressKind::AnthropicApi
+        };
+        let base_state = if captures_stream_unknowns(req.routectl_internal.provenance, egress) {
             base_state.with_unmodeled_carriage()
         } else {
             base_state
@@ -1230,3 +1233,8 @@ mod build_error_tests;
 #[cfg(test)]
 #[path = "mod_scope_lane_tests.rs"]
 mod scope_lane_tests;
+
+// Stream reply capture follows the client's dialect on every surface.
+#[cfg(test)]
+#[path = "mod_stream_capture_tests.rs"]
+mod stream_capture_tests;

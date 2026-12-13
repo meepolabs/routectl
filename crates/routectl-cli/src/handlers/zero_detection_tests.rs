@@ -1868,6 +1868,55 @@ fn invoke_stream() -> ResponseTemplate {
     )
 }
 
+/// `events` as Bedrock InvokeModel streams them, one event per frame.
+fn invoke_stream_of(events: &[Value]) -> ResponseTemplate {
+    let body: Vec<u8> = events
+        .iter()
+        .flat_map(super::response_wire::trace_tests::invoke_chunk)
+        .collect();
+    ResponseTemplate::new(200).set_body_raw(body, "application/vnd.amazon.eventstream")
+}
+
+/// An Anthropic stream whose message_start message, message_delta event,
+/// its delta and its usage each carry members no canonical field models, as
+/// Claude Code's upstream sends them on Invoke. The opening usage carries
+/// none.
+fn anthropic_frames_with_reply_members() -> Vec<Value> {
+    vec![
+        json!({"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
+            "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 3, "output_tokens": 0},
+            "container": {"id": "cntr_1", "expires_at": "2026-11-11T00:00:00Z"},
+            "context_management": {"applied_edits": []},
+            "input_transformations": [{"type": "caf\u{e9}"}]}}),
+        json!({"type": "content_block_start", "index": 0,
+               "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "text_delta", "text": "ok"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta",
+               "delta": {"stop_reason": "end_turn", "stop_sequence": null,
+                         "stop_details": {"type": "end_turn_detail"}},
+               "safeguard_results": [{"type": "safeguard_result", "flagged": false}],
+               "usage": {"output_tokens": 1,
+                         "output_tokens_details": {"thinking_tokens": 0},
+                         "service_tier": "standard"}}),
+        json!({"type": "message_stop"}),
+    ]
+}
+
+/// The member names [`anthropic_frames_with_reply_members`] plants.
+const INVOKE_REPLY_MEMBERS: [&str; 7] = [
+    "container",
+    "context_management",
+    "input_transformations",
+    "stop_details",
+    "safeguard_results",
+    "output_tokens_details",
+    "service_tier",
+];
+
 fn converse_complete() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}},
@@ -1907,6 +1956,20 @@ fn bedrock_invoke_cases() -> Vec<Case> {
             ..invoke(
                 "bedrock-invoke/stream",
                 json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            )
+        },
+        Case {
+            upstream: invoke_stream_of(&anthropic_frames_with_reply_members()),
+            ..invoke(
+                "bedrock-invoke/stream-members",
+                json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            )
+        },
+        Case {
+            upstream: anthropic_complete_with_top_level_and_usage_members(),
+            ..invoke(
+                "bedrock-invoke/response-top-level-and-usage-members",
+                json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
             )
         },
         invoke(
@@ -3096,6 +3159,72 @@ async fn only_an_anthropic_client_receives_unmodeled_stream_members_and_events()
             "diagnostics",
             "usage_note",
         ] {
+            assert_eq!(text.contains(member), expected, "{row}: {member}: {text}");
+        }
+    }
+}
+
+/// A client of another dialect served by Bedrock Invoke never sees the
+/// reply members only an Anthropic client can carry, and gets the same
+/// text and usage. Positive control: an Anthropic client gets every planted
+/// member, streamed and complete.
+#[tokio::test]
+async fn only_an_anthropic_client_receives_invoke_reply_members() {
+    let hi = json!([{"role": "user", "content": "hi"}]);
+    // (row, ingress, request body, upstream, members planted, members expected)
+    let rows = [
+        (
+            "chat stream client",
+            Ingress::Chat,
+            json!({"model": ALIAS, "stream": true,
+                   "stream_options": {"include_usage": true}, "messages": hi}),
+            invoke_stream_of(&anthropic_frames_with_reply_members()),
+            &INVOKE_REPLY_MEMBERS[..],
+            false,
+        ),
+        (
+            "anthropic stream client",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            invoke_stream_of(&anthropic_frames_with_reply_members()),
+            &INVOKE_REPLY_MEMBERS[..],
+            true,
+        ),
+        (
+            "chat client",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi}),
+            anthropic_complete_with_top_level_and_usage_members(),
+            &["sentinel_top", "sentinel_usage"][..],
+            false,
+        ),
+        (
+            "anthropic client",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
+            anthropic_complete_with_top_level_and_usage_members(),
+            &["sentinel_top", "sentinel_usage"][..],
+            true,
+        ),
+    ];
+    for (row, ingress, body, upstream, members, expected) in rows {
+        // Arrange
+        let probe = bedrock_case(row, BedrockShape::Invoke, body, upstream);
+        let probe = Case { ingress, ..probe };
+
+        // Act
+        let (_swap, client) = serve(&probe).await;
+
+        // Assert
+        let text = String::from_utf8_lossy(&client);
+        assert!(text.contains("\"ok\""), "{row}: text rendered: {text}");
+        let (input, output) = match ingress {
+            Ingress::Chat => ("\"prompt_tokens\":3", "\"completion_tokens\":1"),
+            _ => ("\"input_tokens\":3", "\"output_tokens\":1"),
+        };
+        assert!(text.contains(input), "{row}: input usage: {text}");
+        assert!(text.contains(output), "{row}: output usage: {text}");
+        for member in members {
             assert_eq!(text.contains(member), expected, "{row}: {member}: {text}");
         }
     }

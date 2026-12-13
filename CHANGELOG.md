@@ -1151,6 +1151,8 @@ list with more narrative.
 
 ### Fixed
 
+- **Anthropic clients on Bedrock Invoke streams get the reply members the upstream sent.** A streamed answer from a `bedrock-invoke` provider now reaches an Anthropic-format client with `container`, `context_management` and `input_transformations` on `message_start`, `stop_details` in the `message_delta` delta, `safeguard_results` on `message_delta`, and the `message_delta.usage` members `output_tokens_details` and `service_tier`; before, the Invoke stream dropped every member routectl does not model. Clients of other formats get the same text and usage as before and none of these members. Non-streamed Invoke answers already kept them.
+
 - **Every streamed `tool_use` block an Anthropic client gets keeps its `caller`.** On an Anthropic-format lane, a streamed answer with two or more tool calls gave only the first `tool_use` block's `content_block_start` the upstream's `caller` (and any other member the block started with); the second and later blocks lost them. Each block now takes the members of its own upstream start. Non-streamed answers already kept them.
 
 - **A chat client asking for no reasoning on a Claude model on Bedrock Converse is served.** When a Chat Completions or Responses client sends reasoning effort `none` to a Claude model on a `bedrock-converse` provider that refuses `thinking: {type: disabled}`, routectl retries with `between_tools` thinking as before, and the retry no longer carries `output_config.effort: "none"`, which Bedrock refused with a 400. An Anthropic client's own `output_config.effort` is still sent as the client wrote it.
