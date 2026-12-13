@@ -347,3 +347,71 @@ fn a_member_managed_on_another_event_type_is_carried_on_this_one() {
     assert!(members.get("output_index").is_none(), "{members:?}");
     assert!(members.get("sequence_number").is_none(), "{members:?}");
 }
+
+/// On every Responses surface, a stream captures exactly when the client
+/// is a Responses client, whatever the request's provenance.
+#[test]
+fn every_responses_surface_captures_only_for_a_responses_client() {
+    let provenances = [
+        RequestProvenance::Library,
+        RequestProvenance::AnthropicIngress,
+        RequestProvenance::OpenaiIngress,
+        RequestProvenance::ResponsesIngress,
+    ];
+    let surfaces = [
+        AuthKind::ApiKey,
+        AuthKind::ChatgptOauth,
+        AuthKind::BedrockMantle,
+    ];
+    for auth_kind in surfaces {
+        for provenance in provenances {
+            // Arrange
+            let state = ResponsesStreamState::new(auth_kind, provenance, None, &[], None);
+
+            // Act + Assert
+            assert_eq!(
+                state.carries_unmodeled(),
+                provenance == RequestProvenance::ResponsesIngress,
+                "{auth_kind:?} {provenance:?}"
+            );
+        }
+    }
+}
+
+/// A library caller's stream carries neither events nor output item
+/// members, even for an item that has members to carry.
+#[test]
+fn a_library_stream_carries_no_item_members_and_no_events() {
+    // Arrange
+    let item = json!({"type": "message", "id": "msg_1", "role": "assistant", "content": [],
+                      "status": "completed", "zz_item_note": {"k": "caf\u{e9}"}});
+    let events = [
+        created(),
+        message_added(),
+        unknown_event(),
+        text_delta(),
+        json!({"type": "response.output_item.done", "sequence_number": 4, "output_index": 0,
+               "item": item}),
+    ];
+    for (row, provenance, expected) in [
+        ("library", RequestProvenance::Library, false),
+        ("responses", RequestProvenance::ResponsesIngress, true),
+    ] {
+        let mut state = state(provenance);
+
+        // Act
+        let chunks: Vec<ChatChunk> = drive(&mut state, &events).into_iter().flatten().collect();
+
+        // Assert
+        let item_members = chunks
+            .iter()
+            .filter_map(|c| c.upstream_meta.as_ref()?.openai_responses.as_ref())
+            .any(|e| !e.item_members.is_empty() || !e.added_item_members.is_empty());
+        assert_eq!(item_members, expected, "{row}: item members");
+        assert_eq!(
+            !carried(&chunks).is_empty(),
+            expected,
+            "{row}: carried events"
+        );
+    }
+}

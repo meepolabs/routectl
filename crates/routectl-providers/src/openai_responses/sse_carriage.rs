@@ -14,7 +14,7 @@
 
 use serde_json::{Map, Value};
 
-use routectl_core::wire_check::IngressDialect;
+use routectl_core::wire_check::{IngressDialect, captures_stream_unknowns};
 use routectl_core::{ChatChunk, OpaqueSseEvent, UpstreamMeta};
 
 use super::ResponsesStreamState;
@@ -175,9 +175,10 @@ impl ResponsesStreamState {
         chunks
     }
 
-    /// Whether the client speaks this dialect, so the events and members
-    /// the canonical chunk has no slot for reach it.
+    /// Whether this stream keeps the events and members the canonical chunk
+    /// has no slot for: only on a lane whose client speaks the dialect this
+    /// egress sends, the one client that can receive them.
     pub(super) fn carries_unmodeled(&self) -> bool {
-        crate::openai_responses::client_carries_unmodeled_items(self.provenance)
+        captures_stream_unknowns(self.provenance, self.auth_kind.egress_kind())
     }
 }

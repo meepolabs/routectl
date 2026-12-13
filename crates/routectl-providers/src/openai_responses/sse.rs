@@ -776,7 +776,7 @@ impl ResponsesStreamState {
     /// any other item, an item with no such member, or a client of another
     /// dialect, which has nowhere to put them.
     fn item_members_chunk(&self, item: &Value, event: ItemEvent) -> Option<ChatChunk> {
-        if !super::client_carries_unmodeled_items(self.provenance) {
+        if !self.carries_unmodeled() {
             return None;
         }
         let identity = |key: &str| {

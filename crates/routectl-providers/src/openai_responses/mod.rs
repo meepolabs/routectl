@@ -712,7 +712,9 @@ fn gate_unmodeled_output_items(req: &ChatRequest, resp: &mut ChatResponse) {
 }
 
 /// Whether the client's dialect has a shape for an upstream output item this
-/// lane does not model. Only a Responses client does.
+/// lane does not model. Only a Responses client does. This decides what a
+/// reply withholds or drops as untranslatable; whether a stream captures
+/// unmodeled members at all is the lane rule, `captures_stream_unknowns`.
 pub(super) fn client_carries_unmodeled_items(provenance: routectl_core::RequestProvenance) -> bool {
     provenance == routectl_core::RequestProvenance::ResponsesIngress
 }
