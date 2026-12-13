@@ -422,9 +422,12 @@ fn site_rows() -> Vec<SiteRow> {
                 ..request("gpt-4o")
             },
             quiet: || ChatRequest {
-                tools: Some(vec![ToolDef::Other(
-                    json!({"type": "function", "function": {"name": "f", "parameters": {}}}),
-                )]),
+                tools: Some(vec![
+                    serde_json::from_value::<ToolDef>(
+                        json!({"type": "function", "function": {"name": "f", "parameters": {}}}),
+                    )
+                    .expect("a Chat function tool"),
+                ]),
                 ..request("gpt-4o")
             },
             site: EditSite::DialectFieldStrip,

@@ -12,7 +12,10 @@
 //! feature.
 //!
 //! Pattern-matches on `ToolDef::Other(v)["type"]` for tool-type keys
-//! (e.g. `web_search`, `computer_use`). The `structured_output` key is
+//! (e.g. `web_search`, `computer_use`); `Other` holds only tool kinds
+//! routectl does not model, so a caller-executed function in any wire form
+//! (an OpenAI Chat function included) is a `ToolDef::Custom` and mints no
+//! tool-type key. The `structured_output` key is
 //! NOT tool-type-derived -- it is request-derived from three sources:
 //!
 //! - `provider_extras["output_config"]["format"]` set to a non-null
@@ -21,8 +24,9 @@
 //!   (`{type:"json_schema"|"json_object", ...}`), the OpenAI-shape slot
 //!   populated by the OpenAI-chat and OpenAI-Responses ingresses, OR
 //! - any tool requesting strict / constrained decoding: a
-//!   `ToolDef::Custom` with `strict == Some(true)`, or a
-//!   `ToolDef::Other(v)` carrying `v["strict"] == true`.
+//!   `ToolDef::Custom` with `strict == Some(true)` (an OpenAI Chat
+//!   function's `function.strict` lands there), or a `ToolDef::Other(v)`
+//!   carrying `v["strict"] == true`.
 //!
 //! All rely on constrained decoding, which some upstreams (e.g. a
 //! Bedrock Invoke leg on certain Claude models) do not enforce, yielding
@@ -458,6 +462,31 @@ mod tests {
         assert_eq!(
             keys,
             vec!["some_builtin".to_string(), "structured_output".to_string()]
+        );
+    }
+
+    fn chat_tool(value: Value) -> ToolDef {
+        serde_json::from_value(value).expect("a Chat function tool")
+    }
+
+    #[test]
+    fn derive_mints_no_function_key_for_a_chat_function_tool() {
+        let tools = vec![chat_tool(json!({
+            "type": "function",
+            "function": {"name": "lookup", "parameters": {"type": "object"}}
+        }))];
+        assert!(derive_feature_keys(&tools, None, None).is_empty());
+    }
+
+    #[test]
+    fn derive_emits_structured_output_for_a_strict_chat_function_tool() {
+        let tools = vec![chat_tool(json!({
+            "type": "function",
+            "function": {"name": "lookup", "parameters": {"type": "object"}, "strict": true}
+        }))];
+        assert_eq!(
+            derive_feature_keys(&tools, None, None),
+            vec!["structured_output"]
         );
     }
 

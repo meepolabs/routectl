@@ -864,10 +864,7 @@ fn unnamed_tool_def_drop_bumps_the_counter_once_per_request() {
         messages: vec![make_user("go")].into(),
         tools: Some(vec![
             ToolDef::Other(json!({"type": "web_search"})),
-            ToolDef::Other(json!({
-                "type": "function",
-                "function": {"name": "lookup", "parameters": {"type": "object"}}
-            })),
+            ToolDef::Other(json!({"type": "bash_20250124", "name": "lookup"})),
         ]),
         ..Default::default()
     };
@@ -937,10 +934,13 @@ fn named_tool_defs_survive_and_count_no_drop() {
     let req = ChatRequest {
         model: "gemini-2.5-pro".into(),
         messages: vec![make_user("go")].into(),
-        tools: Some(vec![ToolDef::Other(json!({
-            "type": "function",
-            "function": {"name": "lookup", "parameters": {"type": "object"}}
-        }))]),
+        tools: Some(vec![
+            ToolDef::Other(json!({"type": "bash_20250124", "name": "lookup"})),
+            chat_tool(json!({
+                "type": "function",
+                "function": {"name": "find", "parameters": {"type": "object"}}
+            })),
+        ]),
         ..Default::default()
     };
 
@@ -950,8 +950,51 @@ fn named_tool_defs_survive_and_count_no_drop() {
     let after = gemini_drop_count("tool_def_unnamed");
 
     // Assert
-    assert!(rendered(&body).contains("lookup"));
+    let wire = rendered(&body);
+    assert!(wire.contains("lookup") && wire.contains("find"), "{wire}");
     assert_eq!(after - before, 0);
+}
+
+/// A function-shaped `ToolDef::Other` built without the `ToolDef`
+/// deserializer has no top-level `name`, so it is an unnamed tool def here:
+/// dropped and counted once, beside a named sibling that survives.
+#[test]
+fn a_function_shaped_other_tool_counts_as_tool_def_unnamed() {
+    // Arrange
+    use routectl_core::ToolDef;
+    let req = ChatRequest {
+        model: "gemini-2.5-pro".into(),
+        messages: vec![make_user("go")].into(),
+        tools: Some(vec![
+            ToolDef::Other(json!({
+                "type": "function",
+                "function": {"name": "marker_chat_shaped", "parameters": {"type": "object"}}
+            })),
+            ToolDef::Other(json!({"type": "bash_20250124", "name": "lookup"})),
+        ]),
+        ..Default::default()
+    };
+
+    // Act
+    let before = gemini_drop_count("tool_def_unnamed");
+    let mut body = Value::Null;
+    let events = routectl_testkit::capture_events(|| body = wire_body(&req));
+    let after = gemini_drop_count("tool_def_unnamed");
+
+    // Assert
+    assert_warned(&events, "skipping tool def with no usable function name");
+    let wire = rendered(&body);
+    assert!(
+        !wire.contains("marker_chat_shaped"),
+        "the function-shaped Other must not reach the wire: {wire}"
+    );
+    assert!(wire.contains("lookup"), "{wire}");
+    assert_eq!(after - before, 1, "one counted drop for the request");
+}
+
+/// A Chat function the `ToolDef` deserializer parsed.
+fn chat_tool(v: Value) -> routectl_core::ToolDef {
+    serde_json::from_value(v).expect("a tool")
 }
 
 // ---------------------------------------------------------------------------

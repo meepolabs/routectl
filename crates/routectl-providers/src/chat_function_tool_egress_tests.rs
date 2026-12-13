@@ -177,25 +177,72 @@ fn expected_native_tool(egress: &str) -> Value {
 }
 
 #[test]
-fn each_egress_declares_the_chat_tool_in_its_own_native_function_shape() {
+fn the_compat_egress_sends_the_chat_clients_tool_value_back() {
     // Arrange
     let req = canonical(&chat_client_body(), RequestProvenance::OpenaiIngress);
 
-    // Act + Assert -- the Chat wire sends the client's value back.
+    // Act
     let compat = compat_body(&req);
+
+    // Assert
     assert_eq!(compat["tools"], chat_client_body()["tools"], "{compat}");
     assert_eq!(
         compat["tool_choice"],
         chat_client_body()["tool_choice"],
         "{compat}"
     );
-    for (egress, build, pointer) in translating_builders() {
-        let body = build(&req);
-        let tool = body
-            .pointer(pointer)
-            .unwrap_or_else(|| panic!("{egress}: no tool at {pointer}: {body}"));
-        assert_eq!(*tool, expected_native_tool(egress), "{egress}: {body}");
-    }
+}
+
+/// The tool `egress` declares for the client's Chat tool, against the native
+/// shape that egress must emit; one row per egress, so each is seen on its
+/// own.
+fn assert_native_tool_shape(egress: &str) {
+    // Arrange
+    let req = canonical(&chat_client_body(), RequestProvenance::OpenaiIngress);
+    let (_, build, pointer) = translating_builders()
+        .into_iter()
+        .find(|(name, _, _)| *name == egress)
+        .unwrap_or_else(|| panic!("no builder named {egress}"));
+
+    // Act
+    let body = build(&req);
+
+    // Assert
+    assert_eq!(
+        body.pointer(pointer),
+        Some(&expected_native_tool(egress)),
+        "{egress}: {body}"
+    );
+}
+
+#[test]
+fn the_responses_api_key_egress_declares_the_chat_tool_flat() {
+    assert_native_tool_shape("responses api-key");
+}
+
+#[test]
+fn the_mantle_responses_egress_declares_the_chat_tool_flat() {
+    assert_native_tool_shape("mantle responses");
+}
+
+#[test]
+fn the_anthropic_api_egress_declares_the_chat_tool_as_a_custom_tool() {
+    assert_native_tool_shape("anthropic-api");
+}
+
+#[test]
+fn the_bedrock_invoke_egress_declares_the_chat_tool_as_a_custom_tool() {
+    assert_native_tool_shape("bedrock-invoke");
+}
+
+#[test]
+fn the_bedrock_converse_egress_declares_the_chat_tool_as_a_tool_spec() {
+    assert_native_tool_shape("bedrock-converse");
+}
+
+#[test]
+fn the_gemini_egress_declares_the_chat_tool_as_a_function_declaration() {
+    assert_native_tool_shape("gemini");
 }
 
 #[test]

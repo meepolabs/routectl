@@ -5,9 +5,8 @@
 //! Same-dialect replay: a tool a Chat client declared is sent back as the
 //! JSON value the client wrote (unmodeled members at both levels, an
 //! omitted `parameters`, null members) when the request's carried members
-//! may reach this wire. A `ToolDef::Other` that is already OpenAI
-//! function-shape (detected via `CustomTool::from_openai_function`) is
-//! emitted verbatim.
+//! may reach this wire. A `ToolDef::Other` is a tool kind routectl does not
+//! model and has no Chat wire shape, so it is dropped and counted.
 
 use serde_json::Value;
 
@@ -38,43 +37,38 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
                 lifted.push(replayed.unwrap_or_else(|| custom_to_openai(c)));
             }
             ToolDef::Other(v) => {
-                if CustomTool::from_openai_function(v).is_some() {
-                    // Already OpenAI function shape -- pass through verbatim.
-                    lifted.push(v.clone());
-                } else {
-                    // Cross-dialect translation lane: an Anthropic builtin
-                    // (`web_search_*`, `bash_*`, `code_execution_*`) or an
-                    // otherwise-unmodeled tool shape reaching the
-                    // OpenAI-compat egress. Drop rather than forward -- the
-                    // OpenAI `tools` array admits only
-                    // `{type:"function", function:{...}}`, and a builtin is
-                    // a SERVER-SIDE capability of the Anthropic API rather
-                    // than a schema an OpenAI-compat host could execute, so
-                    // no translation exists. Forwarding it verbatim 400s a
-                    // strict host on the unknown `type`. Baked seed verdict:
-                    // it stands until this lane's own wire evidence
-                    // contradicts it, and is not eligible for deletion
-                    // until then.
-                    // TRANSLATION-DROP: lane=openai-compat class=non_custom_tool_unrepresentable test=anthropic_builtin_tool_drops_and_warns
-                    let builtin = v
-                        .as_object()
-                        .and_then(|o| o.get("type"))
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("unknown");
-                    let tool_name = v
-                        .as_object()
-                        .and_then(|o| o.get("name"))
-                        .and_then(|n| n.as_str())
-                        .unwrap_or("");
-                    dropped_non_custom = true;
-                    drop_unrepresentable(
-                        id,
-                        &format!("tool `{tool_name}`"),
-                        &format!("Anthropic builtin / non-custom tool `{builtin}`"),
-                    );
-                    declare_tool_removed(req, index);
-                    // Do not push -- tool is dropped.
-                }
+                // Cross-dialect translation lane: an Anthropic builtin
+                // (`web_search_*`, `bash_*`, `code_execution_*`) or an
+                // otherwise-unmodeled tool shape reaching the
+                // OpenAI-compat egress. Drop rather than forward -- the
+                // OpenAI `tools` array admits only
+                // `{type:"function", function:{...}}`, and a builtin is
+                // a SERVER-SIDE capability of the Anthropic API rather
+                // than a schema an OpenAI-compat host could execute, so
+                // no translation exists. Forwarding it verbatim 400s a
+                // strict host on the unknown `type`. Baked seed verdict:
+                // it stands until this lane's own wire evidence
+                // contradicts it, and is not eligible for deletion
+                // until then.
+                // TRANSLATION-DROP: lane=openai-compat class=non_custom_tool_unrepresentable test=anthropic_builtin_tool_drops_and_warns
+                let builtin = v
+                    .as_object()
+                    .and_then(|o| o.get("type"))
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("unknown");
+                let tool_name = v
+                    .as_object()
+                    .and_then(|o| o.get("name"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("");
+                dropped_non_custom = true;
+                drop_unrepresentable(
+                    id,
+                    &format!("tool `{tool_name}`"),
+                    &format!("Anthropic builtin / non-custom tool `{builtin}`"),
+                );
+                declare_tool_removed(req, index);
+                // Do not push -- tool is dropped.
             }
         }
     }
@@ -231,27 +225,6 @@ mod tests {
     }
 
     #[test]
-    fn other_with_openai_shape_passes_through_verbatim() {
-        // Arrange -- a ToolDef::Other that is already OpenAI function-shape.
-        let v = json!({
-            "type": "function",
-            "function": {
-                "name": "get_weather",
-                "description": "Get weather",
-                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}
-            }
-        });
-        let tool = ToolDef::Other(v.clone());
-
-        // Act
-        let (obj, res) = run(Some(vec![tool]));
-        res.unwrap();
-
-        // Assert -- byte-identical passthrough
-        assert_eq!(obj["tools"][0], v);
-    }
-
-    #[test]
     fn other_with_anthropic_builtin_warns_and_drops() {
         // Arrange -- Anthropic builtin tool, not representable on OpenAI wire.
         let tool = ToolDef::Other(json!({"type": "web_search_20250305", "name": "web_search"}));
@@ -345,30 +318,61 @@ mod tests {
         );
     }
 
-    /// POSITIVE CONTROL: a `ToolDef::Other` that is ALREADY OpenAI
-    /// function-shape takes the same `Other` arm and must NOT drop or warn.
-    /// Without this, the fixture above would pass on a lift that dropped
-    /// every `Other` variant indiscriminately.
+    /// A function-shaped `ToolDef::Other` built without the `ToolDef`
+    /// deserializer is an unmodeled kind on this wire like any other: it is
+    /// dropped, warned, counted once and declared removed, while a custom
+    /// sibling still ships.
     #[test]
-    fn openai_shape_other_tool_survives_without_warning() {
+    fn a_function_shaped_other_tool_is_dropped_counted_and_declared() {
         // Arrange
-        let tool = ToolDef::Other(json!({
+        let chat_shaped = ToolDef::Other(json!({
             "type": "function",
-            "function": {"name": "marker_openai_shape_tool", "parameters": {"type": "object"}}
+            "function": {"name": "marker_chat_shaped_other", "parameters": {"type": "object"}}
         }));
+        let custom = ToolDef::Custom(CustomTool {
+            name: "marker_surviving_custom".into(),
+            description: None,
+            input_schema: json!({"type": "object", "properties": {}}),
+            cache_control: None,
+            defer_loading: None,
+            strict: None,
+            type_tag: None,
+            extras: serde_json::Map::new(),
+            chat_function: None,
+        });
+        let tap = routectl_core::wire_check::WireTap::admitted();
+        let mut req = make_req(Some(vec![chat_shaped, custom]));
+        req.routectl_internal.wire_tap = Some(tap.clone());
 
         // Act
-        let (wire, events) = emitted_wire(vec![tool]);
+        let before = drop_count("non_custom_tool_unrepresentable");
+        let mut obj = serde_json::Map::new();
+        let events = routectl_testkit::capture_events(|| {
+            lift("test", &mut obj, &req).expect("lenient lift must succeed");
+        });
+        let after = drop_count("non_custom_tool_unrepresentable");
 
         // Assert
+        let wire = Value::Object(obj).to_string();
         assert!(
-            !events.iter().any(|e| e.level == tracing::Level::WARN),
-            "an already-OpenAI-shape tool must not warn at all, got: {events:?}"
+            !wire.contains("marker_chat_shaped_other"),
+            "the function-shaped Other must not reach the wire: {wire}"
         );
+        assert!(wire.contains("marker_surviving_custom"), "{wire}");
         assert!(
-            wire.contains("marker_openai_shape_tool"),
-            "the OpenAI-shape tool must reach the wire verbatim, got: {wire}"
+            events.iter().any(|e| e.level == tracing::Level::WARN
+                && e.field("what") == Some("Anthropic builtin / non-custom tool `function`")),
+            "the drop must warn: {events:?}"
         );
+        assert_eq!(after - before, 1, "counted once for the request");
+        let declared: Vec<String> = tap
+            .take_request()
+            .edits(routectl_core::wire_check::Leg::Request)
+            .iter()
+            .filter(|e| e.site() == EditSite::DialectFieldStrip && e.kind() == EditKind::Remove)
+            .map(|e| e.path().to_string())
+            .collect();
+        assert_eq!(declared, ["/tools/0"]);
     }
 
     /// Two dropped builtins in ONE request are ONE counted drop event.

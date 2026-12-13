@@ -467,9 +467,9 @@ fn tools_contains_type(req: &ChatRequest, tool_type: &str) -> bool {
 }
 
 /// A builtin (`Other`) tool whose date-stripped `type` equals
-/// `tool_type`. `Custom` tools are canonical custom tools, never
-/// builtins, so they never match a tool-type key (mirrors the
-/// feature-key derivation).
+/// `tool_type`. `Custom` tools are caller-executed functions in every wire
+/// form (an OpenAI Chat function included), never builtins, so they never
+/// match a tool-type key (mirrors the feature-key derivation).
 fn tool_matches_type(tool: &ToolDef, tool_type: &str) -> bool {
     match tool {
         ToolDef::Other(v) => {
@@ -1115,6 +1115,39 @@ mod tests {
                 "rollback leaves tool_choice untouched for shape {choice}",
             );
         }
+    }
+
+    #[test]
+    fn a_forced_chat_tool_survives_a_builtin_strip() {
+        // Arrange -- a Chat client's function tool, parsed as the Chat
+        // ingress parses it, forced by name beside a strippable builtin.
+        let chat_tool: ToolDef = serde_json::from_value(json!({
+            "type": "function",
+            "function": {"name": "lookup", "parameters": {"type": "object"}}
+        }))
+        .expect("a Chat function tool");
+        let mut req = ChatRequest {
+            tools: Some(vec![
+                other_tool(json!({"type": "advisor", "name": "advisor"})),
+                chat_tool,
+            ]),
+            tool_choice: Some(json!({"type": "function", "function": {"name": "lookup"}})),
+            ..Default::default()
+        };
+
+        // Act
+        let outcome = StripInterceptor.apply(&mut req, &ctx(&["advisor"]));
+
+        // Assert
+        assert!(matches!(outcome, Outcome::Stripped), "{outcome:?}");
+        let names: Vec<Option<&str>> = req
+            .tools
+            .as_ref()
+            .expect("the forced tool remains")
+            .iter()
+            .map(tool_name)
+            .collect();
+        assert_eq!(names, [Some("lookup")]);
     }
 
     #[test]

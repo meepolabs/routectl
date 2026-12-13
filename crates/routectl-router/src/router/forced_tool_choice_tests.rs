@@ -155,10 +155,13 @@ fn forced_request(tool_choice: Value) -> ChatRequest {
     ChatRequest {
         model: ALIAS.into(),
         messages: vec![].into(),
-        tools: Some(vec![ToolDef::Other(json!({
-            "type": "function",
-            "function": {"name": "lookup", "parameters": {"type": "object"}}
-        }))]),
+        tools: Some(vec![
+            serde_json::from_value::<ToolDef>(json!({
+                "type": "function",
+                "function": {"name": "lookup", "parameters": {"type": "object"}}
+            }))
+            .expect("a Chat function tool"),
+        ]),
         tool_choice: Some(tool_choice),
         ..Default::default()
     }

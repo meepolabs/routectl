@@ -178,45 +178,6 @@ impl CustomTool {
         Some(Value::Object(tool))
     }
 
-    /// If `v` is the OpenAI tool wire shape (`{type: "function", function:
-    /// {name, description?, parameters?, strict?}}`), translate it into a
-    /// canonical `CustomTool`. Returns `None` for any other shape so the
-    /// caller can fall through to `ToolDef::Other` for builtin / unknown
-    /// tool types.
-    ///
-    /// The `ToolDef` deserializer lifts this shape into `Custom` itself;
-    /// this recognizer serves code that still holds a function-shaped
-    /// `ToolDef::Other` built some other way.
-    pub fn from_openai_function(v: &Value) -> Option<Self> {
-        let obj = v.as_object()?;
-        let is_function = obj.get("type").and_then(|t| t.as_str()) == Some("function");
-        if !is_function {
-            return None;
-        }
-        let func = obj.get("function")?.as_object()?;
-        let name = func.get("name")?.as_str()?.to_string();
-        let description = func
-            .get("description")
-            .and_then(|v| v.as_str())
-            .map(std::string::ToString::to_string);
-        let input_schema = func
-            .get("parameters")
-            .cloned()
-            .unwrap_or_else(empty_object_schema);
-        let strict = func.get("strict").and_then(serde_json::Value::as_bool);
-        Some(Self {
-            name,
-            description,
-            input_schema,
-            cache_control: None,
-            defer_loading: None,
-            strict,
-            type_tag: None,
-            extras: Map::new(),
-            chat_function: None,
-        })
-    }
-
     /// If `v` is a flat OpenAI Responses function declaration (`{type:
     /// "function", name, description?, parameters?, strict?}`), normalize it
     /// into a canonical `CustomTool`: `parameters` becomes `input_schema`
@@ -400,7 +361,7 @@ impl<'de> Deserialize<'de> for ToolDef {
             // A Chat function with a malformed `function` object stays
             // opaque, value unchanged.
             Some("function") => {
-                let lifted = value.as_object().and_then(lift_chat_function);
+                let lifted = value.as_object().and_then(CustomTool::from_openai_function);
                 Ok(lifted.map_or(Self::Other(value), Self::Custom))
             }
             // Builtin or unknown discriminator -> opaque passthrough.
@@ -409,50 +370,52 @@ impl<'de> Deserialize<'de> for ToolDef {
     }
 }
 
-/// Lift a Chat function tool (`{type: "function", function: {name,
-/// description?, parameters?, strict?}}`) into a [`CustomTool`]; `None`
-/// when `function` is not an object, its `name` is missing or not a string,
-/// or a non-null `cache_control` is not a cache marker. A `description` or
-/// `strict` that is not of its type, and a null `cache_control`, are
-/// carried rather than typed, so the Chat egress sends them back as written.
-fn lift_chat_function(tool: &Map<String, Value>) -> Option<CustomTool> {
-    let func = tool.get("function")?.as_object()?;
-    let name = func.get("name")?.as_str()?;
-    let description = func.get("description").and_then(Value::as_str);
-    let strict = func.get("strict").and_then(Value::as_bool);
-    let cache_control = match tool.get("cache_control") {
-        None | Some(Value::Null) => None,
-        Some(marker) => Some(serde_json::from_value::<CacheControl>(marker.clone()).ok()?),
-    };
-    let is_typed = |key: &str| match key {
-        "name" | "parameters" => true,
-        "description" => description.is_some(),
-        "strict" => strict.is_some(),
-        _ => false,
-    };
-    let marker_typed = cache_control.is_some();
-    let is_consumed = |key: &str| match key {
-        "type" | "function" => true,
-        "cache_control" => marker_typed,
-        _ => false,
-    };
-    Some(CustomTool {
-        name: name.to_owned(),
-        description: description.map(str::to_owned),
-        input_schema: func
-            .get("parameters")
-            .cloned()
-            .unwrap_or_else(empty_object_schema),
-        cache_control,
-        defer_loading: None,
-        strict,
-        type_tag: None,
-        extras: members_where(func, |key| !is_typed(key)),
-        chat_function: Some(ChatFunctionForm {
-            outer: members_where(tool, |key| !is_consumed(key)),
-            parameters_omitted: !func.contains_key("parameters"),
-        }),
-    })
+impl CustomTool {
+    /// Lift a Chat function tool (`{type: "function", function: {name,
+    /// description?, parameters?, strict?}}`) into a [`CustomTool`]; `None`
+    /// when `function` is not an object, its `name` is missing or not a string,
+    /// or a non-null `cache_control` is not a cache marker. A `description` or
+    /// `strict` that is not of its type, and a null `cache_control`, are
+    /// carried rather than typed, so the Chat egress sends them back as written.
+    fn from_openai_function(tool: &Map<String, Value>) -> Option<Self> {
+        let func = tool.get("function")?.as_object()?;
+        let name = func.get("name")?.as_str()?;
+        let description = func.get("description").and_then(Value::as_str);
+        let strict = func.get("strict").and_then(Value::as_bool);
+        let cache_control = match tool.get("cache_control") {
+            None | Some(Value::Null) => None,
+            Some(marker) => Some(serde_json::from_value::<CacheControl>(marker.clone()).ok()?),
+        };
+        let is_typed = |key: &str| match key {
+            "name" | "parameters" => true,
+            "description" => description.is_some(),
+            "strict" => strict.is_some(),
+            _ => false,
+        };
+        let marker_typed = cache_control.is_some();
+        let is_consumed = |key: &str| match key {
+            "type" | "function" => true,
+            "cache_control" => marker_typed,
+            _ => false,
+        };
+        Some(Self {
+            name: name.to_owned(),
+            description: description.map(str::to_owned),
+            input_schema: func
+                .get("parameters")
+                .cloned()
+                .unwrap_or_else(empty_object_schema),
+            cache_control,
+            defer_loading: None,
+            strict,
+            type_tag: None,
+            extras: members_where(func, |key| !is_typed(key)),
+            chat_function: Some(ChatFunctionForm {
+                outer: members_where(tool, |key| !is_consumed(key)),
+                parameters_omitted: !func.contains_key("parameters"),
+            }),
+        })
+    }
 }
 
 /// A copy of the members of `obj` whose name passes `keep`.

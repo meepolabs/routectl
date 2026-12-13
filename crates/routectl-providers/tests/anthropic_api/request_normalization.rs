@@ -148,20 +148,23 @@ fn reasoning_effort_none_disables_thinking() {
 fn tools_translated_to_anthropic_shape() {
     let provider = make_provider("https://api.anthropic.com");
     let mut req = base_req("claude-3-opus", vec![user_msg("hi")]);
-    req.tools = Some(vec![ToolDef::Other(json!({
-        "type": "function",
-        "function": {
-            "name": "get_weather",
-            "description": "Get the current weather",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "location": {"type": "string"}
-                },
-                "required": ["location"]
+    req.tools = Some(vec![
+        serde_json::from_value::<ToolDef>(json!({
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Get the current weather",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "location": {"type": "string"}
+                    },
+                    "required": ["location"]
+                }
             }
-        }
-    }))]);
+        }))
+        .expect("a Chat function tool"),
+    ]);
     let body = provider.normalize_request(&req).unwrap();
 
     let tools = body["tools"].as_array().unwrap();

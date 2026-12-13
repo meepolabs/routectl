@@ -124,10 +124,11 @@ pub struct ChatRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
 
-    /// Tool definitions. Typed `ToolDef::Custom` for canonical custom
-    /// tools (with `cache_control`, `defer_loading`, `strict`); typed
-    /// `ToolDef::Other(Value)` for OpenAI-shape function tools,
-    /// Anthropic builtins, and any future shape (passthrough).
+    /// Tool definitions. Typed `ToolDef::Custom` for caller-executed
+    /// functions in every wire form, an OpenAI Chat function included (with
+    /// `cache_control`, `defer_loading`, `strict`); `ToolDef::Other(Value)`
+    /// for tool kinds routectl does not model, such as Anthropic builtins,
+    /// hosted tools, and any future shape (passthrough).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<ToolDef>>,
     /// Tool-selection directive, passed through verbatim.

@@ -817,11 +817,13 @@ mod tests {
         let req = ChatRequest {
             model: "claude-sonnet-4".into(),
             system: Some(SystemContent::Text("You are a helpful assistant.".into())),
-            tools: Some(vec![routectl_core::ToolDef::Other(json!({
-                "type": "function",
-                "name": "search",
-                "description": "Search the web for a query string."
-            }))]),
+            tools: Some(vec![
+                serde_json::from_value(json!({
+                    "name": "search",
+                    "description": "Search the web for a query string."
+                }))
+                .expect("a custom tool"),
+            ]),
             messages: vec![
                 Message {
                     refusal: None,

@@ -256,10 +256,11 @@ fn three_lane_router(p1_extra: &str, lanes: &Lanes) -> Router {
 }
 
 fn function_tool() -> ToolDef {
-    ToolDef::Other(json!({
+    serde_json::from_value::<ToolDef>(json!({
         "type": "function",
         "function": {"name": "lookup", "parameters": {"type": "object"}}
     }))
+    .expect("a Chat function tool")
 }
 
 fn replay_request(shape: &str) -> ChatRequest {

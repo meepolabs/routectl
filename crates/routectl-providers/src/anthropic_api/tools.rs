@@ -1,12 +1,11 @@
 //! Canonical `req.tools` + `req.tool_choice` -> Anthropic wire
 //! translation.
 //!
-//! `translate_tool` maps a `ToolDef` onto an `AnthropicTool`: typed
+//! `translate_tool_carrying` maps a `ToolDef` onto an `AnthropicTool`: typed
 //! `CustomTool` carries cache_control / defer_loading / strict / type
-//! tag through; a legacy OpenAI-shape `{type:"function",function:{...}}`
-//! arriving via `ToolDef::Other` is rewritten to `AnthropicTool::Custom`
-//! (so callers that bypass the OpenAI ingress still get a working body);
-//! anything else passes through verbatim as `AnthropicTool::Builtin`.
+//! tag through (an OpenAI Chat function arrives here already parsed into
+//! `CustomTool`); every `ToolDef::Other` passes through verbatim as
+//! `AnthropicTool::Builtin`.
 //! `translate_tools` runs that over a request's list after withholding
 //! the OpenAI Responses hosted tools: the hosted-MCP tool (`type: "mcp"`),
 //! whose credentials must not reach an Anthropic-shaped upstream, and the
@@ -14,8 +13,7 @@
 //! forms), whose type an Anthropic-format upstream rejects; a
 //! `tool_choice` naming one is withheld with it.
 //! `translate_tool_choice` maps OpenAI / Anthropic tool_choice shapes
-//! onto the Anthropic `{type:auto|any|tool}` form. `translate_tool` is
-//! `pub(crate)` so the Bedrock Converse egress can reuse it.
+//! onto the Anthropic `{type:auto|any|tool}` form.
 
 use serde_json::{Value, json};
 
@@ -43,30 +41,12 @@ fn translate_custom_tool(c: &CustomTool, carriers: Carriers) -> AnthropicTool {
     }
 }
 
-#[cfg(feature = "bedrock")]
-pub fn translate_tool(td: &ToolDef) -> AnthropicTool {
-    translate_tool_carrying(td, Carriers::Withhold)
-}
-
 /// Translate one tool, a typed custom tool also emitting the members
 /// `carriers` lets it carry.
 fn translate_tool_carrying(td: &ToolDef, carriers: Carriers) -> AnthropicTool {
     match td {
         ToolDef::Custom(c) => translate_custom_tool(c, carriers),
-        ToolDef::Other(v) => {
-            // Backwards-compat: a legacy OpenAI-shape tool
-            // `{type: "function", function: {name, description, parameters}}`
-            // arriving via ToolDef::Other gets translated to
-            // AnthropicTool::Custom so callers that bypass the OpenAI
-            // ingress still get a working Anthropic body. Anything else
-            // (Anthropic builtins, server-side, future shapes) passes
-            // through verbatim as Builtin.
-            if let Some(custom) = openai_function_to_custom(v) {
-                custom
-            } else {
-                AnthropicTool::Builtin(v.clone())
-            }
-        }
+        ToolDef::Other(v) => AnthropicTool::Builtin(v.clone()),
     }
 }
 
@@ -272,35 +252,6 @@ pub(super) fn translate_tool_choice_withholding_hosted_tools(
     has_wire_tools.then(|| json!({"type": "auto"}))
 }
 
-fn openai_function_to_custom(v: &Value) -> Option<AnthropicTool> {
-    let obj = v.as_object()?;
-    let is_function = obj.get("type").and_then(|t| t.as_str()) == Some("function");
-    if !is_function {
-        return None;
-    }
-    let func = obj.get("function")?.as_object()?;
-    let name = func.get("name")?.as_str()?.to_string();
-    let description = func
-        .get("description")
-        .and_then(|v| v.as_str())
-        .map(std::string::ToString::to_string);
-    let input_schema = func
-        .get("parameters")
-        .cloned()
-        .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
-    let strict = func.get("strict").and_then(serde_json::Value::as_bool);
-    Some(AnthropicTool::Custom {
-        name,
-        description,
-        input_schema,
-        cache_control: None,
-        defer_loading: None,
-        strict,
-        type_tag: None,
-        extras: serde_json::Map::new(),
-    })
-}
-
 /// Translate canonical `tool_choice` values into the Anthropic-shape
 /// object the Messages API requires.
 ///
@@ -446,8 +397,42 @@ pub(super) fn apply_parallel_tool_use(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_parallel_tool_use, parallel_tool_calls_extra, translate_tool_choice};
+    use super::{
+        Carriers, apply_parallel_tool_use, parallel_tool_calls_extra, translate_tool_carrying,
+        translate_tool_choice,
+    };
+    use crate::anthropic_api::types::AnthropicTool;
+    use routectl_core::ToolDef;
     use serde_json::json;
+
+    #[test]
+    fn every_other_tool_passes_through_verbatim_as_a_builtin() {
+        for (row, value) in [
+            (
+                "anthropic builtin",
+                json!({"type": "web_search_20250305", "name": "web_search"}),
+            ),
+            (
+                "chat-shaped value built without the deserializer",
+                json!({"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}),
+            ),
+            (
+                "unknown kind",
+                json!({"type": "future_kind", "config": {"a": 1}}),
+            ),
+        ] {
+            for carriers in [Carriers::Emit, Carriers::Withhold] {
+                // Act
+                let tool = translate_tool_carrying(&ToolDef::Other(value.clone()), carriers);
+
+                // Assert
+                assert!(
+                    matches!(&tool, AnthropicTool::Builtin(v) if *v == value),
+                    "{row} ({carriers:?}): {tool:?}"
+                );
+            }
+        }
+    }
 
     // --- bare tool-name string -> {type:tool, name} ---
 

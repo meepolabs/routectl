@@ -1150,9 +1150,10 @@ fn build_tools_and_config(
                 });
             }
             ToolDef::Other(v) => {
-                // OpenAI-shape: {type:"function", function:{name,description,parameters}}
-                let func = v.get("function").unwrap_or(v);
-                let name = func.get("name").and_then(Value::as_str).unwrap_or_default();
+                // An unmodeled kind with a top-level `name` becomes a
+                // declaration from its top-level members; a Chat function
+                // never reaches here (it parses to `Custom`).
+                let name = v.get("name").and_then(Value::as_str).unwrap_or_default();
                 // Cross-dialect translation lane: an OpenAI-shaped hosted-tool
                 // declaration reaching the Gemini egress. Gemini's
                 // `functionDeclarations` models only caller-executed functions
@@ -1180,11 +1181,11 @@ fn build_tools_and_config(
                     );
                     continue;
                 }
-                let description = func
+                let description = v
                     .get("description")
                     .and_then(Value::as_str)
                     .map(std::string::ToString::to_string);
-                let parameters = func
+                let parameters = v
                     .get("parameters")
                     .map(|p| {
                         clean_caller_schema(provider_id, SCHEMA_SURFACE_TOOL, p, tally, budget)
@@ -2496,10 +2497,7 @@ mod tests {
         // Arrange: a nameless hosted tool alongside a named Other and a Custom.
         let req = req_with_tools(vec![
             ToolDef::Other(json!({"type": "file_search"})),
-            ToolDef::Other(json!({
-                "type": "function",
-                "function": {"name": "lookup", "description": "d", "parameters": {"type": "object"}}
-            })),
+            ToolDef::Other(json!({"type": "bash_20250124", "name": "lookup"})),
             ToolDef::Custom(CustomTool {
                 name: "calc".into(),
                 description: None,
@@ -2527,26 +2525,48 @@ mod tests {
     }
 
     #[test]
-    fn named_other_tool_still_emits_declaration_unchanged() {
+    fn a_top_level_named_other_tool_emits_a_declaration_from_its_top_level_members() {
         use routectl_core::ToolDef;
-        // Arrange: a native OpenAI function-shape ToolDef::Other.
-        let req = req_with_tools(vec![ToolDef::Other(json!({
-            "type": "function",
-            "function": {
-                "name": "get_weather",
-                "description": "look up weather",
-                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}
-            }
-        }))]);
+        for (row, tool, expected) in [
+            (
+                "anthropic builtin",
+                json!({"type": "bash_20250124", "name": "bash"}),
+                json!({"name": "bash"}),
+            ),
+            (
+                "responses freeform custom tool",
+                json!({"type": "custom", "name": "apply_patch", "description": "edit files"}),
+                json!({"name": "apply_patch", "description": "edit files"}),
+            ),
+            (
+                "top-level parameters",
+                json!({
+                    "type": "future_kind",
+                    "name": "get_weather",
+                    "description": "look up weather",
+                    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}
+                }),
+                json!({
+                    "name": "get_weather",
+                    "description": "look up weather",
+                    "parameters": {"type": "OBJECT", "properties": {"city": {"type": "STRING"}}}
+                }),
+            ),
+        ] {
+            // Arrange
+            let req = req_with_tools(vec![ToolDef::Other(tool)]);
 
-        // Act
-        let body = translate("gemini:test", &req).expect("translate ok");
+            // Act
+            let body = translate("gemini:test", &req).expect("translate ok");
 
-        // Assert: the function-shape tool is preserved as a declaration.
-        let decl = &body.tools.expect("tools present")[0].function_declarations[0];
-        assert_eq!(decl.name, "get_weather");
-        assert_eq!(decl.description.as_deref(), Some("look up weather"));
-        assert!(decl.parameters.is_some());
+            // Assert
+            let wire = serde_json::to_value(&body).expect("body serializes");
+            assert_eq!(
+                wire.pointer("/tools/0/functionDeclarations"),
+                Some(&json!([expected])),
+                "{row}: {wire}"
+            );
+        }
     }
 
     // ---------------------------------------------------------------------------

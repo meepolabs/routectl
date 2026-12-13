@@ -806,20 +806,10 @@ fn check_dropped_anthropic_fields(id: &str, req: &ChatRequest) -> CanonicalField
         }
     }
     if let Some(tools) = &req.tools {
+        // A `ToolDef::Other` is dropped, warned and counted by
+        // wire_lift::tools::lift; no second warn here.
         for t in tools {
-            if let ToolDef::Other(v) = t {
-                // A function-shaped `Other` built without the `ToolDef`
-                // deserializer serializes verbatim through the
-                // openai-compat egress and reaches the upstream unchanged
-                // -- no warn needed. Only Anthropic builtin / unknown
-                // shapes are genuinely dropped at the upstream's
-                // deserialization step.
-                if routectl_core::CustomTool::from_openai_function(v).is_some() {
-                    continue;
-                }
-                // wire_lift::tools::lift is the canonical write point for
-                // the Anthropic-builtin warn; no second warn here.
-            } else if let ToolDef::Custom(c) = t
+            if let ToolDef::Custom(c) = t
                 && c.cache_control.is_some()
             {
                 // TRANSLATION-DROP: lane=openai-compat class=cache_control_unsupported test=a_tool_cache_control_is_absent_from_the_openai_compat_wire_and_counted

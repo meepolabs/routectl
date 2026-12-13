@@ -22,7 +22,8 @@
 //! SCOPE (always-stable prefix only):
 //!
 //! - SYSTEM prompt text: both `SystemContent::Text` and each block's `text`.
-//! - TOOL strings: `ToolDef::Custom` name + description; for
+//! - TOOL strings: `ToolDef::Custom` name + description (an OpenAI Chat
+//!   function's `function.name` / `function.description` land there); for
 //!   `ToolDef::Other`, the `"name"` / `"description"` string fields if
 //!   present.
 //!
@@ -833,6 +834,38 @@ mod tests {
         // Assert
         assert!(report.is_high_confidence_veto());
         assert_eq!(report.kinds(), &[VolatileKind::Uuid]);
+    }
+
+    #[test]
+    fn high_confidence_veto_from_token_in_a_chat_tool_function_name_or_description() {
+        for (row, function) in [
+            (
+                "name",
+                json!({"name": "fetch a1b2c3d4e5f60718293a4b5c6d7e8f90", "description": "plain"}),
+            ),
+            (
+                "description",
+                json!({"name": "fetch", "description": "Fetch a1b2c3d4e5f60718293a4b5c6d7e8f90 now."}),
+            ),
+        ] {
+            // Arrange: a Chat client's function tool, parsed as the Chat
+            // ingress parses it.
+            let tool: ToolDef =
+                serde_json::from_value(json!({"type": "function", "function": function}))
+                    .expect("a Chat function tool");
+            let req = ChatRequest {
+                model: "test-model".into(),
+                tools: Some(vec![tool]),
+                ..Default::default()
+            };
+
+            // Act
+            let report = scan_volatile(&req);
+
+            // Assert
+            assert!(report.is_high_confidence_veto(), "{row}");
+            assert_eq!(report.kinds(), &[VolatileKind::HexBlob], "{row}");
+        }
     }
 
     #[test]

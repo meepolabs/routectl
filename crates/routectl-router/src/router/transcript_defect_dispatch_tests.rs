@@ -574,10 +574,13 @@ fn bedrock_forced_tool_choice_rejection(_: &ChatRequest) -> Result<()> {
 }
 
 fn carry_forced_tool_choice(req: &mut ChatRequest) {
-    req.tools = Some(vec![ToolDef::Other(json!({
-        "type": "function",
-        "function": {"name": "lookup", "parameters": {"type": "object"}}
-    }))]);
+    req.tools = Some(vec![
+        serde_json::from_value::<ToolDef>(json!({
+            "type": "function",
+            "function": {"name": "lookup", "parameters": {"type": "object"}}
+        }))
+        .expect("a Chat function tool"),
+    ]);
     req.tool_choice = Some(json!({"type": "any"}));
 }
 

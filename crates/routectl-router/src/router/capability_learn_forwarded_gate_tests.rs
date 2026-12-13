@@ -148,10 +148,11 @@ fn forwarded_req() -> ChatRequest {
         messages: vec![].into(),
         tools: Some(vec![
             ToolDef::Other(json!({ "type": "web_search" })),
-            ToolDef::Other(json!({
+            serde_json::from_value::<ToolDef>(json!({
                 "type": "function",
                 "function": {"name": "lookup", "parameters": {"type": "object"}}
-            })),
+            }))
+            .expect("a Chat function tool"),
         ]),
         tool_choice: Some(json!({"type": "any"})),
         ..Default::default()

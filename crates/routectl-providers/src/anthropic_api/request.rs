@@ -96,9 +96,6 @@ use super::system::translate_system_carrying;
 // present.
 use super::system::kept_system_turns;
 pub(crate) use super::system::lift_legacy_system_stripped;
-// Only the Bedrock Converse egress consumes this re-export.
-#[cfg(feature = "bedrock")]
-pub(crate) use super::tools::translate_tool;
 
 // `effort_ratio` is surfaced only for the inline test modules below (via
 // `use super::*;`); test-gated so it does not register as an unused
@@ -1993,10 +1990,13 @@ mod parallel_tool_calls_tests {
         with_tools: bool,
     ) -> ChatRequest {
         let tools = with_tools.then(|| {
-            vec![ToolDef::Other(json!({
-                "type": "function",
-                "function": {"name": "get_weather", "parameters": {"type": "object"}}
-            }))]
+            vec![
+                serde_json::from_value::<ToolDef>(json!({
+                    "type": "function",
+                    "function": {"name": "get_weather", "parameters": {"type": "object"}}
+                }))
+                .expect("a Chat function tool"),
+            ]
         });
         ChatRequest {
             model: "claude-sonnet-4-5".into(),

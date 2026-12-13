@@ -16,9 +16,6 @@ use routectl_core::{
     cache_control::CacheControl, sanitize_for_log,
 };
 
-use crate::anthropic_api::request::translate_tool;
-use crate::anthropic_api::types::AnthropicTool;
-
 use super::types::{
     CachePoint, ConverseContentBlock, ConverseInputSchema, ConverseMessage, ConverseSpecificTool,
     ConverseToolChoice, ConverseToolDef, ConverseToolSpec, EmptyObject, ToolConfig,
@@ -185,52 +182,34 @@ fn append_tool_with_cache_point(
     builtin_dropped: &mut bool,
     report: Option<&TranslationReport>,
 ) {
-    let (spec, cache_control) = match td {
-        ToolDef::Custom(c) => (custom_tool_to_converse(c), c.cache_control.clone()),
-        ToolDef::Other(_) => match translate_tool(td) {
-            AnthropicTool::Custom {
-                name,
-                description,
-                input_schema,
-                cache_control,
-                ..
-            } => (
-                ConverseToolDef::Spec {
-                    tool_spec: ConverseToolSpec {
-                        name,
-                        description,
-                        input_schema: ConverseInputSchema { json: input_schema },
-                    },
-                },
-                cache_control,
-            ),
-            // An Anthropic server-side builtin (web_search, computer_use,
-            // ...) is a tool the PROVIDER implements, named by tag with no
-            // caller-supplied schema. Converse's `toolConfig.tools` union
-            // models only `{toolSpec}` and `{cachePoint}`, so there is no
-            // member to translate a builtin onto -- and synthesizing a
-            // `toolSpec` for it would offer the model a tool nothing can
-            // execute. Lane: bedrock-converse, construction-time
-            // translation, cross-dialect by construction. Baked seed
-            // verdict per foundations sec 14: deletion stays blocked until
-            // this lane's own wire evidence contradicts it.
-            // TRANSLATION-DROP: lane=bedrock-converse class=builtin_tool_unrepresentable test=anthropic_builtin_tool_drops_and_bumps_the_drop_counter_once
-            AnthropicTool::Builtin(builtin) => {
-                *builtin_dropped = true;
-                report_builtin_withheld(report, &builtin);
-                tracing::warn!(
-                    provider = id,
-                    "dropping Anthropic-builtin tool on Converse egress; \
-                     no equivalent shape available"
-                );
-                return;
+    let builtin = match td {
+        ToolDef::Custom(c) => {
+            out.push(custom_tool_to_converse(c));
+            if let Some(cc) = &c.cache_control {
+                out.push(cache_point_tool_def(cc));
             }
-        },
+            return;
+        }
+        ToolDef::Other(v) => v,
     };
-    out.push(spec);
-    if let Some(cc) = cache_control {
-        out.push(cache_point_tool_def(&cc));
-    }
+    // A tool kind routectl does not model (an Anthropic server-side
+    // builtin such as web_search or computer_use, a hosted tool, a future
+    // shape) is one the PROVIDER implements, named by tag with no
+    // caller-supplied schema. Converse's `toolConfig.tools` union models
+    // only `{toolSpec}` and `{cachePoint}`, so there is no member to
+    // translate it onto -- and synthesizing a `toolSpec` for it would offer
+    // the model a tool nothing can execute. Lane: bedrock-converse,
+    // construction-time translation, cross-dialect by construction. Baked
+    // seed verdict per foundations sec 14: deletion stays blocked until
+    // this lane's own wire evidence contradicts it.
+    // TRANSLATION-DROP: lane=bedrock-converse class=builtin_tool_unrepresentable test=anthropic_builtin_tool_drops_and_bumps_the_drop_counter_once
+    *builtin_dropped = true;
+    report_builtin_withheld(report, builtin);
+    tracing::warn!(
+        provider = id,
+        "dropping Anthropic-builtin tool on Converse egress; \
+         no equivalent shape available"
+    );
 }
 
 /// The attempt's translation report, or `None` for a background probe: the
@@ -942,6 +921,40 @@ mod tests {
             1,
             "two dropped builtins in one request is one drop event, not two"
         );
+    }
+
+    /// A function-shaped `ToolDef::Other` built without the `ToolDef`
+    /// deserializer is an unmodeled kind like any other: it takes the builtin
+    /// drop and is counted once for the request.
+    #[test]
+    fn a_function_shaped_other_takes_the_builtin_drop_counted_once_per_request() {
+        // Arrange
+        let before = builtin_drop_count();
+        let request = ChatRequest {
+            tools: Some(vec![
+                ToolDef::Other(json!({
+                    "type": "function",
+                    "function": {"name": "sentinel_chat_shaped", "parameters": {"type": "object"}}
+                })),
+                custom_tool(),
+            ]),
+            ..Default::default()
+        };
+
+        // Act
+        let wire = emitted_tool_config(&request);
+        let after = builtin_drop_count();
+
+        // Assert
+        assert!(
+            !wire.to_string().contains("sentinel_chat_shaped"),
+            "the function-shaped Other must not reach the wire: {wire}"
+        );
+        assert!(
+            wire.to_string().contains("get_weather"),
+            "the representable sibling must survive: {wire}"
+        );
+        assert_eq!(after - before, 1, "one counted drop for the request");
     }
 
     /// POSITIVE CONTROL: a request offering only representable custom tools
