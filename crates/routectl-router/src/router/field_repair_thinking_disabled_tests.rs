@@ -499,6 +499,7 @@ fn disabled_req_with_tool_choice(tool_choice: serde_json::Value) -> ChatRequest 
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         },
     )]);
     req.tool_choice = Some(tool_choice);

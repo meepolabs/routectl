@@ -102,13 +102,25 @@ impl CustomTool {
     /// The carried members a same-dialect egress may emit on this tool:
     /// every `extras` member except one named like a member `CustomTool`
     /// serializes or accepts (`inputSchema`), whether or not that typed
-    /// value is present.
+    /// value is present. None for a lifted Chat function: its members belong
+    /// to the Chat function form, which only a Chat egress emits.
     pub fn forwardable_extras(&self) -> impl Iterator<Item = (&String, &Value)> {
+        let is_chat_function = self.chat_function.is_some();
         self.extras
             .iter()
-            .filter(|(key, _)| !CUSTOM_TOOL_KEYS.contains(&key.as_str()))
+            .filter(move |(key, _)| !is_chat_function && !CUSTOM_TOOL_KEYS.contains(&key.as_str()))
+    }
+
+    fn has_identity_members(&self) -> bool {
+        self.forwardable_extras().next().is_some()
+            || self.chat_function_members().next().is_some()
+            || self.chat_tool_members().next().is_some()
     }
 }
+
+/// Name a lifted Chat function's own members project under, so a member of
+/// its `function` object never projects equal to a tool-level one.
+const CHAT_FUNCTION_KEY: &str = "function";
 
 impl SystemBlock {
     /// The carried members a same-dialect egress may emit on this block:
@@ -276,11 +288,21 @@ impl Projectable for SystemContent {}
 
 impl sealed::Sealed for CustomTool {
     fn project<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if self.forwardable_extras().next().is_none() {
+        if !self.has_identity_members() {
             return self.serialize(serializer);
         }
         project_through_value(self, serializer, |value| {
             merge_members(value, self.forwardable_extras());
+            merge_members(value, self.chat_tool_members());
+            let function: Map<String, Value> = self
+                .chat_function_members()
+                .map(|(key, member)| (key.clone(), member.clone()))
+                .collect();
+            if !function.is_empty()
+                && let Value::Object(tool) = value
+            {
+                tool.insert(CHAT_FUNCTION_KEY.to_owned(), Value::Object(function));
+            }
         })
     }
 }

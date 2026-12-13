@@ -1137,17 +1137,16 @@ fn build_tools_and_config(
     for def in tool_defs {
         match def {
             ToolDef::Custom(custom) => {
-                let parameters = clean_caller_schema(
-                    provider_id,
-                    SCHEMA_SURFACE_TOOL,
-                    &custom.input_schema,
-                    tally,
-                    budget,
-                )?;
+                let parameters = custom
+                    .declared_parameters()
+                    .map(|schema| {
+                        clean_caller_schema(provider_id, SCHEMA_SURFACE_TOOL, schema, tally, budget)
+                    })
+                    .transpose()?;
                 declarations.push(FunctionDeclaration {
                     name: custom.name.clone(),
                     description: custom.description.clone(),
-                    parameters: Some(parameters),
+                    parameters,
                 });
             }
             ToolDef::Other(v) => {
@@ -2397,6 +2396,7 @@ mod tests {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })]),
             ..Default::default()
         };
@@ -2434,6 +2434,7 @@ mod tests {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })]),
             ..Default::default()
         };
@@ -2508,6 +2509,7 @@ mod tests {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             }),
         ]);
 
@@ -2852,6 +2854,7 @@ mod tests {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })]),
             tool_choice: Some(choice),
             ..Default::default()
@@ -2900,6 +2903,7 @@ mod tests {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })]),
             tool_choice: Some(json!("none")),
             ..Default::default()

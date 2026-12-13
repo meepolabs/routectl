@@ -123,6 +123,7 @@ fn typed_custom_tool_with_cache_control_serializes_correctly() {
         strict: Some(true),
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })]);
     let body = provider.normalize_request(&req).unwrap();
     let tool = &body["tools"][0];

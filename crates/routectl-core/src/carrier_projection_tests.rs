@@ -49,6 +49,7 @@ fn tool(extras: Map<String, Value>) -> CustomTool {
         strict: None,
         type_tag: None,
         extras,
+        chat_function: None,
     }
 }
 
@@ -396,4 +397,55 @@ fn reserved_names_stay_out_beside_a_mergeable_member() {
     assert!(tool_value.get("inputSchema").is_none());
     assert_eq!(block_value["note"], json!(4), "premise: the block merged");
     assert!(block_value.get("cache_control").is_none());
+}
+
+fn chat_tool(value: Value) -> CustomTool {
+    match serde_json::from_value::<ToolDef>(value).unwrap() {
+        ToolDef::Custom(tool) => tool,
+        ToolDef::Other(other) => panic!("expected Custom, got {other}"),
+    }
+}
+
+#[test]
+fn a_lifted_chat_tool_forwards_nothing_to_another_dialect() {
+    // Arrange
+    let tool = chat_tool(json!({"type": "function", "x_outer": 1,
+                                "function": {"name": "t", "x_inner": 2}}));
+
+    // Act
+    let forwardable: Vec<&String> = tool.forwardable_extras().map(|(k, _)| k).collect();
+
+    // Assert
+    assert!(forwardable.is_empty(), "{forwardable:?}");
+}
+
+#[test]
+fn chat_tools_differing_only_in_carried_members_project_apart() {
+    let base = json!({"type": "function", "function": {"name": "t"}});
+    let rows = [
+        (
+            "function member",
+            json!({"type": "function", "function": {"name": "t", "x": 1}}),
+        ),
+        (
+            "tool member",
+            json!({"type": "function", "x": 1, "function": {"name": "t"}}),
+        ),
+    ];
+    let base_bytes = projection_bytes(&chat_tool(base)).unwrap();
+    let mut seen = vec![base_bytes.clone()];
+    for (row, value) in rows {
+        // Act
+        let bytes = projection_bytes(&chat_tool(value)).unwrap();
+
+        // Assert -- apart from the bare tool and from the other level.
+        assert!(!seen.contains(&bytes), "row `{row}` projects like another");
+        seen.push(bytes);
+    }
+    assert_eq!(
+        base_bytes,
+        serde_json::to_vec(&chat_tool(json!(
+        {"type": "function", "function": {"name": "t"}})))
+        .unwrap()
+    );
 }

@@ -505,6 +505,7 @@ fn reader_tool(schema: Value) -> routectl_core::ToolDef {
         strict: None,
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })
 }
 
@@ -716,6 +717,7 @@ fn only_a_call_to_a_filterable_tool_is_held_back_on_the_codex_lane() {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         }),
     ];
     let mut state = lane_state(AuthKind::ChatgptOauth, &tools, None);

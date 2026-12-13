@@ -512,6 +512,7 @@ fn carrying(provenance: RequestProvenance, union: Value) -> ChatRequest {
             strict: None,
             type_tag: None,
             extras: member("zz_tool_member", json!(1)),
+            chat_function: None,
         },
     )]);
     req

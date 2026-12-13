@@ -897,6 +897,7 @@ fn custom_tool_req(
         strict: None,
         type_tag: None,
         extras: tool_extras,
+        chat_function: None,
     })]);
     req.routectl_internal.provenance = routectl_core::RequestProvenance::AnthropicIngress;
     req

@@ -2,31 +2,31 @@
 //!
 //! The hub stores a tool def in one of two shapes:
 //!
-//! - `ToolDef::Custom(CustomTool)` -- canonical Anthropic-shape custom
-//!   tool with first-class `cache_control`, `defer_loading`, and
-//!   `strict`. The OpenAI `{type: "function", function: {...}}` shape
-//!   is NOT lifted into this variant at ingress: the OpenAI ingress
-//!   passes function tools through as `ToolDef::Other` verbatim (see
-//!   `crates/routectl-cli/src/ingress/openai.rs`). The reverse
-//!   translation lives on the egress leg -- the openai-compat egress
-//!   detects a `{type: "function", ...}` `Other` value via
-//!   `CustomTool::from_openai_function` and lifts it there. The flat
-//!   OpenAI Responses function shape (`{type: "function", name, ...}`)
-//!   IS lifted at the Responses ingress, through
-//!   `CustomTool::from_responses_function`. The Responses egress decides
-//!   which replayed inline declarations already declare a canonical
-//!   function through `CustomTool::responses_function_name`, the
+//! - `ToolDef::Custom(CustomTool)` -- a function the caller executes, in
+//!   one canonical form with first-class `cache_control`, `defer_loading`,
+//!   and `strict`. Every wire spelling of such a function lands here: the
+//!   Anthropic custom tool, the OpenAI Chat function (`{type: "function",
+//!   function: {...}}`, lifted by the `ToolDef` deserializer for every
+//!   caller), and the flat OpenAI Responses function (`{type: "function",
+//!   name, ...}`, lifted at the Responses ingress through
+//!   `CustomTool::from_responses_function`). A lifted Chat function keeps
+//!   its unmodeled members (function-level in `extras`, tool-level in
+//!   [`ChatFunctionForm`]) for the Chat egress to send back. The Responses
+//!   egress decides which replayed inline declarations already declare a
+//!   canonical function through `CustomTool::responses_function_name`, the
 //!   allocation-free predicate that normalization is built on.
-//! - `ToolDef::Other(Value)` -- forward-compat catchall. Anthropic
-//!   built-in tools (`bash_*`, `code_execution_*`, `web_search_*`),
-//!   server-side tools, and future shapes pass through verbatim. The
-//!   Anthropic and Bedrock-Invoke egresses re-emit this Value as-is;
-//!   OpenAI-compat egress drops with a `tracing::warn!`.
+//! - `ToolDef::Other(Value)` -- a tool kind routectl does not model:
+//!   Anthropic built-in tools (`bash_*`, `code_execution_*`,
+//!   `web_search_*`), server-side and hosted tools, namespace containers,
+//!   the Responses freeform `custom` tool, and future shapes, kept
+//!   verbatim. The Anthropic and Bedrock-Invoke egresses re-emit this Value
+//!   as-is; OpenAI-compat egress drops with a `tracing::warn!`.
 //!
 //! Discrimination on the wire: the `type` field decides. Absent or
-//! `"custom"` -> `Custom`. Anything else -> `Other`. This avoids
-//! `name`-based heuristics that would falsely absorb builtin tools
-//! (which also carry `name`) into the typed variant. A legacy
+//! `"custom"` -> `Custom`. `"function"` with a nested `function` object
+//! carrying a string `name` -> `Custom`. Anything else -> `Other`, value
+//! unchanged. This avoids `name`-based heuristics that would falsely absorb
+//! builtin tools (which also carry `name`) into the typed variant. A legacy
 //! bare-function element (`{function: {name, ...}}`, no `type`, no
 //! top-level `name`) is lifted into `Custom` rather than failing on the
 //! missing `name`.
@@ -40,13 +40,13 @@ use crate::member_slots::take_members_outside;
 /// Tool definition variants. See module docs.
 #[derive(Debug, Clone)]
 pub enum ToolDef {
-    /// Typed Anthropic-shape custom tool. The OpenAI `{type: "function",
-    /// function: {...}}` shape is NOT lifted here at ingress -- it passes
-    /// through as `Other` and is translated on the openai-compat egress
-    /// leg via `CustomTool::from_openai_function`.
+    /// A caller-executed function, whichever wire form declared it: an
+    /// Anthropic custom tool, an OpenAI Chat function, or a flat Responses
+    /// function.
     Custom(CustomTool),
-    /// Forward-compat catchall for any other tool kind (Anthropic
-    /// built-in tools, server-side tools, future wire shapes).
+    /// A tool kind routectl does not model (Anthropic built-in tools,
+    /// server-side and hosted tools, future wire shapes); never a Chat
+    /// function.
     /// Preserved verbatim through Anthropic / Bedrock-Invoke egresses
     /// (except the OpenAI Responses hosted-MCP and hosted web search
     /// tools, which they withhold);
@@ -83,11 +83,29 @@ pub struct CustomTool {
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub type_tag: Option<String>,
     /// Unmodeled wire members of this node, filled by the `ToolDef`
-    /// deserializer for a same-dialect egress to re-emit. Never written by
+    /// deserializer for a same-dialect egress to re-emit; for a lifted Chat
+    /// function, the members of its `function` object. Never written by
     /// canonical serialization, and never filled by `CustomTool`'s own
     /// `Deserialize`.
     #[serde(skip)]
     pub extras: Map<String, Value>,
+    /// The OpenAI Chat function form this tool was declared in, filled by
+    /// the `ToolDef` deserializer; `None` for every other form. The
+    /// function object's own unmodeled members ride `extras`.
+    #[serde(skip)]
+    pub chat_function: Option<ChatFunctionForm>,
+}
+
+/// What a Chat egress needs beyond a [`CustomTool`]'s typed fields to send
+/// back the `{type: "function", function: {...}}` value a client declared.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChatFunctionForm {
+    /// Members of the tool object other than `type`, `function`, and a
+    /// `cache_control` that fills the typed slot.
+    pub outer: Map<String, Value>,
+    /// True when the client's `function` object had no `parameters`;
+    /// `input_schema` then holds the empty object schema.
+    pub parameters_omitted: bool,
 }
 
 /// Wire member names [`CustomTool`] models, its `inputSchema` alias
@@ -108,18 +126,67 @@ fn empty_object_schema() -> Value {
 }
 
 impl CustomTool {
+    /// The JSON Schema declared for the tool's arguments; `None` when a Chat
+    /// client's function declared no `parameters`.
+    pub fn declared_parameters(&self) -> Option<&Value> {
+        let omitted = self
+            .chat_function
+            .as_ref()
+            .is_some_and(|form| form.parameters_omitted);
+        (!omitted).then_some(&self.input_schema)
+    }
+
+    /// The members of a lifted Chat function's `function` object the lift
+    /// did not type; empty for every other form.
+    pub fn chat_function_members(&self) -> impl Iterator<Item = (&String, &Value)> {
+        let is_chat_function = self.chat_function.is_some();
+        self.extras.iter().filter(move |_| is_chat_function)
+    }
+
+    /// The members of a lifted Chat function's tool object beside `type`
+    /// and `function` the lift did not type; empty for every other form.
+    pub fn chat_tool_members(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.chat_function.iter().flat_map(|form| form.outer.iter())
+    }
+
+    /// The Chat Completions tool value of a lifted Chat function, as the
+    /// client declared it: `None` unless [`Self::chat_function`] is set.
+    /// Typed members win a name clash with a carried one. The cache marker
+    /// is not part of it: no Chat wire carries one.
+    pub fn chat_function_value(&self) -> Option<Value> {
+        let form = self.chat_function.as_ref()?;
+        let mut func = Map::new();
+        func.insert("name".into(), Value::String(self.name.clone()));
+        if let Some(description) = &self.description {
+            func.insert("description".into(), Value::String(description.clone()));
+        }
+        if let Some(parameters) = self.declared_parameters() {
+            func.insert("parameters".into(), parameters.clone());
+        }
+        if let Some(strict) = self.strict {
+            func.insert("strict".into(), Value::Bool(strict));
+        }
+        for (key, value) in &self.extras {
+            func.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        let mut tool = Map::new();
+        tool.insert("type".into(), Value::String("function".into()));
+        tool.insert("function".into(), Value::Object(func));
+        for (key, value) in &form.outer {
+            tool.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+        Some(Value::Object(tool))
+    }
+
     /// If `v` is the OpenAI tool wire shape (`{type: "function", function:
     /// {name, description?, parameters?, strict?}}`), translate it into a
     /// canonical `CustomTool`. Returns `None` for any other shape so the
     /// caller can fall through to `ToolDef::Other` for builtin / unknown
     /// tool types.
     ///
-    /// Used by the openai-compat EGRESS
-    /// (`crates/routectl-providers/src/openai_compat/`) to recognize a
-    /// `ToolDef::Other` value that is already in OpenAI function shape
-    /// before forwarding it. The OpenAI ingress does NOT call this: it
-    /// leaves function tools as `ToolDef::Other` verbatim (see the module
-    /// docs).
+    /// The `ToolDef` deserializer lifts this shape into `Custom` itself;
+    /// this recognizer serves code that still holds a function-shaped
+    /// `ToolDef::Other` built some other way.
     pub fn from_openai_function(v: &Value) -> Option<Self> {
         let obj = v.as_object()?;
         let is_function = obj.get("type").and_then(|t| t.as_str()) == Some("function");
@@ -146,6 +213,7 @@ impl CustomTool {
             strict,
             type_tag: None,
             extras: Map::new(),
+            chat_function: None,
         })
     }
 
@@ -179,6 +247,7 @@ impl CustomTool {
             strict: field("strict").and_then(Value::as_bool),
             type_tag: None,
             extras: responses_function_extras(v),
+            chat_function: None,
         })
     }
 
@@ -328,10 +397,70 @@ impl<'de> Deserialize<'de> for ToolDef {
                     .map(|tool| Self::Custom(CustomTool { extras, ..tool }))
                     .map_err(serde::de::Error::custom)
             }
+            // A Chat function with a malformed `function` object stays
+            // opaque, value unchanged.
+            Some("function") => {
+                let lifted = value.as_object().and_then(lift_chat_function);
+                Ok(lifted.map_or(Self::Other(value), Self::Custom))
+            }
             // Builtin or unknown discriminator -> opaque passthrough.
             Some(_) => Ok(Self::Other(value)),
         }
     }
+}
+
+/// Lift a Chat function tool (`{type: "function", function: {name,
+/// description?, parameters?, strict?}}`) into a [`CustomTool`]; `None`
+/// when `function` is not an object, its `name` is missing or not a string,
+/// or a non-null `cache_control` is not a cache marker. A `description` or
+/// `strict` that is not of its type, and a null `cache_control`, are
+/// carried rather than typed, so the Chat egress sends them back as written.
+fn lift_chat_function(tool: &Map<String, Value>) -> Option<CustomTool> {
+    let func = tool.get("function")?.as_object()?;
+    let name = func.get("name")?.as_str()?;
+    let description = func.get("description").and_then(Value::as_str);
+    let strict = func.get("strict").and_then(Value::as_bool);
+    let cache_control = match tool.get("cache_control") {
+        None | Some(Value::Null) => None,
+        Some(marker) => Some(serde_json::from_value::<CacheControl>(marker.clone()).ok()?),
+    };
+    let is_typed = |key: &str| match key {
+        "name" | "parameters" => true,
+        "description" => description.is_some(),
+        "strict" => strict.is_some(),
+        _ => false,
+    };
+    let marker_typed = cache_control.is_some();
+    let is_consumed = |key: &str| match key {
+        "type" | "function" => true,
+        "cache_control" => marker_typed,
+        _ => false,
+    };
+    Some(CustomTool {
+        name: name.to_owned(),
+        description: description.map(str::to_owned),
+        input_schema: func
+            .get("parameters")
+            .cloned()
+            .unwrap_or_else(empty_object_schema),
+        cache_control,
+        defer_loading: None,
+        strict,
+        type_tag: None,
+        extras: members_where(func, |key| !is_typed(key)),
+        chat_function: Some(ChatFunctionForm {
+            outer: members_where(tool, |key| !is_consumed(key)),
+            parameters_omitted: !func.contains_key("parameters"),
+        }),
+    })
+}
+
+/// A copy of the members of `obj` whose name passes `keep`.
+fn members_where(obj: &Map<String, Value>, keep: impl Fn(&str) -> bool) -> Map<String, Value> {
+    obj.iter()
+        .filter(|(key, _)| keep(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
 }
 
 /// Rewrite a legacy bare-function element -- `{function: {name,
@@ -402,19 +531,246 @@ mod tests {
         assert_eq!(serde_json::to_value(&td).unwrap(), v);
     }
 
+    fn chat_custom(v: Value) -> CustomTool {
+        match serde_json::from_value::<ToolDef>(v).unwrap() {
+            ToolDef::Custom(c) => c,
+            ToolDef::Other(other) => panic!("expected Custom, got Other({other})"),
+        }
+    }
+
     #[test]
-    fn openai_function_tool_falls_to_other() {
+    fn chat_function_tool_parses_to_custom() {
+        // Arrange
         let v = json!({
             "type": "function",
             "function": {
                 "name": "get_weather",
                 "description": "Get weather",
-                "parameters": {"type": "object"}
+                "parameters": {"type": "object", "required": ["city"]},
+                "strict": true
             }
         });
-        let td: ToolDef = serde_json::from_value(v.clone()).unwrap();
-        assert!(matches!(&td, ToolDef::Other(_)));
-        assert_eq!(serde_json::to_value(&td).unwrap(), v);
+
+        // Act
+        let c = chat_custom(v);
+
+        // Assert
+        assert_eq!(c.name, "get_weather");
+        assert_eq!(c.description.as_deref(), Some("Get weather"));
+        assert_eq!(
+            c.input_schema,
+            json!({"type": "object", "required": ["city"]})
+        );
+        assert_eq!(c.strict, Some(true));
+        assert_eq!(c.type_tag, None);
+        assert!(c.extras.is_empty(), "{:?}", c.extras);
+        assert_eq!(
+            c.chat_function,
+            Some(ChatFunctionForm {
+                outer: Map::new(),
+                parameters_omitted: false
+            })
+        );
+    }
+
+    #[test]
+    fn chat_function_level_unmodeled_members_land_in_extras() {
+        // (row, function object, expected extras)
+        let rows = [
+            (
+                "unknown member",
+                json!({"name": "t", "parameters": {}, "x_vendor": {"n": "caf\u{e9}"}}),
+                json!({"x_vendor": {"n": "caf\u{e9}"}}),
+            ),
+            (
+                "null description and strict",
+                json!({"name": "t", "description": null, "strict": null}),
+                json!({"description": null, "strict": null}),
+            ),
+            (
+                "mistyped description",
+                json!({"name": "t", "description": 7}),
+                json!({"description": 7}),
+            ),
+            (
+                "canonical spelling is a member here",
+                json!({"name": "t", "input_schema": {"type": "object"}}),
+                json!({"input_schema": {"type": "object"}}),
+            ),
+            (
+                "typed only",
+                json!({"name": "t", "parameters": {}, "strict": false}),
+                json!({}),
+            ),
+        ];
+        for (row, func, expected) in rows {
+            // Act
+            let c = chat_custom(json!({"type": "function", "function": func}));
+
+            // Assert
+            assert_eq!(Value::Object(c.extras), expected, "row `{row}`");
+        }
+    }
+
+    #[test]
+    fn chat_tool_level_members_beside_type_function_and_cache_control_land_in_the_carrier() {
+        // Arrange
+        let v = json!({
+            "type": "function",
+            "function": {"name": "t"},
+            "cache_control": {"type": "ephemeral"},
+            "x_outer": [1, 2],
+            "name": "outer-name"
+        });
+
+        // Act
+        let c = chat_custom(v);
+
+        // Assert
+        let form = c.chat_function.expect("a Chat function form");
+        assert_eq!(
+            Value::Object(form.outer),
+            json!({"x_outer": [1, 2], "name": "outer-name"})
+        );
+        assert!(form.parameters_omitted);
+        assert_eq!(c.name, "t");
+    }
+
+    #[test]
+    fn chat_function_top_level_cache_control_fills_the_typed_slot() {
+        // Arrange
+        let v = json!({
+            "type": "function",
+            "function": {"name": "t", "parameters": {"type": "object"}},
+            "cache_control": {"type": "ephemeral", "ttl": "1h"}
+        });
+
+        // Act
+        let td: ToolDef = serde_json::from_value(v).unwrap();
+
+        // Assert
+        assert_eq!(
+            td.cache_control().map(|cc| cc.effective_ttl().to_owned()),
+            Some("1h".into())
+        );
+        let ToolDef::Custom(c) = td else {
+            panic!("expected Custom");
+        };
+        assert!(c.chat_function.expect("form").outer.is_empty());
+    }
+
+    #[test]
+    fn chat_function_null_cache_control_is_carried_not_typed() {
+        // Act
+        let c = chat_custom(json!({"type": "function", "function": {"name": "t"},
+                                   "cache_control": null}));
+
+        // Assert
+        assert_eq!(c.cache_control, None);
+        assert_eq!(
+            Value::Object(c.chat_function.expect("form").outer),
+            json!({"cache_control": null})
+        );
+    }
+
+    #[test]
+    fn chat_function_value_replays_the_declared_value() {
+        for v in [
+            json!({"type": "function", "function": {"name": "t"}}),
+            json!({"type": "function", "x": 1,
+                   "function": {"name": "t", "description": null, "strict": null, "y": [true]}}),
+            json!({"type": "function",
+                   "function": {"name": "t", "description": "d", "parameters": {"type": "object"},
+                                "strict": true}}),
+            json!({"type": "function", "cache_control": null, "function": {"name": "t",
+                   "parameters": null}}),
+        ] {
+            // Act
+            let replayed = chat_custom(v.clone()).chat_function_value();
+
+            // Assert
+            assert_eq!(replayed.as_ref(), Some(&v), "{v}");
+        }
+    }
+
+    #[test]
+    fn chat_function_value_lets_typed_members_win_a_name_clash() {
+        // Arrange
+        let mut c = chat_custom(json!({"type": "function", "function": {"name": "typed"}}));
+        c.extras.insert("name".into(), json!("carried"));
+        c.chat_function
+            .as_mut()
+            .expect("form")
+            .outer
+            .insert("type".into(), json!("carried"));
+
+        // Act
+        let replayed = c.chat_function_value().expect("a Chat function");
+
+        // Assert
+        assert_eq!(replayed["function"]["name"], "typed");
+        assert_eq!(replayed["type"], "function");
+    }
+
+    #[test]
+    fn chat_function_value_is_none_for_other_forms() {
+        let anthropic = chat_custom(json!({"name": "t", "x": 1}));
+        let bare = chat_custom(json!({"function": {"name": "t"}}));
+
+        assert_eq!(anthropic.chat_function_value(), None);
+        assert_eq!(bare.chat_function_value(), None);
+    }
+
+    #[test]
+    fn malformed_chat_functions_stay_other_with_the_value_unchanged() {
+        for v in [
+            json!({"type": "function"}),
+            json!({"type": "function", "function": "get_weather"}),
+            json!({"type": "function", "function": null}),
+            json!({"type": "function", "function": ["name"]}),
+            json!({"type": "function", "function": {}}),
+            json!({"type": "function", "function": {"description": "nameless"}}),
+            json!({"type": "function", "function": {"name": 7}}),
+            json!({"type": "function", "function": {"name": null}}),
+            json!({"type": "function", "name": "flat", "parameters": {}}),
+            json!({"type": "function", "function": {"name": "t"}, "cache_control": "ephemeral"}),
+        ] {
+            // Act
+            let td: ToolDef = serde_json::from_value(v.clone()).unwrap();
+
+            // Assert
+            assert!(matches!(&td, ToolDef::Other(o) if *o == v), "{v}: {td:?}");
+        }
+    }
+
+    #[test]
+    fn non_function_tool_kinds_stay_other_with_the_value_unchanged() {
+        for v in [
+            json!({"type": "bash_20250124", "name": "bash"}),
+            json!({"type": "web_search_20250305", "name": "web_search", "max_uses": 3}),
+            json!({"type": "web_search", "external_web_access": true}),
+            json!({"type": "mcp", "server_label": "s", "server_url": "https://example.com"}),
+            json!({"type": "namespace", "name": "ns", "tools": [
+                {"type": "function", "function": {"name": "inner"}}]}),
+            json!({"type": "future_kind_2099", "function": {"name": "looks_like_one"}}),
+        ] {
+            // Act
+            let td: ToolDef = serde_json::from_value(v.clone()).unwrap();
+
+            // Assert
+            assert!(matches!(&td, ToolDef::Other(o) if *o == v), "{v}: {td:?}");
+        }
+    }
+
+    #[test]
+    fn chat_freeform_custom_tool_takes_the_custom_arm_unchanged() {
+        // A Chat freeform tool has no top-level name, so the custom arm
+        // still refuses it; the function lift never sees `type: "custom"`.
+        let v = json!({"type": "custom", "custom": {"name": "free"}});
+
+        let err = serde_json::from_value::<ToolDef>(v).unwrap_err();
+
+        assert!(err.to_string().contains("missing field `name`"), "{err}");
     }
 
     #[test]

@@ -60,6 +60,7 @@ pub(super) fn tool(name: &str, description: &str) -> ToolDef {
         strict: None,
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })
 }
 

@@ -671,6 +671,7 @@ fn carried_tool(note: &str) -> routectl_core::ToolDef {
         strict: None,
         type_tag: None,
         extras,
+        chat_function: None,
     })
 }
 

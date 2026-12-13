@@ -255,6 +255,7 @@ fn tool_to_custom(spec: &ToolSpec) -> ToolDef {
         strict: None,
         type_tag: None,
         extras: Map::new(),
+        chat_function: None,
     })
 }
 

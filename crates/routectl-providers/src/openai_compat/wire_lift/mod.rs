@@ -289,6 +289,7 @@ mod order_test {
             strict: None,
             type_tag: None,
             extras: Map::new(),
+            chat_function: None,
         });
         let req = ChatRequest {
             model: "m".into(),

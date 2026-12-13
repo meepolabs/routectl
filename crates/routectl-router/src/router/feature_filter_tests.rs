@@ -317,6 +317,7 @@ async fn custom_tools_dont_contribute_feature_keys() {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })]),
         ..Default::default()
     };

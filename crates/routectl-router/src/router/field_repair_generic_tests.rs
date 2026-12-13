@@ -410,6 +410,7 @@ fn custom_tool_case() -> CarrierCase {
             strict: None,
             type_tag: None,
             extras: one_member("zz_tool_note", json!(1)),
+            chat_function: None,
         })]);
     });
     CarrierCase {

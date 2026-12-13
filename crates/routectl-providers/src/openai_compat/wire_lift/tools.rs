@@ -2,9 +2,12 @@
 //! `{type:"function", function:{name, description, parameters, strict?}}`
 //! wire shape.
 //!
-//! Idempotency: a `ToolDef::Other` that is already OpenAI function-shape
-//! (detected via `CustomTool::from_openai_function`) is emitted verbatim
-//! so a pass-through of an OpenAI-in request produces byte-identical output.
+//! Same-dialect replay: a tool a Chat client declared is sent back as the
+//! JSON value the client wrote (unmodeled members at both levels, an
+//! omitted `parameters`, null members) when the request's carried members
+//! may reach this wire. A `ToolDef::Other` that is already OpenAI
+//! function-shape (detected via `CustomTool::from_openai_function`) is
+//! emitted verbatim.
 
 use serde_json::Value;
 
@@ -22,12 +25,17 @@ pub fn lift(id: &str, obj: &mut serde_json::Map<String, Value>, req: &ChatReques
         }
     };
 
+    let emit_carriers = super::super::carriers::emits_carriers(req);
     let mut lifted: Vec<Value> = Vec::with_capacity(tools.len());
     let mut dropped_non_custom = false;
     for (index, tool) in tools.iter().enumerate() {
         match tool {
             ToolDef::Custom(c) => {
-                lifted.push(custom_to_openai(c));
+                if c.cache_control.is_some() {
+                    declare_tool_cache_marker_removed(req, index);
+                }
+                let replayed = emit_carriers.then(|| c.chat_function_value()).flatten();
+                lifted.push(replayed.unwrap_or_else(|| custom_to_openai(c)));
             }
             ToolDef::Other(v) => {
                 if CustomTool::from_openai_function(v).is_some() {
@@ -102,6 +110,19 @@ fn declare_tool_removed(req: &ChatRequest, index: usize) {
     }
 }
 
+/// Declare the cache marker on the client's tool at `index` removed: no
+/// Chat wire carries one.
+fn declare_tool_cache_marker_removed(req: &ChatRequest, index: usize) {
+    if let Some(tap) = crate::wire_declare::tap(req) {
+        crate::wire_declare::declare(
+            tap,
+            EditSite::CacheMarkerStrip,
+            format!("/tools/{index}/cache_control"),
+            EditKind::Remove,
+        );
+    }
+}
+
 fn custom_to_openai(c: &CustomTool) -> Value {
     let mut func = serde_json::Map::new();
     func.insert("name".to_string(), Value::String(c.name.clone()));
@@ -121,7 +142,7 @@ fn custom_to_openai(c: &CustomTool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use routectl_core::{Message, MessageContent, Role};
+    use routectl_core::{Message, MessageContent, RequestProvenance, Role};
     use serde_json::json;
 
     fn make_req(tools: Option<Vec<ToolDef>>) -> ChatRequest {
@@ -163,6 +184,7 @@ mod tests {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         });
 
         // Act
@@ -197,6 +219,7 @@ mod tests {
             strict: Some(true),
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         });
 
         // Act
@@ -281,6 +304,7 @@ mod tests {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         });
 
         // Act
@@ -370,6 +394,146 @@ mod tests {
         );
     }
 
+    fn chat_tool(v: Value) -> ToolDef {
+        serde_json::from_value(v).expect("a tool")
+    }
+
+    fn lift_with(req: &ChatRequest) -> serde_json::Map<String, Value> {
+        let mut obj = serde_json::Map::new();
+        lift("test", &mut obj, req).expect("lift succeeds");
+        obj
+    }
+
+    fn with_provenance(tools: Vec<ToolDef>, provenance: RequestProvenance) -> ChatRequest {
+        let mut req = make_req(Some(tools));
+        req.routectl_internal.provenance = provenance;
+        req
+    }
+
+    /// Chat tool values that exercise every replayed member class.
+    fn replayed_chat_tools() -> Vec<(&'static str, Value)> {
+        vec![
+            (
+                "unknown members at both levels",
+                json!({"type": "function", "x_outer": {"n": "caf\u{e9}"},
+                       "function": {"name": "a", "parameters": {"type": "object"},
+                                    "x_inner": [1, null]}}),
+            ),
+            (
+                "parameters omitted",
+                json!({"type": "function", "function": {"name": "b", "description": "d"}}),
+            ),
+            (
+                "null members kept",
+                json!({"type": "function", "cache_control": null,
+                       "function": {"name": "c", "description": null, "strict": null,
+                                    "parameters": null}}),
+            ),
+            (
+                "typed members only",
+                json!({"type": "function",
+                       "function": {"name": "d", "parameters": {}, "strict": true}}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_chat_tool_replays_the_clients_value_when_carriers_reach_the_wire() {
+        for provenance in [RequestProvenance::OpenaiIngress, RequestProvenance::Library] {
+            for (row, value) in replayed_chat_tools() {
+                // Arrange
+                let req = with_provenance(vec![chat_tool(value.clone())], provenance);
+
+                // Act
+                let obj = lift_with(&req);
+
+                // Assert
+                assert_eq!(obj["tools"][0], value, "{row} ({provenance:?})");
+            }
+        }
+    }
+
+    #[test]
+    fn a_replayed_chat_tool_keeps_typed_members_over_a_carried_name_clash() {
+        // Arrange
+        let ToolDef::Custom(mut c) = chat_tool(json!({"type": "function",
+            "function": {"name": "typed", "parameters": {"type": "object"}}}))
+        else {
+            panic!("a Chat tool parses to Custom");
+        };
+        c.extras.insert("parameters".into(), json!("carried"));
+        c.chat_function
+            .as_mut()
+            .expect("form")
+            .outer
+            .insert("function".into(), json!("carried"));
+        let req = with_provenance(vec![ToolDef::Custom(c)], RequestProvenance::OpenaiIngress);
+
+        // Act
+        let obj = lift_with(&req);
+
+        // Assert
+        assert_eq!(
+            obj["tools"][0],
+            json!({"type": "function",
+                   "function": {"name": "typed", "parameters": {"type": "object"}}})
+        );
+    }
+
+    #[test]
+    fn a_chat_tool_from_another_dialect_sends_only_its_typed_members() {
+        // Arrange -- the same lifted tool, but a request of another dialect.
+        let value = json!({"type": "function", "x_outer": 1,
+                           "function": {"name": "a", "x_inner": 2}});
+        let req = with_provenance(vec![chat_tool(value)], RequestProvenance::AnthropicIngress);
+
+        // Act
+        let obj = lift_with(&req);
+
+        // Assert
+        assert_eq!(
+            obj["tools"][0],
+            json!({"type": "function", "function": {"name": "a",
+                   "parameters": {"type": "object", "properties": {}}}})
+        );
+    }
+
+    #[test]
+    fn a_chat_tool_cache_marker_is_absent_and_declared_at_its_client_index() {
+        // Arrange
+        let tap = routectl_core::wire_check::WireTap::admitted();
+        let mut req = with_provenance(
+            vec![
+                chat_tool(json!({"type": "function", "function": {"name": "a"}})),
+                chat_tool(json!({"type": "function", "function": {"name": "b"},
+                                 "cache_control": {"type": "ephemeral"}})),
+            ],
+            RequestProvenance::OpenaiIngress,
+        );
+        req.routectl_internal.wire_tap = Some(tap.clone());
+
+        // Act
+        let obj = lift_with(&req);
+
+        // Assert
+        let wire = serde_json::to_string(&obj).expect("renders");
+        assert!(!wire.contains("cache_control"), "{wire}");
+        let edits: Vec<(EditSite, String, EditKind)> = tap
+            .take_request()
+            .edits(routectl_core::wire_check::Leg::Request)
+            .iter()
+            .map(|e| (e.site(), e.path().to_string(), e.kind()))
+            .collect();
+        assert_eq!(
+            edits,
+            [(
+                EditSite::CacheMarkerStrip,
+                "/tools/1/cache_control".to_string(),
+                EditKind::Remove
+            )]
+        );
+    }
+
     #[test]
     fn empty_tools_removes_key() {
         // Arrange -- explicitly empty tools vec
@@ -403,6 +567,7 @@ mod tests {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         });
 
         // Act

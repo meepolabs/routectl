@@ -808,14 +808,12 @@ fn check_dropped_anthropic_fields(id: &str, req: &ChatRequest) -> CanonicalField
     if let Some(tools) = &req.tools {
         for t in tools {
             if let ToolDef::Other(v) = t {
-                // OpenAI function-shape tools (`{type:"function",
-                // function:{...}}`) land here today (the OpenAI ingress
-                // does not lift them, so canonical preserves the wire
-                // shape). They serialize verbatim through the
-                // openai-compat egress and reach the upstream
-                // unchanged -- no warn needed. Only Anthropic builtin
-                // / unknown shapes are genuinely dropped at the
-                // upstream's deserialization step.
+                // A function-shaped `Other` built without the `ToolDef`
+                // deserializer serializes verbatim through the
+                // openai-compat egress and reaches the upstream unchanged
+                // -- no warn needed. Only Anthropic builtin / unknown
+                // shapes are genuinely dropped at the upstream's
+                // deserialization step.
                 if routectl_core::CustomTool::from_openai_function(v).is_some() {
                     continue;
                 }

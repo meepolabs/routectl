@@ -80,6 +80,7 @@ pub fn get_weather_tool() -> ToolDef {
         strict: None,
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })
 }
 
@@ -334,6 +335,7 @@ pub mod scenarios {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         });
 
         let system_with_cc = SystemContent::Blocks(vec![SystemBlock {

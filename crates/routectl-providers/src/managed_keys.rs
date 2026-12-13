@@ -333,9 +333,11 @@ pub struct CarriedMember<'a> {
 
 /// Every member `req`'s carrier nodes hold that a wire of another dialect
 /// cannot carry, one entry per (node pattern, name): the members a
-/// same-dialect egress would emit, plus a message's own `cache_control`,
-/// which no egress forwards, plus the recorded members of a Responses
-/// client's `function_call` and `reasoning` items at their own `/input/N`.
+/// same-dialect egress would emit (a lifted Chat function's under its
+/// `function` object and on the tool itself), plus a message's own
+/// `cache_control`, which no egress forwards, plus the recorded members of a
+/// Responses client's `function_call` and `reasoning` items at their own
+/// `/input/N`.
 /// Empty for a carrier-free request.
 pub fn carried_members(req: &ChatRequest) -> BTreeSet<CarriedMember<'_>> {
     let (message, part) = message_patterns(req.routectl_internal.provenance);
@@ -355,6 +357,14 @@ pub fn carried_members(req: &ChatRequest) -> BTreeSet<CarriedMember<'_>> {
     let responses_tools = req.routectl_internal.provenance == RequestProvenance::ResponsesIngress;
     for tool in req.tools.iter().flatten() {
         match tool {
+            ToolDef::Custom(custom) if custom.chat_function.is_some() => {
+                insert_members(
+                    &mut members,
+                    CHAT_FUNCTION_PATTERN,
+                    custom.chat_function_members(),
+                );
+                insert_members(&mut members, "/tools/*", custom.chat_tool_members());
+            }
             ToolDef::Custom(custom) if responses_tools => {
                 insert_members(&mut members, "/tools/*", responses_tool_members(custom));
             }
@@ -375,15 +385,19 @@ pub fn carried_members(req: &ChatRequest) -> BTreeSet<CarriedMember<'_>> {
     members
 }
 
+/// Client-coordinate pattern of a Chat function tool's `function` object.
+const CHAT_FUNCTION_PATTERN: &str = "/tools/*/function";
+
 /// The members a Responses client declared on a function tool beyond the
 /// ones the Responses function shape types. Its typed set is not
 /// `CustomTool`'s: a `cache_control` or `defer_loading` it sent is a member
-/// like any other.
+/// like any other. None for a lifted Chat function, whose members are
+/// spelled for the Chat wire.
 pub fn responses_tool_members(custom: &CustomTool) -> impl Iterator<Item = (&String, &Value)> {
-    custom
-        .extras
-        .iter()
-        .filter(|(key, _)| !RESPONSES_FUNCTION_MEMBERS.contains(&key.as_str()))
+    let is_chat_function = custom.chat_function.is_some();
+    custom.extras.iter().filter(move |(key, _)| {
+        !is_chat_function && !RESPONSES_FUNCTION_MEMBERS.contains(&key.as_str())
+    })
 }
 
 fn insert_members<'a>(

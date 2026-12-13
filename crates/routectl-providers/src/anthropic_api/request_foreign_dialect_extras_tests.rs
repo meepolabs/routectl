@@ -213,6 +213,7 @@ fn a_chat_client_parallel_tool_calls_still_folds_into_the_anthropic_tool_choice(
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         },
     )]);
     let egress = &egresses()[0];
@@ -419,6 +420,7 @@ fn carrying(provenance: RequestProvenance, extras: Value) -> ChatRequest {
             strict: None,
             type_tag: None,
             extras: carried("zz_tool_member", json!(1)),
+            chat_function: None,
         },
     )]);
     req

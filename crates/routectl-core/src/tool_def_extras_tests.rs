@@ -21,6 +21,7 @@ fn custom_tool_typed_members_equal_its_serialized_keys_plus_wire_spellings() {
         strict: Some(true),
         type_tag: Some("custom".into()),
         extras: Map::new(),
+        chat_function: None,
     };
 
     // Act

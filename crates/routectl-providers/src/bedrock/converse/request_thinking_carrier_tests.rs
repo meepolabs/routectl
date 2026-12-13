@@ -230,6 +230,7 @@ fn forcing_tool_use(mut req: routectl_core::ChatRequest) -> routectl_core::ChatR
         strict: None,
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })]);
     req.tool_choice = Some(json!("required"));
     req

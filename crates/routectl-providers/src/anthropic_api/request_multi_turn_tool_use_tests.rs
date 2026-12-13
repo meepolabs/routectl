@@ -1242,6 +1242,7 @@ fn tool_choice_none_with_tools_strips_tools_too() {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             },
         )]),
         ..Default::default()

@@ -155,6 +155,7 @@ mod tests {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })]),
             tool_choice: Some(json!("auto")),
             response_format: Some(json!({"type": "text"})),

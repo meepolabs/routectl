@@ -771,6 +771,7 @@ mod tests {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })]),
             system: Some(SystemContent::Blocks(vec![SystemBlock {
                 kind: "text".into(),
@@ -843,6 +844,7 @@ mod tests {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })]),
             messages: vec![user_text_msg("hi", Some(CacheControl::ephemeral_5m()))].into(),
             ..Default::default()
@@ -889,6 +891,7 @@ mod tests {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })]),
             system: Some(SystemContent::Blocks(vec![SystemBlock {
                 kind: "text".into(),
@@ -1028,6 +1031,7 @@ mod tests {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })
     }
 

@@ -832,6 +832,7 @@ mod sent_effort_and_thinking {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             },
         )]);
         req.tool_choice = Some(json!("required"));

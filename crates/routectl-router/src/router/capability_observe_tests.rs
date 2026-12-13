@@ -774,6 +774,7 @@ fn detector_context_derives_schema_keys_from_strict_tool() {
             strict: Some(true),
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })]),
         ..Default::default()
     };

@@ -819,6 +819,7 @@ mod tests {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         });
         let req = ChatRequest {
             model: "test-model".into(),
@@ -1027,6 +1028,7 @@ mod tests {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })]),
             ..Default::default()
         };
@@ -1241,6 +1243,7 @@ mod tests {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })]),
             messages: vec![user_msg(vec![part_text("hi", None)])].into(),
             ..Default::default()
@@ -1302,6 +1305,7 @@ mod tests {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         });
         let later = ToolDef::Custom(CustomTool {
             name: "lookup".into(),
@@ -1312,6 +1316,7 @@ mod tests {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         });
         let req = ChatRequest {
             model: "test-model".into(),

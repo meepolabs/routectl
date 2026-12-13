@@ -206,6 +206,7 @@ fn custom_tool_translates_to_converse_tool_def() {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })]),
         ..Default::default()
     };
@@ -238,6 +239,7 @@ fn tool_with_cache_control_emits_sibling_cache_point_in_tools_array() {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })]),
         ..Default::default()
     };
@@ -276,6 +278,7 @@ fn anthropic_builtin_tool_dropped_under_non_strict() {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             }),
         ]),
         ..Default::default()
@@ -304,6 +307,7 @@ fn tool_choice_string_auto_translates_to_aws_auto_object() {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })]),
         tool_choice: Some(json!("auto")),
         ..Default::default()
@@ -329,6 +333,7 @@ fn tool_choice_anthropic_object_translates_to_specific_tool() {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })]),
         tool_choice: Some(json!({"type":"tool","name":"calc"})),
         ..Default::default()
@@ -369,6 +374,7 @@ fn tool_choice_with_empty_name_drops_field() {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })]),
             tool_choice: Some(tc.clone()),
             ..Default::default()

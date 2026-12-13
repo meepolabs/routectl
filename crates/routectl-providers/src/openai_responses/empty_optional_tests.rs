@@ -15,6 +15,7 @@ fn function_tool(name: &str, schema: Value) -> ToolDef {
         strict: None,
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })
 }
 

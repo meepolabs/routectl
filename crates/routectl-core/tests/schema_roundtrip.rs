@@ -84,14 +84,6 @@ fn openai_request_with_tools_and_modern_fields() {
     let input = json!({
         "model": "gpt-4o",
         "messages": [{"role": "user", "content": "Use the tool."}],
-        "tools": [{
-            "type": "function",
-            "function": {
-                "name": "get_weather",
-                "description": "Get weather",
-                "parameters": {"type": "object", "properties": {}}
-            }
-        }],
         "tool_choice": "auto",
         "response_format": {"type": "json_object"},
         "seed": 42,
@@ -100,6 +92,25 @@ fn openai_request_with_tools_and_modern_fields() {
         "top_logprobs": 5,
         "user": "user-123"
     });
+    let tool = json!({
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Get weather",
+            "parameters": {"type": "object", "properties": {}}
+        }
+    });
+    let mut with_tools = input.clone();
+    with_tools["tools"] = json!([tool]);
+
+    // A Chat function tool is the canonical custom tool, serialized in the
+    // canonical shape rather than the Chat one; the rest round-trips.
+    let parsed: ChatRequest = serde_json::from_value(with_tools).expect("deserialize");
+    let tools = parsed.tools.as_ref().expect("tools");
+    assert!(
+        matches!(&tools[0], ToolDef::Custom(c) if c.chat_function_value().as_ref() == Some(&tool)),
+        "{tools:?}"
+    );
     let req: ChatRequest = roundtrip(input);
     assert_eq!(req.seed, Some(42));
     assert_eq!(req.n, Some(1));
@@ -712,6 +723,7 @@ const CARRIER_ROWS: &[(&str, CarrierBuilder)] = &[
             strict: None,
             type_tag: None,
             extras,
+            chat_function: None,
         }))
     }),
     ("system_block", |extras| {

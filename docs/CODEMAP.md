@@ -852,6 +852,11 @@ license.
   Invoke body while Anthropic's dated web search tool still ships unchanged,
   each withhold is declared, counted once per client request and reported,
   and a fidelity-lane withhold leaves no undeclared tools difference
+- `src/chat_function_tool_egress_tests.rs` -- cross-lane guard: a Chat
+  client's function tool reaches every egress in that egress's own function
+  shape, its unmodeled members reach only the openai-compat wire (declared
+  and counted once elsewhere, any provenance), and the chat->compat lane
+  leaves no undeclared tools difference
 - `src/aws_region.rs` -- crate-private canonical AWS region parser behind
   every region-derived endpoint builder and signer; exports only
   `validate_aws_region` / `InvalidAwsRegion` for the router's config-load check

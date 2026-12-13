@@ -216,18 +216,17 @@ fn ingress_openai_tool_choice_auto() {
 
     let tools = req.tools.as_ref().expect("tools must be preserved");
     assert_eq!(tools.len(), 1);
-    // OpenAI ingress preserves `{type:"function",function:{...}}` as
-    // `ToolDef::Other` so the openai-compat egress can emit verbatim
-    // and the Anthropic egress's `translate_tool` lifts to Custom.
+    // A Chat function tool is the canonical `ToolDef::Custom`, carrying
+    // what the openai-compat egress needs to send the client's value back.
     match &tools[0] {
-        ToolDef::Other(v) => {
-            assert_eq!(v["type"], "function");
-            assert_eq!(v["function"]["name"], "get_weather");
+        ToolDef::Custom(c) => {
+            assert_eq!(c.name, "get_weather");
+            assert_eq!(
+                c.chat_function_value().as_ref(),
+                Some(&wire_body["tools"][0])
+            );
         }
-        ToolDef::Custom(c) => panic!(
-            "openai ingress must NOT pre-translate function tools (lossy); got Custom({})",
-            c.name
-        ),
+        ToolDef::Other(v) => panic!("openai ingress must lift a Chat function, got Other({v})"),
     }
 
     // OpenAI-shape bare-string tool_choice passes through verbatim.

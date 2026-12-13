@@ -1041,6 +1041,7 @@ fn schema_keyword_drop_bumps_the_counter_once_per_request() {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })]),
         ..Default::default()
     };
@@ -1091,6 +1092,7 @@ fn gemini_subset_schema_survives_and_counts_no_drop() {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })]),
         ..Default::default()
     };
@@ -1294,6 +1296,7 @@ fn tool_request(input_schema: Value) -> ChatRequest {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })]),
         ..Default::default()
     }
@@ -1396,6 +1399,7 @@ fn over_depth_tool_schema_refuses_the_request_and_still_flushes_the_tally() {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })
     };
     let req = ChatRequest {
@@ -1507,6 +1511,7 @@ fn many_tool_request(count: usize, schema: &Value) -> ChatRequest {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             })
         })
         .collect();

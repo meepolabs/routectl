@@ -297,6 +297,7 @@ fn tool_def_function_translates_with_strict_field() {
         strict: Some(true),
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })]);
 
     // Act

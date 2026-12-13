@@ -75,6 +75,7 @@ fn anthropic_object_none_tool_choice_suppresses_tool_config_entirely() {
             strict: None,
             type_tag: None,
             extras: serde_json::Map::new(),
+            chat_function: None,
         })]),
         tool_choice: Some(json!({"type": "none"})),
         ..Default::default()

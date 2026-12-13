@@ -52,6 +52,7 @@ fn custom_tool(extras: Map<String, Value>) -> ToolDef {
         strict: None,
         type_tag: None,
         extras,
+        chat_function: None,
     })
 }
 

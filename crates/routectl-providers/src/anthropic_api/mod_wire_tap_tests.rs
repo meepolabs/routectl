@@ -163,6 +163,7 @@ fn billing_request(stream: bool) -> (ChatRequest, WireTap) {
                 strict: None,
                 type_tag: None,
                 extras: serde_json::Map::new(),
+                chat_function: None,
             },
         )]),
         max_tokens: Some(64),

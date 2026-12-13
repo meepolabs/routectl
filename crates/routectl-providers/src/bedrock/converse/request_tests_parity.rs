@@ -267,6 +267,7 @@ fn custom_tool(name: &str) -> ToolDef {
         strict: None,
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })
 }
 

@@ -418,6 +418,19 @@ mod hosted_mcp_tool_egress_tests;
 #[cfg(all(test, feature = "anthropic-api", feature = "bedrock"))]
 mod hosted_web_search_tool_egress_tests;
 
+// Cross-lane guard: a Chat client's function tool reaches every egress in
+// that egress's own function shape, and its unmodeled members reach only the
+// openai-compat wire.
+#[cfg(all(
+    test,
+    feature = "openai-compat",
+    feature = "anthropic-api",
+    feature = "openai-responses",
+    feature = "gemini",
+    feature = "bedrock"
+))]
+mod chat_function_tool_egress_tests;
+
 // Every lane's request entry counts a client request once per observation
 // slot, and once per call without one.
 #[cfg(all(

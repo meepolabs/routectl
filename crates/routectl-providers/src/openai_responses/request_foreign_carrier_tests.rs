@@ -32,6 +32,7 @@ fn foreign_carrying(provenance: routectl_core::RequestProvenance, extras: Value)
         strict: None,
         type_tag: None,
         extras: member("zz_tool_member", json!(1)),
+        chat_function: None,
     })]);
     req.provider_extras = Some(extras);
     req.routectl_internal.provenance = provenance;

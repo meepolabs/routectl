@@ -213,15 +213,12 @@ impl IngressAdapter for OpenAiIngress {
         req.routectl_internal.declared_edits.extend(lift_edits);
         let role_edits = developer_role_edits(&developer_turns, &lifted);
         req.routectl_internal.declared_edits.extend(role_edits);
-        // tool_choice and OpenAI function tools are NOT translated at
-        // the ingress: different egresses want different shapes
-        // (openai-compat passes through verbatim, Anthropic egress
-        // translates). The ToolDef deserializer routes
-        // `{type:"function",...}` to `ToolDef::Other`, where the
-        // Anthropic egress's `translate_tool` already lifts it to
-        // `AnthropicTool::Custom`. Translating here once and undoing
-        // it at the openai-compat egress would be lossy and
-        // double-touched -- leave canonical as the wire form.
+        // The ToolDef deserializer has already made each
+        // `{type:"function", function:{...}}` tool a `ToolDef::Custom`,
+        // carrying the members it does not type so the openai-compat
+        // egress can send the client's value back; `ToolDef::Other` holds
+        // only tool kinds routectl does not model. tool_choice stays the
+        // client's value: each egress maps it to its own shape.
 
         // Stamp ingress provenance so downstream observability can
         // attribute the request to the OpenAI Chat Completions dialect.
@@ -2061,21 +2058,14 @@ mod tests {
     }
 
     #[test]
-    fn openai_ingress_passes_function_tools_through_as_other_verbatim() {
-        // OpenAI function tool wire shape `{type: "function", function:
-        // {...}}` must pass through canonical as `ToolDef::Other` with
-        // the original Value preserved verbatim. Lifting to
-        // `ToolDef::Custom` breaks the openai-compat egress path:
-        // `Custom` serializes flat (no `type:"function"` wrapper) so
-        // DeepSeek 400's. The Anthropic egress's `translate_tool`
-        // already converts function-shape `Other` to
-        // `AnthropicTool::Custom`, so the lift would lose nothing on
-        // that path.
+    fn openai_ingress_parses_a_chat_function_tool_to_custom() {
+        // Arrange
         let body = json!({
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "hi"}],
             "tools": [{
                 "type": "function",
+                "x_outer": true,
                 "function": {
                     "name": "get_weather",
                     "description": "Get current weather",
@@ -2084,23 +2074,27 @@ mod tests {
                         "properties": {"city": {"type": "string"}},
                         "required": ["city"]
                     },
-                    "strict": true
+                    "strict": true,
+                    "x_inner": 1
                 }
             }]
         });
+
+        // Act
         let req = OpenAiIngress
             .parse_request_value(&HeaderMap::new(), body.clone())
             .unwrap();
+
+        // Assert
         let tools = req.tools.expect("tools present");
         assert_eq!(tools.len(), 1);
-        match &tools[0] {
-            routectl_core::ToolDef::Other(v) => {
-                // Verbatim preservation: the wire JSON survives the
-                // round-trip through canonical.
-                assert_eq!(v, &body["tools"][0]);
-            }
-            other => panic!("expected ToolDef::Other (function-shape passthrough), got {other:?}"),
-        }
+        let routectl_core::ToolDef::Custom(c) = &tools[0] else {
+            panic!("expected ToolDef::Custom, got {:?}", tools[0]);
+        };
+        assert_eq!(c.name, "get_weather");
+        assert_eq!(c.input_schema, body["tools"][0]["function"]["parameters"]);
+        assert_eq!(c.strict, Some(true));
+        assert_eq!(c.chat_function_value().as_ref(), Some(&body["tools"][0]));
     }
 
     #[test]
@@ -2153,8 +2147,8 @@ mod tests {
         let tools = req.tools.expect("tools present");
         assert_eq!(tools.len(), 2);
         assert!(
-            matches!(&tools[0], routectl_core::ToolDef::Other(v) if v == &body["tools"][0]),
-            "typed function tool stays verbatim: {:?}",
+            matches!(&tools[0], routectl_core::ToolDef::Custom(c) if c.name == "typed"),
+            "typed function tool parses to Custom: {:?}",
             tools[0]
         );
         let routectl_core::ToolDef::Custom(c) = &tools[1] else {

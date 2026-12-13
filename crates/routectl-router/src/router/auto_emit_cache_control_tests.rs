@@ -953,6 +953,7 @@ fn helper_rolls_back_when_validation_fails() {
         strict: None,
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })]);
     req.system = Some(SystemContent::Blocks(vec![SystemBlock {
         kind: "text".into(),
@@ -1116,6 +1117,7 @@ fn tools_only_req() -> ChatRequest {
         strict: None,
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })]);
     req
 }
@@ -1544,6 +1546,7 @@ async fn cache_auto_decision_line_carries_tokens_only() {
         strict: None,
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })]);
 
     let (result, lines) = routectl_testkit::capture_lines(Box::pin(router.complete(req))).await;

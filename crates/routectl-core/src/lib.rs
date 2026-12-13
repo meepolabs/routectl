@@ -132,7 +132,7 @@ pub use schema::{
 pub use schema_opaque::OpaqueSseEvent;
 pub use system_content::{SystemBlock, SystemContent};
 pub use token_source::{StaticToken, TokenSource};
-pub use tool_def::{CustomTool, ToolDef};
+pub use tool_def::{ChatFunctionForm, CustomTool, ToolDef};
 pub use tool_pairing::{ToolPairingDefect, ToolPairingError, validate_tool_pairing};
 pub use translation_report::{TranslationKey, TranslationReason, TranslationReport};
 pub use upstream_meta::{

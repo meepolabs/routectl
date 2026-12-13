@@ -490,6 +490,7 @@ async fn mantle_does_not_inspect_tool_schemas() {
         strict: None,
         type_tag: None,
         extras: serde_json::Map::new(),
+        chat_function: None,
     })]);
 
     provider

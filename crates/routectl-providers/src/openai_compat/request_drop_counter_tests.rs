@@ -126,6 +126,30 @@ fn a_tool_cache_control_is_absent_from_the_openai_compat_wire_and_counted() {
 }
 
 #[test]
+fn a_chat_tool_cache_control_is_absent_from_the_openai_compat_wire_and_counted_once() {
+    // Arrange -- two marked Chat tools in one same-dialect request.
+    let mut req = simple_req("m");
+    req.routectl_internal.provenance = RequestProvenance::OpenaiIngress;
+    req.tools = Some(
+        serde_json::from_value(serde_json::json!([
+            {"type": "function", "function": {"name": "a"}, "cache_control": {"type": "ephemeral"}},
+            {"type": "function", "function": {"name": "b"}, "cache_control": {"type": "ephemeral"}}
+        ]))
+        .expect("Chat tools parse"),
+    );
+
+    // Act
+    let (rendered, delta) = wire_and_delta(&req, None, || {
+        compat_drop_count("cache_control_unsupported")
+    });
+
+    // Assert
+    assert!(!rendered.contains("cache_control"), "{rendered}");
+    assert!(rendered.contains("\"b\""), "the tools survive: {rendered}");
+    assert_eq!(delta, 1);
+}
+
+#[test]
 fn a_message_part_cache_control_is_absent_from_the_openai_compat_wire_and_counted() {
     // Arrange
     let mut req = simple_req("m");
@@ -386,6 +410,7 @@ fn carrying_request(provenance: RequestProvenance, extras: serde_json::Value) ->
             strict: None,
             type_tag: None,
             extras: member("zz_tool_member", json!(1)),
+            chat_function: None,
         },
     )]);
     req.provider_extras = Some(extras);
