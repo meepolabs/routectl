@@ -563,7 +563,9 @@ fn chat_members_meta(fingerprint: Option<&str>) -> UpstreamMeta {
     let object = |value: Value| value.as_object().cloned().expect("object");
     let mut envelope = OpenAiChatEnvelope::default();
     envelope.system_fingerprint = fingerprint.map(str::to_owned);
-    envelope.members = object(serde_json::json!({"provider": "p", "obfuscation": "x1"}));
+    envelope.members = object(serde_json::json!({"provider": "p", "obfuscation": "x1"}))
+        .into_iter()
+        .collect();
     envelope
         .choice_members
         .insert(0, object(serde_json::json!({"native_finish_reason": null})));

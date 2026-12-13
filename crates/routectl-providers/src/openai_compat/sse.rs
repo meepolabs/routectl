@@ -378,7 +378,10 @@ fn captured_chunk_members(val: &Value, captures: bool) -> OpenAiChatEnvelope {
 }
 
 /// The members of `node` that none of `reserved` names.
-fn unmodeled(node: &Map<String, Value>, reserved: &[&[&str]]) -> Map<String, Value> {
+fn unmodeled<M: FromIterator<(String, Value)>>(
+    node: &Map<String, Value>,
+    reserved: &[&[&str]],
+) -> M {
     node.iter()
         .filter(|(key, _)| !reserved.iter().any(|list| list.contains(&key.as_str())))
         .map(|(key, value)| (key.clone(), value.clone()))
@@ -399,7 +402,7 @@ pub(super) fn choice_members(
         .enumerate()
         .filter_map(|(position, choice)| {
             let choice = choice.as_object()?;
-            let members = unmodeled(choice, &[reserved]);
+            let members: Map<String, Value> = unmodeled(choice, &[reserved]);
             let index = choice
                 .get("index")
                 .and_then(Value::as_u64)

@@ -1470,7 +1470,11 @@ pub struct ReasoningDetail {
     /// Provider-specific shape tag (e.g. `anthropic-claude-v1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
-    /// Ordering index within a multi-block reasoning stream.
+    /// Index of the reasoning block this detail belongs to. On the
+    /// Responses-family lanes (`openai-responses`, direct or Bedrock
+    /// Mantle) `(id, kind, index)` identifies one vendor reasoning part:
+    /// every fragment streamed for that part repeats it, so it is not
+    /// unique per detail. Vector order is always event order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<u32>,
     /// The kind-specific fields (text, signature, encrypted content, ...).

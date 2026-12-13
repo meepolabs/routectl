@@ -538,15 +538,15 @@ fn merge_choice_members(
     }
 }
 
-fn merge_unreserved_members(
+fn merge_unreserved_members<'a>(
     target: &mut Map<String, Value>,
-    carried: &Map<String, Value>,
+    carried: impl IntoIterator<Item = (&'a String, &'a Value)>,
     reserved: &[&str],
 ) {
     merge_absent_members(
         target,
         carried
-            .iter()
+            .into_iter()
             .filter(|(key, _)| !reserved.contains(&key.as_str())),
     );
 }
@@ -3374,7 +3374,7 @@ mod tests {
             other => panic!("fixture is an object: {other}"),
         };
         let mut envelope = OpenAiChatEnvelope::default();
-        envelope.members = as_map(members);
+        envelope.members = as_map(members).into_iter().collect();
         envelope.choice_members = BTreeMap::from([(0, as_map(choice))]);
         envelope
     }

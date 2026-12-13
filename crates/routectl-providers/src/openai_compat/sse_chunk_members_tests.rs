@@ -70,7 +70,7 @@ fn a_capturing_stream_keeps_the_chunk_and_choice_members_stamped_as_chat() {
 
         // Assert
         assert_eq!(
-            Value::Object(carried.members),
+            Value::Object(carried.members.into_iter().collect()),
             json!({"provider": "OpenAI", "service_tier": "default", "obfuscation": "a1b2"}),
             "{path}"
         );

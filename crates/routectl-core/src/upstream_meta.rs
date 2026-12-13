@@ -158,7 +158,7 @@ impl UpstreamMeta {
 
     /// Construct an `UpstreamMeta` carrying only the upstream OpenAI Chat
     /// Completions `system_fingerprint`.
-    pub fn from_system_fingerprint(fingerprint: String) -> Self {
+    pub const fn from_system_fingerprint(fingerprint: String) -> Self {
         Self {
             anthropic_unified: None,
             codex: None,
@@ -167,7 +167,8 @@ impl UpstreamMeta {
             usage_from_vendor_endpoint: None,
             openai_chat: Some(OpenAiChatEnvelope {
                 system_fingerprint: Some(fingerprint),
-                ..OpenAiChatEnvelope::default()
+                members: BTreeMap::new(),
+                choice_members: BTreeMap::new(),
             }),
             openai_responses: None,
             wire_dialect: None,
@@ -472,7 +473,7 @@ pub struct OpenAiChatEnvelope {
     pub system_fingerprint: Option<String>,
     /// Chunk top-level members canonical does not model, for the Chat
     /// render alone to re-emit.
-    pub members: Map<String, Value>,
+    pub members: BTreeMap<String, Value>,
     /// Members of each choice canonical does not model, keyed by the
     /// choice `index`, for the Chat render alone to re-emit.
     pub choice_members: BTreeMap<u32, Map<String, Value>>,
@@ -819,7 +820,7 @@ mod tests {
 
     fn carrying(members: Value, choice_members: &[(u32, Value)]) -> OpenAiChatEnvelope {
         OpenAiChatEnvelope {
-            members: object(members),
+            members: object(members).into_iter().collect(),
             choice_members: choice_members
                 .iter()
                 .map(|(index, members)| (*index, object(members.clone())))
@@ -870,6 +871,15 @@ mod tests {
         );
     }
 
+    /// A fingerprint-only carrier can be built in a const context.
+    #[test]
+    fn a_fingerprint_carrier_is_const_constructible() {
+        const fn fingerprint_only() -> UpstreamMeta {
+            UpstreamMeta::from_system_fingerprint(String::new())
+        }
+        assert_eq!(fingerprint_only().system_fingerprint(), Some(""));
+    }
+
     /// Each message item gets its own key: its id when it is non-empty and
     /// unused, its position among the message items otherwise.
     #[test]
@@ -917,7 +927,7 @@ mod tests {
 
         // Assert
         assert_eq!(
-            Value::Object(merged.members),
+            Value::Object(merged.members.into_iter().collect()),
             serde_json::json!({"provider": "mine", "service_tier": "flex", "obfuscation": "x"})
         );
         assert_eq!(
