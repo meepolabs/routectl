@@ -243,50 +243,35 @@ pub(super) fn merge_top_level(payload: &mut Map<String, Value>, carried: &Map<St
 }
 
 /// Late `message_start` members the stream closed without a
-/// `message_delta` for: declare each one removed and count the stream once.
-/// A `usage` object's members are declared one by one.
+/// `message_delta` for: declare each top-level one removed and count the
+/// stream once. The members of a `usage` object are counted but not
+/// declared: see [`withhold_start_usage`].
 pub(super) fn withhold_start_members(members: &Map<String, Value>, edits: &mut ResponseEdits) {
     if members.is_empty() {
         return;
     }
-    let mut top_level = members.clone();
-    let usage = match top_level.remove(USAGE) {
-        Some(Value::Object(usage)) => usage,
-        Some(other) => {
-            top_level.insert(USAGE.to_owned(), other);
-            Map::new()
+    for key in members.keys() {
+        if key == USAGE && members[key].is_object() {
+            continue;
         }
-        None => Map::new(),
-    };
-    for key in top_level.keys() {
         edits.declare_at(
             EditSite::StreamEnvelopeStamp,
             || WirePath::root().child(key),
             EditKind::Remove,
         );
     }
-    declare_usage_withheld(&usage, edits);
     count_withheld(members.len());
 }
 
 /// Late `message_start.usage` members whose closing `message_delta` has no
-/// `usage` to carry them: declare each one removed and count the stream.
-pub(super) fn withhold_start_usage(usage: &Map<String, Value>, edits: &mut ResponseEdits) {
+/// `usage` to carry them: count the stream, and declare nothing, so the
+/// wire check reports the members the client did not get. Writing a
+/// `usage` object only to hold them would mean inventing its token counts.
+pub(super) fn withhold_start_usage(usage: &Map<String, Value>) {
     if usage.is_empty() {
         return;
     }
-    declare_usage_withheld(usage, edits);
     count_withheld(usage.len());
-}
-
-fn declare_usage_withheld(usage: &Map<String, Value>, edits: &mut ResponseEdits) {
-    for member in usage.keys() {
-        edits.declare_at(
-            EditSite::StreamEnvelopeStamp,
-            || WirePath::root().child(USAGE).child(member),
-            EditKind::Remove,
-        );
-    }
 }
 
 fn count_withheld(withheld: usize) {

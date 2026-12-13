@@ -699,7 +699,7 @@ pub(super) fn emit_message_delta(
             payload.insert("usage".into(), Value::Object(wire_usage));
         }
     } else if let Some(carried) = carried {
-        withhold_start_usage(&carried.usage, edits);
+        withhold_start_usage(&carried.usage);
     }
 
     if let Some(carried) = carried {

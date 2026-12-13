@@ -1029,13 +1029,14 @@ fn late_opening_usage_members_reach_the_closing_message_delta_usage() {
     assert_eq!(withheld_count(), before);
 }
 
-/// Late opening usage members with no closing usage to carry them are
-/// withheld, each declared at its own usage path, and the stream counted
-/// once: whether the stream closes with a usage-less `message_delta` or
-/// with none at all.
+/// Late opening usage members with no closing usage to carry them do not
+/// reach the client and are not declared, so the wire check reports them;
+/// the stream is counted once. Whether the stream closes with a usage-less
+/// `message_delta` or with none at all, no `usage` object is made up to
+/// hold them. A late top-level member is still declared.
 #[test]
 #[serial(anthropic_unknown_member_withheld)]
-fn late_opening_usage_members_with_no_closing_usage_are_withheld_and_declared() {
+fn late_opening_usage_members_with_no_closing_usage_are_reported_not_declared() {
     let usage_less_close = || {
         let mut finish = closing(Vec::new());
         finish.usage = None;
@@ -1052,7 +1053,8 @@ fn late_opening_usage_members_with_no_closing_usage_are_withheld_and_declared() 
         let mut chunks = vec![role(vec![extras(
             "message_start",
             None,
-            json!({"usage": {"service_tier": "standard", "speed": "fast"}}),
+            json!({"usage": {"service_tier": "standard", "speed": "fast"},
+                   "container": {"id": "cntr_1"}}),
         )])];
         chunks.extend(rest);
         let mut state = AnthropicStreamState::default();
@@ -1068,15 +1070,18 @@ fn late_opening_usage_members_with_no_closing_usage_are_withheld_and_declared() 
 
         // Assert
         assert_eq!(named(&events, "message_delta").len(), deltas, "{row}");
-        assert!(
-            !events.iter().any(|e| e.data.contains("service_tier")),
-            "{row}: {events:?}"
-        );
-        assert_eq!(
-            removed_paths(&edits),
-            ["/usage/service_tier", "/usage/speed"],
-            "{row}"
-        );
+        for member in ["service_tier", "speed"] {
+            assert!(
+                !events.iter().any(|e| e.data.contains(member)),
+                "{row}: {member}: {events:?}"
+            );
+        }
+        let usage_less = named(&events, "message_delta")
+            .iter()
+            .all(|delta| payload(delta).get("usage").is_none());
+        assert!(usage_less, "{row}: no usage object made up: {events:?}");
+        let expected_removed: &[&str] = if deltas == 0 { &["/container"] } else { &[] };
+        assert_eq!(removed_paths(&edits), expected_removed, "{row}");
         assert_eq!(withheld_count(), before + 1, "{row}");
     }
 }
