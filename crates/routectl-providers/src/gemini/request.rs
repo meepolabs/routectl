@@ -337,6 +337,21 @@ fn count_unmodeled_thinking_type(req: &ChatRequest) {
     }
 }
 
+/// Remove this request's plain-text prior-turn reasoning, which Gemini
+/// replays only as thought parts carrying their signature, and count the
+/// loss once on the gemini lane.
+/// TRANSLATION-DROP: lane=gemini class=reasoning_plaintext_unsupported test=plain_text_history_reasoning_counts_once_and_is_declared_on_the_gemini_lane
+fn count_plaintext_reasoning(provider_id: &str, req: &ChatRequest) {
+    if crate::plaintext_reasoning::strip_plaintext_reasoning(req) {
+        record_translation_drop(LANE, "reasoning_plaintext_unsupported");
+        tracing::debug!(
+            provider = %provider_id,
+            "gemini egress: plain-text history reasoning dropped; Gemini replays only signed \
+             thought parts",
+        );
+    }
+}
+
 /// Assemble the wire body. Separated from `translate_counted` only so the tally
 /// flush there runs on the Err arm too, without an early `?` skipping it.
 fn build_body(
@@ -346,6 +361,7 @@ fn build_body(
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> Result<GenerateContentRequest> {
     count_unmodeled_thinking_type(req);
+    count_plaintext_reasoning(provider_id, req);
     log_dropped_cache_control(provider_id, req, tally);
     // `seed`, `presence_penalty` and `frequency_penalty` are translated onto
     // `generationConfig`; the remaining canonical sampling knobs have no

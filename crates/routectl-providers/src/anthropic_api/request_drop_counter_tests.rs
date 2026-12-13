@@ -1038,3 +1038,60 @@ fn other_role_turns_are_screened_on_anthropic_only_when_they_carry_system_author
         assert_eq!(after - before, expected_delta, "{name}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Plain-text prior-turn reasoning.
+// ---------------------------------------------------------------------------
+
+/// Three assistant turns of plain reasoning are one drop per request on
+/// anthropic-api and on Bedrock Mantle Anthropic, both on this lane. Each
+/// slot is declared at its client index under the keys the client wrote,
+/// and no plain value reaches the body.
+#[test]
+fn plain_text_history_reasoning_counts_once_and_is_declared_on_the_anthropic_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+
+    for (row, mantle_lane) in [("anthropic-api", false), ("mantle", true)] {
+        // Arrange
+        let (req, tap) = plain::tapped(&plain::chat_request_with_plain_reasoning(
+            "claude-sonnet-4-5",
+        ));
+
+        // Act
+        let before = plain::drop_count(super::LANE);
+        let body = normalize("test", &req, false, None, false, true, mantle_lane)
+            .expect("normalize must succeed");
+        let after = plain::drop_count(super::LANE);
+
+        // Assert
+        assert_eq!(after - before, 1, "{row}");
+        assert_eq!(
+            plain::reasoning_slot_strips(&tap),
+            plain::expected_strip_paths(),
+            "{row}"
+        );
+        let rendered = body.to_string();
+        assert!(
+            !rendered.contains(plain::PLAIN_THOUGHT),
+            "{row}: {rendered}"
+        );
+        assert_eq!(body["messages"].as_array().map(Vec::len), Some(7), "{row}");
+    }
+}
+
+/// Signed reasoning only, as a detail and as a thinking part: it replays,
+/// and nothing is counted.
+#[test]
+fn signed_history_reasoning_counts_no_plain_text_drop_on_the_anthropic_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+
+    let req = plain::signed_only_request("claude-sonnet-4-5");
+
+    let body = crate::translation_drop_metrics::assert_lane_ran_uncounted(
+        super::LANE,
+        plain::CLASS,
+        || assemble(&req),
+    );
+
+    assert!(body.to_string().contains("signed part"), "{body}");
+}

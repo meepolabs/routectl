@@ -294,3 +294,45 @@ fn a_non_text_system_part_is_counted_on_the_invoke_lane() {
     );
     assert!(!body.to_string().contains("example.com"), "{body}");
 }
+
+/// Three assistant turns of plain reasoning are one drop per request on the
+/// Invoke lane, declared at each client index under the client's keys, and
+/// absent from the body.
+#[test]
+fn plain_text_history_reasoning_counts_once_and_is_declared_on_the_invoke_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+
+    // Arrange
+    let (req, tap) = plain::tapped(&plain::chat_request_with_plain_reasoning(
+        "anthropic.claude-haiku-4-5",
+    ));
+
+    // Act
+    let before = plain::drop_count(LANE);
+    let body = normalize_request(&cfg(), &req).expect("invoke body assembles");
+    let after = plain::drop_count(LANE);
+
+    // Assert
+    assert_eq!(after - before, 1);
+    assert_eq!(
+        plain::reasoning_slot_strips(&tap),
+        plain::expected_strip_paths()
+    );
+    let rendered = body.to_string();
+    assert!(!rendered.contains(plain::PLAIN_THOUGHT), "{rendered}");
+    assert_eq!(body["messages"].as_array().map(Vec::len), Some(7));
+}
+
+#[test]
+fn signed_history_reasoning_counts_no_plain_text_drop_on_the_invoke_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+
+    let req = plain::signed_only_request("anthropic.claude-haiku-4-5");
+
+    let body =
+        crate::translation_drop_metrics::assert_lane_ran_uncounted(LANE, plain::CLASS, || {
+            normalize_request(&cfg(), &req).expect("invoke body assembles")
+        });
+
+    assert!(body.to_string().contains("signed part"), "{body}");
+}

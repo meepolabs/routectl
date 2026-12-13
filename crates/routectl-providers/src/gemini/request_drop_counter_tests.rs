@@ -1995,3 +1995,47 @@ fn a_non_text_system_part_is_counted_on_the_gemini_lane() {
     );
     assert!(!body.to_string().contains("AAAA"), "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// Plain-text prior-turn reasoning
+// ---------------------------------------------------------------------------
+
+/// Three assistant turns of plain reasoning are one drop per request on the
+/// gemini lane, declared at each client index under the client's keys, and
+/// absent from the body.
+#[test]
+fn plain_text_history_reasoning_counts_once_and_is_declared_on_the_gemini_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+
+    // Arrange
+    let (req, tap) = plain::tapped(&plain::chat_request_with_plain_reasoning("gemini-2.5-pro"));
+
+    // Act
+    let before = plain::drop_count(LANE);
+    let body = wire_body(&req);
+    let after = plain::drop_count(LANE);
+
+    // Assert
+    assert_eq!(after - before, 1);
+    assert_eq!(
+        plain::reasoning_slot_strips(&tap),
+        plain::expected_strip_paths()
+    );
+    let rendered = rendered(&body);
+    assert!(!rendered.contains(plain::PLAIN_THOUGHT), "{rendered}");
+    assert_eq!(body["contents"].as_array().map(Vec::len), Some(7));
+}
+
+#[test]
+fn signed_history_reasoning_counts_no_plain_text_drop_on_the_gemini_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+
+    let req = plain::signed_only_request("gemini-2.5-pro");
+
+    let body =
+        crate::translation_drop_metrics::assert_lane_ran_uncounted(LANE, plain::CLASS, || {
+            wire_body(&req)
+        });
+
+    assert!(rendered(&body).contains("answer"), "{body}");
+}

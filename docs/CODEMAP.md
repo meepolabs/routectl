@@ -708,6 +708,11 @@ license.
   bedrock-converse and openai-responses egresses to re-emit `tool_calls` as
   native tool-use items; gated on those two features (the anthropic-api egress
   keeps its own inline parse to stay byte-identical on the empty-id path)
+- `src/plaintext_reasoning.rs` -- `strip_plaintext_reasoning`: declares the
+  plain-text prior-turn reasoning (`Message.reasoning`) removed at each client
+  key and index, and reports the loss that anthropic-api, Bedrock Invoke,
+  Bedrock Converse, openai-responses and gemini count as
+  `reasoning_plaintext_unsupported`
 - `src/system_filter.rs` -- predicate + strip helpers for the Claude Code
   billing/attribution system block, shared by every egress
   (`is_billing_attribution_block`, `is_billing_attribution_part`,

@@ -379,6 +379,15 @@ pub(crate) mod cache_marker_members;
 ))]
 pub(crate) mod managed_keys;
 
+// Plain-text prior-turn reasoning, which the egresses that replay only signed
+// or encrypted reasoning remove, declare and count.
+#[cfg(any(
+    feature = "anthropic-api",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+pub(crate) mod plaintext_reasoning;
+
 #[cfg(any(feature = "openai-compat", feature = "openai-responses"))]
 pub mod conversation_identity;
 

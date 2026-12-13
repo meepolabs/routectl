@@ -117,6 +117,7 @@ fn translate_tallied(
     crate::sampling_drop_guard::log_dropped_sampling_fields(&cfg.id, req, &[]);
     count_dropped_system_parts(req);
     count_dropped_marker_members(req);
+    count_plaintext_reasoning(&cfg.id, req);
     let system = build_system(req, fingerprint);
     let messages = build_messages_counted(&cfg.id, &req.messages, fingerprint)?;
     let tool_config = build_tool_config(&cfg.id, req, &messages)?;
@@ -155,6 +156,24 @@ fn translate_tallied(
                 .collect(),
         ),
     })
+}
+
+/// Remove this request's plain-text prior-turn reasoning, which Converse
+/// replays only as signed `reasoningContent` blocks, and count the loss once
+/// on the Converse lane.
+/// TRANSLATION-DROP: lane=bedrock-converse class=reasoning_plaintext_unsupported test=plain_text_history_reasoning_counts_once_and_is_declared_on_the_converse_lane
+fn count_plaintext_reasoning(provider_id: &str, req: &ChatRequest) {
+    if crate::plaintext_reasoning::strip_plaintext_reasoning(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "reasoning_plaintext_unsupported",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-converse egress: plain-text history reasoning dropped; Converse replays \
+             only signed reasoningContent blocks",
+        );
+    }
 }
 
 /// Supply the `additionalProperties: false` Anthropic requires on every object

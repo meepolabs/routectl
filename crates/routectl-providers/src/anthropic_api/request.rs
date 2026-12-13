@@ -235,6 +235,25 @@ fn flush_marker_member_tally(tally: &CacheMarkerMemberTally, id: &str, req: &Cha
     }
 }
 
+/// Remove this request's plain-text prior-turn reasoning, which the Messages
+/// API replays only as signed thinking blocks, and count the loss once on
+/// the anthropic lane. Bedrock Mantle Anthropic counts here too. Takes the
+/// request so a background probe records nothing.
+/// TRANSLATION-DROP: lane=anthropic class=reasoning_plaintext_unsupported test=plain_text_history_reasoning_counts_once_and_is_declared_on_the_anthropic_lane
+fn count_plaintext_reasoning(id: &str, req: &ChatRequest) {
+    if crate::plaintext_reasoning::strip_plaintext_reasoning(req) && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "reasoning_plaintext_unsupported",
+        );
+        tracing::debug!(
+            provider = id,
+            "anthropic-api egress: plain-text history reasoning dropped; the Messages API \
+             replays only signed thinking blocks",
+        );
+    }
+}
+
 /// Count this request's dropped non-text system-turn parts on the anthropic
 /// lane. Takes the request so a background probe records nothing.
 fn flush_system_part_tally(tally: &SystemPartDropTally, id: &str, req: &ChatRequest) {
@@ -1359,6 +1378,7 @@ pub(crate) fn normalize_for_lane(
     if super::is_client_traffic(req) {
         crate::translation_drop_metrics::record_translation_lane_seen(super::LANE);
     }
+    count_plaintext_reasoning(id, req);
     let mut fingerprint = ClientFingerprintStripTally::default();
     let mut hosted = HostedToolWithholdTally::default();
     let mut response_format = ResponseFormatTally::default();

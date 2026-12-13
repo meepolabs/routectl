@@ -351,6 +351,7 @@ const EXPECTED_UNMARKED_LOSS_LOGS: &[(&str, &str, &str, &str)] = &[
 /// symbol passes every weld in this repository. Content-pinned by
 /// `(file, symbol)`, so a count that moves either way is a review moment.
 const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
+    ("anthropic_api/request.rs", "count_plaintext_reasoning", 1),
     ("anthropic_api/request.rs", "flush_foreign_dialect_tally", 1),
     ("anthropic_api/request.rs", "flush_marker_member_tally", 1),
     ("anthropic_api/request.rs", "flush_system_part_tally", 1),
@@ -391,6 +392,11 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "withhold_developer_billing_block",
         1,
     ),
+    (
+        "bedrock/converse/request.rs",
+        "count_plaintext_reasoning",
+        1,
+    ),
     ("bedrock/converse/system.rs", "build_system", 2),
     (
         "bedrock/converse/system.rs",
@@ -427,6 +433,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "translate_typed_tool_choice",
         3,
     ),
+    ("bedrock/invoke.rs", "count_plaintext_reasoning", 1),
     ("bedrock/invoke.rs", "flush_foreign_dialect_tally", 1),
     ("bedrock/invoke.rs", "flush_marker_member_tally", 1),
     ("bedrock/invoke.rs", "flush_system_part_tally", 1),
@@ -434,6 +441,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("gemini/request.rs", "build_system_instruction", 2),
     ("gemini/request.rs", "build_tools_and_config", 2),
     ("gemini/request.rs", "content_part_to_part", 7),
+    ("gemini/request.rs", "count_plaintext_reasoning", 1),
     ("gemini/request.rs", "drop_redacted_thinking", 1),
     ("gemini/request.rs", "flush", 2),
     ("gemini/request.rs", "log_dropped_cache_control", 1),
@@ -502,6 +510,11 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("openai_responses/mod.rs", "gate_unmodeled_output_items", 1),
     ("openai_responses/sse.rs", "drop_unrepresentable_item", 1),
     ("openai_responses/sse.rs", "skip_item_beyond_cap", 2),
+    (
+        "openai_responses/request.rs",
+        "count_plaintext_reasoning",
+        1,
+    ),
     (
         "openai_responses/request.rs",
         "log_dropped_cache_control",

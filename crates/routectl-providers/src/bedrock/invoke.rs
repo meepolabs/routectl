@@ -61,6 +61,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     // and the Err arm, ahead of the first fallible step: this lane's
     // request-volume DENOMINATOR. Exactly one call site per lane.
     crate::translation_drop_metrics::record_translation_lane_seen(LANE);
+    count_plaintext_reasoning(&cfg.id, req);
     let mut response_format = crate::anthropic_api::request::ResponseFormatTally::default();
     let mut foreign = crate::anthropic_api::request::ForeignDialectExtraTally::default();
     let mut system_parts = crate::anthropic_api::request::SystemPartDropTally::default();
@@ -311,6 +312,24 @@ fn flush_marker_member_tally(
             members = %tally.names_for_log(),
             "bedrock-invoke egress: cache_control members dropped; this lane withholds their \
              beta or the request is of another dialect",
+        );
+    }
+}
+
+/// Remove this request's plain-text prior-turn reasoning, which the Invoke
+/// body replays only as signed thinking blocks, and count the loss once on
+/// the Invoke lane.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=reasoning_plaintext_unsupported test=plain_text_history_reasoning_counts_once_and_is_declared_on_the_invoke_lane
+fn count_plaintext_reasoning(provider_id: &str, req: &ChatRequest) {
+    if crate::plaintext_reasoning::strip_plaintext_reasoning(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            LANE,
+            "reasoning_plaintext_unsupported",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-invoke egress: plain-text history reasoning dropped; the body replays \
+             only signed thinking blocks",
         );
     }
 }

@@ -69,6 +69,7 @@ pub fn translate_with_row(
     // worst.
     record_translation_lane_seen(super::LANE);
     count_unmodeled_thinking_type(req);
+    count_plaintext_reasoning(&cfg.id, req);
     withhold_foreign_extras(&cfg.id, cfg.auth_kind, req);
     log_dropped_cache_control(req);
     count_withheld_sampling_params(req);
@@ -633,6 +634,21 @@ fn dropped_cache_surfaces(req: &ChatRequest) -> Vec<&'static str> {
 fn count_unmodeled_thinking_type(req: &ChatRequest) {
     if crate::translation_drop_metrics::carries_unmodeled_thinking_type(req) {
         record_translation_drop(super::LANE, "thinking_type_unrepresentable");
+    }
+}
+
+/// Remove this request's plain-text prior-turn reasoning, which a Responses
+/// `reasoning` input item replays only with its encrypted content, and count
+/// the loss once on the openai-responses lane, Bedrock Mantle included.
+/// TRANSLATION-DROP: lane=openai-responses class=reasoning_plaintext_unsupported test=plain_text_history_reasoning_counts_once_and_is_declared_on_the_openai_responses_lane
+fn count_plaintext_reasoning(id: &str, req: &ChatRequest) {
+    if crate::plaintext_reasoning::strip_plaintext_reasoning(req) {
+        record_translation_drop(super::LANE, "reasoning_plaintext_unsupported");
+        tracing::debug!(
+            provider = %id,
+            "openai-responses egress: plain-text history reasoning dropped; a reasoning item \
+             replays only with its encrypted content",
+        );
     }
 }
 

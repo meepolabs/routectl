@@ -1109,3 +1109,58 @@ fn a_request_without_sampling_params_withholds_and_declares_nothing() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Plain-text prior-turn reasoning
+// ---------------------------------------------------------------------------
+
+/// Three assistant turns of plain reasoning are one drop per request on
+/// every Responses surface, Bedrock Mantle included, declared at each
+/// client index under the client's keys, and absent from the body.
+#[test]
+fn plain_text_history_reasoning_counts_once_and_is_declared_on_the_openai_responses_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+
+    for (row, cfg) in [
+        ("chatgpt-oauth", cfg()),
+        ("api-key", cfg_api_key()),
+        ("mantle", cfg_bedrock_mantle()),
+    ] {
+        // Arrange
+        let (req, tap) = plain::tapped(&plain::chat_request_with_plain_reasoning("gpt-5"));
+
+        // Act
+        let before = plain::drop_count(super::super::LANE);
+        let wire = translate_to_json(&cfg, &req);
+        let after = plain::drop_count(super::super::LANE);
+
+        // Assert
+        assert_eq!(after - before, 1, "{row}");
+        assert_eq!(
+            plain::reasoning_slot_strips(&tap),
+            plain::expected_strip_paths(),
+            "{row}"
+        );
+        let rendered = wire.to_string();
+        assert!(
+            !rendered.contains(plain::PLAIN_THOUGHT),
+            "{row}: {rendered}"
+        );
+        assert_eq!(wire["input"].as_array().map(Vec::len), Some(7), "{row}");
+    }
+}
+
+#[test]
+fn signed_history_reasoning_counts_no_plain_text_drop_on_the_openai_responses_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+
+    let req = plain::signed_only_request("gpt-5");
+
+    let wire = crate::translation_drop_metrics::assert_lane_ran_uncounted(
+        super::super::LANE,
+        plain::CLASS,
+        || translate_to_json(&cfg(), &req),
+    );
+
+    assert!(wire.to_string().contains("answer"), "{wire}");
+}
