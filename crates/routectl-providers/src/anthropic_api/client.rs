@@ -923,6 +923,20 @@ impl AnthropicApiProvider {
         floor
     }
 
+    /// The cache-marker members whose gating beta [`Self::withhold_client_betas`]
+    /// withholds from `req`, by the same withheld set and floor. None on the
+    /// forwarded leg, which ships the client's betas untouched.
+    pub(super) fn withheld_marker_members(&self, req: &ChatRequest) -> Vec<&'static str> {
+        let withheld = &req.routectl_internal.withheld_betas;
+        if withheld.is_empty() || self.forwarded_leg(req) {
+            return Vec::new();
+        }
+        crate::beta_withhold::withheld_marker_members(
+            withheld,
+            &self.beta_floor(req, self.is_non_cc(req)),
+        )
+    }
+
     /// The client betas minus `routectl_internal.withheld_betas`, keeping
     /// every flag in [`Self::beta_floor`]. Each withheld flag logs at debug.
     fn withhold_client_betas(&self, req: &ChatRequest, is_non_cc: bool) -> Vec<String> {

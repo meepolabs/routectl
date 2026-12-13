@@ -171,3 +171,79 @@ fn a_lowering_refused_for_a_breakpoint_rule_declares_no_lowering_edit() {
         .collect();
     assert!(lowering.is_empty(), "refused request declared {lowering:?}");
 }
+
+const SCOPE_BETA: &str = "prompt-caching-scope-2026-01-05";
+
+/// An Anthropic-ingress request whose content block marker carries `scope`
+/// and an unrelated member, with `withheld` as the router's withheld betas.
+fn scoped_request(withheld: &[&str]) -> ChatRequest {
+    let mut req = request(json!({
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi",
+            "cache_control": {"type": "ephemeral", "scope": "global", "x_future": 1}}]}],
+    }));
+    req.routectl_internal.provenance = routectl_core::RequestProvenance::AnthropicIngress;
+    req.routectl_internal.withheld_betas = withheld.iter().map(|f| (*f).to_string()).collect();
+    req.anthropic_beta = withheld.iter().map(|f| (*f).to_string()).collect();
+    req
+}
+
+fn member_drop_count() -> u64 {
+    crate::translation_drop_metrics::translation_drop_snapshot()
+        .into_iter()
+        .find(|e| e.lane == super::LANE && e.drop_class == "cache_control_members_dropped")
+        .map_or(0, |e| e.drop_count)
+}
+
+#[test]
+fn scope_reaches_the_invoke_wire_when_its_beta_is_not_withheld() {
+    let req = scoped_request(&[]);
+
+    let before = member_drop_count();
+    let body = normalize_request(&cfg(), &req).expect("assembles");
+
+    assert_eq!(
+        body["messages"][0]["content"][0]["cache_control"],
+        json!({"type": "ephemeral", "scope": "global", "x_future": 1})
+    );
+    assert_eq!(member_drop_count() - before, 0);
+    assert!(site_edits(req, EditSite::CacheMarkerMemberStrip).is_empty());
+}
+
+#[test]
+fn a_withheld_scope_beta_drops_scope_on_invoke_and_keeps_an_unrelated_member() {
+    let req = scoped_request(&[SCOPE_BETA]);
+
+    let before = member_drop_count();
+    let body = normalize_request(&cfg(), &req).expect("assembles");
+
+    assert_eq!(
+        body["messages"][0]["content"][0]["cache_control"],
+        json!({"type": "ephemeral", "x_future": 1})
+    );
+    assert!(
+        body.get("anthropic_beta").is_none(),
+        "the beta itself is withheld: {body}"
+    );
+    assert_eq!(member_drop_count() - before, 1);
+    assert_eq!(
+        site_edits(req, EditSite::CacheMarkerMemberStrip),
+        owned(&[(
+            EditKind::Remove,
+            "/messages/0/content/0/cache_control/scope"
+        )])
+    );
+}
+
+#[test]
+fn an_operator_pinned_scope_beta_keeps_scope_on_invoke() {
+    let mut req = scoped_request(&[SCOPE_BETA]);
+    req.routectl_internal.operator_betas = vec![SCOPE_BETA.into()];
+
+    let body = normalize_request(&cfg(), &req).expect("assembles");
+
+    assert_eq!(
+        body["messages"][0]["content"][0]["cache_control"]["scope"],
+        "global"
+    );
+    assert_eq!(body["anthropic_beta"], json!([SCOPE_BETA]));
+}

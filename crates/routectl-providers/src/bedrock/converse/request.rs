@@ -51,7 +51,7 @@ use crate::anthropic_api::resolve_max_tokens;
 use super::super::BedrockConfig;
 use super::extras::build_additional_fields;
 use super::messages::build_messages_counted;
-use super::system::{build_system, count_dropped_system_parts};
+use super::system::{build_system, count_dropped_marker_members, count_dropped_system_parts};
 use super::tools::build_tool_config;
 use super::types::{ConverseRequest, InferenceConfig};
 
@@ -116,6 +116,7 @@ fn translate_tallied(
     // log once at DEBUG (an expected transform).
     crate::sampling_drop_guard::log_dropped_sampling_fields(&cfg.id, req, &[]);
     count_dropped_system_parts(req);
+    count_dropped_marker_members(req);
     let system = build_system(req, fingerprint);
     let messages = build_messages_counted(&cfg.id, &req.messages, fingerprint)?;
     let tool_config = build_tool_config(&cfg.id, req, &messages)?;

@@ -151,7 +151,8 @@ impl Provider for AnthropicApiProvider {
     }
 
     fn normalize_request(&self, req: &ChatRequest) -> Result<Value> {
-        request::normalize(
+        let beta_gated = self.withheld_marker_members(req);
+        request::normalize_for_lane(
             &self.cfg.id,
             req,
             self.cfg.context_management,
@@ -175,6 +176,7 @@ impl Provider for AnthropicApiProvider {
             // no such role.
             true,
             self.is_mantle(),
+            &beta_gated,
         )
     }
 
@@ -1238,3 +1240,9 @@ mod scope_lane_tests;
 #[cfg(test)]
 #[path = "mod_stream_capture_tests.rs"]
 mod stream_capture_tests;
+
+// Cache-marker members forwarded, or removed for a withheld beta or another
+// dialect.
+#[cfg(test)]
+#[path = "cache_marker_member_tests.rs"]
+mod cache_marker_member_tests;

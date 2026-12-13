@@ -502,7 +502,9 @@ fn insert_top_level_cache_control(req: &ChatRequest, bag: &mut Map<String, Value
              caching (only per-block cachePoint does); forwarding inert \
              in additionalModelRequestFields"
         );
-        if let Ok(v) = serde_json::to_value(cc) {
+        let mut cc = cc.clone();
+        let _ = crate::cache_marker_members::MemberStrip::All.apply(&mut cc);
+        if let Ok(v) = serde_json::to_value(&cc) {
             bag.insert("cache_control".to_string(), v);
         }
     }

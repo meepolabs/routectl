@@ -362,6 +362,11 @@ pub use aws_error::{VALIDATION_EXCEPTION_TYPE, aws_exception_type_is, is_client_
 ))]
 pub(crate) mod wire_declare;
 
+// The unmodeled members of cache markers, and which of them each
+// Anthropic-shaped or Converse egress removes.
+#[cfg(feature = "anthropic-api")]
+pub(crate) mod cache_marker_members;
+
 // The managed-key predicate shared by every egress whose extras merge drops
 // routectl-written keys (bedrock implies anthropic-api; openai-responses
 // forwards an allowlist instead), and the carried-member withhold every

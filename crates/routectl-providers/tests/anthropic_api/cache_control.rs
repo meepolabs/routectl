@@ -438,3 +438,39 @@ fn reasoning_enabled_sets_temperature_to_one() {
     // When thinking is enabled, Anthropic requires temperature=1.
     assert_eq!(body["temperature"], 1.0f64);
 }
+
+/// Claude Code's system prompt shape: a `scope` member on a system block's
+/// marker. On anthropic -> anthropic-api it reaches the wire as the client
+/// sent it, and the Fidelity diff of the two bodies explains every change.
+#[test]
+fn cache_control_scope_on_a_system_block_reaches_the_anthropic_wire_unchanged() {
+    use routectl_core::RequestProvenance;
+    use routectl_core::wire_check::{LaneClass, Leg, WireTap, diff};
+
+    let client = json!({
+        "model": "claude-opus-4-7",
+        "max_tokens": 2048,
+        "system": [
+            {"type": "text", "text": "You are a coding agent."},
+            {"type": "text", "text": "Project rules.",
+             "cache_control": {"type": "ephemeral", "ttl": "1h", "scope": "global"}},
+        ],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+    });
+    let mut req: ChatRequest = serde_json::from_value(client.clone()).unwrap();
+    req.routectl_internal.provenance = RequestProvenance::AnthropicIngress;
+    let tap = WireTap::admitted();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+
+    let body = make_provider("https://api.anthropic.com")
+        .normalize_request(&req)
+        .unwrap();
+
+    assert_eq!(
+        body["system"][1]["cache_control"],
+        json!({"type": "ephemeral", "ttl": "1h", "scope": "global"})
+    );
+    let edits = tap.take_request().edits(Leg::Request).to_vec();
+    let outcome = diff(&client, &body, LaneClass::Fidelity, &edits);
+    assert!(outcome.findings.is_empty(), "{:?}", outcome.findings);
+}

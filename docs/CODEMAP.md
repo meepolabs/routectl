@@ -784,6 +784,10 @@ license.
 - `src/beta_withhold.rs` -- `split_withheld`, `merge_unique`, `BetaLane`,
   `body_implied_betas`, `deposit_beta_assembly`: beta-set rules shared by the
   anthropic-api and Bedrock beta carriers
+- `src/cache_marker_members.rs` -- `MemberStrip`, `marker_members`,
+  `strip_and_record`, `CacheMarkerMemberTally`: the unmodeled members of
+  cache markers, which the Anthropic-shaped and Converse egresses remove,
+  declare and count
 - `src/aws_error.rs` -- shared redaction + token lift for AWS/Bedrock upstream
   error envelopes: single `classify_bedrock_error` source drives both
   `classify_client_error_message` (client-facing) and `sanitized_debug_body`

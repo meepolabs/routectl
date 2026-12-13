@@ -22,6 +22,7 @@ fn marker_with_ttl(ttl: &str) -> CacheControl {
     CacheControl {
         kind: "ephemeral".into(),
         ttl: Some(ttl.into()),
+        members: serde_json::Map::new(),
     }
 }
 
@@ -100,6 +101,7 @@ fn a_marker_without_ttl_emits_the_five_minute_wire_default() {
     let marker = CacheControl {
         kind: "ephemeral".into(),
         ttl: None,
+        members: serde_json::Map::new(),
     };
     let messages = vec![tool_turn(vec![text_part_with_cache_control(
         "r",

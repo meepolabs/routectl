@@ -39,6 +39,11 @@ use crate::member_slots::take_members_outside;
 
 /// Tool definition variants. See module docs.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a request holds a handful of tools, nearly all Custom; boxing the common variant \
+              costs an allocation per tool to save bytes on the rare Other"
+)]
 pub enum ToolDef {
     /// A caller-executed function, whichever wire form declared it: an
     /// Anthropic custom tool, an OpenAI Chat function, or a flat Responses

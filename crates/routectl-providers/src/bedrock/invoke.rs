@@ -65,6 +65,13 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     let mut foreign = crate::anthropic_api::request::ForeignDialectExtraTally::default();
     let mut system_parts = crate::anthropic_api::request::SystemPartDropTally::default();
     let mut hosted = crate::anthropic_api::request::HostedToolWithholdTally::default();
+    let mut marker_members = crate::anthropic_api::request::CacheMarkerMemberTally::default();
+    // The same withheld set and operator floor the body beta withhold below
+    // applies, so a member ships exactly when its gating beta does.
+    let beta_gated = crate::beta_withhold::withheld_marker_members(
+        &req.routectl_internal.withheld_betas,
+        operator_floor(req),
+    );
     let assembled = crate::anthropic_api::request::normalize_deferring_format_key_warn(
         &cfg.id,
         req,
@@ -98,6 +105,10 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
         &mut response_format,
         &mut foreign,
         &mut system_parts,
+        crate::anthropic_api::request::MarkerMembers {
+            beta_gated: &beta_gated,
+            tally: &mut marker_members,
+        },
     );
     // Flushed on BOTH arms of the assembly, so a request that dropped its
     // directive and then failed is still in the numerator its denominator
@@ -106,6 +117,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     flush_foreign_dialect_tally(&cfg.id, &foreign);
     flush_system_part_tally(&cfg.id, &system_parts);
     flush_hosted_web_search_tally(&hosted, req);
+    flush_marker_member_tally(&cfg.id, &marker_members);
     let (mut body, deferred) = assembled?;
     let obj = body.as_object_mut().ok_or_else(|| {
         Error::Internal(format!(
@@ -278,6 +290,28 @@ fn flush_hosted_web_search_tally(
             "hosted_web_search_unrepresentable",
         );
         crate::anthropic_api::request::report_hosted_web_search_withheld(tally, req);
+    }
+}
+
+/// Count this request's removed cache-marker members on the Invoke lane. The
+/// shared Anthropic assembly removed them: the request withholds their gating
+/// beta from this lane, or is of another dialect. Names keys, never values.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=cache_control_members_dropped test=a_withheld_scope_beta_drops_scope_on_invoke_and_keeps_an_unrelated_member
+fn flush_marker_member_tally(
+    provider_id: &str,
+    tally: &crate::anthropic_api::request::CacheMarkerMemberTally,
+) {
+    if tally.dropped() {
+        crate::translation_drop_metrics::record_translation_drop(
+            LANE,
+            "cache_control_members_dropped",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            members = %tally.names_for_log(),
+            "bedrock-invoke egress: cache_control members dropped; this lane withholds their \
+             beta or the request is of another dialect",
+        );
     }
 }
 

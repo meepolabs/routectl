@@ -74,6 +74,36 @@ pub fn merge_unique<T>(
     merged
 }
 
+/// Cache-marker members an upstream accepts only under a beta, each with the
+/// prefix every dated spelling of that beta starts with.
+const BETA_GATED_MARKER_MEMBERS: &[(&str, &str)] = &[("scope", "prompt-caching-scope-")];
+
+/// The cache-marker members that must not ship on a request whose withheld
+/// client betas are `withheld` on a lane whose floor is `floor`: those whose
+/// gating beta this lane withholds, by the rule [`split_withheld`] applies.
+/// A withheld entry the floor names still ships, and so does any floor flag
+/// that carries the gating beta; a comma-joined entry is withheld whole, so
+/// any piece of it counts.
+pub fn withheld_marker_members(withheld: &[String], floor: &[String]) -> Vec<&'static str> {
+    let carries = |entry: &str, prefix: &str| {
+        entry
+            .split(',')
+            .map(str::trim)
+            .any(|piece| piece.starts_with(prefix))
+    };
+    BETA_GATED_MARKER_MEMBERS
+        .iter()
+        .filter(|(_, prefix)| {
+            let shipped_by_floor = floor.iter().any(|flag| carries(flag, prefix));
+            let withheld_here = withheld.iter().map(|entry| entry.trim()).any(|entry| {
+                !floor.iter().any(|flag| flag.trim() == entry) && carries(entry, prefix)
+            });
+            withheld_here && !shipped_by_floor
+        })
+        .map(|(member, _)| *member)
+        .collect()
+}
+
 /// The beta carrier a request egresses on, as far as body-implied flags care.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(feature = "bedrock"), allow(dead_code))]
@@ -379,6 +409,52 @@ mod tests {
             betas,
             owned(&["client", EFFORT_BETA, "client", STRUCTURED_OUTPUTS_BETA])
         );
+    }
+
+    #[test]
+    fn a_marker_member_is_withheld_only_with_its_beta_and_never_under_the_floor() {
+        const SCOPE: &str = "prompt-caching-scope-2026-01-05";
+        type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
+        let rows: [Row<'_>; 7] = [
+            ("nothing withheld", &[], &[], &[]),
+            (
+                "an unrelated beta withheld",
+                &["context-1m-2025-08-07"],
+                &[],
+                &[],
+            ),
+            ("the scope beta withheld", &[SCOPE], &[], &["scope"]),
+            (
+                "another dated scope beta",
+                &["prompt-caching-scope-2027-02-01"],
+                &[],
+                &["scope"],
+            ),
+            (
+                "withheld whole inside a joined entry",
+                &[" a-flag, prompt-caching-scope-2026-01-05 "],
+                &[],
+                &["scope"],
+            ),
+            (
+                "the floor names the withheld entry",
+                &[SCOPE],
+                &[SCOPE],
+                &[],
+            ),
+            (
+                "the floor ships another scope spelling",
+                &[SCOPE],
+                &["prompt-caching-scope-2027-02-01"],
+                &[],
+            ),
+        ];
+
+        for (name, withheld, floor, want) in rows {
+            let got = withheld_marker_members(&owned(withheld), &owned(floor));
+
+            assert_eq!(got, want, "{name}");
+        }
     }
 
     #[test]

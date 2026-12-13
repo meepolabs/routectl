@@ -887,3 +887,79 @@ fn response_to_request_round_trip_preserves_thinking_signature_text_and_tool_use
         "tool name must survive round-trip"
     );
 }
+
+#[test]
+fn converse_drops_every_cache_marker_member_counts_once_and_declares_each() {
+    use routectl_core::wire_check::{EditKind, EditSite, Leg, WireTap};
+    let mut req: ChatRequest = serde_json::from_value(json!({
+        "model": "anthropic.claude-haiku-4-5",
+        "max_tokens": 64,
+        "cache_control": {"type": "ephemeral", "scope": "global"},
+        "system": [{"type": "text", "text": "rules",
+                    "cache_control": {"type": "ephemeral", "scope": "global"}}],
+        "tools": [{"name": "t", "input_schema": {"type": "object"},
+                   "cache_control": {"type": "ephemeral", "ttl": "1h", "scope": "global"}}],
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi",
+            "cache_control": {"type": "ephemeral", "scope": "global"}}]}],
+    }))
+    .expect("fixture is a canonical request");
+    req.routectl_internal.provenance = routectl_core::RequestProvenance::AnthropicIngress;
+    let tap = WireTap::default();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+    let count = || {
+        crate::translation_drop_metrics::translation_drop_snapshot()
+            .into_iter()
+            .find(|e| {
+                e.lane == "bedrock-converse" && e.drop_class == "cache_control_members_dropped"
+            })
+            .map_or(0, |e| e.drop_count)
+    };
+
+    let before = count();
+    let body = normalize_request(&fake_cfg(), &req).expect("assembles");
+
+    assert_eq!(count() - before, 1);
+    assert!(!body.to_string().contains("scope"), "{body}");
+    assert_eq!(
+        body["additionalModelRequestFields"]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    let mut declared: Vec<(EditKind, String)> = tap
+        .take_request()
+        .edits(Leg::Request)
+        .iter()
+        .filter(|edit| edit.site() == EditSite::CacheMarkerMemberStrip)
+        .map(|edit| (edit.kind(), edit.path().to_string()))
+        .collect();
+    declared.sort_by(|a, b| a.1.cmp(&b.1));
+    let expected: Vec<(EditKind, String)> = [
+        "/cache_control/scope",
+        "/messages/0/content/0/cache_control/scope",
+        "/system/0/cache_control/scope",
+        "/tools/0/cache_control/scope",
+    ]
+    .iter()
+    .map(|p| (EditKind::Remove, (*p).to_string()))
+    .collect();
+    assert_eq!(declared, expected);
+}
+
+#[test]
+fn converse_counts_no_member_drop_for_a_marker_without_members() {
+    let mut req: ChatRequest = serde_json::from_value(json!({
+        "model": "anthropic.claude-haiku-4-5",
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi",
+            "cache_control": {"type": "ephemeral"}}]}],
+    }))
+    .expect("fixture is a canonical request");
+    req.routectl_internal.provenance = routectl_core::RequestProvenance::AnthropicIngress;
+
+    crate::translation_drop_metrics::assert_lane_ran_uncounted(
+        "bedrock-converse",
+        "cache_control_members_dropped",
+        || {
+            normalize_request(&fake_cfg(), &req).expect("assembles");
+        },
+    );
+}

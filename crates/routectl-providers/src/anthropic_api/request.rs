@@ -203,6 +203,38 @@ impl SystemPartDropTally {
     }
 }
 
+pub(crate) use crate::cache_marker_members::CacheMarkerMemberTally;
+use crate::cache_marker_members::MemberStrip;
+
+/// How the assembly treats the unmodeled members of the request's cache
+/// markers: `beta_gated` names the members whose gating beta this lane
+/// withholds from the request (see
+/// [`crate::beta_withhold::withheld_marker_members`]), and `tally` records a
+/// request that lost any. A request of another dialect loses every member.
+pub(crate) struct MarkerMembers<'a> {
+    pub(crate) beta_gated: &'a [&'static str],
+    pub(crate) tally: &'a mut CacheMarkerMemberTally,
+}
+
+/// Count this request's removed cache-marker members on the anthropic lane.
+/// Takes the request so a background probe records nothing. Names keys, never
+/// values.
+/// TRANSLATION-DROP: lane=anthropic class=cache_control_members_dropped test=a_withheld_scope_beta_drops_scope_counts_once_and_declares_it_on_anthropic_api
+fn flush_marker_member_tally(tally: &CacheMarkerMemberTally, id: &str, req: &ChatRequest) {
+    if tally.dropped() && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "cache_control_members_dropped",
+        );
+        tracing::debug!(
+            provider = id,
+            members = %tally.names_for_log(),
+            "anthropic-api egress: cache_control members dropped; this lane withholds their \
+             beta or the request is of another dialect",
+        );
+    }
+}
+
 /// Count this request's dropped non-text system-turn parts on the anthropic
 /// lane. Takes the request so a background probe records nothing.
 fn flush_system_part_tally(tally: &SystemPartDropTally, id: &str, req: &ChatRequest) {
@@ -808,7 +840,7 @@ const fn anthropic_tool_cache_control(t: &AnthropicTool) -> Option<&routectl_cor
 /// fingerprint this function withholds. It is recorded into, never flushed
 /// here: the flush belongs to whoever owns the request's lifetime AND knows
 /// which telemetry lane the request is on, and this function serves two
-/// (anthropic-api through [`normalize`], bedrock-invoke through its own
+/// (anthropic-api through [`normalize_for_lane`], bedrock-invoke through its own
 /// seam). `hosted` is the same shape of caller-owned tally for the
 /// Responses hosted tools withheld from the translated `tools` list, and
 /// `response_format` for a structured-output directive dropped for an
@@ -816,7 +848,7 @@ const fn anthropic_tool_cache_control(t: &AnthropicTool) -> Option<&routectl_cor
 /// `foreign` for client extras withheld because
 /// another ingress dialect sent them.
 ///
-/// Every other caller wants [`normalize`], which emits before returning.
+/// Every other caller wants [`normalize_for_lane`], which emits before returning.
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub(crate) fn normalize_deferring_format_key_warn(
     id: &str,
@@ -832,6 +864,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     response_format: &mut ResponseFormatTally,
     foreign: &mut ForeignDialectExtraTally,
     system_parts: &mut SystemPartDropTally,
+    marker_members: MarkerMembers<'_>,
 ) -> Result<(Value, DeferredOutputConfigDiagnostics)> {
     // The canonical sampling knobs have no Anthropic Messages home and are
     // gated out of the provider_extras merge as canonical keys; log once at
@@ -1111,6 +1144,17 @@ pub(crate) fn normalize_deferring_format_key_warn(
 
     let mut body = serde_json::to_value(&ar)
         .map_err(|e| Error::Internal(format!("provider `{id}`: serialize request body: {e}")))?;
+    let member_strip = match carriers {
+        Carriers::Withhold => MemberStrip::All,
+        Carriers::Emit if marker_members.beta_gated.is_empty() => MemberStrip::None,
+        Carriers::Emit => MemberStrip::Named(marker_members.beta_gated),
+    };
+    crate::cache_marker_members::strip_and_record(
+        req,
+        &mut body,
+        member_strip,
+        marker_members.tally,
+    );
 
     let client_extras = client_extras_for(
         req,
@@ -1231,6 +1275,38 @@ fn report_thinking_strip(
     }
 }
 
+/// [`normalize_for_lane`] with the cache-marker members the request withholds
+/// a beta for under the operator floor alone, for a test that assembles
+/// without a provider.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+pub(crate) fn normalize(
+    id: &str,
+    req: &ChatRequest,
+    context_management: bool,
+    thinking_cache: Option<
+        &std::sync::RwLock<crate::anthropic_api::context_management::ThinkingCache>,
+    >,
+    terminal_anthropic_host: bool,
+    forward_system_turns: bool,
+    mantle_lane: bool,
+) -> Result<Value> {
+    let beta_gated = crate::beta_withhold::withheld_marker_members(
+        &req.routectl_internal.withheld_betas,
+        &req.routectl_internal.operator_betas,
+    );
+    normalize_for_lane(
+        id,
+        req,
+        context_management,
+        thinking_cache,
+        terminal_anthropic_host,
+        forward_system_turns,
+        mantle_lane,
+        &beta_gated,
+    )
+}
+
 /// Assemble the Anthropic Messages body and emit the deferred
 /// `output_config` diagnostics.
 ///
@@ -1244,8 +1320,12 @@ fn report_thinking_strip(
 /// deferring variant is deliberately NOT the owner, because Bedrock-Invoke
 /// calls it directly and that request belongs to a different lane -- counting
 /// there would credit anthropic-api with Bedrock's volume.
+///
+/// `beta_gated` names the cache-marker members whose gating beta this lane
+/// withholds from the request; the caller owns the lane's beta floor, so it
+/// decides them (see [`crate::beta_withhold::withheld_marker_members`]).
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
-pub(crate) fn normalize(
+pub(crate) fn normalize_for_lane(
     id: &str,
     req: &ChatRequest,
     context_management: bool,
@@ -1255,6 +1335,7 @@ pub(crate) fn normalize(
     terminal_anthropic_host: bool,
     forward_system_turns: bool,
     mantle_lane: bool,
+    beta_gated: &[&'static str],
 ) -> Result<Value> {
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
     // The one point every anthropic-api egress request passes exactly once,
@@ -1283,6 +1364,7 @@ pub(crate) fn normalize(
     let mut response_format = ResponseFormatTally::default();
     let mut foreign = ForeignDialectExtraTally::default();
     let mut system_parts = SystemPartDropTally::default();
+    let mut marker_members = CacheMarkerMemberTally::default();
     let assembled = normalize_deferring_format_key_warn(
         id,
         req,
@@ -1295,6 +1377,10 @@ pub(crate) fn normalize(
         &mut response_format,
         &mut foreign,
         &mut system_parts,
+        MarkerMembers {
+            beta_gated,
+            tally: &mut marker_members,
+        },
     );
     // Flushed on BOTH arms and outside every fallible step of the assembly: a
     // request whose entire system IS the fingerprint block assembles to no
@@ -1308,6 +1394,7 @@ pub(crate) fn normalize(
     flush_response_format_tally(&response_format, req);
     flush_foreign_dialect_tally(&foreign, id, req);
     flush_system_part_tally(&system_parts, id, req);
+    flush_marker_member_tally(&marker_members, id, req);
     let (mut body, deferred) = assembled?;
     if mantle_lane {
         withhold_mantle_credential_fields(id, &mut body, req);
@@ -1400,7 +1487,7 @@ fn custom_tool_members_outside_schema(tool: &Value) -> Option<Value> {
 /// Remove `mcp_servers` from a Bedrock Mantle body, client and operator
 /// values alike: its entries can carry a connector credential issued for a
 /// remote MCP server, never for this upstream. Runs as the LAST mutation of
-/// [`normalize`], after every provider-extras merge, so no assembly writer can
+/// [`normalize_for_lane`], after every provider-extras merge, so no assembly writer can
 /// reintroduce the key; `count_tokens` builds its body from this one. Logs
 /// the key name only: a value may hold a credential.
 /// TRANSLATION-DROP: policy-action class=credential_bearing_field_withheld test=mantle_mcp_servers_is_absent_from_the_body_and_counted_once

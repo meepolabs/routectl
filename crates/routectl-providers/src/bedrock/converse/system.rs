@@ -33,6 +33,31 @@ pub(super) fn count_dropped_system_parts(req: &ChatRequest) {
     );
 }
 
+/// Count a request whose cache markers carry members routectl does not type
+/// (such as `scope`): a `cachePoint` carries a TTL only, and the inert
+/// top-level marker in the field bag ships without them, so every one is
+/// lost. Declares each at its client pointer. Called once per request.
+/// TRANSLATION-DROP: lane=bedrock-converse class=cache_control_members_dropped test=converse_drops_every_cache_marker_member_counts_once_and_declares_each
+pub(super) fn count_dropped_marker_members(req: &ChatRequest) {
+    use crate::cache_marker_members::{
+        MemberStrip, declare_removed, marker_members, removed_names_for_log,
+    };
+    let members = marker_members(req);
+    if members.is_empty() {
+        return;
+    }
+    declare_removed(crate::wire_declare::tap(req), &members, MemberStrip::All);
+    crate::translation_drop_metrics::record_translation_drop(
+        super::LANE,
+        "cache_control_members_dropped",
+    );
+    tracing::debug!(
+        model = %routectl_core::sanitize_for_log(&req.model),
+        members = %removed_names_for_log(&members, MemberStrip::All),
+        "bedrock-converse egress: cache_control members dropped; a cachePoint carries a TTL only",
+    );
+}
+
 /// Translate the canonical `system` field into AWS's
 /// `Vec<ConverseSystemBlock>`. Reuses
 /// `crate::anthropic_api::request::translate_system` to keep typed

@@ -9,7 +9,9 @@
 //!   ingress and the Anthropic / Bedrock-Invoke egresses can treat it
 //!   symmetrically. OpenAI-compat egress drops it with a warn.
 
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
 use crate::refusal_reason::RefusalReason;
@@ -18,7 +20,8 @@ use crate::refusal_reason::RefusalReason;
 /// though routectl does not police that vocabulary -- upstream owns it.
 /// `ttl` defaults to "5m" when absent on the wire; we serialize it
 /// explicitly when set so a parsed-and-re-emitted request is byte-stable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Every other wire member rides [`CacheControl::members`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CacheControl {
     /// Breakpoint kind, serialized as the wire `type` field. Only
     /// `ephemeral` is currently defined.
@@ -28,6 +31,33 @@ pub struct CacheControl {
     /// default; see [`CacheControl::effective_ttl`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
+    /// Wire members of the marker routectl does not model (for example
+    /// `scope`), serialized after `type` and `ttl`. An entry named `type`
+    /// or `ttl` is never serialized: the typed fields own those names.
+    /// Breakpoint counting and TTL ordering never read it.
+    #[serde(flatten)]
+    pub members: Map<String, Value>,
+}
+
+/// Member names [`CacheControl`] types.
+const TYPED_MEMBERS: [&str; 2] = ["type", "ttl"];
+
+impl Serialize for CacheControl {
+    fn serialize<S: Serializer>(&self, ser: S) -> std::result::Result<S::Ok, S::Error> {
+        let carried = self
+            .members
+            .iter()
+            .filter(|(key, _)| !TYPED_MEMBERS.contains(&key.as_str()));
+        let mut map = ser.serialize_map(None)?;
+        map.serialize_entry("type", &self.kind)?;
+        if let Some(ttl) = &self.ttl {
+            map.serialize_entry("ttl", ttl)?;
+        }
+        for (key, value) in carried {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
 }
 
 impl CacheControl {
@@ -36,6 +66,7 @@ impl CacheControl {
         Self {
             kind: "ephemeral".into(),
             ttl: Some("5m".into()),
+            members: Map::new(),
         }
     }
 
@@ -44,6 +75,7 @@ impl CacheControl {
         Self {
             kind: "ephemeral".into(),
             ttl: Some("1h".into()),
+            members: Map::new(),
         }
     }
 
@@ -585,6 +617,7 @@ mod tests {
         let no_ttl = CacheControl {
             kind: "ephemeral".into(),
             ttl: None,
+            members: Map::new(),
         };
         let one = cc_1h();
         let bps = vec![
@@ -616,6 +649,7 @@ mod tests {
         let cc = CacheControl {
             kind: "banana".into(),
             ttl: Some("5m".into()),
+            members: Map::new(),
         };
         let bps = vec![Breakpoint {
             position: BreakpointPosition::Tools,
@@ -638,6 +672,7 @@ mod tests {
         let cc = CacheControl {
             kind: "ephemeral".into(),
             ttl: Some("forever".into()),
+            members: Map::new(),
         };
         let bps = vec![Breakpoint {
             position: BreakpointPosition::Tools,
@@ -663,6 +698,7 @@ mod tests {
         let unknown = CacheControl {
             kind: "ephemeral".into(),
             ttl: Some("forever".into()),
+            members: Map::new(),
         };
         let one = cc_1h();
         let bps = vec![
@@ -688,11 +724,88 @@ mod tests {
         let cc = CacheControl {
             kind: "ephemeral".into(),
             ttl: None,
+            members: Map::new(),
         };
         let v = serde_json::to_value(&cc).unwrap();
         let obj = v.as_object().unwrap();
         assert_eq!(obj.get("type").unwrap(), "ephemeral");
         assert!(!obj.contains_key("ttl"));
+    }
+
+    #[test]
+    fn a_marker_with_an_unmodeled_member_round_trips_unchanged() {
+        let rows = [
+            (
+                "scope beside ttl",
+                serde_json::json!({"type": "ephemeral", "ttl": "1h", "scope": "global"}),
+            ),
+            (
+                "object member, no ttl",
+                serde_json::json!({"type": "ephemeral", "future": {"a": [1, 2]}}),
+            ),
+        ];
+        for (row, wire) in rows {
+            let cc: CacheControl = serde_json::from_value(wire.clone()).unwrap();
+
+            let back = serde_json::to_value(&cc).unwrap();
+
+            assert_eq!(back, wire, "row `{row}`");
+            assert!(
+                !cc.members.contains_key("type") && !cc.members.contains_key("ttl"),
+                "row `{row}`: typed names stay out of the map"
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_named_type_or_ttl_never_overrides_the_typed_value() {
+        let mut cc = CacheControl::ephemeral_5m();
+        cc.members.insert("type".into(), serde_json::json!("other"));
+        cc.members.insert("ttl".into(), serde_json::json!("1h"));
+        cc.members
+            .insert("scope".into(), serde_json::json!("global"));
+        let mut no_ttl = CacheControl::ephemeral_5m();
+        no_ttl.ttl = None;
+        no_ttl.members.insert("ttl".into(), serde_json::json!("1h"));
+
+        let v = serde_json::to_value(&cc).unwrap();
+        let w = serde_json::to_value(&no_ttl).unwrap();
+
+        assert_eq!(
+            v,
+            serde_json::json!({"type": "ephemeral", "ttl": "5m", "scope": "global"})
+        );
+        assert_eq!(w, serde_json::json!({"type": "ephemeral"}));
+    }
+
+    #[test]
+    fn members_change_neither_the_breakpoint_count_nor_the_ttl_order() {
+        let mut five = cc_5m();
+        five.members
+            .insert("scope".into(), serde_json::json!("global"));
+        let mut one = cc_1h();
+        one.members
+            .insert("scope".into(), serde_json::json!("global"));
+        let order = vec![
+            Breakpoint {
+                position: BreakpointPosition::Tools,
+                control: &five,
+            },
+            Breakpoint {
+                position: BreakpointPosition::System,
+                control: &one,
+            },
+        ];
+
+        let err = validate(&order).unwrap_err();
+
+        assert_eq!(err.refusal_reason(), Some(RefusalReason::CacheTtlOrder));
+        let req = ChatRequest {
+            model: "m".into(),
+            messages: vec![user_text_msg("hi", Some(five.clone()))].into(),
+            ..Default::default()
+        };
+        assert_eq!(compute_frozen_floor(&req).caller_breakpoint_count(), 1);
     }
 
     // --- FrozenFloor / shared-walk tests ---
