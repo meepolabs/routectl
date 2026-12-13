@@ -920,3 +920,190 @@ fn every_tool_use_block_of_a_complete_answer_keeps_its_own_caller() {
         "{body}"
     );
 }
+
+/// An Anthropic stream whose opening usage carries members no typed field
+/// models.
+fn stream_with_opening_usage_members(close_with_usage: bool) -> Vec<Value> {
+    let mut message_delta = json!({"type": "message_delta",
+        "delta": {"stop_reason": "end_turn", "stop_sequence": null}});
+    if close_with_usage {
+        message_delta["usage"] = json!({"output_tokens": 1});
+    }
+    vec![
+        json!({"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+            "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 3, "output_tokens": 0,
+                      "service_tier": "standard", "speed": "fast", "inference_geo": "us"}}}),
+        json!({"type": "content_block_start", "index": 0,
+               "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "text_delta", "text": "ok"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        message_delta,
+        json!({"type": "message_stop"}),
+    ]
+}
+
+const OPENING_USAGE_MEMBERS: [(&str, &str); 3] = [
+    ("service_tier", "standard"),
+    ("speed", "fast"),
+    ("inference_geo", "us"),
+];
+
+#[test]
+fn opening_usage_members_reach_the_message_start_usage() {
+    // Arrange
+    let chunks = parsed(&stream_with_opening_usage_members(true));
+
+    // Act
+    let (events, _) = render(chunks);
+
+    // Assert
+    let start = payload(named(&events, "message_start")[0]);
+    let usage = &start["message"]["usage"];
+    for (member, value) in OPENING_USAGE_MEMBERS {
+        assert_eq!(usage[member], value, "{member}: {usage}");
+    }
+    assert_eq!(usage["input_tokens"], 3, "{usage}");
+    for member in ["service_tier", "speed", "inference_geo"] {
+        assert!(start["message"].get(member).is_none(), "{member}: {start}");
+    }
+}
+
+/// A carried opening usage member named like a count the render writes, or
+/// a cache-lifetime member, never replaces or adds to the render's usage.
+#[test]
+fn a_render_usage_count_wins_over_a_carried_opening_usage_member() {
+    // Arrange
+    let chunks = vec![
+        role(vec![extras(
+            "message_start",
+            None,
+            json!({"usage": {"input_tokens": 999, "output_tokens": 999,
+                             "cache_read_input_tokens": 999,
+                             "ephemeral_5m_input_tokens": 9, "speed": "fast"}}),
+        )]),
+        text("ok"),
+        closing(Vec::new()),
+    ];
+    let mut state = AnthropicStreamState {
+        input_tokens_estimate: 3,
+        ..Default::default()
+    };
+
+    // Act
+    let (events, _) = render_into(&mut state, chunks);
+
+    // Assert
+    let usage = &payload(named(&events, "message_start")[0])["message"]["usage"];
+    assert_eq!(
+        usage,
+        &json!({"input_tokens": 3, "output_tokens": 0, "speed": "fast"}),
+        "{usage}"
+    );
+}
+
+/// A `message_start` whose usage members arrive after the warm-hold early
+/// frame gives them to the closing `message_delta.usage`, not to its top
+/// level.
+#[test]
+#[serial(anthropic_unknown_member_withheld)]
+fn late_opening_usage_members_reach_the_closing_message_delta_usage() {
+    // Arrange
+    let before = withheld_count();
+    let chunks = parsed(&stream_with_opening_usage_members(true));
+
+    // Act
+    let (events, edits) = render_warm_held(chunks);
+
+    // Assert
+    let delta = closing_delta(&events);
+    for (member, value) in OPENING_USAGE_MEMBERS {
+        assert_eq!(delta["usage"][member], value, "{member}: {delta}");
+        assert!(delta.get(member).is_none(), "{member}: {delta}");
+    }
+    assert_eq!(delta["usage"]["output_tokens"], 1, "{delta}");
+    assert!(removed_paths(&edits).is_empty(), "{:?}", edits.as_slice());
+    assert_eq!(withheld_count(), before);
+}
+
+/// Late opening usage members with no closing usage to carry them are
+/// withheld, each declared at its own usage path, and the stream counted
+/// once: whether the stream closes with a usage-less `message_delta` or
+/// with none at all.
+#[test]
+#[serial(anthropic_unknown_member_withheld)]
+fn late_opening_usage_members_with_no_closing_usage_are_withheld_and_declared() {
+    let usage_less_close = || {
+        let mut finish = closing(Vec::new());
+        finish.usage = None;
+        finish
+    };
+    // (row, chunks after the opening, message_delta expected)
+    let rows: [(&str, Vec<ChatChunk>, usize); 2] = [
+        ("usage-less message_delta", vec![usage_less_close()], 1),
+        ("no message_delta", vec![text("ok")], 0),
+    ];
+    for (row, rest, deltas) in rows {
+        // Arrange
+        let before = withheld_count();
+        let mut chunks = vec![role(vec![extras(
+            "message_start",
+            None,
+            json!({"usage": {"service_tier": "standard", "speed": "fast"}}),
+        )])];
+        chunks.extend(rest);
+        let mut state = AnthropicStreamState::default();
+        let _ = AnthropicIngress.early_frame(&mut state);
+        let mut edits = ResponseEdits::recording();
+
+        // Act
+        let mut events = Vec::new();
+        for chunk in chunks {
+            events.extend(render_chunk_declared(chunk, &mut state, &mut edits).expect("renders"));
+        }
+        events.extend(AnthropicIngress.render_eos_declared(&mut state, &mut edits));
+
+        // Assert
+        assert_eq!(named(&events, "message_delta").len(), deltas, "{row}");
+        assert!(
+            !events.iter().any(|e| e.data.contains("service_tier")),
+            "{row}: {events:?}"
+        );
+        assert_eq!(
+            removed_paths(&edits),
+            ["/usage/service_tier", "/usage/speed"],
+            "{row}"
+        );
+        assert_eq!(withheld_count(), before + 1, "{row}");
+    }
+}
+
+/// The closing usage's own member wins over a late opening usage member of
+/// the same name: the closing value is the later one.
+#[test]
+#[serial(anthropic_unknown_member_withheld)]
+fn the_closing_usage_member_wins_over_a_late_opening_usage_member() {
+    // Arrange
+    let chunks = vec![
+        role(vec![extras(
+            "message_start",
+            None,
+            json!({"usage": {"service_tier": "standard", "speed": "fast"}}),
+        )]),
+        text("ok"),
+        closing_with_usage_members(
+            json!({"service_tier": "priority"}),
+            Some(IngressDialect::Anthropic),
+        ),
+    ];
+
+    // Act
+    let (events, _) = render_warm_held(chunks);
+
+    // Assert
+    let usage = &closing_delta(&events)["usage"];
+    assert_eq!(usage["service_tier"], "priority", "{usage}");
+    assert_eq!(usage["speed"], "fast", "{usage}");
+}

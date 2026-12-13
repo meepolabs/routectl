@@ -10,7 +10,7 @@ use super::*;
 
 const STREAM_BODY: &str = concat!(
     "event: message_start\n",
-    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_c\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-x\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":0},\"container\":{\"id\":\"cntr_1\"}}}\n\n",
+    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_c\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-x\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":0,\"service_tier\":\"priority\",\"speed\":\"fast\",\"inference_geo\":\"us\"},\"container\":{\"id\":\"cntr_1\"}}}\n\n",
     "event: message_delta\n",
     "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"safeguard_results\":[],\"usage\":{\"output_tokens\":1,\"service_tier\":\"standard\"}}\n\n",
     "event: message_stop\n",
@@ -84,6 +84,21 @@ async fn streamed(
         .collect()
 }
 
+/// The `usage` members carried on the stream's `message_start`, if any.
+fn opening_usage_members(chunks: &[ChatChunk]) -> Option<serde_json::Value> {
+    chunks
+        .iter()
+        .flat_map(|c| c.opaque_events.iter())
+        .find_map(|event| match event {
+            OpaqueSseEvent::KnownEventExtras {
+                event_type,
+                members,
+                ..
+            } if event_type == "message_start" => members.get("usage").cloned(),
+            _ => None,
+        })
+}
+
 /// The carried top-level member names, in stream order, and whether the
 /// closing usage carried its own member.
 fn carried(chunks: &[ChatChunk]) -> (Vec<String>, bool) {
@@ -112,16 +127,29 @@ async fn assert_captures_only_for_an_anthropic_client(lane: &str, provider: &Ant
     ];
     for (provenance, expected) in rows {
         // Act
-        let (names, usage_member) = carried(&streamed(provider, provenance).await);
+        let chunks = streamed(provider, provenance).await;
+        let (names, usage_member) = carried(&chunks);
 
         // Assert
         let want: Vec<String> = if expected {
-            vec!["container".into(), "safeguard_results".into()]
+            vec![
+                "container".into(),
+                "usage".into(),
+                "safeguard_results".into(),
+            ]
         } else {
             Vec::new()
         };
         assert_eq!(names, want, "{lane} {provenance:?}");
         assert_eq!(usage_member, expected, "{lane} {provenance:?}");
+        let want_opening = expected.then(|| {
+            serde_json::json!({"service_tier": "priority", "speed": "fast", "inference_geo": "us"})
+        });
+        assert_eq!(
+            opening_usage_members(&chunks),
+            want_opening,
+            "{lane} {provenance:?}"
+        );
     }
 }
 

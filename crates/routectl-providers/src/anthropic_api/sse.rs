@@ -17,7 +17,9 @@ use routectl_core::{
 };
 
 use super::response::map_stop_reason;
-use super::sse_carriage::{MESSAGE_START_KEYS, carried_meta, closing_meta, message_delta_members};
+use super::sse_carriage::{
+    carried_meta, closing_meta, message_delta_members, message_start_members,
+};
 use super::sse_opaque::{MAX_OPAQUE_BYTES_PER_BLOCK, MAX_OPAQUE_DELTAS_PER_BLOCK, OpaqueCapture};
 use super::types::{SseDeltaUsage, SseEvent};
 use super::types_sse::is_known_event_type;
@@ -331,13 +333,18 @@ impl SseState {
 
     fn dispatch_event(&mut self, provider_id: &str, event: SseEvent) -> Result<Option<ChatChunk>> {
         match event {
-            SseEvent::MessageStart { message } => {
+            SseEvent::MessageStart { mut message } => {
+                let usage_members = message
+                    .usage
+                    .as_mut()
+                    .map(|u| std::mem::take(&mut u.extras))
+                    .unwrap_or_default();
                 self.carry_event_members(
                     provider_id,
                     "message_start",
                     None,
-                    message.members,
-                    MESSAGE_START_KEYS,
+                    message_start_members(message.members, usage_members),
+                    &[],
                 )?;
                 self.id = message.id;
                 self.model = message.model;

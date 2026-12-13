@@ -581,6 +581,44 @@ fn anthropic_stream_with_usage_detail() -> ResponseTemplate {
     ))
 }
 
+/// An Anthropic stream whose opening usage carries members no typed field
+/// models, as the vendor sends them on `message_start`.
+fn anthropic_frames_with_opening_usage_members() -> Vec<Value> {
+    vec![
+        json!({"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
+            "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 3, "output_tokens": 0,
+                      "service_tier": "standard", "speed": "fast", "inference_geo": "us"}}}),
+        json!({"type": "content_block_start", "index": 0,
+               "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "text_delta", "text": "ok"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta",
+               "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+               "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ]
+}
+
+/// The opening usage members [`anthropic_frames_with_opening_usage_members`]
+/// plants, with their values.
+const OPENING_USAGE_MEMBERS: [(&str, &str); 3] = [
+    ("service_tier", "standard"),
+    ("speed", "fast"),
+    ("inference_geo", "us"),
+];
+
+fn anthropic_stream_with_opening_usage_members() -> ResponseTemplate {
+    let frames = anthropic_frames_with_opening_usage_members();
+    let named: Vec<(Option<&str>, Value)> = frames
+        .iter()
+        .map(|frame| (frame["type"].as_str(), frame.clone()))
+        .collect();
+    sse_response(sse(&named, false))
+}
+
 /// An Anthropic stream carrying members the wire types do not model on its
 /// message events and a tool_use start, one unknown top-level event and one
 /// unknown delta on a known block, as Claude Code's upstream sends them.
@@ -1839,6 +1877,13 @@ fn anthropic_cases() -> Vec<Case> {
             anthropic_provider,
         ),
         case(
+            "anthropic/stream-opening-usage-members",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            anthropic_stream_with_opening_usage_members(),
+            anthropic_provider,
+        ),
+        case(
             "anthropic/stream-usage-detail",
             Ingress::Anthropic,
             json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
@@ -2029,6 +2074,13 @@ fn bedrock_invoke_cases() -> Vec<Case> {
             upstream: invoke_stream_of(&anthropic_frames_with_reply_members()),
             ..invoke(
                 "bedrock-invoke/stream-members",
+                json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            )
+        },
+        Case {
+            upstream: invoke_stream_of(&anthropic_frames_with_opening_usage_members()),
+            ..invoke(
+                "bedrock-invoke/stream-opening-usage-members",
                 json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
             )
         },
@@ -3293,6 +3345,74 @@ async fn only_an_anthropic_client_receives_invoke_reply_members() {
         assert!(text.contains(output), "{row}: output usage: {text}");
         for member in members {
             assert_eq!(text.contains(member), expected, "{row}: {member}: {text}");
+        }
+    }
+}
+
+/// An Anthropic stream client gets the opening usage members on its
+/// `message_start.message.usage`, on the direct API and on Bedrock Invoke.
+/// Control: a Chat client served by the same upstream gets none of them.
+#[tokio::test]
+async fn only_an_anthropic_stream_client_receives_the_opening_usage_members() {
+    let hi = json!([{"role": "user", "content": "hi"}]);
+    let anthropic_body = json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi});
+    // (row, probe, members expected)
+    let rows = [
+        (
+            "anthropic-api anthropic client",
+            case(
+                "anthropic-api anthropic client",
+                Ingress::Anthropic,
+                anthropic_body.clone(),
+                anthropic_stream_with_opening_usage_members(),
+                anthropic_provider,
+            ),
+            true,
+        ),
+        (
+            "bedrock-invoke anthropic client",
+            bedrock_case(
+                "bedrock-invoke anthropic client",
+                BedrockShape::Invoke,
+                anthropic_body,
+                invoke_stream_of(&anthropic_frames_with_opening_usage_members()),
+            ),
+            true,
+        ),
+        (
+            "anthropic-api chat client",
+            case(
+                "anthropic-api chat client",
+                Ingress::Chat,
+                json!({"model": ALIAS, "stream": true,
+                       "stream_options": {"include_usage": true}, "messages": hi}),
+                anthropic_stream_with_opening_usage_members(),
+                anthropic_provider,
+            ),
+            false,
+        ),
+    ];
+    for (row, probe, expected) in rows {
+        // Act
+        let (_swap, client) = serve(&probe).await;
+
+        // Assert
+        let text = String::from_utf8_lossy(&client);
+        assert!(text.contains("\"ok\""), "{row}: text rendered: {text}");
+        if expected {
+            let start = event_payloads(&client)
+                .into_iter()
+                .find(|p| p["type"] == "message_start")
+                .expect("message_start");
+            let usage = &start["message"]["usage"];
+            for (member, value) in OPENING_USAGE_MEMBERS {
+                assert_eq!(usage[member], value, "{row}: {member}: {usage}");
+            }
+            assert_eq!(usage["input_tokens"], 3, "{row}: {usage}");
+        } else {
+            for (member, _) in OPENING_USAGE_MEMBERS {
+                assert!(!text.contains(member), "{row}: {member}: {text}");
+            }
         }
     }
 }

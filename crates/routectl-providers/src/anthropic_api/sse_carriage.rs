@@ -38,6 +38,21 @@ pub(super) const MESSAGE_START_KEYS: &[&str] = &[
     "usage",
 ];
 
+/// The carried members of a `message_start.message`, shaped as the message:
+/// its members beyond [`MESSAGE_START_KEYS`], with the unmodeled members of
+/// its `usage` under `usage` when there are any. Those ride here rather than
+/// on the opening usage, which accounting reads.
+pub(super) fn message_start_members(
+    mut message: Map<String, Value>,
+    usage: Map<String, Value>,
+) -> Map<String, Value> {
+    message.retain(|key, _| !MESSAGE_START_KEYS.contains(&key.as_str()));
+    if !usage.is_empty() {
+        message.insert("usage".to_owned(), Value::Object(usage));
+    }
+    message
+}
+
 /// The carried members of a `message_delta` event, shaped as the event:
 /// its unmodeled top-level members, with the unmodeled members of its
 /// `delta` object under `delta` when there are any.

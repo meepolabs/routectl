@@ -36,6 +36,7 @@ const LANE: &str = routectl_core::provider_kind::trace::ANTHROPIC;
 const UNKNOWN_MEMBER_WITHHELD: &str = "unknown_member_withheld";
 
 const MESSAGE_START: &str = "message_start";
+const USAGE: &str = "usage";
 const MESSAGE_DELTA: &str = "message_delta";
 const CONTENT_BLOCK_START: &str = "content_block_start";
 const CONTENT_BLOCK_STOP: &str = "content_block_stop";
@@ -84,6 +85,8 @@ pub(super) struct MessageDeltaCarriage {
     pub(super) delta: Map<String, Value>,
     /// Members for the event's top level.
     pub(super) top_level: Map<String, Value>,
+    /// Late `message_start.usage` members for the event's `usage`.
+    pub(super) usage: Map<String, Value>,
 }
 
 impl CarriedState {
@@ -91,17 +94,28 @@ impl CarriedState {
     /// `delta` members, and at the top level the upstream's own top-level
     /// members over the late `message_start` members. A late member the
     /// `delta` object restates, whether the render's own key or a carried
-    /// one, is superseded by it. None when nothing was carried.
+    /// one, is superseded by it. The late `message_start.usage` members go
+    /// to the event's `usage`. None when nothing was carried.
     pub(super) fn take_message_delta(&mut self) -> Option<MessageDeltaCarriage> {
         let delta = std::mem::take(&mut self.delta_members);
         let mut top_level = std::mem::take(&mut self.top_level_members);
-        for (key, value) in std::mem::take(&mut self.late_start_members) {
+        let mut late = std::mem::take(&mut self.late_start_members);
+        let usage = match late.remove(USAGE) {
+            Some(Value::Object(usage)) => usage,
+            _ => Map::new(),
+        };
+        for (key, value) in late {
             if !MESSAGE_DELTA_DELTA_KEYS.contains(&key.as_str()) && !delta.contains_key(&key) {
                 top_level.entry(key).or_insert(value);
             }
         }
-        (!delta.is_empty() || !top_level.is_empty())
-            .then_some(MessageDeltaCarriage { delta, top_level })
+        (!delta.is_empty() || !top_level.is_empty() || !usage.is_empty()).then_some(
+            MessageDeltaCarriage {
+                delta,
+                top_level,
+                usage,
+            },
+        )
     }
 
     /// Hold `message_start` members that arrived after the render's own
@@ -202,19 +216,54 @@ pub(super) fn merge_top_level(payload: &mut Map<String, Value>, carried: &Map<St
 
 /// Late `message_start` members the stream closed without a
 /// `message_delta` for: declare each one removed and count the stream once.
+/// A `usage` object's members are declared one by one.
 pub(super) fn withhold_start_members(members: &Map<String, Value>, edits: &mut ResponseEdits) {
     if members.is_empty() {
         return;
     }
-    for key in members.keys() {
+    let mut top_level = members.clone();
+    let usage = match top_level.remove(USAGE) {
+        Some(Value::Object(usage)) => usage,
+        Some(other) => {
+            top_level.insert(USAGE.to_owned(), other);
+            Map::new()
+        }
+        None => Map::new(),
+    };
+    for key in top_level.keys() {
         edits.declare_at(
             EditSite::StreamEnvelopeStamp,
             || WirePath::root().child(key),
             EditKind::Remove,
         );
     }
+    declare_usage_withheld(&usage, edits);
+    count_withheld(members.len());
+}
+
+/// Late `message_start.usage` members whose closing `message_delta` has no
+/// `usage` to carry them: declare each one removed and count the stream.
+pub(super) fn withhold_start_usage(usage: &Map<String, Value>, edits: &mut ResponseEdits) {
+    if usage.is_empty() {
+        return;
+    }
+    declare_usage_withheld(usage, edits);
+    count_withheld(usage.len());
+}
+
+fn declare_usage_withheld(usage: &Map<String, Value>, edits: &mut ResponseEdits) {
+    for member in usage.keys() {
+        edits.declare_at(
+            EditSite::StreamEnvelopeStamp,
+            || WirePath::root().child(USAGE).child(member),
+            EditKind::Remove,
+        );
+    }
+}
+
+fn count_withheld(withheld: usize) {
     tracing::debug!(
-        withheld = members.len(),
+        withheld,
         "anthropic ingress: late message_start members with no message_delta to carry them; withheld"
     );
     record_translation_drop(LANE, UNKNOWN_MEMBER_WITHHELD);

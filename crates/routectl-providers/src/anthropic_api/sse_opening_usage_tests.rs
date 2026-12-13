@@ -164,3 +164,100 @@ fn the_role_chunk_serializes_without_usage_or_carrier() {
     assert!(wire.get("upstream_meta").is_none(), "wire: {wire}");
     assert!(!wire.to_string().contains("1234"), "wire: {wire}");
 }
+
+const MESSAGE_START_WITH_USAGE_MEMBERS: &str = r#"{
+    "type":"message_start",
+    "message": {
+        "id":"msg_members","type":"message","role":"assistant",
+        "content":[],"model":"claude-opus-4-7",
+        "stop_reason":null,"stop_sequence":null,
+        "usage": {
+            "input_tokens": 1234,
+            "output_tokens": 1,
+            "cache_read_input_tokens": 7,
+            "service_tier": "standard",
+            "speed": "fast",
+            "inference_geo": "us"
+        },
+        "container": {"id": "cntr_1"}
+    }
+}"#;
+
+/// The carried `message_start` members of a chunk, if any.
+fn carried_start_members(chunk: &ChatChunk) -> Option<&serde_json::Map<String, Value>> {
+    chunk.opaque_events.iter().find_map(|event| match event {
+        OpaqueSseEvent::KnownEventExtras {
+            event_type,
+            members,
+            ..
+        } if event_type == "message_start" => Some(members),
+        _ => None,
+    })
+}
+
+/// The opening usage's unmodeled members ride the `message_start` carriage
+/// under `usage`, beside the message's own members, for an Anthropic client.
+#[test]
+fn opening_usage_members_ride_the_message_start_carriage_under_usage() {
+    // Arrange
+    let mut state = SseState::default().with_unmodeled_carriage();
+
+    // Act
+    let chunk = role_chunk_of(&mut state, MESSAGE_START_WITH_USAGE_MEMBERS);
+
+    // Assert
+    let members = carried_start_members(&chunk).expect("message_start members carried");
+    assert_eq!(
+        Value::Object(members.clone()),
+        json!({
+            "container": {"id": "cntr_1"},
+            "usage": {"service_tier": "standard", "speed": "fast", "inference_geo": "us"},
+        })
+    );
+}
+
+/// The opening usage's unmodeled members never reach canonical usage or the
+/// typed opening carrier, so accounting reads only the typed counts, and
+/// the role chunk still serializes with no usage.
+#[test]
+fn opening_usage_members_stay_off_canonical_usage_and_the_opening_carrier() {
+    // Arrange
+    let mut state = SseState::default().with_unmodeled_carriage();
+
+    // Act
+    let chunk = role_chunk_of(&mut state, MESSAGE_START_WITH_USAGE_MEMBERS);
+
+    // Assert
+    assert!(chunk.usage.is_none(), "{:?}", chunk.usage);
+    let opening = chunk
+        .upstream_meta
+        .as_ref()
+        .and_then(|meta| meta.opening_usage.clone())
+        .expect("opening usage present");
+    let mut expected = OpeningUsage::new(
+        OpeningUsageOrigin::AnthropicMessages,
+        opening.observed_at,
+        1234,
+    );
+    expected.cache_read_input_tokens = Some(7);
+    assert_eq!(opening, expected);
+    let wire = serde_json::to_value(&chunk).expect("chunk serializes");
+    assert!(wire.get("usage").is_none(), "wire: {wire}");
+    for member in ["service_tier", "inference_geo", "speed"] {
+        assert!(!wire.to_string().contains(member), "{member}: {wire}");
+    }
+}
+
+/// A stream for a client of another dialect carries no opening usage member.
+#[test]
+fn without_carriage_no_opening_usage_member_is_carried() {
+    // Arrange
+    let mut state = SseState::default();
+
+    // Act
+    let chunk = role_chunk_of(&mut state, MESSAGE_START_WITH_USAGE_MEMBERS);
+
+    // Assert
+    assert!(chunk.opaque_events.is_empty(), "{:?}", chunk.opaque_events);
+    assert!(chunk.usage.is_none());
+}

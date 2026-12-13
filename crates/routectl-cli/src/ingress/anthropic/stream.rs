@@ -12,7 +12,7 @@ use crate::ingress::{
 
 use super::stream_carriage::{
     MessageDeltaCarriage, complete_block_start, flush_unbound, merge_carried, merge_top_level,
-    merge_usage_members, take_start_members,
+    merge_usage_members, take_start_members, withhold_start_usage,
 };
 use super::stream_edits::{
     declare_estimated_start_usage, declare_minted_start_id, declare_opening_carry,
@@ -244,7 +244,8 @@ fn drop_carried_events(opaque_events: &mut Vec<OpaqueSseEvent>) {
 /// upstream's first-event input and cache breakdown field for field (the
 /// cache fields stay disjoint from `input_tokens`); without it, the
 /// request-seeded `input_tokens_estimate`. `carried` adds the upstream
-/// message's other members, under the ones written here.
+/// message's other members, under the ones written here, and its `usage`
+/// members inside `usage` under the render's own usage names.
 pub(super) fn emit_message_start(
     state: &mut AnthropicStreamState,
     opening: Option<&OpeningUsage>,
@@ -270,6 +271,11 @@ pub(super) fn emit_message_start(
         "usage": usage,
     });
     if let (Some(carried), Value::Object(fields)) = (carried, &mut message) {
+        if let (Some(Value::Object(carried_usage)), Some(Value::Object(usage))) =
+            (carried.get("usage"), fields.get_mut("usage"))
+        {
+            merge_usage_members(usage, carried_usage);
+        }
         merge_carried(fields, carried);
     }
     let msg = json!({"type": "message_start", "message": message});
@@ -670,6 +676,9 @@ pub(super) fn emit_message_delta(
             wire_usage.insert("server_tool_use".into(), server_tool_use.clone());
         }
         merge_usage_members(&mut wire_usage, &u.extras);
+        if let Some(carried) = carried {
+            merge_usage_members(&mut wire_usage, &carried.usage);
+        }
         // Guard: only attach `usage` to the payload when the map carries
         // at least one key. Both `input_tokens` and `output_tokens` are
         // always present above, so this is defensive -- it prevents a
@@ -678,6 +687,8 @@ pub(super) fn emit_message_delta(
         if !wire_usage.is_empty() {
             payload.insert("usage".into(), Value::Object(wire_usage));
         }
+    } else if let Some(carried) = carried {
+        withhold_start_usage(&carried.usage, edits);
     }
 
     if let Some(carried) = carried {
