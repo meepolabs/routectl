@@ -188,15 +188,27 @@ enum OpenOutputItem {
     /// streamed-native Summary / Text detail so each delta carries the
     /// part index a strict Responses client keys on, matching the
     /// completed body's `summary[]` / `content[]` ordering. `open_part` is
-    /// the vendor part the last streamed delta belonged to and the index
-    /// it took, so the next delta of that part keeps it.
+    /// the part the last streamed delta went to, so the next delta of that
+    /// vendor part keeps it and any other closes it.
     Reasoning {
         output_index: u64,
         detail_id: Option<String>,
         summary_index: u64,
         content_index: u64,
-        open_part: Option<(render::ReasoningPartKey, u64)>,
+        open_part: Option<OpenReasoningPart>,
     },
+}
+
+/// A streamed reasoning part whose `done` events are still owed: the vendor
+/// part it renders (`None`: a detail with no index, which no later detail
+/// joins), whether it is a summary part, the index it took, and its text so
+/// far.
+#[derive(Debug, Clone)]
+struct OpenReasoningPart {
+    key: Option<render::ReasoningPartKey>,
+    is_summary: bool,
+    index: u64,
+    text: String,
 }
 
 /// The upstream `message` item streamed text belongs to, as the parser

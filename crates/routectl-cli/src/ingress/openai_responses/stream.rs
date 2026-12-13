@@ -69,7 +69,10 @@ use super::render::{
 use super::stream_carriage::{
     merge_held_members, note_opened, replay_carried, replay_held, withhold_unplaced,
 };
-use super::{MessageSource, MessageText, OpenOutputItem, ResponsesStreamState, ToolCallBuffer};
+use super::{
+    MessageSource, MessageText, OpenOutputItem, OpenReasoningPart, ResponsesStreamState,
+    ToolCallBuffer,
+};
 
 /// Per-stream cap on the number of buffered function-call indices. A
 /// legitimate turn emits a small handful of parallel tool calls; an
@@ -496,7 +499,7 @@ fn emit_reasoning_detail(
     // streams, so the streamed part indices match the completed body's
     // `summary[]` / `content[]` positions one-for-one.
     let is_summary = matches!(d.kind, ReasoningDetailKind::Summary);
-    let part_index = reasoning_part_index(ReasoningPartKey::of(d), is_summary, state);
+    let part_index = enter_reasoning_part(ReasoningPartKey::of(d), is_summary, text, state, events);
     let data = match d.kind {
         ReasoningDetailKind::Summary => json!({
             "output_index": output_index,
@@ -513,28 +516,34 @@ fn emit_reasoning_detail(
 }
 
 /// The open reasoning item's `summary_index` (for a summary detail) or
-/// `content_index` for a detail of `part`: the open part's own while the detail continues it,
-/// else the next one, advanced. A detail with no part key always opens a
-/// new part. The open item is always `Reasoning` here (set by
-/// `ensure_reasoning_item`); falls back to 0 defensively.
-fn reasoning_part_index(
+/// `content_index` for a detail of `part` carrying `text`: the open part's
+/// own while the detail continues it, else the next one, advanced, after
+/// the open part closes and the new one opens. A detail with no part key
+/// always opens a new part. The open item is always `Reasoning` here (set
+/// by `ensure_reasoning_item`); falls back to 0 defensively.
+fn enter_reasoning_part(
     part: Option<ReasoningPartKey>,
     is_summary: bool,
+    text: &str,
     state: &mut ResponsesStreamState,
+    events: &mut Vec<SseEvent>,
 ) -> u64 {
     let Some(OpenOutputItem::Reasoning {
+        output_index,
+        detail_id,
         summary_index,
         content_index,
         open_part,
-        ..
     }) = &mut state.open
     else {
         return 0;
     };
-    if let (Some(key), Some((open_key, index))) = (part, *open_part)
-        && key == open_key
+    if let Some(open) = open_part.as_mut()
+        && part.is_some()
+        && open.key == part
     {
-        return index;
+        open.text.push_str(text);
+        return open.index;
     }
     let next = if is_summary {
         summary_index
@@ -543,8 +552,129 @@ fn reasoning_part_index(
     };
     let index = *next;
     *next += 1;
-    *open_part = part.map(|key| (key, index));
+    let opened = OpenReasoningPart {
+        key: part,
+        is_summary,
+        index,
+        text: text.to_owned(),
+    };
+    let closed = open_part.replace(opened);
+    let (output_index, item_id) = (*output_index, detail_id.clone());
+    if let Some(closed) = closed {
+        close_reasoning_part(output_index, item_id.as_deref(), closed, state, events);
+    }
+    open_reasoning_part(
+        (output_index, item_id.as_deref()),
+        is_summary,
+        index,
+        state,
+        events,
+    );
     index
+}
+
+/// Open the part at `index` of the reasoning `item`, empty.
+fn open_reasoning_part(
+    item: (u64, Option<&str>),
+    is_summary: bool,
+    index: u64,
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<SseEvent>,
+) {
+    let (event_name, index_key, part_type) = reasoning_part_shape(is_summary);
+    push_event(
+        state,
+        events,
+        event_name.added,
+        reasoning_part_event(
+            item,
+            (index_key, index),
+            ("part", json!({"type": part_type, "text": ""})),
+        ),
+    );
+}
+
+/// The event names a reasoning part streams under, with the key its index
+/// rides in and its `type`, as the vendor sends them: a summary part has
+/// its own part events; a reasoning text part uses the content part events.
+const fn reasoning_part_shape(
+    is_summary: bool,
+) -> (ReasoningPartEvents, &'static str, &'static str) {
+    if is_summary {
+        (
+            ReasoningPartEvents {
+                added: "response.reasoning_summary_part.added",
+                text_done: "response.reasoning_summary_text.done",
+                done: "response.reasoning_summary_part.done",
+            },
+            "summary_index",
+            "summary_text",
+        )
+    } else {
+        (
+            ReasoningPartEvents {
+                added: "response.content_part.added",
+                text_done: "response.reasoning_text.done",
+                done: "response.content_part.done",
+            },
+            "content_index",
+            "reasoning_text",
+        )
+    }
+}
+
+/// The opening and closing events of one reasoning part kind.
+struct ReasoningPartEvents {
+    added: &'static str,
+    text_done: &'static str,
+    done: &'static str,
+}
+
+/// One reasoning part event: the item it belongs to (its `output_index`
+/// and id), the part's index under `index_key`, and the event's own member.
+fn reasoning_part_event(
+    (output_index, item_id): (u64, Option<&str>),
+    (index_key, index): (&str, u64),
+    (member, value): (&str, Value),
+) -> Value {
+    let mut data = Map::new();
+    if let Some(id) = item_id {
+        data.insert("item_id".into(), Value::String(id.to_owned()));
+    }
+    data.insert("output_index".into(), json!(output_index));
+    data.insert(index_key.into(), json!(index));
+    data.insert(member.into(), value);
+    Value::Object(data)
+}
+
+/// Close `part` of the reasoning item at `output_index`: its whole text,
+/// then the part itself.
+fn close_reasoning_part(
+    output_index: u64,
+    item_id: Option<&str>,
+    part: OpenReasoningPart,
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<SseEvent>,
+) {
+    let (event_name, index_key, part_type) = reasoning_part_shape(part.is_summary);
+    let item = (output_index, item_id);
+    let index = (index_key, part.index);
+    push_event(
+        state,
+        events,
+        event_name.text_done,
+        reasoning_part_event(item, index, ("text", json!(part.text))),
+    );
+    push_event(
+        state,
+        events,
+        event_name.done,
+        reasoning_part_event(
+            item,
+            index,
+            ("part", json!({"type": part_type, "text": part.text})),
+        ),
+    );
 }
 
 /// Open a `reasoning` item if one is not already open, closing any
@@ -814,8 +944,12 @@ fn close_open_item(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>)
         Some(OpenOutputItem::Reasoning {
             output_index,
             detail_id,
+            open_part,
             ..
         }) => {
+            if let Some(part) = open_part {
+                close_reasoning_part(output_index, detail_id.as_deref(), part, state, events);
+            }
             push_event(
                 state,
                 events,

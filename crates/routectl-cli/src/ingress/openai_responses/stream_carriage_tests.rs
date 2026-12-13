@@ -341,6 +341,60 @@ fn members_of_a_known_event_merge_into_the_renders_event_with_render_members_win
     assert_eq!(deltas[0]["output_index"], 0);
 }
 
+/// A summary part detail of the reasoning item the upstream streamed at
+/// `output_index` 2, with `opaque` carried on its chunk.
+fn summary_part(text: &str, index: u32, opaque: Vec<OpaqueSseEvent>) -> ChatChunk {
+    chunk(
+        ChunkDelta {
+            reasoning_details: vec![ReasoningDetail {
+                kind: ReasoningDetailKind::Summary,
+                id: Some("rs_1".into()),
+                format: Some(routectl_core::OPENAI_RESPONSES_V1.into()),
+                index: Some(index),
+                payload: json!({"text": text}),
+            }],
+            ..Default::default()
+        },
+        opaque,
+    )
+}
+
+#[test]
+#[serial(responses_unknown_member_withheld)]
+fn members_of_a_reasoning_part_event_merge_into_the_renders_part_event() {
+    // Arrange: the upstream closes part 0 as incomplete before part 1.
+    let part_done = extras(
+        "response.reasoning_summary_part.done",
+        Some(2),
+        json!({"status": "incomplete", "summary_index": 9}),
+    );
+    let before = withheld_count();
+    let chunks = vec![
+        carrier(vec![added(2, json!({"type": "reasoning", "id": "rs_1"}))]),
+        summary_part("a", 0, Vec::new()),
+        carrier(vec![part_done]),
+        summary_part("b", 1, Vec::new()),
+        text("ok", Vec::new()),
+    ];
+
+    // Act
+    let (events, edits) = render(chunks);
+
+    // Assert
+    let done = payloads(&events, "response.reasoning_summary_part.done");
+    assert_eq!(done.len(), 2);
+    assert_eq!(done[0]["status"], "incomplete");
+    assert_eq!(done[0]["summary_index"], 0);
+    assert_eq!(done[0]["output_index"], 0);
+    assert!(done[1].get("status").is_none(), "{}", done[1]);
+    assert!(
+        removed_paths(&edits).is_empty(),
+        "{:?}",
+        removed_paths(&edits)
+    );
+    assert_eq!(withheld_count(), before);
+}
+
 #[test]
 fn carried_events_on_a_chunk_from_another_dialect_are_not_rendered() {
     // Arrange

@@ -2095,6 +2095,176 @@ fn details_of_one_vendor_part_stream_as_one_part() {
     }
 }
 
+/// The events a strict Responses client reads one reasoning part kind by:
+/// the part's open, its text deltas, its text close and its part close,
+/// the index key they share and the part's `type`.
+struct PartKind {
+    row: &'static str,
+    kind: ReasoningDetailKind,
+    added: &'static str,
+    delta: &'static str,
+    text_done: &'static str,
+    part_done: &'static str,
+    index_key: &'static str,
+    part_type: &'static str,
+}
+
+const PART_KINDS: [PartKind; 2] = [
+    PartKind {
+        row: "summary",
+        kind: ReasoningDetailKind::Summary,
+        added: "response.reasoning_summary_part.added",
+        delta: "response.reasoning_summary_text.delta",
+        text_done: "response.reasoning_summary_text.done",
+        part_done: "response.reasoning_summary_part.done",
+        index_key: "summary_index",
+        part_type: "summary_text",
+    },
+    PartKind {
+        row: "reasoning text",
+        kind: ReasoningDetailKind::Text,
+        added: "response.content_part.added",
+        delta: "response.reasoning_text.delta",
+        text_done: "response.reasoning_text.done",
+        part_done: "response.content_part.done",
+        index_key: "content_index",
+        part_type: "reasoning_text",
+    },
+];
+
+const REASONING_DONE: &str = "reasoning item done";
+
+/// The reasoning events of the item at `output_index`, in order, each as
+/// its type, part index and text: the delta, the done text, or the part's
+/// text. The item's own close reads as [`REASONING_DONE`].
+fn reasoning_lifecycle(
+    events: &[SseEvent],
+    output_index: u64,
+    kind: &PartKind,
+) -> Vec<(String, Option<u64>, String)> {
+    all_data(events)
+        .into_iter()
+        .filter(|d| d["output_index"] == output_index)
+        .filter_map(|d| {
+            let event = d["type"].as_str()?.to_owned();
+            if event == "response.output_item.done" {
+                return Some((REASONING_DONE.to_owned(), None, String::new()));
+            }
+            let text = d["delta"]
+                .as_str()
+                .or_else(|| d["text"].as_str())
+                .or_else(|| d["part"]["text"].as_str())?;
+            Some((event, d[kind.index_key].as_u64(), text.to_owned()))
+        })
+        .collect()
+}
+
+/// The lifecycle one part at `index` streams when its deltas are `deltas`.
+fn part_lifecycle(
+    kind: &PartKind,
+    index: u64,
+    deltas: &[&str],
+) -> Vec<(String, Option<u64>, String)> {
+    let whole: String = deltas.concat();
+    let mut expected = vec![(kind.added.to_owned(), Some(index), String::new())];
+    expected.extend(
+        deltas
+            .iter()
+            .map(|d| (kind.delta.to_owned(), Some(index), (*d).to_owned())),
+    );
+    expected.push((kind.text_done.to_owned(), Some(index), whole.clone()));
+    expected.push((kind.part_done.to_owned(), Some(index), whole));
+    expected
+}
+
+/// Each vendor part opens with its part `added` event before its first
+/// delta and closes with its text `done` then part `done` events, carrying
+/// the part's whole text, before the next part opens and before the item
+/// closes.
+#[test]
+fn reasoning_parts_stream_their_open_and_close_events_in_vendor_order() {
+    for kind in &PART_KINDS {
+        // Arrange
+        let mut state = fresh();
+        let mut events = Vec::new();
+        for (text, index) in [("a", 1), ("b", 1), ("c", 1), ("d", 2)] {
+            events.extend(render(
+                &mut state,
+                part_chunk(kind.kind.clone(), "rs_1", text, index),
+            ));
+        }
+
+        // Act
+        events.extend(render(&mut state, text_chunk("answer")));
+
+        // Assert
+        let mut expected = part_lifecycle(kind, 0, &["a", "b", "c"]);
+        expected.extend(part_lifecycle(kind, 1, &["d"]));
+        expected.push((REASONING_DONE.to_owned(), None, String::new()));
+        assert_eq!(
+            reasoning_lifecycle(&events, 0, kind),
+            expected,
+            "{}",
+            kind.row
+        );
+        let part_events = all_data(&events).into_iter().filter(|d| {
+            d["output_index"] == 0
+                && [kind.added, kind.text_done, kind.part_done]
+                    .contains(&d["type"].as_str().unwrap())
+        });
+        for d in part_events {
+            assert_eq!(d["item_id"], "rs_1", "{}: {d}", kind.row);
+            if d["type"] != kind.text_done {
+                assert_eq!(d["part"]["type"], kind.part_type, "{}: {d}", kind.row);
+            }
+        }
+    }
+}
+
+/// However the reasoning item closes, its open part closes first with its
+/// text `done` and part `done` events.
+#[test]
+fn an_open_reasoning_part_closes_on_every_item_close_path() {
+    type Closer = fn(&mut ResponsesStreamState) -> Vec<SseEvent>;
+    let closers: [(&str, Closer); 4] = [
+        ("text answer", |state| render(state, text_chunk("answer"))),
+        ("next reasoning item", |state| {
+            render(
+                state,
+                part_chunk(ReasoningDetailKind::Summary, "rs_2", "x", 1),
+            )
+        }),
+        ("end of stream", render_eos_internal),
+        ("stream error", |state| {
+            render_error_eos_internal(state, &"upstream exploded", &err_class())
+        }),
+    ];
+    for kind in &PART_KINDS {
+        for (row, close) in closers {
+            // Arrange
+            let mut state = fresh();
+            let mut events = render(&mut state, part_chunk(kind.kind.clone(), "rs_1", "a", 1));
+            events.extend(render(
+                &mut state,
+                part_chunk(kind.kind.clone(), "rs_1", "b", 1),
+            ));
+
+            // Act
+            events.extend(close(&mut state));
+
+            // Assert
+            let mut expected = part_lifecycle(kind, 0, &["a", "b"]);
+            expected.push((REASONING_DONE.to_owned(), None, String::new()));
+            assert_eq!(
+                reasoning_lifecycle(&events, 0, kind),
+                expected,
+                "{}: {row}",
+                kind.row
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // output_text part members
 // ---------------------------------------------------------------------------

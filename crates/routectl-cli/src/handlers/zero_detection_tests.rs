@@ -1949,45 +1949,68 @@ fn responses_stream_with_multi_delta_summary() -> ResponseTemplate {
         body["type"] = json!(kind);
         (Some(kind), body)
     };
-    let summary_delta = |index: u32, delta: &str| {
-        event(
-            "response.reasoning_summary_text.delta",
-            json!({"output_index": 0, "item_id": "rs_1", "summary_index": index, "delta": delta}),
-        )
+    let summary_event = |kind: &'static str, index: u32, member: (&str, Value)| {
+        let mut body = json!({"output_index": 0, "item_id": "rs_1", "summary_index": index});
+        body[member.0] = member.1;
+        event(kind, body)
     };
-    sse_response(sse(
-        &[
-            event("response.created", json!({"response": created})),
-            event(
-                "response.output_item.added",
-                json!({"output_index": 0, "item": reasoning("in_progress", json!([]))}),
-            ),
-            summary_delta(0, "plan "),
-            summary_delta(0, "the "),
-            summary_delta(0, "work"),
-            summary_delta(1, "then "),
-            summary_delta(1, "check"),
-            event(
-                "response.output_item.done",
-                json!({"output_index": 0, "item": reasoning("completed", summary)}),
-            ),
-            event(
-                "response.output_item.added",
-                json!({"output_index": 1, "item": {"type": "message", "id": "m1",
+    let summary_part = |text: &str| json!({"type": "summary_text", "text": text});
+    let summary_lifecycle = |index: u32, deltas: &[&str]| {
+        let whole = deltas.concat();
+        let mut events = vec![summary_event(
+            "response.reasoning_summary_part.added",
+            index,
+            ("part", summary_part("")),
+        )];
+        events.extend(deltas.iter().map(|delta| {
+            summary_event(
+                "response.reasoning_summary_text.delta",
+                index,
+                ("delta", json!(delta)),
+            )
+        }));
+        events.push(summary_event(
+            "response.reasoning_summary_text.done",
+            index,
+            ("text", json!(whole)),
+        ));
+        events.push(summary_event(
+            "response.reasoning_summary_part.done",
+            index,
+            ("part", summary_part(&whole)),
+        ));
+        events
+    };
+    let mut frames = vec![
+        event("response.created", json!({"response": created})),
+        event(
+            "response.output_item.added",
+            json!({"output_index": 0, "item": reasoning("in_progress", json!([]))}),
+        ),
+    ];
+    frames.extend(summary_lifecycle(0, &["plan ", "the ", "work"]));
+    frames.extend(summary_lifecycle(1, &["then ", "check"]));
+    frames.extend([
+        event(
+            "response.output_item.done",
+            json!({"output_index": 0, "item": reasoning("completed", summary)}),
+        ),
+        event(
+            "response.output_item.added",
+            json!({"output_index": 1, "item": {"type": "message", "id": "m1",
                        "role": "assistant", "status": "in_progress", "content": []}}),
-            ),
-            event(
-                "response.output_text.delta",
-                json!({"output_index": 1, "content_index": 0, "delta": "ok"}),
-            ),
-            event(
-                "response.output_item.done",
-                json!({"output_index": 1, "item": done["output"][1].clone()}),
-            ),
-            event("response.completed", json!({"response": done})),
-        ],
-        false,
-    ))
+        ),
+        event(
+            "response.output_text.delta",
+            json!({"output_index": 1, "content_index": 0, "delta": "ok"}),
+        ),
+        event(
+            "response.output_item.done",
+            json!({"output_index": 1, "item": done["output"][1].clone()}),
+        ),
+        event("response.completed", json!({"response": done})),
+    ]);
+    sse_response(sse(&frames, false))
 }
 
 /// Responses requests whose items and blocks carry members the canonical
@@ -4207,12 +4230,18 @@ async fn a_responses_stream_client_gets_one_summary_part_per_vendor_part() {
 
         // Assert
         let payloads = event_payloads(&client);
-        let indexes: Vec<u64> = payloads
-            .iter()
-            .filter(|p| p["type"] == "response.reasoning_summary_text.delta")
-            .filter_map(|p| p["summary_index"].as_u64())
-            .collect();
-        assert_eq!(indexes, [0, 0, 0, 1, 1], "mantle={mantle}");
+        let part = |kind: &str, index: u64, text: &str| (kind.to_owned(), index, text.to_owned());
+        let lifecycle = |index: u64, deltas: &[&str]| {
+            let whole = deltas.concat();
+            let mut expected = vec![part("part.added", index, "")];
+            expected.extend(deltas.iter().map(|d| part("text.delta", index, d)));
+            expected.push(part("text.done", index, &whole));
+            expected.push(part("part.done", index, &whole));
+            expected
+        };
+        let mut expected = lifecycle(0, &["plan ", "the ", "work"]);
+        expected.extend(lifecycle(1, &["then ", "check"]));
+        assert_eq!(summary_part_events(&payloads), expected, "mantle={mantle}");
         let done = payloads
             .iter()
             .find(|p| p["type"] == "response.output_item.done" && p["item"]["type"] == "reasoning")
@@ -4224,6 +4253,66 @@ async fn a_responses_stream_client_gets_one_summary_part_per_vendor_part() {
             "mantle={mantle}"
         );
     }
+}
+
+/// The reasoning summary events of a Responses stream, in order, each as
+/// its type less the `response.reasoning_summary_` prefix, its
+/// `summary_index` and its text: the delta, the done text, or the part's.
+fn summary_part_events(payloads: &[Value]) -> Vec<(String, u64, String)> {
+    payloads
+        .iter()
+        .filter_map(|p| {
+            let kind = p["type"]
+                .as_str()?
+                .strip_prefix("response.reasoning_summary_")?;
+            let text = p["delta"]
+                .as_str()
+                .or_else(|| p["text"].as_str())
+                .or_else(|| p["part"]["text"].as_str())?;
+            Some((
+                kind.to_owned(),
+                p["summary_index"].as_u64()?,
+                text.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// A Responses stream client served by an Anthropic upstream that thinks
+/// gets no reasoning item, so no reasoning part event either: Anthropic
+/// thinking does not render as Responses reasoning.
+#[tokio::test]
+async fn a_responses_stream_client_on_an_anthropic_lane_gets_no_reasoning_part_events() {
+    // Arrange
+    let probe = case(
+        "responses client",
+        Ingress::Responses,
+        json!({"model": ALIAS, "stream": true, "input": "hi"}),
+        anthropic_stream_with_thinking_estimates(THINKING_SHOWN),
+        anthropic_provider,
+    );
+
+    // Act
+    let (_swap, client) = serve(&probe).await;
+
+    // Assert
+    let payloads = event_payloads(&client);
+    let reasoning: Vec<&Value> = payloads
+        .iter()
+        .filter(|p| {
+            let kind = p["type"].as_str().unwrap_or_default();
+            kind.starts_with("response.reasoning")
+                || p["item"]["type"] == "reasoning"
+                || p["part"]["type"] == "reasoning_text"
+        })
+        .collect();
+    assert!(reasoning.is_empty(), "{reasoning:#?}");
+    let text: String = payloads
+        .iter()
+        .filter(|p| p["type"] == "response.output_text.delta")
+        .filter_map(|p| p["delta"].as_str())
+        .collect();
+    assert_eq!(text, "ok", "the answer itself still streams");
 }
 
 /// A complete Responses answer with two summary parts renders both, whole.
