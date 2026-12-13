@@ -69,7 +69,7 @@ use super::render::{
 use super::stream_carriage::{
     merge_held_members, note_opened, replay_carried, replay_held, withhold_unplaced,
 };
-use super::{OpenOutputItem, ResponsesStreamState, ToolCallBuffer};
+use super::{MessageSource, MessageText, OpenOutputItem, ResponsesStreamState, ToolCallBuffer};
 
 /// Per-stream cap on the number of buffered function-call indices. A
 /// legitimate turn emits a small handful of parallel tool calls; an
@@ -204,8 +204,30 @@ fn capture_identity(chunk: &ChatChunk, state: &mut ResponsesStreamState) {
     {
         state.created_at = created_at;
     }
-    if let Some(id) = meta.responses_message_item_id() {
-        state.message_item_id = Some(id.to_string());
+    capture_message_source(meta, state);
+}
+
+/// Mark the upstream message item and `output_text` part the chunk's text
+/// belongs to. The parser names the part on the first text of each part,
+/// with its item's key: a new key is a new item, whatever its id. A chunk
+/// naming only an id (no key) marks the item by that id.
+fn capture_message_source(meta: &UpstreamMeta, state: &mut ResponsesStreamState) {
+    let id = meta.responses_message_item_id().map(str::to_owned);
+    match meta.responses_message_part() {
+        Some((key, index)) => {
+            if state.message_source.key.as_ref() != Some(key) {
+                state.message_source = MessageSource {
+                    id,
+                    key: Some(key.clone()),
+                };
+            }
+            state.message_part = Some(*index);
+        }
+        None if id.is_some() => {
+            state.message_source = MessageSource { id, key: None };
+            state.message_part = None;
+        }
+        None => {}
     }
 }
 
@@ -316,6 +338,8 @@ fn emit_text_delta(
     let output_index = ensure_text_item(state, events, edits);
     accumulate_message_text(state, text);
     state.current_text.push_str(text);
+    let part = state.message_part;
+    note_part(&mut state.current_parts, part);
     push_event(
         state,
         events,
@@ -332,14 +356,42 @@ fn emit_text_delta(
 /// message item it belongs to, opening an entry the first time an item
 /// is seen.
 fn accumulate_message_text(state: &mut ResponsesStreamState, text: &str) {
-    let id = state.message_item_id.as_ref();
-    match state
+    let part = state.message_part;
+    let source = &state.message_source;
+    let entry = match state
         .message_texts
         .iter_mut()
-        .find(|(item_id, _)| item_id.as_ref() == id)
+        .position(|entry| entry.source == *source)
     {
-        Some((_, acc)) => acc.push_str(text),
-        None => state.message_texts.push((id.cloned(), text.to_string())),
+        Some(at) => &mut state.message_texts[at],
+        None => {
+            state.message_texts.push(MessageText {
+                source: source.clone(),
+                text: String::new(),
+                parts: Vec::new(),
+            });
+            state.message_texts.last_mut().expect("just pushed")
+        }
+    };
+    entry.text.push_str(text);
+    note_part(&mut entry.parts, part);
+}
+
+/// Whether `text` is all the text the upstream item `source` streamed: an
+/// item the render reopened after another one closes with only part of it.
+fn whole_item_text(state: &ResponsesStreamState, source: &MessageSource, text: &str) -> bool {
+    state
+        .message_texts
+        .iter()
+        .any(|entry| entry.source == *source && entry.text == text)
+}
+
+/// Record that text came from the upstream part at `part`, once.
+fn note_part(parts: &mut Vec<u32>, part: Option<u32>) {
+    if let Some(part) = part
+        && !parts.contains(&part)
+    {
+        parts.push(part);
     }
 }
 
@@ -353,10 +405,9 @@ fn ensure_text_item(
 ) -> u64 {
     if let Some(OpenOutputItem::Text {
         output_index,
-        item_id,
-        ..
+        source,
     }) = &state.open
-        && *item_id == state.message_item_id
+        && *source == state.message_source
     {
         return *output_index;
     }
@@ -365,21 +416,20 @@ fn ensure_text_item(
     if let Ok(index) = usize::try_from(output_index) {
         declare_message_item_status(index, edits);
     }
-    let item_id = state.message_item_id.clone();
-    let key = message_item_key(state, item_id.as_deref());
+    let source = state.message_source.clone();
     let added = with_message_members(
-        message_item(item_id.as_deref(), "in_progress", Vec::new()),
+        message_item(source.id.as_deref(), "in_progress", Vec::new()),
         &state.added_item_members,
-        Some(&key),
+        None,
     );
     note_opened(&added, output_index, &mut state.carried);
     let opened = added.clone();
     state.open = Some(OpenOutputItem::Text {
         output_index,
-        item_id,
-        key,
+        source,
     });
     state.current_text.clear();
+    state.current_parts.clear();
     push_event(
         state,
         events,
@@ -401,28 +451,6 @@ fn ensure_text_item(
     );
     replay_held(&opened, state, events, edits);
     output_index
-}
-
-/// The key of the upstream message item `id`, as the egress keyed its
-/// parts' members: given the first time the render opens an item for the
-/// id, and reused when it opens one for the same id again.
-fn message_item_key(state: &mut ResponsesStreamState, id: Option<&str>) -> MessageItemKey {
-    if let Some(key) = opened_item_key(state, id) {
-        return key;
-    }
-    let key = state.message_keys.next(id.unwrap_or_default());
-    state
-        .message_item_keys
-        .push((id.map(str::to_owned), key.clone()));
-    key
-}
-
-fn opened_item_key(state: &ResponsesStreamState, id: Option<&str>) -> Option<MessageItemKey> {
-    state
-        .message_item_keys
-        .iter()
-        .find(|(opened, _)| opened.as_deref() == id)
-        .map(|(_, key)| key.clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -730,21 +758,29 @@ fn close_open_item(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>)
     match state.open.take() {
         Some(OpenOutputItem::Text {
             output_index,
-            item_id,
-            key,
+            source,
         }) => {
             let text = std::mem::take(&mut state.current_text);
+            let parts = std::mem::take(&mut state.current_parts);
+            let sole_part = whole_item_text(state, &source, &text)
+                .then(|| source.sole_part(&parts))
+                .flatten();
             let item_members = finished_item_members(state);
             let done_item = with_message_members(
                 message_item(
-                    item_id.as_deref(),
+                    source.id.as_deref(),
                     "completed",
                     vec![output_text_block(&text)],
                 ),
                 &item_members,
-                Some(&key),
+                sole_part.as_ref(),
             );
-            let done_part = with_part_members(output_text_block(&text), &item_members, &key, 0);
+            let done_part = with_part_members(
+                output_text_block(&text),
+                0,
+                &item_members,
+                sole_part.as_ref(),
+            );
             push_event(
                 state,
                 events,
@@ -899,11 +935,15 @@ fn completed_output(state: &ResponsesStreamState) -> Vec<Value> {
         .cloned()
         .unwrap_or_default();
     let item_members = finished_item_members(state);
-    let later_items = state.message_texts.iter().skip(1).map(|(id, text)| {
+    let later_items = state.message_texts.iter().skip(1).map(|entry| {
         with_message_members(
-            message_item(id.as_deref(), "completed", vec![output_text_block(text)]),
+            message_item(
+                entry.source.id.as_deref(),
+                "completed",
+                vec![output_text_block(&entry.text)],
+            ),
             &item_members,
-            opened_item_key(state, id.as_deref()).as_ref(),
+            entry.source.sole_part(&entry.parts).as_ref(),
         )
     });
     let after_first_message = output
@@ -933,7 +973,7 @@ fn insert_carried_items(output: &mut Vec<Value>, carried: &[(u64, Value)]) {
 fn accumulated_response(state: &ResponsesStreamState) -> ChatResponse {
     let first_message = state.message_texts.first();
     let content = match first_message {
-        Some((_, text)) if !text.is_empty() => MessageContent::Text(text.clone()),
+        Some(entry) if !entry.text.is_empty() => MessageContent::Text(entry.text.clone()),
         _ => MessageContent::Null,
     };
     let tool_calls: Vec<Value> = state
@@ -968,17 +1008,20 @@ fn accumulated_response(state: &ResponsesStreamState) -> ChatResponse {
         routectl_provider: None,
         extras: Default::default(),
         upstream_meta: accumulated_meta(
-            first_message.and_then(|(id, _)| id.clone()),
+            first_message.and_then(|entry| entry.source.id.clone()),
+            first_message.and_then(|entry| entry.source.sole_part(&entry.parts)),
             finished_item_members(state),
         ),
     }
 }
 
-/// The carrier of the accumulated response: the first message item's id,
-/// and the item members this stream carried from a Responses upstream,
-/// stamped so the render emits them.
+/// The carrier of the accumulated response: the first message item's id
+/// and the one upstream part its text is, if one, and the item members
+/// this stream carried from a Responses upstream, stamped so the render
+/// emits them.
 fn accumulated_meta(
     message_item_id: Option<String>,
+    message_part: Option<(MessageItemKey, u32)>,
     item_members: ResponsesItemMembers,
 ) -> Option<UpstreamMeta> {
     if item_members.is_empty() {
@@ -988,6 +1031,7 @@ fn accumulated_meta(
     }
     let mut envelope = ResponsesEnvelope::default();
     envelope.message_item_id = message_item_id;
+    envelope.message_part = message_part;
     envelope.item_members = item_members;
     Some(
         UpstreamMeta::from_responses_envelope(envelope)

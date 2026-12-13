@@ -1029,3 +1029,73 @@ fn translate_never_carries_the_typed_output_text_names() {
         )]
     );
 }
+
+/// The answer's text is one upstream part only when the body has exactly
+/// one `output_text` part; that part is named, by its item's key and its
+/// position. With several, the render joins their text and no part is.
+#[test]
+fn translate_names_the_answer_part_only_when_there_is_exactly_one() {
+    let text = |text: &str| json!({"type": "output_text", "text": text, "logprobs": []});
+    let message = |id: Option<&str>, content: Value| {
+        let mut item = json!({"type": "message", "role": "assistant", "content": content});
+        if let Some(id) = id {
+            item["id"] = json!(id);
+        }
+        item
+    };
+    let refusal = json!({"type": "refusal", "refusal": "no"});
+    let rows = [
+        (
+            "one part",
+            vec![message(Some("msg_1"), json!([text("a")]))],
+            Some((MessageItemKey::Id("msg_1".into()), 0)),
+        ),
+        (
+            "one part after a refusal",
+            vec![message(Some("msg_1"), json!([refusal.clone(), text("a")]))],
+            Some((MessageItemKey::Id("msg_1".into()), 1)),
+        ),
+        (
+            "one part in an item without an id",
+            vec![message(None, json!([text("a")]))],
+            Some((MessageItemKey::Ordinal(0), 0)),
+        ),
+        (
+            "one part in the second item",
+            vec![
+                message(Some("msg_1"), json!([refusal])),
+                message(Some("msg_2"), json!([text("a")])),
+            ],
+            Some((MessageItemKey::Id("msg_2".into()), 0)),
+        ),
+        (
+            "an empty part",
+            vec![message(Some("msg_1"), json!([text("")]))],
+            Some((MessageItemKey::Id("msg_1".into()), 0)),
+        ),
+        (
+            "two parts of one item",
+            vec![message(Some("msg_1"), json!([text("a"), text("b")]))],
+            None,
+        ),
+        (
+            "two items",
+            vec![
+                message(Some("msg_1"), json!([text("a")])),
+                message(Some("msg_2"), json!([text("b")])),
+            ],
+            None,
+        ),
+    ];
+    for (row, output, expected) in rows {
+        // Arrange
+        let body = json!({"id": "resp_01", "status": "completed", "model": "m",
+                          "output": output});
+
+        // Act
+        let meta = parse(body).upstream_meta.expect("carrier");
+
+        // Assert
+        assert_eq!(meta.responses_message_part(), expected.as_ref(), "{row}");
+    }
+}

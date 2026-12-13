@@ -2149,13 +2149,29 @@ fn part(text: &str, logprob: i64) -> Value {
            "logprobs": [{"token": "x", "logprob": logprob}]})
 }
 
+/// A text chunk opening the upstream `output_text` part at position 0 of
+/// the message item keyed `key`, as the parser stamps it: the item's id
+/// when it has one, and the part's identity.
+fn part_text_chunk(id: Option<&str>, key: MessageItemKey, text: &str) -> ChatChunk {
+    let mut envelope = ResponsesEnvelope::default();
+    envelope.message_item_id = id.map(str::to_owned);
+    envelope.message_part = Some((key, 0));
+    let mut chunk = text_chunk(text);
+    chunk.upstream_meta = Some(
+        UpstreamMeta::from_responses_envelope(envelope)
+            .with_wire_dialect(routectl_core::wire_check::IngressDialect::Responses),
+    );
+    chunk
+}
+
 /// Two message items streamed one after the other, each with its own
-/// logprobs carried at its done event, keep their own on the closing part,
-/// the closing item and the completed body: by item id, and for an item
-/// the upstream sent with no id, by its position.
+/// logprobs carried at its done event, render as two items that keep their
+/// own text and logprobs on the closing part, the closing item and the
+/// completed body, whatever their ids: the render keys each by the
+/// identity the parser gave it, never by the id.
 #[test]
 fn each_streamed_message_item_keeps_its_own_logprobs() {
-    // (row, item ids, the keys the egress gave them)
+    // (row, item ids, the keys the parser gave them)
     let rows = [
         (
             "ids",
@@ -2173,15 +2189,30 @@ fn each_streamed_message_item_keeps_its_own_logprobs() {
                 MessageItemKey::Id("msg_b".into()),
             ],
         ),
+        (
+            "no ids",
+            [None, None],
+            [MessageItemKey::Ordinal(0), MessageItemKey::Ordinal(1)],
+        ),
+        (
+            "duplicate id",
+            [Some("msg_a"), Some("msg_a")],
+            [
+                MessageItemKey::Id("msg_a".into()),
+                MessageItemKey::Ordinal(1),
+            ],
+        ),
     ];
     for (row, ids, keys) in rows {
         // Arrange
         let [first_key, second_key] = keys;
-        let mut chunks = vec![item_text_chunk(ids[0], "a")];
-        chunks.push(part_members_chunk(first_key, -1));
-        chunks.push(item_text_chunk(ids[1], "b"));
-        chunks.push(part_members_chunk(second_key, -2));
-        chunks.push(finish_chunk("stop", None));
+        let chunks = vec![
+            part_text_chunk(ids[0], first_key.clone(), "a"),
+            part_members_chunk(first_key, -1),
+            part_text_chunk(ids[1], second_key.clone(), "b"),
+            part_members_chunk(second_key, -2),
+            finish_chunk("stop", None),
+        ];
         let mut state = fresh();
 
         // Act
@@ -2202,6 +2233,45 @@ fn each_streamed_message_item_keeps_its_own_logprobs() {
         assert_eq!(item_done, expected, "{row}");
         assert_eq!(completed, expected, "{row}");
     }
+}
+
+/// A message item the render reopens after another item interrupted it
+/// closes each time with only part of its text, so neither closing part
+/// takes the upstream part's members; the completed body, which holds the
+/// item's whole text, does.
+#[test]
+fn a_reopened_message_item_closes_without_its_part_members() {
+    // Arrange
+    let first = MessageItemKey::Id("msg_a".into());
+    let second = MessageItemKey::Id("msg_b".into());
+    let chunks = vec![
+        part_text_chunk(Some("msg_a"), first.clone(), "a1"),
+        part_text_chunk(Some("msg_b"), second.clone(), "b"),
+        part_members_chunk(second, -2),
+        part_text_chunk(Some("msg_a"), first.clone(), "a2"),
+        part_members_chunk(first, -1),
+        finish_chunk("stop", None),
+    ];
+    let mut state = fresh();
+
+    // Act
+    let mut events = Vec::new();
+    for chunk in chunks {
+        events.extend(render(&mut state, chunk));
+    }
+    events.extend(render_eos_internal(&mut state));
+
+    // Assert
+    let plain = |text: &str| json!({"type": "output_text", "text": text, "annotations": []});
+    let (part_done, _, completed) = streamed_parts(&events);
+    assert_eq!(part_done, [plain("a1"), part("b", -2), plain("a2")]);
+    assert_eq!(
+        completed,
+        [
+            (json!("msg_a"), part("a1a2", -1)),
+            (json!("msg_b"), part("b", -2))
+        ]
+    );
 }
 
 /// Part members carried for a message item the render never opened lend

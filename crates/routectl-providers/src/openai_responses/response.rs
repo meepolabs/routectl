@@ -196,6 +196,7 @@ fn translate_filtered(
 
     let upstream_meta = Some(complete_meta(
         first_message_item_id(&body.output),
+        sole_output_text_part(&body.output),
         body.extras,
         output_item_members(&body.output),
     ));
@@ -223,6 +224,7 @@ fn translate_filtered(
 /// top-level member or an unmodeled output item member to carry.
 fn complete_meta(
     message_item_id: Option<String>,
+    message_part: Option<(MessageItemKey, u32)>,
     extras: serde_json::Map<String, Value>,
     item_members: ResponsesItemMembers,
 ) -> UpstreamMeta {
@@ -231,6 +233,7 @@ fn complete_meta(
     } else {
         let mut envelope = ResponsesEnvelope::default();
         envelope.message_item_id = message_item_id;
+        envelope.message_part = message_part;
         envelope.extras = extras;
         envelope.item_members = item_members;
         UpstreamMeta::from_responses_envelope(envelope)
@@ -288,6 +291,29 @@ fn output_text_part_members<'a>(
         let index = u32::try_from(index).ok()?;
         (!members.is_empty()).then(|| ((key.clone(), index), members))
     })
+}
+
+/// The identity of the answer's only `output_text` part: its message
+/// item's key and its position in that item's `content`. `None` when the
+/// answer has no such part or several, whose text the render joins into
+/// one part, under the first message item, that none of their members
+/// describes.
+fn sole_output_text_part(output: &[ResponseOutputItem]) -> Option<(MessageItemKey, u32)> {
+    let mut message_keys = MessageItemKeys::default();
+    let mut parts = output.iter().flat_map(|item| {
+        let ResponseOutputItem::Message { id, content, .. } = item else {
+            return Vec::new();
+        };
+        let key = message_keys.next(id);
+        content
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| matches!(part, ResponsesOutputContent::OutputText { .. }))
+            .filter_map(|(index, _)| Some((key.clone(), u32::try_from(index).ok()?)))
+            .collect()
+    });
+    let sole = parts.next()?;
+    parts.next().is_none().then_some(sole)
 }
 
 /// The id of the first `message` output item, when the upstream sent a

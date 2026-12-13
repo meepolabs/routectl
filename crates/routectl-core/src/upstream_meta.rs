@@ -219,6 +219,14 @@ impl UpstreamMeta {
             .and_then(|envelope| envelope.message_item_id.as_deref())
     }
 
+    /// The upstream OpenAI Responses `output_text` part a chunk's or
+    /// response's text is, if carried: see [`ResponsesEnvelope::message_part`].
+    pub fn responses_message_part(&self) -> Option<&(MessageItemKey, u32)> {
+        self.openai_responses
+            .as_ref()
+            .and_then(|envelope| envelope.message_part.as_ref())
+    }
+
     /// The upstream OpenAI Responses `created_at`, if carried.
     pub fn responses_created_at(&self) -> Option<i64> {
         self.openai_responses
@@ -525,6 +533,14 @@ pub struct ResponsesEnvelope {
     /// belongs to. On a stream it rides only on the first text chunk of
     /// each message item, so items that interleave keep their own ids.
     pub message_item_id: Option<String>,
+    /// The upstream `output_text` part a chunk's text belongs to: its
+    /// message item's [`MessageItemKey`] and its position in the item's
+    /// `content`. On a stream it rides on the first text chunk of each part
+    /// and holds until the next one, so two message items stay apart
+    /// whatever their ids. On a complete response it is set only when the
+    /// answer's text is exactly this one part, the one case where the
+    /// part's members describe the text the render emits.
+    pub message_part: Option<(MessageItemKey, u32)>,
     /// The raw `created_at` of the response, in epoch seconds.
     pub created_at: Option<i64>,
     /// Top-level response members canonical does not model, for the
@@ -564,6 +580,7 @@ impl ResponsesEnvelope {
         extras.extend(self.extras);
         Self {
             message_item_id: self.message_item_id.or(other.message_item_id),
+            message_part: self.message_part.or(other.message_part),
             created_at: self.created_at.or(other.created_at),
             extras,
             added_item_members: self.added_item_members.merge(other.added_item_members),
@@ -634,9 +651,10 @@ pub enum MessageItemKey {
 }
 
 /// Hands out the [`MessageItemKey`] of each `message` output item of one
-/// response, in the order the items appear. The parser that captures part
-/// members and the render that emits them each walk the items through one
-/// of these, so both derive the same key for the same item.
+/// response, in the order the items appear. The parser walks the items
+/// through one of these and sends each key on with the item's text
+/// ([`ResponsesEnvelope::message_part`]), so a render never derives a key
+/// itself.
 #[derive(Debug, Clone, Default)]
 pub struct MessageItemKeys {
     seen: std::collections::BTreeSet<String>,

@@ -163,10 +163,11 @@ pub struct ResponsesStreamState {
     pub(crate) model: String,
     /// Per-output-item state. Keyed on `output_index`.
     blocks: HashMap<u32, BlockState>,
-    /// `output_index` of the message item the latest text chunk belonged
-    /// to. A text chunk for a different item carries that item's id, so
-    /// interleaved message items never borrow each other's id.
-    last_text_index: Option<u32>,
+    /// `output_index` and `content_index` of the `output_text` part the
+    /// latest text chunk belonged to. A text chunk for a different item
+    /// carries that item's id, and one for a different part that part's
+    /// identity, so interleaved items and parts never borrow each other's.
+    last_text_part: Option<(u32, u32)>,
     /// Dense counter for OpenAI-shape `tool_calls[].index`.
     next_call_index: u32,
     /// Dense counter for `reasoning_details[].index`.
@@ -496,11 +497,15 @@ impl ResponsesStreamState {
             );
             return Vec::new();
         };
-        let switches_item = self.last_text_index != Some(output_index);
-        let opening_item_id = match self.blocks.get(&output_index) {
-            Some(BlockState::Text { item_id, .. }) => {
-                (switches_item && !item_id.is_empty()).then(|| item_id.clone())
-            }
+        let content_index = event.content_index.unwrap_or(0);
+        let last = self.last_text_part;
+        let switches_item = last.map(|(item, _)| item) != Some(output_index);
+        let switches_part = last != Some((output_index, content_index));
+        let (opening_item_id, opening_part) = match self.blocks.get(&output_index) {
+            Some(BlockState::Text { item_id, key }) => (
+                (switches_item && !item_id.is_empty()).then(|| item_id.clone()),
+                (switches_part && self.carries_unmodeled()).then(|| (key.clone(), content_index)),
+            ),
             Some(state) => {
                 tracing::debug!(
                     provider = provider_id,
@@ -519,12 +524,9 @@ impl ResponsesStreamState {
                 return Vec::new();
             }
         };
-        self.last_text_index = Some(output_index);
+        self.last_text_part = Some((output_index, content_index));
         let mut chunk = self.text_chunk(delta.to_string());
-        chunk.upstream_meta = opening_item_id.map(|id| {
-            UpstreamMeta::from_responses_envelope(ResponsesEnvelope::of_message_item_id(id))
-                .with_wire_dialect(IngressDialect::Responses)
-        });
+        chunk.upstream_meta = text_part_meta(opening_item_id, opening_part);
         vec![chunk]
     }
 
@@ -1378,6 +1380,25 @@ fn body_call_arguments(item: &Value, call_id: &str) -> Option<String> {
     })
 }
 
+/// The carrier of a text chunk that opens a message item or one of its
+/// `output_text` parts: the item's id, and the part's identity for the
+/// render to key the part's carried members by. `None` when it opens
+/// neither.
+fn text_part_meta(
+    item_id: Option<String>,
+    part: Option<(MessageItemKey, u32)>,
+) -> Option<UpstreamMeta> {
+    if item_id.is_none() && part.is_none() {
+        return None;
+    }
+    let mut envelope = ResponsesEnvelope::default();
+    envelope.message_item_id = item_id;
+    envelope.message_part = part;
+    Some(
+        UpstreamMeta::from_responses_envelope(envelope)
+            .with_wire_dialect(IngressDialect::Responses),
+    )
+}
 fn item_type_of(item: &Value) -> &str {
     item.get("type").and_then(Value::as_str).unwrap_or("")
 }

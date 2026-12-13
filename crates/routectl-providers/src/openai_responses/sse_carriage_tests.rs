@@ -525,3 +525,116 @@ fn only_a_responses_client_gets_output_text_part_members() {
         );
     }
 }
+
+fn part_text_delta(output_index: u32, content_index: u32, delta: &str) -> Value {
+    json!({"type": "response.output_text.delta", "output_index": output_index,
+           "content_index": content_index, "delta": delta})
+}
+
+/// The part each text chunk names, in stream order (`None` for a chunk
+/// naming none).
+fn named_parts(chunks: &[Vec<ChatChunk>]) -> Vec<Option<(MessageItemKey, u32)>> {
+    chunks
+        .iter()
+        .flatten()
+        .filter(|c| {
+            c.choices
+                .iter()
+                .any(|choice| choice.delta.content.is_some())
+        })
+        .map(|c| c.upstream_meta.as_ref()?.responses_message_part().cloned())
+        .collect()
+}
+
+/// The first text chunk of each `output_text` part names the part by its
+/// item's key, the one its members are carried under, whatever the item's
+/// id; a later chunk of the same part names none.
+#[test]
+fn each_streamed_text_part_is_named_by_its_items_own_key() {
+    let rows = [
+        (
+            "distinct ids",
+            [Some("msg_1"), Some("msg_2")],
+            [
+                MessageItemKey::Id("msg_1".into()),
+                MessageItemKey::Id("msg_2".into()),
+            ],
+        ),
+        (
+            "no ids",
+            [None, None],
+            [MessageItemKey::Ordinal(0), MessageItemKey::Ordinal(1)],
+        ),
+        (
+            "duplicate id",
+            [Some("msg_1"), Some("msg_1")],
+            [
+                MessageItemKey::Id("msg_1".into()),
+                MessageItemKey::Ordinal(1),
+            ],
+        ),
+        (
+            "empty ids",
+            [Some(""), Some("")],
+            [MessageItemKey::Ordinal(0), MessageItemKey::Ordinal(1)],
+        ),
+    ];
+    for (row, ids, [first, second]) in rows {
+        // Arrange
+        let mut state = state(RequestProvenance::ResponsesIngress);
+        let [first_added, _] = message_item_events(0, ids[0], -1);
+        let [second_added, _] = message_item_events(1, ids[1], -2);
+
+        // Act
+        let per_event = drive(
+            &mut state,
+            &[
+                created(),
+                first_added,
+                part_text_delta(0, 0, "a"),
+                part_text_delta(0, 0, "a"),
+                part_text_delta(0, 1, "c"),
+                second_added,
+                part_text_delta(1, 0, "b"),
+            ],
+        );
+
+        // Assert
+        assert_eq!(
+            named_parts(&per_event),
+            [
+                Some((first.clone(), 0)),
+                None,
+                Some((first, 1)),
+                Some((second, 0)),
+            ],
+            "{row}"
+        );
+    }
+}
+
+/// A client of another dialect, which never gets part members, gets no
+/// part name on its text either.
+#[test]
+fn only_a_responses_client_gets_text_part_names() {
+    for (provenance, expected) in [
+        (RequestProvenance::ResponsesIngress, true),
+        (RequestProvenance::OpenaiIngress, false),
+        (RequestProvenance::AnthropicIngress, false),
+        (RequestProvenance::Library, false),
+    ] {
+        // Arrange
+        let mut state = state(provenance);
+        let [added, _] = message_item_events(0, None, -1);
+
+        // Act
+        let per_event = drive(&mut state, &[created(), added, part_text_delta(0, 0, "a")]);
+
+        // Assert
+        assert_eq!(
+            named_parts(&per_event) == [Some((MessageItemKey::Ordinal(0), 0))],
+            expected,
+            "{provenance:?}"
+        );
+    }
+}

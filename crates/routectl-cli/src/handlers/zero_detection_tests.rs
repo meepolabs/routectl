@@ -1428,7 +1428,17 @@ fn responses_cases() -> Vec<Case> {
             "responses/two-message-items-logprobs-stream",
             Ingress::Responses,
             json!({"model": ALIAS, "stream": true, "input": input}),
-            responses_stream_with_output_text_logprobs(&[("m1", "a", -1), ("m2", "b", -2)]),
+            responses_stream_with_output_text_logprobs(&[
+                (Some("m1"), "a", -1),
+                (Some("m2"), "b", -2),
+            ]),
+            responses_provider,
+        ),
+        case(
+            "responses/two-message-items-without-ids-logprobs-stream",
+            Ingress::Responses,
+            json!({"model": ALIAS, "stream": true, "input": input}),
+            responses_stream_with_output_text_logprobs(&[(None, "a", -1), (None, "b", -2)]),
             responses_provider,
         ),
         case(
@@ -1742,21 +1752,28 @@ fn output_text_with_logprobs(text: &str, logprob: i64) -> Value {
            "logprobs": [{"token": LOGPROB_TOKEN, "logprob": logprob, "top_logprobs": []}]})
 }
 
-/// A Responses stream of one message item per `(id, text, logprob)`, each
+/// A Responses stream of one message item per `(id, text, logprob)` (no
+/// `id` member for `None`), each
 /// `output_text` part carrying its logprobs on its done events and in the
 /// completed body, as the vendor sends them when the request includes
 /// `message.output_text.logprobs`.
-fn responses_stream_with_output_text_logprobs(items: &[(&str, &str, i64)]) -> ResponseTemplate {
-    let message = |id: &str, status: &str, content: Value| {
-        json!({"type": "message", "id": id, "role": "assistant", "status": status,
-               "content": content})
+fn responses_stream_with_output_text_logprobs(
+    items: &[(Option<&str>, &str, i64)],
+) -> ResponseTemplate {
+    let message = |id: Option<&str>, status: &str, content: Value| {
+        let mut item = json!({"type": "message", "role": "assistant", "status": status,
+                              "content": content});
+        if let Some(id) = id {
+            item["id"] = json!(id);
+        }
+        item
     };
     let mut done = responses_document();
     done["output"] = items
         .iter()
         .map(|(id, text, logprob)| {
             message(
-                id,
+                *id,
                 "completed",
                 json!([output_text_with_logprobs(text, *logprob)]),
             )
@@ -1776,7 +1793,7 @@ fn responses_stream_with_output_text_logprobs(items: &[(&str, &str, i64)]) -> Re
             event(
                 "response.output_item.added",
                 json!({"output_index": output_index,
-                       "item": message(id, "in_progress", json!([]))}),
+                       "item": message(*id, "in_progress", json!([]))}),
             ),
             event(
                 "response.content_part.added",
@@ -1798,7 +1815,7 @@ fn responses_stream_with_output_text_logprobs(items: &[(&str, &str, i64)]) -> Re
             event(
                 "response.output_item.done",
                 json!({"output_index": output_index,
-                       "item": message(id, "completed", json!([part]))}),
+                       "item": message(*id, "completed", json!([part]))}),
             ),
         ]);
     }
@@ -1807,7 +1824,7 @@ fn responses_stream_with_output_text_logprobs(items: &[(&str, &str, i64)]) -> Re
 }
 
 /// One message item whose output_text carries logprobs.
-const ONE_ITEM_WITH_LOGPROBS: [(&str, &str, i64); 1] = [("m1", "ok", -1)];
+const ONE_ITEM_WITH_LOGPROBS: [(Option<&str>, &str, i64); 1] = [(Some("m1"), "ok", -1)];
 
 /// The committed parallel-call capture: a reasoning item, then five calls
 /// whose arguments arrive only on their done events.
@@ -4827,54 +4844,60 @@ async fn a_responses_client_gets_the_output_text_logprobs() {
     }
 }
 
-/// Two message items each keep their own logprobs on a stream. A complete
-/// answer renders one message item, under the first item's id and with its
-/// members, joining the text; it never takes the second item's logprobs.
+/// Two message items each keep their own text and logprobs on a stream,
+/// whatever their ids: none, the same one, an empty one, or two distinct
+/// ones. A complete answer renders one message item under the first id the
+/// upstream sent, joining the text, and the joined part takes neither
+/// item's logprobs: they describe only part of its text.
 #[tokio::test]
 async fn each_message_item_keeps_its_own_output_text_logprobs() {
     let input = json!([{"type": "message", "role": "user",
                         "content": [{"type": "input_text", "text": "hi"}]}]);
-    let items = [("m1", "a", -1), ("m2", "b", -2)];
+    let plain = |text: &str| json!({"type": "output_text", "text": text, "annotations": []});
+    let (m1, m2, none) = (json!("m1"), json!("m2"), Value::Null);
+    // (row, the two item ids, the ids a stream client gets them under, the
+    // id of the complete answer's one item)
     let rows = [
-        (
-            true,
-            vec![
-                (json!("m1"), output_text_with_logprobs("a", -1)),
-                (json!("m2"), output_text_with_logprobs("b", -2)),
-            ],
-        ),
-        (
-            false,
-            vec![(json!("m1"), {
-                let mut part = output_text_with_logprobs("a", -1);
-                part["text"] = json!("ab");
-                part
-            })],
-        ),
+        ("distinct ids", [Some("m1"), Some("m2")], [&m1, &m2], &m1),
+        ("first without an id", [None, Some("m2")], [&none, &m2], &m2),
+        ("no ids", [None, None], [&none, &none], &none),
+        ("duplicate id", [Some("m1"), Some("m1")], [&m1, &m1], &m1),
+        ("empty ids", [Some(""), Some("")], [&none, &none], &none),
     ];
-    for (streamed, expected) in rows {
-        // Arrange
-        let mut body = json!({"model": ALIAS, "input": input});
-        if streamed {
-            body["stream"] = json!(true);
+    for (row, ids, client_ids, complete_id) in rows {
+        let items = [(ids[0], "a", -1), (ids[1], "b", -2)];
+        for streamed in [true, false] {
+            // Arrange
+            let mut body = json!({"model": ALIAS, "input": input});
+            if streamed {
+                body["stream"] = json!(true);
+            }
+            let probe = case(
+                "two message items",
+                Ingress::Responses,
+                body,
+                responses_stream_with_output_text_logprobs(&items),
+                responses_provider,
+            );
+
+            // Act
+            let (_swap, client) = serve(&probe).await;
+
+            // Assert
+            let expected = if streamed {
+                vec![
+                    (client_ids[0].clone(), output_text_with_logprobs("a", -1)),
+                    (client_ids[1].clone(), output_text_with_logprobs("b", -2)),
+                ]
+            } else {
+                vec![(complete_id.clone(), plain("ab"))]
+            };
+            assert_eq!(
+                client_output_text_parts(&client, streamed),
+                expected,
+                "{row} streamed={streamed}"
+            );
         }
-        let probe = case(
-            "two message items",
-            Ingress::Responses,
-            body,
-            responses_stream_with_output_text_logprobs(&items),
-            responses_provider,
-        );
-
-        // Act
-        let (_swap, client) = serve(&probe).await;
-
-        // Assert
-        assert_eq!(
-            client_output_text_parts(&client, streamed),
-            expected,
-            "streamed={streamed}"
-        );
     }
 }
 

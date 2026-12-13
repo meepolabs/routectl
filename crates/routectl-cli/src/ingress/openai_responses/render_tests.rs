@@ -1469,11 +1469,19 @@ fn a_complete_render_declares_the_error_it_omits_unless_the_response_failed() {
 // output_text part members
 // ---------------------------------------------------------------------------
 
-/// A text answer from message item `msg_1`, its carrier stamped with
+/// The upstream part the answer of [`response_with_part_members`] is:
+/// position 0 of message item `msg_1`.
+fn first_part() -> Option<(MessageItemKey, u32)> {
+    Some((MessageItemKey::Id("msg_1".into()), 0))
+}
+
+/// A text answer from message item `msg_1` whose text is the upstream part
+/// `source` (`None`: joined from several), its carrier stamped with
 /// `dialect` and holding `parts` as part members, each under its item key
 /// and part position.
 fn response_with_part_members(
     dialect: Option<IngressDialect>,
+    source: Option<(MessageItemKey, u32)>,
     parts: Vec<(MessageItemKey, u32, Value)>,
 ) -> ChatResponse {
     let mut resp = response_with(
@@ -1482,6 +1490,7 @@ fn response_with_part_members(
     );
     let mut envelope = ResponsesEnvelope::default();
     envelope.message_item_id = Some("msg_1".into());
+    envelope.message_part = source;
     for (key, index, members) in parts {
         envelope
             .item_members
@@ -1505,6 +1514,7 @@ fn a_responses_upstream_gets_its_output_text_logprobs_back() {
     // Arrange
     let resp = response_with_part_members(
         Some(IngressDialect::Responses),
+        first_part(),
         vec![(MessageItemKey::Id("msg_1".into()), 0, logprobs(-1))],
     );
 
@@ -1519,28 +1529,44 @@ fn a_responses_upstream_gets_its_output_text_logprobs_back() {
     );
 }
 
-/// The render emits one message item with one output_text part. Members of
-/// a second upstream message item, or of a part past the first, have no part
-/// to land on, and never land on the one the render emits.
+/// The render emits one message item with one output_text part. It takes
+/// the members of the one upstream part its text is, and of no other: not
+/// of a second message item or a later part, and none at all when its text
+/// joins several upstream parts (no source) or its source sat at another
+/// position of its item.
 #[test]
-fn a_part_the_render_does_not_emit_lends_its_members_to_no_other() {
+fn a_part_takes_only_the_members_of_the_one_upstream_part_it_is() {
+    let first_item = MessageItemKey::Id("msg_1".into());
     let rows = [
         (
             "second message item",
+            first_part(),
             vec![(MessageItemKey::Ordinal(1), 0, logprobs(-2))],
         ),
         (
             "second message item with its own id",
+            first_part(),
             vec![(MessageItemKey::Id("msg_2".into()), 0, logprobs(-2))],
         ),
         (
             "second part of the item",
-            vec![(MessageItemKey::Id("msg_1".into()), 1, logprobs(-2))],
+            first_part(),
+            vec![(first_item.clone(), 1, logprobs(-2))],
+        ),
+        (
+            "text joined from several parts",
+            None,
+            vec![(first_item.clone(), 0, logprobs(-1))],
+        ),
+        (
+            "source at another position",
+            Some((first_item.clone(), 1)),
+            vec![(first_item.clone(), 1, logprobs(-2))],
         ),
     ];
-    for (row, parts) in rows {
+    for (row, source, parts) in rows {
         // Arrange
-        let resp = response_with_part_members(Some(IngressDialect::Responses), parts);
+        let resp = response_with_part_members(Some(IngressDialect::Responses), source, parts);
 
         // Act
         let v = render_responses_response(resp).unwrap();
@@ -1554,11 +1580,35 @@ fn a_part_the_render_does_not_emit_lends_its_members_to_no_other() {
     }
 }
 
+/// A refusal beside the text never takes a text part's members: only the
+/// `output_text` part does, and only when it is the item's one text part.
+#[test]
+fn a_refusal_part_takes_no_part_members() {
+    // Arrange
+    let mut resp = response_with_part_members(
+        Some(IngressDialect::Responses),
+        first_part(),
+        vec![(MessageItemKey::Id("msg_1".into()), 0, logprobs(-1))],
+    );
+    resp.choices[0].message.content = MessageContent::Null;
+    resp.choices[0].message.refusal = Some("no".into());
+
+    // Act
+    let v = render_responses_response(resp).unwrap();
+
+    // Assert
+    assert_eq!(
+        output(&v)[0]["content"],
+        json!([{"type": "refusal", "refusal": "no"}])
+    );
+}
+
 #[test]
 fn a_carried_part_member_never_replaces_the_render_text_type_or_annotations() {
     // Arrange
     let resp = response_with_part_members(
         Some(IngressDialect::Responses),
+        first_part(),
         vec![(
             MessageItemKey::Id("msg_1".into()),
             0,
@@ -1605,6 +1655,7 @@ fn part_members_carried_from_another_dialect_or_unstamped_are_not_rendered() {
         // Arrange
         let resp = response_with_part_members(
             dialect,
+            first_part(),
             vec![(MessageItemKey::Id("msg_1".into()), 0, logprobs(-1))],
         );
 

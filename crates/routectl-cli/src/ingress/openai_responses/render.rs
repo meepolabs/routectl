@@ -66,12 +66,13 @@ use serde_json::{Map, Value, json};
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect, WirePath};
 use routectl_core::{
     ChatResponse, ContentPart, KnownContentPart, Message, MessageContent, MessageItemKey,
-    MessageItemKeys, ReasoningDetail, ReasoningDetailKind, ResponsesItemMembers, Result,
-    is_responses_family, renders_unknowns,
+    ReasoningDetail, ReasoningDetailKind, ResponsesItemMembers, Result, is_responses_family,
+    renders_unknowns,
 };
 
 use routectl_providers::openai_responses::{
     OUTPUT_FUNCTION_CALL_ITEM_KEYS, OUTPUT_MESSAGE_ITEM_KEYS, OUTPUT_REASONING_ITEM_KEYS,
+    OUTPUT_TEXT_PART_KEYS,
 };
 
 use crate::ingress::{ResponseEdits, text_kept_apart_for_members};
@@ -96,6 +97,11 @@ pub(super) fn render_responses_response_declared(
         .as_ref()
         .and_then(|meta| meta.responses_message_item_id())
         .map(str::to_string);
+    let message_part = resp
+        .upstream_meta
+        .as_ref()
+        .and_then(|meta| meta.responses_message_part())
+        .cloned();
     let carries_unknowns = renders_unknowns(IngressDialect::Responses, resp.upstream_meta.as_ref());
     let envelope = resp
         .upstream_meta
@@ -126,6 +132,7 @@ pub(super) fn render_responses_response_declared(
             build_output(
                 &c.message,
                 message_item_id.as_deref(),
+                message_part.as_ref(),
                 item_members,
                 tool_namespaces,
                 edits,
@@ -187,8 +194,9 @@ const RESERVED_USAGE: &[&str] = &[
 const RESERVED_MESSAGE_ITEM: &[&str] = OUTPUT_MESSAGE_ITEM_KEYS;
 
 /// `output_text` part names this render owns: what [`output_text_block`]
-/// writes.
-pub(super) const RESERVED_OUTPUT_TEXT_PART: &[&str] = &["type", "text", "annotations"];
+/// writes, the same list the egress leaves out of the part's carried
+/// members.
+pub(super) const RESERVED_OUTPUT_TEXT_PART: &[&str] = OUTPUT_TEXT_PART_KEYS;
 
 /// The `output_text` part type.
 const OUTPUT_TEXT: &str = "output_text";
@@ -279,8 +287,11 @@ pub(super) fn declare_status_rebuild(finish_reason: Option<&str>, edits: &mut Re
     }
 }
 
-/// The render writes `error` only on a failed response, so the `error`
-/// member (an upstream's `null`) is withheld from every other one.
+/// The render never writes `error` on a complete response: an upstream
+/// response that failed reaches no render, since the provider turns it
+/// into an error. The `error` member (an upstream's `null`) is declared
+/// withheld whenever the status is not `failed`; a canonical response
+/// that maps to `failed` gets no `error` and no declaration.
 pub(super) fn declare_error_omission(status: &str, edits: &mut ResponseEdits) {
     if status != FAILED_STATUS {
         edits.declare(EditSite::ResponsesStatusRewrite, "/error", EditKind::Remove);
@@ -297,10 +308,12 @@ const FAILED_STATUS: &str = "failed";
 /// Order: reasoning items, then a message item (text + refusal blocks),
 /// then one top-level item per forward-compat Other part, then one
 /// function_call item per tool_call. The message item carries
-/// `message_item_id` when the upstream supplied one.
+/// `message_item_id` when the upstream supplied one, and its text part the
+/// members of `message_part`, the one upstream part its text is, if any.
 fn build_output(
     msg: &Message,
     message_item_id: Option<&str>,
+    message_part: Option<&(MessageItemKey, u32)>,
     item_members: &ResponsesItemMembers,
     tool_namespaces: &BTreeMap<String, String>,
     edits: &mut ResponseEdits,
@@ -317,8 +330,11 @@ fn build_output(
         build_message_item(&msg.content, msg.refusal.as_deref(), message_item_id)
     {
         declare_message_item_status(output.len(), edits);
-        let key = MessageItemKeys::default().next(message_item_id.unwrap_or_default());
-        output.push(with_message_members(message_item, item_members, Some(&key)));
+        output.push(with_message_members(
+            message_item,
+            item_members,
+            message_part,
+        ));
     }
 
     output.extend(build_unmodeled_items(&msg.content));
@@ -335,44 +351,54 @@ fn build_output(
 }
 
 /// `item`, a `message` output item, with the members `item_members` carries
-/// for its `id` (an absent id is the empty key) added after its own, and
-/// each of its `output_text` parts with the members carried for the part at
-/// that position of the upstream item keyed `key`. Without a key, no part
-/// takes members.
+/// for its `id` (an absent id is the empty key) added after its own. Its
+/// `output_text` part takes the members carried for `source`, the one
+/// upstream part its text is, when it is the item's only `output_text` part
+/// and sits at that part's position. A part whose text joins several
+/// upstream parts has no `source` and takes none.
 pub(super) fn with_message_members(
     item: Value,
     item_members: &ResponsesItemMembers,
-    key: Option<&MessageItemKey>,
+    source: Option<&(MessageItemKey, u32)>,
 ) -> Value {
     let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
     let members = item_members.message.get(id);
     let mut item = with_members(item, members, RESERVED_MESSAGE_ITEM);
-    if let (Some(key), Some(content)) = (key, item.get_mut("content").and_then(Value::as_array_mut))
-    {
-        for (index, part) in content.iter_mut().enumerate() {
-            *part = with_part_members(std::mem::take(part), item_members, key, index);
-        }
+    let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) else {
+        return item;
+    };
+    let mut text_parts = content
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| is_output_text(part))
+        .map(|(index, _)| index);
+    if let Some(at) = text_parts.next().filter(|_| text_parts.next().is_none()) {
+        content[at] = with_part_members(std::mem::take(&mut content[at]), at, item_members, source);
     }
     item
 }
 
-/// `part`, at `index` of the content of the message item keyed `key`, with
-/// the members `item_members` carries for that part added after its own,
-/// when it is an `output_text` part.
+/// `part`, an `output_text` part at position `at` of its item whose text is
+/// exactly the upstream part `source`, with the members `item_members`
+/// carries for that part added after its own. Unchanged without a source,
+/// for any other part type, or when `source` sat at another position.
 pub(super) fn with_part_members(
     part: Value,
+    at: usize,
     item_members: &ResponsesItemMembers,
-    key: &MessageItemKey,
-    index: usize,
+    source: Option<&(MessageItemKey, u32)>,
 ) -> Value {
-    if part.get("type").and_then(Value::as_str) != Some(OUTPUT_TEXT) {
-        return part;
-    }
-    let Ok(index) = u32::try_from(index) else {
+    let Some(source) = source.filter(|(_, index)| {
+        is_output_text(&part) && u32::try_from(at).is_ok_and(|at| at == *index)
+    }) else {
         return part;
     };
-    let members = item_members.message_parts.get(&(key.clone(), index));
+    let members = item_members.message_parts.get(source);
     with_members(part, members, RESERVED_OUTPUT_TEXT_PART)
+}
+
+fn is_output_text(part: &Value) -> bool {
+    part.get("type").and_then(Value::as_str) == Some(OUTPUT_TEXT)
 }
 
 /// `item`, a `function_call` output item, with the members `item_members`

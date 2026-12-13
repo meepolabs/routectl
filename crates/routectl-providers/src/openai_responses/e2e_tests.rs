@@ -836,12 +836,12 @@ async fn complete_carries_no_codex_quota_without_codex_headers() {
         !meta.has_quota_family(),
         "no x-codex- family means no quota family on the carrier"
     );
+    let mut envelope = routectl_core::ResponsesEnvelope::of_message_item_id("msg_1".into());
+    envelope.message_part = Some((routectl_core::MessageItemKey::Id("msg_1".into()), 0));
     assert_eq!(
         meta,
-        routectl_core::UpstreamMeta::from_responses_envelope(
-            routectl_core::ResponsesEnvelope::of_message_item_id("msg_1".into())
-        )
-        .with_wire_dialect(routectl_core::wire_check::IngressDialect::Responses)
+        routectl_core::UpstreamMeta::from_responses_envelope(envelope)
+            .with_wire_dialect(routectl_core::wire_check::IngressDialect::Responses)
     );
 }
 
