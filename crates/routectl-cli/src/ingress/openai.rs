@@ -35,6 +35,9 @@ use super::{
     session_key::{first_session_header, resolve_session_key},
 };
 use super::{declare_max_completion_tokens_fold, normalize_max_completion_tokens};
+use routectl_providers::openai_compat::{
+    CHAT_CHUNK_KEYS, CHAT_CHUNK_MANAGED_KEYS, CHUNK_CHOICE_KEYS, COMPLETE_CHOICE_KEYS,
+};
 
 const DONE_SENTINEL: &str = "[DONE]";
 
@@ -476,44 +479,23 @@ fn merge_choice_carriers(value: &mut Value, resp: &ChatResponse) {
         .as_ref()
         .and_then(|meta| meta.openai_chat.as_ref())
     {
-        merge_choice_members(value, &envelope.choice_members, &CHOICE_RENDER_KEYS);
+        merge_choice_members(value, &envelope.choice_members, &[&COMPLETE_CHOICE_KEYS]);
     }
 }
 
-/// Chunk members the Chat stream render writes itself, or that a client
-/// reads as a stream failure (`error`): a carried member never takes one.
-const CHUNK_RENDER_KEYS: [&str; 8] = [
-    "id",
-    "object",
-    "created",
-    "model",
-    "system_fingerprint",
-    "choices",
-    "usage",
-    "error",
-];
-
-/// Members of a streamed choice the Chat render writes itself.
-const CHUNK_CHOICE_RENDER_KEYS: [&str; 4] =
-    ["index", "delta", "finish_reason", "matched_stop_sequence"];
-
-/// Members of a complete choice the Chat render writes itself.
-const CHOICE_RENDER_KEYS: [&str; 5] = [
-    "index",
-    "message",
-    "finish_reason",
-    "matched_stop_sequence",
-    "logprobs",
-];
-
 /// Merge the chunk and choice members a chunk carried onto its stamped
-/// body. A member the body already has is never replaced, and a render-owned
-/// name stays reserved even when the body lacks it.
+/// body. A member the body already has is never replaced, and a name the
+/// render owns (the same lists the parser leaves out of the members it
+/// carries) stays reserved even when the body lacks it.
 fn merge_chunk_carriers(value: &mut Value, envelope: &OpenAiChatEnvelope) {
     if let Some(chunk) = value.as_object_mut() {
-        merge_unreserved_members(chunk, &envelope.members, &CHUNK_RENDER_KEYS);
+        merge_unreserved_members(
+            chunk,
+            &envelope.members,
+            &[&CHAT_CHUNK_KEYS, &CHAT_CHUNK_MANAGED_KEYS],
+        );
     }
-    merge_choice_members(value, &envelope.choice_members, &CHUNK_CHOICE_RENDER_KEYS);
+    merge_choice_members(value, &envelope.choice_members, &[&CHUNK_CHOICE_KEYS]);
 }
 
 /// Merge each choice's carried members onto the serialized choice with the
@@ -521,7 +503,7 @@ fn merge_chunk_carriers(value: &mut Value, envelope: &OpenAiChatEnvelope) {
 fn merge_choice_members(
     value: &mut Value,
     members: &BTreeMap<u32, Map<String, Value>>,
-    reserved: &[&str],
+    reserved: &[&[&str]],
 ) {
     let Some(slots) = value.get_mut("choices").and_then(Value::as_array_mut) else {
         return;
@@ -541,13 +523,13 @@ fn merge_choice_members(
 fn merge_unreserved_members<'a>(
     target: &mut Map<String, Value>,
     carried: impl IntoIterator<Item = (&'a String, &'a Value)>,
-    reserved: &[&str],
+    reserved: &[&[&str]],
 ) {
     merge_absent_members(
         target,
         carried
             .into_iter()
-            .filter(|(key, _)| !reserved.contains(&key.as_str())),
+            .filter(|(key, _)| !reserved.iter().any(|list| list.contains(&key.as_str()))),
     );
 }
 

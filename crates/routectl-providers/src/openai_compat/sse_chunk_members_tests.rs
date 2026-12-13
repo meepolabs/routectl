@@ -214,7 +214,7 @@ fn the_reserved_keys_are_the_serialized_chunk_and_choice_keys() {
     );
     assert_eq!(
         keys(serde_json::to_value(&complete_choice).unwrap()),
-        sorted(&super::super::response::CHOICE_KEYS)
+        sorted(&super::super::response::COMPLETE_CHOICE_KEYS)
     );
 }
 

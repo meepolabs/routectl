@@ -355,15 +355,19 @@ pub(crate) fn parse_event_capturing(
     )))
 }
 
-/// Chunk top-level members the canonical `ChatChunk` serializes.
-const CHAT_CHUNK_KEYS: [&str; 4] = ["id", "model", "choices", "usage"];
+/// Chunk top-level members the canonical `ChatChunk` serializes. The Chat
+/// render writes them, so they are never carried.
+pub const CHAT_CHUNK_KEYS: [&str; 4] = ["id", "model", "choices", "usage"];
 
 /// Chunk top-level members the Chat render stamps itself, or that this
-/// parser reads as a signal rather than a member.
-const CHAT_CHUNK_MANAGED_KEYS: [&str; 4] = ["object", "created", "system_fingerprint", "error"];
+/// parser reads as a signal rather than a member (a client reads `error` as
+/// a stream failure). Never carried, and a carried member never takes one.
+pub const CHAT_CHUNK_MANAGED_KEYS: [&str; 4] = ["object", "created", "system_fingerprint", "error"];
 
-/// Choice members the canonical `ChunkChoice` serializes.
-const CHUNK_CHOICE_KEYS: [&str; 4] = ["index", "delta", "finish_reason", "matched_stop_sequence"];
+/// Choice members the canonical `ChunkChoice` serializes and the Chat
+/// render writes on a streamed choice.
+pub const CHUNK_CHOICE_KEYS: [&str; 4] =
+    ["index", "delta", "finish_reason", "matched_stop_sequence"];
 
 /// The chunk's top-level and per-choice members canonical does not model,
 /// when `captures` is set; an empty envelope otherwise.

@@ -59,7 +59,8 @@ pub const OPENAI_COMPAT_USAGE_SUBKEYS: &[&str] = &[
 pub fn normalize(id: &str, raw: Value, dialect: ReasoningDialect) -> Result<ChatResponse> {
     let mut preprocessed = coalesce_reasoning_content_in_response(raw);
     let message_members = split_choice_message_extras(&mut preprocessed);
-    let choice_members = super::sse::choice_members(preprocessed.get("choices"), &CHOICE_KEYS);
+    let choice_members =
+        super::sse::choice_members(preprocessed.get("choices"), &COMPLETE_CHOICE_KEYS);
     let mut resp: ChatResponse = serde_json::from_value(preprocessed)
         .map_err(|e| Error::normalize_response(id, e.to_string()))?;
     attach_choice_message_extras(&mut resp, message_members);
@@ -184,8 +185,9 @@ fn attach_choice_message_extras(resp: &mut ChatResponse, members: Vec<Map<String
     }
 }
 
-/// Choice members the canonical `Choice` serializes.
-pub(super) const CHOICE_KEYS: [&str; 5] = [
+/// Choice members the canonical `Choice` serializes and the Chat render
+/// writes on a complete choice.
+pub const COMPLETE_CHOICE_KEYS: [&str; 5] = [
     "index",
     "message",
     "finish_reason",
