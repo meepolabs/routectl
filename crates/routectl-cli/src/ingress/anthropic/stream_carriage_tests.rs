@@ -2,8 +2,7 @@
 //! real stream render, against chunks shaped as the Anthropic-API egress
 //! builds them.
 
-use routectl_core::wire_check::EditKind;
-use routectl_core::wire_check::IngressDialect;
+use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use routectl_core::{ChatChunk, ChunkChoice, ChunkDelta, OpaqueSseEvent, UpstreamMeta, UsageDelta};
 use routectl_providers::anthropic_api::sse::SseState;
 use serde_json::{Map, Value, json};
@@ -14,7 +13,9 @@ use crate::ingress::{IngressAdapter, ResponseEdits, SseEvent};
 
 use super::super::AnthropicStreamState;
 use super::super::stream::render_chunk_declared;
-use super::{MESSAGE_DELTA_DELTA_KEYS, MESSAGE_DELTA_KEYS, MESSAGE_DELTA_USAGE_KEYS};
+use super::{
+    MESSAGE_DELTA_DELTA_KEYS, MESSAGE_DELTA_KEYS, MESSAGE_DELTA_USAGE_KEYS, THINKING_DELTA_KEYS,
+};
 
 fn members(value: Value) -> Map<String, Value> {
     match value {
@@ -1106,4 +1107,267 @@ fn the_closing_usage_member_wins_over_a_late_opening_usage_member() {
     let usage = &closing_delta(&events)["usage"];
     assert_eq!(usage["service_tier"], "priority", "{usage}");
     assert_eq!(usage["speed"], "fast", "{usage}");
+}
+
+/// An Anthropic stream with one thinking block streamed in three
+/// `thinking_delta` frames of `texts`, each carrying `estimated_tokens` 4 and
+/// the first also `display`, then a text block.
+fn thinking_frames_with_estimates(texts: [&str; 3]) -> Vec<Value> {
+    let mut frames = vec![
+        json!({"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+            "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 3, "output_tokens": 0}}}),
+        json!({"type": "content_block_start", "index": 0,
+               "content_block": {"type": "thinking", "thinking": ""}}),
+    ];
+    frames.extend(texts.iter().enumerate().map(|(n, text)| {
+        let mut delta = json!({"type": "thinking_delta", "thinking": text, "estimated_tokens": 4});
+        if n == 0 {
+            delta["display"] = json!("omitted");
+        }
+        json!({"type": "content_block_delta", "index": 0, "delta": delta})
+    }));
+    frames.extend([
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "signature_delta", "signature": "sig"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "content_block_start", "index": 1,
+               "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 1,
+               "delta": {"type": "text_delta", "text": "ok"}}),
+        json!({"type": "content_block_stop", "index": 1}),
+        json!({"type": "message_delta",
+               "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+               "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ]);
+    frames
+}
+
+/// The `thinking_delta` payloads the client got, with their block index.
+fn thinking_deltas(events: &[SseEvent]) -> Vec<Value> {
+    named(events, "content_block_delta")
+        .into_iter()
+        .map(payload)
+        .filter(|p| p["delta"]["type"] == "thinking_delta")
+        .collect()
+}
+
+fn estimate_rewrites(edits: &ResponseEdits) -> Vec<(EditSite, &str)> {
+    edits
+        .as_slice()
+        .iter()
+        .filter(|e| e.kind() == EditKind::Rewrite && e.path().ends_with("estimated_tokens"))
+        .map(|e| (e.site(), e.path()))
+        .collect()
+}
+
+/// Several thinking frames give the client one thinking block whose one
+/// `thinking_delta` carries the frames' summed `estimated_tokens`, declared;
+/// with display omitted the frames carry no text and the delta's thinking
+/// is empty.
+#[test]
+fn several_thinking_frames_give_one_thinking_delta_with_the_estimated_tokens_summed() {
+    // (row, frame texts, thinking the client gets)
+    let rows = [
+        ("thinking shown", ["plan ", "the ", "work"], "plan the work"),
+        ("display omitted", ["", "", ""], ""),
+    ];
+    for (row, texts, thinking) in rows {
+        // Arrange
+        let chunks = parsed(&thinking_frames_with_estimates(texts));
+
+        // Act
+        let (events, edits) = render(chunks);
+
+        // Assert
+        let starts: Vec<Value> = named(&events, "content_block_start")
+            .into_iter()
+            .map(payload)
+            .filter(|p| p["content_block"]["type"] == "thinking")
+            .collect();
+        assert_eq!(starts.len(), 1, "{row}: {starts:?}");
+        assert_eq!(
+            thinking_deltas(&events),
+            [json!({"type": "content_block_delta", "index": 0,
+                    "delta": {"type": "thinking_delta", "thinking": thinking,
+                              "estimated_tokens": 12, "display": "omitted"}})],
+            "{row}"
+        );
+        assert_eq!(
+            estimate_rewrites(&edits),
+            [(
+                EditSite::ThinkingDeltaCoalesce,
+                "/content/0/estimated_tokens"
+            )],
+            "{row}"
+        );
+    }
+}
+
+/// A thinking block whose frames carried members but no `estimated_tokens`
+/// gets them on its delta and declares nothing.
+#[test]
+fn thinking_delta_members_without_an_estimate_declare_nothing() {
+    // Arrange
+    let mut frames = thinking_frames_with_estimates(["a", "b", "c"]);
+    for frame in &mut frames {
+        if let Some(delta) = frame.get_mut("delta").and_then(Value::as_object_mut) {
+            delta.remove("estimated_tokens");
+        }
+    }
+
+    // Act
+    let (events, edits) = render(parsed(&frames));
+
+    // Assert
+    let deltas = thinking_deltas(&events);
+    assert_eq!(deltas.len(), 1, "{deltas:?}");
+    assert_eq!(deltas[0]["delta"]["display"], "omitted", "{deltas:?}");
+    assert!(deltas[0]["delta"].get("estimated_tokens").is_none());
+    assert!(
+        estimate_rewrites(&edits).is_empty(),
+        "{:?}",
+        edits.as_slice()
+    );
+}
+
+/// The egress's chunks for a thinking block of `thinking` whose folded
+/// `thinking_delta` members are `members`, carried on its stop chunk.
+fn carried_thinking_block(thinking: &str, members: Value) -> Vec<ChatChunk> {
+    let detail = routectl_core::ReasoningDetail {
+        kind: routectl_core::ReasoningDetailKind::Text,
+        id: Some("th_0".into()),
+        format: Some("anthropic-claude-v1".into()),
+        index: Some(0),
+        payload: json!({"text": thinking, "signature": "sig"}),
+    };
+    vec![
+        role(Vec::new()),
+        carrier(vec![extras(
+            "content_block_start",
+            Some(0),
+            json!({"type": "thinking"}),
+        )]),
+        with_delta(
+            ChunkDelta {
+                reasoning_details: vec![detail],
+                ..Default::default()
+            },
+            vec![
+                extras("content_block_delta", Some(0), members),
+                extras("content_block_stop", Some(0), json!({})),
+            ],
+        ),
+        text("ok"),
+        closing(Vec::new()),
+    ]
+}
+
+/// A carried member named like one the render's `thinking_delta` writes
+/// never replaces the render's value, whether or not the block has text.
+#[test]
+fn a_carried_thinking_delta_member_never_replaces_the_render_type_or_thinking() {
+    for text in ["plan", ""] {
+        // Arrange
+        let chunks = carried_thinking_block(
+            text,
+            json!({"type": "carried_type", "thinking": "carried", "estimated_tokens": 5}),
+        );
+
+        // Act
+        let (events, _) = render(chunks);
+
+        // Assert
+        let deltas = thinking_deltas(&events);
+        assert_eq!(
+            deltas,
+            [json!({"type": "content_block_delta", "index": 0,
+                    "delta": {"type": "thinking_delta", "thinking": text,
+                              "estimated_tokens": 5}})],
+            "text {text:?}"
+        );
+    }
+}
+
+#[test]
+fn the_thinking_delta_reserved_keys_are_what_the_render_writes() {
+    // Arrange
+    let chunks = carried_thinking_block("plan", json!({}));
+
+    // Act
+    let (events, _) = render(chunks);
+
+    // Assert
+    let deltas = thinking_deltas(&events);
+    let mut keys: Vec<&str> = deltas[0]["delta"]
+        .as_object()
+        .expect("delta object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut reserved = THINKING_DELTA_KEYS.to_vec();
+    keys.sort_unstable();
+    reserved.sort_unstable();
+    assert_eq!(keys, reserved);
+}
+
+/// The client document an Anthropic stream client assembles from `events`.
+fn assembled(frames: impl IntoIterator<Item = (Option<String>, String)>) -> Value {
+    use routectl_core::wire_check::{Assembled, SseFrame, StreamAssembler, StreamExit};
+    let mut assembler = StreamAssembler::new(IngressDialect::Anthropic);
+    for (event, data) in frames {
+        assembler.push(SseFrame::new(event.as_deref(), &data));
+    }
+    match assembler.finish(StreamExit::Ended) {
+        Assembled::Complete(document) => document,
+        Assembled::Incomplete(reason) => panic!("stream did not assemble: {reason:?}"),
+    }
+}
+
+/// The wire check finds nothing undeclared in the summed estimate, and
+/// without the declaration reports exactly that change; a second change
+/// beside it is still reported.
+#[test]
+fn the_wire_check_explains_the_summed_estimated_tokens_and_only_it() {
+    use routectl_core::wire_check::{LaneClass, PathClass, diff};
+
+    // Arrange
+    let frames = thinking_frames_with_estimates(["plan ", "the ", "work"]);
+    let upstream = assembled(
+        frames
+            .iter()
+            .map(|f| (f["type"].as_str().map(str::to_owned), f.to_string())),
+    );
+    let (events, edits) = render(parsed(&frames));
+    let client = assembled(events.into_iter().map(|e| (e.event, e.data)));
+    let mut client_with_other_change = client.clone();
+    client_with_other_change["content"][0]["display"] = json!("summarized");
+    let findings = |output: &Value, edits: &[_]| -> Vec<(String, PathClass)> {
+        diff(&upstream, output, LaneClass::Fidelity, edits)
+            .findings
+            .into_iter()
+            .map(|f| (f.path.as_str().to_string(), f.class))
+            .collect()
+    };
+
+    // Act
+    let declared = findings(&client, edits.as_slice());
+    let undeclared = findings(&client, &[]);
+    let control = findings(&client_with_other_change, edits.as_slice());
+
+    // Assert
+    assert_eq!(declared, []);
+    assert_eq!(
+        undeclared,
+        [(
+            "/content/0/estimated_tokens".to_string(),
+            PathClass::Changed
+        )]
+    );
+    assert_eq!(
+        control,
+        [("/content/0/display".to_string(), PathClass::Changed)]
+    );
 }

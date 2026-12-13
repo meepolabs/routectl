@@ -186,11 +186,14 @@ pub enum EditSite {
     /// Response: a Chat usage details object rebuilt from the canonical
     /// counts, or an all-zero one left out.
     UsageDetailsRebuild,
+    /// Response: the `thinking_delta` frames of one Anthropic thinking block
+    /// sent as one, their per-frame `estimated_tokens` summed.
+    ThinkingDeltaCoalesce,
 }
 
 impl EditSite {
     /// Every site, in declaration order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 52] = [
         Self::ModelRename,
         Self::OperatorPayloadExtras,
         Self::ContextReduction,
@@ -242,6 +245,7 @@ impl EditSite {
         Self::ResponsesNamespaceStamp,
         Self::UsageCountLift,
         Self::UsageDetailsRebuild,
+        Self::ThinkingDeltaCoalesce,
     ];
 
     /// Static label for logs and counters.
@@ -298,6 +302,7 @@ impl EditSite {
             Self::ResponsesNamespaceStamp => "responses_namespace_stamp",
             Self::UsageCountLift => "usage_count_lift",
             Self::UsageDetailsRebuild => "usage_details_rebuild",
+            Self::ThinkingDeltaCoalesce => "thinking_delta_coalesce",
         }
     }
 }

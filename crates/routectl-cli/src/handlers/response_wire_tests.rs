@@ -1255,6 +1255,47 @@ fn anthropic_stream_with(
     anthropic_sse(&frames)
 }
 
+/// An Anthropic stream whose thinking block arrives in three
+/// `thinking_delta` frames with no text (display omitted), each carrying a
+/// per-frame `estimated_tokens`.
+fn anthropic_thinking_frames_with_estimates() -> Vec<(&'static str, Value)> {
+    let mut frames = vec![
+        anthropic_start(
+            "msg_1",
+            Some(json!({"input_tokens": 3, "output_tokens": 0})),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "thinking", "thinking": ""}}),
+        ),
+    ];
+    frames.extend((0..3).map(|_| {
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": 4}}),
+        )
+    }));
+    frames.extend([
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "signature_delta", "signature": "sig"}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        anthropic_delta(
+            "end_turn",
+            Some(json!({"input_tokens": 3, "output_tokens": 1})),
+        ),
+        ("message_stop", json!({"type": "message_stop"})),
+    ]);
+    frames
+}
+
 /// The shared complete Anthropic body without its `key` member.
 fn anthropic_complete_without(key: &str) -> Value {
     let mut body = Dialect::Anthropic.complete_body(None);
@@ -1375,6 +1416,11 @@ async fn each_declared_anthropic_exception_explains_only_its_own_change() {
                 anthropic_start("msg_1", None),
                 vec![anthropic_delta("end_turn", None)],
             ),
+            true,
+        ),
+        (
+            "thinking frames' estimated_tokens summed on one thinking_delta",
+            anthropic_sse(&anthropic_thinking_frames_with_estimates()),
             true,
         ),
         (

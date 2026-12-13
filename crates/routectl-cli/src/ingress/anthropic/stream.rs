@@ -11,8 +11,9 @@ use crate::ingress::{
 };
 
 use super::stream_carriage::{
-    MessageDeltaCarriage, complete_block_start, flush_unbound, merge_carried, merge_top_level,
-    merge_usage_members, take_start_members, withhold_start_usage,
+    MessageDeltaCarriage, complete_block_start, flush_unbound, merge_carried,
+    merge_thinking_delta_members, merge_top_level, merge_usage_members, take_start_members,
+    withhold_start_usage,
 };
 use super::stream_edits::{
     declare_estimated_start_usage, declare_minted_start_id, declare_opening_carry,
@@ -153,7 +154,7 @@ fn render_chunk_events(
     // Walk the (single) choice's delta. Anthropic responses are
     // single-choice; n>1 would produce nonsense here.
     if let Some(choice) = chunk.choices.first() {
-        emit_delta_events(&choice.delta, state, &mut events)?;
+        emit_delta_events(&choice.delta, state, &mut events, edits)?;
 
         if let Some(fr) = choice.finish_reason.as_deref() {
             flush_tool_blocks(state, &mut events);
@@ -302,6 +303,7 @@ fn emit_delta_events(
     delta: &routectl_core::ChunkDelta,
     state: &mut AnthropicStreamState,
     events: &mut Vec<SseEvent>,
+    edits: &mut ResponseEdits,
 ) -> Result<()> {
     // Text content -> text_delta on the current text block.
     if let Some(text) = delta.content.as_deref()
@@ -333,15 +335,8 @@ fn emit_delta_events(
                 // content_block_start pair.
                 let detail_index = d.index.unwrap_or(0);
                 let idx = ensure_block(state, OpenBlockKind::Thinking { detail_index }, events);
-                if let Some(text) = d.payload.get("text").and_then(|v| v.as_str())
-                    && !text.is_empty()
-                {
-                    push_block_delta(
-                        events,
-                        idx,
-                        json!({"type": "thinking_delta", "thinking": text}),
-                    );
-                }
+                let text = d.payload.get("text").and_then(|v| v.as_str());
+                push_thinking_delta(state, idx, text.unwrap_or_default(), events, edits);
                 if let Some(sig) = d.payload.get("signature").and_then(|v| v.as_str()) {
                     push_block_delta(
                         events,
@@ -391,15 +386,8 @@ fn emit_delta_events(
                 // non-stream renderer's Summary arm.
                 let detail_index = d.index.unwrap_or(0);
                 let idx = ensure_block(state, OpenBlockKind::Thinking { detail_index }, events);
-                if let Some(text) = d.payload.get("text").and_then(|v| v.as_str())
-                    && !text.is_empty()
-                {
-                    push_block_delta(
-                        events,
-                        idx,
-                        json!({"type": "thinking_delta", "thinking": text}),
-                    );
-                }
+                let text = d.payload.get("text").and_then(|v| v.as_str());
+                push_thinking_delta(state, idx, text.unwrap_or_default(), events, edits);
             }
         }
         // Suppress unused warning when ReasoningDetail comes in handy
@@ -415,6 +403,29 @@ fn emit_delta_events(
     }
 
     Ok(())
+}
+
+/// Send the thinking block at `idx` its `thinking_delta`: the block's text,
+/// with the members the upstream block's frames carried. A block with no
+/// text gets one only when it has members to carry.
+fn push_thinking_delta(
+    state: &mut AnthropicStreamState,
+    idx: usize,
+    text: &str,
+    events: &mut Vec<SseEvent>,
+    edits: &mut ResponseEdits,
+) {
+    let carried = state.carried.take_thinking_delta_members(idx);
+    if text.is_empty() && carried.is_none() {
+        return;
+    }
+    let mut delta = Map::new();
+    delta.insert("type".into(), Value::String("thinking_delta".into()));
+    delta.insert("thinking".into(), Value::String(text.to_owned()));
+    if let Some(carried) = carried {
+        merge_thinking_delta_members(&mut delta, &carried, idx, edits);
+    }
+    push_block_delta(events, idx, Value::Object(delta));
 }
 
 fn apply_tool_call_delta(

@@ -62,6 +62,7 @@ const BEDROCK_INVOKE: &str = "anthropic->bedrock-invoke";
 const BEDROCK_CONVERSE: &str = "anthropic->bedrock-converse";
 const RESPONSES_MANTLE: &str = "responses->openai-responses-mantle";
 const CHAT_MANTLE: &str = "chat->openai-compat-mantle";
+const ANTHROPIC_MANTLE: &str = "anthropic->anthropic-api-mantle";
 const ANTHROPIC_TO_RESPONSES: &str = "anthropic->openai-responses";
 const CHAT_TO_RESPONSES: &str = "chat->openai-responses";
 
@@ -113,6 +114,8 @@ enum Egress {
     ResponsesMantle,
     /// A real openai-compat provider on the Bedrock Mantle surface.
     ChatMantle,
+    /// A real anthropic-api provider on the Bedrock Mantle surface.
+    AnthropicMantle,
     /// A real openai-responses provider on the ChatGPT-OAuth surface.
     ResponsesChatgptOauth,
     /// A provider entry speaking another dialect than the client, recorded
@@ -145,6 +148,7 @@ impl Case {
             Egress::Entry(_) | Egress::ResponsesChatgptOauth => self.ingress.lane(),
             Egress::ResponsesMantle => RESPONSES_MANTLE,
             Egress::ChatMantle => CHAT_MANTLE,
+            Egress::AnthropicMantle => ANTHROPIC_MANTLE,
             Egress::Translation { lane, .. } => lane,
             Egress::Bedrock {
                 shape: BedrockShape::Invoke,
@@ -168,6 +172,7 @@ impl Case {
             Egress::Entry(_)
             | Egress::ResponsesMantle
             | Egress::ChatMantle
+            | Egress::AnthropicMantle
             | Egress::ResponsesChatgptOauth
             | Egress::Bedrock {
                 shape: BedrockShape::Invoke,
@@ -832,6 +837,59 @@ fn anthropic_unmodeled_frames() -> Vec<(Option<&'static str>, Value)> {
         (Some("message_stop"), json!({"type": "message_stop"})),
     ]
 }
+
+/// An Anthropic stream whose thinking block streams in three
+/// `thinking_delta` frames of `texts`, each carrying `estimated_tokens` 4, the
+/// first also `display`, as the vendor sends them.
+fn anthropic_frames_with_thinking_estimates(texts: [&str; 3]) -> Vec<Value> {
+    let mut frames = vec![
+        json!({"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
+            "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 3, "output_tokens": 0}}}),
+        json!({"type": "content_block_start", "index": 0,
+               "content_block": {"type": "thinking", "thinking": ""}}),
+    ];
+    frames.extend(texts.iter().enumerate().map(|(n, text)| {
+        let mut delta = json!({"type": "thinking_delta", "thinking": text, "estimated_tokens": 4});
+        if n == 0 {
+            delta["display"] = json!("omitted");
+        }
+        json!({"type": "content_block_delta", "index": 0, "delta": delta})
+    }));
+    frames.extend([
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "signature_delta", "signature": "sig"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "content_block_start", "index": 1,
+               "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 1,
+               "delta": {"type": "text_delta", "text": "ok"}}),
+        json!({"type": "content_block_stop", "index": 1}),
+        json!({"type": "message_delta",
+               "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+               "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ]);
+    frames
+}
+
+/// The summed `estimated_tokens` of [`anthropic_frames_with_thinking_estimates`].
+const THINKING_ESTIMATE_SUM: u64 = 12;
+
+/// [`anthropic_frames_with_thinking_estimates`] as an SSE upstream.
+fn anthropic_stream_with_thinking_estimates(texts: [&str; 3]) -> ResponseTemplate {
+    let frames = anthropic_frames_with_thinking_estimates(texts);
+    let named: Vec<(Option<&str>, Value)> = frames
+        .iter()
+        .map(|frame| (frame["type"].as_str(), frame.clone()))
+        .collect();
+    sse_response(sse(&named, false))
+}
+
+/// The thinking text, with display omitted and shown.
+const THINKING_OMITTED: [&str; 3] = ["", "", ""];
+const THINKING_SHOWN: [&str; 3] = ["plan ", "the ", "work"];
 
 /// The `event:` names of an SSE body, in order.
 fn event_names(body: &[u8]) -> Vec<String> {
@@ -2163,6 +2221,30 @@ fn anthropic_cases() -> Vec<Case> {
             anthropic_provider,
         ),
         case(
+            "anthropic/stream-thinking-estimates-omitted",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            anthropic_stream_with_thinking_estimates(THINKING_OMITTED),
+            anthropic_provider,
+        ),
+        case(
+            "anthropic/stream-thinking-estimates-shown",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            anthropic_stream_with_thinking_estimates(THINKING_SHOWN),
+            anthropic_provider,
+        ),
+        Case {
+            egress: Egress::AnthropicMantle,
+            ..case(
+                "anthropic-mantle/stream-thinking-estimates-omitted",
+                Ingress::Anthropic,
+                json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+                anthropic_stream_with_thinking_estimates(THINKING_OMITTED),
+                anthropic_provider,
+            )
+        },
+        case(
             "anthropic/stream-usage-detail",
             Ingress::Anthropic,
             json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
@@ -2364,6 +2446,13 @@ fn bedrock_invoke_cases() -> Vec<Case> {
             )
         },
         Case {
+            upstream: invoke_stream_of(&anthropic_frames_with_thinking_estimates(THINKING_OMITTED)),
+            ..invoke(
+                "bedrock-invoke/stream-thinking-estimates-omitted",
+                json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            )
+        },
+        Case {
             upstream: anthropic_complete_with_top_level_and_usage_members(),
             ..invoke(
                 "bedrock-invoke/response-top-level-and-usage-members",
@@ -2449,6 +2538,7 @@ async fn router_for(case: &Case, base: &str) -> Router {
         Egress::Bedrock { shape, model_id } => return bedrock_router(shape, model_id, base).await,
         Egress::ResponsesMantle => return responses_mantle_router(base),
         Egress::ChatMantle => return chat_mantle_router(base),
+        Egress::AnthropicMantle => return anthropic_mantle_router(base),
         Egress::ResponsesChatgptOauth => return responses_chatgpt_oauth_router(base),
     };
     let mut retry = RetryPolicy::default();
@@ -2624,6 +2714,48 @@ fn chat_mantle_router(origin: &str) -> Router {
             PROVIDER,
             Arc::new(OpenAiCompatProvider::new(cfg)),
             MANTLE_UPSTREAM,
+        )),
+    )]));
+    router
+}
+
+/// A router whose one target is a real Bedrock Mantle Messages provider
+/// dialing `origin`, checking every request. The config entry keeps its
+/// `cloud` carrier, so the check names the Mantle lane.
+fn anthropic_mantle_router(origin: &str) -> Router {
+    use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider, MantleAuth};
+    use routectl_providers::bedrock::auth::ResolvedCreds;
+    let text = format!(
+        "version = {CURRENT_CONFIG_VERSION}\n\n\
+         [providers.{PROVIDER}]\n\
+         format = \"anthropic-messages\"\n\
+         cloud = {{ name = \"aws\", region = \"{BEDROCK_REGION}\" }}\n\
+         credential = \"{key_ref}\"\n\
+         auth = \"bearer\"\n\n\
+         [models.{NICKNAME}]\n\
+         provider = \"{PROVIDER}\"\n\
+         upstream = \"{UPSTREAM}\"\n\n\
+         [aliases]\n\
+         {ALIAS} = \"{NICKNAME}\"\n\n\
+         [retry]\n\
+         max_attempts = 1\n",
+        key_ref = crate::test_secret::file_ref(&mantle_key()),
+    );
+    let config = parse_config(&text).expect("valid anthropic mantle test config");
+    let mut cfg = AnthropicApiConfig::new(PROVIDER, "");
+    cfg.base_url = format!("{origin}/anthropic");
+    cfg.mantle = Some(MantleAuth {
+        region: BEDROCK_REGION.into(),
+        creds: ResolvedCreds::Bearer { key: mantle_key() },
+    });
+    let mut router = check_every_request(Router::new(Arc::new(config)));
+    router.install_resolved_models(BTreeMap::from([(
+        NICKNAME.to_string(),
+        Arc::new(ResolvedModel::new(
+            NICKNAME,
+            PROVIDER,
+            Arc::new(AnthropicApiProvider::new(cfg)),
+            UPSTREAM,
         )),
     )]));
     router
@@ -4372,4 +4504,131 @@ async fn a_chat_stream_of_empty_reasoning_chunks_carrying_members_commits_and_re
         payloads.len() >= 3 && payloads.iter().all(|p| p["provider"] == "zd-provider"),
         "every chunk carries the member: {payloads:?}"
     );
+}
+
+/// The thinking blocks an Anthropic stream client got: each block's
+/// `thinking_delta` payloads, in order.
+fn thinking_block_deltas(client: &[u8]) -> Vec<Vec<Value>> {
+    let mut blocks: Vec<(u64, Vec<Value>)> = Vec::new();
+    for p in event_payloads(client) {
+        let index = p["index"].as_u64().unwrap_or(0);
+        match p["type"].as_str() {
+            Some("content_block_start") if p["content_block"]["type"] == "thinking" => {
+                blocks.push((index, Vec::new()));
+            }
+            Some("content_block_delta") if p["delta"]["type"] == "thinking_delta" => {
+                if let Some(block) = blocks.iter_mut().find(|(i, _)| *i == index) {
+                    block.1.push(p["delta"].clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    blocks.into_iter().map(|(_, deltas)| deltas).collect()
+}
+
+/// Several thinking frames reach an Anthropic stream client as one thinking
+/// block whose one `thinking_delta` carries the frames' summed
+/// `estimated_tokens`, on the direct API, on Bedrock Mantle and on Bedrock
+/// Invoke, with the thinking shown or omitted.
+#[tokio::test]
+async fn an_anthropic_stream_client_gets_one_thinking_delta_with_the_estimate_summed() {
+    let body = json!({"model": ALIAS, "max_tokens": 16, "stream": true,
+                      "messages": [{"role": "user", "content": "hi"}]});
+    for (texts, thinking) in [(THINKING_OMITTED, ""), (THINKING_SHOWN, "plan the work")] {
+        let direct = case(
+            "anthropic-api",
+            Ingress::Anthropic,
+            body.clone(),
+            anthropic_stream_with_thinking_estimates(texts),
+            anthropic_provider,
+        );
+        let rows = [
+            Case {
+                name: "anthropic-mantle".into(),
+                egress: Egress::AnthropicMantle,
+                upstream: anthropic_stream_with_thinking_estimates(texts),
+                ..case(
+                    "",
+                    Ingress::Anthropic,
+                    body.clone(),
+                    anthropic_complete(),
+                    anthropic_provider,
+                )
+            },
+            bedrock_case(
+                "bedrock-invoke",
+                BedrockShape::Invoke,
+                body.clone(),
+                invoke_stream_of(&anthropic_frames_with_thinking_estimates(texts)),
+            ),
+            direct,
+        ];
+        for probe in rows {
+            // Act
+            let (_swap, client) = serve(&probe).await;
+
+            // Assert
+            assert_eq!(
+                thinking_block_deltas(&client),
+                [[json!({"type": "thinking_delta", "thinking": thinking,
+                         "estimated_tokens": THINKING_ESTIMATE_SUM, "display": "omitted"})]],
+                "{} {thinking:?}: {}",
+                probe.name,
+                String::from_utf8_lossy(&client)
+            );
+        }
+    }
+}
+
+/// A Chat client on the same lane gets the thinking as reasoning and no
+/// `estimated_tokens`; an Anthropic client on the same upstream does.
+#[tokio::test]
+async fn only_an_anthropic_client_receives_the_thinking_delta_members() {
+    let hi = json!([{"role": "user", "content": "hi"}]);
+    let rows = [
+        (
+            case(
+                "anthropic client",
+                Ingress::Anthropic,
+                json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+                anthropic_stream_with_thinking_estimates(THINKING_SHOWN),
+                anthropic_provider,
+            ),
+            true,
+        ),
+        (
+            case(
+                "chat client",
+                Ingress::Chat,
+                json!({"model": ALIAS, "stream": true, "messages": hi}),
+                anthropic_stream_with_thinking_estimates(THINKING_SHOWN),
+                anthropic_provider,
+            ),
+            false,
+        ),
+    ];
+    for (probe, expected) in rows {
+        // Act
+        let (_swap, client) = serve(&probe).await;
+
+        // Assert
+        let text = String::from_utf8_lossy(&client);
+        assert!(
+            text.contains("\"ok\""),
+            "{}: text rendered: {text}",
+            probe.name
+        );
+        assert!(
+            text.contains("plan "),
+            "{}: thinking rendered: {text}",
+            probe.name
+        );
+        assert_eq!(
+            text.contains("estimated_tokens"),
+            expected,
+            "{}: {text}",
+            probe.name
+        );
+    }
 }

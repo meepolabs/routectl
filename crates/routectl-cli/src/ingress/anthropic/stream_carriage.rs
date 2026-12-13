@@ -16,6 +16,11 @@
 //! top-level changes to the final message, under the render's own members
 //! and the upstream `message_delta`'s. A stream that closes with no
 //! `message_delta` withholds them, declared and counted.
+//!
+//! The members an upstream thinking block's `thinking_delta` frames carried
+//! arrive folded, once, at that block's stop. They go into the one
+//! `thinking_delta` the render sends for the block, under its own `type` and
+//! `thinking`.
 
 use serde_json::{Map, Value};
 
@@ -39,6 +44,7 @@ const MESSAGE_START: &str = "message_start";
 const USAGE: &str = "usage";
 const MESSAGE_DELTA: &str = "message_delta";
 const CONTENT_BLOCK_START: &str = "content_block_start";
+const CONTENT_BLOCK_DELTA: &str = "content_block_delta";
 const CONTENT_BLOCK_STOP: &str = "content_block_stop";
 const TEXT_BLOCK: &str = "text";
 
@@ -76,6 +82,9 @@ pub(super) struct CarriedState {
     /// `message_start.message` members that arrived after the render sent
     /// its `message_start`.
     late_start_members: Map<String, Value>,
+    /// The folded `thinking_delta` members of an upstream block, by its
+    /// upstream index, waiting for the render's `thinking_delta`.
+    thinking_delta_members: Option<(u32, Map<String, Value>)>,
 }
 
 /// What the render's closing `message_delta` owes the upstream.
@@ -139,6 +148,25 @@ impl CarriedState {
         let carried = self.pending.remove(position);
         self.bound = Some((carried.upstream_index, ingress_index));
         Some(carried)
+    }
+
+    /// The folded `thinking_delta` members of the upstream block the render
+    /// block at `ingress_index` is bound to.
+    pub(super) fn take_thinking_delta_members(
+        &mut self,
+        ingress_index: usize,
+    ) -> Option<Map<String, Value>> {
+        let (bound, bound_index) = self.bound?;
+        if bound_index != ingress_index {
+            return None;
+        }
+        match self.thinking_delta_members.take() {
+            Some((upstream_index, members)) if upstream_index == bound => Some(members),
+            other => {
+                self.thinking_delta_members = other;
+                None
+            }
+        }
     }
 
     /// The first carried `tool_use` start, owned by the tool block the
@@ -285,6 +313,9 @@ pub(super) fn replay_carried(
                 open_carried_start(*index, members, state, events)
             }
             (CONTENT_BLOCK_STOP, Some(index)) => close_carried_block(*index, state, events),
+            (CONTENT_BLOCK_DELTA, Some(index)) => {
+                state.carried.thinking_delta_members = Some((*index, members.clone()));
+            }
             (MESSAGE_DELTA, _) => hold_message_delta_members(members, &mut state.carried),
             _ => {
                 tracing::debug!("anthropic ingress: carried members of an event it does not render")
@@ -327,6 +358,11 @@ fn open_carried_start(
 ) {
     close_open_block(state, events);
     flush_unbound(state, events);
+    if state.carried.thinking_delta_members.take().is_some() {
+        tracing::debug!(
+            "anthropic ingress: thinking_delta members of a block the render sent no delta for"
+        );
+    }
     let mut members = members.clone();
     let block_type = match members.remove("type") {
         Some(Value::String(block_type)) => block_type,
@@ -442,6 +478,42 @@ fn route_unknown_delta(
         upstream_index,
         "anthropic ingress: unknown delta for a block the render has no record of; skipped"
     );
+}
+
+/// The members of the render's `thinking_delta`.
+pub(super) const THINKING_DELTA_KEYS: &[&str] = &["type", "thinking"];
+
+/// The `thinking_delta` member that counts tokens per frame; the render sums
+/// it over the block's frames.
+const ESTIMATED_TOKENS: &str = "estimated_tokens";
+
+/// Add each carried `thinking_delta` member to the render's `delta` that is
+/// not one of the render's own keys. A carried `estimated_tokens` is the sum
+/// over the upstream block's frames, where the upstream sent one per frame:
+/// declared rewritten at the block at `ingress_index`.
+pub(super) fn merge_thinking_delta_members(
+    delta: &mut Map<String, Value>,
+    carried: &Map<String, Value>,
+    ingress_index: usize,
+    edits: &mut ResponseEdits,
+) {
+    for (key, value) in carried {
+        if !THINKING_DELTA_KEYS.contains(&key.as_str()) {
+            delta.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    if carried.contains_key(ESTIMATED_TOKENS) {
+        edits.declare_at(
+            EditSite::ThinkingDeltaCoalesce,
+            || {
+                WirePath::root()
+                    .child("content")
+                    .index(ingress_index)
+                    .child(ESTIMATED_TOKENS)
+            },
+            EditKind::Rewrite,
+        );
+    }
 }
 
 /// Write `carried` into the block start the render just built at
