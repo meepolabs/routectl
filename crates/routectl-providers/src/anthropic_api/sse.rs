@@ -18,7 +18,7 @@ use routectl_core::{
 
 use super::response::map_stop_reason;
 use super::sse_carriage::{
-    carried_meta, closing_meta, message_delta_members, message_start_members,
+    ThinkingDeltaMembers, carried_meta, closing_meta, message_delta_members, message_start_members,
 };
 use super::sse_opaque::{MAX_OPAQUE_BYTES_PER_BLOCK, MAX_OPAQUE_DELTAS_PER_BLOCK, OpaqueCapture};
 use super::types::{SseDeltaUsage, SseEvent};
@@ -214,6 +214,9 @@ pub struct SseState {
     /// same per-stream caps as unknown-block capture.
     pub(super) carried_bytes_total: usize,
     pub(super) carried_events_total: usize,
+    /// The open thinking block's `thinking_delta` members, folded until the
+    /// block's stop carries them.
+    pub(super) thinking_delta_members: ThinkingDeltaMembers,
 }
 
 /// Input-side usage captured once from `message_start`, carried forward
@@ -384,6 +387,7 @@ impl SseState {
                     }
                     SseContentBlockStart::Thinking { extras, .. } => {
                         self.carry_block_start_members(provider_id, index, "thinking", extras)?;
+                        self.thinking_delta_members = ThinkingDeltaMembers::default();
                         let di = self.next_detail_index;
                         self.next_detail_index += 1;
                         self.open_block = Some(OpenBlockKind::Thinking {
@@ -491,7 +495,7 @@ impl SseState {
                 use super::types::SseDelta;
                 match delta {
                     SseDelta::TextDelta { text } => Ok(Some(self.make_text_chunk(text))),
-                    SseDelta::ThinkingDelta { thinking } => {
+                    SseDelta::ThinkingDelta { thinking, members } => {
                         // Strategy A: accumulate text on the open block;
                         // emit a chunk carrying the live `reasoning`
                         // string ONLY (no structured ReasoningDetail).
@@ -501,6 +505,7 @@ impl SseState {
                             &mut self.open_block
                         {
                             accumulated.push_str(&thinking);
+                            self.fold_thinking_delta_members(provider_id, members)?;
                         }
                         Ok(Some(self.make_thinking_string_chunk(thinking)))
                     }
@@ -525,6 +530,9 @@ impl SseState {
             SseEvent::ContentBlockStop { index } => {
                 if !self.index_matches(index, "stop", provider_id) {
                     return Ok(None);
+                }
+                if matches!(self.open_block, Some(OpenBlockKind::Thinking { .. })) {
+                    self.carry_thinking_delta_members(provider_id, index)?;
                 }
                 if !matches!(self.open_block, Some(OpenBlockKind::Unknown { .. })) {
                     self.carry_block_stop(provider_id, index)?;

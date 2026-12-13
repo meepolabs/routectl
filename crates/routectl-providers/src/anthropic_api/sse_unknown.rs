@@ -142,8 +142,11 @@ impl SseState {
             SseDelta::InputJsonDelta { partial_json } => {
                 json!({"type": "input_json_delta", "partial_json": partial_json})
             }
-            SseDelta::ThinkingDelta { thinking } => {
-                json!({"type": "thinking_delta", "thinking": thinking})
+            SseDelta::ThinkingDelta { thinking, members } => {
+                let mut delta = members.clone();
+                delta.insert("type".to_owned(), json!("thinking_delta"));
+                delta.insert("thinking".to_owned(), json!(thinking));
+                Value::Object(delta)
             }
             SseDelta::SignatureDelta { signature } => {
                 json!({"type": "signature_delta", "signature": signature})

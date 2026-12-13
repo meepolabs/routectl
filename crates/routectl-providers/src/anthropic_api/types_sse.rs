@@ -308,6 +308,10 @@ fn unmodeled(block: &Value, typed: &[&str]) -> Map<String, Value> {
 // SseDelta -- delta shapes
 // ---------------------------------------------------------------------------
 
+/// The members of a `thinking_delta` the Anthropic stream render writes
+/// itself.
+pub(super) const THINKING_DELTA_KEYS: &[&str] = &["type", "thinking"];
+
 /// `content_block_delta.delta` payload. `Other(Value)` is the
 /// forward-compat catchall: production trigger is `citations_delta`
 /// emitted inside `web_search_tool_result` blocks.
@@ -319,6 +323,8 @@ pub enum SseDelta {
     },
     ThinkingDelta {
         thinking: String,
+        /// The delta's members beyond `type` and `thinking`.
+        members: Map<String, Value>,
     },
     SignatureDelta {
         signature: String,
@@ -331,6 +337,14 @@ pub enum SseDelta {
     Other(Value),
 }
 
+/// The typed shape of a `thinking_delta`, its other members beside.
+#[derive(Deserialize)]
+struct KnownThinkingDelta {
+    thinking: String,
+    #[serde(flatten)]
+    members: Map<String, Value>,
+}
+
 impl<'de> Deserialize<'de> for SseDelta {
     fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -338,7 +352,7 @@ impl<'de> Deserialize<'de> for SseDelta {
         #[allow(clippy::enum_variant_names)] // wire shape: every variant is a `*Delta`
         enum Known {
             TextDelta { text: String },
-            ThinkingDelta { thinking: String },
+            ThinkingDelta(KnownThinkingDelta),
             SignatureDelta { signature: String },
             InputJsonDelta { partial_json: String },
         }
@@ -373,7 +387,13 @@ impl<'de> Deserialize<'de> for SseDelta {
         };
         Ok(match known {
             Known::TextDelta { text } => Self::TextDelta { text },
-            Known::ThinkingDelta { thinking } => Self::ThinkingDelta { thinking },
+            Known::ThinkingDelta(KnownThinkingDelta {
+                thinking,
+                mut members,
+            }) => {
+                members.retain(|key, _| !THINKING_DELTA_KEYS.contains(&key.as_str()));
+                Self::ThinkingDelta { thinking, members }
+            }
             Known::SignatureDelta { signature } => Self::SignatureDelta { signature },
             Known::InputJsonDelta { partial_json } => Self::InputJsonDelta { partial_json },
         })

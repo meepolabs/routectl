@@ -88,7 +88,95 @@ pub(super) fn carried_meta(meta: Option<UpstreamMeta>) -> Option<UpstreamMeta> {
     })
 }
 
+/// The members of the open thinking block's `thinking_delta` events, folded
+/// as the deltas arrive: `estimated_tokens` is a per-delta increment and is
+/// summed, every other member keeps its last non-null value. Carried once,
+/// at the block's stop.
+#[derive(Debug, Default)]
+pub(super) struct ThinkingDeltaMembers {
+    members: Map<String, Value>,
+    /// The serialized size of `members`, kept as they change.
+    bytes: usize,
+}
+
+/// The `thinking_delta` member that counts tokens per delta.
+const ESTIMATED_TOKENS: &str = "estimated_tokens";
+
+impl ThinkingDeltaMembers {
+    /// Fold one delta's members in.
+    fn fold(&mut self, delta: Map<String, Value>) {
+        for (key, incoming) in delta {
+            if incoming.is_null() {
+                continue;
+            }
+            let held = self.members.get(&key);
+            let folded = match (
+                key.as_str(),
+                held.and_then(Value::as_u64),
+                incoming.as_u64(),
+            ) {
+                (ESTIMATED_TOKENS, Some(sum), Some(more)) => Value::from(sum.saturating_add(more)),
+                _ => incoming,
+            };
+            let before = held.map_or(0, |value| member_len(&key, value));
+            let after = member_len(&key, &folded);
+            self.bytes = self.bytes.saturating_sub(before).saturating_add(after);
+            self.members.insert(key, folded);
+        }
+    }
+}
+
+/// The bytes one `key: value` member adds to a serialized object, its
+/// separator included.
+fn member_len(key: &str, value: &Value) -> usize {
+    serialized_len(&Value::from(key))
+        .saturating_add(serialized_len(value))
+        .saturating_add(2)
+}
+
 impl SseState {
+    /// Fold the members of a `thinking_delta` on the open thinking block,
+    /// when the client speaks this dialect. The fold is held under the
+    /// per-block carriage cap as it grows; past it the stream ends.
+    pub(super) fn fold_thinking_delta_members(
+        &mut self,
+        provider_id: &str,
+        members: Map<String, Value>,
+    ) -> Result<()> {
+        if !self.carries_unmodeled || members.is_empty() {
+            return Ok(());
+        }
+        self.thinking_delta_members.fold(members);
+        let size = self.thinking_delta_members.bytes;
+        if size > MAX_OPAQUE_BYTES_PER_BLOCK {
+            return Err(self.over_cap(provider_id, "content_block_delta", size));
+        }
+        Ok(())
+    }
+
+    /// Carry what the closing thinking block's deltas folded, once, as the
+    /// members of a `content_block_delta` at `index`.
+    pub(super) fn carry_thinking_delta_members(
+        &mut self,
+        provider_id: &str,
+        index: u32,
+    ) -> Result<()> {
+        let folded = std::mem::take(&mut self.thinking_delta_members);
+        if folded.members.is_empty() {
+            return Ok(());
+        }
+        self.carry(
+            provider_id,
+            "content_block_delta",
+            folded.bytes,
+            OpaqueSseEvent::KnownEventExtras {
+                event_type: "content_block_delta".to_owned(),
+                upstream_index: Some(index),
+                members: folded.members,
+            },
+        )
+    }
+
     /// Carry the members of the `event_type` event beyond `reserved`.
     pub(super) fn carry_event_members(
         &mut self,
@@ -218,22 +306,28 @@ impl SseState {
             || self.carried_bytes_total > MAX_TOTAL_OPAQUE_BYTES_PER_STREAM
             || self.carried_events_total > MAX_OPAQUE_EVENTS_PER_STREAM
         {
-            record_oversize_event();
-            tracing::warn!(
-                provider = %provider_id,
-                event_kind = %sanitize_for_log(event_kind),
-                event_bytes = size,
-                carried_bytes_total = self.carried_bytes_total,
-                carried_events_total = self.carried_events_total,
-                "anthropic SSE: carried event over the opaque-capture caps; ending the stream",
-            );
-            return Err(Error::Streaming(format!(
-                "anthropic upstream sent a {} event over the carriage cap",
-                sanitize_for_log(event_kind)
-            )));
+            return Err(self.over_cap(provider_id, event_kind, size));
         }
         self.event_carriage.push(carried);
         Ok(())
+    }
+
+    /// Count and log a carriage over the opaque-capture caps, and the error
+    /// that ends the stream for it.
+    fn over_cap(&self, provider_id: &str, event_kind: &str, size: usize) -> Error {
+        record_oversize_event();
+        tracing::warn!(
+            provider = %provider_id,
+            event_kind = %sanitize_for_log(event_kind),
+            event_bytes = size,
+            carried_bytes_total = self.carried_bytes_total,
+            carried_events_total = self.carried_events_total,
+            "anthropic SSE: carried event over the opaque-capture caps; ending the stream",
+        );
+        Error::Streaming(format!(
+            "anthropic upstream sent a {} event over the carriage cap",
+            sanitize_for_log(event_kind)
+        ))
     }
 }
 
