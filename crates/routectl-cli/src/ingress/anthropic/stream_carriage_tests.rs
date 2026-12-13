@@ -819,3 +819,104 @@ fn carried_events_render_only_from_an_anthropic_body() {
         }
     }
 }
+
+/// Upstream frames for `count` tool_use blocks, each carrying `caller` and
+/// closed by its own `content_block_stop` before the next one starts.
+fn tool_use_frames_with_caller(count: u32) -> Vec<Value> {
+    let mut frames = vec![json!({"type": "message_start", "message": {
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+        "content": [], "stop_reason": null, "stop_sequence": null,
+        "usage": {"input_tokens": 3, "output_tokens": 0}}})];
+    for index in 0..count {
+        frames.extend([
+            json!({"type": "content_block_start", "index": index,
+                   "content_block": {"type": "tool_use", "id": format!("toolu_{index}"),
+                                     "name": "lookup", "input": {},
+                                     "caller": {"type": "direct", "n": index}}}),
+            json!({"type": "content_block_delta", "index": index,
+                   "delta": {"type": "input_json_delta", "partial_json": "{}"}}),
+            json!({"type": "content_block_stop", "index": index}),
+        ]);
+    }
+    frames.extend([
+        json!({"type": "message_delta",
+               "delta": {"stop_reason": "tool_use", "stop_sequence": null},
+               "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ]);
+    frames
+}
+
+#[test]
+fn every_streamed_tool_use_block_keeps_its_own_caller() {
+    for count in [2_u32, 3] {
+        // Arrange
+        let upstream = tool_use_frames_with_caller(count);
+
+        // Act
+        let (events, _) = render(parsed(&upstream));
+
+        // Assert
+        let starts: Vec<Value> = named(&events, "content_block_start")
+            .into_iter()
+            .map(payload)
+            .collect();
+        let blocks: Vec<(Value, Value)> = starts
+            .iter()
+            .map(|s| {
+                (
+                    s["content_block"]["id"].clone(),
+                    s["content_block"]["caller"].clone(),
+                )
+            })
+            .collect();
+        let expected: Vec<(Value, Value)> = (0..count)
+            .map(|n| {
+                (
+                    json!(format!("toolu_{n}")),
+                    json!({"type": "direct", "n": n}),
+                )
+            })
+            .collect();
+        assert_eq!(blocks, expected, "{count} blocks: {starts:?}");
+    }
+}
+
+#[test]
+fn every_tool_use_block_of_a_complete_answer_keeps_its_own_caller() {
+    // Arrange
+    let raw = json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+        "content": [
+            {"type": "tool_use", "id": "toolu_0", "name": "lookup", "input": {},
+             "caller": {"type": "direct", "n": 0}},
+            {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {},
+             "caller": {"type": "direct", "n": 1}},
+        ],
+        "stop_reason": "tool_use", "stop_sequence": null,
+        "usage": {"input_tokens": 3, "output_tokens": 1}
+    });
+    let resp =
+        routectl_providers::anthropic_api::response::normalize("test", raw).expect("normalizes");
+
+    // Act
+    let body = AnthropicIngress
+        .render_response_value(resp)
+        .expect("renders");
+
+    // Assert
+    let callers: Vec<&Value> = body["content"]
+        .as_array()
+        .expect("content array")
+        .iter()
+        .map(|block| &block["caller"])
+        .collect();
+    assert_eq!(
+        callers,
+        vec![
+            &json!({"type": "direct", "n": 0}),
+            &json!({"type": "direct", "n": 1})
+        ],
+        "{body}"
+    );
+}

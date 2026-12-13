@@ -428,15 +428,17 @@ fn apply_tool_call_delta(
     }
 
     // Allocate a new tool_use block on first sight of this call_index.
+    // The call index keeps counting across flushes while `tool_blocks`
+    // restarts empty, so lower slots can be placeholders that never carry
+    // a call; only a slot that receives an id takes a carried start.
     while state.tool_blocks.len() <= call_index {
-        let carried = state.carried.take_tool_start();
-        state.tool_blocks.push(ToolBlockState {
-            carried,
-            ..ToolBlockState::default()
-        });
+        state.tool_blocks.push(ToolBlockState::default());
     }
     let block = &mut state.tool_blocks[call_index];
     if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+        if block.id.is_empty() && !id.is_empty() && block.carried.is_none() {
+            block.carried = state.carried.take_tool_start();
+        }
         block.id = id.to_string();
     }
     if let Some(name) = tc
