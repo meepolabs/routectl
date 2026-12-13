@@ -3001,8 +3001,9 @@ Three values:
 
 `preserve` governs BOTH kinds of provider:
 
-- **OpenAI-compatible**: keeps assistant `reasoning_content` in
-  outgoing history, for an upstream that refuses a turn without it.
+- **OpenAI-compatible**: keeps assistant reasoning in outgoing history,
+  for an upstream that refuses a turn without it, under the key the
+  dialect takes (below).
 - **Anthropic Messages**: keeps UNSIGNED `thinking` blocks on replay
   instead of stripping them. Use it for an Anthropic-compatible endpoint
   that returns thinking without a signature and refuses the next turn
@@ -3018,6 +3019,28 @@ where routectl only replays thinking that carries a signature. Set
 `preserve` ONLY for Anthropic-compatible endpoints that require
 echo-back, never for Anthropic's own API. The tool_result / `tool_use_id` validation is
 independent of this knob and always applies.
+
+On an OpenAI-compatible provider, whenever reasoning is kept (`preserve`,
+or `auto` on a dialect that does not strip), the key it goes out under
+follows the client and the dialect:
+
+- `openai`, `passthrough`, `raw-think-tag`: the key a Chat Completions
+  client wrote its prior reasoning under. A client that sent
+  `reasoning_content` gets `reasoning_content` back, one that sent both
+  `reasoning` and `reasoning_content` gets both, with the same value. A
+  request with no Chat client key (another ingress, a library caller)
+  keeps `reasoning`.
+- `openrouter`: `reasoning_details`, under `auto` too. Plain-text
+  reasoning goes out as one `reasoning.text` entry; an array the client
+  sent goes out as it came.
+- `deepseek`, `vllm` (under `preserve`): `reasoning_content`.
+
+The `auto` default strips on `deepseek` and `vllm`, and `strip` strips on
+every dialect. A request whose history loses reasoning that way counts
+once as the `history_reasoning_stripped` drop class on the
+`openai-compat` lane (see [LOGGING.md](LOGGING.md)). Each rename and strip
+is declared to the wire check, so it is not reported as a change in
+transit.
 
 See [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md) for full per-upstream
 recipes.

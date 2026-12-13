@@ -170,8 +170,9 @@ impl OpenAiCompatConfig {
 /// per-provider knob carries the operator's intent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HistoryReasoning {
-    /// Use the dialect's default. DeepSeek and Vllm strip; OpenAI and
-    /// OpenRouter pass through. Backward-compatible default.
+    /// Use the dialect's default. DeepSeek and Vllm strip; OpenRouter
+    /// replays as `reasoning_details`; the others replay under the Chat
+    /// client's own key.
     #[default]
     Auto,
     /// Force-strip reasoning fields from outgoing assistant messages.
@@ -2224,6 +2225,10 @@ mod parse_once_tests;
 #[cfg(test)]
 #[path = "wire_tap_tests.rs"]
 mod wire_tap_tests;
+
+#[cfg(test)]
+#[path = "history_reasoning_name_tests.rs"]
+mod history_reasoning_name_tests;
 
 #[cfg(test)]
 #[path = "chat_shape_wire_tests.rs"]

@@ -419,7 +419,8 @@ pub struct ResponsesCacheBreakpoint {
 /// `responses_namespaces`, `responses_developer_turns`,
 /// `responses_item_members`, `inbound_session_key`,
 /// `inbound_session_key_derived`, `forwarded_bearer`, `provenance`, `anthropic_thinking_display`,
-/// `anthropic_thinking`, `chat_reasoning_key`, `chat_reasoning_value_conflict`), which
+/// `anthropic_thinking`, `chat_reasoning_key`, `chat_reasoning_value_conflict`,
+/// `chat_message_indices`), which
 /// egresses read and re-emit deliberately rather than by serialization.
 /// The same holds for the per-request `withheld_betas` the router sets, the
 /// per-attempt
@@ -777,6 +778,14 @@ pub struct RoutectlInternal {
     /// with different non-null values; canonical keeps the `reasoning`
     /// value. Set only by the Chat ingress.
     pub chat_reasoning_value_conflict: bool,
+
+    /// The client's index of each entry of [`ChatRequest::messages`], in
+    /// order, recorded by the Chat ingress after its system lift removed
+    /// entries. An egress that names a message to the wire check maps
+    /// through it, since the wire diff names messages by client index.
+    /// Empty for every other ingress and for library consumers; it no longer
+    /// describes `messages` once its length differs.
+    pub chat_message_indices: Vec<usize>,
 }
 
 /// What an Anthropic client sent as `thinking`, in the three states a

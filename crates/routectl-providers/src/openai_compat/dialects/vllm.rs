@@ -17,11 +17,11 @@ use routectl_core::wire_check::{EditKind, EditSite};
 use routectl_core::{ChatRequest, Message, Result};
 
 use super::super::dialect::ReasoningDialect;
-use super::Dialect;
 use super::util::{
     derive_reasoning_effort, insert_reasoning_effort, lift_delta_reasoning_content,
     lift_reasoning_content_field, preserve_history_reasoning_content, reasoning_enabled_for_wire,
 };
+use super::{Dialect, HistoryReplay};
 use crate::effort::wire_effort;
 
 /// vLLM-served thinking-model reasoning dialect (see module docs).
@@ -84,8 +84,9 @@ impl Dialect for VllmDialect {
         &self,
         id: &str,
         obj: &mut serde_json::Map<String, Value>,
+        replay: &HistoryReplay<'_>,
     ) -> Result<()> {
-        preserve_history_reasoning_content(id, obj)
+        preserve_history_reasoning_content(id, obj, replay)
     }
 
     fn apply_response(&self, _id: &str, msg: &mut Message) -> Result<()> {

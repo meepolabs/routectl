@@ -210,7 +210,10 @@ impl IngressAdapter for OpenAiIngress {
         // shape. Concat with newlines when multiple system messages
         // are present (matching the legacy lift-from-egress behavior).
         let had_system = req.system.is_some();
+        let client_message_count = req.messages.len();
         let lifted = super::lift_system_messages(&mut req);
+        req.routectl_internal.chat_message_indices =
+            client_message_indices(client_message_count, &lifted.indices);
         let lift_edits = system_lift_edits(had_system, &lifted);
         req.routectl_internal.declared_edits.extend(lift_edits);
         let role_edits = developer_role_edits(&developer_turns, &lifted);
@@ -845,6 +848,15 @@ pub(super) fn system_lift_edits(
         declare(format!("/messages/{j}").into(), EditKind::Remove);
     }
     edits
+}
+
+/// The client's index of each message left after the system lift removed
+/// the `lifted` ones (ascending) from `count` client messages.
+fn client_message_indices(count: usize, lifted: &[usize]) -> Vec<usize> {
+    let mut lifted = lifted.iter().peekable();
+    (0..count)
+        .filter(|index| lifted.next_if_eq(&index).is_none())
+        .collect()
 }
 
 /// The client's reasoning spelling, read off the raw messages before

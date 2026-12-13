@@ -1,7 +1,8 @@
 //! OpenRouter: responses already use the normalized `reasoning_details`
 //! shape. Responses pass through unchanged; the outgoing request re-emits
 //! the canonical `reasoning` object, which is OpenRouter's own native wire
-//! shape (`reasoning: {effort|max_tokens|exclude|enabled}`).
+//! shape (`reasoning: {effort|max_tokens|exclude|enabled}`), and replays
+//! prior-turn reasoning as `reasoning_details`.
 
 use serde_json::Value;
 
@@ -9,8 +10,8 @@ use routectl_core::wire_check::{EditKind, EditSite};
 use routectl_core::{ChatRequest, Error, Result};
 
 use super::super::dialect::ReasoningDialect;
-use super::Dialect;
 use super::util::preserve_history_reasoning_details;
+use super::{Dialect, HistoryReplay};
 
 /// OpenRouter reasoning dialect (see module docs).
 pub struct OpenRouterDialect;
@@ -50,15 +51,16 @@ impl Dialect for OpenRouterDialect {
         Ok(())
     }
 
-    /// OpenRouter accepts the canonical / Anthropic-aligned typed
-    /// `reasoning_details` array verbatim on echo-back. Preserve mode
-    /// keeps the array intact and clears the legacy `reasoning` slot
-    /// so the wire body has exactly one surface.
+    /// OpenRouter takes prior-turn reasoning as `reasoning_details`: an
+    /// existing typed array goes out verbatim, plain text goes out as one
+    /// typed text entry, and the legacy `reasoning` slot is cleared so the
+    /// wire body has exactly one surface.
     fn preserve_history_reasoning(
         &self,
         id: &str,
         obj: &mut serde_json::Map<String, Value>,
+        replay: &HistoryReplay<'_>,
     ) -> Result<()> {
-        preserve_history_reasoning_details(id, obj, self.format_tag())
+        preserve_history_reasoning_details(id, obj, self.format_tag(), replay)
     }
 }

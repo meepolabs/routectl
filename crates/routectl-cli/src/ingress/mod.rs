@@ -1161,6 +1161,10 @@ mod tool_use_two_hop_tests;
 mod openai_system_lift_tests;
 
 #[cfg(test)]
+#[path = "openai_reasoning_replay_tests.rs"]
+mod openai_reasoning_replay_tests;
+
+#[cfg(test)]
 #[path = "system_lift_fingerprint_tests.rs"]
 mod system_lift_fingerprint_tests;
 

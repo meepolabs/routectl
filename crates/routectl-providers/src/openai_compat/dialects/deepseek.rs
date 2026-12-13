@@ -13,14 +13,15 @@
 
 use serde_json::Value;
 
+use routectl_core::wire_check::{EditKind, EditSite};
 use routectl_core::{ChatRequest, Message, Result};
 
 use super::super::dialect::ReasoningDialect;
-use super::Dialect;
 use super::util::{
     derive_reasoning_effort, drop_sampling_params, insert_reasoning_effort,
     lift_delta_reasoning_content, lift_reasoning_content_field, preserve_history_reasoning_content,
 };
+use super::{Dialect, HistoryReplay};
 use crate::effort::wire_effort;
 use crate::model_profile::uses_modern_chat_shape;
 
@@ -76,9 +77,10 @@ impl Dialect for DeepSeekDialect {
         &self,
         id: &str,
         obj: &mut serde_json::Map<String, Value>,
+        replay: &HistoryReplay<'_>,
     ) -> Result<()> {
-        preserve_history_reasoning_content(id, obj)?;
-        insert_empty_reasoning_content_on_tool_call_turns(obj);
+        preserve_history_reasoning_content(id, obj, replay)?;
+        insert_empty_reasoning_content_on_tool_call_turns(obj, replay);
         Ok(())
     }
 
@@ -98,14 +100,27 @@ impl Dialect for DeepSeekDialect {
 /// value; a plain-text assistant turn stays without the key.
 /// SEED-VERDICT: acceptance-seed -- learned repair can only remove or rewrite
 /// a field, never add one, so the empty value is inserted before send.
-fn insert_empty_reasoning_content_on_tool_call_turns(obj: &mut serde_json::Map<String, Value>) {
+fn insert_empty_reasoning_content_on_tool_call_turns(
+    obj: &mut serde_json::Map<String, Value>,
+    replay: &HistoryReplay<'_>,
+) {
     let Some(messages) = obj.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
     };
-    for m in messages.iter_mut().filter_map(Value::as_object_mut) {
+    for (index, m) in messages
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(index, m)| m.as_object_mut().map(|m| (index, m)))
+    {
         let is_assistant = m.get("role").and_then(Value::as_str) == Some("assistant");
         if is_assistant && !m.contains_key("reasoning_content") && carries_tool_calls(m) {
             m.insert("reasoning_content".into(), Value::String(String::new()));
+            replay.declare(
+                EditSite::RequiredFieldDefault,
+                index,
+                "reasoning_content",
+                EditKind::Add,
+            );
         }
     }
 }

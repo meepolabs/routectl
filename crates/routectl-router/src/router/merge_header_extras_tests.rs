@@ -440,6 +440,7 @@ fn apply_layered_overlays_carries_the_chat_reasoning_key_to_every_attempt() {
     let mut req = req_with_betas(vec![]);
     req.routectl_internal.chat_reasoning_key = Some(routectl_core::ChatReasoningKey::Both);
     req.routectl_internal.chat_reasoning_value_conflict = true;
+    req.routectl_internal.chat_message_indices = vec![1, 3];
 
     for attempt in 1..=2 {
         // Act
@@ -453,6 +454,11 @@ fn apply_layered_overlays_carries_the_chat_reasoning_key_to_every_attempt() {
         );
         assert!(
             req.routectl_internal.chat_reasoning_value_conflict,
+            "attempt {attempt}",
+        );
+        assert_eq!(
+            req.routectl_internal.chat_message_indices,
+            [1, 3],
             "attempt {attempt}",
         );
     }

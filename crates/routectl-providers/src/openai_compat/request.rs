@@ -28,6 +28,7 @@ use routectl_core::{
 
 use super::HistoryReasoning;
 use super::dialect::ReasoningDialect;
+use super::dialects::HistoryReplay;
 use super::dialects::util::strip_history_reasoning;
 use crate::managed_keys::{
     ClientExtras, Dialect, ForeignDialectExtraTally, MatchingIngress, client_extras_for,
@@ -159,6 +160,7 @@ pub(super) fn normalize_for_upstream(
         crate::managed_keys::declare_message_cache_marker(tap, &req.messages, "/messages/*");
     }
     declare_fingerprint_strip(tap, &system);
+    let leading_messages = usize::from(system.lowered.is_some());
     apply_system_projection(id, obj, system, emit_carriers)?;
 
     // Dialects that need `chat_template_kwargs` re-inject it themselves.
@@ -213,19 +215,17 @@ pub(super) fn normalize_for_upstream(
     // make both modes blind to anything cc echoed as content blocks.
     super::wire_lift::lift_all(id, obj, req)?;
 
-    match history_reasoning {
-        HistoryReasoning::Auto => {
-            if dialect_strips {
-                strip_history_reasoning(id, obj, tap)?;
-            }
-        }
-        HistoryReasoning::Strip => {
-            strip_history_reasoning(id, obj, tap)?;
-        }
-        HistoryReasoning::Preserve => {
-            dyn_dialect.preserve_history_reasoning(id, obj)?;
-        }
+    let wire_messages = obj
+        .get("messages")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let replay = HistoryReplay::new(req, leading_messages, wire_messages);
+    if resolved_strip {
+        strip_history_reasoning(id, obj, &replay)?;
+    } else {
+        dyn_dialect.preserve_history_reasoning(id, obj, &replay)?;
     }
+    count_history_reasoning_strip(&replay);
 
     // payload_extras (provider-level) then req.provider_extras
     // (canonical, post-dispatch merge of provider + model). Both
@@ -485,6 +485,18 @@ fn count_reasoning_value_conflict(req: &ChatRequest) {
         crate::translation_drop_metrics::record_translation_drop(
             super::LANE,
             "history_reasoning_value_conflict",
+        );
+    }
+}
+
+/// Prior-turn reasoning this wire does not carry: the history step removed
+/// it from some message and sent nothing in its place.
+/// TRANSLATION-DROP: lane=openai-compat class=history_reasoning_stripped test=a_history_reasoning_strip_counts_once_per_request
+fn count_history_reasoning_strip(replay: &HistoryReplay<'_>) {
+    if replay.stripped() {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "history_reasoning_stripped",
         );
     }
 }

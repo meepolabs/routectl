@@ -12,6 +12,8 @@ use serde_json::Value;
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
 use routectl_core::{ChatRequest, Error, Message, MessageContent, Result};
 
+use super::HistoryReplay;
+
 use crate::openai_compat::util::build_reasoning_detail;
 
 /// Whether reasoning is "on for wire purposes" -- the single predicate that
@@ -228,44 +230,157 @@ pub(super) fn lift_delta_reasoning_content(
 pub(in crate::openai_compat) fn strip_history_reasoning(
     id: &str,
     obj: &mut serde_json::Map<String, Value>,
-    tap: Option<&WireTap>,
+    replay: &HistoryReplay<'_>,
 ) -> Result<()> {
-    let messages = obj
-        .get_mut("messages")
-        .and_then(|v| v.as_array_mut())
-        .ok_or_else(|| Error::Internal(format!("provider `{id}`: messages is not an array")))?;
-
-    for (index, msg) in messages.iter_mut().enumerate() {
-        let Some(m) = msg.as_object_mut() else {
-            continue;
-        };
-        let mut removed = false;
-        for key in HISTORY_REASONING_KEYS {
-            removed |= m.remove(key).is_some();
-        }
-        if removed && let Some(tap) = tap {
-            declare_history_reasoning_strip(tap, index);
-        }
+    for (index, m) in message_objects(id, obj)? {
+        remove_reasoning_keys(m).declare(replay, index);
     }
     Ok(())
 }
 
-/// Declare every reasoning slot of message `index` removed: the ingress may
-/// have renamed the client's slot (`reasoning_content` coalesces onto
-/// `reasoning`), so the removal is declared under each spelling.
-fn declare_history_reasoning_strip(tap: &WireTap, index: usize) {
-    for key in HISTORY_REASONING_KEYS {
-        crate::wire_declare::declare(
-            tap,
-            EditSite::HistoryReasoningStrip,
-            format!("/messages/{index}/{key}"),
-            EditKind::Remove,
-        );
+/// The per-message reasoning slots the history strip removes.
+pub(super) const HISTORY_REASONING_KEYS: [&str; 3] =
+    ["reasoning_content", "reasoning_details", "reasoning"];
+
+/// Every object in the body's `messages`, with its wire index.
+fn message_objects<'m>(
+    id: &str,
+    obj: &'m mut serde_json::Map<String, Value>,
+) -> Result<impl Iterator<Item = (usize, &'m mut serde_json::Map<String, Value>)>> {
+    let messages = obj
+        .get_mut("messages")
+        .and_then(|v| v.as_array_mut())
+        .ok_or_else(|| Error::Internal(format!("provider `{id}`: messages is not an array")))?;
+    Ok(messages
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(index, msg)| msg.as_object_mut().map(|m| (index, m))))
+}
+
+/// Remove every reasoning slot from `m`, saying what went.
+fn remove_reasoning_keys(m: &mut serde_json::Map<String, Value>) -> Removed {
+    let mut removed = Removed::Nothing;
+    for value in HISTORY_REASONING_KEYS
+        .iter()
+        .filter_map(|key| m.remove(*key))
+    {
+        if is_reasoning_value(&value) {
+            removed = Removed::Reasoning;
+        } else if removed == Removed::Nothing {
+            removed = Removed::EmptySlot;
+        }
+    }
+    removed
+}
+
+/// What [`remove_reasoning_keys`] took off one message.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Removed {
+    Nothing,
+    /// Only null or empty slots.
+    EmptySlot,
+    /// At least one slot holding reasoning.
+    Reasoning,
+}
+
+impl Removed {
+    /// Declare the removal from the message at wire index `index`; only
+    /// removed reasoning counts as a strip.
+    fn declare(self, replay: &HistoryReplay<'_>, index: usize) {
+        if self != Self::Nothing {
+            replay.declare_strip(index, self == Self::Reasoning);
+        }
     }
 }
 
-/// The per-message reasoning slots the history strip removes.
-const HISTORY_REASONING_KEYS: [&str; 3] = ["reasoning_content", "reasoning_details", "reasoning"];
+/// True for a slot value that holds reasoning: not null, not an empty
+/// string, not an empty array.
+const fn is_reasoning_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(entries) => !entries.is_empty(),
+        _ => true,
+    }
+}
+
+fn is_assistant(m: &serde_json::Map<String, Value>) -> bool {
+    m.get("role").and_then(Value::as_str) == Some("assistant")
+}
+
+/// The reasoning slots one message carried before a rename moved its
+/// reasoning onto a single target slot.
+#[derive(Default)]
+struct Carried {
+    reasoning: bool,
+    reasoning_content: bool,
+    reasoning_details: bool,
+}
+
+impl Carried {
+    fn of(m: &serde_json::Map<String, Value>) -> Self {
+        Self {
+            reasoning: m.contains_key("reasoning"),
+            reasoning_content: m.contains_key("reasoning_content"),
+            reasoning_details: m.contains_key("reasoning_details"),
+        }
+    }
+}
+
+/// Declare that the reasoning of the message at wire index `index`, which
+/// carried `before`, now sits under `emitted` alone. Canonical `reasoning`
+/// stands for every key the client wrote it under: each such key other than
+/// `emitted` is removed, and `emitted` is added unless the client already
+/// sent that slot. A `reasoning_details` array lowered to text is not
+/// declared: lowering drops its non-text entries, so it stays a finding.
+fn declare_renamed(replay: &HistoryReplay<'_>, index: usize, before: &Carried, emitted: &str) {
+    let site = EditSite::HistoryReasoningRename;
+    let mut sent = Vec::with_capacity(3);
+    if before.reasoning {
+        sent.extend_from_slice(replay.client_keys());
+    }
+    if before.reasoning_content {
+        sent.push("reasoning_content");
+    }
+    if before.reasoning_details {
+        sent.push("reasoning_details");
+    }
+    for key in sent
+        .iter()
+        .filter(|key| **key != emitted && **key != "reasoning_details")
+    {
+        replay.declare(site, index, key, EditKind::Remove);
+    }
+    if !sent.contains(&emitted) {
+        replay.declare(site, index, emitted, EditKind::Add);
+    }
+}
+
+/// Write each assistant turn's canonical `reasoning` under every key the
+/// Chat client wrote reasoning under. A request with no recorded key, or
+/// one whose client wrote `reasoning`, leaves the body as serialized.
+pub(super) fn replay_under_client_keys(
+    id: &str,
+    obj: &mut serde_json::Map<String, Value>,
+    replay: &HistoryReplay<'_>,
+) -> Result<()> {
+    if !replay.renames_reasoning() {
+        return Ok(());
+    }
+    let keys = replay.client_keys();
+    for (_, m) in message_objects(id, obj)? {
+        if !is_assistant(m) {
+            continue;
+        }
+        let Some(value) = m.remove("reasoning") else {
+            continue;
+        };
+        for key in keys {
+            m.insert((*key).to_string(), value.clone());
+        }
+    }
+    Ok(())
+}
 
 /// Preserve outgoing assistant reasoning as a `reasoning_content`
 /// string field for dialects that echo it back under that name; the
@@ -273,118 +388,137 @@ const HISTORY_REASONING_KEYS: [&str; 3] = ["reasoning_content", "reasoning_detai
 /// Falls back to lowering `reasoning_details` to a joined text string.
 ///
 /// An assistant turn with no non-empty reasoning source leaves without the
-/// key, whether or not it carries `tool_calls`.
+/// key, whether or not it carries `tool_calls`. Every rename is declared
+/// on `replay`, and reasoning removed with nothing sent in its place is
+/// declared and recorded as a strip.
 pub(super) fn preserve_history_reasoning_content(
     id: &str,
     obj: &mut serde_json::Map<String, Value>,
+    replay: &HistoryReplay<'_>,
 ) -> Result<()> {
-    let messages = obj
-        .get_mut("messages")
-        .and_then(|v| v.as_array_mut())
-        .ok_or_else(|| Error::Internal(format!("provider `{id}`: messages is not an array")))?;
-
-    for msg in messages.iter_mut() {
-        let Some(m) = msg.as_object_mut() else {
-            continue;
-        };
-        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
-        if role != "assistant" {
+    for (index, m) in message_objects(id, obj)? {
+        if !is_assistant(m) {
             // DeepSeek 400s if reasoning fields appear on user/tool messages.
-            m.remove("reasoning_content");
-            m.remove("reasoning_details");
-            m.remove("reasoning");
+            remove_reasoning_keys(m).declare(replay, index);
             continue;
         }
-        lift_assistant_reasoning_content(id, m);
+        let before = Carried::of(m);
+        match reasoning_content_text(id, m) {
+            Some(text) => {
+                remove_reasoning_keys(m);
+                m.insert("reasoning_content".into(), Value::String(text));
+                declare_renamed(replay, index, &before, "reasoning_content");
+            }
+            None => {
+                remove_reasoning_keys(m).declare(replay, index);
+            }
+        }
     }
     Ok(())
 }
 
-/// Rename or lower one assistant message's reasoning onto
-/// `reasoning_content`, inserting the key only when a non-empty source
-/// exists. Always clears the `reasoning` / `reasoning_details` slots.
-fn lift_assistant_reasoning_content(id: &str, m: &mut serde_json::Map<String, Value>) {
+/// The text one assistant message's reasoning goes out as under
+/// `reasoning_content`: an existing string there, else a non-empty
+/// `reasoning` string, else its `reasoning_details` lowered to text.
+/// `Value::Null` in `reasoning` counts as absent so NIM's dual-null shape
+/// doesn't preempt the `reasoning_details` fallback. `None` when nothing
+/// non-empty is there.
+fn reasoning_content_text(id: &str, m: &serde_json::Map<String, Value>) -> Option<String> {
+    let non_empty = |key: &str| {
+        m.get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
     if m.contains_key("reasoning_content") {
-        m.remove("reasoning_details");
-        m.remove("reasoning");
-        return;
+        return non_empty("reasoning_content");
     }
-    // Treat `Value::Null` in `reasoning` as absent so NIM's dual-null
-    // shape doesn't preempt the reasoning_details fallback.
-    if let Some(reasoning) = m.get("reasoning") {
-        if !reasoning.is_null() {
-            if let Some(s) = reasoning.as_str()
-                && !s.is_empty()
-            {
-                m.insert("reasoning_content".into(), Value::String(s.to_string()));
-            }
-            m.remove("reasoning");
-            m.remove("reasoning_details");
-            return;
-        }
-        m.remove("reasoning");
+    if m.get("reasoning").is_some_and(|v| !v.is_null()) {
+        return non_empty("reasoning");
     }
-    if let Some(details) = m.remove("reasoning_details") {
-        let lowered = lower_reasoning_details_to_text(&details, id);
-        if !lowered.is_empty() {
-            m.insert("reasoning_content".into(), Value::String(lowered));
-        }
-    }
+    m.get("reasoning_details")
+        .map(|details| lower_reasoning_details_to_text(details, id))
+        .filter(|lowered| !lowered.is_empty())
 }
 
 /// Preserve outgoing assistant reasoning as a structured
 /// `reasoning_details` array. OpenRouter accepts the Anthropic-aligned
-/// typed shape verbatim. If only the plaintext `reasoning` slot is
-/// present, lift it into a single typed entry tagged with
-/// `format_tag`.
+/// typed shape verbatim. Plain text alone (`reasoning`, else
+/// `reasoning_content`) goes out as a single typed text entry tagged with
+/// `format_tag`. Every rename is declared on `replay`, and reasoning
+/// removed with nothing sent in its place is declared and recorded as a
+/// strip.
 pub(super) fn preserve_history_reasoning_details(
     id: &str,
     obj: &mut serde_json::Map<String, Value>,
     format_tag: &str,
+    replay: &HistoryReplay<'_>,
 ) -> Result<()> {
-    let messages = obj
-        .get_mut("messages")
-        .and_then(|v| v.as_array_mut())
-        .ok_or_else(|| Error::Internal(format!("provider `{id}`: messages is not an array")))?;
-
-    for msg in messages.iter_mut() {
-        let Some(m) = msg.as_object_mut() else {
-            continue;
-        };
-        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
-        if role != "assistant" {
-            m.remove("reasoning_content");
-            m.remove("reasoning_details");
-            m.remove("reasoning");
+    for (index, m) in message_objects(id, obj)? {
+        if !is_assistant(m) {
+            remove_reasoning_keys(m).declare(replay, index);
             continue;
         }
-        if m.contains_key("reasoning_details") {
-            m.remove("reasoning");
-            m.remove("reasoning_content");
-            continue;
-        }
-        let plaintext = m
-            .remove("reasoning")
-            .and_then(|v| v.as_str().map(std::string::ToString::to_string))
-            .or_else(|| {
-                m.remove("reasoning_content")
-                    .and_then(|v| v.as_str().map(std::string::ToString::to_string))
+        let before = Carried::of(m);
+        let plaintext = ["reasoning", "reasoning_content"]
+            .into_iter()
+            .find_map(|key| {
+                m.get(key)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_string)
             });
-        if let Some(text) = plaintext
-            && !text.is_empty()
-        {
-            m.insert(
-                "reasoning_details".into(),
-                serde_json::json!([{
-                    "type": "reasoning.text",
-                    "format": format_tag,
-                    "index": 0,
-                    "text": text,
-                }]),
-            );
+        if let Some(details) = m.get("reasoning_details") {
+            if before.reasoning || before.reasoning_content {
+                let carried = plaintext
+                    .as_deref()
+                    .is_none_or(|text| details_carry_text(details, text));
+                m.remove("reasoning");
+                m.remove("reasoning_content");
+                if carried {
+                    declare_renamed(replay, index, &before, "reasoning_details");
+                } else {
+                    replay.declare_strip(index, true);
+                }
+            }
+            continue;
+        }
+        let removed = remove_reasoning_keys(m);
+        match plaintext {
+            Some(text) => {
+                m.insert(
+                    "reasoning_details".into(),
+                    serde_json::json!([{
+                        "type": "reasoning.text",
+                        "format": format_tag,
+                        "index": 0,
+                        "text": text,
+                    }]),
+                );
+                declare_renamed(replay, index, &before, "reasoning_details");
+            }
+            None => removed.declare(replay, index),
         }
     }
     Ok(())
+}
+
+/// True when `details` already holds `text`: one entry's `text` or
+/// `summary`, or all of them joined in order.
+fn details_carry_text(details: &Value, text: &str) -> bool {
+    let Some(entries) = details.as_array() else {
+        return false;
+    };
+    let texts: Vec<&str> = entries
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .get("text")
+                .or_else(|| entry.get("summary"))
+                .and_then(Value::as_str)
+        })
+        .collect();
+    texts.contains(&text) || texts.concat() == text
 }
 
 /// Lower a `reasoning_details` array (Anthropic-aligned typed shape)
@@ -473,7 +607,7 @@ mod tests {
             "reasoning_details": [{"type":"reasoning.text","text":"d"}],
             "reasoning": "r",
         }]));
-        strip_history_reasoning("test", &mut obj, None).unwrap();
+        strip_history_reasoning("test", &mut obj, &HistoryReplay::default()).unwrap();
         let m = obj["messages"][0].as_object().unwrap();
         assert!(m.get("reasoning_content").is_none());
         assert!(m.get("reasoning_details").is_none());
@@ -486,7 +620,7 @@ mod tests {
     fn strip_history_reasoning_no_op_when_no_reasoning_fields() {
         let mut obj = body_with_messages(json!([{"role":"user","content":"hi"}]));
         let before = obj["messages"][0].clone();
-        strip_history_reasoning("test", &mut obj, None).unwrap();
+        strip_history_reasoning("test", &mut obj, &HistoryReplay::default()).unwrap();
         assert_eq!(obj["messages"][0], before);
     }
 
@@ -501,7 +635,7 @@ mod tests {
             "content": "ok",
             "reasoning": "I considered the options",
         }]));
-        preserve_history_reasoning_content("test", &mut obj).unwrap();
+        preserve_history_reasoning_content("test", &mut obj, &HistoryReplay::default()).unwrap();
         let m = obj["messages"][0].as_object().unwrap();
         assert_eq!(
             m.get("reasoning_content").and_then(|v| v.as_str()),
@@ -520,7 +654,7 @@ mod tests {
             "reasoning": "should be dropped",
             "reasoning_details": [{"type":"reasoning.text","text":"d"}],
         }]));
-        preserve_history_reasoning_content("test", &mut obj).unwrap();
+        preserve_history_reasoning_content("test", &mut obj, &HistoryReplay::default()).unwrap();
         let m = obj["messages"][0].as_object().unwrap();
         assert_eq!(m["reasoning_content"], "already there");
         assert!(m.get("reasoning").is_none());
@@ -539,7 +673,7 @@ mod tests {
                 {"type":"reasoning.text","text":"second","format":"deepseek-v1"},
             ],
         }]));
-        preserve_history_reasoning_content("test", &mut obj).unwrap();
+        preserve_history_reasoning_content("test", &mut obj, &HistoryReplay::default()).unwrap();
         let m = obj["messages"][0].as_object().unwrap();
         assert_eq!(m["reasoning_content"], "first second");
         assert!(m.get("reasoning_details").is_none());
@@ -554,7 +688,7 @@ mod tests {
             {"role":"user","content":"hi","reasoning":"shouldnotbehere"},
             {"role":"tool","content":"r","reasoning_content":"alsono"},
         ]));
-        preserve_history_reasoning_content("test", &mut obj).unwrap();
+        preserve_history_reasoning_content("test", &mut obj, &HistoryReplay::default()).unwrap();
         let user = obj["messages"][0].as_object().unwrap();
         let tool = obj["messages"][1].as_object().unwrap();
         assert!(user.get("reasoning").is_none());
@@ -569,7 +703,7 @@ mod tests {
             "content": "ok",
             "reasoning": "",
         }]));
-        preserve_history_reasoning_content("test", &mut obj).unwrap();
+        preserve_history_reasoning_content("test", &mut obj, &HistoryReplay::default()).unwrap();
         let m = obj["messages"][0].as_object().unwrap();
         assert!(m.get("reasoning_content").is_none());
         assert!(m.get("reasoning").is_none());
@@ -583,7 +717,7 @@ mod tests {
             "tool_calls": [{"id": "call_1", "type": "function",
                             "function": {"name": "lookup", "arguments": "{}"}}],
         }]));
-        preserve_history_reasoning_content("test", &mut obj).unwrap();
+        preserve_history_reasoning_content("test", &mut obj, &HistoryReplay::default()).unwrap();
         let m = obj["messages"][0].as_object().unwrap();
         assert!(m.get("reasoning_content").is_none(), "got {m:?}");
         assert!(m.get("tool_calls").is_some());
@@ -600,7 +734,13 @@ mod tests {
             "reasoning": "stale legacy",
             "reasoning_content": "stale legacy",
         }]));
-        preserve_history_reasoning_details("test", &mut obj, "deepseek-v1").unwrap();
+        preserve_history_reasoning_details(
+            "test",
+            &mut obj,
+            "deepseek-v1",
+            &HistoryReplay::default(),
+        )
+        .unwrap();
         let m = obj["messages"][0].as_object().unwrap();
         assert!(m.get("reasoning_details").is_some());
         assert_eq!(m["reasoning_details"][0]["text"], "already");
@@ -615,7 +755,13 @@ mod tests {
             "content": "ok",
             "reasoning": "thought process",
         }]));
-        preserve_history_reasoning_details("test", &mut obj, "openrouter-v1").unwrap();
+        preserve_history_reasoning_details(
+            "test",
+            &mut obj,
+            "openrouter-v1",
+            &HistoryReplay::default(),
+        )
+        .unwrap();
         let m = obj["messages"][0].as_object().unwrap();
         let arr = m["reasoning_details"].as_array().unwrap();
         assert_eq!(arr.len(), 1);

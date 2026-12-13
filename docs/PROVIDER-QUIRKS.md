@@ -78,6 +78,13 @@ reasoning_dialect = "deepseek"          # so response reasoning lifts correctly
 history_reasoning = "preserve"          # echoes reasoning_content back to upstream
 ```
 
+Under `preserve`, prior reasoning goes out as `reasoning_content`
+whatever key the Chat client wrote it under; a client that sent
+`reasoning` (or both keys) sees that key renamed. Under the default strip
+(and under `history_reasoning = "strip"` on any dialect) the reasoning is
+removed, and each request that loses some counts once as
+`history_reasoning_stripped` on the `openai-compat` lane.
+
 Under `preserve`, an assistant turn that carries `tool_calls` always
 leaves with a `reasoning_content` key -- an empty string when the turn
 had no reasoning -- because DeepSeek's thinking mode rejects a tool-call
@@ -401,6 +408,8 @@ reasoning_dialect = "openrouter"
 ```
 
 OpenRouter uses `HTTP-Referer` to identify your app in its rankings and `X-Title` as the app's display name (<https://openrouter.ai/docs/app-attribution>, read 2026-12-05).
+
+**Prior-turn reasoning**: with the `openrouter` dialect, `history_reasoning = "auto"` (the default) sends each assistant turn's prior reasoning as `reasoning_details`, with no legacy `reasoning` key. A `reasoning_details` array the client sent back goes out as it came; plain-text reasoning (`reasoning` or `reasoning_content`, for example from Hermes) goes out as one `{"type": "reasoning.text", ...}` entry, so it is never dropped. This holds for library callers too, which before got the canonical `reasoning` string. Plain text on a turn whose `reasoning_details` array does not already hold it is the one case dropped; it is counted as `history_reasoning_stripped`.
 
 **Conversation id**: on an `openai-chat` entry whose `base_url` is on `openrouter.ai`, a request that has a conversation key carries a body field `session_id` set to the lowercase hex SHA-256 of that key; a request without one gets nothing added. A key routectl derives from the conversation's opening, when the harness sends no conversation id, counts as a key. routectl adds no `session_id` when the body already carries `session_id` or `prompt_cache_key` (from the client or from `payload_extras`), or when the entry's `header_extras` names `x-session-id`. See [CONFIGURATION.md](CONFIGURATION.md#conversation-id-sent-upstream).
 

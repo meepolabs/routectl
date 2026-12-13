@@ -18,9 +18,13 @@ pub mod raw_think_tag;
 pub(crate) mod util;
 pub mod vllm;
 
+use std::borrow::Cow;
+use std::cell::Cell;
+
 use serde_json::Value;
 
-use routectl_core::{ChatRequest, Message, Result};
+use routectl_core::wire_check::{EditKind, EditSite, WireTap};
+use routectl_core::{ChatReasoningKey, ChatRequest, Message, Result};
 
 use super::dialect::ReasoningDialect;
 
@@ -42,27 +46,27 @@ pub trait Dialect: Send + Sync {
         false
     }
 
-    /// Mutate outgoing message history to preserve reasoning in the
-    /// dialect-native shape:
-    ///   - DeepSeek / Vllm: rename canonical `reasoning` to wire
+    /// Mutate outgoing message history to keep reasoning in the shape
+    /// this dialect's upstream takes, declaring every rename on `replay`:
+    ///   - DeepSeek / Vllm: canonical `reasoning` goes out as
     ///     `reasoning_content` (DeepSeek v4+ requires echo-back).
-    ///   - OpenRouter: keep `reasoning_details` typed array as-is.
-    ///   - OpenAI / Passthrough / RawThinkTag: default no-op (no
-    ///     well-defined preserve shape on the wire).
+    ///   - OpenRouter: plain-text reasoning goes out as a typed
+    ///     `reasoning_details` entry; an existing array is kept as-is.
+    ///   - OpenAI / Passthrough / RawThinkTag (the default): each
+    ///     assistant turn's reasoning goes out under every key the Chat
+    ///     client wrote it under, with the canonical value; a request
+    ///     with no recorded key keeps canonical `reasoning`.
     ///
-    /// Called by the egress runtime when `history_reasoning =
-    /// "preserve"` is explicitly set on the provider, OR when the
-    /// dialect's default (`history_reasoning = "auto"`) is preserve.
-    /// Today `auto` defaults to strip for DeepSeek/Vllm and to no-op
-    /// for the others, so this method only fires on explicit operator
-    /// opt-in.
+    /// Called by the egress runtime whenever history reasoning is not
+    /// stripped: `history_reasoning = "preserve"`, or `"auto"` on a
+    /// dialect that does not strip by default.
     fn preserve_history_reasoning(
         &self,
         id: &str,
         obj: &mut serde_json::Map<String, Value>,
+        replay: &HistoryReplay<'_>,
     ) -> Result<()> {
-        let _ = (id, obj);
-        Ok(())
+        util::replay_under_client_keys(id, obj, replay)
     }
 
     /// Returns true if the response carries a `reasoning_content` field
@@ -106,6 +110,115 @@ pub trait Dialect: Send + Sync {
     fn apply_chunk(&self, id: &str, val: &mut Value, reasoning_index: &mut u32) -> Result<()> {
         let _ = (id, val, reasoning_index);
         Ok(())
+    }
+}
+
+/// What the history-reasoning step knows about a request beyond its body:
+/// the reasoning key the Chat client wrote, where each edit the step makes
+/// is declared to the wire check, and whether it stripped any reasoning.
+/// The default knows no key and declares nothing.
+#[derive(Default)]
+pub struct HistoryReplay<'a> {
+    key: Option<ChatReasoningKey>,
+    tap: Option<&'a WireTap>,
+    indices: MessageIndices<'a>,
+    stripped: Cell<bool>,
+}
+
+/// How a wire message index becomes the index the wire check names it by.
+#[derive(Clone, Copy, Default)]
+enum MessageIndices<'a> {
+    /// No client record: the wire index is used as is.
+    #[default]
+    Wire,
+    /// The client index of each canonical message, behind `leading` wire
+    /// messages that have none (the lowered top-level system).
+    Client { leading: usize, client: &'a [usize] },
+    /// The record no longer matches the wire body, so no message can be
+    /// named and nothing is declared.
+    Unmatched,
+}
+
+impl<'a> HistoryReplay<'a> {
+    /// The replay context for `req` whose assembled body holds
+    /// `wire_messages` messages, the first `leading` of them written by
+    /// this egress rather than taken from `req.messages`.
+    pub(in crate::openai_compat) fn new(
+        req: &'a ChatRequest,
+        leading: usize,
+        wire_messages: usize,
+    ) -> Self {
+        let client = req.routectl_internal.chat_message_indices.as_slice();
+        let indices = if client.is_empty() {
+            MessageIndices::Wire
+        } else if client.len() == req.messages.len() && client.len() + leading == wire_messages {
+            MessageIndices::Client { leading, client }
+        } else {
+            MessageIndices::Unmatched
+        };
+        Self {
+            key: req.routectl_internal.chat_reasoning_key,
+            tap: crate::wire_declare::tap(req),
+            indices,
+            stripped: Cell::new(false),
+        }
+    }
+
+    /// True when the step removed reasoning from some message without
+    /// sending it under another name.
+    pub(in crate::openai_compat) const fn stripped(&self) -> bool {
+        self.stripped.get()
+    }
+
+    /// Declare every reasoning slot of the message at wire index `wire`
+    /// removed, under each spelling: the ingress may have folded the
+    /// client's slot onto `reasoning`. `lost` records that a slot held
+    /// reasoning, not only a null or empty value.
+    pub(crate) fn declare_strip(&self, wire: usize, lost: bool) {
+        if lost {
+            self.stripped.set(true);
+        }
+        for key in util::HISTORY_REASONING_KEYS {
+            self.declare(EditSite::HistoryReasoningStrip, wire, key, EditKind::Remove);
+        }
+    }
+
+    /// The key or keys the client wrote prior-turn reasoning under;
+    /// canonical `reasoning` when no key is recorded.
+    pub(crate) const fn client_keys(&self) -> &'static [&'static str] {
+        match self.key {
+            Some(ChatReasoningKey::ReasoningContent) => &["reasoning_content"],
+            Some(ChatReasoningKey::Both) => &["reasoning", "reasoning_content"],
+            _ => &["reasoning"],
+        }
+    }
+
+    /// True when the client wrote reasoning under some key other than
+    /// canonical `reasoning` alone.
+    pub(crate) fn renames_reasoning(&self) -> bool {
+        self.client_keys() != ["reasoning"]
+    }
+
+    /// Declare an edit at `key` of the message at wire index `wire`, when
+    /// a tap listens and the message can be named.
+    pub(crate) fn declare(&self, site: EditSite, wire: usize, key: &str, kind: EditKind) {
+        let Some(tap) = self.tap else {
+            return;
+        };
+        if let Some(index) = self.client_index(wire) {
+            let path: Cow<'static, str> = format!("/messages/{index}/{key}").into();
+            crate::wire_declare::declare(tap, site, path, kind);
+        }
+    }
+
+    fn client_index(&self, wire: usize) -> Option<usize> {
+        match self.indices {
+            MessageIndices::Wire => Some(wire),
+            MessageIndices::Client { leading, client } => wire
+                .checked_sub(leading)
+                .and_then(|i| client.get(i).copied()),
+            MessageIndices::Unmatched => None,
+        }
     }
 }
 

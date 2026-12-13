@@ -208,3 +208,40 @@ fn the_lift_declares_only_the_turns_it_moved() {
         assert_eq!(role_edits(&req), want, "{name}");
     }
 }
+
+#[test]
+fn the_ingress_records_the_client_index_of_each_message_left_after_the_lift() {
+    let rows: [(&str, Value, Vec<usize>); 4] = [
+        (
+            "no system",
+            json!({"model": "m", "messages": [user("a"), user("b")]}),
+            vec![0, 1],
+        ),
+        (
+            "leading and mid-conversation systems",
+            json!({"model": "m",
+                   "messages": [system("a"), user("b"), system("c"), user("d")]}),
+            vec![1, 3],
+        ),
+        (
+            "a system that stays in place",
+            json!({"model": "m",
+                   "messages": [user("a"),
+                                {"role": "system", "content": [image_part()]},
+                                user("b")]}),
+            vec![0, 1, 2],
+        ),
+        (
+            "top-level system with a system turn",
+            json!({"model": "m", "system": "primary",
+                   "messages": [system("a"), user("b")]}),
+            vec![1],
+        ),
+    ];
+
+    for (name, body, want) in rows {
+        let req = parse(body);
+        assert_eq!(req.routectl_internal.chat_message_indices, want, "{name}");
+        assert_eq!(req.messages.len(), want.len(), "{name}");
+    }
+}
