@@ -50,9 +50,9 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use routectl_core::{
-    ChatChunk, ChatResponse, ChunkDelta, Message, MessageContent, OpaqueSseEvent, ReasoningDetail,
-    ReasoningDetailKind, ResponsesEnvelope, ResponsesItemMembers, Result, Role, UpstreamMeta,
-    Usage, UsageDelta, is_responses_family, renders_unknowns, schema::Choice,
+    ChatChunk, ChatResponse, ChunkDelta, Message, MessageContent, MessageItemKey, OpaqueSseEvent,
+    ReasoningDetail, ReasoningDetailKind, ResponsesEnvelope, ResponsesItemMembers, Result, Role,
+    UpstreamMeta, Usage, UsageDelta, is_responses_family, renders_unknowns, schema::Choice,
 };
 
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
@@ -63,7 +63,7 @@ use super::render::{
     ReasoningItemBuilder, ReasoningPartKey, accumulate_reasoning_detail, declare_error_omission,
     declare_message_item_status, declare_status_rebuild, function_call_item, message_item,
     output_text_block, reasoning_item, render_responses_response_declared, stamp_namespace,
-    status_from_finish_reason, with_function_call_members, with_message_members,
+    status_from_finish_reason, with_function_call_members, with_message_members, with_part_members,
     with_reasoning_members, with_response_members,
 };
 use super::stream_carriage::{
@@ -354,6 +354,7 @@ fn ensure_text_item(
     if let Some(OpenOutputItem::Text {
         output_index,
         item_id,
+        ..
     }) = &state.open
         && *item_id == state.message_item_id
     {
@@ -365,15 +366,18 @@ fn ensure_text_item(
         declare_message_item_status(index, edits);
     }
     let item_id = state.message_item_id.clone();
+    let key = message_item_key(state, item_id.as_deref());
     let added = with_message_members(
         message_item(item_id.as_deref(), "in_progress", Vec::new()),
         &state.added_item_members,
+        Some(&key),
     );
     note_opened(&added, output_index, &mut state.carried);
     let opened = added.clone();
     state.open = Some(OpenOutputItem::Text {
         output_index,
         item_id,
+        key,
     });
     state.current_text.clear();
     push_event(
@@ -397,6 +401,28 @@ fn ensure_text_item(
     );
     replay_held(&opened, state, events, edits);
     output_index
+}
+
+/// The key of the upstream message item `id`, as the egress keyed its
+/// parts' members: given the first time the render opens an item for the
+/// id, and reused when it opens one for the same id again.
+fn message_item_key(state: &mut ResponsesStreamState, id: Option<&str>) -> MessageItemKey {
+    if let Some(key) = opened_item_key(state, id) {
+        return key;
+    }
+    let key = state.message_keys.next(id.unwrap_or_default());
+    state
+        .message_item_keys
+        .push((id.map(str::to_owned), key.clone()));
+    key
+}
+
+fn opened_item_key(state: &ResponsesStreamState, id: Option<&str>) -> Option<MessageItemKey> {
+    state
+        .message_item_keys
+        .iter()
+        .find(|(opened, _)| opened.as_deref() == id)
+        .map(|(_, key)| key.clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -705,16 +731,20 @@ fn close_open_item(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>)
         Some(OpenOutputItem::Text {
             output_index,
             item_id,
+            key,
         }) => {
             let text = std::mem::take(&mut state.current_text);
+            let item_members = finished_item_members(state);
             let done_item = with_message_members(
                 message_item(
                     item_id.as_deref(),
                     "completed",
                     vec![output_text_block(&text)],
                 ),
-                &finished_item_members(state),
+                &item_members,
+                Some(&key),
             );
+            let done_part = with_part_members(output_text_block(&text), &item_members, &key, 0);
             push_event(
                 state,
                 events,
@@ -732,7 +762,7 @@ fn close_open_item(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>)
                 json!({
                     "output_index": output_index,
                     "content_index": 0,
-                    "part": output_text_block(&text),
+                    "part": done_part,
                 }),
             );
             push_event(
@@ -873,6 +903,7 @@ fn completed_output(state: &ResponsesStreamState) -> Vec<Value> {
         with_message_members(
             message_item(id.as_deref(), "completed", vec![output_text_block(text)]),
             &item_members,
+            opened_item_key(state, id.as_deref()).as_ref(),
         )
     });
     let after_first_message = output

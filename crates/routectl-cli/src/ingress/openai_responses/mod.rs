@@ -132,6 +132,12 @@ pub struct ResponsesStreamState {
     /// The upstream message item id the latest text chunk belonged to. A
     /// text chunk carrying no id continues this item.
     message_item_id: Option<String>,
+    /// The key each message item id the render opened an item for was
+    /// given, in first-opened order, so its parts' carried members are
+    /// found under the key the egress gave the same upstream item.
+    message_item_keys: Vec<(Option<String>, routectl_core::MessageItemKey)>,
+    /// Hands out [`Self::message_item_keys`].
+    message_keys: routectl_core::MessageItemKeys,
     /// Text streamed into the CURRENT open message item, reset each time
     /// a new message item opens. Drives the per-item `output_text.done`
     /// body so a superseded item closes with only its own text.
@@ -173,6 +179,7 @@ enum OpenOutputItem {
     Text {
         output_index: u64,
         item_id: Option<String>,
+        key: routectl_core::MessageItemKey,
     },
     /// A `reasoning` item streaming summary / text deltas. `detail_id`
     /// groups emitted details (matching the non-stream renderer's

@@ -11,11 +11,12 @@ use serde_json::{Value, json};
 use routectl_core::wire_check::IngressDialect;
 use routectl_core::{
     BEDROCK_MANTLE, CODEX_OAUTH, ChatResponse, ContentPart, KnownContentPart, Message,
-    MessageContent, OPENAI_APIKEY, OPENAI_RESPONSES_V1, ReasoningDetail, ReasoningDetailKind,
-    ResponsesEnvelope, ResponsesItemMembers, Role, UpstreamMeta, Usage, schema::Choice,
+    MessageContent, MessageItemKey, OPENAI_APIKEY, OPENAI_RESPONSES_V1, ReasoningDetail,
+    ReasoningDetailKind, ResponsesEnvelope, ResponsesItemMembers, Role, UpstreamMeta, Usage,
+    schema::Choice,
 };
 
-use super::render_responses_response;
+use super::{RESERVED_OUTPUT_TEXT_PART, output_text_block, render_responses_response};
 
 // ---------------------------------------------------------------------------
 // Builders
@@ -1461,5 +1462,159 @@ fn a_complete_render_declares_the_error_it_omits_unless_the_response_failed() {
 
         assert_eq!(declared, want, "{name}");
         assert!(!has_error, "{name}: the complete render writes no error");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// output_text part members
+// ---------------------------------------------------------------------------
+
+/// A text answer from message item `msg_1`, its carrier stamped with
+/// `dialect` and holding `parts` as part members, each under its item key
+/// and part position.
+fn response_with_part_members(
+    dialect: Option<IngressDialect>,
+    parts: Vec<(MessageItemKey, u32, Value)>,
+) -> ChatResponse {
+    let mut resp = response_with(
+        assistant_message(MessageContent::Text("x".into())),
+        Some("stop"),
+    );
+    let mut envelope = ResponsesEnvelope::default();
+    envelope.message_item_id = Some("msg_1".into());
+    for (key, index, members) in parts {
+        envelope
+            .item_members
+            .message_parts
+            .insert((key, index), object(members));
+    }
+    let meta = UpstreamMeta::from_responses_envelope(envelope);
+    resp.upstream_meta = Some(match dialect {
+        Some(dialect) => meta.with_wire_dialect(dialect),
+        None => meta,
+    });
+    resp
+}
+
+fn logprobs(value: i64) -> Value {
+    json!({"logprobs": [{"token": "x", "logprob": value}]})
+}
+
+#[test]
+fn a_responses_upstream_gets_its_output_text_logprobs_back() {
+    // Arrange
+    let resp = response_with_part_members(
+        Some(IngressDialect::Responses),
+        vec![(MessageItemKey::Id("msg_1".into()), 0, logprobs(-1))],
+    );
+
+    // Act
+    let v = render_responses_response(resp).unwrap();
+
+    // Assert
+    assert_eq!(
+        output(&v)[0]["content"],
+        json!([{"type": "output_text", "text": "x", "annotations": [],
+                "logprobs": [{"token": "x", "logprob": -1}]}])
+    );
+}
+
+/// The render emits one message item with one output_text part. Members of
+/// a second upstream message item, or of a part past the first, have no part
+/// to land on, and never land on the one the render emits.
+#[test]
+fn a_part_the_render_does_not_emit_lends_its_members_to_no_other() {
+    let rows = [
+        (
+            "second message item",
+            vec![(MessageItemKey::Ordinal(1), 0, logprobs(-2))],
+        ),
+        (
+            "second message item with its own id",
+            vec![(MessageItemKey::Id("msg_2".into()), 0, logprobs(-2))],
+        ),
+        (
+            "second part of the item",
+            vec![(MessageItemKey::Id("msg_1".into()), 1, logprobs(-2))],
+        ),
+    ];
+    for (row, parts) in rows {
+        // Arrange
+        let resp = response_with_part_members(Some(IngressDialect::Responses), parts);
+
+        // Act
+        let v = render_responses_response(resp).unwrap();
+
+        // Assert
+        assert_eq!(
+            output(&v)[0]["content"],
+            json!([{"type": "output_text", "text": "x", "annotations": []}]),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn a_carried_part_member_never_replaces_the_render_text_type_or_annotations() {
+    // Arrange
+    let resp = response_with_part_members(
+        Some(IngressDialect::Responses),
+        vec![(
+            MessageItemKey::Id("msg_1".into()),
+            0,
+            json!({"type": "carried", "text": "carried", "annotations": ["carried"],
+                   "logprobs": []}),
+        )],
+    );
+
+    // Act
+    let v = render_responses_response(resp).unwrap();
+
+    // Assert
+    assert_eq!(
+        output(&v)[0]["content"],
+        json!([{"type": "output_text", "text": "x", "annotations": [], "logprobs": []}])
+    );
+}
+
+#[test]
+fn the_reserved_part_names_are_what_the_render_writes() {
+    let mut written: Vec<String> = output_text_block("x")
+        .as_object()
+        .expect("part object")
+        .keys()
+        .cloned()
+        .collect();
+    let mut reserved: Vec<String> = RESERVED_OUTPUT_TEXT_PART
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
+    written.sort_unstable();
+    reserved.sort_unstable();
+    assert_eq!(written, reserved);
+}
+
+#[test]
+fn part_members_carried_from_another_dialect_or_unstamped_are_not_rendered() {
+    let rows = [
+        ("unstamped", None),
+        ("anthropic", Some(IngressDialect::Anthropic)),
+        ("chat", Some(IngressDialect::Chat)),
+    ];
+    for (row, dialect) in rows {
+        // Arrange
+        let resp = response_with_part_members(
+            dialect,
+            vec![(MessageItemKey::Id("msg_1".into()), 0, logprobs(-1))],
+        );
+
+        // Act
+        let v = render_responses_response(resp).unwrap();
+
+        // Assert
+        assert!(
+            output(&v)[0]["content"][0].get("logprobs").is_none(),
+            "{row}: {v}"
+        );
     }
 }

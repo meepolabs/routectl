@@ -9,7 +9,7 @@
 use serde_json::{Value, json};
 
 use routectl_core::{
-    BEDROCK_MANTLE, CODEX_OAUTH, ChatChunk, ChunkChoice, ChunkDelta, OPENAI_APIKEY,
+    BEDROCK_MANTLE, CODEX_OAUTH, ChatChunk, ChunkChoice, ChunkDelta, MessageItemKey, OPENAI_APIKEY,
     OPENAI_RESPONSES_V1, ReasoningDetail, ReasoningDetailKind, ResponsesEnvelope,
     ResponsesItemMembers, UpstreamMeta,
 };
@@ -2093,4 +2093,141 @@ fn details_of_one_vendor_part_stream_as_one_part() {
             .expect("reasoning item in the completed body");
         assert_eq!(reasoning[field], done["item"][field], "{row}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// output_text part members
+// ---------------------------------------------------------------------------
+
+/// The chunk the egress carries a finished message item's part members on:
+/// the part at position 0 of the item keyed `key`, stamped as parsed from a
+/// Responses body.
+fn part_members_chunk(key: MessageItemKey, logprob: i64) -> ChatChunk {
+    let mut envelope = ResponsesEnvelope::default();
+    envelope.item_members.message_parts.insert(
+        (key, 0),
+        serde_json::Map::from_iter([(
+            "logprobs".to_owned(),
+            json!([{"token": "x", "logprob": logprob}]),
+        )]),
+    );
+    let mut chunk = text_chunk("");
+    chunk.choices.clear();
+    chunk.upstream_meta = Some(
+        UpstreamMeta::from_responses_envelope(envelope)
+            .with_wire_dialect(routectl_core::wire_check::IngressDialect::Responses),
+    );
+    chunk
+}
+
+/// Each `output_text` part the client got, with its item id, from the
+/// `content_part.done` events, the `output_item.done` items and the
+/// completed body.
+/// Each message item's id with its first content part.
+type ItemParts = Vec<(Value, Value)>;
+
+fn streamed_parts(events: &[SseEvent]) -> (Vec<Value>, ItemParts, ItemParts) {
+    let part_done = events_named(events, "response.content_part.done")
+        .into_iter()
+        .map(|e| e["part"].clone())
+        .collect();
+    let item_done = events_named(events, "response.output_item.done")
+        .into_iter()
+        .map(|e| (e["item"]["id"].clone(), e["item"]["content"][0].clone()))
+        .collect();
+    let completed = data_of(events, "response.completed")["response"]["output"]
+        .as_array()
+        .expect("output array")
+        .iter()
+        .map(|item| (item["id"].clone(), item["content"][0].clone()))
+        .collect();
+    (part_done, item_done, completed)
+}
+
+fn part(text: &str, logprob: i64) -> Value {
+    json!({"type": "output_text", "text": text, "annotations": [],
+           "logprobs": [{"token": "x", "logprob": logprob}]})
+}
+
+/// Two message items streamed one after the other, each with its own
+/// logprobs carried at its done event, keep their own on the closing part,
+/// the closing item and the completed body: by item id, and for an item
+/// the upstream sent with no id, by its position.
+#[test]
+fn each_streamed_message_item_keeps_its_own_logprobs() {
+    // (row, item ids, the keys the egress gave them)
+    let rows = [
+        (
+            "ids",
+            [Some("msg_a"), Some("msg_b")],
+            [
+                MessageItemKey::Id("msg_a".into()),
+                MessageItemKey::Id("msg_b".into()),
+            ],
+        ),
+        (
+            "first item without an id",
+            [None, Some("msg_b")],
+            [
+                MessageItemKey::Ordinal(0),
+                MessageItemKey::Id("msg_b".into()),
+            ],
+        ),
+    ];
+    for (row, ids, keys) in rows {
+        // Arrange
+        let [first_key, second_key] = keys;
+        let mut chunks = vec![item_text_chunk(ids[0], "a")];
+        chunks.push(part_members_chunk(first_key, -1));
+        chunks.push(item_text_chunk(ids[1], "b"));
+        chunks.push(part_members_chunk(second_key, -2));
+        chunks.push(finish_chunk("stop", None));
+        let mut state = fresh();
+
+        // Act
+        let mut events = Vec::new();
+        for chunk in chunks {
+            events.extend(render(&mut state, chunk));
+        }
+        events.extend(render_eos_internal(&mut state));
+
+        // Assert
+        let (part_done, item_done, completed) = streamed_parts(&events);
+        assert_eq!(part_done, [part("a", -1), part("b", -2)], "{row}");
+        let ids: Vec<Value> = ids.iter().map(|id| json!(id)).collect();
+        let expected = vec![
+            (ids[0].clone(), part("a", -1)),
+            (ids[1].clone(), part("b", -2)),
+        ];
+        assert_eq!(item_done, expected, "{row}");
+        assert_eq!(completed, expected, "{row}");
+    }
+}
+
+/// Part members carried for a message item the render never opened lend
+/// themselves to no item it did.
+#[test]
+fn part_members_of_an_unopened_item_reach_no_streamed_part() {
+    // Arrange
+    let mut state = fresh();
+    let chunks = vec![
+        item_text_chunk(Some("msg_a"), "a"),
+        part_members_chunk(MessageItemKey::Id("msg_z".into()), -9),
+        part_members_chunk(MessageItemKey::Ordinal(1), -9),
+        finish_chunk("stop", None),
+    ];
+
+    // Act
+    let mut events = Vec::new();
+    for chunk in chunks {
+        events.extend(render(&mut state, chunk));
+    }
+    events.extend(render_eos_internal(&mut state));
+
+    // Assert
+    let (part_done, item_done, completed) = streamed_parts(&events);
+    let plain = json!({"type": "output_text", "text": "a", "annotations": []});
+    assert_eq!(part_done, std::slice::from_ref(&plain));
+    assert_eq!(item_done, [(json!("msg_a"), plain.clone())]);
+    assert_eq!(completed, [(json!("msg_a"), plain)]);
 }

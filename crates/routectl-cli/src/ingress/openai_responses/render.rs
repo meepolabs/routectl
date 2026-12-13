@@ -65,8 +65,9 @@ use serde_json::{Map, Value, json};
 
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect, WirePath};
 use routectl_core::{
-    ChatResponse, ContentPart, KnownContentPart, Message, MessageContent, ReasoningDetail,
-    ReasoningDetailKind, ResponsesItemMembers, Result, is_responses_family, renders_unknowns,
+    ChatResponse, ContentPart, KnownContentPart, Message, MessageContent, MessageItemKey,
+    MessageItemKeys, ReasoningDetail, ReasoningDetailKind, ResponsesItemMembers, Result,
+    is_responses_family, renders_unknowns,
 };
 
 use routectl_providers::openai_responses::{
@@ -184,6 +185,13 @@ const RESERVED_USAGE: &[&str] = &[
 /// `message` item names this render owns, whether or not it emits them:
 /// the same list the egress leaves out of the item's carried members.
 const RESERVED_MESSAGE_ITEM: &[&str] = OUTPUT_MESSAGE_ITEM_KEYS;
+
+/// `output_text` part names this render owns: what [`output_text_block`]
+/// writes.
+pub(super) const RESERVED_OUTPUT_TEXT_PART: &[&str] = &["type", "text", "annotations"];
+
+/// The `output_text` part type.
+const OUTPUT_TEXT: &str = "output_text";
 
 /// `function_call` item names this render owns, whether or not it emits
 /// them. The upstream item's `id` and `status` are not among them: the
@@ -309,7 +317,8 @@ fn build_output(
         build_message_item(&msg.content, msg.refusal.as_deref(), message_item_id)
     {
         declare_message_item_status(output.len(), edits);
-        output.push(with_message_members(message_item, item_members));
+        let key = MessageItemKeys::default().next(message_item_id.unwrap_or_default());
+        output.push(with_message_members(message_item, item_members, Some(&key)));
     }
 
     output.extend(build_unmodeled_items(&msg.content));
@@ -326,11 +335,44 @@ fn build_output(
 }
 
 /// `item`, a `message` output item, with the members `item_members` carries
-/// for its `id` (an absent id is the empty key) added after its own.
-pub(super) fn with_message_members(item: Value, item_members: &ResponsesItemMembers) -> Value {
+/// for its `id` (an absent id is the empty key) added after its own, and
+/// each of its `output_text` parts with the members carried for the part at
+/// that position of the upstream item keyed `key`. Without a key, no part
+/// takes members.
+pub(super) fn with_message_members(
+    item: Value,
+    item_members: &ResponsesItemMembers,
+    key: Option<&MessageItemKey>,
+) -> Value {
     let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
     let members = item_members.message.get(id);
-    with_members(item, members, RESERVED_MESSAGE_ITEM)
+    let mut item = with_members(item, members, RESERVED_MESSAGE_ITEM);
+    if let (Some(key), Some(content)) = (key, item.get_mut("content").and_then(Value::as_array_mut))
+    {
+        for (index, part) in content.iter_mut().enumerate() {
+            *part = with_part_members(std::mem::take(part), item_members, key, index);
+        }
+    }
+    item
+}
+
+/// `part`, at `index` of the content of the message item keyed `key`, with
+/// the members `item_members` carries for that part added after its own,
+/// when it is an `output_text` part.
+pub(super) fn with_part_members(
+    part: Value,
+    item_members: &ResponsesItemMembers,
+    key: &MessageItemKey,
+    index: usize,
+) -> Value {
+    if part.get("type").and_then(Value::as_str) != Some(OUTPUT_TEXT) {
+        return part;
+    }
+    let Ok(index) = u32::try_from(index) else {
+        return part;
+    };
+    let members = item_members.message_parts.get(&(key.clone(), index));
+    with_members(part, members, RESERVED_OUTPUT_TEXT_PART)
 }
 
 /// `item`, a `function_call` output item, with the members `item_members`
@@ -488,7 +530,7 @@ fn build_unmodeled_items(content: &MessageContent) -> Vec<Value> {
 /// deserializes it via `#[serde(default)]`); emit an empty array since
 /// canonical does not carry annotations.
 pub(super) fn output_text_block(text: &str) -> Value {
-    json!({"type": "output_text", "text": text, "annotations": []})
+    json!({"type": OUTPUT_TEXT, "text": text, "annotations": []})
 }
 
 /// Re-emit a forward-compat `ContentPart::Other` as a Responses output
