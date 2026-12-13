@@ -449,3 +449,100 @@ fn chat_tools_differing_only_in_carried_members_project_apart() {
         .unwrap()
     );
 }
+
+#[test]
+fn chat_tools_differing_only_in_an_outer_member_named_like_a_canonical_one_project_apart() {
+    let rows = [
+        ("outer name", "name"),
+        ("outer description", "description"),
+        ("outer input_schema", "input_schema"),
+        ("outer strict", "strict"),
+        ("outer defer_loading", "defer_loading"),
+    ];
+    for (row, key) in rows {
+        // Arrange
+        let mut first = json!({"type": "function", "function": {"name": "t", "description": "d"}});
+        let mut second = first.clone();
+        first[key] = json!("a");
+        second[key] = json!("b");
+        let (first, second) = (chat_tool(first), chat_tool(second));
+        assert_ne!(
+            first.chat_function_value(),
+            second.chat_function_value(),
+            "row `{row}`: premise, the Chat wire values differ"
+        );
+
+        // Act
+        let first_bytes = projection_bytes(&first).unwrap();
+        let second_bytes = projection_bytes(&second).unwrap();
+
+        // Assert
+        assert_ne!(first_bytes, second_bytes, "row `{row}`");
+    }
+}
+
+#[test]
+fn a_null_outer_member_and_an_absent_one_project_apart() {
+    let rows = [
+        (
+            "null unmodeled member",
+            json!({"type": "function", "x": null, "function": {"name": "t"}}),
+        ),
+        (
+            "null cache marker",
+            json!({"type": "function", "cache_control": null, "function": {"name": "t"}}),
+        ),
+    ];
+    let bare = projection_bytes(&chat_tool(json!(
+        {"type": "function", "function": {"name": "t"}}
+    )))
+    .unwrap();
+    for (row, value) in rows {
+        // Arrange
+        let tool = chat_tool(value);
+        assert!(
+            tool.chat_tool_members().next().is_some(),
+            "row `{row}`: premise, the member is carried"
+        );
+
+        // Act
+        let bytes = projection_bytes(&tool).unwrap();
+
+        // Assert
+        assert_ne!(bytes, bare, "row `{row}`");
+    }
+}
+
+#[test]
+fn a_function_member_named_like_an_outer_one_projects_apart_from_it() {
+    // Arrange
+    let inner = chat_tool(json!({"type": "function", "function": {"name": "t", "x": 1}}));
+    let outer = chat_tool(json!({"type": "function", "x": 1, "function": {"name": "t"}}));
+    let named_tool =
+        chat_tool(json!({"type": "function", "function": {"name": "t", "tool": {"x": 1}}}));
+
+    // Act
+    let projected = [
+        projection_bytes(&inner).unwrap(),
+        projection_bytes(&outer).unwrap(),
+        projection_bytes(&named_tool).unwrap(),
+    ];
+
+    // Assert
+    assert_ne!(projected[0], projected[1], "function `x` vs tool `x`");
+    assert_ne!(projected[1], projected[2], "tool `x` vs function `tool`");
+}
+
+#[test]
+fn a_lifted_chat_tool_with_no_unmodeled_members_projects_as_its_canonical_form() {
+    // Arrange
+    let tool = chat_tool(json!({"type": "function", "function": {
+        "name": "t", "description": "d", "parameters": {"type": "object"}, "strict": true
+    }}));
+
+    // Act
+    let bytes = projection_bytes(&tool).unwrap();
+
+    // Assert
+    assert_eq!(bytes, serde_json::to_vec(&tool).unwrap());
+}

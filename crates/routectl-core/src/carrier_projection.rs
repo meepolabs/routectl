@@ -122,6 +122,11 @@ impl CustomTool {
 /// its `function` object never projects equal to a tool-level one.
 const CHAT_FUNCTION_KEY: &str = "function";
 
+/// Name the members of a lifted Chat function's tool object project under,
+/// so one named like a canonical member (`name`, `description`, ...) is
+/// never shadowed by it: the Chat egress sends it beside `function`.
+const CHAT_TOOL_KEY: &str = "tool";
+
 impl SystemBlock {
     /// The carried members a same-dialect egress may emit on this block:
     /// every `extras` member except one named like a member `SystemBlock`
@@ -152,6 +157,23 @@ fn merge_members<'a>(target: &mut Value, members: impl Iterator<Item = (&'a Stri
     };
     for (key, value) in members {
         target.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+}
+
+/// Set `members` as one object under `key` of `target`, unless there are
+/// none.
+fn insert_namespace<'a>(
+    target: &mut Value,
+    key: &str,
+    members: impl Iterator<Item = (&'a String, &'a Value)>,
+) {
+    let members: Map<String, Value> = members
+        .map(|(name, member)| (name.clone(), member.clone()))
+        .collect();
+    if !members.is_empty()
+        && let Value::Object(target) = target
+    {
+        target.insert(key.to_owned(), Value::Object(members));
     }
 }
 
@@ -293,16 +315,8 @@ impl sealed::Sealed for CustomTool {
         }
         project_through_value(self, serializer, |value| {
             merge_members(value, self.forwardable_extras());
-            merge_members(value, self.chat_tool_members());
-            let function: Map<String, Value> = self
-                .chat_function_members()
-                .map(|(key, member)| (key.clone(), member.clone()))
-                .collect();
-            if !function.is_empty()
-                && let Value::Object(tool) = value
-            {
-                tool.insert(CHAT_FUNCTION_KEY.to_owned(), Value::Object(function));
-            }
+            insert_namespace(value, CHAT_TOOL_KEY, self.chat_tool_members());
+            insert_namespace(value, CHAT_FUNCTION_KEY, self.chat_function_members());
         })
     }
 }

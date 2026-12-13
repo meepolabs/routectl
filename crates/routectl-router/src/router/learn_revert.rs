@@ -42,9 +42,14 @@ pub(super) enum MatchedEdit {
 
 impl MatchedEdit {
     /// The declared edits among `edits` matching `path`. The same edit
-    /// declared twice is one edit.
+    /// declared twice is one edit. A scalar-only rewrite never matches: it
+    /// explains a changed scalar client value to the wire check, and a
+    /// rejection carries no evidence that the value it names was one.
     pub(super) fn among(edits: &[DeclaredEdit], path: &WirePath) -> Self {
-        let matching: Vec<&DeclaredEdit> = edits.iter().filter(|edit| edit.matches(path)).collect();
+        let matching: Vec<&DeclaredEdit> = edits
+            .iter()
+            .filter(|edit| !edit.is_scalar_only() && edit.matches(path))
+            .collect();
         let Some(first) = matching.first() else {
             return Self::None;
         };

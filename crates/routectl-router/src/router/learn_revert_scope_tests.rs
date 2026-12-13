@@ -581,3 +581,84 @@ async fn an_unrevertible_required_field_default_with_no_row_proceeds_inert() {
         assert_nothing_learned(&router, &outcome, &format!("{surface:?}"));
     }
 }
+
+/// A faithful body whose one system block went out with other text than the
+/// client sent.
+fn system_text_rewritten(req: &ChatRequest, client: Value) -> Value {
+    let mut body = faithful(req, client);
+    body["system"][0]["text"] = json!("rewritten");
+    body
+}
+
+/// A rejection laid to a declared edit, or left to the learners.
+struct SystemRow {
+    name: &'static str,
+    edit: fn() -> DeclaredEdit,
+    answer: Answer,
+    /// The `routectl_edit_rejected` warning's path and edit site.
+    warning: Option<(&'static str, &'static str)>,
+}
+
+/// A scalar-only rewrite explains a changed scalar client value to the wire
+/// check and nothing else: a rejection at its path, even of a value routectl
+/// changed, is never laid to it, so no revert is considered and the
+/// rejection proceeds as it would with no declaration. An ordinary
+/// declaration at the same path is still matched.
+#[tokio::test]
+async fn a_scalar_only_rewrite_is_never_matched_against_a_rejection() {
+    let rows = [
+        SystemRow {
+            name: "scalar-only rewrite of the system container",
+            edit: || DeclaredEdit::scalar_rewrite(EditSite::Cloak, "/system").expect("matchable"),
+            answer: |_| Err(rejection("system")),
+            warning: None,
+        },
+        SystemRow {
+            name: "scalar-only rewrite of the block text",
+            edit: || {
+                DeclaredEdit::scalar_rewrite(EditSite::Cloak, "/system/0/text").expect("matchable")
+            },
+            answer: |_| Err(rejection("system.0.text")),
+            warning: None,
+        },
+        SystemRow {
+            name: "control: ordinary rewrite of the block text",
+            edit: || {
+                DeclaredEdit::new(EditSite::Cloak, "/system/0/text", EditKind::Rewrite)
+                    .expect("matchable")
+            },
+            answer: |_| Err(rejection("system.0.text")),
+            warning: Some(("/system/0/text", "cloak")),
+        },
+    ];
+    for surface in SURFACES {
+        for row in &rows {
+            let name = format!("{surface:?} {}", row.name);
+            let provider =
+                ScriptedProvider::declaring(system_text_rewritten, row.answer, (row.edit)());
+            let router = router(ANTHROPIC, false, &[Arc::clone(&provider)]);
+
+            let outcome = dispatch(&router, surface, system_block_request()).await;
+
+            assert_eq!(provider.calls(), 1, "{name}: not re-sent");
+            assert!(!outcome.served, "{name}");
+            assert_eq!(
+                rejections(&router.wire_check_snapshot()),
+                [("client_changed", FieldRepairOutcome::Unrepaired)],
+                "{name}: premise, routectl changed the rejected value"
+            );
+            let expected: Vec<(String, String, String)> = row
+                .warning
+                .iter()
+                .map(|(path, site)| (ANTHROPIC_LANE.into(), (*path).into(), (*site).into()))
+                .collect();
+            assert_eq!(warned(&outcome.events), expected, "{name}: the warning");
+            assert_eq!(
+                outcome.wire_reverts.len(),
+                usize::from(row.warning.is_some()),
+                "{name}: a revert record only for a matched edit"
+            );
+            assert_nothing_learned(&router, &outcome, &name);
+        }
+    }
+}
