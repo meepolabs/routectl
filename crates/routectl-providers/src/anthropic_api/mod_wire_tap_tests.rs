@@ -558,3 +558,193 @@ async fn a_tap_not_checking_the_response_holds_no_response() {
         );
     }
 }
+
+const TOOL_COMPLETE_BODY: &str = r#"{"id":"msg_t","type":"message","role":"assistant","model":"claude-x","content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"toolu_1","name":"mcp__lookup","input":{}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}"#;
+
+const TOOL_STREAM_BODY: &str = concat!(
+    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_t\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-x\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
+    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+    "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+    "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"mcp__lookup\",\"input\":{}}}\n\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}\n\n",
+    "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":1}}\n\n",
+    "data: {\"type\":\"message_stop\"}\n\n",
+);
+
+/// An upstream on the cloak lane that answers with a `tool_use` block named
+/// `mcp__lookup`, as the vendor names the tool the cloak sent it.
+async fn tool_answer_upstream(stream: bool) -> MockServer {
+    let server = MockServer::start().await;
+    let template = if stream {
+        ResponseTemplate::new(200)
+            .set_body_string(TOOL_STREAM_BODY)
+            .append_header("content-type", "text/event-stream")
+    } else {
+        ResponseTemplate::new(200).set_body_raw(TOOL_COMPLETE_BODY, "application/json")
+    };
+    Mock::given(method("POST"))
+        .and(wm_path("/v1/messages"))
+        .respond_with(template)
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A request declaring one tool named `tool_name`, on a tap that checks
+/// the response.
+fn tool_request(tool_name: &str, stream: bool) -> (ChatRequest, WireTap) {
+    let (mut req, _) = billing_request(stream);
+    if let Some(routectl_core::ToolDef::Custom(tool)) =
+        req.tools.as_mut().and_then(|tools| tools.first_mut())
+    {
+        tool.name = tool_name.into();
+    }
+    let tap = WireTap::checking_response(routectl_core::wire_check::IngressDialect::Anthropic);
+    req.routectl_internal.wire_tap = Some(tap.clone());
+    (req, tap)
+}
+
+/// What one cloak-lane call left on the response side of its tap: the
+/// upstream document and the response edits declared.
+async fn tool_answer(
+    tool_name: &str,
+    stream: bool,
+) -> (
+    serde_json::Value,
+    Vec<routectl_core::wire_check::DeclaredEdit>,
+    Option<String>,
+) {
+    let server = tool_answer_upstream(stream).await;
+    let provider = cloak_lane_provider(&server);
+    let (req, tap) = tool_request(tool_name, stream);
+    let client_name = if stream {
+        let mut chunks = provider.stream(req).await.expect("stream opens");
+        let mut name = None;
+        while let Some(chunk) = futures::StreamExt::next(&mut chunks).await {
+            let chunk = chunk.expect("chunk");
+            let streamed = chunk
+                .choices
+                .first()
+                .and_then(|c| c.delta.tool_calls.as_ref())
+                .and_then(|calls| calls.first())
+                .and_then(|call| call.pointer("/function/name"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            name = name.or(streamed);
+        }
+        name
+    } else {
+        let resp = provider.complete(req).await.expect("completes");
+        resp.choices
+            .first()
+            .and_then(|c| c.message.tool_calls.as_ref())
+            .and_then(|calls| calls.first())
+            .and_then(|call| call.pointer("/function/name"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let assembled = tap.finish_response_stream(routectl_core::wire_check::StreamExit::Ended);
+    let contents = tap.take_response();
+    let document = match assembled {
+        Some(routectl_core::wire_check::Assembled::Complete(document)) => document,
+        Some(other) => panic!("stream did not assemble: {other:?}"),
+        None => serde_json::from_slice(contents.response().expect("complete body deposited"))
+            .expect("complete body is JSON"),
+    };
+    (
+        document,
+        contents.edits(Leg::Response).to_vec(),
+        client_name,
+    )
+}
+
+fn restore_edits(edits: &[routectl_core::wire_check::DeclaredEdit]) -> Vec<(EditKind, String)> {
+    edits
+        .iter()
+        .filter(|edit| edit.site() == EditSite::Cloak)
+        .map(|edit| (edit.kind(), edit.path().to_string()))
+        .collect()
+}
+
+/// The cloak restores the client's tool name on the reply, on each path,
+/// and declares that rewrite only when a name was restored: a client that
+/// already used the `mcp__` name gets it unchanged and no declaration.
+#[tokio::test]
+async fn the_reply_tool_name_restore_is_declared_only_when_a_name_is_restored() {
+    let rows = [
+        ("restored", "lookup", "lookup", true),
+        (
+            "client already used the upstream name",
+            "mcp__lookup",
+            "mcp__lookup",
+            false,
+        ),
+    ];
+    for (name, client_tool, want_name, declared) in rows {
+        for stream in [false, true] {
+            let (_, edits, client_name) = tool_answer(client_tool, stream).await;
+
+            assert_eq!(
+                client_name.as_deref(),
+                Some(want_name),
+                "{name} stream={stream}"
+            );
+            let want: Vec<(EditKind, String)> = if declared {
+                vec![(EditKind::Rewrite, "/content/*/name".to_string())]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(restore_edits(&edits), want, "{name} stream={stream}");
+        }
+    }
+}
+
+/// The client document a cloak-lane Anthropic client gets for the tool
+/// answer: the upstream's, with the tool name it declared.
+fn client_document(upstream: &serde_json::Value) -> serde_json::Value {
+    let mut client = upstream.clone();
+    if let Some(name) = client.pointer_mut("/content/1/name") {
+        *name = serde_json::Value::String("lookup".into());
+    }
+    client
+}
+
+/// The wire check finds nothing undeclared in the restored name on either
+/// path, and without the declaration reports exactly that change; a second
+/// change beside it is still reported.
+#[tokio::test]
+async fn the_wire_check_explains_the_restored_tool_name_and_only_it() {
+    use routectl_core::wire_check::{LaneClass, PathClass, diff};
+
+    for stream in [false, true] {
+        let (upstream, edits, _) = tool_answer("lookup", stream).await;
+        let client = client_document(&upstream);
+        let mut client_with_other_change = client.clone();
+        client_with_other_change["stop_reason"] = serde_json::json!("end_turn");
+        let findings = |output: &serde_json::Value, edits: &[_]| -> Vec<(String, PathClass)> {
+            diff(&upstream, output, LaneClass::Fidelity, edits)
+                .findings
+                .into_iter()
+                .map(|f| (f.path.as_str().to_string(), f.class))
+                .collect()
+        };
+
+        let declared = findings(&client, &edits);
+        let undeclared = findings(&client, &[]);
+        let control = findings(&client_with_other_change, &edits);
+
+        assert_eq!(declared, [], "stream={stream}");
+        assert_eq!(
+            undeclared,
+            [("/content/1/name".to_string(), PathClass::Changed)],
+            "stream={stream}"
+        );
+        assert_eq!(
+            control,
+            [("/stop_reason".to_string(), PathClass::Changed)],
+            "stream={stream}"
+        );
+    }
+}

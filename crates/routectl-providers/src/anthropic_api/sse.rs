@@ -190,6 +190,10 @@ pub struct SseState {
     /// re-emits the stored name and so inherits the reversal. Empty map =
     /// no-op.
     pub tool_reverse: std::collections::HashMap<String, String>,
+    /// Set when a streamed `tool_use` name was restored through
+    /// `tool_reverse`, until the stream reader takes it to declare the
+    /// rewrite.
+    pub(super) tool_name_restored: bool,
     /// Wire label stamped on the opening usage carrier. `None` reads as
     /// the Anthropic Messages wire; a wrapping transport that feeds this
     /// parser nested events sets its own via `with_opening_origin`.
@@ -962,11 +966,12 @@ impl SseState {
     /// and bumps a debug-level unmatched-reverse counter (the cloak
     /// renamed nothing matching, so the client sent this name verbatim).
     /// Empty map = no-op.
-    fn reverse_tool_name(&self, name: String, provider_id: &str) -> String {
+    fn reverse_tool_name(&mut self, name: String, provider_id: &str) -> String {
         if self.tool_reverse.is_empty() {
             return name;
         }
         if let Some(original) = self.tool_reverse.get(&name) {
+            self.tool_name_restored = true;
             return original.clone();
         }
         if name.starts_with("mcp__") {

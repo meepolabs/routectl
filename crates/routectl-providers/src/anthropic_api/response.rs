@@ -272,22 +272,26 @@ fn translate_usage(u: &AnthropicUsage) -> Usage {
 ///
 /// Only names present in `map` are reversed. A tool_use name with the
 /// `mcp__` shape that is absent from `map` is left unchanged and bumps a
-/// debug-level unmatched-reverse counter. Empty map = no-op.
-pub(crate) fn reverse_tool_names(resp: &mut ChatResponse, map: &HashMap<String, String>) {
+/// debug-level unmatched-reverse counter. Empty map = no-op. Returns
+/// whether any name was restored.
+pub(crate) fn reverse_tool_names(resp: &mut ChatResponse, map: &HashMap<String, String>) -> bool {
     if map.is_empty() {
-        return;
+        return false;
     }
+    let mut restored = false;
     for choice in &mut resp.choices {
-        reverse_tool_calls(&mut choice.message.tool_calls, map);
-        reverse_content_parts(&mut choice.message.content, map);
+        restored |= reverse_tool_calls(&mut choice.message.tool_calls, map);
+        restored |= reverse_content_parts(&mut choice.message.content, map);
     }
+    restored
 }
 
 /// Reverse names on the OpenAI-shape `tool_calls[].function.name`.
-fn reverse_tool_calls(tool_calls: &mut Option<Vec<Value>>, map: &HashMap<String, String>) {
+fn reverse_tool_calls(tool_calls: &mut Option<Vec<Value>>, map: &HashMap<String, String>) -> bool {
     let Some(calls) = tool_calls.as_mut() else {
-        return;
+        return false;
     };
+    let mut restored = false;
     for call in calls.iter_mut() {
         let Some(name) = call
             .pointer("/function/name")
@@ -300,22 +304,27 @@ fn reverse_tool_calls(tool_calls: &mut Option<Vec<Value>>, map: &HashMap<String,
             && let Some(func_name) = call.pointer_mut("/function/name")
         {
             *func_name = Value::String(original);
+            restored = true;
         }
     }
+    restored
 }
 
 /// Reverse names on the Anthropic-shape `ToolUse` parts in message content.
-fn reverse_content_parts(content: &mut MessageContent, map: &HashMap<String, String>) {
+fn reverse_content_parts(content: &mut MessageContent, map: &HashMap<String, String>) -> bool {
     let MessageContent::Parts(parts) = content else {
-        return;
+        return false;
     };
+    let mut restored = false;
     for part in parts.iter_mut() {
         if let ContentPart::Known(KnownContentPart::ToolUse { name, .. }) = part
             && let Some(original) = lookup_reverse(name, map)
         {
             *name = original;
+            restored = true;
         }
     }
+    restored
 }
 
 /// Look up the original client name for an upstream tool name. Returns

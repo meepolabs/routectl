@@ -102,6 +102,17 @@ use sse::SseState;
 /// The stream parser state for a response from `base_url`. Only the
 /// first-party endpoint's first event counts as the vendor's own input
 /// measurement; an Anthropic-compatible proxy's is unverified.
+/// The cloak sent the upstream `mcp__`-prefixed tool names; the reply's
+/// `tool_use` names are restored to the ones the client declared.
+fn declare_tool_name_restore(tap: Option<&routectl_core::wire_check::WireTap>) {
+    crate::wire_declare::declare_response(
+        tap,
+        routectl_core::wire_check::EditSite::Cloak,
+        "/content/*/name",
+        routectl_core::wire_check::EditKind::Rewrite,
+    );
+}
+
 fn stream_state_for(provider_id: &str, base_url: &str) -> SseState {
     let state = SseState::new(provider_id);
     if is_anthropic_api_host(base_url) {
@@ -390,8 +401,10 @@ impl Provider for AnthropicApiProvider {
         // on the wire; reverse only the names this request actually
         // renamed so a client that legitimately used `mcp__` names is
         // unaffected.
-        if let Some(result) = cloak_result.as_ref() {
-            response::reverse_tool_names(&mut chat_resp, &result.tool_reverse);
+        if let Some(result) = cloak_result.as_ref()
+            && response::reverse_tool_names(&mut chat_resp, &result.tool_reverse)
+        {
+            declare_tool_name_restore(crate::wire_declare::tap(&req));
         }
         chat_resp.routectl_provider = Some(self.cfg.id.clone());
         chat_resp.upstream_meta = match (upstream_meta, chat_resp.upstream_meta.take()) {
@@ -655,6 +668,9 @@ impl Provider for AnthropicApiProvider {
                             completion.observe(&ev);
                             state.apply_event(&provider_id, ev)
                         });
+                        if std::mem::take(&mut state.tool_name_restored) {
+                            declare_tool_name_restore(response_tap.as_ref());
+                        }
                         match parsed {
                             Err(e) => {
                                 // Same triage hint as the event-stream Err
