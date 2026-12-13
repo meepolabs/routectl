@@ -14,7 +14,9 @@ use serde_json::{Map, Value};
 
 use routectl_core::schema::{ChunkChoice, ChunkDelta, UsageDelta};
 use routectl_core::wire_check::IngressDialect;
-use routectl_core::{ChatChunk, Error, Result, UpstreamMeta, UsageInputSource, sanitize_for_log};
+use routectl_core::{
+    ChatChunk, Error, OpenAiChatEnvelope, Result, UpstreamMeta, UsageInputSource, sanitize_for_log,
+};
 
 use super::dialect::ReasoningDialect;
 use super::util::build_reasoning_detail;
@@ -292,6 +294,18 @@ pub fn parse_event(
     dialect: ReasoningDialect,
     reasoning_index: &mut u32,
 ) -> Result<Option<ChatChunk>> {
+    parse_event_capturing(id, raw, dialect, reasoning_index, true)
+}
+
+/// [`parse_event`], keeping the chunk, choice and usage members canonical
+/// does not model only when `captures` is set.
+pub(crate) fn parse_event_capturing(
+    id: &str,
+    raw: &str,
+    dialect: ReasoningDialect,
+    reasoning_index: &mut u32,
+    captures: bool,
+) -> Result<Option<ChatChunk>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "[DONE]" || trimmed.starts_with(':') {
         return Ok(None);
@@ -313,6 +327,7 @@ pub fn parse_event(
     // serde sees a single canonical key and dialect-specific lifters can
     // operate on a uniform shape.
     coalesce_chunk_reasoning_keys(&mut val);
+    let members = captured_chunk_members(&val, captures);
 
     // Lift OpenAI/DeepSeek usage sub-bags into canonical typed slots
     // BEFORE serde deserialization. `UsageDelta` does not carry a
@@ -323,6 +338,7 @@ pub fn parse_event(
     // .cached_tokens` would never reach canonical.
     lift_chunk_usage_subbags(&mut val);
     let usage_members = split_usage_members(&mut val);
+    let usage_members = if captures { usage_members } else { Map::new() };
 
     apply_chunk_dialect(id, &mut val, dialect, reasoning_index)?;
 
@@ -331,9 +347,82 @@ pub fn parse_event(
         .map_err(|e| Error::normalize_response(id, format!("chunk deserialize: {e}")))?;
 
     Ok(Some(carry_system_fingerprint(
-        mark_reported_usage(carry_usage_members(chunk, usage_members)),
+        mark_reported_usage(carry_chunk_members(
+            carry_usage_members(chunk, usage_members),
+            members,
+        )),
         fingerprint,
     )))
+}
+
+/// Chunk top-level members the canonical `ChatChunk` serializes.
+const CHAT_CHUNK_KEYS: [&str; 4] = ["id", "model", "choices", "usage"];
+
+/// Chunk top-level members the Chat render stamps itself, or that this
+/// parser reads as a signal rather than a member.
+const CHAT_CHUNK_MANAGED_KEYS: [&str; 4] = ["object", "created", "system_fingerprint", "error"];
+
+/// Choice members the canonical `ChunkChoice` serializes.
+const CHUNK_CHOICE_KEYS: [&str; 4] = ["index", "delta", "finish_reason", "matched_stop_sequence"];
+
+/// The chunk's top-level and per-choice members canonical does not model,
+/// when `captures` is set; an empty envelope otherwise.
+fn captured_chunk_members(val: &Value, captures: bool) -> OpenAiChatEnvelope {
+    let mut envelope = OpenAiChatEnvelope::default();
+    let Some(chunk) = val.as_object().filter(|_| captures) else {
+        return envelope;
+    };
+    envelope.members = unmodeled(chunk, &[&CHAT_CHUNK_KEYS, &CHAT_CHUNK_MANAGED_KEYS]);
+    envelope.choice_members = choice_members(chunk.get("choices"), &CHUNK_CHOICE_KEYS);
+    envelope
+}
+
+/// The members of `node` that none of `reserved` names.
+fn unmodeled(node: &Map<String, Value>, reserved: &[&[&str]]) -> Map<String, Value> {
+    node.iter()
+        .filter(|(key, _)| !reserved.iter().any(|list| list.contains(&key.as_str())))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+/// The members beyond `reserved` of each choice in `choices` that has any,
+/// keyed by the choice's `index` (its position when it states none).
+pub(super) fn choice_members(
+    choices: Option<&Value>,
+    reserved: &[&str],
+) -> std::collections::BTreeMap<u32, Map<String, Value>> {
+    let Some(choices) = choices.and_then(Value::as_array) else {
+        return std::collections::BTreeMap::new();
+    };
+    choices
+        .iter()
+        .enumerate()
+        .filter_map(|(position, choice)| {
+            let choice = choice.as_object()?;
+            let members = unmodeled(choice, &[reserved]);
+            let index = choice
+                .get("index")
+                .and_then(Value::as_u64)
+                .and_then(|i| u32::try_from(i).ok())
+                .or_else(|| u32::try_from(position).ok())?;
+            (!members.is_empty()).then_some((index, members))
+        })
+        .collect()
+}
+
+/// Put the captured chunk and choice members on the chunk's meta, stamped
+/// as parsed from a Chat Completions body. An empty envelope is left off.
+fn carry_chunk_members(mut chunk: ChatChunk, envelope: OpenAiChatEnvelope) -> ChatChunk {
+    if envelope.members.is_empty() && envelope.choice_members.is_empty() {
+        return chunk;
+    }
+    let mut carrier = UpstreamMeta::default().with_wire_dialect(IngressDialect::Chat);
+    carrier.openai_chat = Some(envelope);
+    chunk.upstream_meta = Some(match chunk.upstream_meta.take() {
+        Some(meta) => meta.merge(carrier),
+        None => carrier,
+    });
+    chunk
 }
 
 /// Usage member names [`UsageDelta`] models. Every other member of a chunk's
@@ -646,6 +735,9 @@ pub struct ThinkTagAccumulator {
     /// a partial tag. Bounded by the longer tag length (8 bytes for
     /// `</think>`) so this never grows beyond a handful of chars.
     pending: String,
+    /// Whether chunk, choice and usage members canonical does not model
+    /// are kept.
+    captures: bool,
 }
 
 impl Default for ThinkTagAccumulator {
@@ -661,7 +753,16 @@ impl ThinkTagAccumulator {
             state: ThinkState::default(),
             chunk_index: 0,
             pending: String::new(),
+            captures: true,
         }
+    }
+
+    /// This accumulator, keeping unmodeled chunk, choice and usage members
+    /// only when `captures` is set.
+    #[must_use]
+    pub(crate) const fn capturing(mut self, captures: bool) -> Self {
+        self.captures = captures;
+        self
     }
 
     /// Drain any held-back `pending` bytes without interpreting them as
@@ -698,6 +799,7 @@ impl ThinkTagAccumulator {
             return Err(err);
         }
 
+        let members = captured_chunk_members(&val, self.captures);
         let chunk_id = val
             .get("id")
             .and_then(|v| v.as_str())
@@ -778,6 +880,11 @@ impl ThinkTagAccumulator {
         // the choices loop: `choices_raw` was cloned out of `val`, so
         // no immutable borrow is live and the `&mut val` lift is safe.
         let (usage, usage_members) = extract_chunk_usage(provider_id, &mut val);
+        let usage_members = if self.captures {
+            usage_members
+        } else {
+            Map::new()
+        };
         let chunk = ChatChunk {
             id: chunk_id,
             model,
@@ -786,7 +893,10 @@ impl ThinkTagAccumulator {
             opaque_events: Vec::new(),
             upstream_meta: None,
         };
-        let chunk = mark_reported_usage(carry_usage_members(chunk, usage_members));
+        let chunk = mark_reported_usage(carry_chunk_members(
+            carry_usage_members(chunk, usage_members),
+            members,
+        ));
 
         Ok(Some(carry_system_fingerprint(
             chunk,
@@ -896,6 +1006,10 @@ fn longest_partial_tag_suffix(s: &str, tag: &str) -> usize {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+#[path = "sse_chunk_members_tests.rs"]
+mod chunk_members_tests;
 
 #[cfg(test)]
 mod tests {

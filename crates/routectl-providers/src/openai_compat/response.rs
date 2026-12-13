@@ -12,7 +12,9 @@
 use serde_json::{Map, Value};
 
 use routectl_core::wire_check::IngressDialect;
-use routectl_core::{ChatResponse, Error, Message, MessageContent, Result, UpstreamMeta, Usage};
+use routectl_core::{
+    ChatResponse, Error, Message, MessageContent, OpenAiChatEnvelope, Result, UpstreamMeta, Usage,
+};
 
 use super::dialect::ReasoningDialect;
 
@@ -57,10 +59,12 @@ pub const OPENAI_COMPAT_USAGE_SUBKEYS: &[&str] = &[
 pub fn normalize(id: &str, raw: Value, dialect: ReasoningDialect) -> Result<ChatResponse> {
     let mut preprocessed = coalesce_reasoning_content_in_response(raw);
     let message_members = split_choice_message_extras(&mut preprocessed);
+    let choice_members = super::sse::choice_members(preprocessed.get("choices"), &CHOICE_KEYS);
     let mut resp: ChatResponse = serde_json::from_value(preprocessed)
         .map_err(|e| Error::normalize_response(id, e.to_string()))?;
     attach_choice_message_extras(&mut resp, message_members);
     stamp_chat_dialect(&mut resp);
+    carry_choice_members(&mut resp, choice_members);
 
     for choice in &mut resp.choices {
         apply_dialect_to_message(id, &mut choice.message, dialect)?;
@@ -178,6 +182,34 @@ fn attach_choice_message_extras(resp: &mut ChatResponse, members: Vec<Map<String
     for (choice, extras) in resp.choices.iter_mut().zip(members) {
         choice.message.extras = extras;
     }
+}
+
+/// Choice members the canonical `Choice` serializes.
+pub(super) const CHOICE_KEYS: [&str; 5] = [
+    "index",
+    "message",
+    "finish_reason",
+    "matched_stop_sequence",
+    "logprobs",
+];
+
+/// Put each choice's members canonical does not model on the response's
+/// Chat envelope, keyed by choice index, for the Chat render alone.
+fn carry_choice_members(
+    resp: &mut ChatResponse,
+    members: std::collections::BTreeMap<u32, Map<String, Value>>,
+) {
+    if members.is_empty() {
+        return;
+    }
+    let mut envelope = OpenAiChatEnvelope::default();
+    envelope.choice_members = members;
+    let mut carrier = UpstreamMeta::default();
+    carrier.openai_chat = Some(envelope);
+    resp.upstream_meta = Some(match resp.upstream_meta.take() {
+        Some(meta) => meta.merge(carrier),
+        None => carrier,
+    });
 }
 
 /// Record that this response was parsed from a Chat Completions body, so

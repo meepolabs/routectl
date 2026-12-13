@@ -40,7 +40,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::Value;
 use tracing::debug;
 
-use routectl_core::wire_check::EgressKind;
+use routectl_core::wire_check::{EgressKind, captures_stream_unknowns};
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, Error, Provider, Result, StaticToken, TokenSource,
     UpstreamBody, debug_upstream_error_body, sanitize_for_log, trace_outgoing_body,
@@ -269,6 +269,16 @@ impl OpenAiCompatProvider {
     /// <token>`), the body is serialized to signable bytes, and a
     /// no-redirect client is used. Always `false` in a build without the
     /// `bedrock` feature.
+    /// The egress this provider speaks: the Mantle surface or the direct
+    /// Chat Completions wire.
+    const fn egress_kind(&self) -> EgressKind {
+        if self.is_mantle() {
+            EgressKind::OpenaiCompatMantle
+        } else {
+            EgressKind::OpenaiCompat
+        }
+    }
+
     const fn is_mantle(&self) -> bool {
         #[cfg(feature = "bedrock")]
         {
@@ -686,9 +696,11 @@ impl Provider for OpenAiCompatProvider {
         let mut event_stream = resp.bytes_stream().eventsource();
         let response_tap = crate::wire_declare::response_tap(&req);
         let observation = req.routectl_internal.observation.clone();
+        let captures =
+            captures_stream_unknowns(req.routectl_internal.provenance, self.egress_kind());
 
         let out = async_stream::stream! {
-            let mut think_acc = ThinkTagAccumulator::new();
+            let mut think_acc = ThinkTagAccumulator::new().capturing(captures);
             // Per-stream, monotonically incrementing reasoning detail
             // index for the stateless dialects (DeepSeek/Vllm). Threaded
             // into `parse_event` so successive streamed reasoning deltas
@@ -758,7 +770,13 @@ impl Provider for OpenAiCompatProvider {
                 let result = if dialect == ReasoningDialect::RawThinkTag {
                     think_acc.process(&provider_id, &data)
                 } else {
-                    sse::parse_event(&provider_id, &data, dialect, &mut reasoning_index)
+                    sse::parse_event_capturing(
+                        &provider_id,
+                        &data,
+                        dialect,
+                        &mut reasoning_index,
+                        captures,
+                    )
                 };
 
                 match result {
@@ -2220,6 +2238,10 @@ mod mantle_identity_tests;
 #[cfg(all(test, feature = "bedrock"))]
 #[path = "mantle_usage_detail_tests.rs"]
 mod mantle_usage_detail_tests;
+
+#[cfg(test)]
+#[path = "stream_capture_tests.rs"]
+mod stream_capture_tests;
 
 #[cfg(all(test, feature = "bedrock"))]
 mod mantle_header_tests {
