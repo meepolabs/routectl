@@ -147,6 +147,25 @@ pub enum EditSite {
     /// Provider: the Claude Code billing/attribution block withheld from
     /// the system prompt sent to a third-party upstream.
     ClientFingerprintStrip,
+    /// Provider: echoed assistant reasoning written under a field name other
+    /// than the one the client used.
+    HistoryReasoningRename,
+    /// Provider: `parallel_tool_calls` projected onto the upstream's own
+    /// tool-choice control.
+    ParallelToolCallsProjection,
+    /// Provider: an empty value the upstream would reject or misread left
+    /// out of the body.
+    EmptyValueOmit,
+    /// Provider: Responses input items rewritten into their explicit typed
+    /// form.
+    ResponsesItemNormalize,
+    /// Provider: the body `anthropic_beta` list assembled from the request's
+    /// betas.
+    BetaBodyAssembly,
+    /// Provider: `context_management` emulated by routectl instead of sent.
+    ContextManagementEmulation,
+    /// Provider: cache-marker members the upstream cannot accept removed.
+    CacheMarkerMemberStrip,
     /// Response: a finish reason mapped to the client dialect's value.
     FinishReasonRewrite,
     /// Response: streaming envelope fields stamped onto each chunk.
@@ -193,7 +212,7 @@ pub enum EditSite {
 
 impl EditSite {
     /// Every site, in declaration order.
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 59] = [
         Self::ModelRename,
         Self::OperatorPayloadExtras,
         Self::ContextReduction,
@@ -232,6 +251,13 @@ impl EditSite {
         Self::ReasoningIncludeInjection,
         Self::InstallationIdStamp,
         Self::ClientFingerprintStrip,
+        Self::HistoryReasoningRename,
+        Self::ParallelToolCallsProjection,
+        Self::EmptyValueOmit,
+        Self::ResponsesItemNormalize,
+        Self::BetaBodyAssembly,
+        Self::ContextManagementEmulation,
+        Self::CacheMarkerMemberStrip,
         Self::FinishReasonRewrite,
         Self::StreamEnvelopeStamp,
         Self::CachedTokensAdd,
@@ -289,6 +315,13 @@ impl EditSite {
             Self::ReasoningIncludeInjection => "reasoning_include_injection",
             Self::InstallationIdStamp => "installation_id_stamp",
             Self::ClientFingerprintStrip => "client_fingerprint_strip",
+            Self::HistoryReasoningRename => "history_reasoning_rename",
+            Self::ParallelToolCallsProjection => "parallel_tool_calls_projection",
+            Self::EmptyValueOmit => "empty_value_omit",
+            Self::ResponsesItemNormalize => "responses_item_normalize",
+            Self::BetaBodyAssembly => "beta_body_assembly",
+            Self::ContextManagementEmulation => "context_management_emulation",
+            Self::CacheMarkerMemberStrip => "cache_marker_member_strip",
             Self::FinishReasonRewrite => "finish_reason_rewrite",
             Self::StreamEnvelopeStamp => "stream_envelope_stamp",
             Self::CachedTokensAdd => "cached_tokens_add",
@@ -336,6 +369,7 @@ pub struct DeclaredEdit {
     site: EditSite,
     path: Cow<'static, str>,
     kind: EditKind,
+    scalar_only: bool,
 }
 
 impl DeclaredEdit {
@@ -347,8 +381,36 @@ impl DeclaredEdit {
         kind: EditKind,
     ) -> Result<Self, EditPatternError> {
         let path = path.into();
+        if BLANKET_PATTERNS.contains(&path.as_ref()) {
+            return Err(EditPatternError::Blanket);
+        }
         validate_pattern(&path)?;
-        Ok(Self { site, path, kind })
+        Ok(Self {
+            site,
+            path,
+            kind,
+            scalar_only: false,
+        })
+    }
+
+    /// Declare a Rewrite that explains only a `changed` difference whose
+    /// input value is a scalar: never a `missing` or `added` value, an input
+    /// array or object, or anything below the path. Because nothing nested
+    /// can hide behind it, the pattern may name a container such as
+    /// `/system`; it is still refused when it could never match a
+    /// [`WirePath`].
+    pub fn scalar_rewrite(
+        site: EditSite,
+        path: impl Into<Cow<'static, str>>,
+    ) -> Result<Self, EditPatternError> {
+        let path = path.into();
+        validate_pattern(&path)?;
+        Ok(Self {
+            site,
+            path,
+            kind: EditKind::Rewrite,
+            scalar_only: true,
+        })
     }
 
     /// The site that made the edit.
@@ -364,6 +426,11 @@ impl DeclaredEdit {
     /// The kind of change.
     pub const fn kind(&self) -> EditKind {
         self.kind
+    }
+
+    /// True for a [`Self::scalar_rewrite`] declaration.
+    pub const fn is_scalar_only(&self) -> bool {
+        self.scalar_only
     }
 
     /// True if the pattern matches `path`: the same number of segments, each
@@ -403,9 +470,6 @@ pub(super) fn is_concrete_pattern(pattern: &str) -> bool {
 }
 
 fn validate_pattern(pattern: &str) -> Result<(), EditPatternError> {
-    if BLANKET_PATTERNS.contains(&pattern) {
-        return Err(EditPatternError::Blanket);
-    }
     let Some(rest) = pattern.strip_prefix('/') else {
         return Err(EditPatternError::NotAPointer);
     };

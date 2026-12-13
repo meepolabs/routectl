@@ -7,7 +7,7 @@
 //! input shape.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::iter::once;
 use std::ops::Range;
@@ -28,8 +28,9 @@ const CONVERSE_FIELD_BAG: &str = "additionalModelRequestFields";
 /// Most nodes one diff visits. Every value a comparison, fingerprint or
 /// finding touches counts once per touch, every element of an array pair is
 /// charged before the pair is aligned, every declared edit is charged once
-/// when the register is indexed, and every wildcard pattern tried against a
-/// path counts once per try.
+/// when the register is indexed, every wildcard pattern tried against a
+/// path counts once per try, and a changed scalar counts once more when
+/// scalar-only rewrites are declared.
 pub const MAX_DIFF_NODES: usize = 200_000;
 
 /// One difference between the two bodies.
@@ -182,11 +183,14 @@ impl Kinds {
 
 /// The declared edits, indexed so that a concrete pattern costs one lookup
 /// whatever the number of declarations; only wildcard patterns of the
-/// path's depth are tried one by one.
+/// path's depth are tried one by one. Scalar-only rewrites are held apart,
+/// so no other comparison ever consults them.
 #[derive(Default)]
 struct Register<'e> {
     concrete: HashMap<&'e str, Kinds>,
     wildcards: [Vec<&'e DeclaredEdit>; MAX_WIRE_PATH_DEPTH + 1],
+    scalar_concrete: HashSet<&'e str>,
+    scalar_wildcards: [Vec<&'e DeclaredEdit>; MAX_WIRE_PATH_DEPTH + 1],
 }
 
 impl<'e> Register<'e> {
@@ -194,7 +198,9 @@ impl<'e> Register<'e> {
         let mut register = Self::default();
         for edit in edits {
             let pattern = edit.path();
-            if is_concrete_pattern(pattern) {
+            if edit.is_scalar_only() {
+                register.index_scalar_rewrite(edit);
+            } else if is_concrete_pattern(pattern) {
                 let kinds = register.concrete.entry(pattern).or_default();
                 *kinds = kinds.with(edit.kind());
             } else if let Some(bucket) = register.wildcards.get_mut(pattern_depth(pattern)) {
@@ -202,6 +208,19 @@ impl<'e> Register<'e> {
             }
         }
         register
+    }
+
+    fn index_scalar_rewrite(&mut self, edit: &'e DeclaredEdit) {
+        let pattern = edit.path();
+        if is_concrete_pattern(pattern) {
+            self.scalar_concrete.insert(pattern);
+        } else if let Some(bucket) = self.scalar_wildcards.get_mut(pattern_depth(pattern)) {
+            bucket.push(edit);
+        }
+    }
+
+    fn has_scalar_rewrites(&self) -> bool {
+        !self.scalar_concrete.is_empty() || self.scalar_wildcards.iter().any(|b| !b.is_empty())
     }
 
     fn is_empty(&self) -> bool {
@@ -331,6 +350,46 @@ impl<'v, 'e> Walker<'v, 'e> {
         Some(kinds)
     }
 
+    /// True when a scalar-only rewrite names `path`. The lookup and each
+    /// wildcard pattern tried are charged; `None` once the budget is
+    /// exhausted.
+    fn scalar_rewrite_declared(&mut self, path: &WirePath) -> Option<bool> {
+        if !self.register.has_scalar_rewrites() {
+            return Some(false);
+        }
+        if !self.charge() {
+            return None;
+        }
+        if path.is_coarsened() {
+            return Some(false);
+        }
+        #[cfg(test)]
+        {
+            self.probes += 1;
+        }
+        if self.register.scalar_concrete.contains(path.as_str()) {
+            return Some(true);
+        }
+        let Some(bucket) = self.register.scalar_wildcards.get(path.depth()) else {
+            return Some(false);
+        };
+        for edit in bucket {
+            if self.truncated || self.visited >= MAX_DIFF_NODES {
+                self.truncated = true;
+                return None;
+            }
+            self.visited += 1;
+            #[cfg(test)]
+            {
+                self.probes += 1;
+            }
+            if pattern_matches(edit.path(), path) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
     /// How the edits declared at `path` account for a `class` difference
     /// there; `None` once the budget is exhausted.
     fn explanation(&mut self, path: &WirePath, class: PathClass) -> Option<Explanation> {
@@ -369,9 +428,14 @@ impl<'v, 'e> Walker<'v, 'e> {
             (Value::Object(a), Value::Object(b)) => self.compare_objects(a, b, path, depth),
             (Value::Array(a), Value::Array(b)) => self.compare_arrays(a, b, path, depth),
             _ => {
-                if !scalars_equal(input, output) {
-                    self.record(path.clone(), PathClass::Changed, None);
+                if scalars_equal(input, output) {
+                    return;
                 }
+                let scalar_input = !matches!(input, Value::Array(_) | Value::Object(_));
+                if scalar_input && self.scalar_rewrite_declared(path) != Some(false) {
+                    return;
+                }
+                self.record(path.clone(), PathClass::Changed, None);
             }
         }
     }

@@ -271,6 +271,87 @@ fn every_label_is_a_unique_safe_token() {
 }
 
 #[test]
+fn request_sites_follow_the_fingerprint_strip_with_their_labels() {
+    let start = EditSite::ALL
+        .iter()
+        .position(|site| *site == EditSite::ClientFingerprintStrip)
+        .map_or(0, |at| at + 1);
+    let appended: Vec<(EditSite, &str)> = EditSite::ALL
+        .iter()
+        .skip(start)
+        .take(7)
+        .map(|site| (*site, site.label()))
+        .collect();
+
+    assert_eq!(
+        appended,
+        [
+            (EditSite::HistoryReasoningRename, "history_reasoning_rename"),
+            (
+                EditSite::ParallelToolCallsProjection,
+                "parallel_tool_calls_projection"
+            ),
+            (EditSite::EmptyValueOmit, "empty_value_omit"),
+            (EditSite::ResponsesItemNormalize, "responses_item_normalize"),
+            (EditSite::BetaBodyAssembly, "beta_body_assembly"),
+            (
+                EditSite::ContextManagementEmulation,
+                "context_management_emulation"
+            ),
+            (
+                EditSite::CacheMarkerMemberStrip,
+                "cache_marker_member_strip"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn scalar_rewrite_constructor_accepts_a_blanket_path() {
+    let rows = [
+        ("system", "/system"),
+        ("every system block", "/system/*"),
+        ("narrow path", "/input/0/content"),
+    ];
+
+    for (name, pattern) in rows {
+        let accepted = DeclaredEdit::scalar_rewrite(EditSite::Cloak, pattern);
+
+        let edit = accepted.unwrap_or_else(|e| panic!("row {name}: {e}"));
+        assert_eq!(
+            (edit.site(), edit.path(), edit.kind()),
+            (EditSite::Cloak, pattern, EditKind::Rewrite),
+            "row {name}"
+        );
+        assert_ne!(
+            Ok(edit),
+            DeclaredEdit::new(EditSite::Cloak, pattern, EditKind::Rewrite),
+            "row {name}"
+        );
+    }
+}
+
+#[test]
+fn scalar_rewrite_constructor_refuses_a_pattern_that_cannot_match() {
+    let rows = [
+        ("empty root", "", EditPatternError::NotAPointer),
+        ("root slash", "/", EditPatternError::Unmatchable),
+        ("no leading slash", "system", EditPatternError::NotAPointer),
+        (
+            "verbatim key under metadata",
+            "/metadata/user_id",
+            EditPatternError::Unmatchable,
+        ),
+    ];
+
+    for (name, pattern, expected) in rows {
+        let refused = DeclaredEdit::scalar_rewrite(EditSite::Cloak, pattern);
+
+        assert_eq!(refused, Err(expected), "row {name}");
+    }
+}
+
+#[test]
 fn closed_label_sets_spell_the_contract_vocabulary() {
     let classes: Vec<&str> = PathClass::ALL.iter().map(|c| c.label()).collect();
     let provenances: Vec<&str> = RejectionProvenance::ALL.iter().map(|p| p.label()).collect();

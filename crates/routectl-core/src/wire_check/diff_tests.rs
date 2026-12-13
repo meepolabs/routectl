@@ -115,6 +115,143 @@ fn fidelity_rules_classify_each_difference() {
     }
 }
 
+fn system_scalar_rewrite() -> DeclaredEdit {
+    DeclaredEdit::scalar_rewrite(EditSite::Cloak, "/system")
+        .unwrap_or_else(|e| panic!("scalar rewrite at /system refused: {e}"))
+}
+
+#[test]
+fn scalar_rewrite_explains_a_changed_scalar_client_value() {
+    let rows: [(&str, Value, Value); 2] = [
+        (
+            "string to array",
+            json!({"system": "be brief", "model": "m"}),
+            json!({"system": [{"type": "text", "text": "be brief"}], "model": "m"}),
+        ),
+        (
+            "string to string",
+            json!({"system": "be brief", "model": "m"}),
+            json!({"system": "prefix be brief", "model": "m"}),
+        ),
+    ];
+
+    for (name, input, output) in rows {
+        let undeclared = fidelity(&input, &output, &[]);
+        let declared = fidelity(&input, &output, &[system_scalar_rewrite()]);
+
+        assert_eq!(
+            undeclared.findings,
+            [finding("/system", PathClass::Changed)],
+            "row {name} undeclared"
+        );
+        assert_eq!(declared.findings, [], "row {name} declared");
+        assert!(!declared.truncated, "row {name}");
+    }
+}
+
+#[test]
+fn scalar_rewrite_leaves_every_non_scalar_difference_reported() {
+    let rows: [(&str, Value, Value, Vec<Finding>); 5] = [
+        (
+            "array client with a nested change",
+            json!({"system": [{"type": "text", "text": "a"}]}),
+            json!({"system": [{"type": "text", "text": "b"}]}),
+            vec![finding("/system/0/text", PathClass::Changed)],
+        ),
+        (
+            "array client replaced by a string",
+            json!({"system": [{"type": "text", "text": "a"}]}),
+            json!({"system": "a"}),
+            vec![finding("/system", PathClass::Changed)],
+        ),
+        (
+            "missing system",
+            json!({"system": "a", "model": "m"}),
+            json!({"model": "m"}),
+            vec![finding("/system", PathClass::Missing)],
+        ),
+        (
+            "added system",
+            json!({"model": "m"}),
+            json!({"system": "a", "model": "m"}),
+            vec![finding("/system", PathClass::Added)],
+        ),
+        (
+            "object client replaced by a string",
+            json!({"system": {"text": "a"}}),
+            json!({"system": "a"}),
+            vec![finding("/system", PathClass::Changed)],
+        ),
+    ];
+
+    for (name, input, output, expected) in rows {
+        let outcome = fidelity(&input, &output, &[system_scalar_rewrite()]);
+
+        assert_eq!(outcome.findings, expected, "row {name}");
+    }
+}
+
+#[test]
+fn scalar_rewrite_matches_only_its_own_path() {
+    let rows: [(&str, &'static str, Value, Value, Vec<Finding>); 3] = [
+        (
+            "deeper scalar under the declared path",
+            "/system",
+            json!({"system": [{"type": "text", "text": "a"}]}),
+            json!({"system": [{"type": "text", "text": "b"}]}),
+            vec![finding("/system/0/text", PathClass::Changed)],
+        ),
+        (
+            "wildcard declaration over a scalar element",
+            "/system/*",
+            json!({"system": ["a", "b"]}),
+            json!({"system": ["x", "b"]}),
+            vec![],
+        ),
+        (
+            "wildcard declaration over an array element",
+            "/system/*",
+            json!({"system": [["a"], "b"]}),
+            json!({"system": ["a", "b"]}),
+            vec![finding("/system/0", PathClass::Changed)],
+        ),
+    ];
+
+    for (name, pattern, input, output, expected) in rows {
+        let declared = DeclaredEdit::scalar_rewrite(EditSite::Cloak, pattern)
+            .unwrap_or_else(|e| panic!("row {name}: {e}"));
+
+        let outcome = fidelity(&input, &output, &[declared]);
+
+        assert_eq!(outcome.findings, expected, "row {name}");
+    }
+}
+
+#[test]
+fn scalar_rewrite_lookup_is_charged_to_the_node_budget() {
+    let input = json!({"system": "a"});
+    let output = json!({"system": "b"});
+    let rows: [(&str, &'static str); 2] = [("concrete", "/other"), ("wildcard", "/*")];
+
+    for (name, pattern) in rows {
+        let declared = [DeclaredEdit::scalar_rewrite(EditSite::Cloak, pattern)
+            .unwrap_or_else(|e| panic!("row {name}: {e}"))];
+        let mut plain = Walker::new(&[]);
+        let mut walker = Walker::new(&declared);
+
+        plain.compare(&input, &output, &WirePath::root(), 0);
+        walker.compare(&input, &output, &WirePath::root(), 0);
+
+        assert_eq!(walker.findings.len(), 1, "row {name}");
+        assert!(
+            walker.visited > plain.visited + declared.len(),
+            "row {name}: visited {} undeclared {}",
+            walker.visited,
+            plain.visited
+        );
+    }
+}
+
 #[test]
 fn array_shift_after_an_undeclared_removal_is_one_missing_element() {
     let input = json!({"t": ["a", "b", "c", "d"]});
