@@ -238,11 +238,27 @@ pub fn forwards_unknowns(provenance: RequestProvenance, egress: EgressKind) -> b
     IngressDialect::of_provenance(provenance).is_none_or(|ingress| egress_speaks(ingress, egress))
 }
 
+/// Whether a stream parser keeps members routectl does not model, for a
+/// request of `provenance` sent to `egress`: true exactly on a FIDELITY
+/// lane, so never for a library caller (unlike [`forwards_unknowns`]).
+///
+/// Only a same-dialect client can ever receive a carried member. On a
+/// stream, capture costs that client nothing but costs every other client
+/// carriage-only chunks and can end the stream at the carriage caps, so a
+/// stream captures by lane. A complete response captures always: a member
+/// on a node carrier costs a foreign render nothing, which skips it.
+pub fn captures_stream_unknowns(provenance: RequestProvenance, egress: EgressKind) -> bool {
+    IngressDialect::of_provenance(provenance)
+        .is_some_and(|ingress| Lane::of(ingress, egress).class() == LaneClass::Fidelity)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
-    use super::{EgressKind, IngressDialect, Lane, LaneClass, forwards_unknowns};
+    use super::{
+        EgressKind, IngressDialect, Lane, LaneClass, captures_stream_unknowns, forwards_unknowns,
+    };
     use crate::RequestProvenance;
     use crate::safe_token::is_safe_token;
 
@@ -290,6 +306,21 @@ mod tests {
                 let expected = IngressDialect::of_provenance(provenance)
                     .is_none_or(|ingress| Lane::of(ingress, egress).class() == LaneClass::Fidelity);
                 assert_eq!(forwards, expected, "{provenance:?} -> {}", egress.label());
+            }
+        }
+    }
+
+    #[test]
+    fn stream_capture_is_on_exactly_for_fidelity_pairs_and_never_for_a_library_caller() {
+        for provenance in PROVENANCES {
+            for egress in EgressKind::ALL {
+                // Act
+                let captures = captures_stream_unknowns(provenance, egress);
+
+                // Assert
+                let expected = IngressDialect::of_provenance(provenance)
+                    .is_some_and(|ingress| FIDELITY_PAIRS.contains(&(ingress, egress)));
+                assert_eq!(captures, expected, "{provenance:?} -> {}", egress.label());
             }
         }
     }
