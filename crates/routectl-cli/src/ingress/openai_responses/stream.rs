@@ -60,9 +60,10 @@ use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use crate::ingress::{IngressStreamState, ResponseEdits, SseEvent, StreamErrorClass};
 
 use super::render::{
-    declare_error_omission, declare_message_item_status, declare_status_rebuild,
-    function_call_item, message_item, output_text_block, render_responses_response_declared,
-    stamp_namespace, status_from_finish_reason, with_function_call_members, with_message_members,
+    ReasoningItemBuilder, ReasoningPartKey, accumulate_reasoning_detail, declare_error_omission,
+    declare_message_item_status, declare_status_rebuild, function_call_item, message_item,
+    output_text_block, reasoning_item, render_responses_response_declared, stamp_namespace,
+    status_from_finish_reason, with_function_call_members, with_message_members,
     with_reasoning_members, with_response_members,
 };
 use super::stream_carriage::{
@@ -440,44 +441,56 @@ fn emit_reasoning_detail(
     // Advance the per-item part counter only for a detail that actually
     // streams, so the streamed part indices match the completed body's
     // `summary[]` / `content[]` positions one-for-one.
+    let is_summary = matches!(d.kind, ReasoningDetailKind::Summary);
+    let part_index = reasoning_part_index(ReasoningPartKey::of(d), is_summary, state);
     let data = match d.kind {
         ReasoningDetailKind::Summary => json!({
             "output_index": output_index,
-            "summary_index": next_reasoning_summary_index(state),
+            "summary_index": part_index,
             "delta": text,
         }),
         _ => json!({
             "output_index": output_index,
-            "content_index": next_reasoning_content_index(state),
+            "content_index": part_index,
             "delta": text,
         }),
     };
     push_event(state, events, event_name, data);
 }
 
-/// Take the open reasoning item's `summary_index` and advance it. The
-/// open item is always `Reasoning` here (set by `ensure_reasoning_item`);
-/// falls back to 0 defensively.
-const fn next_reasoning_summary_index(state: &mut ResponsesStreamState) -> u64 {
-    if let Some(OpenOutputItem::Reasoning { summary_index, .. }) = &mut state.open {
-        let idx = *summary_index;
-        *summary_index += 1;
-        idx
-    } else {
-        0
+/// The open reasoning item's `summary_index` (for a summary detail) or
+/// `content_index` for a detail of `part`: the open part's own while the detail continues it,
+/// else the next one, advanced. A detail with no part key always opens a
+/// new part. The open item is always `Reasoning` here (set by
+/// `ensure_reasoning_item`); falls back to 0 defensively.
+fn reasoning_part_index(
+    part: Option<ReasoningPartKey>,
+    is_summary: bool,
+    state: &mut ResponsesStreamState,
+) -> u64 {
+    let Some(OpenOutputItem::Reasoning {
+        summary_index,
+        content_index,
+        open_part,
+        ..
+    }) = &mut state.open
+    else {
+        return 0;
+    };
+    if let (Some(key), Some((open_key, index))) = (part, *open_part)
+        && key == open_key
+    {
+        return index;
     }
-}
-
-/// Take the open reasoning item's `content_index` and advance it. See
-/// `next_reasoning_summary_index`.
-const fn next_reasoning_content_index(state: &mut ResponsesStreamState) -> u64 {
-    if let Some(OpenOutputItem::Reasoning { content_index, .. }) = &mut state.open {
-        let idx = *content_index;
-        *content_index += 1;
-        idx
+    let next = if is_summary {
+        summary_index
     } else {
-        0
-    }
+        content_index
+    };
+    let index = *next;
+    *next += 1;
+    *open_part = part.map(|key| (key, index));
+    index
 }
 
 /// Open a `reasoning` item if one is not already open, closing any
@@ -505,6 +518,7 @@ fn ensure_reasoning_item(
         detail_id: detail_id.clone(),
         summary_index: 0,
         content_index: 0,
+        open_part: None,
     });
     let mut item = Map::new();
     item.insert("type".into(), Value::String("reasoning".into()));
@@ -754,57 +768,17 @@ fn close_open_item(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>)
 }
 
 /// Assemble the `reasoning` item body for `output_item.done` from the
-/// accumulated details that share this item's id. Mirrors the non-stream
-/// renderer's reasoning grouping (summary -> `summary[]`, text/encrypted ->
-/// `content[]` + item-level `encrypted_content`).
+/// accumulated details that share this item's id, the way the non-stream
+/// render builds the item.
 fn reasoning_done_item(detail_id: Option<String>, details: &[ReasoningDetail]) -> Value {
-    let mut summary: Vec<Value> = Vec::new();
-    let mut content: Vec<Value> = Vec::new();
-    let mut encrypted: Option<String> = None;
+    let mut group = ReasoningItemBuilder::default();
     for d in details
         .iter()
         .filter(|d| d.id == detail_id && is_responses_family(d.format.as_deref()))
     {
-        match d.kind {
-            ReasoningDetailKind::Summary => {
-                if let Some(t) = d.payload.get("text").and_then(Value::as_str) {
-                    summary.push(json!({"type": "summary_text", "text": t}));
-                }
-            }
-            ReasoningDetailKind::Text => {
-                if let Some(t) = d.payload.get("text").and_then(Value::as_str) {
-                    content.push(json!({"type": "reasoning_text", "text": t}));
-                }
-            }
-            ReasoningDetailKind::Encrypted => {
-                if let Some(sig) = d.payload.get("encrypted_content").and_then(Value::as_str) {
-                    if encrypted.is_none() {
-                        encrypted = Some(sig.to_string());
-                    } else {
-                        content
-                            .push(json!({"type": "reasoning_encrypted", "encrypted_content": sig}));
-                    }
-                }
-            }
-            // Same reasoning as `accumulate_reasoning_detail`: no slot
-            // exists for an arbitrary shape, so an unrecognized kind
-            // contributes nothing.
-            ReasoningDetailKind::Other(_) => {}
-        }
+        accumulate_reasoning_detail(&mut group, d);
     }
-    let mut item = Map::new();
-    item.insert("type".into(), Value::String("reasoning".into()));
-    if let Some(id) = detail_id {
-        item.insert("id".into(), Value::String(id));
-    }
-    item.insert("summary".into(), Value::Array(summary));
-    if !content.is_empty() {
-        item.insert("content".into(), Value::Array(content));
-    }
-    if let Some(sig) = encrypted {
-        item.insert("encrypted_content".into(), Value::String(sig));
-    }
-    Value::Object(item)
+    reasoning_item(detail_id, group)
 }
 
 /// Buffer the terminal `finish_reason` (and any inline usage) for the

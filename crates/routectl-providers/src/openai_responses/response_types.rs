@@ -463,16 +463,13 @@ pub struct ResponsesStreamEvent {
     pub(crate) item_id: Option<String>,
     #[serde(default)]
     pub(crate) output_index: Option<u32>,
-    /// content_index on reasoning_text deltas (codex models it; we
-    /// route via `output_index` alone today). Type-checks the key as a
-    /// u32-or-null.
+    /// content_index on reasoning_text deltas: which reasoning text part
+    /// of the item the delta extends.
     #[serde(default)]
-    #[allow(dead_code)]
     pub(crate) content_index: Option<u32>,
-    /// summary_index on reasoning_summary_text deltas. Same
-    /// type-checking reason as `content_index`.
+    /// summary_index on reasoning_summary_text deltas: which summary part
+    /// of the item the delta extends.
     #[serde(default)]
-    #[allow(dead_code)]
     pub(crate) summary_index: Option<u32>,
     /// call_id on function_call.* deltas (alternative dispatch key for
     /// future event kinds that don't carry output_index). Type-checks

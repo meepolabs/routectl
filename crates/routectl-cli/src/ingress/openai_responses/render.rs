@@ -570,10 +570,33 @@ pub(super) fn function_call_item(tc: &Value) -> Value {
 /// Bookkeeping for one Responses `reasoning` item under construction,
 /// grouped by the canonical detail `id`.
 #[derive(Default)]
-struct ReasoningItemBuilder {
+pub(super) struct ReasoningItemBuilder {
     summary: Vec<Value>,
     content: Vec<Value>,
     encrypted_content: Option<String>,
+    /// The part the last summary or text detail went to, so the next
+    /// detail of that same part joins it.
+    last_part: Option<ReasoningPartKey>,
+}
+
+/// The vendor part a summary or text detail belongs to: its kind and its
+/// detail index. Details carrying no index never share a part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReasoningPartKey {
+    Summary(u32),
+    Text(u32),
+}
+
+impl ReasoningPartKey {
+    /// The part `d` belongs to, when it is a summary or text detail with
+    /// an index.
+    pub(super) fn of(d: &ReasoningDetail) -> Option<Self> {
+        match d.kind {
+            ReasoningDetailKind::Summary => d.index.map(Self::Summary),
+            ReasoningDetailKind::Text => d.index.map(Self::Text),
+            _ => None,
+        }
+    }
 }
 
 /// Reconstruct `reasoning` output items from canonical `reasoning_details`.
@@ -614,20 +637,20 @@ fn build_reasoning_items(details: &[ReasoningDetail]) -> Vec<Value> {
     items
 }
 
-fn accumulate_reasoning_detail(group: &mut ReasoningItemBuilder, d: &ReasoningDetail) {
+pub(super) fn accumulate_reasoning_detail(group: &mut ReasoningItemBuilder, d: &ReasoningDetail) {
+    let part = ReasoningPartKey::of(d);
+    let joins = part.is_some() && part == group.last_part;
     match d.kind {
         ReasoningDetailKind::Summary => {
             if let Some(text) = d.payload.get("text").and_then(Value::as_str) {
-                group
-                    .summary
-                    .push(json!({"type": "summary_text", "text": text}));
+                push_part(&mut group.summary, "summary_text", text, joins);
+                group.last_part = part;
             }
         }
         ReasoningDetailKind::Text => {
             if let Some(text) = d.payload.get("text").and_then(Value::as_str) {
-                group
-                    .content
-                    .push(json!({"type": "reasoning_text", "text": text}));
+                push_part(&mut group.content, "reasoning_text", text, joins);
+                group.last_part = part;
             }
         }
         ReasoningDetailKind::Encrypted => {
@@ -638,6 +661,7 @@ fn accumulate_reasoning_detail(group: &mut ReasoningItemBuilder, d: &ReasoningDe
                     group
                         .content
                         .push(json!({"type": "reasoning_encrypted", "encrypted_content": sig}));
+                    group.last_part = None;
                 }
             }
         }
@@ -650,11 +674,21 @@ fn accumulate_reasoning_detail(group: &mut ReasoningItemBuilder, d: &ReasoningDe
     }
 }
 
+/// Append `text` to the last part of `parts` when `joins`, else push a new
+/// part of `part_type`.
+fn push_part(parts: &mut Vec<Value>, part_type: &str, text: &str, joins: bool) {
+    if joins && let Some(Value::String(last)) = parts.last_mut().and_then(|p| p.get_mut("text")) {
+        last.push_str(text);
+        return;
+    }
+    parts.push(json!({"type": part_type, "text": text}));
+}
+
 /// Assemble a `reasoning` output item from a grouped builder. `id` is
 /// emitted only when the canonical detail carried one (the egress's
 /// stable upstream `rs_...` id); `encrypted_content` is emitted only when
 /// a signature was present, matching the wire shape an SDK expects.
-fn reasoning_item(id: Option<String>, group: ReasoningItemBuilder) -> Value {
+pub(super) fn reasoning_item(id: Option<String>, group: ReasoningItemBuilder) -> Value {
     let mut obj = Map::new();
     obj.insert("type".into(), Value::String("reasoning".into()));
     if let Some(id) = id {

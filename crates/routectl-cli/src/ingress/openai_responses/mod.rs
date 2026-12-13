@@ -182,12 +182,15 @@ enum OpenOutputItem {
     /// / `content_index` are per-item part counters: they advance once per
     /// streamed-native Summary / Text detail so each delta carries the
     /// part index a strict Responses client keys on, matching the
-    /// completed body's `summary[]` / `content[]` ordering.
+    /// completed body's `summary[]` / `content[]` ordering. `open_part` is
+    /// the vendor part the last streamed delta belonged to and the index
+    /// it took, so the next delta of that part keeps it.
     Reasoning {
         output_index: u64,
         detail_id: Option<String>,
         summary_index: u64,
         content_index: u64,
+        open_part: Option<(render::ReasoningPartKey, u64)>,
     },
 }
 

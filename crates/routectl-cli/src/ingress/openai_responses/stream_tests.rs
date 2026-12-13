@@ -95,6 +95,13 @@ fn tagged_reasoning_chunk(
     }
 }
 
+/// A reasoning chunk whose detail belongs to the vendor part at `index`.
+fn part_chunk(kind: ReasoningDetailKind, id: &str, text: &str, index: u32) -> ChatChunk {
+    let mut chunk = reasoning_chunk(kind, id, json!({"text": text}));
+    chunk.choices[0].delta.reasoning_details[0].index = Some(index);
+    chunk
+}
+
 fn foreign_reasoning_chunk(kind: ReasoningDetailKind, id: &str, payload: Value) -> ChatChunk {
     tagged_reasoning_chunk(kind, id, payload, "anthropic-claude-v1")
 }
@@ -1175,19 +1182,19 @@ fn multiple_reasoning_details_get_incrementing_per_item_indices() {
     let mut state = fresh();
     let mut events = render(
         &mut state,
-        reasoning_chunk(ReasoningDetailKind::Summary, "rs_1", json!({"text": "s0"})),
+        part_chunk(ReasoningDetailKind::Summary, "rs_1", "s0", 1),
     );
     events.extend(render(
         &mut state,
-        reasoning_chunk(ReasoningDetailKind::Summary, "rs_1", json!({"text": "s1"})),
+        part_chunk(ReasoningDetailKind::Summary, "rs_1", "s1", 2),
     ));
     events.extend(render(
         &mut state,
-        reasoning_chunk(ReasoningDetailKind::Text, "rs_1", json!({"text": "t0"})),
+        part_chunk(ReasoningDetailKind::Text, "rs_1", "t0", 3),
     ));
     events.extend(render(
         &mut state,
-        reasoning_chunk(ReasoningDetailKind::Text, "rs_1", json!({"text": "t1"})),
+        part_chunk(ReasoningDetailKind::Text, "rs_1", "t1", 4),
     ));
 
     // Act
@@ -1224,15 +1231,15 @@ fn reasoning_indices_reset_per_new_item() {
     let mut state = fresh();
     let mut events = render(
         &mut state,
-        reasoning_chunk(ReasoningDetailKind::Summary, "rs_A", json!({"text": "a0"})),
+        part_chunk(ReasoningDetailKind::Summary, "rs_A", "a0", 1),
     );
     events.extend(render(
         &mut state,
-        reasoning_chunk(ReasoningDetailKind::Summary, "rs_A", json!({"text": "a1"})),
+        part_chunk(ReasoningDetailKind::Summary, "rs_A", "a1", 2),
     ));
     events.extend(render(
         &mut state,
-        reasoning_chunk(ReasoningDetailKind::Summary, "rs_B", json!({"text": "b0"})),
+        part_chunk(ReasoningDetailKind::Summary, "rs_B", "b0", 4),
     ));
 
     // Act
@@ -1254,7 +1261,7 @@ fn reasoning_indices_count_streamed_native_details_only() {
     let mut state = fresh();
     let mut events = render(
         &mut state,
-        reasoning_chunk(ReasoningDetailKind::Summary, "rs_1", json!({"text": "n0"})),
+        part_chunk(ReasoningDetailKind::Summary, "rs_1", "n0", 1),
     );
     events.extend(render(
         &mut state,
@@ -1266,7 +1273,7 @@ fn reasoning_indices_count_streamed_native_details_only() {
     ));
     events.extend(render(
         &mut state,
-        reasoning_chunk(ReasoningDetailKind::Summary, "rs_1", json!({"text": "n1"})),
+        part_chunk(ReasoningDetailKind::Summary, "rs_1", "n1", 2),
     ));
 
     // Act
@@ -2020,4 +2027,70 @@ fn a_stream_finished_with_error_declares_no_omission() {
         "{:?}",
         edits.as_slice()
     );
+}
+
+/// Every streamed detail of one vendor part reaches the client as one part:
+/// its deltas share the part's index and the closing item joins their
+/// text. A new detail index opens the next part.
+#[test]
+fn details_of_one_vendor_part_stream_as_one_part() {
+    // (row, kind, delta event, index key, item field, part type)
+    let rows = [
+        (
+            "summary",
+            ReasoningDetailKind::Summary,
+            "response.reasoning_summary_text.delta",
+            "summary_index",
+            "summary",
+            "summary_text",
+        ),
+        (
+            "reasoning text",
+            ReasoningDetailKind::Text,
+            "response.reasoning_text.delta",
+            "content_index",
+            "content",
+            "reasoning_text",
+        ),
+    ];
+    for (row, kind, event, key, field, part_type) in rows {
+        // Arrange
+        let mut state = fresh();
+        let mut events = Vec::new();
+        for (text, index) in [("a", 1), ("b", 1), ("c", 1), ("d", 2)] {
+            events.extend(render(
+                &mut state,
+                part_chunk(kind.clone(), "rs_1", text, index),
+            ));
+        }
+
+        // Act
+        events.extend(render_eos_internal(&mut state));
+
+        // Assert
+        let indexes: Vec<u64> = all_data(&events)
+            .into_iter()
+            .filter(|d| d["type"] == event)
+            .map(|d| d[key].as_u64().unwrap())
+            .collect();
+        assert_eq!(indexes, [0, 0, 0, 1], "{row}");
+        let done = all_data(&events)
+            .into_iter()
+            .find(|d| d["type"] == "response.output_item.done" && d["item"]["type"] == "reasoning")
+            .expect("reasoning item done");
+        assert_eq!(
+            done["item"][field],
+            json!([{"type": part_type, "text": "abc"}, {"type": part_type, "text": "d"}]),
+            "{row}"
+        );
+        let completed = data_of(&events, "response.completed");
+        let reasoning = completed["response"]["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["type"] == "reasoning")
+            .cloned()
+            .expect("reasoning item in the completed body");
+        assert_eq!(reasoning[field], done["item"][field], "{row}");
+    }
 }

@@ -1319,6 +1319,13 @@ fn responses_cases() -> Vec<Case> {
             responses_provider,
         ),
         case(
+            "responses/multi-delta-summary-stream",
+            Ingress::Responses,
+            json!({"model": ALIAS, "stream": true, "input": input}),
+            responses_stream_with_multi_delta_summary(),
+            responses_provider,
+        ),
+        case(
             "responses/item-members",
             Ingress::Responses,
             json!({"model": ALIAS, "input": input}),
@@ -1654,6 +1661,65 @@ fn responses_stream_with_reasoning_members() -> ResponseTemplate {
     ))
 }
 
+/// A reasoning item whose two summary parts stream in several deltas each,
+/// as the vendor sends a long summary, before a text answer.
+fn responses_stream_with_multi_delta_summary() -> ResponseTemplate {
+    let reasoning = |status: &str, summary: Value| json!({"type": "reasoning", "id": "rs_1", "status": status, "summary": summary});
+    let summary = json!([{"type": "summary_text", "text": "plan the work"},
+                         {"type": "summary_text", "text": "then check"}]);
+    let message = json!({"type": "message", "id": "m1", "role": "assistant",
+                         "status": "completed",
+                         "content": [{"type": "output_text", "text": "ok", "annotations": []}]});
+    let mut done = responses_document();
+    done["output"] = json!([reasoning("completed", summary.clone()), message]);
+    let mut created = done.clone();
+    created["status"] = json!("in_progress");
+    created["output"] = json!([]);
+    let event = |kind: &'static str, mut body: Value| {
+        body["type"] = json!(kind);
+        (Some(kind), body)
+    };
+    let summary_delta = |index: u32, delta: &str| {
+        event(
+            "response.reasoning_summary_text.delta",
+            json!({"output_index": 0, "item_id": "rs_1", "summary_index": index, "delta": delta}),
+        )
+    };
+    sse_response(sse(
+        &[
+            event("response.created", json!({"response": created})),
+            event(
+                "response.output_item.added",
+                json!({"output_index": 0, "item": reasoning("in_progress", json!([]))}),
+            ),
+            summary_delta(0, "plan "),
+            summary_delta(0, "the "),
+            summary_delta(0, "work"),
+            summary_delta(1, "then "),
+            summary_delta(1, "check"),
+            event(
+                "response.output_item.done",
+                json!({"output_index": 0, "item": reasoning("completed", summary)}),
+            ),
+            event(
+                "response.output_item.added",
+                json!({"output_index": 1, "item": {"type": "message", "id": "m1",
+                       "role": "assistant", "status": "in_progress", "content": []}}),
+            ),
+            event(
+                "response.output_text.delta",
+                json!({"output_index": 1, "content_index": 0, "delta": "ok"}),
+            ),
+            event(
+                "response.output_item.done",
+                json!({"output_index": 1, "item": done["output"][1].clone()}),
+            ),
+            event("response.completed", json!({"response": done})),
+        ],
+        false,
+    ))
+}
+
 /// Responses requests whose items and blocks carry members the canonical
 /// model does not type: each must reach the wire where the client put it.
 fn responses_carrier_cases() -> Vec<Case> {
@@ -1832,6 +1898,14 @@ fn responses_mantle_cases() -> Vec<Case> {
             upstream: responses_stream_with_error_null(),
             ..mantle(
                 "responses-mantle/upstream-error-null-stream",
+                json!({"model": ALIAS, "stream": true, "input": [{"type": "message",
+                       "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]}),
+            )
+        },
+        Case {
+            upstream: responses_stream_with_multi_delta_summary(),
+            ..mantle(
+                "responses-mantle/multi-delta-summary-stream",
                 json!({"model": ALIAS, "stream": true, "input": [{"type": "message",
                        "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]}),
             )
@@ -3695,6 +3769,147 @@ async fn a_chat_client_on_an_anthropic_lane_gets_the_nested_reasoning_and_cache_
         assert_eq!(
             usage["prompt_tokens_details"]["cached_tokens"], 5,
             "{row}: {usage}"
+        );
+    }
+}
+
+/// A Responses stream client gets one summary part per vendor part, its
+/// deltas all at that part's `summary_index`, and the item's closing body
+/// lists the parts whole.
+#[tokio::test]
+async fn a_responses_stream_client_gets_one_summary_part_per_vendor_part() {
+    let input = json!([{"type": "message", "role": "user",
+                        "content": [{"type": "input_text", "text": "hi"}]}]);
+    for mantle in [false, true] {
+        // Arrange
+        let mut probe = case(
+            "multi-delta summary",
+            Ingress::Responses,
+            json!({"model": ALIAS, "stream": true, "input": input}),
+            responses_stream_with_multi_delta_summary(),
+            responses_provider,
+        );
+        if mantle {
+            probe.egress = Egress::ResponsesMantle;
+        }
+
+        // Act
+        let (_swap, client) = serve(&probe).await;
+
+        // Assert
+        let payloads = event_payloads(&client);
+        let indexes: Vec<u64> = payloads
+            .iter()
+            .filter(|p| p["type"] == "response.reasoning_summary_text.delta")
+            .filter_map(|p| p["summary_index"].as_u64())
+            .collect();
+        assert_eq!(indexes, [0, 0, 0, 1, 1], "mantle={mantle}");
+        let done = payloads
+            .iter()
+            .find(|p| p["type"] == "response.output_item.done" && p["item"]["type"] == "reasoning")
+            .expect("reasoning item done");
+        assert_eq!(
+            done["item"]["summary"],
+            json!([{"type": "summary_text", "text": "plan the work"},
+                   {"type": "summary_text", "text": "then check"}]),
+            "mantle={mantle}"
+        );
+    }
+}
+
+/// A complete Responses answer with two summary parts renders both, whole.
+#[tokio::test]
+async fn a_complete_responses_answer_renders_each_summary_part() {
+    // Arrange
+    let input = json!([{"type": "message", "role": "user",
+                        "content": [{"type": "input_text", "text": "hi"}]}]);
+    let probe = case(
+        "complete",
+        Ingress::Responses,
+        json!({"model": ALIAS, "input": input}),
+        responses_stream_with_multi_delta_summary(),
+        responses_provider,
+    );
+
+    // Act
+    let (_swap, client) = serve(&probe).await;
+
+    // Assert
+    let body: Value = serde_json::from_slice(&client).expect("body");
+    let reasoning = body["output"]
+        .as_array()
+        .expect("output")
+        .iter()
+        .find(|o| o["type"] == "reasoning")
+        .cloned()
+        .expect("reasoning item");
+    assert_eq!(
+        reasoning["summary"],
+        json!([{"type": "summary_text", "text": "plan the work"},
+               {"type": "summary_text", "text": "then check"}])
+    );
+}
+
+/// The thinking blocks an Anthropic client gets for a Responses answer:
+/// the text of each, in order.
+fn thinking_blocks(client: &[u8], streamed: bool) -> Vec<String> {
+    if !streamed {
+        let body: Value = serde_json::from_slice(client).expect("body");
+        return body["content"]
+            .as_array()
+            .expect("content")
+            .iter()
+            .filter(|b| b["type"] == "thinking")
+            .map(|b| b["thinking"].as_str().unwrap_or_default().to_owned())
+            .collect();
+    }
+    let mut blocks: Vec<(u64, String)> = Vec::new();
+    for p in event_payloads(client) {
+        let index = p["index"].as_u64();
+        match p["type"].as_str() {
+            Some("content_block_start") if p["content_block"]["type"] == "thinking" => {
+                blocks.push((index.unwrap_or(0), String::new()));
+            }
+            Some("content_block_delta") if p["delta"]["type"] == "thinking_delta" => {
+                if let Some(block) = blocks.iter_mut().find(|(i, _)| Some(*i) == index) {
+                    block
+                        .1
+                        .push_str(p["delta"]["thinking"].as_str().unwrap_or_default());
+                }
+            }
+            _ => {}
+        }
+    }
+    blocks.into_iter().map(|(_, text)| text).collect()
+}
+
+/// An Anthropic client served by a Responses upstream gets one thinking
+/// block per summary part, streamed as it does complete.
+#[tokio::test]
+async fn an_anthropic_client_on_a_responses_lane_gets_one_thinking_block_per_summary_part() {
+    let hi = json!([{"role": "user", "content": "hi"}]);
+    for streamed in [false, true] {
+        // Arrange
+        let mut body = json!({"model": ALIAS, "max_tokens": 16, "messages": hi});
+        if streamed {
+            body["stream"] = json!(true);
+        }
+        let probe = case(
+            "anthropic client",
+            Ingress::Anthropic,
+            body,
+            responses_stream_with_multi_delta_summary(),
+            responses_provider,
+        );
+
+        // Act
+        let (_swap, client) = serve(&probe).await;
+
+        // Assert
+        assert_eq!(
+            thinking_blocks(&client, streamed),
+            ["plan the work", "then check"],
+            "streamed={streamed}"
         );
     }
 }

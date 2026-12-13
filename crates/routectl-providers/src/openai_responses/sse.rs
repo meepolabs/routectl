@@ -75,6 +75,14 @@ enum ItemEvent {
     Done,
 }
 
+/// One streamed part of a reasoning item: a summary part or a reasoning
+/// text part, by the vendor's own index within the item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReasoningPart {
+    Summary(u32),
+    Text(u32),
+}
+
 /// Per-output-item streaming state.
 #[derive(Debug, Clone)]
 enum BlockState {
@@ -89,11 +97,13 @@ enum BlockState {
     /// details back into one Reasoning input item.
     Reasoning {
         item_id: String,
+        /// The item-level index, carried by the item's signature detail.
         detail_index: u32,
-        #[allow(dead_code)]
-        summary_text: String,
-        #[allow(dead_code)]
-        content_text: String,
+        /// The detail index of each streamed part of this item, keyed by
+        /// its kind and the vendor's `summary_index` or `content_index`,
+        /// so every delta of one part shares one index and two parts
+        /// never do.
+        parts: Vec<(ReasoningPart, u32)>,
         encrypted_content: Option<String>,
     },
     /// Function-call item. `arguments` holds every argument byte
@@ -412,8 +422,7 @@ impl ResponsesStreamState {
                     BlockState::Reasoning {
                         item_id,
                         detail_index,
-                        summary_text: String::new(),
-                        content_text: String::new(),
+                        parts: Vec::new(),
                         encrypted_content,
                     },
                 );
@@ -513,47 +522,43 @@ impl ResponsesStreamState {
     }
 
     fn handle_reasoning_summary_delta(&mut self, event: &ResponsesStreamEvent) -> Vec<ChatChunk> {
-        let Some(delta) = event.delta.as_deref() else {
+        let part = ReasoningPart::Summary(event.summary_index.unwrap_or(0));
+        let Some((detail_index, detail_id, delta)) = self.reasoning_part(event, part) else {
             return Vec::new();
         };
-        let Some(idx) = event.output_index else {
-            return Vec::new();
-        };
-        let (detail_index, detail_id) = match self.blocks.get_mut(&idx) {
-            Some(BlockState::Reasoning {
-                detail_index,
-                summary_text,
-                item_id,
-                ..
-            }) => {
-                summary_text.push_str(delta);
-                (*detail_index, item_id.clone())
-            }
-            _ => return Vec::new(),
-        };
-        vec![self.reasoning_summary_chunk(&detail_id, detail_index, delta.to_string())]
+        vec![self.reasoning_summary_chunk(&detail_id, detail_index, delta)]
     }
 
     fn handle_reasoning_text_delta(&mut self, event: &ResponsesStreamEvent) -> Vec<ChatChunk> {
-        let Some(delta) = event.delta.as_deref() else {
+        let part = ReasoningPart::Text(event.content_index.unwrap_or(0));
+        let Some((detail_index, detail_id, delta)) = self.reasoning_part(event, part) else {
             return Vec::new();
         };
-        let Some(idx) = event.output_index else {
-            return Vec::new();
+        vec![self.reasoning_text_chunk(&detail_id, detail_index, delta)]
+    }
+
+    /// The detail index and item id for a reasoning delta's `part`, and its
+    /// text. A part seen for the first time takes the next dense index.
+    fn reasoning_part(
+        &mut self,
+        event: &ResponsesStreamEvent,
+        part: ReasoningPart,
+    ) -> Option<(u32, String, String)> {
+        let delta = event.delta.as_deref()?;
+        let idx = event.output_index?;
+        let next = self.next_detail_index;
+        let Some(BlockState::Reasoning { item_id, parts, .. }) = self.blocks.get_mut(&idx) else {
+            return None;
         };
-        let (detail_index, detail_id) = match self.blocks.get_mut(&idx) {
-            Some(BlockState::Reasoning {
-                detail_index,
-                content_text,
-                item_id,
-                ..
-            }) => {
-                content_text.push_str(delta);
-                (*detail_index, item_id.clone())
+        let detail_index = match parts.iter().find(|(seen, _)| *seen == part) {
+            Some((_, index)) => *index,
+            None => {
+                parts.push((part, next));
+                self.next_detail_index += 1;
+                next
             }
-            _ => return Vec::new(),
         };
-        vec![self.reasoning_text_chunk(&detail_id, detail_index, delta.to_string())]
+        Some((detail_index, item_id.clone(), delta.to_string()))
     }
 
     fn handle_function_call_delta(
@@ -1431,3 +1436,7 @@ mod tool_args_tests;
 #[cfg(test)]
 #[path = "sse_passthrough_tests.rs"]
 mod passthrough_tests;
+
+#[cfg(test)]
+#[path = "sse_reasoning_part_tests.rs"]
+mod reasoning_part_tests;

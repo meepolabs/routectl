@@ -213,6 +213,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "openai_responses/response_tests.rs",
     "openai_responses/sse_carriage_tests.rs",
     "openai_responses/sse_passthrough_tests.rs",
+    "openai_responses/sse_reasoning_part_tests.rs",
     "openai_responses/sse_tests.rs",
     "openai_responses/sse_tool_args_tests.rs",
     "openai_responses/stream_terminal_tests.rs",
