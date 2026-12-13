@@ -126,6 +126,7 @@ use super::types::{AnthropicContent, AnthropicMessage, AnthropicRole, ContentBlo
 /// Returns `Cow::Borrowed(&req.messages)` on the no-strip path (Preserve,
 /// or Strip/Auto with nothing to strip) so unmodified requests don't pay
 /// a clone.
+#[cfg(test)]
 pub(super) fn normalize_replay_invariants<'a>(
     id: &str,
     req: &'a ChatRequest,
@@ -133,6 +134,27 @@ pub(super) fn normalize_replay_invariants<'a>(
     system_turns: SystemTurnPolicy,
     envelopes: &mut ForeignEnvelopeTally,
 ) -> Result<Cow<'a, [Message]>> {
+    normalize_replay_invariants_tracked(id, req, history_reasoning, system_turns, envelopes)
+        .map(|kept| kept.messages)
+}
+
+/// The messages the replay invariants leave.
+pub(super) struct ReplayKept<'a> {
+    pub(super) messages: Cow<'a, [Message]>,
+    /// The index in `req.messages` of each kept message; `None` when nothing
+    /// was removed, so each message keeps its own index.
+    pub(super) source_indices: Option<Vec<usize>>,
+}
+
+/// [`normalize_replay_invariants`], also naming where each kept message
+/// stood in `req.messages`.
+pub(super) fn normalize_replay_invariants_tracked<'a>(
+    id: &str,
+    req: &'a ChatRequest,
+    history_reasoning: CoreHistoryReasoning,
+    system_turns: SystemTurnPolicy,
+    envelopes: &mut ForeignEnvelopeTally,
+) -> Result<ReplayKept<'a>> {
     // Tool-result tool_call_id check stays a hard fail REGARDLESS of
     // history_reasoning -- it is a separate correctness invariant, not
     // part of the thinking-strip. Anthropic 400s a multi-turn body with
@@ -171,13 +193,17 @@ pub(super) fn normalize_replay_invariants<'a>(
             || message_has_omitted_envelope(m, envelopes)
     });
     if !needs_rebuild {
-        return Ok(Cow::Borrowed(&req.messages));
+        return Ok(ReplayKept {
+            messages: Cow::Borrowed(&req.messages),
+            source_indices: None,
+        });
     }
 
     // Rebuild path: walk every message, removing what the target cannot
     // accept. Drop the message wholesale when removal leaves nothing the
     // wire can serialize.
     let mut out: Vec<Message> = Vec::with_capacity(req.messages.len());
+    let mut source_indices: Vec<usize> = Vec::with_capacity(req.messages.len());
     let mut dropped_blocks: usize = 0;
     // The samples bound what reaches the log record; the counters beside
     // them stay exact. A sample's stored length is NOT the magnitude once
@@ -229,6 +255,7 @@ pub(super) fn normalize_replay_invariants<'a>(
             continue;
         }
         out.push(rebuilt.message);
+        source_indices.push(i);
     }
 
     // One structured DEBUG event per request: the strip is an expected
@@ -270,7 +297,10 @@ pub(super) fn normalize_replay_invariants<'a>(
         );
     }
 
-    Ok(Cow::Owned(out))
+    Ok(ReplayKept {
+        messages: Cow::Owned(out),
+        source_indices: Some(source_indices),
+    })
 }
 
 /// One message after the replay-invariant removals, with what was removed.
@@ -1304,7 +1334,7 @@ pub(super) fn translate_messages(
     fingerprint: &mut super::request::ClientFingerprintStripTally,
     tap: Option<&routectl_core::wire_check::WireTap>,
     carriers: Carriers,
-) -> Result<Vec<AnthropicMessage>> {
+) -> Result<(Vec<AnthropicMessage>, WireOrigins)> {
     let mut skips = ReasoningSkipTally::new(id);
     let mut system_turns = SystemTurnTally::new(id);
     let out = translate_messages_threaded(
@@ -1330,7 +1360,37 @@ pub(super) fn translate_messages(
     declare_dropped_system_turns(tap, &system_turns);
     declare_joined_member_rewrites(tap, &wire.joined_member_rewrites);
     declare_seam_member_adds(tap, &wire.seam_member_adds);
-    Ok(wire.messages)
+    Ok((wire.messages, WireOrigins(wire.origins)))
+}
+
+/// The message in the walked `messages` each wire message started from, in
+/// wire order. A message joined from several turns (a folded tool run, a
+/// same-role pair across a dropped turn) names the first, so it carries more
+/// blocks than that turn: a reader matches the turn's blocks before relying
+/// on an entry. Empty when unknown.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct WireOrigins(Vec<usize>);
+
+impl WireOrigins {
+    /// Re-index through `source_indices`, the position each walked message
+    /// held before an earlier pass removed messages (`None`: nothing was
+    /// removed). Unknown when any entry falls outside it.
+    pub(super) fn through(self, source_indices: Option<&[usize]>) -> Self {
+        let Some(sources) = source_indices else {
+            return self;
+        };
+        self.0
+            .iter()
+            .map(|&walked| sources.get(walked).copied())
+            .collect::<Option<Vec<usize>>>()
+            .map_or_else(Self::default, Self)
+    }
+
+    /// The message wire message `wire` started from, if known.
+    #[cfg(feature = "bedrock")]
+    pub fn source_of(&self, wire: usize) -> Option<usize> {
+        self.0.get(wire).copied()
+    }
 }
 
 /// Declare each carried member of a later turn in a folded tool run that the
@@ -1410,6 +1470,7 @@ pub(super) fn translate_messages_untallied(
 ) -> Result<Vec<AnthropicMessage>> {
     let mut fingerprint = super::request::ClientFingerprintStripTally::default();
     translate_messages(id, messages, policy, &mut fingerprint, None, Carriers::Emit)
+        .map(|(messages, _)| messages)
 }
 
 /// Whether a canonical `Role::System` turn reaches the wire as a
@@ -1690,9 +1751,10 @@ struct WireMessages {
     after_dropped_system_turn: bool,
     merges_skipped: usize,
     /// Canonical index of the message each wire message started from.
-    /// Tracked only for an admitted tap, the one consumer of the joins it
-    /// names.
-    origins: Option<Vec<usize>>,
+    origins: Vec<usize>,
+    /// Whether the joins below are recorded: only for an admitted tap, the
+    /// one consumer of the joins they name.
+    records_joins: bool,
     /// `(into, merged)` canonical indices of each same-role pair joined
     /// across a dropped system turn.
     merged: Vec<(usize, usize)>,
@@ -1746,29 +1808,23 @@ enum BreakpointFate {
 }
 
 impl WireMessages {
-    /// An empty list for `capacity` messages, tracking origins only when
+    /// An empty list for `capacity` messages, recording joins only when
     /// `tap` is admitted.
     fn for_tap(
         capacity: usize,
         tap: Option<&routectl_core::wire_check::WireTap>,
         carriers: Carriers,
     ) -> Self {
-        let tracks = tap.is_some_and(routectl_core::wire_check::WireTap::is_admitted);
         Self {
             messages: Vec::with_capacity(capacity),
             after_dropped_system_turn: false,
             merges_skipped: 0,
-            origins: tracks.then(|| Vec::with_capacity(capacity)),
+            origins: Vec::with_capacity(capacity),
+            records_joins: tap.is_some_and(routectl_core::wire_check::WireTap::is_admitted),
             merged: Vec::new(),
             carriers,
             joined_member_rewrites: Vec::new(),
             seam_member_adds: Vec::new(),
-        }
-    }
-
-    fn record_origin(&mut self, origin: usize) {
-        if let Some(origins) = &mut self.origins {
-            origins.push(origin);
         }
     }
 
@@ -1781,7 +1837,7 @@ impl WireMessages {
             if !merge_keeps_block_order_legal(last, &msg) {
                 self.merges_skipped += 1;
                 self.messages.push(msg);
-                self.record_origin(origin);
+                self.origins.push(origin);
                 return;
             }
             let mut blocks = content_into_blocks(std::mem::replace(
@@ -1792,7 +1848,9 @@ impl WireMessages {
             last.content = AnthropicContent::Blocks(blocks);
             let joined = join_members(&mut last.extras, msg.extras);
             ledger.merged_across_dropped_system_turn += 1;
-            if let Some(&into) = self.origins.as_ref().and_then(|o| o.last()) {
+            if self.records_joins
+                && let Some(&into) = self.origins.last()
+            {
                 self.merged.push((into, origin));
                 self.seam_member_adds
                     .extend(joined.added.into_iter().map(|key| (into, key)));
@@ -1802,7 +1860,7 @@ impl WireMessages {
             return;
         }
         self.messages.push(msg);
-        self.record_origin(origin);
+        self.origins.push(origin);
     }
 
     /// Record that a forwarded system turn was dropped here. A cache

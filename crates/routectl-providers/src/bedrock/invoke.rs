@@ -20,7 +20,9 @@
 use serde_json::Value;
 
 use routectl_core::wire_check::{EditKind, EditSite};
-use routectl_core::{ChatRequest, ChatResponse, Error, Result, sanitize_for_log};
+use routectl_core::{
+    ChatRequest, ChatResponse, Error, MessageContent, Result, Role, sanitize_for_log,
+};
 
 use crate::anthropic_api::wire_edits;
 
@@ -119,7 +121,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     flush_system_part_tally(&cfg.id, &system_parts);
     flush_hosted_web_search_tally(&hosted, req);
     flush_marker_member_tally(&cfg.id, &marker_members);
-    let (mut body, deferred) = assembled?;
+    let (mut body, deferred, origins) = assembled?;
     let obj = body.as_object_mut().ok_or_else(|| {
         Error::Internal(format!(
             "provider `{}`: anthropic_api::request assembly returned non-object",
@@ -181,7 +183,11 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     // where a single marker caches all prefixes up to ~20 blocks before
     // it. Lower the top-level marker to the last eligible block.
     let lowered = lower_top_level_cache_control_to_per_block(&cfg.id, obj)?;
-    declare_cache_marker_lowering(tap, lowered);
+    let client_message = match &lowered {
+        Some(Lowered::Placed(placement)) => client_message_of(req, &origins, obj, placement),
+        _ => None,
+    };
+    declare_cache_marker_lowering(tap, lowered, client_message);
 
     // Bedrock's InvokeModel takes the model identifier in the URL path
     // (`/model/{model_id}/invoke`), not the body. The Anthropic API
@@ -211,6 +217,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     // already-present flag is neither duplicated nor reordered.
     if let Some(obj) = body.as_object_mut() {
         super::betas::union_and_deposit_betas(cfg, req, super::BedrockApiShape::Invoke, obj);
+        super::betas::declare_invoke_body_betas(req, obj);
         super::body_fields::drop_unrepresentable_body_fields(
             &cfg.id,
             obj,
@@ -553,12 +560,48 @@ struct MarkerPlacement {
     block: usize,
 }
 
+/// The index in the client's `messages` of the wire message `placement`
+/// marked, or `None` when the wire message cannot be shown to be that client
+/// message block for block: it is a turn of another role, a join of several
+/// turns, or carries blocks the client's turn does not (replayed reasoning,
+/// re-emitted tool calls).
+fn client_message_of(
+    req: &ChatRequest,
+    origins: &crate::anthropic_api::request::WireOrigins,
+    obj: &serde_json::Map<String, Value>,
+    placement: &MarkerPlacement,
+) -> Option<usize> {
+    let client = origins.source_of(placement.message)?;
+    let message = req.messages.get(client)?;
+    let wire = obj.get("messages")?.as_array()?.get(placement.message)?;
+    let wire_role = wire.get("role").and_then(Value::as_str);
+    let same_role = matches!(
+        (&message.role, wire_role),
+        (Role::User, Some("user")) | (Role::Assistant, Some("assistant"))
+    );
+    let blocks = wire.get("content").and_then(Value::as_array)?;
+    let same_blocks = match (&message.content, placement.kind) {
+        (MessageContent::Text(_), InsertKind::NewTextBlock) => blocks.len() == 1,
+        (MessageContent::Parts(parts), InsertKind::ExistingBlock | InsertKind::AlreadyMarked) => {
+            parts.len() == blocks.len()
+                && parts.iter().zip(blocks).all(|(part, block)| {
+                    block.get("type").and_then(Value::as_str) == Some(part.type_tag())
+                })
+        }
+        _ => false,
+    };
+    (same_role && same_blocks).then_some(client)
+}
+
 /// Declare the lowering's edits: the top-level marker removed and, when it
 /// landed, the per-block marker added (or the trailing string turn
-/// rewritten into the block that carries it).
+/// rewritten into the block that carries it) at `client_message`, the
+/// client's index of the message that carries it. With no client index the
+/// placement is left undeclared, so it stays a finding.
 fn declare_cache_marker_lowering(
     tap: Option<&routectl_core::wire_check::WireTap>,
     lowered: Option<Lowered>,
+    client_message: Option<usize>,
 ) {
     let Some(lowered) = lowered else {
         return;
@@ -569,10 +612,9 @@ fn declare_cache_marker_lowering(
         "/cache_control",
         EditKind::Remove,
     );
-    let Lowered::Placed(placement) = lowered else {
+    let (Lowered::Placed(placement), Some(message)) = (lowered, client_message) else {
         return;
     };
-    let message = placement.message;
     match placement.kind {
         InsertKind::NewTextBlock => wire_edits::declare(
             tap,

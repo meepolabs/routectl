@@ -17,6 +17,7 @@
 
 use serde_json::{Map, Value};
 
+use routectl_core::wire_check::{EditKind, EditSite};
 use routectl_core::{ChatRequest, sanitize_for_log};
 
 use crate::beta_withhold::{BetaLane, body_implied_betas, split_withheld};
@@ -78,6 +79,70 @@ pub(super) fn union_and_deposit_betas(
         implied.into_iter().map(str::to_string).collect(),
         |flag| shipped.is_some_and(|arr| arr.iter().any(|b| b.as_str() == Some(flag))),
     );
+}
+
+/// Declare what the Invoke body's `anthropic_beta` carries beyond the
+/// client's own body field: the field itself when the client's body had none,
+/// and each entry that body did not list (a header flag, an operator pin, a
+/// body-implied flag). `body` must be the body as it ships. A client entry the
+/// withhold or the dedup removed is not declared, so it stays a finding. A
+/// client body that cannot be read counts as listing nothing, which declares
+/// every shipped entry added and hides no client entry.
+pub(super) fn declare_invoke_body_betas(req: &ChatRequest, body: &Map<String, Value>) {
+    let Some(tap) = crate::anthropic_api::wire_edits::tap_of(req) else {
+        return;
+    };
+    let Some(shipped) = body.get("anthropic_beta") else {
+        return;
+    };
+    let client = client_body_betas(req);
+    let declare = |path: String| {
+        crate::wire_declare::declare(tap, EditSite::BetaBodyAssembly, path, EditKind::Add);
+    };
+    if client.is_none() {
+        declare("/anthropic_beta".to_owned());
+    }
+    let client = client.unwrap_or_default();
+    for (index, entry) in shipped.as_array().into_iter().flatten().enumerate() {
+        let from_client = entry
+            .as_str()
+            .is_some_and(|flag| client.iter().any(|sent| sent == flag));
+        if !from_client {
+            declare(format!("/anthropic_beta/{index}"));
+        }
+    }
+}
+
+/// The string entries of the client's own body `anthropic_beta`, exactly as
+/// sent; `None` when the body is unknown or has no such field. The wire check
+/// matches entries by value, so an entry the ingress split or trimmed is not
+/// one of these, and its rewritten form is declared added while the client's
+/// spelling stays a finding.
+fn client_body_betas(req: &ChatRequest) -> Option<Vec<String>> {
+    #[derive(serde::Deserialize)]
+    struct BetaField {
+        anthropic_beta: Option<Value>,
+    }
+
+    const KEY: &[u8] = b"\"anthropic_beta\"";
+    let bytes: &[u8] = &req.routectl_internal.ingress_wire.as_ref()?.bytes;
+    if !bytes.windows(KEY.len()).any(|window| window == KEY) {
+        return None;
+    }
+    let field: BetaField = serde_json::from_slice(bytes).ok()?;
+    let entries = match field.anthropic_beta? {
+        Value::Array(entries) => entries,
+        _ => Vec::new(),
+    };
+    Some(
+        entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Value::String(flag) => Some(flag),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 /// One TRACE per request naming the `anthropic_beta` set the carrier ships.

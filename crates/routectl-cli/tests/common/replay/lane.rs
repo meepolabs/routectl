@@ -1199,9 +1199,11 @@ static ANTHROPIC_FIDELITY_EXCEPTIONS: [Exception; 8] = [
                  wire `system` field, so `.messages` shrinks and every later element shifts \
                  index. Confirmed at `lift_legacy_system_stripped` \
                  (crates/routectl-providers/src/anthropic_api/system.rs), which joins the \
-                 Role::System texts (dropping billing/attribution blocks per text part) and is \
-                 reached only from the `req.system`-ABSENT fallback in the anthropic-api \
-                 request assembly. Length-changing, hence a NORMALIZER: \
+                 Role::System texts (dropping billing/attribution blocks per text part) and \
+                 runs in the shared Anthropic request assembly under the Lift system-turn \
+                 policy. On this lane that policy holds only when no canonical `system` survives \
+                 (absent, blank, or only the billing block); Bedrock Invoke lifts every \
+                 system turn with a `system` present too. Length-changing, hence a NORMALIZER: \
                  whitelisting it per index would have to cover essentially the whole message \
                  array. Reachability caveat, re-derive before trusting it: the lift runs \
                  under the Lift system-turn policy only -- under Forward the turns ride the \

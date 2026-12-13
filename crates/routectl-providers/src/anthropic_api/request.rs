@@ -65,7 +65,8 @@ use super::extras::{
     ThinkingStrip, merge_provider_extras, reconcile_output_config_effort, resolve_max_tokens,
     shipped_thinking,
 };
-use super::messages::{SystemTurnPolicy, normalize_replay_invariants, translate_messages};
+pub(crate) use super::messages::WireOrigins;
+use super::messages::{SystemTurnPolicy, normalize_replay_invariants_tracked, translate_messages};
 use super::tools::{
     apply_parallel_tool_use, parallel_tool_calls_extra,
     translate_tool_choice_withholding_hosted_tools, translate_tools,
@@ -849,9 +850,8 @@ const fn anthropic_tool_cache_control(t: &AnthropicTool) -> Option<&routectl_cor
 /// `messages[]`. When true and a canonical `req.system` is shipping, the
 /// legacy lift does not run and each `Role::System` turn rides the wire in
 /// place. When false the turns are lift-consumed, so a lane whose target API
-/// has no such role never ships one: with a canonical system present, only the
-/// turns an ingress kept in place (see `Message::stays_in_place`) are lifted
-/// after it.
+/// has no such role never ships one: every `Role::System` turn is lifted,
+/// after the canonical system when one is present.
 /// Stated at each call site, not defaulted.
 ///
 /// `fingerprint` is the caller-owned per-request tally for the client
@@ -865,6 +865,10 @@ const fn anthropic_tool_cache_control(t: &AnthropicTool) -> Option<&routectl_cor
 /// unrecognized type tag or converted without its `name` / `strict`, and
 /// `foreign` for client extras withheld because
 /// another ingress dialect sent them.
+///
+/// Also returns the index in `req.messages` each wire message started from,
+/// for a seam that edits the assembled `messages` and declares the edit where
+/// the client's body holds it.
 ///
 /// Every other caller wants [`normalize_for_lane`], which emits before returning.
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
@@ -883,7 +887,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     foreign: &mut ForeignDialectExtraTally,
     system_parts: &mut SystemPartDropTally,
     marker_members: MarkerMembers<'_>,
-) -> Result<(Value, DeferredOutputConfigDiagnostics)> {
+) -> Result<(Value, DeferredOutputConfigDiagnostics, WireOrigins)> {
     // The canonical sampling knobs have no Anthropic Messages home and are
     // gated out of the provider_extras merge as canonical keys; log once at
     // DEBUG (an expected transform). Bedrock-Invoke delegates body construction here,
@@ -976,7 +980,8 @@ pub(crate) fn normalize_deferring_format_key_warn(
         id,
         terminal_anthropic_host,
     );
-    let messages = normalize_replay_invariants(id, req, hr, system_turns, &mut envelopes)?;
+    let replay = normalize_replay_invariants_tracked(id, req, hr, system_turns, &mut envelopes)?;
+    let messages = replay.messages;
 
     let max_tokens = resolve_max_tokens(req);
     if req.max_tokens.is_none() {
@@ -1049,8 +1054,9 @@ pub(crate) fn normalize_deferring_format_key_warn(
     }
     let system = super::system::append_system(primary, legacy);
 
-    let mut anthropic_messages =
+    let (mut anthropic_messages, wire_origins) =
         translate_messages(id, &messages, system_turns, fingerprint, tap, carriers)?;
+    let wire_origins = wire_origins.through(replay.source_indices.as_deref());
     super::wire_edits::declare_tool_id_sanitize(tap, &req.messages, system_turns);
 
     // When context_management emulation is active, re-inject cached
@@ -1259,6 +1265,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
             dropped_format_keys,
             repair,
         },
+        wire_origins,
     ))
 }
 
@@ -1419,7 +1426,7 @@ pub(crate) fn normalize_for_lane(
     flush_foreign_dialect_tally(&foreign, id, req);
     flush_system_part_tally(&system_parts, id, req);
     flush_marker_member_tally(&marker_members, id, req);
-    let (mut body, deferred) = assembled?;
+    let (mut body, deferred, _) = assembled?;
     if mantle_lane {
         withhold_mantle_credential_fields(id, &mut body, req);
         #[cfg(feature = "bedrock")]

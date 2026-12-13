@@ -8,10 +8,10 @@
 //!
 //! - anthropic-api forwards the turn in place, block and text verbatim, and
 //!   leaves the upstream to accept or refuse the block.
-//! - Bedrock Invoke never ships an in-band system turn. The turn's text is
-//!   appended to the top-level system, which carries text only, so the
-//!   `tool_addition` block is LOST from the Invoke body and counted as a
-//!   translation drop on that lane. Nothing refuses locally.
+//! - Bedrock Invoke never ships an in-band system turn: it lifts every system
+//!   turn, plain or not, and appends its text to the top-level system, which
+//!   carries text only. The `tool_addition` block is LOST from the Invoke body
+//!   and counted as a translation drop on that lane. Nothing refuses locally.
 //! - From the Anthropic ingress, openai-compat keeps the system turn in place
 //!   with its text and drops the block, counted once; the Responses and
 //!   Gemini egresses deliver the text without the block.

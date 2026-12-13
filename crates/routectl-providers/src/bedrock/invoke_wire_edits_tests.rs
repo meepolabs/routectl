@@ -539,3 +539,360 @@ fn the_claude_code_and_pi_system_turn_shapes_leave_no_system_or_message_findings
         assert_eq!(system_and_message_findings(&client), expected, "{name}");
     }
 }
+
+/// `client` sent from the Anthropic ingress over the Invoke lane on an
+/// admitted tap, with `adjust` applied to the parsed request the way the
+/// router adjusts it: the body that ships and every edit the seam declared.
+fn fidelity_attempt(
+    client: &serde_json::Value,
+    adjust: impl FnOnce(&mut ChatRequest),
+) -> (
+    serde_json::Value,
+    Vec<routectl_core::wire_check::DeclaredEdit>,
+) {
+    let mut req = anthropic_ingress_request(client);
+    req.routectl_internal.ingress_wire = Some(routectl_core::wire_check::IngressWire {
+        dialect: routectl_core::wire_check::IngressDialect::Anthropic,
+        client_version: None,
+        bytes: bytes::Bytes::from(serde_json::to_vec(client).expect("client body serializes")),
+    });
+    adjust(&mut req);
+    let tap = WireTap::admitted();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+    let body = normalize_request(&cfg(), &req).expect("assembles");
+    let edits = tap.take_request().edits(Leg::Request).to_vec();
+    (body, edits)
+}
+
+/// The Fidelity findings of `client` against `body` under `edits`.
+fn findings(
+    client: &serde_json::Value,
+    body: &serde_json::Value,
+    edits: &[routectl_core::wire_check::DeclaredEdit],
+) -> Vec<String> {
+    use routectl_core::wire_check::{LaneClass, diff};
+
+    diff(client, body, LaneClass::Fidelity, edits)
+        .findings
+        .iter()
+        .map(|finding| finding.path.as_str().to_string())
+        .collect()
+}
+
+fn of_site(
+    edits: &[routectl_core::wire_check::DeclaredEdit],
+    site: EditSite,
+) -> Vec<(EditKind, String)> {
+    edits
+        .iter()
+        .filter(|edit| edit.site() == site)
+        .map(|edit| (edit.kind(), edit.path().to_string()))
+        .collect()
+}
+
+const STRUCTURED_OUTPUTS: &str = routectl_core::identity::anthropic::STRUCTURED_OUTPUTS_BETA;
+
+/// A client body carrying `body_betas` as its `anthropic_beta` field, absent
+/// when `None`.
+fn beta_client(body_betas: Option<&[&str]>) -> serde_json::Value {
+    let mut client = json!({
+        "model": "claude-x",
+        "max_tokens": 1024,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+    });
+    if let (Some(betas), Some(obj)) = (body_betas, client.as_object_mut()) {
+        obj.insert("anthropic_beta".into(), json!(betas));
+    }
+    client
+}
+
+/// A named row: the client body's betas, the canonical beta list the
+/// ingress and router composed, the operator pins, whether the body implies
+/// the structured-outputs beta, the betas expected on the wire and the
+/// declarations expected.
+struct BetaRow {
+    name: &'static str,
+    body: Option<&'static [&'static str]>,
+    composed: &'static [&'static str],
+    operator: &'static [&'static str],
+    implies_format: bool,
+    wire: Option<&'static [&'static str]>,
+    declared: &'static [(EditKind, &'static str)],
+}
+
+const BETA_ROWS: &[BetaRow] = &[
+    BetaRow {
+        name: "header flags fill a body that had no field",
+        body: None,
+        composed: &["flag-a", "flag-b"],
+        operator: &[],
+        implies_format: false,
+        wire: Some(&["flag-a", "flag-b"]),
+        declared: &[
+            (EditKind::Add, "/anthropic_beta"),
+            (EditKind::Add, "/anthropic_beta/0"),
+            (EditKind::Add, "/anthropic_beta/1"),
+        ],
+    },
+    BetaRow {
+        name: "an operator pin appended after the client's body flag",
+        body: Some(&["flag-a"]),
+        composed: &["flag-a", "pinned"],
+        operator: &["pinned"],
+        implies_format: false,
+        wire: Some(&["flag-a", "pinned"]),
+        declared: &[(EditKind::Add, "/anthropic_beta/1")],
+    },
+    BetaRow {
+        name: "a body-implied flag appended after the client's body flag",
+        body: Some(&["flag-a"]),
+        composed: &["flag-a"],
+        operator: &[],
+        implies_format: true,
+        wire: Some(&["flag-a", STRUCTURED_OUTPUTS]),
+        declared: &[(EditKind::Add, "/anthropic_beta/1")],
+    },
+    BetaRow {
+        name: "idle: the client's body flags ship unchanged",
+        body: Some(&["flag-a", "flag-b"]),
+        composed: &["flag-a", "flag-b"],
+        operator: &[],
+        implies_format: false,
+        wire: Some(&["flag-a", "flag-b"]),
+        declared: &[],
+    },
+    BetaRow {
+        name: "idle: no betas anywhere",
+        body: None,
+        composed: &[],
+        operator: &[],
+        implies_format: false,
+        wire: None,
+        declared: &[],
+    },
+];
+
+#[test]
+fn the_invoke_body_betas_are_declared_beyond_the_clients_own_field() {
+    for row in BETA_ROWS {
+        let client = beta_client(row.body);
+
+        let (body, edits) = fidelity_attempt(&client, |req| {
+            req.anthropic_beta = row.composed.iter().map(|f| (*f).to_string()).collect();
+            req.routectl_internal.operator_betas =
+                row.operator.iter().map(|f| (*f).to_string()).collect();
+            if row.implies_format {
+                req.provider_extras = Some(json!({"output_config": {"format": {
+                    "type": "json_schema",
+                    "schema": {"type": "object", "properties": {},
+                        "additionalProperties": false},
+                }}}));
+            }
+        });
+
+        assert_eq!(
+            body.get("anthropic_beta"),
+            row.wire.map(|w| json!(w)).as_ref(),
+            "{}: premise: the wire betas",
+            row.name
+        );
+        assert_eq!(
+            of_site(&edits, EditSite::BetaBodyAssembly),
+            owned(row.declared),
+            "{}",
+            row.name
+        );
+        let beta_findings: Vec<String> = findings(&client, &body, &edits)
+            .into_iter()
+            .filter(|path| path.starts_with("/anthropic_beta"))
+            .collect();
+        assert!(beta_findings.is_empty(), "{}: {beta_findings:?}", row.name);
+    }
+}
+
+#[test]
+fn a_client_body_beta_the_withhold_removes_still_reports_missing() {
+    let client = beta_client(Some(&["flag-a", "withheld"]));
+
+    let (body, edits) = fidelity_attempt(&client, |req| {
+        req.anthropic_beta = vec!["flag-a".into(), "withheld".into()];
+        req.routectl_internal.withheld_betas = vec!["withheld".to_string()].into();
+    });
+
+    assert_eq!(body["anthropic_beta"], json!(["flag-a"]));
+    assert!(of_site(&edits, EditSite::BetaBodyAssembly).is_empty());
+    let beta_findings: Vec<String> = findings(&client, &body, &edits)
+        .into_iter()
+        .filter(|path| path.starts_with("/anthropic_beta"))
+        .collect();
+    assert_eq!(beta_findings, ["/anthropic_beta/1"]);
+}
+
+/// The router's terminal marker, which Invoke lowers onto a block.
+fn terminal_marker(req: &mut ChatRequest) {
+    req.cache_control = Some(routectl_core::cache_control::CacheControl::ephemeral_5m());
+}
+
+fn lowering_edits(client: &serde_json::Value) -> Vec<(EditKind, String)> {
+    let (_, edits) = fidelity_attempt(client, terminal_marker);
+    of_site(&edits, EditSite::CacheMarkerLowering)
+}
+
+/// A named row: the client body and the lowering edits expected.
+type LoweringRow = (
+    &'static str,
+    serde_json::Value,
+    &'static [(EditKind, &'static str)],
+);
+
+#[test]
+fn the_lowered_marker_is_declared_at_the_clients_message_index() {
+    let rows: [LoweringRow; 3] = [
+        (
+            "a lifted system turn shifts the wire index",
+            json!({"model": "claude-x", "max_tokens": 1024,
+            "system": [{"type": "text", "text": "rules"}],
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+                {"role": "system", "content": "note"},
+                {"role": "user", "content": [{"type": "text", "text": "go"}]},
+            ]}),
+            &[
+                (EditKind::Remove, "/cache_control"),
+                (EditKind::Add, "/messages/2/content/0/cache_control"),
+            ],
+        ),
+        (
+            "a turn emptied by the replay strip shifts the wire index",
+            json!({"model": "claude-x", "max_tokens": 1024,
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+                {"role": "assistant", "content": [{"type": "thinking", "thinking": "hm"}]},
+                {"role": "user", "content": [{"type": "text", "text": "go"}]},
+            ]}),
+            &[
+                (EditKind::Remove, "/cache_control"),
+                (EditKind::Add, "/messages/2/content/0/cache_control"),
+            ],
+        ),
+        (
+            "a string turn after a lifted system turn",
+            json!({"model": "claude-x", "max_tokens": 1024,
+            "messages": [
+                {"role": "system", "content": "rules"},
+                {"role": "user", "content": "go"},
+            ]}),
+            &[
+                (EditKind::Remove, "/cache_control"),
+                (EditKind::Rewrite, "/messages/1/content"),
+            ],
+        ),
+    ];
+    for (name, client, expected) in rows {
+        assert_eq!(lowering_edits(&client), owned(expected), "{name}");
+    }
+}
+
+#[test]
+fn a_marker_on_a_message_joined_from_several_turns_is_left_undeclared() {
+    let client = json!({"model": "claude-x", "max_tokens": 1024,
+    "messages": [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": null, "tool_calls": [
+            {"id": "t1", "type": "function", "function": {"name": "f", "arguments": "{}"}},
+            {"id": "t2", "type": "function", "function": {"name": "f", "arguments": "{}"}},
+        ]},
+        {"role": "tool", "tool_call_id": "t1", "content": "r1"},
+        {"role": "tool", "tool_call_id": "t2", "content": "r2"},
+    ]});
+
+    let (body, edits) = fidelity_attempt(&client, terminal_marker);
+
+    assert!(
+        body["messages"][2]["content"][1]["cache_control"].is_object(),
+        "premise: the marker lands on the folded run: {body}"
+    );
+    assert_eq!(
+        of_site(&edits, EditSite::CacheMarkerLowering),
+        owned(&[(EditKind::Remove, "/cache_control")])
+    );
+}
+
+/// The committed Claude Code tools-multiturn capture's client body.
+fn claude_code_tools_multiturn() -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../routectl-cli/tests/fixtures/driver/anthropic-api/\
+         tools-multiturn-01__claude-code-print__anthropic-api/ingress_request.json",
+    );
+    let text = std::fs::read_to_string(&path).expect("driver fixture must read");
+    serde_json::from_str(&text).expect("driver fixture must parse")
+}
+
+/// The capture with a plain system turn inserted before its last turn.
+fn with_system_turn_before_last(client: &serde_json::Value) -> serde_json::Value {
+    let mut client = client.clone();
+    let messages = client["messages"].as_array_mut().expect("messages array");
+    let last = messages.len() - 1;
+    messages.insert(last, json!({"role": "system", "content": "note"}));
+    client
+}
+
+fn is_block_marker(path: &str) -> bool {
+    let segments: Vec<&str> = path.split('/').collect();
+    matches!(
+        segments.as_slice(),
+        ["", "messages", _, "content", _, "cache_control"]
+    )
+}
+
+/// The router declares the terminal marker it adds; the seam lowers it.
+fn router_terminal_marker() -> routectl_core::wire_check::DeclaredEdit {
+    routectl_core::wire_check::DeclaredEdit::new(
+        EditSite::CachePlacement,
+        "/cache_control",
+        EditKind::Add,
+    )
+    .expect("a concrete pattern")
+}
+
+#[test]
+fn the_claude_code_tools_multiturn_shape_leaves_no_block_marker_finding() {
+    let capture = claude_code_tools_multiturn();
+    let rows = [
+        ("as captured", capture.clone()),
+        (
+            "with a lifted system turn",
+            with_system_turn_before_last(&capture),
+        ),
+    ];
+    for (name, client) in rows {
+        let (body, mut edits) = fidelity_attempt(&client, terminal_marker);
+        edits.push(router_terminal_marker());
+
+        let marker_findings: Vec<String> = findings(&client, &body, &edits)
+            .into_iter()
+            .filter(|path| is_block_marker(path) || path == "/cache_control")
+            .collect();
+
+        assert!(
+            body.to_string().contains("cache_control"),
+            "{name}: premise: the marker ships"
+        );
+        assert!(marker_findings.is_empty(), "{name}: {marker_findings:?}");
+    }
+}
+
+#[test]
+fn a_second_marker_planted_on_the_wire_is_reported() {
+    let client = with_system_turn_before_last(&claude_code_tools_multiturn());
+    let (mut body, mut edits) = fidelity_attempt(&client, terminal_marker);
+    edits.push(router_terminal_marker());
+
+    body["messages"][0]["content"][0]["cache_control"] = json!({"type": "ephemeral"});
+    let marker_findings: Vec<String> = findings(&client, &body, &edits)
+        .into_iter()
+        .filter(|path| is_block_marker(path))
+        .collect();
+
+    assert_eq!(marker_findings, ["/messages/0/content/0/cache_control"]);
+}

@@ -622,7 +622,7 @@ fn seam_join(wire: WireMessages) -> (WireMessages, MessageLedger) {
 }
 
 #[test]
-fn only_an_admitted_tap_tracks_the_origins_a_join_is_declared_from() {
+fn only_an_admitted_tap_records_the_joins_a_declaration_is_made_from() {
     let unadmitted = routectl_core::wire_check::WireTap::default();
     let admitted = routectl_core::wire_check::WireTap::admitted();
     let rows = [
@@ -634,7 +634,8 @@ fn only_an_admitted_tap_tracks_the_origins_a_join_is_declared_from() {
     for (name, tap, tracks, joins) in rows {
         let (wire, ledger) = seam_join(WireMessages::for_tap(3, tap, Carriers::Emit));
 
-        assert_eq!(wire.origins.is_some(), tracks, "row {name}");
+        assert_eq!(wire.records_joins, tracks, "row {name}");
+        assert_eq!(wire.origins, vec![0], "row {name}");
         assert_eq!(wire.merged, joins, "row {name}");
         assert_eq!(wire.messages.len(), 1, "row {name}");
         assert_eq!(ledger.merged_across_dropped_system_turn, 1, "row {name}");
