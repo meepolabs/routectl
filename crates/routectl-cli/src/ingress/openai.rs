@@ -15,12 +15,14 @@
 //! frames followed by `data: [DONE]`. No named events.
 
 use std::any::Any;
+use std::collections::BTreeMap;
 
 use axum::http::HeaderMap;
 use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use routectl_core::{
     ChatChunk, ChatRequest, ChatResponse, ContentPart, Error, KnownContentPart, Message,
-    MessageContent, RefusalReason, Result, is_canonical_request_key, renders_unknowns,
+    MessageContent, OpenAiChatEnvelope, RefusalReason, Result, is_canonical_request_key,
+    renders_unknowns,
 };
 use serde_json::{Map, Value};
 
@@ -313,9 +315,8 @@ impl IngressAdapter for OpenAiIngress {
         }
         let mut value = serde_json::to_value(&chunk)
             .map_err(|e| Error::Internal(format!("openai ingress: serialize chunk: {e}")))?;
-        if renders_unknowns(IngressDialect::Chat, chunk.upstream_meta.as_ref())
-            && let Some(usage) = chunk.usage.as_ref()
-        {
+        let carries_unknowns = renders_unknowns(IngressDialect::Chat, chunk.upstream_meta.as_ref());
+        if carries_unknowns && let Some(usage) = chunk.usage.as_ref() {
             merge_carried_usage_members(&mut value, &usage.extras);
         }
         rebuild_usage_details(&mut value, edits);
@@ -327,6 +328,14 @@ impl IngressAdapter for OpenAiIngress {
         // every chunk shares one value. OpenAI-dialect only -- the Anthropic
         // ingress renders chunks through its own module.
         apply_openai_chunk_envelope(&mut value, state, edits);
+        if carries_unknowns
+            && let Some(envelope) = chunk
+                .upstream_meta
+                .as_ref()
+                .and_then(|meta| meta.openai_chat.as_ref())
+        {
+            merge_chunk_carriers(&mut value, envelope);
+        }
         let data = serde_json::to_string(&value)
             .map_err(|e| Error::Internal(format!("openai ingress: serialize chunk: {e}")))?;
         Ok(vec![SseEvent::unnamed(data)])
@@ -462,6 +471,84 @@ fn merge_choice_carriers(value: &mut Value, resp: &ChatResponse) {
             merge_message_carriers(message, &choice.message);
         }
     }
+    if let Some(envelope) = resp
+        .upstream_meta
+        .as_ref()
+        .and_then(|meta| meta.openai_chat.as_ref())
+    {
+        merge_choice_members(value, &envelope.choice_members, &CHOICE_RENDER_KEYS);
+    }
+}
+
+/// Chunk members the Chat stream render writes itself, or that a client
+/// reads as a stream failure (`error`): a carried member never takes one.
+const CHUNK_RENDER_KEYS: [&str; 8] = [
+    "id",
+    "object",
+    "created",
+    "model",
+    "system_fingerprint",
+    "choices",
+    "usage",
+    "error",
+];
+
+/// Members of a streamed choice the Chat render writes itself.
+const CHUNK_CHOICE_RENDER_KEYS: [&str; 4] =
+    ["index", "delta", "finish_reason", "matched_stop_sequence"];
+
+/// Members of a complete choice the Chat render writes itself.
+const CHOICE_RENDER_KEYS: [&str; 5] = [
+    "index",
+    "message",
+    "finish_reason",
+    "matched_stop_sequence",
+    "logprobs",
+];
+
+/// Merge the chunk and choice members a chunk carried onto its stamped
+/// body. A member the body already has is never replaced, and a render-owned
+/// name stays reserved even when the body lacks it.
+fn merge_chunk_carriers(value: &mut Value, envelope: &OpenAiChatEnvelope) {
+    if let Some(chunk) = value.as_object_mut() {
+        merge_unreserved_members(chunk, &envelope.members, &CHUNK_RENDER_KEYS);
+    }
+    merge_choice_members(value, &envelope.choice_members, &CHUNK_CHOICE_RENDER_KEYS);
+}
+
+/// Merge each choice's carried members onto the serialized choice with the
+/// same `index`, under the same rule as [`merge_chunk_carriers`].
+fn merge_choice_members(
+    value: &mut Value,
+    members: &BTreeMap<u32, Map<String, Value>>,
+    reserved: &[&str],
+) {
+    let Some(slots) = value.get_mut("choices").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for slot in slots.iter_mut().filter_map(Value::as_object_mut) {
+        let carried = slot
+            .get("index")
+            .and_then(Value::as_u64)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| members.get(&index));
+        if let Some(carried) = carried {
+            merge_unreserved_members(slot, carried, reserved);
+        }
+    }
+}
+
+fn merge_unreserved_members(
+    target: &mut Map<String, Value>,
+    carried: &Map<String, Value>,
+    reserved: &[&str],
+) {
+    merge_absent_members(
+        target,
+        carried
+            .iter()
+            .filter(|(key, _)| !reserved.contains(&key.as_str())),
+    );
 }
 
 fn merge_message_carriers(slot: &mut Map<String, Value>, message: &Message) {
@@ -3266,6 +3353,198 @@ mod tests {
             "render_chunk must not emit matched_stop_sequence: {}",
             events[0].data
         );
+    }
+
+    /// A meta carrying `envelope`, stamped with `dialect` when given.
+    fn chat_members_meta(
+        envelope: OpenAiChatEnvelope,
+        dialect: Option<IngressDialect>,
+    ) -> UpstreamMeta {
+        let mut meta = UpstreamMeta::default();
+        meta.openai_chat = Some(envelope);
+        meta.wire_dialect = dialect;
+        meta
+    }
+
+    /// An envelope carrying `members` at the top level and `choice` under
+    /// choice 0.
+    fn chat_envelope(members: Value, choice: Value) -> OpenAiChatEnvelope {
+        let as_map = |v: Value| match v {
+            Value::Object(map) => map,
+            other => panic!("fixture is an object: {other}"),
+        };
+        let mut envelope = OpenAiChatEnvelope::default();
+        envelope.members = as_map(members);
+        envelope.choice_members = BTreeMap::from([(0, as_map(choice))]);
+        envelope
+    }
+
+    fn finishing_chunk(meta: Option<UpstreamMeta>) -> ChatChunk {
+        ChatChunk {
+            id: "chatcmpl-1".into(),
+            model: "gpt-4o".into(),
+            choices: vec![ChunkChoice {
+                index: 0,
+                delta: ChunkDelta::default(),
+                finish_reason: Some("stop".into()),
+                matched_stop_sequence: None,
+            }],
+            usage: None,
+            opaque_events: Vec::new(),
+            upstream_meta: meta,
+        }
+    }
+
+    /// A carried member named like a member the stream render writes never
+    /// replaces it, at the chunk top level or on a choice, even when the
+    /// render leaves it out; an unreserved member beside them is emitted.
+    #[test]
+    fn a_carried_chunk_member_never_replaces_a_render_owned_one() {
+        // Arrange
+        let envelope = chat_envelope(
+            json!({"id": "x-id", "object": "x-object", "created": 1, "model": "x-model",
+                   "system_fingerprint": "x-fp", "choices": "x", "usage": {"x": 1},
+                   "error": {"message": "x"}, "provider": "OpenAI"}),
+            json!({"index": 7, "delta": {"content": "x"}, "finish_reason": "x",
+                   "matched_stop_sequence": "x", "native_finish_reason": "completed"}),
+        );
+        let meta = chat_members_meta(envelope, Some(IngressDialect::Chat));
+        let mut state = OpenAiIngress.new_stream_state(&StreamRequestContext::default());
+
+        // Act
+        let payload = render_payload(finishing_chunk(Some(meta)), state.as_mut());
+
+        // Assert
+        assert_eq!(payload["id"], "chatcmpl-1");
+        assert_eq!(payload["object"], "chat.completion.chunk");
+        assert_ne!(payload["created"], 1);
+        assert_eq!(payload["model"], "gpt-4o");
+        assert_eq!(payload["system_fingerprint"], Value::Null);
+        assert!(payload.get("usage").is_none(), "{payload}");
+        assert!(payload.get("error").is_none(), "{payload}");
+        assert_eq!(payload["provider"], "OpenAI");
+        let choice = &payload["choices"][0];
+        assert_eq!(choice["index"], 0);
+        assert_eq!(choice["delta"], json!({}));
+        assert_eq!(choice["finish_reason"], "stop");
+        assert!(choice.get("matched_stop_sequence").is_none(), "{choice}");
+        assert_eq!(choice["native_finish_reason"], "completed");
+    }
+
+    /// Carried chunk and choice members reach the stream client only when
+    /// the meta says the upstream body was Chat.
+    #[test]
+    fn chunk_members_render_only_under_the_chat_stamp() {
+        let rows = [
+            ("chat stamp", Some(IngressDialect::Chat), true),
+            ("anthropic stamp", Some(IngressDialect::Anthropic), false),
+            ("no stamp", None, false),
+        ];
+        for (row, dialect, expected) in rows {
+            // Arrange
+            let envelope = chat_envelope(
+                json!({"provider": "OpenAI"}),
+                json!({"native_finish_reason": "completed"}),
+            );
+            let meta = chat_members_meta(envelope, dialect);
+            let mut state = OpenAiIngress.new_stream_state(&StreamRequestContext::default());
+
+            // Act
+            let payload = render_payload(finishing_chunk(Some(meta)), state.as_mut());
+
+            // Assert
+            assert_eq!(
+                payload.get("provider").is_some(),
+                expected,
+                "{row}: {payload}"
+            );
+            assert_eq!(
+                payload["choices"][0].get("native_finish_reason").is_some(),
+                expected,
+                "{row}: {payload}"
+            );
+        }
+    }
+
+    /// A choice member carried for another choice index lands only on that
+    /// choice.
+    #[test]
+    fn a_carried_choice_member_lands_on_the_choice_of_its_index() {
+        // Arrange
+        let mut envelope = OpenAiChatEnvelope::default();
+        envelope.choice_members = BTreeMap::from([(
+            1,
+            Map::from_iter([("native_finish_reason".to_string(), json!("length"))]),
+        )]);
+        let mut chunk = finishing_chunk(Some(chat_members_meta(
+            envelope,
+            Some(IngressDialect::Chat),
+        )));
+        let mut second = chunk.choices[0].clone();
+        second.index = 1;
+        chunk.choices.push(second);
+        let mut state = OpenAiIngress.new_stream_state(&StreamRequestContext::default());
+
+        // Act
+        let payload = render_payload(chunk, state.as_mut());
+
+        // Assert
+        assert!(
+            payload["choices"][0].get("native_finish_reason").is_none(),
+            "{payload}"
+        );
+        assert_eq!(payload["choices"][1]["native_finish_reason"], "length");
+    }
+
+    /// On a complete answer a carried choice member is emitted on its
+    /// choice, and one named like a member the render writes never replaces
+    /// it.
+    #[test]
+    fn a_complete_choice_gets_its_carried_members_render_owned_names_reserved() {
+        // Arrange
+        let envelope = chat_envelope(
+            json!({}),
+            json!({"index": 9, "message": "x", "finish_reason": "x", "logprobs": "x",
+                   "matched_stop_sequence": "x", "native_finish_reason": "completed"}),
+        );
+        let resp = ChatResponse {
+            id: "chatcmpl-1".into(),
+            model: "gpt-4o".into(),
+            created: 1_700_000_000,
+            choices: vec![Choice {
+                index: 0,
+                message: Message {
+                    role: Role::Assistant,
+                    content: MessageContent::Text("ok".into()),
+                    reasoning: None,
+                    reasoning_details: Vec::new(),
+                    name: None,
+                    tool_call_id: None,
+                    tool_calls: None,
+                    refusal: None,
+                    extras: Default::default(),
+                },
+                finish_reason: Some("stop".into()),
+                matched_stop_sequence: None,
+                logprobs: None,
+            }],
+            usage: None,
+            routectl_provider: None,
+            extras: Default::default(),
+            upstream_meta: Some(chat_members_meta(envelope, Some(IngressDialect::Chat))),
+        };
+
+        // Act
+        let v = OpenAiIngress.render_response_value(resp).unwrap();
+
+        // Assert
+        let choice = &v["choices"][0];
+        assert_eq!(choice["index"], 0);
+        assert_eq!(choice["message"]["content"], "ok");
+        assert_eq!(choice["finish_reason"], "stop");
+        assert!(choice.get("logprobs").is_none(), "{choice}");
+        assert!(choice.get("matched_stop_sequence").is_none(), "{choice}");
+        assert_eq!(choice["native_finish_reason"], "completed");
     }
 
     /// An openai-compat upstream may return a safety refusal on

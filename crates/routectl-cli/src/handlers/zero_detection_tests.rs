@@ -61,6 +61,7 @@ const RESPONSES: &str = "responses->openai-responses";
 const BEDROCK_INVOKE: &str = "anthropic->bedrock-invoke";
 const BEDROCK_CONVERSE: &str = "anthropic->bedrock-converse";
 const RESPONSES_MANTLE: &str = "responses->openai-responses-mantle";
+const CHAT_MANTLE: &str = "chat->openai-compat-mantle";
 const ANTHROPIC_TO_RESPONSES: &str = "anthropic->openai-responses";
 const CHAT_TO_RESPONSES: &str = "chat->openai-responses";
 
@@ -110,6 +111,8 @@ enum Egress {
     },
     /// A real openai-responses provider on the Bedrock Mantle surface.
     ResponsesMantle,
+    /// A real openai-compat provider on the Bedrock Mantle surface.
+    ChatMantle,
     /// A real openai-responses provider on the ChatGPT-OAuth surface.
     ResponsesChatgptOauth,
     /// A provider entry speaking another dialect than the client, recorded
@@ -141,6 +144,7 @@ impl Case {
         match self.egress {
             Egress::Entry(_) | Egress::ResponsesChatgptOauth => self.ingress.lane(),
             Egress::ResponsesMantle => RESPONSES_MANTLE,
+            Egress::ChatMantle => CHAT_MANTLE,
             Egress::Translation { lane, .. } => lane,
             Egress::Bedrock {
                 shape: BedrockShape::Invoke,
@@ -163,6 +167,7 @@ impl Case {
             | Egress::Translation { .. } => &[Leg::Request],
             Egress::Entry(_)
             | Egress::ResponsesMantle
+            | Egress::ChatMantle
             | Egress::ResponsesChatgptOauth
             | Egress::Bedrock {
                 shape: BedrockShape::Invoke,
@@ -437,6 +442,64 @@ fn chat_complete_with_top_level_and_usage_members() -> ResponseTemplate {
         "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4,
                   "sentinel_usage": {"usd": 0.5}}
     }))
+}
+
+/// The chunk members a Chat host stamps beside the modeled ones, as
+/// (name, value); each value is unique in a client body.
+const CHAT_CHUNK_MEMBERS: [(&str, &str); 3] = [
+    ("provider", "zd-provider"),
+    ("service_tier", "zd-tier"),
+    ("obfuscation", "zd-obfuscation"),
+];
+
+/// The choice member a Chat host stamps beside the modeled ones.
+const NATIVE_FINISH_REASON: (&str, &str) = ("native_finish_reason", "zd-native-finish");
+
+/// `node` with every Chat chunk member set.
+fn with_chat_chunk_members(mut node: Value) -> Value {
+    for (name, value) in CHAT_CHUNK_MEMBERS {
+        node[name] = json!(value);
+    }
+    node
+}
+
+/// A Chat stream whose every chunk carries the host's chunk members and
+/// whose finishing choice carries `native_finish_reason`.
+fn chat_stream_with_chunk_members() -> ResponseTemplate {
+    let chunk = |choice: Value| {
+        with_chat_chunk_members(json!({"id": "c1", "object": "chat.completion.chunk",
+            "created": 1_700_000_000_i64, "model": UPSTREAM, "choices": [choice]}))
+    };
+    sse_response(sse(
+        &[
+            (
+                None,
+                chunk(
+                    json!({"index": 0, "delta": {"role": "assistant", "content": "ok"},
+                             "finish_reason": null}),
+                ),
+            ),
+            (
+                None,
+                chunk(json!({"index": 0, "delta": {}, "finish_reason": "stop",
+                             NATIVE_FINISH_REASON.0: NATIVE_FINISH_REASON.1})),
+            ),
+        ],
+        true,
+    ))
+}
+
+/// A complete Chat answer carrying the host's chunk members at the top
+/// level and `native_finish_reason` on its choice.
+fn chat_complete_with_choice_members() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(with_chat_chunk_members(json!({
+        "id": "c1", "object": "chat.completion", "created": 1_700_000_000_i64,
+        "model": UPSTREAM, "system_fingerprint": null,
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     NATIVE_FINISH_REASON.0: NATIVE_FINISH_REASON.1,
+                     "message": {"role": "assistant", "content": "ok"}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+    })))
 }
 
 fn chat_complete_with_reasoning_content() -> ResponseTemplate {
@@ -1218,6 +1281,40 @@ fn chat_cases() -> Vec<Case> {
                 Ingress::Chat,
                 json!({"model": ALIAS, "stream": true, "messages": hi}),
                 chat_stream_with_reasoning_content(),
+                chat_provider,
+            )
+        },
+        case(
+            "chat/stream-chunk-and-choice-members",
+            Ingress::Chat,
+            json!({"model": ALIAS, "stream": true, "messages": hi}),
+            chat_stream_with_chunk_members(),
+            chat_provider,
+        ),
+        case(
+            "chat/complete-chunk-and-choice-members",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi}),
+            chat_complete_with_choice_members(),
+            chat_provider,
+        ),
+        Case {
+            egress: Egress::ChatMantle,
+            ..case(
+                "chat-mantle/stream-chunk-and-choice-members",
+                Ingress::Chat,
+                json!({"model": ALIAS, "stream": true, "messages": hi}),
+                chat_stream_with_chunk_members(),
+                chat_provider,
+            )
+        },
+        Case {
+            egress: Egress::ChatMantle,
+            ..case(
+                "chat-mantle/complete-chunk-and-choice-members",
+                Ingress::Chat,
+                json!({"model": ALIAS, "messages": hi}),
+                chat_complete_with_choice_members(),
                 chat_provider,
             )
         },
@@ -2351,6 +2448,7 @@ async fn router_for(case: &Case, base: &str) -> Router {
         Egress::Entry(provider) | Egress::Translation { provider, .. } => provider,
         Egress::Bedrock { shape, model_id } => return bedrock_router(shape, model_id, base).await,
         Egress::ResponsesMantle => return responses_mantle_router(base),
+        Egress::ChatMantle => return chat_mantle_router(base),
         Egress::ResponsesChatgptOauth => return responses_chatgpt_oauth_router(base),
     };
     let mut retry = RetryPolicy::default();
@@ -2481,6 +2579,50 @@ fn responses_mantle_router(origin: &str) -> Router {
             NICKNAME,
             PROVIDER,
             Arc::new(OpenAiResponsesProvider::new(cfg)),
+            MANTLE_UPSTREAM,
+        )),
+    )]));
+    router
+}
+
+/// A router whose one target is a real Bedrock Mantle Chat Completions
+/// provider dialing `origin`, checking every request. The config entry keeps
+/// its `cloud` carrier, so the check names the Mantle lane.
+fn chat_mantle_router(origin: &str) -> Router {
+    use routectl_providers::bedrock::auth::ResolvedCreds;
+    use routectl_providers::mantle::MantleAuth;
+    use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
+    let text = format!(
+        "version = {CURRENT_CONFIG_VERSION}\n\n\
+         [providers.{PROVIDER}]\n\
+         format = \"openai-chat\"\n\
+         cloud = {{ name = \"aws\", region = \"{BEDROCK_REGION}\" }}\n\
+         credential = \"{key_ref}\"\n\
+         auth = \"bearer\"\n\n\
+         [models.{NICKNAME}]\n\
+         provider = \"{PROVIDER}\"\n\
+         upstream = \"{MANTLE_UPSTREAM}\"\n\n\
+         [aliases]\n\
+         {ALIAS} = \"{NICKNAME}\"\n\n\
+         [retry]\n\
+         max_attempts = 1\n",
+        key_ref = crate::test_secret::file_ref(&mantle_key()),
+    );
+    let config = parse_config(&text).expect("valid chat mantle test config");
+    let cfg = OpenAiCompatConfig {
+        mantle: Some(MantleAuth {
+            region: BEDROCK_REGION.into(),
+            creds: ResolvedCreds::Bearer { key: mantle_key() },
+        }),
+        ..OpenAiCompatConfig::new(PROVIDER, format!("{origin}/openai/v1"), "")
+    };
+    let mut router = check_every_request(Router::new(Arc::new(config)));
+    router.install_resolved_models(BTreeMap::from([(
+        NICKNAME.to_string(),
+        Arc::new(ResolvedModel::new(
+            NICKNAME,
+            PROVIDER,
+            Arc::new(OpenAiCompatProvider::new(cfg)),
             MANTLE_UPSTREAM,
         )),
     )]));
@@ -2751,21 +2893,24 @@ async fn every_walked_request_is_clean_or_a_listed_known_loss_on_both_legs() {
 }
 
 /// Positive control: the walk surfaces an unlisted, undeclared difference.
-/// An upstream stream member the Chat stream render has no slot for must
-/// come back as a response-leg finding, or a clean walk above proves
+/// An upstream stream delta member the Chat stream render has no slot for
+/// must come back as a response-leg finding, or a clean walk above proves
 /// nothing.
 #[tokio::test]
 async fn the_walk_surfaces_an_undeclared_difference() {
     let chunk = |delta: Value, finish: Value| {
         json!({"id": "c1", "object": "chat.completion.chunk",
-               "created": 1_700_000_000_i64, "model": UPSTREAM, "unmodelled_member": 1,
+               "created": 1_700_000_000_i64, "model": UPSTREAM,
                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
     };
     let upstream = sse_response(sse(
         &[
             (
                 None,
-                chunk(json!({"role": "assistant", "content": "ok"}), Value::Null),
+                chunk(
+                    json!({"role": "assistant", "content": "ok", "unmodelled_member": 1}),
+                    Value::Null,
+                ),
             ),
             (None, chunk(json!({}), json!("stop"))),
         ],
@@ -2786,7 +2931,8 @@ async fn the_walk_surfaces_an_undeclared_difference() {
     assert_eq!(
         walked.unexplained(),
         [format!(
-            "{CHAT} response /unmodelled_member missing (control/unmodelled-upstream-member)"
+            "{CHAT} response /choices/0/message/unmodelled_member missing \
+             (control/unmodelled-upstream-member)"
         )]
     );
 }
@@ -4041,4 +4187,189 @@ async fn only_a_responses_client_receives_unknown_events_and_streamed_members() 
             assert_eq!(text.contains(member), expected, "{row}: {member}: {text}");
         }
     }
+}
+
+/// The values of the Chat chunk members on the chunks and choices a client
+/// got, streamed or complete: (member name, every value seen, in order).
+fn chat_members_seen(body: &[u8], streamed: bool) -> Vec<(&'static str, Vec<Value>)> {
+    let nodes: Vec<Value> = if streamed {
+        event_payloads(body)
+    } else {
+        vec![serde_json::from_slice(body).expect("complete body")]
+    };
+    let top = CHAT_CHUNK_MEMBERS.iter().map(|(name, _)| {
+        let values = nodes.iter().filter_map(|n| n.get(*name).cloned()).collect();
+        (*name, values)
+    });
+    let choice = std::iter::once({
+        let values = nodes
+            .iter()
+            .filter_map(|n| {
+                n.get("choices")?
+                    .get(0)?
+                    .get(NATIVE_FINISH_REASON.0)
+                    .cloned()
+            })
+            .collect();
+        (NATIVE_FINISH_REASON.0, values)
+    });
+    top.chain(choice).collect()
+}
+
+/// A Chat client gets the host's chunk members and the choice's
+/// `native_finish_reason` as the host sent them, on the direct and the
+/// Mantle surface, streamed and complete.
+#[tokio::test]
+async fn a_chat_client_gets_the_chunk_and_choice_members_as_sent() {
+    let hi = json!([{"role": "user", "content": "hi"}]);
+    // (row, egress, request body, upstream, streamed)
+    let rows = [
+        (
+            "direct stream",
+            Egress::Entry(chat_provider),
+            json!({"model": ALIAS, "stream": true, "messages": hi}),
+            chat_stream_with_chunk_members(),
+            true,
+        ),
+        (
+            "mantle stream",
+            Egress::ChatMantle,
+            json!({"model": ALIAS, "stream": true, "messages": hi}),
+            chat_stream_with_chunk_members(),
+            true,
+        ),
+        (
+            "direct complete",
+            Egress::Entry(chat_provider),
+            json!({"model": ALIAS, "messages": hi}),
+            chat_complete_with_choice_members(),
+            false,
+        ),
+        (
+            "mantle complete",
+            Egress::ChatMantle,
+            json!({"model": ALIAS, "messages": hi}),
+            chat_complete_with_choice_members(),
+            false,
+        ),
+    ];
+    for (row, egress, body, upstream, streamed) in rows {
+        // Arrange
+        let probe = Case {
+            egress,
+            ..case(row, Ingress::Chat, body, upstream, chat_provider)
+        };
+
+        // Act
+        let (_swap, client) = serve(&probe).await;
+
+        // Assert
+        let chunks = if streamed { 2 } else { 1 };
+        let expected: Vec<(&str, Vec<Value>)> = CHAT_CHUNK_MEMBERS
+            .iter()
+            .map(|(name, value)| (*name, vec![json!(value); chunks]))
+            .chain([(NATIVE_FINISH_REASON.0, vec![json!(NATIVE_FINISH_REASON.1)])])
+            .collect();
+        assert_eq!(
+            chat_members_seen(&client, streamed),
+            expected,
+            "{row}: {}",
+            String::from_utf8_lossy(&client)
+        );
+    }
+}
+
+/// A client of another dialect served by openai-compat never receives the
+/// Chat chunk or choice members, streamed or complete, and still gets the
+/// answer. Positive control: a Chat client gets every one.
+#[tokio::test]
+async fn only_a_chat_client_receives_the_chunk_and_choice_members() {
+    let hi = json!([{"role": "user", "content": "hi"}]);
+    // (row, ingress, request body, upstream, members expected)
+    let rows = [
+        (
+            "anthropic stream client",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "stream": true, "messages": hi}),
+            chat_stream_with_chunk_members(),
+            false,
+        ),
+        (
+            "anthropic client",
+            Ingress::Anthropic,
+            json!({"model": ALIAS, "max_tokens": 16, "messages": hi}),
+            chat_complete_with_choice_members(),
+            false,
+        ),
+        (
+            "chat stream client",
+            Ingress::Chat,
+            json!({"model": ALIAS, "stream": true, "messages": hi}),
+            chat_stream_with_chunk_members(),
+            true,
+        ),
+        (
+            "chat client",
+            Ingress::Chat,
+            json!({"model": ALIAS, "messages": hi}),
+            chat_complete_with_choice_members(),
+            true,
+        ),
+    ];
+    for (row, ingress, body, upstream, expected) in rows {
+        // Arrange
+        let probe = case(row, ingress, body, upstream, chat_provider);
+
+        // Act
+        let (_swap, client) = serve(&probe).await;
+
+        // Assert
+        let text = String::from_utf8_lossy(&client);
+        assert!(text.contains("ok"), "{row}: the answer rendered: {text}");
+        for (_, value) in CHAT_CHUNK_MEMBERS.iter().chain([&NATIVE_FINISH_REASON]) {
+            assert_eq!(text.contains(value), expected, "{row}: {value}: {text}");
+        }
+    }
+}
+
+/// A long run of empty reasoning chunks, each carrying the host's
+/// `provider`, ahead of the answer: the stream commits and the Chat client
+/// gets the answer with the member on its chunks.
+#[tokio::test]
+async fn a_chat_stream_of_empty_reasoning_chunks_carrying_members_commits_and_renders() {
+    // Arrange
+    let chunk = |delta: Value, finish: Value| {
+        json!({"id": "c1", "object": "chat.completion.chunk",
+               "created": 1_700_000_000_i64, "model": UPSTREAM, "provider": "zd-provider",
+               "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+    };
+    let mut frames = vec![(None, chunk(json!({"role": "assistant"}), Value::Null))];
+    frames.extend(
+        std::iter::repeat_with(|| (None, chunk(json!({"reasoning": ""}), Value::Null))).take(20),
+    );
+    frames.push((None, chunk(json!({"content": "ok"}), Value::Null)));
+    frames.push((None, chunk(json!({}), json!("stop"))));
+    let probe = case(
+        "chat/empty-reasoning-run-with-members",
+        Ingress::Chat,
+        json!({"model": ALIAS, "stream": true,
+               "messages": [{"role": "user", "content": "hi"}]}),
+        sse_response(sse(&frames, true)),
+        chat_provider,
+    );
+
+    // Act
+    let (_swap, client) = serve(&probe).await;
+
+    // Assert
+    let payloads = event_payloads(&client);
+    let text: String = payloads
+        .iter()
+        .filter_map(|p| p["choices"][0]["delta"]["content"].as_str())
+        .collect();
+    assert_eq!(text, "ok", "{}", String::from_utf8_lossy(&client));
+    assert!(
+        payloads.len() >= 3 && payloads.iter().all(|p| p["provider"] == "zd-provider"),
+        "every chunk carries the member: {payloads:?}"
+    );
 }
