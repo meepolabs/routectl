@@ -111,7 +111,8 @@ license.
   `EgressKind`, `Lane::of`
   (FIDELITY iff same wire dialect), `LaneClass`, `Leg`; static labels;
   `forwards_unknowns` (does this request's carried unknown members ride this
-  egress), the request-leg same-dialect decision
+  egress), the request-leg same-dialect decision; `captures_stream_unknowns`
+  (does a stream parser keep unmodeled reply members: FIDELITY lanes only)
 - `src/wire_check/diff.rs` -- `diff`: total structural compare of two
   `serde_json::Value` bodies into content-free `Finding`s (`WirePath` +
   `PathClass`); FIDELITY order-aware array alignment with declared-edit
@@ -154,10 +155,14 @@ license.
   `anthropic-ratelimit-unified-*` quota/overage family, raw strings + `extras`
   forward-compat + `is_overage()`) and `CodexQuota` (the `x-codex-*` family:
   `active_limit`, `primary_used_percent`, `primary_reset_at` + `extras`),
-  `OpenAiChatEnvelope` (`openai_chat`), `ResponsesEnvelope`
+  `OpenAiChatEnvelope` (`openai_chat`: fingerprint plus unmodeled chunk and
+  per-choice members), `ResponsesEnvelope`
   (`openai_responses`: the upstream `message` item id and `created_at` a
-  Responses ingress echoes, its unmodeled top-level `extras` and
-  `ResponsesItemMembers` by item id / call_id, field-wise `merge`),
+  Responses ingress echoes, the `message_part` a text belongs to (read via
+  `responses_message_part`), its unmodeled top-level `extras` and
+  `ResponsesItemMembers` by item id / call_id plus `output_text` part members,
+  field-wise `merge`), `MessageItemKey` / `MessageItemKeys` (the parser's
+  per-response message item identity),
   `wire_dialect` (the dialect a parser read the body in) with
   `renders_unknowns` (may a render emit response members so stamped: the
   response-leg same-dialect decision), plus
@@ -877,7 +882,8 @@ license.
 - `src/anthropic_api/mod.rs` -- request/response/stream orchestration: `impl
   Provider for AnthropicApiProvider`
   (`normalize_request`/`normalize_response`, `complete`, `stream` + SSE drain,
-  `count_tokens`, `on_auth_failure`, `probe`), the public
+  `count_tokens`, `on_auth_failure`, `probe`; `stream` captures unmodeled
+  reply members by `captures_stream_unknowns`), the public
   `DEFAULT_MAX_OUTPUT_TOKENS`, `resolve_max_tokens`, `egress_fills_max_tokens`,
   `emitted_thinking_type`, `is_active_thinking_type` and
   `legacy_thinking_budget` re-exports from `extras.rs`, plus
@@ -1038,11 +1044,13 @@ license.
   it sums to at most that total (the uncovered rest stays unknown lifetime),
   else none; a delta stating no total falls back per lifetime to the opener's. `is_terminal_event` (`message_stop` only) is
   the lane's `StreamCompletion` predicate
-- `src/anthropic_api/sse_carriage.rs` -- for an Anthropic client, carries
-  unmodeled `message_start` / `message_delta.delta` / known block-start
-  members, unknown top-level events and unknown deltas on known blocks on the
-  chunk of the event that carried them; an event over the opaque caps ends the
-  stream and counts (`oversize_event_total`)
+- `src/anthropic_api/sse_carriage.rs` -- on a capturing stream, carries
+  unmodeled `message_start` (incl. its `usage`) / `message_delta.delta` /
+  known block-start members, unknown top-level events and unknown deltas on
+  known blocks on the chunk of the event that carried them, and each thinking
+  block's folded `thinking_delta` members (`ThinkingDeltaMembers`) at its
+  stop; an event over the opaque caps ends the stream and counts
+  (`oversize_event_total`)
 - `src/anthropic_api/sse_opaque.rs` -- bounded opaque-event capture per
   unknown content block (per-block caps: 256 KB / 10000 deltas; per-stream
   ceiling: 4 MB / 40000 events), each degrading to sink-drain on overflow with
@@ -1055,8 +1063,8 @@ license.
   stop)
 - `src/anthropic_api/types_sse.rs` -- forward-compat catchalls (`Other(Value)`
   arms) on the three strict-tagged Anthropic SSE enums (`SseEvent`,
-  `SseContentBlockStart`, `SseDelta`); extracted from `types.rs` for the
-  800-LOC ceiling
+  `SseContentBlockStart`, `SseDelta`, whose `ThinkingDelta` keeps its other
+  members); extracted from `types.rs` for the 800-LOC ceiling
 - `src/anthropic_api/parts.rs` -- image-source translation (data-URI ->
   base64) and trailing-Text-after-tool_use stripping; also OpenAI file-part ->
   Anthropic document-source translation (`parse_file_document_source`; PDF
@@ -1123,7 +1131,10 @@ license.
   places the id as a header (`insert_conversation_header`, before
   `header_extras`) or a body field (`add_conversation_body_field`);
   `with_host_resolved_to_and_root_ca_for_tests` (behind `test-utils`) pins the
-  host to a stub trusting an extra PEM root
+  host to a stub trusting an extra PEM root; `stream` captures unmodeled
+  chunk, choice and usage members by `captures_stream_unknowns`; re-exports
+  the Chat owned-key lists (`CHAT_CHUNK_KEYS`, `CHAT_CHUNK_MANAGED_KEYS`,
+  `CHUNK_CHOICE_KEYS`, `COMPLETE_CHOICE_KEYS`) the Chat render reserves
 - `src/openai_compat/carriers.rs` -- merges message and content-part
   carriers back onto the serialized `messages` when the request speaks the
   Chat dialect (`forwards_unknowns`); typed, managed and dialect-written
@@ -1146,10 +1157,16 @@ license.
   `request.rs`'s `tests` module: log-level pin for the Anthropic-only
   field drops (cache_control, anthropic_beta, metadata)
 - `src/openai_compat/response.rs` -- response normalization; lifts
-  `reasoning_content` into `reasoning_details`, strips OpenAI envelope keys
-  after moving a non-empty upstream `system_fingerprint` onto `upstream_meta`
-  (`carry_system_fingerprint`) for an OpenAI-shape ingress to echo
-- `src/openai_compat/sse.rs` -- stateless per-chunk parsing +
+  `reasoning_content` into `reasoning_details`, lifts usage detail counts
+  (`lift_usage_extras`, the detail objects stay on `Usage.extras`), strips
+  OpenAI envelope keys after moving a non-empty upstream `system_fingerprint`
+  onto `upstream_meta` (`carry_system_fingerprint`) for an OpenAI-shape
+  ingress to echo, and carries unmodeled choice members on the Chat envelope
+  (`COMPLETE_CHOICE_KEYS` reserved)
+- `src/openai_compat/sse.rs` -- stateless per-chunk parsing
+  (`parse_event_capturing` keeps unmodeled chunk / choice / usage members on
+  the Chat envelope; `CHAT_CHUNK_KEYS`, `CHAT_CHUNK_MANAGED_KEYS`,
+  `CHUNK_CHOICE_KEYS` name what is never carried) +
   `ThinkTagAccumulator` for the `<think>` cross-chunk path +
   `StreamedToolCallIds` (per-stream synthesis of missing tool-call ids) +
   `StreamedFingerprint` (per-stream dedup of the upstream
@@ -1283,7 +1300,9 @@ license.
   forwarded as written) and the prompt-cache fields `prompt_cache_options` /
   `prompt_cache_retention` / per-block `prompt_cache_breakpoint`
 - `src/openai_responses/response_types.rs` -- response + SSE event wire types
-  (`ResponsesResponse`, output-item union, stream events)
+  (`ResponsesResponse`, output-item union, stream events) and
+  `OUTPUT_TEXT_PART_KEYS` (the `output_text` part members the render writes;
+  every other part member is carried)
 - `src/openai_responses/auth.rs` -- `apply` injects only the auth pair per
   `AuthKind` (ChatgptOauth Bearer + `ChatGPT-Account-Id`, ApiKey Bearer,
   legacy BedrockMantle Bearer); the codex identity/fingerprint headers live in
@@ -1391,24 +1410,30 @@ license.
   per-lifetime split, shared with the streaming path); stamps
   `lane_format_tag` (keyed on the `AuthKind`) on every emitted reasoning detail; carries the
   first non-empty `message` item id on `upstream_meta` as a
-  `ResponsesEnvelope`; `translate_for_request` runs the codex-lane
+  `ResponsesEnvelope`, with each message item's `output_text` part members
+  keyed by `MessageItemKey` and the `message_part` of a sole text part;
+  `translate_for_request` runs the codex-lane
   `EmptyOptionalFilter` against the request's tools
 - `src/openai_responses/sse.rs` -- Responses SSE state machine keyed on
   `output_index` (Text/Reasoning/ToolUse blocks); carries the lane on
   `ResponsesStreamState::new` so streamed reasoning details bear the same
-  lane tag the non-streaming path emits; the completed-response chunk stamps
+  lane tag the non-streaming path emits, one detail index per vendor
+  reasoning part; the completed-response chunk stamps
   `usage_input_source = ExplicitFinal` beside its usage; a `ResponsesEnvelope`
   on `upstream_meta` carries the response `created_at` on the created chunk
-  and a message item's non-empty id on each text chunk that switches to a
-  different item than the previous text chunk (tracked by `last_text_index`,
-  so interleaved items keep their own ids); an unmodeled item rides one
+  and, on the first text chunk of each `output_text` part, the item's
+  non-empty id and the part's `message_part` (item key from
+  `MessageItemKeys`, tracked by `last_text_part`, so interleaved items and
+  parts keep their own identity); a finished message item's part members ride
+  their own chunk; an unmodeled item rides one
   `OpaqueSseEvent::OutputItem` chunk (`Passthrough` block), and the codex
   lane holds back a filterable call for the `EmptyOptionalFilter`.
   `is_terminal_event`
   (completed / incomplete / failed / cancelled) is the lane's
   `StreamCompletion` predicate for both `complete()` and `stream()`
-- `src/openai_responses/sse_carriage.rs` -- for a Responses client only,
-  carries an unmodeled stream event whole (`OpaqueSseEvent::UnknownEvent`)
+- `src/openai_responses/sse_carriage.rs` -- on a capturing stream
+  (`captures_stream_unknowns`), carries an unmodeled stream event whole
+  (`OpaqueSseEvent::UnknownEvent`)
   and the unmodeled members of a modeled event (`KnownEventExtras`, managed
   keys stripped) on that event's own chunk; every `output_item.added`
   carries its item identity so the ingress can map upstream indexes
@@ -1566,7 +1591,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/bedrock/eventstream.rs` -- InvokeModel-stream frame handler / payload
   interpreter (base64-unwrap of Anthropic SSE per frame, parsed by the shared
   `anthropic_api::sse::SseState` labelled `OpeningUsageOrigin::BedrockInvoke`,
-  so the opener carries the same opening usage); `StreamCompletion` terminal
+  so the opener carries the same opening usage, and keeping unmodeled reply
+  members when the request's lane captures them); `StreamCompletion` terminal
   `message_stop`; delegates the framing byte loop and DoS cap to `frame.rs`
 - `src/bedrock/invoke.rs` -- `normalize_request` / `normalize_response`,
   `dedup_betas`: InvokeModel body assembly and response mapping
@@ -4310,7 +4336,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/precontent.rs` -- content-free labels for chunks the
   streaming pre-content guard buffers: `is_empty_reasoning_only` (the
   uncounted single-choice thinking-liveness shape), `is_carriage_only` (a chunk
-  whose only payload is same-dialect carried members), `precontent_kind` (role >
+  whose only payload is same-dialect carried members, Chat chunk and choice
+  members included), `precontent_kind` (role >
   empty_text > empty_reasoning > finish > usage > upstream_meta >
   empty_choices > other) and `precontent_summary` (ordered run-length
   list, e.g. `role, empty_reasoning, usage x2, finish`) appended to the guard's
@@ -8480,7 +8507,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   upstream value carried on `UpstreamMeta` on a complete response and held
   across the stream, else `null` and declared as a stamp,
   `created` on chunks; synthesizes `chatcmpl-<uuid>` id + unix
-  `created` when the upstream omitted them, stream-stable across chunks).
+  `created` when the upstream omitted them, stream-stable across chunks);
+  merges carried Chat chunk and choice members onto the rendered body
+  (`merge_chunk_carriers`, owned names reserved) and rebuilds the usage
+  details objects from the canonical counts (`rebuild_usage_details`).
   Captures the inbound
   per-conversation key into `routectl_internal.inbound_session_key` via
   `ingress::session_key` (first allowlist header, else the body's top-level
@@ -8538,8 +8568,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   upstream carried beyond the canonical chunk: message_start / message_delta /
   known block-start members merged with render members winning, unknown events
   under their own name and unknown deltas on the render's own block index, in
-  upstream order; message_start members arriving after the early frame are
-  withheld, declared and counted (`unknown_member_withheld`, lane anthropic)
+  upstream order, and a thinking block's folded `thinking_delta` members on
+  the render's one `thinking_delta` (`estimated_tokens` summed, declared);
+  message_start members arriving after the early frame ride the closing
+  `message_delta` (usage members inside its `usage`), else are withheld
+  (top-level ones declared) and counted (`unknown_member_withheld`, lane
+  anthropic)
 - `src/ingress/anthropic/stream_edits.rs` -- response edits the Anthropic
   stream renderer declares to the wire check: straggler and repeated-stop
   drops, closing usage fill and opening-count restatement
@@ -8580,14 +8614,22 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Responses response body (`object:"response"`, `status`, `output[]` of
   message / function_call / reasoning items, plus one top-level item per
   unmodeled upstream item); `message_item` echoes the upstream message item
-  id from `upstream_meta` when one was carried; `stamp_namespace` adds a
+  id from `upstream_meta` when one was carried and `with_part_members` puts a
+  sole upstream `output_text` part's carried members on its text part
+  (`RESERVED_OUTPUT_TEXT_PART` reserved); reasoning parts group per vendor
+  part (`ReasoningPartKey`); `declare_error_omission` declares the withheld
+  `error` member; `stamp_namespace` adds a
   returned call's client namespace, declared as `ResponsesNamespaceStamp`
 - `src/ingress/openai_responses/stream.rs` -- canonical `ChatChunk` ->
   Responses event-named SSE state machine (`response.created` ...
   `response.completed`, or `response.failed` on an error finish_reason) with
   monotonic `sequence_number`; echoes the upstream `created_at` (until the
   stream has started) and opens a separate message item, with its own text
-  accumulator, for each upstream message item id; re-emits each
+  accumulator, for each upstream message item the parser keyed
+  (`capture_message_source`), its text part taking a sole upstream part's
+  carried members; streams each reasoning part with its own part added /
+  done events (a summary part cut by a failure closes `incomplete`);
+  re-emits each
   `OpaqueSseEvent::OutputItem` as its own output item and stamps buffered
   calls' namespaces
 - `src/ingress/openai_responses/stream_carriage.rs` -- re-emits carried
