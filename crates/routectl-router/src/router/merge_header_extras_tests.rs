@@ -426,6 +426,38 @@ fn apply_layered_overlays_preserves_anthropic_thinking_display() {
     }
 }
 
+#[test]
+fn apply_layered_overlays_carries_the_chat_reasoning_key_to_every_attempt() {
+    // Arrange
+    let config = Config::default();
+    let model: Arc<ResolvedModel> = Arc::new(ResolvedModel::new(
+        "nick",
+        "test-prov",
+        Arc::new(StubProvider),
+        "claude-x",
+    ));
+    let target = into_one_dispatch_target(model);
+    let mut req = req_with_betas(vec![]);
+    req.routectl_internal.chat_reasoning_key = Some(routectl_core::ChatReasoningKey::Both);
+    req.routectl_internal.chat_reasoning_value_conflict = true;
+
+    for attempt in 1..=2 {
+        // Act
+        apply_layered_overlays(&config, &target, &mut req);
+
+        // Assert
+        assert_eq!(
+            req.routectl_internal.chat_reasoning_key,
+            Some(routectl_core::ChatReasoningKey::Both),
+            "attempt {attempt}",
+        );
+        assert!(
+            req.routectl_internal.chat_reasoning_value_conflict,
+            "attempt {attempt}",
+        );
+    }
+}
+
 /// The same per-attempt overlay-rebuild hazard, for the two ORIGIN facts a
 /// background probe carries.
 ///

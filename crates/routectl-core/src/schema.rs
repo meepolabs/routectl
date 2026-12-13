@@ -232,6 +232,21 @@ pub enum RequestProvenance {
     ResponsesIngress,
 }
 
+/// Which spelling a Chat Completions client used for an assistant turn's
+/// prior-turn reasoning. The Chat ingress folds both spellings onto
+/// [`Message::reasoning`], so this record is the only place the client's own
+/// key survives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChatReasoningKey {
+    /// The turn carried `reasoning` only.
+    Reasoning,
+    /// The turn carried `reasoning_content` only.
+    ReasoningContent,
+    /// The turn carried both keys, each non-null.
+    Both,
+}
+
 /// One preserved Responses `input[]` item plus the number of MODELED
 /// (non-passthrough) input items that preceded it in the inbound array.
 /// The Responses egress splices each entry back in after that many
@@ -404,7 +419,7 @@ pub struct ResponsesCacheBreakpoint {
 /// `responses_namespaces`, `responses_developer_turns`,
 /// `responses_item_members`, `inbound_session_key`,
 /// `inbound_session_key_derived`, `forwarded_bearer`, `provenance`, `anthropic_thinking_display`,
-/// `anthropic_thinking`), which
+/// `anthropic_thinking`, `chat_reasoning_key`, `chat_reasoning_value_conflict`), which
 /// egresses read and re-emit deliberately rather than by serialization.
 /// The same holds for the per-request `withheld_betas` the router sets, the
 /// per-attempt
@@ -750,6 +765,18 @@ pub struct RoutectlInternal {
     /// than anything a target lacks, so it must not be learned from. `None`
     /// when the transcript is correctly paired, and for library consumers.
     pub transcript_defect: Option<crate::tool_pairing::ToolPairingDefect>,
+
+    /// The reasoning key the Chat client wrote on the last assistant turn
+    /// that carried non-null reasoning, recorded by the Chat ingress before
+    /// it folds both spellings onto [`Message::reasoning`]. `None` when no
+    /// assistant turn carried any, for every other ingress, and for library
+    /// consumers.
+    pub chat_reasoning_key: Option<ChatReasoningKey>,
+
+    /// True when at least one assistant turn carried both reasoning keys
+    /// with different non-null values; canonical keeps the `reasoning`
+    /// value. Set only by the Chat ingress.
+    pub chat_reasoning_value_conflict: bool,
 }
 
 /// What an Anthropic client sent as `thinking`, in the three states a

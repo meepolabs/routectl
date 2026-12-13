@@ -118,6 +118,7 @@ impl IngressAdapter for OpenAiIngress {
         // coalescer mirrors `merge_reasoning_keys` in
         // `openai_compat::response.rs` -- same prefer-non-null
         // semantics applied at parse time.
+        let reasoning_keys = record_reasoning_keys(&body);
         coalesce_message_reasoning_keys(&mut body);
         // o-series / gpt-5+ clients send `max_completion_tokens`
         // instead of `max_tokens`. `is_canonical_request_key`
@@ -177,6 +178,7 @@ impl IngressAdapter for OpenAiIngress {
         })?;
         attach_message_extras(&mut req, message_extras);
         declare_max_completion_tokens_fold(&mut req, token_cap_fold);
+        reasoning_keys.apply(&mut req);
         // An assistant turn echoed back by a client may carry its
         // reasoning_details in Anthropic block vocabulary -- notably a
         // response routectl itself served through the Anthropic ingress.
@@ -843,6 +845,68 @@ pub(super) fn system_lift_edits(
         declare(format!("/messages/{j}").into(), EditKind::Remove);
     }
     edits
+}
+
+/// The client's reasoning spelling, read off the raw messages before
+/// [`coalesce_message_reasoning_keys`] folds it away.
+#[derive(Debug, Default)]
+struct ReasoningKeyRecord {
+    key: Option<routectl_core::ChatReasoningKey>,
+    /// Client indices of the assistant turns whose two keys disagree.
+    conflicts: Vec<usize>,
+}
+
+impl ReasoningKeyRecord {
+    /// Store the record on `req` and declare each turn whose
+    /// `reasoning_content` value the coalesce discarded: canonical carries
+    /// the `reasoning` value under both names from here on.
+    fn apply(self, req: &mut ChatRequest) {
+        use routectl_core::wire_check::DeclaredEdit;
+
+        let internal = &mut req.routectl_internal;
+        internal.chat_reasoning_key = self.key;
+        internal.chat_reasoning_value_conflict = !self.conflicts.is_empty();
+        for index in self.conflicts {
+            if let Ok(edit) = DeclaredEdit::new(
+                EditSite::HistoryReasoningRename,
+                format!("/messages/{index}/reasoning_content"),
+                EditKind::Rewrite,
+            ) {
+                internal.declared_edits.push(edit);
+            }
+        }
+    }
+}
+
+/// The reasoning key of the last assistant turn carrying non-null
+/// reasoning, and every assistant turn carrying both keys with different
+/// values.
+fn record_reasoning_keys(body: &Value) -> ReasoningKeyRecord {
+    use routectl_core::ChatReasoningKey;
+
+    let mut record = ReasoningKeyRecord::default();
+    let Some(messages) = body.get("messages").and_then(Value::as_array) else {
+        return record;
+    };
+    for (index, msg) in messages.iter().enumerate() {
+        if msg.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let present = |key: &str| msg.get(key).filter(|v| !v.is_null());
+        let key = match (present("reasoning"), present("reasoning_content")) {
+            (Some(r), Some(rc)) => {
+                if r != rc {
+                    record.conflicts.push(index);
+                }
+                ChatReasoningKey::Both
+            }
+            (Some(_), None) => ChatReasoningKey::Reasoning,
+            (None, Some(_)) => ChatReasoningKey::ReasoningContent,
+            (None, None) => continue,
+        };
+        record.key = Some(key);
+    }
+    record
 }
 
 /// Prefer-non-null: keep non-null `reasoning`; else promote non-null
@@ -3058,6 +3122,222 @@ mod tests {
             .parse_request_value(&HeaderMap::new(), body)
             .unwrap();
         assert!(req.messages[0].reasoning.is_none());
+    }
+
+    fn assistant(members: Value) -> Value {
+        let mut turn = json!({"role": "assistant", "content": "answer"});
+        turn.as_object_mut()
+            .expect("object")
+            .extend(members.as_object().expect("object").clone());
+        turn
+    }
+
+    fn parse_messages(messages: Vec<Value>) -> ChatRequest {
+        OpenAiIngress
+            .parse_request_value(
+                &HeaderMap::new(),
+                json!({"model": "gpt-4o", "messages": messages}),
+            )
+            .expect("openai ingress parse")
+    }
+
+    fn reasoning_renames(req: &ChatRequest) -> Vec<(String, EditKind)> {
+        req.routectl_internal
+            .declared_edits
+            .iter()
+            .filter(|e| e.site() == EditSite::HistoryReasoningRename)
+            .map(|e| (e.path().to_string(), e.kind()))
+            .collect()
+    }
+
+    #[test]
+    fn ingress_records_the_reasoning_key_of_the_last_assistant_turn_carrying_reasoning() {
+        use routectl_core::ChatReasoningKey::{Both, Reasoning, ReasoningContent};
+
+        let user = json!({"role": "user", "content": "hi"});
+        let rows = [
+            (
+                "no reasoning anywhere",
+                vec![user.clone(), assistant(json!({}))],
+                None,
+            ),
+            (
+                "both keys null",
+                vec![assistant(
+                    json!({"reasoning": null, "reasoning_content": null}),
+                )],
+                None,
+            ),
+            (
+                "reasoning on a user turn only",
+                vec![json!({"role": "user", "content": "hi", "reasoning": "r"})],
+                None,
+            ),
+            (
+                "reasoning only",
+                vec![user.clone(), assistant(json!({"reasoning": "r"}))],
+                Some(Reasoning),
+            ),
+            (
+                "reasoning_content only",
+                vec![user.clone(), assistant(json!({"reasoning_content": "r"}))],
+                Some(ReasoningContent),
+            ),
+            (
+                "both keys, equal values",
+                vec![assistant(
+                    json!({"reasoning": "r", "reasoning_content": "r"}),
+                )],
+                Some(Both),
+            ),
+            (
+                "null reasoning beside reasoning_content",
+                vec![assistant(
+                    json!({"reasoning": null, "reasoning_content": "r"}),
+                )],
+                Some(ReasoningContent),
+            ),
+            (
+                "reasoning beside a null reasoning_content",
+                vec![assistant(
+                    json!({"reasoning": "r", "reasoning_content": null}),
+                )],
+                Some(Reasoning),
+            ),
+            (
+                "reasoning_content then reasoning",
+                vec![
+                    assistant(json!({"reasoning_content": "a"})),
+                    user.clone(),
+                    assistant(json!({"reasoning": "b"})),
+                ],
+                Some(Reasoning),
+            ),
+            (
+                "reasoning then reasoning_content",
+                vec![
+                    assistant(json!({"reasoning": "a"})),
+                    user.clone(),
+                    assistant(json!({"reasoning_content": "b"})),
+                ],
+                Some(ReasoningContent),
+            ),
+            (
+                "a later assistant turn without reasoning",
+                vec![
+                    assistant(json!({"reasoning_content": "a"})),
+                    user.clone(),
+                    assistant(json!({})),
+                ],
+                Some(ReasoningContent),
+            ),
+        ];
+
+        for (row, messages, expected) in rows {
+            // Act
+            let req = parse_messages(messages);
+
+            // Assert
+            assert_eq!(req.routectl_internal.chat_reasoning_key, expected, "{row}");
+        }
+    }
+
+    #[test]
+    fn ingress_declares_the_discarded_reasoning_content_of_each_conflicting_turn() {
+        // Arrange: the leading system turn is lifted, so the declaration
+        // must name the client index, not the canonical one.
+        let messages = vec![
+            json!({"role": "system", "content": "be brief"}),
+            json!({"role": "user", "content": "hi"}),
+            assistant(json!({"reasoning": "kept", "reasoning_content": "lost"})),
+            json!({"role": "user", "content": "more"}),
+            assistant(json!({"reasoning": "kept 2", "reasoning_content": "lost 2"})),
+        ];
+
+        // Act
+        let req = parse_messages(messages);
+
+        // Assert
+        let assistants: Vec<_> = req
+            .messages
+            .iter()
+            .filter(|m| matches!(m.role, Role::Assistant))
+            .map(|m| m.reasoning.as_deref())
+            .collect();
+        assert_eq!(assistants, vec![Some("kept"), Some("kept 2")]);
+        assert_eq!(
+            req.routectl_internal.chat_reasoning_key,
+            Some(routectl_core::ChatReasoningKey::Both)
+        );
+        assert!(req.routectl_internal.chat_reasoning_value_conflict);
+        assert_eq!(
+            reasoning_renames(&req),
+            vec![
+                (
+                    "/messages/2/reasoning_content".to_string(),
+                    EditKind::Rewrite
+                ),
+                (
+                    "/messages/4/reasoning_content".to_string(),
+                    EditKind::Rewrite
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn ingress_declares_nothing_for_equal_reasoning_keys() {
+        // Act
+        let req = parse_messages(vec![assistant(
+            json!({"reasoning": "same", "reasoning_content": "same"}),
+        )]);
+
+        // Assert
+        assert!(!req.routectl_internal.chat_reasoning_value_conflict);
+        assert!(reasoning_renames(&req).is_empty());
+    }
+
+    /// One function so no sibling test moves the process-wide counter
+    /// between the two reads of a row.
+    #[test]
+    fn a_reasoning_value_conflict_counts_once_per_request_on_openai_compat() {
+        let count = || {
+            routectl_providers::translation_drop_metrics::translation_drop_snapshot()
+                .into_iter()
+                .find(|e| {
+                    e.lane == "openai-compat" && e.drop_class == "history_reasoning_value_conflict"
+                })
+                .map_or(0, |e| e.drop_count)
+        };
+        let rows = [
+            (
+                "two conflicting turns",
+                vec![
+                    assistant(json!({"reasoning": "a", "reasoning_content": "b"})),
+                    json!({"role": "user", "content": "hi"}),
+                    assistant(json!({"reasoning": "c", "reasoning_content": "d"})),
+                ],
+                1,
+            ),
+            (
+                "equal values",
+                vec![assistant(
+                    json!({"reasoning": "a", "reasoning_content": "a"}),
+                )],
+                0,
+            ),
+        ];
+
+        for (row, messages, expected) in rows {
+            // Arrange
+            let before = count();
+
+            // Act
+            openai_compat_egress_body(json!({"model": "gpt-4o", "messages": messages}));
+
+            // Assert
+            assert_eq!(count() - before, expected, "{row}");
+        }
     }
 
     /// o-series / gpt-5+ clients send `max_completion_tokens` instead

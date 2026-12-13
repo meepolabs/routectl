@@ -121,6 +121,7 @@ pub(super) fn normalize_for_upstream(
     // whole lane.
     crate::translation_drop_metrics::record_translation_lane_seen(super::LANE);
     count_unmodeled_thinking_type(req);
+    count_reasoning_value_conflict(req);
 
     // The system projection is infallible and runs first, so its tally is
     // flushed before any `?` below: a request that withheld the fingerprint
@@ -471,6 +472,19 @@ fn count_unmodeled_thinking_type(req: &ChatRequest) {
         crate::translation_drop_metrics::record_translation_drop(
             super::LANE,
             "thinking_type_unrepresentable",
+        );
+    }
+}
+
+/// A Chat client's turn carried `reasoning` and `reasoning_content` with
+/// different values; the ingress kept `reasoning`, so the other value never
+/// reaches this wire.
+/// TRANSLATION-DROP: lane=openai-compat class=history_reasoning_value_conflict test=unequal_reasoning_keys_count_one_openai_compat_value_conflict_per_request
+fn count_reasoning_value_conflict(req: &ChatRequest) {
+    if req.routectl_internal.chat_reasoning_value_conflict {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "history_reasoning_value_conflict",
         );
     }
 }

@@ -728,3 +728,35 @@ fn an_unmodeled_thinking_type_counts_one_openai_compat_drop() {
         assert_eq!(delta, expected, "{row}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// history_reasoning_value_conflict
+// ---------------------------------------------------------------------------
+
+#[test]
+fn unequal_reasoning_keys_count_one_openai_compat_value_conflict_per_request() {
+    // Arrange
+    let mut req = simple_req("m");
+    req.routectl_internal.chat_reasoning_key = Some(routectl_core::ChatReasoningKey::Both);
+    req.routectl_internal.chat_reasoning_value_conflict = true;
+    req.routectl_internal.observation = Some(routectl_core::RequestObservation::new());
+    let read = || compat_drop_count("history_reasoning_value_conflict");
+
+    // Act: a fallback re-dispatch normalizes the same client request again.
+    let (_, first) = wire_and_delta(&req, None, read);
+    let (_, second) = wire_and_delta(&req, None, read);
+
+    // Assert
+    assert_eq!(first, 1);
+    assert_eq!(second, 0, "a second attempt of the same request");
+}
+
+#[test]
+fn reasoning_keys_without_a_value_conflict_count_nothing() {
+    // Arrange
+    let mut req = simple_req("m");
+    req.routectl_internal.chat_reasoning_key = Some(routectl_core::ChatReasoningKey::Both);
+
+    // Act + Assert
+    wire_uncounted(&req, None, "history_reasoning_value_conflict");
+}

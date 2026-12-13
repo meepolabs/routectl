@@ -140,6 +140,12 @@ pub(super) fn apply_layered_overlays(
     // fallback attempt would lose the object and the egress would fall
     // back to the canonical config, which cannot represent every shape.
     let captured_anthropic_thinking = std::mem::take(&mut req.routectl_internal.anthropic_thinking);
+    // The Chat client's reasoning key is inbound-request data too: without it
+    // the openai-compat egress on any chain attempt writes history reasoning
+    // under the canonical name instead of the client's.
+    let captured_chat_reasoning_key = req.routectl_internal.chat_reasoning_key;
+    let captured_chat_reasoning_value_conflict =
+        req.routectl_internal.chat_reasoning_value_conflict;
     // Preserve the ORIGIN facts, for the same reason as the captures above: both
     // are properties of where the request came from, not per-model knobs, so the
     // per-attempt rebuild from `Default::default()` must carry them or they
@@ -187,6 +193,8 @@ pub(super) fn apply_layered_overlays(
     internal.responses_item_members = captured_responses_item_members;
     internal.anthropic_thinking_display = captured_anthropic_thinking_display;
     internal.anthropic_thinking = captured_anthropic_thinking;
+    internal.chat_reasoning_key = captured_chat_reasoning_key;
+    internal.chat_reasoning_value_conflict = captured_chat_reasoning_value_conflict;
     internal.withheld_betas = std::sync::Arc::clone(&target.withheld_betas);
     // Per-model `max_tokens` ceiling, on every egress: zero means none is
     // known. Anthropic-shape egresses fill the wire field from it (else
