@@ -169,8 +169,9 @@ pub enum EditSite {
     /// `message_delta` usage.
     AnthropicStreamUsageFill,
     /// Response: the Responses `status` and `incomplete_details` rebuilt
-    /// from the canonical finish reason, and a message output item's
-    /// `status` written by the render's own item lifecycle.
+    /// from the canonical finish reason, a message output item's `status`
+    /// written by the render's own item lifecycle, and the `error` member
+    /// a response that did not fail is rendered without.
     ResponsesStatusRewrite,
     /// Response: stream frames arriving after the terminal frame, or a
     /// repeated stop reason, withheld from the client.

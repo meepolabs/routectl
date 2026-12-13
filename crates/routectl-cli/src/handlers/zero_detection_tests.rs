@@ -65,22 +65,13 @@ const ANTHROPIC_TO_RESPONSES: &str = "anthropic->openai-responses";
 const CHAT_TO_RESPONSES: &str = "chat->openai-responses";
 
 /// Findings the check correctly reports that no declaration explains.
-const KNOWN_UNDECLARED: &[KnownUndeclared] = &[
-    KnownUndeclared {
-        lane: RESPONSES,
-        leg: Leg::Request,
-        path: "/input",
-        reason: "undeclared routectl edit: the Responses egress sends a string input as a \
+const KNOWN_UNDECLARED: &[KnownUndeclared] = &[KnownUndeclared {
+    lane: RESPONSES,
+    leg: Leg::Request,
+    path: "/input",
+    reason: "undeclared routectl edit: the Responses egress sends a string input as a \
                  one-message list without declaring the rewrite",
-    },
-    KnownUndeclared {
-        lane: RESPONSES,
-        leg: Leg::Response,
-        path: "/error",
-        reason: "real loss: the render owns `error` and writes it only on a failed response, \
-                 so an upstream's `error: null` never reaches the client",
-    },
-];
+}];
 
 /// The client dialect a case speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1151,6 +1142,13 @@ fn responses_cases() -> Vec<Case> {
             responses_provider,
         ),
         case(
+            "responses/upstream-error-null-stream",
+            Ingress::Responses,
+            json!({"model": ALIAS, "stream": true, "input": input}),
+            responses_stream_with_error_null(),
+            responses_provider,
+        ),
+        case(
             "responses/instructions",
             Ingress::Responses,
             json!({"model": ALIAS, "instructions": "be brief", "input": input}),
@@ -1609,6 +1607,22 @@ fn responses_mantle_cases() -> Vec<Case> {
             "responses-mantle/unmodeled-members",
             mantle_unmodeled_members_body(),
         ),
+        Case {
+            upstream: responses_stream_with_error_null(),
+            ..mantle(
+                "responses-mantle/upstream-error-null",
+                json!({"model": ALIAS, "input": [{"type": "message", "role": "user",
+                       "content": [{"type": "input_text", "text": "hi"}]}]}),
+            )
+        },
+        Case {
+            upstream: responses_stream_with_error_null(),
+            ..mantle(
+                "responses-mantle/upstream-error-null-stream",
+                json!({"model": ALIAS, "stream": true, "input": [{"type": "message",
+                       "role": "user", "content": [{"type": "input_text", "text": "hi"}]}]}),
+            )
+        },
         mantle(
             "responses-mantle/function-tool-member",
             function_tool_member_body(),

@@ -1424,3 +1424,42 @@ fn each_output_items_reserved_names_are_what_its_builder_writes() {
         assert_eq!(written, reserved, "{row}");
     }
 }
+
+/// The `/error` Remove declarations a complete render of a response that
+/// finished with `finish_reason` makes, and whether its body has `error`.
+fn error_declarations(finish_reason: &str) -> (Vec<routectl_core::wire_check::EditKind>, bool) {
+    let mut edits = crate::ingress::ResponseEdits::recording();
+    let body = super::render_responses_response_declared(
+        response_with(
+            assistant_message(MessageContent::Text("ok".into())),
+            Some(finish_reason),
+        ),
+        &std::collections::BTreeMap::new(),
+        &mut edits,
+    )
+    .expect("renders");
+    let kinds = edits
+        .as_slice()
+        .iter()
+        .filter(|edit| edit.path() == "/error")
+        .map(routectl_core::wire_check::DeclaredEdit::kind)
+        .collect();
+    (kinds, body.get("error").is_some())
+}
+
+#[test]
+fn a_complete_render_declares_the_error_it_omits_unless_the_response_failed() {
+    use routectl_core::wire_check::EditKind;
+
+    let rows = [
+        ("completed", "stop", vec![EditKind::Remove]),
+        ("incomplete", "length", vec![EditKind::Remove]),
+        ("failed", "error", vec![]),
+    ];
+    for (name, finish_reason, want) in rows {
+        let (declared, has_error) = error_declarations(finish_reason);
+
+        assert_eq!(declared, want, "{name}");
+        assert!(!has_error, "{name}: the complete render writes no error");
+    }
+}

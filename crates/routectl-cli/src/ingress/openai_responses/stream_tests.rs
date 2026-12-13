@@ -1939,3 +1939,85 @@ fn item_members_on_an_unstamped_or_foreign_chunk_are_not_rendered() {
         assert!(!text.contains("commentary"), "{row}: {text}");
     }
 }
+
+/// The `/error` declarations of a stream that finished with `stop`, and the
+/// body of its terminal event.
+fn streamed_error_declarations() -> (Vec<routectl_core::wire_check::EditKind>, Value) {
+    let mut state = fresh();
+    let mut edits = crate::ingress::ResponseEdits::recording();
+    let _ = render_chunk_declared(text_chunk("ok"), &mut state, &mut edits).expect("renders");
+    let _ =
+        render_chunk_declared(finish_chunk("stop", None), &mut state, &mut edits).expect("renders");
+    let events = render_eos_declared(&mut state, &mut edits);
+    let terminal = events
+        .iter()
+        .rev()
+        .find_map(|e| {
+            let data: Value = serde_json::from_str(&e.data).ok()?;
+            data.get("response").cloned()
+        })
+        .expect("a terminal response event");
+    let kinds = edits
+        .as_slice()
+        .iter()
+        .filter(|edit| edit.path() == "/error")
+        .map(routectl_core::wire_check::DeclaredEdit::kind)
+        .collect();
+    (kinds, terminal)
+}
+
+#[test]
+fn a_completed_stream_declares_the_error_it_omits() {
+    let (declared, terminal) = streamed_error_declarations();
+
+    assert_eq!(
+        declared,
+        [routectl_core::wire_check::EditKind::Remove],
+        "{terminal}"
+    );
+    assert!(terminal.get("error").is_none(), "{terminal}");
+}
+
+#[test]
+fn a_failed_stream_writes_its_error_and_declares_no_omission() {
+    let mut failed_edits = crate::ingress::ResponseEdits::recording();
+    let mut state = fresh();
+    let _ =
+        render_chunk_declared(text_chunk("ok"), &mut state, &mut failed_edits).expect("renders");
+
+    let events = render_error_eos_internal(&mut state, &"upstream exploded", &err_class());
+    let eos = render_eos_declared(&mut state, &mut failed_edits);
+
+    let failed = data_of(&events, "response.failed");
+    assert_eq!(failed["response"]["error"]["message"], "upstream exploded");
+    assert!(eos.is_empty(), "the failed event was terminal");
+    assert!(
+        failed_edits
+            .as_slice()
+            .iter()
+            .all(|edit| edit.path() != "/error"),
+        "{:?}",
+        failed_edits.as_slice()
+    );
+}
+
+#[test]
+fn a_stream_finished_with_error_declares_no_omission() {
+    let mut state = fresh();
+    let mut edits = crate::ingress::ResponseEdits::recording();
+    let _ = render_chunk_declared(text_chunk("ok"), &mut state, &mut edits).expect("renders");
+    let _ = render_chunk_declared(finish_chunk("error", None), &mut state, &mut edits)
+        .expect("renders");
+
+    let events = render_eos_declared(&mut state, &mut edits);
+
+    assert_eq!(
+        data_of(&events, "response.failed")["response"]["status"],
+        "failed"
+    );
+    assert!(
+        edits.as_slice().iter().all(|edit| edit.path() != "/error"),
+        "{:?}",
+        edits.as_slice()
+    );
+}

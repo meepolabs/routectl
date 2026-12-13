@@ -515,6 +515,13 @@ impl<A: IngressAdapter> IngressAdapter for DroppingAdapter<A> {
     fn render_eos(&self, state: &mut dyn IngressStreamState) -> Vec<SseEvent> {
         self.drop_from_events(self.inner.render_eos(state))
     }
+    fn render_eos_declared(
+        &self,
+        state: &mut dyn IngressStreamState,
+        edits: &mut ResponseEdits,
+    ) -> Vec<SseEvent> {
+        self.drop_from_events(self.inner.render_eos_declared(state, edits))
+    }
     fn render_error_eos(
         &self,
         state: &mut dyn IngressStreamState,
@@ -1392,6 +1399,11 @@ async fn the_declared_responses_status_rebuild_explains_only_its_own_change() {
             "completed",
         ),
         ("message item status rewritten", None, "in_progress"),
+        (
+            "error null withheld",
+            Some(("error", Value::Null)),
+            "completed",
+        ),
     ];
     for (name, extra, item_status) in rows {
         for stream in [false, true] {

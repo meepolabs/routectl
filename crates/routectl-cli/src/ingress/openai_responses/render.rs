@@ -114,6 +114,7 @@ pub(super) fn render_responses_response_declared(
 
     declare_status_rebuild(finish_reason, edits);
     let (status, incomplete_details) = status_from_finish_reason(finish_reason);
+    declare_error_omission(&status, edits);
     body.insert("status".into(), Value::String(status));
     if let Some(details) = incomplete_details {
         body.insert("incomplete_details".into(), details);
@@ -238,7 +239,7 @@ pub(super) fn status_from_finish_reason(finish_reason: Option<&str>) -> (String,
             "incomplete".to_string(),
             Some(json!({"reason": "content_filter"})),
         ),
-        Some("error") => ("failed".to_string(), None),
+        Some("error") => (FAILED_STATUS.to_string(), None),
         _ => ("completed".to_string(), None),
     }
 }
@@ -269,6 +270,16 @@ pub(super) fn declare_status_rebuild(finish_reason: Option<&str>, edits: &mut Re
         );
     }
 }
+
+/// The render writes `error` only on a failed response, so the `error`
+/// member (an upstream's `null`) is withheld from every other one.
+pub(super) fn declare_error_omission(status: &str, edits: &mut ResponseEdits) {
+    if status != FAILED_STATUS {
+        edits.declare(EditSite::ResponsesStatusRewrite, "/error", EditKind::Remove);
+    }
+}
+
+const FAILED_STATUS: &str = "failed";
 
 // ---------------------------------------------------------------------------
 // output[] (inverse of walk_output)

@@ -60,9 +60,9 @@ use routectl_core::wire_check::{EditKind, EditSite, IngressDialect};
 use crate::ingress::{IngressStreamState, ResponseEdits, SseEvent, StreamErrorClass};
 
 use super::render::{
-    declare_message_item_status, declare_status_rebuild, function_call_item, message_item,
-    output_text_block, render_responses_response_declared, stamp_namespace,
-    status_from_finish_reason, with_function_call_members, with_message_members,
+    declare_error_omission, declare_message_item_status, declare_status_rebuild,
+    function_call_item, message_item, output_text_block, render_responses_response_declared,
+    stamp_namespace, status_from_finish_reason, with_function_call_members, with_message_members,
     with_reasoning_members, with_response_members,
 };
 use super::stream_carriage::{
@@ -854,6 +854,7 @@ pub(super) fn render_eos_declared(
 
     let finish_reason = state.pending_finish_reason.clone();
     let (status, incomplete_details) = status_from_finish_reason(finish_reason.as_deref());
+    declare_error_omission(&status, edits);
     let mut body = response_skeleton(state, &status, finished_output, state.pending_usage.clone());
     if let (Some(obj), Some(details)) = (body.as_object_mut(), incomplete_details) {
         obj.insert("incomplete_details".into(), details);
