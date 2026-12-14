@@ -94,7 +94,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("bedrock/converse/messages.rs", 23),
     ("bedrock/converse/request.rs", 2),
     ("bedrock/converse/system.rs", 5),
-    ("bedrock/converse/tools.rs", 10),
+    ("bedrock/converse/tools.rs", 12),
     ("bedrock/invoke.rs", 7),
     ("gemini/cloudcode.rs", 2),
     ("gemini/mod.rs", 1),
@@ -123,8 +123,8 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 125;
-const EXPECTED_POLICY_ACTION_MARKERS: usize = 27;
+const EXPECTED_LANE_MARKERS: usize = 126;
+const EXPECTED_POLICY_ACTION_MARKERS: usize = 28;
 const EXPECTED_STRUCTURAL_MARKERS: usize = 52;
 
 /// The `fidelity-risk` register: a same-dialect-reachable candidate, which is
@@ -167,6 +167,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "bedrock/converse/messages_reasoning_warn_tests.rs",
     "bedrock/converse/messages_tests.rs",
     "bedrock/converse/messages_tool_result_cache_control_tests.rs",
+    "bedrock/converse/request_builtin_tools_tests.rs",
     "bedrock/converse/request_client_output_format_tests.rs",
     "bedrock/converse/request_empty_text_tests.rs",
     "bedrock/converse/request_non_claude_bag_tests.rs",

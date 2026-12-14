@@ -8,13 +8,25 @@
 //! shapes onto the AWS `{auto:{}|any:{}|tool:{name}}` union; missing
 //! or empty tool names drop the field entirely (AWS prefers no
 //! tool_choice over an invalid one).
+//!
+//! Anthropic-defined tools (`ToolDef::Other`) have no `toolConfig` member:
+//! for an Anthropic-dialect or library request on a Claude target they ride
+//! `additionalModelRequestFields.tools` ([`insert_builtin_tools`]), and
+//! otherwise drop, counted once per request.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use routectl_core::{
     ChatRequest, CustomTool, Result, ToolDef, TranslationKey, TranslationReason, TranslationReport,
     cache_control::CacheControl, sanitize_for_log,
 };
+
+use routectl_core::wire_check::{EgressKind, forwards_unknowns};
+
+use crate::anthropic_api::request::{HostedToolWithholdTally, translate_builtin_tools};
+use crate::anthropic_family::{AnthropicFamily, anthropic_family};
+
+use super::super::BedrockConfig;
 
 use super::types::{
     CachePoint, ConverseContentBlock, ConverseInputSchema, ConverseMessage, ConverseSpecificTool,
@@ -37,6 +49,10 @@ pub(super) const HISTORY_COMPAT_TOOL_NAME: &str = "routectl__history_compat_noop
 /// `tool_choice == "none"`); cache_point siblings are interleaved
 /// adjacent to their owning tool spec.
 ///
+/// Every `ToolDef::Other` either rides the field bag (see
+/// [`insert_builtin_tools`]) when `bag_carries_builtins`, or drops, counted
+/// once per request.
+///
 /// `messages` is the already-translated Converse transcript. When it
 /// carries a `toolResult` block but no usable tool defs survive, a single
 /// reserved dummy `toolSpec` is injected: Bedrock rejects a request whose
@@ -48,6 +64,7 @@ pub(super) fn build_tool_config(
     id: &str,
     req: &ChatRequest,
     messages: &[ConverseMessage],
+    bag_carries_builtins: bool,
 ) -> Result<Option<ToolConfig>> {
     // Mirror the Anthropic egress: `tool_choice == "none"` strips both
     // tools and tool_choice on the Converse wire too. Converse has no
@@ -69,7 +86,14 @@ pub(super) fn build_tool_config(
             let mut builtin_dropped = false;
             let report = client_translation_report(req);
             for td in canonical {
-                append_tool_with_cache_point(id, td, &mut out, &mut builtin_dropped, report);
+                append_tool_with_cache_point(
+                    id,
+                    td,
+                    bag_carries_builtins,
+                    &mut out,
+                    &mut builtin_dropped,
+                    report,
+                );
             }
             if builtin_dropped {
                 // Once per REQUEST, not once per dropped tool: a request
@@ -93,8 +117,10 @@ pub(super) fn build_tool_config(
     let tool_choice = translate_tool_choice(id, req.tool_choice.as_ref());
 
     if tools.is_empty() {
-        // No usable tool defs survived (none supplied, an empty list, or
-        // every entry was an Anthropic builtin that dropped). If the
+        // No custom tool def survived (none supplied, an empty list, or
+        // every entry was a builtin that rides the field bag or dropped).
+        // A builtin-only request ships no `toolConfig`, which is the shape
+        // Converse accepted with the tool in the bag. If the
         // translated transcript still carries a `toolResult`, backfill
         // exactly one reserved dummy so routectl stops omitting a
         // `toolConfig` the wire requires; otherwise absence is the
@@ -171,13 +197,15 @@ fn is_tool_choice_none(tc: Option<&Value>) -> bool {
 /// `{toolSpec}` and `{cachePoint}` entries -- emitting two adjacent
 /// items is the wire-correct way to mark a cached tool.
 ///
-/// `builtin_dropped` is set when an Anthropic-builtin tool is discarded, so
-/// the caller can bump the drop counter once for the whole request rather
-/// than once per dropped tool. The dropped tool's key is also recorded on
-/// `report` when one is listening.
+/// A `ToolDef::Other` appends nothing: it rides the field bag when
+/// `bag_carries_builtins`, and is otherwise discarded with
+/// `builtin_dropped` set, so the caller can bump the drop counter once for
+/// the whole request rather than once per dropped tool. The dropped tool's
+/// key is also recorded on `report` when one is listening.
 fn append_tool_with_cache_point(
     id: &str,
     td: &ToolDef,
+    bag_carries_builtins: bool,
     out: &mut Vec<ConverseToolDef>,
     builtin_dropped: &mut bool,
     report: Option<&TranslationReport>,
@@ -190,26 +218,127 @@ fn append_tool_with_cache_point(
             }
             return;
         }
+        ToolDef::Other(_) if bag_carries_builtins => return,
         ToolDef::Other(v) => v,
     };
-    // A tool kind routectl does not model (an Anthropic server-side
-    // builtin such as web_search or computer_use, a hosted tool, a future
-    // shape) is one the PROVIDER implements, named by tag with no
-    // caller-supplied schema. Converse's `toolConfig.tools` union models
-    // only `{toolSpec}` and `{cachePoint}`, so there is no member to
-    // translate it onto -- and synthesizing a `toolSpec` for it would offer
-    // the model a tool nothing can execute. Lane: bedrock-converse,
-    // construction-time translation, cross-dialect by construction. Baked
-    // seed verdict per foundations sec 14: deletion stays blocked until
-    // this lane's own wire evidence contradicts it.
-    // TRANSLATION-DROP: lane=bedrock-converse class=builtin_tool_unrepresentable test=anthropic_builtin_tool_drops_and_bumps_the_drop_counter_once
+    // A tool kind another ingress dialect defines (a Responses freeform,
+    // shell or file-search tool, ...) or one a non-Claude model would be
+    // handed: Converse's `toolConfig.tools` union models only `{toolSpec}`
+    // and `{cachePoint}`, and the field bag reaches the model as Anthropic
+    // body fields, where only Anthropic's own tool kinds are measured to be
+    // accepted. Synthesizing a `toolSpec` would offer the model a tool
+    // nothing can execute.
+    // TRANSLATION-DROP: lane=bedrock-converse class=builtin_tool_unrepresentable test=a_foreign_dialect_tool_kind_drops_and_bumps_the_drop_counter_once
     *builtin_dropped = true;
     report_builtin_withheld(report, builtin);
     tracing::warn!(
         provider = id,
-        "dropping Anthropic-builtin tool on Converse egress; \
+        "dropping a non-Anthropic tool kind on Converse egress; \
          no equivalent shape available"
     );
+}
+
+/// Whether the request's Anthropic-defined tools ride the field bag: the
+/// request is written in the Anthropic dialect whose tool kinds these are
+/// (or built by a library caller), and the model id does not prove the
+/// upstream is not Claude, which refuses Anthropic body fields in the bag.
+pub(super) fn bag_carries_builtins(cfg: &BedrockConfig, req: &ChatRequest) -> bool {
+    forwards_unknowns(req.routectl_internal.provenance, EgressKind::AnthropicApi)
+        && anthropic_family(&cfg.model_id) != AnthropicFamily::No
+}
+
+/// Put the request's Anthropic-defined tools (`bash`, `memory`, the text
+/// editor, server tools, ...) in the field bag's `tools`, each exactly as
+/// the Anthropic egress writes it. Converse's `toolConfig.tools` union has
+/// no member for a tool the provider defines, while the bag reaches Claude
+/// as Anthropic body fields; the model's call to such a tool comes back as
+/// an ordinary `toolUse` naming it. Custom tools stay in `toolConfig`.
+///
+/// Only when [`bag_carries_builtins`]; otherwise [`build_tool_config`]
+/// drops them. A `"none"` tool_choice ships no tools here either, as it
+/// ships no `toolConfig`. The Responses hosted tools are withheld as on the
+/// Anthropic-shaped bodies and counted on this lane.
+pub(super) fn insert_builtin_tools(
+    cfg: &BedrockConfig,
+    req: &ChatRequest,
+    bag: &mut Map<String, Value>,
+) {
+    if !bag_carries_builtins(cfg, req) || is_tool_choice_none(req.tool_choice.as_ref()) {
+        return;
+    }
+    let id = cfg.id.as_str();
+    let Some(tools) = req.tools.as_deref() else {
+        return;
+    };
+    let mut hosted = HostedToolWithholdTally::default();
+    let builtins = translate_builtin_tools(tools, &mut hosted, crate::wire_declare::tap(req));
+    hosted.warn(id);
+    flush_hosted_tool_withholds(req, &hosted);
+    if builtins.is_empty() {
+        return;
+    }
+    match serde_json::to_value(&builtins) {
+        Ok(v) => {
+            bag.insert(BAG_TOOLS_KEY.to_string(), v);
+        }
+        Err(e) => tracing::error!(
+            provider = id,
+            error = %e,
+            "Anthropic-defined tools failed to serialize for the Converse field bag"
+        ),
+    }
+}
+
+/// The field-bag key the Anthropic-defined tools ride under.
+pub(super) const BAG_TOOLS_KEY: &str = "tools";
+
+/// Count and report this request's withheld Responses hosted tools on this
+/// lane, once per request per kind. A background probe records nothing.
+/// TRANSLATION-DROP: lane=bedrock-converse class=hosted_web_search_unrepresentable test=a_converse_hosted_web_search_withhold_counts_once_on_its_own_lane
+/// TRANSLATION-DROP: policy-action class=hosted_mcp_tool_withheld test=a_converse_hosted_mcp_withhold_counts_one_policy_action
+fn flush_hosted_tool_withholds(req: &ChatRequest, hosted: &HostedToolWithholdTally) {
+    if req.routectl_internal.background_probe {
+        return;
+    }
+    if hosted.web_search_withheld() {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "hosted_web_search_unrepresentable",
+        );
+        crate::anthropic_api::request::report_hosted_web_search_withheld(hosted, req);
+    }
+    if hosted.mcp_withheld() {
+        crate::translation_drop_metrics::record_translation_policy_action(
+            super::LANE,
+            "hosted_mcp_tool_withheld",
+        );
+        report_tool_type_withheld(
+            req,
+            crate::anthropic_api::request::RESPONSES_HOSTED_MCP_TYPE,
+        );
+    }
+}
+
+/// Record `tool_type` as withheld on the attempt's translation report, under
+/// the capability key the router derives from the same type. A background
+/// probe records nothing.
+fn report_tool_type_withheld(req: &ChatRequest, tool_type: &str) {
+    record_tool_type(client_translation_report(req), tool_type);
+}
+
+fn report_builtin_withheld(report: Option<&TranslationReport>, builtin: &Value) {
+    if let Some(tool_type) = builtin.get("type").and_then(Value::as_str) {
+        record_tool_type(report, tool_type);
+    }
+}
+
+fn record_tool_type(report: Option<&TranslationReport>, tool_type: &str) {
+    let Some(report) = report else {
+        return;
+    };
+    if let Some(key) = TranslationKey::from_tool_type(tool_type) {
+        report.record(TranslationReason::HostedToolWithheld(key));
+    }
 }
 
 /// The attempt's translation report, or `None` for a background probe: the
@@ -220,19 +349,6 @@ const fn client_translation_report(req: &ChatRequest) -> Option<&TranslationRepo
         return None;
     }
     req.routectl_internal.translation_report.as_ref()
-}
-
-fn report_builtin_withheld(report: Option<&TranslationReport>, builtin: &Value) {
-    let Some(report) = report else {
-        return;
-    };
-    let key = builtin
-        .get("type")
-        .and_then(Value::as_str)
-        .and_then(TranslationKey::from_tool_type);
-    if let Some(key) = key {
-        report.record(TranslationReason::HostedToolWithheld(key));
-    }
 }
 
 fn cache_point_tool_def(cc: &CacheControl) -> ConverseToolDef {
@@ -582,6 +698,29 @@ mod tests {
 
     const ID: &str = "bedrock:test-converse";
 
+    fn claude_cfg() -> crate::bedrock::BedrockConfig {
+        crate::bedrock::BedrockConfig {
+            id: ID.into(),
+            region: "us-west-2".into(),
+            model_id: "us.anthropic.claude-sonnet-5-5".into(),
+            api_shape: crate::bedrock::BedrockApiShape::Converse,
+            creds: crate::bedrock::BedrockCreds::BearerKey { key: "test".into() },
+            user_agent: None,
+            header_extras: Vec::new(),
+        }
+    }
+
+    /// `build_tool_config` with the gate production computes for `request`
+    /// on a Claude target.
+    fn build(request: &ChatRequest, messages: &[ConverseMessage]) -> Result<Option<ToolConfig>> {
+        build_tool_config(
+            ID,
+            request,
+            messages,
+            bag_carries_builtins(&claude_cfg(), request),
+        )
+    }
+
     fn tool_use_msg() -> ConverseMessage {
         ConverseMessage {
             role: "assistant".to_string(),
@@ -649,7 +788,7 @@ mod tests {
         let messages = wire_history();
 
         // Act
-        let cfg = build_tool_config(ID, &request, &messages).unwrap().unwrap();
+        let cfg = build(&request, &messages).unwrap().unwrap();
 
         // Assert: exactly one dummy toolSpec, auto/absent tool_choice.
         assert_eq!(cfg.tools.len(), 1);
@@ -671,9 +810,7 @@ mod tests {
     #[test]
     fn dummy_serializes_to_expected_wire_shape() {
         // Arrange
-        let cfg = build_tool_config(ID, &req(None), &wire_history())
-            .unwrap()
-            .unwrap();
+        let cfg = build(&req(None), &wire_history()).unwrap().unwrap();
 
         // Act
         let v = serde_json::to_value(&cfg).unwrap();
@@ -702,9 +839,7 @@ mod tests {
         };
 
         // Act
-        let cfg = build_tool_config(ID, &request, &wire_history())
-            .unwrap()
-            .unwrap();
+        let cfg = build(&request, &wire_history()).unwrap().unwrap();
 
         // Assert
         assert_eq!(cfg.tools.len(), 1);
@@ -716,14 +851,13 @@ mod tests {
 
     #[test]
     fn no_dummy_when_tool_choice_none_bare() {
-        let cfg = build_tool_config(ID, &req(Some(json!("none"))), &wire_history()).unwrap();
+        let cfg = build(&req(Some(json!("none"))), &wire_history()).unwrap();
         assert!(cfg.is_none(), "bare-string none suppresses the dummy");
     }
 
     #[test]
     fn no_dummy_when_tool_choice_none_object() {
-        let cfg =
-            build_tool_config(ID, &req(Some(json!({"type": "none"}))), &wire_history()).unwrap();
+        let cfg = build(&req(Some(json!({"type": "none"}))), &wire_history()).unwrap();
         assert!(cfg.is_none(), "object-shape none suppresses the dummy");
     }
 
@@ -733,7 +867,7 @@ mod tests {
         let messages = vec![plain_msg()];
 
         // Act
-        let cfg = build_tool_config(ID, &req(None), &messages).unwrap();
+        let cfg = build(&req(None), &messages).unwrap();
 
         // Assert
         assert!(cfg.is_none(), "no history means no false-positive dummy");
@@ -749,7 +883,7 @@ mod tests {
         let messages = vec![tool_use_msg(), plain_msg()];
 
         // Act
-        let cfg = build_tool_config(ID, &req(None), &messages).unwrap();
+        let cfg = build(&req(None), &messages).unwrap();
 
         // Assert
         assert!(cfg.is_none());
@@ -763,9 +897,7 @@ mod tests {
         let messages = vec![plain_msg(), tool_result_msg()];
 
         // Act
-        let cfg = build_tool_config(ID, &req(None), &messages)
-            .unwrap()
-            .unwrap();
+        let cfg = build(&req(None), &messages).unwrap().unwrap();
 
         // Assert
         assert_eq!(cfg.tools.len(), 1);
@@ -787,7 +919,7 @@ mod tests {
         let messages = vec![plain_msg(), tool_result_msg()];
 
         for choice in [json!("none"), json!({"type": "none"})] {
-            let cfg = build_tool_config(ID, &req(Some(choice)), &messages).unwrap();
+            let cfg = build(&req(Some(choice)), &messages).unwrap();
             assert!(cfg.is_none(), "none must keep the shape unrepaired");
         }
     }
@@ -796,7 +928,7 @@ mod tests {
     #[test]
     fn warns_on_dummy_injection() {
         // Act
-        let _ = build_tool_config(ID, &req(None), &wire_history()).unwrap();
+        let _ = build(&req(None), &wire_history()).unwrap();
 
         // Assert: an event fires, carrying the provider id and no tool args.
         assert!(logs_contain("injecting reserved dummy toolSpec"));
@@ -807,25 +939,36 @@ mod tests {
     fn warns_on_dummy_injection_for_lone_tool_result() {
         // Act
         let messages = vec![plain_msg(), tool_result_msg()];
-        let _ = build_tool_config(ID, &req(None), &messages).unwrap();
+        let _ = build(&req(None), &messages).unwrap();
 
         // Assert: the newly-covered path is never a silent mutation.
         assert!(logs_contain("injecting reserved dummy toolSpec"));
     }
 
     // -----------------------------------------------------------------
-    // The Anthropic-builtin tool drop and its per-request
+    // The non-custom tool drop and its per-request
     // `(bedrock-converse, builtin_tool_unrepresentable)` counter. Log
     // capture here uses `routectl_testkit::capture_events` rather than
     // `logs_contain`: the structured `provider` field is part of what the
     // drop reports, and a substring match on rendered output cannot see it.
     // -----------------------------------------------------------------
 
-    fn builtin_tool() -> ToolDef {
+    /// A Responses client's freeform tool: a tool kind of another dialect,
+    /// which the field bag does not carry.
+    fn foreign_tool() -> ToolDef {
         ToolDef::Other(json!({
-            "type": "web_search_20250901",
-            "name": "sentinel_builtin_tool",
+            "type": "custom",
+            "name": "sentinel_foreign_tool",
         }))
+    }
+
+    fn responses_request(tools: Vec<ToolDef>) -> ChatRequest {
+        let mut request = ChatRequest {
+            tools: Some(tools),
+            ..Default::default()
+        };
+        request.routectl_internal.provenance = routectl_core::RequestProvenance::ResponsesIngress;
+        request
     }
 
     fn builtin_drop_count() -> u64 {
@@ -840,21 +983,18 @@ mod tests {
     /// The emitted `toolConfig` wire value, so the absence assertion runs
     /// against the serialized body rather than the typed vec.
     fn emitted_tool_config(request: &ChatRequest) -> Value {
-        let cfg = build_tool_config(ID, request, &[]).expect("translation ok");
+        let cfg = build(request, &[]).expect("translation ok");
         serde_json::to_value(&cfg).expect("toolConfig must serialize")
     }
 
-    /// NEGATIVE CONTROL. A builtin has no `toolSpec` shape to translate onto,
-    /// so it drops; the counter advances once and the representable sibling
-    /// still ships.
+    /// A tool kind of another dialect has no `toolSpec` shape and does not
+    /// ride the field bag, so it drops; the counter advances once and the
+    /// representable sibling still ships.
     #[test]
-    fn anthropic_builtin_tool_drops_and_bumps_the_drop_counter_once() {
+    fn a_foreign_dialect_tool_kind_drops_and_bumps_the_drop_counter_once() {
         // Arrange
         let before = builtin_drop_count();
-        let request = ChatRequest {
-            tools: Some(vec![builtin_tool(), custom_tool()]),
-            ..Default::default()
-        };
+        let request = responses_request(vec![foreign_tool(), custom_tool()]);
 
         // Act
         let mut wire = Value::Null;
@@ -869,16 +1009,15 @@ mod tests {
             .find(|e| {
                 e.level == tracing::Level::WARN
                     && e.message
-                        .contains("dropping Anthropic-builtin tool on Converse egress")
+                        .contains("dropping a non-Anthropic tool kind on Converse egress")
             })
-            .unwrap_or_else(|| panic!("the builtin drop must warn; got: {events:?}"));
+            .unwrap_or_else(|| panic!("the drop must warn; got: {events:?}"));
         assert_eq!(warn.field("provider"), Some(ID));
 
-        // Assert 2 -- the builtin's name is absent from the EMITTED WIRE
-        // VALUE, not merely from the typed tool vec.
+        // Assert 2 -- the tool's name is absent from the EMITTED WIRE VALUE.
         assert!(
-            !wire.to_string().contains("sentinel_builtin_tool"),
-            "the builtin must not reach the upstream in any form; emitted toolConfig: {wire}"
+            !wire.to_string().contains("sentinel_foreign_tool"),
+            "the foreign tool must not reach toolConfig; emitted toolConfig: {wire}"
         );
 
         // Assert 3 -- positive control: the representable custom tool
@@ -891,55 +1030,122 @@ mod tests {
         assert_eq!(
             after - before,
             1,
-            "the builtin-drop counter must advance by exactly one for this request"
+            "the drop counter must advance by exactly one for this request"
         );
     }
 
-    /// Two builtins in ONE request is one drop EVENT, not two -- the counter
-    /// is bumped once per `build_tool_config` call, which is the placement
-    /// this assertion pins.
+    /// Two dropped tool kinds in ONE request is one drop EVENT, not two --
+    /// the counter is bumped once per `build_tool_config` call.
     #[test]
-    fn two_builtin_tools_in_one_request_bump_the_drop_counter_once() {
+    fn two_foreign_tool_kinds_in_one_request_bump_the_drop_counter_once() {
         // Arrange
         let before = builtin_drop_count();
-        let request = ChatRequest {
-            tools: Some(vec![
-                builtin_tool(),
-                ToolDef::Other(json!({"type": "computer_20250124", "name": "computer"})),
-                custom_tool(),
-            ]),
-            ..Default::default()
-        };
+        let request = responses_request(vec![
+            foreign_tool(),
+            ToolDef::Other(json!({"type": "local_shell"})),
+            custom_tool(),
+        ]);
 
         // Act
-        let _ = build_tool_config(ID, &request, &[]).expect("translation ok");
+        let _ = build(&request, &[]).expect("translation ok");
         let after = builtin_drop_count();
 
         // Assert
         assert_eq!(
             after - before,
             1,
-            "two dropped builtins in one request is one drop event, not two"
+            "two dropped tools in one request is one drop event, not two"
         );
     }
 
+    /// An Anthropic-dialect or library request's builtin is carried by the
+    /// field bag, so `toolConfig` neither holds it nor counts a drop, and a
+    /// builtin-only request ships no `toolConfig` at all. A Claude target is
+    /// what the gate requires; a non-Claude one keeps the counted drop.
+    #[test]
+    fn a_bag_carried_builtin_stays_out_of_tool_config_and_counts_no_drop() {
+        let bash = || ToolDef::Other(json!({"type": "bash_20250124", "name": "bash"}));
+        let with = |provenance, tools| {
+            let mut request = ChatRequest {
+                tools: Some(tools),
+                ..Default::default()
+            };
+            request.routectl_internal.provenance = provenance;
+            request
+        };
+        let anthropic = routectl_core::RequestProvenance::AnthropicIngress;
+        let library = routectl_core::RequestProvenance::Library;
+        // (row, request, expected toolConfig)
+        let rows = [
+            (
+                "anthropic ingress, builtin beside a custom tool",
+                with(anthropic, vec![bash(), custom_tool()]),
+                json!({"tools": [{"toolSpec": {
+                    "name": "get_weather",
+                    "inputSchema": {"json": {"type": "object"}}
+                }}]}),
+            ),
+            (
+                "anthropic ingress, builtin only",
+                with(anthropic, vec![bash()]),
+                Value::Null,
+            ),
+            (
+                "library, builtin only",
+                with(library, vec![bash()]),
+                Value::Null,
+            ),
+        ];
+        for (row, request, expected) in rows {
+            // Arrange
+            let before = builtin_drop_count();
+
+            // Act
+            let wire = emitted_tool_config(&request);
+
+            // Assert
+            assert_eq!(wire, expected, "{row}");
+            assert_eq!(builtin_drop_count(), before, "{row}: nothing dropped");
+        }
+    }
+
+    #[test]
+    fn a_non_claude_target_keeps_the_builtin_drop_for_an_anthropic_request() {
+        // Arrange
+        let mut cfg = claude_cfg();
+        cfg.model_id = "us.amazon.nova-2-lite-v1:0".into();
+        let mut request = ChatRequest {
+            tools: Some(vec![ToolDef::Other(
+                json!({"type": "bash_20250124", "name": "bash"}),
+            )]),
+            ..Default::default()
+        };
+        request.routectl_internal.provenance = routectl_core::RequestProvenance::AnthropicIngress;
+        let before = builtin_drop_count();
+
+        // Act
+        let gate = bag_carries_builtins(&cfg, &request);
+        let _ = build_tool_config(ID, &request, &[], gate).expect("translation ok");
+
+        // Assert
+        assert!(!gate, "a non-Claude model refuses Anthropic body fields");
+        assert_eq!(builtin_drop_count() - before, 1);
+    }
+
     /// A function-shaped `ToolDef::Other` built without the `ToolDef`
-    /// deserializer is an unmodeled kind like any other: it takes the builtin
-    /// drop and is counted once for the request.
+    /// deserializer is an unmodeled kind like any other: from another
+    /// dialect it takes the drop and is counted once for the request.
     #[test]
     fn a_function_shaped_other_takes_the_builtin_drop_counted_once_per_request() {
         // Arrange
         let before = builtin_drop_count();
-        let request = ChatRequest {
-            tools: Some(vec![
-                ToolDef::Other(json!({
-                    "type": "function",
-                    "function": {"name": "sentinel_chat_shaped", "parameters": {"type": "object"}}
-                })),
-                custom_tool(),
-            ]),
-            ..Default::default()
-        };
+        let request = responses_request(vec![
+            ToolDef::Other(json!({
+                "type": "function",
+                "function": {"name": "sentinel_chat_shaped", "parameters": {"type": "object"}}
+            })),
+            custom_tool(),
+        ]);
 
         // Act
         let wire = emitted_tool_config(&request);
@@ -1326,7 +1532,7 @@ mod tests {
         let before = shape_count();
 
         // Act
-        let out = build_tool_config(ID, &request, &[]).expect("builds");
+        let out = build(&request, &[]).expect("builds");
 
         // Assert: absent toolConfig is still the right wire shape, and the lost
         // tool_choice is counted exactly once for the request.
@@ -1361,7 +1567,7 @@ mod tests {
         let before = name_missing_count();
 
         // Act
-        let out = build_tool_config(ID, &hybrid, &[]).unwrap().unwrap();
+        let out = build(&hybrid, &[]).unwrap().unwrap();
 
         // Assert -- the named tool rides, and nothing was reported lost.
         assert_eq!(
@@ -1381,7 +1587,7 @@ mod tests {
         let mut pure = req(Some(json!({"tool": {}})));
         pure.tools = Some(vec![custom_tool()]);
         let before_pure = name_missing_count();
-        let out_pure = build_tool_config(ID, &pure, &[]).unwrap().unwrap();
+        let out_pure = build(&pure, &[]).unwrap().unwrap();
         assert!(
             out_pure.tool_choice.is_none(),
             "an unusable Converse-shape entry still drops"

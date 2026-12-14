@@ -114,6 +114,8 @@ use super::extras::effort_ratio;
 // today -- the lift runs only when no canonical system survives -- but the
 // class is counted per request, not per branch.
 pub(crate) use super::tools::HostedToolWithholdTally;
+#[cfg(feature = "bedrock")]
+pub(crate) use super::tools::{RESPONSES_HOSTED_MCP_TYPE, translate_builtin_tools};
 pub(crate) use crate::managed_keys::ForeignDialectExtraTally;
 pub(crate) use crate::translation_drop_metrics::ClientFingerprintStripTally;
 

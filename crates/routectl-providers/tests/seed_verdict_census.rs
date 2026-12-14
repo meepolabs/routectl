@@ -522,7 +522,7 @@ fn a_drop_reason_wrapped_across_inner_doc_lines_reads_without_the_bang() {
 
 /// Comments in the production sweep stating a baked seed verdict. Each is
 /// one comment however many paragraphs it spans.
-const BAKED_BLOCK_TOTAL: usize = 55;
+const BAKED_BLOCK_TOTAL: usize = 54;
 
 fn baked(source: &str) -> Vec<BakedBlock> {
     expect_seed(baked_blocks_in("test-crate", "area/item.rs", source))

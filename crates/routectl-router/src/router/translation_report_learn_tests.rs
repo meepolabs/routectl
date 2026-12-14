@@ -22,8 +22,10 @@ use crate::router::RouterOptions;
 
 const ALIAS: &str = "search-alias";
 
+/// A Chat client's forced web search: the Converse egress drops another
+/// dialect's builtin tools, while the Invoke egress sends them.
 fn forced_web_search_request() -> ChatRequest {
-    ChatRequest {
+    let mut req = ChatRequest {
         model: ALIAS.into(),
         messages: vec![Message {
             refusal: None,
@@ -45,7 +47,9 @@ fn forced_web_search_request() -> ChatRequest {
         }))]),
         tool_choice: Some(json!({"type": "any"})),
         ..Default::default()
-    }
+    };
+    req.routectl_internal.provenance = routectl_core::RequestProvenance::OpenaiIngress;
+    req
 }
 
 #[cfg(feature = "bedrock")]

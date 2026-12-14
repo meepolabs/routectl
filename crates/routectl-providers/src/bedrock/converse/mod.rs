@@ -34,9 +34,9 @@
 //! translation primitives from `crate::anthropic_api::request`
 //! (`translate_system`, `compose_thinking`) and adapts the result to the
 //! AWS Converse shape.
-//! Forward-compat catchalls in `ContentPart::Other` and `ToolDef::Other`
-//! are handled with the same warn-or-error policy as the openai-compat
-//! egress.
+//! Forward-compat catchalls in `ContentPart::Other` are handled with the
+//! same warn-or-error policy as the openai-compat egress; a `ToolDef::Other`
+//! rides `additionalModelRequestFields.tools` or drops (see `tools`).
 
 pub(crate) mod eventstream;
 mod extras;

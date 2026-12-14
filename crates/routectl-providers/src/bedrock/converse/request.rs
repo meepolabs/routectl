@@ -53,7 +53,7 @@ use super::super::BedrockConfig;
 use super::extras::build_additional_fields;
 use super::messages::build_messages_counted;
 use super::system::{build_system, count_dropped_marker_members, count_dropped_system_parts};
-use super::tools::build_tool_config;
+use super::tools::{bag_carries_builtins, build_tool_config};
 use super::types::{ConverseRequest, InferenceConfig};
 
 /// JSON Pointer paths lifted out of the model-specific response bag
@@ -121,7 +121,7 @@ fn translate_tallied(
     count_plaintext_reasoning(&cfg.id, req);
     let system = build_system(req, fingerprint);
     let messages = build_messages_counted(&cfg.id, &req.messages, fingerprint)?;
-    let tool_config = build_tool_config(&cfg.id, req, &messages)?;
+    let tool_config = build_tool_config(&cfg.id, req, &messages, bag_carries_builtins(cfg, req))?;
     // Reach into the post-translation toolChoice so build_additional_fields
     // can decide whether to strip thinking. Done here (not inside
     // build_additional_fields) so the extras module stays the single
@@ -314,3 +314,7 @@ mod tests_non_claude_bag;
 #[cfg(test)]
 #[path = "request_empty_text_tests.rs"]
 mod tests_empty_text;
+
+#[cfg(test)]
+#[path = "request_builtin_tools_tests.rs"]
+mod tests_builtin_tools;

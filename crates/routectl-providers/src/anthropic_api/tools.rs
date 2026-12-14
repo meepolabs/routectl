@@ -53,7 +53,7 @@ fn translate_tool_carrying(td: &ToolDef, carriers: Carriers) -> AnthropicTool {
 /// The OpenAI Responses hosted-MCP tool `type`. Anthropic's own connector
 /// types (`mcp_toolset`, the `mcp_servers` body field) are distinct and are
 /// not matched.
-pub(super) const RESPONSES_HOSTED_MCP_TYPE: &str = "mcp";
+pub const RESPONSES_HOSTED_MCP_TYPE: &str = "mcp";
 
 /// The OpenAI Responses hosted web search tool `type`s, exactly as the
 /// Responses API reference lists them (`WebSearch` and `WebSearchPreview`).
@@ -162,7 +162,7 @@ impl HostedToolWithholdTally {
     /// At most one WARN per hosted tool kind per request, carrying only
     /// counts: the label, URL, tool name, filters and credentials are never
     /// logged.
-    pub(super) fn warn(&self, provider_id: &str) {
+    pub(crate) fn warn(&self, provider_id: &str) {
         if self.mcp.any() {
             tracing::warn!(
                 provider = provider_id,
@@ -220,6 +220,22 @@ pub(super) fn translate_tools(
         }
     }
     out
+}
+
+/// The builtin tools an Anthropic-shaped body carries for `tools`, in request
+/// order: every [`translate_tools`] entry that is not a typed custom tool,
+/// with the Responses hosted tools withheld into `tally` exactly as that
+/// translation withholds them.
+#[cfg(feature = "bedrock")]
+pub fn translate_builtin_tools(
+    tools: &[ToolDef],
+    tally: &mut HostedToolWithholdTally,
+    tap: Option<&WireTap>,
+) -> Vec<AnthropicTool> {
+    translate_tools(tools, tally, tap, Carriers::Withhold)
+        .into_iter()
+        .filter(|tool| matches!(tool, AnthropicTool::Builtin(_)))
+        .collect()
 }
 
 /// [`translate_tool_choice`], except that a Responses hosted-tool choice

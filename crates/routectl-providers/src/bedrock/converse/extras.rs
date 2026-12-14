@@ -3,7 +3,8 @@
 //! AWS Converse forwards this bag verbatim to the underlying model. For
 //! Claude on Converse it carries the same fields routectl puts on a
 //! direct Anthropic-API body: `thinking`, `anthropic_beta`, top-level
-//! `cache_control`, `output_config`, plus the request's extras (the client's
+//! `cache_control`, `output_config`, the Anthropic-defined `tools`, plus the
+//! request's extras (the client's
 //! forward-compat sweep and the operator's `payload_extras`).
 //!
 //! Routectl-managed keys are shielded from extras overrides via
@@ -65,6 +66,7 @@ pub(super) fn build_additional_fields(
     let converted_format_keys = insert_response_format(req, &mut bag);
     insert_anthropic_beta(req, &mut bag);
     insert_top_level_cache_control(req, &mut bag);
+    super::tools::insert_builtin_tools(cfg, req, &mut bag);
     let provider_actions = insert_provider_extras(cfg, req, &mut bag, fingerprint, &mut foreign);
     // Converse sends no ingress's wire shape, so carried members never ride
     // it; they count with the request's foreign top-level keys.

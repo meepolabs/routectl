@@ -4,7 +4,7 @@
 //! The tool carries the caller's remote-server credentials. A Responses
 //! upstream receives it verbatim; an Anthropic-shaped body (anthropic-api,
 //! Bedrock Invoke) has no equivalent and withholds it, and Bedrock Converse
-//! drops every non-function `ToolDef::Other` already (and an object
+//! withholds it from its field bag the same way (and drops an object
 //! `tool_choice` it cannot read, which covers the hosted-MCP choice). A
 //! hosted-MCP `tool_choice` names the withheld tool, so it is withheld too.
 //! Each lane is checked on its SERIALIZED body, so a credential surviving
@@ -452,12 +452,14 @@ fn an_anthropic_api_hosted_mcp_withhold_is_reported_under_the_mcp_key() {
 
 #[test]
 fn a_converse_builtin_drop_is_reported_under_its_canonical_key() {
-    // Arrange
-    let (req, report) = listening(request_with_tools(vec![
+    // Arrange -- another dialect's request, whose builtins Converse drops.
+    let mut req = request_with_tools(vec![
         ToolDef::Other(web_search_builtin()),
         ToolDef::Other(web_search_builtin()),
         function_tool(),
-    ]));
+    ]);
+    req.routectl_internal.provenance = routectl_core::RequestProvenance::OpenaiIngress;
+    let (req, report) = listening(req);
 
     // Act
     let _ = bedrock_converse_body(&req);
@@ -500,9 +502,11 @@ fn a_background_probe_reports_no_translation_reason() {
     let anthropic = anthropic_api_body(&probe);
     let converse = bedrock_converse_body(&probe);
 
-    // Assert -- still withheld / dropped from the wire, but not reported.
+    // Assert -- still withheld from the wire, but not reported; the
+    // Anthropic server tool rides the Converse field bag.
     assert_no_mcp_value("anthropic-api probe", &anthropic);
-    assert!(!converse.contains("web_search_20250305"), "{converse}");
+    assert_no_mcp_value("bedrock-converse probe", &converse);
+    assert!(converse.contains("web_search_20250305"), "{converse}");
     assert!(report.take().is_empty());
 }
 

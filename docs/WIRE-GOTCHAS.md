@@ -904,14 +904,32 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   bounded reason-labeled WARN (`missing|invalid|ambiguous|conflict`)
   instead of silently degrading to a non-attributed rejection.
 
+- **Converse has no `toolConfig` member for an Anthropic-defined tool;
+  Claude takes it in `additionalModelRequestFields.tools`.** The
+  `toolConfig.tools` union holds only `{toolSpec}` and `{cachePoint}`, but
+  direct Converse requests to Claude measured accepted with
+  `bash_20250124` (alone, and beside a custom `toolSpec`) and
+  `memory_20250818` (with the client's `context-management-2025-06-27`
+  beta) in the bag, and the model's call came back as a `toolUse` naming
+  the tool like a custom one. So for an Anthropic-dialect or library
+  request on a Claude target, `bedrock/converse/tools.rs` writes each
+  `ToolDef::Other` into the bag as the anthropic-api egress serializes it
+  (Responses hosted tools withheld as there), leaves `toolConfig` to the
+  custom tools, and sends no `toolConfig` when none ship and the
+  transcript carries no `toolResult`. Other dialects' non-function tools
+  and any tool on a non-Claude target still drop, counted as
+  `builtin_tool_unrepresentable`. Unmeasured: a `tool_choice` naming a
+  bag tool; it maps onto `toolConfig.toolChoice` only when a custom tool
+  ships a `toolConfig`.
+
 - **Converse demands a `toolConfig` as soon as the transcript carries a
   `toolResult`.** A request whose `messages` include a `toolResult`
   content block but whose body omits `toolConfig` is rejected with
   `The toolConfig field must be defined when using toolUse and
   toolResult content blocks.` -- a Converse-API-level
   missing-required-field check, measured with no `toolConfig` sent. So
-  when no caller tool defs survive translation (none supplied, an empty
-  list, or every entry was an Anthropic builtin that dropped),
+  when no custom tool def survives translation (none supplied, an empty
+  list, or every entry was a builtin that rides the field bag or dropped),
   `bedrock/converse/tools.rs` backfills exactly one reserved
   `toolSpec` named `routectl__history_compat_noop` with an
   empty-object input schema, and leaves `toolChoice` absent (a forcing

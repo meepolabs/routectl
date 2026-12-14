@@ -41,7 +41,7 @@
 //! The log avoids all of it. It is the author's own semantic claim that
 //! something is lost, written in the same commit as the marker, and it
 //! SURVIVES the refactor syntax cannot: rewriting `match` -> `if let` ->
-//! `let ... else` does not change `"dropping Anthropic-builtin tool on
+//! `let ... else` does not change `"dropping a non-Anthropic tool kind on
 //! Converse egress"`. It also fails in the SAFE direction -- a reworded
 //! message drops out of side A and the weld stops asserting on that site,
 //! rather than red-failing on correct code.
