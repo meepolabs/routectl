@@ -109,7 +109,7 @@ pub(crate) fn operator_payload_metadata(req: &ChatRequest) -> Option<Value> {
 /// `operator` restricted to what `merged` still carries. An operator object
 /// whose every member is gone yields nothing; an operator that configured
 /// an empty object keeps it.
-fn retained_operator_value(operator: &Value, merged: &Value) -> Option<Value> {
+pub(crate) fn retained_operator_value(operator: &Value, merged: &Value) -> Option<Value> {
     match (operator, merged) {
         (Value::Object(operator), Value::Object(_)) if operator.is_empty() => {
             Some(Value::Object(serde_json::Map::new()))

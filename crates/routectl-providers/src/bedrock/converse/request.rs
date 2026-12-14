@@ -20,8 +20,9 @@
 //! Llama with `extraneous key [anthropic_beta] is not permitted`, and
 //! the same for `output_config`). The router keeps client betas off
 //! such a target by withholding every one of them; the operator's beta
-//! floor still ships. The bag assembly omits `output_config` for such a
-//! target and counts the loss.
+//! floor still ships. For such a target the bag assembly keeps only what
+//! the operator set (its `payload_extras` keys and beta floor), withholds
+//! every other member, and counts the loss once.
 //!
 //! cache_control breakpoints don't translate to per-block markers on
 //! the Converse wire -- AWS uses inline `cachePoint` blocks instead.
@@ -305,6 +306,10 @@ mod tests_thinking_carrier;
 #[cfg(test)]
 #[path = "request_client_output_format_tests.rs"]
 mod tests_client_output_format;
+
+#[cfg(test)]
+#[path = "request_non_claude_bag_tests.rs"]
+mod tests_non_claude_bag;
 
 #[cfg(test)]
 #[path = "request_empty_text_tests.rs"]

@@ -16,9 +16,11 @@ mod thinking_adaptive {
     const ADAPTIVE_PATH: &str = "thinking.type.adaptive";
     const REGION: &str = "us-east-1";
     const PROVIDER: &str = "p0";
-    /// Synthetic ids keep every baked catalog prior out of play; the first
-    /// classifies as a non-Anthropic model, the second as an Anthropic one.
-    const NON_CLAUDE_MODEL: &str = "zz.thinking-variant-test";
+    /// Synthetic ids keep every baked catalog prior out of play. The first is
+    /// an application inference profile, which proves no vendor, so its bag
+    /// is forwarded whole to whatever model it fronts (here, one that refuses
+    /// adaptive thinking); the second classifies as an Anthropic model.
+    const PROFILE_MODEL: &str = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/zz-thinking-variant-test";
     const CLAUDE_MODEL: &str = "us.anthropic.zz-thinking-variant-test";
     const ERROR_TYPE_HEADER: &str = "ValidationException:http://example.invalid/errtype/";
     /// The client's `max_tokens`: large enough that the legacy enabled shape
@@ -210,7 +212,7 @@ mod thinking_adaptive {
     /// acknowledged state rather than racing it.
     async fn await_acknowledged_verdict(daemon: &Daemon, db_path: &std::path::Path) {
         let deadline = std::time::Instant::now() + ACK_DEADLINE;
-        while adaptive_ledger_rows(db_path, NON_CLAUDE_MODEL) == 0
+        while adaptive_ledger_rows(db_path, PROFILE_MODEL) == 0
             || daemon.confirmations().in_flight() > 0
         {
             assert!(
@@ -221,20 +223,20 @@ mod thinking_adaptive {
         }
     }
 
-    /// A non-Claude Converse model refusing adaptive thinking is repaired to
-    /// the legacy enabled shape behind the client's back, and the NEXT request
-    /// over HTTP leaves already enabled.
+    /// A Converse model behind an inference profile refusing adaptive thinking
+    /// is repaired to the legacy enabled shape behind the client's back, and
+    /// the NEXT request over HTTP leaves already enabled.
     ///
     /// Mutation check: delete `thinking.type.enabled` from the adaptive row's
     /// accepted set in `FIELD_REPAIRS` -> red (the captured 400 reaches the
     /// client).
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_refused_adaptive_turn_on_a_non_claude_converse_model_is_repaired_and_preflights() {
+    async fn a_refused_adaptive_turn_on_a_profile_converse_model_is_repaired_and_preflights() {
         // Arrange
         let upstream = converse_upstream(true).await;
-        let (config, dir) = converse_config(NON_CLAUDE_MODEL);
+        let (config, dir) = converse_config(PROFILE_MODEL);
         let db_path = config.usage.db_path.clone();
-        let router = router_over_upstream(&config, &upstream, NON_CLAUDE_MODEL).await;
+        let router = router_over_upstream(&config, &upstream, PROFILE_MODEL).await;
         let daemon = spawn_daemon(config, dir, router).await;
         let enabled = json!({
             "type": "enabled",
@@ -271,9 +273,8 @@ mod thinking_adaptive {
         assert_eq!(shapes[2], enabled, "the second turn left already enabled");
         assert_eq!(
             bag_output_config(&upstream).await,
-            vec![Value::Null; 3],
-            "a non-Anthropic bag carries no output_config, as the shape these models \
-             served before adaptive was forwarded",
+            vec![json!({"effort": "high"}); 3],
+            "a profile's bag is forwarded whole, the client's effort included",
         );
         let counters = daemon.live_router().field_repair_counters();
         assert_eq!(counters.repair_succeeded, 1, "only the first turn repaired");

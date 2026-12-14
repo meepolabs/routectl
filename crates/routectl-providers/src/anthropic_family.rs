@@ -6,11 +6,11 @@
 //! builds an Anthropic-shaped body), the token-counting seat filter
 //! (which needs an Anthropic tokenizer), the router's client-beta
 //! withhold on the Converse lane (whose non-Anthropic models refuse the
-//! `anthropic_beta` bag key), and the Converse egress's `output_config`
-//! omission (the same models refuse that bag key too) -- and they want
+//! `anthropic_beta` bag key), and the Converse egress's bag projection
+//! (the same models refuse every Anthropic bag key) -- and they want
 //! OPPOSITE defaults when the id proves nothing. Hence one classifier
 //! with three outcomes rather than a boolean: the gate, the beta
-//! withhold and the `output_config` omission accept
+//! withhold and the bag projection accept
 //! [`AnthropicFamily::Unknown`], the seat filter refuses it.
 //!
 //! The classification is purely lexical, and deliberately narrower than

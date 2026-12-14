@@ -94,14 +94,16 @@ pub(super) fn build_additional_fields(
     // matching the wire body the request will carry.
     strip_thinking_when_tool_choice_forces_use(cfg, req, &mut bag, tool_choice);
 
-    // After every writer of `output_config` and before the passes that read
-    // it, so an omitted object neither counts its converted format's lost
-    // keys nor implies the structured-outputs beta.
-    let converted_format_keys = if omit_output_config_for_non_claude(cfg, req, &mut bag) {
-        DroppedFormatKeys::default()
-    } else {
+    // After every bag writer and the forced-tool strip, and before the passes
+    // that read the bag, so a withheld member neither counts its converted
+    // format's lost keys, implies a beta, nor draws the inert-cache warning.
+    project_bag_for_non_claude(cfg, req, &mut bag);
+    let converted_format_keys = if bag.contains_key("output_config") {
         count_converted_format_key_loss(converted_format_keys)
+    } else {
+        DroppedFormatKeys::default()
     };
+    warn_inert_top_level_cache_control(&bag);
 
     // Scrub the `output_config.format` keys Anthropic cannot represent from
     // the fully composed bag, so every path that can write the field is
@@ -337,9 +339,9 @@ fn insert_client_output_format(
 /// a caller-supplied `output_config.format` is left untouched.
 ///
 /// Non-Claude Converse models refuse Anthropic bag keys outright rather than
-/// ignoring them, so the format written here is later omitted for such a
+/// ignoring them, so the format written here is later withheld for such a
 /// model with the rest of `output_config` (see
-/// [`omit_output_config_for_non_claude`]); an operator
+/// [`project_bag_for_non_claude`]); an operator
 /// `[capability.overrides]` `unsupported` declaration is what routes a
 /// structured-output request away from one instead.
 ///
@@ -383,43 +385,102 @@ fn count_converted_format_key_loss(dropped: DroppedFormatKeys) -> DroppedFormatK
     dropped
 }
 
-/// Remove the bag's `output_config` when the target model is provably not
-/// Claude. Nova and Llama 400 on it with `extraneous key [output_config] is
-/// not permitted`, whichever members it carries, so neither the effort nor the
-/// format it holds can be represented there. An id that proves nothing (an
-/// inference-profile ARN) keeps the key, as a Claude id does.
+/// Keep only what the operator set in the bag of a model whose id proves it
+/// is not Claude: each top-level `payload_extras` key routectl does not
+/// manage, with the operator's own value, and `anthropic_beta` cut to the
+/// operator floor. Every other member is withheld. The bag's writers all
+/// emit Anthropic-format members, and Nova, Llama and GPT refuse such a key
+/// outright (`extraneous key [...] is not permitted`, `Unknown parameter`),
+/// so the rule is by source rather than by a list of known members. An id
+/// that proves nothing (an inference-profile ARN) keeps the bag whole, as a
+/// Claude id does.
 ///
-/// Returns whether the key was removed. One removal is one count for the
-/// request, whatever the object held.
-/// TRANSLATION-DROP: lane=bedrock-converse class=output_config_unrepresentable test=a_non_claude_converse_bag_omits_output_config_and_counts_once
-fn omit_output_config_for_non_claude(
+/// Each withheld member is declared removed at its own pointer (a key that is
+/// not token-shaped stays undeclared), and the request counts once, whatever
+/// it lost.
+/// TRANSLATION-DROP: lane=bedrock-converse class=anthropic_format_unrepresentable test=a_non_claude_converse_bag_withholds_every_anthropic_member_and_counts_once
+fn project_bag_for_non_claude(
     cfg: &BedrockConfig,
     req: &ChatRequest,
     bag: &mut Map<String, Value>,
-) -> bool {
+) {
     if anthropic_family(&cfg.model_id) != AnthropicFamily::No {
-        return false;
+        return;
     }
-    if bag.remove("output_config").is_none() {
-        return false;
+    let tap = crate::anthropic_api::wire_edits::tap_of(req);
+    let mut withheld: Vec<String> = Vec::new();
+    for (key, value) in std::mem::take(bag) {
+        if let Some(kept) = operator_member(req, &key, &value) {
+            if kept != value {
+                declare_bag_member(tap, &key, EditKind::Rewrite);
+            }
+            bag.insert(key, kept);
+            continue;
+        }
+        declare_bag_member(tap, &key, EditKind::Remove);
+        withheld.push(key);
     }
-    crate::anthropic_api::wire_edits::declare(
-        crate::anthropic_api::wire_edits::tap_of(req),
-        EditSite::DialectFieldStrip,
-        "/output_config",
-        EditKind::Remove,
-    );
+    if withheld.is_empty() {
+        return;
+    }
     crate::translation_drop_metrics::record_translation_drop(
         super::LANE,
-        "output_config_unrepresentable",
+        "anthropic_format_unrepresentable",
     );
     tracing::debug!(
         provider = %cfg.id,
         model = %sanitize_for_log(&cfg.model_id),
-        "dropped output_config from Converse additionalModelRequestFields: \
-         the non-Claude model refuses the key"
+        members = %sanitize_for_log(&withheld.join(",")),
+        "dropped Anthropic-format members from Converse additionalModelRequestFields: \
+         the non-Claude model refuses them"
     );
-    true
+}
+
+/// The value a bag member keeps on a non-Claude model, or `None` when it is
+/// withheld: the operator floor of `anthropic_beta`, or the operator's own
+/// `payload_extras` value for a key routectl does not manage, cut to what the
+/// attempt's merged extras still carry so a client value merged under it does
+/// not ride along.
+fn operator_member(req: &ChatRequest, key: &str, value: &Value) -> Option<Value> {
+    if key == "anthropic_beta" {
+        let floor = operator_floor(req);
+        let kept: Vec<Value> = value
+            .as_array()?
+            .iter()
+            .filter(|flag| flag.as_str().is_some_and(|f| floor.iter().any(|o| o == f)))
+            .cloned()
+            .collect();
+        return (!kept.is_empty()).then_some(Value::Array(kept));
+    }
+    if is_managed_key(Dialect::BedrockConverse, key) {
+        return None;
+    }
+    let operator = req
+        .routectl_internal
+        .operator_payload_extras
+        .as_deref()?
+        .get(key)?;
+    let merged = req.provider_extras.as_ref()?.get(key)?;
+    crate::bedrock::retained_operator_value(operator, merged)
+}
+
+fn declare_bag_member(tap: Option<&routectl_core::wire_check::WireTap>, key: &str, kind: EditKind) {
+    if let Some(path) = crate::wire_declare::member_pointer("", key) {
+        crate::anthropic_api::wire_edits::declare(tap, EditSite::DialectFieldStrip, path, kind);
+    }
+}
+
+/// AWS Converse caches only through per-block `cachePoint` blocks and ignores
+/// a top-level marker in the bag, so a shipped one is inert: warn so a caller
+/// who set it knows the caching it asked for will not happen on this path.
+fn warn_inert_top_level_cache_control(bag: &Map<String, Value>) {
+    if bag.contains_key("cache_control") {
+        tracing::warn!(
+            "top-level cache_control on Converse path does not produce \
+             caching (only per-block cachePoint does); forwarding inert \
+             in additionalModelRequestFields"
+        );
+    }
 }
 
 /// Compose the bag's `thinking` through the Anthropic egress's own
@@ -500,16 +561,8 @@ fn withhold_client_betas(cfg: &BedrockConfig, req: &ChatRequest, bag: &mut Map<S
 
 fn insert_top_level_cache_control(req: &ChatRequest, bag: &mut Map<String, Value>) {
     if let Some(cc) = req.cache_control.as_ref() {
-        // AWS Converse only caches via per-block `cachePoint` blocks;
-        // a top-level marker in additionalModelRequestFields is ignored
-        // by the service. Forward it inert (so the bag mirrors the
-        // Anthropic shape) but warn so a caller who set it knows the
-        // caching they asked for will not happen on this path.
-        tracing::warn!(
-            "top-level cache_control on Converse path does not produce \
-             caching (only per-block cachePoint does); forwarding inert \
-             in additionalModelRequestFields"
-        );
+        // Forwarded inert so the bag mirrors the Anthropic shape; the warning
+        // fires after the non-Claude projection, only for a marker that ships.
         let mut cc = cc.clone();
         let _ = crate::cache_marker_members::MemberStrip::All.apply(&mut cc);
         if let Ok(v) = serde_json::to_value(&cc) {

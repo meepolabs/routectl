@@ -1413,15 +1413,23 @@ what reaches the bag or body:
   `output_config` object is not merged whole: its `format` member is
   merged into the composed `output_config`, beside any effort, and wins
   over a `response_format` conversion.
-- **A non-Claude model on Converse gets no `output_config`.** For a
-  model whose upstream id is provably not Anthropic (see
+- **A non-Claude model on Converse gets only what the operator set.** For
+  a model whose upstream id is provably not Anthropic (see
   [which client betas reach AWS](#bedrock-which-client-betas-reach-aws)),
-  the composed `output_config` (its effort and its structured-output
-  format alike) is omitted from the bag, because such a model refuses the
-  key, and the request counts once as the `output_config_unrepresentable`
-  drop class. The structured-outputs beta is then not added either. To
-  keep structured-output requests away from such a model, list
-  `structured_output` under `unsupported` in
+  the bag keeps only the operator's own `payload_extras` keys, with the
+  operator's value (a client value merged under one ships as the
+  operator's), and the operator's `anthropic-beta` pins. Everything else
+  is withheld, because such a model refuses Anthropic bag keys: thinking
+  (so a Chat or Responses client's reasoning too), `output_config` (its
+  effort and its structured-output format alike), client betas, a
+  top-level `cache_control`, and every other client field, `top_k` or
+  `context_management` included. The request counts once as the
+  `anthropic_format_unrepresentable` drop class, and no beta the withheld
+  fields would imply is added. To set a model-specific field for such a
+  model, put it in `payload_extras`. An inference-profile ARN proves no
+  vendor, so its bag is forwarded whole. To keep structured-output
+  requests away from such a model, list `structured_output` under
+  `unsupported` in
   [`[capability.overrides]`](#capabilityoverrides-is-the-durable-decision-surface).
 
 An operator body field for Bedrock goes in the provider or model
