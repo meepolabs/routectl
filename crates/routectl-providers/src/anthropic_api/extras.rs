@@ -99,8 +99,8 @@ const fn legacy_thinking_fits(req: &ChatRequest) -> bool {
 
 /// Proportional budget_tokens as fraction of max_tokens per effort level.
 /// Only consulted on the legacy `ThinkingConfig::Enabled` path -- the
-/// adaptive-thinking path passes `effort` through verbatim into
-/// `output_config.effort` and never calls this.
+/// adaptive-thinking path writes `effort` into `output_config.effort`
+/// (`adaptive_effort`) and never calls this.
 ///
 /// Must stay in sync with VALID_EFFORT_TOKENS in
 /// routectl-providers/src/effort.rs. A new token added to that const
@@ -122,9 +122,13 @@ pub(super) fn effort_ratio(effort: &str) -> f64 {
 }
 
 /// The `output_config.effort` routectl supplies beside adaptive thinking
-/// that carries none: the canonical `req.reasoning.effort`, as sent.
+/// that carries none: the canonical `req.reasoning.effort` in Anthropic's
+/// range (`crate::effort::anthropic_effort_level`).
 fn adaptive_effort(req: &ChatRequest) -> Option<String> {
-    req.reasoning.as_ref().and_then(|r| r.effort.clone())
+    req.reasoning
+        .as_ref()
+        .and_then(|r| r.effort.as_deref())
+        .map(|effort| crate::effort::anthropic_effort_level(effort).to_string())
 }
 
 /// Translate canonical reasoning into the `ThinkingConfig` to emit, if

@@ -35,6 +35,20 @@ pub(crate) fn wire_effort(requested: &str) -> Option<&str> {
     Some(requested)
 }
 
+/// The `output_config.effort` level routectl composes for Anthropic from a
+/// canonical `level`. Anthropic's effort enum starts at `low`, so
+/// `"minimal"` becomes `"low"`; every other token, including one outside
+/// [`VALID_EFFORT_TOKENS`], is returned as given for the upstream to judge.
+/// An effort the client itself sent on `output_config` is never passed
+/// through here.
+#[cfg(feature = "anthropic-api")]
+pub(crate) fn anthropic_effort_level(level: &str) -> &str {
+    match level {
+        "minimal" => "low",
+        other => other,
+    }
+}
+
 /// Exact effort-level -> `budget_tokens` lookup. Returns `None` for any
 /// level outside the table so callers can fall back to their own
 /// estimate rather than guess. This is the forward direction of the
@@ -117,6 +131,8 @@ mod tests {
         feature = "openai-responses"
     ))]
     use super::wire_effort;
+    #[cfg(feature = "anthropic-api")]
+    use super::{VALID_EFFORT_TOKENS, anthropic_effort_level};
 
     // A positive token is returned verbatim.
     #[cfg(any(
@@ -158,6 +174,30 @@ mod tests {
             Some("turbo"),
             "an unknown token must pass through"
         );
+    }
+
+    // Every canonical level but "minimal" is already in Anthropic's range and
+    // rides as given; an unknown token passes through for the upstream.
+    #[cfg(feature = "anthropic-api")]
+    #[test]
+    fn anthropic_effort_level_lifts_only_minimal() {
+        let expected = [
+            ("minimal", "low"),
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "xhigh"),
+            ("max", "max"),
+            ("turbo", "turbo"),
+        ];
+        let tokens: Vec<&str> = expected.iter().take(6).map(|(token, _)| *token).collect();
+        assert_eq!(
+            tokens, VALID_EFFORT_TOKENS,
+            "every canonical token has a row"
+        );
+        for (token, level) in expected {
+            assert_eq!(anthropic_effort_level(token), level, "{token}");
+        }
     }
 
     // Forward table: every defined level maps to its exact budget.

@@ -64,7 +64,7 @@ fn output_config_is_not_routectl_managed() {
 }
 
 mod forwarded_effort {
-    use routectl_core::wire_check::{EditSite, Leg, WireTap};
+    use routectl_core::wire_check::{EditKind, EditSite, Leg, WireTap};
     use routectl_core::{AnthropicThinking, ChatRequest, ReasoningConfig};
     use serde_json::{Value, json};
 
@@ -269,5 +269,101 @@ mod forwarded_effort {
         // Assert
         assert_eq!(wire["thinking"], json!({"type": "disabled"}), "{wire}");
         assert_eq!(wire["output_config"], json!({"effort": "high"}), "{wire}");
+    }
+
+    /// A client's adaptive object with no `output_config`, and canonical
+    /// `effort`: the effort routectl composes beside adaptive is its own.
+    fn adaptive_with_composed_effort(effort: &str) -> ChatRequest {
+        let mut req = sent(json!({"type": "adaptive"}), None);
+        req.reasoning
+            .get_or_insert_with(ReasoningConfig::default)
+            .effort = Some(effort.into());
+        req
+    }
+
+    /// `(row, request, effort on the body)` for the composed-effort table.
+    type ComposedRow = (&'static str, ChatRequest, Option<&'static str>);
+
+    fn composed_effort_rows() -> Vec<ComposedRow> {
+        let mut rows: Vec<ComposedRow> = vec![(
+            "composed minimal ships as low",
+            adaptive_with_composed_effort("minimal"),
+            Some("low"),
+        )];
+        for level in ["low", "medium", "high", "xhigh", "max"] {
+            rows.push((level, adaptive_with_composed_effort(level), Some(level)));
+        }
+        rows.push((
+            "client-sent minimal ships as sent",
+            sent(json!({"type": "adaptive"}), Some("minimal")),
+            Some("minimal"),
+        ));
+        rows.push(("canonical none ships no effort", translated("none"), None));
+        rows
+    }
+
+    fn assert_composed_effort(lane: &str, row: &str, wire: &Value, effort: Option<&str>) {
+        assert_eq!(
+            wire.pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            effort,
+            "{lane} {row}: {wire}"
+        );
+    }
+
+    #[test]
+    fn a_composed_effort_beside_adaptive_ships_in_anthropics_range_on_anthropic_api_and_mantle() {
+        for (lane, mantle_lane) in [("anthropic-api", false), ("mantle", true)] {
+            for (row, req, effort) in composed_effort_rows() {
+                // Act
+                let wire =
+                    super::super::normalize("p", &req, false, None, false, true, mantle_lane)
+                        .expect("normalize");
+
+                // Assert
+                assert_composed_effort(lane, row, &wire, effort);
+            }
+        }
+    }
+
+    #[cfg(feature = "bedrock")]
+    #[test]
+    fn a_composed_effort_beside_adaptive_ships_in_anthropics_range_on_bedrock_invoke() {
+        let cfg = invoke_cfg();
+        for (row, req, effort) in composed_effort_rows() {
+            // Act
+            let wire = crate::bedrock::invoke::normalize_request(&cfg, &req).expect("invoke body");
+
+            // Assert
+            assert_composed_effort("invoke", row, &wire, effort);
+        }
+    }
+
+    /// The rewritten level rides the one `output_config` add assembly
+    /// already declares for a composed effort.
+    #[test]
+    fn a_composed_minimal_is_declared_as_the_output_config_add() {
+        // Arrange
+        let mut req = adaptive_with_composed_effort("minimal");
+        let tap = WireTap::admitted();
+        req.routectl_internal.wire_tap = Some(tap.clone());
+
+        // Act
+        let wire = body(&req);
+
+        // Assert
+        let effort_edits: Vec<(String, EditKind)> = tap
+            .take_request()
+            .edits(Leg::Request)
+            .iter()
+            .filter(|edit| edit.site() == EditSite::EffortInjection)
+            .map(|edit| (edit.path().to_string(), edit.kind()))
+            .collect();
+        assert_eq!(
+            effort_edits,
+            vec![("/output_config".to_string(), EditKind::Add)],
+            "{wire}"
+        );
+        assert_eq!(wire["output_config"], json!({"effort": "low"}), "{wire}");
     }
 }
