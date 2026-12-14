@@ -45,6 +45,9 @@
 //! ChatResponse                         BoxStream<Result<ChatChunk>>
 //! ```
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
@@ -56,6 +59,7 @@ use routectl_core::{
     sanitize_for_log,
 };
 
+use crate::anthropic_family::{AnthropicFamily, anthropic_family};
 use crate::upstream_error::UpstreamErrorRead;
 
 use crate::aws_error::{
@@ -331,6 +335,20 @@ pub struct BedrockConfig {
     pub header_extras: Vec<(String, String)>,
 }
 
+/// The resource type of `arn:<partition>:<service>:<region>:<account>:<type>/<id>`,
+/// or `None` when `model_id` is not in that form or the type is not a
+/// lowercase-and-hyphen token (so a malformed ARN cannot carry an account
+/// number or an id into a log field).
+fn arn_resource_type(model_id: &str) -> Option<&str> {
+    let resource = model_id.strip_prefix("arn:")?.splitn(5, ':').nth(4)?;
+    let (resource_type, _) = resource.split_once('/')?;
+    let is_token = !resource_type.is_empty()
+        && resource_type
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'-');
+    is_token.then_some(resource_type)
+}
+
 /// Bedrock egress provider (Invoke or Converse shape).
 pub struct BedrockProvider {
     cfg: BedrockConfig,
@@ -339,6 +357,10 @@ pub struct BedrockProvider {
     /// `bedrock-runtime` origin derived from the admitted region; every
     /// request URL is this plus an [`endpoint`] path.
     runtime_origin: String,
+    /// Set once this provider has logged that its model id proves no
+    /// vendor. Behind an `Arc` so the provider keeps no interior
+    /// mutability of its own.
+    unknown_family_logged: Arc<AtomicBool>,
 }
 
 impl BedrockProvider {
@@ -366,6 +388,7 @@ impl BedrockProvider {
             resolved,
             client,
             runtime_origin: base_url,
+            unknown_family_logged: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -382,6 +405,26 @@ impl BedrockProvider {
             .expect("reqwest no-redirect client build failed for the test origin");
         self.runtime_origin = origin.to_string();
         self
+    }
+
+    /// Log once per provider that Converse forwards the request's
+    /// Anthropic-shaped fields unjudged because the configured model id
+    /// (an opaque ARN resource) proves no vendor. The line names the ARN's
+    /// resource type only: the full ARN carries the AWS account number.
+    fn log_unknown_family_once(&self) {
+        if anthropic_family(&self.cfg.model_id) != AnthropicFamily::Unknown {
+            return;
+        }
+        if self.unknown_family_logged.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        tracing::info!(
+            provider = %sanitize_for_log(&self.cfg.id),
+            resource_type = arn_resource_type(&self.cfg.model_id).unwrap_or("unparsed"),
+            family = "unknown",
+            members = "forwarded_unjudged",
+            "converse cannot prove the model vendor; forwarding request fields unjudged",
+        );
     }
 
     /// One non-streaming InvokeModel / Converse round trip sending `body`,
@@ -767,7 +810,10 @@ impl Provider for BedrockProvider {
     fn normalize_request(&self, req: &ChatRequest) -> Result<Value> {
         match self.cfg.api_shape {
             BedrockApiShape::Invoke => invoke::normalize_request(&self.cfg, req),
-            BedrockApiShape::Converse => converse::normalize_request(&self.cfg, req),
+            BedrockApiShape::Converse => {
+                self.log_unknown_family_once();
+                converse::normalize_request(&self.cfg, req)
+            }
         }
     }
 
@@ -1148,6 +1194,10 @@ mod access_denied_tests;
 #[cfg(test)]
 #[path = "upstream_error_log_tests.rs"]
 mod upstream_error_log_tests;
+
+#[cfg(test)]
+#[path = "unknown_family_log_tests.rs"]
+mod unknown_family_log_tests;
 
 #[cfg(test)]
 mod tests {

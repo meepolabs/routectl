@@ -36,7 +36,8 @@ The first half is for operators (filtering, triage, redaction); the
   [circuit-breaker transitions](#circuit-breaker-transition-info-lines),
   [background usage poll](#background-usage-poll-lines),
   [capability intelligence](#capability-intelligence-events),
-  [quota readings](#quota-reading-info-lines)
+  [quota readings](#quota-reading-info-lines),
+  [Bedrock Converse unknown model vendor](#bedrock-converse-unknown-model-vendor-info)
 - [WARN and ERROR catalog](#warn-and-error-catalog)
 - [Visibility moved to DEBUG](#visibility-moved-to-debug)
 
@@ -2766,6 +2767,20 @@ is a fault, so neither is in the WARN and ERROR catalog.
 | INFO | `routectl_router::quota::store` | `quota_correction_confirmed` (`seat`, `window_secs`, `scope` (empty for an account-wide window), `old_used`, `new_used`) | Three consecutive agreeing lower readings replaced a stored window that was still running (message: "consecutive lower quota readings replaced the stored window"). Expected after a vendor resets or recomputes a window early; frequent lines for one seat mean its sources disagree: file a bug. |
 | INFO | `routectl_router::quota::store` | `usage_body_member_skipped` (`vendor` (`anthropic`), `member`, `members`, `members_omitted`; once per logged member name and inner list per process, at most 32) | An Anthropic usage answer carried a `seven_day_<something>` object with neither `utilization` nor `resets_at`, and the poll skipped it as not being a usage window (message: "a usage body member is not a window and was skipped"). `member` is that member's name; `members` is its own member names, each with its JSON type (`object`, `array`, `string`, `number`, `boolean`, `null`), as `name:type` joined by `,` in sorted name order, and `members_omitted` counts the names left out. Names follow the `quota_observation_rejected` rule: only `A-Z`, `a-z`, `0-9`, `_` and `-` are kept, every other character is written `?`, a name over 64 characters is cut to 64 and followed by `~`, and at most 32 names are listed. No value from the answer is ever logged. A line is written the first time its key is skipped. The key is what the line shows: the sanitized, cut `member` together with `members` and `members_omitted`. So the same name skipped later with different inner members (for example `seven_day_opus` first as an empty object, later with `reset:string,used_pct:number`) logs again, while two names that sanitize or cut to the same text with the same inner members share one line. At most 32 keys are remembered; the first new key after that writes `usage_body_member_skipped_log_full` instead, and later new keys are neither remembered nor logged until restart. Expected for a report that is not a window. If `members` looks like a renamed window (a percent and a reset under other names, for example `seven_day_opus` with `reset:string,used_pct:number`), that window is no longer read: its last stored reading keeps binding until it resets or three complete reports in a row have left it out, and then it is dropped. File a bug quoting the line. |
 | INFO | `routectl_router::quota::store` | `usage_body_member_skipped_log_full` (`cap`; once per process) | The `usage_body_member_skipped` lines have reached their cap of `cap` distinct keys (message: "the skipped usage body member log is full; later skipped members are not logged"). From here until restart, a skipped member not already logged writes nothing, so the absence of skip lines no longer means nothing was skipped. Expected only for a vendor answer whose skipped member names or shapes keep changing; worth a bug report quoting the earlier skip lines. |
+
+## Bedrock Converse unknown model vendor INFO
+
+A `bedrock-converse` provider whose `model` is an ARN that names no vendor
+(an application inference profile, or a provisioned, custom or imported
+model) cannot tell whether the model behind it is Claude, so it forwards
+every Anthropic-shaped request field as sent instead of withholding the ones
+a non-Claude model would refuse. The provider says so once, on its first
+request, and not again until restart. It is not a fault, so it is not in the
+WARN and ERROR catalog. A `bedrock-invoke` provider never logs it.
+
+| Level | Target | Message prefix | Meaning |
+|---|---|---|---|
+| INFO | `routectl_providers::bedrock` | `converse cannot prove the model vendor; forwarding request fields unjudged` (`provider`, `resource_type`, `family=unknown`, `members=forwarded_unjudged`; once per provider per process) | `provider` is the config entry and `resource_type` the ARN's resource type (for example `application-inference-profile`), or `unparsed` when the ARN has no readable type. The full ARN is never logged: it carries the AWS account number. No request content appears. A plain model id or a `foundation-model` ARN names the vendor, so a provider configured with one never logs this. |
 
 ## WARN and ERROR catalog
 
