@@ -34,7 +34,9 @@ Format (ASCII, one JSON object per line, every line ending in "\\n"):
       markers    classify's FINDING causes that carry no finding row:
                  `local-refusal:<reason>` (classify.REFUSAL_REASONS),
                  `learned-negative`, `parser-unlocalized`,
-                 `verdicts-learned`, `check-loss`
+                 `verdicts-learned`; the loader also accepts the retired
+                 `check-loss` (RETIRED_MARKERS), which earlier reports
+                 wrote beside a cell's loss rows
       findings   one object per distinct finding, sorted:
         {"lane": "<ingress>-><egress>", "leg": "request" | "response" |
          "unknown", "path": "<wire path>" | null, "path_class": "<class>",
@@ -109,11 +111,14 @@ RECORD_KEYS: FrozenSet[str] = frozenset({"id", "outcome", "reason", "driver_rc",
 FINDING_KEYS: FrozenSet[str] = frozenset({"lane", "leg", "path_class", "path", "source"})
 FINDING_LEGS = classify.LEGS + (classify.LEG_UNKNOWN,)
 FINDING_CLASSES = classify.PATH_CLASSES + (classify.REJECTION_CLASS,)
+# Markers a kept record may hold that classify no longer emits; a kept
+# report stays loadable as a baseline.
+RETIRED_MARKERS: FrozenSet[str] = frozenset({"check-loss"})
 MARKERS: FrozenSet[str] = frozenset(
     {classify.MARKER_LOCAL_REFUSAL + reason for reason in classify.REFUSAL_REASONS}
     | {classify.MARKER_LEARNED_NEGATIVE, classify.MARKER_PARSER_UNLOCALIZED,
-       classify.MARKER_VERDICTS_LEARNED, classify.MARKER_CHECK_LOSS}
-)
+       classify.MARKER_VERDICTS_LEARNED}
+) | RETIRED_MARKERS
 OUTCOMES: Mapping[str, Outcome] = {o.value: o for o in Outcome}
 RULES_TSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "refusal_rules.tsv")
 # Reasons classify writes as literals, with no constant to import;

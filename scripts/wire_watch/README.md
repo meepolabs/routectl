@@ -31,6 +31,7 @@ it needs a routectl binary, a network, or a credential to test.
 | `harness_summary.py` | The five harness pins with labels, and per client routectl presents (Claude Code, Codex) the compiled version, the harness version and the gap (`same`, `differs`, `not compared`); the one definition the report header and the plan both render |
 | `cells_record.py` | Writes and strictly loads `cells.jsonl`, one record per cell of a run (outcome, reason, driver exit, findings with their source, markers), kept with a report so a later run can be compared cell by cell (see Cells record) |
 | `compare.py` | What changed between a run and a baseline run: models new, gone, tier changed and upstream changed by (lane, nickname), and each harness pin and compiled client version changed, old -> new; a nickname whose upstream changed gets no baseline |
+| `set_apart.py` | Which findings the report shows apart and never counts new: the tool-sort class and an overflow beside detailed rows (see Report) |
 | `sources_summary.py` | Per lane: model list state, as_of, source, window, primary, extras, listed count, and "models refreshed: N of M lanes"; the one definition the report's sources table and the plan both render |
 | `lane_verdict.py`, `decide_md.py` | The per-lane verdict over the full planned matrix, and its report section |
 | `classify.py`, `legs.py`, `refusal.py`, `refusal_rules.tsv`, `mdtext.py` | The report's per-cell outcome, leg coverage, upstream refusal rules, and Markdown escaper |
@@ -565,6 +566,34 @@ baseline cell held) sits below the verdict tables, never mixed in. No
 block or pass is computed: whether a new finding matters is the
 operator's call.
 
+`## Findings set apart` follows the standing findings. A set-apart
+finding stays in its cell's record and outcome (the cell is still a
+`FINDING`), but it is never a comparison key, so it never makes a cell
+newly broken or adds a new finding to a lane verdict; a cell whose every
+other key is standing, or that has no other key, reads as carrying no new
+key. Two classes (`set_apart.py`):
+
+- `tool sort`: on a lane whose config presents the Claude Code identity
+  (the `oauth://anthropic` login on `api.anthropic.com`, `cloak_mode` not
+  `never`) with `[cache] normalize_tools` on (`matrix.tool_sort_lanes`),
+  the egress renames a non-Claude-Code client's tools and sorts the
+  array; the daemon's comparer pairs array entries only when they are
+  equal, so it compares different tools by index. The class is a
+  `missing`, `added` or `changed` loss on the request leg of an
+  `<ingress>->anthropic-api` wire lane, at a path inside one tool
+  (`/tools/<i>/...`), in a cell on such a lane whose driver is not a
+  Claude Code driver. One row per cell gives the count. A real change
+  inside a tool on such a cell is shown here too: the evidence cannot
+  tell it apart (the landed fixture holds one request, the rows cover
+  every turn, and a refused capture lands none).
+- `overflow beside detailed rows`: an overflow finding (leg `unknown`,
+  no path) whose (wire lane, path_class) also has a retained row in the
+  same cell, shown with the cell's `<retained> of <counted> losses
+  detailed` detail. Its losses are real; their paths are gone. An
+  overflow on a class with no retained row stays a new finding. A cell
+  that starts overflowing on a class it already reports does not read
+  newly broken on the overflow alone.
+
 `report.py` reads the run `run.py` left in `<dir>` (`run.json` and
 `cells/<cell-id>/`) and publishes `<dir>/report-<UTC stamp>/` with
 exactly three files: `report.md`, `cells.jsonl` (see Cells record) and
@@ -625,7 +654,8 @@ provenance label (`client_unchanged`, `client_changed`, `routectl_added`,
 from routectl. A `FINDING` lists its causes that have no finding row as
 markers, on every `FINDING` including a ring overflow: `local-refusal:<reason>`
 for each refusal reason with a positive count, `learned-negative`,
-`parser-unlocalized`, `verdicts-learned` and `check-loss`. A provenance or
+`parser-unlocalized` and `verdicts-learned`. A check that ended `loss`
+is no marker: its losses are counted and stand as loss rows. A provenance or
 refusal reason outside the daemon's vocabulary is a row the report cannot
 read (`INCOMPLETE(snapshot-shape)`); both replicas are checked against the
 Rust source by the tests.
@@ -788,6 +818,9 @@ kept beside it. Then one line per ledger cell, in ledger order:
   closed: `routectl: undeclared change` on a loss, `upstream rejected
   (<provenance>)` on an unrepaired rejection.
 - `markers`: the FINDING causes that carry no finding row, as in Report.
+  The loader also accepts `check-loss`, which earlier reports wrote
+  beside a cell's loss rows, so a kept report stays usable as a baseline;
+  nothing writes it now.
 
 A `FINDING` record holds at least one finding or marker, and every other
 outcome holds neither: a comparison trusts every key a baseline record

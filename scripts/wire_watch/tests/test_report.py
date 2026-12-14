@@ -427,7 +427,31 @@ class RingOverflowTests(RunCase):
         self.assertIn("| FINDING |", row)
         self.assertIn(mdtext.esc("133 of 205 losses detailed (finding ring or status window)"), row)
         new_findings = text[text.index("## New findings\n"):text.index("## Lane verdict\n")]
-        self.assertIn(f"| {mdtext.esc(RING_LANE)} / unknown / missing / - |", new_findings)
+        self.assertNotIn(f"| {mdtext.esc(RING_LANE)} / unknown / missing / - |", new_findings)
+        self.assertIn(f"| {mdtext.esc(RING_LANE)} / request / missing / /input/0/name |", new_findings)
+        apart = text[text.index("## Findings set apart\n"):text.index("## Model sources\n")]
+        self.assertIn(f"| overflow beside detailed rows | {mdtext.esc(RING_LANE)} / unknown / missing / - | "
+                      + mdtext.esc("133 of 205 losses detailed (finding ring or status window)") + " |", apart)
+
+    def test_an_overflow_is_new_unless_its_lane_and_class_also_have_retained_rows(self) -> None:
+        cases = [
+            ("beside-retained-same-class", ring_health([("missing", 200)], [("missing", 128)]), False),
+            ("no-retained-row", ring_health([("missing", 3)], []), True),
+            ("retained-other-class-only", ring_health([("missing", 3), ("added", 2)], [("added", 2)]), True),
+        ]
+        for name, health, new in cases:
+            with self.subTest(name):
+                self.fresh()
+                built = self.build([plant("request-leg-plant", health=health)])
+                result = built.results[0]
+                cell = next(k for k in report.compare_run(None, None, built.results,
+                                                          report.set_apart_rule(rc.PATHS)).cells.cells
+                            if k.cell == result.entry.spec.id)
+                overflow_new = [i for i in cell.new if i.key.leg == classify.LEG_UNKNOWN]
+                overflow_apart = [i for i in cell.apart if i.key.leg == classify.LEG_UNKNOWN]
+
+                self.assertEqual(result.outcome, Outcome.FINDING)
+                self.assertEqual((bool(overflow_new), bool(overflow_apart)), (new, not new))
 
     def test_overflow_counter_labels_outside_the_daemon_vocabulary_are_refused_and_shown_nowhere(self) -> None:
         cases = [

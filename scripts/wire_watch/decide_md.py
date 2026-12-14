@@ -31,6 +31,12 @@ The comparison sections render compare.py output and decide nothing:
   `## Standing findings`
                         one row per standing item (CellsDiff.cells
                         standing), the keys the baseline already held.
+  `## Findings set apart`
+                        the findings compare set apart (set_apart.py),
+                        never new: per cell, one row for its tool-sort
+                        findings (their count) and one per overflow beside
+                        detailed rows, each with the cell's detail (`<n>
+                        of <m> losses detailed ...`).
 A row shows cell, lane, harness family with its pin, model (nickname, and
 the recorded upstream when inputs list it), case, outcome, wire lane /
 leg / path_class / raw path (or the marker), source and what the client
@@ -54,6 +60,7 @@ Public API
                                    `## Changes`; inputs_diff None = no baseline
   new_findings_section(cells, results, inputs)
   standing_findings_section(cells, results, inputs)
+  set_apart_section(cells, results, inputs)
                                    results: the current run's CellResults,
                                    one per cell id the diff names, else
                                    ValueError; inputs: the current run's
@@ -72,6 +79,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import compare  # noqa: E402
+import set_apart  # noqa: E402
 from cells_record import SOURCE_LOSS, SOURCE_REJECTED  # noqa: E402
 from classify import MARKER_LOCAL_REFUSAL, PROVENANCES, REFUSAL_REASONS, CellResult  # noqa: E402
 from compare import BrokenCell, CellsDiff, InputsDiff, Item, ModelChange, VersionChange  # noqa: E402
@@ -220,6 +228,14 @@ SOURCES: FrozenSet[str] = frozenset(
 )
 FINDING_HEADINGS = ("Cell", "Lane", "Harness", "Model", "Case", "Outcome", "Wire lane / leg / class / path",
                     "Source", "Client saw")
+SET_APART_HEADINGS = ("Cell", "Lane", "Harness", "Model", "Case", "Set apart as", "Findings", "Cell detail")
+SET_APART_INTRO = (
+    "Findings kept in their cell's outcome but never counted new: `tool sort` is a request-leg loss inside one "
+    "tool on a lane whose egress renames and sorts a non-Claude-Code client's tools, which the daemon's "
+    "comparer pairs by index; `overflow beside detailed rows` is a count of losses the daemon's finding ring "
+    "dropped, on a (wire lane, class) the cell also reports with paths. A cell that starts overflowing on a "
+    "class it already reports does not read newly broken on the overflow alone"
+)
 
 
 def _bullets(items: Sequence[Md]) -> List[Md]:
@@ -390,3 +406,35 @@ def standing_findings_section(cells: CellsDiff, results: Sequence[CellResult],
     rows = [_finding_row(_result(by_id, k.cell), item, item.source, inputs)
             for k in cells.cells for item in k.standing]
     return _table("Standing findings", "Findings the same baseline cell already held", rows)
+
+
+def _apart_row(result: CellResult, label: str, what: Md, inputs: Optional[RunInputs]) -> Md:
+    spec = result.entry.spec
+    detail = esc(result.detail) if result.detail else lit(NONE_SHOWN)
+    return _row([esc(spec.id), esc(spec.lane), _harness(spec.driver, None if inputs is None else inputs.harness),
+                 _model(result, inputs), esc(spec.case), lit(label), what, detail])
+
+
+def _apart_rows(result: CellResult, items: Sequence[Item], inputs: Optional[RunInputs]) -> List[Md]:
+    rows: List[Md] = []
+    labels = sorted({item.apart for item in items if item.apart is not None})
+    for label in labels:
+        mine = [item for item in items if item.apart == label]
+        if label == set_apart.TOOL_SORT:
+            lanes = join([esc(lane) for lane in sorted({i.key.lane or "" for i in mine})], lit(", "))
+            rows.append(_apart_row(result, label, cat(num(len(mine)), lit(" request findings inside tools on "),
+                                                      lanes), inputs))
+        else:
+            rows += [_apart_row(result, label, _what(item), inputs) for item in mine]
+    return rows
+
+
+def set_apart_section(cells: CellsDiff, results: Sequence[CellResult],
+                      inputs: Optional[RunInputs]) -> List[Md]:
+    by_id = _by_id(results)
+    rows = [row for k in cells.cells if k.apart for row in _apart_rows(_result(by_id, k.cell), k.apart, inputs)]
+    lines = [lit("## Findings set apart"), lit(""), lit(SET_APART_INTRO), lit("")]
+    if not rows:
+        return lines + [lit(NONE_LISTED), lit("")]
+    lines += [_row([lit(h) for h in SET_APART_HEADINGS]), _row([lit("---")] * len(SET_APART_HEADINGS))]
+    return lines + rows + [lit("")]

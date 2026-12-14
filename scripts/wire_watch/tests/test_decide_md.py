@@ -255,7 +255,7 @@ class FindingRowTests(unittest.TestCase):
         self.assertEqual(by_cell[(cid("lost"), "-")][7:], ["harness failed", "exit 1"])
         self.assertEqual(by_cell[(cid("added"), "marker local-refusal tool-pairing")][7],
                          "routectl refused locally (tool-pairing)")
-        self.assertEqual(by_cell[(cid("hidden-y"), "marker check-loss")][7], "routectl: undeclared change")
+        self.assertNotIn((cid("hidden-y"), "marker check-loss"), by_cell)
         self.assertTrue(all(len(row) == len(decide_md.FINDING_HEADINGS) for row in rows))
 
     def test_unknown_source_renders_unknown(self) -> None:

@@ -39,7 +39,7 @@ LOSS_PATH = "/input"
 
 
 def _loss_health(path: str = LOSS_PATH, rejected: bool = False) -> str:
-    """request-leg-plant (one `changed` request loss and a check-loss) with
+    """request-leg-plant (one `changed` request loss and a loss check) with
     the loss at `path`, plus an unrepaired rejection when asked."""
     def edit(data: dict) -> None:
         wc = data["wire_check"]
@@ -241,7 +241,7 @@ class MarkerKeyTests(unittest.TestCase):
     def test_no_baseline_all_new(self) -> None:
         current = _Pair.get().current
         every = frozenset(k for r in current for k in compare.finding_keys(r))
-        self.assertGreater(len(every), 10)
+        self.assertGreater(len(every), 8)
 
         d = diff(with_baseline=False)
 
@@ -291,8 +291,6 @@ class SourceTests(unittest.TestCase):
              ["routectl: undeclared change"]),
             ("finding-rejected", item_source("src-loss", lambda i: i.key.path_class == "unrepaired"),
              ["upstream rejected (client_unchanged)"]),
-            ("check-loss", item_source("src-loss", lambda i: i.marker == "check-loss"),
-             ["routectl: undeclared change"]),
             ("local-refusal", item_source("src-refusal", lambda i: True),
              ["routectl refused locally (tool-pairing)"]),
             ("learned-negative", item_source("src-learned", lambda i: True), ["unknown"]),

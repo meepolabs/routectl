@@ -29,6 +29,11 @@ another. A finding's count is never part of it. `compare_cells` lists:
   not run now   the count of baseline-covered cells now NOT_RUN
   per cell      every current cell with a key: its new and standing keys,
                 and one item per raw finding or marker behind them
+  set apart     per cell, the raw findings the caller's `apart` predicate
+                labels (a rig-side class the report shows on its own):
+                never a key, so never new, standing or newly broken; a
+                cell whose every other key is standing, or that has none,
+                reads as carrying no new key
 A cell whose (lane, nickname) is in `baseline_less` is compared as if the
 baseline did not hold it: every key is new, and it is never newly fixed
 and never counted as lost coverage. With no baseline every key is new,
@@ -36,9 +41,9 @@ only key-carrying cells are newly broken, and no cell is new or gone.
 
 Every new item, and every cell broken by lost coverage, names one closed
 source: a finding's own record source; `routectl refused locally
-(<reason>)` for a local-refusal marker; `routectl: undeclared change` for
-check-loss; `harness failed` for FAILED(driver) and FAILED(ingress); `rig`
-for TIMEOUT, CAP_REACHED, INTERRUPTED and INCOMPLETE; otherwise `unknown`.
+(<reason>)` for a local-refusal marker; `harness failed` for FAILED(driver)
+and FAILED(ingress); `rig` for TIMEOUT, CAP_REACHED, INTERRUPTED and
+INCOMPLETE; otherwise `unknown`.
 
 The inputs must be schema 2 (harness, compiled clients and models
 recorded) and hold each (lane, nickname) once; the cells must hold each id
@@ -64,22 +69,26 @@ Public API
   finding_keys(record)         frozenset of FindingKey
   normalized_path(path)        path with all-digit segments as `N`
   cell_model(cell_id)          (lane, nickname) of a matrix cell id
-  compare_cells(current, baseline, baseline_less)
-                               CellsDiff; baseline None = every key new
+  compare_cells(current, baseline, baseline_less, apart=None)
+                               CellsDiff; baseline None = every key new;
+                               apart(record, finding) gives a finding's
+                               set-apart label or None
+  Apart                        the predicate type compare_cells takes
   SOURCE_* constants           the closed sources this module adds
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar
+from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
-from cells_record import SOURCE_LOSS, FindingRecord, Record
-from classify import MARKER_CHECK_LOSS, MARKER_LOCAL_REFUSAL
+from cells_record import FindingRecord, Record
+from classify import MARKER_LOCAL_REFUSAL
 from harness_summary import HARNESS_LABELS, PRESENTED_CLIENTS
 from ledger import CONNECTION_MODES, CompiledClients, HarnessPins, ModelRow, Outcome, RunInputs
 
 ModelKey = Tuple[str, str]
+Apart = Callable[[Record, FindingRecord], Optional[str]]
 _X = TypeVar("_X")
 
 
@@ -220,6 +229,8 @@ class Item:
     finding: Optional[FindingRecord]
     marker: Optional[str]
     source: str
+    # The set-apart label, when the caller's predicate gave one.
+    apart: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -228,6 +239,7 @@ class CellKeys:
     outcome: Outcome
     new: Tuple[Item, ...]
     standing: Tuple[Item, ...]
+    apart: Tuple[Item, ...] = ()
 
     @property
     def new_keys(self) -> FrozenSet[FindingKey]:
@@ -284,17 +296,15 @@ def cell_model(cell_id: str) -> ModelKey:
     return ".".join(parts[1:-3]), parts[-2]
 
 
-def _finding_item(cell: str, f: FindingRecord) -> Item:
+def _finding_item(cell: str, f: FindingRecord, apart: Optional[str] = None) -> Item:
     path = None if f.path is None else normalized_path(f.path)
     key = FindingKey(cell=cell, lane=f.lane, leg=f.leg, path_class=f.path_class, path=path)
-    return Item(key=key, finding=f, marker=None, source=f.source)
+    return Item(key=key, finding=f, marker=None, source=f.source, apart=apart)
 
 
 def marker_source(marker: str) -> str:
     if marker.startswith(MARKER_LOCAL_REFUSAL):
         return SOURCE_LOCAL_REFUSAL.format(marker[len(MARKER_LOCAL_REFUSAL):])
-    if marker == MARKER_CHECK_LOSS:
-        return SOURCE_LOSS
     return SOURCE_UNKNOWN
 
 
@@ -318,8 +328,8 @@ def _item_order(item: Item) -> Tuple[object, ...]:
             k.path is None, k.path or "", "" if f is None or f.path is None else f.path, item.source)
 
 
-def _items(record: Record) -> Tuple[Item, ...]:
-    items = [_finding_item(record.id, f) for f in record.findings]
+def _items(record: Record, apart: Optional[Apart] = None) -> Tuple[Item, ...]:
+    items = [_finding_item(record.id, f, None if apart is None else apart(record, f)) for f in record.findings]
     items += [_marker_item(record.id, m) for m in record.markers]
     return tuple(sorted(items, key=_item_order))
 
@@ -357,11 +367,13 @@ def _known_keys(matched: Mapping[str, Record]) -> FrozenSet[FindingKey]:
     return frozenset(key for record in matched.values() for key in finding_keys(record))
 
 
-def _cell_keys(record: Record, known: FrozenSet[FindingKey]) -> CellKeys:
-    items = _items(record)
+def _cell_keys(record: Record, known: FrozenSet[FindingKey], apart: Optional[Apart]) -> CellKeys:
+    items = _items(record, apart)
+    keyed = [i for i in items if i.apart is None]
     return CellKeys(cell=record.id, outcome=record.outcome,
-                    new=tuple(i for i in items if i.key not in known),
-                    standing=tuple(i for i in items if i.key in known))
+                    new=tuple(i for i in keyed if i.key not in known),
+                    standing=tuple(i for i in keyed if i.key in known),
+                    apart=tuple(i for i in items if i.apart is not None))
 
 
 def _broken(record: Record, was: Optional[Record], keys: CellKeys) -> Optional[BrokenCell]:
@@ -385,12 +397,13 @@ def _present(items: Iterable[Optional[_X]]) -> Tuple[_X, ...]:
 
 def compare_cells(
     current: Sequence[Record], baseline: Optional[Sequence[Record]], baseline_less: FrozenSet[ModelKey],
+    apart: Optional[Apart] = None,
 ) -> CellsDiff:
     now = _by_id(current, "current")
     then = None if baseline is None else _by_id(baseline, "baseline")
     matched = _baselines(current, then, baseline_less)
     known = _known_keys(matched)
-    keyed: List[CellKeys] = [_cell_keys(r, known) for r in current]
+    keyed: List[CellKeys] = [_cell_keys(r, known, apart) for r in current]
     return CellsDiff(
         newly_broken=_present(_broken(r, matched.get(r.id), k) for r, k in zip(current, keyed)),
         newly_fixed=_present(_fixed(r, matched.get(r.id)) for r in current),
@@ -398,5 +411,5 @@ def compare_cells(
         cells_gone=() if baseline is None else tuple(r.id for r in baseline if r.id not in now),
         not_run_now=sum(1 for r in current
                         if r.outcome is Outcome.NOT_RUN and r.id in matched and matched[r.id].outcome in COVERED),
-        cells=tuple(k for k in keyed if k.new or k.standing),
+        cells=tuple(k for k in keyed if k.new or k.standing or k.apart),
     )

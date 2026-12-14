@@ -343,6 +343,23 @@ CAUSE_REFUSALS = (
 )
 
 
+class RetiredMarkerTests(unittest.TestCase):
+    def test_a_kept_record_with_a_retired_marker_still_loads(self) -> None:
+        text = edit_line(writer_text(), "loss", lambda doc: doc["markers"].append("check-loss"))
+        self.assertIn('"markers": ["check-loss"]', text)
+
+        loaded = cells_record.load(text)
+
+        record = next(r for r in loaded.records if r.id == cell_id("loss"))
+        self.assertEqual(record.markers, ("check-loss",))
+
+    def test_the_writer_never_emits_a_retired_marker(self) -> None:
+        markers = {m for doc in by_id(writer_text()).values() for m in doc["markers"]}
+
+        self.assertEqual(markers & cells_record.RETIRED_MARKERS, set())
+        self.assertNotIn("check-loss", vars(classify).values())
+
+
 class FindingCauseTests(unittest.TestCase):
     def test_the_writer_keeps_causes_on_findings_only(self) -> None:
         docs = by_id(writer_text())
@@ -352,7 +369,7 @@ class FindingCauseTests(unittest.TestCase):
                   for model in ("loss", "ring", "refusal")}
 
         self.assertEqual(causes, {"FINDING": True, "PASS": False, "NOT_RUN": False})
-        self.assertEqual(shapes, {"loss": (True, True), "ring": (True, False), "refusal": (False, True)})
+        self.assertEqual(shapes, {"loss": (True, False), "ring": (True, False), "refusal": (False, True)})
 
     def test_causes_refused_off_their_outcome(self) -> None:
         text = writer_text()

@@ -1,0 +1,176 @@
+[
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/0/eager_input_streaming",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/0/input_schema/additionalProperties",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/0/input_schema/properties/*",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/0/input_schema/required/0",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/0/input_schema/required/1",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/0/input_schema/required/2",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/0/strict",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/0/defer_loading",
+  "path_class": "added"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/3/cache_control",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/3/description",
+  "path_class": "changed"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/3/input_schema/properties/*",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/3/input_schema/properties/*/description",
+  "path_class": "changed"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/3/input_schema/properties/*",
+  "path_class": "added"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/3/input_schema/required/1",
+  "path_class": "changed"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/3/input_schema/required/2",
+  "path_class": "added"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/4/defer_loading",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/4/description",
+  "path_class": "changed"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/4/input_schema/properties/*",
+  "path_class": "added"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/4/input_schema/required/0",
+  "path_class": "added"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/4/input_schema/required/1",
+  "path_class": "added"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/4/input_schema/additionalProperties",
+  "path_class": "added"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/4/cache_control",
+  "path_class": "added"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/4/eager_input_streaming",
+  "path_class": "added"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/4/strict",
+  "path_class": "added"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "response",
+  "path": "/content/1/name",
+  "path_class": "changed"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "response",
+  "path": "/usage/inference_geo",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "response",
+  "path": "/usage/service_tier",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "response",
+  "path": "/usage/speed",
+  "path_class": "missing"
+ },
+ {
+  "lane": "anthropic->anthropic-api",
+  "leg": "request",
+  "path": "/tools/0/description",
+  "path_class": "changed"
+ }
+]

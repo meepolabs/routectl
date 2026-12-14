@@ -62,8 +62,12 @@ What a result keeps besides its outcome:
   markers     on a FINDING, one per cause that carries no finding row,
               sorted: `local-refusal:<reason>` per refusal reason with a
               positive count (REFUSAL_REASONS), `learned-negative`,
-              `parser-unlocalized`, `verdicts-learned`, `check-loss`; the
-              overflow FINDING of step 8 carries them too
+              `parser-unlocalized`, `verdicts-learned`; the overflow
+              FINDING of step 8 carries them too. A check that ended
+              `loss` is no marker: the daemon counts each of its losses
+              in rc_wire_loss_total before it counts the check, with the
+              same stamp, so they stand as loss rows (steps 8-9); a loss
+              check with no loss counted is never PASS (steps 10-11)
 A provenance or refusal reason outside its replica is a row this module
 cannot read (step 5).
 
@@ -114,7 +118,6 @@ REFUSAL_REASONS = (
 )
 CHECK_CLEAN = "clean"
 FINDINGS_TRUNCATED = "findings-truncated"
-CHECK_LOSS = "loss"
 LANE_LABEL_RE = re.compile(r"^(anthropic|chat|responses)->[a-z0-9-]{1,40}$")
 # The daemon's sanitized pointer (crates/routectl-core/src/wire_check/path.rs,
 # welded by test_report): "" or up to PATH_MAX_DEPTH segments, each `/` and
@@ -143,7 +146,6 @@ MARKER_LOCAL_REFUSAL = "local-refusal:"
 MARKER_LEARNED_NEGATIVE = "learned-negative"
 MARKER_PARSER_UNLOCALIZED = "parser-unlocalized"
 MARKER_VERDICTS_LEARNED = "verdicts-learned"
-MARKER_CHECK_LOSS = "check-loss"
 # An EXITED cell carries in its detail the stop the runner made (EXITED(9))
 # or the run cap it was the one to record (run-size). Keys are
 # ledger.STOP_DETAILS.
@@ -375,7 +377,6 @@ def _markers(rows: _Rows, counters: Mapping[str, int]) -> Tuple[str, ...]:
         (MARKER_LEARNED_NEGATIVE, rows.learned),
         (MARKER_PARSER_UNLOCALIZED, counters[PARSER_UNLOCALIZED]),
         (MARKER_VERDICTS_LEARNED, counters[VERDICTS_LEARNED]),
-        (MARKER_CHECK_LOSS, any(outcome == CHECK_LOSS for outcome, _ in rows.checks)),
     )
     causes += [marker for marker, present in flagged if present]
     return tuple(sorted(causes))

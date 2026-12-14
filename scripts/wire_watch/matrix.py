@@ -113,6 +113,11 @@ Public API
                                  lane keeps its committed detail
   bedrock_lanes(paths)           the lanes whose cells.tsv rows name the
                                  `bedrock` provider
+  sorts_tools(config_path)       whether a lane config's egress renames and
+                                 sorts a non-Claude-Code client's tools
+                                 (the Anthropic login cloak); False for a
+                                 config it cannot read
+  tool_sort_lanes(paths)         the cells.tsv lanes sorts_tools holds for
   expand(paths, rows)            ordered ledger.CellSpec tuple
   SWITCH_EXCLUDED_DRIVERS        drivers never planned a switch_model case
   switch_lanes(paths, lanes)     the lanes among `lanes` whose [aliases]
@@ -428,6 +433,41 @@ def bedrock_lanes(paths: Paths) -> Set[str]:
         for _, raw in read_tsv(paths.cells_tsv, CELLS_COLUMNS)
         if AWS_PROFILE_PROVIDER in _split_list(raw["providers"])
     }
+
+
+ANTHROPIC_LOGIN_RE = re.compile(r"^oauth://anthropic(?:#.*)?$")
+ANTHROPIC_API_HOST = "api.anthropic.com"
+ANTHROPIC_FORMAT = "anthropic-messages"
+
+
+def _raw_flag(raw: str) -> str:
+    return raw.split("#", 1)[0].strip()
+
+
+def _cloaked_provider(table: Mapping[str, str]) -> bool:
+    """A provider presenting the Claude Code identity: routectl's own
+    Anthropic login on the first-party host, cloak not switched off."""
+    value = lambda key: lane_configs.string_value(table.get(key, "")) or ""  # noqa: E731
+    host = lane_configs.URL_HOST_RE.match(value("base_url"))
+    return (ANTHROPIC_LOGIN_RE.fullmatch(value("credential")) is not None
+            and value("format") == ANTHROPIC_FORMAT
+            and host is not None and host.group(1) == ANTHROPIC_API_HOST
+            and value("cloak_mode") != "never")
+
+
+def sorts_tools(config_path: str) -> bool:
+    try:
+        tables = lane_configs.read_config(config_path)
+    except (OSError, UnicodeDecodeError, lane_configs.ParseError):
+        return False
+    if _raw_flag(tables.get("cache", {}).get("normalize_tools", "true")) == "false":
+        return False
+    return any(_cloaked_provider(tables["providers." + name]) for name in _provider_tables(tables))
+
+
+def tool_sort_lanes(paths: Paths) -> FrozenSet[str]:
+    return frozenset(lane for lane in cell_lanes(paths.cells_tsv)
+                     if sorts_tools(os.path.join(paths.config_dir, lane + ".toml")))
 
 
 def _row_failures(paths: Paths, raw: Dict[str, str], kinds: Tuple[str, ...]) -> List[str]:

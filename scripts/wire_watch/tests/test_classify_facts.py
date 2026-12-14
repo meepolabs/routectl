@@ -146,7 +146,7 @@ def _learned(data: dict) -> None:
 
 def _check_loss(data: dict) -> None:
     checks = data["wire_check"]["checks"]
-    checks.append(dict(checks[0], outcome=classify.CHECK_LOSS, count=1))
+    checks.append(dict(checks[0], outcome="loss", count=1))
 
 
 class MarkerTests(FactsCase):
@@ -161,7 +161,6 @@ class MarkerTests(FactsCase):
             ("learned-negative", plant("clean-control", health=clean_with(_learned)), ("learned-negative",)),
             ("parser-unlocalized", plant("clean-control", unlocalized=2), ("parser-unlocalized",)),
             ("verdicts-learned", plant("clean-control", learned=1), ("verdicts-learned",)),
-            ("check-loss", plant("clean-control", health=clean_with(_check_loss)), ("check-loss",)),
             ("local-refusal-on-ring-overflow",
              plant("request-leg-plant", health=overflow_health([refusal_row("tool-pairing", lane=RING_LANE)])),
              ("local-refusal:tool-pairing",)),
@@ -172,6 +171,21 @@ class MarkerTests(FactsCase):
                 result = self.one(plan)
 
                 self.assertEqual((result.outcome, result.markers), (Outcome.FINDING, markers))
+
+    def test_a_loss_check_beside_its_loss_rows_adds_no_marker(self) -> None:
+        health = rc.recorded_doc("request-leg-plant")["data"]["wire_check"]
+        self.assertIn("loss", [row["outcome"] for row in health["checks"]])
+
+        result = self.one(plant("request-leg-plant"))
+
+        self.assertEqual((result.outcome, result.markers), (Outcome.FINDING, ()))
+        self.assertEqual([(f.leg, f.path_class, f.path) for f in result.findings], [("request", "changed", "/input")])
+
+    def test_a_loss_check_with_no_loss_counted_is_never_a_pass(self) -> None:
+        result = self.one(plant("clean-control", health=clean_with(_check_loss)))
+
+        self.assertEqual((result.outcome, result.reason, result.markers),
+                         (Outcome.INCOMPLETE, "wire-check", ()))
 
     def test_a_zero_count_local_refusal_is_no_marker(self) -> None:
         result = self.one(plant("clean-control", health=refusals(refusal_row("tool-pairing", count=0))))
