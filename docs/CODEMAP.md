@@ -10412,6 +10412,10 @@ new section or a second doc.
   self-tests' hand-written structural summary lines (`structural_line_drift`,
   `assert_structural_replica`, `assert_trace_replicas`): field shape derived
   from `log_safe.rs`'s emitter, plus the claimed pattern via `verify_pattern.py`
+- `drivers/lib/pattern_applicability.tsv` -- the (pattern, dialect, driver)
+  pairs whose captures can never show the case's wire pattern, each with its
+  reason; `verify_pattern.py --applies` reads it and `capture_driver.sh`
+  records such a cell `rig_skipped` instead of running the rig
 - `drivers/config/bedrock-invoke.toml` -- committed lane config for Bedrock
   InvokeModel (the Anthropic Messages body) on bedrock-runtime (us-west-2),
   one `[models.<nick>]` entry per Claude model the lane runs (its primary
@@ -10541,6 +10545,10 @@ new section or a second doc.
   report (schema `routectl-wire-watch-cells/1`)
 - `wire_watch/compare.py` -- `diff_inputs` / `compare_cells` /
   `finding_keys`: the inputs diff and per-cell comparison of two runs
+- `wire_watch/set_apart.py` -- `classifier`: the findings `report.md` shows
+  apart instead of as new keys (tool rows the cloak's rename and sort move on
+  lanes whose config sorts tools, and an overflow row beside detailed rows of
+  the same lane and class)
 - `wire_watch/baseline.py` -- `load` / `check`: loads a named kept report
   dir as the baseline and refuses an ineligible one by token; `--check DIR
   [--root REPO]` checks it before a run
