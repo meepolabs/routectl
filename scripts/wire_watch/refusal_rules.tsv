@@ -6,7 +6,8 @@
 # Columns (tab-separated, header row below this comment block):
 #   egress    bedrock -- the cell's lane is a Bedrock lane (its cells.tsv
 #             rows name the `bedrock` provider: Invoke, Converse and the
-#             Mantle vocabularies); other -- any other lane
+#             Mantle vocabularies); bedrock-mantle -- the cell's lane is
+#             that Bedrock lane and no other; other -- any other lane
 #   status    the upstream HTTP status the error row carries, or * for any
 #   match     -              the status alone decides
 #             key-expired    the cell's short-term Bedrock key had passed
@@ -33,8 +34,8 @@
 # so the model-access 400 rows key on the recorded message instead of the
 # exception name: an invalid model id, a model the account's data retention
 # mode does not allow, and a model the Mantle route does not serve (an
-# OpenAI-shaped body, on any Mantle vocabulary); any other 400 is a wire
-# result, not a refusal.
+# OpenAI-shaped body, on any Mantle vocabulary, so that row is limited to
+# the bedrock-mantle lane); any other 400 is a wire result, not a refusal.
 egress	status	match	outcome	reason	source
 bedrock	*	key-expired	FAILED	credential	https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-how.html
 bedrock	401	-	FAILED	credential	https://docs.aws.amazon.com/bedrock/latest/APIReference/CommonErrors.html
@@ -45,6 +46,6 @@ bedrock	403	-	FAILED	permission	https://docs.aws.amazon.com/bedrock/latest/APIRe
 bedrock	404	-	NOT_RUN	model-access	https://docs.aws.amazon.com/bedrock/latest/userguide/troubleshooting-api-error-codes.html
 bedrock	400	phrase:The provided model identifier is invalid.	NOT_RUN	model-access	crates/routectl-router/tests/fixtures/bedrock_validation_capture.json
 bedrock	400	phrase:data retention mode 'default' is not available for this model	NOT_RUN	model-access	crates/routectl-router/tests/fixtures/rejections/bedrock/data-retention-mode-unavailable-invoke.json
-bedrock	400	phrase:isn't supported on this route	NOT_RUN	model-access	https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html
+bedrock-mantle	400	phrase:isn't supported on this route	NOT_RUN	model-access	https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html
 other	401	-	FAILED	credential	https://platform.claude.com/docs/en/api/errors
 other	403	-	FAILED	permission	https://platform.claude.com/docs/en/api/errors

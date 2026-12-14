@@ -620,7 +620,8 @@ $work/scratch}" \
             timeout -s KILL "${RUNNER_BOUND:-300}" \
             bash scripts/capture_driver.sh --work "$work/runs" \
             "${pin[@]+"${pin[@]}"}" "$@" \
-            -- "$work/bin/probe-driver"
+            -- ${RUNNER_DRIVER_ENV:+env "$RUNNER_DRIVER_ENV"} \
+            "${RUNNER_DRIVER:-$work/bin/probe-driver}"
     ) >"$work/runner.log" 2>&1 || rc=$?
     return "$rc"
 }
@@ -2550,15 +2551,19 @@ rm -rf "$work"
 # 17g: a case whose pattern this dialect and driver can never put on the
 # wire (scripts/drivers/lib/pattern_applicability.tsv) is not checked: the
 # rig does not run, nothing lands, and the result says why instead of
-# recording a refusal. The probe records the codex client name and the
+# recording a refusal. The run launches scripts/drivers/codex.sh (the
+# probe, under that name) through the `env NAME=VALUE` prefix the
+# wire-watch runner uses, the probe records the same name, and the
 # baseline case runs on the Responses dialect, the pair the table lists;
 # the trace shows that dialect only.
 work="$(make_work)"
+cp "$work/bin/probe-driver" "$work/repo/scripts/drivers/codex.sh"
 canned_trace | sed 's/ingress="anthropic"/ingress="openai-responses"/g' >"$work/canned-trace.log"
 write_status_bodies "$work"
 port_ev="$(free_port)"
 rc=0
 PROBE_CLIENT_NAME=codex RUNNER_EXPECTED_INGRESS=openai-responses \
+RUNNER_DRIVER="$work/repo/scripts/drivers/codex.sh" RUNNER_DRIVER_ENV=ROUTECTL_DRIVER_REQUEST_MODEL=m \
 STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
 ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
     runner_run "$work" --lane anthropic-api --case driver-selftest-17g || rc=$?
@@ -2579,10 +2584,12 @@ rm -rf "$work"
 # is not skipped: the rig runs and refuses it for the dialect, so a client
 # that ignored its carrier is never hidden behind the table.
 work="$(make_work)"
+cp "$work/bin/probe-driver" "$work/repo/scripts/drivers/codex.sh"
 write_status_bodies "$work"
 port_ev="$(free_port)"
 rc=0
 PROBE_CLIENT_NAME=codex RUNNER_EXPECTED_INGRESS=openai-responses \
+RUNNER_DRIVER="$work/repo/scripts/drivers/codex.sh" \
 STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
 ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
     runner_run "$work" --lane anthropic-api --case driver-selftest-17g || rc=$?
@@ -2591,6 +2598,45 @@ check "a listed pair on a wrong-dialect trace is still refused" "5" "$rc"
 check "the wrong-dialect run records no skip" '""' \
     "$(result_get "$ev/client_result.json" rig_skipped 2>/dev/null)"
 rm -rf "$work"
+
+# 17g-3: the skip keys on the driver the runner launched, never on the name
+# the run record carries, which the client can rewrite. The case claims
+# `mcp-tools`, which the table lists for codex on every dialect, and the
+# canned Anthropic trace offers no MCP tool. Launching scripts/drivers/
+# codex.sh skips the rig (the control); a record claiming codex from a
+# launched driver the table does not list, or from a command that is no
+# committed driver, is checked and refused.
+for launched in scripts/drivers/codex.sh scripts/drivers/probe-driver.sh bin/probe-driver; do
+    work="$(make_work)"
+    write_case "$work/repo/scripts/drivers/cases" driver-selftest-17g3 mcp-tools
+    cp "$work/bin/probe-driver" "$work/repo/scripts/drivers/codex.sh"
+    cp "$work/bin/probe-driver" "$work/repo/scripts/drivers/probe-driver.sh"
+    write_status_bodies "$work"
+    port_ev="$(free_port)"
+    rc=0
+    case "$launched" in
+        scripts/*) launched_path="$work/repo/$launched" ;;
+        *) launched_path="$work/$launched" ;;
+    esac
+    PROBE_CLIENT_NAME=codex RUNNER_DRIVER="$launched_path" \
+    STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
+    ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+        runner_run "$work" --lane anthropic-api --case driver-selftest-17g3 || rc=$?
+    ev="$(evidence_dir_of "$work")"
+    if [ "$launched" = scripts/drivers/codex.sh ]; then
+        check "a launched codex driver skips the mcp-tools check" "0" "$rc"
+        check "the launched codex driver's skip names it" \
+            '"pattern-not-applicable:mcp-tools/anthropic/codex"' \
+            "$(result_get "$ev/client_result.json" rig_skipped 2>/dev/null)"
+    else
+        check "a record claiming codex from $launched is still refused" "5" "$rc"
+        check "a record claiming codex from $launched records no skip" '""' \
+            "$(result_get "$ev/client_result.json" rig_skipped 2>/dev/null)"
+        check "a record claiming codex from $launched records the rig's code" "1" \
+            "$(result_get "$ev/client_result.json" rig_rc 2>/dev/null)"
+    fi
+    rm -rf "$work"
+done
 
 # 17h: the positive control for 17g. On the Anthropic dialect the table
 # lists no `thinking` row for any driver, so a capture lacking an active

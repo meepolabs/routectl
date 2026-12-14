@@ -43,6 +43,12 @@ Upstream error samples and where each comes from:
                 https://docs.aws.amazon.com/bedrock/latest/APIReference/CommonErrors.html;
                 the rule keys on status alone, so the body in that test (the
                 Anthropic 401 envelope) is not asserted on
+  429 / 422     bodies a wire-watch run recorded in upstream_errors.jsonl:
+                Bedrock Converse "Too many tokens, please wait before
+                trying again." (ThrottlingException, HTTP 429, per
+                https://docs.aws.amazon.com/bedrock/latest/userguide/troubleshooting-api-error-codes.html),
+                NVIDIA NIM's 429 problem body, and NIM's 422 "input rejected
+                by content safety screening"
 """
 
 from __future__ import annotations
@@ -131,6 +137,10 @@ SCHEMA_400 = (
 )
 AUTH_401 = '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}'
 PERMISSION_403 = '{"type":"error","error":{"type":"permission_error","message":"you do not have permission"}}'
+THROTTLED_429 = '{"message":"Too many tokens, please wait before trying again."}'
+NIM_429 = '{"status":429,"title":"Too Many Requests"}'
+CONTENT_SCREENING_422 = '{"error":{"message":"input rejected by content safety screening"}}'
+NIM_LANE = "openai-compat.nim"
 
 
 def _with_loss(data: dict) -> None:
@@ -616,6 +626,47 @@ class RefusalRuleTests(RunCase):
                                 health=rc.edited_health("clean-control", _with_loss))
 
                 self.assertEqual(self.one(plan).outcome, Outcome.FINDING)
+
+    def test_the_mantle_route_refusal_applies_to_the_mantle_lane_only(self) -> None:
+        body = recorded_rejection("openai-compat/model-unsupported-on-route-control-mantle")
+        cases = [
+            ("bedrock-invoke", "bedrock-invoke", (Outcome.FINDING, None)),
+            ("bedrock-converse", "bedrock-converse", (Outcome.FINDING, None)),
+            ("bedrock-mantle", "openai-compat", (Outcome.NOT_RUN, "model-access")),
+        ]
+        for lane, kind, expected in cases:
+            with self.subTest(lane):
+                self.fresh()
+                plan = converse(lane=lane, errors=(rc.error_line(kind, 400, body),),
+                                health=rc.edited_health("clean-control", _with_loss))
+
+                result = self.one(plan)
+
+                self.assertIn(lane, report.context(rc.PATHS, None).bedrock_lanes)
+                self.assertEqual((result.outcome, result.reason), expected)
+
+    def test_rate_limits_and_content_screening_stay_outside_the_refusal_table(self) -> None:
+        recovered = (rc.error_line("bedrock-converse", 429, THROTTLED_429),)
+        cases = [
+            ("bedrock 429, session went on", converse(errors=recovered, driver_rc=0,
+                                                       health=rc.edited_health("clean-control", _with_loss)),
+             (Outcome.FINDING, None)),
+            ("bedrock 429, session went on clean", converse(errors=recovered, driver_rc=0), (Outcome.PASS, None)),
+            ("bedrock 429 ended the session", converse(errors=recovered, driver_rc=1), (Outcome.FAILED, "driver")),
+            ("nim 422 content screening", plant("clean-control", lane=NIM_LANE, errors=(
+                rc.error_line("openai-compat", 422, CONTENT_SCREENING_422),),
+                health=rc.edited_health("clean-control", _with_loss)), (Outcome.FINDING, None)),
+            ("nim 429", plant("clean-control", lane=NIM_LANE, errors=(
+                rc.error_line("openai-compat", 429, NIM_429),)), (Outcome.PASS, None)),
+        ]
+        for name, plan, expected in cases:
+            with self.subTest(name):
+                self.fresh()
+
+                result = self.one(plan)
+
+                self.assertIsNone(result.refused_by)
+                self.assertEqual((result.outcome, result.reason), expected)
 
     def test_bedrock_403_outcome_follows_the_rendered_detail(self) -> None:
         cases = [
@@ -1682,6 +1733,28 @@ class RulesTableTests(unittest.TestCase):
                     texts = _json_strings(json.load(handle))
 
                 self.assertTrue(any(rule.phrase in text for text in texts), rule.phrase)
+
+    def test_the_egress_column_is_a_closed_set(self) -> None:
+        cases = [
+            ("bedrock", (True, None)),
+            ("bedrock-mantle", (True, "bedrock-mantle")),
+            ("other", (False, None)),
+            ("bedrock-converse", None),
+            ("mantle", None),
+        ]
+        for egress, want in cases:
+            with self.subTest(egress), tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "rules.tsv")
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write("\t".join(refusal.COLUMNS) + "\n")
+                    handle.write(f"{egress}\t400\t-\tFAILED\tx\tsrc\n")
+
+                if want is None:
+                    with self.assertRaisesRegex(refusal.RefusalError, r":2: egress"):
+                        refusal.load_rules(path)
+                else:
+                    rule = refusal.load_rules(path)[0]
+                    self.assertEqual((rule.bedrock, rule.lane), want)
 
     def test_a_malformed_row_is_refused_naming_its_line(self) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".tsv", delete=False) as handle:

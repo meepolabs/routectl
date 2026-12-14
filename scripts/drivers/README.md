@@ -150,7 +150,11 @@ settings, codex sends a reasoning effort on every request, and no driver but
 [lib/pattern_applicability.tsv](lib/pattern_applicability.tsv) lists each
 one with its reason, and the runner skips the capture rig for a listed
 combination on a run whose trace shows only the expected dialect, recording
-`rig_skipped` in `client_result.json` instead of a refusal. See
+`rig_skipped` in `client_result.json` instead of a refusal. The driver in
+that combination is the `scripts/drivers/<name>.sh` the runner was told to
+launch, not the name in the run record (the client could rewrite that
+file); a run whose record names another driver, or whose command is not a
+committed driver script, is always checked. See
 [cases/README.md](cases/README.md) "Validating".
 
 ## Client profiles

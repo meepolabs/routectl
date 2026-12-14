@@ -998,7 +998,9 @@ lower one.
   wire pattern that dialect or that driver's client cannot put on the wire
   (`scripts/drivers/lib/pattern_applicability.tsv`). `rig_rc` is then `null`
   and `exit` is 0: nothing was checked, nothing was refused, and no fixture
-  lands. A reader treats an absent key as empty.
+  lands. A reader treats an absent key as empty, and any other value, or
+  that form beside a non-null `rig_rc`, as a corrupt result (cell
+  incomplete).
 - `turns` -- the number of turns in the case file.
 - `missing` -- artifact name -> reason, for each of the five files above
   that could not be produced: a snapshot's reason is `http <code>`,

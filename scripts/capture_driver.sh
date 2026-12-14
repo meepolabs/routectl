@@ -199,7 +199,10 @@
 #   0  the driver ran and the rig landed the fixture, or the case's wire
 #      pattern cannot appear on this dialect from this driver
 #      (scripts/drivers/lib/pattern_applicability.tsv), so the rig did not
-#      run and client_result.json records `rig_skipped` with `rig_rc` null
+#      run and client_result.json records `rig_skipped` with `rig_rc` null.
+#      "This driver" is the scripts/drivers/<name>.sh the command after
+#      `--` runs (directly or behind `env NAME=VALUE ...`), and the run
+#      record must name the same driver; anything else is checked
 #   2  usage error (unknown flag, missing lane config, no driver command,
 #      a mode/config mismatch, an expected-ingress dialect outside the
 #      vocabulary, or a `--out` this script refuses to write to)
@@ -506,6 +509,37 @@ case "$1" in
 esac
 [ "${1#/}" = "$1" ] || [ -x "$1" ] ||
   die "driver command '$1' is not an executable file" 2
+
+# The committed driver this run launches, read off the caller's command
+# before any client runs: the command itself, or the one an `env NAME=VALUE
+# ...` prefix runs. `<run>/client.txt` is written inside the client's reach,
+# so only this name can decide that a pattern is not checked. Empty when
+# the command is not a script in scripts/drivers/.
+launched_driver_name() {
+  local cmd path name
+  cmd="$1"
+  if [ "${cmd##*/}" = env ]; then
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        *=*) shift ;;
+        *) break ;;
+      esac
+    done
+    cmd="${1:-}"
+  fi
+  case "$cmd" in */*) ;; *) return 0 ;; esac
+  path="$(abspath_lexical "$cmd")"
+  name="${path#"$DRIVERS_DIR"/}"
+  case "$name" in
+    "$path"|*/*|.*|'') return 0 ;;
+    *.sh) name="${name%.sh}" ;;
+    *) return 0 ;;
+  esac
+  [ -f "$path" ] || return 0
+  printf '%s\n' "$name"
+}
+LAUNCHED_DRIVER="$(launched_driver_name "$@")"
 
 # An inverted window makes `RANDOM % (MAX - MIN + 1)` a modulo by a
 # non-positive number, which yields a candidate OUTSIDE the window -- so
@@ -1313,12 +1347,18 @@ stop_daemon || exit 9
 # none): the rig's refusal of a client on the wrong dialect is not a
 # pattern check and is never skipped.
 applies_rc=0
-not_applicable="$(python3 "$VERIFY_PATTERN" --applies "$WIRE_PATTERN" "$EXPECTED_INGRESS" "$DRIVER_NAME")" ||
-  applies_rc=$?
-case "$applies_rc" in
-  0|4) ;;
-  *) die "cannot read the pattern applicability table (verify_pattern.py --applies exited $applies_rc)" 1 ;;
-esac
+if [ -z "$LAUNCHED_DRIVER" ]; then
+  :
+elif [ "$DRIVER_NAME" != "$LAUNCHED_DRIVER" ]; then
+  echo "capture_driver: WARN the run record names driver '$DRIVER_NAME' but the run launched '$LAUNCHED_DRIVER'; the wire pattern is checked" >&2
+else
+  not_applicable="$(python3 "$VERIFY_PATTERN" --applies "$WIRE_PATTERN" "$EXPECTED_INGRESS" "$LAUNCHED_DRIVER")" ||
+    applies_rc=$?
+  case "$applies_rc" in
+    0|4) ;;
+    *) die "cannot read the pattern applicability table (verify_pattern.py --applies exited $applies_rc)" 1 ;;
+  esac
+fi
 # Bounded: an unread trace leaves the list empty, which never matches, so
 # the rig runs.
 traced_dialects=""
@@ -1327,8 +1367,8 @@ if [ "$applies_rc" = 4 ]; then
     python3 "$CELL_EVIDENCE" extract-lines ingress "$TRACE" | sort -u)" || traced_dialects=""
 fi
 if [ "$applies_rc" = 4 ] && [ "$traced_dialects" = "$EXPECTED_INGRESS" ]; then
-  RIG_SKIPPED="pattern-not-applicable:$WIRE_PATTERN/$EXPECTED_INGRESS/$DRIVER_NAME"
-  echo "capture_driver: case '$CASE_ID' claims '$WIRE_PATTERN', which driver '$DRIVER_NAME' on dialect '$EXPECTED_INGRESS' cannot show ($not_applicable); the capture rig did not run and no fixture landed" >&2
+  RIG_SKIPPED="pattern-not-applicable:$WIRE_PATTERN/$EXPECTED_INGRESS/$LAUNCHED_DRIVER"
+  echo "capture_driver: case '$CASE_ID' claims '$WIRE_PATTERN', which driver '$LAUNCHED_DRIVER' on dialect '$EXPECTED_INGRESS' cannot show ($not_applicable); the capture rig did not run and no fixture landed" >&2
   exit 0
 fi
 

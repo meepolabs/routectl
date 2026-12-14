@@ -201,6 +201,39 @@ class CompleteCellTests(EvidenceTestCase):
         assert isinstance(result, CellEvidence)
         self.assertEqual((result.rig_rc, result.rig_skipped), (0, ""))
 
+    def test_rig_skipped_is_the_pattern_skip_form_with_a_null_rig_exit(self) -> None:
+        valid = "pattern-not-applicable:cache-breakpoints/openai-responses/claude-code.print"
+        cases = [
+            ("valid form", valid, None, valid),
+            ("empty", "", 0, ""),
+            ("free text", "the rig was not needed", None, None),
+            ("no prefix", "baseline/openai-responses/codex", None, None),
+            ("other prefix", "pattern-skipped:baseline/openai-responses/codex", None, None),
+            ("missing driver", "pattern-not-applicable:baseline/openai-responses", None, None),
+            ("extra part", "pattern-not-applicable:baseline/openai-responses/codex/x", None, None),
+            ("empty part", "pattern-not-applicable:baseline//codex", None, None),
+            ("uppercase", "pattern-not-applicable:Baseline/openai-responses/codex", None, None),
+            ("path in driver", "pattern-not-applicable:baseline/openai-responses/../codex", None, None),
+            ("space", "pattern-not-applicable:baseline/openai-responses/codex x", None, None),
+            ("trailing newline", "pattern-not-applicable:baseline/openai-responses/codex\n", None, None),
+            ("skip with rig exit 0", valid, 0, None),
+            ("skip with rig exit 1", valid, 1, None),
+        ]
+        for name, skipped, rig_rc, want in cases:
+            with self.subTest(name):
+                cell = make_cell(os.path.join(self.root, name.replace(" ", "-")))
+                doc = json.loads(cell.read("client_result.json"))
+                doc.update(rig_skipped=skipped, rig_rc=rig_rc)
+                cell.write("client_result.json", json.dumps(doc))
+
+                result = evidence.read_cell(cell.out)
+
+                if want is None:
+                    self.assertIncomplete(result, IncompleteReason.RESULT_CORRUPT, "client_result.json")
+                else:
+                    assert isinstance(result, CellEvidence), result
+                    self.assertEqual((result.rig_rc, result.rig_skipped), (rig_rc, want))
+
     def test_upstream_error_rows_are_typed(self) -> None:
         cell = make_cell(self.root, trace=TRACE + ERROR_LINE)
 

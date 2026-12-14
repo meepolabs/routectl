@@ -106,6 +106,9 @@ RESULT_INT_OR_NULL = ("turns", "driver_rc", "rig_rc", "exit")
 RESULT_STR = ("lane", "case", "expected_ingress", "connection_mode")
 # Written by a newer evidence writer only; absent reads as not skipped.
 RESULT_OPTIONAL_STR = ("rig_skipped",)
+# The one non-empty `rig_skipped` scripts/capture_driver.sh writes, and only
+# with a null `rig_rc`: the rig did not run.
+RIG_SKIPPED_RE = re.compile(r"pattern-not-applicable:[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9.-]*")
 # A counter is a u64 in the daemon (at most 20 digits). A longer run of
 # digits is not a value to clip or skip but a fidelity.log this reader
 # cannot trust, so it is detected separately and refused.
@@ -296,7 +299,17 @@ def _read_result(dir_fd: int) -> dict:
     )
     if not shape_ok:
         raise _stop(IncompleteReason.RESULT_CORRUPT, RESULT_NAME, "unexpected shape")
+    _check_rig_skipped(doc.get("rig_skipped", ""), doc["rig_rc"])
     return doc
+
+
+def _check_rig_skipped(skipped: str, rig_rc: Optional[int]) -> None:
+    if skipped == "":
+        return
+    if not RIG_SKIPPED_RE.fullmatch(skipped):
+        raise _stop(IncompleteReason.RESULT_CORRUPT, RESULT_NAME, "rig_skipped is not a pattern skip")
+    if rig_rc is not None:
+        raise _stop(IncompleteReason.RESULT_CORRUPT, RESULT_NAME, "rig_skipped with a rig exit")
 
 
 def _check_listed_gaps(doc: dict) -> None:

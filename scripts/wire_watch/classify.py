@@ -416,7 +416,8 @@ def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Conte
         return replace(base, reason=IncompleteReason.ARTIFACT_MISSING.value, detail="fidelity.log counters")
     entry = base.entry
     bedrock = entry.spec.lane in ctx.bedrock_lanes
-    hit = refusal.first_match(ctx.rules, bedrock, ev.upstream_errors, _key_expired(entry, cell_dir, ctx))
+    hit = refusal.first_match(ctx.rules, entry.spec.lane, bedrock, ev.upstream_errors,
+                              _key_expired(entry, cell_dir, ctx))
     if hit is not None:
         rule, error = hit
         return replace(base, outcome=rule.outcome, reason=rule.reason, refused_by=error)

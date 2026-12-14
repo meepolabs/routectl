@@ -673,7 +673,9 @@ an `AccessDeniedException` without one (an IAM or model-access deny) is
 whose message is one of the recorded model-access texts: an invalid model
 id, a model the account's data retention mode does not allow
 (`data retention mode 'default' is not available for this model`), or a
-model the Mantle route does not serve (`isn't supported on this route`).
+model the Mantle route does not serve (`isn't supported on this route`,
+on the `bedrock-mantle` lane only: the table's `bedrock-mantle` egress
+limits a row to that lane, where `bedrock` means any Bedrock lane).
 Any other 400 is a wire result. A Bedrock row cites a docs.aws.amazon.com
 page, or for a phrase row a recorded Bedrock fixture that holds the phrase
 (a `bedrock_*.json` fixture or a capture under
@@ -730,7 +732,10 @@ or other uncovered cell is never counted as refused, nor is a cell whose
 applicable", counts the covered cells whose `client_result.json` carries a
 `rig_skipped` reason: the case claims a pattern that the cell's dialect or
 driver cannot put on the wire (`scripts/drivers/lib/pattern_applicability.tsv`),
-so the rig did not check it. Those are neither refused nor verified.
+so the rig did not check it. Those are neither refused nor verified. A
+`rig_skipped` other than `pattern-not-applicable:<pattern>/<dialect>/<driver>`
+(each part lowercase letters, digits, `.` and `-`), or one beside a
+non-null `rig_rc`, makes the cell `INCOMPLETE(result-corrupt)`.
 
 The "Tested harness x lane" table applies the same verdict to each
 harness family's planned cells on each lane. A driver's family is fixed by

@@ -631,6 +631,22 @@ class ExpansionTests(MatrixTestCase):
         self.assertEqual(used & refused, set())
         self.assertEqual({tiers[n] for n in refused}, {"listed"})
 
+    def test_the_ergo_pin_is_held_on_its_regional_profile(self) -> None:
+        # Held on purpose: Converse refused us.amazon.ergo-1.0 as an invalid
+        # model identifier, and the saved profile and model listings do not
+        # show why, so neither id moves until a listing or a capture does.
+        ergo = {m["nickname"]: (m["upstream"], m["tier"])
+                for m in data_rows(self.paths.models_tsv) if m["lane"] == "bedrock-converse" and m["family"] == "ergo"}
+
+        used = {s.model for s in self.expand() if s.lane == "bedrock-converse" and s.tier is ModelTier.EXTRA}
+
+        self.assertEqual(ergo, {
+            "converse-ergo-1-0": ("us.amazon.ergo-1.0", "extra"),
+            "converse-ergo-1-0-global": ("global.amazon.ergo-1.0", "listed"),
+        })
+        self.assertIn("converse-ergo-1-0", used)
+        self.assertNotIn("converse-ergo-1-0-global", used)
+
     def test_every_deepseek_cell_precedes_every_other_cell(self) -> None:
         lanes = [s.lane for s in self.expand()]
         deepseek = [i for i, lane in enumerate(lanes) if lane in DEEPSEEK_LANES]

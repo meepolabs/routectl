@@ -20,9 +20,10 @@ Public API
   RefusalError                     the rules file is malformed
   Rule                             one table row
   load_rules(path)                 the rows, in table order
-  first_match(rules, bedrock, errors, key_expired)
+  first_match(rules, lane, bedrock, errors, key_expired)
                                    (rule, error row) for the first rule
-                                   that matches any error row, else None
+                                   that matches any error row of a cell
+                                   on `lane`, else None
   decode_expiry(token)             expiry datetime (UTC) encoded in a
                                    short-term key, else None
   key_expiry(key_dir, name)        decode_expiry of a key file's content,
@@ -48,7 +49,12 @@ from evidence import UpstreamError  # noqa: E402
 from ledger import NotRunReason, Outcome  # noqa: E402
 
 COLUMNS = ["egress", "status", "match", "outcome", "reason", "source"]
-EGRESS = ("bedrock", "other")
+# egress -> (applies to Bedrock lanes, the one lane it is limited to or None)
+EGRESS = {
+    "bedrock": (True, None),
+    "bedrock-mantle": (True, "bedrock-mantle"),
+    "other": (False, None),
+}
 ANY_STATUS = "*"
 MATCH_STATUS = "-"
 MATCH_KEY_EXPIRED = "key-expired"
@@ -74,6 +80,7 @@ class RefusalError(Exception):
 class Rule:
     line: int
     bedrock: bool
+    lane: Optional[str]
     status: Optional[int]
     match: str
     phrase: Optional[str]
@@ -81,8 +88,10 @@ class Rule:
     reason: str
     source: str
 
-    def matches(self, bedrock: bool, error: UpstreamError, key_expired: Callable[[], bool]) -> bool:
+    def matches(self, lane: str, bedrock: bool, error: UpstreamError, key_expired: Callable[[], bool]) -> bool:
         if self.bedrock != bedrock:
+            return False
+        if self.lane is not None and self.lane != lane:
             return False
         if self.status is not None and self.status != error.status:
             return False
@@ -122,9 +131,11 @@ def _parse_row(number: int, fields: List[str], where: str) -> Rule:
     match, phrase = _parse_match(row["match"], where)
     if not row["source"]:
         raise RefusalError(f"{where}: every rule cites a source")
+    bedrock, lane = EGRESS[row["egress"]]
     return Rule(
         line=number,
-        bedrock=row["egress"] == "bedrock",
+        bedrock=bedrock,
+        lane=lane,
         status=None if row["status"] == ANY_STATUS else int(row["status"]),
         match=match,
         phrase=phrase,
@@ -159,13 +170,14 @@ def load_rules(path: str) -> Tuple[Rule, ...]:
 
 def first_match(
     rules: Sequence[Rule],
+    lane: str,
     bedrock: bool,
     errors: Sequence[UpstreamError],
     key_expired: Callable[[], bool],
 ) -> Optional[Tuple[Rule, UpstreamError]]:
     for rule in rules:
         for error in errors:
-            if rule.matches(bedrock, error, key_expired):
+            if rule.matches(lane, bedrock, error, key_expired):
                 return rule, error
     return None
 
