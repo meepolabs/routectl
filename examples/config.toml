@@ -120,7 +120,7 @@ format     = "openai-responses"
 base_url   = "https://chatgpt.com/backend-api/codex"
 credential = "oauth://codex"
 auth       = "bearer"
-# codex_version = "0.167.0"   # override the pinned codex CLI version on the
+# codex_version = "0.177.1"   # override the pinned codex CLI version on the
                               # wire without a rebuild; restart-required.
 
 # A single-member growth pool -- the exact shape a first `routectl login

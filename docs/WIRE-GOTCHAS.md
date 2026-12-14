@@ -1289,14 +1289,15 @@ section is the contributor-facing maintenance contract.
 
 **Pinned default** (source of truth for the baked-in `codex_version`):
 
-- Tag: `rust-v0.167.0` (most recent stable codex Rust release tag at adoption)
-- Commit: `086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a`
+- Tag: `rust-v0.177.1` (the codex release the capture image in `scripts/container/Dockerfile` pins)
+- Commit: `68bee04c62461278e97c4b88a9b04770aaa8539b`
 - Source: `[workspace.package].version` in `codex-rs/Cargo.toml` at
   that commit (`codex-rs/cli/Cargo.toml` inherits it via
   `version.workspace = true`; tip-of-tree carries a dev placeholder,
   so the tag pin above is what routectl encodes against). A unit test
   in `crates/routectl-core/src/identity/codex.rs` fails when the Tag
-  line and `PINNED_CODEX_VERSION` disagree.
+  line and `PINNED_CODEX_VERSION` disagree, and another fails when the
+  capture image's `ARG CODEX_VERSION` differs from it.
 
 Keep this pin in sync with the codex CLI version routectl targets by
 default; the `codex_version` config knob is the per-deployment escape

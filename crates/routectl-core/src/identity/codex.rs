@@ -51,7 +51,7 @@ use std::sync::OnceLock;
 /// Codex CLI version routectl mimics on the wire. Update when
 /// upstream codex bumps `[workspace.package].version` past this on a
 /// stable release tag (`rust-vX.Y.Z`).
-pub const PINNED_CODEX_VERSION: &str = "0.167.0";
+pub const PINNED_CODEX_VERSION: &str = "0.177.1";
 
 /// `originator` header value for first-party codex CLI traffic.
 /// Mirrors codex's `DEFAULT_ORIGINATOR` in `default_client.rs:36`.
@@ -448,6 +448,27 @@ mod tests {
             [PINNED_CODEX_VERSION],
             "docs/WIRE-GOTCHAS.md must carry exactly one `- Tag: `rust-v<version>`` pin line, \
              equal to PINNED_CODEX_VERSION",
+        );
+    }
+
+    const CAPTURE_DOCKERFILE: &str = include_str!("../../../../scripts/container/Dockerfile");
+
+    fn dockerfile_codex_pins(dockerfile: &str) -> Vec<&str> {
+        dockerfile
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("ARG CODEX_VERSION="))
+            .map(str::trim)
+            .collect()
+    }
+
+    #[test]
+    fn capture_image_codex_pin_matches_pinned_version() {
+        let pins = dockerfile_codex_pins(CAPTURE_DOCKERFILE);
+        assert_eq!(
+            pins,
+            [PINNED_CODEX_VERSION],
+            "scripts/container/Dockerfile must carry exactly one `ARG CODEX_VERSION=<version>` \
+             line, equal to PINNED_CODEX_VERSION; roll both together",
         );
     }
 }
