@@ -1,0 +1,40 @@
+# Where a case's wire pattern CANNOT appear on the wire.
+#
+# One row per (pattern, ingress dialect, driver) a capture can never show,
+# whatever the client does on a given run. scripts/capture_driver.sh asks
+# verify_pattern.py `--applies` before it runs the capture rig: a pair
+# listed here is not checked, and the cell records
+# `rig_skipped: pattern-not-applicable:<pattern>/<dialect>/<driver>`
+# instead of a rig exit, so it reads as neither a pass nor a refusal. Every
+# pair NOT listed is checked, and a capture that lacks the pattern is still
+# refused.
+#
+# A row is a statement about what the predicate can read off that dialect
+# or that client, so scripts/drivers.test.sh holds each row against a
+# shape that client sent on that dialect: either the predicate refuses it
+# (the pattern cannot be put on the wire there) or it accepts the shape of
+# a request that did not ask for the pattern (the pattern cannot be told
+# apart there). A row with no such sample in the self-test is red.
+#
+# Format: four TAB-separated fields.
+#   1. the pattern (a token of validate_case.py's WIRE_PATTERNS)
+#   2. the ingress dialect (a token of ingress_kinds.sh), or `*`
+#   3. the driver's recorded name (scripts/drivers/<name>.sh), or `*`
+#   4. why the pattern cannot appear there
+# Blank lines and `#` comment lines are skipped.
+
+baseline	openai	*	the predicate is Anthropic-only: a non-Anthropic client's floor request offers tools its runtime requires
+baseline	openai-responses	*	the predicate is Anthropic-only: a non-Anthropic client's floor request offers tools its runtime requires
+baseline	anthropic	pi-anthropic	pi sends adaptive thinking and cache_control with its thinking level off and no setting removes either
+cache-breakpoints	openai	*	the Chat Completions request schema has no cache_control marker; caching there is implicit
+cache-breakpoints	openai-responses	*	the Responses request schema has no cache_control marker; caching there is keyed by prompt_cache_key
+thinking	openai-responses	codex	codex sends a reasoning effort on every request, so a thinking request and a plain one carry the same shape
+mcp-tools	*	codex	the driver configures no MCP server, so no server-namespaced tool is offered
+mcp-tools	*	pi-anthropic	the driver configures no MCP server, so no server-namespaced tool is offered
+mcp-tools	*	pi-chat	the driver configures no MCP server, so no server-namespaced tool is offered
+mcp-tools	*	pi-responses	the driver configures no MCP server, so no server-namespaced tool is offered
+mcp-tools	*	claude-code	the driver configures no MCP server, so no server-namespaced tool is offered
+mcp-tools	*	external-agent-cli	the driver configures no MCP server, so no server-namespaced tool is offered
+mcp-tools	*	hermes-anthropic	the driver configures no MCP server, so no server-namespaced tool is offered
+mcp-tools	*	hermes-chat	the driver configures no MCP server, so no server-namespaced tool is offered
+mcp-tools	*	hermes-responses	the driver configures no MCP server, so no server-namespaced tool is offered

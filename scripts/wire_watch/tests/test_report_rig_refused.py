@@ -1,5 +1,6 @@
 """report.py: the per-lane count of covered cells whose capture rig refused
-the fixture ("Wire shape not verified").
+the fixture, and of those whose rig did not run because the case's pattern
+cannot appear there ("Wire shape not verified").
 
 Run dirs come from report_cells: each cell's client_result.json is written
 by the real evidence writer, with `--rig-rc` as capture_driver.sh passes it
@@ -32,6 +33,7 @@ HEADING = decide_md.RIG_REFUSED_HEADING
 OLLAMA = "openai-compat.ollama"
 LANE = mdtext.esc(OLLAMA)
 OTHER_LANE = mdtext.esc("openai-responses")
+SKIPPED = "pattern-not-applicable:baseline/openai-responses/codex"
 
 
 def clean(model: str, **kw: object) -> CellPlan:
@@ -45,12 +47,16 @@ class RigRefusedCountTests(RunCase):
 
     def test_each_cell_kind_counts_only_when_covered_with_a_nonzero_rig_exit(self) -> None:
         cases = [
-            ("pass with rig exit 1 is counted", clean("a", rig_rc=1), Outcome.PASS, ["1", "1"]),
+            ("pass with rig exit 1 is counted", clean("a", rig_rc=1), Outcome.PASS, ["1", "1", "0"]),
             ("finding with rig exit 1 is counted", plant("request-leg-plant", lane=OLLAMA, rig_rc=1),
-             Outcome.FINDING, ["1", "1"]),
-            ("pass with rig exit 0 is not", clean("a", rig_rc=0), Outcome.PASS, ["1", "0"]),
-            ("failed with rig exit 1 is not", clean("a", rig_rc=1, driver_rc=1), Outcome.FAILED, ["0", "0"]),
-            ("pass with a null rig exit is not", clean("a", rig_rc=None), Outcome.PASS, ["1", "0"]),
+             Outcome.FINDING, ["1", "1", "0"]),
+            ("pass with rig exit 0 is not", clean("a", rig_rc=0), Outcome.PASS, ["1", "0", "0"]),
+            ("failed with rig exit 1 is not", clean("a", rig_rc=1, driver_rc=1), Outcome.FAILED, ["0", "0", "0"]),
+            ("pass with a null rig exit is not", clean("a", rig_rc=None), Outcome.PASS, ["1", "0", "0"]),
+            ("pass with the rig skipped counts as not applicable, not refused",
+             clean("a", rig_rc=None, rig_skipped=SKIPPED), Outcome.PASS, ["1", "0", "1"]),
+            ("failed with the rig skipped is not counted",
+             clean("a", rig_rc=None, rig_skipped=SKIPPED, driver_rc=1), Outcome.FAILED, ["0", "0", "0"]),
         ]
         for name, plan, outcome, expected in cases:
             with self.subTest(name):
@@ -72,7 +78,20 @@ class RigRefusedCountTests(RunCase):
 
         rows = self.rows(plans)
 
-        self.assertEqual(rows, {LANE: ["4", "2"], OTHER_LANE: ["1", "0"]})
+        self.assertEqual(rows, {LANE: ["4", "2", "0"], OTHER_LANE: ["1", "0", "0"]})
+
+    def test_a_skipped_cell_is_counted_apart_from_a_refused_one(self) -> None:
+        plans = [
+            clean("a", rig_rc=1),
+            clean("b", rig_rc=None, rig_skipped=SKIPPED),
+            clean("c", rig_rc=None, rig_skipped=SKIPPED),
+            clean("d", rig_rc=0),
+        ]
+
+        built = self.build(plans)
+
+        self.assertEqual(table_rows(built.files[report.REPORT_MD], HEADING), {LANE: ["4", "1", "2"]})
+        self.assertEqual([r.rig_skipped for r in built.results], ["", SKIPPED, SKIPPED, ""])
 
     def test_the_section_follows_the_lane_verdict_and_says_it_is_not_a_failure(self) -> None:
         text = self.build([clean("a", rig_rc=1)]).files[report.REPORT_MD]

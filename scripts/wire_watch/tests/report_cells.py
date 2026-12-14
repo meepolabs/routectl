@@ -124,6 +124,9 @@ class CellPlan:
     driver_rc: int = 0
     # None = no --rig-rc, so client_result.json records null.
     rig_rc: Optional[int] = 1
+    # Non-empty = `--rig-skipped`, as capture_driver.sh passes it when the
+    # case's pattern cannot appear on the cell's dialect from its driver.
+    rig_skipped: str = ""
     legs: Tuple[str, ...] = ()
     fixture_lane: str = "lane"
     tokens: Optional[Tokens] = None
@@ -184,6 +187,8 @@ def write_evidence(cell_dir: str, plan: CellPlan) -> None:
     ]
     if plan.rig_rc is not None:
         argv += ["--rig-rc", str(plan.rig_rc)]
+    if plan.rig_skipped:
+        argv += ["--rig-skipped", plan.rig_skipped]
     subprocess.run(argv, check=True, capture_output=True, env={"PATH": os.environ.get("PATH", "")})
     os.remove(trace)
     for name, text in plan.extra_files.items():

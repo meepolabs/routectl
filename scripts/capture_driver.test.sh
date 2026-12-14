@@ -532,6 +532,8 @@ make_work() {
     cp "$HERE/drivers/lib/confine.sh" "$work/repo/scripts/drivers/lib/confine.sh"
     cp "$HERE/drivers/lib/validate_case.py" "$work/repo/scripts/drivers/lib/validate_case.py"
     cp "$HERE/drivers/lib/verify_pattern.py" "$work/repo/scripts/drivers/lib/verify_pattern.py"
+    cp "$HERE/drivers/lib/pattern_applicability.tsv" \
+        "$work/repo/scripts/drivers/lib/pattern_applicability.tsv"
     cp "$INGRESS_KINDS" "$work/repo/scripts/drivers/lib/ingress_kinds.sh"
     cp "$HERE/drivers/lib/client_version.py" "$work/repo/scripts/drivers/lib/client_version.py"
     cp "$CELL_EVIDENCE" "$work/repo/scripts/drivers/lib/cell_evidence.py"
@@ -549,7 +551,8 @@ make_work() {
         driver-selftest-15c driver-selftest-15d driver-selftest-16 \
         driver-selftest-16b driver-selftest-17 driver-selftest-17b \
         driver-selftest-17c driver-selftest-17d driver-selftest-17e \
-        driver-selftest-17f driver-selftest-18; do
+        driver-selftest-17f driver-selftest-17g driver-selftest-17h \
+        driver-selftest-18; do
         write_case "$work/repo/scripts/drivers/cases" "$case_id" baseline
     done
     # The rig reads the workspace version from the repo-root Cargo.toml.
@@ -2542,6 +2545,74 @@ done
 check "the refused run's result records driver_rc 0" "0" "$(result_get "$ev/client_result.json" driver_rc 2>/dev/null)"
 check "the refused run's result records the rig's code" "1" "$(result_get "$ev/client_result.json" rig_rc 2>/dev/null)"
 check "the refused run's result records exit 5" "5" "$(result_get "$ev/client_result.json" exit 2>/dev/null)"
+rm -rf "$work"
+
+# 17g: a case whose pattern this dialect and driver can never put on the
+# wire (scripts/drivers/lib/pattern_applicability.tsv) is not checked: the
+# rig does not run, nothing lands, and the result says why instead of
+# recording a refusal. The probe records the codex client name and the
+# baseline case runs on the Responses dialect, the pair the table lists;
+# the trace shows that dialect only.
+work="$(make_work)"
+canned_trace | sed 's/ingress="anthropic"/ingress="openai-responses"/g' >"$work/canned-trace.log"
+write_status_bodies "$work"
+port_ev="$(free_port)"
+rc=0
+PROBE_CLIENT_NAME=codex RUNNER_EXPECTED_INGRESS=openai-responses \
+STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
+ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-17g || rc=$?
+ev="$(evidence_dir_of "$work")"
+check "a pattern its dialect cannot show exits 0, not 5" "0" "$rc"
+check "the skipped run's result records that the rig never ran" "null" \
+    "$(result_get "$ev/client_result.json" rig_rc 2>/dev/null)"
+check "the skipped run's result names the pattern, dialect and driver" \
+    '"pattern-not-applicable:baseline/openai-responses/codex"' \
+    "$(result_get "$ev/client_result.json" rig_skipped 2>/dev/null)"
+check "the skipped run lands no fixture" "" \
+    "$(find "$(default_landing_root "$work")" -name meta.json 2>/dev/null)"
+check "the skipped run says the rig did not run" "1" \
+    "$(grep -c "the capture rig did not run" "$work/runner.log")"
+rm -rf "$work"
+
+# 17g-2: the same listed pair on a trace whose client spoke ANOTHER dialect
+# is not skipped: the rig runs and refuses it for the dialect, so a client
+# that ignored its carrier is never hidden behind the table.
+work="$(make_work)"
+write_status_bodies "$work"
+port_ev="$(free_port)"
+rc=0
+PROBE_CLIENT_NAME=codex RUNNER_EXPECTED_INGRESS=openai-responses \
+STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
+ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-17g || rc=$?
+ev="$(evidence_dir_of "$work")"
+check "a listed pair on a wrong-dialect trace is still refused" "5" "$rc"
+check "the wrong-dialect run records no skip" '""' \
+    "$(result_get "$ev/client_result.json" rig_skipped 2>/dev/null)"
+rm -rf "$work"
+
+# 17h: the positive control for 17g. On the Anthropic dialect the table
+# lists no `thinking` row for any driver, so a capture lacking an active
+# thinking block (the canned trace is baseline-shaped) is still checked and
+# still refused, and records no skip.
+work="$(make_work)"
+write_case "$work/repo/scripts/drivers/cases" driver-selftest-17h thinking
+write_status_bodies "$work"
+port_ev="$(free_port)"
+rc=0
+PROBE_CLIENT_NAME=codex \
+STUB_HEALTH_BODY="$work/status-health.json" STUB_USAGE_BODY="$work/status-usage.json" \
+ROUTECTL_DRIVER_PORT_MIN="$port_ev" ROUTECTL_DRIVER_PORT_MAX="$port_ev" \
+    runner_run "$work" --lane anthropic-api --case driver-selftest-17h || rc=$?
+ev="$(evidence_dir_of "$work")"
+check "an applicable pattern the capture lacks is still refused" "5" "$rc"
+check "the applicable refusal is the pattern check" "1" \
+    "$(grep -c "none exhibited the wire pattern it claims ('thinking')" "$work/runner.log")"
+check "the refused applicable run records the rig's code" "1" \
+    "$(result_get "$ev/client_result.json" rig_rc 2>/dev/null)"
+check "the refused applicable run records no skip" '""' \
+    "$(result_get "$ev/client_result.json" rig_skipped 2>/dev/null)"
 rm -rf "$work"
 
 # 17d: a daemon that never became healthy (exit 3) lands no evidence, and a

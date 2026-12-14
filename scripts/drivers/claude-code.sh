@@ -292,6 +292,12 @@ end_client_session() {
 # the driver acknowledges on fd 8. Nothing the client can write is ever
 # read back: the driver reads one line, and the leader's line is written
 # before the client exists.
+#
+# `script` starts that shell as `$SHELL -c`, and a non-interactive shell
+# still reads a startup file: bash sources `$BASH_ENV`, and zsh or fish read
+# their own. Sourced after this driver cleared or set the client's
+# variables, it could put any of them back. So `script` gets this bash, with
+# BASH_ENV and ENV removed, and the client gets the caller's SHELL back.
 pty_dir="$(mktemp -d "$ROUTECTL_DRIVER_RUN/pty.XXXXXX")"
 mkfifo "$pty_dir/handshake" "$pty_dir/ack" "$pty_dir/keys"
 open_fifo_pair "$pty_dir/handshake"
@@ -300,12 +306,17 @@ open_fifo_pair "$pty_dir/ack"
 ack_r="$FIFO_READ" ack_w="$FIFO_WRITE"
 rm -f "$pty_dir/handshake" "$pty_dir/ack"
 
-pty_command="printf '%s\\n' \"\$\$\" >&9; exec 9>&-; IFS= read -r go <&8; exec 8<&-; [ \"\$go\" = go ] || exit 97; exec $(printf '%q ' "${argv[@]}")"
+if [ -n "${SHELL+set}" ]; then
+  client_shell="export SHELL=$(printf '%q' "$SHELL")"
+else
+  client_shell="unset SHELL"
+fi
+pty_command="printf '%s\\n' \"\$\$\" >&9; exec 9>&-; IFS= read -r go <&8; exec 8<&-; [ \"\$go\" = go ] || exit 97; $client_shell; exec $(printf '%q ' "${argv[@]}")"
 
 setsid "$KEYS" >"$pty_dir/keys" {hs_r}<&- {hs_w}>&- {ack_r}<&- {ack_w}>&- &
 keys_pid=$!
 timeout --kill-after="$KILL_AFTER_SECONDS" "$SESSION_BUDGET" \
-  script -q -e -c "$pty_command" /dev/null <"$pty_dir/keys" >"$ROUTECTL_DRIVER_RUN/session.log" 2>&1 \
+  env -u BASH_ENV -u ENV SHELL="$BASH" script -q -e -c "$pty_command" /dev/null <"$pty_dir/keys" >"$ROUTECTL_DRIVER_RUN/session.log" 2>&1 \
   9>&"$hs_w" 8<&"$ack_r" {hs_r}<&- {hs_w}>&- {ack_r}<&- {ack_w}>&- &
 pty_pid=$!
 exec {hs_w}>&- {ack_r}<&-

@@ -980,6 +980,7 @@ lower one.
   "lane": "anthropic-api",
   "missing": {},
   "rig_rc": 0,
+  "rig_skipped": "",
   "schema": "routectl-cell-evidence/1",
   "truncated": [],
   "turns": 3
@@ -991,6 +992,13 @@ lower one.
 - `driver_rc` / `rig_rc` -- the driver command's and the capture rig's own
   exit codes; `null` when that step never ran (a driver failure has
   `rig_rc: null`). `exit` is this runner's exit code.
+- `rig_skipped` -- empty, or why the capture rig did not run on a run whose
+  trace shows only the expected dialect:
+  `pattern-not-applicable:<pattern>/<dialect>/<driver>`, for a case whose
+  wire pattern that dialect or that driver's client cannot put on the wire
+  (`scripts/drivers/lib/pattern_applicability.tsv`). `rig_rc` is then `null`
+  and `exit` is 0: nothing was checked, nothing was refused, and no fixture
+  lands. A reader treats an absent key as empty.
 - `turns` -- the number of turns in the case file.
 - `missing` -- artifact name -> reason, for each of the five files above
   that could not be produced: a snapshot's reason is `http <code>`,

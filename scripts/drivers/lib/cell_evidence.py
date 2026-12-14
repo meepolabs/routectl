@@ -21,7 +21,7 @@ Modes:
                                  usage.json afterwards
   finalize [--trace-live] [--daemon-stop S] --dir D --trace T
            [--snapshot NAME=STATUS]... --exit N
-           [--driver-rc N] [--rig-rc N] --lane L --case C
+           [--driver-rc N] [--rig-rc N | --rig-skipped WHY] --lane L --case C
            --expected-ingress E --connection-mode M --turns N
                                  write the trace-derived artifacts and
                                  client_result.json into D; with
@@ -161,7 +161,9 @@ SNAPSHOT_ARTIFACTS = ("health.json", "usage.json")
 FIELD_MAX_JSON_BYTES = 256
 STATUS_MAX_JSON_BYTES = 128
 INT_MAX_CHARS = 20
-RESULT_STR_FIELDS = ("lane", "case", "expected_ingress", "connection_mode")
+# `rig_skipped` is empty unless the runner skipped the capture rig, then
+# `pattern-not-applicable:<pattern>/<dialect>/<driver>`; `rig_rc` is null.
+RESULT_STR_FIELDS = ("lane", "case", "expected_ingress", "connection_mode", "rig_skipped")
 RESULT_INT_FIELDS = ("turns", "driver_rc", "rig_rc", "exit")
 
 
@@ -543,6 +545,7 @@ def _parse_finalize(argv: list[str]) -> tuple[dict[str, str], dict[str, str]]:
     singles = {
         "--dir", "--trace", "--exit", "--driver-rc", "--rig-rc", "--lane",
         "--case", "--expected-ingress", "--connection-mode", "--turns", "--daemon-stop",
+        "--rig-skipped",
     }
     i = 0
     while i < len(argv):

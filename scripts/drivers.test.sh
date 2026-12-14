@@ -1235,6 +1235,129 @@ openai|{"model":"m","reasoning_effort":"low","messages":[{"role":"user","content
 openai-responses|{"model":"m","reasoning":{"effort":"low"},"input":[{"type":"message","role":"user","content":"hi"}]}
 ROWS
 
+# --- thinking on every dialect -----------------------------------------
+# The OpenAI dialects carry no thinking block; a request for reasoning
+# there is the effort the dialect's parser reads. Bodies are the fields pi
+# 1.9.1 sent, recorded offline against a loopback daemon: pi-responses with
+# a thinking level on, pi-chat the same, and pi-responses with it off.
+dialect_line() {
+    s_line ingress 0 "" 0 | sed "s/id=\"anthropic\"/id=\"$1\"/"
+}
+while IFS='|' read -r th_label th_dialect th_body; do
+    exhibits "thinking accepts $th_label" \
+        "$(stage "thinking-ok-$(eff_slug "$th_label")" "$(dialect_line "$th_dialect")" "$th_body")" thinking
+done <<'ROWS'
+a Responses reasoning.effort|openai-responses|{"model":"m","reasoning":{"effort":"high","summary":"auto"},"include":["reasoning.encrypted_content"],"input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]}],"stream":true}
+a chat reasoning_effort|openai|{"model":"m","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}],"stream":true}
+ROWS
+while IFS='|' read -r th_label th_dialect th_body th_needle; do
+    denies "thinking refuses $th_label" \
+        "$(stage "thinking-no-$(eff_slug "$th_label")" "$(dialect_line "$th_dialect")" "$th_body")" thinking "$th_needle"
+done <<'ROWS'
+a plain Responses request|openai-responses|{"model":"m","input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]}],"prompt_cache_key":"k","stream":true}|requests no reasoning
+a plain chat request|openai|{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true}|requests no reasoning
+a Responses effort of none|openai-responses|{"model":"m","reasoning":{"effort":"none"},"input":[{"role":"user","content":"hi"}]}|requests no reasoning
+a Responses body carrying an Anthropic thinking block|openai-responses|{"model":"m","thinking":{"type":"enabled","budget_tokens":1024},"input":[{"role":"user","content":"hi"}]}|requests no reasoning
+an unknown ingress id|gemini|{"model":"m","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}]}|has no known reasoning carrier
+ROWS
+denies "thinking on the Anthropic dialect still reads the thinking block, not an effort" \
+    "$(stage thinking-anthropic-effort-only "$(s_line ingress 0 "" 0)" \
+        '{"model":"m","output_config":{"effort":"high"},"messages":[{"role":"user","content":"hi"}]}')" \
+    thinking "is not an active thinking block"
+
+# --- where a pattern cannot appear ---------------------------------------
+# Every row of pattern_applicability.tsv has a sample here: the shape that
+# driver sent on that dialect (recorded offline from codex 0.177.1 and pi
+# 1.9.1 against a loopback daemon, cut to the fields the predicate reads).
+# `deny` rows: the predicate refuses the sample, so the pattern cannot be
+# shown there. `accept` rows: the sample is a request that did NOT ask for
+# the pattern and the predicate accepts it anyway, so the pattern cannot be
+# told apart there. The key set must equal the table's, so a row added to
+# the table without a sample here is red.
+APPLICABILITY_TABLE="$DRIVERS/lib/pattern_applicability.tsv"
+PI_TOOLS='[{"name":"read"},{"name":"bash"},{"name":"edit"},{"name":"write"}]'
+app_line() {
+    # dialect, thinking_shape, cache_control_count, tools_len
+    s_line ingress "$4" "$2" "$3" | sed "s/id=\"anthropic\"/id=\"$1\"/"
+}
+app_rows="$(cat <<ROWS
+baseline|openai|*|deny|$(app_line openai "" 0 0)|{"model":"m","messages":[{"role":"user","content":"hi"}]}|is not 'anthropic'
+baseline|openai-responses|*|deny|$(app_line openai-responses "" 0 0)|{"model":"m","input":[{"role":"user","content":"hi"}]}|is not 'anthropic'
+baseline|anthropic|pi-anthropic|deny|$(app_line anthropic adaptive:low 2 0)|{"model":"m","thinking":{"type":"adaptive"},"output_config":{"effort":"low"},"messages":[{"role":"user","content":"hi"}]}|is active
+cache-breakpoints|openai|*|deny|$(app_line openai "" 0 4)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":$PI_TOOLS}|want at least 1
+cache-breakpoints|openai-responses|*|deny|$(app_line openai-responses "" 0 0)|{"model":"m","prompt_cache_key":"k","input":[{"role":"user","content":"hi"}]}|want at least 1
+thinking|openai-responses|codex|accept|$(app_line openai-responses "" 0 0)|{"model":"m","reasoning":{"context":"all_turns","effort":"low"},"include":["reasoning.encrypted_content"],"input":[{"role":"user","content":"Reply with the single word acknowledged and nothing else."}]}|
+mcp-tools|*|codex|deny|$(app_line openai-responses "" 0 0)|{"model":"m","tool_choice":"auto","input":[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"exec"}]}]},{"role":"user","content":"hi"}]}|offers no tools
+mcp-tools|*|pi-anthropic|deny|$(app_line anthropic "" 0 4)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":$PI_TOOLS}|server-namespaced
+mcp-tools|*|pi-chat|deny|$(app_line openai "" 0 4)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"read"}},{"type":"function","function":{"name":"bash"}}]}|server-namespaced
+mcp-tools|*|pi-responses|deny|$(app_line openai-responses "" 0 4)|{"model":"m","input":[{"role":"user","content":"hi"}],"tools":[{"type":"function","name":"read"},{"type":"function","name":"bash"}]}|server-namespaced
+mcp-tools|*|claude-code|deny|$(app_line anthropic "" 0 2)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"Read"},{"name":"Bash"}]}|server-namespaced
+mcp-tools|*|external-agent-cli|deny|$(app_line anthropic "" 0 1)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"read_file"}]}|server-namespaced
+mcp-tools|*|hermes-anthropic|deny|$(app_line anthropic "" 0 1)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"read_file"}]}|server-namespaced
+mcp-tools|*|hermes-chat|deny|$(app_line openai "" 0 1)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"read_file"}}]}|server-namespaced
+mcp-tools|*|hermes-responses|deny|$(app_line openai-responses "" 0 1)|{"model":"m","input":[{"role":"user","content":"hi"}],"tools":[{"type":"function","name":"read_file"}]}|server-namespaced
+ROWS
+)"
+table_keys="$(grep -v '^#' "$APPLICABILITY_TABLE" | grep -v '^$' | cut -f1-3 | tr '\t' '|' | sort)"
+sample_keys="$(printf '%s\n' "$app_rows" | cut -d'|' -f1-3 | sort)"
+check "every applicability row has a sample and every sample a row" "$table_keys" "$sample_keys"
+check "the applicability table parses" "0" \
+    "$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import verify_pattern; verify_pattern.applicability_rows(); print(0)' "$DRIVERS/lib" 2>&1)"
+app_i=0
+while IFS='|' read -r app_pattern app_dialect app_driver app_verdict app_line_text app_body app_needle; do
+    app_i=$((app_i + 1))
+    app_dir="$(stage "applicability-$app_i" "$app_line_text" "$app_body")"
+    app_label="$app_pattern on $app_dialect from $app_driver"
+    if [ "$app_verdict" = deny ]; then
+        denies "applicability: the predicate refuses what $app_label sends" "$app_dir" "$app_pattern" "$app_needle"
+    else
+        exhibits "applicability: the predicate cannot tell $app_label apart from a plain request" \
+            "$app_dir" "$app_pattern"
+    fi
+    query_dialect="$app_dialect"
+    [ "$query_dialect" != "*" ] || query_dialect=anthropic
+    query_driver="$app_driver"
+    [ "$query_driver" != "*" ] || query_driver=any-driver
+    app_rc=0
+    python3 "$VERIFIER" --applies "$app_pattern" "$query_dialect" "$query_driver" >/dev/null 2>&1 || app_rc=$?
+    check "applicability: --applies reports $app_label not applicable" "4" "$app_rc"
+done <<<"$app_rows"
+
+# The accepted half: a pair the table does not list is checked. The pi
+# thinking pairs are the ones the dialect-aware predicate reads; Anthropic
+# thinking from any driver; mcp-tools from the one driver that configures a
+# server; baseline from Claude Code.
+while IFS='|' read -r ok_pattern ok_dialect ok_driver; do
+    ok_rc=0
+    python3 "$VERIFIER" --applies "$ok_pattern" "$ok_dialect" "$ok_driver" >/dev/null 2>&1 || ok_rc=$?
+    check "applicability: $ok_pattern on $ok_dialect from $ok_driver is checked" "0" "$ok_rc"
+done <<'ROWS'
+thinking|openai-responses|pi-responses
+thinking|openai|pi-chat
+thinking|anthropic|codex
+mcp-tools|anthropic|claude-code-print
+baseline|anthropic|claude-code
+baseline|anthropic|claude-code-print
+cache-breakpoints|anthropic|pi-anthropic
+ROWS
+
+# A malformed table fails closed with a usage exit, never as "applies".
+bad_tree="$pat/bad-applicability"
+mkdir -p "$bad_tree"
+cp "$VERIFIER" "$DRIVERS/lib/validate_case.py" "$bad_tree/"
+printf 'baseline\topenai\t*\n' >"$bad_tree/pattern_applicability.tsv"
+bad_rc=0
+python3 -B "$bad_tree/verify_pattern.py" --applies baseline openai codex >/dev/null 2>&1 || bad_rc=$?
+check "applicability: a row missing its reason is a table error" "2" "$bad_rc"
+printf 'basline\topenai\t*\twhy\n' >"$bad_tree/pattern_applicability.tsv"
+bad_rc=0
+python3 -B "$bad_tree/verify_pattern.py" --applies baseline openai codex >/dev/null 2>&1 || bad_rc=$?
+check "applicability: a row naming no known pattern is a table error" "2" "$bad_rc"
+rm -f "$bad_tree/pattern_applicability.tsv"
+bad_rc=0
+python3 -B "$bad_tree/verify_pattern.py" --applies baseline openai codex >/dev/null 2>&1 || bad_rc=$?
+check "applicability: an absent table is an error, not applicable everywhere" "2" "$bad_rc"
+
 # --- the budget bands are welded to the product's -----------------------
 # BUDGET_BANDS is a copy of level_from_budget's match arms in effort.rs.
 # The weld reads those arms as TEXT and fails loudly when the function or
@@ -2132,6 +2255,7 @@ stdin_bytes="$(cat | wc -c | tr -d ' ')"
     printf 'invocation caching_disabled=%s\n' "${DISABLE_PROMPT_CACHING-unset}"
     printf 'invocation cwd=%s\n' "$PWD"
     printf 'invocation home=%s\n' "$HOME"
+    printf 'invocation shell=%s\n' "${SHELL-unset}"
     printf 'invocation notes_alpha=%s\n' "$([ -f notes-alpha.txt ] && echo yes || echo no)"
     printf 'invocation filler=%s\n' "$(ls filler-*.txt 2>/dev/null | wc -l)"
     printf 'invocation filler_max_bytes=%s\n' \
@@ -3677,6 +3801,24 @@ CLAUDE_CODE_DISABLE_THINKING=1 \
     driver_run "$work" claude-code.sh thinking-01 --connection-mode base-url || true
 check "claude-code: a thinking case clears an inherited thinking switch" "unset" \
     "$(client_get "$work" thinking_disabled | head -1)"
+kept="$(kept_run "$work")"
+[ -n "$kept" ] && rm -rf "$kept"
+rm -rf "$work"
+
+# THE PTY SHELL READS NO STARTUP FILE. `script` starts the client through
+# `$SHELL -c`, and a bash there sources `$BASH_ENV` AFTER the driver cleared
+# the client's variables. The planted file sets the thinking switch a
+# thinking case must clear, so a startup file that ran puts it back.
+work="$(make_work)"
+canned_trace_thinking >"$work/canned-trace.log"
+printf 'export CLAUDE_CODE_DISABLE_THINKING=1\n' >"$work/startup-file.sh"
+printf 'export CLAUDE_CODE_DISABLE_THINKING=1\n' >"$work/startup-file-env.sh"
+SHELL=/bin/bash BASH_ENV="$work/startup-file.sh" ENV="$work/startup-file-env.sh" \
+    driver_run "$work" claude-code.sh thinking-01 --connection-mode base-url || true
+check "claude-code: a BASH_ENV startup file cannot re-set a variable the driver cleared" "unset" \
+    "$(client_get "$work" thinking_disabled | head -1)"
+check "claude-code: the client gets the caller's SHELL back" "/bin/bash" \
+    "$(client_get "$work" shell | head -1)"
 kept="$(kept_run "$work")"
 [ -n "$kept" ] && rm -rf "$kept"
 rm -rf "$work"

@@ -196,7 +196,10 @@
 # real daemon would outlive the run.
 #
 # Exit codes:
-#   0  the driver ran and the rig landed the fixture
+#   0  the driver ran and the rig landed the fixture, or the case's wire
+#      pattern cannot appear on this dialect from this driver
+#      (scripts/drivers/lib/pattern_applicability.tsv), so the rig did not
+#      run and client_result.json records `rig_skipped` with `rig_rc` null
 #   2  usage error (unknown flag, missing lane config, no driver command,
 #      a mode/config mismatch, an expected-ingress dialect outside the
 #      vocabulary, or a `--out` this script refuses to write to)
@@ -339,6 +342,7 @@ DRIVERS_DIR="$ROOT/scripts/drivers"
 CONFIG_DIR="$DRIVERS_DIR/config"
 CASES_DIR="$ROOT/scripts/drivers/cases"
 VALIDATE_CASE="$ROOT/scripts/drivers/lib/validate_case.py"
+VERIFY_PATTERN="$ROOT/scripts/drivers/lib/verify_pattern.py"
 
 # The single owner of path confinement, shared with the rig and the
 # promote script. An absent library is a hard failure, never an
@@ -689,6 +693,7 @@ DAEMON_PID=""
 EVIDENCE_ACTIVE=0
 DRIVER_RC=""
 RIG_RC=""
+RIG_SKIPPED=""
 HEALTH_SNAPSHOT="not fetched"
 USAGE_SNAPSHOT="not fetched"
 
@@ -712,7 +717,7 @@ finalize_evidence() {
     --daemon-stop "$DAEMON_STOP" \
     --dir "$EVIDENCE_DIR" --trace "$TRACE" \
     --snapshot "health=$HEALTH_SNAPSHOT" --snapshot "usage=$USAGE_SNAPSHOT" \
-    --exit "$rc" --driver-rc "$DRIVER_RC" --rig-rc "$RIG_RC" \
+    --exit "$rc" --driver-rc "$DRIVER_RC" --rig-rc "$RIG_RC" --rig-skipped "$RIG_SKIPPED" \
     --lane "$LANE" --case "$CASE_ID" --expected-ingress "$EXPECTED_INGRESS" \
     --connection-mode "$CONNECTION_MODE" --turns "$CASE_TURNS" ||
     echo "capture_driver: could not write the cell evidence under $EVIDENCE_DIR" >&2
@@ -1298,6 +1303,35 @@ stop_daemon || exit 9
 # check only -- it does not lift this script's, which ran above against
 # `--out-root` before any daemon booted. Deleting that check would make
 # this line an unconfined write.
+# A pattern the case claims that this cell's dialect, or this driver's
+# client, can never put on the wire is not checked at all: the rig would
+# refuse every such capture and the refusal would say nothing about the
+# client. The cell records why and exits as if the rig had landed
+# nothing to refuse; its outcome still comes from the daemon's evidence.
+# Every pair the table does not list goes through the rig as before, and
+# so does a run whose trace shows any dialect but the expected one (or
+# none): the rig's refusal of a client on the wrong dialect is not a
+# pattern check and is never skipped.
+applies_rc=0
+not_applicable="$(python3 "$VERIFY_PATTERN" --applies "$WIRE_PATTERN" "$EXPECTED_INGRESS" "$DRIVER_NAME")" ||
+  applies_rc=$?
+case "$applies_rc" in
+  0|4) ;;
+  *) die "cannot read the pattern applicability table (verify_pattern.py --applies exited $applies_rc)" 1 ;;
+esac
+# Bounded: an unread trace leaves the list empty, which never matches, so
+# the rig runs.
+traced_dialects=""
+if [ "$applies_rc" = 4 ]; then
+  traced_dialects="$(timeout --kill-after=5s "${EVIDENCE_WRITE_SECONDS}s" \
+    python3 "$CELL_EVIDENCE" extract-lines ingress "$TRACE" | sort -u)" || traced_dialects=""
+fi
+if [ "$applies_rc" = 4 ] && [ "$traced_dialects" = "$EXPECTED_INGRESS" ]; then
+  RIG_SKIPPED="pattern-not-applicable:$WIRE_PATTERN/$EXPECTED_INGRESS/$DRIVER_NAME"
+  echo "capture_driver: case '$CASE_ID' claims '$WIRE_PATTERN', which driver '$DRIVER_NAME' on dialect '$EXPECTED_INGRESS' cannot show ($not_applicable); the capture rig did not run and no fixture landed" >&2
+  exit 0
+fi
+
 rig_rc=0
 ROUTECTL_FIXTURE_CASE_ID="$CASE_ID" \
 ROUTECTL_FIXTURE_CONFIG_SHA="$CONFIG_SHA" \

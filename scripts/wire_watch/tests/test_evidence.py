@@ -181,6 +181,26 @@ class CompleteCellTests(EvidenceTestCase):
         self.assertEqual(checks[0]["outcome"], "clean")
         self.assertEqual(result.upstream_errors, ())
 
+    def test_a_skipped_rig_reads_back_with_a_null_rig_exit(self) -> None:
+        why = "pattern-not-applicable:baseline/openai-responses/codex"
+        cell = make_cell(self.root, extra=("--rig-rc", "", "--rig-skipped", why))
+
+        result = evidence.read_cell(cell.out)
+
+        assert isinstance(result, CellEvidence)
+        self.assertEqual((result.rig_rc, result.rig_skipped), (None, why))
+
+    def test_a_result_without_rig_skipped_reads_as_not_skipped(self) -> None:
+        cell = make_cell(self.root)
+        doc = json.loads(cell.read("client_result.json"))
+        del doc["rig_skipped"]
+        cell.write("client_result.json", json.dumps(doc))
+
+        result = evidence.read_cell(cell.out)
+
+        assert isinstance(result, CellEvidence)
+        self.assertEqual((result.rig_rc, result.rig_skipped), (0, ""))
+
     def test_upstream_error_rows_are_typed(self) -> None:
         cell = make_cell(self.root, trace=TRACE + ERROR_LINE)
 
@@ -355,6 +375,7 @@ class IncompleteCellTests(EvidenceTestCase):
             ("truncated holds an object", result_with(truncated=[{"a": 1}]), IncompleteReason.RESULT_CORRUPT, "client_result.json"),
             ("lane is a number", result_with(lane=7), IncompleteReason.RESULT_CORRUPT, "client_result.json"),
             ("exit is a bool", result_with(exit=True), IncompleteReason.RESULT_CORRUPT, "client_result.json"),
+            ("rig_skipped is a number", result_with(rig_skipped=1), IncompleteReason.RESULT_CORRUPT, "client_result.json"),
             ("health is a string", lambda c: c.write("health.json", '"x"'), IncompleteReason.ARTIFACT_CORRUPT, "health.json"),
             ("wire_check is a list", health_with(("data", "wire_check"), []), IncompleteReason.SNAPSHOT_SHAPE, "health.json"),
             ("loss is an object", health_with(("data", "wire_check", "loss"), {}), IncompleteReason.SNAPSHOT_SHAPE, "health.json"),

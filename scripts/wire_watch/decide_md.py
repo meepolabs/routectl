@@ -85,7 +85,7 @@ HARNESS_UNAVAILABLE = ("Unavailable: the planned matrix or the run's recorded ha
                        "identity are missing, so no harness has a row")
 VERDICT_HEADINGS = ("Lane", "Verdict", "Covered", "Outcomes", "New findings")
 RIG_REFUSED_HEADING = "Wire shape not verified"
-RIG_REFUSED_HEADINGS = ("Lane", "PASS or FINDING", "Rig refused the fixture")
+RIG_REFUSED_HEADINGS = ("Lane", "PASS or FINDING", "Rig refused the fixture", "Shape not applicable")
 HARNESS_HEADINGS = ("Harness", "Version", "Presented client", "Lane", "Verdict", "Covered", "Commit", "Date")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # The generated stamp is `YYYY-MM-DDTHH:MM:SSZ`; the table shows its date.
@@ -128,17 +128,20 @@ def lane_verdict_section(verdicts: Optional[Verdicts]) -> List[Md]:
     return lines + [lit("")] + _outside(verdicts.outside)
 
 
-def rig_refused_by_lane(results: Sequence[CellResult]) -> Dict[str, Tuple[int, int]]:
+def rig_refused_by_lane(results: Sequence[CellResult]) -> Dict[str, Tuple[int, int, int]]:
     """Per lane, in first-result order: (PASS or FINDING cells, those of
-    them whose capture rig exited non-zero). A null rig_rc is not counted."""
-    counts: Dict[str, Tuple[int, int]] = {}
+    them whose capture rig exited non-zero, those of them whose rig did not
+    run because the case's pattern cannot appear there). A null rig_rc is
+    not counted as refused."""
+    counts: Dict[str, Tuple[int, int, int]] = {}
     for r in results:
         lane = r.entry.spec.lane
-        passed, refused = counts.get(lane, (0, 0))
+        passed, refused, skipped = counts.get(lane, (0, 0, 0))
         if r.outcome in COVERING:
             passed += 1
             refused += int(r.rig_rc is not None and r.rig_rc != 0)
-        counts[lane] = (passed, refused)
+            skipped += int(bool(r.rig_skipped))
+        counts[lane] = (passed, refused, skipped)
     return counts
 
 
@@ -147,12 +150,14 @@ def rig_refused_section(results: Sequence[CellResult]) -> List[Md]:
              lit("A counted cell ended PASS or FINDING and that outcome stands, but the capture rig refused "
                  "the fixture the cell produced (non-zero rig exit), so the case's shape on the wire was "
                  "not verified"),
+             lit("Shape not applicable counts cells whose case claims a pattern their dialect or "
+                 "client cannot put on the wire, so the rig did not check them"),
              lit("Shown only: these cells are not failures, and no outcome, verdict or cells.jsonl "
                  "record changes"),
              lit(""), _row([lit(h) for h in RIG_REFUSED_HEADINGS]),
              _row([lit("---")] * len(RIG_REFUSED_HEADINGS))]
-    lines += [_row([esc(lane), num(passed), num(refused)])
-              for lane, (passed, refused) in rig_refused_by_lane(results).items()]
+    lines += [_row([esc(lane), num(passed), num(refused), num(skipped)])
+              for lane, (passed, refused, skipped) in rig_refused_by_lane(results).items()]
     return lines + [lit("")]
 
 

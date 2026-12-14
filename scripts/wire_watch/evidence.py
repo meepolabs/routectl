@@ -104,6 +104,8 @@ ARTIFACT_MAX_BYTES: Mapping[str, int] = {
 
 RESULT_INT_OR_NULL = ("turns", "driver_rc", "rig_rc", "exit")
 RESULT_STR = ("lane", "case", "expected_ingress", "connection_mode")
+# Written by a newer evidence writer only; absent reads as not skipped.
+RESULT_OPTIONAL_STR = ("rig_skipped",)
 # A counter is a u64 in the daemon (at most 20 digits). A longer run of
 # digits is not a value to clip or skip but a fidelity.log this reader
 # cannot trust, so it is detected separately and refused.
@@ -175,6 +177,7 @@ class CellEvidence:
     upstream_errors: Tuple[UpstreamError, ...]
     fidelity_lines: Tuple[str, ...]
     fidelity_counters: Mapping[str, int]
+    rig_skipped: str = ""
 
     @property
     def wire_check(self) -> Mapping[str, object]:
@@ -286,6 +289,7 @@ def _read_result(dir_fd: int) -> dict:
     shape_ok = (
         all(isinstance(doc.get(k), str) for k in RESULT_STR)
         and all(k in doc and _is_int_or_none(doc[k]) for k in RESULT_INT_OR_NULL)
+        and all(isinstance(doc.get(k, ""), str) for k in RESULT_OPTIONAL_STR)
         and isinstance(doc.get("missing"), dict)
         and isinstance(doc.get("truncated"), list)
         and all(isinstance(n, str) for n in doc["truncated"])
@@ -388,6 +392,7 @@ def _read(dir_fd: int) -> CellEvidence:
         upstream_errors=_upstream_errors(texts["upstream_errors.jsonl"]),
         fidelity_lines=fidelity,
         fidelity_counters=_fidelity_counters(fidelity),
+        rig_skipped=doc.get("rig_skipped", ""),
     )
 
 

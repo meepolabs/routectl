@@ -142,6 +142,27 @@ predicate that reads a case back: the level the captured body must carry
 is this directory's `knobs.effort` for the case the fixture's `meta.json`
 `case_id` names, so an `effort` case must set a level.
 
+`thinking` reads the dialect's own carrier: an active thinking block on the
+Anthropic dialect, and the reasoning effort (`reasoning.effort`, or
+`reasoning_effort` on Chat Completions) on the OpenAI dialects, where an
+effort of `none` is no request for reasoning.
+
+Some patterns cannot appear on some dialects, or from some clients, at all:
+`baseline` and `cache-breakpoints` are Anthropic shapes, codex sends a
+reasoning effort on every request, and only `claude-code-print.sh` hands its
+client an MCP server. `scripts/drivers/lib/pattern_applicability.tsv` lists
+each such (pattern, dialect, driver) with its reason, and
+`scripts/capture_driver.sh` does not run the rig for a listed combination
+(the cell records `rig_skipped`; see docs/DEVELOPMENT.md "Per-cell
+evidence"). The predicate is never weakened to fit one:
+
+```
+python3 scripts/drivers/lib/verify_pattern.py --applies <pattern> <dialect> <driver>
+```
+
+exits 0 when the pattern is checked there and 4, with the reason on stdout,
+when it is not.
+
 ## Running a case
 
 A runner covering a whole lane derives the set of cases it expects at run

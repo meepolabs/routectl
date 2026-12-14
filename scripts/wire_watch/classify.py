@@ -53,6 +53,9 @@ What a result keeps besides its outcome:
   rig_rc      client_result.json's capture rig exit, kept the same way;
               shown only: a non-zero rig_rc (the rig refused the fixture
               its shape check produced) changes no outcome
+  rig_skipped client_result.json's reason the rig did not run (the case's
+              pattern cannot appear on that dialect from that driver), or
+              empty; shown only, like rig_rc
   provenance  on an unrepaired-rejection finding, the daemon's label for
               where the rejected path came from (PROVENANCES); None on a
               loss finding
@@ -179,6 +182,7 @@ class CellResult:
     legs: Tuple[bool, ...] = NONE_CAPTURED
     driver_rc: Optional[int] = None
     rig_rc: Optional[int] = None
+    rig_skipped: str = ""
     markers: Tuple[str, ...] = ()
 
 
@@ -402,7 +406,7 @@ def _check_summary(checks: Sequence[Tuple[str, int]]) -> str:
 def _from_evidence(base: CellResult, cell_dir: str, ev: CellEvidence, ctx: Context) -> CellResult:
     counters = ev.fidelity_counters
     base = replace(base, counters=tuple(sorted(counters.items())), ingress_kinds=ev.ingress_kinds,
-                   driver_rc=ev.driver_rc, rig_rc=ev.rig_rc)
+                   driver_rc=ev.driver_rc, rig_rc=ev.rig_rc, rig_skipped=ev.rig_skipped)
     try:
         rows = _rows(ev)
     except _Shape as shape:

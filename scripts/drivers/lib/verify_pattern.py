@@ -47,14 +47,23 @@ by its `direction` token rather than by position.
 Usage:
   verify_pattern.py <fixture-dir> <pattern>
   verify_pattern.py --structural-line <pattern>   # line on stdin
+  verify_pattern.py --applies <pattern> <dialect> <driver>
 
 The second mode exists for the shared classification set that the Rust
 reference logic reads from the same file: a classification record is one
 structural line, so feeding one through the same code path the fixture mode
 uses is what makes a Python/Rust disagreement observable.
 
-Exit codes: 0 the fixture exhibits the pattern, 1 it does not (reason on
-stderr), 2 usage error.
+The third mode reads pattern_applicability.tsv beside this file: the
+(pattern, ingress dialect, driver) combinations whose captures can never
+show the pattern, each with its reason. capture_driver.sh asks it before
+the capture rig runs and records a listed combination as not checked
+rather than as refused.
+
+Exit codes: 0 the fixture exhibits the pattern (`--applies`: the pattern
+can appear on that dialect from that driver), 1 it does not (reason on
+stderr), 2 usage error or an unreadable applicability table, 4
+(`--applies` only) the pattern cannot appear there (reason on stdout).
 """
 
 import json
@@ -142,6 +151,15 @@ BUDGET_BANDS = (
 # assistant reply as history, can ask for this one.
 SWITCH_TARGET_MODEL = "switch-target"
 
+# Where a pattern cannot appear on the wire; see the file's own header.
+APPLICABILITY_FILE = os.path.join(HERE, "pattern_applicability.tsv")
+APPLICABILITY_FIELDS = 4
+ANY = "*"
+NOT_APPLICABLE = 4
+
+# The effort value that asks for no reasoning on the OpenAI dialects.
+INACTIVE_EFFORTS = ("none",)
+
 # Pattern tokens deliberately absent from the predicate table: they have a
 # closed-set entry and no case, so no fixture can claim one yet. Listed
 # rather than silently missing, because a missing predicate is what this
@@ -156,6 +174,10 @@ DEFERRED_PATTERNS = ()
 
 class PatternError(Exception):
     """A fixture whose captured bytes do not exhibit its claimed pattern."""
+
+
+class ApplicabilityError(Exception):
+    """An applicability table this module cannot read as written."""
 
 
 def token_value(line, key):
@@ -601,6 +623,30 @@ def _effort(fixture_dir):
         raise PatternError(f"{source} gives effort {level!r}, the case asks for {expected!r}")
 
 
+def _thinking(fixture_dir):
+    """The request asks for reasoning, read off the traced dialect's carrier.
+
+    Anthropic: an active thinking block on the ingress structural line. The
+    OpenAI dialects have no thinking block; their request for reasoning is
+    the effort the dialect's parser reads (the same carriers `effort` uses),
+    and an effort of `none` asks for none.
+    """
+    dialect = _ingress_dialect(fixture_dir)
+    if dialect == ANTHROPIC_INGRESS_ID:
+        line_is_thinking(_read_ingress_line(fixture_dir))
+        return
+    carrier = EFFORT_CARRIERS.get(dialect)
+    if carrier is None:
+        raise PatternError(f"ingress dialect {dialect!r} has no known reasoning carrier")
+    read_effort, carrier_names = carrier
+    found = read_effort(_read_ingress_body(fixture_dir))
+    if found is None:
+        raise PatternError(f"the {dialect} ingress body requests no reasoning ({carrier_names})")
+    level, source = found
+    if level in INACTIVE_EFFORTS:
+        raise PatternError(f"{source} is {level!r}, which requests no reasoning")
+
+
 def _carries_assistant_turn(turns):
     return any(isinstance(turn, dict) and turn.get("role") == "assistant" for turn in turns)
 
@@ -642,7 +688,7 @@ def _on_ingress_line(line_predicate):
 # --- BEGIN PREDICATES ---
 PREDICATES = {
     "baseline": _on_ingress_line(line_is_baseline),
-    "thinking": _on_ingress_line(line_is_thinking),
+    "thinking": _thinking,
     "cache-breakpoints": _on_ingress_line(line_is_cache_breakpoints),
     "tool-use-multiturn": _tool_use_multiturn,
     "large-context": _large_context,
@@ -651,6 +697,38 @@ PREDICATES = {
     "model-switch": _model_switch,
 }
 # --- END PREDICATES ---
+
+
+def applicability_rows(path=APPLICABILITY_FILE):
+    """Every (pattern, dialect, driver, reason) row of the table. A row that
+    names no known pattern, has the wrong field count, or gives no reason is
+    an error: a typo there would otherwise skip nothing and say nothing."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ApplicabilityError(f"unreadable {path}: {exc}") from exc
+    rows = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != APPLICABILITY_FIELDS or not all(f.strip() == f and f for f in fields):
+            raise ApplicabilityError(f"{path}:{number}: want {APPLICABILITY_FIELDS} non-empty tab-separated fields")
+        if fields[0] not in PREDICATES:
+            raise ApplicabilityError(f"{path}:{number}: unknown pattern {fields[0]!r}")
+        rows.append(tuple(fields))
+    return rows
+
+
+def not_applicable_reason(pattern, dialect, driver, rows):
+    """The reason `pattern` cannot appear on `dialect` from `driver`, or None."""
+    for row_pattern, row_dialect, row_driver, reason in rows:
+        if row_pattern != pattern:
+            continue
+        if row_dialect in (ANY, dialect) and row_driver in (ANY, driver):
+            return reason
+    return None
 
 
 def verify(fixture_dir, pattern):
@@ -683,7 +761,21 @@ def verify_structural_line(line, pattern):
     predicate(line)
 
 
+def _applies_main(pattern, dialect, driver):
+    try:
+        reason = not_applicable_reason(pattern, dialect, driver, applicability_rows())
+    except ApplicabilityError as exc:
+        print(f"verify_pattern: {exc}", file=sys.stderr)
+        return 2
+    if reason is None:
+        return 0
+    print(reason)
+    return NOT_APPLICABLE
+
+
 def main(argv):
+    if len(argv) == 4 and argv[0] == "--applies":
+        return _applies_main(*argv[1:])
     structural_mode = len(argv) == 2 and argv[0] == "--structural-line"
     if not structural_mode and len(argv) != 2:
         print(__doc__, file=sys.stderr)

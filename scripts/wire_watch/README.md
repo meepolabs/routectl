@@ -695,8 +695,12 @@ the cell produced (capture exit 5), so the session ran and its outcome
 stands, but the case's shape on the wire was not checked. These cells
 are not failures and still cover their rows; the count is shown only and
 changes no outcome, verdict, status or `cells.jsonl` byte. A `FAILED`
-or other uncovered cell is never counted, nor is a cell whose `rig_rc`
-is null (the rig never ran).
+or other uncovered cell is never counted as refused, nor is a cell whose
+`rig_rc` is null (the rig never ran). A fourth column, "Shape not
+applicable", counts the covered cells whose `client_result.json` carries a
+`rig_skipped` reason: the case claims a pattern that the cell's dialect or
+driver cannot put on the wire (`scripts/drivers/lib/pattern_applicability.tsv`),
+so the rig did not check it. Those are neither refused nor verified.
 
 The "Tested harness x lane" table applies the same verdict to each
 harness family's planned cells on each lane. A driver's family is fixed by

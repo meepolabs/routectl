@@ -111,6 +111,12 @@ runs ONE turn with every prompt concatenated into a single user text block
 `claude-code.sh` is structurally exempt (it pipes a generated keystroke
 script into a pty, with no client sitting in the loop).
 
+The pty's shell is started with no startup file: `script` runs its command
+through `$SHELL -c`, so `claude-code.sh` hands it this driver's own bash
+with `BASH_ENV` and `ENV` removed, and the client gets the caller's `SHELL`
+back. A startup file sourced there would run after the driver set or
+cleared the client's variables, and could undo any of them.
+
 The self-test's stub client DRAINS stdin for exactly this reason. A stub
 that ignored it cannot exhibit the bug, so the "once per turn" assertion
 passed against a stub incapable of failing it -- and it does pass, measured,
@@ -133,6 +139,19 @@ the connection carriers and ignores them, so the run looks clean at every
 env-check and lands a fixture that is evidence for the wrong dialect. That
 is also why a client whose dialect differs earns its own driver file rather
 than a flag on an existing one.
+
+## A pattern a driver's client cannot show is not checked
+
+A case names a wire pattern, and some (pattern, dialect, driver)
+combinations can never carry it: `baseline` and `cache-breakpoints` are
+Anthropic shapes, pi sends adaptive thinking and cache markers whatever its
+settings, codex sends a reasoning effort on every request, and no driver but
+`claude-code-print.sh` gives its client an MCP server.
+[lib/pattern_applicability.tsv](lib/pattern_applicability.tsv) lists each
+one with its reason, and the runner skips the capture rig for a listed
+combination on a run whose trace shows only the expected dialect, recording
+`rig_skipped` in `client_result.json` instead of a refusal. See
+[cases/README.md](cases/README.md) "Validating".
 
 ## Client profiles
 
