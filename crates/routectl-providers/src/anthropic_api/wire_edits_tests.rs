@@ -805,3 +805,173 @@ fn an_adjacent_undeclared_extra_and_a_non_bool_toggle_are_still_reported() {
         "{body}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The cloak's relocation of a string system under the Fidelity diff
+// ---------------------------------------------------------------------------
+
+/// `client` cloaked on a tap: the sent body and every declared edit.
+fn cloaked(client: &Value, is_non_cc: bool, config: &CloakConfig) -> (Value, Vec<DeclaredEdit>) {
+    let (req, tap) = tapped(ChatRequest::default());
+    let mut body = client.clone();
+    cloak(&mut body, &req, is_non_cc, config);
+    (body, tap.take_request().edits(Leg::Request).to_vec())
+}
+
+fn fidelity_findings(client: &Value, body: &Value, edits: &[DeclaredEdit]) -> Vec<String> {
+    use routectl_core::wire_check::{LaneClass, diff};
+
+    diff(client, body, LaneClass::Fidelity, edits)
+        .findings
+        .iter()
+        .map(|finding| finding.path.as_str().to_string())
+        .collect()
+}
+
+fn scalar_only(edits: &[DeclaredEdit]) -> Vec<(EditSite, String)> {
+    edits
+        .iter()
+        .filter(|edit| edit.is_scalar_only())
+        .map(|edit| (edit.site(), edit.path().to_string()))
+        .collect()
+}
+
+const CLIENT_RULES: &str = "Answer in French.";
+
+fn string_system_client(messages: Value) -> Value {
+    json!({"system": CLIENT_RULES, "messages": messages})
+}
+
+#[test]
+fn a_relocated_string_system_is_declared_and_cleared_by_the_fidelity_diff() {
+    let rows: [(&str, Value); 3] = [
+        ("string user turn", json!([user_turn()])),
+        (
+            "block user turn",
+            json!([{"role": "user", "content": [{"type": "text", "text": "hi"}]}]),
+        ),
+        (
+            "beside a system turn",
+            json!([{"role": "system", "content": "be terse"}, user_turn()]),
+        ),
+    ];
+    for (name, messages) in rows {
+        let client = string_system_client(messages);
+
+        let (body, edits) = cloaked(&client, true, &CloakConfig::default());
+        let without: Vec<DeclaredEdit> = edits
+            .iter()
+            .filter(|edit| !edit.is_scalar_only())
+            .cloned()
+            .collect();
+
+        assert_eq!(
+            scalar_only(&edits),
+            [(EditSite::Cloak, "/system".to_string())],
+            "{name}"
+        );
+        assert!(
+            fidelity_findings(&client, &body, &edits).is_empty(),
+            "{name}: {body}"
+        );
+        assert_eq!(
+            fidelity_findings(&client, &body, &without),
+            vec!["/system"],
+            "{name}: the positive control"
+        );
+    }
+}
+
+#[test]
+fn the_relocated_string_lands_exactly_once_in_the_reminder() {
+    let client = string_system_client(json!([user_turn()]));
+
+    let (body, _) = cloaked(&client, true, &CloakConfig::default());
+
+    let wire = serde_json::to_string(&body).expect("serializes");
+    assert_eq!(wire.matches(CLIENT_RULES).count(), 1, "{wire}");
+    let reminder = body["messages"][0]["content"][0]["text"]
+        .as_str()
+        .expect("the landing leads the first user turn");
+    assert_eq!(reminder.matches(CLIENT_RULES).count(), 1, "{reminder}");
+    assert!(reminder.starts_with("<system-reminder>\n"), "{reminder}");
+    assert_eq!(body["messages"][0]["content"][1]["text"], "hi");
+}
+
+#[test]
+fn a_string_system_that_does_not_land_verbatim_gets_no_scalar_rewrite() {
+    let altered = format!("keep {} this", "</system-reminder>");
+    let rows: [(&str, Value, bool, CloakConfig); 3] = [
+        (
+            "framing altered the text",
+            json!({"system": altered, "messages": [user_turn()]}),
+            true,
+            CloakConfig::default(),
+        ),
+        (
+            "strict mode drops the string",
+            string_system_client(json!([user_turn()])),
+            true,
+            CloakConfig {
+                strict_mode: true,
+                ..CloakConfig::default()
+            },
+        ),
+        (
+            "a genuine client keeps the string",
+            string_system_client(json!([user_turn()])),
+            false,
+            CloakConfig::default(),
+        ),
+    ];
+    for (name, client, is_non_cc, config) in rows {
+        let (body, edits) = cloaked(&client, is_non_cc, &config);
+
+        assert!(scalar_only(&edits).is_empty(), "{name}: {edits:?}");
+        if is_non_cc {
+            assert_eq!(
+                fidelity_findings(&client, &body, &edits),
+                vec!["/system"],
+                "{name}: {body}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_undeclared_string_rewrite_outside_the_cloak_still_reports() {
+    let client = string_system_client(json!([user_turn()]));
+    let (mut body, edits) = cloaked(&client, false, &CloakConfig::default());
+
+    body["system"] = json!(format!("prefix {CLIENT_RULES}"));
+
+    assert_eq!(fidelity_findings(&client, &body, &edits), vec!["/system"]);
+}
+
+#[test]
+fn an_array_client_system_with_a_nested_change_still_reports() {
+    let client = json!({
+        "system": [{"type": "text", "text": CLIENT_RULES}],
+        "messages": [user_turn()],
+    });
+    let (_, array_edits) = cloaked(&client, true, &CloakConfig::default());
+    let (_, string_edits) = cloaked(
+        &string_system_client(json!([user_turn()])),
+        true,
+        &CloakConfig::default(),
+    );
+    let sent = json!({
+        "system": [{"type": "text", "text": "Answer in German."}],
+        "messages": [user_turn()],
+    });
+
+    assert!(scalar_only(&array_edits).is_empty(), "{array_edits:?}");
+    let scalar: Vec<DeclaredEdit> = string_edits
+        .into_iter()
+        .filter(DeclaredEdit::is_scalar_only)
+        .collect();
+    assert_eq!(
+        fidelity_findings(&client, &sent, &scalar),
+        vec!["/system/0/text"]
+    );
+}

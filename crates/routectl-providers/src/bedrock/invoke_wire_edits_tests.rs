@@ -350,7 +350,10 @@ fn a_plain_system_turn_is_lifted_into_the_invoke_system_and_declared() {
             "string turn after a system string",
             json!("rules"),
             json!("note"),
-            &[(EditKind::Remove, "/messages/1")],
+            &[
+                (EditKind::Remove, "/messages/1"),
+                (EditKind::Rewrite, "/system"),
+            ],
         ),
         (
             "string turn with no system",
@@ -553,6 +556,83 @@ fn the_claude_code_and_pi_system_turn_shapes_leave_no_system_or_message_findings
     for (name, client, expected) in rows {
         assert_eq!(system_and_message_findings(&client), expected, "{name}");
     }
+}
+
+/// A string client `system` beside the system turn `turn_content`.
+fn string_system_client(turn_content: serde_json::Value) -> serde_json::Value {
+    json!({
+        "model": "claude-x",
+        "max_tokens": 1024,
+        "system": "You are a coding agent.",
+        "messages": around_system_turn(turn_content, json!({})),
+    })
+}
+
+#[test]
+fn a_lift_into_a_string_system_is_declared_only_when_every_turn_lands() {
+    let image = json!({"type": "image", "source": {"type": "base64",
+        "media_type": "image/png", "data": "iVBORw0KGgo="}});
+    let rows: [(&str, serde_json::Value, bool, Vec<&str>); 3] = [
+        ("plain text turn", json!("Run the tests."), true, vec![]),
+        (
+            "text parts",
+            json!([{"type": "text", "text": "Run the tests."}]),
+            true,
+            vec![],
+        ),
+        (
+            "a non-text part",
+            json!([{"type": "text", "text": "Run the tests."}, image]),
+            false,
+            vec!["/messages/1", "/system"],
+        ),
+    ];
+    for (name, turn, declared, expected) in rows {
+        let client = string_system_client(turn);
+
+        let (body, edits) = fidelity_attempt(&client, |_| {});
+        let scalar: Vec<_> = edits
+            .iter()
+            .filter(|edit| edit.is_scalar_only())
+            .map(|edit| (edit.site(), edit.path().to_string()))
+            .collect();
+        let system_and_messages: Vec<String> = findings(&client, &body, &edits)
+            .into_iter()
+            .filter(|path| path.starts_with("/messages") || path.starts_with("/system"))
+            .collect();
+
+        assert_eq!(
+            body["system"][0],
+            json!({"type": "text", "text": "You are a coding agent."}),
+            "{name}: the client's string leads"
+        );
+        assert_eq!(
+            body.to_string().matches("You are a coding agent.").count(),
+            1,
+            "{name}: {body}"
+        );
+        assert_eq!(body["system"][1]["text"], "Run the tests.", "{name}");
+        let want: Vec<(EditSite, String)> = if declared {
+            vec![(EditSite::SystemMessageLift, "/system".to_string())]
+        } else {
+            vec![]
+        };
+        assert_eq!(scalar, want, "{name}");
+        assert_eq!(system_and_messages, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_lift_into_a_string_system_without_its_declaration_is_reported() {
+    let client = string_system_client(json!("Run the tests."));
+    let (body, mut edits) = fidelity_attempt(&client, |_| {});
+
+    edits.retain(|edit| !edit.is_scalar_only());
+
+    assert!(
+        findings(&client, &body, &edits).contains(&"/system".to_string()),
+        "{body}"
+    );
 }
 
 /// `client` sent from the Anthropic ingress over the Invoke lane on an

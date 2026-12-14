@@ -10,7 +10,7 @@ use std::borrow::Cow;
 
 use serde_json::Value;
 
-use routectl_core::wire_check::{EditKind, EditSite, WireTap};
+use routectl_core::wire_check::{DeclaredEdit, EditKind, EditSite, WireTap};
 use routectl_core::{
     ChatRequest, ContentPart, KnownContentPart, Message, MessageContent, Role, SystemContent,
 };
@@ -29,6 +29,23 @@ pub fn declare(
 ) {
     if let Some(tap) = tap {
         crate::wire_declare::declare(tap, site, path, kind);
+    }
+}
+
+/// Declare a Rewrite at `path` that explains only a change of a scalar
+/// client value there, so it can name a container such as `/system`
+/// without hiding anything nested under it.
+pub fn declare_scalar_rewrite(tap: Option<&WireTap>, site: EditSite, path: &'static str) {
+    let Some(tap) = tap else {
+        return;
+    };
+    match DeclaredEdit::scalar_rewrite(site, path) {
+        Ok(edit) => tap.declare(edit),
+        Err(e) => tracing::debug!(
+            site = site.label(),
+            error = %e,
+            "wire-check edit declaration refused"
+        ),
     }
 }
 
@@ -167,8 +184,10 @@ pub(super) fn declare_tool_id_sanitize(
 /// each at its canonical index (the client's own on the Anthropic ingress,
 /// the one lane whose diff reads them), and `lifted_block`, the index of the
 /// block the lifted text was appended as after a client `system` array.
-/// Lifted text that replaces an absent `system` or turns a `system` string
-/// into an array names no element, so that change still surfaces.
+/// Lifted text that replaces an absent `system` names no element, so that
+/// change still surfaces. With `into_string`, the lift turned the client's
+/// `system` string into an array led by that string; the shape change is
+/// declared only when every lifted turn's text landed in it.
 ///
 /// A turn with no text is removed as `DialectFieldStrip`. A turn whose every
 /// non-blank part is plain text is removed as `SystemMessageLift`: all of it
@@ -180,22 +199,31 @@ pub(super) fn declare_system_turn_lift(
     tap: Option<&WireTap>,
     messages: &[Message],
     lifted_block: Option<usize>,
+    into_string: bool,
 ) {
     let Some(tap) = tap else {
         return;
     };
+    let mut all_carried = true;
     for (index, msg) in messages.iter().enumerate() {
         if !matches!(msg.role, Role::System) {
             continue;
         }
-        if let Some(site) = lifted_turn_site(&msg.content) {
-            declare(
-                Some(tap),
-                site,
-                format!("/messages/{index}"),
-                EditKind::Remove,
-            );
-        }
+        let Some(site) = lifted_turn_site(&msg.content) else {
+            all_carried = false;
+            continue;
+        };
+        declare(
+            Some(tap),
+            site,
+            format!("/messages/{index}"),
+            EditKind::Remove,
+        );
+    }
+    // The client's string leads the array the lift builds, so only the
+    // container's shape changed when every turn's text is in it.
+    if into_string && all_carried {
+        declare_scalar_rewrite(Some(tap), EditSite::SystemMessageLift, "/system");
     }
     if let Some(block) = lifted_block {
         declare(
@@ -284,6 +312,7 @@ pub fn declare_canonical_billing_strip(tap: Option<&WireTap>, system: &SystemCon
 /// one's edit can be declared after it. Taken only when a tap is present.
 pub(super) struct CloakView {
     system_blocks: Option<usize>,
+    system_text: Option<String>,
     billing_blocks: Vec<usize>,
     system_turns: Vec<usize>,
     first_user: Option<(usize, ContentShape)>,
@@ -329,6 +358,10 @@ impl CloakView {
             .and_then(|index| Some((index, content_shape(messages?.get(index)?))));
         Some(Self {
             system_blocks: system.map(Vec::len).max(client_system_blocks),
+            system_text: body
+                .get("system")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             billing_blocks: system
                 .into_iter()
                 .flatten()
@@ -410,6 +443,13 @@ pub(super) fn declare_cloak_relocation(
     if before.system_blocks.is_some() {
         declare(tap, EditSite::Cloak, "/system/0", EditKind::Add);
     }
+    if before
+        .system_text
+        .as_deref()
+        .is_some_and(|text| string_system_relocated(text, body))
+    {
+        declare_scalar_rewrite(tap, EditSite::Cloak, "/system");
+    }
     for index in &before.system_turns {
         declare(
             tap,
@@ -419,6 +459,42 @@ pub(super) fn declare_cloak_relocation(
         );
     }
     declare_relocation_landing(tap, before, body);
+}
+
+/// True when the client's `system` string `text` survives the swap for the
+/// identity array: verbatim as the first text of the reminder leading the
+/// first user turn, or as exactly the identity line the array now holds. A
+/// billing string, a string the strict mode dropped, or text the reminder
+/// framing altered does not survive, and the change stays a finding.
+fn string_system_relocated(text: &str, body: &Value) -> bool {
+    use super::cloak::{SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN};
+
+    if crate::system_filter::is_billing_attribution_block(text) {
+        return false;
+    }
+    if body.pointer("/system/0/text").and_then(Value::as_str) == Some(text) {
+        return true;
+    }
+    let reminder = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|messages| {
+            messages
+                .iter()
+                .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        })
+        .and_then(|user| user.pointer("/content/0/text"))
+        .and_then(Value::as_str);
+    // The client's string is captured first, so it opens the reminder and is
+    // followed by the close tag or the blank line before the next capture.
+    reminder
+        .and_then(|reminder| reminder.strip_prefix(SYSTEM_REMINDER_OPEN))
+        .and_then(|rest| rest.strip_prefix('\n'))
+        .and_then(|rest| rest.strip_prefix(text))
+        .is_some_and(|rest| {
+            rest.strip_prefix('\n')
+                .is_some_and(|rest| rest == SYSTEM_REMINDER_CLOSE || rest.starts_with('\n'))
+        })
 }
 
 fn declare_relocation_landing(tap: Option<&WireTap>, before: &CloakView, body: &Value) {

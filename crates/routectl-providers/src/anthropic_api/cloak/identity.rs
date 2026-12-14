@@ -25,10 +25,10 @@ pub(super) const INTERACTIVE_IDENTITY_LINE: &str = RECOGNIZED_IDENTITY_LINES[0];
 /// user message. The client's real system prompt is moved here verbatim so
 /// the subscription classifier sees only the Claude Code identity in
 /// `system` while the client's behavior is preserved.
-pub(super) const SYSTEM_REMINDER_OPEN: &str = "<system-reminder>";
+pub(in crate::anthropic_api) const SYSTEM_REMINDER_OPEN: &str = "<system-reminder>";
 
 /// Closing tag for the relocated client system content.
-pub(super) const SYSTEM_REMINDER_CLOSE: &str = "</system-reminder>";
+pub(in crate::anthropic_api) const SYSTEM_REMINDER_CLOSE: &str = "</system-reminder>";
 
 /// What one `relocate_client_system` pass LOST, reported upward as a value so
 /// the orchestrator owns every counter call and this module stays free of

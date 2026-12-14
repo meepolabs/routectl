@@ -89,7 +89,7 @@ use marker::{
 /// surface's total, which is precisely how the test-code cut described above
 /// would have hidden the `gemini/schema.rs` markers.
 const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
-    ("anthropic_api/request.rs", 16),
+    ("anthropic_api/request.rs", 17),
     ("bedrock/converse/extras.rs", 6),
     ("bedrock/converse/messages.rs", 23),
     ("bedrock/converse/request.rs", 2),
@@ -122,7 +122,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 120;
+const EXPECTED_LANE_MARKERS: usize = 121;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 26;
 const EXPECTED_STRUCTURAL_MARKERS: usize = 52;
 

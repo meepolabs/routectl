@@ -1072,7 +1072,11 @@ pub(crate) fn normalize_deferring_format_key_warn(
             (Some(AnthropicSystem::Blocks(blocks)), Some(_)) => Some(blocks.len()),
             _ => None,
         };
-        super::wire_edits::declare_system_turn_lift(tap, &req.messages, lifted_block);
+        let into_string = matches!(
+            (&primary, &legacy),
+            (Some(AnthropicSystem::Text(_)), Some(_))
+        );
+        super::wire_edits::declare_system_turn_lift(tap, &req.messages, lifted_block, into_string);
     }
     let system = super::system::append_system(primary, legacy);
 
@@ -1106,7 +1110,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     envelopes.flush();
 
     let (thinking, strip) = shipped_thinking(req, !clear_thinking_misses.is_empty());
-    report_thinking_strip(id, strip, &clear_thinking_misses, tap);
+    report_thinking_strip(id, req, strip, &clear_thinking_misses);
     let output_config = build_output_config(req, thinking.as_ref());
 
     // tool_choice="none" forbids tool use; Anthropic has no native
@@ -1276,6 +1280,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     // never forwarded to the upstream (non-Anthropic providers reject it).
     if context_management && let Some(obj) = body.as_object_mut() {
         obj.remove("context_management");
+        declare_context_management_emulation(req);
     }
 
     // Runs after the provider_extras merge, which lays the client's
@@ -1292,16 +1297,40 @@ pub(crate) fn normalize_deferring_format_key_warn(
     ))
 }
 
+/// Declare the client's `context_management` removed, when the emulation
+/// implements every edit it asks for. An edit type the emulation does not
+/// implement is removed with the key but left undeclared, so the wire check
+/// still reports it.
+fn declare_context_management_emulation(req: &ChatRequest) {
+    let fully_emulated = req
+        .provider_extras
+        .as_ref()
+        .and_then(|extras| extras.get("context_management"))
+        .is_some_and(crate::anthropic_api::context_management::is_fully_emulated);
+    if fully_emulated {
+        super::wire_edits::declare(
+            super::wire_edits::tap_of(req),
+            routectl_core::wire_check::EditSite::ContextManagementEmulation,
+            "/context_management",
+            routectl_core::wire_check::EditKind::Remove,
+        );
+    }
+}
+
 /// Declare and log the pass that removed composed `thinking`. A
 /// context-management cache miss (cold-start or TTL eviction) leaves no
 /// thinking blocks in history for a request that demands thinking, a shape
-/// non-Anthropic upstreams 400 on.
+/// non-Anthropic upstreams 400 on; the turn then runs without thinking, so
+/// the withhold is also counted once per request. Takes the request so a
+/// background probe records nothing.
+/// TRANSLATION-DROP: lane=anthropic class=context_management_thinking_withheld test=a_context_management_cache_miss_counts_once_and_declares_the_thinking_removed
 fn report_thinking_strip(
     id: &str,
+    req: &ChatRequest,
     strip: Option<ThinkingStrip>,
     missed_tool_ids: &[String],
-    tap: Option<&routectl_core::wire_check::WireTap>,
 ) {
+    let tap = super::wire_edits::tap_of(req);
     match strip {
         Some(ThinkingStrip::ForcedToolUse(tool_choice_type)) => {
             super::wire_edits::declare(
@@ -1317,13 +1346,27 @@ fn report_thinking_strip(
                  Anthropic forbids the combo"
             );
         }
-        Some(ThinkingStrip::ContextCacheMiss) => tracing::debug!(
-            provider = id,
-            missed_tool_ids = ?missed_tool_ids,
-            "context_management: cache miss for tool_use ids; \
-             stripped `thinking` from body to avoid upstream 400 \
-             (cold-start or TTL eviction)"
-        ),
+        Some(ThinkingStrip::ContextCacheMiss) => {
+            super::wire_edits::declare(
+                tap,
+                routectl_core::wire_check::EditSite::ContextManagementEmulation,
+                "/thinking",
+                routectl_core::wire_check::EditKind::Remove,
+            );
+            if super::is_client_traffic(req) {
+                crate::translation_drop_metrics::record_translation_drop(
+                    super::LANE,
+                    "context_management_thinking_withheld",
+                );
+            }
+            tracing::debug!(
+                provider = id,
+                missed_tool_ids = ?missed_tool_ids,
+                "context_management: cache miss for tool_use ids; \
+                 stripped `thinking` from body to avoid upstream 400 \
+                 (cold-start or TTL eviction)"
+            );
+        }
         None => {}
     }
 }

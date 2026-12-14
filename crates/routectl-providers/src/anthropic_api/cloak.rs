@@ -42,7 +42,8 @@ use tool_sort::sort_custom_tools_by_name;
 #[cfg(test)]
 use billing::BILLING_PREFIX;
 #[cfg(test)]
-use identity::{INTERACTIVE_IDENTITY_LINE, SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN};
+use identity::INTERACTIVE_IDENTITY_LINE;
+pub(super) use identity::{SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN};
 
 /// Operator-facing cloak mode. Selects how aggressively the OAuth-egress
 /// cloak rewrites the outgoing body. `Auto` (default) preserves the

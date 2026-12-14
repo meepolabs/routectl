@@ -347,6 +347,23 @@ fn reasoning_detail_to_thinking_block(
     }
 }
 
+/// True when the emulation implements everything `context_management`
+/// asks for: an object holding only an `edits` array whose every entry is a
+/// `clear_thinking_20251015` edit. Any other member or edit type is removed
+/// with the key without being acted on.
+pub fn is_fully_emulated(context_management: &serde_json::Value) -> bool {
+    let Some(obj) = context_management.as_object() else {
+        return false;
+    };
+    let Some(edits) = obj.get("edits").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    obj.len() == 1
+        && edits.iter().all(|edit| {
+            edit.get("type").and_then(serde_json::Value::as_str) == Some(CLEAR_THINKING_EDIT_TYPE)
+        })
+}
+
 /// Apply the `clear_thinking_20251015` edit from the inbound
 /// `provider_extras["context_management"]["edits"]` array against an
 /// already-translated `Vec<AnthropicMessage>`. Injects cached thinking

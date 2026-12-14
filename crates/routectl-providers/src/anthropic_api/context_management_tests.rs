@@ -1189,3 +1189,45 @@ fn make_redacted_thinking_detail_pins_shape() {
     assert_eq!(detail.index, Some(3));
     assert_eq!(detail.payload["data"], "opaque-blob");
 }
+
+#[test]
+fn only_a_context_management_of_clear_thinking_edits_is_fully_emulated() {
+    let rows: [(&str, serde_json::Value, bool); 7] = [
+        (
+            "one clear_thinking edit",
+            serde_json::json!({"edits": [{"type": CLEAR_THINKING_EDIT_TYPE, "keep": "all"}]}),
+            true,
+        ),
+        (
+            "two clear_thinking edits",
+            serde_json::json!({"edits": [
+                {"type": CLEAR_THINKING_EDIT_TYPE},
+                {"type": CLEAR_THINKING_EDIT_TYPE, "keep": 1},
+            ]}),
+            true,
+        ),
+        (
+            "an unimplemented edit beside clear_thinking",
+            serde_json::json!({"edits": [
+                {"type": CLEAR_THINKING_EDIT_TYPE},
+                {"type": "clear_tool_uses_20250919"},
+            ]}),
+            false,
+        ),
+        (
+            "an edit with no type",
+            serde_json::json!({"edits": [{"keep": "all"}]}),
+            false,
+        ),
+        (
+            "a member beside edits",
+            serde_json::json!({"edits": [{"type": CLEAR_THINKING_EDIT_TYPE}], "x": 1}),
+            false,
+        ),
+        ("no edits array", serde_json::json!({"edits": "all"}), false),
+        ("not an object", serde_json::json!([]), false),
+    ];
+    for (name, value, expected) in rows {
+        assert_eq!(is_fully_emulated(&value), expected, "{name}");
+    }
+}

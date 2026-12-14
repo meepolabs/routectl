@@ -403,3 +403,186 @@ fn seeded_cache() -> Arc<RwLock<ThinkingCache>> {
     );
     cache
 }
+
+// ---------------------------------------------------------------------------
+// What the emulation declares to the wire check, and what it counts.
+// ---------------------------------------------------------------------------
+
+/// `req` on an admitted tap, assembled with the emulation on: the body and
+/// every declared edit.
+fn tapped_assembly(
+    mut req: ChatRequest,
+    cache: Option<&RwLock<ThinkingCache>>,
+) -> (Value, Vec<routectl_core::wire_check::DeclaredEdit>) {
+    use routectl_core::wire_check::{Leg, WireTap};
+
+    let tap = WireTap::admitted();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+    let body =
+        normalize("test", &req, true, cache, false, true, false).expect("normalize must succeed");
+    (body, tap.take_request().edits(Leg::Request).to_vec())
+}
+
+/// The Fidelity findings of a client body holding `client_member` at its
+/// top-level `key` against the assembled body.
+fn member_findings(
+    key: &str,
+    client_member: &Value,
+    body: &Value,
+    edits: &[routectl_core::wire_check::DeclaredEdit],
+) -> Vec<String> {
+    use routectl_core::wire_check::{LaneClass, diff};
+
+    let client = json!({ key: client_member });
+    let sent = body
+        .get(key)
+        .map_or_else(|| json!({}), |value| json!({ key: value }));
+    diff(&client, &sent, LaneClass::Fidelity, edits)
+        .findings
+        .iter()
+        .map(|finding| finding.path.as_str().to_string())
+        .collect()
+}
+
+fn emulation_edits(edits: &[routectl_core::wire_check::DeclaredEdit]) -> Vec<(EditKindOf, String)> {
+    edits
+        .iter()
+        .filter(|edit| {
+            edit.site() == routectl_core::wire_check::EditSite::ContextManagementEmulation
+        })
+        .map(|edit| (edit.kind(), edit.path().to_string()))
+        .collect()
+}
+
+type EditKindOf = routectl_core::wire_check::EditKind;
+
+#[test]
+fn a_context_management_of_implemented_edits_is_declared_removed() {
+    let rows: [(&str, Value, Vec<&str>); 3] = [
+        (
+            "clear_thinking only",
+            json!({"edits": [{"type": CLEAR_THINKING_EDIT_TYPE, "keep": "all"}]}),
+            vec![],
+        ),
+        (
+            "an unimplemented edit beside clear_thinking",
+            json!({"edits": [
+                {"type": CLEAR_THINKING_EDIT_TYPE, "keep": "all"},
+                {"type": "clear_tool_uses_20250919"},
+            ]}),
+            vec!["/context_management"],
+        ),
+        (
+            "an unimplemented edit alone",
+            json!({"edits": [{"type": "clear_tool_uses_20250919"}]}),
+            vec!["/context_management"],
+        ),
+    ];
+    for (name, client, expected_findings) in rows {
+        let mut req = simple_req();
+        req.provider_extras = Some(json!({"context_management": client}));
+
+        let (body, edits) = tapped_assembly(req, None);
+
+        assert!(body.get("context_management").is_none(), "{name}: {body}");
+        let declared = emulation_edits(&edits)
+            .contains(&(EditKindOf::Remove, "/context_management".to_string()));
+        assert_eq!(declared, expected_findings.is_empty(), "{name}: {edits:?}");
+        assert_eq!(
+            member_findings("context_management", &client, &body, &edits),
+            expected_findings,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_context_management_forwarded_with_the_emulation_off_declares_nothing() {
+    use routectl_core::wire_check::{Leg, WireTap};
+
+    let mut req = req_with_cm_extras();
+    let tap = WireTap::admitted();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+
+    let body = normalize("test", &req, false, None, false, true, false).expect("normalize");
+
+    assert!(body.get("context_management").is_some(), "{body}");
+    assert!(emulation_edits(tap.take_request().edits(Leg::Request)).is_empty());
+}
+
+fn thinking_withheld_count() -> u64 {
+    crate::translation_drop_metrics::translation_drop_snapshot()
+        .into_iter()
+        .find(|e| {
+            e.lane == super::super::LANE && e.drop_class == "context_management_thinking_withheld"
+        })
+        .map_or(0, |e| e.drop_count)
+}
+
+/// The thinking a cache miss withholds is a change the client notices: the
+/// turn runs without thinking. It counts once per request and is declared
+/// at `/thinking`; a cache hit ships thinking, counts nothing and declares
+/// nothing.
+#[test]
+fn a_context_management_cache_miss_counts_once_and_declares_the_thinking_removed() {
+    let client_thinking = json!({"type": "enabled", "budget_tokens": 2048});
+
+    let before = thinking_withheld_count();
+    let missed = Arc::new(small_cache(8));
+    let (miss_body, miss_edits) =
+        tapped_assembly(req_with_tool_use_history_and_cm(), Some(&missed));
+    let after_miss = thinking_withheld_count();
+    let (hit_body, hit_edits) =
+        tapped_assembly(req_with_tool_use_history_and_cm(), Some(&seeded_cache()));
+    let after_hit = thinking_withheld_count();
+
+    assert!(miss_body.get("thinking").is_none(), "{miss_body}");
+    assert_eq!(after_miss - before, 1);
+    assert!(
+        emulation_edits(&miss_edits).contains(&(EditKindOf::Remove, "/thinking".to_string())),
+        "{miss_edits:?}"
+    );
+    assert!(
+        member_findings("thinking", &client_thinking, &miss_body, &miss_edits).is_empty(),
+        "the declared removal clears the client's thinking"
+    );
+    assert!(hit_body.get("thinking").is_some(), "{hit_body}");
+    assert_eq!(after_hit - after_miss, 0, "a cache hit counts nothing");
+    assert!(
+        !emulation_edits(&hit_edits)
+            .iter()
+            .any(|(_, path)| path == "/thinking"),
+        "{hit_edits:?}"
+    );
+}
+
+/// Positive control: the same removal with the declaration taken out is
+/// reported, so the clearing above is the declaration's doing.
+#[test]
+fn a_withheld_thinking_without_its_declaration_is_reported() {
+    let client_thinking = json!({"type": "enabled", "budget_tokens": 2048});
+    let missed = Arc::new(small_cache(8));
+    let (body, mut edits) = tapped_assembly(req_with_tool_use_history_and_cm(), Some(&missed));
+
+    edits.retain(|edit| edit.path() != "/thinking");
+
+    assert_eq!(
+        member_findings("thinking", &client_thinking, &body, &edits),
+        vec!["/thinking"]
+    );
+}
+
+/// A background probe still withholds thinking on a miss but leaves the
+/// counter alone.
+#[test]
+fn a_background_probe_cache_miss_counts_nothing() {
+    let mut req = req_with_tool_use_history_and_cm();
+    req.routectl_internal.background_probe = true;
+    let missed = Arc::new(small_cache(8));
+
+    let before = thinking_withheld_count();
+    let (body, _) = tapped_assembly(req, Some(&missed));
+
+    assert!(body.get("thinking").is_none(), "{body}");
+    assert_eq!(thinking_withheld_count() - before, 0);
+}
