@@ -17,8 +17,11 @@
 //! Responses wire carries the same string form, so its egress takes the
 //! string as sent instead.
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(feature = "bedrock")]
+use serde_json::json;
 
+#[cfg(feature = "bedrock")]
 use routectl_core::sanitize_for_log;
 
 /// One OpenAI-shape `tool_calls` entry, normalized for re-emission.
@@ -28,6 +31,7 @@ use routectl_core::sanitize_for_log;
 /// wrapped under `{"_arguments": "<raw>"}` so the upstream returns a
 /// useful error instead of routectl silently shipping a malformed body --
 /// mirrors the Anthropic-API egress fallback.
+#[cfg(feature = "bedrock")]
 pub struct NormalizedToolCall {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -41,6 +45,7 @@ pub struct NormalizedToolCall {
 /// the upstream rejects the body, so an empty id is replaced with
 /// `call_<index>`. `provider` tags the WARN emitted when an entry's
 /// `arguments` string is not valid JSON.
+#[cfg(feature = "bedrock")]
 pub fn normalize_tool_calls(provider: &str, tool_calls: &[Value]) -> Vec<NormalizedToolCall> {
     tool_calls
         .iter()
@@ -51,15 +56,17 @@ pub fn normalize_tool_calls(provider: &str, tool_calls: &[Value]) -> Vec<Normali
 
 /// One OpenAI-shape `tool_calls` entry for an egress whose wire carries
 /// `arguments` as a string, as the Responses `function_call` item does.
+#[cfg(feature = "openai-responses")]
 pub struct StringArgumentsToolCall {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) arguments: String,
 }
 
-/// The [`normalize_tool_calls`] ids and names, with each `arguments` kept
+/// The `normalize_tool_calls` ids and names, with each `arguments` kept
 /// in string form: a non-empty string byte for byte, an object serialized
 /// compactly, and an empty string or any other value as `{}`.
+#[cfg(feature = "openai-responses")]
 pub fn string_arguments_tool_calls(tool_calls: &[Value]) -> Vec<StringArgumentsToolCall> {
     tool_calls
         .iter()
@@ -80,6 +87,7 @@ pub fn string_arguments_tool_calls(tool_calls: &[Value]) -> Vec<StringArgumentsT
         .collect()
 }
 
+#[cfg(feature = "bedrock")]
 fn normalize_one(provider: &str, index: usize, call: &Value) -> NormalizedToolCall {
     let (id, name) = id_and_name(index, call);
     let function = call.get("function");
@@ -129,6 +137,7 @@ fn id_and_name(index: usize, call: &Value) -> (String, String) {
 /// WARN so the upstream returns a useful error instead of routectl
 /// silently shipping a malformed body. An empty string collapses to an
 /// empty object.
+#[cfg(feature = "bedrock")]
 fn parse_arguments_string(provider: &str, id: &str, raw: &str) -> Value {
     if raw.is_empty() {
         return json!({});
@@ -144,7 +153,7 @@ fn parse_arguments_string(provider: &str, id: &str, raw: &str) -> Value {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bedrock"))]
 mod tests {
     use super::*;
     use serde_json::json;
