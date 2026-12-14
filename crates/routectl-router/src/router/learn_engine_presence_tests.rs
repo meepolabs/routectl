@@ -18,6 +18,9 @@ mod closed_table_presence {
     const MESSAGES_CEILING_FIXTURE: &str = include_str!(
         "../../tests/fixtures/rejections/anthropic-api/max-tokens-above-model-limit-messages.json"
     );
+    const ANTHROPIC_BARE_ADAPTIVE_FIXTURE: &str = include_str!(
+        "../../tests/fixtures/rejections/anthropic-api/thinking-adaptive-unsupported-opus-4-5.json"
+    );
     const SENT_MAX_TOKENS: u32 = 1_000_000;
 
     fn compat_fixture(param: &str) -> &'static str {
@@ -86,7 +89,6 @@ mod closed_table_presence {
         )
     }
 
-    #[cfg(feature = "bedrock")]
     fn adaptive_thinking() -> ChatRequest {
         thinking(json!({"type": "adaptive"}), true, None)
     }
@@ -178,6 +180,9 @@ mod closed_table_presence {
     fn messages_enabled(_: &ChatRequest, _: Value) -> Value {
         messages_body(&enabled_thinking())
     }
+    fn messages_adaptive(_: &ChatRequest, _: Value) -> Value {
+        messages_body(&adaptive_thinking())
+    }
     fn messages_above_limit(_: &ChatRequest, _: Value) -> Value {
         messages_body(&above_limit())
     }
@@ -187,6 +192,10 @@ mod closed_table_presence {
     #[cfg(feature = "bedrock")]
     fn invoke_disabled(_: &ChatRequest, _: Value) -> Value {
         invoke_body(&disabled_thinking())
+    }
+    #[cfg(feature = "bedrock")]
+    fn invoke_adaptive(_: &ChatRequest, _: Value) -> Value {
+        invoke_body(&adaptive_thinking())
     }
     #[cfg(feature = "bedrock")]
     fn invoke_above_limit(_: &ChatRequest, _: Value) -> Value {
@@ -425,6 +434,12 @@ mod closed_table_presence {
                 messages_enabled_rejection,
             ),
             carried(
+                "thinking.type.adaptive, anthropic-api",
+                ANTHROPIC,
+                messages_adaptive,
+                || fixture_rejection(ANTHROPIC_BARE_ADAPTIVE_FIXTURE),
+            ),
+            carried(
                 "max_tokens, anthropic-api",
                 ANTHROPIC,
                 messages_above_limit,
@@ -454,6 +469,10 @@ mod closed_table_presence {
         "../../tests/fixtures/rejections/bedrock/thinking-type-adaptive-unknown-variant-converse.json"
     );
     #[cfg(feature = "bedrock")]
+    const INVOKE_BARE_ADAPTIVE_FIXTURE: &str = include_str!(
+        "../../tests/fixtures/rejections/bedrock/thinking-adaptive-unsupported-invoke-haiku-4-5.json"
+    );
+    #[cfg(feature = "bedrock")]
     const INVOKE_CEILING_FIXTURE: &str = include_str!(
         "../../tests/fixtures/rejections/bedrock/max-tokens-above-model-limit-invoke.json"
     );
@@ -462,13 +481,19 @@ mod closed_table_presence {
         include_str!("../../tests/fixtures/rejections/bedrock/max-tokens-above-model-limit.json");
 
     #[cfg(feature = "bedrock")]
-    fn bedrock_presence_rows() -> [SiteRow; 7] {
+    fn bedrock_presence_rows() -> [SiteRow; 8] {
         [
             carried(
                 "thinking.type.disabled, invoke",
                 INVOKE,
                 invoke_disabled,
                 || fixture_rejection(BEDROCK_DISABLED_FIXTURE),
+            ),
+            carried(
+                "thinking.type.adaptive, invoke",
+                INVOKE,
+                invoke_adaptive,
+                || fixture_rejection(INVOKE_BARE_ADAPTIVE_FIXTURE),
             ),
             carried("max_tokens, invoke", INVOKE, invoke_above_limit, || {
                 fixture_rejection(INVOKE_CEILING_FIXTURE)

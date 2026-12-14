@@ -1,0 +1,6 @@
+{
+  "note": "Tier 1, captured on bedrock (2026-10-22, us.anthropic.claude-haiku-4-5-20251001-v1:0, InvokeModel): thinking.type adaptive sent to a model without adaptive thinking. The refusal names no field path; it is the same text first-party and Bedrock Mantle return. The message is verbatim; the body is the flat {\"message\":...} shape bedrock-runtime returns. lifted_type is the ValidationException discriminator bedrock-runtime sends in x-amzn-ErrorType on a validation 400, namespace stripped, as on the header-captured thinking-type bedrock fixtures; the capture recorded no response headers.",
+  "status": 400,
+  "lifted_type": "ValidationException",
+  "body": "{\"message\":\"adaptive thinking is not supported on this model\"}"
+}

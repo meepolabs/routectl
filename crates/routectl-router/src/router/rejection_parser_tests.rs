@@ -290,11 +290,12 @@ fn every_committed_rejection_fixture_resolves_to_a_row_or_is_reported_unresolved
             "anthropic-api/oauth-token-invalid-anthropic",
             Outcome::NotLocalized,
         ),
-        // The adaptive thinking refusal names no wire path, on the native
-        // endpoint and on Mantle alike.
+        // The bare adaptive thinking refusal names no wire path in prose;
+        // its exact text names the adaptive row, on the native endpoint,
+        // Mantle, Invoke and Converse alike.
         (
             "anthropic-api/thinking-adaptive-unsupported-opus-4-5",
-            Outcome::NotLocalized,
+            Outcome::Row(THINKING_ADAPTIVE_PATH, SelfIdentifying, UnsupportedField),
         ),
         (
             "anthropic-api/thinking-display-enum",
@@ -306,7 +307,7 @@ fn every_committed_rejection_fixture_resolves_to_a_row_or_is_reported_unresolved
         ),
         (
             "anthropic-api/thinking-type-adaptive-unsupported-mantle",
-            Outcome::NotLocalized,
+            Outcome::Row(THINKING_ADAPTIVE_PATH, SelfIdentifying, UnsupportedField),
         ),
         (
             "anthropic-api/thinking-type-disabled-unsupported",
@@ -391,6 +392,14 @@ fn every_committed_rejection_fixture_resolves_to_a_row_or_is_reported_unresolved
         (
             "bedrock/temperature-field-unsupported",
             Outcome::Row(TEMPERATURE_PATH, SelfIdentifying, UnsupportedField),
+        ),
+        (
+            "bedrock/thinking-adaptive-unsupported-converse-haiku-4-5",
+            Outcome::Row(THINKING_ADAPTIVE_PATH, SelfIdentifying, UnsupportedField),
+        ),
+        (
+            "bedrock/thinking-adaptive-unsupported-invoke-haiku-4-5",
+            Outcome::Row(THINKING_ADAPTIVE_PATH, SelfIdentifying, UnsupportedField),
         ),
         (
             "bedrock/thinking-type-disabled-unsupported",
@@ -2274,4 +2283,110 @@ fn the_thinking_type_serde_arm_reads_only_known_thinking_types() {
         let body = bedrock_body(&format!("{CONVERSE_WRAPPER}{message}"));
         assert_eq!(outcome(BEDROCK, 400, &body), expected, "{name}");
     }
+}
+
+/// The bare adaptive refusal exactly as every committed capture spells it.
+const BARE_ADAPTIVE_MESSAGE: &str = "adaptive thinking is not supported on this model";
+
+/// Each committed capture of the bare adaptive refusal names the adaptive row
+/// with `enabled`, the row's one accepted member, on the lane its directory
+/// names.
+///
+/// Mutation check: delete the bare-adaptive arm from `localize_message` ->
+/// red on every row.
+#[test]
+fn each_bare_adaptive_refusal_names_enabled_on_the_adaptive_row() {
+    let cases = [
+        (ANTHROPIC, "thinking-adaptive-unsupported-opus-4-5"),
+        (ANTHROPIC, "thinking-type-adaptive-unsupported-mantle"),
+        (BEDROCK, "thinking-adaptive-unsupported-invoke-haiku-4-5"),
+        (BEDROCK, "thinking-adaptive-unsupported-converse-haiku-4-5"),
+    ];
+
+    for (kind, case) in cases {
+        let (status, body) = fixture(kind, case);
+        let parsed = UpstreamBody::new(body);
+        let rejected = rejected_wire_path(kind, status, parsed.parsed())
+            .unwrap_or_else(|| panic!("{case}: localized"));
+        let named = parse_rejection(
+            crate::router::FieldRepairTable::grounded_only(),
+            kind,
+            crate::router::field_repair::direct_egress(kind),
+            status,
+            parsed.parsed(),
+            SentEffort::Unknown,
+        )
+        .unwrap_or_else(|| panic!("{case}: the captured envelope names the adaptive row"));
+
+        assert!(rejected.presupposes_presence, "{case}");
+        assert_eq!(named.row.path, THINKING_ADAPTIVE_PATH, "{case}");
+        assert_eq!(named.tier, SelfIdentifying, "{case}");
+        assert_eq!(named.kind, UnsupportedField, "{case}");
+        assert_eq!(
+            named.value,
+            Some(RejectionValue::Shape("thinking.type.enabled")),
+            "{case}",
+        );
+    }
+}
+
+/// Only the exact text localizes: a reworded, re-punctuated, recased or
+/// extended message names nothing.
+///
+/// Mutation check: relax the arm to a prefix match -> red on the "extra
+/// suffix" rows.
+#[test]
+fn bare_adaptive_near_misses_localize_nothing() {
+    let exact = BARE_ADAPTIVE_MESSAGE;
+    let (_, captured) = fixture(ANTHROPIC, "thinking-adaptive-unsupported-opus-4-5");
+    let captured: Value = serde_json::from_str(&captured).unwrap();
+    assert_eq!(
+        captured["error"]["message"].as_str(),
+        Some(exact),
+        "premise: the constant is the committed capture's message",
+    );
+    let row = Outcome::Row(THINKING_ADAPTIVE_PATH, SelfIdentifying, UnsupportedField);
+    assert_eq!(
+        outcome(ANTHROPIC, 400, &anthropic_body(exact)),
+        row,
+        "premise: the same harness localizes the exact text",
+    );
+    assert_eq!(
+        outcome(BEDROCK, 400, &bedrock_body(exact)),
+        row,
+        "premise: the same harness localizes the exact Bedrock text",
+    );
+    let for_this_model = "adaptive thinking is not supported for this model";
+    let rows = [
+        ("for this model", anthropic_body(for_this_model)),
+        ("trailing period", anthropic_body(&format!("{exact}."))),
+        (
+            "capitalized",
+            anthropic_body("Adaptive thinking is not supported on this model"),
+        ),
+        (
+            "extra suffix",
+            anthropic_body(&format!("{exact}. Use enabled thinking instead.")),
+        ),
+        (
+            "extra suffix, bedrock",
+            bedrock_body(&format!("{CONVERSE_WRAPPER}{exact} for now")),
+        ),
+        ("for this model, bedrock", bedrock_body(for_this_model)),
+    ];
+
+    let localized: Vec<(&str, Outcome)> = rows
+        .into_iter()
+        .filter_map(|(name, body)| {
+            let kind = if name.ends_with("bedrock") {
+                BEDROCK
+            } else {
+                ANTHROPIC
+            };
+            let read = outcome(kind, 400, &body);
+            (read != Outcome::NotLocalized).then_some((name, read))
+        })
+        .collect();
+
+    assert!(localized.is_empty(), "{localized:#?}");
 }

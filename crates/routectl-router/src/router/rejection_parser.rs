@@ -91,6 +91,12 @@ const THINKING_VARIANT_LEAD_IN: &str = "Failed to deserialize the JSON body into
      Invalid 'thinking': Invalid 'type': unknown variant `";
 const THINKING_VARIANT_MIDDLE: &str = ", expected ";
 
+/// The refusal of adaptive thinking by a model without it, exactly as
+/// captured first-party, on Bedrock Mantle, Invoke and Converse (behind the
+/// model-errors wrapper). The message names no path, so only this exact text
+/// localizes.
+const BARE_ADAPTIVE_UNSUPPORTED: &str = "adaptive thinking is not supported on this model";
+
 /// A `thinking.type` token the off-switch template may name, and the field
 /// path it localizes to.
 struct ThinkingType {
@@ -598,6 +604,7 @@ fn messages_output_ceiling(message: &str) -> Option<Attribution<'static>> {
 
 fn localize_message(message: &str) -> Option<Attribution<'_>> {
     quoted_not_supported(message)
+        .or_else(|| bare_adaptive_unsupported(message))
         .or_else(|| thinking_off_switch(message))
         .or_else(|| messages_output_ceiling(message))
         .or_else(|| unsupported_effort_level(message))
@@ -622,6 +629,24 @@ fn quoted_not_supported(message: &str) -> Option<Attribution<'_>> {
         kind: RejectionKind::UnsupportedField,
         presupposes_presence: replacement.is_some(),
         replacements: replacement.flatten().into_iter().collect(),
+        ceiling: None,
+        echoed: None,
+        extra_member: false,
+    })
+}
+
+/// `adaptive thinking is not supported on this model`, verbatim: refuses
+/// type adaptive and names `enabled`, the adaptive row's one accepted type.
+fn bare_adaptive_unsupported(message: &str) -> Option<Attribution<'static>> {
+    if message != BARE_ADAPTIVE_UNSUPPORTED {
+        return None;
+    }
+    Some(Attribution {
+        path: thinking_type("adaptive")?.path,
+        tier: SignalTier::SelfIdentifying,
+        kind: RejectionKind::UnsupportedField,
+        presupposes_presence: true,
+        replacements: vec![thinking_type("enabled")?.path],
         ceiling: None,
         echoed: None,
         extra_member: false,

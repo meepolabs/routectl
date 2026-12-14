@@ -1054,6 +1054,124 @@ fn bedrock_adaptive_rejection() -> Error {
     )
 }
 
+/// The `body` of a committed rejection fixture.
+fn committed_body(fixture: &str) -> String {
+    let fixture: serde_json::Value = serde_json::from_str(fixture).expect("the fixture is JSON");
+    fixture["body"]
+        .as_str()
+        .expect("the fixture carries its body")
+        .to_string()
+}
+
+/// The committed first-party refusal of adaptive thinking, which names no
+/// field path.
+fn anthropic_bare_adaptive_rejection() -> Error {
+    Error::upstream(
+        "thinking-seat",
+        400,
+        committed_body(include_str!(
+            "../../tests/fixtures/rejections/anthropic-api/thinking-adaptive-unsupported-opus-4-5.json"
+        )),
+    )
+}
+
+/// The same refusal as the committed Invoke capture returned it.
+#[cfg(feature = "bedrock")]
+fn invoke_bare_adaptive_rejection() -> Error {
+    Error::upstream_with_body(
+        "thinking-seat",
+        400,
+        routectl_core::UpstreamBody::new(committed_body(include_str!(
+            "../../tests/fixtures/rejections/bedrock/thinking-adaptive-unsupported-invoke-haiku-4-5.json"
+        ))),
+        None,
+        Some("ValidationException".to_string()),
+        None,
+    )
+}
+
+/// A lane name, its provider block, its committed refusal, and the provider
+/// kind its verdict is learned under.
+type BareAdaptiveLane = (&'static str, &'static str, fn() -> Error, &'static str);
+
+/// The bare adaptive refusal is repaired on each lane that returns it: one
+/// retry with the legacy `enabled` shape at the budget the request's
+/// canonical reasoning composes, and the lane learns `enabled` for adaptive.
+///
+/// Mutation check: delete the bare-adaptive arm from the rejection parser ->
+/// red (the refusal reaches the client after one attempt).
+#[tokio::test]
+async fn a_bare_adaptive_refusal_retries_once_with_enabled_thinking_and_learns_it() {
+    let rows: Vec<BareAdaptiveLane> = vec![
+        (
+            "direct",
+            ANTHROPIC_API_TOML,
+            anthropic_bare_adaptive_rejection,
+            ANTHROPIC_API_KIND,
+        ),
+        #[cfg(feature = "bedrock")]
+        (
+            "invoke",
+            BEDROCK_TOML,
+            invoke_bare_adaptive_rejection,
+            "bedrock",
+        ),
+    ];
+    let budget =
+        routectl_providers::anthropic_api::legacy_thinking_budget(&anthropic_adaptive_req(32_000))
+            .expect("premise: the request composes a legacy budget");
+
+    for (name, provider_toml, rejection, kind) in rows {
+        let seat = Arc::new(ThinkingTypeSeat::refusing_types(
+            &["adaptive"],
+            rejection,
+            AfterRefusal::Serve,
+        ));
+        let router = thinking_chain(
+            &[(provider_toml, Arc::clone(&seat))],
+            WireCheckParams::default(),
+        );
+
+        let dispatched = router
+            .complete_with_options(anthropic_adaptive_req(32_000), RouterOptions::new())
+            .await;
+
+        assert!(
+            dispatched.result.is_ok(),
+            "{name}: {:?}",
+            dispatched.result.err()
+        );
+        let bodies = seat.bodies();
+        assert_eq!(bodies.len(), 2, "{name}: one refused attempt, one retry");
+        assert_eq!(bodies[0]["thinking"]["type"], "adaptive", "{name}");
+        assert_eq!(
+            bodies[1]["thinking"],
+            json!({"type": "enabled", "budget_tokens": budget, "display": "omitted"}),
+            "{name}: the retry sends the legacy shape at the composed budget",
+        );
+        let adaptive_key = crate::field_capability::field_capability_key("thinking.type.adaptive")
+            .expect("a qualified path");
+        assert_eq!(
+            dispatched
+                .meta
+                .learned_capabilities
+                .iter()
+                .map(|event| (
+                    event.capability_key.clone(),
+                    event.value,
+                    event.provider_kind.clone()
+                ))
+                .collect::<Vec<_>>(),
+            vec![(
+                adaptive_key,
+                Some(crate::VerdictValue::Shape("thinking.type.enabled")),
+                kind.to_string(),
+            )],
+            "{name}: the served retry learns enabled for adaptive",
+        );
+    }
+}
+
 /// [`anthropic_adaptive_req`] with its client body captured for the wire
 /// check.
 #[cfg(feature = "bedrock")]
