@@ -358,18 +358,22 @@ const DOCUMENT_TEXT_SIBLING: &str = ".";
 /// left as sent.
 ///
 /// A `{cachePoint}` the dropped block anchored stays where it was when a
-/// real block precedes it in the turn, and otherwise moves to the end of
-/// the previous emitted message: either way it still caches the same
-/// prefix and never follows nothing.
+/// block that can anchor it precedes it in the turn, and otherwise moves
+/// to the end of the previous emitted message: either way it still caches
+/// the same prefix and never follows nothing. When the block it would
+/// follow cannot anchor it, the marker is dropped instead.
 // TRANSLATION-DROP: structural -- an empty text block carries no characters to emit, and a cache breakpoint it anchored stays on the block before it
 fn drop_empty_text_blocks(out: &mut [ConverseMessage], blocks: &mut Vec<ConverseContentBlock>) {
     let mut kept: Vec<ConverseContentBlock> = Vec::with_capacity(blocks.len());
+    let mut follows_dropped_text = false;
     for block in blocks.drain(..) {
         let is_empty_text =
             matches!(&block, ConverseContentBlock::Text { text } if text.is_empty());
-        let repeats_cache_point = matches!(block, ConverseContentBlock::CachePoint { .. })
-            && matches!(kept.last(), Some(ConverseContentBlock::CachePoint { .. }));
-        if !is_empty_text && !repeats_cache_point {
+        let unanchored_cache_point = follows_dropped_text
+            && matches!(block, ConverseContentBlock::CachePoint { .. })
+            && kept.last().is_some_and(|b| !can_anchor_cache_point(b));
+        follows_dropped_text = is_empty_text;
+        if !is_empty_text && !unanchored_cache_point {
             kept.push(block);
         }
     }
@@ -378,8 +382,7 @@ fn drop_empty_text_blocks(out: &mut [ConverseMessage], blocks: &mut Vec<Converse
 }
 
 /// Move a `{cachePoint}` that opens `blocks` onto the end of the previous
-/// emitted message, or drop it when there is no real block there for it
-/// to follow.
+/// emitted message, or drop it when the block there cannot anchor it.
 fn anchor_leading_cache_point(out: &mut [ConverseMessage], blocks: &mut Vec<ConverseContentBlock>) {
     if !matches!(
         blocks.first(),
@@ -389,13 +392,21 @@ fn anchor_leading_cache_point(out: &mut [ConverseMessage], blocks: &mut Vec<Conv
     }
     let cache_point = blocks.remove(0);
     if let Some(previous) = out.last_mut()
-        && previous
-            .content
-            .last()
-            .is_some_and(|b| !matches!(b, ConverseContentBlock::CachePoint { .. }))
+        && previous.content.last().is_some_and(can_anchor_cache_point)
     {
         previous.content.push(cache_point);
     }
+}
+
+/// Whether a `{cachePoint}` left by a dropped empty text block may follow
+/// `block`. Neither another cache point nor a reasoning block anchors one:
+/// the marker belonged to an empty block, so dropping it loses no content,
+/// and it is never placed on a reasoning block.
+const fn can_anchor_cache_point(block: &ConverseContentBlock) -> bool {
+    !matches!(
+        block,
+        ConverseContentBlock::CachePoint { .. } | ConverseContentBlock::ReasoningContent { .. }
+    )
 }
 
 /// User-role content. Plain text -> `[{text}]`; null -> empty (AWS

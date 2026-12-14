@@ -258,6 +258,56 @@ fn no_message_level_text_block_is_empty_on_any_writer_path() {
             ]),
         ),
         (
+            "assistant reasoning then empty cached text part drops its cachePoint",
+            vec![
+                msg(Role::User, text("calc 2+2")),
+                Message {
+                    reasoning_details: vec![signed_reasoning()],
+                    ..assistant_calling_calc(MessageContent::Parts(vec![text_part(
+                        "",
+                        Some(CacheControl::ephemeral_5m()),
+                    )]))
+                },
+                tool_result(text("4")),
+            ],
+            json!([
+                {"role": "user", "content": [{"text": "calc 2+2"}]},
+                {"role": "assistant", "content": [
+                    {"reasoningContent": {"reasoningText": {
+                        "text": "add the numbers", "signature": "sig_abc"
+                    }}},
+                    calc_tool_use(),
+                ]},
+                {"role": "user", "content": [calc_tool_result(json!([{"text": "4"}]))]},
+            ]),
+        ),
+        (
+            "empty cached text opening a turn after a reasoning-only assistant turn drops its cachePoint",
+            vec![
+                msg(Role::User, text("first")),
+                Message {
+                    reasoning_details: vec![signed_reasoning()],
+                    ..msg(Role::Assistant, text(""))
+                },
+                msg(
+                    Role::User,
+                    MessageContent::Parts(vec![
+                        text_part("", Some(CacheControl::ephemeral_5m())),
+                        text_part("next", None),
+                    ]),
+                ),
+            ],
+            json!([
+                {"role": "user", "content": [{"text": "first"}]},
+                {"role": "assistant", "content": [
+                    {"reasoningContent": {"reasoningText": {
+                        "text": "add the numbers", "signature": "sig_abc"
+                    }}},
+                ]},
+                {"role": "user", "content": [{"text": "next"}]},
+            ]),
+        ),
+        (
             "document-only user turn gets a non-empty text sibling",
             vec![msg(Role::User, MessageContent::Parts(vec![pdf_part()]))],
             json!([{"role": "user", "content": [
