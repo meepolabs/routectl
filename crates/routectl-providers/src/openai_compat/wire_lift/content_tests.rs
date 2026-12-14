@@ -24,6 +24,14 @@ fn tool_reference() -> Value {
     json!({"type": "tool_reference", "tool_name": "mcp_foo"})
 }
 
+fn nameless_tool_reference() -> Value {
+    json!({"type": "tool_reference", "name": "mcp_foo"})
+}
+
+fn tool_reference_text() -> Value {
+    text("Tool reference: mcp_foo")
+}
+
 fn responses_audio_part() -> Value {
     json!({
         "type": "input_audio_x",
@@ -101,12 +109,13 @@ fn drop_count() -> u64 {
 }
 
 /// What one translation produced: the wire `messages`, the drop delta, the
-/// declared removals of a content part and of a whole message, and the WARN
-/// events.
+/// declared removals and rewrites of a content part, the declared removals of
+/// a whole message, and the WARN events.
 struct Run {
     messages: Value,
     drop_delta: u64,
     declared_part_removals: usize,
+    declared_part_rewrites: usize,
     declared_message_removals: Vec<String>,
     warns: Vec<routectl_testkit::CapturedEvent>,
 }
@@ -135,12 +144,21 @@ fn translate(provenance: RequestProvenance, messages: Vec<Message>) -> Run {
     });
     let drop_delta = drop_count() - before;
 
-    let removals: Vec<String> = tap
+    let edits: Vec<(EditKind, String)> = tap
         .take_request()
         .edits(Leg::Request)
         .iter()
-        .filter(|e| e.site() == EditSite::DialectFieldStrip && e.kind() == EditKind::Remove)
-        .map(|e| e.path().to_owned())
+        .filter(|e| e.site() == EditSite::DialectFieldStrip)
+        .map(|e| (e.kind(), e.path().to_owned()))
+        .collect();
+    let declared_part_rewrites = edits
+        .iter()
+        .filter(|(kind, path)| *kind == EditKind::Rewrite && path == "/messages/*/content/*")
+        .count();
+    let removals: Vec<String> = edits
+        .into_iter()
+        .filter(|(kind, _)| *kind == EditKind::Remove)
+        .map(|(_, path)| path)
         .collect();
     let declared_part_removals = removals
         .iter()
@@ -157,6 +175,7 @@ fn translate(provenance: RequestProvenance, messages: Vec<Message>) -> Run {
         messages: body["messages"].clone(),
         drop_delta,
         declared_part_removals,
+        declared_part_rewrites,
         declared_message_removals,
         warns: events
             .into_iter()
@@ -175,6 +194,8 @@ struct Row {
     dropped: &'static [(&'static str, &'static str)],
     drop_delta: u64,
     removed_messages: &'static [&'static str],
+    /// Whether one content-part rewrite is declared for the request.
+    rewritten: bool,
 }
 
 fn user_turn_row(
@@ -196,6 +217,26 @@ fn user_turn_row(
         dropped,
         drop_delta: u64::from(!dropped.is_empty()),
         removed_messages: &[],
+        rewritten: false,
+    }
+}
+
+/// A user turn whose `block` the egress translates into `translated`.
+fn translated_row(
+    name: &'static str,
+    provenance: RequestProvenance,
+    block: Value,
+    translated: Value,
+) -> Row {
+    Row {
+        name,
+        provenance,
+        input: vec![turn(Role::User, vec![text("keep me"), block])],
+        wire: json!([{"role": "user", "content": [text("keep me"), translated]}]),
+        dropped: &[],
+        drop_delta: 0,
+        removed_messages: &[],
+        rewritten: true,
     }
 }
 
@@ -214,12 +255,54 @@ fn rows() -> Vec<Row> {
             tool_removal(),
             &[("tool_removal", "message 0")],
         ),
-        user_turn_row(
-            "anthropic tool_reference drops",
+        translated_row(
+            "anthropic tool_reference becomes text",
             P::AnthropicIngress,
             tool_reference(),
+            tool_reference_text(),
+        ),
+        translated_row(
+            "responses tool_reference becomes text",
+            P::ResponsesIngress,
+            tool_reference(),
+            tool_reference_text(),
+        ),
+        user_turn_row(
+            "anthropic tool_reference with no tool_name drops",
+            P::AnthropicIngress,
+            nameless_tool_reference(),
             &[("tool_reference", "message 0")],
         ),
+        user_turn_row(
+            "chat tool_reference forwards",
+            P::OpenaiIngress,
+            tool_reference(),
+            &[],
+        ),
+        user_turn_row(
+            "library tool_reference forwards",
+            P::Library,
+            tool_reference(),
+            &[],
+        ),
+        Row {
+            name: "two tool_references declare one rewrite",
+            provenance: P::AnthropicIngress,
+            input: vec![
+                turn(Role::User, vec![tool_reference()]),
+                plain(Role::Assistant, "ok"),
+                turn(Role::User, vec![text("more"), tool_reference()]),
+            ],
+            wire: json!([
+                {"role": "user", "content": [tool_reference_text()]},
+                {"role": "assistant", "content": "ok"},
+                {"role": "user", "content": [text("more"), tool_reference_text()]},
+            ]),
+            dropped: &[],
+            drop_delta: 0,
+            removed_messages: &[],
+            rewritten: true,
+        },
         user_turn_row(
             "responses input_audio_x drops",
             P::ResponsesIngress,
@@ -252,7 +335,7 @@ fn rows() -> Vec<Row> {
                 plain(Role::Assistant, "ok"),
                 turn(
                     Role::User,
-                    vec![tool_removal(), text("two"), tool_reference()],
+                    vec![tool_removal(), text("two"), nameless_tool_reference()],
                 ),
             ],
             wire: json!([
@@ -267,6 +350,7 @@ fn rows() -> Vec<Row> {
             ],
             drop_delta: 1,
             removed_messages: &[],
+            rewritten: false,
         },
         Row {
             name: "block-only system turn is removed",
@@ -285,6 +369,7 @@ fn rows() -> Vec<Row> {
             dropped: &[("tool_addition", "message 1")],
             drop_delta: 1,
             removed_messages: &["/messages/1"],
+            rewritten: false,
         },
         Row {
             name: "later drops name the index before a removal",
@@ -300,6 +385,7 @@ fn rows() -> Vec<Row> {
             ],
             drop_delta: 1,
             removed_messages: &["/messages/0"],
+            rewritten: false,
         },
         Row {
             name: "library document-only system turn is removed",
@@ -316,6 +402,7 @@ fn rows() -> Vec<Row> {
             dropped: &[("document", "message 1")],
             drop_delta: 0,
             removed_messages: &["/messages/1"],
+            rewritten: false,
         },
         Row {
             name: "already empty system turn is kept",
@@ -333,6 +420,7 @@ fn rows() -> Vec<Row> {
             dropped: &[],
             drop_delta: 0,
             removed_messages: &[],
+            rewritten: false,
         },
         Row {
             name: "anthropic known non-text blocks pass",
@@ -348,6 +436,7 @@ fn rows() -> Vec<Row> {
             dropped: &[],
             drop_delta: 0,
             removed_messages: &[],
+            rewritten: false,
         },
     ]
 }
@@ -366,6 +455,12 @@ fn mismatches(row: &Row, run: &Run) -> Vec<String> {
         out.push(format!(
             "{name}: declared part removals {}",
             run.declared_part_removals
+        ));
+    }
+    if run.declared_part_rewrites != usize::from(row.rewritten) {
+        out.push(format!(
+            "{name}: declared part rewrites {}",
+            run.declared_part_rewrites
         ));
     }
     if run.declared_message_removals != row.removed_messages {

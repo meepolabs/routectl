@@ -167,8 +167,17 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `content: []`, for every client, and declared as a removal at its index
   in the egress wire body (which can differ from the client's index when
   an ingress lifted system turns out of the request); a system turn sent
-  with no blocks is left alone. Blocks nested inside a
-  `tool_result` are not covered.
+  with no blocks is left alone. Claude Code's tool search also returns
+  `tool_reference` blocks, at the top level and inside a `tool_result`,
+  which DeepSeek answers with `422 unknown variant tool_reference`. From
+  another ingress such a block with a string `tool_name` becomes the text
+  block `Tool reference: <tool_name>` (declared once per request as a
+  rewrite), so a tool result left with text only ships as a string; one
+  without a `tool_name` takes the drop above. The tool-result lift
+  (`openai_compat/wire_lift/tool_result.rs`) applies the same rule to the
+  blocks nested in a result, counting a dropped one as
+  `tool_result_unknown_block_unrepresentable`, so a strict host is not
+  sent an array tool message that only foreign blocks made.
 
 ## Anthropic API surface
 

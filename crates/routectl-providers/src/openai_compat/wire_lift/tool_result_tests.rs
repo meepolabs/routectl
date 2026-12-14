@@ -1185,3 +1185,308 @@ fn two_dropped_inner_documents_count_as_one_request_drop() {
         "two dropped blocks in one request must count once"
     );
 }
+
+/// Blocks nested in a tool result through the whole request translation:
+/// a `tool_reference` becomes text and an unmodeled block is dropped and
+/// counted when the request came from another dialect, and both forward
+/// unchanged when the request was written for this wire.
+mod nested_blocks_by_provenance {
+    use routectl_core::wire_check::{EditKind, EditSite, Leg, WireTap};
+    use routectl_core::{
+        ChatRequest, ContentPart, Message, MessageContent, RequestProvenance, Role,
+    };
+    use serde_json::{Value, json};
+
+    use crate::openai_compat::HistoryReasoning;
+    use crate::openai_compat::dialect::ReasoningDialect;
+    use crate::openai_compat::request::normalize;
+
+    const CLASS: &str = "tool_result_unknown_block_unrepresentable";
+    const NESTED: &str = "/messages/*/content/*/content/*";
+
+    fn tool_reference() -> Value {
+        json!({"type": "tool_reference", "tool_name": "mcp__docs__search"})
+    }
+
+    fn nameless_tool_reference() -> Value {
+        json!({"type": "tool_reference", "name": "mcp__docs__search"})
+    }
+
+    fn future_block() -> Value {
+        json!({"type": "future_block", "payload": {"k": 1}})
+    }
+
+    fn text(body: &str) -> Value {
+        json!({"type": "text", "text": body})
+    }
+
+    fn tool_result(id: &str, content: Value) -> Value {
+        json!({"type": "tool_result", "tool_use_id": id, "content": content})
+    }
+
+    fn tool_message(id: &str, content: Value) -> Value {
+        json!({"role": "tool", "tool_call_id": id, "content": content})
+    }
+
+    /// One user turn carrying `results`, decoded through `ContentPart`'s own
+    /// deserializer so each block takes the shape an ingress gives it.
+    fn results_turn(results: Vec<Value>) -> Message {
+        let parts: Vec<ContentPart> =
+            serde_json::from_value(Value::Array(results)).expect("blocks decode");
+        Message {
+            refusal: None,
+            role: Role::User,
+            content: MessageContent::Parts(parts),
+            reasoning: None,
+            reasoning_details: vec![],
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            extras: serde_json::Map::new(),
+        }
+    }
+
+    fn drop_count() -> u64 {
+        crate::translation_drop_metrics::translation_drop_snapshot()
+            .into_iter()
+            .find(|e| e.lane == "openai-compat" && e.drop_class == CLASS)
+            .map_or(0, |e| e.drop_count)
+    }
+
+    /// What one translation produced: the wire `messages`, the drop delta,
+    /// the declared nested removals and rewrites, and the WARN `what`s.
+    struct Run {
+        messages: Value,
+        drop_delta: u64,
+        nested_removals: usize,
+        nested_rewrites: usize,
+        warned: Vec<String>,
+    }
+
+    fn translate(provenance: RequestProvenance, results: Vec<Value>) -> Run {
+        let tap = WireTap::default();
+        let mut req = ChatRequest {
+            model: "m".into(),
+            messages: vec![results_turn(results)].into(),
+            ..Default::default()
+        };
+        req.routectl_internal.provenance = provenance;
+        req.routectl_internal.wire_tap = Some(tap.clone());
+
+        let before = drop_count();
+        let mut body = Value::Null;
+        let events = routectl_testkit::capture_events(|| {
+            body = normalize(
+                "test",
+                &req,
+                ReasoningDialect::Passthrough,
+                HistoryReasoning::Auto,
+                None,
+            )
+            .expect("normalize");
+        });
+        let drop_delta = drop_count() - before;
+
+        let nested: Vec<EditKind> = tap
+            .take_request()
+            .edits(Leg::Request)
+            .iter()
+            .filter(|e| e.site() == EditSite::DialectFieldStrip && e.path() == NESTED)
+            .map(|e| e.kind())
+            .collect();
+        Run {
+            messages: body["messages"].clone(),
+            drop_delta,
+            nested_removals: nested.iter().filter(|k| **k == EditKind::Remove).count(),
+            nested_rewrites: nested.iter().filter(|k| **k == EditKind::Rewrite).count(),
+            warned: events
+                .into_iter()
+                .filter(|e| e.level == tracing::Level::WARN)
+                .map(|e| e.field("what").unwrap_or_default().to_owned())
+                .collect(),
+        }
+    }
+
+    struct Row {
+        name: &'static str,
+        provenance: RequestProvenance,
+        results: Vec<Value>,
+        wire: Value,
+        /// Tag named by each dropped block's WARN, in emission order.
+        dropped: &'static [&'static str],
+        rewritten: bool,
+    }
+
+    fn rows() -> Vec<Row> {
+        use RequestProvenance as P;
+        vec![
+            Row {
+                name: "anthropic nested tool_reference joins the text",
+                provenance: P::AnthropicIngress,
+                results: vec![tool_result("t1", json!([text("found"), tool_reference()]))],
+                wire: json!([tool_message(
+                    "t1",
+                    json!("found\n\nTool reference: mcp__docs__search")
+                )]),
+                dropped: &[],
+                rewritten: true,
+            },
+            Row {
+                name: "anthropic tool_reference-only result is a string",
+                provenance: P::AnthropicIngress,
+                results: vec![tool_result("t1", json!([tool_reference()]))],
+                wire: json!([tool_message(
+                    "t1",
+                    json!("Tool reference: mcp__docs__search")
+                )]),
+                dropped: &[],
+                rewritten: true,
+            },
+            Row {
+                name: "responses nested tool_reference becomes text",
+                provenance: P::ResponsesIngress,
+                results: vec![tool_result("t1", json!([tool_reference()]))],
+                wire: json!([tool_message(
+                    "t1",
+                    json!("Tool reference: mcp__docs__search")
+                )]),
+                dropped: &[],
+                rewritten: true,
+            },
+            Row {
+                name: "anthropic nested tool_reference with no tool_name drops",
+                provenance: P::AnthropicIngress,
+                results: vec![tool_result(
+                    "t1",
+                    json!([text("found"), nameless_tool_reference()]),
+                )],
+                wire: json!([tool_message("t1", json!("found"))]),
+                dropped: &["tool_reference"],
+                rewritten: false,
+            },
+            Row {
+                name: "anthropic nested unknown block drops",
+                provenance: P::AnthropicIngress,
+                results: vec![tool_result("t1", json!([text("found"), future_block()]))],
+                wire: json!([tool_message("t1", json!("found"))]),
+                dropped: &["future_block"],
+                rewritten: false,
+            },
+            Row {
+                name: "responses nested unknown block drops",
+                provenance: P::ResponsesIngress,
+                results: vec![tool_result("t1", json!([future_block()]))],
+                wire: json!([tool_message("t1", json!(""))]),
+                dropped: &["future_block"],
+                rewritten: false,
+            },
+            Row {
+                name: "two results declare and count once each",
+                provenance: P::AnthropicIngress,
+                results: vec![
+                    tool_result("t1", json!([tool_reference(), future_block()])),
+                    tool_result("t2", json!([future_block(), tool_reference()])),
+                ],
+                wire: json!([
+                    tool_message("t1", json!("Tool reference: mcp__docs__search")),
+                    tool_message("t2", json!("Tool reference: mcp__docs__search")),
+                ]),
+                dropped: &["future_block", "future_block"],
+                rewritten: true,
+            },
+            Row {
+                name: "chat nested tool_reference forwards",
+                provenance: P::OpenaiIngress,
+                results: vec![tool_result("t1", json!([text("found"), tool_reference()]))],
+                wire: json!([tool_message("t1", json!([text("found"), tool_reference()]))]),
+                dropped: &[],
+                rewritten: false,
+            },
+            Row {
+                name: "chat nested unknown block forwards",
+                provenance: P::OpenaiIngress,
+                results: vec![tool_result("t1", json!([text("found"), future_block()]))],
+                wire: json!([tool_message("t1", json!([text("found"), future_block()]))]),
+                dropped: &[],
+                rewritten: false,
+            },
+            Row {
+                name: "library nested unknown block forwards",
+                provenance: P::Library,
+                results: vec![tool_result("t1", json!([future_block()]))],
+                wire: json!([tool_message("t1", json!([future_block()]))]),
+                dropped: &[],
+                rewritten: false,
+            },
+            Row {
+                name: "anthropic string tool result is unchanged",
+                provenance: P::AnthropicIngress,
+                results: vec![tool_result("t1", json!("42"))],
+                wire: json!([tool_message("t1", json!("42"))]),
+                dropped: &[],
+                rewritten: false,
+            },
+            Row {
+                name: "anthropic text-only tool result joins unchanged",
+                provenance: P::AnthropicIngress,
+                results: vec![tool_result("t1", json!([text("a"), text("b")]))],
+                wire: json!([tool_message("t1", json!("a\n\nb"))]),
+                dropped: &[],
+                rewritten: false,
+            },
+        ]
+    }
+
+    /// Every way `run` differs from what `row` expects, one line each.
+    fn mismatches(row: &Row, run: &Run) -> Vec<String> {
+        let name = row.name;
+        let mut out = Vec::new();
+        if run.messages != row.wire {
+            out.push(format!("{name}: wire messages {}", run.messages));
+        }
+        let dropped = !row.dropped.is_empty();
+        if run.drop_delta != u64::from(dropped) {
+            out.push(format!("{name}: drop counter delta {}", run.drop_delta));
+        }
+        if run.nested_removals != usize::from(dropped) {
+            out.push(format!(
+                "{name}: declared nested removals {}",
+                run.nested_removals
+            ));
+        }
+        if run.nested_rewrites != usize::from(row.rewritten) {
+            out.push(format!(
+                "{name}: declared nested rewrites {}",
+                run.nested_rewrites
+            ));
+        }
+        let matches_row = run.warned.len() == row.dropped.len()
+            && run
+                .warned
+                .iter()
+                .zip(row.dropped)
+                .all(|(what, tag)| what.contains(tag));
+        if !matches_row {
+            out.push(format!("{name}: WARN what {:?}", run.warned));
+        }
+        out
+    }
+
+    #[test]
+    fn nested_tool_references_become_text_and_unmodeled_blocks_follow_the_request_wire() {
+        // Arrange
+        let rows = rows();
+
+        // Act
+        let failures: Vec<String> = rows
+            .into_iter()
+            .flat_map(|row| {
+                let run = translate(row.provenance, row.results.clone());
+                mismatches(&row, &run)
+            })
+            .collect();
+
+        // Assert
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+}

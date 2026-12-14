@@ -14,6 +14,11 @@
 //!   {"type":"document", ...}
 //!     -> warn + drop (no OpenAI chat-completions equivalent)
 //!
+//!   {"type":"tool_reference", "tool_name":"..."}
+//!     -> {"type":"text", "text":"Tool reference: <tool_name>"} when the
+//!        request came from another wire, declared once per request; a
+//!        tool_reference with no string `tool_name` takes the arm below.
+//!
 //!   {"type":"tool_addition", ...}   (any tag no canonical content part has)
 //!     -> forwarded unchanged when the request was written for this wire
 //!        (a Chat Completions client or a library caller); otherwise
@@ -53,6 +58,7 @@ struct ContentDropTally {
     document: bool,
     image_source: bool,
     unmodeled_block: bool,
+    tool_reference_text: bool,
 }
 
 impl ContentDropTally {
@@ -86,6 +92,16 @@ impl ContentDropTally {
                 );
             }
         }
+        if self.tool_reference_text
+            && let Some(tap) = tap
+        {
+            crate::wire_declare::declare(
+                tap,
+                EditSite::DialectFieldStrip,
+                "/messages/*/content/*",
+                EditKind::Rewrite,
+            );
+        }
     }
 }
 
@@ -94,13 +110,13 @@ impl ContentDropTally {
 /// members on this lane: a library caller keeps forwarding here, while the
 /// Responses egress drops a library caller's unmodeled parts.
 #[derive(Clone, Copy)]
-enum UnmodeledBlocks {
+pub(super) enum UnmodeledBlocks {
     Forward,
     Drop,
 }
 
 impl UnmodeledBlocks {
-    fn for_request(req: &ChatRequest) -> Self {
+    pub(super) fn for_request(req: &ChatRequest) -> Self {
         if super::super::carriers::emits_carriers(req) {
             Self::Forward
         } else {
@@ -271,13 +287,18 @@ fn rewrite_parts(
                     );
                     parts.push(part);
                 }
-                // A block written for another wire (an Anthropic client's
-                // `tool_addition`, a Responses client's own part types) has
-                // no Chat Completions content type, and a strict host
-                // rejects the whole request over it. The rest of the turn
-                // still ships.
-                // TRANSLATION-DROP: lane=openai-compat class=unknown_content_block_unrepresentable test=unmodeled_blocks_forward_on_their_own_wire_and_drop_counted_elsewhere
                 UnmodeledBlocks::Drop => {
+                    if let Some(translated) = tool_reference_as_text(&part) {
+                        tally.tool_reference_text = true;
+                        parts.push(translated);
+                        continue;
+                    }
+                    // A block written for another wire (an Anthropic client's
+                    // `tool_addition`, a Responses client's own part types)
+                    // has no Chat Completions content type, and a strict host
+                    // rejects the whole request over it. The rest of the turn
+                    // still ships.
+                    // TRANSLATION-DROP: lane=openai-compat class=unknown_content_block_unrepresentable test=unmodeled_blocks_forward_on_their_own_wire_and_drop_counted_elsewhere
                     tally.unmodeled_block = true;
                     drop_unrepresentable(
                         id,
@@ -321,6 +342,26 @@ fn tag_kind(tag: &str) -> PartKind<'_> {
         known if is_known_part_tag(known) => PartKind::Other,
         unmodeled => PartKind::Unmodeled(unmodeled),
     }
+}
+
+/// Whether no canonical content part has the tag `tag`.
+pub(super) fn is_unmodeled_tag(tag: &str) -> bool {
+    matches!(tag_kind(tag), PartKind::Unmodeled(_))
+}
+
+/// The text block a `tool_reference` block becomes on this wire, which has
+/// no content type naming a tool. `None` for any other block, and for a
+/// `tool_reference` with no string `tool_name`.
+pub(super) fn tool_reference_as_text(part: &Value) -> Option<Value> {
+    let obj = part.as_object()?;
+    if obj.get("type").and_then(Value::as_str) != Some("tool_reference") {
+        return None;
+    }
+    let name = obj.get("tool_name").and_then(Value::as_str)?;
+    Some(serde_json::json!({
+        "type": "text",
+        "text": format!("Tool reference: {name}")
+    }))
 }
 
 /// Whether this lift passes a part tagged `tag` on unchanged because the

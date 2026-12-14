@@ -36,12 +36,23 @@
 //!
 //! A user message between two results would end the tool-result
 //! segment and orphan the second result, hence one message per run.
+//!
+//! A request written for another wire gets the content lift's treatment of
+//! foreign blocks inside its results too: a `tool_reference` becomes a text
+//! block naming the tool, and a block whose tag no canonical content part
+//! has is dropped. A request written for this wire forwards both.
 
 use serde_json::{Map, Value};
 
-use routectl_core::{ChatRequest, Result};
+use routectl_core::wire_check::{EditKind, EditSite, WireTap};
+use routectl_core::{ChatRequest, Result, sanitize_for_log};
 
+use super::content::{UnmodeledBlocks, is_unmodeled_tag, tool_reference_as_text};
 use super::drop_unrepresentable;
+
+/// Where a block nested in an Anthropic `tool_result` sits in the client
+/// body.
+const NESTED_BLOCK_PATH: &str = "/messages/*/content/*/content/*";
 
 /// Per-request record of which inner-block drop classes fired, so the
 /// process-wide counters bump once per REQUEST rather than once per
@@ -51,13 +62,15 @@ use super::drop_unrepresentable;
 struct ToolResultDropTally {
     document: bool,
     image_source: bool,
+    unmodeled_block: bool,
+    tool_reference_text: bool,
 }
 
 impl ToolResultDropTally {
     /// Bump the `(openai-compat, class)` counters for whatever fired.
     /// Called exactly once per request from `lift`, which `lift_all` runs
     /// exactly once.
-    fn flush(&self) {
+    fn flush(&self, tap: Option<&WireTap>) {
         if self.document {
             crate::translation_drop_metrics::record_translation_drop(
                 super::super::LANE,
@@ -70,20 +83,59 @@ impl ToolResultDropTally {
                 "tool_result_image_source_unrepresentable",
             );
         }
+        if self.unmodeled_block {
+            crate::translation_drop_metrics::record_translation_drop(
+                super::super::LANE,
+                "tool_result_unknown_block_unrepresentable",
+            );
+        }
+        let Some(tap) = tap else {
+            return;
+        };
+        if self.unmodeled_block {
+            crate::wire_declare::declare(
+                tap,
+                EditSite::DialectFieldStrip,
+                NESTED_BLOCK_PATH,
+                EditKind::Remove,
+            );
+        }
+        if self.tool_reference_text {
+            crate::wire_declare::declare(
+                tap,
+                EditSite::DialectFieldStrip,
+                NESTED_BLOCK_PATH,
+                EditKind::Rewrite,
+            );
+        }
     }
+}
+
+/// What lifting one request's tool results needs besides the messages.
+struct LiftContext<'a> {
+    id: &'a str,
+    unmodeled: UnmodeledBlocks,
 }
 
 /// Split every user message carrying tool results into `role:"tool"`
 /// messages, then bump the per-request drop counters once for whatever
 /// classes fired.
-pub fn lift(id: &str, obj: &mut Map<String, Value>, _req: &ChatRequest) -> Result<()> {
+pub fn lift(id: &str, obj: &mut Map<String, Value>, req: &ChatRequest) -> Result<()> {
+    let lift = LiftContext {
+        id,
+        unmodeled: UnmodeledBlocks::for_request(req),
+    };
     let mut tally = ToolResultDropTally::default();
-    rewrite_messages(id, obj, &mut tally);
-    tally.flush();
+    rewrite_messages(&lift, obj, &mut tally);
+    tally.flush(crate::wire_declare::tap(req));
     Ok(())
 }
 
-fn rewrite_messages(id: &str, obj: &mut Map<String, Value>, tally: &mut ToolResultDropTally) {
+fn rewrite_messages(
+    lift: &LiftContext<'_>,
+    obj: &mut Map<String, Value>,
+    tally: &mut ToolResultDropTally,
+) {
     let messages = match obj.remove("messages") {
         Some(Value::Array(arr)) => arr,
         // TRANSLATION-DROP: structural -- a non-array messages value is put back
@@ -102,7 +154,7 @@ fn rewrite_messages(id: &str, obj: &mut Map<String, Value>, tally: &mut ToolResu
     while let Some(msg) = messages.next() {
         let run_continues = messages.peek().is_some_and(opens_with_tool_result);
         let mut ctx = RewriteCtx {
-            id,
+            lift,
             run_continues,
             hoisted_images: &mut hoisted_images,
             tally,
@@ -117,7 +169,7 @@ fn rewrite_messages(id: &str, obj: &mut Map<String, Value>, tally: &mut ToolResu
 /// message: a run of results split across consecutive user messages is still
 /// one run, so its images wait until `run_continues` is false.
 struct RewriteCtx<'a> {
-    id: &'a str,
+    lift: &'a LiftContext<'a>,
     run_continues: bool,
     hoisted_images: &'a mut Vec<Value>,
     tally: &'a mut ToolResultDropTally,
@@ -173,7 +225,7 @@ fn rewrite_message(msg: Value, ctx: &mut RewriteCtx<'_>, out: &mut Vec<Value>) {
     for part in parts {
         if part_is_tool_result(&part) {
             flush_user_chunk(&msg, &mut pending_user_chunk, out);
-            if let Some(lifted) = build_tool_message(ctx.id, &part, ctx.tally) {
+            if let Some(lifted) = build_tool_message(ctx.lift, &part, ctx.tally) {
                 out.push(lifted.message);
                 ctx.hoisted_images.extend(lifted.images);
             }
@@ -241,7 +293,7 @@ struct LiftedToolResult {
 }
 
 fn build_tool_message(
-    id: &str,
+    lift: &LiftContext<'_>,
     part: &Value,
     tally: &mut ToolResultDropTally,
 ) -> Option<LiftedToolResult> {
@@ -260,7 +312,7 @@ fn build_tool_message(
         .get("content")
         .cloned()
         .unwrap_or(Value::String(String::new()));
-    let (content, images) = translate_tool_result_content(id, content, tally);
+    let (content, images) = translate_tool_result_content(lift, content, tally);
     let content = if is_error {
         mark_error_content(content)
     } else {
@@ -309,7 +361,9 @@ fn mark_error_content(content: Value) -> Value {
 ///   image_url (mirrors the `content` lift, which doesn't recurse into
 ///   tool_result) and every image_url block is hoisted out; unrepresentable
 ///   blocks (document, unknown image source) are dropped with a warn via
-///   `drop_unrepresentable`. The blocks
+///   `drop_unrepresentable`. For a request written for another wire, a
+///   tool_reference becomes text and an unmodeled block is dropped the same
+///   way. The blocks
 ///   kept on the tool message then decide its content, whether or not an
 ///   image was hoisted:
 ///   - none kept -> `""`
@@ -324,7 +378,7 @@ fn mark_error_content(content: Value) -> Value {
 /// prefix-changing, retirable only by a canary showing the unjoined array
 /// accepted, and no canary samples this site yet.
 fn translate_tool_result_content(
-    id: &str,
+    lift: &LiftContext<'_>,
     content: Value,
     tally: &mut ToolResultDropTally,
 ) -> (Value, Vec<Value>) {
@@ -334,7 +388,7 @@ fn translate_tool_result_content(
             let mut kept: Vec<Value> = Vec::with_capacity(arr.len());
             let mut images: Vec<Value> = Vec::new();
             for block in arr {
-                let Some(out) = lift_inner_block(id, block, tally) else {
+                let Some(out) = lift_inner_block(lift, block, tally) else {
                     continue;
                 };
                 // TRANSLATION-DROP: structural -- a lifted image is relocated, not
@@ -382,9 +436,15 @@ fn is_image_url_block(part: &Value) -> bool {
 
 /// Lift one inner tool_result content block to OpenAI wire shape.
 /// Returns `None` when an unrepresentable block is dropped. Recognized
-/// base64 / url image blocks lift to `image_url`; all other recognized
-/// blocks pass through with Anthropic-only `cache_control` stripped.
-fn lift_inner_block(id: &str, block: Value, tally: &mut ToolResultDropTally) -> Option<Value> {
+/// base64 / url image blocks lift to `image_url`; a block with a tag no
+/// canonical part has follows `lift.unmodeled`; all other recognized blocks
+/// pass through with Anthropic-only `cache_control` stripped.
+fn lift_inner_block(
+    lift: &LiftContext<'_>,
+    block: Value,
+    tally: &mut ToolResultDropTally,
+) -> Option<Value> {
+    let id = lift.id;
     // TRANSLATION-DROP: structural -- a non-object or untagged inner block rides
     // through verbatim; nothing is lost.
     let Some(obj) = block.as_object() else {
@@ -410,8 +470,29 @@ fn lift_inner_block(id: &str, block: Value, tally: &mut ToolResultDropTally) -> 
         );
         return None;
     }
-    // TRANSLATION-DROP: structural -- a non-image recognized block rides through
-    // with only the Anthropic-only cache_control marker stripped, which the
+    if is_unmodeled_tag(t) && matches!(lift.unmodeled, UnmodeledBlocks::Drop) {
+        if let Some(translated) = tool_reference_as_text(&block) {
+            tally.tool_reference_text = true;
+            return Some(translated);
+        }
+        // Tool messages admit text only, and a strict host rejects the whole
+        // request over a block written for another wire; the rest of the
+        // result still ships.
+        // TRANSLATION-DROP: lane=openai-compat class=tool_result_unknown_block_unrepresentable test=nested_tool_references_become_text_and_unmodeled_blocks_follow_the_request_wire
+        tally.unmodeled_block = true;
+        drop_unrepresentable(
+            id,
+            "tool_result block",
+            &format!(
+                "unmodeled `{}` content block (no OpenAI equivalent)",
+                sanitize_for_log(t)
+            ),
+        );
+        return None;
+    }
+    // TRANSLATION-DROP: structural -- a non-image recognized block, or an
+    // unmodeled one a request written for this wire sent, rides through with
+    // only the Anthropic-only cache_control marker stripped, which the
     // top-level content lift's own strip site owns.
     if t != "image" {
         return Some(strip_cache_control(block));
