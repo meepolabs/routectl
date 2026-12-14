@@ -745,7 +745,7 @@ fn is_control_declaration(edit: &DeclaredEdit) -> bool {
     )
 }
 
-/// A Responses client's request with the triage body's controls beside
+/// A Responses client's request carrying `reasoning` effort, summary and context beside
 /// `extras`, the diff the router runs over its extras (with the control
 /// declarations, or without them when `keep_controls` is false), and the body.
 fn translation_findings(extras: Value, keep_controls: bool) -> (Vec<String>, Value) {
