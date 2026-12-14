@@ -269,8 +269,10 @@ pub const EFFORT_BETA: &str = "effort-2025-11-24";
 
 /// The `anthropic-beta` flag gating `output_config.format` (structured
 /// outputs). A capability signal, not a client-opted beta: the
-/// anthropic-api egress adds it to any body carrying `output_config.format`
-/// (Bedrock honors the field without it). Single source of truth shared by
+/// anthropic-api egress adds it to any body carrying `output_config.format`.
+/// The Bedrock egress does not: a 2026-11-10 capture showed the schema
+/// honored without it on Invoke (Sonnet 5.5, Haiku 4.5) and Converse
+/// (Sonnet 5.5); other Bedrock models are unmeasured. Single source of truth shared by
 /// the floor list below and the egress capability union, so the two can
 /// never drift.
 pub const STRUCTURED_OUTPUTS_BETA: &str = "structured-outputs-2025-12-15";

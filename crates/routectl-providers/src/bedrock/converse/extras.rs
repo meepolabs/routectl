@@ -119,12 +119,13 @@ pub(super) fn build_additional_fields(
         .merged(crate::anthropic_api::request::drop_unrepresentable_output_format_keys(&mut bag))
         .emit(&cfg.id);
 
-    // The display-updates and structured-outputs betas are implied by the
-    // final bag rather than opted into by the client, so they union here,
-    // after the withhold and every strip that could change what ships: a
-    // withheld entry cannot drop them, and a bag whose
-    // `output_config` or `thinking` was removed gains neither. An empty bag
-    // implies nothing, so the union never fills one.
+    // The display-updates beta is implied by the final bag rather than
+    // opted into by the client, so it unions here, after the withhold and
+    // every strip that could change what ships: a withheld entry cannot drop
+    // it, and a bag whose `thinking` was removed does not gain it. An empty
+    // bag implies nothing, so the union never fills one. Structured outputs
+    // imply no beta on this lane: a client's own structured-outputs flag is
+    // forwarded or withheld like any other client flag.
     union_and_deposit_betas(cfg, req, BedrockApiShape::Converse, &mut bag);
     let mut bag = Value::Object(bag);
 
@@ -1103,7 +1104,8 @@ mod tests {
     }
 
     /// Regression guard: a bag with no `output_config.format` gains no
-    /// structured-outputs beta -- the union is strictly feature-triggered.
+    /// structured-outputs beta. A bag with one gains none either; the table
+    /// test above covers that case.
     #[test]
     fn no_structured_output_format_gains_no_beta() {
         let flag = routectl_core::identity::anthropic::STRUCTURED_OUTPUTS_BETA;
