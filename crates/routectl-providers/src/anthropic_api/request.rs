@@ -1529,10 +1529,10 @@ fn withhold_mantle_client_metadata(body: &mut Value, req: &ChatRequest) {
     let Some(obj) = body.as_object_mut() else {
         return;
     };
-    let operator = crate::bedrock::operator_payload_metadata(req);
+    let operator = crate::operator_extras::operator_value(req, key);
     obj.remove(key);
-    if crate::bedrock::client_metadata_differs(req, operator.as_ref()) {
-        crate::bedrock::declare_client_metadata_strip(req, operator.as_ref());
+    if crate::operator_extras::client_value_differs(req, key, operator.as_ref()) {
+        crate::operator_extras::declare_client_value_strip(req, key, operator.as_ref());
     }
     if let Some(v) = operator {
         obj.insert(key.to_string(), v);

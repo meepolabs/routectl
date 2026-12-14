@@ -99,8 +99,16 @@ impl Captured {
 }
 
 async fn send(provider: &OpenAiResponsesProvider, server: &MockServer) -> Captured {
+    send_request(provider, server, request()).await
+}
+
+async fn send_request(
+    provider: &OpenAiResponsesProvider,
+    server: &MockServer,
+    req: ChatRequest,
+) -> Captured {
     provider
-        .complete(request())
+        .complete(req)
         .await
         .expect("complete against the mock upstream");
     let received = server.received_requests().await.expect("captured requests");
@@ -267,4 +275,96 @@ async fn the_mantle_lane_sends_no_codex_identity_even_when_asked() {
 
         assert_no_identity(&format!("mantle client_identity={client_identity}"), &wire);
     }
+}
+
+#[cfg(feature = "bedrock")]
+async fn mantle_provider(server: &MockServer) -> OpenAiResponsesProvider {
+    use crate::bedrock::BedrockCreds;
+    use crate::bedrock::auth::resolve;
+    use crate::mantle::MantleAuth;
+
+    let creds = BedrockCreds::BearerKey {
+        key: "mantle-wire-bearer".into(),
+    };
+    let mut cfg = config(&server.uri(), AuthKind::ChatgptOauth, false);
+    cfg.account_id = None;
+    cfg.mantle = Some(MantleAuth {
+        region: "us-west-2".into(),
+        creds: resolve(&creds, "us-west-2").await.expect("bearer resolves"),
+    });
+    OpenAiResponsesProvider::new(cfg)
+}
+
+/// A request carrying a client's `client_metadata` (codex's installation id
+/// and a client key), under a wire tap.
+fn request_with_client_metadata() -> (ChatRequest, routectl_core::wire_check::WireTap) {
+    let tap = routectl_core::wire_check::WireTap::default();
+    let mut req = request();
+    req.provider_extras = Some(json!({"client_metadata": {
+        "x-codex-installation-id": "client-iid-planted",
+        "team": "a",
+    }}));
+    req.routectl_internal.wire_tap = Some(tap.clone());
+    (req, tap)
+}
+
+fn declared_fingerprint_strips(
+    tap: &routectl_core::wire_check::WireTap,
+) -> Vec<(String, routectl_core::wire_check::EditKind)> {
+    use routectl_core::wire_check::{EditSite, Leg};
+    tap.take_request()
+        .edits(Leg::Request)
+        .iter()
+        .filter(|e| e.site() == EditSite::ClientFingerprintStrip)
+        .map(|e| (e.path().to_string(), e.kind()))
+        .collect()
+}
+
+/// The body a Mantle upstream receives for a request carrying a client's
+/// `client_metadata` is byte-for-byte the body of the same request without
+/// it, and the withhold is declared on the tap.
+#[cfg(feature = "bedrock")]
+#[tokio::test]
+async fn the_mantle_upstream_never_receives_a_clients_client_metadata() {
+    use routectl_core::wire_check::EditKind;
+    // Arrange
+    let server = upstream().await;
+    let provider = mantle_provider(&server).await;
+    let (req, tap) = request_with_client_metadata();
+
+    // Act
+    let bare = send(&provider, &server).await;
+    let wire = send_request(&provider, &server, req).await;
+
+    // Assert
+    assert_eq!(wire.body, bare.body, "shipped body: {}", wire.body);
+    assert_eq!(
+        declared_fingerprint_strips(&tap),
+        vec![("/client_metadata".to_string(), EditKind::Remove)]
+    );
+}
+
+/// Positive control on the ChatGPT codex backend: the same request's
+/// `client_metadata` reaches the wire as the client sent it, and nothing
+/// is declared withheld.
+#[tokio::test]
+async fn the_codex_upstream_receives_the_clients_client_metadata() {
+    // Arrange
+    let server = upstream().await;
+    let provider =
+        OpenAiResponsesProvider::new(config(&server.uri(), AuthKind::ChatgptOauth, false));
+    let (req, tap) = request_with_client_metadata();
+
+    // Act
+    let bare = send(&provider, &server).await;
+    let wire = send_request(&provider, &server, req).await;
+
+    // Assert
+    let mut want = bare.body;
+    want["client_metadata"] = json!({
+        "x-codex-installation-id": "client-iid-planted",
+        "team": "a",
+    });
+    assert_eq!(wire.body, want);
+    assert!(declared_fingerprint_strips(&tap).is_empty());
 }

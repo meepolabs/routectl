@@ -83,7 +83,8 @@ pub struct ResponsesRequest {
     pub(crate) text: Option<TextControls>,
 
     /// Operator-supplied cost-attribution / request-tagging metadata.
-    /// Forwarded verbatim from `provider_extras["client_metadata"]`.
+    /// Forwarded verbatim from `provider_extras["client_metadata"]`, except
+    /// on Bedrock Mantle, which gets only the operator's own value.
     /// Accepts any JSON shape so the egress does not force a
     /// string-string constraint that upstream may not require.
     ///

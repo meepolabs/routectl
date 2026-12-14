@@ -457,15 +457,15 @@ fn strip_billing_system_field(id: &str, obj: &mut serde_json::Map<String, Value>
 
 /// Drop the client-fingerprint `metadata` block from the assembled
 /// Bedrock-Invoke body and restore the operator's own value
-/// (`super::operator_payload_metadata`). The removal is declared on the wire tap
+/// (`crate::operator_extras::operator_value`). The removal is declared on the wire tap
 /// but not counted: this lane's fingerprint surfaces do not share one
 /// per-request tally yet.
 fn strip_client_metadata(req: &ChatRequest, obj: &mut serde_json::Map<String, Value>) {
     let key = super::CLIENT_FINGERPRINT_METADATA_KEY;
-    let operator = super::operator_payload_metadata(req);
+    let operator = crate::operator_extras::operator_value(req, key);
     obj.remove(key);
-    if super::client_metadata_differs(req, operator.as_ref()) {
-        super::declare_client_metadata_strip(req, operator.as_ref());
+    if crate::operator_extras::client_value_differs(req, key, operator.as_ref()) {
+        crate::operator_extras::declare_client_value_strip(req, key, operator.as_ref());
     }
     if let Some(v) = operator {
         obj.insert(key.to_string(), v);

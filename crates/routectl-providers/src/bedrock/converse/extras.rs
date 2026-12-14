@@ -259,10 +259,10 @@ fn insert_provider_extras(
         // when the client contributed something the operator's value lacks.
         // TRANSLATION-DROP: policy-action class=client_fingerprint_stripped test=client_fingerprint_strip_bumps_the_policy_action_counter_once
         if k == crate::bedrock::CLIENT_FINGERPRINT_METADATA_KEY {
-            let operator = crate::bedrock::operator_payload_metadata(req);
-            if crate::bedrock::client_metadata_differs(req, operator.as_ref()) {
+            let operator = crate::operator_extras::operator_value(req, k);
+            if crate::operator_extras::client_value_differs(req, k, operator.as_ref()) {
                 fingerprint.record();
-                crate::bedrock::declare_client_metadata_strip(req, operator.as_ref());
+                crate::operator_extras::declare_client_value_strip(req, k, operator.as_ref());
                 tracing::debug!(
                     provider = %cfg.id,
                     "stripped client metadata fingerprint from Converse \
@@ -469,7 +469,7 @@ fn operator_member(req: &ChatRequest, key: &str, value: &Value) -> Option<Value>
         .as_deref()?
         .get(key)?;
     let merged = req.provider_extras.as_ref()?.get(key)?;
-    crate::bedrock::retained_operator_value(operator, merged)
+    crate::operator_extras::retained_operator_value(operator, merged)
 }
 
 fn declare_bag_member(tap: Option<&routectl_core::wire_check::WireTap>, key: &str, kind: EditKind) {

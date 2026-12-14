@@ -722,3 +722,4 @@ include!("request_drop_policy_tests.rs");
 include!("request_tool_output_tests.rs");
 
 include!("request_system_role_tests.rs");
+include!("request_client_metadata_tests.rs");

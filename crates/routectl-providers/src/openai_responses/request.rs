@@ -91,15 +91,14 @@ pub fn translate_with_row(
         member: &mut member_withheld,
     };
     let input = build_input_with_passthrough(&cfg.id, cfg.auth_kind, req, tap, &mut tallies);
-    // Flushed before the input build's `?`, so a request that withheld the
-    // fingerprint and then failed translation still counts.
-    flush_fingerprint_tally(&fingerprint);
-    // The prompt-cache and withheld-member tallies are shared with the
-    // fields built below, so each flushes once: here only when the input
-    // build failed.
+    // The fingerprint, prompt-cache and withheld-member tallies are shared
+    // with the fields built below, so each flushes once: here only when the
+    // input build failed, so a request that withheld and then failed
+    // translation still counts.
     let input = match input {
         Ok(input) => input,
         Err(e) => {
+            flush_fingerprint_tally(&fingerprint);
             cache_withheld.flush();
             member_withheld.flush();
             return Err(e);
@@ -153,9 +152,13 @@ pub fn translate_with_row(
         req,
         cfg.auth_kind,
         tap,
-        &mut cache_withheld,
-        &mut member_withheld,
+        extras::ExtrasTallies {
+            cache: &mut cache_withheld,
+            member: &mut member_withheld,
+            fingerprint: &mut fingerprint,
+        },
     );
+    flush_fingerprint_tally(&fingerprint);
     cache_withheld.flush();
     member_withheld.flush();
     // Runs after merge_provider_extras so a client or operator key wins.

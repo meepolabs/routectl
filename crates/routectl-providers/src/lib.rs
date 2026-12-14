@@ -402,6 +402,11 @@ pub mod openai_compat;
 #[cfg(feature = "anthropic-api")]
 pub mod anthropic_api;
 
+// The operator's own value for a client-identity body key an egress
+// withholds from a third-party upstream, and the declaration of the withhold.
+#[cfg(any(feature = "bedrock", feature = "openai-responses"))]
+pub(crate) mod operator_extras;
+
 #[cfg(feature = "bedrock")]
 pub mod bedrock;
 

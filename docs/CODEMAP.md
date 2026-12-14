@@ -718,6 +718,12 @@ license.
   for the bedrock-converse egress, and `string_arguments_tool_calls` (cfg
   `openai-responses`; arguments kept as a string) for the openai-responses
   egress (the anthropic-api egress keeps its own inline parse)
+- `src/operator_extras.rs` -- `operator_value` / `retained_operator_value`
+  (the operator's own `payload_extras` value of a top-level key, cut to what
+  the merged extras still carry), `client_value_differs` and
+  `declare_client_value_strip`: the client-identity withhold the Bedrock
+  `metadata` seams and the Bedrock Mantle Responses `client_metadata`
+  share
 - `src/plaintext_reasoning.rs` -- `strip_plaintext_reasoning`: declares the
   plain-text prior-turn reasoning (`Message.reasoning`) removed at each client
   key and index, and reports the loss that anthropic-api, Bedrock Invoke,
@@ -1602,11 +1608,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   CountTokens wrapper carries (the serialized InvokeModel body, or the
   `converse` member), via `count_tokens_body`, as `complete` and `stream`
   deposit theirs;
-  owns the client-`metadata` withhold shared by the Invoke, Converse and
-  mantle Anthropic surfaces
-  (`CLIENT_FINGERPRINT_METADATA_KEY`, `operator_payload_metadata` for
-  the operator's own value,
-  `client_metadata_differs`, `declare_client_metadata_strip`);
+  owns `CLIENT_FINGERPRINT_METADATA_KEY`, the client-`metadata` key the
+  Invoke, Converse and mantle Anthropic surfaces withhold through
+  `src/operator_extras.rs`;
   `with_runtime_origin_for_tests` (behind `test-utils`) points a real
   provider at a mock origin; `log_unknown_family_once` (Converse only) logs
   one INFO per configured model whose model id proves no vendor

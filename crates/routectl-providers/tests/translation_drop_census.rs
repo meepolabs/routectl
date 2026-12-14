@@ -108,7 +108,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("openai_compat/wire_lift/tool_result.rs", 13),
     ("openai_compat/wire_lift/tool_use.rs", 2),
     ("openai_compat/wire_lift/tools.rs", 1),
-    ("openai_responses/extras.rs", 7),
+    ("openai_responses/extras.rs", 8),
     ("openai_responses/item_members.rs", 1),
     ("openai_responses/mantle_guard.rs", 3),
     ("openai_responses/messages.rs", 12),
@@ -123,7 +123,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
 const EXPECTED_LANE_MARKERS: usize = 122;
-const EXPECTED_POLICY_ACTION_MARKERS: usize = 26;
+const EXPECTED_POLICY_ACTION_MARKERS: usize = 27;
 const EXPECTED_STRUCTURAL_MARKERS: usize = 52;
 
 /// The `fidelity-risk` register: a same-dialect-reachable candidate, which is
@@ -202,6 +202,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "openai_responses/reasoning_continuity_tests.rs",
     "openai_responses/redirect_tests.rs",
     "openai_responses/request_carrier_tests.rs",
+    "openai_responses/request_client_metadata_tests.rs",
     "openai_responses/request_content_tests.rs",
     "openai_responses/request_drop_policy_tests.rs",
     "openai_responses/request_extras_tests.rs",

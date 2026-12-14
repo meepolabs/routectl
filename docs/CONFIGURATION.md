@@ -1841,6 +1841,15 @@ API or ChatGPT Codex) forwards all of these as the client sent them,
 except a `cache_control` member on a non-function tool, which every
 Responses lane removes.
 
+A client's `client_metadata` object (Codex sends its installation id
+there) is withheld on this lane. Only the operator's own `client_metadata`
+from `payload_extras` is sent, cut to what the request still carries, as
+the Bedrock lanes do with `metadata`. A request whose `client_metadata`
+differs from that operator value is declared as a removal and counts once
+as the `client_fingerprint_stripped` policy action. A `base_url`
+Responses entry (the OpenAI API or ChatGPT Codex) still sends
+`client_metadata` as the client sent it.
+
 Validation (build, reload, `config check`) rejects an incoherent entry:
 
 - a credential and `auth` outside the three pairings above -- REJECTED.

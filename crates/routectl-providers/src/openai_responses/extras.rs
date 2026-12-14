@@ -47,6 +47,12 @@
 //! preserves that behavior to avoid the upstream rejecting the request
 //! for a policy mismatch.
 //!
+//! `client_metadata` forwards as merged, except on Bedrock Mantle: there
+//! only the operator's own `payload_extras` value ships, and the client's
+//! object is withheld, declared and counted as the
+//! `client_fingerprint_stripped` policy action (see
+//! [`apply_client_metadata`]).
+//!
 //! Codex client identity `client_metadata`: on a provider presenting the
 //! codex client identity, the resolved per-installation id is stamped into
 //! the body's `client_metadata` object under `x-codex-installation-id`,
@@ -63,7 +69,8 @@ use super::mantle_guard;
 use super::types::{RESPONSES_REQUEST_MEMBERS, ResponsesReasoning, ResponsesRequest, TextControls};
 use crate::conversation_identity::{Row, conversation_id, sha256_hex};
 use crate::effort::{level_from_budget, wire_effort};
-use crate::translation_drop_metrics::record_translation_drop;
+use crate::operator_extras;
+use crate::translation_drop_metrics::{ClientFingerprintStripTally, record_translation_drop};
 use crate::wire_declare::declare;
 
 /// Set `request.reasoning` from `req.reasoning` plus the Responses-dialect
@@ -188,15 +195,20 @@ fn responses_reasoning_overlay(req: &ChatRequest) -> Option<Map<String, Value>> 
 /// special-cased: for `ChatgptOauth`, it stays hardcoded to `false`
 /// regardless of any `provider_extras["store"]` value. The two prompt-cache
 /// fields pass the gate in [`apply_prompt_cache_field`], which records each
-/// one it withholds in `withheld`.
+/// one it withholds in `tallies.cache`; `client_metadata` passes
+/// [`apply_client_metadata`].
 pub(super) fn merge_provider_extras(
     request: &mut ResponsesRequest,
     req: &ChatRequest,
     auth_kind: AuthKind,
     tap: Option<&WireTap>,
-    withheld: &mut PromptCacheWithheldTally,
-    member_withheld: &mut UnknownMemberWithheldTally,
+    tallies: ExtrasTallies<'_>,
 ) {
+    let ExtrasTallies {
+        cache: withheld,
+        member: member_withheld,
+        fingerprint,
+    } = tallies;
     let Some(extras) = req.provider_extras.as_ref().and_then(|v| v.as_object()) else {
         return;
     };
@@ -240,9 +252,7 @@ pub(super) fn merge_provider_extras(
                 }
             }
             "store" => apply_store_override(request, v, auth_kind),
-            "client_metadata" => {
-                request.client_metadata = Some(v.clone());
-            }
+            CLIENT_METADATA_KEY => apply_client_metadata(request, req, auth_kind, v, fingerprint),
             // Read by `apply_reasoning` and `resolve_parallel_tool_calls`,
             // which build the typed fields from them.
             key if CONSUMED_ELSEWHERE.contains(&key) => {}
@@ -250,6 +260,50 @@ pub(super) fn merge_provider_extras(
         }
     }
     unforwarded.flush(tap, member_withheld);
+}
+
+/// The per-request tallies the extras merge records its withholds on.
+pub(super) struct ExtrasTallies<'t> {
+    pub(super) cache: &'t mut PromptCacheWithheldTally,
+    pub(super) member: &'t mut UnknownMemberWithheldTally,
+    pub(super) fingerprint: &'t mut ClientFingerprintStripTally,
+}
+
+/// The top-level member a Responses client carries its own identity and
+/// request-tagging keys in.
+const CLIENT_METADATA_KEY: &str = "client_metadata";
+
+/// Set `client_metadata` from the merged extras value `v`. Bedrock Mantle
+/// gets only the operator's own `payload_extras` value, cut to what `v`
+/// still carries: the client's object (codex's installation id and its
+/// other client keys) is a client identity AWS has no use for. Every other
+/// surface gets `v` as merged.
+///
+/// Withheld by routectl, not by the wire, so the withhold is a policy
+/// action, shared with the request's other fingerprint withholds and
+/// counted only when the client contributed something the operator's value
+/// lacks.
+/// TRANSLATION-DROP: policy-action class=client_fingerprint_stripped test=mantle_withholds_the_client_metadata_and_ships_only_the_operator_value
+fn apply_client_metadata(
+    request: &mut ResponsesRequest,
+    req: &ChatRequest,
+    auth_kind: AuthKind,
+    v: &Value,
+    fingerprint: &mut ClientFingerprintStripTally,
+) {
+    if auth_kind != AuthKind::BedrockMantle {
+        request.client_metadata = Some(v.clone());
+        return;
+    }
+    let operator = operator_extras::operator_value(req, CLIENT_METADATA_KEY);
+    if operator_extras::client_value_differs(req, CLIENT_METADATA_KEY, operator.as_ref()) {
+        fingerprint.record();
+        operator_extras::declare_client_value_strip(req, CLIENT_METADATA_KEY, operator.as_ref());
+        tracing::debug!(
+            "openai-responses egress: client client_metadata dropped from the Bedrock Mantle body"
+        );
+    }
+    request.client_metadata = operator;
 }
 
 /// Extras keys another step of this egress reads into a typed field.
@@ -264,7 +318,7 @@ const APPLIED_FROM_ANY_INGRESS: &[&str] = &[
     "text",
     "include",
     "store",
-    "client_metadata",
+    CLIENT_METADATA_KEY,
 ];
 
 /// The top-level extras keys of `req` that no surface of `auth_kind`
