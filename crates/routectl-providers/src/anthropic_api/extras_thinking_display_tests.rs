@@ -4,7 +4,9 @@
 //!
 //! The assertions read the SERIALIZED body, not the enum, because
 //! `skip_serializing_if` is the mechanism that keeps an absent display
-//! off the wire.
+//! off the wire. The enabled shape is reached through an explicit budget;
+//! an effort composes the adaptive shape, which carries the display the
+//! same way.
 
 use routectl_core::{ChatRequest, ReasoningConfig};
 use serde_json::{Value, json};
@@ -19,14 +21,14 @@ fn thinking_body_with_carrier(exclude: Option<bool>, carrier: Option<&str>) -> V
     let mut req = ChatRequest {
         max_tokens: Some(100_000),
         reasoning: Some(ReasoningConfig {
-            effort: Some("high".into()),
+            max_tokens: Some(20_000),
             exclude,
             ..Default::default()
         }),
         ..Default::default()
     };
     req.routectl_internal.anthropic_thinking_display = carrier.map(str::to_string);
-    let thinking = build_thinking(&req).expect("effort=high activates thinking");
+    let thinking = build_thinking(&req).expect("a budget activates thinking");
     serde_json::to_value(&thinking).expect("thinking serializes")
 }
 

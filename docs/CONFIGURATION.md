@@ -2847,20 +2847,28 @@ the client sets no limit`, and one on an egress that sends no limit of its
 own reads `no default limit`.
 
 **Spend note.** Reasoning tokens add to what a request costs; how they
-are billed is each provider's own rule. On the legacy `enabled` thinking
-path, the budget routectl translates from canonical reasoning depends on
-the resolved ceiling, because every budget is clamped into
-`[1024, ceiling - 1]` (the `budget_tokens < max_tokens` window):
+are billed is each provider's own rule. A Chat Completions or Responses
+reasoning effort reaches a Claude model as `adaptive` thinking with
+`output_config.effort` (`minimal` sent as `low`): the model sizes its own
+thinking and the ceiling sizes no budget. The legacy `enabled` thinking
+shape ships for an explicit `reasoning.max_tokens` (which wins over an
+effort sent beside it), for `reasoning.enabled = true` with no effort or
+budget, and on the retry of a request whose model refused adaptive
+thinking. Its budget depends on the resolved ceiling, because every
+budget is clamped into `[1024, ceiling - 1]` (the
+`budget_tokens < max_tokens` window), and is dropped when the ceiling is
+1024 or less:
 
 - A caller `reasoning.max_tokens` is taken as given, then clamped: a
   value below 1024 is raised to 1024, and a value at or above the ceiling
   is capped at `ceiling - 1`.
-- `reasoning.effort` resolves through an exact table (`minimal` 512,
-  `low` 1024, `medium` 8192, `high` 24576, `xhigh` 32768, `max` 128000),
-  then the same clamp applies. So `minimal` is always raised to 1024,
-  `max` becomes the ceiling minus one on any ceiling up to 128000, and
-  `medium`, `high` or `xhigh` is lowered to `ceiling - 1` when the ceiling
-  is not above its table value.
+- On the retry of a refused adaptive turn, `reasoning.effort` resolves
+  through an exact table (`minimal` 512, `low` 1024, `medium` 8192,
+  `high` 24576, `xhigh` 32768, `max` 128000), then the same clamp
+  applies. So `minimal` is always raised to 1024, `max` becomes the
+  ceiling minus one on any ceiling up to 128000, and `medium`, `high` or
+  `xhigh` is lowered to `ceiling - 1` when the ceiling is not above its
+  table value.
 - `reasoning.enabled = true` with no effort or budget becomes half the
   ceiling, then the same clamp applies.
 

@@ -79,7 +79,7 @@ fn thinking_enabled_forces_temperature_one_and_drops_top_p() {
     assert_eq!(inf["temperature"], 1.0, "got: {body}");
     assert!(inf.get("topP").is_none(), "top_p must be dropped: {body}");
     assert_eq!(
-        body["additionalModelRequestFields"]["thinking"]["type"], "enabled",
+        body["additionalModelRequestFields"]["thinking"]["type"], "adaptive",
         "thinking must be composed: {body}"
     );
 }
@@ -374,7 +374,7 @@ fn auto_tool_choice_keeps_thinking_and_clamps_sampling() {
 
     // Assert: thinking survives, clamp applied.
     assert_eq!(
-        body["additionalModelRequestFields"]["thinking"]["type"], "enabled",
+        body["additionalModelRequestFields"]["thinking"]["type"], "adaptive",
         "thinking must survive on Auto: {body}"
     );
     let inf = &body["inferenceConfig"];

@@ -365,8 +365,10 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   that matches it still reaches field repair instead of stopping at
   the declaration. Lowering the fill writes the per-model ceiling slot,
   not the client's `max_tokens`, so the egress keeps declaring its own
-  default, the legacy thinking budget is fitted under the lowered
-  value, and the repair is lossless (`field_ceiling_fill_repair`).
+  default, a legacy thinking budget (an explicit budget, a bare
+  `enabled = true`, or an adaptive refusal's `enabled` retry) is fitted
+  under the lowered value, and the repair is lossless
+  (`field_ceiling_fill_repair`).
   Lowering a client value is lossy (`field_ceiling_repair`). On a
   Bedrock Mantle sub-lane field repair acts only on the rows a refusal
   captured on that sub-lane grounds: this ceiling and the thinking type
@@ -822,8 +824,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `bedrock/converse/request.rs`) and sends none when the client sent
   none, so only a client value is ever clamped there, and the clamp is
   lossy. The output ceiling stamped on the request (the model's
-  `max_output_tokens`, lowered by a learned ceiling) still sizes the legacy thinking budget
-  in the bag
+  `max_output_tokens`, lowered by a learned ceiling) still sizes a legacy thinking budget
+  in the bag (an effort alone composes adaptive thinking, which carries none)
   (`the_converse_thinking_budget_fits_the_stamped_ceiling_with_no_client_limit`).
   The grounding envelopes are
   `crates/routectl-router/tests/fixtures/rejections/bedrock/temperature-field-unsupported.json`

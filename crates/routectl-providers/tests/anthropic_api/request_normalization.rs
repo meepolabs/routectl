@@ -126,9 +126,15 @@ fn reasoning_effort_high_maps_to_exact_table_budget() {
     });
     let body = provider.normalize_request(&req).unwrap();
 
-    assert_eq!(body["thinking"]["type"], "enabled");
+    // The body composes adaptive thinking beside the effort; the exact
+    // table budget is what an `enabled` retry of the request carries.
+    assert_eq!(body["thinking"]["type"], "adaptive");
+    assert_eq!(body["output_config"]["effort"], "high");
     // table("high")=24576 clamped to window ceiling max_tokens-1 = 9999.
-    assert_eq!(body["thinking"]["budget_tokens"], 9999u64);
+    assert_eq!(
+        routectl_providers::anthropic_api::legacy_thinking_budget(&req),
+        Some(9999)
+    );
 }
 
 #[test]

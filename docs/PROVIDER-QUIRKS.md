@@ -39,7 +39,9 @@ routectl forwards a client's `thinking` object as sent, so these rejections reac
 
 Each repair serves a shape the client did not send, so it is recorded as a lossy repair (the `RepairedLossy` assertions in both `disabled` tests above), and it applies only to the lane that refused: a fallback target receives the client's original `thinking` (`first_attempt_repair_does_not_reach_the_fallback_attempt`).
 
-No `[models.X]` key changes this: a client that sends `adaptive` thinking itself skips the refused attempt, and an effort with no `thinking` object ships no thinking.
+No `[models.X]` key changes this: a client that sends `adaptive` thinking itself skips the refused attempt, and an Anthropic client's effort with no `thinking` object ships no thinking.
+
+A Chat Completions or Responses client's reasoning reaches every Claude lane (anthropic-api, Bedrock Mantle's Anthropic route, Invoke, and Converse with a Claude id) through one translation (`canonical_reasoning_ships_the_same_thinking_on_every_claude_lane`): reasoning off is `{type: "disabled"}`; an explicit budget (`reasoning.max_tokens`) is `{type: "enabled", budget_tokens}` with no `output_config.effort`, and wins over an effort sent beside it; an effort is `{type: "adaptive"}` with `output_config.effort` (`minimal` sent as `low`) at any `max_tokens`; a Responses summary rides as `display: "summarized"`. A model that refuses adaptive (Haiku 4.5, Opus 4.5) is retried once with `enabled`, the budget its effort derives, and no effort, and the lane learns that shape (see the `thinking.type.adaptive` bullet above). With `max_tokens` at 1024 or less no `enabled` budget fits, so that refusal reaches the client.
 
 **Recommended when using `reasoning.effort = "high"` / `"xhigh"` / `"max"`:** High-effort thinking delays the first SSE byte. If the first-byte timeout fires, raise the timeouts on the parent provider so every model routing through it inherits:
 

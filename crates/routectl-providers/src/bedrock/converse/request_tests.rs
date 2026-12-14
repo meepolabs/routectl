@@ -394,14 +394,14 @@ fn thinking_config_lands_in_additional_model_request_fields() {
         model: "anthropic.claude-haiku-4-5".into(),
         messages: vec![user_msg("hi")].into(),
         // Sized above Anthropic's legacy-thinking floor
-        // (`max_tokens > 1024`); the gate in
-        // `anthropic_api::request::build_thinking` would otherwise
-        // drop thinking. Bedrock Converse shares the same helper,
-        // so this constraint is identical on AWS.
+        // (`max_tokens > 1024`); the legacy budget gate in
+        // `anthropic_api` would otherwise drop thinking. Bedrock
+        // Converse shares the same composer, so this constraint is
+        // identical on AWS.
         max_tokens: Some(2048),
         reasoning: Some(ReasoningConfig {
-            effort: Some("high".into()),
-            max_tokens: None,
+            effort: None,
+            max_tokens: Some(24576),
             exclude: None,
             enabled: Some(true),
         }),
@@ -416,13 +416,13 @@ fn thinking_config_lands_in_additional_model_request_fields() {
         .expect("expected additionalModelRequestFields, got {body}");
     let thinking = bag.get("thinking").expect("expected thinking in bag");
     assert_eq!(thinking["type"], "enabled");
-    // table("high")=24576 clamped to window ceiling max_tokens-1 = 2047.
+    // budget 24576 clamped to window ceiling max_tokens-1 = 2047.
     assert_eq!(thinking["budget_tokens"], 2047);
 }
 
-/// Bedrock Converse routes through `anthropic_api::request::build_thinking`
-/// for the `thinking` value placed into `additionalModelRequestFields`,
-/// so the legacy-thinking floor introduced for the Anthropic egress
+/// Bedrock Converse composes the `thinking` value placed into
+/// `additionalModelRequestFields` through the Anthropic egress's
+/// composer, so the legacy-thinking floor on an explicit budget
 /// must drop the thinking key on AWS Converse too. Mirror of
 /// `small_max_tokens_drops_legacy_thinking` in
 /// `anthropic_api/request.rs::tests`. Without this pin, a future
@@ -437,8 +437,8 @@ fn small_max_tokens_drops_legacy_thinking_in_bedrock_converse() {
         messages: vec![user_msg("hi")].into(),
         max_tokens: Some(64),
         reasoning: Some(ReasoningConfig {
-            effort: Some("high".into()),
-            max_tokens: None,
+            effort: None,
+            max_tokens: Some(5000),
             exclude: None,
             enabled: Some(true),
         }),

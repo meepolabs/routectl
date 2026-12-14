@@ -1026,5 +1026,6 @@ fn the_responses_controls_leave_only_the_undeclared_extra_unconsumed_on_invoke()
         "{body}"
     );
     assert_eq!(body["thinking"]["display"], "summarized", "{body}");
-    assert!(body["thinking"]["budget_tokens"].is_u64(), "{body}");
+    assert_eq!(body["thinking"]["type"], "adaptive", "{body}");
+    assert_eq!(body["output_config"]["effort"], "high", "{body}");
 }

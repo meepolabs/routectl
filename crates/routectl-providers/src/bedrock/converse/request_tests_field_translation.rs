@@ -1107,5 +1107,6 @@ fn the_responses_reasoning_remainder_is_explained_and_an_undeclared_extra_report
     assert_eq!(findings, vec!["/*"]);
     let bag = &body["additionalModelRequestFields"];
     assert_eq!(bag["thinking"]["display"], "summarized", "{bag}");
-    assert!(bag["thinking"]["budget_tokens"].is_u64(), "{bag}");
+    assert_eq!(bag["thinking"]["type"], "adaptive", "{bag}");
+    assert_eq!(bag["output_config"]["effort"], "high", "{bag}");
 }

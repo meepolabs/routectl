@@ -32,7 +32,7 @@ fn req_with_carrier() -> ChatRequest {
         .into(),
         max_tokens: Some(100_000),
         reasoning: Some(ReasoningConfig {
-            effort: Some("high".into()),
+            max_tokens: Some(20_000),
             ..Default::default()
         }),
         ..Default::default()

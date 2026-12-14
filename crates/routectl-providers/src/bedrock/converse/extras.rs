@@ -955,7 +955,7 @@ mod tests {
 
         assert_eq!(
             bag.get("thinking").and_then(|v| v.get("type")),
-            Some(&serde_json::Value::String("enabled".into())),
+            Some(&serde_json::Value::String("adaptive".into())),
             "thinking must survive on toolChoice Auto, got: {bag:?}"
         );
     }
@@ -977,7 +977,7 @@ mod tests {
 
         assert_eq!(
             bag.get("thinking").and_then(|v| v.get("type")),
-            Some(&serde_json::Value::String("enabled".into())),
+            Some(&serde_json::Value::String("adaptive".into())),
             "thinking must survive when toolChoice is absent, got: {bag:?}"
         );
     }
@@ -1216,7 +1216,10 @@ mod tests {
         for display in [None, Some("summarized"), Some("omitted")] {
             // Arrange
             let cfg = fake_cfg();
-            let req = req_with_display(display);
+            let mut req = req_with_display(display);
+            if let Some(reasoning) = req.reasoning.as_mut() {
+                reasoning.max_tokens = Some(1500);
+            }
             let direct = serde_json::to_value(
                 crate::anthropic_api::request::build_thinking(&req).expect("thinking is active"),
             )
@@ -1621,7 +1624,13 @@ mod tests {
         // Assert
         let rendered = serde_json::to_string(&dropped_bag).expect("bag serializes");
         assert!(!rendered.contains("zz_grammar_mode"), "{rendered}");
-        assert!(dropped_bag.get("output_config").is_none(), "{rendered}");
+        assert!(
+            dropped_bag
+                .get("output_config")
+                .and_then(|oc| oc.get("format"))
+                .is_none(),
+            "{rendered}"
+        );
         assert_eq!(between - before, 1);
         assert_eq!(mapped_bag["output_config"]["format"]["type"], "json_object");
         assert_eq!(after, between, "a mapped directive loses nothing");

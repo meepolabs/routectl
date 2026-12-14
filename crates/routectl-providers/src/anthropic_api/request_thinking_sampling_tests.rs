@@ -402,7 +402,10 @@ fn the_public_read_is_silent_and_the_body_logs_each_thinking_line_once() {
         (
             "probe-sized drop",
             {
-                let mut r = translated(effort("high"));
+                let mut r = translated(Some(ReasoningConfig {
+                    max_tokens: Some(5000),
+                    ..Default::default()
+                }));
                 r.max_tokens = Some(64);
                 r
             },

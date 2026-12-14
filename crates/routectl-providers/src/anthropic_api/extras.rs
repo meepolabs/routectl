@@ -2,10 +2,14 @@
 //!
 //! Two concerns live here. (1) The emitted `thinking`: `compose_thinking`
 //! forwards an Anthropic client's own object and otherwise falls back to
-//! the canonical `req.reasoning` -> Anthropic `thinking` mapping, where
-//! `build_thinking` emits the legacy `Enabled { budget_tokens }` shape and
-//! clamps the budget into Anthropic's `[1024, max_tokens-1]` window.
-//! `shipped_thinking` then
+//! the canonical `req.reasoning` -> Anthropic `thinking` mapping in
+//! `translate_thinking`: reasoning off is `Disabled`, an effort is `Adaptive`
+//! (its effort composed into `output_config`), and an explicit budget or a
+//! bare `enabled = true` is the legacy `Enabled { budget_tokens }` shape,
+//! whose budget `legacy_enabled_budget` derives and clamps into Anthropic's
+//! `[1024, max_tokens-1]` window. `legacy_thinking_budget` reads that same
+//! budget for any request, so a retry that rewrites adaptive thinking to
+//! `enabled` still has one. `shipped_thinking` then
 //! applies the passes that remove composed thinking (a forcing
 //! `tool_choice`, a context-management cache miss), so the body and the
 //! public `emitted_thinking_type` read share one answer, and
@@ -20,7 +24,9 @@
 use serde_json::Value;
 
 use routectl_core::wire_check::EgressKind;
-use routectl_core::{AnthropicThinking, ChatRequest, ThinkingObject, sanitize_for_log};
+use routectl_core::{
+    AnthropicThinking, ChatRequest, ReasoningConfig, ThinkingObject, sanitize_for_log,
+};
 
 use crate::effort::{budget_from_level, wire_effort};
 use crate::managed_keys::{Dialect, is_managed_key};
@@ -64,7 +70,7 @@ pub const fn egress_fills_max_tokens(egress: EgressKind) -> bool {
 /// bedrock-invoke; bedrock-invoke delegates body construction to this
 /// module's `normalize`) as the wire `max_tokens`, and by the legacy
 /// thinking window on those egresses and on bedrock-converse, which
-/// calls `build_thinking` itself. Converse sends it as `maxTokens` only
+/// composes through `compose_thinking` too. Converse sends it as `maxTokens` only
 /// beside that legacy window; otherwise it, like openai-compat and
 /// openai-responses, forwards an absent `req.max_tokens` as absent.
 #[must_use]
@@ -88,7 +94,7 @@ const ANTHROPIC_MIN_THINKING_BUDGET: u32 = 1024;
 
 /// True iff the caller's `max_tokens` can accommodate the Anthropic
 /// minimum thinking budget plus at least one visible-output token.
-/// Used by `build_thinking` to drop the legacy `Enabled` shape on
+/// Used by `legacy_enabled_budget` to drop the legacy `Enabled` shape on
 /// probe-sized requests (title generation, topic summaries) instead
 /// of emitting a body that Anthropic would 400. The adaptive shape
 /// has no equivalent floor and is unaffected.
@@ -131,14 +137,9 @@ fn adaptive_effort(req: &ChatRequest) -> Option<String> {
         .map(|effort| crate::effort::anthropic_effort_level(effort).to_string())
 }
 
-/// Translate canonical reasoning into the `ThinkingConfig` to emit, if
-/// any: `Disabled` for reasoning-off, else the legacy
-/// `Enabled { budget_tokens }` shape when the caller asked for thinking and
-/// the resolved `max_tokens` leaves room for Anthropic's minimum budget.
-///
-/// `thinking.display` comes from
-/// `req.routectl_internal.anthropic_thinking_display` when the ingress
-/// captured one, and from `reasoning.exclude` otherwise.
+/// The composed thinking `translate_thinking` emits for `req`, with its
+/// DEBUG lines.
+#[cfg(test)]
 pub fn build_thinking(req: &ChatRequest) -> Option<ThinkingConfig> {
     translate_thinking(req, ThinkingLog::Emit)
 }
@@ -153,6 +154,22 @@ enum ThinkingLog {
     Silent,
 }
 
+/// Translate canonical reasoning into the `ThinkingConfig` to emit, if
+/// any:
+///
+/// - reasoning off: `Disabled`;
+/// - an explicit `reasoning.max_tokens` budget (it wins over an effort):
+///   the legacy `Enabled { budget_tokens }` shape, its budget clamped into
+///   Anthropic's window, or nothing when `max_tokens` leaves no room for
+///   the minimum budget;
+/// - a positive effort: `Adaptive`, with the effort composed into
+///   `output_config` by `build_output_config`; it sizes no budget, so no
+///   `max_tokens` floor applies;
+/// - `enabled = true` alone: the legacy `Enabled` shape, as for a budget.
+///
+/// `thinking.display` comes from
+/// `req.routectl_internal.anthropic_thinking_display` when the ingress
+/// captured one, and from `reasoning.exclude` otherwise.
 fn translate_thinking(req: &ChatRequest, log: ThinkingLog) -> Option<ThinkingConfig> {
     let r = req.reasoning.as_ref()?;
 
@@ -160,38 +177,58 @@ fn translate_thinking(req: &ChatRequest, log: ThinkingLog) -> Option<ThinkingCon
         return Some(ThinkingConfig::Disabled);
     }
 
-    // Absent means absent: no carrier and `reasoning.exclude == None`
-    // must leave `thinking.display` off the wire entirely, because
-    // Anthropic's default is model-dependent and an explicit value would
-    // override whatever a newer model chooses for itself.
-    //
-    // The carrier wins over the derivation: it holds the string an
-    // Anthropic client actually sent, including values the canonical
-    // boolean cannot express. The derivation remains for library callers
-    // and non-Anthropic ingresses, which set only `exclude`.
-    let display = req
-        .routectl_internal
+    let display = thinking_display(req, r);
+
+    if r.max_tokens.is_none() && r.effort.is_some() {
+        return Some(ThinkingConfig::Adaptive { display });
+    }
+    legacy_enabled_budget(req, log).map(|budget_tokens| ThinkingConfig::Enabled {
+        budget_tokens,
+        display,
+    })
+}
+
+/// The `thinking.display` composed thinking carries.
+///
+/// Absent means absent: no carrier and `reasoning.exclude == None` must
+/// leave `thinking.display` off the wire entirely, because Anthropic's
+/// default is model-dependent and an explicit value would override whatever
+/// a newer model chooses for itself.
+///
+/// The carrier wins over the derivation: it holds the string an Anthropic
+/// client actually sent, including values the canonical boolean cannot
+/// express. The derivation remains for library callers and non-Anthropic
+/// ingresses, which set only `exclude`.
+fn thinking_display(req: &ChatRequest, r: &ReasoningConfig) -> Option<String> {
+    req.routectl_internal
         .anthropic_thinking_display
         .clone()
         .or_else(|| match r.exclude {
             Some(true) => Some("omitted".to_string()),
             Some(false) => Some("summarized".to_string()),
             None => None,
-        });
+        })
+}
 
-    // Did the caller actually ask for thinking? Any of: explicit
-    // enabled=true, a budget, an effort string ("none" returned above).
+/// The `budget_tokens` of the legacy `Enabled` shape for `req`'s canonical
+/// reasoning, or `None` when it asks for no thinking or the resolved
+/// `max_tokens` leaves no room for Anthropic's minimum budget.
+///
+/// The budget comes from the canonical signal in the order explicit budget,
+/// then effort (the exact effort->budget table), then `enabled = true`
+/// (half the resolved `max_tokens`), and is clamped into the legal window.
+fn legacy_enabled_budget(req: &ChatRequest, log: ThinkingLog) -> Option<u32> {
+    let r = req.reasoning.as_ref()?;
     let thinking_active = r.enabled == Some(true) || r.max_tokens.is_some() || r.effort.is_some();
-    if !thinking_active {
+    if r.is_off() || !thinking_active {
         return None;
     }
 
-    // Legacy wire shape constraint: Anthropic requires
-    // `budget_tokens >= 1024` AND `max_tokens > budget_tokens`. Probe-
-    // sized requests (claude-code title gen, topic summaries) routinely
-    // send `max_tokens=64`; emitting any legacy `Enabled` body for
-    // those would 400 upstream. Drop thinking for this one request
-    // rather than reshape the caller's `max_tokens`.
+    // Anthropic requires `budget_tokens >= 1024` AND
+    // `max_tokens > budget_tokens`. Probe-sized requests (claude-code title
+    // gen, topic summaries) routinely send `max_tokens=64`; emitting any
+    // legacy `Enabled` body for those would 400 upstream. Drop thinking for
+    // this one request rather than reshape the caller's `max_tokens`.
     if !legacy_thinking_fits(req) {
         if log == ThinkingLog::Emit {
             tracing::debug!(
@@ -208,50 +245,27 @@ fn translate_thinking(req: &ChatRequest, log: ThinkingLog) -> Option<ThinkingCon
         return None;
     }
 
-    // Legacy wire shape: Enabled { budget_tokens }. Translate the
-    // canonical signal (explicit budget > effort > enabled=true).
-    // Every arm runs the budget through `clamp_budget_to_legacy_window`,
-    // which enforces BOTH Anthropic invariants:
-    //   - `budget_tokens >= 1024` (floor); a sub-1024 explicit budget
-    //     gets raised with a DEBUG line so the silent promotion is
-    //     visible. The effort/enabled arms can only land below the
-    //     floor in the 1025-1279 (effort=high) band; same clamp.
-    //   - `budget_tokens < max_tokens` (ceiling); an explicit budget
-    //     that exceeds `req.max_tokens` would otherwise produce a
-    //     wire body Anthropic 400s. The clamp caps at
-    //     `max.saturating_sub(1)` to leave at least one visible-
-    //     output token. The gate above guarantees `max > 1024`, so
-    //     the ceiling (`max - 1`) is always at least 1024 and the
-    //     floor never collides with the ceiling.
+    // `clamp_budget_to_legacy_window` enforces both invariants. The gate
+    // above guarantees `max > 1024`, so the ceiling (`max - 1`) is always at
+    // least 1024 and the floor never collides with it.
     let max = resolve_max_tokens(req);
+    let (budget, source) = match (r.max_tokens, r.effort.as_deref()) {
+        (Some(budget), _) => (budget, BudgetSource::Explicit),
+        (None, Some(effort)) => (effort_budget(effort, max), BudgetSource::Derived),
+        (None, None) => (max / 2, BudgetSource::Derived),
+    };
+    Some(clamp_budget_to_legacy_window(budget, max, source, log))
+}
 
-    if let Some(budget) = r.max_tokens {
-        return Some(ThinkingConfig::Enabled {
-            budget_tokens: clamp_budget_to_legacy_window(budget, max, BudgetSource::Explicit, log),
-            display,
-        });
-    }
-    if let Some(effort) = r.effort.as_deref() {
-        // `effort != "none"` here (the `is_off` return above excludes it),
-        // so `wire_effort` always yields `Some`; fall back to the raw
-        // effort defensively if that ever changes.
-        let level = wire_effort(effort).unwrap_or(effort);
-        // Prefer the exact effort->budget table; fall back to the
-        // proportional estimate only for a level outside the table so
-        // an unexpected string never regresses to a zero budget.
-        let budget = budget_from_level(level)
-            .unwrap_or_else(|| ((max as f64) * effort_ratio(level)).max(1.0) as u32);
-        return Some(ThinkingConfig::Enabled {
-            budget_tokens: clamp_budget_to_legacy_window(budget, max, BudgetSource::Derived, log),
-            display,
-        });
-    }
-    // r.enabled == Some(true) without budget or effort.
-    let budget = max / 2;
-    Some(ThinkingConfig::Enabled {
-        budget_tokens: clamp_budget_to_legacy_window(budget, max, BudgetSource::Derived, log),
-        display,
-    })
+/// The legacy budget an effort level derives: the exact effort->budget
+/// table, else the proportional estimate for a level outside the table, so
+/// an unexpected string never regresses to a zero budget.
+fn effort_budget(effort: &str, max: u32) -> u32 {
+    // `effort != "none"` here (the `is_off` return excludes it), so
+    // `wire_effort` always yields `Some`; fall back to the raw effort
+    // defensively if that ever changes.
+    let level = wire_effort(effort).unwrap_or(effort);
+    budget_from_level(level).unwrap_or_else(|| ((max as f64) * effort_ratio(level)).max(1.0) as u32)
 }
 
 /// Origin of a `budget_tokens` value about to be clamped to
@@ -268,8 +282,8 @@ enum BudgetSource {
 }
 
 /// Bring `budget` into Anthropic's `[1024, max_tokens-1]` window for
-/// the legacy `Enabled` wire shape. The gate at the top of
-/// `build_thinking` guarantees `max > 1024`, so `max - 1 >= 1024`
+/// the legacy `Enabled` wire shape. The gate in
+/// `legacy_enabled_budget` guarantees `max > 1024`, so `max - 1 >= 1024`
 /// and the window is non-empty. On an explicit caller budget that
 /// gets clamped UP from below the floor, log at DEBUG so the operator
 /// can correlate "I asked for 500 tokens of thinking, why is the
@@ -297,15 +311,14 @@ fn clamp_budget_to_legacy_window(
     clamped
 }
 
-/// The `budget_tokens` the legacy `enabled` shape composes from `req`'s
-/// canonical reasoning, or `None` when that reasoning composes no enabled
-/// thinking (thinking off or absent, or a `max_tokens` with no budget window).
+/// The `budget_tokens` the legacy `enabled` shape would carry for `req`'s
+/// canonical reasoning, whatever shape `translate_thinking` composes for it: an
+/// effort composes adaptive thinking but still derives its table budget
+/// here. `None` when that reasoning asks for no thinking (off or absent), or
+/// `max_tokens` leaves no budget window.
 #[must_use]
 pub fn legacy_thinking_budget(req: &ChatRequest) -> Option<u32> {
-    match build_thinking(req)? {
-        ThinkingConfig::Enabled { budget_tokens, .. } => Some(budget_tokens),
-        ThinkingConfig::Adaptive { .. } | ThinkingConfig::Disabled => None,
-    }
+    legacy_enabled_budget(req, ThinkingLog::Emit)
 }
 
 /// Decide the `thinking` an Anthropic-shape body carries, from the
@@ -315,7 +328,7 @@ pub fn legacy_thinking_budget(req: &ChatRequest) -> Option<u32> {
 ///   carrier (see `forward_client_thinking`).
 /// - `SentNone`: no thinking; an effort alone never adds any.
 /// - `NotCaptured`: translated from canonical reasoning by
-///   `build_thinking`.
+///   `translate_thinking`.
 #[cfg(feature = "bedrock")]
 pub fn compose_thinking(req: &ChatRequest) -> Option<WireThinking> {
     compose_thinking_with(req, ThinkingLog::Emit)
@@ -650,43 +663,44 @@ pub(super) fn normalize_claude_sampling(provider_id: &str, body: &mut Value) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        ThinkingConfig, body_has_output_config_effort, build_thinking, normalize_claude_sampling,
+        ThinkingConfig, body_has_output_config_effort, build_thinking, legacy_thinking_budget,
+        normalize_claude_sampling,
     };
     use crate::beta_withhold::{BetaLane, union_body_implied_betas};
     use routectl_core::identity::anthropic::EFFORT_BETA;
     use routectl_core::{ChatRequest, ReasoningConfig};
     use serde_json::{Value, json};
 
-    // Legacy-budget path with effort "high" must emit the exact table
-    // budget (24576), not the old proportional estimate (max * 0.80).
+    // The legacy budget for effort "high" is the exact table value (24576),
+    // not the proportional estimate (max * 0.80), although the body itself
+    // composes adaptive thinking: a retry that rewrites adaptive to
+    // `enabled` reads this budget.
     #[test]
     fn legacy_effort_high_emits_exact_table_budget() {
-        // Arrange: non-adaptive request, max_tokens large enough that the
-        // 24576 table value survives the [1024, max-1] window clamp and
-        // is distinct from any proportional estimate.
-        let req = ChatRequest {
-            max_tokens: Some(100_000),
-            reasoning: Some(ReasoningConfig {
-                effort: Some("high".into()),
+        for max_tokens in [32_000, 100_000] {
+            // Arrange: max_tokens large enough that the 24576 table value
+            // survives the [1024, max-1] window clamp and is distinct from
+            // any proportional estimate.
+            let req = ChatRequest {
+                max_tokens: Some(max_tokens),
+                reasoning: Some(ReasoningConfig {
+                    effort: Some("high".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        };
+            };
 
-        // Act
-        let thinking = build_thinking(&req);
+            // Act
+            let budget = legacy_thinking_budget(&req);
+            let thinking = build_thinking(&req);
 
-        // Assert
-        assert!(
-            matches!(
-                thinking,
-                Some(ThinkingConfig::Enabled {
-                    budget_tokens: 24576,
-                    display: None
-                })
-            ),
-            "expected exact table budget 24576, got {thinking:?}"
-        );
+            // Assert
+            assert_eq!(budget, Some(24576), "max_tokens={max_tokens}");
+            assert!(
+                matches!(thinking, Some(ThinkingConfig::Adaptive { display: None })),
+                "max_tokens={max_tokens}: the body composes adaptive, got {thinking:?}"
+            );
+        }
     }
 
     // -- normalize_claude_sampling helper matrix -----------------------

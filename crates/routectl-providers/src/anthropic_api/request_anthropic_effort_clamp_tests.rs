@@ -156,9 +156,21 @@ mod forwarded_effort {
             ),
             (
                 "translated legacy shape carries no effort",
-                translated("low"),
+                {
+                    let mut req = translated("low");
+                    if let Some(reasoning) = req.reasoning.as_mut() {
+                        reasoning.max_tokens = Some(5000);
+                    }
+                    req
+                },
                 Some("enabled"),
                 None,
+            ),
+            (
+                "translated effort is adaptive beside its effort",
+                translated("low"),
+                Some("adaptive"),
+                Some("low"),
             ),
         ];
         for (row, req, thinking_type, effort) in rows {

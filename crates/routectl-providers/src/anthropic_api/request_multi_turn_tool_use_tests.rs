@@ -811,9 +811,10 @@ fn reasoning_effort_composes_thinking_and_does_not_leak() {
 
     let body = normalize("test-anthropic", &req, false, None, false, true, false).unwrap();
 
-    // Thinking composed from the effort string.
+    // Adaptive thinking composed from the effort string, the effort beside it.
     let thinking = body.get("thinking").expect("thinking field present");
-    assert_eq!(thinking["type"], "enabled");
+    assert_eq!(thinking["type"], "adaptive");
+    assert_eq!(body["output_config"]["effort"], "high", "{body}");
 
     // No stray reasoning_effort key leaked into the egress body.
     assert!(
@@ -853,9 +854,9 @@ fn reasoning_effort_none_disables_thinking_and_does_not_leak() {
         "reasoning_effort must not leak into egress body, got {body:?}"
     );
 }
-/// shape is the legacy `Enabled { budget_tokens }` form. Older
-/// Claude models (4.5/4.6 family) still want this shape and would
-/// 400 on the adaptive form.
+/// An explicit `reasoning.max_tokens` budget composes the legacy
+/// `Enabled { budget_tokens }` shape and wins over an effort sent beside
+/// it: the effort composes no adaptive thinking and no `output_config`.
 #[test]
 fn legacy_thinking_unchanged_when_flag_false() {
     use routectl_core::ReasoningConfig;
@@ -865,7 +866,7 @@ fn legacy_thinking_unchanged_when_flag_false() {
         max_tokens: Some(2048),
         reasoning: Some(ReasoningConfig {
             effort: Some("high".into()),
-            max_tokens: None,
+            max_tokens: Some(24576),
             exclude: None,
             enabled: Some(true),
         }),
@@ -875,7 +876,7 @@ fn legacy_thinking_unchanged_when_flag_false() {
 
     let thinking = body.get("thinking").expect("thinking field present");
     assert_eq!(thinking["type"], "enabled");
-    // table("high")=24576 clamped to window ceiling max_tokens-1 = 2047.
+    // budget 24576 clamped to window ceiling max_tokens-1 = 2047.
     assert_eq!(thinking["budget_tokens"], 2047);
 
     // No output_config on the legacy path.
@@ -892,11 +893,9 @@ fn legacy_thinking_unchanged_when_flag_false() {
 
 /// `effort = "max"` on the legacy path maps via the exact table to
 /// 128000, which the `[1024, max_tokens-1]` window clamps down to
-/// `max_tokens - 1`. The adaptive path passes "max" verbatim into
-/// `output_config.effort` and never consults the table. This test
-/// pins the legacy mapping so a non-adaptive provider receiving
-/// `max` from the canonical surface still produces a serializable
-/// body.
+/// `max_tokens - 1`. The body itself composes adaptive thinking and passes
+/// "max" verbatim into `output_config.effort`; the legacy budget is what
+/// an `enabled` retry of the same request carries.
 #[test]
 fn effort_max_maps_to_window_ceiling_legacy_path() {
     use routectl_core::ReasoningConfig;
@@ -914,9 +913,13 @@ fn effort_max_maps_to_window_ceiling_legacy_path() {
     };
     let body = normalize("test-anthropic", &req, false, None, false, true, false).unwrap();
     let thinking = body.get("thinking").unwrap();
-    assert_eq!(thinking["type"], "enabled");
+    assert_eq!(thinking["type"], "adaptive");
+    assert_eq!(body["output_config"]["effort"], "max", "{body}");
     // table("max")=128000 clamped to window ceiling max_tokens-1 = 1999.
-    assert_eq!(thinking["budget_tokens"], 1999);
+    assert_eq!(
+        crate::anthropic_api::legacy_thinking_budget(&req),
+        Some(1999)
+    );
 }
 
 /// `reasoning.effort = "none"` produces `Disabled`: if the caller said
@@ -943,11 +946,11 @@ fn effort_none_emits_disabled_thinking() {
 }
 
 /// Real claude-code probe shape: `max_tokens=64` + operator
-/// `effort="high"`. The legacy `Enabled` wire shape would emit
-/// `budget_tokens=51` (64*0.80) which Anthropic 400s on the
-/// `budget_tokens >= 1024` validator. routectl must drop thinking
-/// for this request rather than emit a body that cannot succeed.
-/// Caller's `max_tokens` is preserved verbatim.
+/// `effort="high"`. The legacy `Enabled` shape has no legal budget
+/// below `max_tokens=1025`, but the effort composes adaptive thinking,
+/// which sizes no budget, so thinking ships at any `max_tokens`. No
+/// legacy budget exists for an `enabled` retry, and the caller's
+/// `max_tokens` is preserved verbatim.
 #[test]
 fn small_max_tokens_drops_legacy_thinking() {
     use routectl_core::ReasoningConfig;
@@ -964,18 +967,15 @@ fn small_max_tokens_drops_legacy_thinking() {
         ..Default::default()
     };
     let body = normalize("test-anthropic", &req, false, None, false, true, false).unwrap();
-    assert!(
-        body.get("thinking").is_none(),
-        "thinking must be absent on probe-sized legacy requests, got {body:?}"
-    );
+    assert_eq!(body["thinking"], json!({"type": "adaptive"}), "{body}");
+    assert_eq!(body["output_config"]["effort"], "high", "{body}");
+    assert_eq!(crate::anthropic_api::legacy_thinking_budget(&req), None);
     assert_eq!(body["max_tokens"], 64, "caller's max_tokens preserved");
 }
 
-/// Companion of the effort=high case for `effort="medium"` (ratio
-/// 0.50): `max_tokens=64` derives `budget_tokens=32`, well below
-/// the 1024 floor. routectl must drop thinking; caller's
-/// `max_tokens` is preserved verbatim (the contract that motivated
-/// rejecting clamp-and-raise).
+/// Companion of the effort=high case for `effort="medium"`: adaptive
+/// thinking ships at `max_tokens=64` with the effort beside it, and the
+/// caller's `max_tokens` is preserved verbatim.
 #[test]
 fn small_max_tokens_drops_legacy_thinking_effort_medium() {
     use routectl_core::ReasoningConfig;
@@ -992,17 +992,14 @@ fn small_max_tokens_drops_legacy_thinking_effort_medium() {
         ..Default::default()
     };
     let body = normalize("test-anthropic", &req, false, None, false, true, false).unwrap();
-    assert!(
-        body.get("thinking").is_none(),
-        "thinking must be absent on effort=medium probe-sized legacy requests, got {body:?}"
-    );
+    assert_eq!(body["thinking"], json!({"type": "adaptive"}), "{body}");
+    assert_eq!(body["output_config"]["effort"], "medium", "{body}");
     assert_eq!(body["max_tokens"], 64, "caller's max_tokens preserved");
 }
 
-/// Companion for `effort="xhigh"` (ratio 0.95): `max_tokens=64`
-/// derives `budget_tokens=60`, still well below the 1024 floor.
-/// Even at the highest sub-`max` ratio the gate must fire and
-/// the caller's `max_tokens` survives unchanged.
+/// Companion for `effort="xhigh"`: adaptive thinking ships at
+/// `max_tokens=64` with the effort beside it, and the caller's
+/// `max_tokens` survives unchanged.
 #[test]
 fn small_max_tokens_drops_legacy_thinking_effort_xhigh() {
     use routectl_core::ReasoningConfig;
@@ -1019,10 +1016,8 @@ fn small_max_tokens_drops_legacy_thinking_effort_xhigh() {
         ..Default::default()
     };
     let body = normalize("test-anthropic", &req, false, None, false, true, false).unwrap();
-    assert!(
-        body.get("thinking").is_none(),
-        "thinking must be absent on effort=xhigh probe-sized legacy requests, got {body:?}"
-    );
+    assert_eq!(body["thinking"], json!({"type": "adaptive"}), "{body}");
+    assert_eq!(body["output_config"]["effort"], "xhigh", "{body}");
     assert_eq!(body["max_tokens"], 64, "caller's max_tokens preserved");
 }
 
@@ -1054,7 +1049,8 @@ fn small_max_tokens_drops_thinking_with_explicit_budget() {
 /// to the ceiling `max_tokens-1 = 1099`. 1099 < 1100 holds, so
 /// Anthropic's `max_tokens > budget_tokens` constraint is satisfied;
 /// visible-output budget shrinks to 1. Pins the ceiling clamp on the
-/// effort path in the just-above-floor band.
+/// effort's legacy budget in the just-above-floor band; the body
+/// composes adaptive thinking.
 #[test]
 fn effort_budget_ceiling_clamped_in_carryable_band() {
     use routectl_core::ReasoningConfig;
@@ -1071,13 +1067,16 @@ fn effort_budget_ceiling_clamped_in_carryable_band() {
         ..Default::default()
     };
     let body = normalize("test-anthropic", &req, false, None, false, true, false).unwrap();
-    assert_eq!(body["thinking"]["type"], "enabled");
-    assert_eq!(body["thinking"]["budget_tokens"], 1099);
+    assert_eq!(body["thinking"]["type"], "adaptive");
+    assert_eq!(
+        crate::anthropic_api::legacy_thinking_budget(&req),
+        Some(1099)
+    );
 }
 
-/// Boundary: `max_tokens=1025` is the smallest value the gate
-/// admits (`max > MIN`, not `max >= MIN`). Pins the off-by-one
-/// and confirms the clamp lands at exactly 1024.
+/// Boundary: `max_tokens=1025` is the smallest value the legacy gate
+/// admits (`max > MIN`, not `max >= MIN`). Pins the off-by-one on an
+/// explicit budget and confirms the clamp lands at exactly 1024.
 #[test]
 fn exactly_1025_max_tokens_keeps_thinking() {
     use routectl_core::ReasoningConfig;
@@ -1086,8 +1085,8 @@ fn exactly_1025_max_tokens_keeps_thinking() {
         messages: vec![user_msg("hi")].into(),
         max_tokens: Some(1025),
         reasoning: Some(ReasoningConfig {
-            effort: Some("high".into()),
-            max_tokens: None,
+            effort: None,
+            max_tokens: Some(500),
             exclude: None,
             enabled: Some(true),
         }),
@@ -1512,7 +1511,7 @@ fn tool_choice_auto_with_thinking_keeps_thinking() {
     let body = normalize("test", &req, false, None, false, true, false).unwrap();
 
     assert_eq!(body["tool_choice"], json!({"type": "auto"}));
-    assert_eq!(body["thinking"]["type"], "enabled");
+    assert_eq!(body["thinking"]["type"], "adaptive");
 }
 
 #[test]
@@ -1527,7 +1526,7 @@ fn tool_choice_none_with_thinking_keeps_thinking() {
         body.get("tool_choice").is_none() || body["tool_choice"].is_null(),
         "tool_choice=none must drop the field"
     );
-    assert_eq!(body["thinking"]["type"], "enabled");
+    assert_eq!(body["thinking"]["type"], "adaptive");
 }
 
 #[test]
@@ -1538,7 +1537,7 @@ fn no_tool_choice_with_thinking_keeps_thinking() {
     let body = normalize("test", &req, false, None, false, true, false).unwrap();
 
     assert!(body.get("tool_choice").is_none() || body["tool_choice"].is_null());
-    assert_eq!(body["thinking"]["type"], "enabled");
+    assert_eq!(body["thinking"]["type"], "adaptive");
 }
 
 #[test]

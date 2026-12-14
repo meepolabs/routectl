@@ -419,7 +419,7 @@ impl FieldSurface {
             Self::AnthropicThinkingDisplay => {
                 req.routectl_internal.anthropic_thinking_display = Some(value.to_string());
                 // The carrier alone does NOT reach the wire. The Anthropic
-                // normalizer's `build_thinking` returns early when
+                // normalizer's thinking composer returns early when
                 // `req.reasoning` is absent, and again when the caller asked
                 // for no thinking, so a body carrying only the carrier
                 // serializes with no `thinking` object at all -- the probe

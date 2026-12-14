@@ -784,8 +784,8 @@ fn the_responses_tool_and_reasoning_controls_leave_no_unconsumed_extra() {
         body["tool_choice"]["disable_parallel_tool_use"], true,
         "{body}"
     );
-    assert_eq!(body["thinking"]["type"], "enabled", "{body}");
-    assert!(body["thinking"]["budget_tokens"].is_u64(), "{body}");
+    assert_eq!(body["thinking"]["type"], "adaptive", "{body}");
+    assert_eq!(body["output_config"]["effort"], "high", "{body}");
     assert_eq!(body["thinking"]["display"], "summarized", "{body}");
 }
 

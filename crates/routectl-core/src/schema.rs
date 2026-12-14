@@ -697,7 +697,7 @@ pub struct RoutectlInternal {
 
     /// INBOUND Anthropic `thinking.display` value captured verbatim as the
     /// client sent it. Single writer: the Anthropic ingress. Single reader:
-    /// `build_thinking` in the Anthropic-API egress, which re-emits the
+    /// the thinking composer in the Anthropic-API egress, which re-emits the
     /// string unchanged instead of reconstructing it from the canonical
     /// boolean [`ReasoningConfig::exclude`].
     ///

@@ -1665,6 +1665,11 @@ mod thinking_display_carrier_tests;
 #[path = "request_thinking_carrier_tests.rs"]
 pub(crate) mod thinking_carrier_tests;
 
+// Canonical reasoning ships one thinking mapping on every Claude lane.
+#[cfg(test)]
+#[path = "request_thinking_mapping_tests.rs"]
+mod thinking_mapping_tests;
+
 // Client extras reach the Anthropic-shape bodies only from the Anthropic
 // ingress or a library caller, across anthropic-api, Invoke and Converse.
 #[cfg(all(test, feature = "bedrock"))]

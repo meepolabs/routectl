@@ -109,11 +109,14 @@ fn a_requested_summary_ships_as_a_summarized_display_on_every_anthropic_shaped_l
     // Act
     let lanes = wire_thinking_per_lane(&req);
 
-    // Assert -- display beside the translated effort.
+    // Assert -- display on the adaptive thinking the effort composes.
     for (lane, thinking) in lanes {
         assert_eq!(thinking["display"], "summarized", "{lane}: {thinking}");
-        assert_eq!(thinking["type"], "enabled", "{lane}: {thinking}");
-        assert!(thinking["budget_tokens"].is_u64(), "{lane}: {thinking}");
+        assert_eq!(thinking["type"], "adaptive", "{lane}: {thinking}");
+        assert!(
+            thinking.get("budget_tokens").is_none(),
+            "{lane}: {thinking}"
+        );
     }
 }
 
@@ -128,7 +131,7 @@ fn no_display_ships_without_a_requested_summary() {
     // Assert
     for (lane, thinking) in lanes {
         assert!(thinking.get("display").is_none(), "{lane}: {thinking}");
-        assert_eq!(thinking["type"], "enabled", "{lane}: {thinking}");
+        assert_eq!(thinking["type"], "adaptive", "{lane}: {thinking}");
     }
 }
 

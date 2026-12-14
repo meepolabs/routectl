@@ -2,10 +2,14 @@
 //! `thinking.budget_tokens` -- the SPEND coupling of an injected ceiling.
 //!
 //! Reasoning tokens are billed as output, so a ceiling that arrives from the
-//! catalog rather than from the operator's own config can move real money. The
-//! coupling is narrow but real: `budget_from_level` supplies an exact budget
-//! for every level in the standard vocabulary and is ceiling-INDEPENDENT, so
-//! the derived budget only tracks the ceiling on the three paths that reach the
+//! catalog rather than from the operator's own config can move real money.
+//! The legacy budget ships on an explicit `reasoning.max_tokens`, on a bare
+//! `reasoning.enabled = true`, and on the `enabled` retry of a request whose
+//! effort composed adaptive thinking (`legacy_thinking_budget`); adaptive
+//! thinking itself sizes no budget. The coupling is narrow but real:
+//! `budget_from_level` supplies an exact budget for every level in the
+//! standard vocabulary and is ceiling-INDEPENDENT, so the derived budget only
+//! tracks the ceiling on the three paths that reach the
 //! `[1024, max_tokens - 1]` window clamp -- `effort: "max"` (whose table entry
 //! exceeds both ceilings, so the clamp decides), `reasoning.enabled = true` with
 //! no effort or budget (half the ceiling), and an EXPLICIT
@@ -18,8 +22,7 @@
 
 use routectl_core::{ChatRequest, ReasoningConfig, RoutectlInternal};
 
-use super::super::types::ThinkingConfig;
-use super::build_thinking;
+use super::legacy_thinking_budget;
 
 /// The two ceilings a Claude Opus selector resolves to before and after the
 /// catalog fill: the egress's own hardcoded baseline, and the figure the baked
@@ -38,10 +41,7 @@ fn derived_budget(ceiling: u32, reasoning: ReasoningConfig) -> u32 {
         routectl_internal: internal,
         ..Default::default()
     };
-    match build_thinking(&req).expect("reasoning activates thinking") {
-        ThinkingConfig::Enabled { budget_tokens, .. } => budget_tokens,
-        other => panic!("expected the legacy Enabled shape, got {other:?}"),
-    }
+    legacy_thinking_budget(&req).expect("reasoning derives a legacy budget")
 }
 
 #[test]

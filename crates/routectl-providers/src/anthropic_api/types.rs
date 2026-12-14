@@ -520,13 +520,12 @@ pub enum ThinkingConfig {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display: Option<String>,
     },
-    /// Opus 4.7+ wire shape. The model picks its own budget; the
-    /// operator steers via top-level `output_config.effort` (a string
-    /// like "low" | "medium" | "high" | "xhigh" | "max"). No
-    /// `budget_tokens` field. Older Claude models (4.5/4.6 family)
-    /// still want the `Enabled` shape, so the canonical translation in
-    /// `extras.rs` never emits this variant; an adaptive object reaches
-    /// the wire only as a client sent it.
+    /// The adaptive wire shape. The model picks its own budget, steered
+    /// by top-level `output_config.effort` (a string like "low" |
+    /// "medium" | "high" | "xhigh" | "max"). No `budget_tokens` field.
+    /// The canonical translation in `extras.rs` emits it for a reasoning
+    /// effort; a model that refuses it is retried with the `Enabled`
+    /// shape and no effort.
     Adaptive {
         /// See [`ThinkingConfig::Enabled`]'s `display`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -570,9 +569,10 @@ impl WireThinking {
 
 /// Top-level `output_config` field on `AnthropicRequest`. Only emitted
 /// alongside `ThinkingConfig::Adaptive`. Anthropic validates the
-/// `effort` string -- routectl passes whatever the canonical
-/// `req.reasoning.effort` carries through verbatim ("low", "medium",
-/// "high", "xhigh", "max", or anything Anthropic adds later).
+/// `effort` string: routectl sends the canonical `req.reasoning.effort`
+/// with `"minimal"` lifted to `"low"`, the lowest level Anthropic
+/// accepts, and any other level ("low", "medium", "high", "xhigh",
+/// "max", or anything Anthropic adds later) as given.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OutputConfig {
     pub(crate) effort: String,
