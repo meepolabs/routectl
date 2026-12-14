@@ -453,12 +453,40 @@ mod tests {
 
     const CAPTURE_DOCKERFILE: &str = include_str!("../../../../scripts/container/Dockerfile");
 
+    /// Read the way the capture rig reads it: a column-zero `ARG
+    /// CODEX_VERSION=` line split on `\n` only, value kept as written.
     fn dockerfile_codex_pins(dockerfile: &str) -> Vec<&str> {
         dockerfile
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("ARG CODEX_VERSION="))
-            .map(str::trim)
+            .split('\n')
+            .filter_map(|line| line.strip_prefix("ARG CODEX_VERSION="))
             .collect()
+    }
+
+    #[test]
+    fn dockerfile_codex_pins_reads_only_column_zero_lines_with_the_value_as_written() {
+        let rows: [(&str, &str, &[&str]); 6] = [
+            (
+                "exact line",
+                "FROM x\nARG CODEX_VERSION=1.2.3\n",
+                &["1.2.3"],
+            ),
+            ("indented line", "  ARG CODEX_VERSION=1.2.3\n", &[]),
+            ("trailing space", "ARG CODEX_VERSION=1.2.3 \n", &["1.2.3 "]),
+            (
+                "carriage return",
+                "ARG CODEX_VERSION=1.2.3\r\n",
+                &["1.2.3\r"],
+            ),
+            ("empty value", "ARG CODEX_VERSION=\n", &[""]),
+            (
+                "two lines",
+                "ARG CODEX_VERSION=1.2.3\nARG CODEX_VERSION=1.2.4\n",
+                &["1.2.3", "1.2.4"],
+            ),
+        ];
+        for (row, dockerfile, expected) in rows {
+            assert_eq!(dockerfile_codex_pins(dockerfile), expected, "{row}");
+        }
     }
 
     #[test]
