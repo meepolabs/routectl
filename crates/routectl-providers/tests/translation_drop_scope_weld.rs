@@ -79,6 +79,7 @@ const INSCOPE_FILES: &[&str] = &[
     "openai_compat/wire_lift/tool_result.rs",
     "openai_compat/wire_lift/tool_use.rs",
     "openai_compat/wire_lift/tools.rs",
+    "openai_responses/document.rs",
     "openai_responses/empty_optional.rs",
     "openai_responses/extras.rs",
     "openai_responses/item_members.rs",

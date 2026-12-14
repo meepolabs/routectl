@@ -191,40 +191,6 @@ fn user_file_on_the_mantle_lane_keeps_its_bytes_and_leaves_the_url_off() {
     );
 }
 
-#[test]
-fn user_document_anthropic_shape_still_drops() {
-    // Arrange: Anthropic-shape Document part (out of scope for the
-    // codex target; remains dropped at parity with the reference).
-    let msg = Message {
-        refusal: None,
-        role: Role::User,
-        content: MessageContent::Parts(vec![ContentPart::Known(KnownContentPart::Document {
-            source: json!({
-                "type": "base64",
-                "media_type": "application/pdf",
-                "data": "JVBER"
-            }),
-            title: Some("spec.pdf".into()),
-            citations: None,
-            cache_control: None,
-            extras: serde_json::Map::new(),
-        })]),
-        reasoning: None,
-        reasoning_details: Vec::new(),
-        name: None,
-        tool_call_id: None,
-        tool_calls: None,
-        extras: serde_json::Map::new(),
-    };
-    let req = req_with(vec![msg]);
-
-    // Act
-    let v = translate_to_json(&cfg(), &req);
-
-    // Assert: Document is dropped; no content -> message skipped.
-    assert_eq!(v["input"], json!([]));
-}
-
 // ---------------------------------------------------------------------------
 // image parts naming no bytes forward verbatim; only a value no slot holds
 // is refused
@@ -610,14 +576,12 @@ fn unknown_assistant_part_forwards_same_dialect_and_counts_otherwise() {
 
 #[test]
 fn tool_result_unrepresentable_part_drops_and_image_still_ships() {
-    // Arrange: a Document part (no Responses slot) beside a valid image
+    // Arrange: a Thinking part (no tool-output slot) beside a valid image
     // inside a tool result.
     let parts = vec![
-        ContentPart::Known(KnownContentPart::Document {
-            source: json!({"type": "base64", "media_type": "application/pdf", "data": "JVBER"}),
-            title: None,
-            citations: None,
-            cache_control: None,
+        ContentPart::Known(KnownContentPart::Thinking {
+            thinking: "marker-thinking".into(),
+            signature: None,
             extras: serde_json::Map::new(),
         }),
         image_part(json!({"type": "url", "url": "https://example.com/shot.png"})),
@@ -630,7 +594,7 @@ fn tool_result_unrepresentable_part_drops_and_image_still_ships() {
     let after = responses_drop_count("tool_result_part_unsupported");
 
     // Assert: only the image survives; the request was not rejected, and the
-    // Document is counted under the tool-result drop class.
+    // Thinking part is counted under the tool-result drop class.
     assert_eq!(
         v["input"][1]["output"],
         json!([{"type": "input_image", "image_url": "https://example.com/shot.png"}])

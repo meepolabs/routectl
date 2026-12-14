@@ -163,11 +163,8 @@ fn tool_result_unsupported_parts_drop_from_the_wire_and_count_once() {
             signature: None,
             extras: serde_json::Map::new(),
         }),
-        ContentPart::Known(KnownContentPart::Document {
-            source: json!({"type": "base64", "media_type": "application/pdf", "data": "marker-dropped-doc"}),
-            title: None,
-            citations: None,
-            cache_control: None,
+        ContentPart::Known(KnownContentPart::RedactedThinking {
+            data: "marker-dropped-redacted".into(),
             extras: serde_json::Map::new(),
         }),
         ContentPart::Known(KnownContentPart::ToolUse {

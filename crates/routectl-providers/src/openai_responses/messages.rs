@@ -111,6 +111,10 @@ use super::{AuthKind, lane_scheme};
 use crate::translation_drop_metrics::record_translation_drop;
 use routectl_core::{ReasoningDetail, ReasoningDetailKind, RefusalReason};
 
+#[path = "document.rs"]
+mod document;
+use document::{DocumentPart, document_file, user_document_item};
+
 /// Per-request tally of the deliberate content drops this egress makes
 /// while building `input[]`.
 ///
@@ -134,6 +138,9 @@ struct ResponsesDropTally {
     reasoning_text_unsigned: bool,
     tool_result_part_unsupported: bool,
     content_part_unrepresentable: bool,
+    document_source_kind: bool,
+    document_citations: bool,
+    document_content_block: bool,
     /// Whether an unmodeled part forwarded or rebuilt for this lane lost its
     /// `prompt_cache_breakpoint` to the auth-surface gate. Flushed into the
     /// request's shared prompt-cache tally, not counted here.
@@ -173,6 +180,18 @@ impl ResponsesDropTally {
         self.forwarded_breakpoint_withheld = true;
     }
 
+    const fn record_document_source_kind(&mut self) {
+        self.document_source_kind = true;
+    }
+
+    const fn record_document_citations(&mut self) {
+        self.document_citations = true;
+    }
+
+    const fn record_document_content_block(&mut self) {
+        self.document_content_block = true;
+    }
+
     /// Bump one process-wide counter per drop class this request hit at
     /// least once. The lane's request-volume denominator is NOT bumped
     /// here: `request::translate_with_row` owns the single `record_translation_lane_seen`
@@ -190,7 +209,9 @@ impl ResponsesDropTally {
     /// A dropped unmodeled content part is also declared on `tap` as one
     /// Remove under the client's `messages` content, once per request; so is a
     /// breakpoint the surface gate took off a forwarded one, which is
-    /// recorded on `cache_withheld` rather than counted here.
+    /// recorded on `cache_withheld` rather than counted here. A document's
+    /// dropped citations request and its dropped non-text inner blocks are
+    /// each declared the same way at their own path.
     fn flush(&self, tap: Option<&WireTap>, cache_withheld: &mut PromptCacheWithheldTally) {
         if self.image_source_kind {
             record_translation_drop(super::LANE, "image_source_kind_unrepresentable");
@@ -221,6 +242,17 @@ impl ResponsesDropTally {
                 );
             }
         }
+        if self.document_source_kind {
+            record_translation_drop(super::LANE, "document_source_unrepresentable");
+        }
+        if self.document_citations {
+            record_translation_drop(super::LANE, "document_citations_unsupported");
+            declare_part_strip(tap, "/messages/*/content/*/citations");
+        }
+        if self.document_content_block {
+            record_translation_drop(super::LANE, "document_content_block_unsupported");
+            declare_part_strip(tap, "/messages/*/content/*/source/content/*");
+        }
         if self.forwarded_breakpoint_withheld {
             cache_withheld.record();
             if let Some(tap) = tap {
@@ -232,6 +264,13 @@ impl ResponsesDropTally {
                 );
             }
         }
+    }
+}
+
+/// Declare a Remove of `path` under the client's message content.
+fn declare_part_strip(tap: Option<&WireTap>, path: &'static str) {
+    if let Some(tap) = tap {
+        crate::wire_declare::declare(tap, EditSite::DialectFieldStrip, path, EditKind::Remove);
     }
 }
 
@@ -1202,7 +1241,7 @@ fn build_user_content(
                     }
                     ContentPart::Known(known @ KnownContentPart::ImageUrl { image_url, .. }) => {
                         let (image_url, detail) =
-                            read_image_url(id, image_url, ImageLocation::UserMessage)?;
+                            read_image_url(id, image_url, PartLocation::UserMessage)?;
                         out.push(ResponsesContentItem::InputImage {
                             image_url,
                             detail,
@@ -1215,6 +1254,19 @@ fn build_user_content(
                     }
                     ContentPart::Known(KnownContentPart::File { file, .. }) => {
                         out.push(translate_file_part(id, auth_kind, file)?);
+                    }
+                    ContentPart::Known(KnownContentPart::Document {
+                        source,
+                        title,
+                        citations,
+                        ..
+                    }) => {
+                        let doc = DocumentPart {
+                            source,
+                            title: title.as_deref(),
+                            citations: citations.as_ref(),
+                        };
+                        out.extend(user_document_item(id, auth_kind, &doc, tally)?);
                     }
                     ContentPart::Known(other) => {
                         tracing::warn!(
@@ -1450,6 +1502,17 @@ struct FileCarrier {
     filename: Option<String>,
 }
 
+impl FileCarrier {
+    fn into_tool_output_item(self) -> FunctionCallOutputContentItem {
+        FunctionCallOutputContentItem::InputFile {
+            file_data: self.file_data,
+            file_id: self.file_id,
+            file_url: self.file_url,
+            filename: self.filename,
+        }
+    }
+}
+
 /// Read a file part's carrier fields from its object: the nested `file`
 /// object of an OpenAI-shape `File` part, or the flat fields of a native
 /// Responses `input_file` block. `file_data` is a `data:<mime>;base64,<...>`
@@ -1528,6 +1591,14 @@ fn url_only_file_refusal(id: &str) -> Error {
     )
 }
 
+/// Whether `auth_kind` refuses a user file whose only carrier is `file_url`.
+const fn refuses_url_only_file(auth_kind: AuthKind, carrier: &FileCarrier) -> bool {
+    matches!(auth_kind, AuthKind::BedrockMantle)
+        && carrier.file_url.is_some()
+        && carrier.file_data.is_none()
+        && carrier.file_id.is_none()
+}
+
 /// Translate an OpenAI-shape `File` part's nested `file` object into a
 /// `ResponsesContentItem::InputFile`. On Bedrock Mantle a part whose only
 /// carrier is `file_url` fails the request.
@@ -1536,19 +1607,16 @@ fn translate_file_part(
     auth_kind: AuthKind,
     file: &Value,
 ) -> Result<ResponsesContentItem> {
+    let carrier = file_carrier(id, file.as_object())?;
+    if refuses_url_only_file(auth_kind, &carrier) {
+        return Err(url_only_file_refusal(id));
+    }
     let FileCarrier {
         file_data,
         file_id,
         file_url,
         filename,
-    } = file_carrier(id, file.as_object())?;
-    if matches!(auth_kind, AuthKind::BedrockMantle)
-        && file_url.is_some()
-        && file_data.is_none()
-        && file_id.is_none()
-    {
-        return Err(url_only_file_refusal(id));
-    }
+    } = carrier;
     let file_url = file_url.filter(|_| !withholds_user_file_url(auth_kind, file));
     Ok(ResponsesContentItem::InputFile {
         file_data,
@@ -1634,28 +1702,17 @@ fn tool_output_file_item(
     id: &str,
     fields: Option<&serde_json::Map<String, Value>>,
 ) -> Result<FunctionCallOutputContentItem> {
-    let FileCarrier {
-        file_data,
-        file_id,
-        file_url,
-        filename,
-    } = file_carrier(id, fields)?;
-    Ok(FunctionCallOutputContentItem::InputFile {
-        file_data,
-        file_id,
-        file_url,
-        filename,
-    })
+    file_carrier(id, fields).map(FileCarrier::into_tool_output_item)
 }
 
-/// Where an image part sits, for the refusal text.
+/// Where an image or document part sits, for the refusal text.
 #[derive(Clone, Copy)]
-enum ImageLocation {
+enum PartLocation {
     UserMessage,
     ToolResult,
 }
 
-impl ImageLocation {
+impl PartLocation {
     const fn label(self) -> &'static str {
         match self {
             Self::UserMessage => "on a user message",
@@ -1664,17 +1721,21 @@ impl ImageLocation {
     }
 }
 
-/// Read the string `key` of an image object for the wire's `image_url`
-/// string. An absent, null or empty value forwards as `""`: the slot holds
-/// it and only the upstream can object. A value of any other JSON type has
-/// no string form to carry, so it fails the request.
-fn string_slot(id: &str, obj: &Value, key: &str, at: ImageLocation) -> Result<String> {
+/// Read the string `key` of an image or document object (`part` names which,
+/// for the refusal text) for a wire string slot. An absent, null or empty
+/// value forwards as `""`: the slot holds it and only the upstream can
+/// object. A value of any other JSON type has no string form to carry, so it
+/// fails the request.
+fn string_slot(id: &str, obj: &Value, key: &str, at: PartLocation, part: &str) -> Result<String> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(String::new()),
         Some(Value::String(s)) => Ok(s.clone()),
         Some(_) => Err(Error::normalize_request(
             id,
-            format!("image content part {} has a non-string `{key}`", at.label()),
+            format!(
+                "{part} content part {} has a non-string `{key}`",
+                at.label()
+            ),
             RefusalReason::Unrepresentable,
         )),
     }
@@ -1687,7 +1748,7 @@ fn string_slot(id: &str, obj: &Value, key: &str, at: ImageLocation) -> Result<St
 fn read_image_url(
     id: &str,
     image_url: &Value,
-    at: ImageLocation,
+    at: PartLocation,
 ) -> Result<(String, Option<String>)> {
     if !image_url.is_object() {
         return Err(Error::normalize_request(
@@ -1696,7 +1757,7 @@ fn read_image_url(
             RefusalReason::Unrepresentable,
         ));
     }
-    let url = string_slot(id, image_url, "url", at)?;
+    let url = string_slot(id, image_url, "url", at, "image")?;
     let detail = image_url
         .get("detail")
         .and_then(|d| d.as_str())
@@ -1731,7 +1792,7 @@ fn translate_image_source(
                 .get("media_type")
                 .and_then(|m| m.as_str())
                 .unwrap_or("application/octet-stream");
-            let data = string_slot(id, source, "data", ImageLocation::UserMessage)?;
+            let data = string_slot(id, source, "data", PartLocation::UserMessage, "image")?;
             Ok(Some(ResponsesContentItem::InputImage {
                 image_url: format!("data:{media_type};base64,{data}"),
                 detail: None,
@@ -1739,7 +1800,7 @@ fn translate_image_source(
             }))
         }
         "url" => {
-            let url = string_slot(id, source, "url", ImageLocation::UserMessage)?;
+            let url = string_slot(id, source, "url", PartLocation::UserMessage, "image")?;
             Ok(Some(ResponsesContentItem::InputImage {
                 image_url: url,
                 detail: None,
@@ -1835,6 +1896,20 @@ fn translate_tool_output_part(
         {
             tool_output_file_item(id, file.as_object()).map(Some)
         }
+        ContentPart::Known(KnownContentPart::Document {
+            source,
+            title,
+            citations,
+            ..
+        }) if forwards_tool_output_files(auth_kind) => {
+            let doc = DocumentPart {
+                source,
+                title: title.as_deref(),
+                citations: citations.as_ref(),
+            };
+            let carrier = document_file(id, &doc, PartLocation::ToolResult, tally)?;
+            Ok(carrier.map(FileCarrier::into_tool_output_item))
+        }
         ContentPart::Other {
             type_tag, extras, ..
         } if type_tag == "input_file" && forwards_tool_output_files(auth_kind) => {
@@ -1856,7 +1931,7 @@ fn translate_tool_output_part(
 
 /// Translate an OpenAI-shape `image_url` object inside a tool result.
 fn translate_tool_image_url(id: &str, image_url: &Value) -> Result<FunctionCallOutputContentItem> {
-    let (image_url, detail) = read_image_url(id, image_url, ImageLocation::ToolResult)?;
+    let (image_url, detail) = read_image_url(id, image_url, PartLocation::ToolResult)?;
     Ok(FunctionCallOutputContentItem::InputImage { image_url, detail })
 }
 
@@ -1884,14 +1959,14 @@ fn translate_tool_image_source(
                 .get("media_type")
                 .and_then(|m| m.as_str())
                 .unwrap_or("application/octet-stream");
-            let data = string_slot(id, source, "data", ImageLocation::ToolResult)?;
+            let data = string_slot(id, source, "data", PartLocation::ToolResult, "image")?;
             Ok(Some(FunctionCallOutputContentItem::InputImage {
                 image_url: format!("data:{media_type};base64,{data}"),
                 detail: None,
             }))
         }
         "url" => {
-            let url = string_slot(id, source, "url", ImageLocation::ToolResult)?;
+            let url = string_slot(id, source, "url", PartLocation::ToolResult, "image")?;
             Ok(Some(FunctionCallOutputContentItem::InputImage {
                 image_url: url,
                 detail: None,

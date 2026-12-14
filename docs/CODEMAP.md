@@ -1421,6 +1421,13 @@ license.
   `reasoning_text_unsigned`, `tool_result_part_unsupported`,
   `content_part_unrepresentable`) exactly once, never once per dropped block;
   a withheld forwarded breakpoint goes to the shared prompt-cache tally
+- `src/openai_responses/document.rs` -- canonical `Document` part ->
+  `input_file`, one policy for the user turn and the tool output: a base64
+  source as a `file_data` data URI, a text or content-blocks source as
+  base64 `text/plain` `file_data`, a url source as `file_url`; the title
+  rides as `filename` (a fixed name from the media type when untitled and
+  inline); an unknown source kind, non-text inner blocks and a citations
+  request drop, each counted once per request
 - `src/openai_responses/tools.rs` -- canonical tools -> flat Responses tool
   shape (`translate_tools`, which omits flattened namespace members and
   splices their top-level containers back) and `tool_choice` mapping
