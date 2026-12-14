@@ -208,6 +208,25 @@ pub(super) fn chain_router_with(
     primary_forwarded: bool,
     tweak: impl FnOnce(&mut Config),
 ) -> Router {
+    build_chain_router(primary, sibling, primary_forwarded, false, tweak)
+}
+
+/// [`chain_router`] whose primary is an OAuth seat (`oauth://p-a`) rather
+/// than a static key.
+pub(super) fn oauth_chain_router(
+    primary: Arc<ScriptedProvider>,
+    sibling: Arc<ScriptedProvider>,
+) -> Router {
+    build_chain_router(primary, sibling, false, true, |_| {})
+}
+
+fn build_chain_router(
+    primary: Arc<ScriptedProvider>,
+    sibling: Arc<ScriptedProvider>,
+    primary_forwarded: bool,
+    primary_oauth: bool,
+    tweak: impl FnOnce(&mut Config),
+) -> Router {
     let retry = RetryPolicy {
         max_attempts: 1,
         initial_backoff_ms: 0,
@@ -218,7 +237,12 @@ pub(super) fn chain_router_with(
         retry,
         ..Config::default()
     };
-    let mut primary_entry = ProviderEntry::anthropic_api("literal:k");
+    let primary_secret = if primary_oauth {
+        "oauth://p-a"
+    } else {
+        "literal:k"
+    };
+    let mut primary_entry = ProviderEntry::anthropic_api(primary_secret);
     if primary_forwarded {
         primary_entry = primary_entry
             .with_credential("forwarded")
@@ -234,15 +258,15 @@ pub(super) fn chain_router_with(
     );
     tweak(&mut config);
     let mut models: BTreeMap<String, Arc<ResolvedModel>> = BTreeMap::new();
-    models.insert(
-        "m-a".into(),
-        Arc::new(ResolvedModel::new(
-            "m-a",
-            "p-a",
-            primary as Arc<dyn Provider>,
-            "claude-a",
-        )),
-    );
+    let mut primary_model =
+        ResolvedModel::new("m-a", "p-a", primary as Arc<dyn Provider>, "claude-a");
+    if primary_oauth {
+        primary_model = primary_model.with_auth_secret_ref(routectl_auth::SecretRef::OAuth {
+            provider: "p-a".into(),
+            label: None,
+        });
+    }
+    models.insert("m-a".into(), Arc::new(primary_model));
     models.insert(
         "m-b".into(),
         Arc::new(ResolvedModel::new(

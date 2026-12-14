@@ -9,6 +9,7 @@ use super::{AuthKind, auth, cookies};
 use crate::conversation_identity::{self, Row};
 #[cfg(feature = "bedrock")]
 use crate::mantle::MantleAuth;
+use crate::upstream_error::CredentialLane;
 
 /// Resolved configuration for one Responses provider entry. The
 /// factory builds this from an `openai-responses` provider entry after
@@ -310,6 +311,16 @@ impl OpenAiResponsesProvider {
         #[cfg(not(feature = "bedrock"))]
         {
             false
+        }
+    }
+
+    /// The credential lane a rejection on this provider was answered on:
+    /// the ChatGPT-subscription Codex backend, off the Mantle endpoint.
+    pub(super) const fn credential_lane(&self) -> Option<CredentialLane> {
+        if self.cfg.auth_kind.is_codex_lane() && !self.is_mantle() {
+            Some(CredentialLane::ChatgptOAuth)
+        } else {
+            None
         }
     }
 

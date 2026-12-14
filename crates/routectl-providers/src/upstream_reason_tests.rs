@@ -2,7 +2,7 @@
 //! recorded capture row recognizes its reason, and nothing short of that
 //! exact evidence does.
 
-use super::{CarriedBody, UpstreamErrorRead};
+use super::{CarriedBody, CredentialLane, UpstreamErrorRead};
 use reqwest::header::HeaderMap;
 use routectl_core::UpstreamReason::{self, CredentialExpired, CredentialInvalid};
 use serde_json::Value;
@@ -15,6 +15,7 @@ pub const NATIVE_SIGV4_DOCUMENTED: &str =
     include_str!("../tests/fixtures/bedrock_native_sigv4_documented.json");
 pub const IAM_DENY_403: &str =
     include_str!("../tests/fixtures/bedrock/error_403_access_denied.json");
+pub const OAUTH_CAPTURE: &str = include_str!("../tests/fixtures/oauth_credential_capture.json");
 
 /// One recorded response from a capture fixture.
 pub struct Captured {
@@ -33,6 +34,11 @@ impl Captured {
     pub fn read_on_seat(&self, aws_backed: bool) -> UpstreamErrorRead {
         UpstreamErrorRead::from_parts(self.status, &self.headers, self.body.clone(), false)
             .aws_backed(aws_backed)
+    }
+
+    /// The read as a seat that is not AWS-backed sees it on `lane`.
+    pub fn read_on_lane(&self, lane: Option<CredentialLane>) -> UpstreamErrorRead {
+        self.read_on_seat(false).credential_lane(lane)
     }
 }
 
@@ -280,12 +286,259 @@ fn every_table_row_cites_a_capture_that_recognizes_its_reason() {
             "bedrock_native_credential_capture.json" => NATIVE_CAPTURE,
             "bedrock_mantle_credential_capture.json" => MANTLE_CAPTURE,
             "bedrock_native_sigv4_documented.json" => NATIVE_SIGV4_DOCUMENTED,
+            "oauth_credential_capture.json" => OAUTH_CAPTURE,
             other => panic!("row cites an uncommitted fixture {other}"),
         };
+        let response = captured(fixture, key);
 
-        let got = reason_of(captured(fixture, key).read());
+        let got = reason_of(match row.vocabulary.lane() {
+            None => response.read(),
+            lane => response.read_on_lane(lane),
+        });
 
         assert_eq!(got, Some(row.reason), "{file}#{key}");
+    }
+}
+
+/// Every OAuth capture row, the lane it was recorded on, and the reason it
+/// is evidence of.
+const OAUTH_ROWS: [(&str, CredentialLane, UpstreamReason); 2] = [
+    (
+        "anthropic-oauth-invalid",
+        CredentialLane::AnthropicOAuth,
+        CredentialInvalid,
+    ),
+    (
+        "codex-oauth-invalid-issuer",
+        CredentialLane::ChatgptOAuth,
+        CredentialInvalid,
+    ),
+];
+
+#[test]
+fn every_oauth_capture_row_recognizes_its_reason_on_its_lane() {
+    for (key, lane, want) in OAUTH_ROWS {
+        let got = reason_of(captured(OAUTH_CAPTURE, key).read_on_lane(Some(lane)));
+
+        assert_eq!(got, Some(want), "{key}");
+    }
+}
+
+#[test]
+fn the_oauth_rows_cover_every_recorded_oauth_response() {
+    let mut recorded: Vec<String> = responses(OAUTH_CAPTURE)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    let mut rows: Vec<String> = OAUTH_ROWS
+        .iter()
+        .map(|(key, ..)| (*key).to_string())
+        .collect();
+    recorded.sort();
+    rows.sort();
+
+    assert_eq!(rows, recorded);
+}
+
+/// The rejection corpus files the OAuth capture copies, by response key.
+const OAUTH_CORPUS: [(&str, &str); 2] = [
+    (
+        "anthropic-oauth-invalid",
+        include_str!(
+            "../../routectl-router/tests/fixtures/rejections/anthropic-api/oauth-token-invalid-anthropic.json"
+        ),
+    ),
+    (
+        "codex-oauth-invalid-issuer",
+        include_str!(
+            "../../routectl-router/tests/fixtures/rejections/openai-responses/oauth-token-invalid-issuer-codex.json"
+        ),
+    ),
+];
+
+#[test]
+fn each_oauth_capture_row_is_its_corpus_fixture_verbatim() {
+    for (key, corpus) in OAUTH_CORPUS {
+        let corpus: Value = serde_json::from_str(corpus).expect("corpus fixture is JSON");
+
+        let row = captured(OAUTH_CAPTURE, key);
+
+        assert_eq!(
+            Some(u64::from(row.status)),
+            corpus["status"].as_u64(),
+            "{key}"
+        );
+        assert_eq!(Some(row.body.as_str()), corpus["body"].as_str(), "{key}");
+        assert!(row.headers.is_empty(), "{key}: no header was recorded");
+    }
+}
+
+#[test]
+fn the_codex_envelope_lifts_its_type_and_code_beside_the_top_level_status() {
+    let row = captured(OAUTH_CAPTURE, "codex-oauth-invalid-issuer");
+    let body: Value = serde_json::from_str(&row.body).expect("body is JSON");
+    assert_eq!(
+        body["status"], 401,
+        "the capture carries the sibling status"
+    );
+
+    let tokens = row
+        .read_on_lane(Some(CredentialLane::ChatgptOAuth))
+        .tokens();
+
+    assert_eq!(
+        tokens,
+        (
+            Some("invalid_request_error".to_string()),
+            Some("invalid_issuer".to_string())
+        )
+    );
+}
+
+#[test]
+fn an_oauth_capture_off_its_own_lane_yields_no_reason() {
+    for (key, lane, _) in OAUTH_ROWS {
+        let other = match lane {
+            CredentialLane::AnthropicOAuth => CredentialLane::ChatgptOAuth,
+            CredentialLane::ChatgptOAuth => CredentialLane::AnthropicOAuth,
+        };
+        let row = captured(OAUTH_CAPTURE, key);
+        let seats = [
+            ("no lane", row.read_on_lane(None)),
+            ("the other lane", row.read_on_lane(Some(other))),
+            ("an AWS-backed seat", row.read()),
+            (
+                "an AWS-backed seat naming the lane",
+                row.read().credential_lane(Some(lane)),
+            ),
+        ];
+
+        for (seat, read) in seats {
+            assert_eq!(reason_of(read), None, "{key} on {seat}");
+        }
+    }
+}
+
+#[test]
+fn a_mantle_capture_on_an_oauth_lane_yields_no_reason() {
+    let lanes = [CredentialLane::AnthropicOAuth, CredentialLane::ChatgptOAuth];
+    for (fixture, key, _) in CAPTURE_ROWS {
+        for lane in lanes {
+            let got = reason_of(captured(fixture, key).read_on_lane(Some(lane)));
+
+            assert_eq!(got, None, "{key} on {lane:?}");
+        }
+    }
+}
+
+#[test]
+fn a_401_short_of_an_oauth_row_yields_no_reason() {
+    use CredentialLane::{AnthropicOAuth, ChatgptOAuth};
+    let anthropic = |message: &str| {
+        format!(
+            r#"{{"error":{{"message":"{message}","type":"authentication_error"}},"type":"error"}}"#
+        )
+    };
+    let codex = |code: &str, kind: &str, message: &str| {
+        format!(
+            r#"{{"error":{{"code":"{code}","message":"{message}","param":null,"type":"{kind}"}},"status":401}}"#
+        )
+    };
+    const INVALID_OAUTH: &str = "OAuth access token is invalid.";
+    const WRONG_ISSUER: &str = "Your authentication token is not from a valid issuer.";
+    let cases: [(&str, CredentialLane, u16, String); 11] = [
+        (
+            "anthropic: the non-OAuth junk answer",
+            AnthropicOAuth,
+            401,
+            anthropic("invalid x-api-key"),
+        ),
+        (
+            "anthropic: the message without its period",
+            AnthropicOAuth,
+            401,
+            anthropic("OAuth access token is invalid"),
+        ),
+        (
+            "anthropic: the mantle invalid message",
+            AnthropicOAuth,
+            401,
+            anthropic("Invalid bearer token"),
+        ),
+        (
+            "anthropic: the message on a 403",
+            AnthropicOAuth,
+            403,
+            anthropic(INVALID_OAUTH),
+        ),
+        (
+            "anthropic: the message under permission_error",
+            AnthropicOAuth,
+            401,
+            anthropic(INVALID_OAUTH).replace("authentication_error", "permission_error"),
+        ),
+        (
+            "anthropic: the message with a code",
+            AnthropicOAuth,
+            401,
+            format!(
+                r#"{{"error":{{"code":"x","message":"{INVALID_OAUTH}","type":"authentication_error"}},"type":"error"}}"#
+            ),
+        ),
+        (
+            "codex: the non-JWT junk answer",
+            ChatgptOAuth,
+            401,
+            codex(
+                "api_key_not_supported",
+                "invalid_request_error",
+                WRONG_ISSUER,
+            ),
+        ),
+        (
+            "codex: the issuer code with another message",
+            ChatgptOAuth,
+            401,
+            codex("invalid_issuer", "invalid_request_error", "Unauthorized"),
+        ),
+        (
+            "codex: the issuer code under another type",
+            ChatgptOAuth,
+            401,
+            codex("invalid_issuer", "authentication_error", WRONG_ISSUER),
+        ),
+        (
+            "codex: the issuer answer on a 403",
+            ChatgptOAuth,
+            403,
+            codex("invalid_issuer", "invalid_request_error", WRONG_ISSUER),
+        ),
+        (
+            "codex: the issuer message with no code",
+            ChatgptOAuth,
+            401,
+            format!(r#"{{"error":{{"message":"{WRONG_ISSUER}","type":"invalid_request_error"}}}}"#),
+        ),
+    ];
+    for (name, lane, status, body) in cases {
+        let read = UpstreamErrorRead::from_parts(status, &HeaderMap::new(), body, false)
+            .credential_lane(Some(lane));
+
+        assert_eq!(reason_of(read), None, "{name}");
+    }
+}
+
+#[test]
+fn an_oauth_capture_truncated_at_the_cap_is_not_evidence() {
+    for (key, lane, _) in OAUTH_ROWS {
+        let row = captured(OAUTH_CAPTURE, key);
+
+        let got = reason_of(
+            UpstreamErrorRead::from_parts(row.status, &row.headers, row.body, true)
+                .credential_lane(Some(lane)),
+        );
+
+        assert_eq!(got, None, "{key}");
     }
 }
 

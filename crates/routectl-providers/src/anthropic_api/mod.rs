@@ -25,7 +25,7 @@ use routectl_core::{
     upstream_text_for_log,
 };
 
-use crate::upstream_error::{CarriedBody, UpstreamErrorRead};
+use crate::upstream_error::{CarriedBody, CredentialLane, UpstreamErrorRead};
 use crate::upstream_scope::ScopeLane;
 
 mod carriers;
@@ -1006,7 +1006,10 @@ async fn read_anthropic_error(
     let read = UpstreamErrorRead::read(provider_id, resp)
         .await
         .aws_backed(aws_backed)
-        .scope_lane(scope_lane);
+        .scope_lane(scope_lane)
+        .credential_lane(
+            scope_lane.map(|ScopeLane::AnthropicOAuth| CredentialLane::AnthropicOAuth),
+        );
     anthropic_error_from_read(provider_id, read)
 }
 

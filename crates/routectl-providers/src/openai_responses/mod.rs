@@ -281,7 +281,8 @@ impl Provider for OpenAiResponsesProvider {
         if status >= 400 {
             let read = UpstreamErrorRead::read(&self.cfg.id, resp)
                 .await
-                .aws_backed(self.is_mantle());
+                .aws_backed(self.is_mantle())
+                .credential_lane(self.credential_lane());
             return Err(map_responses_upstream_error(
                 &self.cfg.id,
                 &self.cfg.auth_kind,
@@ -498,7 +499,8 @@ impl Provider for OpenAiResponsesProvider {
         if status >= 400 {
             let read = UpstreamErrorRead::read(&self.cfg.id, resp)
                 .await
-                .aws_backed(self.is_mantle());
+                .aws_backed(self.is_mantle())
+                .credential_lane(self.credential_lane());
             return Err(map_responses_upstream_error(
                 &self.cfg.id,
                 &self.cfg.auth_kind,

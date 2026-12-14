@@ -772,13 +772,16 @@ impl Router {
                         // single token-endpoint POST. A refused refresh
                         // token marks the seat unusable and walks on; any
                         // other refresh failure is surfaced at once. A
-                        // 401 the upstream typed as an
-                        // invalid credential skips the redial: no
-                        // refresh revives a key that was never valid,
-                        // so it falls through to the terminal park.
+                        // 401 the upstream typed as an invalid credential
+                        // skips the redial on a static key: no refresh
+                        // revives a key that was never valid, so it falls
+                        // through to the terminal park. An OAuth seat
+                        // keeps its refresh: another client sharing the
+                        // login may have rotated the access token away.
                         if !auth_retry_attempted
                             && matches!(&e, Error::Upstream { status: 401, .. })
-                            && e.upstream_reason() != Some(UpstreamReason::CredentialInvalid)
+                            && (target.seat.is_some()
+                                || e.upstream_reason() != Some(UpstreamReason::CredentialInvalid))
                         {
                             auth_retry_attempted = true;
                             tracing::debug!(

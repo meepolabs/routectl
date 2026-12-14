@@ -126,6 +126,60 @@ enum CredentialVocabulary {
     /// Mantle Anthropic Messages: 401, type `authentication_error`, no
     /// code, the message at `error.message`.
     MantleAnthropic,
+    /// Anthropic Messages on the seat's own OAuth bearer: 401, type
+    /// `authentication_error`, no code, the message at `error.message`.
+    AnthropicOAuth,
+    /// The ChatGPT-subscription Codex Responses backend: 401, type
+    /// `invalid_request_error`, code `invalid_issuer`, the message at
+    /// `error.message`.
+    CodexIssuer,
+}
+
+/// The OAuth lane a non-AWS seat answered on. A credential row recorded on
+/// one of these lanes is evidence only there: the same status, tokens and
+/// text from an API key, a forwarded client bearer, or another vendor are
+/// not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialLane {
+    /// Anthropic Messages on the provider's own OAuth bearer credential:
+    /// not the Bedrock Mantle endpoint, not a forwarded client bearer.
+    AnthropicOAuth,
+    /// The openai-responses `chatgpt-oauth` lane (the Codex backend).
+    ChatgptOAuth,
+}
+
+impl CredentialVocabulary {
+    /// The OAuth lane this vocabulary was recorded on; `None` for the AWS
+    /// vocabularies, which are evidence only on an AWS-backed seat.
+    const fn lane(self) -> Option<CredentialLane> {
+        match self {
+            Self::BedrockNative
+            | Self::BedrockExpiredToken
+            | Self::MantleOpenAi
+            | Self::MantleAnthropic => None,
+            Self::AnthropicOAuth => Some(CredentialLane::AnthropicOAuth),
+            Self::CodexIssuer => Some(CredentialLane::ChatgptOAuth),
+        }
+    }
+}
+
+/// Which seat a response came from, as the credential rows read it.
+#[derive(Clone, Copy)]
+pub struct CredentialSeat {
+    pub aws_backed: bool,
+    pub lane: Option<CredentialLane>,
+}
+
+impl CredentialSeat {
+    /// True when a row in `vocabulary` can be evidence on this seat: an AWS
+    /// row only on an AWS-backed seat, an OAuth row only on its own lane of
+    /// a seat that is not AWS-backed.
+    fn admits(self, vocabulary: CredentialVocabulary) -> bool {
+        match vocabulary.lane() {
+            None => self.aws_backed,
+            Some(lane) => !self.aws_backed && self.lane == Some(lane),
+        }
+    }
 }
 
 /// How a row's phrase must match the message.
@@ -163,14 +217,18 @@ struct ReasonRow {
 const NATIVE_CAPTURE: &str = "bedrock_native_credential_capture.json";
 const MANTLE_CAPTURE: &str = "bedrock_mantle_credential_capture.json";
 const NATIVE_SIGV4_DOCUMENTED: &str = "bedrock_native_sigv4_documented.json";
+const OAUTH_CAPTURE: &str = "oauth_credential_capture.json";
 
 /// The closed table. A row is exact evidence: its vocabulary's status and
 /// tokens AND its phrase. "The security token included in the request is
 /// invalid" is deliberately absent, and so is its type
 /// `UnrecognizedClientException`: Bedrock also answers both for a region
 /// the account has not opted into.
-const REASON_TABLE: [ReasonRow; 9] = {
-    use CredentialVocabulary::{BedrockExpiredToken, BedrockNative, MantleAnthropic, MantleOpenAi};
+const REASON_TABLE: [ReasonRow; 11] = {
+    use CredentialVocabulary::{
+        AnthropicOAuth, BedrockExpiredToken, BedrockNative, CodexIssuer, MantleAnthropic,
+        MantleOpenAi,
+    };
     use UpstreamReason::{CredentialExpired, CredentialInvalid};
     const SECURITY_TOKEN_EXPIRED: Phrase =
         Phrase::Exact("The security token included in the request is expired");
@@ -234,6 +292,18 @@ const REASON_TABLE: [ReasonRow; 9] = {
             reason: CredentialInvalid,
             evidence: (MANTLE_CAPTURE, "mantle-anthropic-invalid"),
         },
+        ReasonRow {
+            vocabulary: AnthropicOAuth,
+            phrase: Phrase::Exact("OAuth access token is invalid."),
+            reason: CredentialInvalid,
+            evidence: (OAUTH_CAPTURE, "anthropic-oauth-invalid"),
+        },
+        ReasonRow {
+            vocabulary: CodexIssuer,
+            phrase: Phrase::Exact("Your authentication token is not from a valid issuer."),
+            reason: CredentialInvalid,
+            evidence: (OAUTH_CAPTURE, "codex-oauth-invalid-issuer"),
+        },
     ]
 };
 
@@ -242,6 +312,7 @@ const REASON_TABLE: [ReasonRow; 9] = {
 /// disagree, or a message the vocabulary cannot read unambiguously is
 /// `None`, never a guess.
 pub fn recognize_upstream_reason(
+    seat: CredentialSeat,
     status: u16,
     upstream_type: Option<&str>,
     upstream_code: Option<&str>,
@@ -249,7 +320,8 @@ pub fn recognize_upstream_reason(
 ) -> Option<UpstreamReason> {
     let parsed = parsed?;
     let mut matched = REASON_TABLE.iter().filter(|row| {
-        vocabulary_matches(row.vocabulary, status, upstream_type, upstream_code)
+        seat.admits(row.vocabulary)
+            && vocabulary_matches(row.vocabulary, status, upstream_type, upstream_code)
             && vocabulary_message(row.vocabulary, parsed)
                 .is_some_and(|message| phrase_matches(row.phrase, message))
     });
@@ -279,10 +351,15 @@ fn vocabulary_matches(
                 && upstream_code == Some("invalid_api_key")
                 && matches!(upstream_type, None | Some("permission_denied_error"))
         }
-        CredentialVocabulary::MantleAnthropic => {
+        CredentialVocabulary::MantleAnthropic | CredentialVocabulary::AnthropicOAuth => {
             status == 401
                 && upstream_type == Some("authentication_error")
                 && upstream_code.is_none()
+        }
+        CredentialVocabulary::CodexIssuer => {
+            status == 401
+                && upstream_type == Some("invalid_request_error")
+                && upstream_code == Some("invalid_issuer")
         }
     }
 }
@@ -304,9 +381,10 @@ fn vocabulary_message(vocabulary: CredentialVocabulary, parsed: &ParsedErrorBody
                 (a, b) => a.or(b),
             }
         }
-        CredentialVocabulary::MantleOpenAi | CredentialVocabulary::MantleAnthropic => {
-            parsed.error_message()
-        }
+        CredentialVocabulary::MantleOpenAi
+        | CredentialVocabulary::MantleAnthropic
+        | CredentialVocabulary::AnthropicOAuth
+        | CredentialVocabulary::CodexIssuer => parsed.error_message(),
     }
 }
 
@@ -360,6 +438,7 @@ pub struct UpstreamErrorRead {
     retry_after: Option<Duration>,
     request_id: Option<String>,
     aws_backed: bool,
+    credential_lane: Option<CredentialLane>,
     #[cfg(any(
         feature = "anthropic-api",
         feature = "bedrock",
@@ -439,6 +518,7 @@ impl UpstreamErrorRead {
             retry_after,
             request_id: crate::upstream_request_id::parse_upstream_request_id(headers),
             aws_backed: false,
+            credential_lane: None,
             #[cfg(any(
                 feature = "anthropic-api",
                 feature = "bedrock",
@@ -476,9 +556,9 @@ impl UpstreamErrorRead {
 
     /// Mark whether the seat that answered is AWS-backed (a Bedrock
     /// provider, or a lane configured for the Bedrock Mantle endpoint).
-    /// Credential reasons are recognized only on such a seat: the recorded
-    /// rows are AWS responses, and the same text from any other upstream is
-    /// not evidence of them.
+    /// The AWS credential rows are recognized only on such a seat, and the
+    /// OAuth rows only off one ([`CredentialSeat::admits`]): the same text
+    /// from any other upstream is not evidence of them.
     #[cfg(any(
         feature = "anthropic-api",
         feature = "bedrock",
@@ -488,6 +568,19 @@ impl UpstreamErrorRead {
     #[must_use]
     pub const fn aws_backed(mut self, aws_backed: bool) -> Self {
         self.aws_backed = aws_backed;
+        self
+    }
+
+    /// Name the OAuth lane that answered, so the credential rows recorded
+    /// there can match. Without a lane, a seat that is not AWS-backed
+    /// recognizes no credential reason.
+    #[cfg_attr(
+        not(any(feature = "anthropic-api", feature = "openai-responses")),
+        allow(dead_code)
+    )]
+    #[must_use]
+    pub const fn credential_lane(mut self, lane: Option<CredentialLane>) -> Self {
+        self.credential_lane = lane;
         self
     }
 
@@ -582,18 +675,28 @@ impl UpstreamErrorRead {
     }
 
     /// The typed reason this rejection carries exact evidence of, from the
-    /// closed table ([`recognize_upstream_reason`]) over `tokens`, the
-    /// status, and the read's own parse. A body truncated at the cap, or a
-    /// rejection from a seat that is not AWS-backed ([`Self::aws_backed`]),
-    /// is never evidence.
+    /// closed table ([`recognize_upstream_reason`]) over the seat
+    /// ([`Self::aws_backed`], [`Self::credential_lane`]), `tokens`, the
+    /// status, and the read's own parse. A body truncated at the cap is
+    /// never evidence.
     fn reason_for(
         &self,
         (upstream_type, upstream_code): (Option<&str>, Option<&str>),
     ) -> Option<UpstreamReason> {
-        if self.hit_cap || !self.aws_backed {
+        if self.hit_cap {
             return None;
         }
-        recognize_upstream_reason(self.status, upstream_type, upstream_code, self.parsed())
+        let seat = CredentialSeat {
+            aws_backed: self.aws_backed,
+            lane: self.credential_lane,
+        };
+        recognize_upstream_reason(
+            seat,
+            self.status,
+            upstream_type,
+            upstream_code,
+            self.parsed(),
+        )
     }
 
     /// The AWS type and credential reason an access-denied rendering names,

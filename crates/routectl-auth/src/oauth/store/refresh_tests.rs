@@ -191,6 +191,44 @@ async fn on_auth_failure_forces_refresh_even_when_token_not_near_expiry() {
     assert_eq!(tok, "tok-after-401");
 }
 
+#[tokio::test]
+async fn on_auth_failure_on_a_seat_without_a_refresh_token_still_asks_the_token_endpoint() {
+    let rows = [
+        (
+            "refused as invalid_grant",
+            ScriptedRefresh::RefreshExpired,
+            Some(UpstreamReason::CredentialInvalid),
+        ),
+        (
+            "token endpoint 400",
+            ScriptedRefresh::TokenEndpoint(400),
+            None,
+        ),
+    ];
+    for (name, outcome, expected) in rows {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("creds.json");
+        let seed = OAuthStore::open(&path).await.unwrap();
+        seed.write_record("anthropic", rec_no_refresh(unix_now() + 3600))
+            .await
+            .unwrap();
+        drop(seed);
+        let flow = Arc::new(CountingFlow::new(outcome));
+        let store = open_with_flow(&path, flow.clone()).await;
+
+        // Act
+        let err = store
+            .on_auth_failure(&anthropic_ref())
+            .await
+            .expect_err(name);
+
+        // Assert
+        assert_eq!(flow.call_count(), 1, "{name}: the refresh was attempted");
+        assert_eq!(err.upstream_reason(), expected, "{name}: {err:?}");
+    }
+}
+
 /// A refused refresh, or a refresh of a seat with no stored login, names
 /// the seat and the cause, and no `routectl login` command: the store
 /// cannot know the invocation that would log that seat in again, and a

@@ -1,7 +1,8 @@
 //! The scope lane reaches the recognizer only from the provider's own OAuth
 //! bearer credential: the recorded bare 429 is recognized on `complete`,
 //! `stream` and `count_tokens` there, and every other lane or near-miss
-//! response stays unrecognized (target scope).
+//! response stays unrecognized (target scope). The recorded invalid OAuth
+//! token carries its credential reason on that lane alone.
 //!
 //! The base URL keeps the exact Anthropic host, resolved to the mock; every
 //! provider is built the same way and differs only in the field a row names.
@@ -9,8 +10,11 @@
 //! that lane reaches the mock through a TLS front.
 
 use super::*;
+use crate::upstream_error::reason_tests::{OAUTH_CAPTURE, captured};
 use crate::upstream_scope::tests::bare_429;
-use routectl_core::{ChatRequest, Message, MessageContent, Role, ScopeRow, StaticToken};
+use routectl_core::{
+    ChatRequest, Message, MessageContent, Role, ScopeRow, StaticToken, UpstreamReason,
+};
 use routectl_testkit::tls_front::TlsFront;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -170,6 +174,11 @@ fn request(lane: Lane) -> ChatRequest {
 
 /// The scope row the provider's error carries for `row`'s response.
 async fn scope_row_for(row: &Row) -> Option<ScopeRow> {
+    upstream_error_for(row).await.scope_row()
+}
+
+/// The upstream error the provider builds from `row`'s response.
+async fn upstream_error_for(row: &Row) -> Error {
     let server = MockServer::start().await;
     let mut template = ResponseTemplate::new(row.status)
         .insert_header("content-type", "application/json")
@@ -197,7 +206,7 @@ async fn scope_row_for(row: &Row) -> Option<ScopeRow> {
         ),
         other => panic!("{}: expected an upstream error, got {other:?}", row.name),
     }
-    err.scope_row()
+    err
 }
 
 #[tokio::test]
@@ -289,5 +298,57 @@ fn reject_rows() -> Vec<Row> {
 async fn non_matching_lanes_and_responses_are_not_recognized() {
     for row in reject_rows() {
         assert_eq!(scope_row_for(&row).await, None, "{}", row.name);
+    }
+}
+
+fn invalid_token_row(name: &'static str, lane: Lane, call: Call) -> Row {
+    let recorded = captured(OAUTH_CAPTURE, "anthropic-oauth-invalid");
+    Row {
+        name,
+        lane,
+        call,
+        status: recorded.status,
+        headers: Vec::new(),
+        body: recorded.body,
+    }
+}
+
+#[tokio::test]
+async fn the_recorded_invalid_oauth_token_is_credential_invalid_only_on_the_oauth_lane() {
+    let invalid = Some(UpstreamReason::CredentialInvalid);
+    let rows = [
+        (
+            invalid_token_row("complete", Lane::OAuth, Call::Complete),
+            invalid,
+        ),
+        (
+            invalid_token_row("stream", Lane::OAuth, Call::Stream),
+            invalid,
+        ),
+        (
+            invalid_token_row("count_tokens", Lane::OAuth, Call::CountTokens),
+            invalid,
+        ),
+        (
+            invalid_token_row("api key auth", Lane::ApiKey, Call::Complete),
+            None,
+        ),
+        (
+            invalid_token_row("forwarded leg", Lane::Forwarded, Call::Complete),
+            None,
+        ),
+        #[cfg(feature = "bedrock")]
+        (
+            invalid_token_row("mantle", Lane::Mantle, Call::Complete),
+            None,
+        ),
+    ];
+    for (row, want) in rows {
+        assert_eq!(
+            upstream_error_for(&row).await.upstream_reason(),
+            want,
+            "{}",
+            row.name
+        );
     }
 }

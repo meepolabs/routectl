@@ -1519,3 +1519,54 @@ mod mantle_wire {
         );
     }
 }
+
+/// The recorded wrong-issuer 401 is a typed invalid credential on the
+/// ChatGPT-OAuth lane, on both calls, and on no other auth kind.
+#[tokio::test]
+async fn the_recorded_wrong_issuer_401_is_credential_invalid_only_on_the_chatgpt_lane() {
+    use crate::upstream_error::reason_tests::{OAUTH_CAPTURE, captured};
+    let recorded = captured(OAUTH_CAPTURE, "codex-oauth-invalid-issuer");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .respond_with(
+            ResponseTemplate::new(recorded.status)
+                .insert_header("content-type", "application/json")
+                .set_body_string(recorded.body.clone()),
+        )
+        .mount(&server)
+        .await;
+    let invalid = Some(routectl_core::UpstreamReason::CredentialInvalid);
+    let cases = [
+        (
+            "chatgpt-oauth complete",
+            AuthKind::ChatgptOauth,
+            false,
+            invalid,
+        ),
+        (
+            "chatgpt-oauth stream",
+            AuthKind::ChatgptOauth,
+            true,
+            invalid,
+        ),
+        ("api-key complete", AuthKind::ApiKey, false, None),
+    ];
+    for (name, auth_kind, stream, want) in cases {
+        let mut provider = make_provider(&server.uri());
+        provider.cfg.auth_kind = auth_kind;
+
+        let err = if stream {
+            provider.stream(base_req()).await.err()
+        } else {
+            provider.complete(base_req()).await.err()
+        }
+        .unwrap_or_else(|| panic!("{name}: the 401 must surface"));
+
+        assert!(
+            matches!(err, Error::Upstream { status: 401, .. }),
+            "{name}: {err:?}"
+        );
+        assert_eq!(err.upstream_reason(), want, "{name}");
+    }
+}
