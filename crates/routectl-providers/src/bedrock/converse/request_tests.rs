@@ -768,9 +768,9 @@ fn document_content_block_translates_to_aws_document_block() {
     // Arrange: canonical Document part in a user turn produces an
     // AWS `{document: {format, name, source: {bytes}}}` block. AWS
     // also requires a companion {text} block in the same message;
-    // when canonical doesn't supply one, the egress prepends an
-    // empty-string Text so AWS accepts the shape. Forward-compat
-    // over rejection.
+    // when canonical doesn't supply one, the egress prepends a
+    // non-empty placeholder Text so AWS accepts the shape (Converse
+    // refuses an empty text block). Forward-compat over rejection.
     let cfg = fake_cfg();
     let req = ChatRequest {
         model: "anthropic.claude-haiku-4-5".into(),
@@ -802,9 +802,9 @@ fn document_content_block_translates_to_aws_document_block() {
     let body = normalize_request(&cfg, &req).unwrap();
 
     let blocks = body["messages"][0]["content"].as_array().unwrap();
-    // 2 blocks: synthetic empty text sibling + document.
+    // 2 blocks: synthetic non-empty text sibling + document.
     assert_eq!(blocks.len(), 2, "got {body}");
-    assert_eq!(blocks[0]["text"], "", "got {body}");
+    assert_eq!(blocks[0]["text"], ".", "got {body}");
     let doc = &blocks[1]["document"];
     assert_eq!(doc["format"], "pdf", "got {body}");
     // AWS's document.name prose allows alphanumerics, single whitespace,

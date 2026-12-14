@@ -147,6 +147,7 @@ fn translate_messages(
             Role::System => system_role_content_lives_in_top_level_system(),
             Role::User => {
                 let mut blocks = build_user_content_blocks(id, &msg.content, tally, content_drops)?;
+                drop_empty_text_blocks(&mut out, &mut blocks);
                 ensure_document_has_text_sibling(&mut blocks);
                 if blocks.is_empty() {
                     // TRANSLATION-DROP: structural -- an empty translated block vec carries no content; every part that did carry content was accounted for at its own arm
@@ -160,8 +161,9 @@ fn translate_messages(
                 push_or_coalesce(&mut out, "user", blocks);
             }
             Role::Assistant => {
-                let blocks =
+                let mut blocks =
                     build_assistant_content_blocks(id, i, msg, tally, reasoning, content_drops)?;
+                drop_empty_text_blocks(&mut out, &mut blocks);
                 if blocks.is_empty() {
                     // TRANSLATION-DROP: structural -- an empty translated block vec carries no content; every part that did carry content was accounted for at its own arm
                     tracing::debug!(
@@ -193,6 +195,7 @@ fn translate_messages(
                     continue;
                 };
                 let mut blocks = build_user_content_blocks(id, &msg.content, tally, content_drops)?;
+                drop_empty_text_blocks(&mut out, &mut blocks);
                 ensure_document_has_text_sibling(&mut blocks);
                 if blocks.is_empty() {
                     // TRANSLATION-DROP: structural -- an empty translated block vec carries no content; every part that did carry content was accounted for at its own arm
@@ -320,7 +323,7 @@ fn push_or_coalesce(
 
 /// AWS Converse requires a companion `{text}` block in any message
 /// that includes a `{document}` block. When translation produces a
-/// Document without a sibling Text, prepend an empty-string Text so
+/// Document without a sibling Text, prepend [`DOCUMENT_TEXT_SIBLING`] so
 /// AWS accepts the shape. Forward-compat over rejection: a caller
 /// that doesn't know about this constraint gets their document
 /// shipped instead of a confusing local 400.
@@ -338,9 +341,60 @@ fn ensure_document_has_text_sibling(blocks: &mut Vec<ConverseContentBlock>) {
         blocks.insert(
             0,
             ConverseContentBlock::Text {
-                text: String::new(),
+                text: DOCUMENT_TEXT_SIBLING.to_string(),
             },
         );
+    }
+}
+
+/// The text sibling a document-only turn gets. It must be non-empty:
+/// Converse refuses an empty text block just as it refuses a document
+/// with no text beside it.
+const DOCUMENT_TEXT_SIBLING: &str = ".";
+
+/// Remove every empty `{text}` block from a translated turn. Converse
+/// refuses a message-level text block whose text is empty, for every
+/// model, so no writer above may let one through. Whitespace-only text is
+/// left as sent.
+///
+/// A `{cachePoint}` the dropped block anchored stays where it was when a
+/// real block precedes it in the turn, and otherwise moves to the end of
+/// the previous emitted message: either way it still caches the same
+/// prefix and never follows nothing.
+// TRANSLATION-DROP: structural -- an empty text block carries no characters to emit, and a cache breakpoint it anchored stays on the block before it
+fn drop_empty_text_blocks(out: &mut [ConverseMessage], blocks: &mut Vec<ConverseContentBlock>) {
+    let mut kept: Vec<ConverseContentBlock> = Vec::with_capacity(blocks.len());
+    for block in blocks.drain(..) {
+        let is_empty_text =
+            matches!(&block, ConverseContentBlock::Text { text } if text.is_empty());
+        let repeats_cache_point = matches!(block, ConverseContentBlock::CachePoint { .. })
+            && matches!(kept.last(), Some(ConverseContentBlock::CachePoint { .. }));
+        if !is_empty_text && !repeats_cache_point {
+            kept.push(block);
+        }
+    }
+    *blocks = kept;
+    anchor_leading_cache_point(out, blocks);
+}
+
+/// Move a `{cachePoint}` that opens `blocks` onto the end of the previous
+/// emitted message, or drop it when there is no real block there for it
+/// to follow.
+fn anchor_leading_cache_point(out: &mut [ConverseMessage], blocks: &mut Vec<ConverseContentBlock>) {
+    if !matches!(
+        blocks.first(),
+        Some(ConverseContentBlock::CachePoint { .. })
+    ) {
+        return;
+    }
+    let cache_point = blocks.remove(0);
+    if let Some(previous) = out.last_mut()
+        && previous
+            .content
+            .last()
+            .is_some_and(|b| !matches!(b, ConverseContentBlock::CachePoint { .. }))
+    {
+        previous.content.push(cache_point);
     }
 }
 
@@ -703,9 +757,10 @@ impl<'a> ReasoningSkipTally<'a> {
 /// Append the assistant message's text/parts content AFTER the reasoning
 /// blocks already pushed. Mirrors
 /// `anthropic_api::messages::append_assistant_message_blocks`. For Text,
-/// emits a single Text block (skipped on empty/Null since reasoning-only
-/// assistant turns are valid). For Parts, translates each block after
-/// stripping trailing text-after-tool_use.
+/// emits a single Text block (an empty one is removed by
+/// `drop_empty_text_blocks`, since reasoning-only assistant turns are
+/// valid). For Parts, translates each block after stripping trailing
+/// text-after-tool_use.
 fn append_converse_content_blocks(
     id: &str,
     content: &MessageContent,
@@ -714,11 +769,10 @@ fn append_converse_content_blocks(
     content_drops: &mut ContentDropTally,
 ) -> Result<()> {
     match content {
-        MessageContent::Text(t) if !t.is_empty() => {
+        MessageContent::Text(t) => {
             blocks.push(ConverseContentBlock::Text { text: t.clone() });
         }
-        // TRANSLATION-DROP: structural -- an empty or Null text body carries no characters to emit, and a reasoning-only assistant turn is a valid Converse shape
-        MessageContent::Text(_) | MessageContent::Null => {}
+        MessageContent::Null => {}
         MessageContent::Parts(parts) => {
             let cleaned = strip_text_after_tool_use(parts);
             let more = content_blocks_from_parts(id, &cleaned, tally, content_drops)?;
