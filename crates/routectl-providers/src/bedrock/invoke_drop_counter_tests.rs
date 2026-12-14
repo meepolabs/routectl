@@ -353,6 +353,11 @@ fn a_plain_value_duplicated_by_an_unsent_detail_counts_on_the_invoke_lane() {
                 false,
             ),
             ("signed text", vec![plain::signed_anthropic_text()], true),
+            (
+                "signed text holding it only as its summary",
+                vec![plain::summary_only(plain::signed_anthropic_text())],
+                false,
+            ),
         ],
         |req| normalize_request(&cfg(), req).expect("invoke body assembles"),
     );

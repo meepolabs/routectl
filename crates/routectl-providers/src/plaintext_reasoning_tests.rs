@@ -4,7 +4,7 @@ use routectl_core::{
 };
 
 use super::test_support::{reasoning_slot_strips, tapped};
-use super::{TypedReasoning, strip_plaintext_reasoning};
+use super::{TypedReasoning, strip_plaintext_reasoning, thinking_text};
 
 fn assistant(reasoning: Option<&str>) -> Message {
     Message {
@@ -28,11 +28,20 @@ fn request(messages: Vec<Message>) -> ChatRequest {
     }
 }
 
+/// A lane that sends every typed entry: a detail as its `payload.text`, a
+/// thinking part as its text.
+fn sends_every_entry(typed: TypedReasoning<'_>) -> Option<&str> {
+    match typed {
+        TypedReasoning::Detail(detail) => detail.payload.get("text").and_then(|v| v.as_str()),
+        TypedReasoning::Part(part) => thinking_text(part),
+    }
+}
+
 /// The strip result and the reasoning-slot removals declared for `req` on
 /// a lane that sends every typed entry.
 fn strip(req: &ChatRequest) -> (bool, Vec<String>) {
     let (req, tap) = tapped(req);
-    let lost = strip_plaintext_reasoning(&req, |_, _| true);
+    let lost = strip_plaintext_reasoning(&req, |_, typed| sends_every_entry(typed));
     (lost, reasoning_slot_strips(&tap))
 }
 
@@ -158,26 +167,54 @@ fn a_request_with_no_plain_reasoning_loses_and_declares_nothing() {
     assert!(paths.is_empty());
 }
 
-/// A lane's rule for whether it sends a typed entry.
-type LaneRule = fn(TypedReasoning<'_>) -> bool;
+/// A lane's rule for the text it sends for a typed entry.
+type LaneRule = fn(TypedReasoning<'_>) -> Option<&str>;
 
-/// A typed duplicate holds the plain value only when the lane sends it:
-/// one the lane's rule refuses leaves the value lost, still declared.
+/// A typed duplicate holds the plain value only when the lane sends it,
+/// and only as the text the lane sends for it: one the lane's rule refuses,
+/// or whose sent text is another member than the one holding the value,
+/// leaves the value lost, still declared.
 #[test]
 fn a_typed_duplicate_the_lane_does_not_send_does_not_hold_the_plain_value() {
-    let rows: [(&str, LaneRule, bool); 3] = [
-        ("lane sends it", |_| true, false),
-        ("lane drops every entry", |_| false, true),
+    let summary_only = {
+        let mut msg = signed_duplicate("thought");
+        msg.reasoning_details[0].payload =
+            serde_json::json!({"summary": "thought", "signature": "sig"});
+        msg
+    };
+    let rows: [(&str, Message, LaneRule, bool); 4] = [
+        (
+            "lane sends it",
+            signed_duplicate("thought"),
+            sends_every_entry,
+            false,
+        ),
+        (
+            "lane drops every entry",
+            signed_duplicate("thought"),
+            |_| None,
+            true,
+        ),
         (
             "lane sends only parts",
-            |typed| matches!(typed, TypedReasoning::Part(_)),
+            signed_duplicate("thought"),
+            |typed| match typed {
+                TypedReasoning::Part(part) => thinking_text(part),
+                TypedReasoning::Detail(_) => None,
+            },
+            true,
+        ),
+        (
+            "lane sends its text, the value is its summary",
+            summary_only,
+            sends_every_entry,
             true,
         ),
     ];
-    for (row, replays, want_lost) in rows {
-        let (req, tap) = tapped(&request(vec![signed_duplicate("thought")]));
+    for (row, msg, sent_text, want_lost) in rows {
+        let (req, tap) = tapped(&request(vec![msg]));
 
-        let lost = strip_plaintext_reasoning(&req, |_, typed| replays(typed));
+        let lost = strip_plaintext_reasoning(&req, |_, typed| sent_text(typed));
 
         assert_eq!(lost, want_lost, "{row}");
         assert_eq!(

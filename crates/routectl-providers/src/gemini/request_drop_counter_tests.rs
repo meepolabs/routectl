@@ -2061,7 +2061,12 @@ fn a_plain_value_duplicated_by_an_unsent_detail_counts_on_the_gemini_lane() {
                 vec![plain::unsigned_anthropic_text()],
                 false,
             ),
-            ("gemini text", vec![gemini], true),
+            ("gemini text", vec![gemini.clone()], true),
+            (
+                "gemini text holding it only as its summary",
+                vec![plain::summary_only(gemini)],
+                false,
+            ),
         ],
         wire_body,
     );

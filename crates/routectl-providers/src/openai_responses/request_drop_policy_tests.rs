@@ -1205,6 +1205,19 @@ fn a_plain_value_duplicated_by_an_unsent_detail_counts_on_the_openai_responses_l
                 vec![responses(ReasoningDetailKind::Text), encrypted.clone()],
                 true,
             ),
+            (
+                "responses summary holding it only as its summary",
+                vec![plain::summary_only(responses(ReasoningDetailKind::Summary))],
+                false,
+            ),
+            (
+                "signed responses text holding it only as its summary",
+                vec![
+                    plain::summary_only(responses(ReasoningDetailKind::Text)),
+                    encrypted.clone(),
+                ],
+                false,
+            ),
         ];
         plain::assert_duplicate_rows(super::super::LANE, "gpt-5", rows, |req| {
             let wire = translate_to_json(&cfg, req);

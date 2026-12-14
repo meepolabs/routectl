@@ -447,25 +447,34 @@ fn message_content_has_tool_use(content: &MessageContent) -> bool {
         .any(|p| matches!(p, ContentPart::Known(KnownContentPart::ToolUse { .. })))
 }
 
-/// True iff the Converse egress sends the text of `typed`: a text detail
-/// in the Anthropic format with a signature, or any thinking part, which
-/// rides with its signature as sent.
-pub(super) fn replays_typed_reasoning(
+/// The text the Converse egress sends for `typed`, or `None` when it sends
+/// none: a text detail in the Anthropic format with a signature carries
+/// [`reasoning_detail_text`], and any thinking part, which rides with its
+/// signature as sent, carries its own text.
+pub(super) fn sent_reasoning_text(
     typed: crate::plaintext_reasoning::TypedReasoning<'_>,
-) -> bool {
+) -> Option<&str> {
     use crate::plaintext_reasoning::TypedReasoning;
     match typed {
-        TypedReasoning::Detail(detail) => {
-            matches!(detail.kind, ReasoningDetailKind::Text)
-                && detail.format.as_deref() == Some(crate::anthropic_api::ANTHROPIC_FORMAT)
-                && detail
-                    .payload
-                    .get("signature")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty())
-        }
-        TypedReasoning::Part(_) => true,
+        TypedReasoning::Detail(detail) => (matches!(detail.kind, ReasoningDetailKind::Text)
+            && detail.format.as_deref() == Some(crate::anthropic_api::ANTHROPIC_FORMAT)
+            && detail
+                .payload
+                .get("signature")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()))
+        .then(|| reasoning_detail_text(detail)),
+        TypedReasoning::Part(part) => crate::plaintext_reasoning::thinking_text(part),
     }
+}
+
+/// The reasoning text a replayed text detail becomes on the wire.
+fn reasoning_detail_text(detail: &ReasoningDetail) -> &str {
+    detail
+        .payload
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
 }
 
 /// Translate `reasoning_details` into Bedrock Converse `ReasoningContent`
@@ -507,12 +516,7 @@ fn emit_reasoning_blocks_converse(
                     reasoning.record_foreign_format_skip();
                     continue;
                 }
-                let thinking = detail
-                    .payload
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                let thinking = reasoning_detail_text(detail).to_string();
                 let signature = detail
                     .payload
                     .get("signature")

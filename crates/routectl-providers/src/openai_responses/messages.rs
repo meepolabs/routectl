@@ -794,18 +794,18 @@ fn translate_assistant_message(
     Ok(())
 }
 
-/// True iff this egress sends the text of `typed` from `msg` on a lane of
-/// `auth_kind`, by the rules of [`lift_reasoning_details`]: a summary
-/// detail this lane may replay, or a text detail whose reasoning group
-/// carries a signature. A thinking part has no format tag, so no lane
-/// replays it.
-pub(super) fn replays_typed_reasoning(
-    msg: &Message,
-    typed: crate::plaintext_reasoning::TypedReasoning<'_>,
+/// The text this egress sends for `typed` from `msg` on a lane of
+/// `auth_kind`, by the rules of [`lift_reasoning_details`], or `None` when
+/// it sends none: the [`reasoning_item_text`] of a summary detail this lane
+/// may replay, or of a text detail whose reasoning group carries a
+/// signature. A thinking part has no format tag, so no lane replays it.
+pub(super) fn sent_reasoning_text<'a>(
+    msg: &'a Message,
+    typed: crate::plaintext_reasoning::TypedReasoning<'a>,
     auth_kind: AuthKind,
-) -> bool {
+) -> Option<&'a str> {
     let crate::plaintext_reasoning::TypedReasoning::Detail(detail) = typed else {
-        return false;
+        return None;
     };
     let lane = lane_scheme(auth_kind);
     let lifts = |d: &ReasoningDetail| {
@@ -814,9 +814,9 @@ pub(super) fn replays_typed_reasoning(
             && is_replayable(scheme_of(format), lane) != Replayability::Strip
     };
     if !lifts(detail) {
-        return false;
+        return None;
     }
-    match detail.kind {
+    let sent = match detail.kind {
         ReasoningDetailKind::Summary => true,
         ReasoningDetailKind::Text => msg
             .reasoning_details
@@ -827,7 +827,13 @@ pub(super) fn replays_typed_reasoning(
             .find_map(|d| d.payload.get("encrypted_content").and_then(Value::as_str))
             .is_some_and(|signature| !signature.is_empty()),
         ReasoningDetailKind::Encrypted | ReasoningDetailKind::Other(_) => false,
-    }
+    };
+    sent.then(|| reasoning_item_text(detail)).flatten()
+}
+
+/// The text a summary or text detail contributes to its reasoning item.
+fn reasoning_item_text(detail: &ReasoningDetail) -> Option<&str> {
+    detail.payload.get("text").and_then(Value::as_str)
 }
 
 /// Final structural gate on the reasoning items an assistant turn is
@@ -987,14 +993,14 @@ fn lift_reasoning_details(
         let group = groups.get_mut(&key).expect("inserted above");
         match &d.kind {
             ReasoningDetailKind::Summary => {
-                if let Some(text) = d.payload.get("text").and_then(|v| v.as_str()) {
+                if let Some(text) = reasoning_item_text(d) {
                     group.summary.push(ReasoningSummaryItem::SummaryText {
                         text: text.to_string(),
                     });
                 }
             }
             ReasoningDetailKind::Text => {
-                if let Some(text) = d.payload.get("text").and_then(|v| v.as_str()) {
+                if let Some(text) = reasoning_item_text(d) {
                     group.content.push(ReasoningContentItem::ReasoningText {
                         text: text.to_string(),
                     });

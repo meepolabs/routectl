@@ -20,21 +20,24 @@ use routectl_core::{
 pub enum TypedReasoning<'a> {
     /// An entry of [`Message::reasoning_details`].
     Detail(&'a ReasoningDetail),
-    /// A thinking content part. Only the Anthropic-shaped lanes look into
-    /// it; every other lane decides by the variant alone.
-    #[cfg_attr(not(feature = "anthropic-api"), allow(dead_code))]
+    /// A thinking content part. The openai-responses lane decides by the
+    /// variant alone; every other lane reads its text.
+    #[cfg_attr(
+        not(any(feature = "anthropic-api", feature = "gemini")),
+        allow(dead_code)
+    )]
     Part(&'a ContentPart),
 }
 
 /// Declare the plain-text reasoning slot of every message in `req` removed,
-/// and return true when any of it is lost: a non-empty value that no typed
-/// entry of the message both holds and carries to this lane's wire.
-/// `replays` is the lane's rule for whether it sends a typed entry of a
-/// message. A null-equivalent empty value, or one a sent typed entry
-/// carries, is declared but is not a loss.
-pub fn strip_plaintext_reasoning(
-    req: &ChatRequest,
-    replays: impl Fn(&Message, TypedReasoning<'_>) -> bool,
+/// and return true when any of it is lost: a non-empty value that the typed
+/// entries of the message this lane sends do not carry. `sent_text` is the
+/// lane's rule for the text its assembly sends for a typed entry of a
+/// message, or `None` when it sends none. A null-equivalent empty value, or
+/// one the sent text carries, is declared but is not a loss.
+pub fn strip_plaintext_reasoning<'r>(
+    req: &'r ChatRequest,
+    sent_text: impl Fn(&'r Message, TypedReasoning<'r>) -> Option<&'r str>,
 ) -> bool {
     let tap = crate::wire_declare::tap(req);
     let keys = client_keys(req);
@@ -43,7 +46,7 @@ pub fn strip_plaintext_reasoning(
         let Some(text) = msg.reasoning.as_deref() else {
             continue;
         };
-        lost |= !text.is_empty() && !typed_reasoning_holds(msg, text, &replays);
+        lost |= !text.is_empty() && !sent_text_holds(msg, text, &sent_text);
         let (Some(tap), Some(client)) =
             (tap, crate::wire_declare::client_message_index(req, index))
         else {
@@ -76,38 +79,39 @@ const fn client_keys(req: &ChatRequest) -> &'static [&'static str] {
     }
 }
 
-/// True when the typed entries of `msg` this lane sends hold `text`: one
-/// entry's text, or all of them joined in order.
-fn typed_reasoning_holds(
-    msg: &Message,
+/// True when the text this lane sends for the typed entries of `msg` holds
+/// `text`: one entry's text, or all of them joined in order.
+fn sent_text_holds<'r>(
+    msg: &'r Message,
     text: &str,
-    replays: &impl Fn(&Message, TypedReasoning<'_>) -> bool,
+    sent_text: &impl Fn(&'r Message, TypedReasoning<'r>) -> Option<&'r str>,
 ) -> bool {
     let details = msg
         .reasoning_details
         .iter()
-        .filter(|d| replays(msg, TypedReasoning::Detail(d)))
-        .filter_map(|d| {
-            d.payload
-                .get("text")
-                .or_else(|| d.payload.get("summary"))
-                .and_then(serde_json::Value::as_str)
-        });
+        .filter_map(|d| sent_text(msg, TypedReasoning::Detail(d)));
     let parts = match &msg.content {
         MessageContent::Parts(parts) => parts.as_slice(),
         MessageContent::Text(_) | MessageContent::Null => &[],
     };
     let thinking = parts
         .iter()
-        .filter(|p| replays(msg, TypedReasoning::Part(p)))
-        .filter_map(|p| match p {
-            ContentPart::Known(KnownContentPart::Thinking { thinking, .. }) => {
-                Some(thinking.as_str())
-            }
-            _ => None,
-        });
+        .filter_map(|p| sent_text(msg, TypedReasoning::Part(p)));
     let held: Vec<&str> = details.chain(thinking).collect();
     held.contains(&text) || (!held.is_empty() && held.concat() == text)
+}
+
+/// The text of a thinking content part, which every lane that replays the
+/// part sends as is; `None` for any other part.
+#[cfg_attr(
+    not(any(feature = "anthropic-api", feature = "gemini")),
+    allow(dead_code)
+)]
+pub fn thinking_text(part: &ContentPart) -> Option<&str> {
+    match part {
+        ContentPart::Known(KnownContentPart::Thinking { thinking, .. }) => Some(thinking),
+        _ => None,
+    }
 }
 
 /// Shared fixtures for each lane's plain-text reasoning rows, so the five
@@ -219,9 +223,13 @@ pub mod test_support {
     }
 
     /// An assistant history whose one turn carries `PLAIN_THOUGHT` as plain
-    /// reasoning and again as the text of the first of `details`.
+    /// reasoning and again in the first of `details`: under the member a
+    /// row already placed it in, else as its text.
     pub fn plain_duplicated_by(model: &str, mut details: Vec<ReasoningDetail>) -> ChatRequest {
-        if let Some(payload) = details.first_mut().and_then(|d| d.payload.as_object_mut()) {
+        if let Some(first) = details.first_mut()
+            && !first.payload.to_string().contains(PLAIN_THOUGHT)
+            && let Some(payload) = first.payload.as_object_mut()
+        {
             payload.insert("text".into(), PLAIN_THOUGHT.into());
         }
         let assistant = Message {
@@ -270,6 +278,15 @@ pub mod test_support {
             "anthropic-claude-v1",
             serde_json::json!({"signature": "EhI0VniQ"}),
         )
+    }
+
+    /// `detail` with `PLAIN_THOUGHT` under its `summary` member, a member
+    /// no lane sends for a detail it replays.
+    pub fn summary_only(mut detail: ReasoningDetail) -> ReasoningDetail {
+        if let Some(payload) = detail.payload.as_object_mut() {
+            payload.insert("summary".into(), PLAIN_THOUGHT.into());
+        }
+        detail
     }
 
     /// One row: its name, the typed details beside the plain value, and

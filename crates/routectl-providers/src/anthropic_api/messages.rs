@@ -553,24 +553,34 @@ fn is_anthropic_emittable_detail(detail: &ReasoningDetail) -> bool {
     }
 }
 
-/// True iff the Anthropic-shaped assembly sends the text of `typed` for a
-/// request whose history policy is `history_reasoning`: a text detail
-/// [`is_anthropic_emittable_detail`] accepts, or a thinking part the
-/// unsigned-thinking strip keeps.
-pub fn replays_typed_reasoning(
+/// The text the Anthropic-shaped assembly sends for `typed` on a request
+/// whose history policy is `history_reasoning`, or `None` when it sends
+/// none: a text detail [`is_anthropic_emittable_detail`] accepts carries
+/// [`thinking_detail_text`], and a thinking part the unsigned-thinking
+/// strip keeps carries its own text.
+pub fn sent_reasoning_text(
     history_reasoning: CoreHistoryReasoning,
     typed: crate::plaintext_reasoning::TypedReasoning<'_>,
-) -> bool {
+) -> Option<&str> {
     use crate::plaintext_reasoning::TypedReasoning;
     match typed {
-        TypedReasoning::Detail(detail) => {
-            matches!(detail.kind, ReasoningDetailKind::Text)
-                && is_anthropic_emittable_detail(detail)
-        }
-        TypedReasoning::Part(part) => {
-            history_reasoning == CoreHistoryReasoning::Preserve || !is_unsigned_thinking_part(part)
-        }
+        TypedReasoning::Detail(detail) => (matches!(detail.kind, ReasoningDetailKind::Text)
+            && is_anthropic_emittable_detail(detail))
+        .then(|| thinking_detail_text(detail)),
+        TypedReasoning::Part(part) => (history_reasoning == CoreHistoryReasoning::Preserve
+            || !is_unsigned_thinking_part(part))
+        .then(|| crate::plaintext_reasoning::thinking_text(part))
+        .flatten(),
     }
+}
+
+/// The thinking text a replayed text detail becomes on the wire.
+fn thinking_detail_text(detail: &ReasoningDetail) -> &str {
+    detail
+        .payload
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
 }
 
 /// True iff `msg` carries at least one reasoning detail that
@@ -1093,12 +1103,7 @@ fn emit_reasoning_blocks(
         }
         match detail.kind {
             ReasoningDetailKind::Text => {
-                let thinking = detail
-                    .payload
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                let thinking = thinking_detail_text(detail).to_string();
                 let signature = detail
                     .payload
                     .get("signature")

@@ -343,7 +343,7 @@ fn count_unmodeled_thinking_type(req: &ChatRequest) {
 /// TRANSLATION-DROP: lane=gemini class=reasoning_plaintext_unsupported test=plain_text_history_reasoning_counts_once_and_is_declared_on_the_gemini_lane
 fn count_plaintext_reasoning(provider_id: &str, req: &ChatRequest) {
     if crate::plaintext_reasoning::strip_plaintext_reasoning(req, |_, typed| {
-        replays_typed_reasoning(typed)
+        sent_reasoning_text(typed)
     }) {
         record_translation_drop(LANE, "reasoning_plaintext_unsupported");
         tracing::debug!(
@@ -1664,15 +1664,23 @@ const fn function_response_part(response: FunctionResponsePart) -> Part {
     }
 }
 
-/// True iff the Gemini egress sends the text of `typed`: a detail in the
-/// Gemini format (see [`reasoning_details_to_thought_parts`]), or any
-/// thinking part.
-fn replays_typed_reasoning(typed: crate::plaintext_reasoning::TypedReasoning<'_>) -> bool {
+/// The text the Gemini egress sends for `typed`, or `None` when it sends
+/// none: a detail's [`replayed_thought_text`], or any thinking part's own
+/// text.
+fn sent_reasoning_text(typed: crate::plaintext_reasoning::TypedReasoning<'_>) -> Option<&str> {
     use crate::plaintext_reasoning::TypedReasoning;
     match typed {
-        TypedReasoning::Detail(detail) => detail.format.as_deref() == Some(GEMINI_FORMAT),
-        TypedReasoning::Part(_) => true,
+        TypedReasoning::Detail(detail) => replayed_thought_text(detail),
+        TypedReasoning::Part(part) => crate::plaintext_reasoning::thinking_text(part),
     }
+}
+
+/// The text a reasoning detail replays as a thought part: the
+/// `payload.text` of a detail in the Gemini format, `None` for any other.
+fn replayed_thought_text(detail: &ReasoningDetail) -> Option<&str> {
+    (detail.format.as_deref() == Some(GEMINI_FORMAT))
+        .then(|| detail.payload.get("text").and_then(Value::as_str))
+        .flatten()
 }
 
 /// Replay assistant reasoning_details as Gemini thought parts. Only
@@ -1700,10 +1708,7 @@ fn reasoning_details_to_thought_parts(
     let mut parts: Vec<Part> = Vec::new();
     let mut skipped = 0usize;
     for detail in details {
-        let text = (detail.format.as_deref() == Some(GEMINI_FORMAT))
-            .then(|| detail.payload.get("text").and_then(Value::as_str))
-            .flatten();
-        let Some(text) = text else {
+        let Some(text) = replayed_thought_text(detail) else {
             skipped += 1;
             continue;
         };

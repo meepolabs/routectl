@@ -66,7 +66,7 @@ use super::extras::{
     shipped_thinking,
 };
 pub(crate) use super::messages::WireOrigins;
-pub(crate) use super::messages::replays_typed_reasoning;
+pub(crate) use super::messages::sent_reasoning_text;
 use super::messages::{SystemTurnPolicy, normalize_replay_invariants_tracked, translate_messages};
 use super::tools::{
     apply_parallel_tool_use, declare_parallel_tool_calls_consumed, parallel_tool_calls_extra,
@@ -245,7 +245,7 @@ pub(crate) fn strip_plaintext_reasoning(req: &ChatRequest) -> bool {
         .history_reasoning
         .unwrap_or(CoreHistoryReasoning::Auto);
     crate::plaintext_reasoning::strip_plaintext_reasoning(req, |_, typed| {
-        replays_typed_reasoning(history_reasoning, typed)
+        sent_reasoning_text(history_reasoning, typed)
     })
 }
 

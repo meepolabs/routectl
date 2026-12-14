@@ -643,7 +643,7 @@ fn count_unmodeled_thinking_type(req: &ChatRequest) {
 /// TRANSLATION-DROP: lane=openai-responses class=reasoning_plaintext_unsupported test=plain_text_history_reasoning_counts_once_and_is_declared_on_the_openai_responses_lane
 fn count_plaintext_reasoning(id: &str, auth_kind: super::AuthKind, req: &ChatRequest) {
     if crate::plaintext_reasoning::strip_plaintext_reasoning(req, |msg, typed| {
-        super::messages::replays_typed_reasoning(msg, typed, auth_kind)
+        super::messages::sent_reasoning_text(msg, typed, auth_kind)
     }) {
         record_translation_drop(super::LANE, "reasoning_plaintext_unsupported");
         tracing::debug!(
