@@ -335,6 +335,74 @@ fn a_booted_daemon_shuts_down_well_inside_the_writer_abandon_deadline() {
     );
 }
 
+/// Set on a child to hold back the daemon's first poll of its shutdown wait.
+/// Read only by a binary built with the crate's `test-utils` feature, which
+/// cargo turns on for the binary these tests run.
+#[cfg(unix)]
+const SHUTDOWN_WAIT_DELAY_ENV: &str = "ROUTECTL_TEST_SHUTDOWN_WAIT_DELAY_MS";
+
+/// How long the shutdown wait is held back: far longer than the parent needs
+/// to see `/health` answer and send its signal, so a handler registered only
+/// on that first poll is certainly not there yet when the signal lands.
+#[cfg(unix)]
+const SHUTDOWN_WAIT_DELAY_MS: &str = "3000";
+
+/// The line the daemon logs at info level once its usage writer has drained.
+#[cfg(unix)]
+const USAGE_DRAINED_LOG_LINE: &str = "usage writer drained";
+
+/// A SIGTERM delivered the moment `/health` first answers must still reach the
+/// daemon's handler and run the full graceful shutdown, usage drain included,
+/// rather than taking the default action and killing the process.
+///
+/// The window between the listener answering and the shutdown wait first
+/// running is held open with [`SHUTDOWN_WAIT_DELAY_ENV`], so a handler that is
+/// registered only when that wait first runs fails here every time instead of
+/// by timing luck.
+#[cfg(unix)]
+#[test]
+fn a_sigterm_as_soon_as_health_answers_drains_and_exits_cleanly() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    // Arrange: a hermetic daemon logging at info, its shutdown wait held back.
+    let port = free_port();
+    let (home, config_path) = hermetic_home(port);
+    let mut command = serve_command(home.path(), &config_path);
+    command
+        .env("ROUTECTL_LOG", "info")
+        .env("NO_COLOR", "1")
+        .env(SHUTDOWN_WAIT_DELAY_ENV, SHUTDOWN_WAIT_DELAY_MS);
+    let child = command
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn {BIN} serve on port {port}: {e}"));
+    let mut child = ServeChild { child: Some(child) };
+    let lines = child.stderr_lines();
+    await_serving(&mut child, port);
+
+    // Act: one SIGTERM to the CHILD the moment it first serves.
+    kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).expect("SIGTERM the child");
+    let status = child.wait_until(EXIT_DEADLINE);
+
+    // Assert. The reader thread ends once the exited child's stderr closes.
+    let status = status.unwrap_or_else(|| {
+        panic!("the daemon did not exit within {EXIT_DEADLINE:?} of one SIGTERM")
+    });
+    let stderr: Vec<String> = lines.iter().collect();
+    assert!(
+        status.success(),
+        "a SIGTERM right after startup must exit cleanly, got {status}; stderr:\n{}",
+        stderr.join("\n"),
+    );
+    assert!(
+        stderr
+            .iter()
+            .any(|line| line.contains(USAGE_DRAINED_LOG_LINE)),
+        "a SIGTERM right after startup must drain the usage writer; stderr:\n{}",
+        stderr.join("\n"),
+    );
+}
+
 /// A real daemon must receive SIGHUP through its installed handler and log
 /// the reload trigger, rather than taking the default disposition and dying.
 ///

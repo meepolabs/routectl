@@ -846,7 +846,8 @@ pub(super) const DRAIN_DEADLINE: std::time::Duration = std::time::Duration::from
 /// `watch` (level-triggered) is used over `Notify` (edge-triggered) so
 /// the deadline watcher cannot miss the edge by subscribing late.
 ///
-/// `shutdown` is the trigger: `shutdown_signal()` in every non-test build.
+/// `shutdown` is the trigger: `shutdown_signal()` in every non-test build, whose
+/// handlers the caller has already registered.
 async fn serve_with_bounded_drain(
     listener: TcpListener,
     app: AxumRouter,
@@ -859,6 +860,8 @@ async fn serve_with_bounded_drain(
     // late subscriber (the deadline watcher).
     let mut shutdown_rx = signal_tx.subscribe();
     let signal_task = tokio::spawn(async move {
+        #[cfg(feature = "test-utils")]
+        test_shutdown_wait_delay().await;
         shutdown.await;
         tracing::info!("shutdown signal received (SIGTERM/SIGINT); draining in-flight requests");
         let _ = signal_tx.send(true);
@@ -921,46 +924,100 @@ pub(super) async fn drain_deadline_watcher(signal_rx: &mut watch::Receiver<bool>
 /// booted with one registers no process-wide signal handler. See
 /// `DaemonTestSeams::shutdown`.
 #[cfg(test)]
-async fn injected_shutdown_or_signal(injected: Option<tokio::sync::oneshot::Receiver<()>>) {
+fn injected_shutdown_or_signal(
+    injected: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> impl Future<Output = ()> + Send + 'static {
+    use futures::FutureExt as _;
+    use futures::future::Either;
+
     match injected {
         // `Err` is a dropped sender, which is a trigger too.
-        Some(trigger) => {
-            let _ = trigger.await;
-        }
-        None => shutdown_signal().await,
+        Some(trigger) => Either::Left(trigger.map(|_| ())),
+        None => Either::Right(shutdown_signal()),
     }
 }
 
-/// Future that resolves on the first SIGTERM or SIGINT. SIGHUP is
-/// deliberately NOT handled here -- it remains the config-reload
-/// trigger (`fan_out_reload_triggers`). On non-Unix targets only Ctrl-C
-/// (SIGINT-equivalent) is available, so the SIGTERM arm is cfg-gated
-/// out there.
-async fn shutdown_signal() {
+/// Register the SIGTERM and SIGINT handlers NOW and return a future that
+/// resolves on the first delivery of either. SIGHUP is deliberately NOT
+/// handled here -- it remains the config-reload trigger
+/// (`fan_out_reload_triggers`). On non-Unix targets only Ctrl-C is
+/// available.
+///
+/// Registration is eager so the caller can do it before the listener
+/// accepts: a signal delivered after this returns is held until the future
+/// is polled, while one delivered before any handler exists takes the
+/// default action and kills the process without draining usage.
+fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{SignalKind, signal};
+        use tokio::signal::unix::SignalKind;
 
-        // If a handler fails to install, fall back to a never-resolving
-        // future for that arm rather than treating the failure as an
-        // immediate shutdown.
-        let mut sigterm = match signal(SignalKind::terminate()) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to install SIGTERM handler");
-                std::future::pending::<()>().await;
-                return;
+        let sigterm = install_unix_signal(SignalKind::terminate(), "SIGTERM");
+        let sigint = install_unix_signal(SignalKind::interrupt(), "SIGINT");
+        async move {
+            tokio::select! {
+                () = recv_or_pending(sigterm) => {}
+                () = recv_or_pending(sigint) => {}
             }
-        };
-        tokio::select! {
-            _ = sigterm.recv() => {}
-            _ = tokio::signal::ctrl_c() => {}
         }
     }
 
     #[cfg(not(unix))]
     {
-        let _ = tokio::signal::ctrl_c().await;
+        let ctrl_c = match tokio::signal::windows::ctrl_c() {
+            Ok(stream) => Some(stream),
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to install Ctrl-C handler");
+                None
+            }
+        };
+        async move {
+            match ctrl_c {
+                Some(mut stream) => {
+                    stream.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        }
+    }
+}
+
+/// A handler that fails to install is logged and its arm never resolves,
+/// rather than the failure being treated as an immediate shutdown.
+#[cfg(unix)]
+fn install_unix_signal(
+    kind: tokio::signal::unix::SignalKind,
+    name: &'static str,
+) -> Option<tokio::signal::unix::Signal> {
+    match tokio::signal::unix::signal(kind) {
+        Ok(stream) => Some(stream),
+        Err(e) => {
+            tracing::warn!(error = %e, "failed to install {name} handler");
+            None
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn recv_or_pending(stream: Option<tokio::signal::unix::Signal>) {
+    match stream {
+        Some(mut stream) => {
+            stream.recv().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Hold back the first poll of the shutdown wait by
+/// `ROUTECTL_TEST_SHUTDOWN_WAIT_DELAY_MS`, so an integration test can signal
+/// a serving daemon whose wait task has not run yet.
+#[cfg(feature = "test-utils")]
+async fn test_shutdown_wait_delay() {
+    let delay_ms = std::env::var("ROUTECTL_TEST_SHUTDOWN_WAIT_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok());
+    if let Some(ms) = delay_ms {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
     }
 }
 
