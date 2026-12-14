@@ -1175,3 +1175,192 @@ async fn a_codex_turn_with_hosted_web_search_completes_on_an_anthropic_upstream(
         );
     }
 }
+
+/// The Responses ingress declares how the Responses egress rebuilds each
+/// client `input[]` item, so a Fidelity wire diff of the client body
+/// against the body sent, with the ingress and tap edits merged as the
+/// router merges them, is clean on the item shapes Responses clients send.
+mod item_normalization {
+    use axum::http::HeaderMap;
+    use routectl_cli::ingress::IngressAdapter;
+    use routectl_cli::ingress::openai_responses::ResponsesIngress;
+    use routectl_core::Provider;
+    use routectl_core::wire_check::{LaneClass, Leg, WireTap, diff};
+    use routectl_providers::openai_responses::{
+        AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
+    };
+    use serde_json::{Value, json};
+
+    const LANES: [AuthKind; 2] = [AuthKind::ApiKey, AuthKind::BedrockMantle];
+
+    fn provider(auth_kind: AuthKind) -> OpenAiResponsesProvider {
+        let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "test-key");
+        cfg.base_url = "https://example.invalid/v1".into();
+        cfg.auth_kind = auth_kind;
+        OpenAiResponsesProvider::new(cfg)
+    }
+
+    /// Every undeclared finding of `client` through the ingress and the
+    /// `auth_kind` egress, with `tamper` applied to the body sent.
+    fn findings(
+        client: &Value,
+        auth_kind: AuthKind,
+        tamper: impl FnOnce(&mut Value),
+    ) -> Vec<String> {
+        let bytes = serde_json::to_vec(client).expect("client body serializes");
+        let mut req = ResponsesIngress
+            .parse_request(&HeaderMap::new(), &bytes)
+            .expect("responses ingress parse");
+        let tap = WireTap::admitted();
+        req.routectl_internal.wire_tap = Some(tap.clone());
+        let mut sent = provider(auth_kind)
+            .normalize_request(&req)
+            .expect("responses egress normalize");
+        // The body is built non-streaming; the send then sets `stream` to
+        // the mode it runs in, the client's here.
+        if let Some(stream) = client.get("stream") {
+            sent["stream"] = stream.clone();
+        }
+        tamper(&mut sent);
+        let contents = tap.take_request();
+        let edits: Vec<_> = req
+            .routectl_internal
+            .declared_edits
+            .iter()
+            .chain(contents.edits(Leg::Request))
+            .cloned()
+            .collect();
+        diff(client, &sent, LaneClass::Fidelity, &edits)
+            .findings
+            .iter()
+            .map(|f| format!("{} {}", f.class.label(), f.path.as_str()))
+            .collect()
+    }
+
+    fn function_call(id: &str) -> Value {
+        json!({"type": "function_call", "call_id": id, "name": "lookup",
+               "arguments": "{\"q\":\"x\"}"})
+    }
+
+    fn function_call_output(id: &str) -> Value {
+        json!({"type": "function_call_output", "call_id": id, "output": "found it"})
+    }
+
+    /// pi: implicit `{role, content}` items, a leading system turn with
+    /// string content, a user turn with an array, and an assistant turn
+    /// whose reasoning replay carries an empty content array.
+    fn pi_body() -> Value {
+        json!({"model": "m", "stream": true, "store": false, "input": [
+            {"role": "system", "content": "be brief"},
+            {"role": "user", "content": [{"type": "input_text", "text": "look it up"}]},
+            {"type": "reasoning", "id": "rs_1", "summary": [], "content": [],
+             "encrypted_content": "sig-1"},
+            function_call("call_1"),
+            function_call_output("call_1"),
+            {"role": "user", "content": [{"type": "input_text", "text": "thanks"}]}
+        ]})
+    }
+
+    /// Hermes: explicit message items whose user content is a string,
+    /// reasoning items with no content member.
+    fn hermes_body() -> Value {
+        json!({"model": "m", "stream": true, "store": false, "input": [
+            {"type": "message", "role": "user", "content": "look it up"},
+            {"type": "reasoning", "summary": [], "encrypted_content": "sig-1"},
+            function_call("call_1"),
+            function_call_output("call_1"),
+            {"type": "message", "role": "user", "content": "thanks"}
+        ]})
+    }
+
+    /// Codex: explicit message items with array content and an `id` on
+    /// each, two developer turns, and a reasoning item whose content is
+    /// null.
+    fn codex_body() -> Value {
+        let text = |kind: &str, text: &str| json!([{"type": kind, "text": text}]);
+        json!({"model": "m", "stream": true, "store": false, "input": [
+            {"type": "message", "id": "m0", "role": "developer",
+             "content": text("input_text", "sandbox notes")},
+            {"type": "message", "id": "m1", "role": "developer",
+             "content": [{"type": "input_text", "text": "a"}, {"type": "input_text", "text": "b"}]},
+            {"type": "message", "id": "m2", "role": "user",
+             "content": text("input_text", "look it up")},
+            {"type": "reasoning", "id": "rs_1", "summary": [], "content": null,
+             "encrypted_content": "sig-1"},
+            {"type": "message", "id": "m3", "role": "assistant", "phase": "commentary",
+             "status": "completed",
+             "content": [{"type": "output_text", "text": "calling", "annotations": []}]},
+            function_call("call_1"),
+            function_call_output("call_1")
+        ]})
+    }
+
+    #[test]
+    fn client_item_shapes_leave_no_undeclared_difference_on_either_lane() {
+        let rows = [
+            ("pi", pi_body()),
+            ("hermes", hermes_body()),
+            ("codex", codex_body()),
+        ];
+        let mut undeclared = Vec::new();
+        for (client, body) in rows {
+            for lane in LANES {
+                // Act
+                let found = findings(&body, lane, |_| {});
+
+                if !found.is_empty() {
+                    undeclared.push(format!("{client} on {lane:?}: {found:?}"));
+                }
+            }
+        }
+
+        // Assert
+        assert!(undeclared.is_empty(), "undeclared: {undeclared:#?}");
+    }
+
+    #[test]
+    fn a_text_change_inside_array_content_is_reported() {
+        for lane in LANES {
+            // Arrange
+            let client = pi_body();
+
+            // Act: positive control for the rows above.
+            let found = findings(&client, lane, |sent| {
+                sent["input"][0]["content"][0]["text"] = json!("look it up again");
+            });
+
+            // Assert
+            assert_eq!(found, ["changed /input/1/content/0/text"], "{lane:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_item_with_empty_content_is_still_reported_missing() {
+        let rows = [
+            ("empty array", json!([])),
+            ("null", Value::Null),
+            ("empty string", json!("")),
+        ];
+        for (name, content) in rows {
+            for lane in LANES {
+                // Arrange: the egress drops the whole item, which stays a
+                // finding; nothing is declared under it.
+                let user = |text: &str| {
+                    json!({"type": "message", "role": "user",
+                           "content": [{"type": "input_text", "text": text}]})
+                };
+                let client = json!({"model": "m", "stream": false, "store": false, "input": [
+                    user("hi"),
+                    {"type": "message", "role": "assistant", "content": content},
+                    user("again")
+                ]});
+
+                // Act
+                let found = findings(&client, lane, |_| {});
+
+                // Assert
+                assert_eq!(found, ["missing /input/1"], "{name} on {lane:?}");
+            }
+        }
+    }
+}

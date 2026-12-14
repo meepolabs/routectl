@@ -162,6 +162,7 @@ pub(super) fn translate_request(headers: &HeaderMap, body: Value) -> Result<Chat
     // `additional_tools` items are held until the top-level tools parse.
     let mut origins = InputOrigins::default();
     let mut breakpoint_sites = Vec::new();
+    let mut item_edits = Vec::new();
     let additional_tools: Vec<Value> = match obj.remove("input") {
         Some(input) => {
             breakpoint_sites = super::breakpoints::collect_sites(&input);
@@ -171,7 +172,9 @@ pub(super) fn translate_request(headers: &HeaderMap, body: Value) -> Result<Chat
                 additional_tools,
                 origins: input_origins,
                 item_members,
+                item_edits: edits,
             } = build_messages(input);
+            item_edits = edits;
             req.messages = messages.into();
             req.routectl_internal.responses_input_passthrough = passthrough;
             req.routectl_internal.responses_item_members = item_members;
@@ -186,6 +189,9 @@ pub(super) fn translate_request(headers: &HeaderMap, body: Value) -> Result<Chat
     let lifted = crate::ingress::lift_system_messages(&mut req);
     let lift_edits = system_lift_edits(sent_instructions, &lifted, &origins);
     req.routectl_internal.declared_edits.extend(lift_edits);
+    req.routectl_internal
+        .declared_edits
+        .extend(kept_item_edits(item_edits, &lifted, &origins));
     req.routectl_internal.responses_developer_turns = kept_developer_turns(&origins, &lifted);
     req.routectl_internal.responses_cache_breakpoints = super::breakpoints::resolve(
         breakpoint_sites,
@@ -401,6 +407,9 @@ struct ParsedInput {
     origins: InputOrigins,
     /// Unmodeled members of `function_call` and `reasoning` items.
     item_members: ResponsesInputItemMembers,
+    /// The normalization edits each item takes on the way back out, keyed
+    /// by its `input[]` index.
+    item_edits: Vec<(usize, DeclaredEdit)>,
 }
 
 /// Where each canonical message came from in the client's `input[]`. Items
@@ -483,6 +492,7 @@ fn build_messages(input: Value) -> ParsedInput {
             additional_tools: Vec::new(),
             origins: InputOrigins::default(),
             item_members: ResponsesInputItemMembers::default(),
+            item_edits: Vec::new(),
         },
         Value::Array(items) => build_messages_from_items(items),
         // Any other shape is unusable as conversation input; degrade to
@@ -500,6 +510,7 @@ fn build_messages(input: Value) -> ParsedInput {
                 additional_tools: Vec::new(),
                 origins: InputOrigins::default(),
                 item_members: ResponsesInputItemMembers::default(),
+                item_edits: Vec::new(),
             }
         }
     }
@@ -516,7 +527,13 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
     let mut modeled_prefix: usize = 0;
     let mut origins = InputOrigins::default();
     let mut item_members = ResponsesInputItemMembers::default();
+    let mut item_edits = Vec::new();
     for (index, item) in items.into_iter().enumerate() {
+        item_edits.extend(
+            item_normalize_edits(index, &item)
+                .into_iter()
+                .map(|edit| (index, edit)),
+        );
         let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
         let is_message = kind == "message" || (kind.is_empty() && item.get("role").is_some());
         if is_message && item.get("role").and_then(Value::as_str) == Some("developer") {
@@ -585,7 +602,71 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
         additional_tools,
         origins,
         item_members,
+        item_edits,
     }
+}
+
+/// The edits the Responses egress makes to the client's item at `index` when
+/// it rebuilds the item from canonical. An implicit `{role, content}` message
+/// is written with its `type`; a string message content is rebuilt as a
+/// content array; empty reasoning content is left out. Nothing is declared
+/// for an empty message content: the egress drops the whole item, which
+/// stays visible.
+fn item_normalize_edits(index: usize, item: &Value) -> Vec<DeclaredEdit> {
+    let kind = item.get("type").and_then(Value::as_str);
+    let implicit = kind.is_none() && item.get("role").is_some();
+    let content = item.get("content");
+    let mut edits = Vec::new();
+    let mut declare = |site: EditSite, member: &str, kind: EditKind| {
+        if let Ok(edit) = DeclaredEdit::new(site, format!("/input/{index}/{member}"), kind) {
+            edits.push(edit);
+        }
+    };
+    if implicit || kind == Some("message") {
+        if content.is_some_and(|c| c.as_str().is_some_and(|s| !s.is_empty())) {
+            declare(
+                EditSite::ResponsesItemNormalize,
+                "content",
+                EditKind::Rewrite,
+            );
+        }
+        if implicit && !content.is_none_or(is_empty_content) {
+            declare(EditSite::ResponsesItemNormalize, "type", EditKind::Add);
+        }
+    } else if kind == Some("reasoning") && content.is_some_and(is_empty_content) {
+        declare(EditSite::EmptyValueOmit, "content", EditKind::Remove);
+    }
+    edits
+}
+
+/// `[]`, `null` or `""`.
+const fn is_empty_content(content: &Value) -> bool {
+    match content {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+/// The item normalization edits of every item still in `input[]` after the
+/// system-message lift: a lifted item leaves the array whole, so nothing
+/// inside it reaches the wire.
+fn kept_item_edits(
+    item_edits: Vec<(usize, DeclaredEdit)>,
+    lifted: &crate::ingress::LiftedSystem,
+    origins: &InputOrigins,
+) -> Vec<DeclaredEdit> {
+    let lifted_items: Vec<usize> = lifted
+        .indices
+        .iter()
+        .filter_map(|&message| origins.items.get(message).copied())
+        .collect();
+    item_edits
+        .into_iter()
+        .filter(|(index, _)| !lifted_items.contains(index))
+        .map(|(_, edit)| edit)
+        .collect()
 }
 
 /// Build a `message` input item into a canonical `Message`. Maps

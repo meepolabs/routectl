@@ -484,6 +484,175 @@ fn the_responses_lift_declares_its_edits_at_input_indices() {
     }
 }
 
+/// One row: its name, the client `input[]`, and the item normalization
+/// edits expected, as (site, path, kind).
+type ItemEditRow = (
+    &'static str,
+    Value,
+    Vec<(
+        routectl_core::wire_check::EditSite,
+        &'static str,
+        routectl_core::wire_check::EditKind,
+    )>,
+);
+
+/// Each client item is declared at its own `input[]` index with the edit the
+/// Responses egress makes when it rebuilds the item: an implicit message
+/// gains its `type`, a string content is rebuilt as an array, and an empty
+/// reasoning content is left out. Array content, an empty message content
+/// (the egress drops the item whole) and a lifted item declare nothing.
+#[test]
+fn input_items_declare_their_normalization_at_client_indices() {
+    use routectl_core::wire_check::EditKind::{Add, Remove, Rewrite};
+    use routectl_core::wire_check::EditSite::{EmptyValueOmit, ResponsesItemNormalize};
+
+    let call = json!({"type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}"});
+    let output = json!({"type": "function_call_output", "call_id": "c1", "output": "ok"});
+    let array = json!([{"type": "input_text", "text": "hi"}]);
+    let rows: Vec<ItemEditRow> = vec![
+        (
+            "implicit item with array content",
+            json!([{"role": "user", "content": array}]),
+            vec![(ResponsesItemNormalize, "/input/0/type", Add)],
+        ),
+        (
+            "implicit item with string content",
+            json!([{"role": "user", "content": "hi"}]),
+            vec![
+                (ResponsesItemNormalize, "/input/0/content", Rewrite),
+                (ResponsesItemNormalize, "/input/0/type", Add),
+            ],
+        ),
+        (
+            "explicit item with string content",
+            json!([{"type": "message", "role": "user", "content": "hi"}]),
+            vec![(ResponsesItemNormalize, "/input/0/content", Rewrite)],
+        ),
+        (
+            "explicit item with array content",
+            json!([{"type": "message", "role": "user", "content": array}]),
+            vec![],
+        ),
+        (
+            "explicit item with empty array content",
+            json!([{"type": "message", "role": "assistant", "content": []}]),
+            vec![],
+        ),
+        (
+            "explicit item with null content",
+            json!([{"type": "message", "role": "assistant", "content": null}]),
+            vec![],
+        ),
+        (
+            "explicit item with empty string content",
+            json!([{"type": "message", "role": "assistant", "content": ""}]),
+            vec![],
+        ),
+        (
+            "implicit item with empty string content",
+            json!([{"role": "assistant", "content": ""}]),
+            vec![],
+        ),
+        (
+            "reasoning with empty array content",
+            json!([{"type": "reasoning", "summary": [], "content": [],
+                    "encrypted_content": "s"}]),
+            vec![(EmptyValueOmit, "/input/0/content", Remove)],
+        ),
+        (
+            "reasoning with null content",
+            json!([{"type": "reasoning", "summary": [], "content": null,
+                    "encrypted_content": "s"}]),
+            vec![(EmptyValueOmit, "/input/0/content", Remove)],
+        ),
+        (
+            "reasoning with empty string content",
+            json!([{"type": "reasoning", "summary": [], "content": "",
+                    "encrypted_content": "s"}]),
+            vec![(EmptyValueOmit, "/input/0/content", Remove)],
+        ),
+        (
+            "reasoning with no content member",
+            json!([{"type": "reasoning", "summary": [], "encrypted_content": "s"}]),
+            vec![],
+        ),
+        (
+            "reasoning with text content",
+            json!([{"type": "reasoning", "summary": [],
+                    "content": [{"type": "reasoning_text", "text": "t"}]}]),
+            vec![],
+        ),
+        (
+            "indices count passthrough, call and output items",
+            json!([
+                {"type": "local_shell_call", "call_id": "x"},
+                call,
+                output,
+                {"role": "user", "content": "hi"}
+            ]),
+            vec![
+                (ResponsesItemNormalize, "/input/3/content", Rewrite),
+                (ResponsesItemNormalize, "/input/3/type", Add),
+            ],
+        ),
+        (
+            "a lifted item declares nothing and later indices hold",
+            json!([
+                {"role": "system", "content": "be brief"},
+                {"role": "user", "content": "hi"}
+            ]),
+            vec![
+                (ResponsesItemNormalize, "/input/1/content", Rewrite),
+                (ResponsesItemNormalize, "/input/1/type", Add),
+            ],
+        ),
+        (
+            "a kept developer item is declared in place",
+            json!([
+                {"role": "user", "content": "hi"},
+                {"role": "developer",
+                 "content": [{"type": "input_image", "image_url": "https://e/a.png"}]}
+            ]),
+            vec![
+                (ResponsesItemNormalize, "/input/0/content", Rewrite),
+                (ResponsesItemNormalize, "/input/0/type", Add),
+                (ResponsesItemNormalize, "/input/1/type", Add),
+            ],
+        ),
+    ];
+    for (name, input, want) in rows {
+        // Act
+        let req = parse(json!({"model": "m", "input": input}));
+
+        // Assert
+        let got: Vec<_> = req
+            .routectl_internal
+            .declared_edits
+            .iter()
+            .filter(|e| matches!(e.site(), ResponsesItemNormalize | EmptyValueOmit))
+            .map(|e| (e.site(), e.path().to_string(), e.kind()))
+            .collect();
+        let want: Vec<_> = want
+            .into_iter()
+            .map(|(site, path, kind)| (site, path.to_string(), kind))
+            .collect();
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
+fn a_string_input_declares_no_item_normalization() {
+    // Act
+    let req = parse(json!({"model": "m", "input": "hi"}));
+
+    // Assert
+    assert!(
+        req.routectl_internal.declared_edits.is_empty(),
+        "{:?}",
+        req.routectl_internal.declared_edits
+    );
+}
+
 // ---------------------------------------------------------------------------
 // function_call -> tool_calls
 // ---------------------------------------------------------------------------
