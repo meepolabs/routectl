@@ -44,7 +44,9 @@ license.
   (`forwardable_extras`, `stays_in_place`; never serialized canonically), the
   `RoutectlInternal` carrier (resolved per-model knobs plus the
   transport-internal capture fields, never serialized to the wire -- see the
-  struct's own docs for the field-by-field contract), incl.
+  struct's own docs for the field-by-field contract), incl. the Chat
+  ingress's record of the client's reasoning key (`ChatReasoningKey`) and
+  client message indices, and
   `responses_cache_breakpoints`: the `ResponsesCacheBreakpoint` records
   (text-block ordinal, text digest, verbatim value, client pointer) the
   Responses ingress takes off client content blocks, and
@@ -104,8 +106,10 @@ license.
 - `src/wire_check/edits.rs` -- `DeclaredEdit` (site, pointer pattern,
   `EditKind`) with the blanket-container refusal, RFC 6901 segment
   validation and one-segment `*` matching (index or masked key only, never
-  a coarsened path); closed `EditSite` (request- and
-  response-side sites, incl. `ResponsesNamespaceStamp`), `PathClass`,
+  a coarsened path); `DeclaredEdit::scalar_rewrite` (a Rewrite that explains
+  only a changed scalar, so it may name a container); closed `EditSite`
+  (request- and response-side sites, incl. `ResponsesNamespaceStamp`),
+  `PathClass`,
   `RejectionProvenance` label sets
 - `src/wire_check/lane.rs` -- `IngressDialect` (with `of_provenance`),
   `EgressKind`, `Lane::of`
@@ -116,7 +120,8 @@ license.
 - `src/wire_check/diff.rs` -- `diff`: total structural compare of two
   `serde_json::Value` bodies into content-free `Finding`s (`WirePath` +
   `PathClass`); FIDELITY order-aware array alignment with declared-edit
-  suppression and Relocate pairing, TRANSLATION top-level unconsumed
+  suppression (scalar-only rewrites matched against changed scalars only)
+  and Relocate pairing, TRANSLATION top-level unconsumed
   extras (a key carried in the Converse field bag, `CONVERSE_FIELD_BAG`,
   counts as consumed); depth 64 / 200k-node budget sets `DiffOutcome.truncated`
 - `src/wire_check/carriage.rs` -- `IngressWire`, clone-shared per-attempt
@@ -221,7 +226,8 @@ license.
   `is_known_part_tag` names the typed shapes' wire tags
 - `src/carrier_projection.rs` -- extras-inclusive identity of canonical nodes
   (`projection_bytes`, `write_projection`, `RequestPrefix`): canonical JSON
-  with each node's carried members merged, typed and managed names reserved;
+  with each node's carried members merged, typed and managed names reserved
+  (a lifted Chat function's own members under their own namespaces);
   for fingerprints and comparisons only, never a wire form
 - `src/content_part_de.rs` -- the single-pass `Deserialize` for
   `ContentPart` (and `KnownContentPart`): a known shape takes its typed
@@ -236,9 +242,10 @@ license.
   array of `SystemBlock` with per-block cache_control); `is_blank` is the
   shared egress screen that keeps a meaningless `system: ""` off every wire
 - `src/tool_def.rs` -- typed `ToolDef::Custom(CustomTool)` +
-  `ToolDef::Other(Value)`, with the `from_openai_function` /
-  `from_responses_function` shape normalizers and
-  `responses_namespace_members` (a Responses namespace container's members)
+  `ToolDef::Other(Value)`; the `ToolDef` deserializer lifts an OpenAI Chat
+  function into `Custom`, keeping its unmodeled members (`ChatFunctionForm`,
+  `chat_function_value`); `from_responses_function` lifts a flat Responses
+  function, and `responses_namespace_members` reads a namespace container
 - `src/tool_pairing.rs` -- `validate_tool_pairing`: pure, read-only check
   that every tool call has exactly one result (keyed on correlation id across
   `tool_calls`, typed / passthrough tool parts, and `tool_call_id`;
@@ -247,7 +254,8 @@ license.
   indexes, no ids or content) and leaves the consequence to the caller. An
   empty or absent id names nothing: such a call awaits no result, and such a
   result inside an open call segment is `EmptyResultId`
-- `src/cache_control.rs` -- Anthropic `CacheControl` type, STRUCTURE-ONLY
+- `src/cache_control.rs` -- Anthropic `CacheControl` type (unmodeled marker
+  members ride `members`, never read by the validator), STRUCTURE-ONLY
   breakpoint validator (4-cap, 1h-before-5m TTL ordering; unrecognized `type`
   / `ttl` values forward verbatim -- marker vocabulary is upstream's to
   define); `CacheBreakpointSource` trait
@@ -643,7 +651,9 @@ license.
   `serialize_and_deposit` (serialize the body once, deposit those bytes into
   the request's `WireTap`, return them for `.body()`), `declare` (a refused
   pattern is dropped at DEBUG, never sent), `member_pointer` and
-  `declare_stream_flag`; response side `deposit_response`, `response_tap`,
+  `declare_stream_flag`; `client_message_index` (the one owner of the Chat
+  client-index mapping for a canonical message); response side
+  `deposit_response`, `response_tap`,
   `push_frame` and `declare_response`; every entry point is a no-op when the
   request carries no tap, and each is cfg-gated to the egress features that
   call it
@@ -700,14 +710,13 @@ license.
   `Error::Upstream.retry_after` for the router to honor (the Codex
   `usage_limit_reached` `resets_at` / `resets_in_seconds` reset is parsed in
   `openai_responses/response.rs` and preferred over the header hint)
-- `src/tool_calls.rs` -- shared parse step (`normalize_tool_calls`) for
-  OpenAI-shape `Message.tool_calls` entries (`{id, function:{name,
-  arguments}}`, arguments a JSON-encoded string); returns `{id, name,
-  arguments: Value}` with missing-id synthesis (`call_<index>`) and a
-  `{"_arguments": ...}` fallback on unparseable arguments. Consumed by the
-  bedrock-converse and openai-responses egresses to re-emit `tool_calls` as
-  native tool-use items; gated on those two features (the anthropic-api egress
-  keeps its own inline parse to stay byte-identical on the empty-id path)
+- `src/tool_calls.rs` -- shared parse step for OpenAI-shape
+  `Message.tool_calls` entries (`{id, function:{name, arguments}}`) with
+  missing-id synthesis (`call_<index>`): `normalize_tool_calls` (cfg
+  `bedrock`; arguments parsed to a `Value`, `{"_arguments": ...}` fallback)
+  for the bedrock-converse egress, and `string_arguments_tool_calls` (cfg
+  `openai-responses`; arguments kept as a string) for the openai-responses
+  egress (the anthropic-api egress keeps its own inline parse)
 - `src/plaintext_reasoning.rs` -- `strip_plaintext_reasoning`: declares the
   plain-text prior-turn reasoning (`Message.reasoning`) removed at each client
   key and index, and reports the loss that anthropic-api, Bedrock Invoke,
@@ -792,8 +801,9 @@ license.
   -> 502) consumed by `anthropic_api/sse.rs` and `bedrock/eventstream.rs` so
   an in-stream error event classifies identically to the sync error path
 - `src/beta_withhold.rs` -- `split_withheld`, `merge_unique`, `BetaLane`,
-  `body_implied_betas`, `deposit_beta_assembly`: beta-set rules shared by the
-  anthropic-api and Bedrock beta carriers
+  `body_implied_betas`, `deposit_beta_assembly`, `withheld_marker_members`
+  (the cache-marker members whose gating beta a lane withholds): beta-set
+  rules shared by the anthropic-api and Bedrock beta carriers
 - `src/cache_marker_members.rs` -- `MemberStrip`, `marker_members`,
   `strip_and_record`, `CacheMarkerMemberTally`: the unmodeled members of
   cache markers, which the Anthropic-shaped and Converse egresses remove,
@@ -942,9 +952,9 @@ license.
   envelope is omitted on the genuine Anthropic host and kept verbatim
   everywhere else; any other data ships unchanged), and one aggregated DEBUG
   line per request carrying only a constant event name, the provider id, and a
-  count. Owned by `request::normalize` and threaded into every construction
-  site of a `redacted_thinking` block (content parts, the
-  `reasoning_details` replay channel, context-management reinjection)
+  count. Owned by `request::normalize_deferring_format_key_warn` and threaded
+  into every construction site of a `redacted_thinking` block (content parts,
+  the `reasoning_details` replay channel, context-management reinjection)
 - `src/anthropic_api/carriers.rs` -- `Carriers`: whether a request's carried
   unknown members ride the Anthropic-shaped body (the core same-dialect
   predicate), and the member set per message, block, custom tool and system
@@ -953,14 +963,14 @@ license.
   (`AnthropicRequest`, content blocks, system, thinking config, usage)
 - `src/anthropic_api/request.rs` -- orchestrator: builds the Anthropic wire
   body from `ChatRequest` via the system/messages/tools/extras submodules;
-  owns `normalize` (entry point), top-level body assembly, the
+  owns `normalize_for_lane` (entry point), top-level body assembly, the
   forward-vs-lift decision for `Role::System` turns (resolved from
   canonical-`system` presence, threaded into message translation as
   `SystemTurnPolicy`), the per-request
   `ForeignEnvelopeTally` (threaded into the replay-invariant pass and cache
   reinjection, flushed once after both), and cache_control
   breakpoint validation (`validate_breakpoints`); re-exports
-  `translate_tool`, `translate_system`, `lift_legacy_system_stripped`,
+  `translate_system`, `lift_legacy_system_stripped`,
   `build_output_config`, `is_active_thinking_type` and (cfg `bedrock`)
   `compose_thinking`, `client_sent_output_config_effort` for the Bedrock
   egress; on the Bedrock Mantle lane withholds the client `metadata` and
@@ -971,14 +981,14 @@ license.
   scrub is shared by all three Claude seams -- and wires the `output_schema`
   mandatory-key repair on the same assembled body, which covers the
   anthropic-api and bedrock-invoke seams only (Converse is uncovered by
-  design); also owns this lane's TELEMETRY lifetime -- `normalize` is the
-  single `record_translation_lane_seen` denominator site for the lane (the
+  design); also owns this lane's TELEMETRY lifetime -- `normalize_for_lane` is
+  the single `record_translation_lane_seen` denominator site for the lane (the
   one point `complete`, `stream` and `count_tokens` all pass through), and it
   flushes the per-request `ClientFingerprintStripTally` on both the Ok and the
   Err arm, shared by the three surfaces that can withhold the fingerprint --
   the canonical `system`, the legacy lift, and a forwarded `Role::System` turn
   screened in `messages.rs` -- so one request counts one policy action however
-  many of them stripped; on the mantle lane `normalize` ends with
+  many of them stripped; on the mantle lane `normalize_for_lane` ends with
   `withhold_mantle_credential_fields` (drops `mcp_servers`) and (cfg
   `bedrock`) `refuse_unforwardable_mantle_media` over `system` / `messages`
 - `src/anthropic_api/request_drop_counter_tests.rs` -- the lane's telemetry
@@ -989,12 +999,12 @@ license.
   `translate_system` (typed `SystemContent` -> wire) +
   `lift_legacy_system_stripped` (Role::System fallback for direct callers
   that drops the Claude Code fingerprint block per part before joining) +
-  `kept_system_turns` / `append_system` (used by the Anthropic request
-  assembly); `translate_system` and `lift_legacy_system_stripped` are
+  `append_system` (appends the lifted text when a lane lifts every remaining
+  system turn); `translate_system` and `lift_legacy_system_stripped` are
   re-exported `pub(crate)` via `request.rs` for Bedrock reuse
 - `src/anthropic_api/tools.rs` -- tool + tool_choice translation:
-  `translate_tool` (`ToolDef` -> `AnthropicTool`, incl. legacy OpenAI-shape
-  rewrite) + `translate_tools` (the request's list, withholding the OpenAI
+  `translate_tools` (`ToolDef` -> `AnthropicTool`, a `ToolDef::Other` passed
+  through as a builtin; withholds the OpenAI
   Responses hosted MCP and hosted web search tools into
   `HostedToolWithholdTally`) +
   `translate_tool_choice` (OpenAI/Anthropic shape mapping; the
@@ -1125,8 +1135,9 @@ license.
   `is_non_cc && CloakConfig::normalize_tools` (`sort_custom_tools_by_name` -> `ToolSortOutcome`)
 - `src/anthropic_api/wire_edits.rs` -- content-free declarations of the
   request-body edits the anthropic-api and Bedrock Invoke egresses make,
-  onto the attempt's `WireTap` (`declare`, the cloak `CloakView` /
-  `ToolNames` snapshots taken only when a tap is present)
+  onto the attempt's `WireTap` (`declare`, `declare_scalar_rewrite` for the
+  `/system` rewrites of the system-turn lift and the cloak, the cloak
+  `CloakView` / `ToolNames` snapshots taken only when a tap is present)
 
 ### openai_compat
 
@@ -1203,7 +1214,9 @@ license.
 ### openai_compat/dialects
 
 - `src/openai_compat/dialects/mod.rs` -- `Dialect` trait +
-  `ReasoningDialect::as_dyn` dispatch table
+  `ReasoningDialect::as_dyn` dispatch table; `HistoryReplay`, the
+  history-reasoning step's context (the Chat client's reasoning key, edit
+  declarations by client message index, whether reasoning was stripped)
 - `src/openai_compat/dialects/openai.rs` -- vanilla OpenAI:
   `reasoning_effort` param, drops sampling params for ids
   `uses_modern_chat_shape` matches
@@ -1213,13 +1226,14 @@ license.
 - `src/openai_compat/dialects/vllm.rs` -- vLLM thinking models (Qwen3, MiMo):
   `chat_template_kwargs.enable_thinking`, lift reasoning_content
 - `src/openai_compat/dialects/openrouter.rs` -- OpenRouter: pass-through with
-  `reasoning_details` history preservation
+  prior-turn reasoning replayed as `reasoning_details`
 - `src/openai_compat/dialects/raw_think_tag.rs` -- response-side regex-strip
   of `<think>...</think>` blocks
 - `src/openai_compat/dialects/passthrough.rs` -- no-op dialect for unknown
   OpenAI-compat hosts
 - `src/openai_compat/dialects/util.rs` -- helpers shared between dialect impls
-  (lift, strip, preserve, drop_sampling_params, think-tag regex,
+  (lift, strip, preserve, `replay_under_client_keys` (prior-turn reasoning
+  under the Chat client's own key), drop_sampling_params, think-tag regex,
   `reasoning_enabled_for_wire` reasoning-signal predicate,
   `insert_reasoning_effort` `wire_effort`-result emitter shared by the openai,
   deepseek and vllm dialects)
@@ -1245,7 +1259,9 @@ license.
   `thinking`/`redacted_thinking` blocks -> message-envelope
   `reasoning_details`
 - `src/openai_compat/wire_lift/tools.rs` -- canonical `ToolDef::Custom` ->
-  `{type:"function",function:{...}}` wire shape
+  `{type:"function",function:{...}}` wire shape (a Chat client's own tool
+  value sent back when its carried members may ride); `ToolDef::Other`
+  dropped and counted
 - `src/openai_compat/wire_lift/tool_use.rs` -- assistant `tool_use` content
   blocks -> top-level `tool_calls` array
 - `src/openai_compat/wire_lift/tool_result.rs` -- user-message `tool_result`
@@ -8520,7 +8536,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   top-level `systemPrompt` alias into canonical `system` (explicit
   `system` wins; the alias key is always removed so it never reaches
   `provider_extras`; a non-string alias is a local `Error::Validation`
-  rather than a silent drop), lifts function tools, strips
+  rather than a silent drop), records the client's reasoning key
+  (`chat_reasoning_key`, declaring each conflicting turn's discarded
+  `reasoning_content`) and client message indices, strips
   internal `matched_stop_sequence` on render, and stamps the OpenAI
   envelope on render (`object`, `system_fingerprint` mirrored from the
   upstream value carried on `UpstreamMeta` on a complete response and held
