@@ -2774,13 +2774,13 @@ A `bedrock-converse` provider whose `model` is an ARN that names no vendor
 (an application inference profile, or a provisioned, custom or imported
 model) cannot tell whether the model behind it is Claude, so it forwards
 every Anthropic-shaped request field as sent instead of withholding the ones
-a non-Claude model would refuse. The provider says so once, on its first
-request, and not again until restart. It is not a fault, so it is not in the
-WARN and ERROR catalog. A `bedrock-invoke` provider never logs it.
+a non-Claude model would refuse. Each configured model says so once, on its
+first request, and again after a config reload, which rebuilds it. It is not
+a fault, so it is not in the WARN and ERROR catalog. A `bedrock-invoke` provider never logs it.
 
 | Level | Target | Message prefix | Meaning |
 |---|---|---|---|
-| INFO | `routectl_providers::bedrock` | `converse cannot prove the model vendor; forwarding request fields unjudged` (`provider`, `resource_type`, `family=unknown`, `members=forwarded_unjudged`; once per provider per process) | `provider` is the config entry and `resource_type` the ARN's resource type (for example `application-inference-profile`), or `unparsed` when the ARN has no readable type. The full ARN is never logged: it carries the AWS account number. No request content appears. A plain model id or a `foundation-model` ARN names the vendor, so a provider configured with one never logs this. |
+| INFO | `routectl_providers::bedrock` | `converse cannot prove the model vendor; forwarding request fields unjudged` (`provider`, `resource_type`, `family=unknown`, `members=forwarded_unjudged`; once per configured model on its first request, and again after a config reload) | `provider` is the config entry and `resource_type` the ARN's resource type (for example `application-inference-profile`), or `unparsed` when the ARN has no readable type. The full ARN is never logged: it carries the AWS account number. No request content appears. A plain model id or a `foundation-model` ARN names the vendor, so a provider configured with one never logs this. |
 
 ## WARN and ERROR catalog
 

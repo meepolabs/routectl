@@ -96,8 +96,8 @@ fn base_req(model: &str, msgs: Vec<Message>) -> ChatRequest {
         // 2048 sits above the Anthropic legacy-thinking floor
         // (`max_tokens > 1024`) so tests exercising the
         // `ThinkingConfig::Enabled` arm reach the wire body
-        // instead of being dropped at the new gate in
-        // `build_thinking`. See `small_max_tokens_drops_legacy_thinking`
+        // instead of being dropped at the budget-window gate in
+        // `legacy_enabled_budget`. See `small_max_tokens_drops_legacy_thinking`
         // in `anthropic_api/request.rs::tests` for the dropped
         // case.
         max_tokens: Some(2048),
