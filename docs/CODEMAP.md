@@ -687,8 +687,9 @@ license.
   debit; the URL is dropped from the detail)
 - `src/effort.rs` -- shared effort helpers: `VALID_EFFORT_TOKENS`,
   `wire_effort` (the one `none` = omit decision for the translating
-  egresses) and the one effort/budget table (`budget_from_level`,
-  `level_from_budget`)
+  egresses), the one effort/budget table (`budget_from_level`,
+  `level_from_budget`) and (cfg `anthropic-api`) public
+  `anthropic_effort_level`, a canonical level in Anthropic's effort range
 - `src/managed_keys.rs` -- `is_managed_key`, `client_extras_for` /
   `ClientExtras` (keyed by `MatchingIngress`: `Http(provenance)`, or
   `LibraryOnly` for the gemini egress), `readable_extra`,
@@ -914,8 +915,9 @@ license.
   `count_tokens`, `on_auth_failure`, `probe`; `stream` captures unmodeled
   reply members by `captures_stream_unknowns`), the public
   `DEFAULT_MAX_OUTPUT_TOKENS`, `resolve_max_tokens`, `egress_fills_max_tokens`,
-  `emitted_thinking_type`, `is_active_thinking_type` and
-  `legacy_thinking_budget` re-exports from `extras.rs`, plus
+  `egress_composes_anthropic_effort`, `emitted_thinking_type`,
+  `is_active_thinking_type` and `legacy_thinking_budget` re-exports from
+  `extras.rs`, the `anthropic_effort_level` re-export from `effort.rs`, plus
   `read_anthropic_error` / `anthropic_error_from_read` (the error mapper all
   three HTTP paths share, built from an `upstream_error::UpstreamErrorRead`,
   mantle 403 scrubbed through `aws_error`) and `build_count_tokens_body` (the
@@ -1025,10 +1027,15 @@ license.
   normalizer leaves the body `anthropic_beta` carrier to each egress
 - `src/anthropic_api/extras.rs` -- `compose_thinking`, `build_output_config`,
   `merge_provider_extras`, `normalize_claude_sampling`: Anthropic-shape
-  thinking, effort and post-merge body passes; a legacy `enabled` budget is
-  fitted by `clamp_budget_to_legacy_window`; public `legacy_thinking_budget`
+  thinking, effort and post-merge body passes; `translate_thinking` maps
+  canonical reasoning to the thinking shape (see its doc), the legacy
+  `enabled` budget derived by `legacy_enabled_budget` and fitted by
+  `clamp_budget_to_legacy_window` (`build_thinking` is a `cfg(test)` wrapper);
+  public `legacy_thinking_budget`
   (the `budget_tokens` the legacy shape composes, read by the router's
-  `thinking.type` repair); owns the `max_tokens` fill rule: public
+  `thinking.type` repair); public `egress_composes_anthropic_effort(EgressKind)`
+  (the router stamps it into `routectl_internal.composes_anthropic_effort`);
+  owns the `max_tokens` fill rule: public
   `egress_fills_max_tokens(EgressKind)` (true for `AnthropicApi`,
   `AnthropicApiMantle`, `BedrockInvoke`; the router stamps it into
   `routectl_internal.fills_max_tokens`) and public `resolve_max_tokens` (the
@@ -1601,7 +1608,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   the operator's own value,
   `client_metadata_differs`, `declare_client_metadata_strip`);
   `with_runtime_origin_for_tests` (behind `test-utils`) points a real
-  provider at a mock origin
+  provider at a mock origin; `log_unknown_family_once` (Converse only) logs
+  one INFO per configured model whose model id proves no vendor
 - `src/bedrock/auth.rs` -- AWS credential resolution (`Bearer` short-circuit,
   `SigV4` via `SharedCredentialsProvider`)
 - `src/bedrock/signing.rs` -- SigV4 signing entry points; merges
@@ -1691,7 +1699,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/bedrock/converse/extras.rs` -- `build_additional_fields`
   (`insert_thinking`, `insert_anthropic_beta`, `insert_client_output_format`):
   assembles the Converse `additionalModelRequestFields` bag; the client
-  `metadata` is replaced by the operator's own value
+  `metadata` is replaced by the operator's own value;
+  `project_bag_for_non_claude` cuts the bag of a provably non-Claude model to
+  the operator's members (counted as `anthropic_format_unrepresentable`)
 - `src/bedrock/converse/response.rs` -- Converse response body -> canonical
   (content walk, stopReason map, cacheDetails -> cache_creation, each `ttl`
   parsed by the core duration grammar; an unparseable one stays unknown
@@ -1767,7 +1777,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   reads process-global env
 - `tests/bedrock_rejected_betas.rs` -- Invoke + Converse egress pins for the
   `withheld_betas` withhold (client flags otherwise verbatim, floor escape
-  hatch, Converse drop counter, empty set withholds nothing)
+  hatch, Converse drop counter, a non-Claude Converse bag counted under
+  `anthropic_format_unrepresentable`, empty set withholds nothing)
 - `tests/bedrock_streaming.rs` -- scoped Bedrock integration tests over the
   public credential-resolution / auth-dispatch API (`bedrock::auth::resolve`
   Bearer vs SigV4 variants across regions)
@@ -3109,7 +3120,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/field_repair_effort.rs` -- child module of `field_repair`: the
   `FieldSurface::Effort(level)` carrier reads (`emitted_effort`,
   `effort_present`) and the
-  carrier-preserving rewrite (`write_effort`), plus `RowScope`, the per-lane
+  carrier-preserving rewrite (`write_effort`), both reading the canonical
+  effort at the level the attempt's egress ships (`wire_level`, keyed on
+  `routectl_internal.composes_anthropic_effort`), plus `RowScope`, the per-lane
   view `FieldRepairTable::for_lane` applies (ranked effort rows off
   openai-compat, ranked rows alone on openai-responses, each Bedrock Mantle
   egress exactly its own allowlist const, each row grounded by a refusal
@@ -3614,7 +3627,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   resolved against the lane view `FieldRepairTable::for_lane` keyed on the
   lane's provider kind and egress (a row outside that view names nothing); the
   Bedrock arm also reads the serde unknown-thinking-variant refusal
-  (`unknown_thinking_variant`); also `localized_field` -> `LocalizedField`
+  (`unknown_thinking_variant`); the bare adaptive-thinking refusal localizes
+  through `bare_adaptive_unsupported`; also `localized_field` -> `LocalizedField`
   and `FieldIdentity` (tests:
   `src/router/rejection_parser_identity_tests.rs`)
 - `src/router/rejection_parser_beta.rs` -- child module of
@@ -3668,8 +3682,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   readers form
 - `src/router/overlays.rs` -- layered header/payload overlay merge:
   `apply_layered_overlays` (which also stamps `routectl_internal.max_output_tokens`
-  on every egress and `fills_max_tokens` from
+  on every egress, `fills_max_tokens` from
   `routectl_providers::anthropic_api::egress_fills_max_tokens`,
+  `composes_anthropic_effort` from `egress_composes_anthropic_effort`,
   and the operator beta floor from `beta_capability::operator_betas`),
   `operator_payload_extras`, the
   `merge_header_extras` / `merge_payload_extras` helpers, and the reserved-key guards
@@ -9984,8 +9999,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   egress is retried at `high` and learned with its value on the ledger; the
   next turn leaves pre-flighted at `high` and draws no refusal),
   `preflight_daemon_thinking_adaptive_tests.rs` (a `thinking.type.adaptive`
-  turn refused on a non-Claude Bedrock Converse model is retried as `enabled`
-  and learned; a Claude model's accepted turn is forwarded as sent), and
+  turn refused on a Bedrock Converse model behind an inference profile is
+  retried as `enabled` and learned; a Claude model's accepted turn is
+  forwarded as sent), `preflight_daemon_thinking_haiku_tests.rs` (a Claude
+  model refusing adaptive thinking, on each Claude lane for a Chat and a
+  Responses client, is retried once as `enabled` and pre-flighted next
+  turn), and
   `preflight_daemon_mantle_tests.rs` (on each Bedrock Mantle sub-lane, a real
   Mantle egress against a mock origin answering the committed Mantle capture:
   an admitted row draws one repaired retry, is learned and pre-flighted on the
