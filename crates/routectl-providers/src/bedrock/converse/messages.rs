@@ -362,7 +362,7 @@ const DOCUMENT_TEXT_SIBLING: &str = ".";
 /// to the end of the previous emitted message: either way it still caches
 /// the same prefix and never follows nothing. When the block it would
 /// follow cannot anchor it, the marker is dropped instead.
-// TRANSLATION-DROP: structural -- an empty text block carries no characters to emit, and a cache breakpoint it anchored stays on the block before it
+// TRANSLATION-DROP: structural -- an empty text block carries no characters to emit; a cache breakpoint it anchored stays on the block before it, or is dropped when that block cannot anchor one
 fn drop_empty_text_blocks(out: &mut [ConverseMessage], blocks: &mut Vec<ConverseContentBlock>) {
     let mut kept: Vec<ConverseContentBlock> = Vec::with_capacity(blocks.len());
     let mut follows_dropped_text = false;
