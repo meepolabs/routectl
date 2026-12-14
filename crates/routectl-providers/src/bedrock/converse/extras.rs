@@ -507,9 +507,13 @@ fn insert_thinking(req: &ChatRequest, bag: &mut Map<String, Value>) {
 /// Without a thinking carrier, the Anthropic egress's `build_output_config`
 /// decides it (adaptive thinking only). With one, an effort the client sent
 /// in its own `output_config` is forwarded as sent beside whatever thinking
-/// type ships, including "none". Otherwise the canonical effort is
-/// translated: a carrier can stand on a request whose effort came from
-/// another dialect's reasoning switch, where "none" means omit.
+/// type ships, including "none". Otherwise routectl composes an effort only
+/// beside adaptive thinking, as the Anthropic egress does: a repaired retry
+/// that ships enabled thinking to a model without adaptive carries no effort
+/// for that model to refuse. The composed effort is the canonical one
+/// translated, where "none" means omit (a carrier can stand on a request
+/// whose effort came from another dialect's reasoning switch), then mapped
+/// into Anthropic's range.
 fn output_config_effort(req: &ChatRequest, thinking: Option<&WireThinking>) -> Option<String> {
     if matches!(
         req.routectl_internal.anthropic_thinking,
@@ -521,7 +525,11 @@ fn output_config_effort(req: &ChatRequest, thinking: Option<&WireThinking>) -> O
     if client_sent_output_config_effort(req) {
         return Some(effort.to_string());
     }
-    crate::effort::wire_effort(effort).map(str::to_string)
+    if thinking.and_then(WireThinking::thinking_type) != Some("adaptive") {
+        return None;
+    }
+    crate::effort::wire_effort(effort)
+        .map(|level| crate::effort::anthropic_effort_level(level).to_string())
 }
 
 /// The canonical `anthropic_beta` (header-lifted by the Anthropic ingress,
@@ -628,6 +636,10 @@ fn strip_thinking_when_tool_choice_forces_use(
 #[cfg(test)]
 #[path = "extras_beta_merge_tests.rs"]
 mod beta_merge_tests;
+
+#[cfg(test)]
+#[path = "extras_composed_effort_tests.rs"]
+mod composed_effort_tests;
 
 #[cfg(test)]
 mod tests {
