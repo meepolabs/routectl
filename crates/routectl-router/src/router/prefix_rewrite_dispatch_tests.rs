@@ -519,3 +519,51 @@ async fn the_carry_over_preserves_lru_recency_order() {
         vec!["B".to_string(), "C".to_string(), "A".to_string()]
     );
 }
+
+/// `keyed_req` with every message as one text block, the one at `marked`
+/// carrying a cache marker: the way a client that marks its newest turn
+/// sends history.
+fn keyed_marked_req(texts: &[&str], marked: usize) -> ChatRequest {
+    let mut req = keyed_req(texts);
+    for (i, message) in Arc::make_mut(&mut req.messages).iter_mut().enumerate() {
+        message.content = MessageContent::Parts(vec![routectl_core::ContentPart::Known(
+            routectl_core::KnownContentPart::Text {
+                text: texts[i].into(),
+                citations: None,
+                cache_control: (i == marked).then(routectl_core::CacheControl::ephemeral_5m),
+                extras: serde_json::Map::new(),
+            },
+        )]);
+    }
+    req
+}
+
+#[tokio::test]
+async fn a_breakpoint_moved_to_the_newest_turn_stamps_stable_and_an_edit_still_stamps_a_rewrite() {
+    // (case, second turn's history, expected event code). The client marks
+    // message 2 on turn N, then message 4 on turn N+1, leaving message 2
+    // unmarked; the edited row also changes message 1.
+    let cases: [(&str, [&str; 6], Option<i64>); 2] = [
+        ("marker moved only", ["a", "b", "c", "d", "e", "f"], Some(0)),
+        (
+            "marker moved and history edited",
+            ["a", "B", "c", "d", "e", "f"],
+            Some(1),
+        ),
+    ];
+    for (name, second_turn, expected) in cases {
+        // Arrange
+        let router = router_over(&["m1"], 1);
+        Box::pin(complete_once(
+            &router,
+            keyed_marked_req(&["a", "b", "c", "d"], 2),
+        ))
+        .await;
+
+        // Act
+        let (meta, _) = Box::pin(complete_once(&router, keyed_marked_req(&second_turn, 4))).await;
+
+        // Assert
+        assert_eq!(meta.prefix_epoch_event, expected, "{name}");
+    }
+}

@@ -16,6 +16,9 @@
 //! or injection. Excluding the newest turn is mandatory: it grows on every
 //! turn by construction, so including it would report a rewrite every time
 //! (same reason `context_trim::trimmed_prefix_fingerprint` excludes the tail).
+//! Cache markers (`cache_control` on tools, system blocks, content parts and
+//! the blocks inside a tool result) are left out of the fingerprint: a client
+//! moving its breakpoint between turns has not rewritten its history.
 //!
 //! Classification per turn:
 //!
@@ -41,7 +44,11 @@ use std::sync::atomic::Ordering;
 
 use lru::LruCache;
 use parking_lot::Mutex;
-use routectl_core::{ChatRequest, RequestPrefix, projection_bytes};
+use routectl_core::{
+    ChatRequest, ContentPart, CustomTool, KnownContentPart, Message, MessageContent, RequestPrefix,
+    SystemBlock, SystemContent, ToolDef, projection_bytes,
+};
+use serde_json::Value;
 
 use super::{DispatchMeta, Router};
 use crate::context_trim::fnv1a_hash;
@@ -332,17 +339,100 @@ pub(super) fn fingerprint_prefix(req: &ChatRequest) -> (usize, u64) {
 }
 
 /// Fingerprint the canonical prefix of `req` truncated to `prefix_len`
-/// messages, carried members included. A `prefix_len` past the end covers all messages rather than
-/// panicking (defensive against a baseline recorded before a shortening).
+/// messages, carried members included and cache markers excluded. A
+/// `prefix_len` past the end covers all messages rather than panicking
+/// (defensive against a baseline recorded before a shortening).
 pub(super) fn fingerprint_prefix_at(req: &ChatRequest, prefix_len: usize) -> u64 {
     let front = req.messages.get(..prefix_len).unwrap_or(&req.messages);
+    let system = req.system.clone().map(unmarked_system);
+    let tools: Option<Vec<ToolDef>> = req
+        .tools
+        .as_deref()
+        .map(|tools| tools.iter().cloned().map(unmarked_tool).collect());
+    let messages: Vec<Message> = front.iter().cloned().map(unmarked_message).collect();
     let prefix = RequestPrefix {
-        system: req.system.as_ref(),
-        tools: req.tools.as_deref(),
-        messages: front,
+        system: system.as_ref(),
+        tools: tools.as_deref(),
+        messages: &messages,
     };
     fnv1a_hash(&projection_bytes(&prefix).unwrap_or_default())
 }
+
+const CACHE_MARKER_KEY: &str = "cache_control";
+
+fn unmarked_system(system: SystemContent) -> SystemContent {
+    match system {
+        SystemContent::Blocks(blocks) => SystemContent::Blocks(
+            blocks
+                .into_iter()
+                .map(|block| SystemBlock {
+                    cache_control: None,
+                    ..block
+                })
+                .collect(),
+        ),
+        text @ SystemContent::Text(_) => text,
+    }
+}
+
+fn unmarked_tool(tool: ToolDef) -> ToolDef {
+    match tool {
+        ToolDef::Custom(tool) => ToolDef::Custom(CustomTool {
+            cache_control: None,
+            ..tool
+        }),
+        ToolDef::Other(mut value) => {
+            remove_marker_member(&mut value);
+            ToolDef::Other(value)
+        }
+    }
+}
+
+fn unmarked_message(mut message: Message) -> Message {
+    if let MessageContent::Parts(parts) = &mut message.content {
+        parts.iter_mut().for_each(clear_part_marker);
+    }
+    message
+}
+
+fn clear_part_marker(part: &mut ContentPart) {
+    let known = match part {
+        ContentPart::Other { cache_control, .. } => {
+            *cache_control = None;
+            return;
+        }
+        ContentPart::Known(known) => known,
+    };
+    match known {
+        KnownContentPart::Text { cache_control, .. }
+        | KnownContentPart::Image { cache_control, .. }
+        | KnownContentPart::ImageUrl { cache_control, .. }
+        | KnownContentPart::File { cache_control, .. }
+        | KnownContentPart::Document { cache_control, .. }
+        | KnownContentPart::ToolUse { cache_control, .. } => *cache_control = None,
+        KnownContentPart::ToolResult {
+            cache_control,
+            content,
+            ..
+        } => {
+            *cache_control = None;
+            if let Value::Array(blocks) = content {
+                blocks.iter_mut().for_each(remove_marker_member);
+            }
+        }
+        KnownContentPart::Thinking { .. } | KnownContentPart::RedactedThinking { .. } => {}
+    }
+}
+
+fn remove_marker_member(node: &mut Value) {
+    if let Some(members) = node.as_object_mut() {
+        members.remove(CACHE_MARKER_KEY);
+    }
+}
+
+#[cfg(test)]
+#[path = "prefix_rewrite_marker_tests.rs"]
+mod marker_tests;
 
 #[cfg(test)]
 mod tests {
