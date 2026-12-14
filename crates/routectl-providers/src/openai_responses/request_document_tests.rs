@@ -71,6 +71,16 @@ fn document_rows() -> Vec<(&'static str, Value, Option<&'static str>, Value)> {
             }),
         ),
         (
+            "text, empty",
+            json!({"type": "text", "media_type": "text/plain", "data": ""}),
+            None,
+            json!({
+                "type": "input_file",
+                "file_data": "data:text/plain;base64,",
+                "filename": "document.txt"
+            }),
+        ),
+        (
             "content blocks, titled",
             json!({"type": "content", "content": [
                 {"type": "text", "text": "alpha"},

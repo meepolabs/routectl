@@ -17,6 +17,8 @@ use routectl_core::{
     TranslationKey, TranslationReason, TranslationReport,
 };
 
+use routectl_core::wire_check::{EditKind, EditSite, Leg, WireTap};
+
 use super::super::{normalize_request, normalize_response};
 use crate::bedrock::{BedrockApiShape, BedrockConfig, BedrockCreds};
 
@@ -395,26 +397,32 @@ fn the_next_turn_carries_the_builtin_call_and_its_result_to_converse() {
 /// No capture covers a `tool_choice` naming a builtin, so the egress keeps
 /// what it did before the bag carried builtins: the choice translates onto
 /// `toolConfig.toolChoice` when a custom tool ships a `toolConfig`, and has
-/// no carrier when none does.
+/// no carrier when none does. A forcing choice left without a carrier is a
+/// counted loss, declared at `/tool_choice` and warned.
 #[test]
 fn a_tool_choice_naming_a_builtin_keeps_its_prior_translation() {
     let choice = json!({"type": "tool", "name": "bash"});
-    // (row, tools, expected toolConfig.toolChoice)
+    // (row, tools, expected toolConfig.toolChoice, expected drop count)
     let rows = [
         (
             "beside a custom tool",
             vec![convert_length(), ToolDef::Other(bash())],
             json!({"tool": {"name": "bash"}}),
+            0,
         ),
-        ("builtin only", vec![ToolDef::Other(bash())], Value::Null),
+        ("builtin only", vec![ToolDef::Other(bash())], Value::Null, 1),
     ];
-    for (row, tools, expected) in rows {
+    for (row, tools, expected, dropped) in rows {
         // Arrange
-        let mut req = request(RequestProvenance::AnthropicIngress, tools);
-        req.tool_choice = Some(choice.clone());
+        let (req, tap) = tapped(request(RequestProvenance::AnthropicIngress, tools));
+        let req = ChatRequest {
+            tool_choice: Some(choice.clone()),
+            ..req
+        };
+        let before = drop_count(FORCING_DROP);
 
         // Act
-        let body = normalize_request(&cfg(), &req).expect("translate");
+        let (body, events) = translated_with_events(&req);
 
         // Assert
         assert_eq!(body["toolConfig"]["toolChoice"], expected, "{row}: {body}");
@@ -423,7 +431,143 @@ fn a_tool_choice_naming_a_builtin_keeps_its_prior_translation() {
             json!([bash()]),
             "{row}"
         );
+        assert_eq!(drop_count(FORCING_DROP) - before, dropped, "{row}");
+        let declared = usize::try_from(dropped).expect("small");
+        assert_eq!(
+            tool_choice_removals(&tap),
+            vec!["/tool_choice".to_string(); declared],
+            "{row}"
+        );
+        assert_eq!(forcing_drop_warns(&events), declared, "{row}: {events:?}");
     }
+}
+
+/// Every forcing spelling is lost the same way when only bag tools ship,
+/// including on the turn whose `toolResult` backfills the placeholder tool;
+/// a choice that forces nothing is no loss and records nothing.
+#[test]
+fn a_forcing_tool_choice_beside_bag_tools_only_counts_declares_and_warns() {
+    // (row, tool_choice, transcript carries a toolResult, counted)
+    let rows = [
+        ("any", json!({"type": "any"}), false, true),
+        ("required", json!("required"), false, true),
+        (
+            "converse tool",
+            json!({"tool": {"name": "bash"}}),
+            false,
+            true,
+        ),
+        (
+            "tool, next turn",
+            json!({"type": "tool", "name": "bash"}),
+            true,
+            true,
+        ),
+        ("auto", json!({"type": "auto"}), false, false),
+        ("absent", Value::Null, false, false),
+    ];
+    for (row, choice, next_turn, counted) in rows {
+        // Arrange
+        let (mut req, tap) = tapped(request(
+            RequestProvenance::AnthropicIngress,
+            vec![ToolDef::Other(bash())],
+        ));
+        req.tool_choice = (!choice.is_null()).then(|| choice.clone());
+        if next_turn {
+            req.messages = vec![
+                msg(Role::User, "run echo hi"),
+                bash_call_turn(),
+                bash_result_turn(),
+            ]
+            .into();
+        }
+        let before = drop_count(FORCING_DROP);
+
+        // Act
+        let (body, events) = translated_with_events(&req);
+
+        // Assert
+        assert!(
+            body.pointer("/toolConfig/toolChoice").is_none(),
+            "{row}: {body}"
+        );
+        assert_eq!(
+            body["additionalModelRequestFields"]["tools"],
+            json!([bash()]),
+            "{row}"
+        );
+        let expected = usize::from(counted);
+        assert_eq!(
+            drop_count(FORCING_DROP) - before,
+            u64::from(counted),
+            "{row}"
+        );
+        assert_eq!(
+            tool_choice_removals(&tap),
+            vec!["/tool_choice".to_string(); expected],
+            "{row}"
+        );
+        assert_eq!(forcing_drop_warns(&events), expected, "{row}: {events:?}");
+    }
+}
+
+/// A Chat client's builtin drops rather than riding the bag, which is
+/// counted at the tool; its forcing choice is not counted a second time here.
+#[test]
+fn a_forcing_tool_choice_with_no_bag_tools_records_no_bag_loss() {
+    // Arrange
+    let mut req = request(
+        RequestProvenance::OpenaiIngress,
+        vec![ToolDef::Other(bash())],
+    );
+    req.tool_choice = Some(json!("required"));
+    let before = drop_count(FORCING_DROP);
+
+    // Act
+    let (body, events) = translated_with_events(&req);
+
+    // Assert
+    assert!(body.get("toolConfig").is_none(), "{body}");
+    assert_eq!(drop_count(FORCING_DROP), before);
+    assert_eq!(forcing_drop_warns(&events), 0, "{events:?}");
+}
+
+const FORCING_DROP: &str = "forcing_tool_choice_without_tools";
+
+fn tapped(mut req: ChatRequest) -> (ChatRequest, WireTap) {
+    let tap = WireTap::admitted();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+    (req, tap)
+}
+
+fn translated_with_events(req: &ChatRequest) -> (Value, Vec<routectl_testkit::CapturedEvent>) {
+    let mut body = Value::Null;
+    let events = routectl_testkit::capture_events(|| {
+        body = normalize_request(&cfg(), req).expect("translate");
+    });
+    (body, events)
+}
+
+fn tool_choice_removals(tap: &WireTap) -> Vec<String> {
+    tap.take_request()
+        .edits(Leg::Request)
+        .iter()
+        .filter(|edit| edit.path() == "/tool_choice")
+        .inspect(|edit| {
+            assert_eq!(edit.site(), EditSite::DialectFieldStrip);
+            assert_eq!(edit.kind(), EditKind::Remove);
+        })
+        .map(|edit| edit.path().to_string())
+        .collect()
+}
+
+fn forcing_drop_warns(events: &[routectl_testkit::CapturedEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| {
+            e.level == tracing::Level::WARN && e.message.contains("dropping a forcing tool_choice")
+        })
+        .count()
 }
 
 fn listening(mut req: ChatRequest) -> (ChatRequest, TranslationReport) {

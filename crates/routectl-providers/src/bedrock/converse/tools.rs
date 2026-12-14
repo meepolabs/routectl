@@ -21,7 +21,7 @@ use routectl_core::{
     cache_control::CacheControl, sanitize_for_log,
 };
 
-use routectl_core::wire_check::{EgressKind, forwards_unknowns};
+use routectl_core::wire_check::{EditKind, EditSite, EgressKind, forwards_unknowns};
 
 use crate::anthropic_api::request::{HostedToolWithholdTally, translate_builtin_tools};
 use crate::anthropic_family::{AnthropicFamily, anthropic_family};
@@ -117,6 +117,9 @@ pub(super) fn build_tool_config(
     let tool_choice = translate_tool_choice(id, req.tool_choice.as_ref());
 
     if tools.is_empty() {
+        if bag_carries_builtins && offers_bag_tools(req) {
+            drop_forcing_choice_beside_bag_tools(id, req, tool_choice.as_ref());
+        }
         // No custom tool def survived (none supplied, an empty list, or
         // every entry was a builtin that rides the field bag or dropped).
         // A builtin-only request ships no `toolConfig`, which is the shape
@@ -133,10 +136,50 @@ pub(super) fn build_tool_config(
             );
             return Ok(Some(dummy_tool_config()));
         }
-        // TRANSLATION-DROP: structural -- no tool def reached this point, so an absent toolConfig is the accurate wire shape; each tool that failed to translate was accounted for at its own arm, and the tool_choice was translated and tallied above this branch
+        // TRANSLATION-DROP: structural -- no tool def reached this point, so an absent toolConfig is the accurate wire shape; each tool that failed to translate was accounted for at its own arm, and the tool_choice was translated and tallied above this branch, a forcing one beside bag tools included
         return Ok(None);
     }
     Ok(Some(ToolConfig { tools, tool_choice }))
+}
+
+fn offers_bag_tools(req: &ChatRequest) -> bool {
+    req.tools
+        .as_deref()
+        .is_some_and(|tools| tools.iter().any(|td| matches!(td, ToolDef::Other(_))))
+}
+
+/// A forcing `tool_choice` on a request whose only tools ride the field bag.
+/// `toolChoice` lives inside `toolConfig`, which ships no tool here, and no
+/// capture shows Converse honoring a choice that names a bag tool, so the
+/// choice is not sent. `auto` loses nothing: it is what
+/// Converse does when no `toolChoice` ships.
+fn drop_forcing_choice_beside_bag_tools(
+    id: &str,
+    req: &ChatRequest,
+    choice: Option<&ConverseToolChoice>,
+) {
+    let mode = match choice {
+        None | Some(ConverseToolChoice::Auto { .. }) => return,
+        Some(ConverseToolChoice::Any { .. }) => "any",
+        Some(ConverseToolChoice::Tool { .. }) => "tool",
+    };
+    // TRANSLATION-DROP: lane=bedrock-converse class=forcing_tool_choice_without_tools test=a_tool_choice_naming_a_builtin_keeps_its_prior_translation
+    crate::translation_drop_metrics::record_translation_drop(
+        super::LANE,
+        "forcing_tool_choice_without_tools",
+    );
+    crate::anthropic_api::wire_edits::declare(
+        crate::wire_declare::tap(req),
+        EditSite::DialectFieldStrip,
+        "/tool_choice",
+        EditKind::Remove,
+    );
+    tracing::warn!(
+        provider = id,
+        mode,
+        "dropping a forcing tool_choice on Converse egress: no tool ships in toolConfig \
+         for it to force"
+    );
 }
 
 /// True when the translated Converse transcript carries at least one

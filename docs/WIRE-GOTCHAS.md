@@ -920,7 +920,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   and any tool on a non-Claude target still drop, counted as
   `builtin_tool_unrepresentable`. Unmeasured: a `tool_choice` naming a
   bag tool; it maps onto `toolConfig.toolChoice` only when a custom tool
-  ships a `toolConfig`.
+  ships a `toolConfig`. With bag tools only, a forcing choice has no
+  carrier and is not sent, counted as `forcing_tool_choice_without_tools`.
 
 - **Converse demands a `toolConfig` as soon as the transcript carries a
   `toolResult`.** A request whose `messages` include a `toolResult`

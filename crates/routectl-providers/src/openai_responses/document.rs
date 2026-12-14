@@ -119,9 +119,20 @@ const DOCUMENT: &str = "document";
 const PDF: &str = "application/pdf";
 const PLAIN_TEXT: &str = "text/plain";
 
+const PLAIN_TEXT_DATA_PREFIX: &str = "data:text/plain;base64,";
+
 fn plain_text_file(text: &str, doc: &DocumentPart<'_>) -> FileCarrier {
-    let data = B64.encode(text.as_bytes());
-    inline_file(format!("data:{PLAIN_TEXT};base64,{data}"), PLAIN_TEXT, doc)
+    inline_file(plain_text_data_uri(text), PLAIN_TEXT, doc)
+}
+
+/// Encodes straight into the final buffer: a document can be large, and a
+/// separate encoded string would be a second full-size copy.
+fn plain_text_data_uri(text: &str) -> String {
+    let encoded = base64::encoded_len(text.len(), true).unwrap_or(0);
+    let mut uri = String::with_capacity(PLAIN_TEXT_DATA_PREFIX.len() + encoded);
+    uri.push_str(PLAIN_TEXT_DATA_PREFIX);
+    B64.encode_string(text.as_bytes(), &mut uri);
+    uri
 }
 
 fn inline_file(file_data: String, media_type: &str, doc: &DocumentPart<'_>) -> FileCarrier {
@@ -208,5 +219,40 @@ fn drop_citations(id: &str, citations: Option<&Value>, tally: &mut ResponsesDrop
             "dropping document citations request on Responses egress"
         );
         tally.record_document_citations();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_text_data_uri_is_the_encoded_text_in_one_exact_buffer() {
+        let rows = [
+            (
+                "text",
+                "codes: OTTER-17",
+                "data:text/plain;base64,Y29kZXM6IE9UVEVSLTE3",
+            ),
+            (
+                "joined content",
+                "alpha\nbeta",
+                "data:text/plain;base64,YWxwaGEKYmV0YQ==",
+            ),
+            ("empty", "", "data:text/plain;base64,"),
+            ("non-ascii", "caf\u{e9}", "data:text/plain;base64,Y2Fmw6k="),
+        ];
+        for (row, text, expected) in rows {
+            // Act
+            let uri = plain_text_data_uri(text);
+
+            // Assert
+            assert_eq!(uri, expected, "{row}");
+            assert_eq!(
+                uri.capacity(),
+                uri.len(),
+                "{row}: one buffer, sized exactly"
+            );
+        }
     }
 }

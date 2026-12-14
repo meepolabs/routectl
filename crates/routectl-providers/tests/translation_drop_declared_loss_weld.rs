@@ -421,6 +421,11 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ),
     (
         "bedrock/converse/tools.rs",
+        "drop_forcing_choice_beside_bag_tools",
+        1,
+    ),
+    (
+        "bedrock/converse/tools.rs",
         "drop_tool_choice_of_unrepresentable_type",
         1,
     ),
