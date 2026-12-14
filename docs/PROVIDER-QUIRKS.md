@@ -364,8 +364,8 @@ that sent none (see
 [the output ceiling](CONFIGURATION.md#context-window-and-output-ceiling));
 lowering that fill is lossless, since the client asked for no particular
 limit. On a Bedrock Mantle sub-lane field repair acts only on the rows
-a refusal captured on that sub-lane grounds: this ceiling on the Anthropic
-lane; the `top_p`, `presence_penalty` and `frequency_penalty` drops on
+a refusal captured on that sub-lane grounds: this ceiling and the
+thinking type (`enabled`, `disabled`, `adaptive`) on the Anthropic lane; the `top_p`, `presence_penalty` and `frequency_penalty` drops on
 the Chat Completions lane (`temperature` is not admitted: its refusal
 there carries the `unsupported_value` code, which field repair does not
 act on for `openai-compat`); the `minimal` and `max` effort levels on the

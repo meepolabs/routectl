@@ -385,7 +385,7 @@ mod mantle {
         ledger: Option<&'static str>,
     }
 
-    fn replays() -> [Replay; 4] {
+    fn replays() -> [Replay; 5] {
         [
             Replay {
                 lane: SubLane::Anthropic,
@@ -401,6 +401,25 @@ mod mantle {
                 sent: json!(1_000_000),
                 repaired: json!(64_000),
                 ledger: Some("ceiling:64000"),
+            },
+            // The captured refused request and its repaired retry: enabled
+            // thinking with a budget and no effort, retried adaptive with the
+            // companion effort.
+            Replay {
+                lane: SubLane::Anthropic,
+                upstream: "anthropic.claude-sonnet-5",
+                body: json!({
+                    "model": MANTLE_ALIAS, "max_tokens": 2048, "stream": false,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "thinking": {"type": "enabled", "budget_tokens": 1024},
+                }),
+                refused: json!({"thinking": {"type": "enabled"}}),
+                capture: "anthropic-api/thinking-type-enabled-unsupported-sonnet-5-mantle",
+                path: "thinking.type.enabled",
+                read: |body| json!([body["thinking"], body["output_config"]]),
+                sent: json!([{"type": "enabled", "budget_tokens": 1024}, null]),
+                repaired: json!([{"type": "adaptive"}, {"effort": "low"}]),
+                ledger: Some("shape:thinking.type.adaptive"),
             },
             // Not the captured `request_shape`: the mock keys only on `top_p`.
             // The refusal body is replayed from a captured Mantle refusal and
@@ -538,6 +557,16 @@ mod mantle {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn anthropic_mantle_repairs_its_captured_ceiling_and_preflights_the_next_turn() {
         replay_and_preflight(replay_of("max_tokens")).await;
+    }
+
+    /// The anthropic Mantle thinking-type row: a refused enabled thinking is
+    /// retried adaptive.
+    ///
+    /// Mutation check: drop `"thinking.type.enabled"` from
+    /// `ANTHROPIC_API_MANTLE_ROWS` -> red (the refusal reaches the client).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn anthropic_mantle_repairs_its_captured_enabled_thinking_and_preflights_the_next_turn() {
+        replay_and_preflight(replay_of("thinking.type.enabled")).await;
     }
 
     /// The compat Mantle drop row.

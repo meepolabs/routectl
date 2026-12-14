@@ -124,7 +124,12 @@ fn each_mantle_egress_carries_exactly_its_allowlist() {
             ANTHROPIC_API,
             EgressKind::AnthropicApiMantle,
             ANTHROPIC_API_MANTLE_ROWS,
-            &["max_tokens"],
+            &[
+                "max_tokens",
+                "thinking.type.enabled",
+                "thinking.type.disabled",
+                "thinking.type.adaptive",
+            ],
         ),
         (
             "openai-compat Mantle",
@@ -242,12 +247,16 @@ fn responses_xhigh_refusal() -> Error {
 #[test]
 fn a_refusal_names_its_row_on_the_direct_lane_and_none_on_its_mantle_sibling() {
     let compat = unlifted_fixture_error("openai-compat", "unsupported-parameter-temperature");
-    let thinking = unlifted_fixture_error("anthropic-api", "thinking-type-disabled-unsupported");
+    let display = unlifted_fixture_error("anthropic-api", "thinking-display-enum");
     let ranked = responses_xhigh_refusal();
     let xhigh = SentEffort::Rank(EffortRank::of_token("xhigh").expect("a rank member"));
     assert!(
         !OPENAI_RESPONSES_MANTLE_ROWS.contains(&"output_config.effort.xhigh"),
         "premise: the ranked row is outside the Responses Mantle allowlist",
+    );
+    assert!(
+        !ANTHROPIC_API_MANTLE_ROWS.contains(&"thinking.enabled.display"),
+        "premise: the display row is outside the anthropic Mantle allowlist",
     );
     let cases = [
         (
@@ -260,13 +269,13 @@ fn a_refusal_names_its_row_on_the_direct_lane_and_none_on_its_mantle_sibling() {
             "temperature",
         ),
         (
-            "anthropic thinking refusal",
-            &thinking,
+            "anthropic thinking display refusal",
+            &display,
             ANTHROPIC_API,
             EgressKind::AnthropicApi,
             EgressKind::AnthropicApiMantle,
             SentEffort::Unknown,
-            "thinking.type.disabled",
+            "thinking.enabled.display",
         ),
         (
             "ranked responses refusal",

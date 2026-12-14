@@ -272,7 +272,12 @@ pub(super) enum RowScope {
 /// The row paths a Bedrock Mantle Anthropic Messages lane carries. Each is
 /// welded to a committed capture and its repaired retry in
 /// `tests/fixtures/mantle_capture.json`.
-pub(super) const ANTHROPIC_API_MANTLE_ROWS: &[&str] = &["max_tokens"];
+pub(super) const ANTHROPIC_API_MANTLE_ROWS: &[&str] = &[
+    "max_tokens",
+    "thinking.type.enabled",
+    "thinking.type.disabled",
+    "thinking.type.adaptive",
+];
 
 /// The row paths a Bedrock Mantle Chat Completions lane carries. Each is
 /// welded to a committed capture and its repaired retry in

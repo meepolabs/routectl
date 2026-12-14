@@ -306,6 +306,10 @@ fn every_committed_rejection_fixture_resolves_to_a_row_or_is_reported_unresolved
             Outcome::Row(DISPLAY_PATH, SelfIdentifying, InvalidValue),
         ),
         (
+            "anthropic-api/thinking-type-adaptive-unsupported-haiku-4-5-mantle",
+            Outcome::Row(THINKING_ADAPTIVE_PATH, SelfIdentifying, UnsupportedField),
+        ),
+        (
             "anthropic-api/thinking-type-adaptive-unsupported-mantle",
             Outcome::Row(THINKING_ADAPTIVE_PATH, SelfIdentifying, UnsupportedField),
         ),
@@ -318,7 +322,15 @@ fn every_committed_rejection_fixture_resolves_to_a_row_or_is_reported_unresolved
             Outcome::Row(THINKING_DISABLED_PATH, SelfIdentifying, UnsupportedField),
         ),
         (
+            "anthropic-api/thinking-type-disabled-unsupported-opus-5-5-mantle",
+            Outcome::Row(THINKING_DISABLED_PATH, SelfIdentifying, UnsupportedField),
+        ),
+        (
             "anthropic-api/thinking-type-enabled-unsupported-mantle",
+            Outcome::Row("thinking.type.enabled", SelfIdentifying, UnsupportedField),
+        ),
+        (
+            "anthropic-api/thinking-type-enabled-unsupported-sonnet-5-mantle",
             Outcome::Row("thinking.type.enabled", SelfIdentifying, UnsupportedField),
         ),
         // Names a refused tool type in prose, with the model id and a
@@ -2299,6 +2311,10 @@ fn each_bare_adaptive_refusal_names_enabled_on_the_adaptive_row() {
     let cases = [
         (ANTHROPIC, "thinking-adaptive-unsupported-opus-4-5"),
         (ANTHROPIC, "thinking-type-adaptive-unsupported-mantle"),
+        (
+            ANTHROPIC,
+            "thinking-type-adaptive-unsupported-haiku-4-5-mantle",
+        ),
         (BEDROCK, "thinking-adaptive-unsupported-invoke-haiku-4-5"),
         (BEDROCK, "thinking-adaptive-unsupported-converse-haiku-4-5"),
     ];

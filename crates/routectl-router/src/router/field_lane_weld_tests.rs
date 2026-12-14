@@ -364,7 +364,8 @@ fn weld(
 /// the record holds nothing beyond the allowlists.
 ///
 /// Mutation check: add `"temperature"` to `OPENAI_COMPAT_MANTLE_ROWS` -> red
-/// (`PathMissingFromRecord`); drop `"top_p"` from it -> red
+/// (`PathMissingFromRecord`); drop `"top_p"` from it, or any
+/// `thinking.type` row from `ANTHROPIC_API_MANTLE_ROWS` -> red
 /// (`RecordNotAdmitted`); drop the Responses Mantle arm of
 /// `effort_and_thinking` -> red (`ResolvesElsewhere`, the ranked refusal
 /// names no row when the sent level cannot be read).
@@ -379,8 +380,8 @@ fn every_mantle_allowlist_row_is_welded_to_its_capture() {
 
     // Assert
     assert!(admitted > 0, "premise: some row is admitted on Mantle");
-    assert_eq!(checked, admitted, "one record entry per admitted row");
     assert_eq!(failures, Vec::new());
+    assert_eq!(checked, admitted, "one record entry per admitted row");
 }
 
 /// A record shaped like the committed one, holding `entries`.

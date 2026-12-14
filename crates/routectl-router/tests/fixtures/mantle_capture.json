@@ -1,5 +1,5 @@
 {
-  "note": "Bedrock Mantle refusal captures (2026-10-25 UTC), one entry per refusal fixture that grounds a row admitted on a Mantle sub-lane, keyed by its <dialect>/<case> path under rejections/. egress is the Mantle sub-lane the request went to; row is the closed-table row the refusal grounds there; model is the model id sent. request_shape is the full sent body; repaired_request_shape is the full body of the one repaired retry; repaired_status is its status. status and message are the captured status and the verbatim upstream message; the fixture body is the full envelope. Pass-through controls have no entry.",
+  "note": "Bedrock Mantle refusal captures from two sessions (2026-10-25 UTC; the thinking.type entries 2026-12-14 UTC, us-east-1), one entry per refusal fixture that grounds a row admitted on a Mantle sub-lane, keyed by its <dialect>/<case> path under rejections/. egress is the Mantle sub-lane the request went to; row is the closed-table row the refusal grounds there; model is the model id sent. request_shape is the full sent body; repaired_request_shape is the full body of the one repaired retry; repaired_status is its status. status and message are the captured status and the verbatim upstream message; the fixture body is the full envelope. Pass-through controls have no entry.",
   "cases": {
     "anthropic-api/max-tokens-above-model-limit-mantle": {
       "egress": "anthropic-api-mantle",
@@ -27,6 +27,119 @@
             "content": "hi"
           }
         ]
+      },
+      "repaired_status": 200
+    },
+    "anthropic-api/thinking-type-adaptive-unsupported-haiku-4-5-mantle": {
+      "egress": "anthropic-api-mantle",
+      "row": "thinking.type.adaptive",
+      "model": "anthropic.claude-haiku-4-5",
+      "date": "2026-12-14T11:58:35+00:00",
+      "request_shape": {
+        "model": "anthropic.claude-haiku-4-5",
+        "max_tokens": 2048,
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "medium"
+        }
+      },
+      "status": 400,
+      "message": "adaptive thinking is not supported on this model",
+      "repaired_request_shape": {
+        "model": "anthropic.claude-haiku-4-5",
+        "max_tokens": 2048,
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "thinking": {
+          "type": "enabled",
+          "budget_tokens": 1024
+        }
+      },
+      "repaired_status": 200
+    },
+    "anthropic-api/thinking-type-disabled-unsupported-opus-5-5-mantle": {
+      "egress": "anthropic-api-mantle",
+      "row": "thinking.type.disabled",
+      "model": "anthropic.claude-opus-5-5",
+      "date": "2026-12-14T11:58:38+00:00",
+      "request_shape": {
+        "model": "anthropic.claude-opus-5-5",
+        "max_tokens": 16,
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "thinking": {
+          "type": "disabled"
+        }
+      },
+      "status": 400,
+      "message": "\"thinking.type.disabled\" is not supported for this model. Use \"thinking.type.adaptive\" and \"output_config.effort\" to control thinking behavior.",
+      "repaired_request_shape": {
+        "model": "anthropic.claude-opus-5-5",
+        "max_tokens": 16,
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "thinking": {
+          "type": "adaptive"
+        }
+      },
+      "repaired_status": 200
+    },
+    "anthropic-api/thinking-type-enabled-unsupported-sonnet-5-mantle": {
+      "egress": "anthropic-api-mantle",
+      "row": "thinking.type.enabled",
+      "model": "anthropic.claude-sonnet-5",
+      "date": "2026-12-14T11:58:36+00:00",
+      "request_shape": {
+        "model": "anthropic.claude-sonnet-5",
+        "max_tokens": 2048,
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "thinking": {
+          "type": "enabled",
+          "budget_tokens": 1024
+        }
+      },
+      "status": 400,
+      "message": "\"thinking.type.enabled\" is not supported for this model. Use \"thinking.type.adaptive\" and \"output_config.effort\" to control thinking behavior.",
+      "repaired_request_shape": {
+        "model": "anthropic.claude-sonnet-5",
+        "max_tokens": 2048,
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "thinking": {
+          "type": "adaptive"
+        },
+        "output_config": {
+          "effort": "low"
+        }
       },
       "repaired_status": 200
     },

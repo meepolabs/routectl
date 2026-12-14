@@ -369,7 +369,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   value, and the repair is lossless (`field_ceiling_fill_repair`).
   Lowering a client value is lossy (`field_ceiling_repair`). On a
   Bedrock Mantle sub-lane field repair acts only on the rows a refusal
-  captured on that sub-lane grounds: this ceiling on the Anthropic lane;
+  captured on that sub-lane grounds: this ceiling and the thinking type
+  (`enabled`, `disabled`, `adaptive`) on the Anthropic lane;
   the `top_p`, `presence_penalty` and `frequency_penalty` drops on the
   Chat Completions lane; the `minimal` and `max` effort levels on the
   Responses lane. Chat Completions `reasoning_effort` and `temperature` (refused

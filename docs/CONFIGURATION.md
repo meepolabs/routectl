@@ -1756,13 +1756,18 @@ operator's own `payload_extras` `metadata`, if any, is sent in its place
 Invoke and Converse).
 
 Field repair on this lane acts only on the rows a refusal captured on
-Mantle grounds: the `max_tokens` ceiling. Its thinking and effort rows are
-not admitted, and `presence_penalty` / `frequency_penalty` never reach the
-wire here, since the Anthropic egress drops both before sending. Some
-models refuse `thinking.type: enabled` on Mantle that accept it on the
-direct Anthropic endpoint; since that refusal is not repaired here, the
-client must send adaptive thinking to such a model (routectl forwards the
-client's `thinking` object as sent). Learned
+Mantle grounds: the `max_tokens` ceiling and the thinking type
+(`enabled`, `disabled`, `adaptive`). A model that refuses the thinking
+type the client sent is retried once with the type its refusal names:
+`enabled` or `disabled` refused by an adaptive-only model goes out as
+`adaptive` (with `output_config.effort` `low` when the request carries no
+effort), and `adaptive` refused by a model without adaptive thinking goes
+out as `enabled` with a budget composed from the request's effort and
+`max_tokens`. The lane learns the type, so later requests to that model
+leave already rewritten. The effort rows and the `thinking.display` row
+are not admitted, and `presence_penalty` / `frequency_penalty` never
+reach the wire here, since the Anthropic egress drops both before
+sending. Learned
 field-repair history is keyed on the provider entry name and upstream
 model, not on the region or host, so a `region` change, or switching an
 entry between `base_url` and `cloud` under the same name, keeps that
@@ -2873,8 +2878,8 @@ learned ceiling; `[models.X] max_output_tokens` saves even the first
 refusal. On a lane field repair does not act on (a loopback `base_url`; a
 forwarded client credential), set `max_output_tokens`. On a
 Bedrock Mantle lane field repair acts on the rows a refusal captured on
-that sub-lane grounds: the `max_tokens` ceiling on the Anthropic lane;
-`top_p`, `presence_penalty` and `frequency_penalty` on the Chat
+that sub-lane grounds: the `max_tokens` ceiling and the thinking type
+on the Anthropic lane; `top_p`, `presence_penalty` and `frequency_penalty` on the Chat
 Completions lane; the `minimal` and `max` effort levels on the Responses
 lane. No ceiling row is admitted on the Chat Completions and Responses
 Mantle lanes, so a token-limit 400 there reaches the client; their
