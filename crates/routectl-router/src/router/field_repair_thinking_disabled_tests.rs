@@ -756,18 +756,25 @@ mod bedrock_thinking_off {
             }
         }
 
-        /// The Anthropic `thinking` and `output_config.effort` of each body
-        /// the upstream received, in order.
-        async fn sent(&self) -> Vec<(serde_json::Value, serde_json::Value)> {
+        /// Each body the upstream received, in order.
+        async fn bodies(&self) -> Vec<serde_json::Value> {
             self.server
                 .received_requests()
                 .await
                 .expect("request recording is on")
                 .iter()
-                .map(|request| {
-                    let body: serde_json::Value =
-                        serde_json::from_slice(&request.body).expect("request body is JSON");
-                    let fields = anthropic_fields(self.shape, &body);
+                .map(|request| serde_json::from_slice(&request.body).expect("request body is JSON"))
+                .collect()
+        }
+
+        /// The Anthropic `thinking` and `output_config.effort` of each body
+        /// the upstream received, in order.
+        async fn sent(&self) -> Vec<(serde_json::Value, serde_json::Value)> {
+            self.bodies()
+                .await
+                .iter()
+                .map(|body| {
+                    let fields = anthropic_fields(self.shape, body);
                     (
                         fields["thinking"].clone(),
                         fields["output_config"]["effort"].clone(),
@@ -934,6 +941,106 @@ mod bedrock_thinking_off {
                 "{shape:?}",
             );
         }
+    }
+
+    /// A tool-calling history as the chat ingress parses it: the assistant
+    /// turn's `content: ""` stays an empty flat text beside its tool_calls.
+    fn disabled_req_with_chat_tool_history() -> ChatRequest {
+        let turn = |role: Role, text: &str| Message {
+            role,
+            content: MessageContent::Text(text.into()),
+            reasoning: None,
+            reasoning_details: vec![],
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            refusal: None,
+            extras: serde_json::Map::new(),
+        };
+        let mut req = disabled_req(None);
+        let current = req.messages.to_vec();
+        req.messages = [
+            vec![
+                turn(Role::User, "calc 2+2"),
+                Message {
+                    tool_calls: Some(vec![json!({
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "calc", "arguments": "{\"expr\":\"2+2\"}"},
+                    })]),
+                    ..turn(Role::Assistant, "")
+                },
+                Message {
+                    tool_call_id: Some("call_1".into()),
+                    ..turn(Role::Tool, "4")
+                },
+            ],
+            current,
+        ]
+        .concat()
+        .into();
+        req
+    }
+
+    /// Paths of every message-level `{"text": ""}` block in a Converse body.
+    fn empty_converse_text_blocks(body: &serde_json::Value) -> Vec<String> {
+        let mut found = Vec::new();
+        for (m, message) in body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            for (b, block) in message["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if block.get("text").and_then(serde_json::Value::as_str) == Some("") {
+                    found.push(format!("messages[{m}].content[{b}]"));
+                }
+            }
+        }
+        found
+    }
+
+    /// The repaired retry is rebuilt from the canonical request, so a chat
+    /// assistant turn's empty `content` beside its tool_calls must stay out
+    /// of the retried body as well as the first attempt.
+    ///
+    /// Mutation check: keep empty text in the Converse egress's
+    /// `drop_empty_text_blocks` -> red (the retry carries `{"text": ""}`).
+    #[tokio::test]
+    async fn a_repaired_converse_retry_carries_no_empty_text_from_a_chat_tool_turn() {
+        let lane = Lane::start(BedrockApiShape::Converse, Retry::Serve).await;
+
+        let dispatched = lane
+            .router
+            .complete_with_options(disabled_req_with_chat_tool_history(), RouterOptions::new())
+            .await;
+
+        assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());
+        let bodies = lane.bodies().await;
+        assert_eq!(bodies.len(), 2, "one refused attempt, one retry");
+        let retry = &bodies[1];
+        assert_eq!(
+            retry["additionalModelRequestFields"]["thinking"],
+            json!({"type": "between_tools"}),
+            "{retry}",
+        );
+        assert_eq!(
+            retry["messages"][1],
+            json!({"role": "assistant", "content": [
+                {"toolUse": {"toolUseId": "call_1", "name": "calc", "input": {"expr": "2+2"}}},
+            ]}),
+            "{retry}",
+        );
+        assert_eq!(
+            empty_converse_text_blocks(retry),
+            Vec::<String>::new(),
+            "{retry}"
+        );
     }
 
     /// The repair budget, not the row, bounds a lane that refuses the
