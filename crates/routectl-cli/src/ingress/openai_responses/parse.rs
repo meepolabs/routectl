@@ -218,6 +218,8 @@ pub(super) fn translate_request(headers: &HeaderMap, body: Value) -> Result<Chat
         Some(reasoning) => {
             let (cfg, remainder) = build_reasoning(reasoning);
             req.reasoning = cfg;
+            req.routectl_internal.anthropic_thinking_display =
+                remainder.as_ref().and_then(summary_display);
             remainder
         }
         None => None,
@@ -1036,6 +1038,19 @@ fn build_reasoning(reasoning: Value) -> ReasoningSplit {
     obj.retain(|_, v| !v.is_null());
     let remainder = if obj.is_empty() { None } else { Some(obj) };
     (cfg, remainder)
+}
+
+/// The Anthropic `thinking.display` that carries a summary the remainder
+/// asks for (`summary`, or its older spelling `generate_summary`). Anthropic
+/// has one summary setting, so `concise` and `detailed` map to the same
+/// value as `auto`. Only the Anthropic-shaped egresses read this carrier; the
+/// summary itself stays in the remainder for the Responses egress.
+fn summary_display(remainder: &Map<String, Value>) -> Option<String> {
+    ["summary", "generate_summary"]
+        .iter()
+        .filter_map(|key| remainder.get(*key).and_then(Value::as_str))
+        .any(|value| matches!(value, "auto" | "concise" | "detailed"))
+        .then(|| "summarized".to_string())
 }
 
 // ---------------------------------------------------------------------------

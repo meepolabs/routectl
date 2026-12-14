@@ -331,7 +331,29 @@ const ASSEMBLY_ROWS: &[AssemblyRow] = &[
         idle: || base(json!({})),
         expected: &[(EditKind::Add, "/max_tokens")],
     },
+    AssemblyRow {
+        name: "bool parallel_tool_calls projected onto the tool choice",
+        site: EditSite::ParallelToolCallsProjection,
+        firing: || with_tool(json!({"parallel_tool_calls": false})),
+        idle: || with_tool(json!({"parallel_tool_calls": "no"})),
+        expected: &[(EditKind::Remove, "/parallel_tool_calls")],
+    },
+    AssemblyRow {
+        name: "bool parallel_tool_calls true is Anthropic's default",
+        site: EditSite::ParallelToolCallsProjection,
+        firing: || with_tool(json!({"parallel_tool_calls": true})),
+        idle: || with_tool(json!({})),
+        expected: &[(EditKind::Remove, "/parallel_tool_calls")],
+    },
 ];
+
+/// One function tool and `extras` as the client's swept members.
+fn with_tool(extras: Value) -> ChatRequest {
+    let mut req = base(json!({"tools": [{"type": "function", "function": {
+        "name": "lookup", "parameters": {"type": "object"}}}]}));
+    req.provider_extras = Some(extras);
+    req
+}
 
 #[test]
 fn each_assembly_site_declares_its_edit_only_when_it_fires() {
@@ -706,4 +728,80 @@ fn forwarded_system_turn_tool_result_id_rewrite_is_declared() {
         "the lift keeps system turns off the wire: {lifted}"
     );
     assert!(edits_of(&lift_edits, EditSite::ToolIdSanitize).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// The Responses tool and reasoning controls under the Translation diff
+// ---------------------------------------------------------------------------
+
+/// The two sites this lane declares a Responses client's controls under.
+fn is_control_declaration(edit: &DeclaredEdit) -> bool {
+    matches!(
+        (edit.site(), edit.path()),
+        (
+            EditSite::ParallelToolCallsProjection,
+            "/parallel_tool_calls"
+        ) | (EditSite::ManagedExtrasStrip, "/reasoning")
+    )
+}
+
+/// A Responses client's request with the triage body's controls beside
+/// `extras`, the diff the router runs over its extras (with the control
+/// declarations, or without them when `keep_controls` is false), and the body.
+fn translation_findings(extras: Value, keep_controls: bool) -> (Vec<String>, Value) {
+    use routectl_core::wire_check::{LaneClass, diff};
+
+    let mut req = crate::responses_reasoning::test_support::responses_request(
+        "claude-x",
+        &json!({"effort": "high", "summary": "auto", "context": "all_turns"}),
+        &extras,
+    );
+    req.tools = with_tool(json!({})).tools;
+    let input = req.provider_extras.clone().expect("extras");
+    let (body, mut edits) = assemble(req);
+    if !keep_controls {
+        edits.retain(|edit| !is_control_declaration(edit));
+    }
+    let findings = diff(&input, &body, LaneClass::Translation, &edits)
+        .findings
+        .iter()
+        .map(|finding| finding.path.as_str().to_string())
+        .collect();
+    (findings, body)
+}
+
+#[test]
+fn the_responses_tool_and_reasoning_controls_leave_no_unconsumed_extra() {
+    // Arrange / Act
+    let (findings, body) = translation_findings(json!({"parallel_tool_calls": false}), true);
+    let (undeclared, _) = translation_findings(json!({"parallel_tool_calls": false}), false);
+
+    // Assert -- nothing unconsumed, the toggle projected, effort translated;
+    // without the two declarations the same body reports both keys.
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_eq!(undeclared, vec!["/parallel_tool_calls", "/reasoning"]);
+    assert_eq!(
+        body["tool_choice"]["disable_parallel_tool_use"], true,
+        "{body}"
+    );
+    assert_eq!(body["thinking"]["type"], "enabled", "{body}");
+    assert!(body["thinking"]["budget_tokens"].is_u64(), "{body}");
+    assert_eq!(body["thinking"]["display"], "summarized", "{body}");
+}
+
+#[test]
+fn an_adjacent_undeclared_extra_and_a_non_bool_toggle_are_still_reported() {
+    // Arrange / Act -- a key the register cannot name, and a toggle that
+    // drives nothing.
+    let (findings, body) =
+        translation_findings(json!({"parallel_tool_calls": "no", "zz unknown": 1}), true);
+
+    // Assert
+    assert_eq!(findings, vec!["/parallel_tool_calls", "/*"], "{body}");
+    assert!(
+        body["tool_choice"]
+            .get("disable_parallel_tool_use")
+            .is_none(),
+        "{body}"
+    );
 }

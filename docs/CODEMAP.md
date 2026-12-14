@@ -713,6 +713,11 @@ license.
   key and index, and reports the loss that anthropic-api, Bedrock Invoke,
   Bedrock Converse, openai-responses and gemini count as
   `reasoning_plaintext_unsupported`
+- `src/responses_reasoning.rs` -- `account_reasoning_remainder`: declares a
+  Responses client's `provider_extras["reasoning"]` remainder removed from the
+  anthropic-api, Bedrock Invoke and Bedrock Converse bodies and reports the
+  loss they count as `reasoning_controls_unrepresentable` (a summary shipped
+  as `thinking.display = "summarized"` is not a loss)
 - `src/system_filter.rs` -- predicate + strip helpers for the Claude Code
   billing/attribution system block, shared by every egress
   (`is_billing_attribution_block`, `is_billing_attribution_part`,

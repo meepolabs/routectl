@@ -1010,3 +1010,76 @@ fn signed_history_reasoning_counts_no_plain_text_drop_on_the_converse_lane() {
 
     assert!(body.to_string().contains("signed detail"), "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// The Responses reasoning remainder
+// ---------------------------------------------------------------------------
+
+/// The Responses reasoning remainder on the Converse lane: a requested
+/// summary ships as a summarized display in the field bag beside active
+/// thinking, any other control counts once, and the remainder is declared
+/// removed on every row without counting as a managed-key conflict.
+#[test]
+fn responses_reasoning_controls_count_once_and_are_declared_on_the_converse_lane() {
+    use crate::responses_reasoning::test_support as remainder;
+
+    remainder::assert_remainder_rows(
+        crate::bedrock::converse::LANE,
+        "anthropic.claude-haiku-4-5",
+        |req| {
+            let conflicts_before = converse_policy_count("provider_extra_managed_key_conflict");
+            let body = normalize_request(&fake_cfg(), req).expect("converse body assembles");
+            let bag = body
+                .get("additionalModelRequestFields")
+                .cloned()
+                .unwrap_or_default();
+            assert!(bag.get("reasoning").is_none(), "{bag}");
+            assert_eq!(
+                converse_policy_count("provider_extra_managed_key_conflict"),
+                conflicts_before,
+                "{bag}"
+            );
+            bag.get("thinking").cloned().unwrap_or_default()
+        },
+    );
+}
+
+fn converse_policy_count(class: &str) -> u64 {
+    crate::translation_drop_metrics::translation_policy_action_snapshot()
+        .into_iter()
+        .find(|e| e.lane == crate::bedrock::converse::LANE && e.policy_class == class)
+        .map_or(0, |e| e.action_count)
+}
+
+/// The Responses reasoning remainder, diffed the way the router diffs a
+/// Translation lane: `/reasoning` is explained, an adjacent key the register
+/// cannot name is still reported, and the effort drives the bag's thinking.
+#[test]
+fn the_responses_reasoning_remainder_is_explained_and_an_undeclared_extra_reported_on_converse() {
+    use routectl_core::wire_check::{LaneClass, Leg, WireTap, diff};
+
+    // Arrange
+    let mut req = crate::responses_reasoning::test_support::responses_request(
+        "anthropic.claude-haiku-4-5",
+        &json!({"effort": "high", "summary": "auto", "context": "all_turns"}),
+        &json!({"zz unknown": 1}),
+    );
+    let input = req.provider_extras.clone().expect("extras");
+    let tap = WireTap::default();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+
+    // Act
+    let body = normalize_request(&fake_cfg(), &req).expect("converse body assembles");
+    let edits = tap.take_request().edits(Leg::Request).to_vec();
+    let findings: Vec<String> = diff(&input, &body, LaneClass::Translation, &edits)
+        .findings
+        .iter()
+        .map(|f| f.path.as_str().to_string())
+        .collect();
+
+    // Assert
+    assert_eq!(findings, vec!["/*"]);
+    let bag = &body["additionalModelRequestFields"];
+    assert_eq!(bag["thinking"]["display"], "summarized", "{bag}");
+    assert!(bag["thinking"]["budget_tokens"].is_u64(), "{bag}");
+}

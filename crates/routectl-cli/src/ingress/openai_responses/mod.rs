@@ -45,6 +45,9 @@ mod parse;
 #[path = "parse_carrier_tests.rs"]
 mod parse_carrier_tests;
 #[cfg(test)]
+#[path = "parse_summary_display_tests.rs"]
+mod parse_summary_display_tests;
+#[cfg(test)]
 #[path = "parse_tests.rs"]
 mod parse_tests;
 mod render;

@@ -2267,3 +2267,49 @@ include!("field_repair_beta_chain_tests.rs");
 include!("field_repair_chain_tests.rs");
 
 include!("field_repair_declare_tests.rs");
+
+/// A Responses client's request asking for a reasoning summary: the ingress
+/// carries it as `thinking.display = "summarized"` and keeps the summary in
+/// the remainder, with no canonical `exclude`.
+fn responses_summary_req(alias: &str) -> ChatRequest {
+    let mut req = req_on(alias);
+    req.reasoning = Some(ReasoningConfig {
+        effort: Some("high".into()),
+        ..Default::default()
+    });
+    req.routectl_internal.anthropic_thinking = routectl_core::AnthropicThinking::NotCaptured;
+    req.routectl_internal.anthropic_thinking_display = Some("summarized".into());
+    req.routectl_internal.provenance = routectl_core::RequestProvenance::ResponsesIngress;
+    req.provider_extras = Some(json!({"reasoning": {"summary": "auto"}}));
+    req
+}
+
+#[tokio::test]
+async fn a_responses_summary_display_the_upstream_refuses_is_dropped_and_the_retry_serves() {
+    // Arrange
+    let _injection = provisional::inject(REJECTED_PATH);
+    let (router, seen) = single_seat(ALIAS, Answer::ServeRepaired);
+
+    // Act
+    let served = router.complete(responses_summary_req(ALIAS)).await;
+
+    // Assert -- the repair reads the carrier the ingress set, drops it, and
+    // the request is otherwise unchanged.
+    assert!(
+        served.is_ok(),
+        "the repaired request must serve: {served:?}"
+    );
+    assert_eq!(seen.carried_per_attempt(), vec![true, false]);
+    let repaired = seen.attempt(1);
+    assert_eq!(
+        repaired
+            .reasoning
+            .as_ref()
+            .and_then(|r| r.effort.as_deref()),
+        Some("high")
+    );
+    assert_eq!(
+        repaired.provider_extras,
+        Some(json!({"reasoning": {"summary": "auto"}}))
+    );
+}

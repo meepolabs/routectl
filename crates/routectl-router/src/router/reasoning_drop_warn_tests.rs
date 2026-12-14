@@ -127,7 +127,7 @@ fn predicate_fires_on_context_or_mode_and_not_on_summary_alone() {
     req.provider_extras = Some(serde_json::json!({"reasoning": {"summary": "concise"}}));
     assert!(
         !carries_responses_reasoning_dialect(&req),
-        "a summary-only remainder is a soft downgrade, not a semantic gap"
+        "a summary-only remainder is translated or counted by the egress, not warned here"
     );
 
     req.provider_extras = Some(serde_json::json!({"reasoning": {"context": "all_turns"}}));

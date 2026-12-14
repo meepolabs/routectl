@@ -51,9 +51,10 @@ use super::{DispatchMeta, DispatchTarget, Dispatched, DispatchedStream, Router, 
 const RESPONSES_PROVIDER_KIND: &str = routectl_core::provider_kind::config::OPENAI_RESPONSES;
 
 /// Whether `req` carries a Responses-dialect `reasoning.context` or
-/// `reasoning.mode` under `provider_extras`. `summary` is deliberately
-/// excluded -- its loss is a soft downgrade of summary verbosity, not a
-/// semantic gap.
+/// `reasoning.mode` under `provider_extras`. `summary` is excluded: the
+/// Responses ingress translates a requested summary into the Anthropic
+/// `thinking.display` carrier, and an egress that cannot honor it counts
+/// the loss itself.
 fn carries_responses_reasoning_dialect(req: &ChatRequest) -> bool {
     req.provider_extras
         .as_ref()

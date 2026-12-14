@@ -345,6 +345,20 @@ pub(super) fn parallel_tool_calls_extra(extras: Option<&Value>) -> Option<bool> 
     extras?.as_object()?.get(PARALLEL_TOOL_CALLS_KEY)?.as_bool()
 }
 
+/// Declare the client's bool `parallel_tool_calls` consumed: it rides the
+/// wire only as `tool_choice.disable_parallel_tool_use`, never as its own
+/// key. A non-bool value drives nothing and is left undeclared.
+pub(super) fn declare_parallel_tool_calls_consumed(tap: Option<&WireTap>, parallel: Option<bool>) {
+    if parallel.is_some() {
+        super::wire_edits::declare(
+            tap,
+            EditSite::ParallelToolCallsProjection,
+            "/parallel_tool_calls",
+            EditKind::Remove,
+        );
+    }
+}
+
 /// Fold the OpenAI-dialect `parallel_tool_calls` toggle into the
 /// Anthropic-native `disable_parallel_tool_use` field on the translated
 /// `tool_choice` object.

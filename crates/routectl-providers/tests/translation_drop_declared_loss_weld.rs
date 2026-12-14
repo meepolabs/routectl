@@ -352,6 +352,7 @@ const EXPECTED_UNMARKED_LOSS_LOGS: &[(&str, &str, &str, &str)] = &[
 /// `(file, symbol)`, so a count that moves either way is a review moment.
 const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("anthropic_api/request.rs", "count_plaintext_reasoning", 1),
+    ("anthropic_api/request.rs", "count_reasoning_remainder", 1),
     ("anthropic_api/request.rs", "flush_foreign_dialect_tally", 1),
     ("anthropic_api/request.rs", "flush_marker_member_tally", 1),
     ("anthropic_api/request.rs", "flush_system_part_tally", 1),
@@ -397,6 +398,11 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "count_plaintext_reasoning",
         1,
     ),
+    (
+        "bedrock/converse/request.rs",
+        "count_reasoning_remainder",
+        1,
+    ),
     ("bedrock/converse/system.rs", "build_system", 2),
     (
         "bedrock/converse/system.rs",
@@ -434,6 +440,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         3,
     ),
     ("bedrock/invoke.rs", "count_plaintext_reasoning", 1),
+    ("bedrock/invoke.rs", "count_reasoning_remainder", 1),
     ("bedrock/invoke.rs", "flush_foreign_dialect_tally", 1),
     ("bedrock/invoke.rs", "flush_marker_member_tally", 1),
     ("bedrock/invoke.rs", "flush_system_part_tally", 1),

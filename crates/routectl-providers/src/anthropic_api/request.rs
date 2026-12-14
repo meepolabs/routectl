@@ -68,7 +68,7 @@ use super::extras::{
 pub(crate) use super::messages::WireOrigins;
 use super::messages::{SystemTurnPolicy, normalize_replay_invariants_tracked, translate_messages};
 use super::tools::{
-    apply_parallel_tool_use, parallel_tool_calls_extra,
+    apply_parallel_tool_use, declare_parallel_tool_calls_consumed, parallel_tool_calls_extra,
     translate_tool_choice_withholding_hosted_tools, translate_tools,
 };
 
@@ -250,6 +250,28 @@ fn count_plaintext_reasoning(id: &str, req: &ChatRequest) {
             provider = id,
             "anthropic-api egress: plain-text history reasoning dropped; the Messages API \
              replays only signed thinking blocks",
+        );
+    }
+}
+
+/// Declare a Responses client's reasoning remainder removed from the body
+/// and count the request once on the anthropic lane when a control in it has
+/// no slot here. Bedrock Mantle Anthropic counts here too. Takes the request
+/// so a background probe records nothing.
+/// TRANSLATION-DROP: lane=anthropic class=reasoning_controls_unrepresentable test=responses_reasoning_controls_count_once_and_are_declared_on_the_anthropic_lane
+fn count_reasoning_remainder(id: &str, req: &ChatRequest, body: &Value) {
+    let display = body.pointer("/thinking/display").and_then(Value::as_str);
+    if crate::responses_reasoning::account_reasoning_remainder(req, display)
+        && super::is_client_traffic(req)
+    {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "reasoning_controls_unrepresentable",
+        );
+        tracing::debug!(
+            provider = id,
+            "anthropic-api egress: Responses reasoning controls dropped; the Messages API has \
+             no slot for them",
         );
     }
 }
@@ -1122,6 +1144,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     // `parallel_tool_calls` key is stripped from the wire in the
     // Anthropic managed-key path (`managed_keys::is_managed_key`).
     let parallel = parallel_tool_calls_extra(req.provider_extras.as_ref());
+    declare_parallel_tool_calls_consumed(tap, parallel);
     let has_wire_tools = tools.as_ref().is_some_and(|t| !t.is_empty());
     let tool_choice = apply_parallel_tool_use(
         id,
@@ -1427,6 +1450,7 @@ pub(crate) fn normalize_for_lane(
     flush_system_part_tally(&system_parts, id, req);
     flush_marker_member_tally(&marker_members, id, req);
     let (mut body, deferred, _) = assembled?;
+    count_reasoning_remainder(id, req, &body);
     if mantle_lane {
         withhold_mantle_credential_fields(id, &mut body, req);
         #[cfg(feature = "bedrock")]

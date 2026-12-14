@@ -122,6 +122,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     flush_hosted_web_search_tally(&hosted, req);
     flush_marker_member_tally(&cfg.id, &marker_members);
     let (mut body, deferred, origins) = assembled?;
+    count_reasoning_remainder(&cfg.id, req, &body);
     let obj = body.as_object_mut().ok_or_else(|| {
         Error::Internal(format!(
             "provider `{}`: anthropic_api::request assembly returned non-object",
@@ -319,6 +320,25 @@ fn flush_marker_member_tally(
             members = %tally.names_for_log(),
             "bedrock-invoke egress: cache_control members dropped; this lane withholds their \
              beta or the request is of another dialect",
+        );
+    }
+}
+
+/// Declare a Responses client's reasoning remainder removed from the body
+/// and count the request once on the Invoke lane when a control in it has no
+/// slot here.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=reasoning_controls_unrepresentable test=responses_reasoning_controls_count_once_and_are_declared_on_the_invoke_lane
+fn count_reasoning_remainder(provider_id: &str, req: &ChatRequest, body: &Value) {
+    let display = body.pointer("/thinking/display").and_then(Value::as_str);
+    if crate::responses_reasoning::account_reasoning_remainder(req, display) {
+        crate::translation_drop_metrics::record_translation_drop(
+            LANE,
+            "reasoning_controls_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-invoke egress: Responses reasoning controls dropped; the body has no slot \
+             for them",
         );
     }
 }

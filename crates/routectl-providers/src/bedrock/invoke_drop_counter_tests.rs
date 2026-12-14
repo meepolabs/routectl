@@ -336,3 +336,17 @@ fn signed_history_reasoning_counts_no_plain_text_drop_on_the_invoke_lane() {
 
     assert!(body.to_string().contains("signed part"), "{body}");
 }
+
+/// The Responses reasoning remainder on the Invoke lane: a requested summary
+/// ships as a summarized display beside active thinking, any other control
+/// counts once, and the remainder is declared removed on every row.
+#[test]
+fn responses_reasoning_controls_count_once_and_are_declared_on_the_invoke_lane() {
+    use crate::responses_reasoning::test_support as remainder;
+
+    remainder::assert_remainder_rows(LANE, "anthropic.claude-haiku-4-5", |req| {
+        let body = normalize_request(&cfg(), req).expect("invoke body assembles");
+        assert!(body.get("reasoning").is_none(), "{body}");
+        body.get("thinking").cloned().unwrap_or_default()
+    });
+}

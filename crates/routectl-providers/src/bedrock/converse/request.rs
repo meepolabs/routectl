@@ -130,6 +130,7 @@ fn translate_tallied(
     let mut additional_model_request_fields =
         build_additional_fields(cfg, req, tool_choice, fingerprint);
     repair_output_schema(cfg, additional_model_request_fields.as_mut())?;
+    count_reasoning_remainder(&cfg.id, req, additional_model_request_fields.as_ref());
 
     // The sampling clamp reads the thinking type the final bag carries:
     // build_additional_fields strips active thinking when toolChoice forces
@@ -156,6 +157,27 @@ fn translate_tallied(
                 .collect(),
         ),
     })
+}
+
+/// Declare a Responses client's reasoning remainder removed from the
+/// request and count it once on the Converse lane when a control in it has
+/// no slot in the field bag.
+/// TRANSLATION-DROP: lane=bedrock-converse class=reasoning_controls_unrepresentable test=responses_reasoning_controls_count_once_and_are_declared_on_the_converse_lane
+fn count_reasoning_remainder(provider_id: &str, req: &ChatRequest, bag: Option<&Value>) {
+    let display = bag
+        .and_then(|bag| bag.pointer("/thinking/display"))
+        .and_then(Value::as_str);
+    if crate::responses_reasoning::account_reasoning_remainder(req, display) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "reasoning_controls_unrepresentable",
+        );
+        tracing::debug!(
+            provider = %provider_id,
+            "bedrock-converse egress: Responses reasoning controls dropped; the field bag has no \
+             slot for them",
+        );
+    }
 }
 
 /// Remove this request's plain-text prior-turn reasoning, which Converse

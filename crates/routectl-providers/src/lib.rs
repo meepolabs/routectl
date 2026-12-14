@@ -388,6 +388,11 @@ pub(crate) mod managed_keys;
 ))]
 pub(crate) mod plaintext_reasoning;
 
+// The Responses-dialect reasoning remainder, which the Anthropic-shaped and
+// Converse egresses declare removed and count when a control is lost.
+#[cfg(feature = "anthropic-api")]
+pub(crate) mod responses_reasoning;
+
 #[cfg(any(feature = "openai-compat", feature = "openai-responses"))]
 pub mod conversation_identity;
 

@@ -215,6 +215,14 @@ fn insert_provider_extras(
         if k == CLIENT_OUTPUT_CONFIG_KEY && foreign.contains(CLIENT_OUTPUT_CONFIG_KEY) {
             continue;
         }
+        // A Responses client's reasoning remainder is no override of the
+        // managed `reasoning` key: the request translation declares it and
+        // counts its loss under its own class.
+        if k == crate::responses_reasoning::REASONING_REMAINDER_KEY
+            && crate::responses_reasoning::reasoning_remainder(req).is_some()
+        {
+            continue;
+        }
         // A swept forward-compat key that collides with a field routectl
         // itself computes cannot be forwarded: the bag has exactly one slot
         // per key, and letting the client value win would silently replace

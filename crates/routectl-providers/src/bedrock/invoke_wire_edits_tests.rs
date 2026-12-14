@@ -104,7 +104,22 @@ const ROWS: &[Row] = &[
         idle: || request(json!({"provider_extras": {"anthropic_version": "bedrock-2023-05-31"}})),
         expected: &[(EditKind::Rewrite, "/anthropic_version")],
     },
+    Row {
+        name: "bool parallel_tool_calls projected onto the tool choice",
+        site: EditSite::ParallelToolCallsProjection,
+        firing: || with_tool(json!({"parallel_tool_calls": false})),
+        idle: || with_tool(json!({"parallel_tool_calls": 0})),
+        expected: &[(EditKind::Remove, "/parallel_tool_calls")],
+    },
 ];
+
+/// One function tool and `extras` as the client's swept members.
+fn with_tool(extras: serde_json::Value) -> ChatRequest {
+    let mut req = request(json!({"tools": [{"type": "function", "function": {
+        "name": "lookup", "parameters": {"type": "object"}}}]}));
+    req.provider_extras = Some(extras);
+    req
+}
 
 #[test]
 fn each_invoke_site_declares_its_edit_only_when_it_fires() {
@@ -895,4 +910,41 @@ fn a_second_marker_planted_on_the_wire_is_reported() {
         .collect();
 
     assert_eq!(marker_findings, ["/messages/0/content/0/cache_control"]);
+}
+
+/// A Responses client's tool and reasoning controls, diffed the way the
+/// router diffs a Translation lane, beside an adjacent key the register
+/// cannot name.
+#[test]
+fn the_responses_controls_leave_only_the_undeclared_extra_unconsumed_on_invoke() {
+    use routectl_core::wire_check::{LaneClass, diff};
+
+    // Arrange
+    let mut req = crate::responses_reasoning::test_support::responses_request(
+        "claude-x",
+        &json!({"effort": "high", "summary": "auto", "context": "all_turns"}),
+        &json!({"parallel_tool_calls": false, "zz unknown": 1}),
+    );
+    req.tools = with_tool(json!({})).tools;
+    let input = req.provider_extras.clone().expect("extras");
+    let tap = WireTap::default();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+
+    // Act
+    let body = normalize_request(&cfg(), &req).expect("assembles");
+    let edits = tap.take_request().edits(Leg::Request).to_vec();
+    let findings: Vec<String> = diff(&input, &body, LaneClass::Translation, &edits)
+        .findings
+        .iter()
+        .map(|f| f.path.as_str().to_string())
+        .collect();
+
+    // Assert -- only the undeclared key remains; effort and the toggle landed.
+    assert_eq!(findings, vec!["/*"], "{body}");
+    assert_eq!(
+        body["tool_choice"]["disable_parallel_tool_use"], true,
+        "{body}"
+    );
+    assert_eq!(body["thinking"]["display"], "summarized", "{body}");
+    assert!(body["thinking"]["budget_tokens"].is_u64(), "{body}");
 }

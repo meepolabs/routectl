@@ -1094,3 +1094,25 @@ fn signed_history_reasoning_counts_no_plain_text_drop_on_the_anthropic_lane() {
 
     assert!(body.to_string().contains("signed part"), "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// The Responses reasoning remainder.
+// ---------------------------------------------------------------------------
+
+/// A requested summary ships as a summarized display beside active thinking;
+/// any other control, or a summary with no thinking to summarize, counts
+/// once on the lane. The remainder is declared removed on every row, on
+/// anthropic-api and on Bedrock Mantle Anthropic alike.
+#[test]
+fn responses_reasoning_controls_count_once_and_are_declared_on_the_anthropic_lane() {
+    use crate::responses_reasoning::test_support as remainder;
+
+    for mantle_lane in [false, true] {
+        remainder::assert_remainder_rows(super::LANE, "claude-sonnet-4-5", |req| {
+            let body = normalize("test", req, false, None, false, true, mantle_lane)
+                .expect("normalize must succeed");
+            assert!(body.get("reasoning").is_none(), "{body}");
+            body.get("thinking").cloned().unwrap_or_default()
+        });
+    }
+}
