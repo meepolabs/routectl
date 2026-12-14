@@ -81,9 +81,19 @@ fn is_bedrock_envelope(body: &Value) -> bool {
         && null_or_str(top, "__type")
 }
 
+/// A key the ChatGPT-subscription Codex backend sets beside `error`: a
+/// numeric `status` echoing the HTTP status, or a `detail` string.
+fn is_codex_sibling(key: &str, value: &Value) -> bool {
+    match key {
+        "status" => value.is_u64(),
+        "detail" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
+        _ => false,
+    }
+}
+
 /// OpenAI Chat Completions and Responses share `{"error":{message, type,
-/// param, code}}` with nothing beside `error`; only `message` is guaranteed,
-/// the rest may be null.
+/// param, code}}`; only `message` is guaranteed, the rest may be null.
+/// Beside `error` only the Codex backend's `status` and `detail` may sit.
 fn is_openai_envelope(body: &Value) -> bool {
     let Some(top) = body.as_object() else {
         return false;
@@ -91,7 +101,8 @@ fn is_openai_envelope(body: &Value) -> bool {
     let Some(error) = top.get("error").and_then(Value::as_object) else {
         return false;
     };
-    top.len() == 1
+    top.iter()
+        .all(|(key, value)| key == "error" || is_codex_sibling(key, value))
         && non_empty_str(error, "message")
         && ["type", "param", "code"]
             .iter()
@@ -216,6 +227,47 @@ fn a_body_in_another_dialects_envelope_is_rejected() {
             Ok(()),
             "{dialect} refused its own shape"
         );
+    }
+}
+
+#[test]
+fn an_openai_envelope_admits_only_the_codex_siblings_beside_error() {
+    // Arrange
+    let fixture = |body: &str| {
+        serde_json::json!({"note": "Tier 2, vendor-documented, https://example.com", "status": 401, "body": body})
+            .to_string()
+    };
+    let error = r#""error":{"message":"m","type":"invalid_request_error","param":null,"code":"c"}"#;
+    let accepted = [
+        ("status number", format!(r#"{{{error},"status":401}}"#)),
+        ("detail string", format!(r#"{{"detail":"d",{error}}}"#)),
+    ];
+    let refused = [
+        ("unrelated key", format!(r#"{{{error},"request_id":"r"}}"#)),
+        (
+            "status as a string",
+            format!(r#"{{{error},"status":"401"}}"#),
+        ),
+        ("detail as a number", format!(r#"{{"detail":1,{error}}}"#)),
+        ("empty detail", format!(r#"{{"detail":" ",{error}}}"#)),
+        ("detail without error", r#"{"detail":"d"}"#.to_string()),
+    ];
+
+    // Act + Assert
+    for dialect in ["openai-compat", "openai-responses"] {
+        for (name, body) in &accepted {
+            assert_eq!(
+                check_fixture(dialect, &fixture(body)),
+                Ok(()),
+                "{dialect} {name}"
+            );
+        }
+        for (name, body) in &refused {
+            assert!(
+                check_fixture(dialect, &fixture(body)).is_err(),
+                "{dialect} {name}"
+            );
+        }
     }
 }
 

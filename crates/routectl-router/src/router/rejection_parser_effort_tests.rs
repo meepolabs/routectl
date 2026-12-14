@@ -533,6 +533,9 @@ mod responses_effort {
         let expected: BTreeMap<String, Option<Reading>> = [
             // A model refusal with a null `error.param` names no field.
             ("model-unsupported-api-control-mantle", None),
+            ("model-not-supported-chatgpt-account-codex", None),
+            // A credential rejection names no field.
+            ("oauth-token-invalid-issuer-codex", None),
             ("reasoning-effort-invalid-value-codex", effort("bogus", six)),
             (
                 "reasoning-effort-invalid-value-codex-gpt-5-6",

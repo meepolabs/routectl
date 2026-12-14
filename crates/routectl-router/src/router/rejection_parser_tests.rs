@@ -492,6 +492,14 @@ fn every_committed_rejection_fixture_resolves_to_a_row_or_is_reported_unresolved
             "openai-responses/model-unsupported-api-control-mantle",
             Outcome::NotLocalized,
         ),
+        (
+            "openai-responses/model-not-supported-chatgpt-account-codex",
+            Outcome::NotLocalized,
+        ),
+        (
+            "openai-responses/oauth-token-invalid-issuer-codex",
+            Outcome::NotLocalized,
+        ),
         // `reasoning.effort` is the Responses spelling of the effort field.
         (
             "openai-responses/reasoning-effort-invalid-value-codex",

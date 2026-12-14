@@ -1,0 +1,5 @@
+{
+  "note": "Tier 1, captured on openai-responses (2026-11-10, ChatGPT OAuth lane, codex Responses backend): a syntactically valid JWT not issued by the ChatGPT issuer (junk, never issued). This is the invalid-token class; an expired or revoked real token was not captured. With a non-JWT value the backend answers 401 code api_key_not_supported instead. The envelope carries a top-level status beside the error object. Messages verbatim.",
+  "status": 401,
+  "body": "{\"error\":{\"code\":\"invalid_issuer\",\"message\":\"Your authentication token is not from a valid issuer.\",\"param\":null,\"type\":\"invalid_request_error\"},\"status\":401}"
+}
