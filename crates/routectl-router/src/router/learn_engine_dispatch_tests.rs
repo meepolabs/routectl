@@ -297,11 +297,13 @@ async fn a_converse_rejection_is_located_in_the_field_bag() {
     .await;
 }
 
+/// A Responses refusal of a parameter the body that went out did not carry
+/// localizes, but names no path routectl sent: nothing is repaired.
 #[cfg(feature = "openai-responses")]
 #[tokio::test]
-async fn an_openai_responses_rejection_proceeds_as_with_no_wire_record() {
+async fn an_openai_responses_rejection_of_an_absent_param_is_not_repaired() {
     run_dispatch_rows(&[DispatchRow {
-        name: "a param the parser does not read",
+        name: "a param the body did not carry",
         provider_block: OPENAI_RESPONSES,
         dialect: IngressDialect::Responses,
         carry: carry_test_row,

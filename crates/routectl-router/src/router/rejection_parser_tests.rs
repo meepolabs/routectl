@@ -534,6 +534,25 @@ fn every_committed_rejection_fixture_resolves_to_a_row_or_is_reported_unresolved
                 InvalidValue,
             ),
         ),
+        // The unsupported-parameter template naming its own `error.param`
+        // localizes the member; the lane's view has no row for it, so the
+        // generic carried-member arm is what can act on it.
+        (
+            "openai-responses/unsupported-parameter-frequency-penalty-mantle",
+            unresolved("frequency_penalty", SelfIdentifying, UnsupportedField),
+        ),
+        (
+            "openai-responses/unsupported-parameter-presence-penalty-mantle",
+            unresolved("presence_penalty", SelfIdentifying, UnsupportedField),
+        ),
+        (
+            "openai-responses/unsupported-parameter-temperature-mantle",
+            unresolved(TEMPERATURE_PATH, SelfIdentifying, UnsupportedField),
+        ),
+        (
+            "openai-responses/unsupported-parameter-top-p-mantle",
+            unresolved("top_p", SelfIdentifying, UnsupportedField),
+        ),
     ]
     .into_iter()
     .map(|(case, outcome)| (case.to_string(), outcome))

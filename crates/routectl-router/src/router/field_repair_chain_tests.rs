@@ -27,6 +27,13 @@ mod repair_chain {
         use super::*;
 
         include!("field_repair_chain_responses_tests.rs");
+
+        #[cfg(feature = "bedrock")]
+        mod mantle_member {
+            use super::*;
+
+            include!("field_repair_chain_responses_member_tests.rs");
+        }
     }
 
     // -----------------------------------------------------------------------

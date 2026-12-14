@@ -30,8 +30,10 @@
 //! none or several leave it empty, so a rewrite never picks between them.
 //!
 //! [`effort`] reads the effort value lists: `Supported levels`, the serde
-//! variant list, and on openai-responses `Supported values are`, where only
-//! `error.param == reasoning.effort` localizes (onto `output_config.effort`).
+//! variant list, and on openai-responses `Supported values are`, where
+//! `error.param == reasoning.effort` localizes onto `output_config.effort`.
+//! Any other openai-responses `error.param` localizes only by the exact
+//! unsupported-parameter template naming the same parameter.
 
 use std::fmt;
 
@@ -257,6 +259,11 @@ pub(super) struct RejectedWirePath {
     /// parameter. Only a grounded template earns it; any other reason may
     /// name the location because it is missing.
     pub(super) presupposes_presence: bool,
+    /// Whether the path may be laid to one of routectl's declared edits. On
+    /// openai-responses only the effort field may: a refusal of any other
+    /// parameter there never undoes or warns about an operator edit, and is
+    /// left to the learners, which act only on a member the client sent.
+    pub(super) may_name_an_edit: bool,
 }
 
 /// Path segments exactly as a rejection named them, for lookups and joins
@@ -301,7 +308,10 @@ pub(super) fn rejected_wire_path(
 ) -> Option<RejectedWirePath> {
     let localized = localize(provider_kind, status, parsed?)?;
     let raw_segments: Vec<&str> = localized.raw.split('.').flat_map(split_brackets).collect();
+    let may_name_an_edit =
+        provider_kind != kind::OPENAI_RESPONSES || is_effort_field(&localized.segments);
     Some(RejectedWirePath {
+        may_name_an_edit,
         wire: raw_segments
             .iter()
             .fold(WirePath::root(), |path, name| push_raw_name(path, name)),

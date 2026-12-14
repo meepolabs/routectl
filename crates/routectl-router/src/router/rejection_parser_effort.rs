@@ -2,7 +2,8 @@
 //! parser: the `Supported levels` refusal, the serde unknown-variant
 //! refusal, and the Responses `reasoning.effort` value refusals, each read
 //! onto the one canonical effort field with the refused level it echoes and
-//! the levels it lists.
+//! the levels it lists. Also the Responses dialect's whole reader, which
+//! localizes any other parameter only by the unsupported-parameter template.
 
 use routectl_core::ParsedErrorBody;
 use routectl_core::capability::SignalTier;
@@ -12,7 +13,7 @@ use super::super::field_repair::{FieldRepairTable, FieldSurface, FieldTransform}
 use super::super::learn_engine::SentEffort;
 use super::{
     Attribution, LocalizedPath, NamedRejection, RejectionKind, RejectionValue, is_name,
-    is_name_byte, localize_openai,
+    is_name_byte, localize_openai, unsupported_parameter,
 };
 
 /// The field an effort level travels in on the Messages body.
@@ -281,15 +282,20 @@ pub(super) fn unknown_effort_variant(message: &str) -> Option<Attribution<'_>> {
     })
 }
 
-/// The OpenAI envelope reading of a refusal whose `error.param` names the
-/// effort field, plus the refused level and the listed levels when the
-/// message is one of the captured value refusals. Any other `error.param`,
-/// or none, localizes nothing on this kind: a parameter routectl itself put
-/// on the wire (an operator payload extra) must not read as a refusal the
-/// upstream attributed to the client.
+/// The OpenAI envelope reading of a Responses refusal. A refusal whose
+/// `error.param` names the effort field reads as on openai-compat, plus the
+/// refused level and the listed levels when the message is one of the
+/// captured value refusals. Any other `error.param` localizes only when the
+/// message is exactly the unsupported-parameter template naming that same
+/// parameter; a bare `error.param`, the code alone, or the template with no
+/// or another `error.param` localizes nothing.
 pub(super) fn localize_responses(parsed: &ParsedErrorBody) -> Option<Attribution<'_>> {
-    if parsed.error_param()? != RESPONSES_EFFORT_PARAM {
-        return None;
+    let param = parsed.error_param()?;
+    if param != RESPONSES_EFFORT_PARAM {
+        let templated = parsed.error_message().and_then(unsupported_parameter)?;
+        return (templated == param)
+            .then(|| localize_openai(parsed))
+            .flatten();
     }
     let attribution = localize_openai(parsed)?;
     let Some((echoed, levels)) = parsed.error_message().and_then(responses_value_refusal) else {

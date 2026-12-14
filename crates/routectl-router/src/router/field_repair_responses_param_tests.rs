@@ -1,8 +1,8 @@
-// Parameter refusals on openai-responses, where only the effort parameter
-// localizes: a refusal naming `temperature` names no row and repairs nothing,
-// and a refusal naming a parameter an operator payload extra put on the wire
-// does not revert that extra. On Bedrock Mantle a refusal naming a
-// prompt-cache member learns nothing either.
+// Parameter refusals on openai-responses, whose lane view has no row but the
+// effort ones: a refusal naming `temperature` names no row and repairs
+// nothing, and a refusal naming a parameter an operator payload extra put on
+// the wire does not revert that extra. On Bedrock Mantle a refusal naming a
+// prompt-cache member the client sent drops and learns that member.
 // An `include!`d FRAGMENT of `field_repair_tests.rs`.
 
 #[cfg(feature = "openai-responses")]
@@ -173,11 +173,12 @@ mod responses_param_refusals {
             .count()
     }
 
-    /// A Responses refusal naming `temperature` localizes nothing: only the
-    /// effort parameter is read on this kind, so no row is named, no plan
-    /// admits the lane, the refusal is sent once and reaches the client, and
-    /// nothing is repaired or learned. Both codes: the `unsupported_parameter`
-    /// refusal and an `invalid_value` one, which arrives as `BadRequest`.
+    /// A Responses refusal naming `temperature` names no row: the lane's
+    /// view holds only the effort rows, `temperature` is no carried client
+    /// member, so no plan admits the lane, the refusal is sent once and
+    /// reaches the client, and nothing is repaired or learned. Both codes:
+    /// the `unsupported_parameter` refusal and an `invalid_value` one, which
+    /// arrives as `BadRequest`.
     #[tokio::test]
     async fn a_responses_temperature_refusal_names_no_row_and_repairs_nothing() {
         for code in ["unsupported_parameter", "invalid_value"] {
@@ -233,11 +234,12 @@ mod responses_param_refusals {
     /// A Responses refusal naming a parameter an operator payload extra put
     /// on the wire is not read as a refusal of that extra: the operator's
     /// edit is not undone, the request is not re-sent, and no edit-rejected
-    /// warning is logged. Only the effort parameter localizes on this kind.
+    /// warning is logged. On this kind only the effort field may be laid to
+    /// a routectl edit.
     ///
-    /// Mutation check: localize every `error.param` on openai-responses
-    /// again (drop the effort-param gate in `localize_responses`) -> red (the
-    /// extra is reverted and the request re-sent, with the warning).
+    /// Mutation check: set `may_name_an_edit` to `true` for every kind in
+    /// `rejected_wire_path` -> red (the extra is reverted and the request
+    /// re-sent, with the warning).
     #[tokio::test]
     async fn a_responses_refusal_of_an_operator_extra_does_not_revert_it() {
         for code in ["unsupported_parameter", "invalid_value"] {
@@ -258,12 +260,17 @@ mod responses_param_refusals {
         }
     }
 
-    /// A Bedrock Mantle refusal naming `prompt_cache_options` localizes
-    /// nothing on openai-responses: no row is named, the refusal is sent once
-    /// and reaches the client, and nothing is repaired or learned.
+    /// A Bedrock Mantle refusal naming the client's `prompt_cache_options`
+    /// names no closed-table row, but is no longer left to the client: the
+    /// generic carried-member arm drops that member and retries, and learns
+    /// the drop once the retry serves. This flips the earlier pin that the
+    /// refusal reached the client with nothing learned.
+    ///
+    /// Mutation check: return `None` for every `error.param` but the effort
+    /// one in `localize_responses` -> red (one call, the 400 stands).
     #[cfg(feature = "bedrock")]
     #[tokio::test]
-    async fn a_mantle_prompt_cache_refusal_names_no_row_and_repairs_nothing() {
+    async fn a_mantle_prompt_cache_refusal_names_no_row_but_drops_and_learns_the_member() {
         const PROMPT_CACHE_OPTIONS: &str = "prompt_cache_options";
         const MANTLE_TOML: &str = "[retry]\nmax_attempts = 1\ninitial_backoff_ms = 0\njitter_ms = 0\n\n\
              [providers.p0]\nformat = \"openai-responses\"\ncloud = { name = \"aws\", region = \"us-east-1\" }\ncredential = \"aws://chain\"\nauth = \"aws-sigv4\"\n";
@@ -273,6 +280,17 @@ mod responses_param_refusals {
         let mut req = responses_req(None);
         req.routectl_internal.provenance = routectl_core::RequestProvenance::ResponsesIngress;
         req.provider_extras = Some(json!({PROMPT_CACHE_OPTIONS: {"mode": "explicit"}}));
+        req.routectl_internal.ingress_wire = Some(routectl_core::wire_check::IngressWire {
+            dialect: routectl_core::wire_check::IngressDialect::Responses,
+            client_version: None,
+            bytes: serde_json::to_vec(&json!({
+                "model": ALIAS,
+                "input": "hi",
+                PROMPT_CACHE_OPTIONS: {"mode": "explicit"},
+            }))
+            .expect("serialize")
+            .into(),
+        });
         let refused = refusal(PROMPT_CACHE_OPTIONS, code);
         let named = super::super::rejected_field(
             router.field_repair_table(),
@@ -284,18 +302,17 @@ mod responses_param_refusals {
         );
         let (dispatched, _events) = Box::pin(dispatch(&router, req)).await;
 
-        assert!(named.is_none(), "the refusal names no row");
-        assert_eq!(seat.calls(), 1, "sent once, no retry");
-        let err = dispatched.result.expect_err("the refusal stands");
-        assert!(err.to_string().contains(PROMPT_CACHE_OPTIONS), "{err}");
-        assert!(
-            dispatched.meta.field_repairs.is_empty(),
-            "no repair: {:?}",
-            dispatched.meta.field_repairs,
-        );
-        assert!(
-            dispatched.meta.learned_capabilities.is_empty(),
-            "and no verdict"
-        );
+        assert!(named.is_none(), "the refusal names no closed-table row");
+        assert_eq!(seat.calls(), 2, "refused once, retried without the member");
+        assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());
+        let learned: Vec<String> = dispatched
+            .meta
+            .learned_capabilities
+            .iter()
+            .map(|event| event.capability_key.clone())
+            .collect();
+        let expected = crate::field_capability::field_capability_key(PROMPT_CACHE_OPTIONS)
+            .expect("a qualified path");
+        assert_eq!(learned, vec![expected]);
     }
 }

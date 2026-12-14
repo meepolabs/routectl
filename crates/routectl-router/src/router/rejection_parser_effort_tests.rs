@@ -512,6 +512,10 @@ mod responses_effort {
         ))
     }
 
+    fn member(param: &str) -> Option<Reading> {
+        Some((param.to_string(), param.to_string(), None, 0, true))
+    }
+
     fn body(message: &str, param: &str, code: &str) -> String {
         openai_coded_body(message, Some(param), code)
     }
@@ -560,6 +564,20 @@ mod responses_effort {
                 "reasoning-effort-minimal-unsupported-mantle",
                 effort("minimal", without_minimal),
             ),
+            // A refused sampling member: no echo, no level list.
+            (
+                "unsupported-parameter-frequency-penalty-mantle",
+                member("frequency_penalty"),
+            ),
+            (
+                "unsupported-parameter-presence-penalty-mantle",
+                member("presence_penalty"),
+            ),
+            (
+                "unsupported-parameter-temperature-mantle",
+                member("temperature"),
+            ),
+            ("unsupported-parameter-top-p-mantle", member("top_p")),
         ]
         .into_iter()
         .map(|(case, reading)| (case.to_string(), reading))

@@ -122,10 +122,13 @@ impl Router {
             self.wire_check.record_incomplete(lane);
             return None;
         };
+        let may_name_an_edit = may_name_an_edit(rejected.as_ref());
         let (path, field) = rejected.map_or((WirePath::root(), None), |named| {
             (named.wire, Some(named.field))
         });
-        if let Some(attribution) = EditAttribution::of(&site.matched_edit, site.provenance) {
+        if let Some(attribution) =
+            EditAttribution::of(&site.matched_edit, site.provenance).filter(|_| may_name_an_edit)
+        {
             self.warn_edit_rejected(lane, &path, attribution);
         }
         if site.matched_edit != MatchedEdit::None {
@@ -182,7 +185,9 @@ impl Router {
                 ..read_site(lane, &record, sent.as_ref(), rejected.as_ref(), 0)
             })
         })?;
-        if let Some(attribution) = EditAttribution::of(&site.matched_edit, site.provenance) {
+        if let Some(attribution) = EditAttribution::of(&site.matched_edit, site.provenance)
+            .filter(|_| may_name_an_edit(rejected.as_ref()))
+        {
             let path = rejected.map_or_else(WirePath::root, |named| named.wire);
             self.warn_edit_rejected(lane, &path, attribution);
         }
@@ -244,7 +249,7 @@ fn read_site(
         .and_then(|(path, sent)| egress_location(lane.egress(), sent, path))
         .filter(|&carried| carried || absence_is_evidence(rejected));
     let matched_edit = match rejected {
-        Some(named) if attributable(provenance, in_egress) => {
+        Some(named) if named.may_name_an_edit && attributable(provenance, in_egress) => {
             MatchedEdit::among(record.edits(Leg::Request), &named.wire)
         }
         _ => MatchedEdit::None,
@@ -264,6 +269,13 @@ fn read_site(
         sent_effort,
         thinking,
     }
+}
+
+/// Whether the location `rejected` names may be laid to a routectl edit, so
+/// matched against the declared edits and warned about. An unlocalized
+/// rejection names no location and may.
+fn may_name_an_edit(rejected: Option<&RejectedWirePath>) -> bool {
+    rejected.is_none_or(|named| named.may_name_an_edit)
 }
 
 /// The effort level and thinking shape `sent`, the body that went out on an

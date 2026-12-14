@@ -1425,8 +1425,10 @@ pub(super) fn recheck_payloads(
 /// can classify. Every other kind is refused by [`attributable_field_lane`]
 /// and by the lane gates that call [`field_repair_admits_kind`].
 ///
-/// `openai-responses` is admitted for its effort refusals alone: its lane
-/// view carries only the ranked effort rows ([`FieldRepairTable::for_lane`]).
+/// `openai-responses` is admitted for its effort refusals and for refusals
+/// of a member the client sent: its lane view carries only the ranked effort
+/// rows ([`FieldRepairTable::for_lane`]), so every other refusal it acts on
+/// is a carried member the generic arm removes.
 /// Absent on purpose: `gemini`.
 const FIELD_REPAIR_KINDS: &[&str] = &[
     ANTHROPIC_API_KIND,
@@ -1763,13 +1765,13 @@ pub(super) fn direct_egress(provider_kind: &str) -> Option<routectl_core::wire_c
 /// shape, so a repair driven by one would drop a field over an unrelated
 /// fault and then learn a permanent negative from it.
 ///
-/// `BadRequest` on every kind, plus two lifted feature-unsupported tokens,
-/// each on one kind: the openai-compat `unsupported_parameter` code, which the
-/// classifier lifts out of `BadRequest` and which is precisely the code that
-/// refuses a named parameter; and the openai-responses `unsupported_value`
-/// code, the code a refused effort level arrives with there, admitted only
-/// because that lane's view names nothing but the effort level rows. The
-/// region token refuses no field on any kind. A subset of
+/// `BadRequest` on every kind, plus lifted feature-unsupported tokens: the
+/// `unsupported_parameter` code on openai-compat and openai-responses, which
+/// the classifier lifts out of `BadRequest` and which is precisely the code
+/// that refuses a named parameter; and the openai-responses
+/// `unsupported_value` code, the code a refused effort level arrives with
+/// there, admitted only because that lane's view names nothing but the effort
+/// level rows. The region token refuses no field on any kind. A subset of
 /// the generic learner's deterministic-class gate
 /// ([`super::capability_learn::f2_class_is_deterministic`]); the field arm runs
 /// first and the two learners never claim the same path (pinned by the
@@ -1780,7 +1782,8 @@ pub(super) fn class_can_name_a_field(class: &FailureClass, provider_kind: &str) 
         FailureClass::FeatureUnsupported { capability } => {
             (provider_kind == OPENAI_COMPAT_KIND && capability == OPENAI_UNSUPPORTED_CODE)
                 || (provider_kind == OPENAI_RESPONSES_KIND
-                    && capability == OPENAI_UNSUPPORTED_VALUE_CODE)
+                    && (capability == OPENAI_UNSUPPORTED_VALUE_CODE
+                        || capability == OPENAI_UNSUPPORTED_CODE))
         }
         _ => false,
     }
@@ -2866,8 +2869,8 @@ mod table_tests {
     }
 
     /// Mutation checks: reduce the gate to `BadRequest` alone -> red on the
-    /// openai-compat `unsupported_parameter` and openai-responses
-    /// `unsupported_value` rows; admit every `FeatureUnsupported` -> red on
+    /// `unsupported_parameter` and openai-responses `unsupported_value`
+    /// rows; admit every `FeatureUnsupported` -> red on
     /// the refused lifted tokens; drop either kind test -> red on the kinds
     /// that token is refused on.
     #[test]
@@ -2905,16 +2908,19 @@ mod table_tests {
         }
         // Each lifted openai token that can name a field, and the one kind
         // it is admitted on.
-        let admitted_on = [
-            (OPENAI_UNSUPPORTED_CODE, OPENAI_COMPAT_KIND),
-            (OPENAI_UNSUPPORTED_VALUE_CODE, OPENAI_RESPONSES_KIND),
+        let admitted_on: [(&str, &[&str]); 2] = [
+            (
+                OPENAI_UNSUPPORTED_CODE,
+                &[OPENAI_COMPAT_KIND, OPENAI_RESPONSES_KIND],
+            ),
+            (OPENAI_UNSUPPORTED_VALUE_CODE, &[OPENAI_RESPONSES_KIND]),
         ];
         for (token, admitting) in admitted_on {
             for kind in FIELD_REPAIR_KINDS {
                 assert_eq!(
                     class_can_name_a_field(&unsupported(token), kind),
-                    *kind == admitting,
-                    "{kind}: the lifted `{token}` is admitted on {admitting} only",
+                    admitting.contains(kind),
+                    "{kind}: the lifted `{token}` is admitted on {admitting:?} only",
                 );
             }
         }

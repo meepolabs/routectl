@@ -1925,8 +1925,14 @@ for `openai-compat`, so that refusal reaches the client. Top-level
 `reasoning_effort` is not a repairable field on that lane (its refusal
 wording has no reader). The Responses lane rewrites a refused
 `reasoning.effort` of `minimal` or `max` to the nearest level the refusal
-lists, and learns it; its sampling refusals name a parameter the Responses
-reader does not localize, so they are forwarded. Learned field-repair history
+lists, and learns it. A Responses lane refusal in the exact form
+`Unsupported parameter: '<name>' is not supported with this model.`, whose
+`error.param` names the same member, is read as a refusal of that member:
+when the client sent the member unchanged, routectl retries once without it
+and, if the retry succeeds, learns to drop that member on that lane. A
+member routectl or the operator's `payload_extras` put on the wire is never
+dropped or reverted this way, and its refusal reaches the client. The
+sampling parameters the Responses egress never sends draw no such refusal. Learned field-repair history
 is keyed on the provider entry name and upstream model, not on the region
 or host, so a `region` change, or switching an entry between `base_url`
 and `cloud` under the same name, keeps that history exactly like a

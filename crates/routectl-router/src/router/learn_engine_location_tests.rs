@@ -370,12 +370,20 @@ fn site_rows() -> Vec<SiteRow> {
     }
     if cfg!(feature = "openai-responses") {
         rows.push(SiteRow {
-            name: "an openai-responses egress, whose parser reads only the effort param",
+            name: "an openai-responses egress, an unsupported parameter not carried",
             provider_block: OPENAI_RESPONSES,
             dialect: IngressDialect::Responses,
             sent: Some(unchanged),
             err: || openai_rejection(TEST_UNSUPPORTED_PATH),
-            in_egress: None,
+            in_egress: Some(false),
+        });
+        rows.push(SiteRow {
+            name: "an openai-responses egress, an unsupported parameter carried",
+            provider_block: OPENAI_RESPONSES,
+            dialect: IngressDialect::Responses,
+            sent: Some(temperature),
+            err: || openai_rejection("temperature"),
+            in_egress: Some(true),
         });
     }
     if cfg!(feature = "gemini") {
