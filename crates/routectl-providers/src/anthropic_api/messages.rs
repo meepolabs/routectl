@@ -553,6 +553,26 @@ fn is_anthropic_emittable_detail(detail: &ReasoningDetail) -> bool {
     }
 }
 
+/// True iff the Anthropic-shaped assembly sends the text of `typed` for a
+/// request whose history policy is `history_reasoning`: a text detail
+/// [`is_anthropic_emittable_detail`] accepts, or a thinking part the
+/// unsigned-thinking strip keeps.
+pub fn replays_typed_reasoning(
+    history_reasoning: CoreHistoryReasoning,
+    typed: crate::plaintext_reasoning::TypedReasoning<'_>,
+) -> bool {
+    use crate::plaintext_reasoning::TypedReasoning;
+    match typed {
+        TypedReasoning::Detail(detail) => {
+            matches!(detail.kind, ReasoningDetailKind::Text)
+                && is_anthropic_emittable_detail(detail)
+        }
+        TypedReasoning::Part(part) => {
+            history_reasoning == CoreHistoryReasoning::Preserve || !is_unsigned_thinking_part(part)
+        }
+    }
+}
+
 /// True iff `msg` carries at least one reasoning detail that
 /// `emit_reasoning_blocks` will turn into an Anthropic content block.
 fn message_has_emittable_reasoning(msg: &Message) -> bool {

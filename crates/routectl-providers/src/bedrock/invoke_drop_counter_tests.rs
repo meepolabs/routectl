@@ -337,6 +337,27 @@ fn signed_history_reasoning_counts_no_plain_text_drop_on_the_invoke_lane() {
     assert!(body.to_string().contains("signed part"), "{body}");
 }
 
+/// Plain reasoning duplicated by a typed detail counts unless the Invoke
+/// body sends the detail: an unsigned one is not sent, a signed one is.
+#[test]
+fn a_plain_value_duplicated_by_an_unsent_detail_counts_on_the_invoke_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+
+    plain::assert_duplicate_rows(
+        LANE,
+        "anthropic.claude-haiku-4-5",
+        vec![
+            (
+                "unsigned text",
+                vec![plain::unsigned_anthropic_text()],
+                false,
+            ),
+            ("signed text", vec![plain::signed_anthropic_text()], true),
+        ],
+        |req| normalize_request(&cfg(), req).expect("invoke body assembles"),
+    );
+}
+
 /// The Responses reasoning remainder on the Invoke lane: a requested summary
 /// ships as a summarized display beside active thinking, any other control
 /// counts once, and the remainder is declared removed on every row.

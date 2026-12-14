@@ -1164,3 +1164,52 @@ fn signed_history_reasoning_counts_no_plain_text_drop_on_the_openai_responses_la
 
     assert!(wire.to_string().contains("answer"), "{wire}");
 }
+
+/// Plain reasoning duplicated by a typed detail counts unless this lane
+/// sends the detail's text: a foreign or signature-less text detail is not
+/// sent; a summary, or a text detail beside its encrypted content, is.
+#[test]
+fn a_plain_value_duplicated_by_an_unsent_detail_counts_on_the_openai_responses_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+    use routectl_core::{OPENAI_RESPONSES_V1, ReasoningDetailKind};
+
+    let responses = |kind| plain::detail(kind, OPENAI_RESPONSES_V1, serde_json::json!({}));
+    let encrypted = plain::detail(
+        ReasoningDetailKind::Encrypted,
+        OPENAI_RESPONSES_V1,
+        serde_json::json!({"encrypted_content": "gAAAA-enc"}),
+    );
+    for (lane, cfg) in [
+        ("chatgpt-oauth", cfg()),
+        ("api-key", cfg_api_key()),
+        ("mantle", cfg_bedrock_mantle()),
+    ] {
+        let rows: Vec<plain::DuplicateRow> = vec![
+            (
+                "anthropic text",
+                vec![plain::unsigned_anthropic_text()],
+                false,
+            ),
+            (
+                "unsigned responses text",
+                vec![responses(ReasoningDetailKind::Text)],
+                false,
+            ),
+            (
+                "responses summary",
+                vec![responses(ReasoningDetailKind::Summary)],
+                true,
+            ),
+            (
+                "signed responses text",
+                vec![responses(ReasoningDetailKind::Text), encrypted.clone()],
+                true,
+            ),
+        ];
+        plain::assert_duplicate_rows(super::super::LANE, "gpt-5", rows, |req| {
+            let wire = translate_to_json(&cfg, req);
+            assert!(wire.get("input").is_some(), "{lane}: {wire}");
+            wire
+        });
+    }
+}

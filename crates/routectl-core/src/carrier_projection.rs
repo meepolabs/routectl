@@ -115,8 +115,34 @@ impl CustomTool {
         self.forwardable_extras().next().is_some()
             || self.chat_function_members().next().is_some()
             || self.chat_tool_members().next().is_some()
+            || self.chat_parameters_omitted()
+    }
+
+    fn chat_parameters_omitted(&self) -> bool {
+        self.chat_function
+            .as_ref()
+            .is_some_and(|form| form.parameters_omitted)
+    }
+
+    /// The lifted Chat function's identity members: its untyped members,
+    /// and a null `parameters` when the client sent none. A typed member is
+    /// never untyped, so the null cannot collide with a carried one.
+    fn chat_function_identity(&self) -> Map<String, Value> {
+        let mut members: Map<String, Value> = self
+            .chat_function_members()
+            .map(|(name, member)| (name.clone(), member.clone()))
+            .collect();
+        if self.chat_parameters_omitted() {
+            members.insert(OMITTED_PARAMETERS_KEY.to_owned(), Value::Null);
+        }
+        members
     }
 }
+
+/// Name a lifted Chat function's omitted `parameters` projects under: the
+/// Chat egress sends no `parameters` where every other egress sends the
+/// empty object schema `input_schema` holds.
+const OMITTED_PARAMETERS_KEY: &str = "parameters";
 
 /// Name a lifted Chat function's own members project under, so a member of
 /// its `function` object never projects equal to a tool-level one.
@@ -316,7 +342,11 @@ impl sealed::Sealed for CustomTool {
         project_through_value(self, serializer, |value| {
             merge_members(value, self.forwardable_extras());
             insert_namespace(value, CHAT_TOOL_KEY, self.chat_tool_members());
-            insert_namespace(value, CHAT_FUNCTION_KEY, self.chat_function_members());
+            insert_namespace(
+                value,
+                CHAT_FUNCTION_KEY,
+                self.chat_function_identity().iter(),
+            );
         })
     }
 }

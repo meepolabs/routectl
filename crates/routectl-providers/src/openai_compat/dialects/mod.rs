@@ -131,9 +131,13 @@ enum MessageIndices<'a> {
     /// No client record: the wire index is used as is.
     #[default]
     Wire,
-    /// The client index of each canonical message, behind `leading` wire
-    /// messages that have none (the lowered top-level system).
-    Client { leading: usize, client: &'a [usize] },
+    /// The client index of each canonical message of `req`, behind
+    /// `leading` wire messages that have none (the lowered top-level
+    /// system).
+    Client {
+        leading: usize,
+        req: &'a ChatRequest,
+    },
     /// The record no longer matches the wire body, so no message can be
     /// named and nothing is declared.
     Unmatched,
@@ -148,11 +152,10 @@ impl<'a> HistoryReplay<'a> {
         leading: usize,
         wire_messages: usize,
     ) -> Self {
-        let client = req.routectl_internal.chat_message_indices.as_slice();
-        let indices = if client.is_empty() {
+        let indices = if req.routectl_internal.chat_message_indices.is_empty() {
             MessageIndices::Wire
-        } else if client.len() == req.messages.len() && client.len() + leading == wire_messages {
-            MessageIndices::Client { leading, client }
+        } else if req.messages.len() + leading == wire_messages {
+            MessageIndices::Client { leading, req }
         } else {
             MessageIndices::Unmatched
         };
@@ -214,9 +217,9 @@ impl<'a> HistoryReplay<'a> {
     fn client_index(&self, wire: usize) -> Option<usize> {
         match self.indices {
             MessageIndices::Wire => Some(wire),
-            MessageIndices::Client { leading, client } => wire
+            MessageIndices::Client { leading, req } => wire
                 .checked_sub(leading)
-                .and_then(|i| client.get(i).copied()),
+                .and_then(|i| crate::wire_declare::client_message_index(req, i)),
             MessageIndices::Unmatched => None,
         }
     }

@@ -421,15 +421,16 @@ fn a_lifted_chat_tool_forwards_nothing_to_another_dialect() {
 
 #[test]
 fn chat_tools_differing_only_in_carried_members_project_apart() {
-    let base = json!({"type": "function", "function": {"name": "t"}});
+    let base =
+        json!({"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}});
     let rows = [
         (
             "function member",
-            json!({"type": "function", "function": {"name": "t", "x": 1}}),
+            json!({"type": "function", "function": {"name": "t", "x": 1, "parameters": {"type": "object"}}}),
         ),
         (
             "tool member",
-            json!({"type": "function", "x": 1, "function": {"name": "t"}}),
+            json!({"type": "function", "x": 1, "function": {"name": "t", "parameters": {"type": "object"}}}),
         ),
     ];
     let base_bytes = projection_bytes(&chat_tool(base)).unwrap();
@@ -445,7 +446,7 @@ fn chat_tools_differing_only_in_carried_members_project_apart() {
     assert_eq!(
         base_bytes,
         serde_json::to_vec(&chat_tool(json!(
-        {"type": "function", "function": {"name": "t"}})))
+        {"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}})))
         .unwrap()
     );
 }
@@ -545,4 +546,30 @@ fn a_lifted_chat_tool_with_no_unmodeled_members_projects_as_its_canonical_form()
 
     // Assert
     assert_eq!(bytes, serde_json::to_vec(&tool).unwrap());
+}
+
+#[test]
+fn a_chat_tool_omitting_parameters_projects_apart_from_one_sending_the_empty_schema() {
+    // Arrange
+    let omitted = chat_tool(json!({"type": "function", "function": {"name": "t"}}));
+    let explicit = chat_tool(json!({"type": "function", "function": {
+        "name": "t", "parameters": {"type": "object", "properties": {}}
+    }}));
+    assert_eq!(
+        omitted.input_schema, explicit.input_schema,
+        "premise: canonical holds the same schema"
+    );
+    assert_ne!(
+        omitted.chat_function_value(),
+        explicit.chat_function_value(),
+        "premise: the Chat wire values differ"
+    );
+
+    // Act
+    let omitted_bytes = projection_bytes(&omitted).unwrap();
+    let explicit_bytes = projection_bytes(&explicit).unwrap();
+
+    // Assert
+    assert_ne!(omitted_bytes, explicit_bytes);
+    assert_eq!(explicit_bytes, serde_json::to_vec(&explicit).unwrap());
 }

@@ -447,6 +447,27 @@ fn message_content_has_tool_use(content: &MessageContent) -> bool {
         .any(|p| matches!(p, ContentPart::Known(KnownContentPart::ToolUse { .. })))
 }
 
+/// True iff the Converse egress sends the text of `typed`: a text detail
+/// in the Anthropic format with a signature, or any thinking part, which
+/// rides with its signature as sent.
+pub(super) fn replays_typed_reasoning(
+    typed: crate::plaintext_reasoning::TypedReasoning<'_>,
+) -> bool {
+    use crate::plaintext_reasoning::TypedReasoning;
+    match typed {
+        TypedReasoning::Detail(detail) => {
+            matches!(detail.kind, ReasoningDetailKind::Text)
+                && detail.format.as_deref() == Some(crate::anthropic_api::ANTHROPIC_FORMAT)
+                && detail
+                    .payload
+                    .get("signature")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+        }
+        TypedReasoning::Part(_) => true,
+    }
+}
+
 /// Translate `reasoning_details` into Bedrock Converse `ReasoningContent`
 /// blocks for echo on a multi-turn assistant turn. Index-ordered so an
 /// upstream that re-orders reasoning blocks doesn't surprise the

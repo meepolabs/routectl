@@ -1095,6 +1095,32 @@ fn signed_history_reasoning_counts_no_plain_text_drop_on_the_anthropic_lane() {
     assert!(body.to_string().contains("signed part"), "{body}");
 }
 
+/// Plain reasoning duplicated by a typed detail counts unless this lane
+/// sends the detail: an unsigned one is not sent, a signed one is.
+#[test]
+fn a_plain_value_duplicated_by_an_unsent_detail_counts_on_the_anthropic_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+
+    for mantle_lane in [false, true] {
+        plain::assert_duplicate_rows(
+            super::LANE,
+            "claude-sonnet-4-5",
+            vec![
+                (
+                    "unsigned text",
+                    vec![plain::unsigned_anthropic_text()],
+                    false,
+                ),
+                ("signed text", vec![plain::signed_anthropic_text()], true),
+            ],
+            |req| {
+                normalize("test", req, false, None, false, true, mantle_lane)
+                    .expect("normalize must succeed")
+            },
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The Responses reasoning remainder.
 // ---------------------------------------------------------------------------

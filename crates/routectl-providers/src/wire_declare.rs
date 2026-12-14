@@ -129,6 +129,27 @@ pub fn declare_response(tap: Option<&WireTap>, site: EditSite, path: &'static st
     }
 }
 
+/// The client's index of canonical message `index`: the Chat ingress's
+/// record when it still describes `req.messages`, the canonical index when
+/// there is no record, and `None` when the record no longer matches, so the
+/// caller names nothing and the difference stays visible.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "anthropic-api",
+    feature = "gemini"
+))]
+pub fn client_message_index(req: &ChatRequest, index: usize) -> Option<usize> {
+    let record = &req.routectl_internal.chat_message_indices;
+    if record.is_empty() {
+        Some(index)
+    } else if record.len() == req.messages.len() {
+        record.get(index).copied()
+    } else {
+        None
+    }
+}
+
 /// RFC 6901 pointer for member `key` under `parent` (`""` for the top
 /// level), or `None` when the key is not token-shaped: such a key renders
 /// as a wildcard in a finding, and a top-level wildcard pattern is refused

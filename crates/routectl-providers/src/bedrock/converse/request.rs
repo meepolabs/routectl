@@ -185,7 +185,9 @@ fn count_reasoning_remainder(provider_id: &str, req: &ChatRequest, bag: Option<&
 /// on the Converse lane.
 /// TRANSLATION-DROP: lane=bedrock-converse class=reasoning_plaintext_unsupported test=plain_text_history_reasoning_counts_once_and_is_declared_on_the_converse_lane
 fn count_plaintext_reasoning(provider_id: &str, req: &ChatRequest) {
-    if crate::plaintext_reasoning::strip_plaintext_reasoning(req) {
+    if crate::plaintext_reasoning::strip_plaintext_reasoning(req, |_, typed| {
+        super::messages::replays_typed_reasoning(typed)
+    }) {
         crate::translation_drop_metrics::record_translation_drop(
             super::LANE,
             "reasoning_plaintext_unsupported",

@@ -66,6 +66,7 @@ use super::extras::{
     shipped_thinking,
 };
 pub(crate) use super::messages::WireOrigins;
+pub(crate) use super::messages::replays_typed_reasoning;
 use super::messages::{SystemTurnPolicy, normalize_replay_invariants_tracked, translate_messages};
 use super::tools::{
     apply_parallel_tool_use, declare_parallel_tool_calls_consumed, parallel_tool_calls_extra,
@@ -235,13 +236,26 @@ fn flush_marker_member_tally(tally: &CacheMarkerMemberTally, id: &str, req: &Cha
     }
 }
 
+/// Declare this request's plain-text prior-turn reasoning removed, judging
+/// a typed duplicate by what the Anthropic-shaped assembly sends, and say
+/// whether any was lost. Bedrock Invoke shares the assembly and the rule.
+pub(crate) fn strip_plaintext_reasoning(req: &ChatRequest) -> bool {
+    let history_reasoning = req
+        .routectl_internal
+        .history_reasoning
+        .unwrap_or(CoreHistoryReasoning::Auto);
+    crate::plaintext_reasoning::strip_plaintext_reasoning(req, |_, typed| {
+        replays_typed_reasoning(history_reasoning, typed)
+    })
+}
+
 /// Remove this request's plain-text prior-turn reasoning, which the Messages
 /// API replays only as signed thinking blocks, and count the loss once on
 /// the anthropic lane. Bedrock Mantle Anthropic counts here too. Takes the
 /// request so a background probe records nothing.
 /// TRANSLATION-DROP: lane=anthropic class=reasoning_plaintext_unsupported test=plain_text_history_reasoning_counts_once_and_is_declared_on_the_anthropic_lane
 fn count_plaintext_reasoning(id: &str, req: &ChatRequest) {
-    if crate::plaintext_reasoning::strip_plaintext_reasoning(req) && super::is_client_traffic(req) {
+    if strip_plaintext_reasoning(req) && super::is_client_traffic(req) {
         crate::translation_drop_metrics::record_translation_drop(
             super::LANE,
             "reasoning_plaintext_unsupported",

@@ -2039,3 +2039,30 @@ fn signed_history_reasoning_counts_no_plain_text_drop_on_the_gemini_lane() {
 
     assert!(rendered(&body).contains("answer"), "{body}");
 }
+
+/// Plain reasoning duplicated by a typed detail counts unless Gemini sends
+/// the detail: one in another format is not sent, a Gemini one is.
+#[test]
+fn a_plain_value_duplicated_by_an_unsent_detail_counts_on_the_gemini_lane() {
+    use crate::plaintext_reasoning::test_support as plain;
+    use routectl_core::ReasoningDetailKind;
+
+    let gemini = plain::detail(
+        ReasoningDetailKind::Text,
+        super::super::GEMINI_FORMAT,
+        serde_json::json!({"thought_signature": "c2ln"}),
+    );
+    plain::assert_duplicate_rows(
+        LANE,
+        "gemini-2.5-pro",
+        vec![
+            (
+                "anthropic text",
+                vec![plain::unsigned_anthropic_text()],
+                false,
+            ),
+            ("gemini text", vec![gemini], true),
+        ],
+        wire_body,
+    );
+}

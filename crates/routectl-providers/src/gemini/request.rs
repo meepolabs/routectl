@@ -342,7 +342,9 @@ fn count_unmodeled_thinking_type(req: &ChatRequest) {
 /// loss once on the gemini lane.
 /// TRANSLATION-DROP: lane=gemini class=reasoning_plaintext_unsupported test=plain_text_history_reasoning_counts_once_and_is_declared_on_the_gemini_lane
 fn count_plaintext_reasoning(provider_id: &str, req: &ChatRequest) {
-    if crate::plaintext_reasoning::strip_plaintext_reasoning(req) {
+    if crate::plaintext_reasoning::strip_plaintext_reasoning(req, |_, typed| {
+        replays_typed_reasoning(typed)
+    }) {
         record_translation_drop(LANE, "reasoning_plaintext_unsupported");
         tracing::debug!(
             provider = %provider_id,
@@ -1659,6 +1661,17 @@ const fn function_response_part(response: FunctionResponsePart) -> Part {
         function_response: Some(response),
         thought: None,
         thought_signature: None,
+    }
+}
+
+/// True iff the Gemini egress sends the text of `typed`: a detail in the
+/// Gemini format (see [`reasoning_details_to_thought_parts`]), or any
+/// thinking part.
+fn replays_typed_reasoning(typed: crate::plaintext_reasoning::TypedReasoning<'_>) -> bool {
+    use crate::plaintext_reasoning::TypedReasoning;
+    match typed {
+        TypedReasoning::Detail(detail) => detail.format.as_deref() == Some(GEMINI_FORMAT),
+        TypedReasoning::Part(_) => true,
     }
 }
 

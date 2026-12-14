@@ -794,6 +794,42 @@ fn translate_assistant_message(
     Ok(())
 }
 
+/// True iff this egress sends the text of `typed` from `msg` on a lane of
+/// `auth_kind`, by the rules of [`lift_reasoning_details`]: a summary
+/// detail this lane may replay, or a text detail whose reasoning group
+/// carries a signature. A thinking part has no format tag, so no lane
+/// replays it.
+pub(super) fn replays_typed_reasoning(
+    msg: &Message,
+    typed: crate::plaintext_reasoning::TypedReasoning<'_>,
+    auth_kind: AuthKind,
+) -> bool {
+    let crate::plaintext_reasoning::TypedReasoning::Detail(detail) = typed else {
+        return false;
+    };
+    let lane = lane_scheme(auth_kind);
+    let lifts = |d: &ReasoningDetail| {
+        let format = d.format.as_deref();
+        is_responses_family(format)
+            && is_replayable(scheme_of(format), lane) != Replayability::Strip
+    };
+    if !lifts(detail) {
+        return false;
+    }
+    match detail.kind {
+        ReasoningDetailKind::Summary => true,
+        ReasoningDetailKind::Text => msg
+            .reasoning_details
+            .iter()
+            .filter(|d| {
+                d.id == detail.id && matches!(d.kind, ReasoningDetailKind::Encrypted) && lifts(d)
+            })
+            .find_map(|d| d.payload.get("encrypted_content").and_then(Value::as_str))
+            .is_some_and(|signature| !signature.is_empty()),
+        ReasoningDetailKind::Encrypted | ReasoningDetailKind::Other(_) => false,
+    }
+}
+
 /// Final structural gate on the reasoning items an assistant turn is
 /// about to emit. A Reasoning item survives when it carries a non-empty
 /// `encrypted_content`, or when it carries a summary and names no id. A

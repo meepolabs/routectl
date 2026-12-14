@@ -69,7 +69,7 @@ pub fn translate_with_row(
     // worst.
     record_translation_lane_seen(super::LANE);
     count_unmodeled_thinking_type(req);
-    count_plaintext_reasoning(&cfg.id, req);
+    count_plaintext_reasoning(&cfg.id, cfg.auth_kind, req);
     withhold_foreign_extras(&cfg.id, cfg.auth_kind, req);
     log_dropped_cache_control(req);
     count_withheld_sampling_params(req);
@@ -641,8 +641,10 @@ fn count_unmodeled_thinking_type(req: &ChatRequest) {
 /// `reasoning` input item replays only with its encrypted content, and count
 /// the loss once on the openai-responses lane, Bedrock Mantle included.
 /// TRANSLATION-DROP: lane=openai-responses class=reasoning_plaintext_unsupported test=plain_text_history_reasoning_counts_once_and_is_declared_on_the_openai_responses_lane
-fn count_plaintext_reasoning(id: &str, req: &ChatRequest) {
-    if crate::plaintext_reasoning::strip_plaintext_reasoning(req) {
+fn count_plaintext_reasoning(id: &str, auth_kind: super::AuthKind, req: &ChatRequest) {
+    if crate::plaintext_reasoning::strip_plaintext_reasoning(req, |msg, typed| {
+        super::messages::replays_typed_reasoning(msg, typed, auth_kind)
+    }) {
         record_translation_drop(super::LANE, "reasoning_plaintext_unsupported");
         tracing::debug!(
             provider = %id,

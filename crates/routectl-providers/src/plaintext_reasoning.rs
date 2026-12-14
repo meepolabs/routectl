@@ -11,15 +11,31 @@
 use routectl_core::wire_check::{EditKind, EditSite};
 use routectl_core::{
     ChatReasoningKey, ChatRequest, ContentPart, KnownContentPart, Message, MessageContent,
-    RequestProvenance,
+    ReasoningDetail, RequestProvenance,
 };
 
+/// One typed reasoning entry of a message, which may hold the same text as
+/// its plain value.
+#[derive(Clone, Copy)]
+pub enum TypedReasoning<'a> {
+    /// An entry of [`Message::reasoning_details`].
+    Detail(&'a ReasoningDetail),
+    /// A thinking content part. Only the Anthropic-shaped lanes look into
+    /// it; every other lane decides by the variant alone.
+    #[cfg_attr(not(feature = "anthropic-api"), allow(dead_code))]
+    Part(&'a ContentPart),
+}
+
 /// Declare the plain-text reasoning slot of every message in `req` removed,
-/// and return true when any of it is lost: a non-empty value that the
-/// message's own reasoning details or thinking parts do not already hold.
-/// A null-equivalent empty value, or one a typed detail carries, is
-/// declared but is not a loss.
-pub fn strip_plaintext_reasoning(req: &ChatRequest) -> bool {
+/// and return true when any of it is lost: a non-empty value that no typed
+/// entry of the message both holds and carries to this lane's wire.
+/// `replays` is the lane's rule for whether it sends a typed entry of a
+/// message. A null-equivalent empty value, or one a sent typed entry
+/// carries, is declared but is not a loss.
+pub fn strip_plaintext_reasoning(
+    req: &ChatRequest,
+    replays: impl Fn(&Message, TypedReasoning<'_>) -> bool,
+) -> bool {
     let tap = crate::wire_declare::tap(req);
     let keys = client_keys(req);
     let mut lost = false;
@@ -27,8 +43,10 @@ pub fn strip_plaintext_reasoning(req: &ChatRequest) -> bool {
         let Some(text) = msg.reasoning.as_deref() else {
             continue;
         };
-        lost |= !text.is_empty() && !typed_reasoning_holds(msg, text);
-        let (Some(tap), Some(client)) = (tap, client_index(req, index)) else {
+        lost |= !text.is_empty() && !typed_reasoning_holds(msg, text, &replays);
+        let (Some(tap), Some(client)) =
+            (tap, crate::wire_declare::client_message_index(req, index))
+        else {
             continue;
         };
         for key in keys {
@@ -58,37 +76,36 @@ const fn client_keys(req: &ChatRequest) -> &'static [&'static str] {
     }
 }
 
-/// The client index of canonical message `index`: the Chat ingress's record
-/// when it still describes `messages`, the canonical index when there is no
-/// record, and `None` when the record no longer matches, so nothing is named.
-fn client_index(req: &ChatRequest, index: usize) -> Option<usize> {
-    let record = &req.routectl_internal.chat_message_indices;
-    if record.is_empty() {
-        Some(index)
-    } else if record.len() == req.messages.len() {
-        record.get(index).copied()
-    } else {
-        None
-    }
-}
-
-/// True when `msg`'s reasoning details or thinking parts already hold
-/// `text`: one entry's text, or all of them joined in order.
-fn typed_reasoning_holds(msg: &Message, text: &str) -> bool {
-    let details = msg.reasoning_details.iter().filter_map(|d| {
-        d.payload
-            .get("text")
-            .or_else(|| d.payload.get("summary"))
-            .and_then(serde_json::Value::as_str)
-    });
+/// True when the typed entries of `msg` this lane sends hold `text`: one
+/// entry's text, or all of them joined in order.
+fn typed_reasoning_holds(
+    msg: &Message,
+    text: &str,
+    replays: &impl Fn(&Message, TypedReasoning<'_>) -> bool,
+) -> bool {
+    let details = msg
+        .reasoning_details
+        .iter()
+        .filter(|d| replays(msg, TypedReasoning::Detail(d)))
+        .filter_map(|d| {
+            d.payload
+                .get("text")
+                .or_else(|| d.payload.get("summary"))
+                .and_then(serde_json::Value::as_str)
+        });
     let parts = match &msg.content {
         MessageContent::Parts(parts) => parts.as_slice(),
         MessageContent::Text(_) | MessageContent::Null => &[],
     };
-    let thinking = parts.iter().filter_map(|p| match p {
-        ContentPart::Known(KnownContentPart::Thinking { thinking, .. }) => Some(thinking.as_str()),
-        _ => None,
-    });
+    let thinking = parts
+        .iter()
+        .filter(|p| replays(msg, TypedReasoning::Part(p)))
+        .filter_map(|p| match p {
+            ContentPart::Known(KnownContentPart::Thinking { thinking, .. }) => {
+                Some(thinking.as_str())
+            }
+            _ => None,
+        });
     let held: Vec<&str> = details.chain(thinking).collect();
     held.contains(&text) || (!held.is_empty() && held.concat() == text)
 }
@@ -199,6 +216,96 @@ pub mod test_support {
         };
         req.routectl_internal.provenance = RequestProvenance::OpenaiIngress;
         req
+    }
+
+    /// An assistant history whose one turn carries `PLAIN_THOUGHT` as plain
+    /// reasoning and again as the text of the first of `details`.
+    pub fn plain_duplicated_by(model: &str, mut details: Vec<ReasoningDetail>) -> ChatRequest {
+        if let Some(payload) = details.first_mut().and_then(|d| d.payload.as_object_mut()) {
+            payload.insert("text".into(), PLAIN_THOUGHT.into());
+        }
+        let assistant = Message {
+            reasoning: Some(PLAIN_THOUGHT.into()),
+            reasoning_details: details,
+            ..turn(Role::Assistant, "answer")
+        };
+        ChatRequest {
+            model: model.into(),
+            messages: vec![turn(Role::User, "q0"), assistant, turn(Role::User, "q1")].into(),
+            max_tokens: Some(64),
+            ..Default::default()
+        }
+    }
+
+    /// A reasoning detail of `kind` in `format` with `payload`.
+    pub fn detail(
+        kind: ReasoningDetailKind,
+        format: &str,
+        payload: serde_json::Value,
+    ) -> ReasoningDetail {
+        ReasoningDetail {
+            kind,
+            id: None,
+            format: Some(format.into()),
+            index: Some(0),
+            payload,
+        }
+    }
+
+    /// The signature-less text detail no lane sends: Anthropic-shaped
+    /// lanes need a signature, the others another format.
+    pub fn unsigned_anthropic_text() -> ReasoningDetail {
+        detail(
+            ReasoningDetailKind::Text,
+            "anthropic-claude-v1",
+            serde_json::json!({}),
+        )
+    }
+
+    /// The signed text detail the Anthropic-shaped and Converse lanes send.
+    #[cfg(feature = "anthropic-api")]
+    pub fn signed_anthropic_text() -> ReasoningDetail {
+        detail(
+            ReasoningDetailKind::Text,
+            "anthropic-claude-v1",
+            serde_json::json!({"signature": "EhI0VniQ"}),
+        )
+    }
+
+    /// One row: its name, the typed details beside the plain value, and
+    /// whether the lane sends the duplicate.
+    pub type DuplicateRow = (&'static str, Vec<ReasoningDetail>, bool);
+
+    /// For each row, plain reasoning duplicated by the row's details: when
+    /// the lane sends the duplicate its text is on the wire and nothing is
+    /// counted; otherwise neither copy is on the wire and the request counts
+    /// once on `lane`. The plain slot is declared removed either way.
+    /// `wire` assembles the body.
+    pub fn assert_duplicate_rows(
+        lane: &str,
+        model: &str,
+        rows: Vec<DuplicateRow>,
+        wire: impl Fn(&ChatRequest) -> serde_json::Value,
+    ) {
+        for (row, details, sent) in rows {
+            let (req, tap) = tapped(&plain_duplicated_by(model, details));
+
+            let before = drop_count(lane);
+            let body = wire(&req);
+            let counted = drop_count(lane) - before;
+
+            assert_eq!(counted, u64::from(!sent), "{row}: drops counted");
+            assert_eq!(
+                body.to_string().contains(PLAIN_THOUGHT),
+                sent,
+                "{row}: the duplicate on the wire: {body}"
+            );
+            assert_eq!(
+                reasoning_slot_strips(&tap),
+                ["/messages/1/reasoning"],
+                "{row}"
+            );
+        }
     }
 
     /// `req` with a fresh tap riding it, and the tap.

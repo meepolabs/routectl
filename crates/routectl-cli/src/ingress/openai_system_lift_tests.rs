@@ -245,3 +245,92 @@ fn the_ingress_records_the_client_index_of_each_message_left_after_the_lift() {
         assert_eq!(req.messages.len(), want.len(), "{name}");
     }
 }
+
+/// The member removals anthropic-api declares for the Chat `client` body, whose
+/// marker members it withholds, and the marker findings left when the
+/// client body, minus the member at `withheld`, is diffed with only those
+/// declarations (or none, with `declare` false).
+fn marker_member_outcome(
+    client: &Value,
+    withheld: &str,
+    declare: bool,
+) -> (Vec<String>, Vec<String>) {
+    use routectl_core::Provider;
+    use routectl_core::wire_check::{LaneClass, Leg, WireTap, diff};
+    use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
+
+    let mut req = parse(client.clone());
+    let tap = WireTap::admitted();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+    let sent = AnthropicApiProvider::new(AnthropicApiConfig::new("anthropic:test", "k"))
+        .normalize_request(&req)
+        .expect("anthropic-api body");
+    assert!(
+        !sent.to_string().contains("scope"),
+        "premise: the member is withheld: {sent}"
+    );
+    let member_strips: Vec<_> = tap
+        .take_request()
+        .edits(Leg::Request)
+        .iter()
+        .filter(|e| e.site() == EditSite::CacheMarkerMemberStrip)
+        .cloned()
+        .collect();
+    let (parent, member) = withheld.rsplit_once('/').expect("a member pointer");
+    let mut without = client.clone();
+    without
+        .pointer_mut(parent)
+        .and_then(Value::as_object_mut)
+        .expect("the marker is an object")
+        .remove(member)
+        .expect("the client marker carries the member");
+    let edits = if declare {
+        member_strips.clone()
+    } else {
+        Vec::new()
+    };
+    let findings = diff(client, &without, LaneClass::Fidelity, &edits)
+        .findings
+        .iter()
+        .map(|f| f.path.as_str().to_string())
+        .collect();
+    let declared = member_strips.iter().map(|e| e.path().to_string()).collect();
+    (declared, findings)
+}
+
+fn system_then_marked_user() -> Value {
+    json!({"model": "claude-sonnet-4-5", "max_tokens": 64, "messages": [
+        system("rules"),
+        {"role": "user", "content": [
+            {"type": "text", "text": "a"},
+            {"type": "text", "text": "b",
+             "cache_control": {"type": "ephemeral", "scope": "global"}},
+        ]},
+    ]})
+}
+
+const CLIENT_SCOPE: &str = "/messages/1/content/1/cache_control/scope";
+
+#[test]
+fn a_withheld_marker_member_after_a_lifted_system_turn_is_declared_at_its_client_index() {
+    // Arrange
+    let client = system_then_marked_user();
+
+    // Act
+    let (declared, findings) = marker_member_outcome(&client, CLIENT_SCOPE, true);
+
+    // Assert
+    assert_eq!(declared, [CLIENT_SCOPE]);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+/// Positive control for the row above: without the declaration the diff
+/// reports the withheld member at that client path.
+#[test]
+fn an_undeclared_withheld_marker_member_is_reported_at_its_client_index() {
+    let client = system_then_marked_user();
+
+    let (_, findings) = marker_member_outcome(&client, CLIENT_SCOPE, false);
+
+    assert_eq!(findings, [CLIENT_SCOPE]);
+}

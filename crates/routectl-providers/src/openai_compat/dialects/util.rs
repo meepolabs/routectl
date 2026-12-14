@@ -375,9 +375,13 @@ pub(super) fn replay_under_client_keys(
         let Some(value) = m.remove("reasoning") else {
             continue;
         };
-        for key in keys {
+        let Some((last, rest)) = keys.split_last() else {
+            continue;
+        };
+        for key in rest {
             m.insert((*key).to_string(), value.clone());
         }
+        m.insert((*last).to_string(), value);
     }
     Ok(())
 }

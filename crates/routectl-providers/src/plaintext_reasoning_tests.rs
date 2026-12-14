@@ -3,8 +3,8 @@ use routectl_core::{
     RequestProvenance, Role,
 };
 
-use super::strip_plaintext_reasoning;
 use super::test_support::{reasoning_slot_strips, tapped};
+use super::{TypedReasoning, strip_plaintext_reasoning};
 
 fn assistant(reasoning: Option<&str>) -> Message {
     Message {
@@ -28,11 +28,24 @@ fn request(messages: Vec<Message>) -> ChatRequest {
     }
 }
 
-/// The strip result and the reasoning-slot removals declared for `req`.
+/// The strip result and the reasoning-slot removals declared for `req` on
+/// a lane that sends every typed entry.
 fn strip(req: &ChatRequest) -> (bool, Vec<String>) {
     let (req, tap) = tapped(req);
-    let lost = strip_plaintext_reasoning(&req);
+    let lost = strip_plaintext_reasoning(&req, |_, _| true);
     (lost, reasoning_slot_strips(&tap))
+}
+
+fn signed_duplicate(text: &str) -> Message {
+    let mut msg = assistant(Some(text));
+    msg.reasoning_details = vec![ReasoningDetail {
+        kind: ReasoningDetailKind::Text,
+        id: None,
+        format: Some("anthropic-claude-v1".into()),
+        index: Some(0),
+        payload: serde_json::json!({"text": text, "signature": "sig"}),
+    }];
+    msg
 }
 
 #[test]
@@ -105,17 +118,9 @@ fn an_index_record_that_no_longer_matches_declares_nothing_but_still_loses() {
 
 #[test]
 fn an_empty_or_typed_duplicate_slot_is_declared_but_not_lost() {
-    let mut duplicate = assistant(Some("signed text"));
-    duplicate.reasoning_details = vec![ReasoningDetail {
-        kind: ReasoningDetailKind::Text,
-        id: None,
-        format: Some("anthropic-claude-v1".into()),
-        index: Some(0),
-        payload: serde_json::json!({"text": "signed text", "signature": "sig"}),
-    }];
     let rows = [
         ("empty", assistant(Some(""))),
-        ("typed duplicate", duplicate),
+        ("typed duplicate", signed_duplicate("signed text")),
     ];
     for (row, msg) in rows {
         let req = request(vec![msg]);
@@ -151,4 +156,34 @@ fn a_request_with_no_plain_reasoning_loses_and_declares_nothing() {
 
     assert!(!lost);
     assert!(paths.is_empty());
+}
+
+/// A lane's rule for whether it sends a typed entry.
+type LaneRule = fn(TypedReasoning<'_>) -> bool;
+
+/// A typed duplicate holds the plain value only when the lane sends it:
+/// one the lane's rule refuses leaves the value lost, still declared.
+#[test]
+fn a_typed_duplicate_the_lane_does_not_send_does_not_hold_the_plain_value() {
+    let rows: [(&str, LaneRule, bool); 3] = [
+        ("lane sends it", |_| true, false),
+        ("lane drops every entry", |_| false, true),
+        (
+            "lane sends only parts",
+            |typed| matches!(typed, TypedReasoning::Part(_)),
+            true,
+        ),
+    ];
+    for (row, replays, want_lost) in rows {
+        let (req, tap) = tapped(&request(vec![signed_duplicate("thought")]));
+
+        let lost = strip_plaintext_reasoning(&req, |_, typed| replays(typed));
+
+        assert_eq!(lost, want_lost, "{row}");
+        assert_eq!(
+            reasoning_slot_strips(&tap),
+            ["/messages/0/reasoning"],
+            "{row}"
+        );
+    }
 }

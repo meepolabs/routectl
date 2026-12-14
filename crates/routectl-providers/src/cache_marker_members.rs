@@ -44,57 +44,67 @@ impl MemberStrip<'_> {
     }
 }
 
-/// The client-coordinate pointer of every cache marker on `req` that carries
-/// a member, with that marker's member names, in cache-prefix order: typed
-/// custom tools, system blocks, message content parts, then the top-level
-/// marker. A Responses client writes its turns as `input`
-/// items. A built-in tool's marker is part of its opaque payload and is not
-/// walked.
-pub fn marker_members(req: &ChatRequest) -> Vec<(String, Vec<&str>)> {
+/// Every cache marker on `req` that carries a member, with that marker's
+/// member names and its client-coordinate pointer, in cache-prefix order:
+/// typed custom tools, system blocks, message content parts, then the
+/// top-level marker. A built-in tool's marker is part of its opaque payload
+/// and is not walked.
+///
+/// The pointer is `None` where no client path can be named, so nothing is
+/// declared there and the difference stays visible: a Chat message whose
+/// client index the ingress's record no longer gives, and every message of a
+/// Responses client, whose `input` items do not map one to one onto
+/// canonical messages and carry no index record.
+pub fn marker_members(req: &ChatRequest) -> Vec<(Option<String>, Vec<&str>)> {
     let mut found = Vec::new();
-    let mut push = |pointer: String, control| push_marker(&mut found, pointer, control);
+    let mut push = |pointer: Option<String>, control| push_marker(&mut found, pointer, control);
     for (index, tool) in req.tools.iter().flatten().enumerate() {
         if let ToolDef::Custom(custom) = tool
             && let Some(control) = &custom.cache_control
         {
-            push(format!("/tools/{index}/cache_control"), control);
+            push(Some(format!("/tools/{index}/cache_control")), control);
         }
     }
     if let Some(SystemContent::Blocks(blocks)) = &req.system {
         for (index, block) in blocks.iter().enumerate() {
             if let Some(control) = &block.cache_control {
-                push(format!("/system/{index}/cache_control"), control);
+                push(Some(format!("/system/{index}/cache_control")), control);
             }
         }
     }
-    let root = match req.routectl_internal.provenance {
-        RequestProvenance::ResponsesIngress => "/input",
-        _ => "/messages",
-    };
     for (index, message) in req.messages.iter().enumerate() {
         let MessageContent::Parts(parts) = &message.content else {
             continue;
         };
+        let client = client_message_index(req, index);
         for (block, control) in parts
             .iter()
             .enumerate()
             .filter_map(|(block, part)| ContentPart::cache_control(part).map(|cc| (block, cc)))
         {
-            push(
-                format!("{root}/{index}/content/{block}/cache_control"),
-                control,
-            );
+            let pointer =
+                client.map(|client| format!("/messages/{client}/content/{block}/cache_control"));
+            push(pointer, control);
         }
     }
     if let Some(control) = &req.cache_control {
-        push("/cache_control".to_string(), control);
+        push(Some("/cache_control".to_string()), control);
     }
     found
 }
 
+/// The client index of canonical message `index`, or `None` when it cannot
+/// be named.
+fn client_message_index(req: &ChatRequest, index: usize) -> Option<usize> {
+    match req.routectl_internal.provenance {
+        RequestProvenance::ResponsesIngress => None,
+        _ => crate::wire_declare::client_message_index(req, index),
+    }
+}
+
 fn push_marker<'r>(
-    found: &mut Vec<(String, Vec<&'r str>)>,
-    pointer: String,
+    found: &mut Vec<(Option<String>, Vec<&'r str>)>,
+    pointer: Option<String>,
     control: &'r CacheControl,
 ) {
     if !control.members.is_empty() {
@@ -106,17 +116,20 @@ fn push_marker<'r>(
 }
 
 /// Declare removed each member of `members` that `strip` names, at its
-/// client pointer. A name that is not token-shaped is left undeclared, so it
-/// still surfaces as a finding.
+/// client pointer. A marker with no pointer, and a name that is not
+/// token-shaped, are left undeclared, so they still surface as findings.
 pub fn declare_removed(
     tap: Option<&WireTap>,
-    members: &[(String, Vec<&str>)],
+    members: &[(Option<String>, Vec<&str>)],
     strip: MemberStrip<'_>,
 ) {
     let Some(tap) = tap else {
         return;
     };
     for (parent, keys) in members {
+        let Some(parent) = parent else {
+            continue;
+        };
         for key in keys.iter().filter(|key| strip.removes(key)) {
             if let Some(path) = crate::wire_declare::member_pointer(parent, key) {
                 crate::wire_declare::declare(
@@ -132,7 +145,10 @@ pub fn declare_removed(
 
 /// The member names `members` holds that `strip` removes, deduplicated and
 /// sorted, for a log line that names keys and never values.
-pub fn removed_names_for_log(members: &[(String, Vec<&str>)], strip: MemberStrip<'_>) -> String {
+pub fn removed_names_for_log(
+    members: &[(Option<String>, Vec<&str>)],
+    strip: MemberStrip<'_>,
+) -> String {
     let mut names: Vec<&str> = members
         .iter()
         .flat_map(|(_, keys)| keys.iter().copied())
@@ -276,6 +292,10 @@ mod tests {
         req
     }
 
+    fn pointer(path: &str) -> Option<String> {
+        Some(path.to_string())
+    }
+
     #[test]
     fn every_typed_marker_with_a_member_is_found_at_its_client_pointer() {
         let req = request(RequestProvenance::AnthropicIngress);
@@ -285,25 +305,56 @@ mod tests {
         assert_eq!(
             found,
             vec![
-                ("/tools/0/cache_control".to_string(), vec!["scope"]),
-                ("/system/0/cache_control".to_string(), vec!["scope"]),
+                (pointer("/tools/0/cache_control"), vec!["scope"]),
+                (pointer("/system/0/cache_control"), vec!["scope"]),
                 (
-                    "/messages/0/content/1/cache_control".to_string(),
+                    pointer("/messages/0/content/1/cache_control"),
                     vec!["other", "scope"]
                 ),
-                ("/cache_control".to_string(), vec!["scope"]),
+                (pointer("/cache_control"), vec!["scope"]),
             ]
         );
     }
 
     #[test]
-    fn a_responses_clients_turns_are_named_as_input_items() {
+    fn a_chat_message_marker_is_named_at_the_client_index_its_record_gives() {
+        let rows: [(&str, Vec<usize>, Option<&str>); 3] = [
+            (
+                "no record",
+                vec![],
+                Some("/messages/0/content/1/cache_control"),
+            ),
+            (
+                "a lifted leading system turn",
+                vec![1],
+                Some("/messages/1/content/1/cache_control"),
+            ),
+            ("a record that no longer matches", vec![1, 2], None),
+        ];
+        for (row, record, want) in rows {
+            let mut req = request(RequestProvenance::OpenaiIngress);
+            req.routectl_internal.chat_message_indices = record;
+
+            let found = marker_members(&req);
+
+            assert_eq!(found.len(), 4, "{row}");
+            assert_eq!(found[2].0.as_deref(), want, "{row}");
+            assert_eq!(found[0].0, pointer("/tools/0/cache_control"), "{row}");
+        }
+    }
+
+    /// A Responses client's `input` items do not map one to one onto
+    /// canonical messages, so a message marker names no path; the markers
+    /// outside `input` keep theirs.
+    #[test]
+    fn a_responses_clients_message_markers_name_no_path() {
         let req = request(RequestProvenance::ResponsesIngress);
 
         let found = marker_members(&req);
 
         assert_eq!(found.len(), 4);
-        assert_eq!(found[2].0, "/input/0/content/1/cache_control");
+        assert_eq!(found[2].0, None);
+        assert_eq!(found[1].0, pointer("/system/0/cache_control"));
     }
 
     #[test]
