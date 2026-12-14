@@ -440,7 +440,7 @@ fn converse_inference_spelling(path: &[String]) -> Option<&'static str> {
 
 /// Whether `body` holds the last segment of `path` as the value of the
 /// `type` tag the segment before it names.
-fn carries_tag_value(body: &Value, path: &[String]) -> bool {
+pub(super) fn carries_tag_value(body: &Value, path: &[String]) -> bool {
     let [prefix @ .., tag, value] = path else {
         return false;
     };

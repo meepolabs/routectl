@@ -18,7 +18,7 @@ use routectl_core::wire_check::EgressKind;
 use serde_json::{Value, json};
 
 use super::super::rejection_parser::rejected_wire_path;
-use super::super::wire_rejection::{effort_and_thinking, locate};
+use super::super::wire_rejection::{carries_tag_value, effort_and_thinking, locate};
 use super::effort::{
     ANTHROPIC_API_MANTLE_ROWS, OPENAI_COMPAT_MANTLE_ROWS, OPENAI_RESPONSES_MANTLE_ROWS,
 };
@@ -193,7 +193,9 @@ enum RepairCheck {
 /// the way `row` repairs it: dropped for a drop row, sent at a lower number
 /// for a ceiling row, sent at a different value for every other transform.
 /// The location is walked as the wire check walks it, so a segment naming a
-/// tagged-union member by its tag (`thinking.enabled.display`) is consumed.
+/// tagged-union member by its tag (`thinking.enabled.display`) is consumed,
+/// and a path ending in a value the `type` tag before it carries
+/// (`thinking.type.disabled`) is read as that tag field.
 fn repair_applied(
     row: &FieldRepairRow,
     err: &Error,
@@ -207,11 +209,16 @@ fn repair_applied(
     else {
         return RepairCheck::NotApplied;
     };
-    let at = |body: &'_ Value| locate(body, rejected.locator.as_slice()).cloned();
-    let (before, after) = (at(sent), at(repaired));
-    if before.is_none() {
+    let locator = rejected.locator.as_slice();
+    let field = if locate(sent, locator).is_some() {
+        locator
+    } else if carries_tag_value(sent, locator) {
+        &locator[..locator.len() - 1]
+    } else {
         return RepairCheck::NotSent;
-    }
+    };
+    let at = |body: &'_ Value| locate(body, field).cloned();
+    let (before, after) = (at(sent), at(repaired));
     let applied = match row.transform {
         FieldTransform::Drop => after.is_none(),
         FieldTransform::Ceiling => lowers_limit(before.as_ref(), after.as_ref()),
@@ -789,6 +796,70 @@ fn a_tagged_row_is_welded_through_its_union_tag() {
             "the field never sent",
             json!({"thinking": {"type": "enabled", "budget_tokens": 2048}}),
             json!({"thinking": {"type": "enabled", "budget_tokens": 2048}}),
+            RepairCheck::NotSent,
+        ),
+    ];
+
+    for (name, sent, repaired, expected) in rows {
+        // Act
+        let check = repair_applied(row, &err, "anthropic-api", &sent, &repaired);
+
+        // Assert
+        assert_eq!(check, expected, "{name}");
+    }
+}
+
+/// A refusal naming a `type` tag value (`thinking.type.disabled`) locates no
+/// field of its own, so the weld reads the tag field it names: a repaired
+/// retry that sent another value there is applied, one that sent the refused
+/// value again is not, and a request that never sent the value is named. The
+/// row and refusal are the committed disabled capture, resolved on the direct
+/// lane.
+///
+/// Mutation check: drop the tag-value branch of `repair_applied` -> red (the
+/// rewritten row reads `NotSent`).
+#[test]
+fn a_tag_value_row_is_welded_through_its_tag_field() {
+    // Arrange
+    let fixture = corpus_fixture("anthropic-api/thinking-type-disabled-unsupported")
+        .expect("the fixture reads")
+        .expect("the fixture is committed");
+    let (err, _) = fixture_error(&fixture).expect("the fixture is an upstream error");
+    let disabled = json!({"thinking": {"type": "disabled"}});
+    let adaptive = json!({"thinking": {"type": "adaptive"}});
+    let row = resolved_row(&err, "anthropic-api", EgressKind::AnthropicApi, &disabled)
+        .expect("premise: the direct lane names the disabled row");
+    assert_eq!(row.path, "thinking.type.disabled", "premise: the row");
+    let located = super::super::class_observe::upstream_facts(&err)
+        .status
+        .and_then(|status| rejected_wire_path("anthropic-api", status, err.parsed_body()))
+        .expect("premise: the refusal names a wire path");
+    assert_eq!(
+        located.locator.segments().collect::<Vec<_>>(),
+        ["thinking", "type", "disabled"],
+        "premise: the locator ends in the tag value",
+    );
+    assert!(
+        locate(&disabled, located.locator.as_slice()).is_none(),
+        "premise: the locator names no field of the body",
+    );
+    let rows = [
+        (
+            "disabled rewritten to adaptive",
+            disabled.clone(),
+            adaptive.clone(),
+            RepairCheck::Applied,
+        ),
+        (
+            "disabled sent again",
+            disabled.clone(),
+            disabled.clone(),
+            RepairCheck::NotApplied,
+        ),
+        (
+            "the tag value never sent",
+            adaptive.clone(),
+            adaptive,
             RepairCheck::NotSent,
         ),
     ];
