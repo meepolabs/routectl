@@ -268,11 +268,11 @@ pub const THINKING_TOKEN_COUNT_BETA: &str = "thinking-token-count-2026-05-13";
 pub const EFFORT_BETA: &str = "effort-2025-11-24";
 
 /// The `anthropic-beta` flag gating `output_config.format` (structured
-/// outputs). A server-side capability requirement, not a client-opted
-/// beta: any Anthropic-shape body carrying `output_config.format` must
-/// ship this flag or upstream rejects the field. Single source of truth
-/// shared by the floor list below and the egress capability union, so the
-/// two can never drift.
+/// outputs). A capability signal, not a client-opted beta: the
+/// anthropic-api egress adds it to any body carrying `output_config.format`
+/// (Bedrock honors the field without it). Single source of truth shared by
+/// the floor list below and the egress capability union, so the two can
+/// never drift.
 pub const STRUCTURED_OUTPUTS_BETA: &str = "structured-outputs-2025-12-15";
 
 /// The `anthropic-beta` flag that asks Anthropic to redact thinking text.

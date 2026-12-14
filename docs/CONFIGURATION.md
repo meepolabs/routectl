@@ -1338,7 +1338,7 @@ exactly those flags. The repair applies only to that exact message on a
 400, and only when every named flag came from the client: it never
 removes an operator-floor flag (including a `header_extras`-pinned one),
 skips a rejection that names no flags (`invalid beta flag`), skips one
-naming a flag the request's own body requires (the structured-outputs or
+naming a flag the request's own body requires (the Converse
 `thinking.display` `"updates"` beta, which the egress would re-add),
 skips a flag already withheld, and does nothing on a forwarded
 credential. It is one of the at most five repairs a request may draw,
@@ -1604,19 +1604,23 @@ runs earlier can remove them:
 
 | Body field | Beta force-added | Lanes |
 | --- | --- | --- |
-| `output_config.format` (structured outputs) | `structured-outputs-2025-12-15` | `anthropic-api` (`anthropic-beta` header) and Bedrock (body `anthropic_beta` array) |
+| `output_config.format` (structured outputs) | `structured-outputs-2025-12-15` | `anthropic-api` (`anthropic-beta` header) only |
 | `output_config.effort` (adaptive thinking) | `effort-2025-11-24` | a provider presenting the Claude Code identity only |
 
 Neither is a client-opted beta: each is a routectl-derived capability
 signal implied by the feature the request is already using. A 2026-08-11
 live capture on `api.anthropic.com` (one lane, one seat, one model)
 accepted `output_config.format` both with and without
-`structured-outputs-2025-12-15`, and a 2026-10-21 measurement on Bedrock
-Invoke and Converse (one model) accepted both `output_config.format` and
-`output_config.effort` without either flag. The structured-outputs union
-is therefore retained as belt-and-braces rather than a proven hard
-requirement, and Bedrock gains no effort beta; the `output_config.effort`
-case on `api.anthropic.com` remains unmeasured. Dropping either flag is
+`structured-outputs-2025-12-15`, so the structured-outputs union there is
+retained as belt-and-braces rather than a proven hard requirement; the
+`output_config.effort` case on `api.anthropic.com` remains unmeasured.
+Bedrock gains neither flag: a 2026-10-21 measurement on Invoke and
+Converse accepted both fields without either flag, and a 2026-11-10
+capture returned exactly the schema-shaped reply without the
+structured-outputs flag on Invoke (Claude Sonnet 5.5 and Haiku 4.5) and
+Converse (Claude Sonnet 5.5). Other Bedrock models, and Converse beyond
+Sonnet 5.5, are unmeasured. A client-sent `structured-outputs-2025-12-15`
+still reaches Bedrock like any other client flag. Dropping either flag is
 therefore not a reliable way to constrain a request -- an older account or
 model tier may still gate the field.
 

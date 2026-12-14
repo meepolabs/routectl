@@ -12,13 +12,13 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use routectl_core::cache_control::CacheControl;
-use routectl_core::identity::anthropic::STRUCTURED_OUTPUTS_BETA;
 use routectl_core::wire_check::{EditKind, EditSite, Leg, WireTap};
 use routectl_core::{BetaAssemblyReport, ChatRequest, ReasoningConfig, RequestProvenance};
 
 use super::super::normalize_request;
 use crate::anthropic_api::request::thinking_carrier_tests::ingress_request;
 use crate::bedrock::{BedrockApiShape, BedrockConfig, BedrockCreds};
+use crate::beta_withhold::THINKING_DISPLAY_UPDATES_BETA;
 
 const LANE: &str = "bedrock-converse";
 const CLASS: &str = "anthropic_format_unrepresentable";
@@ -474,7 +474,7 @@ fn with_beta_assembly(mut req: ChatRequest) -> (ChatRequest, BetaAssemblyReport)
 
 /// On Nova the operator's header beta pin ships alone: a client-only flag is
 /// cut, and no beta the withheld members would have implied is added or
-/// recorded. On Claude the same request implies the structured-outputs beta.
+/// recorded. On Claude the same request implies the display-updates beta.
 #[test]
 fn a_non_claude_bag_ships_the_operator_beta_pin_and_implies_no_beta() {
     // Arrange
@@ -502,7 +502,7 @@ fn a_non_claude_bag_ships_the_operator_beta_pin_and_implies_no_beta() {
         claude_assembly
             .body_implied()
             .iter()
-            .any(|flag| flag == STRUCTURED_OUTPUTS_BETA),
+            .any(|flag| flag == THINKING_DISPLAY_UPDATES_BETA),
         "control: the same request implies the beta on Claude: {claude}"
     );
 }

@@ -120,7 +120,7 @@ fn client_output_config_format_wins_over_a_response_format_conversion() {
 
 /// The merged format goes through every final-bag pass a converted one does:
 /// `name` and `strict` scrubbed, `additionalProperties: false` injected into
-/// each object schema, and the structured-outputs beta unioned.
+/// each object schema. No structured-outputs beta is added for it.
 #[test]
 fn client_output_config_format_passes_the_final_bag_repairs() {
     // Arrange
@@ -156,8 +156,8 @@ fn client_output_config_format_passes_the_final_bag_repairs() {
         "{bag}"
     );
     assert!(
-        bag_betas(&bag).contains(&STRUCTURED_OUTPUTS_BETA),
-        "the merged format must ship with its gating beta: {bag}"
+        !bag_betas(&bag).contains(&STRUCTURED_OUTPUTS_BETA),
+        "the merged format implies no structured-outputs beta: {bag}"
     );
 }
 

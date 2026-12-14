@@ -4,8 +4,9 @@
 //! the Converse bag on Bedrock.
 //!
 //! Every row ships the same client set, which already names implied flags
-//! (structured outputs, re-added after its withhold, and display updates,
-//! never withheld) and withholds a plain client flag and an operator pin, so
+//! (structured outputs, re-added after its withhold on the anthropic-api
+//! lanes, and display updates, never withheld) and withholds a plain client
+//! flag and an operator pin, so
 //! a row fails if the deposit reads the sets before the union, reports only
 //! the flags a union pushed, or drops the floor.
 
@@ -254,15 +255,11 @@ fn each_carrier_deposits_the_floor_and_body_implied_sets_it_ships() {
             owned(&[CONFIG_PIN, OPERATOR_PIN]),
             Vec::new(),
         ),
-        (
-            Lane::Invoke,
-            owned(&[OPERATOR_PIN]),
-            owned(&[STRUCTURED_OUTPUTS_BETA]),
-        ),
+        (Lane::Invoke, owned(&[OPERATOR_PIN]), Vec::new()),
         (
             Lane::Converse,
             owned(&[OPERATOR_PIN]),
-            owned(&[DISPLAY_UPDATES_BETA, STRUCTURED_OUTPUTS_BETA]),
+            owned(&[DISPLAY_UPDATES_BETA]),
         ),
     ];
 

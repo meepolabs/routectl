@@ -213,11 +213,10 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
 
     deferred.warn(&cfg.id);
 
-    // Body-implied union (`beta_withhold::body_implied_betas`), LAST so it
-    // reads the body that actually ships, and AFTER the withhold: the flags
-    // are implied by the shipped body, not opted into by the client, so a
-    // withheld entry naming one must not drop it. Idempotent: an
-    // already-present flag is neither duplicated nor reordered.
+    // Body-implied union (`beta_withhold::body_implied_betas`, empty on
+    // Invoke today) and the beta assembly record, LAST so both read the body
+    // that actually ships, and AFTER the withhold, so a withheld entry cannot
+    // drop a flag the shipped body implies.
     if let Some(obj) = body.as_object_mut() {
         super::betas::union_and_deposit_betas(cfg, req, super::BedrockApiShape::Invoke, obj);
         super::betas::declare_invoke_body_betas(req, obj);
@@ -1498,55 +1497,78 @@ mod tests {
         let body = normalize_request(&cfg, &req).unwrap();
         assert_eq!(body["output_config"]["format"]["type"], "json_schema");
         assert_eq!(body["output_config"]["format"]["schema"]["type"], "object");
-        // The gating beta rides along with the field it gates.
-        let betas = body["anthropic_beta"]
-            .as_array()
-            .expect("a structured-output body must carry anthropic_beta");
-        assert!(
-            betas
-                .iter()
-                .any(|b| b.as_str()
-                    == Some(routectl_core::identity::anthropic::STRUCTURED_OUTPUTS_BETA)),
-            "output_config.format must never ship without its gating beta; got: {betas:?}"
-        );
+        // Bedrock honors the format without a beta, so none is added.
+        assert_eq!(body.get("anthropic_beta"), None, "{body}");
         // Bedrock-required version still set.
         assert_eq!(body["anthropic_version"], json!("bedrock-2023-05-31"));
     }
 
-    /// REGRESSION: a withheld entry naming the structured-outputs flag must
-    /// not strip it off a body that carries `output_config.format`. The flag
-    /// is a routectl-derived server requirement implied by the shipped field,
-    /// so the union runs AFTER the withhold -- running it earlier lets the
-    /// withhold drop the flag and ship the gated field ungated.
+    /// The structured-outputs flag on an Invoke body is exactly what the
+    /// client sent and the withhold kept: `output_config.format` adds nothing.
     #[test]
-    fn structured_outputs_beta_survives_a_withheld_entry_naming_it() {
-        let flag = routectl_core::identity::anthropic::STRUCTURED_OUTPUTS_BETA;
-        let cfg = fake_cfg();
-
-        let mut req = user_req();
-        req.anthropic_beta = vec![flag.into()];
-        req.routectl_internal.withheld_betas = std::iter::once(flag.to_string()).collect();
-        req.response_format = Some(json!({
-            "type": "json_schema",
-            "json_schema": {"name": "widget", "schema": {"type": "object"}},
-        }));
-
-        let body = normalize_request(&cfg, &req).unwrap();
-        assert!(
-            body["output_config"].get("format").is_some(),
-            "precondition: the structured-output directive must reach the body; got: {body}"
+    fn structured_outputs_beta_on_invoke_is_the_clients_own() {
+        const FLAG: &str = routectl_core::identity::anthropic::STRUCTURED_OUTPUTS_BETA;
+        // (name, client betas, withheld, carries a format, wire anthropic_beta)
+        type Row = (
+            &'static str,
+            &'static [&'static str],
+            &'static [&'static str],
+            bool,
+            Option<serde_json::Value>,
         );
-        let betas: Vec<&str> = body["anthropic_beta"]
-            .as_array()
-            .expect("the gating beta must be on the final body")
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .collect();
-        assert_eq!(
-            betas.iter().filter(|b| **b == flag).count(),
-            1,
-            "the flag must survive the withhold exactly once; got: {betas:?}"
-        );
+        let rows: [Row; 5] = [
+            ("format, no client flag", &[], &[], true, None),
+            (
+                "format, client flag forwarded in place",
+                &["flag-a", FLAG, "flag-b"],
+                &[],
+                true,
+                Some(json!(["flag-a", FLAG, "flag-b"])),
+            ),
+            (
+                "no format, client flag forwarded",
+                &[FLAG],
+                &[],
+                false,
+                Some(json!([FLAG])),
+            ),
+            (
+                "format, withheld client flag dropped",
+                &[FLAG, "flag-a"],
+                &[FLAG],
+                true,
+                Some(json!(["flag-a"])),
+            ),
+            (
+                "format, the only flag withheld",
+                &[FLAG],
+                &[FLAG],
+                true,
+                None,
+            ),
+        ];
+
+        for (name, client, withheld, has_format, want) in rows {
+            let mut req = user_req();
+            req.anthropic_beta = client.iter().map(|f| (*f).to_string()).collect();
+            req.routectl_internal.withheld_betas =
+                withheld.iter().map(|f| (*f).to_string()).collect();
+            if has_format {
+                req.response_format = Some(json!({
+                    "type": "json_schema",
+                    "json_schema": {"name": "widget", "schema": {"type": "object"}},
+                }));
+            }
+
+            let body = normalize_request(&fake_cfg(), &req).unwrap();
+
+            assert_eq!(
+                body["output_config"].get("format").is_some(),
+                has_format,
+                "{name}: premise: the format reaches the body; got: {body}"
+            );
+            assert_eq!(body.get("anthropic_beta"), want.as_ref(), "{name}");
+        }
     }
 
     /// Client flags that no operator list or withheld set names reach the

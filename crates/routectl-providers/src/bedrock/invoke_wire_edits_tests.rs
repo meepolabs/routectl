@@ -672,8 +672,6 @@ fn of_site(
         .collect()
 }
 
-const STRUCTURED_OUTPUTS: &str = routectl_core::identity::anthropic::STRUCTURED_OUTPUTS_BETA;
-
 /// A client body carrying `body_betas` as its `anthropic_beta` field, absent
 /// when `None`.
 fn beta_client(body_betas: Option<&[&str]>) -> serde_json::Value {
@@ -689,15 +687,15 @@ fn beta_client(body_betas: Option<&[&str]>) -> serde_json::Value {
 }
 
 /// A named row: the client body's betas, the canonical beta list the
-/// ingress and router composed, the operator pins, whether the body implies
-/// the structured-outputs beta, the betas expected on the wire and the
+/// ingress and router composed, the operator pins, whether the body carries
+/// a structured-output format, the betas expected on the wire and the
 /// declarations expected.
 struct BetaRow {
     name: &'static str,
     body: Option<&'static [&'static str]>,
     composed: &'static [&'static str],
     operator: &'static [&'static str],
-    implies_format: bool,
+    with_format: bool,
     wire: Option<&'static [&'static str]>,
     declared: &'static [(EditKind, &'static str)],
 }
@@ -708,7 +706,7 @@ const BETA_ROWS: &[BetaRow] = &[
         body: None,
         composed: &["flag-a", "flag-b"],
         operator: &[],
-        implies_format: false,
+        with_format: false,
         wire: Some(&["flag-a", "flag-b"]),
         declared: &[
             (EditKind::Add, "/anthropic_beta"),
@@ -721,25 +719,25 @@ const BETA_ROWS: &[BetaRow] = &[
         body: Some(&["flag-a"]),
         composed: &["flag-a", "pinned"],
         operator: &["pinned"],
-        implies_format: false,
+        with_format: false,
         wire: Some(&["flag-a", "pinned"]),
         declared: &[(EditKind::Add, "/anthropic_beta/1")],
     },
     BetaRow {
-        name: "a body-implied flag appended after the client's body flag",
+        name: "a structured-output body adds no flag after the client's body flag",
         body: Some(&["flag-a"]),
         composed: &["flag-a"],
         operator: &[],
-        implies_format: true,
-        wire: Some(&["flag-a", STRUCTURED_OUTPUTS]),
-        declared: &[(EditKind::Add, "/anthropic_beta/1")],
+        with_format: true,
+        wire: Some(&["flag-a"]),
+        declared: &[],
     },
     BetaRow {
         name: "idle: the client's body flags ship unchanged",
         body: Some(&["flag-a", "flag-b"]),
         composed: &["flag-a", "flag-b"],
         operator: &[],
-        implies_format: false,
+        with_format: false,
         wire: Some(&["flag-a", "flag-b"]),
         declared: &[],
     },
@@ -748,7 +746,7 @@ const BETA_ROWS: &[BetaRow] = &[
         body: None,
         composed: &[],
         operator: &[],
-        implies_format: false,
+        with_format: false,
         wire: None,
         declared: &[],
     },
@@ -763,7 +761,7 @@ fn the_invoke_body_betas_are_declared_beyond_the_clients_own_field() {
             req.anthropic_beta = row.composed.iter().map(|f| (*f).to_string()).collect();
             req.routectl_internal.operator_betas =
                 row.operator.iter().map(|f| (*f).to_string()).collect();
-            if row.implies_format {
+            if row.with_format {
                 req.provider_extras = Some(json!({"output_config": {"format": {
                     "type": "json_schema",
                     "schema": {"type": "object", "properties": {},

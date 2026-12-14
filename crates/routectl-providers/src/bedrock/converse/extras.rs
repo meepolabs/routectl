@@ -1041,57 +1041,65 @@ mod tests {
     }
 
     /// A request carrying `response_format` maps to `output_config.format`
-    /// in the Converse bag; the structured-outputs beta it gates must ride
-    /// along in `anthropic_beta` even when the request's withheld set names
-    /// the flag. The union is a routectl-derived server requirement implied
-    /// by the shipped field, not a client-opted beta, so it runs after the
-    /// withhold -- parallel to the Bedrock-Invoke test
-    /// `structured_outputs_beta_survives_a_withheld_entry_naming_it`.
+    /// in the Converse bag, which implies no structured-outputs beta: the
+    /// bag's `anthropic_beta` is what the client sent minus what the withhold
+    /// removed.
     #[test]
-    fn structured_outputs_beta_survives_a_converse_withheld_entry_naming_it() {
+    fn structured_outputs_beta_on_converse_is_the_clients_own() {
         use serde_json::json;
 
-        // Arrange: a withheld entry naming the flag, plus a structured-output
-        // directive on the request.
-        let flag = routectl_core::identity::anthropic::STRUCTURED_OUTPUTS_BETA;
-        let cfg = fake_cfg();
-
-        let mut req = req_with_thinking();
-        req.anthropic_beta = vec![flag.into()];
-        req.routectl_internal.withheld_betas = std::iter::once(flag.to_string()).collect();
-        req.response_format = Some(json!({
-            "type": "json_schema",
-            "json_schema": {"name": "widget", "schema": {"type": "object"}},
-        }));
-
-        // Act
-        let bag = build_additional_fields(
-            &cfg,
-            &req,
-            None,
-            &mut ClientFingerprintStripTally::default(),
-        )
-        .expect("bag should be present");
-        let bag = bag.as_object().expect("bag is an object");
-
-        // Assert: the directive reached the bag, and its gating beta rode
-        // along despite the withheld entry.
-        assert!(
-            bag.get("output_config")
-                .and_then(|oc| oc.get("format"))
-                .is_some(),
-            "precondition: the structured-output directive must reach the bag; got: {bag:?}"
+        const FLAG: &str = routectl_core::identity::anthropic::STRUCTURED_OUTPUTS_BETA;
+        // (name, client betas, withheld, wire anthropic_beta)
+        type Row = (
+            &'static str,
+            &'static [&'static str],
+            &'static [&'static str],
+            Option<serde_json::Value>,
         );
-        let betas: Vec<&str> = bag["anthropic_beta"]
-            .as_array()
-            .expect("the gating beta must be on the final bag")
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .collect();
-        assert!(
-            betas.contains(&flag),
-            "output_config.format must never ship without its gating beta; got: {betas:?}"
-        );
+        let rows: [Row; 4] = [
+            ("no client flag", &[], &[], None),
+            (
+                "client flag forwarded in place",
+                &["flag-a", FLAG, "flag-b"],
+                &[],
+                Some(json!(["flag-a", FLAG, "flag-b"])),
+            ),
+            (
+                "withheld client flag dropped",
+                &[FLAG, "flag-a"],
+                &[FLAG],
+                Some(json!(["flag-a"])),
+            ),
+            ("the only flag withheld", &[FLAG], &[FLAG], None),
+        ];
+
+        for (name, client, withheld, want) in rows {
+            let mut req = req_with_thinking();
+            req.anthropic_beta = client.iter().map(|f| (*f).to_string()).collect();
+            req.routectl_internal.withheld_betas =
+                withheld.iter().map(|f| (*f).to_string()).collect();
+            req.response_format = Some(json!({
+                "type": "json_schema",
+                "json_schema": {"name": "widget", "schema": {"type": "object"}},
+            }));
+
+            let bag = build_additional_fields(
+                &fake_cfg(),
+                &req,
+                None,
+                &mut ClientFingerprintStripTally::default(),
+            )
+            .expect("bag should be present");
+            let bag = bag.as_object().expect("bag is an object");
+
+            assert!(
+                bag.get("output_config")
+                    .and_then(|oc| oc.get("format"))
+                    .is_some(),
+                "{name}: premise: the format reaches the bag; got: {bag:?}"
+            );
+            assert_eq!(bag.get("anthropic_beta"), want.as_ref(), "{name}");
+        }
     }
 
     /// Regression guard: a bag with no `output_config.format` gains no

@@ -130,13 +130,13 @@ pub enum BetaLane {
 ///
 /// - `thinking.display: "updates"` implies `THINKING_DISPLAY_UPDATES_BETA`
 ///   on Converse only.
-/// - `output_config.format` implies `STRUCTURED_OUTPUTS_BETA` on every lane
-///   but the forwarded one. Retained as belt-and-braces, not a proven hard
-///   requirement: api.anthropic.com accepted the field with and without the
-///   flag on one measured lane (2026-08-11), and Bedrock accepted it without
-///   the flag on one model (2026-10-21), but acceptance is not proof the
-///   format is honored ungated, and an older account or model tier may still
-///   gate it.
+/// - `output_config.format` implies `STRUCTURED_OUTPUTS_BETA` on the
+///   anthropic-api lanes but the forwarded one. Retained as belt-and-braces,
+///   not a proven hard requirement: api.anthropic.com accepted the field with
+///   and without the flag on one measured lane (2026-08-11), but acceptance is
+///   not proof the format is honored ungated. Bedrock never gains it: a
+///   2026-11-10 capture returned the schema-shaped reply without the flag on
+///   Invoke (Sonnet 5.5, Haiku 4.5) and Converse (Sonnet 5.5).
 /// - `output_config.effort` implies `EFFORT_BETA` on the cloak lane only,
 ///   where routectl composes the directive. Bedrock Invoke and Converse
 ///   accepted the field without the flag (2026-10-21), so neither gains it.
@@ -152,8 +152,8 @@ pub fn body_implied_betas(body: &Map<String, Value>, lane: BetaLane) -> Vec<&'st
 
     let mut implied = Vec::new();
     match lane {
-        BetaLane::AnthropicApiForwarded => {}
-        BetaLane::AnthropicApi | BetaLane::BedrockInvoke => {
+        BetaLane::AnthropicApiForwarded | BetaLane::BedrockInvoke => {}
+        BetaLane::AnthropicApi => {
             if has_format {
                 implied.push(STRUCTURED_OUTPUTS_BETA);
             }
@@ -169,9 +169,6 @@ pub fn body_implied_betas(body: &Map<String, Value>, lane: BetaLane) -> Vec<&'st
         BetaLane::BedrockConverse => {
             if display_updates {
                 implied.push(THINKING_DISPLAY_UPDATES_BETA);
-            }
-            if has_format {
-                implied.push(STRUCTURED_OUTPUTS_BETA);
             }
         }
     }
@@ -328,18 +325,8 @@ mod tests {
                 &[STRUCTURED_OUTPUTS_BETA],
             ),
             ("format on forwarded", AnthropicApiForwarded, &format, &[]),
-            (
-                "format on invoke",
-                BedrockInvoke,
-                &format,
-                &[STRUCTURED_OUTPUTS_BETA],
-            ),
-            (
-                "format on converse",
-                BedrockConverse,
-                &format,
-                &[STRUCTURED_OUTPUTS_BETA],
-            ),
+            ("format on invoke", BedrockInvoke, &format, &[]),
+            ("format on converse", BedrockConverse, &format, &[]),
             (
                 "effort on cloak",
                 AnthropicApiCloak,
@@ -372,17 +359,12 @@ mod tests {
                 &[STRUCTURED_OUTPUTS_BETA, EFFORT_BETA],
             ),
             ("every field on forwarded", AnthropicApiForwarded, &all, &[]),
-            (
-                "every field on invoke",
-                BedrockInvoke,
-                &all,
-                &[STRUCTURED_OUTPUTS_BETA],
-            ),
+            ("every field on invoke", BedrockInvoke, &all, &[]),
             (
                 "every field on converse",
                 BedrockConverse,
                 &all,
-                &[THINKING_DISPLAY_UPDATES_BETA, STRUCTURED_OUTPUTS_BETA],
+                &[THINKING_DISPLAY_UPDATES_BETA],
             ),
             ("plain body on cloak", AnthropicApiCloak, &plain, &[]),
             ("plain body on converse", BedrockConverse, &plain, &[]),
