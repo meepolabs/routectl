@@ -82,6 +82,10 @@ impl Router {
     ///   unclassifiable or loopback egress, a kind field repair does not act
     ///   on) plus a kind with no free token count for this upstream. The
     ///   pre-dial recheck asks the same question;
+    /// - a captured field whose negative the re-check does not own on this
+    ///   lane ([`super::field_repair::negative_recovers_only_by_recheck`]): a
+    ///   negative that keeps its decay and canary is never re-checked by a
+    ///   count either;
     /// - a captured field whose identity holds no acting negative on this
     ///   lane: with nothing learned there is nothing to re-check;
     /// - a payload breaching a retention bound, counted and diagnosed.
@@ -116,6 +120,14 @@ impl Router {
             let Some(key) = FieldVerdictKey::new(lane, path, kind) else {
                 continue;
             };
+            if !super::field_repair::negative_recovers_only_by_recheck(
+                self.field_repair_table(),
+                key.registry_key(),
+                key.capability_key(),
+                kind,
+            ) {
+                continue;
+            }
             if !self
                 .field_verdicts()
                 .is_negative_acting_in_generation(&key, generation, now)

@@ -18,8 +18,12 @@ use crate::field_verdict::FieldVerdictKey;
 use crate::probe_scheduler::ProbeValidator;
 use crate::resolved::ResolvedModel;
 
-/// The one grounded closed-table path, on the acting lane.
+/// The grounded closed-table display path, on the acting lane.
 pub(super) const GROUNDED_PATH: &str = "thinking.enabled.display";
+
+/// A grounded closed-table path no free token count validates, so a negative
+/// on it is never re-checked and keeps its decay and canary.
+pub(super) const UNVALIDATED_PATH: &str = "temperature";
 
 /// The closed-table path a free token count validates -- the only kind of row
 /// a re-check probe is ever built from.

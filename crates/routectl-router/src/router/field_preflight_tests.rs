@@ -49,9 +49,10 @@ use crate::config::{AliasValue, CANARY_INTERVAL, Config};
 use crate::field_verdict::FieldVerdictKey;
 use crate::resolved::ResolvedModel;
 
-/// The one grounded row in the closed table: the qualified dotted path the
-/// planner can act on.
-const GROUNDED_PATH: &str = "thinking.enabled.display";
+/// A grounded Drop row the planner can act on, one no free token count
+/// validates: a count-validated row's negative is owned by the count re-check
+/// and is never canaried.
+const GROUNDED_PATH: &str = "temperature";
 
 /// The lane this stage acts on.
 const ANTHROPIC: &str = "anthropic-api";
@@ -72,19 +73,15 @@ fn grounded_key() -> String {
         .expect("the grounded path is a well-formed qualified path")
 }
 
-/// Whether a request still emits the grounded wire field through EITHER
-/// canonical carrier. Both are checked because clearing only one leaves the
-/// egress emitting the field from the other.
+/// Whether a request still emits the grounded wire field.
 fn carries_field(req: &ChatRequest) -> bool {
-    req.routectl_internal.anthropic_thinking_display.is_some()
-        || req.reasoning.as_ref().is_some_and(|r| r.exclude.is_some())
+    req.temperature.is_some()
 }
 
-/// A request carrying the grounded field through BOTH canonical carriers,
-/// plus an active thinking request so a drop can be shown to remove the field
-/// WITHOUT disabling the feature. The native carrier names between_tools
-/// thinking, which no row rewrites, so the display row is the only grounded row
-/// it carries.
+/// A request carrying the grounded field, plus an active thinking request so a
+/// drop can be shown to remove the field WITHOUT disabling the feature. The
+/// native carrier names between_tools thinking, which no row rewrites, and the
+/// request sets no display, so the grounded row is the only one it carries.
 fn req_on(alias: &str) -> ChatRequest {
     let mut req = ChatRequest {
         model: alias.into(),
@@ -103,12 +100,12 @@ fn req_on(alias: &str) -> ChatRequest {
         reasoning: Some(ReasoningConfig {
             effort: None,
             max_tokens: Some(2048),
-            exclude: Some(true),
+            exclude: None,
             enabled: Some(true),
         }),
+        temperature: Some(0.5),
         ..Default::default()
     };
-    req.routectl_internal.anthropic_thinking_display = Some("updates".into());
     req.routectl_internal.anthropic_thinking = routectl_core::AnthropicThinking::Sent(
         routectl_core::ThinkingObject::from_client(json!({"type": "between_tools"}))
             .expect("an object builds a carrier"),
@@ -116,17 +113,11 @@ fn req_on(alias: &str) -> ChatRequest {
     req
 }
 
-/// The same request with NEITHER carrier set: nothing in the closed table is
-/// present, so the planner has nothing to act on.
+/// The same request without the grounded field: nothing in the closed table
+/// is present, so the planner has nothing to act on.
 fn req_without_field(alias: &str) -> ChatRequest {
     let mut req = req_on(alias);
-    req.routectl_internal.anthropic_thinking_display = None;
-    req.reasoning = Some(ReasoningConfig {
-        effort: None,
-        max_tokens: Some(2048),
-        exclude: None,
-        enabled: Some(true),
-    });
+    req.temperature = None;
     assert!(
         !carries_field(&req),
         "fixture premise: this request carries no closed-table field",
@@ -1381,7 +1372,8 @@ fn a_partially_mutating_transform_returns_a_byte_equivalent_original() {
     // because it removes nothing, so an in-place transform and a scratch clone
     // are indistinguishable under it -- measured, by reverting the scratch
     // clone and watching every assertion stay green.
-    let original = req_on(ALIAS);
+    let mut original = req_on(ALIAS);
+    original.routectl_internal.anthropic_thinking_display = Some("updates".into());
     assert!(
         original
             .routectl_internal
@@ -1446,7 +1438,9 @@ fn the_transform_entry_point_still_acts_on_the_grounded_surface() {
 
     let (planned, decision) = super::plan_transform_for_tests(
         &original,
-        super::super::field_repair::FieldSurface::AnthropicThinkingDisplay,
+        super::super::field_repair::FieldSurface::SamplingParam(
+            super::super::field_repair::SamplingParam::Temperature,
+        ),
         "m0",
     );
 
@@ -1818,7 +1812,11 @@ fn the_preflight_diagnostic_carries_no_request_or_response_content() {
     // Premise: the sentinels are values the request genuinely carried, so a
     // leaking emitter WOULD have them to print. Without this the assertions
     // below could pass against a request that never held them.
-    assert_eq!(debugs.len(), 1, "premise: the DEBUG tier fired");
+    assert_eq!(
+        debugs.len(),
+        2,
+        "premise: the DEBUG tier fired once per carried row, the display row included",
+    );
     assert_eq!(warns.len(), 1, "premise: the WARN tier fired");
     let rendered = format!("{events:#?}");
     for sentinel in [PROMPT_SENTINEL, DISPLAY_SENTINEL] {
@@ -1907,7 +1905,9 @@ fn the_test_transform_helper_sanitizes_its_state_key_too() {
     // against bytes production would never emit.
     let (_planned, decision) = super::plan_transform_for_tests(
         &req_on(ALIAS),
-        super::super::field_repair::FieldSurface::AnthropicThinkingDisplay,
+        super::super::field_repair::FieldSurface::SamplingParam(
+            super::super::field_repair::SamplingParam::Temperature,
+        ),
         "m0\nforged",
     );
 

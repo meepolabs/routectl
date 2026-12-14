@@ -687,6 +687,49 @@ fn every_grounded_row_is_reached_by_a_committed_fixture() {
     }
 }
 
+/// The file-name prefix of a committed capture taken on the token-count
+/// endpoint rather than on a completion.
+const COUNT_TOKENS_CAPTURE_PREFIX: &str = "count-tokens-";
+
+/// The one lane kind whose count endpoint a committed capture grounds.
+const COUNT_GROUNDED_KIND: &str = ANTHROPIC;
+
+/// A row is count-validated exactly when a committed count capture on the
+/// grounded kind resolves to it: the flag is a claim that a count refuses the
+/// field the way a completion does, so a row may carry it only on that
+/// evidence, and a row the evidence names may not drop it.
+///
+/// Mutation checks: set `count_tokens_validates: true` on any other grounded
+/// row -> red (a validated row no count capture grounds); set it back to
+/// false on the display row -> red (a grounded row left unvalidated).
+#[test]
+fn a_row_is_count_validated_exactly_when_a_committed_count_capture_grounds_it() {
+    let grounding: BTreeSet<&'static str> = corpus_outcomes()
+        .into_iter()
+        .filter(|(case, _)| {
+            case.strip_prefix(COUNT_GROUNDED_KIND)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .is_some_and(|name| name.starts_with(COUNT_TOKENS_CAPTURE_PREFIX))
+        })
+        .filter_map(|(_, outcome)| match outcome {
+            Outcome::Row(path, ..) => Some(path),
+            _ => None,
+        })
+        .collect();
+    let validated: BTreeSet<&'static str> = grounded_table()
+        .iter()
+        .filter(|row| row.count_tokens_validates)
+        .map(|row| row.path)
+        .collect();
+
+    assert_eq!(
+        grounding,
+        BTreeSet::from([DISPLAY_PATH]),
+        "control: the committed count captures resolve to the display row",
+    );
+    assert_eq!(validated, grounding);
+}
+
 fn is_ranked(row: &FieldRepairRow) -> bool {
     matches!(row.transform, FieldTransform::RankedRewrite { .. })
 }

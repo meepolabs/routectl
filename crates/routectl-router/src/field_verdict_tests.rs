@@ -20,7 +20,14 @@ const ANTHROPIC: &str = "anthropic-api";
 
 /// The qualified dotted path a real anthropic-api rejection names. Kept as
 /// one const so every assertion below is about the same wire bytes.
-const GROUNDED_PATH: &str = "thinking.enabled.display";
+///
+/// A row no free token count validates: a count-validated row's negative is
+/// owned by the count re-check and does not lapse at its deadline, and the
+/// lifecycle below is the one every other row decays through.
+const GROUNDED_PATH: &str = "temperature";
+
+/// A grounded multi-segment path, for the keying tests about dotted paths.
+const DOTTED_PATH: &str = "thinking.enabled.display";
 
 /// The public Anthropic endpoint: a target that MAY mint.
 const REMOTE_BASE: &str = "https://api.anthropic.com";
@@ -83,7 +90,7 @@ fn two_distinct_field_paths_are_distinct_entries() {
     // Arrange -- one target, two envelope fields it rejected.
     let reg = registry();
     let t0 = Instant::now();
-    let display = FieldVerdictKey::new(
+    let grounded = FieldVerdictKey::new(
         &crate::state_key::StateKey::fixture("t"),
         GROUNDED_PATH,
         ANTHROPIC,
@@ -96,16 +103,16 @@ fn two_distinct_field_paths_are_distinct_entries() {
     )
     .expect("accepted");
 
-    // Act -- learn the display field only.
+    // Act -- learn the grounded field only.
     let _ = reg
-        .admit_provisional(&display, REMOTE_BASE, 1, t0)
+        .admit_provisional(&grounded, REMOTE_BASE, 1, t0)
         .admitted()
         .expect("an unknown pair admits one repair")
         .commit(SignalTier::SelfIdentifying, None, 400, vec![], t0)
         .expect("a live commit emits its row");
 
     // Assert -- the sibling field inherits nothing.
-    assert!(reg.is_negative_acting(&display, t0));
+    assert!(reg.is_negative_acting(&grounded, t0));
     assert!(!reg.is_negative_acting(&budget, t0));
 }
 
@@ -1102,7 +1109,7 @@ fn a_dotted_field_key_on_bedrock_acquires_its_identity_byte_for_byte() {
     // first segment; a field key is exempt, so structurally distinct fields
     // keep distinct permanent tokens on that lane.
     let paths = [
-        GROUNDED_PATH,
+        DOTTED_PATH,
         "thinking.display",
         "thinking.budget_tokens",
         "tools.0.input_schema",
@@ -1141,7 +1148,7 @@ fn a_bedrock_target_acquires_a_field_guard_for_a_dotted_path() {
     let t0 = Instant::now();
     let identity = FieldVerdictKey::new(
         &crate::state_key::StateKey::fixture("t"),
-        GROUNDED_PATH,
+        DOTTED_PATH,
         "bedrock",
     )
     .expect("a field key on bedrock acquires an identity");

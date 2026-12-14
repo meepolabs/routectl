@@ -1012,17 +1012,20 @@ macro_rules! effort_row {
 /// this table resolves to no row, so it mutates nothing and repairs nothing
 /// -- the table is the whole of what an L0 repair can act on.
 ///
-/// `count_tokens_validates` is false on every row: no captured token count
-/// has rejected any of these fields, so a count accepting one proves nothing. The
-/// count endpoint also carries no `output_config`, so it cannot validate an
-/// adaptive thinking type and the effort it pairs with.
+/// `count_tokens_validates` is true only on a row a committed `count_tokens`
+/// capture shows refusing the field the way a completion does: the display
+/// row (`rejections/anthropic-api/count-tokens-thinking-display-enum.json`).
+/// On every other row no captured token count has rejected the field, so a
+/// count accepting one proves nothing. The count endpoint also carries no
+/// `output_config`, so it cannot validate an adaptive thinking type and the
+/// effort it pairs with.
 const FIELD_REPAIRS: &[FieldRepairRow] = &[
     FieldRepairRow {
         path: "thinking.enabled.display",
         surface: FieldSurface::AnthropicThinkingDisplay,
         transform: FieldTransform::Drop,
         class: TransformClass::Envelope,
-        count_tokens_validates: false,
+        count_tokens_validates: true,
     },
     FieldRepairRow {
         path: "thinking.type.enabled",
@@ -1563,14 +1566,18 @@ pub(super) fn carried_member_path_of_capability_key(
 /// Whether a negative on `feature_key` for the lane `state_key` of
 /// `provider_kind` is recovered ONLY by the free token-count re-check.
 ///
-/// True for a closed-table row a free count validates, on a kind and upstream
-/// that has such a count. Such a negative does not decay into the generic
+/// True for a closed-table row a free count validates, on an `anthropic-api`
+/// lane whose upstream has such a count. The kind is narrower than every kind
+/// with a free count because the only committed capture of a count refusing a
+/// field was taken on `anthropic-api`; widening it to `bedrock` needs a Bedrock
+/// count capture showing the same refusal, since a count that ignored the
+/// field would retract a correct negative. Such a negative does not decay into the generic
 /// re-probe at its deadline: an ordinary successful completion that carried the
 /// field cannot clear it, and only the queued re-check, acknowledged durable,
 /// retracts it -- until [`crate::RECHECK_BACKSTOP`] past the deadline, when
 /// `negative_lapsed` lets it lapse like any other.
-/// Every other key -- a non-validated row, a lane with no free count to ask, a
-/// catalog capability, a beta flag -- keeps its decay.
+/// Every other key -- a non-validated row, a lane of another kind or with no
+/// free count to ask, a catalog capability, a beta flag -- keeps its decay.
 pub fn negative_recovers_only_by_recheck(
     table: FieldRepairTable,
     state_key: &str,
@@ -1581,6 +1588,7 @@ pub fn negative_recovers_only_by_recheck(
         .row_for_capability_key(feature_key)
         .is_some_and(|row| row.count_tokens_validates);
     validated
+        && provider_kind == ANTHROPIC_API_KIND
         && crate::state_key::StateKey::parse(state_key).is_some_and(|lane| {
             super::count_tokens::seat_can_count_tokens(Some(provider_kind), lane.upstream())
         })
@@ -2501,8 +2509,8 @@ mod table_tests {
              values, so it cannot be a rewrite",
         );
         assert!(
-            !FIELD_REPAIRS[0].count_tokens_validates,
-            "no captured token count rejects the display field",
+            FIELD_REPAIRS[0].count_tokens_validates,
+            "a committed count_tokens capture rejects the display field",
         );
         let thinking_type = FIELD_REPAIRS[1];
         assert_eq!(thinking_type.path, "thinking.type.enabled");

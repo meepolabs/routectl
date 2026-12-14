@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 use super::probe_test_support::{
-    BodyAssertingProvider, GROUNDED_PATH, OkProvider, grounding_request, remote_router,
-    with_recheck_field,
+    BodyAssertingProvider, GROUNDED_PATH, OkProvider, UNVALIDATED_PATH, grounding_request,
+    remote_router, with_recheck_field,
 };
 use crate::field_verdict::FieldVerdictKey;
 use crate::probe_scheduler::{
@@ -312,7 +312,7 @@ fn only_a_row_a_token_count_validates_is_captured_for_a_probe() {
     );
 
     let mut req = grounding_request();
-    req.routectl_internal.anthropic_thinking_display = Some("summarized".to_string());
+    req.temperature = Some(0.5);
     req.system = Some(routectl_core::SystemContent::Text(
         super::field_repair::TEST_PREFIX_SENTINEL.to_string(),
     ));
@@ -321,7 +321,7 @@ fn only_a_row_a_token_count_validates_is_captured_for_a_probe() {
             .map(|row| row.path)
             .collect();
     assert!(
-        present.contains(&GROUNDED_PATH)
+        present.contains(&UNVALIDATED_PATH)
             && present.contains(&super::field_repair::TEST_PREFIX_IMPACTING_PATH),
         "premise: the request carries un-validated rows too: {present:?}"
     );

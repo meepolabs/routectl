@@ -353,10 +353,18 @@ fn no_two_closed_table_rows_share_a_surface() {
 
 #[test]
 fn the_thinking_type_row_has_no_recheck_payload() {
-    let req = anthropic_enabled_req();
+    let mut req = anthropic_enabled_req();
+    req.routectl_internal.anthropic_thinking_display = None;
+    if let Some(reasoning) = req.reasoning.as_mut() {
+        reasoning.exclude = None;
+    }
     assert!(
         super::FieldSurface::AnthropicThinkingType("enabled").present_in(&req),
         "premise: the request carries the row",
+    );
+    assert!(
+        !super::FieldSurface::AnthropicThinkingDisplay.present_in(&req),
+        "premise: and not the count-validated display row",
     );
 
     let grounded: Vec<_> =

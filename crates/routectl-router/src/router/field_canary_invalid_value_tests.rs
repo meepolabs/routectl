@@ -1,53 +1,66 @@
 // A canary answered with a refused VALUE, and the canary's share of the
-// request repair allowance. No injection: the live parser reads the committed
-// display rejection, which names the restored row and a refused value.
+// request repair allowance. No injection: the live parser reads a refused-value
+// rejection naming the restored row.
 // An `include!`d FRAGMENT of `field_canary_settlement_tests.rs`.
 
-/// The committed anthropic-api display rejection.
+/// The committed anthropic-api display rejection, the captured refused-value
+/// envelope the canary's rejection is derived from.
 const DISPLAY_FIXTURE: &str =
     include_str!("../../tests/fixtures/rejections/anthropic-api/thinking-display-enum.json");
 
-fn display_rejection() -> Error {
+/// The path the committed display rejection names, as its message prefix.
+const DISPLAY_LOCATION: &str = "thinking.enabled.display: ";
+
+/// The committed display rejection with its location prefix moved onto the
+/// canaried row: the same status, envelope, and `Input should be` reason, so
+/// the parser reads a refused VALUE on that row through the same arm.
+fn refused_value_rejection() -> Error {
     let fixture: serde_json::Value =
         serde_json::from_str(DISPLAY_FIXTURE).expect("the fixture is JSON");
     let status =
         u16::try_from(fixture["status"].as_u64().expect("a status")).expect("an HTTP status");
+    let body = fixture["body"]
+        .as_str()
+        .expect("the fixture carries its body");
+    assert_eq!(
+        body.matches(DISPLAY_LOCATION).count(),
+        1,
+        "fixture premise: the captured message names the display path once",
+    );
     Error::upstream(
-        "display-mock",
+        "refused-value-mock",
         status,
-        fixture["body"]
-            .as_str()
-            .expect("the fixture carries its body"),
+        body.replace(DISPLAY_LOCATION, &format!("{GROUNDED_PATH}: ")),
     )
 }
 
-/// A seat answering with the display rejection: only while the request carries
+/// A seat answering with the refused-value rejection: only while the request carries
 /// the field (`serve_repaired`), or on every attempt.
-struct DisplaySeat {
+struct RefusedValueSeat {
     serve_repaired: bool,
     observed: Arc<Observed>,
 }
 
-impl DisplaySeat {
+impl RefusedValueSeat {
     fn answer(&self, req: &ChatRequest) -> Result<()> {
         let carried = self.observed.record(req);
         if carried || !self.serve_repaired {
-            return Err(display_rejection());
+            return Err(refused_value_rejection());
         }
         Ok(())
     }
 }
 
 #[async_trait::async_trait]
-impl Provider for DisplaySeat {
+impl Provider for RefusedValueSeat {
     fn id(&self) -> &'static str {
-        "display-mock"
+        "refused-value-mock"
     }
     fn normalize_request(&self, _: &ChatRequest) -> Result<serde_json::Value> {
         Ok(json!({}))
     }
     fn normalize_response(&self, _: serde_json::Value) -> Result<ChatResponse> {
-        Err(Error::normalize_response("display-mock", "unused"))
+        Err(Error::normalize_response("refused-value-mock", "unused"))
     }
     async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
         self.answer(&req).map(|()| success_response())
@@ -59,14 +72,14 @@ impl Provider for DisplaySeat {
     }
 }
 
-fn install_display_seats(seats: usize, serve_repaired: bool) -> (Router, Vec<Arc<Observed>>) {
+fn install_refused_value_seats(seats: usize, serve_repaired: bool) -> (Router, Vec<Arc<Observed>>) {
     let mut router = Router::new(Arc::new(chain_config(seats)));
     let mut models: BTreeMap<String, Arc<ResolvedModel>> = BTreeMap::new();
     let mut observed = Vec::with_capacity(seats);
     for idx in 0..seats {
         let seen = Arc::new(Observed::default());
         observed.push(Arc::clone(&seen));
-        let seat: Arc<dyn Provider> = Arc::new(DisplaySeat {
+        let seat: Arc<dyn Provider> = Arc::new(RefusedValueSeat {
             serve_repaired,
             observed: seen,
         });
@@ -87,12 +100,12 @@ fn install_display_seats(seats: usize, serve_repaired: bool) -> (Router, Vec<Arc
     )
 }
 
-/// A ledger holding one persisted refused-field verdict for the display row.
-struct DisplayVerdictLedger {
+/// A ledger holding one persisted refused-field verdict for the grounded row.
+struct GroundedVerdictLedger {
     state_key: String,
 }
 
-impl crate::capability_rebuild::CapabilityLedgerReader for DisplayVerdictLedger {
+impl crate::capability_rebuild::CapabilityLedgerReader for GroundedVerdictLedger {
     fn tombstone(&self) -> Option<crate::capability_rebuild::ReplayTombstone> {
         Some(crate::capability_rebuild::ReplayTombstone::new(0, 0, 0))
     }
@@ -118,7 +131,7 @@ impl crate::capability_rebuild::CapabilityLedgerReader for DisplayVerdictLedger 
     }
 }
 
-/// How the display seat answers the canary's repaired retry, and what the
+/// How the refused-value seat answers the canary's repaired retry, and what the
 /// request then reports.
 struct RepairedRetryRow {
     name: &'static str,
@@ -127,7 +140,7 @@ struct RepairedRetryRow {
 
 /// A verdict replayed from the ledger is resident, acting, and seeded due by
 /// the warm rebuild itself -- the state a restart leaves every persisted
-/// display verdict in. The canary restores the field and the upstream refuses
+/// verdict on the row in. The canary restores the field and the upstream refuses
 /// its VALUE. That proves nothing about the verdict, whatever the field-free
 /// retry then does: the attempt is repaired and recorded as a lossy repair,
 /// nothing confirms, nothing clears, the verdict stays resident, and the slot
@@ -159,9 +172,9 @@ async fn a_canary_answered_with_a_refused_value_keeps_the_replayed_verdict() {
 
 async fn assert_refused_value_canary_row(row: &RepairedRetryRow) {
     let name = row.name;
-    let (router, observed) = install_display_seats(1, row.retry_serves);
+    let (router, observed) = install_refused_value_seats(1, row.retry_serves);
     let lane = crate::router::probe_test_support::seat_chain_lane("m0");
-    let summary = router.rebuild_learned_from_ledger(&DisplayVerdictLedger {
+    let summary = router.rebuild_learned_from_ledger(&GroundedVerdictLedger {
         state_key: lane.as_lane_key().to_string(),
     });
     assert_eq!(
@@ -221,7 +234,7 @@ async fn assert_refused_value_canary_row(row: &RepairedRetryRow) {
         super::field_repair::FIELD_ACTION_LOSSY_DROP_REPAIR,
         "{name}"
     );
-    assert_eq!(repair.field_path, "thinking.enabled.display", "{name}");
+    assert_eq!(repair.field_path, GROUNDED_PATH, "{name}");
     assert_eq!(
         repair.repair_succeeded, row.retry_serves,
         "{name}: the record reports the retry's own outcome",
@@ -242,7 +255,7 @@ async fn assert_refused_value_canary_row(row: &RepairedRetryRow) {
 /// targets have spent the request's allowance, a due canary later in the
 /// chain gets no repaired redispatch.
 ///
-/// Every seat refuses the display value on every attempt, so each seat ahead
+/// Every seat refuses the field value on every attempt, so each seat ahead
 /// of the canary spends one reactive repair and then falls back until the
 /// allowance is gone, and the canary seat -- whose verdict is acting with its
 /// canary due -- restores the field and draws the same rejection with nothing
@@ -254,7 +267,7 @@ async fn assert_refused_value_canary_row(row: &RepairedRetryRow) {
 async fn a_due_canary_after_the_request_allowance_is_spent_redispatches_nothing() {
     let allowance = usize::from(super::repair_budget::REPAIRS_PER_REQUEST);
     let canary_seat = format!("m{allowance}");
-    let (router, observed) = install_display_seats(allowance + 1, false);
+    let (router, observed) = install_refused_value_seats(allowance + 1, false);
     plant_eligible_with_canary_due(&router, &canary_seat);
 
     let dispatched = router
@@ -285,10 +298,10 @@ async fn a_due_canary_after_the_request_allowance_is_spent_redispatches_nothing(
 
 // --- two repairs in one walk ----------------------------------------------
 
-/// The canary seat answers the display rejection while the field is carried and
+/// The canary seat answers the refused-value rejection while the field is carried and
 /// is unavailable otherwise; the fallback seat refuses the test-only field
 /// outright and serves a request without it; the seat that does both refuses
-/// the display value first, then the test-only field, then serves.
+/// the field value first, then the test-only field, then serves.
 #[derive(Clone, Copy)]
 enum TwoRepairRole {
     Canary,
@@ -303,9 +316,9 @@ struct TwoRepairSeat {
 
 impl TwoRepairSeat {
     fn answer(&self, req: &ChatRequest) -> Result<()> {
-        let carried_display = self.observed.record(req);
+        let carried_field = self.observed.record(req);
         match self.role {
-            TwoRepairRole::Canary if carried_display => Err(display_rejection()),
+            TwoRepairRole::Canary if carried_field => Err(refused_value_rejection()),
             TwoRepairRole::Canary => Err(Error::upstream(
                 "two-repair-mock",
                 503,
@@ -317,7 +330,7 @@ impl TwoRepairSeat {
                 refused_field_body(),
             )),
             TwoRepairRole::Fallback => Ok(()),
-            TwoRepairRole::Both if carried_display => Err(display_rejection()),
+            TwoRepairRole::Both if carried_field => Err(refused_value_rejection()),
             TwoRepairRole::Both if carries_refused_field(req) => Err(Error::upstream(
                 "two-repair-mock",
                 400,
@@ -403,7 +416,7 @@ fn install_two_repair_seats(roles: &[TwoRepairRole]) -> (Router, Vec<Arc<Observe
 /// whose repaired retry served and committed. Both reach the request-level
 /// WARN, one line each, in the order they fired.
 ///
-/// The fallback seat carries a resident display verdict only so the chain
+/// The fallback seat carries a resident grounded verdict only so the chain
 /// filter demotes it beside the canary seat and keeps the configured order;
 /// it is neither eligible nor due, so it neither pre-flights nor canaries.
 ///
@@ -443,7 +456,7 @@ fn a_canary_lossy_repair_and_a_fallback_repair_each_keep_their_record() {
     assert_eq!(
         observed[0].carried_per_attempt(),
         vec![true, false, false],
-        "premise: the canary carried the display field, then its repaired retry went out, \
+        "premise: the canary carried the grounded field, then its repaired retry went out, \
          and its 503 took the request's one same-target retry",
     );
     assert_eq!(

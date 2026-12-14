@@ -24,7 +24,7 @@ use routectl_core::{ChatRequest, ToolDef};
 
 use super::Router;
 use super::probe_test_support::{
-    GROUNDED_PATH, OkProvider, RECHECK_PATH, grounding_request, lane,
+    OkProvider, RECHECK_PATH, UNVALIDATED_PATH, grounding_request, lane,
     remote_router_without_negative,
 };
 use crate::field_verdict::FieldVerdictKey;
@@ -128,11 +128,14 @@ async fn a_lapsed_negative_the_recheck_does_not_own_still_clears_on_an_ordinary_
                 ..Default::default()
             },
         ),
-        ("field row no count validates", field_key(GROUNDED_PATH), {
-            let mut req = ChatRequest::default();
-            req.routectl_internal.anthropic_thinking_display = Some("summarized".to_string());
-            req
-        }),
+        (
+            "field row no count validates",
+            field_key(UNVALIDATED_PATH),
+            ChatRequest {
+                temperature: Some(0.5),
+                ..Default::default()
+            },
+        ),
     ];
     for (class, key, req) in rows {
         // Arrange
@@ -190,7 +193,7 @@ fn only_a_lane_with_a_free_count_makes_a_validated_row_recheck_only() {
     assert!(!super::negative_recovers_only_by_recheck(
         crate::router::FieldRepairTable::default(),
         &lane_key,
-        &field_key(GROUNDED_PATH),
+        &field_key(UNVALIDATED_PATH),
         KIND
     ));
 }
@@ -258,9 +261,11 @@ async fn a_due_canary_never_restores_a_field_the_recheck_owns() {
 async fn a_due_canary_still_restores_a_field_the_recheck_does_not_own() {
     // Arrange
     let router = ok_router().with_capability_writes_assumed_durable_for_tests();
-    plant_due_canary_verdict(&router, GROUNDED_PATH);
-    let mut req = ChatRequest::default();
-    req.routectl_internal.anthropic_thinking_display = Some("summarized".to_string());
+    plant_due_canary_verdict(&router, UNVALIDATED_PATH);
+    let req = ChatRequest {
+        temperature: Some(0.5),
+        ..Default::default()
+    };
 
     // Act
     let dispatched = router.complete_with_options(req, Default::default()).await;
@@ -268,7 +273,7 @@ async fn a_due_canary_still_restores_a_field_the_recheck_does_not_own() {
     // Assert
     assert!(dispatched.result.is_ok(), "{:?}", dispatched.result.err());
     assert!(
-        !resident(&router, &field_key(GROUNDED_PATH)),
+        !resident(&router, &field_key(UNVALIDATED_PATH)),
         "the canary's unrepaired success disproved and cleared the negative",
     );
 }

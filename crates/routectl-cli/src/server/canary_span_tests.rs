@@ -63,9 +63,10 @@ use crate::handlers::usage_capture::{UsageCapture, build_usage_draft};
 use crate::server::capability_rebuild;
 use crate::server::test_support::{drain_usage_writer_strict, isolate_usage_db};
 
-/// The one grounded row in the closed table -- the field a pre-flight rewrite
-/// drops and a canary restores.
-const FIELD_PATH: &str = "thinking.enabled.display";
+/// A grounded Drop row -- the field a pre-flight rewrite drops and a canary
+/// restores. One no free token count validates: a count-validated row's negative
+/// is owned by the count re-check and is never canaried.
+const FIELD_PATH: &str = "temperature";
 
 /// The cadence this file walks, as a LITERAL.
 ///
@@ -130,14 +131,9 @@ struct Seat {
 }
 
 impl Seat {
-    /// Whether `req` still emits the grounded wire field through EITHER canonical
-    /// carrier.
-    ///
-    /// Both, because a rewrite that dropped one and left the other would still
-    /// ship the field on the wire -- the defect a single-carrier check cannot see.
+    /// Whether `req` still emits the grounded wire field.
     fn carries_field(req: &ChatRequest) -> bool {
-        req.routectl_internal.anthropic_thinking_display.is_some()
-            || req.reasoning.as_ref().is_some_and(|r| r.exclude.is_some())
+        req.temperature.is_some()
     }
 
     fn record(&self, req: &ChatRequest) {
@@ -278,11 +274,10 @@ fn router_with(config: &Arc<Config>, seat: Arc<Seat>) -> Router {
     router.with_capability_writes_assumed_durable_for_tests()
 }
 
-/// A request carrying the grounded field through BOTH canonical carriers, plus an
-/// active thinking request so a drop removes the field without disabling the
-/// feature.
+/// A request carrying the grounded field, plus an active thinking request so a
+/// drop removes the field without disabling the feature.
 fn req() -> ChatRequest {
-    let mut req = ChatRequest {
+    ChatRequest {
         model: ALIAS.to_string(),
         messages: vec![Message {
             role: Role::User,
@@ -299,13 +294,12 @@ fn req() -> ChatRequest {
         reasoning: Some(ReasoningConfig {
             effort: None,
             max_tokens: Some(2048),
-            exclude: Some(true),
+            exclude: None,
             enabled: Some(true),
         }),
+        temperature: Some(0.5),
         ..Default::default()
-    };
-    req.routectl_internal.anthropic_thinking_display = Some("summarized".into());
-    req
+    }
 }
 
 /// Run the blocking startup warm off the runtime thread.

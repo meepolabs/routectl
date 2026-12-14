@@ -87,6 +87,12 @@ fn a_sampling_param_drop_declares_its_root_pointer_on_a_root_spelling_wire() {
 #[test]
 fn no_sampling_param_row_has_a_recheck_payload() {
     let mut req = req_on(ALIAS);
+    req.routectl_internal.anthropic_thinking_display = None;
+    req.reasoning = None;
+    assert!(
+        !super::FieldSurface::AnthropicThinkingDisplay.present_in(&req),
+        "premise: the request does not carry the count-validated display row",
+    );
     for (param, name, _) in sampling_params() {
         set_sampling_param(&mut req, param, 0.5);
         assert!(

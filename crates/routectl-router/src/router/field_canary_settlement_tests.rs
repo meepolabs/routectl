@@ -42,8 +42,9 @@ use crate::field_canary::CanaryOutcome;
 use crate::field_verdict::FieldVerdictKey;
 use crate::resolved::ResolvedModel;
 
-/// The one grounded row in the closed table.
-const GROUNDED_PATH: &str = "thinking.enabled.display";
+/// A grounded Drop row no free token count validates: a count-validated row's
+/// negative is owned by the count re-check and is never canaried.
+const GROUNDED_PATH: &str = "temperature";
 
 /// The lane this stage acts on.
 const ANTHROPIC: &str = "anthropic-api";
@@ -55,9 +56,10 @@ const ALIAS: &str = "field-canary-alias";
 /// How long a planted verdict stays unexpired.
 const NOT_LAPSED: Duration = Duration::from_hours(1);
 
-/// A rejection body shaped like the captured envelope. Carries no secret, and
-/// is NOT what makes the repair fire -- the fixture injects the resolution.
-const FIELD_REJECT_BODY: &str = r#"{"error":{"type":"invalid_request_error","message":"thinking.enabled.display: Input should be 'summarized', 'omitted'"}}"#;
+/// A rejection body in the location-prefix shape of the captured display
+/// envelope, naming the grounded path. Carries no secret, and is NOT what
+/// makes the repair fire -- the fixture injects the resolution.
+const FIELD_REJECT_BODY: &str = r#"{"error":{"type":"invalid_request_error","message":"temperature: Input should be less than or equal to 1"}}"#;
 
 fn grounded_key() -> String {
     crate::field_capability::field_capability_key(GROUNDED_PATH)
@@ -73,16 +75,15 @@ fn verdict_key(state_key: &str) -> FieldVerdictKey {
     .expect("a qualified path mints a key")
 }
 
-/// Whether a request still emits the grounded wire field through EITHER
-/// canonical carrier.
+/// Whether a request still emits the grounded wire field.
 fn carries_field(req: &ChatRequest) -> bool {
-    req.routectl_internal.anthropic_thinking_display.is_some()
-        || req.reasoning.as_ref().is_some_and(|r| r.exclude.is_some())
+    req.temperature.is_some()
 }
 
-/// A request carrying the grounded field through BOTH canonical carriers.
+/// A request carrying the grounded field and no other grounded row, beside an
+/// active thinking request the canary must carry through untouched.
 fn req_on(alias: &str) -> ChatRequest {
-    let mut req = ChatRequest {
+    ChatRequest {
         model: alias.into(),
         messages: vec![Message {
             role: Role::User,
@@ -99,13 +100,12 @@ fn req_on(alias: &str) -> ChatRequest {
         reasoning: Some(ReasoningConfig {
             effort: None,
             max_tokens: Some(2048),
-            exclude: Some(true),
+            exclude: None,
             enabled: Some(true),
         }),
+        temperature: Some(0.5),
         ..Default::default()
-    };
-    req.routectl_internal.anthropic_thinking_display = Some("updates".into());
-    req
+    }
 }
 
 // --- routers and targets -----------------------------------------------
@@ -488,15 +488,15 @@ async fn the_canary_request_is_recorded_as_a_restoration_not_as_a_rewrite() {
     let record = dispatched
         .meta
         .field_preflight
-        .first()
-        .expect("the walk records its decision");
+        .iter()
+        .find(|record| record.field_path == Some(GROUNDED_PATH))
+        .expect("the walk records its decision on the canaried row");
     assert!(
         !record.acted,
         "a canary rewrote nothing, so claiming it acted would be a false claim about \
          the dispatched bytes",
     );
     assert_eq!(record.reason, FIELD_PREFLIGHT_CANARY_RESTORED);
-    assert_eq!(record.field_path, Some(GROUNDED_PATH));
 }
 
 #[tokio::test]

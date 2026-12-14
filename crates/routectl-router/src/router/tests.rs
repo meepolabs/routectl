@@ -2570,7 +2570,7 @@ fn carry_over_learned_from_rebuilds_the_field_verdict_facade_sharing_in_flight()
 
     let key = FieldVerdictKey::new(
         &crate::state_key::StateKey::fixture("prod-target"),
-        "thinking.enabled.display",
+        "temperature",
         "anthropic-api",
     )
     .expect("a qualified path mints a key");

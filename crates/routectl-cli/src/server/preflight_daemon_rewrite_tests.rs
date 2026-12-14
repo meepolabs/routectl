@@ -61,6 +61,33 @@ async fn a_daemon_request_forwards_unchanged_when_no_verdict_is_resident() {
 // The canary, through the daemon
 // ---------------------------------------------------------------------------
 
+/// A grounded Drop row no free token count validates. The display row's
+/// negative is owned by the count re-check and is never canaried, so the canary
+/// is driven on this row instead.
+const CANARIED_PATH: &str = "temperature";
+
+/// The client body carrying the canaried row's field and nothing else the
+/// closed table names.
+fn body_with_canaried_field() -> Value {
+    json!({
+        "model": ALIAS,
+        "max_tokens": 64,
+        "temperature": 0.5,
+        "messages": [{ "role": "user", "content": "hello" }],
+    })
+}
+
+impl Recorder {
+    /// Per attempt, in order: whether it still carried the canaried row's field.
+    fn carried_canaried_per_attempt(&self) -> Vec<bool> {
+        self.seen
+            .lock()
+            .iter()
+            .map(|req| req.temperature.is_some())
+            .collect()
+    }
+}
+
 /// A daemon request that is the canary sends the field UNREPAIRED, its success
 /// clears the verdict, and the NEXT HTTP request forwards unchanged.
 ///
@@ -87,16 +114,16 @@ async fn a_daemon_canary_request_clears_the_verdict_and_the_next_request_forward
     let (config, dir) = daemon_config();
     let recorder = Arc::new(Recorder::default());
     let router = router_with(&config, Arc::clone(&recorder));
-    plant_acting_field_verdict_for_tests(&router, STATE_KEY, FIELD_PATH, 1);
-    routectl_router::make_field_canary_due_for_tests(&router, STATE_KEY, FIELD_PATH);
+    plant_acting_field_verdict_for_tests(&router, STATE_KEY, CANARIED_PATH, 1);
+    routectl_router::make_field_canary_due_for_tests(&router, STATE_KEY, CANARIED_PATH);
     let daemon = spawn_daemon(config, dir, router).await;
 
     // The canary request: the daemon restores the field, the upstream accepts it, and
     // accepting the field the verdict calls broken is the disproof.
-    let first = post_inference(&daemon, &body_with_field()).await;
+    let first = post_inference(&daemon, &body_with_canaried_field()).await;
     assert_eq!(first, reqwest::StatusCode::OK);
     assert_eq!(
-        recorder.carried_per_attempt(),
+        recorder.carried_canaried_per_attempt(),
         vec![true],
         "the canary request carried the field UNREPAIRED over the wire",
     );
@@ -120,10 +147,10 @@ async fn a_daemon_canary_request_clears_the_verdict_and_the_next_request_forward
     );
 
     // The observable consequence, over a second real request.
-    let second = post_inference(&daemon, &body_with_field()).await;
+    let second = post_inference(&daemon, &body_with_canaried_field()).await;
     assert_eq!(second, reqwest::StatusCode::OK);
     assert_eq!(
-        recorder.carried_per_attempt(),
+        recorder.carried_canaried_per_attempt(),
         vec![true, true],
         "and with the verdict cleared the NEXT HTTP request forwards unchanged rather \
          than being rewritten",

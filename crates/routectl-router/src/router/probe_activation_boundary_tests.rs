@@ -22,8 +22,9 @@ use super::Router;
 use super::probe_payload_capture::ProbeFieldCapture;
 use super::probe_test_support::{
     BodyAssertingProvider, FailingProvider, GROUNDED_PATH, OkProvider, RECHECK_PATH, RECHECK_VALUE,
-    grounding_request, plant_acting_negative, plant_eligible_verdict, recheck_value, remote_router,
-    remote_router_without_negative, router_on_base, router_on_base_with_failure_threshold,
+    UNVALIDATED_PATH, grounding_request, plant_acting_negative, plant_eligible_verdict,
+    recheck_value, remote_router, remote_router_without_negative, router_on_base,
+    router_on_base_with_failure_threshold,
 };
 use crate::config::Config;
 use crate::field_verdict::FieldVerdictKey;
@@ -99,9 +100,9 @@ async fn a_request_carrying_a_grounded_field_on_a_lane_with_no_negative_queues_n
 
 #[tokio::test]
 async fn an_acting_negative_on_a_row_a_count_does_not_validate_queues_nothing() {
-    // The grounded display row is not count-validated: a count accepting the
-    // field proves nothing about a completion. An acting negative on it, with
-    // the request carrying it, must still queue nothing.
+    // A row no count validates: a count accepting the field proves nothing
+    // about a completion. An acting negative on it, with the request carrying
+    // it, must still queue nothing.
     let provider = Arc::new(OkProvider {
         count_calls: AtomicUsize::new(0),
     });
@@ -109,14 +110,16 @@ async fn an_acting_negative_on_a_row_a_count_does_not_validate_queues_nothing() 
     plant_acting_negative(
         &router,
         &super::probe_test_support::lane("m1"),
-        GROUNDED_PATH,
+        UNVALIDATED_PATH,
         "anthropic-api",
     );
-    let mut req = routectl_core::ChatRequest::default();
-    req.routectl_internal.anthropic_thinking_display = Some("summarized".to_string());
+    let req = routectl_core::ChatRequest {
+        temperature: Some(0.5),
+        ..Default::default()
+    };
     assert!(
         super::field_repair::present_rows(crate::router::FieldRepairTable::default(), &req)
-            .any(|row| row.path == GROUNDED_PATH),
+            .any(|row| row.path == UNVALIDATED_PATH),
         "premise: the request carries the un-validated row"
     );
 
@@ -395,11 +398,11 @@ fn kind_rows() -> Vec<KindRow> {
     #[cfg(feature = "bedrock")]
     rows.extend([
         KindRow {
-            name: "bedrock, an Anthropic-family model",
+            name: "bedrock, an Anthropic-family model: no captured count grounds the row there",
             provider_toml: "format = \"bedrock-invoke\"\ncloud = { name = \"aws\", region = \"us-west-2\" }\ncredential = \"aws://chain\"\nauth = \"aws-sigv4\"\n",
             kind: "bedrock",
             upstream: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-            queues: true,
+            queues: false,
         },
         KindRow {
             name: "bedrock, a model with no token count",
@@ -413,10 +416,11 @@ fn kind_rows() -> Vec<KindRow> {
 }
 
 #[test]
-fn only_a_kind_with_a_free_token_count_queues_a_re_check() {
+fn only_a_kind_with_a_grounded_free_token_count_queues_a_re_check() {
     // Every row carries an acting negative on the count-validated row and an
     // admitted request carrying it, so the ONLY difference between a queuing row
-    // and a silent one is whether a free count exists for the kind and model.
+    // and a silent one is whether the kind and model have a free count that a
+    // committed count capture grounds.
     let rows = kind_rows();
     assert!(
         rows.iter().any(|row| row.queues) && rows.iter().any(|row| !row.queues),

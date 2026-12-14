@@ -404,9 +404,27 @@ fn single_seat(alias: &str, answer: Answer) -> (Router, Arc<Observed>) {
     (router, observed.remove(0))
 }
 
-/// Plant a resident but LAPSED field verdict for `state_key`, through the
-/// registry's own carry-over import seam -- never by parsing a rejection
-/// envelope, and never by reaching into the verdict lifecycle.
+/// A grounded Drop row no free token count validates, for the clear tests: a
+/// count-validated row's negative is owned by the count re-check and does not
+/// lapse at its deadline, so it is never the lapsed verdict a request clears.
+const CLEARABLE_PATH: &str = "temperature";
+
+fn clearable_key() -> String {
+    crate::field_capability::field_capability_key(CLEARABLE_PATH)
+        .expect("the clearable path is a well-formed qualified path")
+}
+
+/// [`req_on`], also carrying the clearable row's field.
+fn clearable_req_on(alias: &str) -> ChatRequest {
+    let mut req = req_on(alias);
+    req.temperature = Some(0.5);
+    req
+}
+
+/// Plant a resident but LAPSED field verdict on the clearable row for
+/// `state_key`, through the registry's own carry-over import seam -- never by
+/// parsing a rejection envelope, and never by reaching into the verdict
+/// lifecycle.
 ///
 /// Lapsed rather than acting on purpose: an ACTING verdict hands out no repair
 /// guard (that is the single-flight contract), so the state in which a request
@@ -432,7 +450,7 @@ fn plant_lapsed_verdict(router: &Router, state_key: &str) {
             state_key: crate::router::probe_test_support::seat_chain_lane(state_key)
                 .as_lane_key()
                 .to_string(),
-            feature_key: rejected_key(),
+            feature_key: clearable_key(),
             verdict: crate::learned_capability::EntryVerdict::Negative,
             signal: routectl_core::capability::SignalTier::SelfIdentifying,
             observations: 1,
@@ -452,13 +470,22 @@ fn plant_lapsed_verdict(router: &Router, state_key: &str) {
 /// "mutated resident state" is a fact about the STORE, not about one key's
 /// acting status.
 pub(super) fn verdict_resident(router: &Router, state_key: &str) -> bool {
+    key_resident(router, state_key, &rejected_key())
+}
+
+/// [`verdict_resident`] for the clearable row's key.
+fn clearable_resident(router: &Router, state_key: &str) -> bool {
+    key_resident(router, state_key, &clearable_key())
+}
+
+fn key_resident(router: &Router, state_key: &str, key: &str) -> bool {
     router
         .learned_capability_snapshot()
         .into_iter()
         .any(|entry| {
             entry.state_key
                 == crate::router::probe_test_support::seat_chain_lane(state_key).as_lane_key()
-                && entry.feature_key == rejected_key()
+                && entry.feature_key == key
         })
 }
 
@@ -865,7 +892,7 @@ async fn an_accepted_field_clears_a_resident_verdict_through_the_event_sink() {
     plant_lapsed_verdict(&router, "m0");
 
     let dispatched = router
-        .complete_with_options(req_on(ALIAS), RouterOptions::new())
+        .complete_with_options(clearable_req_on(ALIAS), RouterOptions::new())
         .await;
 
     assert!(dispatched.result.is_ok(), "the accepted request serves");
@@ -878,7 +905,7 @@ async fn an_accepted_field_clears_a_resident_verdict_through_the_event_sink() {
     );
     assert_eq!(
         dispatched.meta.cleared_capabilities[0].capability_key,
-        rejected_key(),
+        clearable_key(),
         "the cleared row names the same key a commit would have written, or the rebuild would \
          remove a different entry than the one that was cleared",
     );
@@ -898,7 +925,7 @@ async fn count_tokens_clears_a_resident_verdict_through_the_event_sink() {
     let (router, seen) = single_seat(ALIAS, Answer::ServeImmediately);
     plant_lapsed_verdict(&router, "m0");
 
-    let counted = router.count_tokens_with_meta(req_on(ALIAS)).await;
+    let counted = router.count_tokens_with_meta(clearable_req_on(ALIAS)).await;
 
     assert!(counted.result.is_ok(), "the accepted count serves");
     assert_eq!(seen.calls(), 1, "nothing repairs");
@@ -909,7 +936,7 @@ async fn count_tokens_clears_a_resident_verdict_through_the_event_sink() {
     );
     assert_eq!(
         counted.meta.cleared_capabilities[0].capability_key,
-        rejected_key(),
+        clearable_key(),
         "under the same key the messages walks emit",
     );
 }
@@ -1389,15 +1416,15 @@ async fn the_result_only_count_tokens_cannot_clear_a_resident_verdict() {
     let (router, _seen) = single_seat(ALIAS, Answer::ServeImmediately);
     plant_lapsed_verdict(&router, "m0");
     assert!(
-        verdict_resident(&router, "m0"),
+        clearable_resident(&router, "m0"),
         "premise: a resident verdict exists to be wrongly cleared",
     );
 
-    let counted = router.count_tokens(req_on(ALIAS)).await;
+    let counted = router.count_tokens(clearable_req_on(ALIAS)).await;
 
     assert!(counted.is_ok(), "the accepted count serves");
     assert!(
-        verdict_resident(&router, "m0"),
+        clearable_resident(&router, "m0"),
         "a result-only call must NOT clear a resident verdict: the removal would be invisible \
          to the ledger and the next rebuild would resurrect it",
     );
@@ -1429,10 +1456,12 @@ async fn the_with_meta_count_tokens_still_settles_both_directions() {
     // Clear direction.
     let (clearing, _clear_seen) = single_seat(ALIAS, Answer::ServeImmediately);
     plant_lapsed_verdict(&clearing, "m0");
-    let cleared = clearing.count_tokens_with_meta(req_on(ALIAS)).await;
+    let cleared = clearing
+        .count_tokens_with_meta(clearable_req_on(ALIAS))
+        .await;
     assert!(cleared.result.is_ok(), "the accepted count serves");
     assert!(
-        !verdict_resident(&clearing, "m0"),
+        !clearable_resident(&clearing, "m0"),
         "the settling walk drops the resident verdict",
     );
     assert_eq!(
@@ -2138,13 +2167,15 @@ mod probe_value_bound_tests {
 
     /// A probe payload is captured only from a row a token count validates
     /// (`recheck_payloads`), and `ProbePayload::new` bounds its value by the
-    /// modeled display vocabulary, not by a byte ceiling. So for every
-    /// grounded row, an oversized carrier either never reaches a probe
-    /// (`value_in` is `None`, or the row is not count-validated) or is a
-    /// value the constructor accepts.
+    /// modeled display vocabulary, not by a byte ceiling. So an oversized
+    /// carrier reaches a capture only on the count-validated display row, and
+    /// the constructor refuses it there: no oversized value is ever retained
+    /// by a probe.
     ///
-    /// Mutation check: set `count_tokens_validates: true` in `effort_row!`
-    /// -> red (an oversized effort becomes probe-eligible).
+    /// Mutation checks: set `count_tokens_validates: true` in `effort_row!`
+    /// -> red (the oversized effort is captured too); drop the vocabulary
+    /// check from `ProbePayload::new` -> red (the oversized display value is
+    /// accepted).
     #[test]
     fn no_grounded_row_carries_an_oversized_value_into_a_probe_payload() {
         let req = oversized_req();
@@ -2152,23 +2183,13 @@ mod probe_value_bound_tests {
 
         for row in super::super::grounded_table() {
             let value = row.surface.value_in(&req);
-            let accepted = value
-                .as_ref()
-                .is_some_and(|v| ProbePayload::new(row.path, v.clone(), &[], &[], false).is_some());
             if value.as_ref().is_some_and(|v| v.len() >= OVERSIZED_LEN) {
-                assert!(
-                    !accepted,
-                    "{}: the constructor refuses an oversized value",
-                    row.path
-                );
                 oversized_rows.push(row.path);
             }
-            assert!(
-                !row.count_tokens_validates || value.is_none() || accepted,
-                "{}: a count-validated row would capture an unbounded value",
-                row.path,
-            );
         }
+        let captured: Vec<_> =
+            super::super::recheck_payloads(crate::router::FieldRepairTable::grounded_only(), &req)
+                .collect();
 
         assert_eq!(
             oversized_rows.len(),
@@ -2176,10 +2197,20 @@ mod probe_value_bound_tests {
             "control: the display, three thinking-type and six effort rows read \
              the oversized carriers: {oversized_rows:?}",
         );
-        let captured: Vec<_> =
-            super::super::recheck_payloads(crate::router::FieldRepairTable::grounded_only(), &req)
-                .collect();
-        assert!(captured.is_empty(), "{captured:?}");
+        assert_eq!(
+            captured
+                .iter()
+                .map(|(path, value)| (*path, value.len()))
+                .collect::<Vec<_>>(),
+            vec![(super::REJECTED_PATH, OVERSIZED_LEN)],
+            "only the count-validated display row captures its carrier",
+        );
+        for (path, value) in captured {
+            assert!(
+                ProbePayload::new(path, value, &[], &[], false).is_none(),
+                "{path}: the constructor refuses an oversized value",
+            );
+        }
     }
 }
 
@@ -2267,6 +2298,7 @@ include!("field_repair_beta_chain_tests.rs");
 include!("field_repair_chain_tests.rs");
 
 include!("field_repair_declare_tests.rs");
+include!("field_repair_count_recheck_tests.rs");
 
 /// A Responses client's request asking for a reasoning summary: the ingress
 /// carries it as `thinking.display = "summarized"` and keeps the summary in

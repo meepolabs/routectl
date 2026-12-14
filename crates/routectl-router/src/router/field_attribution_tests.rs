@@ -663,24 +663,28 @@ fn a_target_with_a_kind_and_no_egress_plans_nothing() {
 }
 
 /// An attributable Mantle anthropic lane on a claude upstream is
-/// probe-eligible, which stays inert only while no grounded row is
-/// count-validated: a probe captures count-validated rows alone. A grounded
-/// row turning count-validated makes Mantle probes live, and this pin is
+/// probe-eligible, which stays inert only while no row its own view carries is
+/// count-validated: a probe captures count-validated rows alone. The one
+/// count-validated grounded row (display) is outside the Mantle allowlist, so
+/// the lane's view presents none, and a Mantle row turning count-validated is
 /// where that surfaces.
 ///
-/// Mutation check: set `count_tokens_validates: true` on one grounded row ->
-/// red on the second assertion.
+/// Mutation check: set `count_tokens_validates: true` on a row in
+/// `ANTHROPIC_API_MANTLE_ROWS` -> red on the second assertion.
 #[cfg(feature = "bedrock")]
 #[test]
-fn a_mantle_anthropic_lane_is_probe_eligible_and_no_grounded_row_is_count_validated() {
+fn a_mantle_anthropic_lane_is_probe_eligible_and_carries_no_count_validated_row() {
     let router = router_on(ANTHROPIC_MANTLE);
 
     let kind = router.probe_lane_kind(PROVIDER, false, "claude-sonnet-4-5");
 
     assert_eq!(kind, Some("anthropic-api"));
     let validated: Vec<&str> = super::FieldRepairTable::grounded_only()
-        .rows()
-        .iter()
+        .for_lane(
+            "anthropic-api",
+            Some(routectl_core::wire_check::EgressKind::AnthropicApiMantle),
+        )
+        .lane_rows()
         .filter(|row| row.count_tokens_validates)
         .map(|row| row.path)
         .collect();

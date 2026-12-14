@@ -46,7 +46,7 @@ async fn a_canary_repaired_retry_declares_its_drop_and_the_canary_itself_declare
     );
     assert_eq!(
         site_declarations(&attempts[1], EditSite::Canary),
-        [("/thinking/display".to_owned(), EditKind::Remove)]
+        [("/temperature".to_owned(), EditKind::Remove)]
     );
 }
 

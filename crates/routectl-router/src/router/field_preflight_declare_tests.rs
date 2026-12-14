@@ -36,7 +36,7 @@ async fn a_preflight_drop_declares_the_removed_field() {
     assert_eq!(
         preflight_declarations(&seen.attempt(0)),
         [(
-            "/thinking/display".to_owned(),
+            "/temperature".to_owned(),
             routectl_core::wire_check::EditKind::Remove
         )]
     );
