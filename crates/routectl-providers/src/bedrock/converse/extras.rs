@@ -80,24 +80,28 @@ pub(super) fn build_additional_fields(
     provider_actions.flush();
     flush_foreign_dialect_tally(cfg, &foreign);
 
-    // Drop the request's router-withheld client flags; every other flag
-    // reaches the wire verbatim and the operator floor is never withheld.
-    // Invoke applies the same withhold. See `super::super::betas` for the
-    // full contract.
-    withhold_client_betas(cfg, req, &mut bag);
-
-    // Final pass: Anthropic forbids active `thinking` alongside a
-    // `tool_choice` that forces tool use. Strip it from the bag when
-    // toolChoice has resolved to `{any:{}}` or `{tool:{name}}`. Runs
-    // last so the check operates on the fully composed bag
-    // (insert_thinking + provider_extras, filtered for managed keys),
-    // matching the wire body the request will carry.
+    // Anthropic forbids active `thinking` alongside a `tool_choice` that
+    // forces tool use. Strip it from the bag when toolChoice has resolved to
+    // `{any:{}}` or `{tool:{name}}`. Runs after every bag writer so the check
+    // operates on the fully composed bag (insert_thinking + provider_extras,
+    // filtered for managed keys), matching the wire body the request will
+    // carry.
     strip_thinking_when_tool_choice_forces_use(cfg, req, &mut bag, tool_choice);
 
     // After every bag writer and the forced-tool strip, and before the passes
     // that read the bag, so a withheld member neither counts its converted
     // format's lost keys, implies a beta, nor draws the inert-cache warning.
+    // Before the beta withhold too: on a non-Claude model the router has
+    // already marked every client flag withheld, and the projection must see
+    // those flags to declare and count their loss as its own.
     project_bag_for_non_claude(cfg, req, &mut bag);
+
+    // Drop the request's router-withheld client flags; every other flag
+    // reaches the wire verbatim and the operator floor is never withheld.
+    // Invoke applies the same withhold. See `super::super::betas` for the
+    // full contract. After the projection, a non-Claude bag holds only the
+    // operator floor, so this drops and counts nothing there.
+    withhold_client_betas(cfg, req, &mut bag);
     let converted_format_keys = if bag.contains_key("output_config") {
         count_converted_format_key_loss(converted_format_keys)
     } else {
@@ -395,9 +399,12 @@ fn count_converted_format_key_loss(dropped: DroppedFormatKeys) -> DroppedFormatK
 /// that proves nothing (an inference-profile ARN) keeps the bag whole, as a
 /// Claude id does.
 ///
-/// Each withheld member is declared removed at its own pointer (a key that is
-/// not token-shaped stays undeclared), and the request counts once, whatever
-/// it lost.
+/// Each withheld member is declared removed at its own pointer, and a member
+/// cut to the operator's part (a client flag beside an operator beta pin, a
+/// client value merged under an operator key) declared rewritten; a key that
+/// is not token-shaped stays undeclared. The request counts once, whatever it
+/// lost. Runs before the router-selected beta withhold, so the client flags
+/// the router marked withheld for this model are this pass's loss.
 /// TRANSLATION-DROP: lane=bedrock-converse class=anthropic_format_unrepresentable test=a_non_claude_converse_bag_withholds_every_anthropic_member_and_counts_once
 fn project_bag_for_non_claude(
     cfg: &BedrockConfig,
@@ -413,6 +420,7 @@ fn project_bag_for_non_claude(
         if let Some(kept) = operator_member(req, &key, &value) {
             if kept != value {
                 declare_bag_member(tap, &key, EditKind::Rewrite);
+                withheld.push(key.clone());
             }
             bag.insert(key, kept);
             continue;

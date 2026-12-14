@@ -38,6 +38,17 @@ fn converse_drop_count() -> u64 {
     drop_count("bedrock-converse")
 }
 
+/// The Converse count of requests whose bag withheld members a non-Claude
+/// model cannot take.
+fn converse_unrepresentable_count() -> u64 {
+    translation_drop_snapshot()
+        .into_iter()
+        .find(|e| {
+            e.lane == "bedrock-converse" && e.drop_class == "anthropic_format_unrepresentable"
+        })
+        .map_or(0, |e| e.drop_count)
+}
+
 fn invoke_drop_count() -> u64 {
     drop_count("bedrock-invoke")
 }
@@ -342,13 +353,15 @@ fn converse_request_without_a_withheld_set_ships_every_client_beta() {
 #[serial(bedrock_converse_anthropic_beta_rejected_by_bedrock)]
 fn a_non_claude_converse_bag_with_every_client_beta_withheld_carries_none_and_counts_once() {
     // Arrange: a non-Claude model refuses the bag key itself, so the router
-    // withholds every client flag the request carries.
+    // withholds every client flag the request carries. The bag's non-Claude
+    // pass owns that loss and counts it under its own class.
     let model_id = "us.amazon.nova-2-lite-v1:0";
     let provider = provider_for(model_id, BedrockApiShape::Converse);
     let mut req = request_with_client_betas();
     req.model = model_id.into();
     req.routectl_internal.withheld_betas = req.anthropic_beta.iter().cloned().collect();
-    let before = converse_drop_count();
+    let (before, unrepresentable_before) =
+        (converse_drop_count(), converse_unrepresentable_count());
 
     // Act
     let body = provider.normalize_request(&req).expect("bedrock normalize");
@@ -360,5 +373,6 @@ fn a_non_claude_converse_bag_with_every_client_beta_withheld_carries_none_and_co
             .is_none(),
         "the bag carries the refused key: {body}"
     );
-    assert_eq!(converse_drop_count() - before, 1);
+    assert_eq!(converse_unrepresentable_count() - unrepresentable_before, 1);
+    assert_eq!(converse_drop_count() - before, 0);
 }

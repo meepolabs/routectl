@@ -1322,7 +1322,10 @@ A request on a forwarded credential withholds nothing: the client owns
 that credential and its beta choices. Each withheld flag is logged at
 `debug` on both `bedrock-invoke` and `bedrock-converse`, and each carrier
 counts the withhold once per request as the `anthropic_beta_rejected_by_bedrock`
-drop class.
+drop class. The non-Anthropic Converse model of step 2 is the exception:
+its client flags go with every other client field the bag withholds from
+it, so the request counts once as `anthropic_format_unrepresentable`
+instead (see [Bedrock body fields](#bedrock-body-fields)).
 
 For a client flag the router let through, the router repairs the
 upstream's rejection itself, on both carriers and for streaming,

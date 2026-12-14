@@ -575,6 +575,107 @@ async fn refusing_every_level_ends_at_the_budget_with_every_sent_level_distinct(
 }
 
 // -----------------------------------------------------------------------
+// A canonical minimal, shipped as low
+// -----------------------------------------------------------------------
+
+/// A Chat or Responses client's canonical `minimal` effort as the ingress
+/// parses it, with the client bytes for the wire check.
+fn canonical_minimal_req(dialect: routectl_core::wire_check::IngressDialect) -> ChatRequest {
+    use routectl_core::wire_check::IngressDialect;
+    let mut req = req_on(ALIAS);
+    req.reasoning = Some(ReasoningConfig {
+        effort: Some("minimal".into()),
+        ..Default::default()
+    });
+    req.provider_extras = None;
+    req.routectl_internal.anthropic_thinking = routectl_core::AnthropicThinking::NotCaptured;
+    req.routectl_internal.anthropic_thinking_display = None;
+    let (provenance, client) = match dialect {
+        IngressDialect::Responses => (
+            routectl_core::RequestProvenance::ResponsesIngress,
+            json!({"model": ALIAS, "input": "hello", "reasoning": {"effort": "minimal"}}),
+        ),
+        _ => (
+            routectl_core::RequestProvenance::OpenaiIngress,
+            json!({
+                "model": ALIAS,
+                "messages": [{"role": "user", "content": "hello"}],
+                "reasoning_effort": "minimal",
+            }),
+        ),
+    };
+    req.routectl_internal.provenance = provenance;
+    req.routectl_internal.ingress_wire = Some(routectl_core::wire_check::IngressWire {
+        dialect,
+        client_version: None,
+        bytes: serde_json::to_vec(&client).expect("serialize").into(),
+    });
+    req
+}
+
+/// A Chat or Responses client's `minimal` ships to anthropic-api as `low`
+/// beside adaptive thinking. A refusal of that `low` listing `high, medium`
+/// is retried once at `medium` and learned as `.low = shape:medium`; the next
+/// request goes out at `medium` with no refusal first.
+///
+/// Mutation check: make the effort reader return the canonical effort
+/// unmapped -> red (the refusal of `low` reaches the client).
+#[tokio::test]
+async fn a_canonical_minimal_refused_as_low_is_retried_at_medium_and_learned() {
+    use routectl_core::wire_check::IngressDialect;
+    for dialect in [IngressDialect::Chat, IngressDialect::Responses] {
+        let seat = ChainSeat::new(Egress::Anthropic, |body, _| {
+            (sent_effort(body) == Some("low")).then(low_refused)
+        });
+        let router = anthropic_router(&seat, ONE_ATTEMPT);
+        let row = dialect.label();
+
+        let first = router
+            .complete_with_options(canonical_minimal_req(dialect), RouterOptions::new())
+            .await;
+
+        assert!(
+            first.result.is_ok(),
+            "{row}: {:?}",
+            first.result.as_ref().err()
+        );
+        let bodies = seat.bodies();
+        assert_eq!(bodies.len(), 2, "{row}: one refused attempt, one retry");
+        assert_eq!(sent_effort(&bodies[0]), Some("low"), "{row}: premise");
+        assert_eq!(
+            thinking_type(&bodies[0]),
+            Some("adaptive"),
+            "{row}: premise"
+        );
+        assert_eq!(sent_effort(&bodies[1]), Some("medium"), "{row}");
+        assert_eq!(
+            verdicts(&first.meta),
+            vec![(key(LOW_PATH), Some(VerdictValue::Shape("medium")))],
+            "{row}",
+        );
+
+        acknowledge(&router, &first);
+        let second = router
+            .complete_with_options(canonical_minimal_req(dialect), RouterOptions::new())
+            .await;
+
+        assert!(second.result.is_ok(), "{row}");
+        let bodies = seat.bodies();
+        assert_eq!(bodies.len(), 3, "{row}: the second request is sent once");
+        assert_eq!(sent_effort(&bodies[2]), Some("medium"), "{row}");
+        assert!(
+            second
+                .meta
+                .field_preflight
+                .iter()
+                .any(|record| record.acted && record.field_path == Some(LOW_PATH)),
+            "{row}: the learned level was applied before dispatch: {:?}",
+            second.meta.field_preflight,
+        );
+    }
+}
+
+// -----------------------------------------------------------------------
 // An effort the egress injected
 // -----------------------------------------------------------------------
 

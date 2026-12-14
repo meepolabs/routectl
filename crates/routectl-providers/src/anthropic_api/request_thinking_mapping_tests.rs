@@ -80,6 +80,29 @@ fn forcing_a_tool(mut req: ChatRequest) -> ChatRequest {
 fn rows() -> Vec<MappingRow> {
     vec![
         (
+            "absent reasoning is no thinking, no effort",
+            {
+                let mut req = request(32_000, ReasoningConfig::default());
+                req.reasoning = None;
+                req
+            },
+            None,
+            None,
+        ),
+        (
+            "enabled false beside effort high is disabled, no effort",
+            request(
+                32_000,
+                ReasoningConfig {
+                    enabled: Some(false),
+                    effort: Some("high".into()),
+                    ..Default::default()
+                },
+            ),
+            Some(json!({"type": "disabled"})),
+            None,
+        ),
+        (
             "effort none is disabled, no effort",
             request(32_000, effort("none")),
             Some(json!({"type": "disabled"})),

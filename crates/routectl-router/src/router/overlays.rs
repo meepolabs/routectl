@@ -206,6 +206,9 @@ pub(super) fn apply_layered_overlays(
     internal.fills_max_tokens = target
         .egress_kind
         .is_some_and(routectl_providers::anthropic_api::egress_fills_max_tokens);
+    internal.composes_anthropic_effort = target
+        .egress_kind
+        .is_some_and(routectl_providers::anthropic_api::egress_composes_anthropic_effort);
     // Operator-configured beta floor: the provider + model
     // `header_extras["anthropic-beta"]` betas, EXCLUDING the
     // client/ingress betas already on `req.anthropic_beta`. The

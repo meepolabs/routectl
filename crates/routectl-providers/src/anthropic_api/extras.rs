@@ -60,6 +60,22 @@ pub const fn egress_fills_max_tokens(egress: EgressKind) -> bool {
     )
 }
 
+/// Whether `egress` composes the canonical effort into an Anthropic
+/// `output_config.effort`, and so ships it in Anthropic's range
+/// ([`crate::effort::anthropic_effort_level`]): the Anthropic Messages body,
+/// direct, through Bedrock's managed surface, or on Invoke, and the Converse
+/// bag. Every other egress ships the canonical effort as it is.
+#[must_use]
+pub const fn egress_composes_anthropic_effort(egress: EgressKind) -> bool {
+    matches!(
+        egress,
+        EgressKind::AnthropicApi
+            | EgressKind::AnthropicApiMantle
+            | EgressKind::BedrockInvoke
+            | EgressKind::BedrockConverse
+    )
+}
+
 /// Resolve the `max_tokens` the request is sized to: caller's request
 /// wins; absent that, the router-supplied per-model ceiling from
 /// `req.routectl_internal.max_output_tokens` (when non-zero) wins;

@@ -42,7 +42,8 @@ pub(crate) fn wire_effort(requested: &str) -> Option<&str> {
 /// An effort the client itself sent on `output_config` is never passed
 /// through here.
 #[cfg(feature = "anthropic-api")]
-pub(crate) fn anthropic_effort_level(level: &str) -> &str {
+#[must_use]
+pub fn anthropic_effort_level(level: &str) -> &str {
     match level {
         "minimal" => "low",
         other => other,

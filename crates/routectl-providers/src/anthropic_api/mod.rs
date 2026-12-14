@@ -122,6 +122,10 @@ fn stream_state_for(provider_id: &str, base_url: &str) -> SseState {
     }
 }
 
+/// The `output_config.effort` level an Anthropic-shape egress composes from
+/// a canonical effort level, for a caller that reads the level the wire
+/// carries.
+pub use crate::effort::anthropic_effort_level;
 #[cfg(feature = "bedrock")]
 pub use crate::mantle::MantleAuth;
 pub use client::{AnthropicApiConfig, AnthropicApiProvider, AuthKind};
@@ -130,6 +134,8 @@ pub use context_management::CONTEXT_MANAGEMENT_BETA;
 /// The `max_tokens` this egress sends when neither the client nor the
 /// router-filled `routectl_internal.max_output_tokens` supplies one.
 pub use extras::DEFAULT_MAX_OUTPUT_TOKENS;
+/// Whether an egress composes the canonical effort in Anthropic's range.
+pub use extras::egress_composes_anthropic_effort;
 /// Whether an egress fills `max_tokens` when the client sent none.
 pub use extras::egress_fills_max_tokens;
 /// The `thinking.type` this egress composes for a request, for a caller

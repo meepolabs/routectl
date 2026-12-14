@@ -8,7 +8,9 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
 use routectl_core::capability::SignalTier;
+use routectl_core::wire_check::EgressKind;
 use routectl_core::{ChatRequest, ReasoningConfig};
+use routectl_providers::anthropic_api::egress_composes_anthropic_effort;
 use routectl_providers::effort::VALID_EFFORT_TOKENS;
 use serde_json::json;
 
@@ -174,6 +176,107 @@ fn the_row_of_the_emitted_level_alone_reads_present() {
             "{name}"
         );
     }
+}
+
+/// A Chat or Responses client's canonical `effort` on an attempt to `egress`,
+/// marked as the router marks the attempt.
+fn canonical_on(
+    egress: EgressKind,
+    provenance: routectl_core::RequestProvenance,
+    effort: &str,
+) -> ChatRequest {
+    let mut req = base_req();
+    req.reasoning = canonical_effort(effort);
+    req.routectl_internal.provenance = provenance;
+    req.routectl_internal.composes_anthropic_effort = egress_composes_anthropic_effort(egress);
+    req
+}
+
+/// The egresses that ship a canonical `minimal`, and the level each ships it
+/// as: `low` on every Anthropic-shape body, `minimal` on the Responses
+/// bodies, which take it.
+const MINIMAL_ON_THE_WIRE: [(EgressKind, &str); 6] = [
+    (EgressKind::AnthropicApi, "low"),
+    (EgressKind::AnthropicApiMantle, "low"),
+    (EgressKind::BedrockInvoke, "low"),
+    (EgressKind::BedrockConverse, "low"),
+    (EgressKind::OpenaiResponses, "minimal"),
+    (EgressKind::OpenaiResponsesMantle, "minimal"),
+];
+
+/// A canonical `minimal` reads as the level the attempt's egress ships: the
+/// `low` row alone is present on an Anthropic-shape egress, the `minimal` row
+/// alone on a Responses egress, for a Chat and a Responses client alike.
+///
+/// Mutation check: make the reader return the canonical effort unmapped ->
+/// red on every Anthropic-shape row.
+#[test]
+fn a_canonical_minimal_reads_as_the_level_its_egress_ships() {
+    let clients = [
+        routectl_core::RequestProvenance::OpenaiIngress,
+        routectl_core::RequestProvenance::ResponsesIngress,
+    ];
+    for (egress, wire) in MINIMAL_ON_THE_WIRE {
+        for provenance in clients {
+            // Arrange
+            let req = canonical_on(egress, provenance, "minimal");
+            let row = format!("{} / {provenance:?}", egress.label());
+
+            // Act
+            let present = present_effort_paths(FieldRepairTable::grounded_only(), &req);
+
+            // Assert
+            assert_eq!(present, vec![format!("{EFFORT_FIELD}.{wire}")], "{row}");
+            assert_eq!(
+                FieldSurface::Effort("minimal").present_in(&req),
+                wire == "minimal",
+                "{row}"
+            );
+        }
+    }
+}
+
+/// An `output_config.effort` the client sent is read as sent on an
+/// Anthropic-shape egress: its `minimal` is the `minimal` row, never `low`.
+#[test]
+fn a_client_sent_minimal_reads_as_sent_on_an_anthropic_shape_egress() {
+    // Arrange
+    let mut req = effort_only("minimal");
+    req.routectl_internal.composes_anthropic_effort =
+        egress_composes_anthropic_effort(EgressKind::AnthropicApi);
+
+    // Act
+    let present = present_effort_paths(FieldRepairTable::grounded_only(), &req);
+
+    // Assert
+    assert_eq!(present, vec!["output_config.effort.minimal"]);
+}
+
+/// A ranked rewrite of the `low` row takes on a canonical `minimal` that an
+/// Anthropic-shape egress ships as `low`: the canonical carrier moves to the
+/// replacement and reads it back.
+///
+/// Mutation check: match the canonical carrier on its own value in
+/// `write_effort` -> red (the rewrite does not take).
+#[test]
+fn a_ranked_rewrite_of_low_moves_a_canonical_minimal_shipped_as_low() {
+    // Arrange
+    let mut req = canonical_on(
+        EgressKind::AnthropicApi,
+        routectl_core::RequestProvenance::ResponsesIngress,
+        "minimal",
+    );
+
+    // Act
+    let took = FieldSurface::Effort("low").rewrite_in(&mut req, "medium");
+
+    // Assert
+    assert!(took);
+    assert_eq!(
+        req.reasoning.and_then(|r| r.effort).as_deref(),
+        Some("medium")
+    );
+    assert!(req.provider_extras.is_none(), "no output_config is created");
 }
 
 /// A rewrite moves every carrier holding the refused level and nothing else:

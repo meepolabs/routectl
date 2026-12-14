@@ -640,3 +640,83 @@ fn a_non_token_member_is_withheld_and_counted_but_undeclared() {
     assert!(strip_declarations(&tap).is_empty());
     assert_eq!(after - before, 1);
 }
+
+const BETA_REJECTED: &str = "anthropic_beta_rejected_by_bedrock";
+const OTHER_CLIENT_BETA: &str = "other-client-flag-2026-01-01";
+
+/// A request carrying `operator` pins beside `client` flags, with `withheld`
+/// marked withheld for the lane as the router marks them.
+fn routed_beta_request(operator: &[&str], client: &[&str], withheld: &[&str]) -> ChatRequest {
+    let to_vec = |flags: &[&str]| -> Vec<String> { flags.iter().map(|f| f.to_string()).collect() };
+    let mut req = base_request(Client::Anthropic);
+    req.anthropic_beta = to_vec(&[operator, client].concat());
+    req.routectl_internal.operator_betas = to_vec(operator);
+    req.routectl_internal.withheld_betas = to_vec(withheld).into();
+    req
+}
+
+/// On a non-Claude model the router marks every client flag withheld; the
+/// projection still owns that loss. A client flag alone is declared removed;
+/// beside the operator's pin, the member is declared rewritten to the pin,
+/// which ships. Either way the request counts once as
+/// `anthropic_format_unrepresentable`, and the beta-withhold class does not
+/// count it as well.
+#[test]
+fn a_routed_non_claude_bag_counts_its_withheld_client_beta_as_unrepresentable() {
+    let rows: [(&str, &[&str], Value, EditKind); 2] = [
+        ("client flag alone", &[], Value::Null, EditKind::Remove),
+        (
+            "client flag beside the operator pin",
+            &[OPERATOR_BETA],
+            json!({"anthropic_beta": [OPERATOR_BETA]}),
+            EditKind::Rewrite,
+        ),
+    ];
+    for (row, operator, expected_bag, kind) in rows {
+        // Arrange
+        let (req, tap) = tapped(routed_beta_request(
+            operator,
+            &[CLIENT_BETA],
+            &[CLIENT_BETA],
+        ));
+        let (before, rejected_before) = (drop_count(CLASS), drop_count(BETA_REJECTED));
+
+        // Act
+        let bag = shipped_bag(NOVA_ID, &req);
+
+        // Assert
+        assert_eq!(bag, expected_bag, "{row}");
+        assert_eq!(
+            strip_declarations(&tap),
+            BTreeSet::from([("/anthropic_beta".to_string(), kind.label())]),
+            "{row}"
+        );
+        assert_eq!(drop_count(CLASS) - before, 1, "{row}");
+        assert_eq!(drop_count(BETA_REJECTED) - rejected_before, 0, "{row}");
+    }
+}
+
+/// Control: the same withheld flag on a Claude id is the beta withhold's
+/// alone. Only the withheld flag is dropped, counted under its own class,
+/// and nothing counts as unrepresentable.
+#[test]
+fn a_claude_bag_drops_only_the_withheld_beta_under_its_own_class() {
+    // Arrange
+    let req = routed_beta_request(
+        &[OPERATOR_BETA],
+        &[CLIENT_BETA, OTHER_CLIENT_BETA],
+        &[CLIENT_BETA],
+    );
+    let (before, rejected_before) = (drop_count(CLASS), drop_count(BETA_REJECTED));
+
+    // Act
+    let bag = shipped_bag(CLAUDE_ID, &req);
+
+    // Assert
+    assert_eq!(
+        bag["anthropic_beta"],
+        json!([OPERATOR_BETA, OTHER_CLIENT_BETA])
+    );
+    assert_eq!(drop_count(CLASS) - before, 0);
+    assert_eq!(drop_count(BETA_REJECTED) - rejected_before, 1);
+}

@@ -22,13 +22,27 @@ use super::super::{CapabilityClearedEvent, DispatchTarget, Router};
 use super::{FieldRepairRow, FieldSurface, FieldTransform, extras_effort};
 
 /// The effort the body `req` composes: the client's `output_config.effort`
-/// when sent (the egress merges it over the one it derives), else the
-/// canonical `reasoning.effort`. A client effort that is not a string emits
-/// no level.
+/// as sent, when sent (the egress merges it over the one it derives), else
+/// the canonical `reasoning.effort` as the attempt's egress ships it, in
+/// Anthropic's range on an egress that composes it there. A client effort
+/// that is not a string emits no level.
 pub(super) fn emitted_effort(req: &ChatRequest) -> Option<&str> {
     match extras_effort(req) {
         Some(sent) => sent.as_str(),
-        None => req.reasoning.as_ref().and_then(|r| r.effort.as_deref()),
+        None => canonical_effort(req).map(|effort| wire_level(req, effort)),
+    }
+}
+
+fn canonical_effort(req: &ChatRequest) -> Option<&str> {
+    req.reasoning.as_ref().and_then(|r| r.effort.as_deref())
+}
+
+/// The level the attempt's egress ships for the canonical effort `effort`.
+fn wire_level<'e>(req: &ChatRequest, effort: &'e str) -> &'e str {
+    if req.routectl_internal.composes_anthropic_effort {
+        routectl_providers::anthropic_api::anthropic_effort_level(effort)
+    } else {
+        effort
     }
 }
 
@@ -38,10 +52,14 @@ pub(super) fn effort_present(req: &ChatRequest, level: &str) -> bool {
 }
 
 /// Write `value` into each effort carrier of `req` that holds `refused`: the
-/// client's `output_config.effort` and the canonical `reasoning.effort`. A
-/// carrier holding anything else, or absent, is left as it is; no `reasoning`
-/// or `output_config` is created.
+/// client's `output_config.effort` as sent, and the canonical
+/// `reasoning.effort` as the attempt's egress ships it (a canonical `minimal`
+/// holds a refused `low` where the egress ships it as `low`). A carrier
+/// holding anything else, or absent, is left as it is; no `reasoning` or
+/// `output_config` is created.
 pub(super) fn write_effort(req: &mut ChatRequest, refused: &str, value: &str) {
+    let canonical_holds_refused =
+        canonical_effort(req).is_some_and(|effort| wire_level(req, effort) == refused);
     if let Some(sent) = req
         .provider_extras
         .as_mut()
@@ -51,11 +69,11 @@ pub(super) fn write_effort(req: &mut ChatRequest, refused: &str, value: &str) {
     {
         *sent = value.into();
     }
-    if let Some(effort) = req
-        .reasoning
-        .as_mut()
-        .and_then(|reasoning| reasoning.effort.as_mut())
-        .filter(|effort| effort.as_str() == refused)
+    if canonical_holds_refused
+        && let Some(effort) = req
+            .reasoning
+            .as_mut()
+            .and_then(|reasoning| reasoning.effort.as_mut())
     {
         *effort = value.to_string();
     }
