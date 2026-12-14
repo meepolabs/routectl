@@ -515,6 +515,37 @@ fn provider_extras_include_forwards() {
 }
 
 #[test]
+fn a_client_include_replaces_the_encrypted_include_on_store_false_lanes() {
+    let rows = [
+        (
+            "non-empty",
+            json!(["message.output_text.logprobs"]),
+            Some(json!(["message.output_text.logprobs"])),
+        ),
+        ("empty", json!([]), None),
+    ];
+    for (name, include, want) in rows {
+        for cfg in [cfg_api_key(), cfg_bedrock_mantle()] {
+            // Arrange
+            let mut req = req_with(vec![user_text("ping")]);
+            req.provider_extras = Some(json!({ "include": include }));
+
+            // Act
+            let v = translate_to_json(&cfg, &req);
+
+            // Assert
+            assert_eq!(v["store"], json!(false), "{name} on {:?}", cfg.auth_kind);
+            assert_eq!(
+                v.get("include"),
+                want.as_ref(),
+                "{name} on {:?}",
+                cfg.auth_kind
+            );
+        }
+    }
+}
+
+#[test]
 fn provider_extras_unknown_key_does_not_forward() {
     // Arrange: long-tail key the egress doesn't recognize.
     let mut req = req_with(vec![user_text("ping")]);

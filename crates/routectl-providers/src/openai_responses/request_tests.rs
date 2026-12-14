@@ -265,6 +265,59 @@ fn assistant_tool_use_translates_to_function_call() {
     assert_eq!(args, json!({"a": 1}));
 }
 
+fn assistant_tool_calls(arguments: Value) -> Message {
+    Message {
+        tool_calls: Some(vec![json!({
+            "id": "call_7",
+            "type": "function",
+            "function": {"name": "lookup", "arguments": arguments},
+        })]),
+        content: MessageContent::Null,
+        ..assistant_text("")
+    }
+}
+
+#[test]
+fn tool_calls_arguments_reach_every_lane_in_their_string_form() {
+    let rows = [
+        (
+            "spaced json",
+            json!("{ \"q\" : \"x\",\n  \"n\": 1.50 }"),
+            "{ \"q\" : \"x\",\n  \"n\": 1.50 }",
+        ),
+        ("invalid json", json!("{\"q\": \"x\""), "{\"q\": \"x\""),
+        ("object", json!({"q": "x"}), "{\"q\":\"x\"}"),
+        ("empty string", json!(""), "{}"),
+    ];
+    for (name, arguments, want) in rows {
+        for cfg in [cfg(), cfg_api_key(), cfg_bedrock_mantle()] {
+            // Arrange
+            let req = req_with(vec![
+                user_text("look it up"),
+                assistant_tool_calls(arguments.clone()),
+                tool_message("call_7", "found it"),
+            ]);
+
+            // Act
+            let v = translate_to_json(&cfg, &req);
+
+            // Assert
+            let call = &v["input"][1];
+            assert_eq!(
+                call["type"], "function_call",
+                "{name} on {:?}",
+                cfg.auth_kind
+            );
+            assert_eq!(
+                call["arguments"],
+                json!(want),
+                "{name} on {:?}",
+                cfg.auth_kind
+            );
+        }
+    }
+}
+
 #[test]
 fn tool_role_translates_to_function_call_output() {
     // Arrange

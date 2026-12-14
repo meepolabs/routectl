@@ -222,6 +222,13 @@ fn with_fingerprint(rest: Option<&str>) -> ChatRequest {
     }
 }
 
+fn with_include(include: serde_json::Value) -> ChatRequest {
+    ChatRequest {
+        provider_extras: Some(json!({ "include": include })),
+        ..request()
+    }
+}
+
 /// One row per declaring site: the auth lane, a request that makes the site
 /// fire, the declaration it must leave, and a sibling request on the same
 /// path that must not leave it.
@@ -373,6 +380,30 @@ fn site_rows() -> Vec<SiteRow> {
             )
         },
         SiteRow {
+            name: "empty client include omitted on api-key",
+            lane: AuthKind::ApiKey,
+            ..row(
+                "",
+                || with_include(json!([])),
+                || with_include(json!(["message.output_text.logprobs"])),
+                EditSite::EmptyValueOmit,
+                "/include",
+                EditKind::Remove,
+            )
+        },
+        SiteRow {
+            name: "empty client include omitted on mantle",
+            lane: AuthKind::BedrockMantle,
+            ..row(
+                "",
+                || with_include(json!([])),
+                || with_include(json!(["message.output_text.logprobs"])),
+                EditSite::EmptyValueOmit,
+                "/include",
+                EditKind::Remove,
+            )
+        },
+        SiteRow {
             name: "file_url withheld on mantle",
             lane: AuthKind::BedrockMantle,
             ..row(
@@ -415,6 +446,39 @@ fn each_normalize_site_declares_exactly_when_it_fires() {
             !has(&quiet, row.site, row.pattern, row.kind),
             "{}: declared without firing: {quiet:?}",
             row.name
+        );
+    }
+}
+
+#[test]
+fn an_include_with_a_non_string_entry_is_not_declared_omitted() {
+    for lane in [AuthKind::ApiKey, AuthKind::BedrockMantle] {
+        for include in [json!([7]), json!(["message.output_text.logprobs", 7])] {
+            let edits = declared(&provider(lane), with_include(include.clone()));
+
+            assert!(
+                !edits
+                    .iter()
+                    .any(|(s, p, _)| *s == EditSite::EmptyValueOmit && p == "/include"),
+                "{lane:?} {include}: {edits:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_non_empty_client_include_suppresses_the_encrypted_include_injection() {
+    for lane in [AuthKind::ApiKey, AuthKind::BedrockMantle] {
+        let edits = declared(
+            &provider(lane),
+            with_include(json!(["message.output_text.logprobs"])),
+        );
+
+        assert!(
+            !edits
+                .iter()
+                .any(|(s, _, _)| *s == EditSite::ReasoningIncludeInjection),
+            "{lane:?}: {edits:?}"
         );
     }
 }

@@ -1318,6 +1318,100 @@ mod item_normalization {
         assert!(undeclared.is_empty(), "undeclared: {undeclared:#?}");
     }
 
+    /// `body` with every `function_call` item's `arguments` set to `arguments`.
+    fn with_call_arguments(mut body: Value, arguments: &str) -> Value {
+        for item in body["input"].as_array_mut().expect("input array") {
+            if item["type"] == "function_call" {
+                item["arguments"] = json!(arguments);
+            }
+        }
+        body
+    }
+
+    fn argument_findings(found: Vec<String>) -> Vec<String> {
+        found
+            .into_iter()
+            .filter(|f| f.contains("/arguments"))
+            .collect()
+    }
+
+    const ALL_LANES: [AuthKind; 3] = [
+        AuthKind::ApiKey,
+        AuthKind::BedrockMantle,
+        AuthKind::ChatgptOauth,
+    ];
+
+    #[test]
+    fn call_arguments_as_sent_leave_no_difference_on_any_lane() {
+        let arguments = [
+            ("spaced", "{ \"q\" : \"x\",\n  \"n\": 1.50 }"),
+            ("invalid", "{\"q\": \"x\""),
+        ];
+        let mut undeclared = Vec::new();
+        for (client, body) in [("pi", pi_body()), ("codex", codex_body())] {
+            for (shape, args) in arguments {
+                for lane in ALL_LANES {
+                    // Arrange
+                    let body = with_call_arguments(body.clone(), args);
+
+                    // Act
+                    let found = argument_findings(findings(&body, lane, |_| {}));
+
+                    if !found.is_empty() {
+                        undeclared.push(format!("{client} {shape} on {lane:?}: {found:?}"));
+                    }
+                }
+            }
+        }
+
+        // Assert
+        assert!(undeclared.is_empty(), "undeclared: {undeclared:#?}");
+    }
+
+    #[test]
+    fn a_rewritten_call_argument_is_reported() {
+        for lane in ALL_LANES {
+            // Arrange: positive control for the row above.
+            let client = with_call_arguments(pi_body(), "{ \"q\" : \"x\" }");
+
+            // Act
+            let found = argument_findings(findings(&client, lane, |sent| {
+                for item in sent["input"].as_array_mut().expect("input array") {
+                    if item["type"] == "function_call" {
+                        item["arguments"] = json!("{\"q\":\"x\"}");
+                    }
+                }
+            }));
+
+            // Assert
+            assert_eq!(found, ["changed /input/3/arguments"], "{lane:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_client_include_leaves_no_difference_and_a_non_string_one_is_reported() {
+        let rows: [(&str, Value, &[&str]); 2] = [
+            ("empty", json!([]), &[]),
+            ("non-string entry", json!([7]), &["missing /include"]),
+        ];
+        for (name, include, want) in rows {
+            for lane in LANES {
+                // Arrange
+                let mut client = pi_body();
+                client["include"] = include.clone();
+
+                // Act
+                let found: Vec<String> = findings(&client, lane, |_| {})
+                    .into_iter()
+                    .filter(|f| f.contains("/include"))
+                    .collect();
+
+                // Assert
+                assert_eq!(found, want, "{name} on {lane:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_text_change_inside_array_content_is_reported() {
         for lane in LANES {

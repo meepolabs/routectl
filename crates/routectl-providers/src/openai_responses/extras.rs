@@ -228,6 +228,11 @@ pub(super) fn merge_provider_extras(
             }
             "include" => {
                 if let Some(arr) = v.as_array() {
+                    if arr.is_empty()
+                        && let Some(tap) = tap
+                    {
+                        declare(tap, EditSite::EmptyValueOmit, "/include", EditKind::Remove);
+                    }
                     request.include = arr
                         .iter()
                         .filter_map(|item| item.as_str().map(str::to_string))

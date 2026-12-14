@@ -12,10 +12,10 @@
 //!
 //! OpenAI shape: `{id, type: "function", function: {name, arguments}}`
 //! where `arguments` is a JSON-ENCODED STRING. This helper extracts the
-//! id / name and parses `arguments` into a `serde_json::Value`. Callers
-//! that need the Responses wire form re-serialize `arguments` back to a
-//! string; callers that need an object (Anthropic input, Converse input)
-//! use the `Value` directly.
+//! id / name and parses `arguments` into a `serde_json::Value` for the
+//! callers that need an object (Anthropic input, Converse input). The
+//! Responses wire carries the same string form, so its egress takes the
+//! string as sent instead.
 
 use serde_json::{Value, json};
 
@@ -49,7 +49,61 @@ pub fn normalize_tool_calls(provider: &str, tool_calls: &[Value]) -> Vec<Normali
         .collect()
 }
 
+/// One OpenAI-shape `tool_calls` entry for an egress whose wire carries
+/// `arguments` as a string, as the Responses `function_call` item does.
+pub struct StringArgumentsToolCall {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) arguments: String,
+}
+
+/// The [`normalize_tool_calls`] ids and names, with each `arguments` kept
+/// in string form: a non-empty string byte for byte, an object serialized
+/// compactly, and an empty string or any other value as `{}`.
+pub fn string_arguments_tool_calls(tool_calls: &[Value]) -> Vec<StringArgumentsToolCall> {
+    tool_calls
+        .iter()
+        .enumerate()
+        .map(|(index, call)| {
+            let (id, name) = id_and_name(index, call);
+            let arguments = match call.get("function").and_then(|f| f.get("arguments")) {
+                Some(Value::String(s)) if !s.is_empty() => s.clone(),
+                Some(v @ Value::Object(_)) => v.to_string(),
+                _ => "{}".to_string(),
+            };
+            StringArgumentsToolCall {
+                id,
+                name,
+                arguments,
+            }
+        })
+        .collect()
+}
+
 fn normalize_one(provider: &str, index: usize, call: &Value) -> NormalizedToolCall {
+    let (id, name) = id_and_name(index, call);
+    let function = call.get("function");
+    // Branch on the wire shape of `function.arguments`. The OpenAI spec
+    // calls for a JSON-encoded string, but some upstreams (and some
+    // egresses on the multi-turn echo path) ship an already-parsed object.
+    // The previous `.as_str()` chain dropped the object case to `"{}"`
+    // and lost the args, breaking the tool loop. Both object-consuming
+    // egresses (Anthropic, Bedrock Converse) want the Value object
+    // directly.
+    let args_ref = function.and_then(|f| f.get("arguments"));
+    let arguments = match args_ref {
+        Some(Value::String(s)) => parse_arguments_string(provider, &id, s),
+        Some(v @ Value::Object(_)) => v.clone(),
+        _ => json!({}),
+    };
+    NormalizedToolCall {
+        id,
+        name,
+        arguments,
+    }
+}
+
+fn id_and_name(index: usize, call: &Value) -> (String, String) {
     let raw_id = call.get("id").and_then(|v| v.as_str()).unwrap_or("");
     // Empty-id fallback first (deterministic `call_<index>`, itself
     // charset-valid), then sanitize to Anthropic's `^[a-zA-Z0-9_-]+$`
@@ -67,25 +121,7 @@ fn normalize_one(provider: &str, index: usize, call: &Value) -> NormalizedToolCa
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    // Branch on the wire shape of `function.arguments`. The OpenAI spec
-    // calls for a JSON-encoded string, but some upstreams (and some
-    // egresses on the multi-turn echo path) ship an already-parsed object.
-    // The previous `.as_str()` chain dropped the object case to `"{}"`
-    // and lost the args, breaking the tool loop. Both object-consuming
-    // egresses (Anthropic, Bedrock Converse) want the Value object
-    // directly; the Responses egress re-serializes to a string at its
-    // emit site.
-    let args_ref = function.and_then(|f| f.get("arguments"));
-    let arguments = match args_ref {
-        Some(Value::String(s)) => parse_arguments_string(provider, &id, s),
-        Some(v @ Value::Object(_)) => v.clone(),
-        _ => json!({}),
-    };
-    NormalizedToolCall {
-        id,
-        name,
-        arguments,
-    }
+    (id, name)
 }
 
 /// Parse the OpenAI-spec stringified `arguments` payload. On parse

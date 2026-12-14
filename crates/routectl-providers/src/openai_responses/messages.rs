@@ -777,10 +777,9 @@ fn translate_assistant_message(
     // dangling ("No tool output found for function call <id>"). The guard
     // skips re-emission when content already carried ToolUse parts (the
     // walk above already pushed those) so the call isn't doubled. The
-    // Responses wire wants `arguments` as a JSON STRING, so the parsed
-    // value is re-serialized -- consistent with the ToolUse-part path,
-    // which also `serde_json::to_string`s its input.
-    append_function_calls_from_tool_calls(id, msg, content_has_tool_use, &mut tool_calls)?;
+    // Responses wire carries `arguments` as the same JSON STRING, so a
+    // non-empty string is sent as the client wrote it, never reparsed.
+    append_function_calls_from_tool_calls(msg, content_has_tool_use, &mut tool_calls);
 
     retain_replayable_reasoning(&mut reasoning_items);
     out.extend(reasoning_items);
@@ -840,29 +839,25 @@ pub(super) fn restamp_namespaces(
 /// failure this prevents. No-op when `tool_calls` is empty or when the
 /// content already carried `ToolUse` parts (avoids double-emission).
 fn append_function_calls_from_tool_calls(
-    id: &str,
     msg: &Message,
     content_has_tool_use: bool,
     tool_calls: &mut Vec<ResponseInputItem>,
-) -> Result<()> {
+) {
     let Some(raw_calls) = msg.tool_calls.as_ref().filter(|tc| !tc.is_empty()) else {
-        return Ok(());
+        return;
     };
     if content_has_tool_use {
-        return Ok(());
+        return;
     }
-    for call in crate::tool_calls::normalize_tool_calls(id, raw_calls) {
+    for call in crate::tool_calls::string_arguments_tool_calls(raw_calls) {
         tool_calls.push(ResponseInputItem::FunctionCall {
             call_id: call.id,
             name: call.name,
-            arguments: serde_json::to_string(&call.arguments).map_err(|e| {
-                Error::Internal(format!("provider `{id}`: serialize tool arguments: {e}"))
-            })?,
+            arguments: call.arguments,
             namespace: None,
             carried: CarriedMembers::default(),
         });
     }
-    Ok(())
 }
 
 /// Walk `reasoning_details` and emit one Reasoning input item per
