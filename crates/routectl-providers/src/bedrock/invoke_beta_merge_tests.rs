@@ -142,3 +142,62 @@ fn dedup_keeps_non_string_entries_verbatim_and_compares_strings_as_sent() {
         assert_eq!(Value::Array(deduped), row.want, "{}", row.name);
     }
 }
+
+const MID_CONVERSATION_SYSTEM: &str =
+    routectl_core::identity::anthropic::MID_CONVERSATION_SYSTEM_BETA;
+const MID_CONVERSATION_TOOL_CHANGES: &str = "mid-conversation-tool-changes-2026-07-01";
+
+/// `client` betas on a request whose history carries a system turn with a
+/// `tool_addition` block beside a top-level system.
+fn tool_change_request(client: &[&str]) -> ChatRequest {
+    let mut req = request_with_client_betas(client);
+    req.system = Some(routectl_core::SystemContent::Text("rules".into()));
+    let parts: Vec<routectl_core::ContentPart> = serde_json::from_value(json!([
+        {"type": "tool_addition", "tools": [{"name": "lookup"}]},
+        {"type": "text", "text": "lookup is available"},
+    ]))
+    .expect("client blocks decode");
+    let mut messages = req.messages.to_vec();
+    messages.push(Message {
+        refusal: None,
+        role: Role::System,
+        content: MessageContent::Parts(parts),
+        reasoning: None,
+        reasoning_details: vec![],
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        extras: serde_json::Map::new(),
+    });
+    req.messages = messages.into();
+    req
+}
+
+#[test]
+fn the_mid_conversation_betas_reach_the_invoke_body_only_when_the_client_sent_them() {
+    let rows: [(&str, &[&str], Value); 3] = [
+        (
+            "both sent",
+            &[MID_CONVERSATION_SYSTEM, MID_CONVERSATION_TOOL_CHANGES],
+            json!([MID_CONVERSATION_SYSTEM, MID_CONVERSATION_TOOL_CHANGES]),
+        ),
+        (
+            "system beta alone",
+            &[MID_CONVERSATION_SYSTEM],
+            json!([MID_CONVERSATION_SYSTEM]),
+        ),
+        ("neither sent", &[], Value::Null),
+    ];
+    for (name, client, expected) in rows {
+        let req = tool_change_request(client);
+
+        let body = normalize_request(&cfg(), &req).expect("invoke body assembles");
+
+        assert_eq!(body["messages"][1]["role"], "system", "{name}: {body}");
+        assert_eq!(
+            body.get("anthropic_beta").cloned().unwrap_or(Value::Null),
+            expected,
+            "{name}"
+        );
+    }
+}

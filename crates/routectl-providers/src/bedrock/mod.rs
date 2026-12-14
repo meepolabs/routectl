@@ -328,6 +328,14 @@ impl BedrockProvider {
         );
     }
 
+    /// The Invoke 4xx system-role-turn WARN for the body that drew `status`;
+    /// a Converse body carries no system-role turn, so that shape logs none.
+    fn log_invoke_system_role_turns(&self, status: u16, body: &Value) {
+        if self.cfg.api_shape == BedrockApiShape::Invoke {
+            invoke::log_system_role_turns_on_4xx(&self.cfg.id, status, body);
+        }
+    }
+
     /// One non-streaming InvokeModel / Converse round trip sending `body`,
     /// the normalized form of `req`.
     async fn complete_once(&self, req: &ChatRequest, body: Value) -> Result<ChatResponse> {
@@ -375,6 +383,7 @@ impl BedrockProvider {
             ));
         }
         if status >= 400 {
+            self.log_invoke_system_role_turns(status, &body);
             return Err(self.map_error_response(resp).await);
         }
 
@@ -464,6 +473,7 @@ impl BedrockProvider {
             ));
         }
         if status >= 400 {
+            self.log_invoke_system_role_turns(status, &body);
             return Err(self.map_error_response(resp).await);
         }
 
@@ -1095,6 +1105,10 @@ mod access_denied_tests;
 #[cfg(test)]
 #[path = "upstream_error_log_tests.rs"]
 mod upstream_error_log_tests;
+
+#[cfg(test)]
+#[path = "system_turn_4xx_log_tests.rs"]
+mod system_turn_4xx_log_tests;
 
 #[cfg(test)]
 #[path = "unknown_family_log_tests.rs"]

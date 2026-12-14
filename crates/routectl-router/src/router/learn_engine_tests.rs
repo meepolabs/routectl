@@ -59,6 +59,9 @@ impl RepairSink for ScriptedSink {
     fn withhold_betas(&mut self, _: Vec<String>) -> bool {
         self.0.beta
     }
+    fn strip_tool_changes(&mut self) -> bool {
+        self.0.beta
+    }
 }
 
 fn anthropic_target() -> DispatchTarget {
@@ -186,6 +189,7 @@ fn the_arbitration_order_decides_every_contested_rejection() {
             client_betas: &[],
             withheld_betas: &[],
             beta_assembly: None,
+            carries_tool_changes: false,
         };
 
         // Act
@@ -247,6 +251,7 @@ fn the_field_row_proposer_reads_the_sent_effort_off_the_site() {
             client_betas: &[],
             withheld_betas: &[],
             beta_assembly: None,
+            carries_tool_changes: false,
         };
 
         // Act

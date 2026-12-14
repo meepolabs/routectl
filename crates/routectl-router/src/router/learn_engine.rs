@@ -42,6 +42,7 @@ use super::field_repair::{
 };
 use super::learn_proposers::{
     BetaProposer, CapabilityProposer, CarriedMemberProposer, FieldRowProposer, ReplayProposer,
+    ToolChangeProposer,
 };
 use super::learn_revert::{MatchedEdit, SentSlot, TargetRevert};
 use super::rejection_parser::{NamedRejection, RawPath, RejectionKind, RejectionValue};
@@ -202,6 +203,8 @@ pub(super) struct RejectionInput<'r> {
     /// The beta floor and body-implied set the attempt's egress recorded;
     /// `None` when it recorded none.
     pub(super) beta_assembly: Option<&'r BetaAssembly>,
+    /// Whether the attempt carried tool-change blocks in a system turn.
+    pub(super) carries_tool_changes: bool,
 }
 
 /// What one proposer says a rejection supports. Closed: a new learner is a
@@ -225,6 +228,9 @@ pub(super) enum Proposal {
     /// Re-send the attempt withholding the named client `anthropic-beta`
     /// flags; a success then learns a `beta:<flag>` negative for each.
     Beta { flags: Vec<String> },
+    /// Re-send the attempt with its tool-change blocks stripped; a success
+    /// then learns a `tool_changes` negative for the lane.
+    ToolChangeStrip,
     /// Learn a generic capability negative for the attributed capability.
     Capability(ResolvedCapability),
 }
@@ -242,6 +248,7 @@ pub(super) enum ProposerSlot {
     FieldRow(FieldRowProposer),
     CarriedMember(CarriedMemberProposer),
     Beta(BetaProposer),
+    ToolChange(ToolChangeProposer),
     Capability(CapabilityProposer),
 }
 
@@ -261,6 +268,7 @@ impl Proposer for ProposerSlot {
             Self::FieldRow(proposer) => proposer.propose(input),
             Self::CarriedMember(proposer) => proposer.propose(input),
             Self::Beta(proposer) => proposer.propose(input),
+            Self::ToolChange(proposer) => proposer.propose(input),
             Self::Capability(proposer) => proposer.propose(input),
         }
     }
@@ -268,11 +276,12 @@ impl Proposer for ProposerSlot {
 
 /// THE precedence among the learners: the first slot whose proposal takes
 /// decides the rejection.
-pub(super) const ARBITRATION_ORDER: [ProposerSlot; 5] = [
+pub(super) const ARBITRATION_ORDER: [ProposerSlot; 6] = [
     ProposerSlot::Replay(ReplayProposer),
     ProposerSlot::FieldRow(FieldRowProposer),
     ProposerSlot::CarriedMember(CarriedMemberProposer),
     ProposerSlot::Beta(BetaProposer),
+    ProposerSlot::ToolChange(ToolChangeProposer),
     ProposerSlot::Capability(CapabilityProposer),
 ];
 
@@ -284,6 +293,7 @@ pub(super) trait RepairSink {
     fn canary_retry(&mut self, named: NamedRejection) -> bool;
     fn remove_member(&mut self, path: &RawPath, tier: SignalTier) -> bool;
     fn withhold_betas(&mut self, flags: Vec<String>) -> bool;
+    fn strip_tool_changes(&mut self) -> bool;
 }
 
 /// What the arbitration decided for one rejection.
@@ -293,6 +303,7 @@ pub(super) enum Arbitration {
     FieldRepair,
     CanaryRetry,
     BetaRepair,
+    ToolChangeRepair,
     /// No repair took. Carries the generic capability proposal, if any, for
     /// the generic learner to apply.
     Proceed(Option<ResolvedCapability>),
@@ -351,6 +362,9 @@ fn take_proposal(proposal: Proposal, sink: &mut impl RepairSink) -> Option<Arbit
         Proposal::Beta { flags } => sink
             .withhold_betas(flags)
             .then_some(Arbitration::BetaRepair),
+        Proposal::ToolChangeStrip => sink
+            .strip_tool_changes()
+            .then_some(Arbitration::ToolChangeRepair),
         Proposal::Capability(resolved) => Some(Arbitration::Proceed(Some(resolved))),
     }
 }
@@ -418,6 +432,9 @@ pub(super) struct AttemptLearning<'a> {
     /// The position of the rejection the beta repair answered among the
     /// request's pending wire rejections; a later success marks it repaired.
     beta_rejection: Option<usize>,
+    /// Whether this target's tool-change repair stripped the blocks; settled
+    /// as a `tool_changes` negative only by a later success.
+    tool_changes_repaired: bool,
     skip_replay_backoff: bool,
     /// The generic capability proposal of the last rejection that took no
     /// repair, held until [`Self::observe_generic`] applies it.
@@ -453,6 +470,7 @@ impl<'a> AttemptLearning<'a> {
             canary_lossy_repair: None,
             repaired_betas: Vec::new(),
             beta_rejection: None,
+            tool_changes_repaired: false,
             skip_replay_backoff: false,
             pending_capability: None,
             revert: TargetRevert::default(),
@@ -744,6 +762,15 @@ impl<'a> AttemptLearning<'a> {
         } else {
             self.repaired_betas.as_slice()
         };
+        if self.tool_changes_repaired && !self.count_surface {
+            self.router.learn_repaired_tool_changes(
+                target,
+                req,
+                dedupe,
+                meta,
+                &mut self.learned_probe_guard,
+            );
+        }
         self.router.settle_attempt_success(
             repaired,
             untranslated,

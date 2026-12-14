@@ -88,6 +88,11 @@ impl RepairSink for EngineSink<'_, '_> {
             self.pending_rejection,
         )
     }
+
+    fn strip_tool_changes(&mut self) -> bool {
+        self.learning
+            .try_tool_change_repair(self.target, self.attempt_req, self.meta, self.budget)
+    }
 }
 
 impl AttemptLearning<'_> {
@@ -124,6 +129,44 @@ impl AttemptLearning<'_> {
         );
         self.repaired_betas = flags;
         self.beta_rejection = pending_rejection;
+        self.skip_replay_backoff = true;
+        true
+    }
+}
+
+impl AttemptLearning<'_> {
+    /// Strip the attempt's tool-change blocks and re-dispatch, at most once
+    /// per target. Refused, charging nothing, when this target already
+    /// repaired them or the strip removes nothing; `budget.draw()` is the
+    /// last condition. The removal is declared on the attempt's wire record
+    /// and the calibration estimate re-stamped, as for every dispatch-path
+    /// payload mutation.
+    pub(super) fn try_tool_change_repair(
+        &mut self,
+        target: &DispatchTarget,
+        attempt_req: &mut ChatRequest,
+        meta: &mut DispatchMeta,
+        budget: &mut RepairBudget,
+    ) -> bool {
+        if self.tool_changes_repaired
+            || !super::super::tool_change_repair::carries_tool_changes(attempt_req)
+        {
+            return false;
+        }
+        if !budget.draw() {
+            return false;
+        }
+        super::super::tool_change_repair::strip_and_declare(
+            target,
+            attempt_req,
+            routectl_core::wire_check::EditSite::FieldRepair,
+        );
+        super::super::replay_repair::restamp_calibration_estimate(attempt_req, meta);
+        tracing::debug!(
+            state_key = %sanitize_for_log(&target.state_key),
+            "upstream refused mid-conversation tool changes; retrying once without them",
+        );
+        self.tool_changes_repaired = true;
         self.skip_replay_backoff = true;
         true
     }

@@ -35,10 +35,10 @@
 //! `[capability.overrides]` entry steers these requests to a leg that DOES
 //! enforce it.
 
-use routectl_core::ToolDef;
 use routectl_core::capability::COMPUTER_USE;
 pub use routectl_core::capability::FORCED_TOOL_CHOICE;
 use routectl_core::capability::STRUCTURED_OUTPUT as STRUCTURED_OUTPUT_KEY;
+use routectl_core::{ContentPart, Message, MessageContent, Role, ToolDef};
 use serde_json::Value;
 
 /// Derive feature keys from the request's `tools` array and
@@ -96,6 +96,41 @@ pub fn derive_feature_keys(
         keys.push(STRUCTURED_OUTPUT_KEY.to_string());
     }
     keys
+}
+
+/// Capability key for `tool_addition` / `tool_removal` blocks carried in a
+/// prior `role: "system"` turn: mid-conversation tool changes. A model that
+/// does not take them refuses the whole request, and the router learns that
+/// per lane only after a retry with the blocks stripped succeeds.
+pub const TOOL_CHANGES: &str = "tool_changes";
+
+/// The content-block `type` tags that announce a mid-conversation tool
+/// change.
+const TOOL_CHANGE_BLOCK_TYPES: [&str; 2] = ["tool_addition", "tool_removal"];
+
+/// Whether `part` is a `tool_addition` / `tool_removal` block. The canonical
+/// model has no type for one, so it rides as the forward-compat catchall.
+pub fn is_tool_change_block(part: &ContentPart) -> bool {
+    matches!(part, ContentPart::Other { type_tag, .. }
+        if TOOL_CHANGE_BLOCK_TYPES.contains(&type_tag.as_str()))
+}
+
+/// The feature keys a request's message history yields, for the sibling
+/// derivation beside [`derive_feature_keys`]: [`TOOL_CHANGES`] when a
+/// `role: "system"` turn carries a tool-change block. A block in any other
+/// role yields nothing, since no egress forwards one there as a tool change.
+/// Pure, like [`derive_feature_keys`].
+pub fn derive_history_feature_keys(messages: &[Message]) -> Vec<String> {
+    let carries_tool_change = messages.iter().any(|msg| {
+        matches!(msg.role, Role::System)
+            && matches!(&msg.content, MessageContent::Parts(parts)
+                if parts.iter().any(is_tool_change_block))
+    });
+    if carries_tool_change {
+        vec![TOOL_CHANGES.to_string()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Whether any `.`-separated segment of a client tool `type` sits in the
@@ -289,6 +324,71 @@ mod tests {
             extras: serde_json::Map::new(),
             chat_function: None,
         })
+    }
+
+    fn history_turn(role: routectl_core::Role, parts: serde_json::Value) -> Message {
+        Message {
+            refusal: None,
+            role,
+            content: MessageContent::Parts(
+                serde_json::from_value(parts).expect("client blocks decode"),
+            ),
+            reasoning: None,
+            reasoning_details: vec![],
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            extras: serde_json::Map::new(),
+        }
+    }
+
+    #[test]
+    fn a_tool_change_block_in_a_system_turn_yields_the_tool_changes_key() {
+        use routectl_core::Role;
+        let text = json!({"type": "text", "text": "note"});
+        let addition = json!({"type": "tool_addition", "tools": [{"name": "lookup"}]});
+        let removal = json!({"type": "tool_removal", "tools": [{"name": "lookup"}]});
+        let rows: [(&str, Vec<Message>, bool); 6] = [
+            (
+                "addition in a system turn",
+                vec![history_turn(Role::System, json!([addition, text]))],
+                true,
+            ),
+            (
+                "removal in a system turn",
+                vec![history_turn(Role::System, json!([removal]))],
+                true,
+            ),
+            (
+                "text-only system turn",
+                vec![history_turn(Role::System, json!([text]))],
+                false,
+            ),
+            (
+                "addition in a user turn",
+                vec![history_turn(Role::User, json!([addition]))],
+                false,
+            ),
+            (
+                "another unknown block in a system turn",
+                vec![history_turn(
+                    Role::System,
+                    json!([{"type": "future_block"}]),
+                )],
+                false,
+            ),
+            ("no messages", vec![], false),
+        ];
+        for (name, messages, expected) in rows {
+            let keys = derive_history_feature_keys(&messages);
+
+            let want: Vec<String> = if expected {
+                vec![TOOL_CHANGES.to_string()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(keys, want, "{name}");
+        }
     }
 
     #[test]

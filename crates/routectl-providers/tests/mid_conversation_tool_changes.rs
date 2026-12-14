@@ -8,10 +8,9 @@
 //!
 //! - anthropic-api forwards the turn in place, block and text verbatim, and
 //!   leaves the upstream to accept or refuse the block.
-//! - Bedrock Invoke never ships an in-band system turn: it lifts every system
-//!   turn, plain or not, and appends its text to the top-level system, which
-//!   carries text only. The `tool_addition` block is LOST from the Invoke body
-//!   and counted as a translation drop on that lane. Nothing refuses locally.
+//! - Bedrock Invoke carries the turn in place the same way, block and text
+//!   verbatim, and counts no loss. A model that refuses the block answers with
+//!   its own 400; the router repairs that by stripping the block.
 //! - From the Anthropic ingress, openai-compat keeps the system turn in place
 //!   with its text and drops the block, counted once; the Responses and
 //!   Gemini egresses deliver the text without the block.
@@ -139,8 +138,7 @@ mod anthropic_shape_lanes {
 
     /// anthropic-api carries the tool change: the system turn stays at its
     /// original position with the `tool_addition` block and the text, in order
-    /// and verbatim. Also the positive control for the Invoke loss below: the
-    /// same request does put both on a wire body.
+    /// and verbatim.
     #[test]
     fn anthropic_api_carries_the_tool_change_turn_in_place() {
         // Arrange
@@ -176,13 +174,13 @@ mod anthropic_shape_lanes {
             .map_or(0, |e| e.drop_count)
     }
 
-    /// Counted LOSS on Bedrock Invoke: the tool-change turn's text is appended to
-    /// the top-level system, the `tool_addition` block has no home there and is
-    /// dropped, and the drop is counted once. The rest of the history keeps its
-    /// order, with no in-band system turn.
+    /// Bedrock Invoke carries the tool change in place, exactly as
+    /// anthropic-api does: the system turn keeps its position with the
+    /// `tool_addition` block and the text, the top-level system is unchanged,
+    /// and no loss is counted.
     #[test]
     #[serial_test::serial(translation_drop_globals)]
-    fn the_tool_change_turn_is_a_loss_on_bedrock_invoke() {
+    fn the_tool_change_turn_rides_bedrock_invoke_in_place() {
         // Arrange
         let req = request_with_tool_change_turn();
 
@@ -194,26 +192,20 @@ mod anthropic_shape_lanes {
         let after = invoke_system_part_drops();
 
         // Assert
+        assert_eq!(body["system"], TOP_LEVEL_SYSTEM);
+        assert_eq!(after - before, 0);
         assert_eq!(
-            body["system"],
+            wire_roles(&body),
+            ["user", "system", "assistant", "user"],
+            "got: {body}"
+        );
+        assert_eq!(
+            body["messages"][1]["content"],
             json!([
-                {"type": "text", "text": TOP_LEVEL_SYSTEM},
+                {"type": "tool_addition", "tools": [{"name": ADDED_TOOL_NAME}]},
                 {"type": "text", "text": TOOL_CHANGE_TEXT},
             ])
         );
-        assert_eq!(after - before, 1);
-        assert_eq!(
-            wire_roles(&body),
-            ["user", "assistant", "user"],
-            "got: {body}"
-        );
-        let wire = body.to_string();
-        for lost in ["tool_addition", "\"tools\""] {
-            assert!(
-                !wire.contains(lost),
-                "the Invoke body unexpectedly carries {lost:?}: {body}"
-            );
-        }
     }
 }
 

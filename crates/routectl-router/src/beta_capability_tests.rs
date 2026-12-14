@@ -253,7 +253,12 @@ fn strippable_keys_are_unchanged_by_the_beta_namespace() {
 
     assert_eq!(
         enumerated,
-        ["advisor", "context_management", REASONING_REPLAY]
+        [
+            "advisor",
+            "context_management",
+            crate::feature_keys::TOOL_CHANGES,
+            REASONING_REPLAY
+        ]
     );
     assert!(enumerated.iter().all(|key| !capability_key_is_beta(key)));
 }

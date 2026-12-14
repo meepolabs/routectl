@@ -270,29 +270,37 @@ fn system_turn_with_image(text: &str) -> Message {
     }
 }
 
-/// Invoke ships no mid-conversation system turn, so a kept system turn's
-/// text is appended to the canonical system and its image is counted lost
-/// under this lane, never the anthropic lane whose assembly builds the body.
+/// With no top-level system, Invoke lifts a system turn's text into the
+/// `system` field and counts its image lost under this lane, never the
+/// anthropic lane whose assembly builds the body. With a top-level system the
+/// turn rides in place, so nothing is lost or counted.
 #[test]
 fn a_non_text_system_part_is_counted_on_the_invoke_lane() {
-    let mut req = user_req();
-    req.system = Some(routectl_core::SystemContent::Text("be brief".into()));
-    let mut messages = req.messages.to_vec();
-    messages.push(system_turn_with_image("match this"));
-    req.messages = messages.into();
     let class = "system_part_unrepresentable";
+    let rows: [(&str, Option<&str>, u64); 2] = [
+        ("lifted with no top-level system", None, 1),
+        ("forwarded beside a top-level system", Some("be brief"), 0),
+    ];
+    for (name, system, expected) in rows {
+        let mut req = user_req();
+        req.system = system.map(|s| routectl_core::SystemContent::Text(s.into()));
+        let mut messages = req.messages.to_vec();
+        messages.push(system_turn_with_image("match this"));
+        req.messages = messages.into();
 
-    let before = (class_count(LANE, class), class_count("anthropic", class));
-    let body = normalize_request(&cfg(), &req).expect("assembles");
-    let after = (class_count(LANE, class), class_count("anthropic", class));
+        let before = (class_count(LANE, class), class_count("anthropic", class));
+        let body = normalize_request(&cfg(), &req).expect("assembles");
+        let after = (class_count(LANE, class), class_count("anthropic", class));
 
-    assert_eq!(after.0 - before.0, 1);
-    assert_eq!(after.1 - before.1, 0);
-    assert_eq!(
-        body["system"],
-        json!([{"type": "text", "text": "be brief"}, {"type": "text", "text": "match this"}])
-    );
-    assert!(!body.to_string().contains("example.com"), "{body}");
+        assert_eq!(after.0 - before.0, expected, "{name}");
+        assert_eq!(after.1 - before.1, 0, "{name}");
+        if system.is_none() {
+            assert_eq!(body["system"], json!("match this"), "{name}: {body}");
+            assert!(!body.to_string().contains("example.com"), "{name}: {body}");
+        } else {
+            assert_eq!(body["messages"][1]["role"], "system", "{name}: {body}");
+        }
+    }
 }
 
 /// Three assistant turns of plain reasoning are one drop per request on the

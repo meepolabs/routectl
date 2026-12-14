@@ -88,12 +88,14 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
         // the passthrough cannot be flipped by a default changing
         // elsewhere.
         false,
-        // Bedrock InvokeModel is not the Anthropic Messages API: support for
-        // a mid-conversation `role: "system"` turn is not established on this
-        // lane, so system turns stay lift-consumed here. Stated EXPLICITLY
-        // for the same reason as the flag above -- a default changing
-        // elsewhere must not start shipping the shape to Bedrock.
-        false,
+        // Bedrock InvokeModel accepts a mid-conversation `role: "system"`
+        // turn on every Claude model a 2026-11-10 capture tried, so with a
+        // top-level system shipping each turn rides `messages[]` in place,
+        // tool_addition / tool_removal blocks included, as on anthropic-api.
+        // With no top-level system the shared assembly still lifts the turns
+        // into one. Stated EXPLICITLY so a default changing elsewhere cannot
+        // flip this lane.
+        true,
         // The fingerprint strip inside the shared assembly is real here too,
         // and this lane does not count it yet: the Invoke seam strips the
         // fingerprint again on the assembled body below, so a per-request
@@ -227,6 +229,38 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     }
 
     Ok(body)
+}
+
+/// Structured WARN on a 4xx whose Invoke body carried mid-conversation
+/// `role: "system"` turns, the Invoke twin of the anthropic-api line: the
+/// shape is position-gated and model-gated upstream, so it is a candidate
+/// cause no other log field names. Carries the provider id, the status, a
+/// bounded count and whether the body's `anthropic_beta` held the
+/// mid-conversation-system flag; no message content.
+pub(crate) fn log_system_role_turns_on_4xx(provider_id: &str, status: u16, body: &Value) {
+    let system_role_turn_count =
+        crate::anthropic_api::AnthropicApiProvider::count_system_role_turns(body);
+    if !(400..500).contains(&status) || system_role_turn_count == 0 {
+        return;
+    }
+    let has_mid_conversation_system_beta = body
+        .get("anthropic_beta")
+        .and_then(Value::as_array)
+        .is_some_and(|flags| {
+            flags.iter().any(|flag| {
+                flag.as_str()
+                    == Some(routectl_core::identity::anthropic::MID_CONVERSATION_SYSTEM_BETA)
+            })
+        });
+    tracing::warn!(
+        provider = %provider_id,
+        status,
+        system_role_turn_count,
+        has_mid_conversation_system_beta,
+        "bedrock-invoke 4xx on a body carrying mid-conversation system turns: \
+         the wire role is position-gated (a system turn must precede an \
+         assistant turn or end the array) and model-gated upstream",
+    );
 }
 
 /// Declare the body `anthropic_version` this seam writes: an Add when the
@@ -949,73 +983,76 @@ mod tests {
         );
     }
 
-    /// Lane pin: Bedrock InvokeModel never ships a mid-conversation
-    /// `role: "system"` turn. This lane passes `forward_system_turns:
-    /// false`, so a canonical system present ALONGSIDE `Role::System`
-    /// messages still leaves the messages array free of the wire role --
-    /// a default flip on the anthropic-api side cannot leak the shape
-    /// here. The plain turn's text is appended to the canonical system
-    /// instead. `tests/mid_conversation_tool_changes.rs` measures the
-    /// non-text case against the anthropic-api lane.
-    #[test]
-    fn system_role_turns_stay_absent_from_the_invoke_body() {
-        // Arrange
-        let cfg = fake_cfg();
+    fn turn(role: Role, text: &str) -> Message {
+        Message {
+            refusal: None,
+            role,
+            content: MessageContent::Text(text.into()),
+            reasoning: None,
+            reasoning_details: vec![],
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            extras: serde_json::Map::new(),
+        }
+    }
+
+    /// user, a mid-conversation system turn, then an assistant turn.
+    fn with_system_turn(system: Option<&str>) -> ChatRequest {
         let mut req = user_req();
-        req.system = Some(routectl_core::SystemContent::Text("be brief".into()));
+        req.system = system.map(|s| routectl_core::SystemContent::Text(s.into()));
         req.messages = vec![
-            Message {
-                refusal: None,
-                role: Role::User,
-                content: MessageContent::Text("hello".into()),
-                reasoning: None,
-                reasoning_details: vec![],
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-                extras: serde_json::Map::new(),
-            },
-            Message {
-                refusal: None,
-                role: Role::System,
-                content: MessageContent::Text("mid-conversation note".into()),
-                reasoning: None,
-                reasoning_details: vec![],
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-                extras: serde_json::Map::new(),
-            },
-            Message {
-                refusal: None,
-                role: Role::Assistant,
-                content: MessageContent::Text("ok".into()),
-                reasoning: None,
-                reasoning_details: vec![],
-                name: None,
-                tool_call_id: None,
-                tool_calls: None,
-                extras: serde_json::Map::new(),
-            },
+            turn(Role::User, "hello"),
+            turn(Role::System, "mid-conversation note"),
+            turn(Role::Assistant, "ok"),
         ]
         .into();
+        req
+    }
+
+    /// Lane pin: beside a top-level system, Bedrock InvokeModel carries a
+    /// mid-conversation `role: "system"` turn in place, at its own index and
+    /// with its own text, and leaves the top-level system as the client sent
+    /// it. `tests/mid_conversation_tool_changes.rs` pins the tool-change
+    /// blocks such a turn carries.
+    #[test]
+    fn a_system_turn_rides_the_invoke_body_in_place_beside_a_top_level_system() {
+        // Arrange
+        let req = with_system_turn(Some("be brief"));
 
         // Act
-        let body = normalize_request(&cfg, &req).unwrap();
+        let body = normalize_request(&fake_cfg(), &req).unwrap();
 
         // Assert
+        assert_eq!(body["system"], json!("be brief"));
         assert_eq!(
-            body["system"],
+            body["messages"],
             json!([
-                {"type": "text", "text": "be brief"},
-                {"type": "text", "text": "mid-conversation note"},
+                {"role": "user", "content": "hello"},
+                {"role": "system", "content": "mid-conversation note"},
+                {"role": "assistant", "content": "ok"},
             ])
         );
-        let msgs = body["messages"].as_array().expect("messages array");
-        assert_eq!(msgs.len(), 2, "got: {body}");
-        assert!(
-            msgs.iter().all(|m| m["role"] != json!("system")),
-            "the Invoke lane must not ship a system-role turn: {body}"
+    }
+
+    /// Control: with no top-level system the turn is still lifted into the
+    /// `system` field, and no system-role turn ships.
+    #[test]
+    fn a_system_turn_is_lifted_on_invoke_when_no_top_level_system_ships() {
+        // Arrange
+        let req = with_system_turn(None);
+
+        // Act
+        let body = normalize_request(&fake_cfg(), &req).unwrap();
+
+        // Assert
+        assert_eq!(body["system"], json!("mid-conversation note"));
+        assert_eq!(
+            body["messages"],
+            json!([
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "ok"},
+            ])
         );
     }
 

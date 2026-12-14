@@ -222,6 +222,66 @@ impl Router {
     }
 }
 
+impl Router {
+    /// Mint a `tool_changes` negative for the lane after the tool-change
+    /// repair's stripped retry succeeded: the upstream refused the blocks and
+    /// served the request without them. The same gates as a repaired beta
+    /// flag: the learning switch, a forwarded credential, an operator
+    /// `force_supported` mask, and a held re-probe that settles instead.
+    /// `req` is the client's request, which carried the blocks.
+    pub(super) fn learn_repaired_tool_changes(
+        &self,
+        target: &DispatchTarget,
+        req: &ChatRequest,
+        dedupe: &mut HashSet<LearnDedupeKey>,
+        meta: &mut DispatchMeta,
+        probe_guard: &mut LearnedProbeGuard,
+    ) {
+        if !self.config.capability.enabled || target.use_forwarded_credential {
+            return;
+        }
+        let Some(provider_kind) = target.provider_kind else {
+            return;
+        };
+        let feature_key = crate::feature_keys::TOOL_CHANGES;
+        let request_features =
+            super::field_repair::request_feature_keys(self.field_repair_table(), req);
+        if !request_features.iter().any(|key| key == feature_key) {
+            return;
+        }
+        let Some(learned_key) = target.learned_key(feature_key) else {
+            return;
+        };
+        if self.override_forces_supported(target, feature_key, provider_kind)
+            || self.settle_probe_rejection(
+                learned_key,
+                feature_key,
+                provider_kind,
+                dedupe,
+                probe_guard,
+            )
+        {
+            return;
+        }
+        self.mint_learned_negative(
+            LearnedMint {
+                learned_key: learned_key.to_string(),
+                feature_key: feature_key.to_string(),
+                state_key: &target.state_key,
+                provider_kind,
+                tier: SignalTier::SelfIdentifying,
+                phase: FailurePhase::F1,
+                upstream_status: BETA_REJECTION_STATUS,
+                upstream_code: None,
+                upstream_param: None,
+                request_features,
+            },
+            dedupe,
+            meta,
+        );
+    }
+}
+
 #[cfg(all(test, feature = "bedrock"))]
 #[path = "beta_report_learn_tests.rs"]
 mod tests;

@@ -4524,6 +4524,12 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   JSON: `rule` `pace_v1`, `event`, `arm`, `seat`, `trigger` on a move),
   `PlacementEvent`, `PLACEMENT_RULE`, and the router-instance
   `PlacementCounters` (births by arm, moves by trigger, cap-forced moves)
+- `src/router/tool_change_repair.rs` -- the mid-conversation tool-change
+  repair: `is_tool_changes_rejection` (the exact Bedrock refusal of
+  `tool_addition` / `tool_removal` blocks), `carries_tool_changes`, and
+  `strip_and_declare` (the stripped retry's request edit). The engine's
+  `ToolChangeProposer` proposes it; `learn_repaired_tool_changes` mints the
+  `tool_changes` negative only after the stripped retry succeeds
 - `src/router/sticky.rs` -- sticky seat ordering + capacity snapshots:
   `sticky_seat_order` / `sticky_seat_placement` (resolve session pin ->
   gather non-mutating per-seat `capacity_snapshot_for` reads -> read pace

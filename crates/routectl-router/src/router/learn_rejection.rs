@@ -200,6 +200,9 @@ impl AttemptLearning<'_> {
             client_betas: &rejection.client_req.anthropic_beta,
             withheld_betas: &withheld_betas,
             beta_assembly: rejection.beta_assembly,
+            carries_tool_changes: super::super::tool_change_repair::carries_tool_changes(
+                attempt_req,
+            ),
         };
         let mut sink = EngineSink {
             learning: self,
@@ -219,11 +222,12 @@ impl AttemptLearning<'_> {
                     &target.provider_name,
                 ),
             },
-            Arbitration::FieldRepair | Arbitration::CanaryRetry | Arbitration::BetaRepair => {
-                FailureDecision::Retry {
-                    last_err_body_free: None,
-                }
-            }
+            Arbitration::FieldRepair
+            | Arbitration::CanaryRetry
+            | Arbitration::BetaRepair
+            | Arbitration::ToolChangeRepair => FailureDecision::Retry {
+                last_err_body_free: None,
+            },
             Arbitration::Proceed(resolved) => {
                 self.pending_capability = resolved;
                 FailureDecision::Proceed

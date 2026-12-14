@@ -316,66 +316,62 @@ fn around_system_turn(content: serde_json::Value, members: serde_json::Value) ->
     ])
 }
 
-/// A named row: the client `system`, the system turn's content, and the
-/// lift edits expected.
-type LiftRow = (
-    &'static str,
-    serde_json::Value,
-    serde_json::Value,
-    &'static [(EditKind, &'static str)],
-);
-
 #[test]
-fn a_plain_system_turn_is_lifted_into_the_invoke_system_and_declared() {
-    let rows: [LiftRow; 4] = [
+fn a_plain_system_turn_beside_a_top_level_system_rides_in_place_undeclared() {
+    let rows: [(&str, serde_json::Value, serde_json::Value); 3] = [
         (
             "string turn after a system array",
             json!([{"type": "text", "text": "rules"}]),
             json!("note"),
-            &[
-                (EditKind::Remove, "/messages/1"),
-                (EditKind::Add, "/system/1"),
-            ],
         ),
         (
             "text parts after a system array",
             json!([{"type": "text", "text": "rules"}]),
-            json!([{"type": "text", "text": "note"}, {"type": "text", "text": " "}]),
-            &[
-                (EditKind::Remove, "/messages/1"),
-                (EditKind::Add, "/system/1"),
-            ],
+            json!([{"type": "text", "text": "note"}]),
         ),
         (
             "string turn after a system string",
             json!("rules"),
             json!("note"),
-            &[
-                (EditKind::Remove, "/messages/1"),
-                (EditKind::Rewrite, "/system"),
-            ],
-        ),
-        (
-            "string turn with no system",
-            serde_json::Value::Null,
-            json!("note"),
-            &[(EditKind::Remove, "/messages/1")],
         ),
     ];
-    for (name, system, content, expected) in rows {
-        let req = system_turn_request(system, around_system_turn(content, json!({})));
+    for (name, system, content) in rows {
+        let req = system_turn_request(
+            system.clone(),
+            around_system_turn(content.clone(), json!({})),
+        );
 
         let body = normalize_request(&cfg(), &req).expect("assembles");
         let lifts = site_edits(req, EditSite::SystemMessageLift);
 
-        assert!(body.to_string().contains("note"), "{name}: {body}");
-        assert_eq!(body["messages"].as_array().map(Vec::len), Some(2), "{name}");
-        assert_eq!(lifts, owned(expected), "{name}");
+        assert_eq!(body["system"], system, "{name}");
+        assert_eq!(
+            body["messages"][1],
+            json!({"role": "system", "content": content}),
+            "{name}"
+        );
+        assert_eq!(body["messages"].as_array().map(Vec::len), Some(3), "{name}");
+        assert!(lifts.is_empty(), "{name}: {lifts:?}");
     }
 }
 
 #[test]
-fn an_empty_or_blank_lifted_system_turn_is_declared_a_field_strip() {
+fn a_plain_system_turn_with_no_top_level_system_is_lifted_and_declared() {
+    let req = system_turn_request(
+        serde_json::Value::Null,
+        around_system_turn(json!("note"), json!({})),
+    );
+
+    let body = normalize_request(&cfg(), &req).expect("assembles");
+    let lifts = site_edits(req, EditSite::SystemMessageLift);
+
+    assert_eq!(body["system"], json!("note"));
+    assert_eq!(body["messages"].as_array().map(Vec::len), Some(2));
+    assert_eq!(lifts, owned(&[(EditKind::Remove, "/messages/1")]));
+}
+
+#[test]
+fn an_empty_or_blank_system_turn_is_declared_a_field_strip() {
     let rows: [(&str, serde_json::Value); 3] = [
         ("empty parts", json!([])),
         ("blank string", json!("  ")),
@@ -406,14 +402,14 @@ fn an_empty_or_blank_lifted_system_turn_is_declared_a_field_strip() {
 }
 
 #[test]
-fn an_output_config_member_keeps_its_declaration_and_count_beside_the_whole_turn_edit() {
+fn a_lifted_turns_output_config_keeps_its_declaration_and_count_beside_the_whole_turn_edit() {
     let rows: [(&str, serde_json::Value, EditSite); 2] = [
         ("text turn", json!("note"), EditSite::SystemMessageLift),
         ("empty turn", json!([]), EditSite::DialectFieldStrip),
     ];
     for (name, content, whole_turn_site) in rows {
         let req = system_turn_request(
-            json!([{"type": "text", "text": "rules"}]),
+            serde_json::Value::Null,
             around_system_turn(content, json!({"output_config": {"effort": "medium"}})),
         );
 
@@ -458,7 +454,7 @@ fn a_system_turn_the_lift_cannot_wholly_carry_gets_no_whole_turn_edit() {
     ];
     for (name, content, expected_count) in rows {
         let req = system_turn_request(
-            json!([{"type": "text", "text": "rules"}]),
+            serde_json::Value::Null,
             around_system_turn(content, json!({})),
         );
 
@@ -467,7 +463,7 @@ fn a_system_turn_the_lift_cannot_wholly_carry_gets_no_whole_turn_edit() {
         let counted = system_part_drops() - before;
         let strips = site_edits(req, EditSite::DialectFieldStrip);
 
-        assert_eq!(lifts, owned(&[(EditKind::Add, "/system/1")]), "{name}");
+        assert!(lifts.is_empty(), "{name}: {lifts:?}");
         assert!(
             !strips.contains(&(EditKind::Remove, "/messages/1".to_owned())),
             "{name}: {strips:?}"
@@ -549,9 +545,9 @@ fn the_claude_code_and_pi_system_turn_shapes_leave_no_system_or_message_findings
         (
             "claude code turn with an image",
             claude_code_body(image.clone()),
-            vec!["/messages/1"],
+            vec![],
         ),
-        ("pi turn with an image", pi_body(image), vec!["/messages/4"]),
+        ("pi turn with an image", pi_body(image), vec![]),
     ];
     for (name, client, expected) in rows {
         assert_eq!(system_and_message_findings(&client), expected, "{name}");
@@ -569,68 +565,59 @@ fn string_system_client(turn_content: serde_json::Value) -> serde_json::Value {
 }
 
 #[test]
-fn a_lift_into_a_string_system_is_declared_only_when_every_turn_lands() {
+fn a_system_turn_beside_a_string_system_rides_in_place_with_no_findings() {
     let image = json!({"type": "image", "source": {"type": "base64",
         "media_type": "image/png", "data": "iVBORw0KGgo="}});
-    let rows: [(&str, serde_json::Value, bool, Vec<&str>); 3] = [
-        ("plain text turn", json!("Run the tests."), true, vec![]),
+    let rows: [(&str, serde_json::Value); 3] = [
+        ("plain text turn", json!("Run the tests.")),
         (
             "text parts",
             json!([{"type": "text", "text": "Run the tests."}]),
-            true,
-            vec![],
         ),
         (
             "a non-text part",
             json!([{"type": "text", "text": "Run the tests."}, image]),
-            false,
-            vec!["/messages/1", "/system"],
         ),
     ];
-    for (name, turn, declared, expected) in rows {
-        let client = string_system_client(turn);
+    for (name, turn) in rows {
+        let client = string_system_client(turn.clone());
 
         let (body, edits) = fidelity_attempt(&client, |_| {});
-        let scalar: Vec<_> = edits
-            .iter()
-            .filter(|edit| edit.is_scalar_only())
-            .map(|edit| (edit.site(), edit.path().to_string()))
-            .collect();
         let system_and_messages: Vec<String> = findings(&client, &body, &edits)
             .into_iter()
             .filter(|path| path.starts_with("/messages") || path.starts_with("/system"))
             .collect();
 
+        assert_eq!(body["system"], "You are a coding agent.", "{name}");
         assert_eq!(
-            body["system"][0],
-            json!({"type": "text", "text": "You are a coding agent."}),
-            "{name}: the client's string leads"
+            body["messages"][1],
+            json!({"role": "system", "content": turn}),
+            "{name}"
         );
-        assert_eq!(
-            body.to_string().matches("You are a coding agent.").count(),
-            1,
-            "{name}: {body}"
+        assert!(
+            of_site(&edits, EditSite::SystemMessageLift).is_empty(),
+            "{name}"
         );
-        assert_eq!(body["system"][1]["text"], "Run the tests.", "{name}");
-        let want: Vec<(EditSite, String)> = if declared {
-            vec![(EditSite::SystemMessageLift, "/system".to_string())]
-        } else {
-            vec![]
-        };
-        assert_eq!(scalar, want, "{name}");
-        assert_eq!(system_and_messages, expected, "{name}");
+        assert!(
+            system_and_messages.is_empty(),
+            "{name}: {system_and_messages:?}"
+        );
     }
 }
 
 #[test]
-fn a_lift_into_a_string_system_without_its_declaration_is_reported() {
+fn a_forwarded_system_turn_the_body_lost_is_reported() {
     let client = string_system_client(json!("Run the tests."));
-    let (body, mut edits) = fidelity_attempt(&client, |_| {});
+    let (mut body, edits) = fidelity_attempt(&client, |_| {});
 
-    edits.retain(|edit| !edit.is_scalar_only());
+    if let Some(messages) = body["messages"].as_array_mut() {
+        messages.remove(1);
+    }
 
     assert!(
-        findings(&client, &body, &edits).contains(&"/system".to_string()),
+        findings(&client, &body, &edits)
+            .iter()
+            .any(|path| path.starts_with("/messages")),
         "{body}"
     );
 }

@@ -193,6 +193,7 @@ fn propose_on_anthropic(
         client_betas: &[],
         withheld_betas: &[],
         beta_assembly: None,
+        carries_tool_changes: false,
     };
     Proposed {
         field_row: matches!(

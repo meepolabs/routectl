@@ -1,4 +1,4 @@
-//! The four learner proposers the engine arbitrates between. Each is a thin
+//! The learner proposers the engine arbitrates between. Each is a thin
 //! reading of one existing resolver over a [`RejectionInput`]; none mutates,
 //! draws budget, or touches a registry. The order they are consulted in lives
 //! in [`super::learn_engine::ARBITRATION_ORDER`], not here.
@@ -16,6 +16,7 @@ use super::field_repair::{class_can_name_a_field, rejected_field};
 use super::learn_engine::{Proposal, Proposer, RejectionInput, RejectionSite};
 use super::rejection_parser::{refused_member, rejected_beta_flags};
 use super::replay_repair::replay_rejection_body_free;
+use super::tool_change_repair::is_tool_changes_rejection;
 
 /// Proposes the reasoning-replay strip when the attempt carried replay
 /// artifacts and the classified failure is the proven replay
@@ -150,6 +151,20 @@ impl Proposer for BetaProposer {
             return None;
         }
         Some(Proposal::Beta { flags })
+    }
+}
+
+/// Proposes stripping the attempt's tool-change blocks when the rejection is
+/// the exact Bedrock refusal of them and the attempt carried them. A request
+/// without the blocks draws no proposal, whatever the upstream said.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ToolChangeProposer;
+
+impl Proposer for ToolChangeProposer {
+    fn propose(&self, input: &RejectionInput<'_>) -> Option<Proposal> {
+        let provider_kind = input.target.provider_kind?;
+        (input.carries_tool_changes && is_tool_changes_rejection(provider_kind, input.err))
+            .then_some(Proposal::ToolChangeStrip)
     }
 }
 

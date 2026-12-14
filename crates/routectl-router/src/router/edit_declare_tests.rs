@@ -684,6 +684,7 @@ fn a_learned_strip_of_tools_differing_only_in_carriers_names_the_removed_index()
     let before = super::StripBefore {
         tools: super::tool_values(&req),
         extras_keys: Vec::new(),
+        tool_change_blocks: Vec::new(),
     };
     req.tools = Some(vec![carried_tool("second")]);
 

@@ -289,6 +289,27 @@ See
 [CONFIGURATION.md](CONFIGURATION.md#bedrock-which-client-betas-reach-aws)
 for the detail.
 
+**Invoke: mid-conversation system turns ride in place.** With a top-level
+`system` in the request, `bedrock-invoke` sends each `role: "system"` turn
+at its own position in `messages`, text and any `tool_addition` /
+`tool_removal` blocks verbatim, the way anthropic-api and Bedrock Mantle
+Anthropic do. A 2026-11-10 capture saw InvokeModel accept such a turn on
+every Claude model it tried. A request with no top-level `system` still has
+its system turns lifted into `system`. The client's
+`mid-conversation-system-2026-04-07` and
+`mid-conversation-tool-changes-2026-07-01` betas pass through like every
+other client flag, and routectl never adds them. A model that does not take
+tool changes answers `tool_addition/tool_removal is not supported on this
+model`: the router strips the blocks, keeps the turn's text, and re-sends
+once within the request's repair budget. When that retry succeeds, the lane
+learns `tool_changes` (persisted, decaying into a re-probe after 48 hours,
+removable with `routectl capability purge <provider#upstream>
+tool_changes`), and later requests on the lane have the blocks stripped
+before they are sent. A 4xx on a body carrying a system turn logs
+`bedrock-invoke 4xx on a body carrying mid-conversation system turns` with
+the status, the turn count and whether the mid-conversation-system beta was
+sent.
+
 **RPM bucket semantics for shared Bedrock providers.** Runtime state
 (circuit breaker + RPM token bucket) is keyed by `[models.X]`
 nickname, not by `[providers.X]` name. This is the right semantic for

@@ -1644,7 +1644,9 @@ pub(super) fn grounded_field_feature_keys(
 /// The full act-side feature-key vocabulary for `req`: the pure catalog keys
 /// [`crate::feature_keys::derive_feature_keys`] derives,
 /// [`crate::feature_keys::FORCED_TOOL_CHOICE`] when `tool_choice` forces a
-/// tool call, plus the one grounded field key [`grounded_field_feature_keys`]
+/// tool call, the history keys
+/// [`crate::feature_keys::derive_history_feature_keys`] reads off its
+/// messages, plus the one grounded field key [`grounded_field_feature_keys`]
 /// can mint for it.
 ///
 /// This is the widened vocabulary every routing, learn, observe, and count
@@ -1679,6 +1681,9 @@ pub(super) fn request_feature_keys(table: FieldRepairTable, req: &ChatRequest) -
         crate::feature_keys::tool_choice_force(req.tool_choice.as_ref())
             .map(|_| crate::feature_keys::FORCED_TOOL_CHOICE.to_string()),
     )
+    .chain(crate::feature_keys::derive_history_feature_keys(
+        &req.messages,
+    ))
     .chain(grounded_field_feature_keys(table, req))
     .collect()
 }

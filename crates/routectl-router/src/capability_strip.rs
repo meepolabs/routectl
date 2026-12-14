@@ -44,6 +44,11 @@
 //!   `anthropic_beta` token AND the `context_management` `provider_extras`
 //!   body key. This is the grounded multi-surface droppable.
 //!
+//! - `tool_changes` -> `Strip(HistoryBlocks)`. The `tool_addition` /
+//!   `tool_removal` blocks of prior system turns, which a model that does
+//!   not take mid-conversation tool changes refuses (a captured Bedrock
+//!   400). The turn's text stays; only the blocks go.
+//!
 //! Further beta-flag / body-key droppables are added only when grounded
 //! in a real capability key; an unverified droppable stays out, since
 //! the route-away default is always safe.
@@ -52,11 +57,11 @@ use serde_json::Value;
 
 use routectl_core::capability::{COMPUTER_USE, REASONING_REPLAY, STRUCTURED_OUTPUT, WEB_SEARCH};
 use routectl_core::error::Error;
-use routectl_core::{ChatRequest, RefusalReason, ToolDef};
+use routectl_core::{ChatRequest, ContentPart, MessageContent, RefusalReason, Role, ToolDef};
 use routectl_providers::anthropic_api::CONTEXT_MANAGEMENT_BETA;
 
 use crate::beta_capability::capability_key_is_beta;
-use crate::feature_keys::strip_date_suffix;
+use crate::feature_keys::{TOOL_CHANGES, is_tool_change_block, strip_date_suffix};
 
 /// Feature key for the Anthropic `advisor` server tool.
 const ADVISOR: &str = "advisor";
@@ -82,6 +87,9 @@ pub enum StripKind {
     ToolParam,
     /// A token in `ChatRequest::anthropic_beta`.
     BetaFlag,
+    /// Content blocks inside prior `role: "system"` turns of
+    /// `ChatRequest::messages`; the turns themselves stay.
+    HistoryBlocks,
     /// Replayed reasoning artifacts echoed on assistant turns. Unlike the
     /// other kinds this transform is LANE-PARAMETERIZED -- which artifacts
     /// are portable depends on the target lane's replay scheme -- so it lives
@@ -122,6 +130,7 @@ pub struct StripContext {
 const STRIP_ACTIONS: &[(&str, StripKind)] = &[
     (ADVISOR, StripKind::ToolParam),
     (CONTEXT_MANAGEMENT, StripKind::BetaFlag),
+    (TOOL_CHANGES, StripKind::HistoryBlocks),
     (REASONING_REPLAY, StripKind::AssistantReasoning),
 ];
 
@@ -186,6 +195,8 @@ pub fn effective_action_for(feature_key: &str, essential: &[String]) -> Capabili
 struct StripPlan {
     /// Date-stripped tool `type` to remove from `tools`.
     tool_type: Option<&'static str>,
+    /// Whether the tool-change blocks of prior system turns are removed.
+    tool_change_blocks: bool,
     /// `anthropic_beta` tokens to remove (exact match).
     beta_tokens: &'static [&'static str],
     /// `provider_extras` top-level keys to remove.
@@ -215,13 +226,21 @@ fn strip_plan(feature_key: &str) -> Option<StripPlan> {
     match feature_key {
         ADVISOR => Some(StripPlan {
             tool_type: Some(ADVISOR),
+            tool_change_blocks: false,
             beta_tokens: &[],
             body_keys: &[],
         }),
         CONTEXT_MANAGEMENT => Some(StripPlan {
             tool_type: None,
+            tool_change_blocks: false,
             beta_tokens: &[CONTEXT_MANAGEMENT_BETA],
             body_keys: &[CONTEXT_MANAGEMENT],
+        }),
+        TOOL_CHANGES => Some(StripPlan {
+            tool_type: None,
+            tool_change_blocks: true,
+            beta_tokens: &[],
+            body_keys: &[],
         }),
         _ => None,
     }
@@ -267,6 +286,7 @@ impl<T> FieldSnapshot<T> {
 /// entirely: it is only READ by `validate_post_strip`, never mutated.
 struct Snapshot {
     tools: FieldSnapshot<Option<Vec<ToolDef>>>,
+    messages: FieldSnapshot<std::sync::Arc<[routectl_core::Message]>>,
     anthropic_beta: FieldSnapshot<Vec<String>>,
     provider_extras: FieldSnapshot<Option<Value>>,
 }
@@ -318,17 +338,20 @@ impl RequestInterceptor for StripInterceptor {
 
         // Snapshot only the surfaces the matched plans actually touch.
         let mut touch_tools = false;
+        let mut touch_messages = false;
         let mut touch_beta = false;
         let mut touch_body = false;
         for key in &would_strip {
             if let Some(plan) = strip_plan(key) {
                 touch_tools |= plan.tool_type.is_some();
+                touch_messages |= plan.tool_change_blocks;
                 touch_beta |= !plan.beta_tokens.is_empty();
                 touch_body |= !plan.body_keys.is_empty();
             }
         }
         let snapshot = Snapshot {
             tools: FieldSnapshot::capture(touch_tools, || req.tools.clone()),
+            messages: FieldSnapshot::capture(touch_messages, || req.messages.clone()),
             anthropic_beta: FieldSnapshot::capture(touch_beta, || req.anthropic_beta.clone()),
             provider_extras: FieldSnapshot::capture(touch_body, || req.provider_extras.clone()),
         };
@@ -359,11 +382,15 @@ fn plan_matches(req: &ChatRequest, plan: &StripPlan) -> bool {
         .iter()
         .any(|token| req.anthropic_beta.iter().any(|b| b == token));
     let body_hit = plan.body_keys.iter().any(|key| body_contains_key(req, key));
-    tool_hit || beta_hit || body_hit
+    let history_hit = plan.tool_change_blocks && carries_tool_change_block(req);
+    tool_hit || beta_hit || body_hit || history_hit
 }
 
 /// Remove every surface named by the plan from the request in place.
 fn apply_plan(req: &mut ChatRequest, plan: &StripPlan) {
+    if plan.tool_change_blocks {
+        strip_tool_change_blocks(req);
+    }
     if let Some(tool_type) = plan.tool_type {
         if let Some(tools) = req.tools.as_mut() {
             tools.retain(|tool| !tool_matches_type(tool, tool_type));
@@ -389,6 +416,36 @@ fn apply_plan(req: &mut ChatRequest, plan: &StripPlan) {
             obj.remove(*key);
         }
     }
+}
+
+/// Remove every tool-change block from the system turns of `req`, keeping
+/// each turn and its other parts. A turn left with no parts keeps its place
+/// as an empty turn, which the egress omits as it omits any empty system
+/// turn. Returns the `(message, part)` positions removed, in order.
+pub fn strip_tool_change_blocks(req: &mut ChatRequest) -> Vec<(usize, usize)> {
+    let mut removed = Vec::new();
+    let mut messages = req.messages.to_vec();
+    for (index, msg) in messages.iter_mut().enumerate() {
+        if !matches!(msg.role, Role::System) {
+            continue;
+        }
+        let MessageContent::Parts(parts) = &mut msg.content else {
+            continue;
+        };
+        let mut position = 0usize;
+        parts.retain(|part: &ContentPart| {
+            let keep = !is_tool_change_block(part);
+            if !keep {
+                removed.push((index, position));
+            }
+            position += 1;
+            keep
+        });
+    }
+    if !removed.is_empty() {
+        req.messages = messages.into();
+    }
+    removed
 }
 
 /// Narrow checker for strip-CREATED hazards ONLY -- not a general
@@ -452,12 +509,24 @@ fn restore(req: &mut ChatRequest, snapshot: Snapshot) {
     if let FieldSnapshot::Restore(tools) = snapshot.tools {
         req.tools = tools;
     }
+    if let FieldSnapshot::Restore(messages) = snapshot.messages {
+        req.messages = messages;
+    }
     if let FieldSnapshot::Restore(anthropic_beta) = snapshot.anthropic_beta {
         req.anthropic_beta = anthropic_beta;
     }
     if let FieldSnapshot::Restore(provider_extras) = snapshot.provider_extras {
         req.provider_extras = provider_extras;
     }
+}
+
+/// Whether a system turn of `req` carries a tool-change block.
+fn carries_tool_change_block(req: &ChatRequest) -> bool {
+    req.messages.iter().any(|msg| {
+        matches!(msg.role, Role::System)
+            && matches!(&msg.content, MessageContent::Parts(parts)
+                if parts.iter().any(is_tool_change_block))
+    })
 }
 
 fn tools_contains_type(req: &ChatRequest, tool_type: &str) -> bool {
@@ -567,6 +636,61 @@ mod tests {
     }
 
     #[test]
+    fn tool_changes_strips_its_blocks_and_keeps_the_turn() {
+        // Arrange
+        let parts: Vec<routectl_core::ContentPart> = serde_json::from_value(json!([
+            {"type": "tool_addition", "tools": [{"name": "lookup"}]},
+            {"type": "text", "text": "lookup is available"},
+            {"type": "tool_removal", "tools": [{"name": "old"}]},
+        ]))
+        .expect("client blocks decode");
+        let mut req = ChatRequest {
+            model: "m".into(),
+            messages: vec![
+                Message {
+                    refusal: None,
+                    role: Role::User,
+                    content: MessageContent::Text("hi".into()),
+                    reasoning: None,
+                    reasoning_details: vec![],
+                    name: None,
+                    tool_call_id: None,
+                    tool_calls: None,
+                    extras: serde_json::Map::new(),
+                },
+                Message {
+                    refusal: None,
+                    role: Role::System,
+                    content: MessageContent::Parts(parts),
+                    reasoning: None,
+                    reasoning_details: vec![],
+                    name: None,
+                    tool_call_id: None,
+                    tool_calls: None,
+                    extras: serde_json::Map::new(),
+                },
+            ]
+            .into(),
+            ..Default::default()
+        };
+
+        // Act
+        let action = action_for(TOOL_CHANGES);
+        let outcome = StripInterceptor.apply(&mut req, &ctx(&[TOOL_CHANGES]));
+        let again = StripInterceptor.apply(&mut req, &ctx(&[TOOL_CHANGES]));
+
+        // Assert
+        assert_eq!(action, CapabilityAction::Strip(StripKind::HistoryBlocks));
+        assert!(matches!(outcome, Outcome::Stripped), "{outcome:?}");
+        assert!(matches!(again, Outcome::Unchanged), "{again:?}");
+        assert_eq!(req.messages.len(), 2);
+        assert_eq!(
+            serde_json::to_value(&req.messages[1].content).expect("serializes"),
+            json!([{"type": "text", "text": "lookup is available"}])
+        );
+    }
+
+    #[test]
     fn unknown_key_routes_away_fail_closed() {
         // An unmapped key is treated as essential and never stripped.
         for key in ["prefill", "some_future_tool", ""] {
@@ -622,7 +746,7 @@ mod tests {
         // with no transform would degrade silently to Unchanged. The
         // lane-parameterized reasoning surface is exempt -- it is applied
         // by strip_replay_artifacts, not by the interceptor.
-        for key in [ADVISOR, CONTEXT_MANAGEMENT] {
+        for key in [ADVISOR, CONTEXT_MANAGEMENT, TOOL_CHANGES] {
             assert!(
                 matches!(action_for(key), CapabilityAction::Strip(_)),
                 "key {key}"

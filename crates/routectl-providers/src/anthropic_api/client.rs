@@ -1041,7 +1041,7 @@ impl AnthropicApiProvider {
     /// `messages[]`. A mid-conversation system turn is position-gated and
     /// model-gated upstream, so it is a candidate cause of a 4xx that no
     /// other log field names.
-    pub(super) fn count_system_role_turns(body: &Value) -> usize {
+    pub(crate) fn count_system_role_turns(body: &Value) -> usize {
         body.get("messages")
             .and_then(Value::as_array)
             .map_or(0, |msgs| {

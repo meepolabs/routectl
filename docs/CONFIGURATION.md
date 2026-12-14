@@ -4330,7 +4330,7 @@ essential = ["advisor", "context_management"]
   keys (`web_search`, `computer_use`, `structured_output`,
   `prompt_caching`, `thinking`, `forced_tool_choice`) plus every key the
   strip table can act on
-  (`advisor`, `context_management`). An unknown key fails config load
+  (`advisor`, `context_management`, `tool_changes`). An unknown key fails config load
   naming the key, so a typo surfaces instead of sitting inert. Listing a
   key that already routes away is accepted as an idempotent declaration.
 - **Rejections quote the key** -- the offending entry is rendered inside

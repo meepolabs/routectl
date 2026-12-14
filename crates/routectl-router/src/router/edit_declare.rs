@@ -419,10 +419,12 @@ pub(super) fn declare_replay_strip(req: &mut ChatRequest, removed_ids: &[String]
 }
 
 /// What a learned capability strip may remove, captured before it runs: the
-/// projected tools and the top-level extras keys.
+/// projected tools, the top-level extras keys, and the positions of the
+/// tool-change blocks in system turns.
 pub(super) struct StripBefore {
     tools: Vec<Vec<u8>>,
     extras_keys: Vec<String>,
+    tool_change_blocks: Vec<(usize, usize)>,
 }
 
 /// Capture [`StripBefore`] when the attempt shares the Anthropic wire with its
@@ -440,7 +442,29 @@ pub(super) fn strip_before(target: &DispatchTarget, req: &ChatRequest) -> Option
             .and_then(Value::as_object)
             .map(|extras| extras.keys().cloned().collect())
             .unwrap_or_default(),
+        tool_change_blocks: tool_change_positions(req),
     })
+}
+
+/// The `(message, part)` position of every tool-change block in a system
+/// turn of `req`.
+fn tool_change_positions(req: &ChatRequest) -> Vec<(usize, usize)> {
+    let mut positions = Vec::new();
+    for (index, msg) in req.messages.iter().enumerate() {
+        if !matches!(msg.role, routectl_core::Role::System) {
+            continue;
+        }
+        if let routectl_core::MessageContent::Parts(parts) = &msg.content {
+            positions.extend(
+                parts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, part)| crate::feature_keys::is_tool_change_block(part))
+                    .map(|(part, _)| (index, part)),
+            );
+        }
+    }
+    positions
 }
 
 /// Each tool's carrier projection, so two tools that differ only in carried
@@ -454,7 +478,8 @@ fn tool_values(req: &ChatRequest) -> Vec<Vec<u8>> {
 }
 
 /// Declare what a learned capability strip removed: each dropped tool by
-/// its index, each dropped top-level extras key by name. The strip keeps the
+/// its index, each dropped top-level extras key by name, and each tool-change
+/// block at its client position when the strip removed them. The strip keeps the
 /// surviving tools in order, so a walk over both lists finds the removed
 /// indices.
 pub(super) fn declare_learned_strip(req: &mut ChatRequest, before: &StripBefore) {
@@ -489,6 +514,16 @@ pub(super) fn declare_learned_strip(req: &mut ChatRequest, before: &StripBefore)
     }
     for pointer in removed_keys {
         declare(req, EditSite::LearnedRepair, pointer, EditKind::Remove);
+    }
+    if tool_change_positions(req).is_empty() {
+        for (message, part) in &before.tool_change_blocks {
+            declare(
+                req,
+                EditSite::LearnedRepair,
+                format!("/messages/{message}/content/{part}"),
+                EditKind::Remove,
+            );
+        }
     }
 }
 
