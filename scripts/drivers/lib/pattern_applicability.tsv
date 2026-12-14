@@ -29,6 +29,7 @@ baseline	anthropic	pi-anthropic	pi sends adaptive thinking and cache_control wit
 cache-breakpoints	openai	*	the Chat Completions request schema has no cache_control marker; caching there is implicit
 cache-breakpoints	openai-responses	*	the Responses request schema has no cache_control marker; caching there is keyed by prompt_cache_key
 thinking	openai-responses	codex	codex sends a reasoning effort on every request, so a thinking request and a plain one carry the same shape
+large-context	openai-responses	codex	codex offers no file-reading tool and reaches files only through its exec shell tool, which the case's prompt forbids, so no tool result carries the padding
 mcp-tools	*	codex	the driver configures no MCP server, so no server-namespaced tool is offered
 mcp-tools	*	pi-anthropic	the driver configures no MCP server, so no server-namespaced tool is offered
 mcp-tools	*	pi-chat	the driver configures no MCP server, so no server-namespaced tool is offered

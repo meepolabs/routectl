@@ -1269,6 +1269,10 @@ denies "thinking on the Anthropic dialect still reads the thinking block, not an
 # Every row of pattern_applicability.tsv has a sample here: the shape that
 # driver sent on that dialect (recorded offline from codex 0.177.1 and pi
 # 1.9.1 against a loopback daemon, cut to the fields the predicate reads).
+# The codex large-context sample carries the tool set codex 0.177.1 offered
+# on every POST /v1/responses request it sent offline (plain, thinking,
+# cache and MCP cases alike): every tool by namespace and name, none of
+# which reads a file. Its user turn is the large-context case's own prompt.
 # `deny` rows: the predicate refuses the sample, so the pattern cannot be
 # shown there. `accept` rows: the sample is a request that did NOT ask for
 # the pattern and the predicate accepts it anyway, so the pattern cannot be
@@ -1287,6 +1291,7 @@ baseline|anthropic|pi-anthropic|deny|$(app_line anthropic adaptive:low 2 0)|{"mo
 cache-breakpoints|openai|*|deny|$(app_line openai "" 0 4)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":$PI_TOOLS}|want at least 1
 cache-breakpoints|openai-responses|*|deny|$(app_line openai-responses "" 0 0)|{"model":"m","prompt_cache_key":"k","input":[{"role":"user","content":"hi"}]}|want at least 1
 thinking|openai-responses|codex|accept|$(app_line openai-responses "" 0 0)|{"model":"m","reasoning":{"context":"all_turns","effort":"low"},"include":["reasoning.encrypted_content"],"input":[{"role":"user","content":"Reply with the single word acknowledged and nothing else."}]}|
+large-context|openai-responses|codex|deny|$(app_line openai-responses "" 0 0)|{"model":"m","tool_choice":"auto","input":[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"exec"},{"type":"function","name":"wait"},{"type":"function","name":"request_user_input_async"},{"type":"function","name":"send_message_to_user_async"},{"type":"function","name":"list_agent_models"}]},{"type":"namespace","name":"clock","tools":[{"type":"function","name":"sleep"}]},{"type":"namespace","name":"collaboration","tools":[{"type":"function","name":"followup_task"},{"type":"function","name":"interrupt_agent"},{"type":"function","name":"list_agents"},{"type":"function","name":"send_message"},{"type":"function","name":"spawn_agent"},{"type":"function","name":"wait_agent"}]}]},{"role":"user","content":[{"type":"input_text","text":"Using only the file-reading tool and never a shell command, read every generated filler file in the current directory in full, then quote the first and last row of each one verbatim."}]}]}|non-tool floor
 mcp-tools|*|codex|deny|$(app_line openai-responses "" 0 0)|{"model":"m","tool_choice":"auto","input":[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"exec"}]}]},{"role":"user","content":"hi"}]}|offers no tools
 mcp-tools|*|pi-anthropic|deny|$(app_line anthropic "" 0 4)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":$PI_TOOLS}|server-namespaced
 mcp-tools|*|pi-chat|deny|$(app_line openai "" 0 4)|{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"read"}},{"type":"function","function":{"name":"bash"}}]}|server-namespaced
