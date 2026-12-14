@@ -61,6 +61,15 @@
 # cross-Region profiles, so the regional foundation-model listing does not
 # carry its base id and the window rule alone gives it no row.
 #
+# A model the lane's endpoint refused on the route its provider table
+# names stays `listed` and the rule skips it; its place stays empty
+# rather than going to the next pick, whose route is just as unknown.
+# On bedrock-mantle, Chat Completions answered "isn't supported on this
+# route" for mantle-gpt-oss-120b, mantle-ministral-3-14b and
+# mantle-qwen3-235b-a22b, and the v1/models list names no route per
+# model, so none of the three runs until a list or a capture shows a
+# route that serves it.
+#
 lane	nickname	upstream	tier	family	thinking
 openai-compat.deepseek	ds-flash-chat	deepseek-flash	primary	deepseek	yes
 openai-compat.deepseek	ds-v4-pro-anthropic	deepseek-v4-pro	extra	deepseek	yes
@@ -290,7 +299,7 @@ bedrock-mantle	mantle-gpt-5-5-2026-04-23	openai.gpt-5.5-2026-04-23	listed	gpt	ye
 bedrock-mantle	mantle-gpt-6-1-terra	openai.gpt-6.1-terra	listed	gpt	yes
 bedrock-mantle	mantle-gpt-6-2-astra	openai.gpt-6.2-astra	extra	gpt	yes
 bedrock-mantle	mantle-gpt-6-2-sol	openai.gpt-6.2-sol	listed	gpt	yes
-bedrock-mantle	mantle-gpt-oss-120b	openai.gpt-oss-120b	extra	gpt-oss	yes
+bedrock-mantle	mantle-gpt-oss-120b	openai.gpt-oss-120b	listed	gpt-oss	yes
 bedrock-mantle	mantle-gpt-oss-20b	openai.gpt-oss-20b	listed	gpt-oss	no
 bedrock-mantle	mantle-gpt-oss-safeguard-120b	openai.gpt-oss-safeguard-120b	listed	gpt-oss	no
 bedrock-mantle	mantle-gpt-oss-safeguard-20b	openai.gpt-oss-safeguard-20b	listed	gpt-oss	no
@@ -307,7 +316,7 @@ bedrock-mantle	mantle-minimax-m2-1	minimax.minimax-m2.1	listed	minimax	no
 bedrock-mantle	mantle-minimax-m2	minimax.minimax-m2	listed	minimax	no
 bedrock-mantle	mantle-devstral-2-123b	mistral.devstral-2-123b	listed	mistral	no
 bedrock-mantle	mantle-magistral-small-2509	mistral.magistral-small-2509	listed	mistral	yes
-bedrock-mantle	mantle-ministral-3-14b	mistral.ministral-3-14b-instruct	extra	mistral	no
+bedrock-mantle	mantle-ministral-3-14b	mistral.ministral-3-14b-instruct	listed	mistral	no
 bedrock-mantle	mantle-ministral-3-8b	mistral.ministral-3-8b-instruct	listed	mistral	no
 bedrock-mantle	mantle-ministral-3-3b	mistral.ministral-3-3b-instruct	listed	mistral	no
 bedrock-mantle	mantle-mistral-large-3	mistral.mistral-large-3-675b-instruct	listed	mistral	no
@@ -324,7 +333,7 @@ bedrock-mantle	mantle-qwen3-next-80b	qwen.qwen3-next-80b-a3b-instruct	listed	qwe
 bedrock-mantle	mantle-qwen3-vl-235b	qwen.qwen3-vl-235b-a22b-instruct	listed	qwen	no
 bedrock-mantle	mantle-qwen3-coder-next	qwen.qwen3-coder-next	listed	qwen	no
 bedrock-mantle	mantle-qwen3-coder-30b	qwen.qwen3-coder-30b-a3b-instruct	listed	qwen	no
-bedrock-mantle	mantle-qwen3-235b-a22b	qwen.qwen3-235b-a22b-2507	extra	qwen	yes
+bedrock-mantle	mantle-qwen3-235b-a22b	qwen.qwen3-235b-a22b-2507	listed	qwen	yes
 bedrock-mantle	mantle-qwen3-coder-480b-a35b-instruct	qwen.qwen3-coder-480b-a35b-instruct	listed	qwen	no
 bedrock-mantle	mantle-palmyra-vision-7b	writer.palmyra-vision-7b	listed	palmyra	no
 bedrock-mantle	mantle-grok-4-3	xai.grok-4.3	listed	grok	yes

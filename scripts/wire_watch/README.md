@@ -57,7 +57,11 @@ tier `primary` or `extra` in `run.json`; a schema 1 run.json spelled
 `extra` as `sweep` and had a `lane-default` tier (the lane's `[aliases]
 default`, read as `primary`), and both still load there only. A `listed`
 model is never expanded. Any lane may have extras; a lane with none runs
-only its primary, the model its `[aliases] default` names.
+only its primary, the model its `[aliases] default` names. A model the
+lane's endpoint refused on its provider table's route is kept `listed`
+(the `models.tsv` header names each one and why) until a model list or a
+capture shows a route that serves it, so the run spends no cell on a
+known refusal.
 
 A case with `switch_model` true is the one exception to "every case": it
 runs only on the primary rows of a lane whose `[aliases]` define both

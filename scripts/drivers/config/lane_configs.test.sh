@@ -405,14 +405,14 @@ weld_scratch() {
 }
 
 fresh_copy
-set_switch mantle-claude-opus-5-5 mantle-gpt-oss-120b
+set_switch mantle-claude-opus-5-5 mantle-gemma-4-26b-a4b
 expect_rc "switch aliases across anthropic-messages and openai-chat pass" 0 weld_scratch
 
 fresh_copy
-set_switch mantle-gpt-oss-120b mantle-qwen3-235b-a22b
+set_switch mantle-gpt-6-sol mantle-gpt-6-2-astra
 expect_rc "switch aliases whose targets share a format fail" 1 weld_scratch
 expect_output "the failure names the lane and the shared format" \
-    "lane bedrock-mantle: aliases 'switch-from' and 'switch-target' share format 'openai-chat'"
+    "lane bedrock-mantle: aliases 'switch-from' and 'switch-target' share format 'openai-responses'"
 
 fresh_copy
 set_switch mantle-claude-opus-5-5 ""
@@ -421,7 +421,7 @@ expect_output "the failure names the lone switch-from" \
     "lane bedrock-mantle: alias 'switch-from' without 'switch-target'"
 
 fresh_copy
-set_switch "" mantle-gpt-oss-120b
+set_switch "" mantle-gemma-4-26b-a4b
 expect_rc "switch-target without switch-from fails" 1 weld_scratch
 expect_output "the failure names the lone switch-target" \
     "lane bedrock-mantle: alias 'switch-target' without 'switch-from'"
@@ -433,7 +433,7 @@ expect_output "the failure names the listed target" \
     "lane bedrock-mantle: alias 'switch-target' targets 'mantle-claude-opus-5', which is not a primary or extra"
 
 fresh_copy
-set_switch mantle-no-such-model mantle-gpt-oss-120b
+set_switch mantle-no-such-model mantle-gemma-4-26b-a4b
 expect_rc "a switch target that names no nickname fails" 1 weld_scratch
 expect_output "the failure names the absent target" \
     "lane bedrock-mantle: alias 'switch-from' targets 'mantle-no-such-model', which is not a primary or extra"

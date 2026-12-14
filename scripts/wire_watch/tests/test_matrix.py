@@ -481,12 +481,12 @@ class LaneConfigWeldRuleTests(MatrixTestCase):
         return [f for f in self.refusals() if "must run a ':free' upstream" in f]
 
     def test_switch_aliases_across_formats_validate(self) -> None:
-        self.add_switch_aliases("mantle-claude-opus-5-5", "mantle-gpt-oss-120b")
+        self.add_switch_aliases("mantle-claude-opus-5-5", "mantle-gemma-4-26b-a4b")
 
         matrix.load_rows(self.paths)
 
     def test_switch_aliases_sharing_a_format_are_refused(self) -> None:
-        self.add_switch_aliases("mantle-gpt-oss-120b", "mantle-qwen3-235b-a22b")
+        self.add_switch_aliases("mantle-gpt-6-sol", "mantle-gpt-6-2-astra")
 
         self.assertTrue(
             any("lane bedrock-mantle: aliases 'switch-from' and 'switch-target' share format" in f
@@ -619,7 +619,17 @@ class ExpansionTests(MatrixTestCase):
         got = Counter(s.lane for s in self.expand())
 
         self.assertEqual(dict(got), COMMITTED_LANE_CELLS)
-        self.assertEqual(sum(got.values()), 828)
+        self.assertEqual(sum(got.values()), 820)
+
+    def test_no_mantle_cell_runs_a_model_its_chat_route_refused(self) -> None:
+        refused = {"mantle-gpt-oss-120b", "mantle-ministral-3-14b", "mantle-qwen3-235b-a22b"}
+        tiers = {m["nickname"]: m["tier"] for m in data_rows(self.paths.models_tsv) if m["lane"] == "bedrock-mantle"}
+
+        used = {s.model for s in self.expand() if s.lane == "bedrock-mantle"}
+
+        self.assertIn("mantle-gemma-4-26b-a4b", used)
+        self.assertEqual(used & refused, set())
+        self.assertEqual({tiers[n] for n in refused}, {"listed"})
 
     def test_every_deepseek_cell_precedes_every_other_cell(self) -> None:
         lanes = [s.lane for s in self.expand()]
@@ -739,7 +749,7 @@ COMMITTED_LANE_CELLS = {
     "openai-responses": 9 * 9,
     "bedrock-invoke": 9 * 9 + 6 * 3,
     "bedrock-converse": 9 * 9 + 5 * 3 + 1 * 2,
-    "bedrock-mantle": 9 * 9 + 5 + 5 * 3 + 1 * 2,
+    "bedrock-mantle": 9 * 9 + 5 + 3 * 3,
     "openai-compat.ollama": 3 * 9,
     "openai-compat.openrouter": 3 * 9,
     "openai-compat.openrouter-paid": 3 * 9,
