@@ -639,8 +639,16 @@ routectl's own `bedrock access denied (<AwsType>)[: <reason>]...` string: a
 `credential-expired` or `credential-invalid` reason is `FAILED(credential)`,
 an `AccessDeniedException` without one (an IAM or model-access deny) is
 `NOT_RUN(model-access)`, and a 403 with no recognizable type is
-`FAILED(permission)`. A 404, or a 400 whose message is the recorded
-invalid-model text, is `NOT_RUN(model-access)`. With
+`FAILED(permission)`. A 404 is `NOT_RUN(model-access)`, and so is a 400
+whose message is one of the recorded model-access texts: an invalid model
+id, a model the account's data retention mode does not allow
+(`data retention mode 'default' is not available for this model`), or a
+model the Mantle route does not serve (`isn't supported on this route`).
+Any other 400 is a wire result. A Bedrock row cites a docs.aws.amazon.com
+page, or for a phrase row a recorded Bedrock fixture that holds the phrase
+(a `bedrock_*.json` fixture or a capture under
+`crates/routectl-router/tests/fixtures/rejections/bedrock/`); the tests
+check each recording holds its row's phrase. With
 `--key-dir`, a cell with a key file holding a short-term Bedrock key that had
 passed the expiry encoded in the key (its presigned `X-Amz-Date` plus
 `X-Amz-Expires`) when the cell ended is `FAILED(credential)` whatever the
@@ -650,6 +658,12 @@ through the same descriptor checks as the runner and never printed. A
 `--key-dir` those checks refuse (missing, a symlink, not owned by you, group
 or other writable) exits 2 with the reason logged. Off
 Bedrock, a 401 is `FAILED(credential)` and a 403 is `FAILED(permission)`.
+A rate limit (429) and a content screening rejection have no row, on
+either egress. A row matches any one error row of the cell, so a 429 the
+client retried past would hide the wire rows of a session that went on;
+a cell whose session a 429 ended reads `FAILED(driver)`. A content
+screening 422 can follow from the shape of the request routectl sent, so
+it stays a wire result.
 
 The header is `COMPLETE` only when `run.json`, `cells.tsv` and `paid_lanes.tsv` load, `run.json`
 was expanded from the `cells.tsv` and `models.tsv` on disk (a digest that

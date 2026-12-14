@@ -17,8 +17,11 @@
 #   outcome   NOT_RUN or FAILED
 #   reason    the outcome's reason token
 #   source    where the status or the phrase is documented or recorded. A
-#             bedrock row cites a docs.aws.amazon.com page, or a recorded
-#             bedrock_*.json fixture for a phrase row
+#             bedrock row cites a docs.aws.amazon.com page, or for a phrase
+#             row a recorded Bedrock fixture that holds the phrase verbatim:
+#             a crates/*/tests/fixtures/bedrock_*.json file or a
+#             crates/routectl-router/tests/fixtures/rejections/bedrock/*.json
+#             capture
 #
 # A Bedrock 403 reaches the evidence as routectl's own string, never as the
 # AWS body: "bedrock access denied (<AwsType>)[: <reason>][: missing IAM
@@ -27,16 +30,21 @@
 # AccessDeniedException type an IAM or model-access deny carries, then any
 # other 403 (no recognizable type). A Bedrock 400 ValidationException
 # carries its exception name in a response header the excerpt never holds,
-# so the model-access 400 row keys on the recorded message instead of the
-# exception name; any other 400 is a wire result, not a refusal.
+# so the model-access 400 rows key on the recorded message instead of the
+# exception name: an invalid model id, a model the account's data retention
+# mode does not allow, and a model the Mantle route does not serve (an
+# OpenAI-shaped body, on any Mantle vocabulary); any other 400 is a wire
+# result, not a refusal.
 egress	status	match	outcome	reason	source
 bedrock	*	key-expired	FAILED	credential	https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-how.html
 bedrock	401	-	FAILED	credential	https://docs.aws.amazon.com/bedrock/latest/APIReference/CommonErrors.html
-bedrock	403	phrase:bedrock access denied (AccessDeniedException): credential-expired	FAILED	credential	crates/routectl-providers/tests/fixtures/bedrock_native_credential_capture.json
-bedrock	403	phrase:bedrock access denied (AccessDeniedException): credential-invalid	FAILED	credential	crates/routectl-providers/tests/fixtures/bedrock_native_credential_capture.json
+bedrock	403	phrase:bedrock access denied (AccessDeniedException): credential-expired	FAILED	credential	crates/routectl-providers/tests/fixtures/bedrock_403_detail_strings.json
+bedrock	403	phrase:bedrock access denied (AccessDeniedException): credential-invalid	FAILED	credential	crates/routectl-providers/tests/fixtures/bedrock_403_detail_strings.json
 bedrock	403	phrase:(AccessDeniedException)	NOT_RUN	model-access	https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html
 bedrock	403	-	FAILED	permission	https://docs.aws.amazon.com/bedrock/latest/APIReference/CommonErrors.html
 bedrock	404	-	NOT_RUN	model-access	https://docs.aws.amazon.com/bedrock/latest/userguide/troubleshooting-api-error-codes.html
 bedrock	400	phrase:The provided model identifier is invalid.	NOT_RUN	model-access	crates/routectl-router/tests/fixtures/bedrock_validation_capture.json
+bedrock	400	phrase:data retention mode 'default' is not available for this model	NOT_RUN	model-access	crates/routectl-router/tests/fixtures/rejections/bedrock/data-retention-mode-unavailable-invoke.json
+bedrock	400	phrase:isn't supported on this route	NOT_RUN	model-access	https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html
 other	401	-	FAILED	credential	https://platform.claude.com/docs/en/api/errors
 other	403	-	FAILED	permission	https://platform.claude.com/docs/en/api/errors

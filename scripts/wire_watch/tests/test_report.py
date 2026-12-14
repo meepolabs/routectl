@@ -25,6 +25,11 @@ Upstream error samples and where each comes from:
   model id      recorded from bedrock-runtime and kept in
                 crates/routectl-router/tests/fixtures/bedrock_validation_capture.json
                 (supp-bad-model-id)
+  400 data      the recorded Invoke body in
+  retention     crates/routectl-router/tests/fixtures/rejections/bedrock/data-retention-mode-unavailable-invoke.json
+  400 Mantle    the recorded Mantle chat completions body in
+  route         crates/routectl-router/tests/fixtures/rejections/openai-compat/model-unsupported-on-route-control-mantle.json;
+                its near-misses are recorded Mantle 400s from the same folders
   400 other     {"__type":"com.amazon.coral.validate#ValidationException",
                 "message":"The parameter response_schema is not supported
                 for this model."} from
@@ -104,6 +109,18 @@ def bedrock_403(name: str = "model_access") -> str:
         raise unittest.SkipTest("crates/ absent: no rendered 403 strings to load")
     with open(DETAIL_STRINGS, encoding="utf-8") as handle:
         return json.load(handle)["strings"][name]
+
+
+REJECTIONS = os.path.join(rc.REPO, "crates", "routectl-router", "tests", "fixtures", "rejections")
+
+
+def recorded_rejection(name: str) -> str:
+    """The upstream body of a recorded rejection fixture, `<folder>/<name>`."""
+    path = os.path.join(REJECTIONS, name + ".json")
+    if not os.path.isfile(path):
+        raise unittest.SkipTest("crates/ absent: no recorded rejections to load")
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)["body"]
 
 
 MANTLE_404 = '{"type":"error","error":{"type":"not_found_error","message":"The requested resource could not be found."}}'
@@ -542,6 +559,40 @@ class RefusalRuleTests(RunCase):
                 self.assertEqual((result.outcome, result.reason), (Outcome.NOT_RUN, "model-access"))
                 self.assertEqual(self.findings(built), [])
 
+    def test_recorded_model_access_400s_are_not_run(self) -> None:
+        cases = [
+            ("data-retention-mode", converse(lane="bedrock-invoke", errors=(rc.error_line(
+                "bedrock-invoke", 400, recorded_rejection("bedrock/data-retention-mode-unavailable-invoke")),))),
+            ("mantle-model-not-on-route", converse(lane="bedrock-mantle", key_file="bedrock-api-key.us-east-1",
+                                                   errors=(rc.error_line("openai-compat", 400, recorded_rejection(
+                                                       "openai-compat/model-unsupported-on-route-control-mantle")),))),
+        ]
+        for name, plan in cases:
+            with self.subTest(name):
+                plan.health = rc.edited_health("clean-control", _with_loss)
+                self.fresh()
+                built = self.build([plan])
+                result = built.results[0]
+                self.assertEqual((result.outcome, result.reason), (Outcome.NOT_RUN, "model-access"))
+                self.assertEqual(self.findings(built), [])
+
+    def test_a_near_miss_400_on_a_bedrock_lane_stays_a_wire_result(self) -> None:
+        cases = [
+            ("invoke-other-model-400", "bedrock-invoke", "bedrock-invoke",
+             "bedrock/temperature-field-unsupported"),
+            ("mantle-api-not-served", "bedrock-mantle", "openai-responses",
+             "openai-responses/model-unsupported-api-control-mantle"),
+            ("mantle-parameter-not-supported", "bedrock-mantle", "openai-compat",
+             "openai-compat/unsupported-parameter-top-p-mantle"),
+        ]
+        for name, lane, kind, fixture in cases:
+            with self.subTest(name):
+                self.fresh()
+                plan = converse(lane=lane, errors=(rc.error_line(kind, 400, recorded_rejection(fixture)),),
+                                health=rc.edited_health("clean-control", _with_loss))
+
+                self.assertEqual(self.one(plan).outcome, Outcome.FINDING)
+
     def test_bedrock_403_outcome_follows_the_rendered_detail(self) -> None:
         cases = [
             ("expired key", "expired", (Outcome.FAILED, "credential")),
@@ -572,10 +623,16 @@ class RefusalRuleTests(RunCase):
 
         self.assertEqual(self.one(plan).outcome, Outcome.FINDING)
 
-    def test_the_invalid_model_phrase_on_a_non_bedrock_lane_is_not_a_refusal(self) -> None:
-        plan = plant("clean-control", errors=(rc.error_line("openai-compat", 400, INVALID_MODEL_400),))
+    def test_a_bedrock_model_access_phrase_on_a_non_bedrock_lane_is_not_a_refusal(self) -> None:
+        for name, body in [
+            ("invalid-model", INVALID_MODEL_400),
+            ("model-not-on-route", recorded_rejection("openai-compat/model-unsupported-on-route-control-mantle")),
+        ]:
+            with self.subTest(name):
+                self.fresh()
+                plan = plant("clean-control", errors=(rc.error_line("openai-compat", 400, body),))
 
-        self.assertEqual(self.one(plan).outcome, Outcome.PASS)
+                self.assertEqual(self.one(plan).outcome, Outcome.PASS)
 
     def planted_models_context(self) -> classify.Context:
         """report.context over a copy of the inputs whose models.tsv gains
@@ -1520,6 +1577,28 @@ class WeldTests(unittest.TestCase):
                 self.assertIn(f'> "$tmp/{name}"', text)
 
 
+_AWS_BEDROCK_DOCS = re.compile(r"https://docs\.aws\.amazon\.com/bedrock/\S+")
+_BEDROCK_RECORDING = re.compile(
+    r"crates/[a-z0-9-]+/tests/fixtures/bedrock_[a-z0-9_]+\.json"
+    r"|crates/routectl-router/tests/fixtures/rejections/bedrock/[a-z0-9-]+\.json"
+)
+
+
+def _bedrock_source_allowed(rule: refusal.Rule) -> bool:
+    return bool(_AWS_BEDROCK_DOCS.fullmatch(rule.source)
+                or (rule.phrase is not None and _BEDROCK_RECORDING.fullmatch(rule.source)))
+
+
+def _json_strings(value: object) -> List[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _json_strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _json_strings(v)]
+    return []
+
+
 class RulesTableTests(unittest.TestCase):
     def test_the_committed_table_loads(self) -> None:
         rules = refusal.load_rules(report.RULES_TSV)
@@ -1535,17 +1614,50 @@ class RulesTableTests(unittest.TestCase):
                 self.assertTrue(os.path.exists(os.path.join(rc.REPO, path)))
 
     def test_every_bedrock_rule_cites_aws_or_a_recording(self) -> None:
-        aws_docs = re.compile(r"https://docs\.aws\.amazon\.com/bedrock/\S+")
-        recording = re.compile(r"crates/[a-z0-9-]+/tests/fixtures/bedrock_[a-z0-9_]+\.json")
         bedrock = [r for r in refusal.load_rules(report.RULES_TSV) if r.bedrock]
         self.assertTrue(bedrock)
         for rule in bedrock:
             with self.subTest(rule.line):
-                self.assertTrue(
-                    aws_docs.fullmatch(rule.source)
-                    or (rule.phrase is not None and recording.fullmatch(rule.source)),
-                    rule.source,
-                )
+                self.assertTrue(_bedrock_source_allowed(rule), rule.source)
+
+    def test_the_bedrock_source_rule_accepts_only_aws_docs_and_bedrock_recordings(self) -> None:
+        template = refusal.load_rules(report.RULES_TSV)[0]
+        cases = [
+            ("aws-doc", "https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html", "x", True),
+            ("bedrock-prefixed-fixture", "crates/routectl-providers/tests/fixtures/bedrock_403_detail_strings.json",
+             "x", True),
+            ("bedrock-rejection-capture",
+             "crates/routectl-router/tests/fixtures/rejections/bedrock/input-too-long-invoke.json", "x", True),
+            ("recording-without-phrase",
+             "crates/routectl-router/tests/fixtures/rejections/bedrock/input-too-long-invoke.json", None, False),
+            ("anthropic-api-rejection",
+             "crates/routectl-router/tests/fixtures/rejections/anthropic-api/thinking-display-enum.json", "x", False),
+            ("openai-compat-rejection",
+             "crates/routectl-router/tests/fixtures/rejections/openai-compat/model-unsupported-on-route-control-mantle.json",
+             "x", False),
+            ("nested-under-bedrock",
+             "crates/routectl-router/tests/fixtures/rejections/bedrock/sub/input-too-long-invoke.json", "x", False),
+            ("other-crate-rejections",
+             "crates/routectl-providers/tests/fixtures/rejections/bedrock/input-too-long-invoke.json", "x", False),
+            ("vendor-doc", "https://platform.claude.com/docs/en/api/errors", "x", False),
+        ]
+        for name, source, phrase, allowed in cases:
+            with self.subTest(name):
+                rule = replace(template, source=source, phrase=phrase)
+
+                self.assertEqual(_bedrock_source_allowed(rule), allowed)
+
+    @unittest.skipUnless(os.path.isdir(CORE_WIRE_CHECK), "crates/ absent: cited sources not in this tree")
+    def test_every_recording_cited_phrase_is_in_its_recording(self) -> None:
+        cited = [r for r in refusal.load_rules(report.RULES_TSV)
+                 if r.phrase is not None and not r.source.startswith("https://")]
+        self.assertTrue(cited)
+        for rule in cited:
+            with self.subTest(rule.line):
+                with open(os.path.join(rc.REPO, rule.source), encoding="utf-8") as handle:
+                    texts = _json_strings(json.load(handle))
+
+                self.assertTrue(any(rule.phrase in text for text in texts), rule.phrase)
 
     def test_a_malformed_row_is_refused_naming_its_line(self) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".tsv", delete=False) as handle:
