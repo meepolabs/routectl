@@ -124,7 +124,7 @@ fn render_seat(seat: &SeatView<'_>, now: u64, login_config: Option<&Path>) -> Ve
     }
     lines.push(format!(
         "  expires_in:  {}",
-        format_expires_in(rec.expires_at_unix, now, seat, login_config)
+        format_expires_in(seat, now, login_config)
     ));
     lines.push(format!(
         "  obtained:    {}",
@@ -133,23 +133,26 @@ fn render_seat(seat: &SeatView<'_>, now: u64, login_config: Option<&Path>) -> Ve
     lines
 }
 
-fn format_expires_in(
-    expires_at: u64,
-    now: u64,
-    seat: &SeatView<'_>,
-    login_config: Option<&Path>,
-) -> String {
-    if expires_at <= now {
-        let ago = now - expires_at;
+fn format_expires_in(seat: &SeatView<'_>, now: u64, login_config: Option<&Path>) -> String {
+    let expires_at = seat.rec.expires_at_unix;
+    if !seat.rec.is_locally_usable(now) {
         let hint = seat_login_hint(
             seat_login_command(seat.provider, seat.label, login_config),
             "to refresh",
             no_exact_login_sentence(seat.provider, seat.label, login_config, SeatSurface::Listed),
         );
-        return format!("expired {} ago ({hint})", format_duration(ago));
+        return format!(
+            "expired {} ago ({hint})",
+            format_duration(now.saturating_sub(expires_at))
+        );
     }
-    let remaining = expires_at - now;
-    format_duration(remaining)
+    match expires_at.saturating_sub(now) {
+        0 => format!(
+            "access token expired {} ago; refreshes on next use",
+            format_duration(now - expires_at)
+        ),
+        remaining => format_duration(remaining),
+    }
 }
 
 fn format_duration(secs: u64) -> String {
@@ -182,9 +185,17 @@ mod tests {
     /// from this crate; deserialize from JSON instead (the same on-disk
     /// shape `routectl login` persists).
     fn rec(email: &str, expires_at: u64) -> TokenRecord {
+        rec_with_refresh(email, expires_at, "rtok")
+    }
+
+    fn rec_no_refresh(email: &str, expires_at: u64) -> TokenRecord {
+        rec_with_refresh(email, expires_at, "")
+    }
+
+    fn rec_with_refresh(email: &str, expires_at: u64, refresh_token: &str) -> TokenRecord {
         let json = serde_json::json!({
             "access_token": "tok",
-            "refresh_token": "rtok",
+            "refresh_token": refresh_token,
             "token_type": "Bearer",
             "expires_at_unix": expires_at,
             "scopes": ["user:inference"],
@@ -202,18 +213,101 @@ mod tests {
         assert_eq!(format_duration(90_000), "1d 1h");
     }
 
-    #[test]
-    fn format_expires_in_handles_past_and_future() {
+    fn expires_line(record: TokenRecord, now: u64) -> String {
         let seat = SeatView {
             provider: "anthropic",
             label: None,
             heading: String::new(),
-            rec: &rec("a@example.com", 0),
+            rec: &record,
         };
-        assert_eq!(format_expires_in(2000, 1500, &seat, None), "8m 20s");
+        format_expires_in(&seat, now, None)
+    }
+
+    #[test]
+    fn an_unexpired_seat_shows_time_left() {
+        let rows: &[(&str, TokenRecord)] = &[
+            ("with refresh token", rec("a@example.com", 2000)),
+            (
+                "without refresh token",
+                rec_no_refresh("a@example.com", 2000),
+            ),
+        ];
+        for (row, record) in rows {
+            assert_eq!(expires_line(record.clone(), 1500), "8m 20s", "row `{row}`");
+        }
+    }
+
+    /// A seat past expiry that holds a refresh token is usable, the same
+    /// verdict doctor gives it: no login hint.
+    #[test]
+    fn an_expired_seat_with_a_refresh_token_refreshes_on_next_use() {
+        let rows: &[(&str, u64, &str)] = &[
+            (
+                "past expiry",
+                2000,
+                "access token expired 8m 20s ago; refreshes on next use",
+            ),
+            (
+                "at exact expiry",
+                1500,
+                "access token expired 0s ago; refreshes on next use",
+            ),
+        ];
+        for (row, now, expected) in rows {
+            let line = expires_line(rec("a@example.com", 1500), *now);
+            assert_eq!(line, *expected, "row `{row}`");
+            assert!(!line.contains("routectl login"), "row `{row}`: {line:?}");
+        }
+    }
+
+    #[test]
+    fn an_expired_seat_without_a_refresh_token_gets_the_login_hint() {
+        let rows: &[(&str, u64, &str)] = &[
+            (
+                "past expiry",
+                2000,
+                "expired 8m 20s ago (run `routectl login anthropic` to refresh)",
+            ),
+            (
+                "at exact expiry",
+                1500,
+                "expired 0s ago (run `routectl login anthropic` to refresh)",
+            ),
+        ];
+        for (row, now, expected) in rows {
+            let line = expires_line(rec_no_refresh("a@example.com", 1500), *now);
+            assert_eq!(line, *expected, "row `{row}`");
+        }
+    }
+
+    /// Through the full renderer, the two seats `doctor` tells apart by
+    /// `is_locally_usable` read differently here too.
+    #[test]
+    fn render_whoami_tells_a_refreshable_seat_from_one_that_needs_login() {
+        // Arrange
+        let entries = vec![
+            ("anthropic".to_string(), rec("a@example.com", 1_000)),
+            (
+                "anthropic#gone".to_string(),
+                rec_no_refresh("b@example.com", 1_000),
+            ),
+        ];
+
+        // Act
+        let lines = render_whoami(&entries, 1_000 + 3_700, None);
+
+        // Assert
+        let expires: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("  expires_in:"))
+            .collect();
         assert_eq!(
-            format_expires_in(1500, 2000, &seat, None),
-            "expired 8m 20s ago (run `routectl login anthropic` to refresh)"
+            expires,
+            [
+                "  expires_in:  access token expired 1h 1m ago; refreshes on next use",
+                "  expires_in:  expired 1h 1m ago (run `routectl login anthropic --label gone` \
+                 to refresh)",
+            ],
         );
     }
 
@@ -308,7 +402,7 @@ mod tests {
         ];
         for (row, key, config, hint) in rows {
             // Arrange
-            let entries = vec![((*key).to_string(), rec("a@example.com", 1_000))];
+            let entries = vec![((*key).to_string(), rec_no_refresh("a@example.com", 1_000))];
 
             // Act
             let lines = render_whoami(&entries, 1_000 + 3_700, config.map(Path::new));
