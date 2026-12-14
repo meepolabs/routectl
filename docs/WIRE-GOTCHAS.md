@@ -173,7 +173,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   another ingress such a block with a string `tool_name` becomes the text
   block `Tool reference: <tool_name>` (declared once per request as a
   rewrite), so a tool result left with text only ships as a string; one
-  without a `tool_name` takes the drop above. The tool-result lift
+  whose `tool_name` is missing, not a string, or blank takes the drop
+  above. The tool-result lift
   (`openai_compat/wire_lift/tool_result.rs`) applies the same rule to the
   blocks nested in a result, counting a dropped one as
   `tool_result_unknown_block_unrepresentable`, so a strict host is not

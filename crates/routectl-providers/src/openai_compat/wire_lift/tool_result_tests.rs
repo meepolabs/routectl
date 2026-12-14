@@ -1365,6 +1365,50 @@ mod nested_blocks_by_provenance {
                 rewritten: false,
             },
             Row {
+                name: "anthropic nested tool_reference with an empty tool_name drops",
+                provenance: P::AnthropicIngress,
+                results: vec![tool_result(
+                    "t1",
+                    json!([text("found"), {"type": "tool_reference", "tool_name": ""}]),
+                )],
+                wire: json!([tool_message("t1", json!("found"))]),
+                dropped: &["tool_reference"],
+                rewritten: false,
+            },
+            Row {
+                name: "anthropic lone nested tool_reference with an empty tool_name leaves an empty string",
+                provenance: P::AnthropicIngress,
+                results: vec![tool_result(
+                    "t1",
+                    json!([{"type": "tool_reference", "tool_name": ""}]),
+                )],
+                wire: json!([tool_message("t1", json!(""))]),
+                dropped: &["tool_reference"],
+                rewritten: false,
+            },
+            Row {
+                name: "anthropic nested tool_reference with a blank tool_name drops",
+                provenance: P::AnthropicIngress,
+                results: vec![tool_result(
+                    "t1",
+                    json!([text("found"), {"type": "tool_reference", "tool_name": "  "}]),
+                )],
+                wire: json!([tool_message("t1", json!("found"))]),
+                dropped: &["tool_reference"],
+                rewritten: false,
+            },
+            Row {
+                name: "anthropic nested tool_reference with a non-string tool_name drops",
+                provenance: P::AnthropicIngress,
+                results: vec![tool_result(
+                    "t1",
+                    json!([text("found"), {"type": "tool_reference", "tool_name": 7}]),
+                )],
+                wire: json!([tool_message("t1", json!("found"))]),
+                dropped: &["tool_reference"],
+                rewritten: false,
+            },
+            Row {
                 name: "anthropic nested unknown block drops",
                 provenance: P::AnthropicIngress,
                 results: vec![tool_result("t1", json!([text("found"), future_block()]))],

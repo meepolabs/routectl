@@ -17,7 +17,8 @@
 //!   {"type":"tool_reference", "tool_name":"..."}
 //!     -> {"type":"text", "text":"Tool reference: <tool_name>"} when the
 //!        request came from another wire, declared once per request; a
-//!        tool_reference with no string `tool_name` takes the arm below.
+//!        tool_reference whose `tool_name` is not a non-blank string takes
+//!        the arm below.
 //!
 //!   {"type":"tool_addition", ...}   (any tag no canonical content part has)
 //!     -> forwarded unchanged when the request was written for this wire
@@ -351,13 +352,16 @@ pub(super) fn is_unmodeled_tag(tag: &str) -> bool {
 
 /// The text block a `tool_reference` block becomes on this wire, which has
 /// no content type naming a tool. `None` for any other block, and for a
-/// `tool_reference` with no string `tool_name`.
+/// `tool_reference` whose `tool_name` is missing, not a string, or blank.
 pub(super) fn tool_reference_as_text(part: &Value) -> Option<Value> {
     let obj = part.as_object()?;
     if obj.get("type").and_then(Value::as_str) != Some("tool_reference") {
         return None;
     }
-    let name = obj.get("tool_name").and_then(Value::as_str)?;
+    let name = obj
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())?;
     Some(serde_json::json!({
         "type": "text",
         "text": format!("Tool reference: {name}")

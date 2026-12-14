@@ -274,6 +274,24 @@ fn rows() -> Vec<Row> {
             &[("tool_reference", "message 0")],
         ),
         user_turn_row(
+            "anthropic tool_reference with an empty tool_name drops",
+            P::AnthropicIngress,
+            json!({"type": "tool_reference", "tool_name": ""}),
+            &[("tool_reference", "message 0")],
+        ),
+        user_turn_row(
+            "anthropic tool_reference with a blank tool_name drops",
+            P::AnthropicIngress,
+            json!({"type": "tool_reference", "tool_name": " \t"}),
+            &[("tool_reference", "message 0")],
+        ),
+        translated_row(
+            "anthropic tool_reference keeps a padded tool_name verbatim",
+            P::AnthropicIngress,
+            json!({"type": "tool_reference", "tool_name": " mcp_foo "}),
+            text("Tool reference:  mcp_foo "),
+        ),
+        user_turn_row(
             "chat tool_reference forwards",
             P::OpenaiIngress,
             tool_reference(),
