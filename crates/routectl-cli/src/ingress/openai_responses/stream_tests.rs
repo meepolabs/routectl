@@ -2547,3 +2547,284 @@ fn part_members_of_an_unopened_item_reach_no_streamed_part() {
     assert_eq!(item_done, [(json!("msg_a"), plain.clone())]);
     assert_eq!(completed, [(json!("msg_a"), plain)]);
 }
+
+// ---------------------------------------------------------------------------
+// Claude thinking streams as a reasoning item
+// ---------------------------------------------------------------------------
+
+const CLAUDE_SIGNATURE: &str = "EqQBCkYIBxgCKkDsignature";
+
+fn claude_thinking_chunk(id: &str, text: &str) -> ChatChunk {
+    foreign_reasoning_chunk(
+        ReasoningDetailKind::Text,
+        id,
+        json!({"text": text, "signature": CLAUDE_SIGNATURE}),
+    )
+}
+
+fn claude_redacted_chunk(id: &str) -> ChatChunk {
+    foreign_reasoning_chunk(
+        ReasoningDetailKind::Encrypted,
+        id,
+        json!({"data": "opaque-redacted"}),
+    )
+}
+
+/// Each event as `(type, output_index)`, past the two opening events.
+fn sequence(events: &[SseEvent]) -> Vec<(String, Option<u64>)> {
+    all_data(events)
+        .into_iter()
+        .skip(2)
+        .map(|d| {
+            (
+                d["type"].as_str().unwrap().to_owned(),
+                d["output_index"].as_u64(),
+            )
+        })
+        .collect()
+}
+
+fn ev(name: &str, output_index: u64) -> (String, Option<u64>) {
+    (name.to_owned(), Some(output_index))
+}
+
+fn claude_item_sequence(output_index: u64) -> Vec<(String, Option<u64>)> {
+    [
+        "response.output_item.added",
+        "response.reasoning_summary_part.added",
+        "response.reasoning_summary_text.delta",
+        "response.reasoning_summary_text.done",
+        "response.reasoning_summary_part.done",
+        "response.output_item.done",
+    ]
+    .into_iter()
+    .map(|name| ev(name, output_index))
+    .collect()
+}
+
+fn message_sequence(output_index: u64) -> Vec<(String, Option<u64>)> {
+    [
+        "response.output_item.added",
+        "response.content_part.added",
+        "response.output_text.delta",
+        "response.output_text.done",
+        "response.content_part.done",
+        "response.output_item.done",
+    ]
+    .into_iter()
+    .map(|name| ev(name, output_index))
+    .collect()
+}
+
+fn stream_all(chunks: Vec<ChatChunk>) -> Vec<SseEvent> {
+    let mut state = fresh();
+    let mut events = Vec::new();
+    for chunk in chunks {
+        events.extend(render(&mut state, chunk));
+    }
+    events.extend(render_eos_internal(&mut state));
+    events
+}
+
+fn completed_output_of(events: &[SseEvent]) -> Vec<Value> {
+    data_of(events, "response.completed")["response"]["output"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn signed_claude_thinking_streams_as_a_whole_reasoning_item_before_the_message() {
+    // Act
+    let events = stream_all(vec![
+        claude_thinking_chunk("th_1", "weigh it"),
+        claude_thinking_chunk("th_2", "then this"),
+        text_chunk("answer"),
+        finish_chunk("stop", None),
+    ]);
+
+    // Assert
+    let mut expected = claude_item_sequence(0);
+    expected.extend(claude_item_sequence(1));
+    expected.extend(message_sequence(2));
+    expected.push(("response.completed".to_owned(), None));
+    assert_eq!(sequence(&events), expected);
+    let envelope =
+        routectl_core::reasoning_envelope::wrap("anthropic-claude-v1", None, CLAUDE_SIGNATURE);
+    let item = json!({
+        "type": "reasoning",
+        "id": "th_1",
+        "summary": [{"type": "summary_text", "text": "weigh it"}],
+        "encrypted_content": envelope,
+    });
+    let delta = data_of(&events, "response.reasoning_summary_text.delta");
+    assert_eq!(delta["delta"], "weigh it");
+    assert_eq!(delta["item_id"], "th_1");
+    assert_eq!(delta["summary_index"], 0);
+    assert_eq!(
+        data_of(&events, "response.reasoning_summary_part.done")["part"]["text"],
+        "weigh it"
+    );
+    let done: Vec<Value> = events_named(&events, "response.output_item.done");
+    assert_eq!(done[0]["item"], item);
+    let output = completed_output_of(&events);
+    assert_eq!(output[0], item);
+    assert_eq!(output.len(), 3);
+}
+
+#[test]
+fn claude_thinking_on_a_tool_only_reply_streams_at_end_of_stream() {
+    // Act
+    let events = stream_all(vec![
+        claude_thinking_chunk("th_1", "call it"),
+        tool_chunk(0, "call_1", "lookup", "{}"),
+        finish_chunk("tool_calls", None),
+    ]);
+
+    // Assert
+    let added: Vec<(String, u64)> = events_named(&events, "response.output_item.added")
+        .into_iter()
+        .map(|d| {
+            (
+                d["item"]["type"].as_str().unwrap().to_owned(),
+                d["output_index"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        added,
+        vec![("reasoning".to_owned(), 0), ("function_call".to_owned(), 1)]
+    );
+    let output = completed_output_of(&events);
+    assert_eq!(output[0]["id"], "th_1");
+    assert_eq!(output[1]["type"], "function_call");
+}
+
+#[test]
+fn a_stream_with_redacted_thinking_before_its_text_streams_no_claude_reasoning() {
+    // Arrange
+    let chunks = || {
+        vec![
+            claude_thinking_chunk("th_1", "hidden"),
+            claude_redacted_chunk("th_2"),
+            claude_thinking_chunk("th_3", "also hidden"),
+            text_chunk("answer"),
+            finish_chunk("stop", None),
+        ]
+    };
+
+    // Act
+    let mut events = Vec::new();
+    let logged = routectl_testkit::capture_events(|| events = stream_all(chunks()));
+
+    // Assert
+    let mut expected = message_sequence(0);
+    expected.push(("response.completed".to_owned(), None));
+    assert_eq!(sequence(&events), expected);
+    let output = completed_output_of(&events);
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0]["type"], "message");
+    let withheld = logged
+        .iter()
+        .filter(|e| e.field("event") == Some("claude_reasoning_withheld"))
+        .count();
+    assert_eq!(withheld, 1, "{logged:?}");
+}
+
+#[test]
+fn redacted_thinking_after_streamed_claude_items_is_logged_and_the_body_matches_the_stream() {
+    // Arrange
+    let chunks = vec![
+        claude_thinking_chunk("th_1", "shown"),
+        text_chunk("answer"),
+        claude_redacted_chunk("th_2"),
+        claude_redacted_chunk("th_3"),
+        finish_chunk("stop", None),
+    ];
+
+    // Act
+    let mut events = Vec::new();
+    let logged = routectl_testkit::capture_events(|| events = stream_all(chunks));
+
+    // Assert
+    let streamed: Vec<Value> = events_named(&events, "response.output_item.done")
+        .into_iter()
+        .map(|d| d["item"].clone())
+        .collect();
+    assert_eq!(completed_output_of(&events), streamed);
+    assert_eq!(streamed[0]["id"], "th_1");
+    let late = logged
+        .iter()
+        .filter(|e| e.field("event") == Some("claude_redacted_after_streamed_reasoning"))
+        .count();
+    assert_eq!(late, 1, "{logged:?}");
+}
+
+#[test]
+fn a_held_claude_item_streams_before_responses_reasoning_that_follows_it() {
+    // Act
+    let events = stream_all(vec![
+        claude_thinking_chunk("th_1", "claude"),
+        part_chunk(ReasoningDetailKind::Summary, "rs_1", "native", 1),
+        finish_chunk("stop", None),
+    ]);
+
+    // Assert
+    let added: Vec<String> = events_named(&events, "response.output_item.added")
+        .into_iter()
+        .map(|d| d["item"]["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(added, vec!["th_1", "rs_1"]);
+    let output: Vec<Value> = completed_output_of(&events)
+        .into_iter()
+        .map(|item| item["id"].clone())
+        .collect();
+    assert_eq!(output, vec![json!("th_1"), json!("rs_1")]);
+}
+
+#[test]
+fn the_streamed_completed_body_matches_the_non_stream_render_for_claude_thinking() {
+    // Arrange
+    let chunks = vec![
+        claude_thinking_chunk("th_1", "weigh it"),
+        text_chunk("answer"),
+        finish_chunk("stop", None),
+    ];
+    let mut message = routectl_core::Message {
+        refusal: None,
+        role: routectl_core::Role::Assistant,
+        content: routectl_core::MessageContent::Text("answer".into()),
+        reasoning: None,
+        reasoning_details: Vec::new(),
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        extras: serde_json::Map::new(),
+    };
+    message.reasoning_details = claude_thinking_chunk("th_1", "weigh it").choices[0]
+        .delta
+        .reasoning_details
+        .clone();
+
+    // Act
+    let events = stream_all(chunks);
+    let rendered = super::super::render::render_responses_response(ChatResponse {
+        id: "resp_01".into(),
+        model: "gpt-5-codex".into(),
+        choices: vec![routectl_core::schema::Choice {
+            logprobs: None,
+            index: 0,
+            message,
+            finish_reason: Some("stop".into()),
+            matched_stop_sequence: None,
+        }],
+        ..ChatResponse::default()
+    })
+    .unwrap();
+
+    // Assert
+    assert_eq!(
+        Value::Array(completed_output_of(&events)),
+        rendered["output"]
+    );
+}

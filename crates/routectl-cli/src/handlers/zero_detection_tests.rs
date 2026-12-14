@@ -4279,10 +4279,11 @@ fn summary_part_events(payloads: &[Value]) -> Vec<(String, u64, String)> {
 }
 
 /// A Responses stream client served by an Anthropic upstream that thinks
-/// gets no reasoning item, so no reasoning part event either: Anthropic
-/// thinking does not render as Responses reasoning.
+/// gets the signed thinking block as one whole reasoning item before the
+/// answer: added, one summary part (added, delta, text done, part done),
+/// done, and the completed body holds the same item.
 #[tokio::test]
-async fn a_responses_stream_client_on_an_anthropic_lane_gets_no_reasoning_part_events() {
+async fn a_responses_stream_client_on_an_anthropic_lane_gets_the_thinking_as_a_reasoning_item() {
     // Arrange
     let probe = case(
         "responses client",
@@ -4297,16 +4298,54 @@ async fn a_responses_stream_client_on_an_anthropic_lane_gets_no_reasoning_part_e
 
     // Assert
     let payloads = event_payloads(&client);
-    let reasoning: Vec<&Value> = payloads
+    let sequence: Vec<(String, Option<u64>)> = payloads
         .iter()
-        .filter(|p| {
-            let kind = p["type"].as_str().unwrap_or_default();
-            kind.starts_with("response.reasoning")
-                || p["item"]["type"] == "reasoning"
-                || p["part"]["type"] == "reasoning_text"
+        .map(|p| {
+            (
+                p["type"].as_str().unwrap_or_default().to_owned(),
+                p["output_index"].as_u64(),
+            )
         })
+        .filter(|(kind, _)| kind.starts_with("response.output_") || kind.contains("reasoning"))
         .collect();
-    assert!(reasoning.is_empty(), "{reasoning:#?}");
+    let at = |kind: &str, index: u64| (kind.to_owned(), Some(index));
+    assert_eq!(
+        sequence,
+        vec![
+            at("response.output_item.added", 0),
+            at("response.reasoning_summary_part.added", 0),
+            at("response.reasoning_summary_text.delta", 0),
+            at("response.reasoning_summary_text.done", 0),
+            at("response.reasoning_summary_part.done", 0),
+            at("response.output_item.done", 0),
+            at("response.output_item.added", 1),
+            at("response.output_text.delta", 1),
+            at("response.output_text.done", 1),
+            at("response.output_item.done", 1),
+        ]
+    );
+    assert_eq!(
+        summary_part_events(&payloads),
+        vec![
+            ("part.added".to_owned(), 0, String::new()),
+            ("text.delta".to_owned(), 0, "plan the work".to_owned()),
+            ("text.done".to_owned(), 0, "plan the work".to_owned()),
+            ("part.done".to_owned(), 0, "plan the work".to_owned()),
+        ]
+    );
+    let done = payloads
+        .iter()
+        .find(|p| p["type"] == "response.output_item.done")
+        .expect("reasoning item done");
+    let completed = payloads
+        .iter()
+        .find(|p| p["type"] == "response.completed")
+        .expect("completed");
+    assert_eq!(completed["response"]["output"][0], done["item"]);
+    assert_eq!(
+        done["item"]["encrypted_content"],
+        routectl_core::reasoning_envelope::wrap("anthropic-claude-v1", None, "sig")
+    );
     let text: String = payloads
         .iter()
         .filter(|p| p["type"] == "response.output_text.delta")

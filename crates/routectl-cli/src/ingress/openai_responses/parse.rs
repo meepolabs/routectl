@@ -609,9 +609,10 @@ fn build_messages_from_items(items: Vec<Value>) -> ParsedInput {
 /// The edits the Responses egress makes to the client's item at `index` when
 /// it rebuilds the item from canonical. An implicit `{role, content}` message
 /// is written with its `type`; a string message content is rebuilt as a
-/// content array; empty reasoning content is left out. Nothing is declared
-/// for an empty message content: the egress drops the whole item, which
-/// stays visible.
+/// content array; empty reasoning content is left out; a reasoning item
+/// restored to Claude thinking is foreign to the Responses egress, which
+/// drops it whole. Nothing is declared for an empty message content: the
+/// egress drops the whole item, which stays visible.
 fn item_normalize_edits(index: usize, item: &Value) -> Vec<DeclaredEdit> {
     let kind = item.get("type").and_then(Value::as_str);
     let implicit = kind.is_none() && item.get("role").is_some();
@@ -632,6 +633,14 @@ fn item_normalize_edits(index: usize, item: &Value) -> Vec<DeclaredEdit> {
         }
         if implicit && !content.is_none_or(is_empty_content) {
             declare(EditSite::ResponsesItemNormalize, "type", EditKind::Add);
+        }
+    } else if kind == Some("reasoning") && super::claude_reasoning::restore(item, None).is_some() {
+        if let Ok(edit) = DeclaredEdit::new(
+            EditSite::HistoryReasoningStrip,
+            format!("/input/{index}"),
+            EditKind::Remove,
+        ) {
+            edits.push(edit);
         }
     } else if kind == Some("reasoning") && content.is_some_and(is_empty_content) {
         declare(EditSite::EmptyValueOmit, "content", EditKind::Remove);
@@ -676,6 +685,14 @@ fn kept_item_edits(
 fn push_message_item(messages: &mut Vec<Message>, item: &Value) {
     let role = parse_role(item.get("role").and_then(Value::as_str));
     let content = parse_message_content(item.get("content"));
+    if matches!(role, Role::Assistant)
+        && let Some(last) = messages.last_mut()
+        && holds_only_claude_thinking(last)
+    {
+        last.content = content;
+        last.extras = members_outside(item, MESSAGE_ITEM_MEMBERS);
+        return;
+    }
     messages.push(Message {
         role,
         content,
@@ -687,6 +704,22 @@ fn push_message_item(messages: &mut Vec<Message>, item: &Value) {
         refusal: None,
         extras: members_outside(item, MESSAGE_ITEM_MEMBERS),
     });
+}
+
+/// Whether `msg` is the assistant turn a restored Claude thinking item
+/// opened and nothing else has joined. The assistant text that follows
+/// joins it, as on the reply it came from: an Anthropic-format lane takes
+/// the thinking block and its text as one turn.
+fn holds_only_claude_thinking(msg: &Message) -> bool {
+    matches!(msg.role, Role::Assistant)
+        && matches!(msg.content, MessageContent::Null)
+        && msg.tool_calls.is_none()
+        && msg.extras.is_empty()
+        && !msg.reasoning_details.is_empty()
+        && msg
+            .reasoning_details
+            .iter()
+            .all(super::claude_reasoning::is_claude)
 }
 
 /// Every member of `node` whose name none of the `modeled` lists holds,
@@ -944,10 +977,39 @@ fn function_call_output_message(item: &Value) -> Message {
 /// The item carries `summary` (array of `summary_text`), `content`
 /// (array of `reasoning_text` / `reasoning_encrypted`), and a top-level
 /// `encrypted_content` signature. Each surface becomes one
-/// `ReasoningDetail`. Attaches to a trailing assistant turn or opens a
+/// `ReasoningDetail`. An item this ingress rendered from Claude thinking
+/// is restored to that one thinking detail instead (see
+/// `claude_reasoning`). Attaches to a trailing assistant turn or opens a
 /// fresh one.
 fn attach_reasoning(messages: &mut Vec<Message>, item: &Value) {
     let id = item.get("id").and_then(Value::as_str).map(str::to_string);
+    let details = super::claude_reasoning::restore(item, id.clone())
+        .map_or_else(|| responses_reasoning_details(item, id), |d| vec![d]);
+    if details.is_empty() {
+        return;
+    }
+
+    if let Some(last) = messages.last_mut()
+        && matches!(last.role, Role::Assistant)
+    {
+        last.reasoning_details.extend(details);
+        return;
+    }
+    messages.push(Message {
+        role: Role::Assistant,
+        content: MessageContent::Null,
+        reasoning: None,
+        reasoning_details: details,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        refusal: None,
+        extras: Map::new(),
+    });
+}
+
+/// The `openai-responses-v1` details of a Responses `reasoning` item.
+fn responses_reasoning_details(item: &Value, id: Option<String>) -> Vec<ReasoningDetail> {
     let mut details: Vec<ReasoningDetail> = Vec::new();
 
     if let Some(summary) = item.get("summary").and_then(Value::as_array) {
@@ -981,28 +1043,7 @@ fn attach_reasoning(messages: &mut Vec<Message>, item: &Value) {
             serde_json::json!({ "encrypted_content": sig }),
         ));
     }
-
-    if details.is_empty() {
-        return;
-    }
-
-    if let Some(last) = messages.last_mut()
-        && matches!(last.role, Role::Assistant)
-    {
-        last.reasoning_details.extend(details);
-        return;
-    }
-    messages.push(Message {
-        role: Role::Assistant,
-        content: MessageContent::Null,
-        reasoning: None,
-        reasoning_details: details,
-        name: None,
-        tool_call_id: None,
-        tool_calls: None,
-        refusal: None,
-        extras: Map::new(),
-    });
+    details
 }
 
 /// Map one inner `content` entry of a reasoning item to a

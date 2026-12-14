@@ -39,6 +39,7 @@ use super::{
 };
 
 mod breakpoints;
+mod claude_reasoning;
 mod item_members;
 mod parse;
 #[cfg(test)]
@@ -167,6 +168,8 @@ pub struct ResponsesStreamState {
     /// Upstream events and event members carried from a Responses upstream,
     /// held until the item or event they belong to is emitted.
     carried: stream_carriage::CarriedState,
+    /// The reply's Claude reasoning items and whether they stream yet.
+    claude: claude_reasoning::ClaudeStreamHold,
 }
 
 /// One open Responses output item, tagged with the canonical channel
@@ -312,6 +315,13 @@ impl IngressAdapter for ResponsesIngress {
         ctx: &RenderContext,
         edits: &mut ResponseEdits,
     ) -> Result<bytes::Bytes> {
+        let details = resp
+            .choices
+            .first()
+            .map_or(&[][..], |c| &c.message.reasoning_details[..]);
+        if !claude_reasoning::renders(details) {
+            claude_reasoning::note_withheld();
+        }
         crate::ingress::render_value_to_bytes(
             self.id(),
             render::render_responses_response_declared(resp, &ctx.tool_namespaces, edits)?,

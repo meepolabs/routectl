@@ -75,6 +75,7 @@ use routectl_providers::openai_responses::{
     OUTPUT_TEXT_PART_KEYS,
 };
 
+use super::claude_reasoning;
 use crate::ingress::{ResponseEdits, text_kept_apart_for_members};
 
 /// Render a canonical `ChatResponse` into a Responses `response` object.
@@ -667,11 +668,20 @@ impl ReasoningPartKey {
     }
 }
 
+/// One `reasoning` output item in first-seen order: a Responses-family
+/// group still collecting details under its `id`, or a Claude thinking
+/// item already rendered.
+enum ReasoningSlot {
+    Group(Option<String>),
+    Claude(Value),
+}
+
 /// Reconstruct `reasoning` output items from canonical `reasoning_details`.
-/// Groups by `id` (preserving first-seen order); only details whose format
-/// tag belongs to the Responses family participate (a foreign-format
-/// reasoning history would not deserialize into the Responses reasoning
-/// shape).
+/// Responses-family details group by `id` (preserving first-seen order);
+/// a signed Claude thinking detail renders as an item of its own (see
+/// `claude_reasoning`), unless the reply carries redacted thinking. Any
+/// other foreign-format detail is skipped: it would not deserialize into
+/// the Responses reasoning shape.
 ///
 /// Per-id reconstruction mirrors `messages.rs::lift_reasoning_details`:
 ///   - Summary  -> `summary[] { type:"summary_text", text }`
@@ -681,28 +691,39 @@ impl ReasoningPartKey {
 ///     becomes an inner `content[] { type:"reasoning_encrypted",
 ///     encrypted_content }` block so no signature is lost.
 fn build_reasoning_items(details: &[ReasoningDetail]) -> Vec<Value> {
-    let mut order: Vec<Option<String>> = Vec::new();
+    let claude_renders = claude_reasoning::renders(details);
+    let mut order: Vec<ReasoningSlot> = Vec::new();
     let mut groups: std::collections::HashMap<Option<String>, ReasoningItemBuilder> =
         std::collections::HashMap::new();
 
     for d in details {
+        if claude_reasoning::is_claude(d) {
+            if let Some(item) = claude_reasoning::item(d).filter(|_| claude_renders) {
+                order.push(ReasoningSlot::Claude(item));
+            }
+            continue;
+        }
         if !is_responses_family(d.format.as_deref()) {
             continue;
         }
         let key = d.id.clone();
         if !groups.contains_key(&key) {
-            order.push(key.clone());
+            order.push(ReasoningSlot::Group(key.clone()));
         }
         let group = groups.entry(key).or_default();
         accumulate_reasoning_detail(group, d);
     }
 
-    let mut items: Vec<Value> = Vec::with_capacity(order.len());
-    for key in order {
-        let group = groups.remove(&key).expect("recorded in order");
-        items.push(reasoning_item(key, group));
-    }
-    items
+    order
+        .into_iter()
+        .map(|slot| match slot {
+            ReasoningSlot::Group(key) => {
+                let group = groups.remove(&key).expect("recorded in order");
+                reasoning_item(key, group)
+            }
+            ReasoningSlot::Claude(item) => item,
+        })
+        .collect()
 }
 
 pub(super) fn accumulate_reasoning_detail(group: &mut ReasoningItemBuilder, d: &ReasoningDetail) {

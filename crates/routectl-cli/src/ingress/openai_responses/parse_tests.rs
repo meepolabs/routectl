@@ -3046,3 +3046,56 @@ fn request_without_recognized_identity_yields_no_session_key() {
     // Assert
     assert_eq!(req.routectl_internal.inbound_session_key, None);
 }
+
+// ---------------------------------------------------------------------------
+// An echoed Claude thinking item restores its thinking detail
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_echoed_claude_reasoning_item_restores_its_signed_thinking_detail() {
+    // Arrange
+    let envelope = routectl_core::reasoning_envelope::wrap("anthropic-claude-v1", None, "EqQBsig");
+    let body = json!({"model": "m", "input": [
+        {"role": "user", "content": "q"},
+        {"type": "reasoning", "id": "th_1",
+         "summary": [{"type": "summary_text", "text": "weigh it"}],
+         "encrypted_content": envelope},
+        {"role": "assistant", "content": "a"},
+        {"role": "user", "content": "q2"}
+    ]});
+
+    // Act
+    let req = parse(body);
+
+    // Assert: the thinking and the assistant text are one turn.
+    assert_eq!(req.messages.len(), 3, "{:?}", req.messages);
+    assert!(matches!(&req.messages[1].content, MessageContent::Text(t) if t == "a"));
+    let details = &req.messages[1].reasoning_details;
+    assert_eq!(details.len(), 1, "{details:?}");
+    assert!(matches!(details[0].kind, ReasoningDetailKind::Text));
+    assert_eq!(details[0].id.as_deref(), Some("th_1"));
+    assert_eq!(details[0].format.as_deref(), Some("anthropic-claude-v1"));
+    assert_eq!(
+        details[0].payload,
+        json!({"text": "weigh it", "signature": "EqQBsig"})
+    );
+}
+
+#[test]
+fn an_assistant_message_after_native_reasoning_stays_its_own_turn() {
+    // Arrange
+    let body = json!({"model": "m", "input": [
+        {"role": "user", "content": "q"},
+        {"type": "reasoning", "id": "rs_1",
+         "summary": [{"type": "summary_text", "text": "s"}],
+         "encrypted_content": "gAAAAABsig"},
+        {"role": "assistant", "content": "a"}
+    ]});
+
+    // Act
+    let req = parse(body);
+
+    // Assert
+    assert_eq!(req.messages.len(), 3, "{:?}", req.messages);
+    assert!(matches!(req.messages[1].content, MessageContent::Null));
+}

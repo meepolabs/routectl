@@ -71,7 +71,7 @@ use super::stream_carriage::{
 };
 use super::{
     MessageSource, MessageText, OpenOutputItem, OpenReasoningPart, ResponsesStreamState,
-    ToolCallBuffer,
+    ToolCallBuffer, claude_reasoning,
 };
 
 /// Per-stream cap on the number of buffered function-call indices. A
@@ -296,6 +296,7 @@ fn emit_delta_events(
     if let Some(text) = delta.content.as_deref()
         && !text.is_empty()
     {
+        release_claude_items(state, events);
         emit_text_delta(text, state, events, edits);
     }
 
@@ -474,6 +475,11 @@ fn emit_reasoning_detail(
     events: &mut Vec<SseEvent>,
     edits: &mut ResponseEdits,
 ) {
+    if claude_reasoning::is_claude(d) {
+        emit_claude_detail(d, state, events);
+        return;
+    }
+
     // Every detail rides into the completed body via the accumulator
     // (the non-stream renderer filters to the Responses format when
     // building it).
@@ -488,6 +494,7 @@ fn emit_reasoning_detail(
         return;
     }
 
+    release_claude_items(state, events);
     let output_index = ensure_reasoning_item(d.id.clone(), state, events, edits);
     let event_name = match d.kind {
         ReasoningDetailKind::Summary => "response.reasoning_summary_text.delta",
@@ -519,6 +526,103 @@ fn emit_reasoning_detail(
         ("delta", json!(text)),
     );
     push_event(state, events, event_name, data);
+}
+
+/// Route a Claude reasoning detail: hold or stream the item a signed
+/// thinking block renders as, or let a redacted block withhold the reply's
+/// Claude items while none has streamed. The completed body is rendered
+/// from the accumulator, so a redacted block arriving after an item
+/// streamed stays out of it: the body then holds exactly the streamed items.
+fn emit_claude_detail(
+    d: &ReasoningDetail,
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<SseEvent>,
+) {
+    if claude_reasoning::is_claude_redacted(d) {
+        let hold = &mut state.claude;
+        if hold.streamed {
+            if !hold.late_redacted {
+                hold.late_redacted = true;
+                claude_reasoning::note_redacted_after_streamed();
+            }
+            return;
+        }
+        if !hold.withheld {
+            hold.withheld = true;
+            hold.held.clear();
+            claude_reasoning::note_withheld();
+        }
+        state.reasoning_accumulator.push(d.clone());
+        return;
+    }
+    state.reasoning_accumulator.push(d.clone());
+    if state.claude.withheld {
+        return;
+    }
+    let Some(item) = claude_reasoning::item(d) else {
+        return;
+    };
+    if state.claude.released {
+        stream_claude_item(item, state, events);
+    } else {
+        state.claude.held.push(item);
+    }
+}
+
+/// Stream every held Claude item and let later ones stream as they come.
+fn release_claude_items(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>) {
+    if state.claude.released {
+        return;
+    }
+    state.claude.released = true;
+    for item in std::mem::take(&mut state.claude.held) {
+        stream_claude_item(item, state, events);
+    }
+}
+
+/// Stream one whole Claude reasoning item: added, its one summary part
+/// (added, delta, text done, part done) when it has thinking text, done.
+fn stream_claude_item(item: Value, state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>) {
+    close_open_item(state, events);
+    let output_index = alloc_output_index(state);
+    state.claude.streamed = true;
+    let item_id = item.get("id").and_then(Value::as_str).map(str::to_owned);
+    let mut added = Map::new();
+    added.insert("type".into(), Value::String("reasoning".into()));
+    if let Some(id) = &item_id {
+        added.insert("id".into(), Value::String(id.clone()));
+    }
+    added.insert("summary".into(), Value::Array(Vec::new()));
+    push_event(
+        state,
+        events,
+        "response.output_item.added",
+        json!({"output_index": output_index, "item": Value::Object(added)}),
+    );
+    let text = claude_reasoning::item_text(&item).to_owned();
+    if !text.is_empty() {
+        let at = (output_index, item_id.as_deref());
+        let part = OpenReasoningPart {
+            key: None,
+            is_summary: true,
+            index: 0,
+            text: text.clone(),
+        };
+        open_reasoning_part(at, true, 0, state, events);
+        push_event(
+            state,
+            events,
+            "response.reasoning_summary_text.delta",
+            reasoning_part_event(at, ("summary_index", 0), ("delta", json!(text))),
+        );
+        close_reasoning_part(at, part, false, state, events);
+    }
+    push_event(
+        state,
+        events,
+        "response.output_item.done",
+        json!({"output_index": output_index, "item": item}),
+    );
 }
 
 /// The open reasoning item's `summary_index` (for a summary detail) or
@@ -1068,6 +1172,7 @@ pub(super) fn render_eos_declared(
     // An empty stream still owes the client a protocol-valid envelope.
     ensure_created(state, &mut events);
 
+    release_claude_items(state, &mut events);
     close_open_item(state, &mut events);
     let finished_output = completed_output(state);
     flush_tool_calls(state, &mut events, edits);

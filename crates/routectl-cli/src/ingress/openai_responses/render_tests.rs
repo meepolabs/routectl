@@ -1669,3 +1669,98 @@ fn part_members_carried_from_another_dialect_or_unstamped_are_not_rendered() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Claude thinking as a reasoning item
+// ---------------------------------------------------------------------------
+
+const CLAUDE_SIGNATURE: &str = "EqQBCkYIBxgCKkDsignature";
+
+fn claude_thinking(id: &str, text: &str) -> ReasoningDetail {
+    tagged_detail(
+        ReasoningDetailKind::Text,
+        id,
+        json!({"text": text, "signature": CLAUDE_SIGNATURE}),
+        "anthropic-claude-v1",
+    )
+}
+
+fn claude_redacted(id: &str) -> ReasoningDetail {
+    tagged_detail(
+        ReasoningDetailKind::Encrypted,
+        id,
+        json!({"data": "opaque-redacted"}),
+        "anthropic-claude-v1",
+    )
+}
+
+#[test]
+fn signed_claude_thinking_renders_as_a_reasoning_item_before_the_message() {
+    // Arrange
+    let mut msg = assistant_message(MessageContent::Text("ans".into()));
+    msg.reasoning_details = vec![
+        claude_thinking("th_1", "first thought"),
+        claude_thinking("th_2", "second thought"),
+    ];
+
+    // Act
+    let v = render(msg, Some("stop"));
+
+    // Assert
+    let envelope =
+        routectl_core::reasoning_envelope::wrap("anthropic-claude-v1", None, CLAUDE_SIGNATURE);
+    let items = output(&v);
+    assert_eq!(items.len(), 3, "{v}");
+    for (at, (id, text)) in [("th_1", "first thought"), ("th_2", "second thought")]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            items[at],
+            json!({
+                "type": "reasoning",
+                "id": id,
+                "summary": [{"type": "summary_text", "text": text}],
+                "encrypted_content": envelope,
+            })
+        );
+    }
+    assert_eq!(items[2]["type"], "message");
+}
+
+#[test]
+fn a_reply_with_redacted_thinking_renders_none_of_its_claude_reasoning() {
+    // Arrange
+    let mut msg = assistant_message(MessageContent::Text("ans".into()));
+    msg.reasoning_details = vec![claude_thinking("th_1", "visible"), claude_redacted("th_2")];
+
+    // Act
+    let v = render(msg, Some("stop"));
+
+    // Assert
+    let items = output(&v);
+    assert_eq!(items.len(), 1, "{v}");
+    assert_eq!(items[0]["type"], "message");
+    assert!(!v.to_string().contains("opaque-redacted"), "{v}");
+}
+
+#[test]
+fn claude_and_responses_reasoning_keep_their_arrival_order() {
+    // Arrange
+    let mut msg = assistant_message(MessageContent::Text("ans".into()));
+    msg.reasoning_details = vec![
+        responses_detail(ReasoningDetailKind::Summary, "rs_1", json!({"text": "a"})),
+        claude_thinking("th_1", "b"),
+        responses_detail(ReasoningDetailKind::Summary, "rs_1", json!({"text": "c"})),
+    ];
+
+    // Act
+    let v = render(msg, Some("stop"));
+
+    // Assert: the Responses group keeps its first-seen slot.
+    let ids: Vec<&str> = output(&v)
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["rs_1", "th_1"], "{v}");
+}

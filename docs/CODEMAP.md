@@ -8675,6 +8675,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `prompt_cache_breakpoint` values as `ResponsesCacheBreakpoint` entries
   (post-lift text-block ordinal, text digest, value, client pointer) without
   touching canonical content
+- `src/ingress/openai_responses/claude_reasoning.rs` -- Claude thinking as a
+  Responses `reasoning` item (thinking text as `summary_text`, signature in an
+  `anthropic-claude-v1` reasoning envelope as `encrypted_content`) and back
+  (`restore`); a reply carrying redacted thinking renders no Claude item;
+  `ClaudeStreamHold` holds streamed items until the reply's first text
 - `src/ingress/openai_responses/item_members.rs` -- records the unmodeled
   members of `function_call` (by raw `call_id`) and `reasoning` (by `id`)
   input items with their `/input/N`, into
@@ -10135,6 +10140,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `tests/responses_tool_output_file_egress_e2e.rs` -- a tool-result file part
   through the `/v1/chat/completions` ingress reaches the openai-responses
   upstream as `input_file` inside `function_call_output.output`
+- `tests/responses_claude_reasoning_replay.rs` -- a Claude reply's thinking
+  served as Responses reasoning items and echoed back: it reaches the
+  Anthropic egress as the signed thinking block, never a Responses upstream,
+  and a reply with redacted thinking serves none
 - `tests/responses_reasoning_replay_egress_e2e.rs` -- same-dialect reasoning
   replay through the `/v1/responses` ingress, asserted on the upstream bytes:
   a signed reasoning item ships byte-for-byte, a summary-only item ships its
