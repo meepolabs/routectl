@@ -365,8 +365,8 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   that matches it still reaches field repair instead of stopping at
   the declaration. Lowering the fill writes the per-model ceiling slot,
   not the client's `max_tokens`, so the egress keeps declaring its own
-  default, a legacy thinking budget (an explicit budget, a bare
-  `enabled = true`, or an adaptive refusal's `enabled` retry) is fitted
+  default, a legacy thinking budget (an explicit budget, or an adaptive
+  refusal's `enabled` retry) is fitted
   under the lowered value, and the repair is lossless
   (`field_ceiling_fill_repair`).
   Lowering a client value is lossy (`field_ceiling_repair`). On a

@@ -148,7 +148,7 @@ fn a_display_probe_body_serializes_an_active_thinking_object_through_the_real_no
         .normalize_request(&probe)
         .expect("the generated probe body must normalize");
     assert_eq!(
-        body["thinking"]["type"], "enabled",
+        body["thinking"]["type"], "adaptive",
         "the generated probe body must reach the wire as an ACTIVE thinking object"
     );
     assert_eq!(

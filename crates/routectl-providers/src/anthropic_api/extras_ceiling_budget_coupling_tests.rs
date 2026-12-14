@@ -3,18 +3,18 @@
 //!
 //! Reasoning tokens are billed as output, so a ceiling that arrives from the
 //! catalog rather than from the operator's own config can move real money.
-//! The legacy budget ships on an explicit `reasoning.max_tokens`, on a bare
-//! `reasoning.enabled = true`, and on the `enabled` retry of a request whose
-//! effort composed adaptive thinking (`legacy_thinking_budget`); adaptive
-//! thinking itself sizes no budget. The coupling is narrow but real:
+//! The legacy budget ships on an explicit `reasoning.max_tokens`, and on the
+//! `enabled` retry of a request whose effort or bare `reasoning.enabled = true`
+//! composed adaptive thinking (`legacy_thinking_budget`); adaptive thinking
+//! itself sizes no budget. The coupling is narrow but real:
 //! `budget_from_level` supplies an exact budget for every level in the
 //! standard vocabulary and is ceiling-INDEPENDENT, so the derived budget only
 //! tracks the ceiling on the three paths that reach the
 //! `[1024, max_tokens - 1]` window clamp -- `effort: "max"` (whose table entry
-//! exceeds both ceilings, so the clamp decides), `reasoning.enabled = true` with
-//! no effort or budget (half the ceiling), and an EXPLICIT
-//! `reasoning.max_tokens` above the prior ceiling (clamped to `ceiling - 1`, so
-//! raising the ceiling un-clamps it).
+//! exceeds both ceilings, so the clamp decides), the retry of a
+//! `reasoning.enabled = true` with no effort or budget (half the ceiling), and
+//! an EXPLICIT `reasoning.max_tokens` above the prior ceiling (clamped to
+//! `ceiling - 1`, so raising the ceiling un-clamps it).
 //!
 //! These are pinned because the fill is silent at the request boundary: an
 //! operator who never wrote a ceiling has no local artifact naming the figure

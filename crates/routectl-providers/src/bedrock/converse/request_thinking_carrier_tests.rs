@@ -267,15 +267,15 @@ fn forced_tool_use_strips_active_thinking_once_and_restores_the_caller_sampling(
 const LEARNED_CEILING: u32 = 8192;
 
 /// A request with no `max_tokens` under a router ceiling of
-/// [`LEARNED_CEILING`], its legacy thinking translated from canonical
-/// reasoning so the budget is sized from that ceiling.
+/// [`LEARNED_CEILING`], its legacy thinking translated from an explicit
+/// canonical budget, so the budget is clamped under that ceiling.
 fn legacy_thinking_without_max_tokens() -> ChatRequest {
     let mut req = ingress_request(None, None, 0);
     req.max_tokens = None;
     req.routectl_internal.anthropic_thinking = AnthropicThinking::NotCaptured;
     req.routectl_internal.max_output_tokens = LEARNED_CEILING;
     req.reasoning = Some(ReasoningConfig {
-        enabled: Some(true),
+        max_tokens: Some(4096),
         ..Default::default()
     });
     req

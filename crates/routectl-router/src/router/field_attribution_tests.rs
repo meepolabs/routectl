@@ -594,12 +594,19 @@ fn a_mantle_entry_in_a_region_that_names_no_endpoint_plans_nothing() {
     assert!(plan.is_none(), "and nothing is planned");
     assert_eq!(
         preflight_decisions(&records),
-        vec![(
-            false,
-            Some("max_tokens"),
-            super::super::field_preflight::FIELD_PREFLIGHT_UNATTRIBUTABLE_TARGET
-        )],
-        "the pre-flight reads the target's own Mantle view and refuses its row",
+        vec![
+            (
+                false,
+                Some("thinking.type.adaptive"),
+                super::super::field_preflight::FIELD_PREFLIGHT_UNATTRIBUTABLE_TARGET
+            ),
+            (
+                false,
+                Some("max_tokens"),
+                super::super::field_preflight::FIELD_PREFLIGHT_UNATTRIBUTABLE_TARGET
+            ),
+        ],
+        "the pre-flight reads the target's own Mantle view and refuses each of its rows",
     );
 }
 

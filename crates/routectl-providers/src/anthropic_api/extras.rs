@@ -4,12 +4,12 @@
 //! forwards an Anthropic client's own object and otherwise falls back to
 //! the canonical `req.reasoning` -> Anthropic `thinking` mapping in
 //! `translate_thinking`: reasoning off is `Disabled`, an effort is `Adaptive`
-//! (its effort composed into `output_config`), and an explicit budget or a
-//! bare `enabled = true` is the legacy `Enabled { budget_tokens }` shape,
-//! whose budget `legacy_enabled_budget` derives and clamps into Anthropic's
-//! `[1024, max_tokens-1]` window. `legacy_thinking_budget` reads that same
-//! budget for any request, so a retry that rewrites adaptive thinking to
-//! `enabled` still has one. `shipped_thinking` then
+//! (its effort composed into `output_config`), a bare `enabled = true` is
+//! `Adaptive` with no effort, and an explicit budget is the legacy
+//! `Enabled { budget_tokens }` shape, whose budget `legacy_enabled_budget`
+//! derives and clamps into Anthropic's `[1024, max_tokens-1]` window.
+//! `legacy_thinking_budget` reads that same budget for any request, so a
+//! retry that rewrites adaptive thinking to `enabled` still has one. `shipped_thinking` then
 //! applies the passes that remove composed thinking (a forcing
 //! `tool_choice`, a context-management cache miss), so the body and the
 //! public `emitted_thinking_type` read share one answer, and
@@ -165,7 +165,8 @@ enum ThinkingLog {
 /// - a positive effort: `Adaptive`, with the effort composed into
 ///   `output_config` by `build_output_config`; it sizes no budget, so no
 ///   `max_tokens` floor applies;
-/// - `enabled = true` alone: the legacy `Enabled` shape, as for a budget.
+/// - `enabled = true` alone: `Adaptive` with no effort, so the model's
+///   default effort applies and no budget is invented.
 ///
 /// `thinking.display` comes from
 /// `req.routectl_internal.anthropic_thinking_display` when the ingress
@@ -179,7 +180,7 @@ fn translate_thinking(req: &ChatRequest, log: ThinkingLog) -> Option<ThinkingCon
 
     let display = thinking_display(req, r);
 
-    if r.max_tokens.is_none() && r.effort.is_some() {
+    if r.max_tokens.is_none() && (r.effort.is_some() || r.enabled == Some(true)) {
         return Some(ThinkingConfig::Adaptive { display });
     }
     legacy_enabled_budget(req, log).map(|budget_tokens| ThinkingConfig::Enabled {

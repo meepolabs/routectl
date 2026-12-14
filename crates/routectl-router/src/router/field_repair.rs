@@ -427,10 +427,12 @@ impl FieldSurface {
                 // evidence about a field it never sent.
                 //
                 // So the minimal canonical state the normalizer requires is
-                // set alongside: reasoning present, thinking explicitly
-                // active, and a `max_tokens` for the budget window the legacy
-                // shape clamps into. Only filled where absent, so a caller
-                // that already expressed a reasoning state keeps it.
+                // set alongside: reasoning present and thinking explicitly
+                // active, which composes adaptive thinking that carries the
+                // display, plus a `max_tokens` so a reasoning state that
+                // composes the legacy shape still has a budget window. Only
+                // filled where absent, so a caller that already expressed a
+                // reasoning state keeps it.
                 let reasoning = req.reasoning.get_or_insert_with(Default::default);
                 if reasoning.enabled.is_none()
                     && reasoning.effort.is_none()
@@ -1373,8 +1375,9 @@ impl FieldRepairTable {
     }
 }
 
-/// `max_tokens` a probe body carries so the legacy Anthropic thinking shape
-/// has a budget window to clamp into.
+/// `max_tokens` a probe body carries when its request set none, so a
+/// reasoning state that composes the legacy Anthropic thinking shape (an
+/// explicit budget) has a budget window to clamp into.
 ///
 /// Small on purpose: `count_tokens` bills nothing and never generates, so
 /// this only has to clear Anthropic's `[1024, max_tokens-1]` budget window.

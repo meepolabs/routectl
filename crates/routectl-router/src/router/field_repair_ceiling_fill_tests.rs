@@ -723,7 +723,7 @@ mod fill_presence {
         use routectl_providers::bedrock::{BedrockApiShape, BedrockConfig, BedrockCreds};
         let provider = "format = \"bedrock-converse\"\ncloud = { name = \"aws\", region = \"us-east-1\" }\ncredential = \"aws://chain\"\nauth = \"aws-sigv4\"\n";
         let rows = [
-            ("enabled, no effort", None, 4000),
+            ("explicit budget under the ceiling", Some(4000), 4000),
             ("explicit budget above the ceiling", Some(48_000), 7999),
         ];
 

@@ -117,8 +117,8 @@ fn a_probe_shaped_body_serializes_both_thinking_type_and_display() {
             extras: serde_json::Map::new(),
         }]
         .into(),
-        // The minimal canonical state: thinking explicitly active plus a
-        // budget window for the legacy shape to clamp into.
+        // The minimal canonical state: thinking explicitly active, which
+        // composes adaptive thinking that carries the display.
         max_tokens: Some(2048),
         reasoning: Some(ReasoningConfig {
             enabled: Some(true),
@@ -131,7 +131,7 @@ fn a_probe_shaped_body_serializes_both_thinking_type_and_display() {
     let body = normalize("p", &req, false, None, false, true, false).expect("normalize");
 
     assert_eq!(
-        body["thinking"]["type"], "enabled",
+        body["thinking"]["type"], "adaptive",
         "a probe body must carry an active thinking object"
     );
     assert_eq!(

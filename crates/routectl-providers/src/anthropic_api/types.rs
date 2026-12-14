@@ -524,8 +524,8 @@ pub enum ThinkingConfig {
     /// by top-level `output_config.effort` (a string like "low" |
     /// "medium" | "high" | "xhigh" | "max"). No `budget_tokens` field.
     /// The canonical translation in `extras.rs` emits it for a reasoning
-    /// effort; a model that refuses it is retried with the `Enabled`
-    /// shape and no effort.
+    /// effort, and with no effort for a bare reasoning switch; a model that
+    /// refuses it is retried with the `Enabled` shape and no effort.
     Adaptive {
         /// See [`ThinkingConfig::Enabled`]'s `display`.
         #[serde(default, skip_serializing_if = "Option::is_none")]

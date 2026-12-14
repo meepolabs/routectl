@@ -2849,12 +2849,12 @@ own reads `no default limit`.
 **Spend note.** Reasoning tokens add to what a request costs; how they
 are billed is each provider's own rule. A Chat Completions or Responses
 reasoning effort reaches a Claude model as `adaptive` thinking with
-`output_config.effort` (`minimal` sent as `low`): the model sizes its own
-thinking and the ceiling sizes no budget. The legacy `enabled` thinking
-shape ships for an explicit `reasoning.max_tokens` (which wins over an
-effort sent beside it), for `reasoning.enabled = true` with no effort or
-budget, and on the retry of a request whose model refused adaptive
-thinking. Its budget depends on the resolved ceiling, because every
+`output_config.effort` (`minimal` sent as `low`), and `reasoning.enabled =
+true` with no effort or budget as `adaptive` thinking with no effort (the
+model's default effort): the model sizes its own thinking and the ceiling
+sizes no budget. The legacy `enabled` thinking shape ships for an explicit
+`reasoning.max_tokens` (which wins over an effort sent beside it), and on
+the retry of a request whose model refused adaptive thinking. Its budget depends on the resolved ceiling, because every
 budget is clamped into `[1024, ceiling - 1]` (the
 `budget_tokens < max_tokens` window), and is dropped when the ceiling is
 1024 or less:
@@ -2869,8 +2869,9 @@ budget is clamped into `[1024, ceiling - 1]` (the
   ceiling minus one on any ceiling up to 128000, and `medium`, `high` or
   `xhigh` is lowered to `ceiling - 1` when the ceiling is not above its
   table value.
-- `reasoning.enabled = true` with no effort or budget becomes half the
-  ceiling, then the same clamp applies.
+- On the retry of a refused adaptive turn that sent `reasoning.enabled =
+  true` with no effort or budget, the budget is half the ceiling, then the
+  same clamp applies.
 
 Only the Anthropic-shape egresses (`anthropic-api` and `bedrock-invoke`)
 send this value as `max_tokens` whenever the caller omits one.
