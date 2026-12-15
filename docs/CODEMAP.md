@@ -1706,7 +1706,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/bedrock/converse/tools.rs` -- canonical tools/tool_choice -> Converse
   `toolConfig` ({auto/any/tool} union); backfills a reserved dummy `toolSpec`
   when the translated transcript carries a `toolResult` but no tools survive;
-  drops non-custom (Anthropic builtin) tools with a counted verdict
+  `bag_carries_builtins` / `insert_builtin_tools`: Anthropic-defined tools ride
+  the `additionalModelRequestFields` bag, else drop with a counted verdict
 - `src/bedrock/converse/extras.rs` -- `build_additional_fields`
   (`insert_thinking`, `insert_anthropic_beta`, `insert_client_output_format`):
   assembles the Converse `additionalModelRequestFields` bag; the client
@@ -3026,8 +3027,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   nothing. `present_rows(table, req)` is the scan both arms share -- every
   closed-table row the request carries, in table order.
   `negative_recovers_only_by_recheck` answers whether a negative on a key is
-  owned by the free token-count re-check (a count-validated row, on a kind and
-  upstream with a free count): such a negative is never canaried and lapses
+  owned by the free token-count re-check (a count-validated row, on an
+  anthropic-api upstream with a free count): such a negative is never canaried and lapses
   into a re-probe only `RECHECK_BACKSTOP` past its decay deadline
   (`learned_capability::negative_lapsed`).
   `Router::plan_field_carry` admits BEFORE dispatch and without
@@ -3532,14 +3533,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `withheld_betas` and keeps them for settlement; eligibility table,
   operator pin and count-surface rows in
   `src/router/learn_beta_repair_tests.rs`
-- `src/router/learn_proposers.rs` -- the four thin `Proposer`s the engine
-  arbitrates: `ReplayProposer` (`is_replay_rejection_class` on the classified
-  class, replay carried), `FieldRowProposer` (`rejected_field` on the same
-  class), `BetaProposer` (`rejected_beta_flags`; every named flag must be in
-  the client's `anthropic_beta`, not already withheld, and outside the
-  attempt's recorded beta floor and body-implied set),
-  `CapabilityProposer` (`resolve_requested_capability` on the body-free
-  error form)
+- `src/router/learn_proposers.rs` -- the thin `Proposer`s the engine
+  arbitrates: `ReplayProposer`, `FieldRowProposer`, `CarriedMemberProposer`,
+  `BetaProposer`, `ToolChangeProposer` (`is_tool_changes_rejection` on an
+  attempt carrying the blocks) and `CapabilityProposer`
 - `src/router/learn_revert.rs` -- a rejection naming a path a declared
   routectl edit put on the wire: `MatchedEdit` (`None` / `One` / `Conflict`,
   computed at settlement from the attempt's request edits, only for a
@@ -3650,7 +3647,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `rejection_parser`: the value-list reader (`list_members`, `levels_mask`)
   and the effort refusal templates (`Supported levels`, the serde
   unknown-variant list, the openai-responses `reasoning.effort` value
-  refusals, the only `error.param` that localizes on that kind), and
+  refusals), `localize_responses` (the openai-responses reader: any other
+  `error.param` only through the unsupported-parameter template), and
   `ranked_rejection`: an effort refusal named as the ranked row of the level
   the refused attempt's egress body sent, with `RejectionValue::Levels`, or
   no row when that level is unknown, echoed differently or listed
@@ -4405,8 +4403,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   errors; pinned in `src/router/precontent_guard_tests.rs`
 - `src/router/prefix_rewrite.rs` -- the pure prefix-rewrite detector:
   `fingerprint_prefix` (FNV-1a over system + tools + `messages[0..len-1]`,
-  newest turn EXCLUDED because it grows every turn by construction, reusing
-  `context_trim::fnv1a_hash`) plus `PrefixRewriteStore`, a bounded
+  newest turn EXCLUDED because it grows every turn by construction, cache
+  markers left out, reusing `context_trim::fnv1a_hash`) plus `PrefixRewriteStore`, a bounded
   4096-session LRU behind a `parking_lot::Mutex` keyed by the inbound session
   key ALONE (not the K-estimator triple -- a fallback hop must not mint a
   phantom epoch) storing `(prefix_len, fingerprint, epoch, compactions)`.
@@ -4728,6 +4726,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `json_object`), or any tool is strict (`ToolDef::Custom.strict == Some(true)`
   or `ToolDef::Other` with `"strict": true`);
   `derive_feature_keys(tools, provider_extras, response_format)` is pure.
+  `derive_history_feature_keys` yields `TOOL_CHANGES` for a system turn
+  carrying a `tool_addition` / `tool_removal` block (`is_tool_change_block`).
   Also `tool_choice_force` (the one syntactic forced-`tool_choice` predicate,
   `ToolChoiceForce::{AnyTool, Named}` across the Anthropic / OpenAI / Converse
   shapes) and the `FORCED_TOOL_CHOICE` key it grounds (re-exported from
@@ -5536,8 +5536,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   const-style policy table: essentials
   (`structured_output`/`computer_use`/`web_search`) and the catch-all `_` are
   `RouteAway` (fail-closed -- an unmapped key is never auto-stripped), while
-  the seeded droppables `advisor -> Strip(ToolParam)` and `context_management
-  -> Strip(BetaFlag)` are stripped in place. `strip_plan` is the per-key
+  the seeded droppables `advisor -> Strip(ToolParam)`, `context_management
+  -> Strip(BetaFlag)` and `tool_changes -> Strip(HistoryBlocks)` are stripped
+  in place. `strip_plan` is the per-key
   transform, able to remove a capability across MORE THAN ONE surface (`tools`
   type, `anthropic_beta` token, `provider_extras` body key) --
   `context_management` spans the `context-management-2025-06-27` beta token
@@ -8679,7 +8680,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Responses `reasoning` item (thinking text as `summary_text`, signature in an
   `anthropic-claude-v1` reasoning envelope as `encrypted_content`) and back
   (`restore`); a reply carrying redacted thinking renders no Claude item;
-  `ClaudeStreamHold` holds streamed items until the reply's first text
+  `ClaudeStreamHold` holds streamed items until the reply's first text, first
+  Responses-family reasoning, or end
 - `src/ingress/openai_responses/item_members.rs` -- records the unmodeled
   members of `function_call` (by raw `call_id`) and `reasoning` (by `id`)
   input items with their `/input/N`, into
