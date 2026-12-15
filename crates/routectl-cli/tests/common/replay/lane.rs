@@ -1202,8 +1202,9 @@ static ANTHROPIC_FIDELITY_EXCEPTIONS: [Exception; 8] = [
                  Role::System texts (dropping billing/attribution blocks per text part) and \
                  runs in the shared Anthropic request assembly under the Lift system-turn \
                  policy. On this lane that policy holds only when no canonical `system` survives \
-                 (absent, blank, or only the billing block); Bedrock Invoke lifts every \
-                 system turn with a `system` present too. Length-changing, hence a NORMALIZER: \
+                 (absent, blank, or only the billing block), and the same holds on Bedrock \
+                 Invoke, which forwards each system turn in place beside a surviving `system`. \
+                 Length-changing, hence a NORMALIZER: \
                  whitelisting it per index would have to cover essentially the whole message \
                  array. Reachability caveat, re-derive before trusting it: the lift runs \
                  under the Lift system-turn policy only -- under Forward the turns ride the \
