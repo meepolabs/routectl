@@ -128,7 +128,7 @@ pub use schema::{
     ReasoningConfig, ReasoningDetail, ReasoningDetailKind, RequestProvenance,
     ResponsesCacheBreakpoint, ResponsesInputItemMembers, ResponsesItemMemberEntry,
     ResponsesPassthroughItem, Role, RoutectlInternal, ThinkingObject, TokenCount, Usage,
-    UsageDelta,
+    UsageDelta, leading_system_turn_count,
 };
 pub use schema_opaque::OpaqueSseEvent;
 pub use system_content::{SystemBlock, SystemContent};

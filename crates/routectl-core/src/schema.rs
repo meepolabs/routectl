@@ -1081,6 +1081,20 @@ impl Message {
     }
 }
 
+/// How many messages at the start of `messages` are `Role::System`: the
+/// leading run, ending at the first message of any other role
+/// (`Role::Other` included).
+///
+/// The leading run is the system prompt. A system turn after the first
+/// non-system turn is an instruction at its position, not part of it.
+#[must_use]
+pub fn leading_system_turn_count(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .take_while(|m| matches!(m.role, Role::System))
+        .count()
+}
+
 /// Unified reasoning request config. See OpenRouter docs for provider mapping.
 ///
 /// - OpenAI o-series: `effort` -> `reasoning_effort`
@@ -2215,6 +2229,50 @@ mod tests {
             other => panic!("expected Other, got {other:?}"),
         }
         assert_eq!(serde_json::to_value(&role).unwrap(), original);
+    }
+
+    fn text_turn(role: Role) -> Message {
+        Message {
+            role,
+            content: MessageContent::Text("x".into()),
+            reasoning: None,
+            reasoning_details: Vec::new(),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            refusal: None,
+            extras: Map::new(),
+        }
+    }
+
+    #[test]
+    fn leading_system_turn_count_stops_at_first_non_system_turn() {
+        use Role::{Assistant, System, Tool, User};
+        let rows: Vec<(&str, Vec<Role>, usize)> = vec![
+            ("empty", vec![], 0),
+            ("single system", vec![System], 1),
+            (
+                "two leading then later system",
+                vec![System, System, User, System],
+                2,
+            ),
+            ("user first", vec![User, System], 0),
+            ("assistant first", vec![Assistant, System], 0),
+            (
+                "unrecognized role first",
+                vec![Role::Other("x".into()), System],
+                0,
+            ),
+            ("tool splits the run", vec![System, Tool, System], 1),
+        ];
+        for (name, roles, expected) in rows {
+            let messages: Vec<Message> = roles.into_iter().map(text_turn).collect();
+            assert_eq!(
+                leading_system_turn_count(&messages),
+                expected,
+                "row: {name}"
+            );
+        }
     }
 }
 
