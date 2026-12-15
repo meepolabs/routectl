@@ -317,6 +317,9 @@ struct InputPolicy<'a> {
     carriers: Carriers<'a>,
     /// Indices of the system turns that were `developer` items inbound.
     developer_turns: &'a [usize],
+    /// Length of the leading run of system turns, the ones `system.rs`
+    /// lifts into `instructions`.
+    leading_system_turns: usize,
 }
 
 /// What becomes of the members a message or modeled part carries (see
@@ -415,6 +418,7 @@ pub(super) fn build_request_input(
         unknown: UnknownParts::for_request(provenance, auth_kind),
         carriers: Carriers::of(provenance, auth_kind, &withheld),
         developer_turns: &req.routectl_internal.responses_developer_turns,
+        leading_system_turns: routectl_core::leading_system_turn_count(&req.messages),
     };
     let out = build_input_with(id, policy, &req.messages, tap, cache_withheld);
     withheld.flush(id, tap, member_withheld);
@@ -422,8 +426,9 @@ pub(super) fn build_request_input(
 }
 
 /// Walk the canonical `messages[]` and produce a flat `input[]` array
-/// in Responses-shape. System messages are dropped here (lifted into
-/// `instructions` by `system.rs`); each non-system turn may produce
+/// in Responses-shape. The leading run of system messages is dropped here
+/// (lifted into `instructions` by `system.rs`); a later system message rides
+/// in place; each non-system turn may produce
 /// 1+ input items (e.g. an assistant turn with both thinking and text
 /// emits `Reasoning` + `Message`).
 ///
@@ -451,6 +456,7 @@ pub(super) fn build_input(
         unknown: UnknownParts::for_request(provenance, auth_kind),
         carriers: Carriers::of(provenance, auth_kind, &withheld),
         developer_turns: &[],
+        leading_system_turns: routectl_core::leading_system_turn_count(messages),
     };
     let out = build_input_with(id, policy, messages, tap, cache_withheld);
     let mut member_withheld = UnknownMemberWithheldTally::default();
@@ -483,15 +489,16 @@ fn build_input_tallied(
     let mut out: Vec<ResponseInputItem> = Vec::with_capacity(messages.len());
     for (index, msg) in messages.iter().enumerate() {
         match &msg.role {
-            // A liftable system turn is not lost here: `system.rs` lifts its
+            // A leading system turn is not lost here: `system.rs` lifts its
             // text into `instructions` after the top-level `req.system`, with
             // the billing/attribution block withheld, so emitting it again as
-            // an input item would duplicate it. A turn that stays in place (a
-            // non-text part, or unmodeled members) rides in place as a
-            // message item instead; `system.rs` skips it.
-            // TRANSLATION-DROP: structural -- a liftable system turn is lifted into `instructions` by the system translation, and any other system turn is emitted in place below
+            // an input item would duplicate it. A later system turn, or a
+            // leading one that stays in place (a non-text part, or unmodeled
+            // members), rides in place as a message item instead; `system.rs`
+            // skips it.
+            // TRANSLATION-DROP: structural -- a leading system turn is lifted into `instructions` by the system translation, and any other system turn is emitted in place below
             Role::System => {
-                if msg.stays_in_place() {
+                if index >= policy.leading_system_turns || msg.stays_in_place() {
                     let role = if policy.developer_turns.binary_search(&index).is_ok() {
                         "developer"
                     } else {

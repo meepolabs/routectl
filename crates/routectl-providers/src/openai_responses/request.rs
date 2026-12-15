@@ -27,7 +27,7 @@ use super::messages::{
     UnknownParts, build_request_input, restamp_namespaces, withholds_forwarded_file_url,
     withholds_user_file_url,
 };
-use super::system::{flush_fingerprint_tally, record_developer_turn_withhold, translate_system};
+use super::system::{flush_fingerprint_tally, record_in_place_turn_withhold, translate_system};
 use super::tools::{translate_tool_choice, translate_tools};
 use super::types::{ResponseInput, ResponseInputItem, ResponsesContentItem, ResponsesRequest};
 use super::{AuthKind, OpenAiResponsesConfig, extras};
@@ -84,7 +84,7 @@ pub fn translate_with_row(
     let mut member_withheld = extras::UnknownMemberWithheldTally::default();
     let instructions = translate_system(req, &mut fingerprint);
     declare_instructions(tap, instructions.is_some(), &fingerprint);
-    record_developer_turn_withhold(&req.messages, &mut fingerprint);
+    record_in_place_turn_withhold(&req.messages, &mut fingerprint);
     let instructions = instructions.unwrap_or_default();
     let mut tallies = InputTallies {
         cache: &mut cache_withheld,
@@ -289,8 +289,8 @@ fn place_item_members(
 /// the one rule the ingress and this egress share, and by the digest of its
 /// text: both must match, so a breakpoint never lands on a block whose text
 /// changed between ingress and egress.
-/// Every breakpoint left unplaced (refused by the surface, lifted into
-/// `instructions`, moved, rewritten, or `items` absent because the input
+/// Every breakpoint left unplaced (refused by the surface, on a leading
+/// system turn lifted into `instructions`, moved, rewritten, or `items` absent because the input
 /// build failed) is recorded in `cache_withheld` and declared as a Remove
 /// at the client's block: an auth-surface gate on a surface that takes
 /// none, a dialect strip where the block it named is gone.

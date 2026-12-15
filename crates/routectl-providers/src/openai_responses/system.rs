@@ -1,17 +1,19 @@
 //! Canonical system content -> Responses `instructions` translation.
 //!
-//! The Responses API has no first-class system role: system content is
-//! collapsed into a top-level `instructions` string. Two canonical surfaces
-//! feed it: the top-level `req.system` first, then the text of every
-//! liftable `Role::System` message in message order (a direct library caller
-//! may put its system prompt in the messages array; the ingresses hoist the
-//! liftable ones into `req.system` before they reach here). A system message
-//! that stays in place (a non-text part, or unmodeled members) is not an
-//! entry: it rides `input[]` in place. Each
-//! block, message
-//! and part is one entry, and entries join with `"\n\n"` (one blank line) so
-//! boundaries stay visible to the model while the field stays a flat string.
-//! A multi-part system message joins its own parts with `"\n"`.
+//! The Responses API has no first-class system role: the system prompt is
+//! a top-level `instructions` string. Two canonical surfaces feed it: the
+//! top-level `req.system` first, then the text of each `Role::System`
+//! message in the leading run (every system turn before the first turn of
+//! any other role; see [`routectl_core::leading_system_turn_count`]), in
+//! message order. A system turn after that run is an instruction at its
+//! position, not part of the system prompt: it rides `input[]` in place as a
+//! `system` or `developer` item, so changing it never changes
+//! `instructions`. A leading system message that stays in place (a non-text
+//! part, or unmodeled members) is not an entry either: it rides `input[]` in
+//! place. Each block, message and part is one entry, and entries join with
+//! `"\n\n"` (one blank line) so boundaries stay visible to the model while
+//! the field stays a flat string. A multi-part system message joins its own
+//! parts with `"\n"`.
 //!
 //! Lossy seam: per-block `cache_control` markers cannot ride the
 //! Responses wire (no Anthropic-style prompt cache surface here yet),
@@ -27,7 +29,9 @@
 //! carry the text, so the loss is routectl's own choice and rides the
 //! policy-action counter rather than the drop counter.
 
-use routectl_core::{ChatRequest, Message, MessageContent, Role, SystemContent};
+use routectl_core::{
+    ChatRequest, Message, MessageContent, Role, SystemContent, leading_system_turn_count,
+};
 
 use crate::translation_drop_metrics::{
     ClientFingerprintStripTally, record_translation_policy_action,
@@ -64,7 +68,8 @@ pub(super) fn translate_system(
     }
 
     let mut message_withheld = false;
-    let from_messages = system_role_entries(&req.messages, &mut message_withheld);
+    let leading = &req.messages[..leading_system_turn_count(&req.messages)];
+    let from_messages = system_role_entries(leading, &mut message_withheld);
     // The second site of the one policy action above, sharing its tally.
     // TRANSLATION-DROP: policy-action class=client_fingerprint_stripped test=a_fingerprint_only_in_a_system_role_message_is_withheld_and_counted
     if message_withheld {
@@ -83,26 +88,28 @@ pub(super) fn translate_system(
     }
 }
 
-/// Record the withhold `messages::build_input` makes from a `developer` turn
-/// it forwards in place. Kept apart from [`translate_system`] because that
+/// Record the withhold `messages::build_input` makes from a system-authority
+/// turn after the leading run: a later `system` or `developer` turn, or a
+/// `developer` turn the Anthropic ingress left as `Role::Other`, each
+/// forwarded in place. Kept apart from [`translate_system`] because that
 /// tally decides the `/instructions` declaration, and this withhold edits
-/// `input[]`, never `instructions`. `Role::System` turns are recorded by
+/// `input[]`, never `instructions`. The leading run is recorded by
 /// [`translate_system`] already.
-pub(super) fn record_developer_turn_withhold(
+pub(super) fn record_in_place_turn_withhold(
     messages: &[Message],
     fingerprint: &mut ClientFingerprintStripTally,
 ) {
-    let withheld = messages.iter().any(|m| {
-        !matches!(m.role, Role::System)
-            && crate::system_filter::system_message_carries_billing_block(m)
-    });
+    let later = &messages[leading_system_turn_count(messages)..];
+    let withheld = later
+        .iter()
+        .any(crate::system_filter::system_message_carries_billing_block);
     // A third site of the same policy action, sharing its tally.
     // TRANSLATION-DROP: policy-action class=client_fingerprint_stripped test=a_fingerprint_only_in_a_developer_turn_is_withheld_from_responses_and_counted
     if withheld {
         fingerprint.record();
         tracing::debug!(
             "openai-responses egress: Claude Code billing/attribution block dropped from a \
-             developer-role message",
+             system or developer turn kept in place",
         );
     }
 }
@@ -144,8 +151,9 @@ fn flatten_filtered_system(req: &ChatRequest, withheld: &mut bool) -> Option<Str
     }
 }
 
-/// One entry per liftable `Role::System` message that keeps legitimate text
-/// after the billing/attribution strip, in message order. The strip runs per
+/// One entry per `Role::System` message of the leading run `messages` that
+/// keeps legitimate text after the billing/attribution strip, in message
+/// order. The strip runs per
 /// part before the parts of one message are joined, so a fingerprint part
 /// cannot hide behind legitimate text at the leading position the predicate
 /// tests.

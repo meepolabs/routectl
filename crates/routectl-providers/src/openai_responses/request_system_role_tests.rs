@@ -91,15 +91,17 @@ fn a_system_role_message_reaches_instructions_when_no_top_level_system_exists() 
 }
 
 /// Both surfaces present: the top-level system comes first, then every
-/// surviving system-role message in message order -- including one that sits
-/// after a user turn -- joined by the lane's block separator.
+/// system-role message of the leading run in message order, joined by the
+/// lane's block separator. A system-role message after a user turn is not
+/// part of that run: it rides `input[]` at its position.
 #[test]
-fn top_level_system_precedes_system_role_messages_in_message_order() {
+fn top_level_system_precedes_the_leading_system_role_messages_in_message_order() {
     // Arrange
     let mut req = req_with(vec![
         system_text("message one"),
-        user_text("hi"),
         system_parts(&["message two a", "message two b"]),
+        user_text("hi"),
+        system_text("message three"),
     ]);
     req.system = Some(SystemContent::Blocks(vec![
         plain_system_block("canonical one"),
@@ -113,6 +115,15 @@ fn top_level_system_precedes_system_role_messages_in_message_order() {
     assert_eq!(
         v["instructions"],
         json!("canonical one\n\ncanonical two\n\nmessage one\n\nmessage two a\nmessage two b"),
+    );
+    assert_eq!(
+        v["input"],
+        json!([
+            {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "hi"}]},
+            {"type": "message", "role": "system",
+             "content": [{"type": "input_text", "text": "message three"}]},
+        ])
     );
 }
 
@@ -268,6 +279,103 @@ fn a_request_that_fails_after_the_message_strip_still_counts() {
     );
 }
 
+/// The serialized `instructions` field of the request `translate` builds.
+fn instructions_bytes(req: &ChatRequest) -> Vec<u8> {
+    let built = translate(&cfg(), req).expect("translate");
+    serde_json::to_vec(&built.instructions).expect("serialize")
+}
+
+/// A later system turn is not part of the system prompt, so changing it or
+/// leaving it out never changes the `instructions` bytes the upstream
+/// caches.
+#[test]
+fn a_changed_or_absent_later_system_turn_leaves_instructions_byte_identical() {
+    // Arrange
+    let request = |later: Option<&str>| {
+        let mut req = req_with(model_switch_conversation(later));
+        req.routectl_internal.responses_developer_turns = vec![0, 1];
+        req
+    };
+    let baseline = request(Some(LATER_DEVELOPER_TEXT));
+    let variants = [
+        (
+            "changed text",
+            request(Some("<model_switch>a third model</model_switch>")),
+        ),
+        ("absent", request(None)),
+    ];
+
+    // Act
+    let expected = instructions_bytes(&baseline);
+
+    // Assert
+    assert_eq!(
+        String::from_utf8_lossy(&expected),
+        "\"permissions\\n\\nenvironment\""
+    );
+    for (row, variant) in variants {
+        assert_eq!(
+            instructions_bytes(&variant),
+            expected,
+            "{row}: the later turn reached instructions"
+        );
+    }
+}
+
+/// The billing/attribution block on a later system turn is withheld from the
+/// item it rides in place and counted once; `instructions` is untouched, so
+/// no rewrite of it is declared.
+#[test]
+fn a_fingerprint_in_a_later_system_turn_is_withheld_in_place_and_counted_once() {
+    let rows: [(&str, Message, Option<Value>); 2] = [
+        (
+            "fingerprint beside legitimate text",
+            system_parts(&[RESPONSES_FINGERPRINT, "later rule"]),
+            Some(json!({"type": "message", "role": "system",
+                        "content": [{"type": "input_text", "text": "later rule"}]})),
+        ),
+        (
+            "wholly the fingerprint",
+            system_text(RESPONSES_FINGERPRINT),
+            None,
+        ),
+    ];
+    for (row, later, expected_item) in rows {
+        // Arrange
+        let req = req_with(vec![
+            system_text("lead"),
+            user_text("hi"),
+            later,
+            user_text("again"),
+        ]);
+        let before = responses_fingerprint_strip_count();
+
+        // Act
+        let (wire, edits) = translate_declaring(&cfg(), &req);
+        let delta = responses_fingerprint_strip_count() - before;
+
+        // Assert
+        assert!(
+            !wire.to_string().contains(RESPONSES_FINGERPRINT_TELL),
+            "{row}: {wire}"
+        );
+        assert_eq!(wire["instructions"], json!("lead"), "{row}: {wire}");
+        let input = wire["input"].as_array().expect("input array");
+        match &expected_item {
+            Some(item) => {
+                assert_eq!(input.len(), 3, "{row}: {wire}");
+                assert_eq!(&input[1], item, "{row}: {wire}");
+            }
+            None => assert_eq!(input.len(), 2, "{row}: {wire}"),
+        }
+        assert_eq!(delta, 1, "{row}");
+        assert!(
+            !edits.iter().any(|(_, path, _)| path == "/instructions"),
+            "{row}: {edits:?}"
+        );
+    }
+}
+
 fn system_with_image(text: &str) -> Message {
     Message {
         content: MessageContent::Parts(vec![
@@ -309,10 +417,10 @@ fn a_system_turn_with_an_image_rides_in_place_as_a_system_item() {
     );
 }
 
-/// A text-only system turn that carries unmodeled members stays in place:
-/// it rides as one `system` item and its text is not also copied into
-/// `instructions`. The carrier-free turn beside it is the control: its text
-/// still reaches `instructions` and it emits no item.
+/// A text-only leading system turn that carries unmodeled members stays in
+/// place: it rides as one `system` item and its text is not also copied into
+/// `instructions`. The carrier-free leading turn beside it is the control:
+/// its text still reaches `instructions` and it emits no item.
 #[test]
 fn a_kept_text_only_system_turn_rides_in_place_and_not_in_instructions() {
     let mut extras = serde_json::Map::new();
@@ -321,22 +429,17 @@ fn a_kept_text_only_system_turn_rides_in_place_and_not_in_instructions() {
         extras,
         ..system_text("kept rule")
     };
-    let mut req = req_with(vec![
-        user_text("hi"),
-        kept,
-        system_text("lifted rule"),
-        user_text("again"),
-    ]);
+    let mut req = req_with(vec![kept, system_text("lifted rule"), user_text("hi")]);
     req.system = Some(SystemContent::Text("be brief".into()));
 
     let wire = translate_to_json(&cfg_api_key(), &req);
 
     assert_eq!(wire["instructions"], json!("be brief\n\nlifted rule"));
     let input = wire["input"].as_array().expect("input array");
-    assert_eq!(input.len(), 3, "{wire}");
-    assert_eq!(input[1]["role"], json!("system"));
+    assert_eq!(input.len(), 2, "{wire}");
+    assert_eq!(input[0]["role"], json!("system"));
     assert_eq!(
-        input[1]["content"],
+        input[0]["content"],
         json!([{"type": "input_text", "text": "kept rule"}])
     );
 }

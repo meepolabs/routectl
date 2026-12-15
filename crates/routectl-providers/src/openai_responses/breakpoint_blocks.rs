@@ -3,7 +3,9 @@
 //! ordinal a per-block `prompt_cache_breakpoint` is recorded against at the
 //! ingress and matched against at the egress, so both sides read it here.
 
-use routectl_core::{ContentPart, KnownContentPart, Message, MessageContent, Role};
+use routectl_core::{
+    ContentPart, KnownContentPart, Message, MessageContent, Role, leading_system_turn_count,
+};
 
 use crate::system_filter::{is_billing_attribution_part, system_message_carries_billing_block};
 
@@ -24,15 +26,17 @@ pub struct BreakpointBlock<'a> {
 /// the order it emits them; a block's index is its breakpoint ordinal.
 ///
 /// A user turn and an unrecognized-role turn emit each non-empty text part.
-/// A system turn emits them only when it stays in place (a liftable one is
-/// lifted into `instructions`). A system-authority turn
+/// A system turn after the leading run emits them, and so does a leading one
+/// that stays in place (the rest of the leading run is lifted into
+/// `instructions`). A system-authority turn
 /// emits none of its billing/attribution parts. Assistant text ships as
 /// `output_text` and tool output as a `function_call_output`, so neither
 /// adds a block.
 pub fn breakpoint_blocks(messages: &[Message]) -> Vec<BreakpointBlock<'_>> {
+    let leading = leading_system_turn_count(messages);
     let mut blocks = Vec::new();
     for (message, msg) in messages.iter().enumerate() {
-        if !emits_input_text(msg) {
+        if !emits_input_text(msg, message >= leading) {
             continue;
         }
         let screened = system_message_carries_billing_block(msg);
@@ -51,10 +55,10 @@ pub fn breakpoint_blocks(messages: &[Message]) -> Vec<BreakpointBlock<'_>> {
     blocks
 }
 
-fn emits_input_text(msg: &Message) -> bool {
+fn emits_input_text(msg: &Message, is_after_leading_run: bool) -> bool {
     match msg.role {
         Role::User | Role::Other(_) => true,
-        Role::System => msg.stays_in_place(),
+        Role::System => is_after_leading_run || msg.stays_in_place(),
         Role::Assistant | Role::Tool => false,
     }
 }

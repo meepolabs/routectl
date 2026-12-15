@@ -280,6 +280,89 @@ fn many_kept_system_turns_take_the_developer_role_exactly_where_recorded() {
     assert_eq!(roles, expected, "{wire}");
 }
 
+const LATER_DEVELOPER_TEXT: &str = "<model_switch>now on another model</model_switch>";
+
+/// The shape a Codex client sends after a model switch: two leading
+/// developer turns, a tool round trip, then one more developer turn, with
+/// no top-level system.
+fn model_switch_conversation(later: Option<&str>) -> Vec<Message> {
+    let mut messages = vec![
+        system_text("permissions"),
+        system_text("environment"),
+        user_text("first ask"),
+        user_text("second ask"),
+        assistant_tool_calls(json!({"q": "x"})),
+        tool_message("call_7", "found it"),
+        assistant_text("done"),
+    ];
+    messages.extend(later.map(system_text));
+    messages.push(user_text("continue"));
+    messages
+}
+
+/// Only the leading run of system turns joins `instructions`; a later one
+/// rides `input[]` at its position under the role the client wrote:
+/// `developer` when the ingress recorded it as a developer item, else
+/// `system`. The same holds on every Responses surface.
+#[test]
+fn a_later_system_turn_rides_in_place_and_only_the_leading_run_joins_instructions() {
+    let rows = [
+        (
+            "chatgpt-oauth, recorded developer",
+            cfg(),
+            vec![0, 1, 7],
+            "developer",
+        ),
+        ("chatgpt-oauth, not recorded", cfg(), vec![0, 1], "system"),
+        (
+            "api-key, recorded developer",
+            cfg_api_key(),
+            vec![0, 1, 7],
+            "developer",
+        ),
+        (
+            "bedrock-mantle, recorded developer",
+            cfg_bedrock_mantle(),
+            vec![0, 1, 7],
+            "developer",
+        ),
+    ];
+    for (row, cfg, developer_turns, role) in rows {
+        // Arrange
+        let mut req = responses_request(model_switch_conversation(Some(LATER_DEVELOPER_TEXT)));
+        req.routectl_internal.responses_developer_turns = developer_turns;
+
+        // Act
+        let wire = translate_to_json(&cfg, &req);
+
+        // Assert
+        assert_eq!(
+            wire["instructions"],
+            json!("permissions\n\nenvironment"),
+            "{row}: {wire}"
+        );
+        assert_eq!(
+            wire["input"],
+            json!([
+                {"type": "message", "role": "user",
+                 "content": [{"type": "input_text", "text": "first ask"}]},
+                {"type": "message", "role": "user",
+                 "content": [{"type": "input_text", "text": "second ask"}]},
+                {"type": "function_call", "call_id": "call_7", "name": "lookup",
+                 "arguments": "{\"q\":\"x\"}"},
+                {"type": "function_call_output", "call_id": "call_7", "output": "found it"},
+                {"type": "message", "role": "assistant",
+                 "content": [{"type": "output_text", "text": "done"}]},
+                {"type": "message", "role": role,
+                 "content": [{"type": "input_text", "text": LATER_DEVELOPER_TEXT}]},
+                {"type": "message", "role": "user",
+                 "content": [{"type": "input_text", "text": "continue"}]},
+            ]),
+            "{row}: {wire}"
+        );
+    }
+}
+
 /// The developer-turn record names a kept system turn only: a user turn at
 /// that index keeps its own role.
 #[test]

@@ -545,7 +545,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ),
     (
         "openai_responses/system.rs",
-        "record_developer_turn_withhold",
+        "record_in_place_turn_withhold",
         1,
     ),
     ("openai_responses/system.rs", "translate_system", 2),

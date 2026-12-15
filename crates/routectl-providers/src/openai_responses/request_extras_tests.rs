@@ -1304,6 +1304,42 @@ fn a_breakpoint_on_a_kept_text_only_system_turn_reattaches() {
     assert_eq!(breakpoint_sites(&wire), vec![(0, 0), (1, 0)], "{wire}");
 }
 
+/// A text-only system turn after the leading run rides `input[]` in place,
+/// so it holds an ordinal: a breakpoint recorded on it reattaches, and so
+/// does one on the user turn after it. The leading turn is lifted into
+/// `instructions` and holds none.
+#[test]
+fn a_breakpoint_on_a_later_system_turn_reattaches() {
+    // Arrange
+    let later = Message {
+        role: Role::System,
+        ..user_text("later rule")
+    };
+    let leading = Message {
+        role: Role::System,
+        ..user_text("lead")
+    };
+    let req = req_with_breakpoints(
+        vec![leading, user_text("alpha"), later, user_text("beta")],
+        vec![
+            recorded_breakpoint(Some(1), "later rule", "/input/2/content/0"),
+            recorded_breakpoint(Some(2), "beta", "/input/3/content/0"),
+        ],
+    );
+
+    // Act
+    let wire = crate::translation_drop_metrics::assert_lane_ran_uncounted(
+        "openai-responses",
+        "prompt_cache_field_withheld",
+        || translate_to_json(&cfg_api_key(), &req),
+    );
+
+    // Assert
+    assert_eq!(wire["instructions"], "lead", "{wire}");
+    assert_eq!(wire["input"][1]["role"], "system", "{wire}");
+    assert_eq!(breakpoint_sites(&wire), vec![(1, 0), (2, 0)], "{wire}");
+}
+
 #[test]
 fn unplaced_breakpoints_count_once_and_declare() {
     use routectl_core::wire_check::{EditKind, EditSite};
