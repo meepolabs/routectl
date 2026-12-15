@@ -215,11 +215,13 @@ class RecordedPlantTests(RunCase):
                          [("responses->openai-responses", "request", "changed", "/input")])
         self.assertEqual([f.count for f in built.results[0].findings], [1])
 
-    def test_response_leg_plant_yields_one_response_row(self) -> None:
-        rows = self.findings(self.build([plant("response-leg-plant")]))
+    def test_a_response_leg_finding_keeps_its_leg(self) -> None:
+        health = rc.edited_health("request-leg-plant", rc.response_leg_finding)
+
+        rows = self.findings(self.build([plant("request-leg-plant", health=health)]))
 
         self.assertEqual([(f.lane, f.leg, f.path) for _, f in rows],
-                         [("responses->openai-responses", "response", "/error")])
+                         [("responses->openai-responses", "response", "/output/0/status")])
 
     def test_clean_control_passes_with_no_rows(self) -> None:
         built = self.build([plant("clean-control")])
@@ -1506,7 +1508,7 @@ class PublishTests(RunCase):
         self.assertEqual([n for n in os.listdir(self.run_dir) if n.startswith((".report-", "report-"))], [])
 
     def test_the_published_report_passes_the_scrub_check(self) -> None:
-        built = self.build([plant("request-leg-plant"), plant("response-leg-plant"), plant("clean-control")])
+        built = self.build([plant("request-leg-plant"), plant("clean-control")])
         final = report.publish(self.run_dir, "20261012T180000Z", built.files, built.raw_texts)
 
         done = subprocess.run(["bash", SCRUB, "--check", final], capture_output=True, text=True, check=False)

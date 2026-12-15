@@ -2,20 +2,24 @@
 """Planted-drop cells for scripts/wire_watch/planted_drop.test.sh.
 
 Each cell drives one request through a real routectl daemon against the mock
-upstream below, planting a member the daemon is known to lose so the live wire
-check must name it. The plants are taken from the zero-detection harness's
-KNOWN_UNDECLARED list; when one of those losses is fixed, its plant here has to
-be swapped for another entry of that list, and `weld` says so.
+upstream below. The plant cell sends a member the daemon is known to lose so
+the live wire check must name it; the plant is taken from the zero-detection
+harness's KNOWN_UNDECLARED list, and when that loss is fixed it has to be
+swapped for another entry of that list, which `weld` says.
+
+Only the request leg has an end-to-end cell: no undeclared response-leg loss
+remains, so the response leg is proven by the zero-detection harness's
+positive control `the_walk_surfaces_an_undeclared_difference`.
 
 Modes:
-  serve --port P --ready-file F [--plants on|off]
+  serve --port P --ready-file F
                        run the mock upstream on 127.0.0.1:P (a port the caller
                        probed free) and create F once listening
   request CELL [--plants on|off]
                        print the cell's ingress route and JSON body, one line
                        each, for the curl stub driver
   cells                print every cell as `name lane_file expected_ingress`
-  weld --source FILE   check every plant against KNOWN_UNDECLARED in FILE
+  weld --source FILE   check the plant against KNOWN_UNDECLARED in FILE
   check CELL HEALTH    check one fresh health.json carries the cell's plant
                        (or, for the control, no finding and nonzero checks)
   compare FRESH RECORDED
@@ -47,13 +51,11 @@ class Plant:
 
 
 REQUEST_PLANT = Plant(RESPONSES_LANE, "request", "/input")
-RESPONSE_PLANT = Plant(RESPONSES_LANE, "response", "/error")
-PLANTS = (REQUEST_PLANT, RESPONSE_PLANT)
+PLANTS = (REQUEST_PLANT,)
 
 # name -> (lane config template, expected ingress, route, plant or None)
 CELLS = {
     "request-leg-plant": ("responses", "openai-responses", "/v1/responses", REQUEST_PLANT),
-    "response-leg-plant": ("responses", "openai-responses", "/v1/responses", RESPONSE_PLANT),
     "clean-control": ("chat", "openai", "/v1/chat/completions", None),
 }
 
@@ -72,12 +74,6 @@ def usage(message: str) -> int:
 # Requests the stub driver sends
 # ---------------------------------------------------------------------------
 
-# The response-leg cell's input text, forwarded verbatim to the mock: it is
-# how the mock tells that cell from the request-leg cell on the same route,
-# so only the response-leg answer carries `error: null`.
-ERROR_NULL_MARKER = "plant the null error member"
-
-
 def responses_input(text: str) -> list:
     return [{"type": "message", "role": "user",
              "content": [{"type": "input_text", "text": text}]}]
@@ -87,8 +83,6 @@ def request_body(cell: str, plants_on: bool) -> tuple[str, dict]:
     _, _, route, _ = CELLS[cell]
     if cell == "request-leg-plant":
         return route, {"model": "planted", "input": "hi" if plants_on else responses_input("hi")}
-    if cell == "response-leg-plant":
-        return route, {"model": "planted", "input": responses_input(ERROR_NULL_MARKER)}
     return route, {"model": "planted", "messages": [{"role": "user", "content": "hi"}]}
 
 
@@ -122,14 +116,7 @@ def chat_complete() -> dict:
 RESPONSES_CREATED_AT = 1_700_000_000
 
 
-def carries_error_null_marker(body: dict) -> bool:
-    return ERROR_NULL_MARKER in json.dumps(body.get("input"))
-
-
-def responses_stream(error_null: bool) -> bytes:
-    """The upstream answer; `error_null` plants the `error: null` a completed
-    response carries, which the render never writes, so the client's
-    document lacks `/error`."""
+def responses_stream() -> bytes:
     message = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
                "content": [{"type": "output_text", "text": "ok", "annotations": []}]}
     done = {
@@ -138,8 +125,6 @@ def responses_stream(error_null: bool) -> bytes:
         "output": [message],
         "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
     }
-    if error_null:
-        done["error"] = None
     added = {"type": "message", "id": message["id"], "role": "assistant",
              "status": "in_progress", "content": []}
     created = dict(done, status="in_progress", output=[])
@@ -160,7 +145,7 @@ def responses_stream(error_null: bool) -> bytes:
 MAX_REQUEST_BYTES = 1 << 20
 
 
-def make_handler(plants_on: bool) -> type:
+def make_handler() -> type:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
             sys.stderr.write("mock: " + (format % args) + "\n")
@@ -178,13 +163,12 @@ def make_handler(plants_on: bool) -> type:
                 self.reply(413, "text/plain", b"too large")
                 return
             try:
-                body = json.loads(self.rfile.read(length) or b"{}")
+                json.loads(self.rfile.read(length) or b"{}")
             except json.JSONDecodeError:
                 self.reply(400, "text/plain", b"bad json")
                 return
             if self.path.endswith("/responses"):
-                error_null = plants_on and carries_error_null_marker(body)
-                self.reply(200, "text/event-stream", responses_stream(error_null))
+                self.reply(200, "text/event-stream", responses_stream())
             elif self.path.endswith("/chat/completions"):
                 self.reply(200, "application/json", json.dumps(chat_complete()).encode())
             else:
@@ -193,9 +177,9 @@ def make_handler(plants_on: bool) -> type:
     return Handler
 
 
-def serve(port: int, ready_file: str, plants_on: bool) -> int:
+def serve(port: int, ready_file: str) -> int:
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(plants_on))
+        server = ThreadingHTTPServer(("127.0.0.1", port), make_handler())
     except OSError as e:
         return fail(f"mock upstream could not bind 127.0.0.1:{port}: {e.strerror}")
     with open(ready_file, "w", encoding="utf-8") as f:
@@ -209,17 +193,22 @@ def serve(port: int, ready_file: str, plants_on: bool) -> int:
 # ---------------------------------------------------------------------------
 
 LANE_CONST = re.compile(r'^const ([A-Z_]+): &str = "([^"]+)";', re.M)
-LIST = re.compile(r"const KNOWN_UNDECLARED: &\[KnownUndeclared\] = &\[(.*?)\n\];", re.S)
+# rustfmt writes an empty list as `&[];`, closes a one-entry list as `}];`
+# and a longer one as `];` at the start of a line.
+LIST = re.compile(
+    r"const KNOWN_UNDECLARED: &\[KnownUndeclared\] = &\[(\s*|.*?(?:^|\}))\];", re.S | re.M
+)
 ENTRY = re.compile(
     r'KnownUndeclared \{\s*lane: ([A-Z_]+),\s*leg: Leg::(Request|Response),\s*path: "([^"]+)",'
 )
 
 
-def known_undeclared(source: str) -> set[tuple[str, str, str]]:
+def known_undeclared(source: str) -> set[tuple[str, str, str]] | None:
+    """The listed (lane, leg, path) entries, or None when no list is found."""
     lanes = dict(LANE_CONST.findall(source))
     block = LIST.search(source)
     if block is None:
-        return set()
+        return None
     return {
         (lanes.get(const, const), leg.lower(), path)
         for const, leg, path in ENTRY.findall(block.group(1))
@@ -233,8 +222,8 @@ def weld(source_path: str) -> int:
     except OSError as e:
         return fail(f"cannot read {source_path}: {e.strerror}")
     known = known_undeclared(source)
-    if not known:
-        return fail(f"no KNOWN_UNDECLARED entries parsed from {source_path}; the weld cannot run")
+    if known is None:
+        return fail(f"no KNOWN_UNDECLARED list parsed from {source_path}; the weld cannot run")
     rc = 0
     for plant in PLANTS:
         if plant.key() not in known:
@@ -244,7 +233,7 @@ def weld(source_path: str) -> int:
                 "and re-record the snapshots"
             )
     if rc == 0:
-        print(f"planted_drop: {len(PLANTS)} plants welded to {len(known)} KNOWN_UNDECLARED entries")
+        print(f"planted_drop: {len(PLANTS)} plant(s) welded to {len(known)} KNOWN_UNDECLARED entries")
     return rc
 
 
@@ -331,7 +320,7 @@ def main(argv: list[str]) -> int:
         return 0
     if (mode == "serve" and len(args) == 4 and args[0] == "--port"
             and args[1].isdigit() and args[2] == "--ready-file"):
-        return serve(int(args[1]), args[3], plants_on)
+        return serve(int(args[1]), args[3])
     if mode == "request" and len(args) == 1 and args[0] in CELLS:
         route, body = request_body(args[0], plants_on)
         print(route)

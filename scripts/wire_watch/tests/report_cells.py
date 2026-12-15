@@ -282,7 +282,7 @@ def planned(driver: str, lane: str, **kw: Any) -> List[CellPlan]:
 
 def plant(name: str, **kw: Any) -> CellPlan:
     """A cell carrying one of the recorded planted-drop snapshots."""
-    responses = name in ("request-leg-plant", "response-leg-plant")
+    responses = name == "request-leg-plant"
     base = CellPlan(
         driver="codex.sh" if responses else "hermes-chat.sh",
         ingress="openai-responses" if responses else "openai",
@@ -291,6 +291,12 @@ def plant(name: str, **kw: Any) -> CellPlan:
         health=recorded(name),
     )
     return replace(base, **kw)
+
+
+def response_leg_finding(data: dict) -> None:
+    """Moves the recorded request-leg finding to the response leg."""
+    finding = data["wire_check"]["loss_findings"][0]
+    finding.update(leg="response", path="/output/0/status")
 
 
 def edited_health(name: str, edit: "callable") -> str:  # type: ignore[valid-type]

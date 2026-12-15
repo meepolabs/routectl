@@ -1,25 +1,26 @@
 #!/usr/bin/env bash
-# End-to-end proof that the live wire check names a planted loss on each
-# leg, through the same runner a wire-watch cell uses.
+# End-to-end proof that the live wire check names a planted loss, through
+# the same runner a wire-watch cell uses.
 #
-# A python mock upstream on a probed free loopback port answers three cells,
+# A python mock upstream on a probed free loopback port answers two cells,
 # each driven by a curl stub through scripts/capture_driver.sh against the
 # REAL routectl binary:
 #
 #   request-leg-plant   a Responses request whose `input` is a bare string,
 #                       which the responses->openai-responses egress
 #                       rewrites into a message list without declaring it
-#   response-leg-plant  a Responses stream whose completed response carries
-#                       `error: null`, which the responses->openai-responses
-#                       render never writes; the mock plants it only for
-#                       this cell, recognised by a marker in its input text
 #   clean-control       a plain chat completion: no finding, nonzero checks
 #
-# Both plants are entries of KNOWN_UNDECLARED in
+# The plant is an entry of KNOWN_UNDECLARED in
 # crates/routectl-cli/src/handlers/zero_detection_tests.rs. The weld below
-# runs on every invocation, binary or not: when one of those losses is
-# fixed its entry leaves that list, and this test fails until the plant is
-# swapped for a current entry and the snapshots are re-recorded.
+# runs on every invocation, binary or not: when that loss is fixed its
+# entry leaves that list, and this test fails until the plant is swapped
+# for a current entry and the snapshots are re-recorded.
+#
+# There is no end-to-end response-leg cell: no undeclared response-leg loss
+# remains to plant. The response leg is proven in process by the
+# zero-detection harness's positive control
+# `the_walk_surfaces_an_undeclared_difference`.
 #
 # The recorded health.json snapshots under scripts/wire_watch/testdata/
 # are what the report tests read. They are recorded from a real run of this
@@ -42,8 +43,8 @@
 #
 # Flags (self-test seams):
 #   --record               write the fresh snapshots into testdata/
-#   --plants off           the mock and the stub omit the planted members;
-#                          the comparison must then fail
+#   --plants off           the stub omits the planted member; the
+#                          comparison must then fail
 #   --known-source FILE    weld against FILE instead of the committed source
 
 set -uo pipefail
@@ -99,9 +100,9 @@ cleanup() {
 trap cleanup EXIT
 
 if python3 "$HELPER" weld --source "$KNOWN_SOURCE"; then
-    pass "every plant is still in KNOWN_UNDECLARED"
+    pass "the plant is still in KNOWN_UNDECLARED"
 else
-    fail "a plant left KNOWN_UNDECLARED"
+    fail "the plant left KNOWN_UNDECLARED"
 fi
 
 # The weld must be able to fail: the same source with the request-leg plant's
@@ -111,8 +112,10 @@ python3 - "$KNOWN_SOURCE" "$weld_control" <<'PY'
 import re, sys
 src = open(sys.argv[1], encoding="utf-8").read()
 cut = re.sub(
-    r'\s*KnownUndeclared \{\s*lane: RESPONSES,\s*leg: Leg::Request,\s*path: "/input",.*?\},',
+    r'\s*KnownUndeclared \{\s*lane: RESPONSES,\s*leg: Leg::Request,\s*path: "/input",[^}]*\},?',
     "", src, count=1, flags=re.S)
+if cut == src:
+    sys.exit("the request-leg plant's entry was not found to cut")
 open(sys.argv[2], "w", encoding="utf-8").write(cut)
 PY
 if python3 "$HELPER" weld --source "$weld_control" >"$WORK/weld.out" 2>&1; then
@@ -216,7 +219,7 @@ pick_port() {
 }
 
 MOCK_PORT="$(pick_port)" || { echo "FAIL: no free port for the mock upstream"; exit 1; }
-python3 "$HELPER" serve --port "$MOCK_PORT" --ready-file "$WORK/mock.ready" --plants "$PLANTS" \
+python3 "$HELPER" serve --port "$MOCK_PORT" --ready-file "$WORK/mock.ready" \
     2>"$WORK/mock.log" &
 MOCK_PID=$!
 for _ in $(seq 1 80); do

@@ -1,5 +1,5 @@
 {
-  "as_of": "2026-11-14T09:34:08Z",
+  "as_of": "2026-12-15T22:24:24Z",
   "data": {
     "learned_negatives": [],
     "pools": [],
@@ -19,12 +19,14 @@
           "cause": null,
           "fix": null,
           "reason": null,
+          "remediation": null,
           "since_ms": null
         },
         "half_open_probe_in_flight": false,
         "last_outcome": "ok",
-        "last_outcome_at_ms": 1794648848057,
+        "last_outcome_at_ms": 1797373464146,
         "learned_lane": "mock#planted-upstream",
+        "login_label": null,
         "nickname": "planted",
         "open_since_ms": null,
         "park_reason": null,
@@ -36,12 +38,20 @@
         "upstream": "planted-upstream"
       }
     ],
+    "usage_poll_driver": {
+      "definitive": 0,
+      "last_good_sweep_ms": null,
+      "last_sweep_ms": null,
+      "running": true,
+      "sweeps": 0,
+      "transient": 0
+    },
     "wire_check": {
       "checks": [
         {
           "count": 2,
           "lane": "chat->openai-compat",
-          "last_seen_unix_secs": 1794648848,
+          "last_seen_unix_secs": 1797373464,
           "outcome": "clean"
         }
       ],

@@ -174,7 +174,7 @@ class StandingFindingTests(BaselineCase):
 
     def test_a_new_key_beside_a_standing_one_reads_new(self) -> None:
         then = front_proxy(c4={"health": FINDING})
-        now = front_proxy(c4={"health": rc.recorded("response-leg-plant")})
+        now = front_proxy(c4={"health": rc.edited_health("request-leg-plant", rc.response_leg_finding)})
         kept = self.kept(full_run(then))
 
         text = self.report_md(self.current(full_run(now)), kept)

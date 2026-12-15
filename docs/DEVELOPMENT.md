@@ -1035,7 +1035,7 @@ a file named in `missing` was not produced at all.
 
 ### Planted-drop proof and its recorded snapshots
 
-`scripts/wire_watch/planted_drop.test.sh` drives three cells through the
+`scripts/wire_watch/planted_drop.test.sh` drives two cells through the
 real runner and the REAL routectl binary against a python mock upstream
 (`scripts/wire_watch/planted_drop.py`) on a probed free loopback port, in a
 copy of `scripts/` with two throwaway lane configs (the runner boots each
@@ -1045,16 +1045,21 @@ checked):
 | Cell | Lane | Plant | Expected finding |
 |---|---|---|---|
 | `request-leg-plant` | `responses->openai-responses` | the Responses request sends `input` as a bare string | `request` leg, `/input` (`changed`) |
-| `response-leg-plant` | `responses->openai-responses` | the upstream's completed Responses document carries `error: null` (planted only for the request whose input text carries the cell's marker) | `response` leg, `/error` |
 | `clean-control` | `chat->openai-compat` | none (plain completion) | `loss_findings: []`, nonzero `checks` |
 
-Both plants are known undeclared losses (`KNOWN_UNDECLARED` in
+The plant is a known undeclared loss (`KNOWN_UNDECLARED` in
 `crates/routectl-cli/src/handlers/zero_detection_tests.rs`). The script
-checks on every run, with or without a binary, that each plant is still in
-that list; when a loss is fixed its entry goes, and the script fails asking
-for the plant to be swapped and the snapshots re-recorded.
+checks on every run, with or without a binary, that it is still in that
+list; when the loss is fixed its entry goes, and the script fails asking
+for the plant to be swapped and the snapshots re-recorded. The check parses
+that list in each layout rustfmt writes (empty, one entry, several).
 
-`scripts/wire_watch/testdata/<cell>.health.json` are the three cells'
+There is no end-to-end response-leg cell: no undeclared response-leg loss
+remains to plant. The response leg is proven in process by the
+zero-detection harness's positive control
+`the_walk_surfaces_an_undeclared_difference`.
+
+`scripts/wire_watch/testdata/<cell>.health.json` are the two cells'
 `/status/health` snapshots, recorded from a real run (never hand-edited) and
 read by the wire-watch report tests:
 

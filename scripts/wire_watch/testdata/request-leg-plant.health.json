@@ -1,5 +1,5 @@
 {
-  "as_of": "2026-11-14T09:34:07Z",
+  "as_of": "2026-12-15T22:24:23Z",
   "data": {
     "learned_negatives": [],
     "pools": [],
@@ -19,12 +19,14 @@
           "cause": null,
           "fix": null,
           "reason": null,
+          "remediation": null,
           "since_ms": null
         },
         "half_open_probe_in_flight": false,
         "last_outcome": "ok",
-        "last_outcome_at_ms": 1794648847365,
+        "last_outcome_at_ms": 1797373463793,
         "learned_lane": "mock#planted-upstream",
+        "login_label": null,
         "nickname": "planted",
         "open_since_ms": null,
         "park_reason": null,
@@ -36,18 +38,26 @@
         "upstream": "planted-upstream"
       }
     ],
+    "usage_poll_driver": {
+      "definitive": 0,
+      "last_good_sweep_ms": null,
+      "last_sweep_ms": null,
+      "running": true,
+      "sweeps": 0,
+      "transient": 0
+    },
     "wire_check": {
       "checks": [
         {
           "count": 1,
           "lane": "responses->openai-responses",
-          "last_seen_unix_secs": 1794648847,
+          "last_seen_unix_secs": 1797373463,
           "outcome": "clean"
         },
         {
           "count": 1,
           "lane": "responses->openai-responses",
-          "last_seen_unix_secs": 1794648847,
+          "last_seen_unix_secs": 1797373463,
           "outcome": "loss"
         }
       ],
@@ -56,7 +66,7 @@
         {
           "count": 1,
           "lane": "responses->openai-responses",
-          "last_seen_unix_secs": 1794648847,
+          "last_seen_unix_secs": 1797373463,
           "path_class": "changed"
         }
       ],
@@ -66,7 +76,7 @@
           "leg": "request",
           "path": "/input",
           "path_class": "changed",
-          "ts_unix_secs": 1794648847
+          "ts_unix_secs": 1797373463
         }
       ],
       "unrepaired_rejections": [],

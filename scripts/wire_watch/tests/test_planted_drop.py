@@ -1,4 +1,5 @@
-"""planted_drop.py `check`: the snapshot decode is strict.
+"""planted_drop.py: the `check` snapshot decode is strict, and the weld
+parses KNOWN_UNDECLARED in each layout rustfmt writes.
 
 The recorded snapshots under testdata/ pass the check; the same snapshot
 with a duplicate key or an overflowing float must fail it, through the
@@ -80,6 +81,81 @@ class SnapshotShapeTests(SnapshotTestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("unreadable snapshot", err)
                 self.assertNotIn("Traceback", err)
+
+
+
+LANES = """const RESPONSES: &str = "responses->openai-responses";
+const CHAT: &str = "chat->openai-compat";
+"""
+
+ONE_ENTRY = LANES + """
+const KNOWN_UNDECLARED: &[KnownUndeclared] = &[KnownUndeclared {
+    lane: RESPONSES,
+    leg: Leg::Request,
+    path: "/input",
+    reason: "one",
+}];
+
+const AFTER: &[u8] = &[1];
+"""
+
+SEVERAL_ENTRIES = LANES + """
+const KNOWN_UNDECLARED: &[KnownUndeclared] = &[
+    KnownUndeclared {
+        lane: RESPONSES,
+        leg: Leg::Request,
+        path: "/input",
+        reason: "one",
+    },
+    KnownUndeclared {
+        lane: CHAT,
+        leg: Leg::Response,
+        path: "/a/b",
+        reason: "two",
+    },
+];
+
+const AFTER: &[u8] = &[1];
+"""
+
+EMPTY = LANES + """
+const KNOWN_UNDECLARED: &[KnownUndeclared] = &[];
+
+fn later() -> KnownUndeclared {
+    KnownUndeclared {
+        lane: CHAT,
+        leg: Leg::Response,
+        path: "/outside",
+        reason: "not listed",
+    }
+}
+"""
+
+
+class KnownUndeclaredParseTests(unittest.TestCase):
+    def test_each_rustfmt_layout_of_the_list_parses_to_its_entries(self) -> None:
+        rows = (
+            ("one entry closed by }];", ONE_ENTRY,
+             {("responses->openai-responses", "request", "/input")}),
+            ("several entries closed by ];", SEVERAL_ENTRIES,
+             {("responses->openai-responses", "request", "/input"),
+              ("chat->openai-compat", "response", "/a/b")}),
+            ("empty list", EMPTY, set()),
+            ("no list", LANES, None),
+        )
+        for name, source, want in rows:
+            with self.subTest(name):
+                self.assertEqual(planted_drop.known_undeclared(source), want)
+
+    def test_the_committed_source_parses_to_at_least_one_entry(self) -> None:
+        source_path = os.path.join(
+            os.path.dirname(os.path.dirname(WIRE_WATCH)),
+            "crates", "routectl-cli", "src", "handlers", "zero_detection_tests.rs",
+        )
+        with open(source_path, encoding="utf-8") as handle:
+            source = handle.read()
+
+        self.assertTrue(planted_drop.known_undeclared(source))
 
 
 if __name__ == "__main__":

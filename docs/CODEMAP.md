@@ -10633,8 +10633,6 @@ new section or a second doc.
   snapshot of the planted-drop clean-control cell
 - `wire_watch/testdata/request-leg-plant.health.json` -- recorded
   `/status/health` snapshot of the planted-drop request-leg cell
-- `wire_watch/testdata/response-leg-plant.health.json` -- recorded
-  `/status/health` snapshot of the planted-drop response-leg cell
 - `wire_watch/testdata/request-finished.trace.log` -- recorded styled
   `request finished` trace lines the request-row count fixtures are checked
   against

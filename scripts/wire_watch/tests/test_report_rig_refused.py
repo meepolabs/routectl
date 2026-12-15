@@ -73,7 +73,7 @@ class RigRefusedCountTests(RunCase):
             clean("c", rig_rc=0),
             clean("d", rig_rc=None),
             clean("e", rig_rc=1, driver_rc=1),
-            plant("response-leg-plant", rig_rc=0),
+            plant("request-leg-plant", rig_rc=0),
         ]
 
         rows = self.rows(plans)
