@@ -2975,3 +2975,104 @@ fn redacted_thinking_before_a_waiting_claude_item_streams_withholds_it() {
     assert_eq!(output, done_items(&events));
     assert_eq!(output[0]["content"][0]["text"], "ab");
 }
+
+fn stream_then_fail(chunks: Vec<ChatChunk>) -> Vec<SseEvent> {
+    let mut state = fresh();
+    let mut events = Vec::new();
+    for chunk in chunks {
+        events.extend(render(&mut state, chunk));
+    }
+    events.extend(render_error_eos_internal(
+        &mut state,
+        &"upstream exploded",
+        &err_class(),
+    ));
+    events
+}
+
+fn failed_terminal() -> (String, Option<u64>) {
+    ("response.failed".to_owned(), None)
+}
+
+#[test]
+fn a_stream_error_streams_claude_thinking_queued_behind_the_message_before_failing() {
+    // Act
+    let events = stream_then_fail(vec![text_chunk("a"), claude_thinking_chunk("th_1", "mid")]);
+
+    // Assert
+    let expected: Vec<(String, Option<u64>)> = message_sequence(0)
+        .into_iter()
+        .chain(claude_item_sequence(1))
+        .chain([failed_terminal()])
+        .collect();
+    assert_eq!(sequence(&events), expected);
+    let streamed = done_items(&events);
+    assert_eq!(streamed[0]["content"][0]["text"], "a");
+    assert_eq!(streamed[1]["id"], "th_1");
+}
+
+#[test]
+fn a_stream_error_after_redacted_thinking_streams_no_queued_claude_item() {
+    // Act
+    let events = stream_then_fail(vec![
+        text_chunk("a"),
+        claude_thinking_chunk("th_1", "waiting"),
+        claude_redacted_chunk("th_2"),
+    ]);
+
+    // Assert
+    let expected: Vec<(String, Option<u64>)> = message_sequence(0)
+        .into_iter()
+        .chain([failed_terminal()])
+        .collect();
+    assert_eq!(sequence(&events), expected);
+}
+
+#[test]
+fn a_stream_error_streams_claude_thinking_queued_behind_responses_reasoning_before_failing() {
+    // Act
+    let events = stream_then_fail(vec![
+        part_chunk(ReasoningDetailKind::Summary, "rs_1", "x", 1),
+        claude_thinking_chunk("th_1", "mid"),
+    ]);
+
+    // Assert
+    let expected: Vec<(String, Option<u64>)> = [
+        "response.output_item.added",
+        "response.reasoning_summary_part.added",
+        "response.reasoning_summary_text.delta",
+        "response.reasoning_summary_text.done",
+        "response.reasoning_summary_part.done",
+        "response.output_item.done",
+    ]
+    .into_iter()
+    .map(|name| ev(name, 0))
+    .chain(claude_item_sequence(1))
+    .chain([failed_terminal()])
+    .collect();
+    assert_eq!(sequence(&events), expected);
+    assert_eq!(
+        added_items(&events),
+        vec![
+            added("reasoning", Some("rs_1"), 0),
+            added("reasoning", Some("th_1"), 1),
+        ]
+    );
+    let part_done = events_named(&events, "response.reasoning_summary_part.done");
+    assert_eq!(part_done[0]["output_index"], 0);
+    assert_eq!(part_done[0]["status"], "incomplete");
+    assert!(part_done[1].get("status").is_none(), "{}", part_done[1]);
+}
+
+#[test]
+fn a_stream_error_before_any_text_streams_the_held_claude_thinking_before_failing() {
+    // Act
+    let events = stream_then_fail(vec![claude_thinking_chunk("th_1", "weigh it")]);
+
+    // Assert
+    let expected: Vec<(String, Option<u64>)> = claude_item_sequence(0)
+        .into_iter()
+        .chain([failed_terminal()])
+        .collect();
+    assert_eq!(sequence(&events), expected);
+}

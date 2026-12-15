@@ -1368,6 +1368,7 @@ pub(super) fn render_error_eos_internal(
     // `response.failed`; open the envelope first if needed.
     ensure_created(state, &mut events);
     close_open_item_as(state, &mut events, true);
+    release_claude_items(state, &mut events);
 
     let msg = routectl_core::sanitize_for_log_with_cap(
         &error.to_string(),
