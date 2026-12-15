@@ -37,14 +37,11 @@
 //! - message text uses `content_index` 0 for its single `output_text`
 //!   part.
 //!
-//! Completed-body parity: the renderer accumulates the streamed text,
-//! reasoning details, and tool calls into a canonical `Message`, then
-//! builds the `response.completed` body via the non-stream
-//! renderer (`render::render_responses_response_declared`). That guarantees the
-//! terminal body matches the non-stream render byte-for-byte. The
-//! per-item shapes emitted on `output_item.added` / `.done` reuse the
-//! same `render` helpers (`output_text_block`, `function_call_item`,
-//! `reasoning_item`).
+//! Completed-body parity: the renderer accumulates streamed text, Responses
+//! reasoning details, and tool calls, then builds their item shapes through the
+//! non-stream renderer (`render::render_responses_response_declared`). Claude
+//! and carried items are inserted at the output indices where they streamed,
+//! so the terminal body matches the item lifecycles the client observed.
 
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -562,19 +559,24 @@ fn emit_claude_detail(
     let Some(item) = claude_reasoning::item(d) else {
         return;
     };
-    if state.claude.released {
+    if state.claude.released && state.open.is_none() {
         stream_claude_item(item, state, events);
     } else {
         state.claude.held.push(item);
     }
 }
 
-/// Stream every held Claude item and let later ones stream as they come.
+/// Release the initial hold and stream queued items when no base item is open.
 fn release_claude_items(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>) {
-    if state.claude.released {
+    state.claude.released = true;
+    stream_queued_claude_items(state, events);
+}
+
+/// Stream queued Claude items after the base item lifecycle closes.
+fn stream_queued_claude_items(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>) {
+    if !state.claude.released || state.open.is_some() {
         return;
     }
-    state.claude.released = true;
     for item in std::mem::take(&mut state.claude.held) {
         stream_claude_item(item, state, events);
     }
@@ -583,9 +585,12 @@ fn release_claude_items(state: &mut ResponsesStreamState, events: &mut Vec<SseEv
 /// Stream one whole Claude reasoning item: added, its one summary part
 /// (added, delta, text done, part done) when it has thinking text, done.
 fn stream_claude_item(item: Value, state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>) {
-    close_open_item(state, events);
     let output_index = alloc_output_index(state);
     state.claude.streamed = true;
+    state
+        .claude
+        .streamed_items
+        .push((output_index, item.clone()));
     let item_id = item.get("id").and_then(Value::as_str).map(str::to_owned);
     let mut added = Map::new();
     added.insert("type".into(), Value::String("reasoning".into()));
@@ -1013,6 +1018,7 @@ fn emit_carried_item(
 
 fn close_open_item(state: &mut ResponsesStreamState, events: &mut Vec<SseEvent>) {
     close_open_item_as(state, events, false);
+    stream_queued_claude_items(state, events);
 }
 
 /// Close the open item; `interrupted` when a stream failure cuts it short,
@@ -1236,16 +1242,26 @@ fn completed_output(state: &ResponsesStreamState) -> Vec<Value> {
         .position(|item| item.get("type").and_then(Value::as_str) == Some("message"))
         .map_or(output.len(), |index| index + 1);
     output.splice(after_first_message..after_first_message, later_items);
-    insert_carried_items(&mut output, &state.carried_items);
+    insert_streamed_items(
+        &mut output,
+        state
+            .claude
+            .streamed_items
+            .iter()
+            .chain(state.carried_items.iter()),
+    );
     output
 }
 
-/// Place each carried item at the `output_index` it streamed at. The
-/// accumulated message holds text only, never a `ContentPart::Other`, so
-/// the render above emits no copy of a carried item. Indices ascend, so
-/// each insert accounts for the ones before it.
-fn insert_carried_items(output: &mut Vec<Value>, carried: &[(u64, Value)]) {
-    for (output_index, item) in carried {
+/// Place separately streamed items at their output indices. Their indices
+/// ascend across both sources, so each insertion accounts for earlier ones.
+fn insert_streamed_items<'a>(
+    output: &mut Vec<Value>,
+    items: impl Iterator<Item = &'a (u64, Value)>,
+) {
+    let mut items: Vec<_> = items.collect();
+    items.sort_by_key(|(output_index, _)| *output_index);
+    for (output_index, item) in items {
         let at = usize::try_from(*output_index).map_or(output.len(), |i| i.min(output.len()));
         output.insert(at, item.clone());
     }
@@ -1272,7 +1288,12 @@ fn accumulated_response(state: &ResponsesStreamState) -> ChatResponse {
         role: Role::Assistant,
         content,
         reasoning: None,
-        reasoning_details: state.reasoning_accumulator.clone(),
+        reasoning_details: state
+            .reasoning_accumulator
+            .iter()
+            .filter(|detail| !claude_reasoning::is_claude(detail))
+            .cloned()
+            .collect(),
         name: None,
         tool_call_id: None,
         tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),

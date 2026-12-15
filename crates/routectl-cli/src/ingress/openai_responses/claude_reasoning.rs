@@ -140,9 +140,11 @@ pub(super) fn note_redacted_after_streamed() {
 /// can still withhold every Claude item of the reply.
 #[derive(Debug, Default)]
 pub(super) struct ClaudeStreamHold {
-    /// Rendered items waiting to be streamed, in arrival order.
+    /// Rendered items waiting for the current base item to close, in arrival order.
     pub(super) held: Vec<Value>,
-    /// The hold was released: a later item streams as it arrives.
+    /// Rendered items already streamed, paired with their output indices.
+    pub(super) streamed_items: Vec<(u64, Value)>,
+    /// The initial hold was released: an item may stream when no base item is open.
     pub(super) released: bool,
     /// A redacted block arrived before any item streamed: no Claude item of
     /// this reply streams.

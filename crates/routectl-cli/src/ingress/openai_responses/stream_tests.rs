@@ -2828,3 +2828,150 @@ fn the_streamed_completed_body_matches_the_non_stream_render_for_claude_thinking
         rendered["output"]
     );
 }
+
+/// Each `output_item.done` item, in stream order: what a streaming client
+/// records as the reply.
+fn done_items(events: &[SseEvent]) -> Vec<Value> {
+    events_named(events, "response.output_item.done")
+        .into_iter()
+        .map(|d| d["item"].clone())
+        .collect()
+}
+
+/// Each `output_item.added` as `(item type, item id, output_index)`.
+fn added_items(events: &[SseEvent]) -> Vec<(String, Option<String>, u64)> {
+    events_named(events, "response.output_item.added")
+        .into_iter()
+        .map(|d| {
+            (
+                d["item"]["type"].as_str().unwrap().to_owned(),
+                d["item"]["id"].as_str().map(str::to_owned),
+                d["output_index"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn added(kind: &str, id: Option<&str>, output_index: u64) -> (String, Option<String>, u64) {
+    (kind.to_owned(), id.map(str::to_owned), output_index)
+}
+
+#[test]
+fn claude_thinking_between_text_streams_after_the_one_message_item() {
+    // Act
+    let events = stream_all(vec![
+        text_chunk("a"),
+        claude_thinking_chunk("th_1", "mid"),
+        text_chunk("b"),
+        finish_chunk("stop", None),
+    ]);
+
+    // Assert
+    let expected: Vec<(String, Option<u64>)> = vec![
+        ev("response.output_item.added", 0),
+        ev("response.content_part.added", 0),
+        ev("response.output_text.delta", 0),
+        ev("response.output_text.delta", 0),
+        ev("response.output_text.done", 0),
+        ev("response.content_part.done", 0),
+        ev("response.output_item.done", 0),
+    ]
+    .into_iter()
+    .chain(claude_item_sequence(1))
+    .chain([("response.completed".to_owned(), None)])
+    .collect();
+    assert_eq!(sequence(&events), expected);
+    let streamed = done_items(&events);
+    assert_eq!(streamed[0]["content"][0]["text"], "ab");
+    assert_eq!(streamed[1]["id"], "th_1");
+    assert_eq!(completed_output_of(&events), streamed);
+}
+
+#[test]
+fn claude_thinking_inside_responses_reasoning_keeps_that_reasoning_item_open() {
+    // Act
+    let events = stream_all(vec![
+        part_chunk(ReasoningDetailKind::Summary, "rs_1", "x", 1),
+        claude_thinking_chunk("th_1", "mid"),
+        part_chunk(ReasoningDetailKind::Summary, "rs_1", "y", 1),
+        finish_chunk("stop", None),
+    ]);
+
+    // Assert
+    assert_eq!(
+        added_items(&events),
+        vec![
+            added("reasoning", Some("rs_1"), 0),
+            added("reasoning", Some("th_1"), 1),
+        ]
+    );
+    let streamed = done_items(&events);
+    assert_eq!(
+        streamed[0]["summary"],
+        json!([{"type": "summary_text", "text": "xy"}])
+    );
+    assert_eq!(completed_output_of(&events), streamed);
+}
+
+#[test]
+fn claude_items_after_text_stream_in_arrival_order_after_the_message() {
+    // Act
+    let events = stream_all(vec![
+        text_chunk("a"),
+        claude_thinking_chunk("th_1", "first"),
+        claude_thinking_chunk("th_2", "second"),
+        text_chunk("b"),
+        finish_chunk("stop", None),
+    ]);
+
+    // Assert
+    assert_eq!(
+        added_items(&events),
+        vec![
+            added("message", None, 0),
+            added("reasoning", Some("th_1"), 1),
+            added("reasoning", Some("th_2"), 2),
+        ]
+    );
+    assert_eq!(completed_output_of(&events), done_items(&events));
+}
+
+#[test]
+fn claude_thinking_after_a_tool_call_streams_before_the_flushed_call() {
+    // Act
+    let events = stream_all(vec![
+        text_chunk("a"),
+        tool_chunk(0, "call_1", "lookup", "{}"),
+        claude_thinking_chunk("th_1", "after the call"),
+        finish_chunk("tool_calls", None),
+    ]);
+
+    // Assert
+    assert_eq!(
+        added_items(&events),
+        vec![
+            added("message", None, 0),
+            added("reasoning", Some("th_1"), 1),
+            added("function_call", None, 2),
+        ]
+    );
+    assert_eq!(completed_output_of(&events), done_items(&events));
+}
+
+#[test]
+fn redacted_thinking_before_a_waiting_claude_item_streams_withholds_it() {
+    // Act
+    let events = stream_all(vec![
+        text_chunk("a"),
+        claude_thinking_chunk("th_1", "waiting"),
+        claude_redacted_chunk("th_2"),
+        text_chunk("b"),
+        finish_chunk("stop", None),
+    ]);
+
+    // Assert
+    assert_eq!(added_items(&events), vec![added("message", None, 0)]);
+    let output = completed_output_of(&events);
+    assert_eq!(output, done_items(&events));
+    assert_eq!(output[0]["content"][0]["text"], "ab");
+}

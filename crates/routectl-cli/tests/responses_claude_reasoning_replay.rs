@@ -12,11 +12,11 @@
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
-use routectl_cli::ingress::IngressAdapter;
 use routectl_cli::ingress::openai_responses::ResponsesIngress;
+use routectl_cli::ingress::{IngressAdapter, StreamRequestContext};
 use routectl_core::{
-    ChatResponse, Choice, Message, MessageContent, Provider, ReasoningDetail, ReasoningDetailKind,
-    Role,
+    ChatChunk, ChatResponse, Choice, ChunkChoice, ChunkDelta, Message, MessageContent, Provider,
+    ReasoningDetail, ReasoningDetailKind, Role,
 };
 use routectl_providers::anthropic_api::{
     AnthropicApiConfig, AnthropicApiProvider, AuthKind as AnthropicAuthKind, CloakConfig,
@@ -271,4 +271,77 @@ fn the_echoed_claude_item_a_responses_lane_drops_is_a_declared_edit() {
         // Assert
         assert!(found.is_empty(), "{lane:?}: {found:?}");
     }
+}
+
+fn chunk(delta: ChunkDelta, finish_reason: Option<&str>) -> ChatChunk {
+    ChatChunk {
+        id: "msg_01".into(),
+        model: "claude-sonnet-4-5".into(),
+        choices: vec![ChunkChoice {
+            index: 0,
+            delta,
+            finish_reason: finish_reason.map(str::to_owned),
+            matched_stop_sequence: None,
+        }],
+        usage: None,
+        opaque_events: Vec::new(),
+        upstream_meta: None,
+    }
+}
+
+fn text_delta(text: &str) -> ChunkDelta {
+    ChunkDelta {
+        content: Some(text.into()),
+        ..ChunkDelta::default()
+    }
+}
+
+/// The `output[]` a streaming client records from a Claude lane's reply
+/// whose thinking arrived between two runs of its text.
+fn streamed_interleaved_output() -> Vec<Value> {
+    let ingress = ResponsesIngress;
+    let mut state = ingress.new_stream_state(&StreamRequestContext::default());
+    let thinking = ChunkDelta {
+        reasoning_details: vec![signed_thinking()],
+        ..ChunkDelta::default()
+    };
+    let chunks = [
+        chunk(text_delta("44"), None),
+        chunk(thinking, None),
+        chunk(text_delta("2"), None),
+        chunk(ChunkDelta::default(), Some("stop")),
+    ];
+    let mut events = Vec::new();
+    for c in chunks {
+        events.extend(ingress.render_chunk(c, state.as_mut()).expect("chunk"));
+    }
+    events.extend(ingress.render_eos(state.as_mut()));
+    let completed = events
+        .iter()
+        .find(|e| e.event.as_deref() == Some("response.completed"))
+        .expect("completed event");
+    let body: Value = serde_json::from_str(&completed.data).expect("completed is JSON");
+    body["response"]["output"]
+        .as_array()
+        .expect("output array")
+        .clone()
+}
+
+#[test]
+fn an_echoed_message_then_claude_item_replays_as_one_assistant_turn() {
+    // Arrange
+    let output = streamed_interleaved_output();
+    let kinds: Vec<&str> = output.iter().filter_map(|i| i["type"].as_str()).collect();
+    assert_eq!(kinds, ["message", "reasoning"], "{output:?}");
+
+    // Act
+    let blocks = anthropic_assistant_blocks(&second_turn(output));
+
+    // Assert
+    assert_eq!(
+        blocks[0],
+        json!({"type": "thinking", "thinking": THINKING, "signature": SIGNATURE})
+    );
+    assert_eq!(blocks[1]["type"], "text");
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
 }
