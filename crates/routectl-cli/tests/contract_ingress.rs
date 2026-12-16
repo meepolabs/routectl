@@ -37,8 +37,8 @@ use common::scenarios;
 // =====================================================================
 //
 // Anthropic ingress: top-level `system: "..."` (string form).
-// OpenAI ingress: `Role::System` message inside `messages`, lifted by
-// `lift_system_messages` at parse time.
+// OpenAI ingress: a leading `Role::System` message in `messages`, lifted
+// by `lift_system_messages` at parse time.
 // Both must produce `req.system = SystemContent::Text("...")` with no
 // `Role::System` messages left in `req.messages`.
 

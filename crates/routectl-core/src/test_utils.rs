@@ -103,7 +103,7 @@ pub mod scenarios {
     ///
     /// Anthropic ingress arrives with `system: "..."` (top-level
     /// string). OpenAI ingress arrives with a `Role::System` message
-    /// inside `messages`; `lift_system_messages` hoists it into
+    /// leading `messages`; `lift_system_messages` hoists it into
     /// canonical `req.system`. Both flows must produce this exact
     /// canonical shape.
     pub fn scenario_1_system_handling() -> ChatRequest {

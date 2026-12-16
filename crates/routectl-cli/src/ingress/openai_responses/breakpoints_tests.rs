@@ -90,7 +90,7 @@ fn breakpoints_record_post_lift_ordinal_digest_and_pointer() {
             }],
         },
         Row {
-            name: "a breakpoint after a lifted message keeps a contiguous ordinal",
+            name: "a later developer message's text counts in place before the breakpoint",
             input: json!([
                 message(
                     "user",
@@ -109,7 +109,7 @@ fn breakpoints_record_post_lift_ordinal_digest_and_pointer() {
                 ),
             ]),
             expected: vec![Expected {
-                ordinal: Some(2),
+                ordinal: Some(3),
                 pointer: "/input/2/content/1",
                 text: "third",
             }],
@@ -283,6 +283,9 @@ fn breakpoints_round_trip_through_the_responses_egress_onto_their_blocks() {
                 text_block("input_text", "third", false),
                 text_block("input_text", "fourth", true),
             ]),
+            message("assistant", vec![text_block("output_text", "ok", false)]),
+            message("developer", vec![text_block("input_text", "later rules", true)]),
+            message("user", vec![text_block("input_text", "fifth", true)]),
         ]
     });
 
@@ -293,7 +296,7 @@ fn breakpoints_round_trip_through_the_responses_egress_onto_their_blocks() {
     // Assert
     assert_eq!(
         marked_texts(&wire),
-        ["first", "look here", "fourth"],
+        ["first", "look here", "fourth", "later rules", "fifth"],
         "each breakpoint lands on the block it was sent on: {wire}"
     );
 }

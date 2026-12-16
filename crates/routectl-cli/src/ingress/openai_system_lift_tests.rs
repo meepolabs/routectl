@@ -39,7 +39,7 @@ fn the_system_lift_declares_exactly_the_edit_the_round_trip_makes() {
 
     let parts_system = json!({"role": "system",
                               "content": [{"type": "text", "text": "be brief"}]});
-    let rows: [LiftRow; 6] = [
+    let rows: [LiftRow; 8] = [
         (
             "one leading text system",
             vec![system("a"), user("hi")],
@@ -51,23 +51,33 @@ fn the_system_lift_declares_exactly_the_edit_the_round_trip_makes() {
             vec![("/messages/0/content", Rewrite)],
         ),
         (
-            "one system mid-conversation",
+            "two leading systems",
+            vec![system("a"), system("b"), user("hi")],
+            vec![("/messages/0/content", Rewrite), ("/messages/1", Remove)],
+        ),
+        (
+            "one system mid-conversation stays in place",
             vec![user("hi"), system("a"), user("again")],
-            vec![("/messages/0", Add), ("/messages/1", Remove)],
+            vec![],
         ),
         (
-            "two systems, first leading",
+            "leading system lifted, later one stays in place",
             vec![system("a"), user("hi"), system("b")],
-            vec![("/messages/0/content", Rewrite), ("/messages/2", Remove)],
+            vec![],
         ),
         (
-            "two systems, none leading",
+            "two later systems stay in place",
             vec![user("hi"), system("a"), system("b")],
+            vec![],
+        ),
+        (
+            "kept leading system before a lifted one",
             vec![
-                ("/messages/0", Add),
-                ("/messages/1", Remove),
-                ("/messages/2", Remove),
+                json!({"role": "system", "content": [image_part()]}),
+                system("a"),
+                user("hi"),
             ],
+            vec![("/messages/0", Add), ("/messages/1", Remove)],
         ),
         ("no system", vec![user("hi")], vec![]),
     ];
@@ -90,11 +100,11 @@ fn a_body_with_a_top_level_system_declares_no_lift() {
 
 /// Declaring the lift runs on every Chat request before admission is known,
 /// so a request whose lift declares nothing allocates nothing for it. The
-/// mid-conversation row is the control: it declares an owned path, so the
+/// two-leading-systems row is the control: it declares an owned path, so the
 /// probe sees its allocations.
 #[test]
 fn a_lift_that_declares_nothing_allocates_nothing() {
-    let rows: [(&str, Vec<Value>, bool); 3] = [
+    let rows: [(&str, Vec<Value>, bool); 4] = [
         ("no system", vec![user("hi"), user("again")], false),
         (
             "one leading text system",
@@ -104,6 +114,11 @@ fn a_lift_that_declares_nothing_allocates_nothing() {
         (
             "one system mid-conversation",
             vec![user("hi"), system("a"), user("again")],
+            false,
+        ),
+        (
+            "two leading systems",
+            vec![system("a"), system("b"), user("hi")],
             true,
         ),
     ];
@@ -177,10 +192,10 @@ fn a_system_turn_with_a_non_text_part_stays_in_place_with_every_part() {
 /// turn declares the role rewrite the egress will send.
 #[test]
 fn the_lift_declares_only_the_turns_it_moved() {
-    use EditKind::{Add, Remove, Rewrite};
+    use EditKind::{Remove, Rewrite};
 
     let image_turn = |role: &str| json!({"role": role, "content": [image_part()]});
-    let rows: [LiftRow; 3] = [
+    let rows: [LiftRow; 4] = [
         (
             "kept system mid-conversation",
             vec![user("hi"), image_turn("system")],
@@ -192,13 +207,18 @@ fn the_lift_declares_only_the_turns_it_moved() {
             vec![("/messages/1/role", Rewrite)],
         ),
         (
-            "lifted text system beside a kept one",
-            vec![user("hi"), system("a"), image_turn("system"), system("b")],
+            "lifted text systems beside a kept one in the leading run",
+            vec![system("a"), image_turn("system"), system("b"), user("hi")],
+            vec![("/messages/0/content", Rewrite), ("/messages/2", Remove)],
+        ),
+        (
+            "later text developer stays in place",
             vec![
-                ("/messages/0", Add),
-                ("/messages/1", Remove),
-                ("/messages/3", Remove),
+                system("a"),
+                user("hi"),
+                json!({"role": "developer", "content": "d"}),
             ],
+            vec![("/messages/2/role", Rewrite)],
         ),
     ];
     for (name, messages, want) in rows {
@@ -221,7 +241,7 @@ fn the_ingress_records_the_client_index_of_each_message_left_after_the_lift() {
             "leading and mid-conversation systems",
             json!({"model": "m",
                    "messages": [system("a"), user("b"), system("c"), user("d")]}),
-            vec![1, 3],
+            vec![1, 2, 3],
         ),
         (
             "a system that stays in place",
@@ -243,6 +263,73 @@ fn the_ingress_records_the_client_index_of_each_message_left_after_the_lift() {
         let req = parse(body);
         assert_eq!(req.routectl_internal.chat_message_indices, want, "{name}");
         assert_eq!(req.messages.len(), want.len(), "{name}");
+    }
+}
+
+fn assistant(text: &str) -> Value {
+    json!({"role": "assistant", "content": text})
+}
+
+/// Only the leading run of system turns is the system prompt: a system turn
+/// sent after the conversation started stays at its index, and the lift
+/// declares only the leading turns it moved.
+#[test]
+fn only_the_leading_system_turns_are_lifted() {
+    // Arrange
+    let body = json!({"model": "m", "messages": [
+        system("lead one"), system("lead two"), user("hi"), assistant("hello"),
+        system("now be brief"), user("again")]});
+
+    // Act
+    let req = parse(body);
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&req.system).expect("serializes"),
+        json!("lead one\nlead two")
+    );
+    let messages = serde_json::to_value(&req.messages).expect("serializes");
+    assert_eq!(
+        messages,
+        json!([
+            user("hi"),
+            assistant("hello"),
+            system("now be brief"),
+            user("again")
+        ])
+    );
+    assert_eq!(req.routectl_internal.chat_message_indices, vec![2, 3, 4, 5]);
+    assert_eq!(
+        role_edits(&req),
+        vec![
+            ("/messages/0/content".to_string(), EditKind::Rewrite),
+            ("/messages/1".to_string(), EditKind::Remove),
+        ]
+    );
+}
+
+/// Two requests that differ only in a later system turn carry byte-identical
+/// system prompts, so the cached system prefix survives the later turn.
+#[test]
+fn a_later_system_turn_leaves_the_system_prompt_bytes_unchanged() {
+    let request = |later: Option<&str>| {
+        let mut messages = vec![system("rules"), user("hi"), assistant("hello")];
+        messages.extend(later.map(system));
+        messages.push(user("again"));
+        parse(json!({"model": "m", "messages": messages}))
+    };
+    let rows = [
+        ("added later turn", None, Some("now be brief")),
+        ("changed later turn", Some("be brief"), Some("be kind")),
+    ];
+    for (name, first, second) in rows {
+        let system_bytes =
+            |req: &routectl_core::ChatRequest| serde_json::to_vec(&req.system).expect("bytes");
+
+        let (a, b) = (request(first), request(second));
+
+        assert_eq!(system_bytes(&a), system_bytes(&b), "{name}");
+        assert_eq!(system_bytes(&a), br#""rules""#, "{name}");
     }
 }
 

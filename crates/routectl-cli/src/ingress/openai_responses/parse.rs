@@ -184,8 +184,9 @@ pub(super) fn translate_request(headers: &HeaderMap, body: Value) -> Result<Chat
         None => Vec::new(),
     };
 
-    // Lift in-array system/developer messages into req.system so loose
-    // Role::System entries do not reach mutual-exclusion egresses.
+    // Lift the leading in-array system/developer messages into req.system;
+    // a later one stays at its index as Role::System for the egress to
+    // place, recorded below when it was a developer item.
     let lifted = crate::ingress::lift_system_messages(&mut req);
     let lift_edits = system_lift_edits(sent_instructions, &lifted, &origins);
     req.routectl_internal.declared_edits.extend(lift_edits);
@@ -425,9 +426,10 @@ struct InputOrigins {
 }
 
 /// The edits the system-message lift makes to a Responses body: every
-/// lifted item leaves `input[]` and its text lands in `instructions`, which
+/// lifted leading item leaves `input[]` and its text lands in `instructions`, which
 /// is rewritten when the client sent the field and added when it did not. A
-/// `developer` item the lift kept in place keeps its role (see
+/// `developer` item the lift kept in place, later or carrying what stays in
+/// place, keeps its role (see
 /// [`kept_developer_turns`]), so it is no edit.
 fn system_lift_edits(
     sent_instructions: bool,

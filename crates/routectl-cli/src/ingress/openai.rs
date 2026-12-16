@@ -204,11 +204,10 @@ impl IngressAdapter for OpenAiIngress {
         if let Some(alias) = read_alias_header(headers) {
             req.model = alias;
         }
-        // Honor the canonical contract: `req.system` is the source of
-        // truth at egress time. Lift any Role::System messages into
-        // `req.system` here at ingress so every egress reads the same
-        // shape. Concat with newlines when multiple system messages
-        // are present (matching the legacy lift-from-egress behavior).
+        // The leading run of Role::System messages is the system prompt:
+        // lift it into `req.system` here at ingress so every egress reads
+        // the same shape, joined with newlines. A later system message
+        // stays at its index for the egress to place.
         let had_system = req.system.is_some();
         let client_message_count = req.messages.len();
         let lifted = super::lift_system_messages(&mut req);
@@ -806,11 +805,11 @@ fn merge_into_provider_extras(req: &mut ChatRequest, swept: Map<String, Value>) 
 /// under `reasoning_content`, but canonical `Message.reasoning` is
 /// the only string slot.
 ///
-/// The edits lifting the system-role messages makes to a Chat body, once
-/// the egress sends the lifted prompt back as the leading system message:
-/// the first moves to the front, later ones fold into it. `lifted` names the
-/// messages the lift took, by their pre-lift index; a system message it kept
-/// in place is not an edit. A body that also sent a top-level `system`
+/// The edits lifting the leading system-role messages makes to a Chat body,
+/// once the egress sends the lifted prompt back as the leading system
+/// message: the first moves to the front, later ones fold into it. `lifted`
+/// names the messages the lift took, by their pre-lift index; a system
+/// message it kept in place, leading or later, is not an edit. A body that also sent a top-level `system`
 /// (`had_system`) is not a Chat Completions shape and declares nothing, so
 /// any difference it makes stays visible.
 pub(super) fn system_lift_edits(
@@ -951,8 +950,8 @@ fn coalesce_message_reasoning_keys(body: &mut Value) {
 /// Rewrite `role: "developer"` to `role: "system"` on each message
 /// before serde deserialization. The o-series / gpt-5+ system-voice
 /// successor role is not a canonical `Role` variant; renaming it here
-/// means the message then flows through `lift_system_messages` normally.
-/// No other role values are touched. Returns the indices it rewrote.
+/// means the message then flows through `lift_system_messages` like any
+/// system message. No other role values are touched. Returns the indices it rewrote.
 fn normalize_developer_role(body: &mut Value) -> Vec<usize> {
     let Some(messages) = body.get_mut("messages").and_then(|v| v.as_array_mut()) else {
         return Vec::new();
@@ -1929,10 +1928,10 @@ mod tests {
         assert!(body.get("systemPrompt").is_none(), "body: {body}");
     }
 
-    /// Multiple `role: system` messages all append, in order, after the
-    /// alias-derived canonical system -- none is dropped.
+    /// The leading `role: system` messages append, in order, after the
+    /// alias-derived canonical system; a later one stays at its index.
     #[test]
-    fn openai_ingress_appends_every_role_system_message_after_the_alias() {
+    fn openai_ingress_appends_the_leading_role_system_messages_after_the_alias() {
         // Arrange
         let body = json!({
             "model": "gpt-4o",
@@ -1951,11 +1950,13 @@ mod tests {
 
         // Assert
         match req.system {
-            Some(SystemContent::Text(s)) => assert_eq!(s, "primary\nsecond\nthird"),
+            Some(SystemContent::Text(s)) => assert_eq!(s, "primary\nsecond"),
             other => panic!("expected ordered concat, got {other:?}"),
         }
-        assert_eq!(req.messages.len(), 1);
+        assert_eq!(req.messages.len(), 2);
         assert!(matches!(req.messages[0].role, Role::User));
+        assert!(matches!((&req.messages[1].role, &req.messages[1].content),
+                     (Role::System, MessageContent::Text(t)) if t == "third"));
     }
 
     /// All three sources at once: the explicit canonical `system` wins the
@@ -3478,7 +3479,7 @@ mod tests {
     /// o-series / gpt-5+ clients may send `role: "developer"` as the
     /// such variant, so a bare serde would 400. The ingress rewrites
     /// it to `role: "system"` before deserialization, then
-    /// `lift_system_messages` promotes it into `req.system` normally.
+    /// `lift_system_messages` promotes a leading one into `req.system`.
     #[test]
     fn ingress_treats_developer_role_as_system() {
         // Arrange: one developer-role message + one user message.

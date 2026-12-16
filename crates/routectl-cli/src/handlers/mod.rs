@@ -28,5 +28,8 @@ mod stream_tool_identity_slot_tests;
 #[path = "stream_tool_identity_tests.rs"]
 mod stream_tool_identity_tests;
 #[cfg(test)]
+#[path = "system_turn_placement_e2e_tests.rs"]
+mod system_turn_placement_e2e_tests;
+#[cfg(test)]
 #[path = "zero_detection_tests.rs"]
 mod zero_detection_tests;

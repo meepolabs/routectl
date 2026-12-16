@@ -222,9 +222,11 @@ impl StreamErrorClass {
     }
 }
 
-/// The system-role messages one [`lift_system_messages`] call moved into
-/// `req.system`, named by their index in `messages` before the lift, so an
-/// ingress declares exactly the edits the lift made.
+/// The leading system-role messages one [`lift_system_messages`] call moved
+/// into `req.system`, named by their index in `messages` before the lift, so
+/// an ingress declares exactly the edits the lift made. A system message it
+/// left in place (after the leading run, or one that stays in place) is not
+/// named.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct LiftedSystem {
     /// Pre-lift indices of the lifted messages, ascending.
@@ -233,9 +235,16 @@ pub(crate) struct LiftedSystem {
     pub(crate) first_was_text: bool,
 }
 
-/// Lift the text of every `Role::System` message in `req.messages` into
-/// `req.system` and remove those messages from the array. Returns which
-/// messages were lifted. No-op when there are no System messages.
+/// Lift the text of the leading run of `Role::System` messages in
+/// `req.messages` (every one before the first message of another role, see
+/// [`routectl_core::leading_system_turn_count`]) into `req.system` and
+/// remove those messages from the array. Returns which messages were
+/// lifted. No-op when the conversation does not open with a System message.
+///
+/// A System message after the leading run is an instruction at its
+/// position, not part of the system prompt: it stays in `req.messages` at
+/// its index as `Role::System`, and each egress places it. Lifting it would
+/// move it to the start and change the system prefix a prompt cache keys on.
 ///
 /// A System message carrying any non-text part (an image, a document, a
 /// forward-compat part) or unmodeled members (on the message or on a text
@@ -263,13 +272,14 @@ pub(crate) struct LiftedSystem {
 ///   egress withholds that block alone instead of testing a joined string.
 pub(crate) fn lift_system_messages(req: &mut ChatRequest) -> LiftedSystem {
     let mut lifted = LiftedSystem::default();
-    if !req.messages.iter().any(is_liftable) {
+    let leading = routectl_core::leading_system_turn_count(&req.messages);
+    if !req.messages[..leading].iter().any(is_liftable) {
         return lifted;
     }
     let mut lifted_blocks: Vec<SystemBlock> = Vec::new();
     let mut kept = Vec::with_capacity(req.messages.len());
     for (index, m) in req.messages.iter().enumerate() {
-        if !is_liftable(m) {
+        if index >= leading || !is_liftable(m) {
             kept.push(m.clone());
             continue;
         }
@@ -385,8 +395,8 @@ pub(crate) fn text_kept_apart_for_members(content: &MessageContent) -> Option<St
     carries_members.then_some(text)
 }
 
-/// Whether [`lift_system_messages`] moves `m` into `req.system`: a system
-/// turn that need not stay in place.
+/// Whether [`lift_system_messages`] may move `m` into `req.system` when it
+/// sits in the leading run: a system turn that need not stay in place.
 fn is_liftable(m: &Message) -> bool {
     matches!(m.role, Role::System) && !m.stays_in_place()
 }

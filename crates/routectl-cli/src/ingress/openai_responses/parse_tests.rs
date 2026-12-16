@@ -426,10 +426,10 @@ type LiftEditRow = (
 );
 
 /// The lift declares the edits it makes to a Responses body, at `input[]`
-/// indices: each lifted item is removed and its text lands in
+/// indices: each lifted leading item is removed and its text lands in
 /// `instructions`, added when the client sent none and rewritten when it
-/// did. A kept developer item leaves with the role it came in with, so it
-/// declares nothing.
+/// did. A later system or developer item and a kept developer item stay in
+/// place with the role they came in with, so they declare nothing.
 #[test]
 fn the_responses_lift_declares_its_edits_at_input_indices() {
     use EditKind::{Add, Remove, Rewrite};
@@ -446,16 +446,32 @@ fn the_responses_lift_declares_its_edits_at_input_indices() {
             vec![("/instructions", Add), ("/input/0", Remove)],
         ),
         (
-            "developer after instructions",
+            "leading developer after instructions",
             json!({"model": "m", "instructions": "be brief",
-                   "input": [msg("user", "hi"), msg("developer", "d")]}),
-            vec![("/instructions", Rewrite), ("/input/1", Remove)],
+                   "input": [msg("developer", "d"), msg("user", "hi")]}),
+            vec![("/instructions", Rewrite), ("/input/0", Remove)],
         ),
         (
-            "system after an attached function_call item",
+            "two leading developer items",
+            json!({"model": "m", "input": [
+                msg("developer", "a"), msg("developer", "b"), msg("user", "hi")]}),
+            vec![
+                ("/instructions", Add),
+                ("/input/0", Remove),
+                ("/input/1", Remove),
+            ],
+        ),
+        (
+            "later developer after instructions stays in place",
+            json!({"model": "m", "instructions": "be brief",
+                   "input": [msg("user", "hi"), msg("developer", "d")]}),
+            vec![],
+        ),
+        (
+            "later system after an attached function_call item stays in place",
             json!({"model": "m", "input": [
                 msg("assistant", "x"), call, msg("system", "s"), msg("user", "hi")]}),
-            vec![("/instructions", Add), ("/input/2", Remove)],
+            vec![],
         ),
         (
             "kept developer item",
@@ -482,6 +498,97 @@ fn the_responses_lift_declares_its_edits_at_input_indices() {
             want.into_iter().map(|(p, k)| (p.to_string(), k)).collect();
         assert_eq!(got, want, "{name}");
     }
+}
+
+fn text_item(role: &str, kind: &str, text: &str) -> Value {
+    json!({"type": "message", "role": role, "content": [{"type": kind, "text": text}]})
+}
+
+/// The input Codex sends on a model switch: no `instructions`, two leading
+/// developer items, a tool round, and a later developer notice before the
+/// next user turn.
+fn model_switch_input(notice: &str) -> Value {
+    json!([
+        text_item("developer", "input_text", "permissions"),
+        text_item("developer", "input_text", "environment"),
+        text_item("user", "input_text", "context"),
+        text_item("user", "input_text", "fix the test"),
+        {"type": "function_call", "call_id": "c1", "name": "shell", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+        text_item("assistant", "output_text", "done"),
+        text_item("developer", "input_text", notice),
+        text_item("user", "input_text", "continue"),
+    ])
+}
+
+/// Only the leading developer items become the system prompt; the later
+/// developer notice stays a system turn at its position, recorded as a
+/// developer turn so a Responses egress sends it back with its role, and
+/// the lift declares only the leading items it removed.
+#[test]
+fn the_model_switch_shape_lifts_only_the_leading_developer_items() {
+    use routectl_core::wire_check::{EditKind, EditSite};
+
+    // Arrange
+    let body = json!({"model": "m", "input": model_switch_input("switched model")});
+
+    // Act
+    let req = parse(body);
+
+    // Assert
+    assert_eq!(
+        serde_json::to_value(&req.system).expect("serializes"),
+        json!("permissions\nenvironment")
+    );
+    let roles: Vec<&str> = req.messages.iter().map(|m| m.role.as_wire_str()).collect();
+    assert_eq!(
+        roles,
+        [
+            "user",
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "system",
+            "user"
+        ]
+    );
+    let later = serde_json::to_value(&req.messages[5].content).expect("serializes");
+    assert_eq!(later.to_string(), json!("switched model").to_string());
+    assert_eq!(req.routectl_internal.responses_developer_turns, vec![5]);
+    let lift: Vec<(String, EditKind)> = req
+        .routectl_internal
+        .declared_edits
+        .iter()
+        .filter(|e| e.site() == EditSite::SystemMessageLift)
+        .map(|e| (e.path().to_string(), e.kind()))
+        .collect();
+    assert_eq!(
+        lift,
+        vec![
+            ("/instructions".to_string(), EditKind::Add),
+            ("/input/0".to_string(), EditKind::Remove),
+            ("/input/1".to_string(), EditKind::Remove),
+        ]
+    );
+}
+
+/// Two requests that differ only in a later developer item carry
+/// byte-identical system prompts.
+#[test]
+fn a_later_developer_item_leaves_the_system_prompt_bytes_unchanged() {
+    let system_bytes = |notice: &str| {
+        let req = parse(json!({"model": "m", "input": model_switch_input(notice)}));
+        serde_json::to_vec(&req.system).expect("bytes")
+    };
+
+    let (a, b) = (
+        system_bytes("switched to one"),
+        system_bytes("switched to two"),
+    );
+
+    assert_eq!(a, b);
+    assert_eq!(a, br#""permissions\nenvironment""#);
 }
 
 /// One row: its name, the client `input[]`, and the item normalization
