@@ -59,8 +59,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
 - **Strict openai-compat hosts 400 on top-level `system`**. NIM
   rejects with `Validation: Unsupported parameter(s): system` because
   `system` is the Anthropic-shape top-level field; OpenAI carries it
-  as a `role: "system"` message. The OpenAI ingress lifts wire
-  `role: "system"` into canonical `req.system`; the openai-compat
+  as a `role: "system"` message. The OpenAI ingress lifts the
+  leading wire `role: "system"` messages into canonical `req.system`
+  (a later one stays in `messages` at its position); the openai-compat
   egress at
   `crates/routectl-providers/src/openai_compat/request.rs::normalize`
   does the inverse lower (synthetic `role: "system"` message
@@ -262,10 +263,21 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   actually exclusive; and a drop arm justified by another pass must name
   the condition under which that pass runs, because the justification is
   a premise, not a fact. The discriminator now lives in ONE place
-  (`SystemTurnPolicy`, resolved from canonical-`system` presence in
-  `crates/routectl-providers/src/anthropic_api/request.rs::normalize` and
-  threaded into the walk), and the walk carries an accounted-identity
-  ledger so any future unaccounted drop is a hard error.
+  (`SystemTurnPolicy`, resolved in
+  `crates/routectl-providers/src/anthropic_api/request.rs`
+  `resolve_system_turn_policy` from the lane, canonical-`system` presence,
+  the leading run of system turns and the request's ingress, and threaded
+  into the walk), and the walk carries an accounted-identity ledger so any
+  future unaccounted drop is a hard error. Only the leading run (system
+  turns before the first other turn) is ever lifted into `system`; a later
+  turn is an instruction at its position. A request that did not come
+  through the Anthropic ingress has a later turn that would stand directly
+  before a user turn (a position the wire refuses) carried as text into
+  the adjacent user message; an Anthropic-ingress request is forwarded as
+  sent. The non-Claude-Code OAuth cloak still removes every `role:
+  "system"` message, folding the leading run into the first user
+  message's reminder and each later turn into a reminder beside its own
+  user message.
 
 - **The directive-only system form cannot round-trip canonical.**
   Anthropic accepts a system turn of `content: []` plus `output_config` at
