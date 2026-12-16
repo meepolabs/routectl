@@ -1095,6 +1095,18 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `#[serde(skip_serializing_if = "String::is_empty")]` -- it is always
   emitted (possibly as `""`) so the server never sees the field missing.
 
+- **OpenAI Responses chatgpt-oauth refuses a `system` message in `input[]`.**
+  A message item with `role: "system"` in `input[]` returns HTTP 400
+  `{"detail":"System messages are not allowed"}` (a 2026-12-16 capture:
+  Claude Code's trailing system turn routed to a Codex model). Codex itself
+  sends its mid-conversation instructions as `role: "developer"`. On this
+  surface every system turn that rides `input[]` (a later turn, or a
+  leading one kept in place for a non-text part or unmodeled members)
+  ships as `developer`, declared as a role rewrite on the wire tap; only
+  the leading run joins `instructions`. The api-key and Bedrock Mantle
+  surfaces keep the client's `system` role. See
+  `openai_responses/messages.rs` (`InPlaceSystemRole`).
+
 - **A Responses function_call can arrive with no argument deltas.** The
   chatgpt-oauth backend may stream a `function_call` item as
   `output_item.added` (empty `arguments`) followed directly by
