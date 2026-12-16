@@ -54,7 +54,7 @@ use super::extras::build_additional_fields;
 use super::messages::{SystemTurnPlacement, build_messages_counted};
 use super::system::{
     build_system, count_dropped_marker_members, count_dropped_system_parts,
-    declare_moved_system_turns,
+    count_lifted_turn_markers, declare_moved_system_turns,
 };
 use super::tools::{bag_carries_builtins, build_tool_config};
 use super::types::{ConverseRequest, InferenceConfig};
@@ -128,6 +128,7 @@ fn translate_tallied(
     // Built before the message result is unwrapped, so a request whose
     // messages fail to translate still records the system strips it made.
     let system = build_system(req, &placement.lifted, fingerprint);
+    count_lifted_turn_markers(req, &placement.lifted);
     let messages = messages?;
     declare_moved_system_turns(req, &placement.moved);
     let tool_config = build_tool_config(&cfg.id, req, &messages, bag_carries_builtins(cfg, req))?;

@@ -414,6 +414,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "count_dropped_system_parts",
         1,
     ),
+    ("bedrock/converse/system.rs", "count_lifted_turn_markers", 1),
     ("bedrock/converse/system.rs", "later_turn_text", 1),
     (
         "bedrock/converse/tools.rs",

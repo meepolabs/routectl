@@ -6,7 +6,8 @@
 //! turns is the system prompt, which `system.rs::build_system` lifts into
 //! the top-level `system` array. Converse has no in-message system role, so
 //! a later Role::System turn's text rides as text blocks in the adjacent
-//! user message (see `SystemTurnPlacement`); one with no user neighbor the
+//! user message, each cache marker as a `{cachePoint}` right after its text
+//! (see `SystemTurnPlacement`); one with no user neighbor the
 //! alternation allows is handed back to `build_system` to lift.
 //!
 //! Forward-compat catchalls: `ContentPart::Other` re-wraps as the AWS
@@ -223,7 +224,8 @@ fn translate_messages(
 
 /// Where each later system turn of one request went. Converse has no
 /// in-message system role, so a later turn's text rides as text blocks in
-/// the adjacent user message: appended to the user message just emitted, or
+/// the adjacent user message, each cache marker as a `{cachePoint}` right
+/// after its text: appended to the user message just emitted, or
 /// else prepended to the next one (after its tool results, which must open
 /// a message answering a tool call). With neither, a user message holding
 /// only the text is synthesized where alternation allows it: before an
@@ -249,14 +251,14 @@ impl SystemTurnPlacement {
         fingerprint: &mut ClientFingerprintStripTally,
     ) {
         let text = later_turn_text(msg, fingerprint);
-        if text.texts.is_empty() {
+        if text.blocks.is_empty() {
             // TRANSLATION-DROP: structural -- a later system turn with no text left after the billing strip has nothing to place; the strip and any non-text part are counted at their own sites
             return;
         }
         match out.last_mut() {
             Some(last) if last.role == "user" && self.pending.is_empty() => {
-                last.content.extend(text_blocks(&text.texts));
                 self.note_placed(index, &text);
+                last.content.extend(text.blocks);
             }
             _ => self.pending.push((index, text)),
         }
@@ -319,8 +321,8 @@ impl SystemTurnPlacement {
         let pending = std::mem::take(&mut self.pending);
         let mut blocks = Vec::new();
         for (index, text) in pending {
-            blocks.extend(text_blocks(&text.texts));
             self.note_placed(index, &text);
+            blocks.extend(text.blocks);
         }
         blocks
     }
@@ -330,12 +332,6 @@ impl SystemTurnPlacement {
             self.moved.push(index);
         }
     }
-}
-
-fn text_blocks(texts: &[String]) -> impl Iterator<Item = ConverseContentBlock> + '_ {
-    texts
-        .iter()
-        .map(|text| ConverseContentBlock::Text { text: text.clone() })
 }
 
 /// `msg` with the billing/attribution block withheld when it is a `developer`

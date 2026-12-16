@@ -89,20 +89,22 @@ pub(super) fn translate_system(
 }
 
 /// Record the withhold `messages::build_input` makes from a system-authority
-/// turn after the leading run: a later `system` or `developer` turn, or a
-/// `developer` turn the Anthropic ingress left as `Role::Other`, each
-/// forwarded in place. Kept apart from [`translate_system`] because that
-/// tally decides the `/instructions` declaration, and this withhold edits
-/// `input[]`, never `instructions`. The leading run is recorded by
-/// [`translate_system`] already.
+/// turn forwarded in place: a leading system turn that stays in place
+/// ([`Message::stays_in_place`]), a later `system` or `developer` turn, or a
+/// `developer` turn the Anthropic ingress left as `Role::Other`. Kept apart
+/// from [`translate_system`] because that tally decides the `/instructions`
+/// declaration, and this withhold edits `input[]`, never `instructions`, so
+/// the caller runs it after declaring `instructions`.
 pub(super) fn record_in_place_turn_withhold(
     messages: &[Message],
     fingerprint: &mut ClientFingerprintStripTally,
 ) {
-    let later = &messages[leading_system_turn_count(messages)..];
-    let withheld = later
+    let leading = leading_system_turn_count(messages);
+    let withheld = messages
         .iter()
-        .any(crate::system_filter::system_message_carries_billing_block);
+        .enumerate()
+        .filter(|(index, message)| *index >= leading || message.stays_in_place())
+        .any(|(_, message)| crate::system_filter::system_message_carries_billing_block(message));
     // A third site of the same policy action, sharing its tally.
     // TRANSLATION-DROP: policy-action class=client_fingerprint_stripped test=a_fingerprint_only_in_a_developer_turn_is_withheld_from_responses_and_counted
     if withheld {
@@ -160,21 +162,15 @@ fn flatten_filtered_system(req: &ChatRequest, withheld: &mut bool) -> Option<Str
 ///
 /// A message that stays in place ([`Message::stays_in_place`]: a non-text
 /// part, or unmodeled members) rides in place as an input item (see
-/// `messages::build_input`), so it contributes no entry; it is still screened
-/// here, with the same part rule the in-place withhold applies (which also
-/// matches an unmodeled part carrying the block), so that withhold is
-/// recorded once.
+/// `messages::build_input`), so it contributes no entry and is not screened
+/// here: `withheld` decides the `/instructions` declaration, and that
+/// message's withhold is recorded by [`record_in_place_turn_withhold`].
 fn system_role_entries(messages: &[Message], withheld: &mut bool) -> Vec<String> {
     messages
         .iter()
         .filter(|m| matches!(m.role, Role::System) && !matches!(m.content, MessageContent::Null))
+        .filter(|m| !m.stays_in_place())
         .filter_map(|message| {
-            if message.stays_in_place() {
-                if crate::system_filter::system_message_carries_billing_block(message) {
-                    *withheld = true;
-                }
-                return None;
-            }
             let parts = crate::system_filter::system_role_texts_stripped(
                 std::slice::from_ref(message),
                 withheld,

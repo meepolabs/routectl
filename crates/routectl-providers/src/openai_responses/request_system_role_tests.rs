@@ -464,6 +464,45 @@ fn a_fingerprint_part_in_a_kept_system_turn_is_withheld_and_counted_once() {
     assert_eq!(delta, 1);
 }
 
+/// A leading system turn kept in place for its image rides `input[]`, so the
+/// fingerprint withheld from it edits that item only: `instructions` carries
+/// the liftable turn's text untouched and no rewrite of it is declared. The
+/// withhold still counts once.
+#[test]
+fn a_fingerprint_in_a_kept_leading_system_turn_declares_no_instructions_rewrite() {
+    // Arrange
+    let mut kept = system_with_image("match this");
+    if let MessageContent::Parts(parts) = &mut kept.content {
+        parts.insert(0, text_part(RESPONSES_FINGERPRINT));
+    }
+    let req = req_with(vec![system_text("rules"), kept, user_text("hi")]);
+    let before = responses_fingerprint_strip_count();
+
+    // Act
+    let (wire, edits) = translate_declaring(&cfg(), &req);
+    let delta = responses_fingerprint_strip_count() - before;
+
+    // Assert
+    assert_eq!(wire["instructions"], json!("rules"), "{wire}");
+    assert!(
+        !wire.to_string().contains(RESPONSES_FINGERPRINT_TELL),
+        "{wire}"
+    );
+    assert_eq!(
+        wire["input"][0],
+        json!({"type": "message", "role": "system", "content": [
+            {"type": "input_text", "text": "match this"},
+            {"type": "input_image", "image_url": "https://example.com/a.png"}
+        ]}),
+        "{wire}"
+    );
+    assert_eq!(delta, 1);
+    assert!(
+        !edits.iter().any(|(_, path, _)| path == "/instructions"),
+        "{edits:?}"
+    );
+}
+
 fn other_role_parts(tag: &str, texts: &[&str]) -> Message {
     Message {
         role: Role::Other(tag.into()),

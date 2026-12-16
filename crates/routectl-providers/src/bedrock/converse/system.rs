@@ -9,14 +9,15 @@ use std::borrow::Cow;
 
 use routectl_core::wire_check::{EditKind, EditSite};
 use routectl_core::{
-    ChatRequest, ContentPart, KnownContentPart, Message, MessageContent, leading_system_turn_count,
+    CacheControl, ChatRequest, ContentPart, KnownContentPart, Message, MessageContent,
+    leading_system_turn_count,
 };
 
 use crate::anthropic_api::request::{lift_legacy_system_stripped, translate_system};
 use crate::anthropic_api::types::{AnthropicSystem, AnthropicSystemBlock};
 
 use super::request::ClientFingerprintStripTally;
-use super::types::{CachePoint, ConverseSystemBlock};
+use super::types::{CachePoint, ConverseContentBlock, ConverseSystemBlock};
 
 /// Count a request whose system-role turn carries a non-text part: its text
 /// is lifted into the `system` array by [`build_system`], which carries text
@@ -198,16 +199,18 @@ fn lifted_turns<'m>(req: &'m ChatRequest, lifted_later: &[usize]) -> Cow<'m, [Me
     Cow::Owned(leading.iter().chain(later).cloned().collect())
 }
 
-/// The text of a later system turn, as the user-message text blocks it
-/// rides in, with the billing/attribution block withheld. `whole` is true
-/// when every part of the turn reaches the wire: it is plain text only and
-/// nothing was withheld.
+/// A later system turn as the user-message blocks it rides in: one text
+/// block per non-blank text part, each followed by the `{cachePoint}` its
+/// part's cache marker translates to, with the billing/attribution block
+/// withheld. `whole` is true when every part of the turn reaches the wire:
+/// text parts only, with no citations or unmodeled members, and nothing
+/// withheld.
 pub(super) struct LaterTurnText {
-    pub(super) texts: Vec<String>,
+    pub(super) blocks: Vec<ConverseContentBlock>,
     pub(super) whole: bool,
 }
 
-/// Collect a later system turn's text for the adjacent user message.
+/// Collect a later system turn's blocks for the adjacent user message.
 /// Withheld by routectl, not by the wire: a user-message text block would
 /// carry the block fine, and this upstream must not receive the client
 /// fingerprint. One more site of the lane's one policy action, sharing its
@@ -218,8 +221,24 @@ pub(super) fn later_turn_text(
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> LaterTurnText {
     let mut withheld = false;
-    let texts =
-        crate::system_filter::system_role_texts_stripped(std::slice::from_ref(msg), &mut withheld);
+    let mut blocks = Vec::new();
+    for (text, cache_control) in text_parts(&msg.content) {
+        if text.trim().is_empty() {
+            continue;
+        }
+        if crate::system_filter::is_billing_attribution_block(text) {
+            withheld = true;
+            continue;
+        }
+        blocks.push(ConverseContentBlock::Text {
+            text: text.to_string(),
+        });
+        if let Some(cc) = cache_control {
+            blocks.push(ConverseContentBlock::CachePoint {
+                cache_point: CachePoint::default_with_ttl(Some(cc.effective_ttl().to_string())),
+            });
+        }
+    }
     if withheld {
         fingerprint.record();
         tracing::debug!(
@@ -228,12 +247,32 @@ pub(super) fn later_turn_text(
         );
     }
     let whole =
-        !withheld && !texts.is_empty() && is_plain_text(&msg.content) && msg.extras.is_empty();
-    LaterTurnText { texts, whole }
+        !withheld && !blocks.is_empty() && is_plain_text(&msg.content) && msg.extras.is_empty();
+    LaterTurnText { blocks, whole }
 }
 
-/// Whether every part of `content` is a text part with nothing beside its
-/// text: no cache marker, citations or unmodeled member.
+/// Each text part of `content` with its cache marker, in part order.
+fn text_parts(content: &MessageContent) -> Vec<(&str, Option<&CacheControl>)> {
+    match content {
+        MessageContent::Text(text) => vec![(text.as_str(), None)],
+        MessageContent::Null => Vec::new(),
+        MessageContent::Parts(parts) => parts
+            .iter()
+            .filter_map(|part| match part {
+                ContentPart::Known(KnownContentPart::Text {
+                    text,
+                    cache_control,
+                    ..
+                }) => Some((text.as_str(), cache_control.as_ref())),
+                _ => None,
+            })
+            .collect(),
+    }
+}
+
+/// Whether every part of `content` reaches a user message whole: a text part
+/// with no citations or unmodeled member, whose cache marker (if any) sits on
+/// non-blank text that can anchor the `{cachePoint}` it becomes.
 fn is_plain_text(content: &MessageContent) -> bool {
     match content {
         MessageContent::Text(_) | MessageContent::Null => true,
@@ -241,14 +280,77 @@ fn is_plain_text(content: &MessageContent) -> bool {
             matches!(
                 part,
                 ContentPart::Known(KnownContentPart::Text {
+                    text,
                     citations: None,
-                    cache_control: None,
+                    cache_control,
                     extras,
-                    ..
-                }) if extras.is_empty()
+                }) if extras.is_empty() && (cache_control.is_none() || !text.trim().is_empty())
             )
         }),
     }
+}
+
+/// Count and declare the cache markers on the text of later system turns
+/// that `messages.rs` could not place and `build_system` lifts: the lift
+/// flattens their text into one system block, which carries no marker, so
+/// each marker is lost. Declared at its client pointer; counted once per
+/// request under the class the lane's other lost marker content uses.
+/// TRANSLATION-DROP: lane=bedrock-converse class=cache_control_members_dropped test=a_cache_marker_on_a_lifted_later_system_turn_is_counted_and_declared
+pub(super) fn count_lifted_turn_markers(req: &ChatRequest, lifted: &[usize]) {
+    let marked: Vec<(usize, usize)> = lifted
+        .iter()
+        .filter_map(|&index| req.messages.get(index).map(|msg| (index, msg)))
+        .flat_map(|(index, msg)| marked_text_parts(msg).map(move |block| (index, block)))
+        .collect();
+    if marked.is_empty() {
+        return;
+    }
+    if let Some(tap) = crate::wire_declare::tap(req) {
+        for &(index, block) in &marked {
+            if let Some(client) = crate::wire_declare::client_message_index(req, index) {
+                crate::wire_declare::declare(
+                    tap,
+                    EditSite::SystemMessageLift,
+                    format!("/messages/{client}/content/{block}/cache_control"),
+                    EditKind::Remove,
+                );
+            }
+        }
+    }
+    crate::translation_drop_metrics::record_translation_drop(
+        super::LANE,
+        "cache_control_members_dropped",
+    );
+    tracing::debug!(
+        model = %routectl_core::sanitize_for_log(&req.model),
+        markers = marked.len(),
+        "bedrock-converse egress: cache_control dropped from a later system-role turn lifted \
+         into the system array",
+    );
+}
+
+/// Part indices of `msg`'s marked text parts whose text the lift carries:
+/// non-blank and not the billing/attribution block.
+fn marked_text_parts(msg: &Message) -> impl Iterator<Item = usize> + '_ {
+    let parts: &[ContentPart] = match &msg.content {
+        MessageContent::Parts(parts) => parts,
+        _ => &[],
+    };
+    parts
+        .iter()
+        .enumerate()
+        .filter_map(|(block, part)| match part {
+            ContentPart::Known(KnownContentPart::Text {
+                text,
+                cache_control: Some(_),
+                ..
+            }) if !text.trim().is_empty()
+                && !crate::system_filter::is_billing_attribution_block(text) =>
+            {
+                Some(block)
+            }
+            _ => None,
+        })
 }
 
 /// Declare each later system turn whose whole content moved into a user

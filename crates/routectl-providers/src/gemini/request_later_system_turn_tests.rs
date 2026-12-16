@@ -305,3 +305,48 @@ fn a_moved_later_system_turn_is_declared_at_the_client_index_on_gemini() {
     );
     assert_eq!(lift_edits(&lifted), Vec::new());
 }
+
+/// Gemini has no cache marker on the wire, so a later turn whose text part
+/// carries one does not move whole: its text rides in the user content, no
+/// whole-turn removal is declared, and the marker's loss is counted once.
+#[test]
+fn a_cache_marked_later_system_turn_is_not_declared_moved_and_is_counted_once() {
+    use routectl_core::cache_control::CacheControl;
+    use routectl_core::wire_check::{EditSite, Leg, WireTap};
+
+    let mut req = later_turn_request(
+        None,
+        vec![
+            make_user("hi"),
+            Message {
+                content: MessageContent::Parts(vec![ContentPart::Known(KnownContentPart::Text {
+                    text: "note".into(),
+                    citations: None,
+                    cache_control: Some(CacheControl::ephemeral_5m()),
+                    extras: serde_json::Map::new(),
+                })]),
+                ..make_system("unused")
+            },
+        ],
+    );
+    let tap = WireTap::default();
+    req.routectl_internal.wire_tap = Some(tap.clone());
+
+    let before = gemini_drop_count("cache_control_unsupported");
+    let body = later_turn_body(&req);
+    let after = gemini_drop_count("cache_control_unsupported");
+    let lifts: Vec<_> = tap
+        .take_request()
+        .edits(Leg::Request)
+        .iter()
+        .filter(|edit| edit.site() == EditSite::SystemMessageLift)
+        .map(|edit| edit.path().to_string())
+        .collect();
+
+    assert_eq!(
+        body["contents"],
+        json!([{"role": "user", "parts": [{"text": "hi"}, {"text": "note"}]}])
+    );
+    assert_eq!(lifts, Vec::<String>::new());
+    assert_eq!(after - before, 1);
+}

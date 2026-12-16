@@ -52,6 +52,15 @@ fn text(role: Role, t: &str) -> Message {
     turn(role, MessageContent::Text(t.into()))
 }
 
+fn cached_text_part(t: &str) -> ContentPart {
+    ContentPart::Known(KnownContentPart::Text {
+        text: t.into(),
+        citations: None,
+        cache_control: Some(CacheControl::ephemeral_5m()),
+        extras: serde_json::Map::new(),
+    })
+}
+
 fn text_part(t: &str) -> ContentPart {
     ContentPart::Known(KnownContentPart::Text {
         text: t.into(),
@@ -98,6 +107,23 @@ fn user_tool_result() -> Message {
             cache_control: None,
             extras: serde_json::Map::new(),
         })]),
+    )
+}
+
+/// A tool-result user turn whose result carries a cache marker, then text.
+fn user_cached_tool_result() -> Message {
+    turn(
+        Role::User,
+        MessageContent::Parts(vec![
+            ContentPart::Known(KnownContentPart::ToolResult {
+                tool_use_id: "tu_1".into(),
+                content: json!("4"),
+                is_error: None,
+                cache_control: Some(CacheControl::ephemeral_5m()),
+                extras: serde_json::Map::new(),
+            }),
+            text_part("more"),
+        ]),
     )
 }
 
@@ -257,12 +283,100 @@ fn a_later_system_turn_rides_in_the_adjacent_user_message() {
                 {"role": "user", "content": [{"text": "hi"}, {"text": "first"}, {"text": "second"}]},
             ]),
         },
+        Row {
+            name: "a cache-marked later turn keeps its marker as a cachePoint after its text",
+            system: Some("rules"),
+            messages: vec![
+                user("hi"),
+                assistant("hello"),
+                turn(
+                    Role::System,
+                    MessageContent::Parts(vec![cached_text_part("note"), text_part("plain")]),
+                ),
+                user("again"),
+            ],
+            want_system: json!([{"text": "rules"}]),
+            want_messages: json!([
+                {"role": "user", "content": [{"text": "hi"}]},
+                {"role": "assistant", "content": [{"text": "hello"}]},
+                {"role": "user", "content": [
+                    {"text": "note"},
+                    {"cachePoint": {"type": "default", "ttl": "5m"}},
+                    {"text": "plain"},
+                    {"text": "again"},
+                ]},
+            ]),
+        },
+        Row {
+            name: "two later turns queued before a user message keep their order",
+            system: Some("rules"),
+            messages: vec![
+                user("hi"),
+                assistant("hello"),
+                system("one"),
+                system("two"),
+                user("again"),
+            ],
+            want_system: json!([{"text": "rules"}]),
+            want_messages: json!([
+                {"role": "user", "content": [{"text": "hi"}]},
+                {"role": "assistant", "content": [{"text": "hello"}]},
+                {"role": "user", "content": [{"text": "one"}, {"text": "two"}, {"text": "again"}]},
+            ]),
+        },
+        Row {
+            name: "a next user message opening with toolResult and cachePoint: after both",
+            system: Some("rules"),
+            messages: vec![
+                user("calc"),
+                assistant_calling_calc(),
+                system("note"),
+                user_cached_tool_result(),
+            ],
+            want_system: json!([{"text": "rules"}]),
+            want_messages: json!([
+                {"role": "user", "content": [{"text": "calc"}]},
+                {"role": "assistant", "content": [tool_use()]},
+                {"role": "user", "content": [
+                    tool_result(),
+                    {"cachePoint": {"type": "default", "ttl": "5m"}},
+                    {"text": "note"},
+                    {"text": "more"},
+                ]},
+            ]),
+        },
+        Row {
+            name: "a billing-only later turn leaves no empty text block or message",
+            system: Some("rules"),
+            messages: vec![user("hi"), system(FINGERPRINT)],
+            want_system: json!([{"text": "rules"}]),
+            want_messages: json!([
+                {"role": "user", "content": [{"text": "hi"}]},
+            ]),
+        },
     ];
     for row in rows {
         let body = body(&request(row.system, row.messages));
 
         assert_eq!(body["system"], row.want_system, "{}: {body}", row.name);
         assert_eq!(body["messages"], row.want_messages, "{}: {body}", row.name);
+        assert_alternates(&body, row.name);
+    }
+}
+
+/// Every message is non-empty with no empty text block, and roles alternate
+/// starting with `user`.
+fn assert_alternates(body: &Value, name: &str) {
+    let messages = body["messages"].as_array().expect("messages array");
+    for (i, message) in messages.iter().enumerate() {
+        let want = if i % 2 == 0 { "user" } else { "assistant" };
+        assert_eq!(message["role"], json!(want), "{name}: {body}");
+        let content = message["content"].as_array().expect("content array");
+        assert!(!content.is_empty(), "{name}: {body}");
+        assert!(
+            !content.iter().any(|b| b["text"] == json!("")),
+            "{name}: {body}"
+        );
     }
 }
 
@@ -353,6 +467,21 @@ fn a_changed_or_absent_later_system_turn_leaves_the_system_bytes_unchanged() {
             ..request(None, messages)
         }
     };
+    let with_marked_turn = || {
+        let messages = vec![
+            user("hi"),
+            assistant("hello"),
+            turn(
+                Role::System,
+                MessageContent::Parts(vec![cached_text_part("reminder one")]),
+            ),
+            user("again"),
+        ];
+        ChatRequest {
+            system: Some(cached_system()),
+            ..request(None, messages)
+        }
+    };
     let system_bytes = |req: &ChatRequest| {
         serde_json::to_vec(&body(req)["system"]).expect("the system array serializes")
     };
@@ -360,6 +489,7 @@ fn a_changed_or_absent_later_system_turn_leaves_the_system_bytes_unchanged() {
     let baseline = system_bytes(&with_turn(Some("reminder one")));
     let changed = system_bytes(&with_turn(Some("reminder two")));
     let absent = system_bytes(&with_turn(None));
+    let marked = system_bytes(&with_marked_turn());
 
     assert_eq!(
         body(&with_turn(Some("reminder one")))["system"],
@@ -371,6 +501,10 @@ fn a_changed_or_absent_later_system_turn_leaves_the_system_bytes_unchanged() {
     );
     assert_eq!(changed, baseline, "a changed later turn moved the prefix");
     assert_eq!(absent, baseline, "an added later turn moved the prefix");
+    assert_eq!(
+        marked, baseline,
+        "a cache-marked later turn moved the prefix"
+    );
 }
 
 /// The `(bedrock-converse, client_fingerprint_stripped)` policy-action counter.
@@ -404,6 +538,25 @@ fn a_fingerprint_only_in_a_later_system_turn_is_withheld_and_counted() {
     assert_eq!(
         body["messages"],
         json!([{"role": "user", "content": [{"text": "hi"}, {"text": "note"}]}])
+    );
+    assert_eq!(body["system"], json!([{"text": "rules"}]));
+}
+
+/// A later system turn that is wholly the billing/attribution block leaves
+/// nothing to place: no empty text block, no empty message, and the withhold
+/// counted once.
+#[test]
+fn a_billing_only_later_system_turn_places_nothing_and_counts_once() {
+    let req = request(Some("rules"), vec![user("hi"), system(FINGERPRINT)]);
+
+    let before = fingerprint_strip_count();
+    let body = body(&req);
+    let after = fingerprint_strip_count();
+
+    assert_eq!(after - before, 1);
+    assert_eq!(
+        body["messages"],
+        json!([{"role": "user", "content": [{"text": "hi"}]}])
     );
     assert_eq!(body["system"], json!([{"text": "rules"}]));
 }
@@ -511,6 +664,96 @@ fn a_moved_later_system_turn_is_declared_at_the_client_index() {
         ]
     );
     assert_eq!(lift_edits(&lifted), Vec::new());
+}
+
+/// A later turn whose cache marker rides beside its text as a `cachePoint`
+/// moved whole and is declared like a plain one. One whose marker cannot
+/// ride (a fingerprint part withheld beside it) is not.
+#[test]
+fn a_cache_marked_later_system_turn_is_declared_only_when_it_moved_whole() {
+    let marked = |parts: Vec<ContentPart>| {
+        request(
+            Some("rules"),
+            vec![user("hi"), turn(Role::System, MessageContent::Parts(parts))],
+        )
+    };
+
+    assert_eq!(
+        lift_edits(&marked(vec![cached_text_part("note")])),
+        vec![(EditKind::Remove, "/messages/1".to_string())]
+    );
+    assert_eq!(
+        lift_edits(&marked(vec![
+            cached_text_part("note"),
+            text_part(FINGERPRINT)
+        ])),
+        Vec::new()
+    );
+}
+
+/// The `(bedrock-converse, cache_control_members_dropped)` drop counter.
+fn marker_drop_count() -> u64 {
+    crate::translation_drop_metrics::translation_drop_snapshot()
+        .into_iter()
+        .find(|e| e.lane == "bedrock-converse" && e.drop_class == "cache_control_members_dropped")
+        .map_or(0, |e| e.drop_count)
+}
+
+/// A later turn with no legal user neighbor is lifted into one flattened
+/// system block, which carries no marker: each of its cache markers is
+/// declared removed at its client pointer and the request counted once. The
+/// same turn placed in a user message keeps its markers and counts nothing.
+#[test]
+fn a_cache_marker_on_a_lifted_later_system_turn_is_counted_and_declared() {
+    let marked = || {
+        turn(
+            Role::System,
+            MessageContent::Parts(vec![cached_text_part("note"), cached_text_part("more")]),
+        )
+    };
+    let lifted = request(
+        Some("rules"),
+        vec![user("calc"), assistant_calling_calc(), marked()],
+    );
+    let placed = request(Some("rules"), vec![user("calc"), marked()]);
+
+    let before = marker_drop_count();
+    let lifted_body = body(&lifted);
+    let after_lifted = marker_drop_count();
+    let edits = lift_edits(&lifted);
+    let before_placed = marker_drop_count();
+    let placed_body = body(&placed);
+    let after_placed = marker_drop_count();
+
+    assert_eq!(
+        lifted_body["system"],
+        json!([{"text": "rules"}, {"text": "note\nmore"}])
+    );
+    assert_eq!(after_lifted - before, 1);
+    assert_eq!(
+        edits,
+        vec![
+            (
+                EditKind::Remove,
+                "/messages/2/content/0/cache_control".to_string()
+            ),
+            (
+                EditKind::Remove,
+                "/messages/2/content/1/cache_control".to_string()
+            ),
+        ]
+    );
+    assert_eq!(
+        placed_body["messages"][0]["content"],
+        json!([
+            {"text": "calc"},
+            {"text": "note"},
+            {"cachePoint": {"type": "default", "ttl": "5m"}},
+            {"text": "more"},
+            {"cachePoint": {"type": "default", "ttl": "5m"}},
+        ])
+    );
+    assert_eq!(after_placed - before_placed, 0);
 }
 
 /// A Chat client's message indices differ from the canonical ones once its

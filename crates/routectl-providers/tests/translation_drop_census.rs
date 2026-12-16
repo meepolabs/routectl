@@ -93,7 +93,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("bedrock/converse/extras.rs", 6),
     ("bedrock/converse/messages.rs", 24),
     ("bedrock/converse/request.rs", 2),
-    ("bedrock/converse/system.rs", 6),
+    ("bedrock/converse/system.rs", 7),
     ("bedrock/converse/tools.rs", 13),
     ("bedrock/invoke.rs", 7),
     ("gemini/cloudcode.rs", 2),
@@ -123,7 +123,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 127;
+const EXPECTED_LANE_MARKERS: usize = 128;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 30;
 const EXPECTED_STRUCTURAL_MARKERS: usize = 54;
 

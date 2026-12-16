@@ -767,7 +767,8 @@ impl SystemTurnPlacement {
 
 /// A later system turn's text parts with the billing/attribution block
 /// withheld, and whether every part of the turn reaches the wire (plain text
-/// only, nothing withheld). Withheld by routectl, not by the wire: a user
+/// only, nothing withheld, and no cache marker, which Gemini cannot carry;
+/// its loss is counted by `log_dropped_cache_control`). Withheld by routectl, not by the wire: a user
 /// text part would carry the block fine, and this upstream must not receive
 /// the client fingerprint. One more site of the lane's one policy action,
 /// sharing its tally.
@@ -786,8 +787,16 @@ fn later_turn_texts(
              system-role turn",
         );
     }
-    let whole = !withheld && !texts.is_empty() && !msg.stays_in_place();
+    let whole =
+        !withheld && !texts.is_empty() && !msg.stays_in_place() && !carries_cache_marker(msg);
     (texts, whole)
+}
+
+fn carries_cache_marker(msg: &Message) -> bool {
+    match &msg.content {
+        MessageContent::Parts(parts) => parts.iter().any(|part| part.cache_control().is_some()),
+        MessageContent::Text(_) | MessageContent::Null => false,
+    }
 }
 
 /// Declare each later system turn whose whole content moved into a user
