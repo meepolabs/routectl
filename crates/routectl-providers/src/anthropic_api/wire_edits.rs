@@ -135,9 +135,8 @@ pub fn declare_sampling_clamp(
 /// charset forces a rewrite of, at its canonical message and block index --
 /// the client's own indices on the Anthropic ingress, the one lane whose diff
 /// reads them. Both ids are rewritten on every turn translated part by part:
-/// user, assistant and unrecognized-role turns, and system turns only when
-/// `system_turns` forwards them in place (a lifted system turn carries text
-/// alone). Chat-shaped `tool_calls` and tool turns reach this egress only from
+/// user, assistant and unrecognized-role turns, and every system turn
+/// `system_turns` does not lift (a lifted system turn carries text alone). Chat-shaped `tool_calls` and tool turns reach this egress only from
 /// a translating ingress, where no path is compared. The ids are re-sanitized
 /// to learn whether any changes; the walk runs only with a tap.
 pub(super) fn declare_tool_id_sanitize(
@@ -154,7 +153,7 @@ pub(super) fn declare_tool_id_sanitize(
         };
         let is_translated = match msg.role {
             Role::Tool => false,
-            Role::System => system_turns == SystemTurnPolicy::Forward,
+            Role::System => !system_turns.lifts(index),
             Role::User | Role::Assistant | Role::Other(_) => true,
         };
         if !is_translated {

@@ -64,15 +64,17 @@ fn canonical_system_and_system_turn_both_reach_the_wire() {
 }
 
 /// Positive control for the test above: with the canonical system removed
-/// the legacy lift fires, so the system text lands in the `system` field
-/// and NO `role: "system"` message reaches `messages[]`.
+/// the legacy lift fires on the LEADING system turn, so its text lands in the
+/// `system` field and the turn leaves `messages[]`, while the later turn
+/// still rides in place.
 #[test]
-fn without_canonical_system_the_lift_fires_and_emits_no_system_turn() {
+fn without_canonical_system_the_lift_takes_only_the_leading_turn() {
     // Arrange
     let provider = make_provider("https://api.anthropic.com");
     let req = base_req(
         "claude-opus-4-8",
         vec![
+            system_msg("you are a helpful assistant"),
             user_msg("first"),
             system_msg("The user sent a new message while you were working"),
             assistant_msg("noted"),
@@ -84,15 +86,15 @@ fn without_canonical_system_the_lift_fires_and_emits_no_system_turn() {
     let body = provider.normalize_request(&req).unwrap();
 
     // Assert
+    assert_eq!(body["system"], "you are a helpful assistant");
     assert_eq!(
-        body["system"],
-        "The user sent a new message while you were working"
-    );
-    let msgs = body["messages"].as_array().unwrap();
-    assert_eq!(msgs.len(), 3, "got: {body}");
-    assert!(
-        msgs.iter().all(|m| m["role"] != "system"),
-        "the lift consumed the turn; nothing re-emits it: {body}"
+        body["messages"],
+        json!([
+            {"role": "user", "content": "first"},
+            {"role": "system", "content": "The user sent a new message while you were working"},
+            {"role": "assistant", "content": "noted"},
+            {"role": "user", "content": "second"},
+        ])
     );
 }
 

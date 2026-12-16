@@ -302,6 +302,23 @@ fn system_part_drops() -> u64 {
         .map_or(0, |e| e.drop_count)
 }
 
+/// A system turn with `content` and the `members` beside it, leading a user
+/// then an assistant turn: the system prompt run the lift takes.
+fn leading_system_turn(
+    content: serde_json::Value,
+    members: serde_json::Value,
+) -> serde_json::Value {
+    let mut turn = json!({"role": "system", "content": content});
+    if let (Some(turn), Some(members)) = (turn.as_object_mut(), members.as_object()) {
+        turn.extend(members.clone());
+    }
+    json!([
+        turn,
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "ok"},
+    ])
+}
+
 /// user, a system turn with `content` and the `members` beside it, then an
 /// assistant turn.
 fn around_system_turn(content: serde_json::Value, members: serde_json::Value) -> serde_json::Value {
@@ -356,10 +373,10 @@ fn a_plain_system_turn_beside_a_top_level_system_rides_in_place_undeclared() {
 }
 
 #[test]
-fn a_plain_system_turn_with_no_top_level_system_is_lifted_and_declared() {
+fn a_plain_leading_system_turn_with_no_top_level_system_is_lifted_and_declared() {
     let req = system_turn_request(
         serde_json::Value::Null,
-        around_system_turn(json!("note"), json!({})),
+        leading_system_turn(json!("note"), json!({})),
     );
 
     let body = normalize_request(&cfg(), &req).expect("assembles");
@@ -367,7 +384,27 @@ fn a_plain_system_turn_with_no_top_level_system_is_lifted_and_declared() {
 
     assert_eq!(body["system"], json!("note"));
     assert_eq!(body["messages"].as_array().map(Vec::len), Some(2));
-    assert_eq!(lifts, owned(&[(EditKind::Remove, "/messages/1")]));
+    assert_eq!(lifts, owned(&[(EditKind::Remove, "/messages/0")]));
+}
+
+#[test]
+fn a_later_system_turn_with_no_top_level_system_rides_in_place_undeclared() {
+    let req = system_turn_request(
+        serde_json::Value::Null,
+        around_system_turn(json!("note"), json!({})),
+    );
+
+    let body = normalize_request(&cfg(), &req).expect("assembles");
+    let lifts = site_edits(req.clone(), EditSite::SystemMessageLift);
+    let strips = site_edits(req, EditSite::DialectFieldStrip);
+
+    assert!(body.get("system").is_none(), "{body}");
+    assert_eq!(
+        body["messages"][1],
+        json!({"role": "system", "content": "note"})
+    );
+    assert!(lifts.is_empty(), "{lifts:?}");
+    assert!(strips.is_empty(), "{strips:?}");
 }
 
 #[test]
@@ -410,7 +447,7 @@ fn a_lifted_turns_output_config_keeps_its_declaration_and_count_beside_the_whole
     for (name, content, whole_turn_site) in rows {
         let req = system_turn_request(
             serde_json::Value::Null,
-            around_system_turn(content, json!({"output_config": {"effort": "medium"}})),
+            leading_system_turn(content, json!({"output_config": {"effort": "medium"}})),
         );
 
         let before = system_part_drops();
@@ -420,11 +457,11 @@ fn a_lifted_turns_output_config_keeps_its_declaration_and_count_beside_the_whole
 
         assert_eq!(counted, 1, "{name}");
         assert!(
-            strips.contains(&(EditKind::Remove, "/messages/1/output_config".to_owned())),
+            strips.contains(&(EditKind::Remove, "/messages/0/output_config".to_owned())),
             "{name}: {strips:?}"
         );
         assert!(
-            whole_turn.contains(&(EditKind::Remove, "/messages/1".to_owned())),
+            whole_turn.contains(&(EditKind::Remove, "/messages/0".to_owned())),
             "{name}: {whole_turn:?}"
         );
     }
@@ -455,7 +492,7 @@ fn a_system_turn_the_lift_cannot_wholly_carry_gets_no_whole_turn_edit() {
     for (name, content, expected_count) in rows {
         let req = system_turn_request(
             serde_json::Value::Null,
-            around_system_turn(content, json!({})),
+            leading_system_turn(content, json!({})),
         );
 
         let before = system_part_drops();
@@ -465,7 +502,7 @@ fn a_system_turn_the_lift_cannot_wholly_carry_gets_no_whole_turn_edit() {
 
         assert!(lifts.is_empty(), "{name}: {lifts:?}");
         assert!(
-            !strips.contains(&(EditKind::Remove, "/messages/1".to_owned())),
+            !strips.contains(&(EditKind::Remove, "/messages/0".to_owned())),
             "{name}: {strips:?}"
         );
         assert_eq!(counted, expected_count, "{name}");

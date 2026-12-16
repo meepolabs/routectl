@@ -23,6 +23,14 @@ fn request_from(body: Value) -> ChatRequest {
     serde_json::from_value(body).expect("fixture is a canonical request")
 }
 
+/// [`request_from`] as the Anthropic ingress leaves it: its system turns
+/// ride where the client put them.
+fn anthropic_ingress_from(body: Value) -> ChatRequest {
+    let mut req = request_from(body);
+    req.routectl_internal.provenance = routectl_core::RequestProvenance::AnthropicIngress;
+    req
+}
+
 fn user_turn() -> Value {
     json!({"role": "user", "content": "hi"})
 }
@@ -263,12 +271,12 @@ const ASSEMBLY_ROWS: &[AssemblyRow] = &[
         name: "same-role turns joined across a dropped system turn",
         site: EditSite::DialectFieldStrip,
         firing: || {
-            request_from(json!({"model": "claude-x", "max_tokens": 16,
+            anthropic_ingress_from(json!({"model": "claude-x", "max_tokens": 16,
                 "system": "rules",
                 "messages": [user_turn(), {"role": "system", "content": ""}, user_turn()]}))
         },
         idle: || {
-            request_from(json!({"model": "claude-x", "max_tokens": 16,
+            anthropic_ingress_from(json!({"model": "claude-x", "max_tokens": 16,
                 "system": "rules",
                 "messages": [user_turn(), {"role": "system", "content": "keep"}, user_turn()]}))
         },
@@ -974,4 +982,103 @@ fn an_array_client_system_with_a_nested_change_still_reports() {
         fidelity_findings(&client, &sent, &scalar),
         vec!["/system/0/text"]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Leading system turns lifted, later ones placed
+// ---------------------------------------------------------------------------
+
+/// The system-turn edits a request's assembly declares, by site.
+fn system_turn_edits(client: Value) -> Vec<(EditSite, EditKind, String)> {
+    let (_, edits) = assemble(request_from(client));
+    edits
+        .iter()
+        .filter(|edit| {
+            matches!(
+                edit.site(),
+                EditSite::SystemMessageLift | EditSite::DialectFieldStrip
+            )
+        })
+        .map(|edit| (edit.site(), edit.kind(), edit.path().to_string()))
+        .collect()
+}
+
+#[test]
+fn the_lift_declares_only_the_leading_turns_and_a_later_turn_in_place_is_undeclared() {
+    let client = json!({"model": "claude-x", "max_tokens": 16, "messages": [
+        {"role": "system", "content": "rules"},
+        {"role": "system", "content": "more rules"},
+        user_turn(),
+        {"role": "system", "content": "note"},
+        {"role": "assistant", "content": "ok"},
+    ]});
+
+    let (body, _) = assemble(request_from(client.clone()));
+
+    assert_eq!(
+        body["messages"][1],
+        json!({"role": "system", "content": "note"})
+    );
+    assert_eq!(
+        system_turn_edits(client),
+        vec![
+            (
+                EditSite::SystemMessageLift,
+                EditKind::Remove,
+                "/messages/0".to_owned()
+            ),
+            (
+                EditSite::SystemMessageLift,
+                EditKind::Remove,
+                "/messages/1".to_owned()
+            ),
+        ]
+    );
+}
+
+type ExpectedEdit = (EditKind, &'static str);
+
+#[test]
+fn a_later_turn_carried_into_a_user_message_is_declared_at_both_ends() {
+    let rows: [(&str, Value, Vec<ExpectedEdit>); 2] = [
+        (
+            "prepended to a string user turn",
+            json!([{"role": "system", "content": "rules"},
+                   {"role": "assistant", "content": "ok"},
+                   {"role": "system", "content": "note"},
+                   user_turn()]),
+            vec![
+                (EditKind::Remove, "/messages/2"),
+                (EditKind::Rewrite, "/messages/3/content"),
+            ],
+        ),
+        (
+            "appended to a block user turn",
+            json!([{"role": "user", "content": [{"type": "text", "text": "hi"}]},
+                   {"role": "system", "content": "note"},
+                   user_turn()]),
+            vec![
+                (EditKind::Remove, "/messages/1"),
+                (EditKind::Add, "/messages/0/content/1"),
+            ],
+        ),
+    ];
+    for (name, messages, expected) in rows {
+        let client = json!({"model": "claude-x", "max_tokens": 16, "messages": messages});
+
+        let edits = system_turn_edits(client);
+
+        let carried: Vec<(EditKind, String)> = edits
+            .iter()
+            .filter(|(site, _, _)| *site == EditSite::DialectFieldStrip)
+            .map(|(_, kind, path)| (*kind, path.clone()))
+            .collect();
+        assert_eq!(carried, owned(&expected), "{name}: {edits:?}");
+        assert!(
+            !edits.iter().any(
+                |(site, _, path)| *site == EditSite::SystemMessageLift && path != "/messages/0"
+            ),
+            "{name}: only the leading turn is lifted: {edits:?}"
+        );
+    }
 }

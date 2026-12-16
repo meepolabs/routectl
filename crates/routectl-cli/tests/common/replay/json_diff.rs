@@ -163,16 +163,14 @@ pub enum DivergenceKind {
 /// lane it was measured on. On the anthropic-ingress lane, against the
 /// current corpus:
 ///
-/// - **`SystemTurnPolicy::Forward` emits system turns IN PLACE**
-///   (`anthropic_api/messages.rs:1336`). The policy is resolved
-///   per-request at `anthropic_api/request.rs:577` from
-///   `forward_system_turns && filtered_system.is_some()`, so a fixture
-///   captured under Forward keeps its system turns on the wire and
-///   removing them from the ingress side would INTRODUCE a misalignment
-///   that is not there. No current fixture was captured under Forward, so
-///   this is a caveat for future captures rather than a present bug --
-///   re-derive it before trusting a system-turn normalizer, do not assume
-///   it still holds.
+/// - **Only the LEADING run of system turns is lifted** on a lane that
+///   accepts an in-message system turn (`resolve_system_turn_policy`,
+///   `anthropic_api/request.rs`), and only when no canonical `system`
+///   ships. Every later system turn rides the wire in place (on the
+///   Anthropic ingress always), so a fixture whose later turns stayed on
+///   the wire would get a misalignment INTRODUCED by removing them from the
+///   ingress side. Re-derive this before trusting a system-turn normalizer,
+///   do not assume it still holds.
 /// - **Unsigned-thinking stripping can drop whole turns**
 ///   (`anthropic_api/messages.rs:248-250`). The corpus does carry
 ///   thinking blocks, but none was observed dropping a turn, so a
@@ -768,13 +766,13 @@ mod tests {
     }
 
     /// A caller's normalization step: drop every `role:"system"` turn
-    /// from `.messages`, matching the system-turn lift under
-    /// `SystemTurnPolicy::Lift`. That policy is resolved per-request at
-    /// `crates/routectl-providers/src/anthropic_api/request.rs:577` from
-    /// `forward_system_turns && filtered_system.is_some()`, so this
-    /// removal is only the right normalization for a Lift-policy
-    /// capture -- under `Forward` the turns ride the wire in place and
-    /// removing them would introduce a misalignment.
+    /// from `.messages`, matching a capture whose system turns were all
+    /// lifted. The policy is resolved per request by
+    /// `resolve_system_turn_policy`
+    /// (`crates/routectl-providers/src/anthropic_api/request.rs`), and on a
+    /// lane that accepts an in-message system turn only the leading run is
+    /// lifted, so this removal is only the right normalization for a
+    /// capture with no later turn on the wire.
     fn without_system_turns(body: &Value) -> Value {
         let mut out = body.clone();
         let kept: Vec<Value> = out["messages"]

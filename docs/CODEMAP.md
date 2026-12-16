@@ -1804,6 +1804,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   plus a `tool_addition` system turn) through the anthropic-api, Bedrock
   Invoke, openai-compat, Responses and Gemini egresses, pinning
   where the turn and its unmodeled block survive or are counted as lost
+- `tests/later_system_turns.rs` -- leading vs later system turns on the
+  anthropic-api, Bedrock Mantle and Bedrock Invoke egresses: only the leading
+  run is lifted, a later turn rides in place or in the adjacent user turn,
+  and the wire `system` stays byte-identical
 - `tests/contract_egress_openai_responses.rs` -- canonical -> OpenAI Responses
   body snapshots; pins flat tool/tool_choice shapes, the api-key
   `max_output_tokens` passthrough, and the bedrock-mantle store lock

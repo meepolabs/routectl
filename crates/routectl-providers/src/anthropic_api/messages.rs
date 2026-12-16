@@ -5,9 +5,10 @@
 //! `build_assistant_content` (which threads `reasoning_details` back as
 //! Thinking / RedactedThinking blocks and re-emits OpenAI-shape
 //! `tool_calls` as ToolUse blocks for multi-turn replay); `Role::System`
-//! is either FORWARDED in place as a wire `role: "system"` turn or
-//! dropped, per the [`SystemTurnPolicy`] the caller resolves from
-//! canonical-`system` presence; Role::Tool becomes a synthesized
+//! is either left to the legacy lift, FORWARDED in place as a wire
+//! `role: "system"` turn, or carried as text into the adjacent user turn
+//! where a system turn cannot stand, per the [`SystemTurnPolicy`] the
+//! caller resolves; Role::Tool becomes a synthesized
 //! user-role message carrying a tool_result block, and a run of
 //! consecutive Role::Tool turns folds into ONE such message with one
 //! block per turn.
@@ -93,16 +94,15 @@ use super::types::{AnthropicContent, AnthropicMessage, AnthropicRole, ContentBlo
 ///   `build_assistant_content` path still fills the wire content array
 ///   from `reasoning_details` / `tool_calls` when those are present,
 ///   so we keep the message in that case. Preserve never strips, so
-///   this drop path does not run under Preserve. One exception, and only
-///   under [`SystemTurnPolicy::Forward`]: a message whose nearest preceding
-///   turn that reaches the wire is a `Role::System` turn is KEPT, since a
-///   wire `system` turn must precede an `assistant` turn or end the array
-///   and the drop would strand it. The kept turn ships through
-///   `build_assistant_content`'s empty-blocks backstop. A system turn the
-///   forwarded screen drops (empty, blank, or only the billing fingerprint)
-///   never reaches the wire, so it is looked past rather than counted.
-///   Under `Lift` no system turn reaches the wire, so the positional
-///   rationale does not apply and the drop stands.
+///   this drop path does not run under Preserve. One exception: a message
+///   whose nearest preceding turn that reaches the wire is a `Role::System`
+///   turn the lift did not consume is KEPT, since a wire `system` turn must
+///   precede an `assistant` turn or end the array and the drop would strand
+///   it. The kept turn ships through `build_assistant_content`'s
+///   empty-blocks backstop. A system turn the lift consumed, or the
+///   forwarded screen drops (empty, blank, or only the billing
+///   fingerprint), never reaches the wire, so it is looked past rather than
+///   counted.
 ///
 /// One structured DEBUG line fires per request when stripping occurs,
 /// carrying the provider id, the exact count of dropped blocks, the
@@ -119,9 +119,9 @@ use super::types::{AnthropicContent, AnthropicMessage, AnthropicRole, ContentBlo
 /// here and the emit downstream cannot drift into keeping a turn that
 /// then emits nothing.
 ///
-/// `system_turns` is the same policy `translate_messages` receives: it
-/// gates ONLY the preceding-system drop-refusal above, so a lane that
-/// never ships a wire system turn keeps its previous drop behavior.
+/// `system_turns` is the policy resolved for `req.messages`, in its
+/// indices: it gates ONLY the preceding-system drop-refusal above, so a lane
+/// that never ships a wire system turn keeps its previous drop behavior.
 ///
 /// Returns `Cow::Borrowed(&req.messages)` on the no-strip path (Preserve,
 /// or Strip/Auto with nothing to strip) so unmodified requests don't pay
@@ -225,7 +225,7 @@ pub(super) fn normalize_replay_invariants_tracked<'a>(
         let droppable = rebuilt.content_empty
             && !has_tool_calls
             && !has_emittable_reasoning
-            && !follows_wire_system_turn(&out, system_turns);
+            && !follows_wire_system_turn(&out, &source_indices, system_turns);
         // Removal emptied this message and there is no other content the
         // wire can serialize: no tool_calls, and every reasoning_detail is
         // non-emittable. Anthropic's wire spec rejects content: [] for
@@ -510,17 +510,24 @@ fn message_has_unsigned_thinking(msg: &Message) -> bool {
 /// that reaches the wire. On the Anthropic wire a `system` turn must precede
 /// an `assistant` turn or end the array, so dropping the assistant turn after
 /// one would leave it followed by a user turn, a shape the upstream rejects.
-/// Only [`SystemTurnPolicy::Forward`] puts a system turn on the wire, and
-/// only one the forwarded screen keeps: a screened-out turn leaves no wire
+/// A system turn reaches the wire when the lift did not consume it and the
+/// forwarded screen keeps it: a lifted or screened-out turn leaves no wire
 /// message to strand, so the walk looks past it to the turn before.
-fn follows_wire_system_turn(out: &[Message], system_turns: SystemTurnPolicy) -> bool {
-    if system_turns != SystemTurnPolicy::Forward {
-        return false;
-    }
+/// `sources` names the request index of each message in `out`, the index the
+/// policy speaks in.
+fn follows_wire_system_turn(
+    out: &[Message],
+    sources: &[usize],
+    system_turns: SystemTurnPolicy,
+) -> bool {
     out.iter()
+        .zip(sources)
         .rev()
-        .find(|m| !matches!(m.role, Role::System) || forwarded_system_turn_reaches_wire(&m.content))
-        .is_some_and(|m| matches!(m.role, Role::System))
+        .find(|(m, source)| {
+            !matches!(m.role, Role::System)
+                || (!system_turns.lifts(**source) && forwarded_system_turn_reaches_wire(&m.content))
+        })
+        .is_some_and(|(m, _)| matches!(m.role, Role::System))
 }
 
 /// True iff `detail` will produce an Anthropic content block in
@@ -1327,12 +1334,12 @@ fn ensure_min_tool_result_content(content: Value) -> Value {
 /// Iterate the canonical messages and produce the Anthropic-shaped
 /// per-role list.
 ///
-/// `Role::System` turns are governed by `policy`: under
-/// [`SystemTurnPolicy::Forward`] each one is emitted IN PLACE at its
-/// original position as a wire `role: "system"` message; under
-/// [`SystemTurnPolicy::Lift`] the legacy lift has already consumed them
-/// into the wire `system` field, so re-emitting them here would
-/// duplicate.
+/// `Role::System` turns are governed by `policy`, in the indices of
+/// `messages`: a turn the legacy lift already consumed into the wire
+/// `system` field is not re-emitted, which would duplicate it; every other
+/// one is emitted IN PLACE at its original position as a wire
+/// `role: "system"` message, or, when the policy checks its position and the
+/// next wire message is a user turn, carried as text into a user message.
 ///
 /// A run of CONSECUTIVE `Role::Tool` turns (the parallel-tool-call reply
 /// shape) folds into one user message carrying one `tool_result` block per
@@ -1372,9 +1379,9 @@ pub(super) fn translate_messages(
     );
     // The THIRD withhold site on this lane, sharing the caller's tally so a
     // request stripping here and on a canonical surface still counts once.
-    // Forward policy runs only when a canonical system survives, so this and
-    // the legacy lift are exclusive today -- but the class is counted per
-    // request, not per surface.
+    // A request can reach both this and the legacy lift (a leading run lifted,
+    // a later turn screened here), and the class is counted per request,
+    // not per surface.
     if system_turns.billing_blocks_stripped > 0 || system_turns.billing_turns_dropped > 0 {
         fingerprint.record();
     }
@@ -1383,6 +1390,7 @@ pub(super) fn translate_messages(
     let (wire, ledger) = out?;
     ledger.verify(id, wire.messages.len())?;
     declare_dropped_system_turns(tap, &system_turns);
+    declare_carried_system_turns(tap, &system_turns.carried_turns, &wire.carry_edits);
     declare_joined_member_rewrites(tap, &wire.joined_member_rewrites);
     declare_seam_member_adds(tap, &wire.seam_member_adds);
     Ok((wire.messages, WireOrigins(wire.origins)))
@@ -1482,6 +1490,29 @@ fn declare_dropped_system_turns(
     }
 }
 
+/// Declare each system turn whose text was carried into an adjacent user
+/// message: the turn removed at its canonical index, and the change to the
+/// message it landed in.
+fn declare_carried_system_turns(
+    tap: Option<&routectl_core::wire_check::WireTap>,
+    carried: &[usize],
+    edits: &[(routectl_core::wire_check::EditKind, String)],
+) {
+    use routectl_core::wire_check::{EditKind, EditSite};
+
+    for index in carried {
+        super::wire_edits::declare(
+            tap,
+            EditSite::DialectFieldStrip,
+            format!("/messages/{index}"),
+            EditKind::Remove,
+        );
+    }
+    for (kind, path) in edits {
+        super::wire_edits::declare(tap, EditSite::DialectFieldStrip, path.clone(), *kind);
+    }
+}
+
 /// Test-only shim: drive `translate_messages` without threading a
 /// fingerprint tally. Production always threads the caller's tally so the
 /// forwarded-turn withhold joins the per-request count; a test asserting
@@ -1498,21 +1529,118 @@ pub(super) fn translate_messages_untallied(
         .map(|(messages, _)| messages)
 }
 
-/// Whether a canonical `Role::System` turn reaches the wire as a
-/// `role: "system"` message or is treated as already consumed.
+/// Which canonical `Role::System` turns the legacy lift consumed into the
+/// wire `system` field, and where each other one reaches the wire.
 ///
-/// Resolved by the caller from canonical-`system` presence and passed in,
-/// never derived here: the two branches are mutually exclusive by
-/// construction, and a walk that re-derived the discriminator could
-/// disagree with the branch that built the wire `system` field.
+/// Resolved by the caller from canonical-`system` presence, the lane, the
+/// request's provenance and its leading system-turn run, and passed in, never
+/// derived here: the walk and the branch that built the wire `system` field
+/// must agree on which turns the lift took, and a walk that re-derived it
+/// could disagree.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum SystemTurnPolicy {
-    /// A canonical top-level `system` is shipping, so the legacy lift did
-    /// not run and nothing else owns these turns: emit each in place.
-    Forward,
-    /// No canonical top-level `system`: the legacy lift consumed these
-    /// turns into the wire `system` field.
+    /// Every `Role::System` turn was consumed by the legacy lift: the lane's
+    /// target API has no in-message system role.
     Lift,
+    /// The first `leading` messages are the leading system-turn run, which
+    /// the legacy lift consumed when `lift_leading` is set (no canonical
+    /// top-level `system` ships) and which otherwise rides in place as sent.
+    /// Every later `Role::System` turn reaches the wire, placed per `later`.
+    Place {
+        leading: usize,
+        lift_leading: bool,
+        later: LaterSystemTurns,
+    },
+}
+
+/// Where a later `Role::System` turn, one after the leading run, reaches the
+/// wire.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum LaterSystemTurns {
+    /// In place as a `role: "system"` message wherever the client put it:
+    /// a client speaking the Anthropic wire sent that shape itself.
+    AsSent,
+    /// In place where the wire accepts a system turn (an `assistant` turn
+    /// follows, or nothing does). Before any other turn, a position the wire
+    /// rejects, a text-only turn's text rides in the adjacent user message
+    /// instead; a turn carrying anything else stays in place.
+    PositionChecked,
+}
+
+impl SystemTurnPolicy {
+    /// No turn lifted; every system turn rides in place as sent.
+    #[cfg(test)]
+    pub(super) const FORWARD: Self = Self::Place {
+        leading: 0,
+        lift_leading: false,
+        later: LaterSystemTurns::AsSent,
+    };
+
+    /// Whether the lift consumed the `Role::System` turn at `index`.
+    pub(super) const fn lifts(self, index: usize) -> bool {
+        match self {
+            Self::Lift => true,
+            Self::Place {
+                leading,
+                lift_leading,
+                ..
+            } => lift_leading && index < leading,
+        }
+    }
+
+    /// The messages the lift reads: all of them, the leading run, or none.
+    /// The slice starts at index 0, so its indices are the request's own.
+    pub(super) fn lifted_messages(self, messages: &[Message]) -> &[Message] {
+        match self {
+            Self::Lift => messages,
+            Self::Place {
+                leading,
+                lift_leading: true,
+                ..
+            } => &messages[..leading.min(messages.len())],
+            Self::Place { .. } => &[],
+        }
+    }
+
+    /// Whether the system turn at `index` is placed by its position rather
+    /// than shipped where it stands.
+    const fn position_checks(self, index: usize) -> bool {
+        match self {
+            Self::Lift => false,
+            Self::Place { leading, later, .. } => {
+                index >= leading && matches!(later, LaterSystemTurns::PositionChecked)
+            }
+        }
+    }
+
+    /// The same policy over the messages left after an earlier pass removed
+    /// some (`source_indices` names where each kept one stood; `None`:
+    /// nothing was removed). The leading run is a prefix of the request, so
+    /// what is kept of it is a prefix of the kept messages.
+    pub(super) fn through(self, source_indices: Option<&[usize]>) -> Self {
+        match (self, source_indices) {
+            (
+                Self::Place {
+                    leading,
+                    lift_leading,
+                    later,
+                },
+                Some(sources),
+            ) => Self::Place {
+                leading: sources.iter().take_while(|&&s| s < leading).count(),
+                lift_leading,
+                later,
+            },
+            (policy, _) => policy,
+        }
+    }
+
+    /// Whether the system turn `msg` at `index` reaches the wire as a
+    /// `role: "system"` message whatever follows it, once it survives the
+    /// screen.
+    fn always_in_place(self, index: usize, msg: &Message) -> bool {
+        !self.lifts(index) && (!self.position_checks(index) || msg.stays_in_place())
+    }
 }
 
 /// Aggregated system-turn diagnostics for ONE outbound attempt: one DEBUG
@@ -1525,6 +1653,7 @@ pub(super) enum SystemTurnPolicy {
 struct SystemTurnTally<'a> {
     provider: &'a str,
     forwarded: usize,
+    carried: usize,
     billing_blocks_stripped: usize,
     billing_turns_dropped: usize,
     empty_turns_dropped: usize,
@@ -1537,6 +1666,9 @@ struct SystemTurnTally<'a> {
     /// `(into, merged)` canonical indices of the same-role pairs joined
     /// across a dropped turn.
     merged_turns: Vec<(usize, usize)>,
+    /// Canonical index of each system turn whose text rode in an adjacent
+    /// user message.
+    carried_turns: Vec<usize>,
 }
 
 impl<'a> SystemTurnTally<'a> {
@@ -1544,6 +1676,7 @@ impl<'a> SystemTurnTally<'a> {
         Self {
             provider,
             forwarded: 0,
+            carried: 0,
             billing_blocks_stripped: 0,
             billing_turns_dropped: 0,
             empty_turns_dropped: 0,
@@ -1552,7 +1685,13 @@ impl<'a> SystemTurnTally<'a> {
             merges_skipped: 0,
             dropped_turns: Vec::new(),
             merged_turns: Vec::new(),
+            carried_turns: Vec::new(),
         }
+    }
+
+    const fn record_placed(&mut self, in_place: usize, carried: usize) {
+        self.forwarded = self.forwarded.saturating_add(in_place);
+        self.carried = self.carried.saturating_add(carried);
     }
 
     const fn record_forwarded(&mut self) {
@@ -1587,12 +1726,13 @@ impl<'a> SystemTurnTally<'a> {
     }
 
     fn flush(&self) {
-        if self.forwarded > 0 {
+        if self.forwarded > 0 || self.carried > 0 {
             tracing::debug!(
                 provider = self.provider,
                 system_turns_forwarded = self.forwarded,
-                "forwarding mid-conversation system turns in place: a canonical \
-                 top-level system is shipping, so the legacy lift did not consume them"
+                system_turns_carried_into_user_turn = self.carried,
+                "placing mid-conversation system turns: in place as a system turn, or as \
+                 text in the adjacent user turn where a system turn cannot stand"
             );
         }
         if self.billing_blocks_stripped > 0 || self.empty_turns_dropped > 0 {
@@ -1627,6 +1767,7 @@ struct MessageLedger {
     system_turns_dropped_by_billing_strip: usize,
     system_turns_dropped_as_empty: usize,
     merged_across_dropped_system_turn: usize,
+    system_turns_carried_into_user_turn: usize,
 }
 
 impl MessageLedger {
@@ -1643,6 +1784,7 @@ impl MessageLedger {
             .saturating_sub(self.system_turns_dropped_by_billing_strip)
             .saturating_sub(self.system_turns_dropped_as_empty)
             .saturating_sub(self.merged_across_dropped_system_turn)
+            .saturating_sub(self.system_turns_carried_into_user_turn)
     }
 
     fn verify(&self, id: &str, emitted: usize) -> Result<()> {
@@ -1657,7 +1799,8 @@ impl MessageLedger {
                  accounted for {expected} (consumed {}, tool turns {} folded into {} \
                  messages, system turns {} consumed by the legacy lift, {} dropped \
                  by the billing/attribution screen and {} dropped as empty, {} \
-                 messages merged across a dropped system turn)",
+                 messages merged across a dropped system turn, {} system turns \
+                 carried into a user turn)",
                 self.consumed,
                 self.tool_turns_consumed,
                 self.tool_runs_emitted,
@@ -1665,6 +1808,7 @@ impl MessageLedger {
                 self.system_turns_dropped_by_billing_strip,
                 self.system_turns_dropped_as_empty,
                 self.merged_across_dropped_system_turn,
+                self.system_turns_carried_into_user_turn,
             ),
             RefusalReason::TranslationAccounting,
         ))
@@ -1693,13 +1837,22 @@ fn translate_messages_threaded(
         let msg = &messages[i];
         match &msg.role {
             Role::System => {
-                match policy {
-                    SystemTurnPolicy::Lift => {
-                        ledger.system_turns_consumed_by_lift += 1;
-                    }
-                    SystemTurnPolicy::Forward => {
-                        emit_forwarded_system_turn(i, msg, &mut wire, &mut ledger, system_turns);
-                    }
+                if policy.lifts(i) {
+                    ledger.system_turns_consumed_by_lift += 1;
+                } else {
+                    let placement = if policy.always_in_place(i, msg) {
+                        Placement::InPlace
+                    } else {
+                        Placement::ByPosition
+                    };
+                    emit_forwarded_system_turn(
+                        i,
+                        msg,
+                        placement,
+                        &mut wire,
+                        &mut ledger,
+                        system_turns,
+                    );
                 }
                 i += 1;
             }
@@ -1755,8 +1908,12 @@ fn translate_messages_threaded(
             }
         }
     }
+    wire.release_held();
     system_turns.record_merges_skipped(wire.merges_skipped);
+    system_turns.record_placed(wire.held_in_place, wire.carried.len());
+    ledger.system_turns_carried_into_user_turn += wire.carried.len();
     system_turns.merged_turns = std::mem::take(&mut wire.merged);
+    system_turns.carried_turns = std::mem::take(&mut wire.carried);
     Ok((wire, ledger))
 }
 
@@ -1792,6 +1949,34 @@ struct WireMessages {
     /// `(canonical index, name)` of each carried member a same-role join
     /// across a dropped system turn added to the earlier turn from the later.
     seam_member_adds: Vec<(usize, String)>,
+    /// Position-checked system turns waiting for the next wire message,
+    /// which decides where they go.
+    held: Vec<HeldSystemTurn>,
+    /// How many held turns were released in place as `role: "system"`.
+    held_in_place: usize,
+    /// Canonical index of each held turn whose text was carried into an
+    /// adjacent user message.
+    carried: Vec<usize>,
+    /// What each carry did to the user message it landed in, as
+    /// `(kind, pointer)` at canonical indices; recorded only when
+    /// `records_joins`.
+    carry_edits: Vec<(routectl_core::wire_check::EditKind, String)>,
+}
+
+/// A position-checked system turn that survived the screen, not yet placed.
+struct HeldSystemTurn {
+    origin: usize,
+    message: AnthropicMessage,
+}
+
+/// How a system turn the lift did not consume is placed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    /// As a `role: "system"` message where it stands.
+    InPlace,
+    /// Where the next wire message allows: see
+    /// [`LaterSystemTurns::PositionChecked`].
+    ByPosition,
 }
 
 /// What joining a later message's carried members into an earlier one did.
@@ -1850,10 +2035,75 @@ impl WireMessages {
             carriers,
             joined_member_rewrites: Vec::new(),
             seam_member_adds: Vec::new(),
+            held: Vec::new(),
+            held_in_place: 0,
+            carried: Vec::new(),
+            carry_edits: Vec::new(),
         }
     }
 
-    fn push(&mut self, origin: usize, msg: AnthropicMessage, ledger: &mut MessageLedger) {
+    /// Hold a position-checked system turn until the next wire message.
+    fn hold(&mut self, origin: usize, message: AnthropicMessage) {
+        self.held.push(HeldSystemTurn { origin, message });
+    }
+
+    /// Ship every held turn in place: the message that follows them is not a
+    /// user turn, or nothing follows.
+    fn release_held(&mut self) {
+        for held in std::mem::take(&mut self.held) {
+            self.messages.push(held.message);
+            self.origins.push(held.origin);
+            self.held_in_place += 1;
+        }
+    }
+
+    /// Carry every held turn's text into a user message, since a system turn
+    /// directly before user turn `next` is a position the wire rejects:
+    /// appended to the preceding wire message when that is a user message,
+    /// otherwise placed at the start of `next`, after any `tool_result`
+    /// blocks, which must lead it.
+    fn carry_held(&mut self, next_origin: usize, next: &mut AnthropicMessage) {
+        let held = std::mem::take(&mut self.held);
+        self.carried.extend(held.iter().map(|h| h.origin));
+        let carried: Vec<ContentBlock> = held
+            .into_iter()
+            .flat_map(|h| content_into_blocks(h.message.content))
+            .collect();
+        let preceding_user = self
+            .messages
+            .last_mut()
+            .zip(self.origins.last().copied())
+            .filter(|(last, _)| matches!(last.role, AnthropicRole::User));
+        let (target, into, at) = match preceding_user {
+            Some((last, into)) => {
+                let at = block_count(&last.content);
+                (last, into, at)
+            }
+            None => {
+                let at = leading_tool_results(&next.content);
+                (next, next_origin, at)
+            }
+        };
+        if self.records_joins {
+            self.carry_edits
+                .extend(carry_edits(into, &target.content, at, carried.len()));
+        }
+        let mut blocks = content_into_blocks(std::mem::replace(
+            &mut target.content,
+            AnthropicContent::Blocks(Vec::new()),
+        ));
+        blocks.splice(at..at, carried);
+        target.content = AnthropicContent::Blocks(blocks);
+    }
+
+    fn push(&mut self, origin: usize, mut msg: AnthropicMessage, ledger: &mut MessageLedger) {
+        if !self.held.is_empty() {
+            if matches!(msg.role, AnthropicRole::User) {
+                self.carry_held(origin, &mut msg);
+            } else {
+                self.release_held();
+            }
+        }
         let across_seam = std::mem::take(&mut self.after_dropped_system_turn);
         if across_seam
             && let Some(last) = self.messages.last_mut()
@@ -1989,6 +2239,45 @@ fn content_into_blocks(content: AnthropicContent) -> Vec<ContentBlock> {
     }
 }
 
+/// How many blocks `content` holds in block form.
+fn block_count(content: &AnthropicContent) -> usize {
+    match content {
+        AnthropicContent::Text(text) => usize::from(!text.is_empty()),
+        AnthropicContent::Blocks(blocks) => blocks.len(),
+    }
+}
+
+/// How many `tool_result` blocks lead `content`; they must stay first.
+fn leading_tool_results(content: &AnthropicContent) -> usize {
+    match content {
+        AnthropicContent::Text(_) => 0,
+        AnthropicContent::Blocks(blocks) => blocks
+            .iter()
+            .take_while(|b| matches!(b, ContentBlock::ToolResult { .. }))
+            .count(),
+    }
+}
+
+/// The edits carrying `count` blocks into message `into` at block `at` makes
+/// to its content: a string becomes an array, which rewrites it whole, and
+/// an array gains one element per block.
+fn carry_edits(
+    into: usize,
+    content: &AnthropicContent,
+    at: usize,
+    count: usize,
+) -> Vec<(routectl_core::wire_check::EditKind, String)> {
+    use routectl_core::wire_check::EditKind;
+    match content {
+        AnthropicContent::Text(_) => {
+            vec![(EditKind::Rewrite, format!("/messages/{into}/content"))]
+        }
+        AnthropicContent::Blocks(_) => (at..at + count)
+            .map(|block| (EditKind::Add, format!("/messages/{into}/content/{block}")))
+            .collect(),
+    }
+}
+
 fn plain_text_block(text: String) -> ContentBlock {
     ContentBlock::Text {
         text,
@@ -2025,6 +2314,7 @@ fn breakpoint_slot(block: &mut ContentBlock) -> Option<&mut Option<CacheControl>
 fn emit_forwarded_system_turn(
     index: usize,
     msg: &Message,
+    placement: Placement,
     wire: &mut WireMessages,
     ledger: &mut MessageLedger,
     system_turns: &mut SystemTurnTally<'_>,
@@ -2034,16 +2324,18 @@ fn emit_forwarded_system_turn(
     system_turns.record_billing_stripped(screened.blocks_stripped);
     match screened.verdict {
         SystemTurnVerdict::Forward(kept) => {
-            wire.push(
-                index,
-                AnthropicMessage {
-                    role: AnthropicRole::System,
-                    content: translate_simple_content(&kept, wire.carriers),
-                    extras: wire.carriers.message(msg),
-                },
-                ledger,
-            );
-            system_turns.record_forwarded();
+            let message = AnthropicMessage {
+                role: AnthropicRole::System,
+                content: translate_simple_content(&kept, wire.carriers),
+                extras: wire.carriers.message(msg),
+            };
+            match placement {
+                Placement::InPlace => {
+                    wire.push(index, message, ledger);
+                    system_turns.record_forwarded();
+                }
+                Placement::ByPosition => wire.hold(index, message),
+            }
             return;
         }
         SystemTurnVerdict::DroppedBilling => {

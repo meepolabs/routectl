@@ -194,7 +194,7 @@ fn the_legacy_lift_billing_strip_counts_one_policy_action() {
 }
 
 /// PER-ARM cover for the FORWARDED-TURN withhold site, the third surface on
-/// this lane. It is reachable only under `SystemTurnPolicy::Forward`, which
+/// this lane. It is reachable only under `SystemTurnPolicy::FORWARD`, which
 /// needs a canonical system present -- so unlike the other two sites this one
 /// requires BOTH a clean canonical system AND a billing block in a forwarded
 /// `Role::System` turn. The Anthropic ingress forwards such turns unlifted,

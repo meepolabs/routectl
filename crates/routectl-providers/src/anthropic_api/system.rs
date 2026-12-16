@@ -6,11 +6,12 @@
 //! backwards-compat fallback that lifts `Role::System` messages into a
 //! flat system text for direct callers that bypass an ingress, dropping the
 //! Claude Code billing/attribution block per text part before joining so
-//! the fingerprint never reaches a third-party host via the lift. With a
-//! canonical system present the anthropic-api egress forwards the
-//! `Role::System` turns in place (see `messages::SystemTurnPolicy`); a
-//! lane that cannot forward them lifts every turn left in the messages and
-//! appends the lifted text after it (`append_system`).
+//! the fingerprint never reaches a third-party host via the lift. On a lane
+//! that accepts an in-message system turn only the leading run of
+//! `Role::System` turns is lifted, and only with no canonical system; later
+//! turns stay at their position (see `messages::SystemTurnPolicy`). A lane
+//! that cannot forward them lifts every turn left in the messages and
+//! appends the lifted text after the canonical system (`append_system`).
 //! All are `pub(crate)` so the Bedrock Converse egress can reuse the
 //! canonical-side mapping (single source of truth).
 
@@ -64,8 +65,9 @@ pub fn translate_system_carrying(s: &SystemContent, carriers: Carriers) -> Anthr
 /// can emit a single contents-free WARN. Returns None when nothing survives
 /// the strip (the system collapses to absent).
 ///
-/// On anthropic-api the both-present case forwards the turns in place, and
-/// the forwarding walk runs the same billing predicate per block.
+/// The caller passes only the turns it lifts. A turn it does not lift rides
+/// the wire, and the forwarding walk runs the same billing predicate per
+/// block.
 pub fn lift_legacy_system_stripped(
     messages: &[Message],
     dropped: &mut bool,

@@ -104,7 +104,7 @@ fn st_roles(out: &[AnthropicMessage]) -> Vec<&'static str> {
 }
 
 fn st_forward(messages: &[Message]) -> Vec<AnthropicMessage> {
-    translate_messages_untallied("anthropic", messages, SystemTurnPolicy::Forward)
+    translate_messages_untallied("anthropic", messages, SystemTurnPolicy::FORWARD)
         .expect("translate")
 }
 
@@ -378,7 +378,7 @@ fn whole_turn_drop_is_refused_after_a_system_turn() {
         "anthropic",
         &req,
         CoreHistoryReasoning::Auto,
-        SystemTurnPolicy::Forward,
+        SystemTurnPolicy::FORWARD,
         &mut passthrough_tally(),
     )
     .expect("strip");
@@ -438,7 +438,7 @@ fn whole_turn_drop_still_fires_without_a_preceding_system_turn() {
         "anthropic",
         &req,
         CoreHistoryReasoning::Auto,
-        SystemTurnPolicy::Forward,
+        SystemTurnPolicy::FORWARD,
         &mut passthrough_tally(),
     )
     .expect("strip");
@@ -533,7 +533,7 @@ fn st_strip_then_forward(messages: Vec<Message>) -> (Vec<&'static str>, Vec<Anth
         "anthropic",
         &req,
         CoreHistoryReasoning::Auto,
-        SystemTurnPolicy::Forward,
+        SystemTurnPolicy::FORWARD,
         &mut passthrough_tally(),
     )
     .expect("strip");
@@ -768,7 +768,7 @@ fn empty_forwarded_system_turn_after_compaction_is_dropped() {
         let messages = vec![st_user("hi"), st_system(content), st_assistant("ok")];
 
         // Act
-        let out = translate_messages_untallied("anthropic", &messages, SystemTurnPolicy::Forward)
+        let out = translate_messages_untallied("anthropic", &messages, SystemTurnPolicy::FORWARD)
             .unwrap_or_else(|e| panic!("{name}: an empty system turn must not be refused: {e}"));
 
         // Assert

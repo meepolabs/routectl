@@ -33,14 +33,13 @@
 //!
 //! The `_for_pair` form, not the lane-only one, is what this harness calls,
 //! and the difference is load-bearing: the system-turn rewrite is applied
-//! ONLY to a pair that evidences a lift (ingress carries in-band
-//! `role:"system"` turns, the wire carries none). Applied unconditionally it
-//! would manufacture the very misalignment it exists to remove on every
-//! capture whose turns rode the wire in place -- the Forward policy, which
-//! is what a top-level `system` from the client selects. Equal nonzero
-//! counts are diffed raw and adjudicate clean; a PARTIAL loss is diffed raw
-//! too and stays a finding, because the production lift takes every system
-//! turn or none.
+//! ONLY to a pair that evidences a lift (the wire lost exactly the ingress's
+//! leading `role:"system"` turns). Applied unconditionally it would
+//! manufacture the very misalignment it exists to remove on every capture
+//! whose turns rode the wire in place, which is what a top-level `system`
+//! from the client selects. Equal nonzero counts are diffed raw and
+//! adjudicate clean; any other loss is diffed raw too and stays a finding,
+//! because the production lift takes exactly the leading run.
 //!
 //! # Verdicts
 //!
@@ -984,8 +983,8 @@ mod tests {
                 {"type": "text", "text": "identity line"},
             ],
             "messages": [
-                {"role": "user", "content": "first turn"},
                 {"role": "system", "content": "lifted out of the array"},
+                {"role": "user", "content": "first turn"},
                 {"role": "assistant", "content": "second turn"},
             ],
         });
@@ -1100,7 +1099,7 @@ mod tests {
     fn failure_text_reports_paths_and_kinds_without_echoing_content() {
         let secret = "synthetic-prose-that-must-not-be-echoed";
         let mut lossy = all_transforms("content-bearing");
-        lossy.ingress_request["messages"][0]["content"] = json!(secret);
+        lossy.ingress_request["messages"][1]["content"] = json!(secret);
         let corpus = vec![lossy];
 
         let failing = run(&corpus);
@@ -1562,7 +1561,7 @@ mod tests {
     fn the_normalizer_runs_before_the_diff_so_a_middle_removal_reconciles() {
         let f = all_transforms("normalized");
 
-        // POSITIVE CONTROL: diffed RAW, the middle removal shifts every
+        // POSITIVE CONTROL: diffed RAW, the leading removal shifts every
         // later element and the pair does not reconcile.
         let raw = diff_all(&f.outgoing_request, &f.ingress_request, &[]);
         let raw_messages = raw
@@ -1612,21 +1611,27 @@ mod tests {
         json!({"role": "assistant", "content": text})
     }
 
-    /// CONTROL 1: the pair that DID experience the lift -- ingress carries
-    /// system turns, the wire carries none -- still normalizes, realigns,
-    /// and counts its hit.
+    /// CONTROL 1: the pair that DID experience the lift -- ingress leads
+    /// with system turns, the wire carries only the later one -- still
+    /// normalizes, realigns, and counts its hit.
     #[test]
     fn a_lifted_pair_is_normalized_and_realigns() {
         let lifted = system_turn_pair(
             "lifted",
             json!([
-                user("one"),
                 system("lifted out of the array"),
-                assistant("two"),
                 system("also lifted"),
+                user("one"),
+                system("stays in place"),
+                assistant("two"),
                 user("three"),
             ]),
-            json!([user("one"), assistant("two"), user("three")]),
+            json!([
+                user("one"),
+                system("stays in place"),
+                assistant("two"),
+                user("three"),
+            ]),
         );
 
         // POSITIVE CONTROL: diffed RAW the removal shifts every later
@@ -1654,8 +1659,8 @@ mod tests {
         );
     }
 
-    /// CONTROL 2: the Forward-policy pair -- equal NONZERO counts, the turns
-    /// rode the wire in place. The rewrite must not fire, because removing
+    /// CONTROL 2: the in-place pair -- equal NONZERO counts, the turns rode
+    /// the wire in place. The rewrite must not fire, because removing
     /// them from the ingress side would manufacture a misalignment the wire
     /// never carried.
     #[test]
@@ -1686,8 +1691,8 @@ mod tests {
         );
     }
 
-    /// CONTROL 3: a PARTIAL loss is not a lift. The production lift takes
-    /// every `Role::System` turn or none, so turns that are partly gone went
+    /// CONTROL 3: losing a LATER turn is not a lift. The production lift
+    /// takes exactly the leading run, so a later turn that is gone went
     /// somewhere else and must stay a finding -- this is what keeps the
     /// thinking-drop class visible instead of absorbed.
     #[test]
@@ -1740,7 +1745,7 @@ mod tests {
     fn a_divergence_outside_the_system_turns_still_fails_on_a_lifted_pair() {
         let mut lossy = system_turn_pair(
             "lifted-and-lossy",
-            json!([user("one"), system("lifted"), assistant("two")]),
+            json!([system("lifted"), user("one"), assistant("two")]),
             json!([user("one"), assistant("two")]),
         );
         lossy.outgoing_request["max_tokens"] = json!(512);
@@ -1764,32 +1769,41 @@ mod tests {
         );
     }
 
-    /// The counts the gate reads, over the four shapes it distinguishes,
+    /// The counts the gate reads, over the shapes it distinguishes,
     /// asserted directly on the predicate rather than through a walk.
     #[test]
-    fn the_lift_gate_reads_both_sides_and_treats_partial_loss_as_no_lift() {
-        let with_turns = json!({"messages": [user("one"), system("s"), assistant("two")]});
+    fn the_lift_gate_reads_both_sides_and_treats_other_loss_as_no_lift() {
+        let leading = json!({"messages": [system("s"), user("one"), assistant("two")]});
         let two_turns = json!({"messages": [system("a"), user("one"), system("b")]});
         let no_turns = json!({"messages": [user("one"), assistant("two")]});
+        let later_kept = json!({"messages": [user("one"), system("b")]});
         let one_turn = json!({"messages": [system("a"), user("one")]});
         let no_array = json!({"model": "m"});
 
-        assert_eq!(in_band_system_turns(&with_turns), 1);
+        assert_eq!(in_band_system_turns(&leading), 1);
         assert_eq!(in_band_system_turns(&two_turns), 2);
         assert_eq!(in_band_system_turns(&no_turns), 0);
         assert_eq!(in_band_system_turns(&no_array), 0);
 
         assert!(
-            system_turns_were_lifted(&with_turns, &no_turns),
-            "ingress turns plus a wire with none is the lift",
+            system_turns_were_lifted(&leading, &no_turns),
+            "a leading turn gone from a wire with none is the lift",
         );
         assert!(
-            !system_turns_were_lifted(&with_turns, &with_turns),
-            "equal nonzero counts are the Forward policy, not a lift",
+            system_turns_were_lifted(&two_turns, &later_kept),
+            "the leading turn gone and the later one kept is the lift",
+        );
+        assert!(
+            !system_turns_were_lifted(&leading, &leading),
+            "equal nonzero counts ride in place, not a lift",
         );
         assert!(
             !system_turns_were_lifted(&two_turns, &one_turn),
-            "a partial loss is not a lift",
+            "losing the later turn and keeping the leading one is not a lift",
+        );
+        assert!(
+            !system_turns_were_lifted(&two_turns, &no_turns),
+            "losing the later turn too is not a lift",
         );
         assert!(
             !system_turns_were_lifted(&no_turns, &no_turns),

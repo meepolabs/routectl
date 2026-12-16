@@ -270,8 +270,8 @@ fn system_turn_with_image(text: &str) -> Message {
     }
 }
 
-/// With no top-level system, Invoke lifts a system turn's text into the
-/// `system` field and counts its image lost under this lane, never the
+/// With no top-level system, Invoke lifts a leading system turn's text into
+/// the `system` field and counts its image lost under this lane, never the
 /// anthropic lane whose assembly builds the body. With a top-level system the
 /// turn rides in place, so nothing is lost or counted.
 #[test]
@@ -285,7 +285,7 @@ fn a_non_text_system_part_is_counted_on_the_invoke_lane() {
         let mut req = user_req();
         req.system = system.map(|s| routectl_core::SystemContent::Text(s.into()));
         let mut messages = req.messages.to_vec();
-        messages.push(system_turn_with_image("match this"));
+        messages.insert(0, system_turn_with_image("match this"));
         req.messages = messages.into();
 
         let before = (class_count(LANE, class), class_count("anthropic", class));
@@ -298,7 +298,7 @@ fn a_non_text_system_part_is_counted_on_the_invoke_lane() {
             assert_eq!(body["system"], json!("match this"), "{name}: {body}");
             assert!(!body.to_string().contains("example.com"), "{name}: {body}");
         } else {
-            assert_eq!(body["messages"][1]["role"], "system", "{name}: {body}");
+            assert_eq!(body["messages"][0]["role"], "system", "{name}: {body}");
         }
     }
 }

@@ -63,12 +63,14 @@ fn turn(role: Role, text: &str) -> Message {
     }
 }
 
-/// A top-level system and, when `with_turn`, a mid-conversation system turn.
+/// A top-level system and, when `with_turn`, a mid-conversation system turn
+/// before an assistant turn, a position the wire accepts.
 fn request(with_turn: bool, betas: &[&str]) -> ChatRequest {
     let mut messages = vec![turn(Role::User, "hi")];
     if with_turn {
         messages.push(turn(Role::System, "note"));
     }
+    messages.push(turn(Role::Assistant, "ok"));
     messages.push(turn(Role::User, "again"));
     ChatRequest {
         model: "claude".into(),

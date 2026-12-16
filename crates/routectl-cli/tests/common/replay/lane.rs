@@ -82,18 +82,20 @@
 //! silently ignored (`only_matchers_carry_a_fixture_gate` pins that).
 //!
 //! `system-turn-lift` still needs a gate, because whether the production
-//! lift ran is a property of the PAIR and not of either body: under the
-//! Forward system-turn policy the `role:"system"` turns ride the wire IN
-//! PLACE, and removing them from the ingress side then MANUFACTURES a
-//! misalignment the wire never carried -- one divergence per surviving
-//! index, on exactly the fixtures where nothing was lifted. So the gate
-//! lives at the CALL SITE: [`normalize_ingress_for_pair`] reads both
-//! bodies' system-turn counts through [`system_turns_were_lifted`] and
-//! consults the entry only when the pair evidences a lift.
+//! lift ran is a property of the PAIR and not of either body: beside a
+//! top-level `system` the `role:"system"` turns ride the wire IN PLACE, and
+//! removing them from the ingress side then MANUFACTURES a misalignment the
+//! wire never carried -- one divergence per surviving index, on exactly the
+//! fixtures where nothing was lifted. So the gate lives at the CALL SITE:
+//! [`normalize_ingress_for_pair`] reads both bodies' system-turn counts
+//! through [`system_turns_were_lifted`] and consults the entry only when the
+//! pair evidences a lift.
 //!
-//! PARTIAL loss is deliberately not a lift. The production lift takes
-//! every `Role::System` turn or none, so turns that are partly gone went
-//! to some other transform or to real wire loss and must stay a finding.
+//! Any other loss is deliberately not a lift. On this lane the production
+//! lift takes exactly the LEADING run of `Role::System` turns (those before
+//! the first other turn) and leaves every later one in place, so turns gone
+//! in any other pattern went to some other transform or to real wire loss
+//! and must stay a finding.
 //!
 //! # Path-string ambiguity: the decision taken here
 //!
@@ -760,27 +762,44 @@ pub fn in_band_system_turns(body: &Value) -> usize {
         })
 }
 
-/// Whether a fixture pair evidences the system-turn lift: the ingress
-/// carried in-band system turns and the wire carried none.
+/// How many `role: "system"` turns lead `.messages`, before the first turn
+/// of any other role: the run the production lift takes.
+fn leading_system_turns(body: &Value) -> usize {
+    body.get("messages")
+        .and_then(Value::as_array)
+        .map_or(0, |messages| {
+            messages
+                .iter()
+                .take_while(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+                .count()
+        })
+}
+
+/// Whether a fixture pair evidences the system-turn lift: the ingress led
+/// with in-band system turns, and the wire carried exactly the ingress's
+/// later ones and none leading.
 ///
 /// Two non-lifts this must keep distinguishing, because the ingress-side
 /// rewrite would MANUFACTURE a misalignment that was never on the wire in
 /// either:
 ///
-/// - EQUAL nonzero counts -- the Forward system-turn policy, where the
-///   turns ride the wire in place. Nothing was lifted, so nothing may be
-///   removed from the comparison's ingress side.
-/// - PARTIAL loss -- some turns gone, some still on the wire. The lift
-///   takes every `Role::System` turn or none, so a partial loss is some
-///   OTHER transform (or real wire loss) and has to stay a finding.
-///   Treating it as a lift is how this normalizer would absorb the class
-///   the harness exists to surface.
+/// - EQUAL nonzero counts -- the turns ride the wire in place beside a
+///   top-level `system`. Nothing was lifted, so nothing may be removed from
+///   the comparison's ingress side.
+/// - Any other loss -- the lift takes exactly the leading run, so turns
+///   gone in another pattern went to some OTHER transform (or real wire
+///   loss) and have to stay a finding. Treating them as a lift is how this
+///   normalizer would absorb the class the harness exists to surface.
 pub fn system_turns_were_lifted(ingress: &Value, outgoing: &Value) -> bool {
-    in_band_system_turns(ingress) > 0 && in_band_system_turns(outgoing) == 0
+    let leading = leading_system_turns(ingress);
+    leading > 0
+        && leading_system_turns(outgoing) == 0
+        && in_band_system_turns(outgoing) == in_band_system_turns(ingress) - leading
 }
 
-/// Drop every `role: "system"` turn from `.messages`, the ingress-side
-/// mirror of the system-turn lift. Immutable: returns a new body.
+/// Drop the leading run of `role: "system"` turns from `.messages`, the
+/// ingress-side mirror of the system-turn lift. Immutable: returns a new
+/// body.
 ///
 /// A body with no `messages` array rides through unchanged -- this runs
 /// over whatever a fixture happens to hold, and a shape mismatch is the
@@ -791,7 +810,7 @@ fn without_system_turns(body: &Value) -> Value {
     };
     let kept: Vec<Value> = messages
         .iter()
-        .filter(|m| m.get("role").and_then(Value::as_str) != Some("system"))
+        .skip(leading_system_turns(body))
         .cloned()
         .collect();
     let mut out = body.clone();
@@ -1195,23 +1214,22 @@ static ANTHROPIC_FIDELITY_EXCEPTIONS: [Exception; 8] = [
     Exception {
         lane: ANTHROPIC_FIDELITY_LANE,
         id: "system-turn-lift",
-        reason: "Ingress `role: \"system\"` turns are lifted out of `messages[]` into the \
-                 wire `system` field, so `.messages` shrinks and every later element shifts \
-                 index. Confirmed at `lift_legacy_system_stripped` \
+        reason: "The leading run of ingress `role: \"system\"` turns is lifted out of \
+                 `messages[]` into the wire `system` field, so `.messages` shrinks and every \
+                 later element shifts index. Confirmed at `lift_legacy_system_stripped` \
                  (crates/routectl-providers/src/anthropic_api/system.rs), which joins the \
                  Role::System texts (dropping billing/attribution blocks per text part) and \
-                 runs in the shared Anthropic request assembly under the Lift system-turn \
-                 policy. On this lane that policy holds only when no canonical `system` survives \
-                 (absent, blank, or only the billing block), and the same holds on Bedrock \
-                 Invoke, which forwards each system turn in place beside a surviving `system`. \
+                 runs in the shared Anthropic request assembly on the leading run only. On this \
+                 lane that holds only when no canonical `system` survives (absent, blank, or \
+                 only the billing block), and every later system turn rides in place; the same \
+                 holds on Bedrock Invoke. \
                  Length-changing, hence a NORMALIZER: \
                  whitelisting it per index would have to cover essentially the whole message \
-                 array. Reachability caveat, re-derive before trusting it: the lift runs \
-                 under the Lift system-turn policy only -- under Forward the turns ride the \
-                 wire in place and removing them from the ingress side would INTRODUCE a \
-                 misalignment. That is why the rewrite is selected PER PAIR by \
-                 `system_turns_were_lifted` rather than per lane: it is consulted only when \
-                 the ingress carried in-band system turns and the wire carried none.",
+                 array. Reachability caveat, re-derive before trusting it: beside a canonical \
+                 `system` the turns ride the wire in place and removing them from the ingress \
+                 side would INTRODUCE a misalignment. That is why the rewrite is selected PER \
+                 PAIR by `system_turns_were_lifted` rather than per lane: it is consulted only \
+                 when the wire lost exactly the ingress's leading system turns.",
         site_symbol: "lift_legacy_system_stripped",
         site_path: "crates/routectl-providers/src/anthropic_api/system.rs",
         path_predicate: is_messages_path,
@@ -1585,8 +1603,8 @@ pub fn normalize_ingress_for_lane(lane: &LaneKey, ingress: &Value) -> Value {
 /// `system-turn-lift` is length-changing on `.messages` and is the one
 /// entry whose applicability a single body cannot settle: whether the
 /// production lift ran is a property of the PAIR (see
-/// [`system_turns_were_lifted`]). Under the Forward system-turn policy the
-/// turns ride the wire in place, and rewriting the ingress side then
+/// [`system_turns_were_lifted`]). Beside a top-level `system` the turns
+/// ride the wire in place, and rewriting the ingress side then
 /// injects a misalignment the wire never carried -- inflating a handful of
 /// real differences into one per surviving index. So the entry is consulted
 /// only when the pair evidences a lift; where it does fire, its rewrite and
@@ -2305,15 +2323,17 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Mirrors the normalize-then-diff contract pinned in json_diff:
-        // the lift removes turns from the MIDDLE of `.messages`, so every
-        // later element shifts index and positional pairing collapses.
+        // the lift removes the leading turns, so every later element shifts
+        // index and positional pairing collapses. The later system turn
+        // stays on the wire and must stay in the ingress side too.
         let ingress = json!({
             "model": "m",
             "messages": [
-                {"role": "user", "content": "one"},
                 {"role": "system", "content": "lifted"},
-                {"role": "assistant", "content": "two"},
                 {"role": "system", "content": "also lifted"},
+                {"role": "user", "content": "one"},
+                {"role": "system", "content": "stays"},
+                {"role": "assistant", "content": "two"},
                 {"role": "user", "content": "three"},
             ],
         });
@@ -2321,6 +2341,7 @@ mod tests {
             "model": "m",
             "messages": [
                 {"role": "user", "content": "one"},
+                {"role": "system", "content": "stays"},
                 {"role": "assistant", "content": "two"},
                 {"role": "user", "content": "three"},
             ],
@@ -2329,7 +2350,7 @@ mod tests {
         // Positive control: diffed raw, one explained transform reports a
         // divergence at nearly every surviving index.
         let raw = super::super::diff_all(&outgoing, &ingress, &[]);
-        assert_eq!(raw.len(), 6, "got: {raw:?}");
+        assert_eq!(raw.len(), 9, "got: {raw:?}");
 
         let normalized = super::super::diff_all(
             &outgoing,

@@ -10,11 +10,11 @@
 //! Translation rules:
 //! - `req.system` is read directly into the wire `system` field (Text or
 //!   Blocks). The `Role::System` lift is the `req.system`-ABSENT path
-//!   only: when no canonical system is supplied, any Role::System
-//!   messages in `req.messages` get lifted so direct callers without an
-//!   ingress aren't broken. When a canonical system IS supplied, the lift
-//!   does not run and those turns instead ride the wire in place as
-//!   `role: "system"` messages (see `messages::SystemTurnPolicy`).
+//!   only: when no canonical system is supplied, the leading run of
+//!   Role::System messages in `req.messages` is lifted as the system
+//!   prompt. Every other system turn rides the wire as a `role: "system"`
+//!   message, or as text in the adjacent user turn where a system turn
+//!   cannot stand (see `messages::SystemTurnPolicy`).
 //! - User content is translated typed-block-by-typed-block. Unknown
 //!   blocks pass through via ContentPart::Other -> ContentBlock::Other.
 //! - Assistant content with reasoning_details (multi-turn tool-use)
@@ -67,7 +67,9 @@ use super::extras::{
 };
 pub(crate) use super::messages::WireOrigins;
 pub(crate) use super::messages::sent_reasoning_text;
-use super::messages::{SystemTurnPolicy, normalize_replay_invariants_tracked, translate_messages};
+use super::messages::{
+    LaterSystemTurns, SystemTurnPolicy, normalize_replay_invariants_tracked, translate_messages,
+};
 use super::tools::{
     apply_parallel_tool_use, declare_parallel_tool_calls_consumed, parallel_tool_calls_extra,
     translate_tool_choice_withholding_hosted_tools, translate_tools,
@@ -395,6 +397,37 @@ fn account_carried_members(req: &ChatRequest, foreign: &mut ForeignDialectExtraT
         );
     } else {
         crate::managed_keys::withhold_carried_members(req, EgressKind::AnthropicApi, foreign);
+    }
+}
+
+/// Which `Role::System` turns the legacy lift consumes and where the rest
+/// ride, for a request on a lane that does (`forward_system_turns`) or does
+/// not accept an in-message system turn.
+///
+/// With no in-message system role every turn is lifted. Otherwise the
+/// leading run is the system prompt and is lifted when no canonical system
+/// ships (`filtered_system`), and every later turn is an instruction kept at
+/// its position. A client speaking the Anthropic wire gets its turns where
+/// it put them; any other request has each later turn placed where the wire
+/// accepts it.
+fn resolve_system_turn_policy(
+    req: &ChatRequest,
+    forward_system_turns: bool,
+    filtered_system: Option<&routectl_core::SystemContent>,
+) -> SystemTurnPolicy {
+    if !forward_system_turns {
+        return SystemTurnPolicy::Lift;
+    }
+    let later =
+        if req.routectl_internal.provenance == routectl_core::RequestProvenance::AnthropicIngress {
+            LaterSystemTurns::AsSent
+        } else {
+            LaterSystemTurns::PositionChecked
+        };
+    SystemTurnPolicy::Place {
+        leading: routectl_core::leading_system_turn_count(&req.messages),
+        lift_leading: filtered_system.is_none(),
+        later,
     }
 }
 
@@ -885,11 +918,12 @@ const fn anthropic_tool_cache_control(t: &AnthropicTool) -> Option<&routectl_cor
 ///
 /// `forward_system_turns` states whether this lane targets the Anthropic
 /// Messages API, which accepts a mid-conversation `role: "system"` turn in
-/// `messages[]`. When true and a canonical `req.system` is shipping, the
-/// legacy lift does not run and each `Role::System` turn rides the wire in
-/// place. When false the turns are lift-consumed, so a lane whose target API
-/// has no such role never ships one: every `Role::System` turn is lifted,
-/// after the canonical system when one is present.
+/// `messages[]`. When true, the leading run of `Role::System` turns is
+/// lifted only when no canonical `req.system` ships, and every other turn
+/// rides the wire (see `resolve_system_turn_policy`). When false the turns
+/// are lift-consumed, so a lane whose target API has no such role never
+/// ships one: every `Role::System` turn is lifted, after the canonical
+/// system when one is present.
 /// Stated at each call site, not defaulted.
 ///
 /// `fingerprint` is the caller-owned per-request tally for the client
@@ -978,18 +1012,13 @@ pub(crate) fn normalize_deferring_format_key_warn(
     }
 
     // The wire system field and the messages array are two halves of one
-    // decision, so the discriminator is resolved ONCE here from the same
-    // filtered canonical system the system-field branch below consumes.
-    // With a canonical system present on a lane that accepts system turns,
-    // they ride the wire in place; otherwise the legacy lift consumes them.
-    // Resolved BEFORE the replay-invariant
-    // walk because that walk's whole-turn drop is positional: it must only
-    // refuse a drop after a system turn that actually reaches the wire.
-    let system_turns = if forward_system_turns && filtered_system.is_some() {
-        SystemTurnPolicy::Forward
-    } else {
-        SystemTurnPolicy::Lift
-    };
+    // decision, so the policy is resolved ONCE here from the same filtered
+    // canonical system the system-field branch below consumes. Resolved
+    // BEFORE the replay-invariant walk because that walk's whole-turn drop
+    // is positional: it must only refuse a drop after a system turn that
+    // actually reaches the wire.
+    let system_turns =
+        resolve_system_turn_policy(req, forward_system_turns, filtered_system.as_ref());
 
     // A `Role::Tool` turn with no tool_call_id is rejected upfront
     // (always, independent of history_reasoning): the egress builds its
@@ -1034,25 +1063,22 @@ pub(crate) fn normalize_deferring_format_key_warn(
     // field, which carries text blocks only.
     // TRANSLATION-DROP: lane=anthropic class=system_part_unrepresentable test=a_non_text_system_part_the_lift_cannot_carry_is_counted_on_the_anthropic_lane
     // TRANSLATION-DROP: lane=bedrock-invoke class=system_part_unrepresentable test=a_non_text_system_part_is_counted_on_the_invoke_lane
-    if system_turns == SystemTurnPolicy::Lift
-        && crate::system_filter::carries_non_text_system_part(&req.messages)
-    {
+    let lifted_turns = system_turns.lifted_messages(&req.messages);
+    if crate::system_filter::carries_non_text_system_part(lifted_turns) {
         system_parts.record();
     }
     let carriers = Carriers::for_request(req);
     // The same class: a lifted turn's carried members have no home in the
     // `system` field either. A request whose members never ride this wire
     // was already counted with its foreign-dialect extras.
-    if system_turns == SystemTurnPolicy::Lift
-        && carriers == Carriers::Emit
-        && declare_lifted_turn_members(tap, &req.messages)
-    {
+    if carriers == Carriers::Emit && declare_lifted_turn_members(tap, lifted_turns) {
         system_parts.record();
     }
     let primary = filtered_system
         .as_ref()
         .map(|system| translate_system_carrying(system, carriers));
-    let legacy = (system_turns == SystemTurnPolicy::Lift).then(|| {
+    let lifts_any = !lifted_turns.is_empty();
+    let legacy = lifts_any.then(|| {
         // Legacy lift: strip the billing block from the lifted text too.
         // lift_legacy_system_stripped joins Role::System messages into one
         // flat system text. Filter each text part through the
@@ -1061,13 +1087,14 @@ pub(crate) fn normalize_deferring_format_key_warn(
         // the log line one-per-strip: the req.system branch above already
         // warned if it dropped.
         //
-        // Every Role::System turn still in the messages is lifted, with or
-        // without a canonical system: a translating ingress already hoisted
-        // the turns it could into the canonical system and removed them, and
-        // the Anthropic ingress hoists none, so the text of each turn left
-        // here would otherwise be lost with it.
+        // On a lane with no in-message system role every Role::System turn
+        // is lifted, after the canonical system when one is present, since
+        // the text of each turn left here would otherwise be lost. On a lane
+        // that has one, only the leading run is lifted, and only when no
+        // canonical system ships: it is the system prompt, and each later
+        // turn is an instruction at its position.
         let mut legacy_dropped = false;
-        let lifted_content = lift_legacy_system_stripped(&req.messages, &mut legacy_dropped);
+        let lifted_content = lift_legacy_system_stripped(lifted_turns, &mut legacy_dropped);
         if legacy_dropped {
             tracing::debug!(
                 provider = id,
@@ -1083,7 +1110,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
         lifted_content.as_ref().map(translate_system)
     });
     let legacy = legacy.flatten();
-    if system_turns == SystemTurnPolicy::Lift {
+    if lifts_any {
         let lifted_block = match (&primary, &legacy) {
             (Some(AnthropicSystem::Blocks(blocks)), Some(_)) => Some(blocks.len()),
             _ => None,
@@ -1092,12 +1119,13 @@ pub(crate) fn normalize_deferring_format_key_warn(
             (&primary, &legacy),
             (Some(AnthropicSystem::Text(_)), Some(_))
         );
-        super::wire_edits::declare_system_turn_lift(tap, &req.messages, lifted_block, into_string);
+        super::wire_edits::declare_system_turn_lift(tap, lifted_turns, lifted_block, into_string);
     }
     let system = super::system::append_system(primary, legacy);
 
+    let walked_policy = system_turns.through(replay.source_indices.as_deref());
     let (mut anthropic_messages, wire_origins) =
-        translate_messages(id, &messages, system_turns, fingerprint, tap, carriers)?;
+        translate_messages(id, &messages, walked_policy, fingerprint, tap, carriers)?;
     let wire_origins = wire_origins.through(replay.source_indices.as_deref());
     super::wire_edits::declare_tool_id_sanitize(tap, &req.messages, system_turns);
 

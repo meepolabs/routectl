@@ -89,12 +89,12 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
         // elsewhere.
         false,
         // Bedrock InvokeModel accepts a mid-conversation `role: "system"`
-        // turn on every Claude model a 2026-11-10 capture tried, so with a
-        // top-level system shipping each turn rides `messages[]` in place,
-        // tool_addition / tool_removal blocks included, as on anthropic-api.
-        // With no top-level system the shared assembly still lifts the turns
-        // into one. Stated EXPLICITLY so a default changing elsewhere cannot
-        // flip this lane.
+        // turn on every Claude model a 2026-11-10 capture tried, so each turn
+        // after the leading run rides `messages[]`, tool_addition /
+        // tool_removal blocks included, as on anthropic-api. With no
+        // top-level system the shared assembly lifts the leading run into
+        // one. Stated EXPLICITLY so a default changing elsewhere cannot flip
+        // this lane.
         true,
         // The fingerprint strip inside the shared assembly is real here too,
         // and this lane does not count it yet: the Invoke seam strips the
@@ -1034,10 +1034,10 @@ mod tests {
         );
     }
 
-    /// Control: with no top-level system the turn is still lifted into the
-    /// `system` field, and no system-role turn ships.
+    /// With no top-level system a turn after the first user turn is not part
+    /// of the system prompt: it still rides in place, and no `system` ships.
     #[test]
-    fn a_system_turn_is_lifted_on_invoke_when_no_top_level_system_ships() {
+    fn a_later_system_turn_rides_invoke_in_place_when_no_top_level_system_ships() {
         // Arrange
         let req = with_system_turn(None);
 
@@ -1045,11 +1045,12 @@ mod tests {
         let body = normalize_request(&fake_cfg(), &req).unwrap();
 
         // Assert
-        assert_eq!(body["system"], json!("mid-conversation note"));
+        assert!(body.get("system").is_none(), "got: {body}");
         assert_eq!(
             body["messages"],
             json!([
                 {"role": "user", "content": "hello"},
+                {"role": "system", "content": "mid-conversation note"},
                 {"role": "assistant", "content": "ok"},
             ])
         );
