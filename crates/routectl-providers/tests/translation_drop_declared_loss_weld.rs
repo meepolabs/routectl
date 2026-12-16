@@ -414,6 +414,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
         "count_dropped_system_parts",
         1,
     ),
+    ("bedrock/converse/system.rs", "later_turn_text", 1),
     (
         "bedrock/converse/tools.rs",
         "append_tool_with_cache_point",
@@ -455,6 +456,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("gemini/request.rs", "content_part_to_part", 7),
     ("gemini/request.rs", "count_plaintext_reasoning", 1),
     ("gemini/request.rs", "drop_redacted_thinking", 1),
+    ("gemini/request.rs", "later_turn_texts", 1),
     ("gemini/request.rs", "flush", 2),
     ("gemini/request.rs", "log_dropped_cache_control", 1),
     ("gemini/request.rs", "merge_payload_extras", 1),

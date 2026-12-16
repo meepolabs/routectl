@@ -375,8 +375,13 @@ fn build_body(
         HONORED_SAMPLING_FIELDS,
     );
     note_dropped_system_parts(provider_id, req, tally);
-    let system_instruction = build_system_instruction(req, fingerprint);
-    let contents = build_contents(provider_id, req, tally, fingerprint)?;
+    let mut placement = SystemTurnPlacement::default();
+    let contents = build_contents(provider_id, req, tally, &mut placement, fingerprint);
+    // Built before the contents result is unwrapped, so a request whose
+    // contents fail to translate still records the system strips it made.
+    let system_instruction = build_system_instruction(req, &placement.lifted, fingerprint);
+    let contents = contents?;
+    declare_moved_system_turns(req, &placement.moved);
     let mut schema_budget = super::schema::SchemaBudget::default();
     let (tools, tool_config) = build_tools_and_config(provider_id, req, tally, &mut schema_budget)?;
     let generation_config = build_generation_config(provider_id, req, tally, &mut schema_budget)?;
@@ -462,8 +467,13 @@ fn note_dropped_system_parts(provider_id: &str, req: &ChatRequest, tally: &mut G
     );
 }
 
+/// The instruction: the text of the leading run of system-role messages,
+/// then of each later one `build_contents` could not place (`lifted_later`,
+/// canonical indices), then the top-level system. A later system turn is an
+/// instruction at its position and rides in the adjacent user content.
 fn build_system_instruction(
     req: &ChatRequest,
+    lifted_later: &[usize],
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> Option<SystemInstruction> {
     // Collect system-role messages. Blank texts contribute nothing -- an
@@ -474,8 +484,14 @@ fn build_system_instruction(
     // third-party upstream that must not receive the client fingerprint the
     // block carries, and a client can deliver it on either one.
     let mut message_withheld = false;
+    let leading = &req.messages[..routectl_core::leading_system_turn_count(&req.messages)];
+    let lifted: Vec<Message> = leading
+        .iter()
+        .chain(lifted_later.iter().filter_map(|&i| req.messages.get(i)))
+        .cloned()
+        .collect();
     let mut texts =
-        crate::system_filter::system_role_texts_stripped(&req.messages, &mut message_withheld);
+        crate::system_filter::system_role_texts_stripped(&lifted, &mut message_withheld);
     // Withheld by routectl, not by the wire: a `systemInstruction` part would
     // carry the text fine. One class and one tally across both sites, so a
     // request stripping on both surfaces is still one action. The pin names
@@ -542,24 +558,22 @@ fn build_contents(
     provider_id: &str,
     req: &ChatRequest,
     tally: &mut GeminiDropTally,
+    placement: &mut SystemTurnPlacement,
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> Result<Vec<Content>> {
     let mut contents: Vec<Content> = Vec::new();
     let mut tool_name_by_id: HashMap<String, String> = HashMap::new();
+    let leading = routectl_core::leading_system_turn_count(&req.messages);
 
-    for msg in &*req.messages {
+    for (index, msg) in req.messages.iter().enumerate() {
         match &msg.role {
-            // TRANSLATION-DROP: structural -- system text already reached the wire via `build_system_instruction`, and any non-text part is counted there; a second copy in `contents` would duplicate it
-            Role::System => {
-                // Lifted into systemInstruction above; skip here.
-            }
+            // TRANSLATION-DROP: structural -- the leading run's text reaches the wire via `build_system_instruction`, and any non-text part is counted there; a second copy in `contents` would duplicate it
+            Role::System if index < leading => {}
+            Role::System => placement.place(&mut contents, index, msg, fingerprint),
             Role::User => {
                 let parts = content_to_parts(provider_id, &msg.content, &tool_name_by_id, tally)?;
                 if !parts.is_empty() {
-                    contents.push(Content {
-                        role: "user".into(),
-                        parts,
-                    });
+                    placement.push(&mut contents, "user", parts);
                 }
             }
             Role::Assistant => {
@@ -587,10 +601,7 @@ fn build_contents(
                 }
                 inject_skip_signature_sentinel(&req.model, &mut parts);
                 if !parts.is_empty() {
-                    contents.push(Content {
-                        role: "model".into(),
-                        parts,
-                    });
+                    placement.push(&mut contents, "model", parts);
                 }
             }
             Role::Tool => {
@@ -618,13 +629,14 @@ fn build_contents(
                     }
                     MessageContent::Null => serde_json::json!({}),
                 };
-                contents.push(Content {
-                    role: "user".into(),
-                    parts: vec![function_response_part(FunctionResponsePart {
+                placement.push(
+                    &mut contents,
+                    "user",
+                    vec![function_response_part(FunctionResponsePart {
                         name: tool_name,
                         response: response_content,
                     })],
-                });
+                );
             }
             // Gemini's role vocabulary is closed and has no equivalent for
             // an unrecognized role, so it forwards as the closest legal
@@ -644,16 +656,158 @@ fn build_contents(
                 };
                 let parts = content_to_parts(provider_id, &msg.content, &tool_name_by_id, tally)?;
                 if !parts.is_empty() {
-                    contents.push(Content {
-                        role: "user".into(),
-                        parts,
-                    });
+                    placement.push(&mut contents, "user", parts);
                 }
             }
         }
     }
+    placement.finish(&mut contents);
 
     Ok(contents)
+}
+
+/// Where each later system turn of one request went. Gemini has no
+/// in-message system role, so a later turn's text rides as text parts in the
+/// adjacent user content: appended to the user content just emitted, or else
+/// prepended to the next one (after its `functionResponse` parts, which must
+/// open a content answering a function call). With neither, a user content
+/// holding only the text is synthesized where alternation allows it: before
+/// a model turn or at the end, but never after a model turn that calls a
+/// function, whose next user content must carry the responses. A turn that
+/// cannot be placed is left in `lifted` for `build_system_instruction`.
+#[derive(Default)]
+struct SystemTurnPlacement {
+    pending: Vec<(usize, Vec<String>, bool)>,
+    /// Canonical indices of later turns whose whole content rides in a user
+    /// content.
+    moved: Vec<usize>,
+    /// Canonical indices of later turns left for the instruction.
+    lifted: Vec<usize>,
+}
+
+impl SystemTurnPlacement {
+    fn place(
+        &mut self,
+        contents: &mut [Content],
+        index: usize,
+        msg: &Message,
+        fingerprint: &mut ClientFingerprintStripTally,
+    ) {
+        let (texts, whole) = later_turn_texts(msg, fingerprint);
+        if texts.is_empty() {
+            // TRANSLATION-DROP: structural -- a later system turn with no text left after the billing strip has nothing to place; the strip and any non-text part are counted at their own sites
+            return;
+        }
+        match contents.last_mut() {
+            Some(last) if last.role == "user" && self.pending.is_empty() => {
+                last.parts.extend(texts.into_iter().map(text_part));
+                if whole {
+                    self.moved.push(index);
+                }
+            }
+            _ => self.pending.push((index, texts, whole)),
+        }
+    }
+
+    fn push(&mut self, contents: &mut Vec<Content>, role: &str, mut parts: Vec<Part>) {
+        if role == "user" {
+            if !self.pending.is_empty() {
+                let at = parts
+                    .iter()
+                    .take_while(|p| p.function_response.is_some())
+                    .count();
+                let pending = self.take_pending();
+                parts.splice(at..at, pending);
+            }
+        } else {
+            self.flush_pending(contents);
+        }
+        contents.push(Content {
+            role: role.into(),
+            parts,
+        });
+    }
+
+    fn finish(&mut self, contents: &mut Vec<Content>) {
+        self.flush_pending(contents);
+    }
+
+    /// Synthesize a user content for the pending turns where alternation
+    /// allows one, else leave them for the instruction.
+    fn flush_pending(&mut self, contents: &mut Vec<Content>) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let allowed = contents.last().is_none_or(|last| {
+            last.role == "model" && !last.parts.iter().any(|p| p.function_call.is_some())
+        });
+        if allowed {
+            let parts = self.take_pending();
+            contents.push(Content {
+                role: "user".into(),
+                parts,
+            });
+        } else {
+            self.lifted
+                .extend(self.pending.drain(..).map(|(index, _, _)| index));
+        }
+    }
+
+    fn take_pending(&mut self) -> Vec<Part> {
+        let mut parts = Vec::new();
+        for (index, texts, whole) in std::mem::take(&mut self.pending) {
+            parts.extend(texts.into_iter().map(text_part));
+            if whole {
+                self.moved.push(index);
+            }
+        }
+        parts
+    }
+}
+
+/// A later system turn's text parts with the billing/attribution block
+/// withheld, and whether every part of the turn reaches the wire (plain text
+/// only, nothing withheld). Withheld by routectl, not by the wire: a user
+/// text part would carry the block fine, and this upstream must not receive
+/// the client fingerprint. One more site of the lane's one policy action,
+/// sharing its tally.
+/// TRANSLATION-DROP: policy-action class=client_fingerprint_stripped test=a_fingerprint_only_in_a_later_system_turn_is_withheld_from_gemini_and_counted
+fn later_turn_texts(
+    msg: &Message,
+    fingerprint: &mut ClientFingerprintStripTally,
+) -> (Vec<String>, bool) {
+    let mut withheld = false;
+    let texts =
+        crate::system_filter::system_role_texts_stripped(std::slice::from_ref(msg), &mut withheld);
+    if withheld {
+        fingerprint.record();
+        tracing::debug!(
+            "gemini egress: Claude Code billing/attribution block dropped from a later \
+             system-role turn",
+        );
+    }
+    let whole = !withheld && !texts.is_empty() && !msg.stays_in_place();
+    (texts, whole)
+}
+
+/// Declare each later system turn whose whole content moved into a user
+/// content removed at the client's own message index. A turn whose client
+/// index cannot be resolved is left undeclared, so the difference stays
+/// visible.
+fn declare_moved_system_turns(req: &ChatRequest, moved: &[usize]) {
+    let Some(tap) = crate::wire_declare::tap(req) else {
+        return;
+    };
+    for &index in moved {
+        if let Some(client) = crate::wire_declare::client_message_index(req, index) {
+            crate::wire_declare::declare(
+                tap,
+                routectl_core::wire_check::EditSite::SystemMessageLift,
+                format!("/messages/{client}"),
+                routectl_core::wire_check::EditKind::Remove,
+            );
+        }
+    }
 }
 
 /// `msg` with the billing/attribution block withheld when it is a `developer`
@@ -4319,6 +4473,7 @@ mod tests {
                 "prov",
                 &req,
                 &mut GeminiDropTally::default(),
+                &mut SystemTurnPlacement::default(),
                 &mut ClientFingerprintStripTally::default(),
             )
             .unwrap();
@@ -4357,6 +4512,7 @@ mod tests {
                 "prov",
                 &req,
                 &mut GeminiDropTally::default(),
+                &mut SystemTurnPlacement::default(),
                 &mut ClientFingerprintStripTally::default(),
             )
             .unwrap();
@@ -4378,4 +4534,5 @@ mod tests {
     include!("request_drop_counter_tests.rs");
     include!("request_fingerprint_tests.rs");
     include!("request_extras_boundary_tests.rs");
+    include!("request_later_system_turn_tests.rs");
 }

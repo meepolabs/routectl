@@ -1,14 +1,13 @@
 //! Canonical `messages[]` -> Converse `messages[]` translation.
 //!
 //! Per-role dispatch: User and Assistant turns ride through
-//! `build_content_blocks`; Role::System never contributes a block here --
-//! `system.rs::build_system` is the single site that owns its content,
-//! whether by translating the top-level canonical `system` field,
-//! lifting Role::System text when no top-level field is present, or
-//! merging both sources into the top-level `system` array when both are
-//! present on the same request (see `system::merge_system_sources`);
-//! Role::Tool becomes a synthesized user-role message carrying a
-//! `toolResult` block.
+//! `build_content_blocks`; Role::Tool becomes a synthesized user-role
+//! message carrying a `toolResult` block. The leading run of Role::System
+//! turns is the system prompt, which `system.rs::build_system` lifts into
+//! the top-level `system` array. Converse has no in-message system role, so
+//! a later Role::System turn's text rides as text blocks in the adjacent
+//! user message (see `SystemTurnPlacement`); one with no user neighbor the
+//! alternation allows is handed back to `build_system` to lift.
 //!
 //! Forward-compat catchalls: `ContentPart::Other` re-wraps as the AWS
 //! single-key union and passes through, so an unmodeled block preserved
@@ -74,6 +73,7 @@ use crate::bounded_diagnostics::BoundedLogSample;
 use crate::translation_drop_metrics::{record_translation_drop, record_translation_lane_seen};
 
 use super::request::ClientFingerprintStripTally;
+use super::system::{LaterTurnText, later_turn_text};
 use super::types::{
     CachePoint, ConverseCitationsConfig, ConverseContentBlock, ConverseDocument,
     ConverseDocumentSource, ConverseImage, ConverseImageSource, ConverseMessage,
@@ -81,8 +81,10 @@ use super::types::{
     ConverseToolResultContent, ConverseToolUse,
 };
 
-/// Translate every message in `req.messages` into a `ConverseMessage`,
-/// dropping Role::System (handled by the top-level `system` array).
+/// Translate every message in `req.messages` into a `ConverseMessage`.
+/// Leading Role::System turns are skipped (the top-level `system` array
+/// carries them); a later one is placed per `SystemTurnPlacement`, which
+/// records what it moved and what is left to lift.
 /// Messages whose translated content
 /// vec is empty (canonical Null content, or every typed Part dropped
 /// during translation) are skipped entirely -- AWS Converse rejects
@@ -105,6 +107,7 @@ use super::types::{
 pub(super) fn build_messages_counted(
     id: &str,
     messages: &[Message],
+    placement: &mut SystemTurnPlacement,
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> Result<Vec<ConverseMessage>> {
     let mut tally = CitationsDropTally::new(id);
@@ -116,6 +119,7 @@ pub(super) fn build_messages_counted(
         &mut tally,
         &mut reasoning,
         &mut content_drops,
+        placement,
         fingerprint,
     );
     // Flush on both arms: a request that records a drop and only then
@@ -130,7 +134,12 @@ pub(super) fn build_messages_counted(
 /// fingerprint tally, for tests asserting message SHAPE only.
 #[cfg(test)]
 pub(super) fn build_messages(id: &str, messages: &[Message]) -> Result<Vec<ConverseMessage>> {
-    build_messages_counted(id, messages, &mut ClientFingerprintStripTally::default())
+    build_messages_counted(
+        id,
+        messages,
+        &mut SystemTurnPlacement::default(),
+        &mut ClientFingerprintStripTally::default(),
+    )
 }
 
 fn translate_messages(
@@ -139,12 +148,15 @@ fn translate_messages(
     tally: &mut CitationsDropTally<'_>,
     reasoning: &mut ReasoningSkipTally<'_>,
     content_drops: &mut ContentDropTally,
+    placement: &mut SystemTurnPlacement,
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> Result<Vec<ConverseMessage>> {
     let mut out: Vec<ConverseMessage> = Vec::with_capacity(messages.len());
+    let leading = routectl_core::leading_system_turn_count(messages);
     for (i, msg) in messages.iter().enumerate() {
         match &msg.role {
-            Role::System => system_role_content_lives_in_top_level_system(),
+            Role::System if i < leading => leading_system_turn_lives_in_top_level_system(),
+            Role::System => placement.place(&mut out, i, msg, fingerprint),
             Role::User => {
                 let mut blocks = build_user_content_blocks(id, &msg.content, tally, content_drops)?;
                 drop_empty_text_blocks(&mut out, &mut blocks);
@@ -158,7 +170,7 @@ fn translate_messages(
                     );
                     continue;
                 }
-                push_or_coalesce(&mut out, "user", blocks);
+                placement.push_user(&mut out, blocks);
             }
             Role::Assistant => {
                 let mut blocks =
@@ -173,11 +185,11 @@ fn translate_messages(
                     );
                     continue;
                 }
-                push_or_coalesce(&mut out, "assistant", blocks);
+                placement.push_assistant(&mut out, blocks);
             }
             Role::Tool => {
                 let tool_msg = build_tool_message(id, msg, tally)?;
-                push_or_coalesce(&mut out, "user", tool_msg.content);
+                placement.push_user(&mut out, tool_msg.content);
             }
             // Converse only models `user` and `assistant` roles, so an
             // unrecognized role forwards as the closest legal role --
@@ -201,11 +213,129 @@ fn translate_messages(
                     // TRANSLATION-DROP: structural -- an empty translated block vec carries no content; every part that did carry content was accounted for at its own arm
                     continue;
                 }
-                push_or_coalesce(&mut out, "user", blocks);
+                placement.push_user(&mut out, blocks);
             }
         }
     }
+    placement.finish(&mut out);
     Ok(out)
+}
+
+/// Where each later system turn of one request went. Converse has no
+/// in-message system role, so a later turn's text rides as text blocks in
+/// the adjacent user message: appended to the user message just emitted, or
+/// else prepended to the next one (after its tool results, which must open
+/// a message answering a tool call). With neither, a user message holding
+/// only the text is synthesized where alternation allows it: before an
+/// assistant turn or at the end, but never after an assistant turn that
+/// calls a tool, whose next user message must carry the results. A turn
+/// that cannot be placed is left in `lifted` for `build_system`.
+#[derive(Default)]
+pub(super) struct SystemTurnPlacement {
+    pending: Vec<(usize, LaterTurnText)>,
+    /// Canonical indices of later turns whose whole content rides in a user
+    /// message.
+    pub(super) moved: Vec<usize>,
+    /// Canonical indices of later turns left for `build_system` to lift.
+    pub(super) lifted: Vec<usize>,
+}
+
+impl SystemTurnPlacement {
+    fn place(
+        &mut self,
+        out: &mut [ConverseMessage],
+        index: usize,
+        msg: &Message,
+        fingerprint: &mut ClientFingerprintStripTally,
+    ) {
+        let text = later_turn_text(msg, fingerprint);
+        if text.texts.is_empty() {
+            // TRANSLATION-DROP: structural -- a later system turn with no text left after the billing strip has nothing to place; the strip and any non-text part are counted at their own sites
+            return;
+        }
+        match out.last_mut() {
+            Some(last) if last.role == "user" && self.pending.is_empty() => {
+                last.content.extend(text_blocks(&text.texts));
+                self.note_placed(index, &text);
+            }
+            _ => self.pending.push((index, text)),
+        }
+    }
+
+    fn push_user(&mut self, out: &mut Vec<ConverseMessage>, mut blocks: Vec<ConverseContentBlock>) {
+        if !self.pending.is_empty() {
+            let at = blocks
+                .iter()
+                .take_while(|b| {
+                    matches!(
+                        b,
+                        ConverseContentBlock::ToolResult { .. }
+                            | ConverseContentBlock::CachePoint { .. }
+                    )
+                })
+                .count();
+            let pending = self.take_pending();
+            blocks.splice(at..at, pending);
+        }
+        push_or_coalesce(out, "user", blocks);
+    }
+
+    fn push_assistant(
+        &mut self,
+        out: &mut Vec<ConverseMessage>,
+        blocks: Vec<ConverseContentBlock>,
+    ) {
+        self.flush_pending(out);
+        push_or_coalesce(out, "assistant", blocks);
+    }
+
+    fn finish(&mut self, out: &mut Vec<ConverseMessage>) {
+        self.flush_pending(out);
+    }
+
+    /// Synthesize a user message for the pending turns where alternation
+    /// allows one, else leave them for `build_system` to lift.
+    fn flush_pending(&mut self, out: &mut Vec<ConverseMessage>) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let allowed = out.last().is_none_or(|last| {
+            last.role == "assistant"
+                && !last
+                    .content
+                    .iter()
+                    .any(|b| matches!(b, ConverseContentBlock::ToolUse { .. }))
+        });
+        if allowed {
+            let blocks = self.take_pending();
+            push_or_coalesce(out, "user", blocks);
+        } else {
+            self.lifted
+                .extend(self.pending.drain(..).map(|(index, _)| index));
+        }
+    }
+
+    fn take_pending(&mut self) -> Vec<ConverseContentBlock> {
+        let pending = std::mem::take(&mut self.pending);
+        let mut blocks = Vec::new();
+        for (index, text) in pending {
+            blocks.extend(text_blocks(&text.texts));
+            self.note_placed(index, &text);
+        }
+        blocks
+    }
+
+    fn note_placed(&mut self, index: usize, text: &LaterTurnText) {
+        if text.whole {
+            self.moved.push(index);
+        }
+    }
+}
+
+fn text_blocks(texts: &[String]) -> impl Iterator<Item = ConverseContentBlock> + '_ {
+    texts
+        .iter()
+        .map(|text| ConverseContentBlock::Text { text: text.clone() })
 }
 
 /// `msg` with the billing/attribution block withheld when it is a `developer`
@@ -285,18 +415,14 @@ impl ContentDropTally {
     }
 }
 
-/// Role::System is absorbed by the top-level `system` array, never by
-/// this per-turn dispatch -- lane: bedrock-converse, construction-time
-/// translation. STRUCTURAL, not a drop: `system::build_system` reaches
-/// every Role::System message's content, whether by translating the
-/// top-level canonical `system` field, lifting the message content when
-/// no top-level field is present, or merging both sources when both are
-/// present on the same request. This arm is a no-op by construction, not
-/// a discard -- named and greppable (instead of a bare `=> {}`) so a
-/// future regression in `build_system`'s both-present coverage cannot
-/// hide silently behind it.
-// TRANSLATION-DROP: structural -- system::build_system reaches every Role::System message's text, by translation, by lift, or by merging both sources, and the system translation counts any non-text part
-const fn system_role_content_lives_in_top_level_system() {}
+/// A leading Role::System turn is absorbed by the top-level `system` array,
+/// never by this per-turn dispatch -- lane: bedrock-converse,
+/// construction-time translation. STRUCTURAL, not a drop:
+/// `system::build_system` lifts the leading run's text and the system
+/// translation counts any non-text part. Named and greppable (instead of a
+/// bare `=> {}`) so a regression in that lift cannot hide behind it.
+// TRANSLATION-DROP: structural -- system::build_system lifts the leading run of Role::System turns, and the system translation counts any non-text part
+const fn leading_system_turn_lives_in_top_level_system() {}
 
 /// Append a translated turn's content to `out`, merging into the
 /// previous message when it carries the same role. AWS Converse requires

@@ -2667,6 +2667,17 @@ fn bedrock_converse_cases() -> Vec<Case> {
             json!({"model": ALIAS, "max_tokens": 16, "messages": hi,
                    "metadata": {"user_id": "u-1"}}),
         ),
+        converse(
+            "bedrock-converse/mid-conversation-system-turn",
+            json!({"model": ALIAS, "max_tokens": 16, "system": "rules",
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "system", "content": "note"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "system", "content": "again"},
+                {"role": "user", "content": "more"},
+            ]}),
+        ),
         Case {
             egress: Egress::Bedrock {
                 shape: BedrockShape::Converse,

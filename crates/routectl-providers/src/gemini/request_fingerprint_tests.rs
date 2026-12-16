@@ -264,8 +264,9 @@ fn a_fingerprint_only_in_the_top_level_system_is_withheld_from_gemini_and_counte
 }
 
 /// A fingerprint on both surfaces is still ONE action for the request, and the
-/// surviving parts keep the order the egress has always emitted: system-role
-/// messages first, then the top-level system.
+/// surviving parts keep the order the egress has always emitted: leading
+/// system-role messages first, then the top-level system. A later system turn
+/// rides in the user content beside it, not in the instruction.
 #[test]
 fn a_fingerprint_on_both_system_sources_is_withheld_and_counted_once() {
     // Arrange
@@ -295,10 +296,13 @@ fn a_fingerprint_on_both_system_sources_is_withheld_and_counted_once() {
         system_instruction_texts(&body),
         vec![
             "message one".to_string(),
-            "message two".to_string(),
             "canonical one".to_string(),
             "canonical two".to_string(),
         ],
+    );
+    assert_eq!(
+        body["contents"],
+        json!([{"role": "user", "parts": [{"text": "hi"}, {"text": "message two"}]}])
     );
     assert_eq!(
         delta, 1,

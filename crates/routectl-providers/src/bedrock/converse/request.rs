@@ -51,8 +51,11 @@ use crate::anthropic_api::resolve_max_tokens;
 
 use super::super::BedrockConfig;
 use super::extras::build_additional_fields;
-use super::messages::build_messages_counted;
-use super::system::{build_system, count_dropped_marker_members, count_dropped_system_parts};
+use super::messages::{SystemTurnPlacement, build_messages_counted};
+use super::system::{
+    build_system, count_dropped_marker_members, count_dropped_system_parts,
+    declare_moved_system_turns,
+};
 use super::tools::{bag_carries_builtins, build_tool_config};
 use super::types::{ConverseRequest, InferenceConfig};
 
@@ -64,11 +67,12 @@ use super::types::{ConverseRequest, InferenceConfig};
 /// reviewable in one place.
 const RESPONSE_FIELD_PATHS: &[&str] = &["/stop_sequence"];
 
-// This lane withholds the fingerprint on three surfaces sharing one tally: the
-// top-level `system` field, the Role::System message lift, and the `metadata`
-// entry of the forward-compat extras bag. `merge_system_sources` concatenates
-// rather than picks, so a caller supplying both system sources trips two sites
-// on one request.
+// This lane withholds the fingerprint on several surfaces sharing one tally:
+// the top-level `system` field, the Role::System message lift, a later system
+// turn's text moved into a user message, a `developer` turn, and the
+// `metadata` entry of the forward-compat extras bag. `merge_system_sources`
+// concatenates rather than picks, so a caller supplying both system sources
+// trips two sites on one request.
 //
 // Reachability: through the OpenAI and Responses ingresses the Role::System
 // lift site sees only a system turn kept in place for its non-text parts; they
@@ -119,8 +123,13 @@ fn translate_tallied(
     count_dropped_system_parts(req);
     count_dropped_marker_members(req);
     count_plaintext_reasoning(&cfg.id, req);
-    let system = build_system(req, fingerprint);
-    let messages = build_messages_counted(&cfg.id, &req.messages, fingerprint)?;
+    let mut placement = SystemTurnPlacement::default();
+    let messages = build_messages_counted(&cfg.id, &req.messages, &mut placement, fingerprint);
+    // Built before the message result is unwrapped, so a request whose
+    // messages fail to translate still records the system strips it made.
+    let system = build_system(req, &placement.lifted, fingerprint);
+    let messages = messages?;
+    declare_moved_system_turns(req, &placement.moved);
     let tool_config = build_tool_config(&cfg.id, req, &messages, bag_carries_builtins(cfg, req))?;
     // Reach into the post-translation toolChoice so build_additional_fields
     // can decide whether to strip thinking. Done here (not inside
@@ -318,3 +327,7 @@ mod tests_empty_text;
 #[cfg(test)]
 #[path = "request_builtin_tools_tests.rs"]
 mod tests_builtin_tools;
+
+#[cfg(test)]
+#[path = "request_later_system_turn_tests.rs"]
+mod tests_later_system_turn;

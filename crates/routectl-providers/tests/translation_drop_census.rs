@@ -91,14 +91,14 @@ use marker::{
 const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("anthropic_api/request.rs", 17),
     ("bedrock/converse/extras.rs", 6),
-    ("bedrock/converse/messages.rs", 23),
+    ("bedrock/converse/messages.rs", 24),
     ("bedrock/converse/request.rs", 2),
-    ("bedrock/converse/system.rs", 5),
+    ("bedrock/converse/system.rs", 6),
     ("bedrock/converse/tools.rs", 13),
     ("bedrock/invoke.rs", 7),
     ("gemini/cloudcode.rs", 2),
     ("gemini/mod.rs", 1),
-    ("gemini/request.rs", 23),
+    ("gemini/request.rs", 25),
     ("gemini/schema.rs", 7),
     ("openai_compat/request.rs", 18),
     ("openai_compat/wire_lift/content.rs", 8),
@@ -124,8 +124,8 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
 const EXPECTED_LANE_MARKERS: usize = 127;
-const EXPECTED_POLICY_ACTION_MARKERS: usize = 28;
-const EXPECTED_STRUCTURAL_MARKERS: usize = 52;
+const EXPECTED_POLICY_ACTION_MARKERS: usize = 30;
+const EXPECTED_STRUCTURAL_MARKERS: usize = 54;
 
 /// The `fidelity-risk` register: a same-dialect-reachable candidate, which is
 /// a worse defect to be FILED rather than an accepted drop. Pinned by CONTENT
@@ -170,6 +170,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "bedrock/converse/request_builtin_tools_tests.rs",
     "bedrock/converse/request_client_output_format_tests.rs",
     "bedrock/converse/request_empty_text_tests.rs",
+    "bedrock/converse/request_later_system_turn_tests.rs",
     "bedrock/converse/request_non_claude_bag_tests.rs",
     "bedrock/converse/request_tests.rs",
     "bedrock/converse/request_tests_field_translation.rs",
@@ -184,6 +185,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "gemini/request_drop_counter_tests.rs",
     "gemini/request_extras_boundary_tests.rs",
     "gemini/request_fingerprint_tests.rs",
+    "gemini/request_later_system_turn_tests.rs",
     "gemini/sse_tests.rs",
     "gemini/wire_tap_tests.rs",
     "openai_compat/wire_lift/content_tests.rs",

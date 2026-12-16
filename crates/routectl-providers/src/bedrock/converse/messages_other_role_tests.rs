@@ -29,6 +29,7 @@ fn run_translate(messages: &[Message]) -> (Result<Vec<ConverseMessage>>, Vec<Cap
             &mut tally,
             &mut reasoning,
             &mut content_drops,
+            &mut SystemTurnPlacement::default(),
             &mut ClientFingerprintStripTally::default(),
         ));
     });

@@ -5,7 +5,12 @@
 //! breakpoints. Empty system collapses to None (AWS rejects
 //! `system: [{text:""}]` with "minimum length of 1").
 
-use routectl_core::ChatRequest;
+use std::borrow::Cow;
+
+use routectl_core::wire_check::{EditKind, EditSite};
+use routectl_core::{
+    ChatRequest, ContentPart, KnownContentPart, Message, MessageContent, leading_system_turn_count,
+};
 
 use crate::anthropic_api::request::{lift_legacy_system_stripped, translate_system};
 use crate::anthropic_api::types::{AnthropicSystem, AnthropicSystemBlock};
@@ -65,16 +70,20 @@ pub(super) fn count_dropped_marker_members(req: &ChatRequest) {
 /// per-block `cache_control` becomes a sibling `{cachePoint}` entry
 /// here (Bedrock cache_point semantics).
 ///
-/// When `req.system` is None, falls back to lifting Role::System
-/// messages out of `req.messages` via `lift_legacy_system_stripped` -- mirrors
-/// the Anthropic egress so direct callers (no ingress, just
-/// `messages: [{role:"system",...}]`) don't silently lose their system
-/// prompt. When BOTH a top-level `system` and Role::System messages are
-/// present, `merge_system_sources` combines them into one `system`
-/// array rather than picking one and discarding the other -- see its
-/// doc comment for why merge, and in what order.
+/// The leading run of Role::System messages (every one before the first
+/// turn of another role) is the system prompt and is lifted here via
+/// `lift_legacy_system_stripped`, so a direct caller sending only
+/// `messages: [{role:"system",...}, ...]` keeps its system prompt. A later
+/// system turn is an instruction at its position: `messages.rs` carries its
+/// text in the adjacent user message, and only the turns it could not place
+/// (`lifted_later`, canonical indices) are lifted here, after the leading
+/// run. When BOTH a top-level `system` and lifted turns are present,
+/// `merge_system_sources` combines them into one `system` array rather than
+/// picking one and discarding the other -- see its doc comment for why
+/// merge, and in what order.
 pub(super) fn build_system(
     req: &ChatRequest,
+    lifted_later: &[usize],
     fingerprint: &mut ClientFingerprintStripTally,
 ) -> Option<Vec<ConverseSystemBlock>> {
     // Drop the Claude Code billing/attribution block before translation:
@@ -125,9 +134,12 @@ pub(super) fn build_system(
     // pair a fingerprint with other system content; merging removed that
     // guarantee, and this upstream is third-party either way.
     let mut legacy_billing_dropped = false;
-    let legacy = lift_legacy_system_stripped(&req.messages, &mut legacy_billing_dropped)
-        .as_ref()
-        .map(translate_system);
+    let legacy = lift_legacy_system_stripped(
+        &lifted_turns(req, lifted_later),
+        &mut legacy_billing_dropped,
+    )
+    .as_ref()
+    .map(translate_system);
     // The second SITE of the one policy action adjudicated above, sharing its
     // tally so a request stripping on both surfaces still counts once.
     //
@@ -175,20 +187,100 @@ pub(super) fn build_system(
     if out.is_empty() { None } else { Some(out) }
 }
 
+/// The system turns `build_system` lifts: the leading run, then each later
+/// turn at `lifted_later` that `messages.rs` could not place.
+fn lifted_turns<'m>(req: &'m ChatRequest, lifted_later: &[usize]) -> Cow<'m, [Message]> {
+    let leading = &req.messages[..leading_system_turn_count(&req.messages)];
+    if lifted_later.is_empty() {
+        return Cow::Borrowed(leading);
+    }
+    let later = lifted_later.iter().filter_map(|&i| req.messages.get(i));
+    Cow::Owned(leading.iter().chain(later).cloned().collect())
+}
+
+/// The text of a later system turn, as the user-message text blocks it
+/// rides in, with the billing/attribution block withheld. `whole` is true
+/// when every part of the turn reaches the wire: it is plain text only and
+/// nothing was withheld.
+pub(super) struct LaterTurnText {
+    pub(super) texts: Vec<String>,
+    pub(super) whole: bool,
+}
+
+/// Collect a later system turn's text for the adjacent user message.
+/// Withheld by routectl, not by the wire: a user-message text block would
+/// carry the block fine, and this upstream must not receive the client
+/// fingerprint. One more site of the lane's one policy action, sharing its
+/// tally.
+/// TRANSLATION-DROP: policy-action class=client_fingerprint_stripped test=a_fingerprint_only_in_a_later_system_turn_is_withheld_and_counted
+pub(super) fn later_turn_text(
+    msg: &Message,
+    fingerprint: &mut ClientFingerprintStripTally,
+) -> LaterTurnText {
+    let mut withheld = false;
+    let texts =
+        crate::system_filter::system_role_texts_stripped(std::slice::from_ref(msg), &mut withheld);
+    if withheld {
+        fingerprint.record();
+        tracing::debug!(
+            "bedrock-converse egress: Claude Code billing/attribution block dropped from a \
+             later system-role turn",
+        );
+    }
+    let whole =
+        !withheld && !texts.is_empty() && is_plain_text(&msg.content) && msg.extras.is_empty();
+    LaterTurnText { texts, whole }
+}
+
+/// Whether every part of `content` is a text part with nothing beside its
+/// text: no cache marker, citations or unmodeled member.
+fn is_plain_text(content: &MessageContent) -> bool {
+    match content {
+        MessageContent::Text(_) | MessageContent::Null => true,
+        MessageContent::Parts(parts) => parts.iter().all(|part| {
+            matches!(
+                part,
+                ContentPart::Known(KnownContentPart::Text {
+                    citations: None,
+                    cache_control: None,
+                    extras,
+                    ..
+                }) if extras.is_empty()
+            )
+        }),
+    }
+}
+
+/// Declare each later system turn whose whole content moved into a user
+/// message removed at the client's own message index. A turn the client
+/// index cannot be resolved for is left undeclared, so the difference stays
+/// visible.
+pub(super) fn declare_moved_system_turns(req: &ChatRequest, moved: &[usize]) {
+    let Some(tap) = crate::wire_declare::tap(req) else {
+        return;
+    };
+    for &index in moved {
+        if let Some(client) = crate::wire_declare::client_message_index(req, index) {
+            crate::anthropic_api::wire_edits::declare(
+                Some(tap),
+                EditSite::SystemMessageLift,
+                format!("/messages/{client}"),
+                EditKind::Remove,
+            );
+        }
+    }
+}
+
 /// Combine the top-level canonical `system` translation with the
 /// legacy Role::System message lift. Lane: bedrock-converse,
 /// construction-time translation.
 ///
 /// Converse's wire `system` field is an ordered array of blocks -- the
 /// same shape a canonical `SystemContent::Blocks` produces -- so both
-/// sources fit without any structural conflict. This is unlike the
-/// `messages[]` array, which Converse restricts to `user`/`assistant`
-/// roles and therefore has no slot to forward a Role::System turn in
-/// place the way the Anthropic-API egress does when both are present.
-/// A request naming both a top-level `system` and Role::System messages
-/// carries two distinct system inputs, and the wire shape has room for
-/// both, so nothing here needs to be picked over the other and
-/// discarded.
+/// sources fit without any structural conflict. A request naming both a
+/// top-level `system` and leading Role::System messages carries two
+/// distinct system inputs, and the wire shape has room for both, so
+/// nothing here needs to be picked over the other and discarded.
 ///
 /// ORDER: the top-level `system` field's blocks come first, the
 /// legacy-lifted Role::System text is appended after. The top-level
@@ -238,10 +330,7 @@ fn as_system_blocks(s: AnthropicSystem) -> Vec<AnthropicSystemBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use routectl_core::{
-        CacheControl, ChatRequest, ContentPart, KnownContentPart, Message, MessageContent, Role,
-        SystemBlock, SystemContent,
-    };
+    use routectl_core::{CacheControl, Role, SystemBlock, SystemContent};
     use routectl_testkit::capture_events;
 
     fn block(text: &str, cc: Option<CacheControl>) -> SystemBlock {
@@ -276,7 +365,7 @@ mod tests {
             let req = req_with_system(system);
 
             // Act
-            let out = build_system(&req, &mut ClientFingerprintStripTally::default());
+            let out = build_system(&req, &[], &mut ClientFingerprintStripTally::default());
 
             // Assert
             assert!(
@@ -298,7 +387,7 @@ mod tests {
         )]));
 
         // Act
-        let out = build_system(&req, &mut ClientFingerprintStripTally::default());
+        let out = build_system(&req, &[], &mut ClientFingerprintStripTally::default());
 
         // Assert
         assert!(
@@ -320,7 +409,7 @@ mod tests {
         )]));
 
         // Act
-        let out = build_system(&req, &mut ClientFingerprintStripTally::default())
+        let out = build_system(&req, &[], &mut ClientFingerprintStripTally::default())
             .expect("non-empty system must produce blocks");
 
         // Assert
@@ -349,7 +438,7 @@ mod tests {
         ]));
 
         // Act
-        let out = build_system(&req, &mut ClientFingerprintStripTally::default())
+        let out = build_system(&req, &[], &mut ClientFingerprintStripTally::default())
             .expect("the real block must survive");
 
         // Assert
@@ -373,7 +462,7 @@ mod tests {
         ]));
 
         // Act
-        let out = build_system(&req, &mut ClientFingerprintStripTally::default())
+        let out = build_system(&req, &[], &mut ClientFingerprintStripTally::default())
             .expect("the normal block must survive");
 
         // Assert
@@ -395,7 +484,7 @@ mod tests {
         )]));
 
         // Act
-        let out = build_system(&req, &mut ClientFingerprintStripTally::default())
+        let out = build_system(&req, &[], &mut ClientFingerprintStripTally::default())
             .expect("a mid-string block must survive");
 
         // Assert
@@ -417,7 +506,7 @@ mod tests {
         ]));
 
         // Act
-        let out = build_system(&req, &mut ClientFingerprintStripTally::default())
+        let out = build_system(&req, &[], &mut ClientFingerprintStripTally::default())
             .expect("the real block must survive");
 
         // Assert
@@ -460,7 +549,7 @@ mod tests {
         // Act
         let mut out = None;
         let events = capture_events(|| {
-            out = build_system(&req, &mut ClientFingerprintStripTally::default());
+            out = build_system(&req, &[], &mut ClientFingerprintStripTally::default());
         });
         let out = out.expect("both system sources present must produce a system array");
 
@@ -496,7 +585,7 @@ mod tests {
         // Act
         let mut out = None;
         let events = capture_events(|| {
-            out = build_system(&req, &mut ClientFingerprintStripTally::default());
+            out = build_system(&req, &[], &mut ClientFingerprintStripTally::default());
         });
         let out = out.expect("a top-level system alone must still produce a system array");
 
@@ -525,7 +614,7 @@ mod tests {
         // Act
         let mut out = None;
         let events = capture_events(|| {
-            out = build_system(&req, &mut ClientFingerprintStripTally::default());
+            out = build_system(&req, &[], &mut ClientFingerprintStripTally::default());
         });
         let out = out.expect("a legacy system message alone must still produce a system array");
 
@@ -567,7 +656,7 @@ mod tests {
         // Act
         let mut out = None;
         let events = capture_events(|| {
-            out = build_system(&req, &mut ClientFingerprintStripTally::default());
+            out = build_system(&req, &[], &mut ClientFingerprintStripTally::default());
         });
         let out = out.expect("both system sources present must produce a system array");
 
