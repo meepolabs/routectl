@@ -1051,3 +1051,66 @@ fn the_responses_controls_leave_only_the_undeclared_extra_unconsumed_on_invoke()
     assert_eq!(body["thinking"]["type"], "adaptive", "{body}");
     assert_eq!(body["output_config"]["effort"], "high", "{body}");
 }
+
+/// Claude Code's trailing system turn keeps the lowered marker off itself:
+/// the marker lands on the last block of the user turn before it, the
+/// system turn ships as the client wrote it, and every change is declared.
+#[test]
+fn the_lowered_marker_skips_a_trailing_system_turn() {
+    // Arrange
+    let client = claude_code_body(json!("# Environment\nYou run in a sandbox."));
+
+    // Act
+    let (body, mut edits) = fidelity_attempt(&client, terminal_marker);
+    edits.push(router_terminal_marker());
+
+    // Assert
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role": "user", "content": [
+                {"type": "text", "text": "context"},
+                {"type": "text", "text": "fix the test",
+                 "cache_control": {"type": "ephemeral", "ttl": "5m"}},
+            ]},
+            client["messages"][1].clone(),
+        ]),
+        "{body}"
+    );
+    assert_eq!(
+        of_site(&edits, EditSite::CacheMarkerLowering),
+        owned(&[
+            (EditKind::Remove, "/cache_control"),
+            (EditKind::Add, "/messages/0/content/1/cache_control"),
+        ])
+    );
+    assert_eq!(findings(&client, &body, &edits), Vec::<String>::new());
+}
+
+/// With only system turns to host it, the lowered marker has no target: it
+/// is dropped, declared removed, and the system turn ships unchanged.
+#[test]
+fn a_marker_with_only_a_system_turn_to_host_it_is_dropped_and_declared() {
+    // Arrange
+    let client = json!({"model": "claude-x", "max_tokens": 1024,
+    "messages": [
+        {"role": "assistant", "content": [{"type": "thinking", "thinking": "hm",
+                                           "signature": "sig"}]},
+        {"role": "system", "content": "note"},
+    ]});
+
+    // Act
+    let (body, edits) = fidelity_attempt(&client, terminal_marker);
+
+    // Assert
+    assert!(!body.to_string().contains("cache_control"), "{body}");
+    assert_eq!(
+        body["messages"].as_array().and_then(|m| m.last()),
+        Some(&json!({"role": "system", "content": "note"})),
+        "{body}"
+    );
+    assert_eq!(
+        of_site(&edits, EditSite::CacheMarkerLowering),
+        owned(&[(EditKind::Remove, "/cache_control")])
+    );
+}

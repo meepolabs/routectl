@@ -701,14 +701,19 @@ enum InsertKind {
 }
 
 /// Apply the per-block lowering to a CANDIDATE messages array in place.
-/// Scans messages last -> first; within each, blocks last -> first. The
-/// first eligible block found is the target. A trailing string-content
-/// message converts to a single text block carrying the marker.
+/// Scans user and assistant messages last -> first; within each, blocks
+/// last -> first. The first eligible block found is the target. A trailing
+/// string-content message converts to a single text block carrying the
+/// marker. A `system` turn is never a target: it ships as the client wrote
+/// it, and the marker lands on the turn before it.
 ///
 /// Returns `Some(placement)` describing where the marker went, or `None` if
 /// there was no eligible target (caller drops the marker).
 fn insert_marker_on_candidate(messages: &mut [Value], cc: &Value) -> Option<MarkerPlacement> {
     for (message, msg) in messages.iter_mut().enumerate().rev() {
+        if msg.get("role").and_then(Value::as_str) == Some("system") {
+            continue;
+        }
         let Some(content) = msg.get_mut("content") else {
             continue;
         };

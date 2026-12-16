@@ -2630,6 +2630,17 @@ fn bedrock_invoke_cases() -> Vec<Case> {
                    "cache_control": {"type": "ephemeral"}}),
         ),
         invoke(
+            "bedrock-invoke/cache-marker-before-a-trailing-system-turn",
+            json!({"model": ALIAS, "max_tokens": 16,
+                   "system": [{"type": "text", "text": "You are a coding agent."}],
+                   "messages": [
+                       {"role": "user", "content": [
+                           {"type": "text", "text": "context"},
+                           {"type": "text", "text": "fix the test"}]},
+                       {"role": "system", "content": "# Environment\nYou run in a sandbox."}],
+                   "cache_control": {"type": "ephemeral"}}),
+        ),
+        invoke(
             "bedrock-invoke/client-metadata",
             json!({"model": ALIAS, "max_tokens": 16, "messages": hi,
                    "metadata": {"user_id": "u-1"}}),
