@@ -35,6 +35,7 @@ mod tool_sort;
 
 use billing::strip_billing_block;
 pub use identity::RelocationRefusal;
+pub(super) use identity::{Landed, LandedChange};
 use identity::{mint_metadata_user_id, relocate_client_system};
 use tool_rename::normalize_tool_names_to_mcp;
 use tool_sort::sort_custom_tools_by_name;
@@ -268,10 +269,11 @@ impl CloakPolicyTally {
 /// surface. The billing block is stripped unconditionally (even for a
 /// genuine CC client). For a non-CC client the `system` field is reduced to
 /// the interactive identity line only, the client's real system content --
-/// from `system` AND from any `role: "system"` turn in `messages[]`, which
-/// is removed from the array -- is relocated into the first user message as
-/// a `<system-reminder>` block followed by any carried image/document blocks
-/// (unless `strict_mode` drops it), and a metadata `user_id` is minted.
+/// from `system` AND from every `role: "system"` turn in `messages[]`, which
+/// is removed from the array -- is relocated as a `<system-reminder>` block
+/// followed by any carried image/document blocks (unless `strict_mode` drops
+/// it): the system prompt into the first user message, and each later turn
+/// into the user message beside it. A metadata `user_id` is minted.
 ///
 /// Errors with [`CloakRefusal::Relocation`] when the relocation has nowhere
 /// legal to land (see `relocate_client_system`). The refusal is returned
@@ -303,7 +305,7 @@ pub fn cloak_oauth_egress(
         // rather than relocate it, so the losses past that switch are
         // configured, not chosen on the operator's behalf: the relocation
         // reports none of its classes and refuses nothing under it.
-        let outcome = relocate_client_system(body, config.strict_mode)
+        let relocated = relocate_client_system(body, config.strict_mode)
             .inspect_err(|refusal| {
                 tracing::warn!(
                     reason = %refusal.detail,
@@ -311,8 +313,8 @@ pub fn cloak_oauth_egress(
                 );
             })
             .map_err(CloakRefusal::Relocation)?;
-        tally.absorb_relocation(outcome);
-        wire_edits::declare_cloak_relocation(tap, before.as_ref(), body);
+        tally.absorb_relocation(relocated.outcome);
+        wire_edits::declare_cloak_relocation(tap, before.as_ref(), body, &relocated.landed);
         mint_metadata_user_id(body, identity);
         wire_edits::declare_cloak_user_id(tap, before.as_ref(), body);
     }

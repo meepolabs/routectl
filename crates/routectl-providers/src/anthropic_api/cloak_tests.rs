@@ -157,17 +157,22 @@ fn strict_mode_drops_client_system_and_leaves_user_message_unchanged() {
 }
 
 /// A `role: "system"` turn in `messages[]` is a second carrier of client
-/// system directives, so the non-CC relocation captures it: the turn leaves
-/// the array and its text lands in the reminder block.
+/// system directives, so the non-CC relocation captures it and the turn
+/// leaves the array. A turn after the conversation started is an instruction
+/// at its position: its text lands in the user message beside it, as a
+/// reminder of its own, and the first user message carries only the system
+/// prompt.
 #[test]
-fn relocate_captures_and_removes_a_messages_system_turn() {
+fn relocate_moves_a_later_system_turn_into_the_adjacent_user_message() {
     // Arrange
     let mut body = json!({
         "system": "client system prompt",
         "messages": [
             {"role": "user", "content": "hello"},
-            {"role": "system", "content": "mid-conversation directive"},
             {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "go on"},
+            {"role": "system", "content": "mid-conversation directive"},
+            {"role": "assistant", "content": "done"},
         ]
     });
 
@@ -175,20 +180,142 @@ fn relocate_captures_and_removes_a_messages_system_turn() {
     let _ = relocate_client_system(&mut body, false).expect("relocates");
 
     // Assert
-    let msgs = body["messages"].as_array().expect("messages array");
-    assert_eq!(msgs.len(), 2, "the system turn is removed: {body}");
-    assert!(
-        msgs.iter().all(|m| m["role"] != "system"),
-        "no system turn may survive: {body}"
-    );
-    let content = msgs[0]["content"]
-        .as_array()
-        .expect("content promoted to array");
     assert_eq!(
-        content[0]["text"],
-        reminder_text("client system prompt\n\nmid-conversation directive")
+        body["messages"],
+        json!([
+            {"role": "user", "content": [
+                {"type": "text", "text": reminder_text("client system prompt")},
+                {"type": "text", "text": "hello"},
+            ]},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": [
+                {"type": "text", "text": "go on"},
+                {"type": "text", "text": reminder_text("mid-conversation directive")},
+            ]},
+            {"role": "assistant", "content": "done"},
+        ])
     );
-    assert_eq!(content[1]["text"], "hello");
+}
+
+/// Where a later run lands, by its neighbors: appended to a preceding user
+/// message (a tool_result one included), else after the tool_result blocks
+/// that open the next user message; with no user neighbor it folds into the
+/// first user message's reminder, after the system prompt.
+#[test]
+fn a_later_system_turn_lands_beside_its_user_neighbor() {
+    let note = || json!({"role": "system", "content": "note"});
+    let result = || json!({"type": "tool_result", "tool_use_id": "t1", "content": "r"});
+    let call = || {
+        json!({"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "mcp__x", "input": {}},
+        ]})
+    };
+    let rows: [(&str, Value, Value); 4] = [
+        (
+            "after a tool_result user message",
+            json!([{"role": "user", "content": "hi"}, call(),
+                   {"role": "user", "content": [result()]}, note(),
+                   {"role": "assistant", "content": "ok"}]),
+            json!([
+                {"role": "user", "content": [
+                    {"type": "text", "text": reminder_text("rules")},
+                    {"type": "text", "text": "hi"},
+                ]},
+                call(),
+                {"role": "user", "content": [result(), {"type": "text", "text": reminder_text("note")}]},
+                {"role": "assistant", "content": "ok"},
+            ]),
+        ),
+        (
+            "before a user message opening with a tool_result",
+            json!([{"role": "user", "content": "hi"}, call(), note(),
+                   {"role": "user", "content": [result(), {"type": "text", "text": "more"}]}]),
+            json!([
+                {"role": "user", "content": [
+                    {"type": "text", "text": reminder_text("rules")},
+                    {"type": "text", "text": "hi"},
+                ]},
+                call(),
+                {"role": "user", "content": [
+                    result(),
+                    {"type": "text", "text": reminder_text("note")},
+                    {"type": "text", "text": "more"},
+                ]},
+            ]),
+        ),
+        (
+            "a run of two before a string user message",
+            json!([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"},
+                   note(), {"role": "system", "content": "second"},
+                   {"role": "user", "content": "next"}]),
+            json!([
+                {"role": "user", "content": [
+                    {"type": "text", "text": reminder_text("rules")},
+                    {"type": "text", "text": "hi"},
+                ]},
+                {"role": "assistant", "content": "ok"},
+                {"role": "user", "content": [
+                    {"type": "text", "text": reminder_text("note\n\nsecond")},
+                    {"type": "text", "text": "next"},
+                ]},
+            ]),
+        ),
+        (
+            "trailing after an assistant turn: no user neighbor",
+            json!([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"}, note()]),
+            json!([
+                {"role": "user", "content": [
+                    {"type": "text", "text": reminder_text("rules\n\nnote")},
+                    {"type": "text", "text": "hi"},
+                ]},
+                {"role": "assistant", "content": "ok"},
+            ]),
+        ),
+    ];
+    for (name, messages, expected) in rows {
+        // Arrange
+        let mut body = json!({"system": "rules", "messages": messages});
+
+        // Act
+        let _ = relocate_client_system(&mut body, false).expect("relocates");
+
+        // Assert
+        assert_eq!(body["messages"], expected, "{name}");
+    }
+}
+
+/// The identity-only `system` and the first user message's reminder are the
+/// same bytes whether a later system turn is absent, added, or changed, so
+/// the cached prefix through the first user message holds.
+#[test]
+fn a_later_system_turn_leaves_the_relocated_prefix_byte_identical() {
+    let with_later = |later: Option<&str>| {
+        let mut messages = vec![
+            json!({"role": "system", "content": "leading rules"}),
+            json!({"role": "user", "content": "hello"}),
+            json!({"role": "assistant", "content": "ok"}),
+        ];
+        if let Some(text) = later {
+            messages.push(json!({"role": "system", "content": text}));
+        }
+        messages.push(json!({"role": "user", "content": "go on"}));
+        json!({"system": "client system prompt", "messages": messages})
+    };
+    let prefix = |mut body: Value| {
+        let _ = relocate_client_system(&mut body, false).expect("relocates");
+        serde_json::to_string(&json!([body["system"], body["messages"][0]])).expect("serializes")
+    };
+
+    let absent = prefix(with_later(None));
+    let added = prefix(with_later(Some("switched models")));
+    let changed = prefix(with_later(Some("switched models again")));
+
+    assert!(
+        absent.contains("client system prompt\\n\\nleading rules"),
+        "the leading run joins the system prompt: {absent}"
+    );
+    assert_eq!(added, absent);
+    assert_eq!(changed, absent);
 }
 
 /// Strict mode keeps its contract for the new carrier: the turn is removed
@@ -213,7 +340,8 @@ fn strict_mode_drops_a_messages_system_turn_without_a_reminder() {
 }
 
 /// A system turn carrying block-array content relocates block-by-block,
-/// through the same text-block rule the `system` field uses.
+/// through the same text-block rule the `system` field uses, into the user
+/// message beside it.
 #[test]
 fn relocate_captures_block_array_content_of_a_messages_system_turn() {
     // Arrange
@@ -233,8 +361,9 @@ fn relocate_captures_block_array_content_of_a_messages_system_turn() {
     // Assert
     let msgs = body["messages"].as_array().expect("messages array");
     assert_eq!(msgs.len(), 1, "got: {body}");
+    assert_eq!(msgs[0]["content"][0]["text"], "hi");
     assert_eq!(
-        msgs[0]["content"][0]["text"],
+        msgs[0]["content"][1]["text"],
         reminder_text("first directive\n\nsecond directive")
     );
 }

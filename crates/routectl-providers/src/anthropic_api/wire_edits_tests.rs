@@ -1038,6 +1038,9 @@ fn the_lift_declares_only_the_leading_turns_and_a_later_turn_in_place_is_undecla
 
 type ExpectedEdit = (EditKind, &'static str);
 
+/// A carried turn is a moved system turn, declared under the same site as
+/// the lift of the leading run: the turn removed, and the message its text
+/// landed in changed. Nothing is declared as a dialect strip.
 #[test]
 fn a_later_turn_carried_into_a_user_message_is_declared_at_both_ends() {
     let rows: [(&str, Value, Vec<ExpectedEdit>); 2] = [
@@ -1048,6 +1051,7 @@ fn a_later_turn_carried_into_a_user_message_is_declared_at_both_ends() {
                    {"role": "system", "content": "note"},
                    user_turn()]),
             vec![
+                (EditKind::Remove, "/messages/0"),
                 (EditKind::Remove, "/messages/2"),
                 (EditKind::Rewrite, "/messages/3/content"),
             ],
@@ -1068,17 +1072,200 @@ fn a_later_turn_carried_into_a_user_message_is_declared_at_both_ends() {
 
         let edits = system_turn_edits(client);
 
-        let carried: Vec<(EditKind, String)> = edits
-            .iter()
-            .filter(|(site, _, _)| *site == EditSite::DialectFieldStrip)
-            .map(|(_, kind, path)| (*kind, path.clone()))
-            .collect();
-        assert_eq!(carried, owned(&expected), "{name}: {edits:?}");
+        let of_site = |wanted: EditSite| -> Vec<(EditKind, String)> {
+            edits
+                .iter()
+                .filter(|(site, _, _)| *site == wanted)
+                .map(|(_, kind, path)| (*kind, path.clone()))
+                .collect()
+        };
+        assert_eq!(
+            of_site(EditSite::SystemMessageLift),
+            owned(&expected),
+            "{name}: {edits:?}"
+        );
         assert!(
-            !edits.iter().any(
-                |(site, _, path)| *site == EditSite::SystemMessageLift && path != "/messages/0"
-            ),
-            "{name}: only the leading turn is lifted: {edits:?}"
+            of_site(EditSite::DialectFieldStrip).is_empty(),
+            "{name}: {edits:?}"
+        );
+    }
+}
+
+/// An assistant turn whose only content is unsigned thinking, which the
+/// replay pass drops before the message walk.
+fn unsigned_thinking_only(role: &str) -> Value {
+    json!({"role": role, "content": [thinking_part(None)]})
+}
+
+/// Every edit the walk declares after the replay pass dropped an earlier
+/// turn names the client's own message index, not the index the turn held
+/// among the messages the pass kept. One row per walk-time declaration.
+#[test]
+fn walk_declarations_after_a_replay_dropped_turn_name_client_indices() {
+    let rows: [(&str, Value, EditSite, Vec<ExpectedEdit>); 3] = [
+        (
+            "a later turn carried into the preceding user turn",
+            json!([unsigned_thinking_only("assistant"),
+                   user_turn(),
+                   {"role": "system", "content": "note"},
+                   user_turn()]),
+            EditSite::SystemMessageLift,
+            vec![
+                (EditKind::Remove, "/messages/2"),
+                (EditKind::Rewrite, "/messages/1/content"),
+            ],
+        ),
+        (
+            "an empty later turn dropped between two user turns",
+            json!([unsigned_thinking_only("assistant"),
+                   user_turn(),
+                   {"role": "system", "content": ""},
+                   user_turn()]),
+            EditSite::DialectFieldStrip,
+            vec![
+                (EditKind::Remove, "/messages/2"),
+                (EditKind::Rewrite, "/messages/1/content"),
+                (EditKind::Remove, "/messages/3"),
+            ],
+        ),
+        (
+            "a billing-only later turn dropped",
+            json!([unsigned_thinking_only("assistant"),
+                   user_turn(),
+                   {"role": "assistant", "content": "ok"},
+                   {"role": "system", "content": "x-anthropic-billing-header: v=1; fp=abc"},
+                   {"role": "assistant", "content": "more"}]),
+            EditSite::ClientFingerprintStrip,
+            vec![(EditKind::Remove, "/messages/3")],
+        ),
+    ];
+    for (name, messages, site, expected) in rows {
+        let client = json!({"model": "claude-x", "max_tokens": 16, "messages": messages});
+
+        let (_, edits) = assemble(request_from(client));
+
+        assert!(
+            edits_of(&edits, EditSite::SignatureStrip)
+                .contains(&(EditKind::Remove, "/messages/0".to_owned())),
+            "{name}: the replay pass must drop the leading turn: {edits:?}"
+        );
+        assert_eq!(
+            edits_of(&edits, site),
+            owned(&expected),
+            "{name}: {edits:?}"
+        );
+    }
+}
+
+/// A user turn the replay pass emptied after a later system turn on a
+/// position-checked request is dropped: the system turn's placement adapts
+/// to what follows it, so nothing is stranded. The note, now last, rides in
+/// place, and no message ships with empty content.
+#[test]
+fn an_emptied_user_turn_after_a_position_checked_system_turn_is_dropped() {
+    let client = json!({"model": "claude-x", "max_tokens": 16, "messages": [
+        {"role": "user", "content": "before"},
+        {"role": "system", "content": "note"},
+        unsigned_thinking_only("user"),
+    ]});
+
+    let (body, edits) = assemble(request_from(client));
+
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role": "user", "content": "before"},
+            {"role": "system", "content": "note"},
+        ])
+    );
+    assert_eq!(
+        edits_of(&edits, EditSite::SignatureStrip),
+        owned(&[
+            (EditKind::Remove, "/messages/2/content/0"),
+            (EditKind::Remove, "/messages/2"),
+        ])
+    );
+    assert!(
+        edits_of(&edits, EditSite::SystemMessageLift).is_empty(),
+        "nothing was carried: {edits:?}"
+    );
+}
+
+/// The Anthropic ingress keeps its system turns as sent, so the emptied user
+/// turn after one is kept rather than dropped, as before.
+#[test]
+fn an_emptied_user_turn_after_an_as_sent_system_turn_is_kept() {
+    let client = json!({"model": "claude-x", "max_tokens": 16,
+    "system": "rules",
+    "messages": [
+        {"role": "user", "content": "before"},
+        {"role": "system", "content": "note"},
+        unsigned_thinking_only("user"),
+    ]});
+
+    let (body, edits) = assemble(anthropic_ingress_from(client));
+
+    let roles: Vec<&str> = body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["role"].as_str())
+        .collect();
+    assert_eq!(roles, vec!["user", "system", "user"], "{body}");
+    assert_eq!(
+        edits_of(&edits, EditSite::SignatureStrip),
+        owned(&[(EditKind::Remove, "/messages/2/content/0")])
+    );
+}
+
+/// A later system turn the cloak moves beside its user neighbor is declared
+/// where it lands: the turn removed and each block added to that message, so
+/// the fidelity diff is clean. Without the landing's edits the added blocks
+/// surface at the message they landed in.
+#[test]
+fn the_cloak_declares_a_later_turn_landing_beside_its_user_neighbor() {
+    let rows: [(&str, Value, Vec<&str>); 2] = [
+        (
+            "appended to the preceding user message",
+            json!([{"role": "user", "content": [{"type": "text", "text": "hi"}]},
+                   {"role": "system", "content": "note"},
+                   {"role": "assistant", "content": "ok"}]),
+            vec!["/messages/0/content/2"],
+        ),
+        (
+            "prepended to the next user message",
+            json!([{"role": "user", "content": [{"type": "text", "text": "hi"}]},
+                   {"role": "assistant", "content": "ok"},
+                   {"role": "system", "content": "note"},
+                   {"role": "user", "content": [{"type": "text", "text": "next"}]}]),
+            vec!["/messages/3/content/0"],
+        ),
+    ];
+    for (name, messages, landing) in rows {
+        let client =
+            json!({"system": [{"type": "text", "text": CLIENT_RULES}], "messages": messages});
+
+        let (body, edits) = cloaked(&client, true, &CloakConfig::default());
+        let without_landing: Vec<DeclaredEdit> = edits
+            .iter()
+            .filter(|edit| !landing.contains(&edit.path()))
+            .cloned()
+            .collect();
+
+        assert!(
+            !serde_json::to_string(&body["messages"])
+                .expect("serializes")
+                .contains("\"role\":\"system\""),
+            "{name}: {body}"
+        );
+        assert!(
+            fidelity_findings(&client, &body, &edits).is_empty(),
+            "{name}: {body} {edits:?}"
+        );
+        assert_eq!(
+            fidelity_findings(&client, &body, &without_landing),
+            landing,
+            "{name}: the positive control"
         );
     }
 }

@@ -41,13 +41,43 @@ pub(in crate::anthropic_api) const SYSTEM_REMINDER_CLOSE: &str = "</system-remin
 #[must_use]
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct RelocationOutcome {
-    /// More than one client cache breakpoint on blocks that fold into the
-    /// reminder was reduced to the one the reminder carries.
+    /// More than one client cache breakpoint on blocks that fold into one
+    /// reminder was reduced to the one that reminder carries.
     pub(super) cache_breakpoints_collapsed: bool,
     /// A captured system block whose role or adjacency requirements the user
     /// turn cannot honor (tool use, tool result, thinking, redacted thinking,
     /// or an unknown type) was left out of the relocation.
     pub(super) unrepresentable_block_dropped: bool,
+}
+
+/// One relocation pass: what it lost and where its payloads landed.
+#[must_use]
+#[derive(Debug)]
+pub(super) struct Relocated {
+    pub(super) outcome: RelocationOutcome,
+    /// Each message a payload landed in, by its index before the pass, in
+    /// index order.
+    pub(in crate::anthropic_api) landed: Vec<Landed>,
+}
+
+/// A message a relocated payload landed in, named by its index before the
+/// pass removed the `role: "system"` turns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::anthropic_api) struct Landed {
+    pub(in crate::anthropic_api) message: usize,
+    pub(in crate::anthropic_api) change: LandedChange,
+}
+
+/// What a landing did to its message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::anthropic_api) enum LandedChange {
+    /// One synthetic user message was inserted ahead of the history.
+    Inserted,
+    /// The content array gained a block at each listed index, as it stands
+    /// after the pass.
+    BlocksAdded(Vec<usize>),
+    /// The content was not an array and was replaced by one.
+    Rewritten,
 }
 
 /// Why a relocation was refused. Decided before the body is touched, so a
@@ -71,18 +101,27 @@ pub struct RelocationRefusal {
 /// nonempty remaining history, one synthetic user message carrying the same
 /// payload is prepended instead.
 ///
-/// `role: "system"` entries in `messages[]` are a second carrier of the same
-/// client directives (the anthropic-api egress forwards a mid-conversation
-/// system turn in place), so they are captured and REMOVED from the array by
-/// the same pass and folded into the same payload.
+/// `role: "system"` entries in `messages[]` are a second carrier of client
+/// directives (the anthropic-api egress forwards a system turn in place), so
+/// every one is captured and REMOVED from the array by the same pass, and none
+/// reaches the upstream as a system turn. Where its content lands follows
+/// where it stood:
+/// - the leading run, before any other message, is part of the system prompt
+///   and folds into the payload at the first user message;
+/// - a later run is an instruction at its position, so it becomes its own
+///   payload of the same form, appended to the preceding message when that is
+///   a user message, else placed in the next user message after the
+///   `tool_result` blocks that must lead it. The first user message's payload
+///   is then the same bytes whatever later turns the request carries. A later
+///   run with no user message on either side folds into the first payload.
 ///
 /// Transactional: the whole landing is planned against the unmodified body
 /// and committed only once it is known to be legal. A refusal -- no message
 /// array, a non-array `messages`, an entry that is not an object with a
 /// string `role`, nothing left of the conversation once the system turns
-/// leave it, or relocated cache breakpoints (the reminder's or a
-/// carried block's) the cap/ordering policy cannot accept -- returns before
-/// any mutation.
+/// leave it, or relocated cache breakpoints (a reminder's or a carried
+/// block's) the cap/ordering policy cannot accept -- returns before any
+/// mutation.
 ///
 /// Recognized identity lines in the captured content are excluded (we re-add
 /// our own identity). The transform is egress-only: the response never echoes
@@ -90,25 +129,51 @@ pub struct RelocationRefusal {
 pub(super) fn relocate_client_system(
     body: &mut Value,
     strict_mode: bool,
-) -> Result<RelocationOutcome, RelocationRefusal> {
+) -> Result<Relocated, RelocationRefusal> {
     if body.as_object().is_none() {
-        return Ok(RelocationOutcome::default());
+        return Ok(Relocated {
+            outcome: RelocationOutcome::default(),
+            landed: Vec::new(),
+        });
     }
     let plan = plan_relocation(body, strict_mode)?;
-    commit_relocation(body, plan.landing);
+    let landed = commit_relocation(body, &plan.landing);
     log_relocation_losses(plan.outcome);
-    Ok(plan.outcome)
+    Ok(Relocated {
+        outcome: plan.outcome,
+        landed,
+    })
 }
 
-/// What the commit lands, decided against the unmodified body.
-enum Landing {
-    /// Nothing to relocate: only the system reduction and the system-turn
-    /// removal run.
-    Nowhere,
+/// What the commit lands, decided against the unmodified body. Empty when
+/// nothing is relocated: only the system reduction and the system-turn
+/// removal run.
+#[derive(Default)]
+struct Landing {
     /// Reminder first, then carried blocks, in capture order. Prepended to the
     /// first `role: "user"` message, or carried by one synthetic user message
     /// ahead of the history when there is none.
-    Payload(Vec<Value>),
+    opening: Vec<Value>,
+    /// Each later run's payload and the user message it lands in, in message
+    /// order.
+    adjacent: Vec<AdjacentLanding>,
+}
+
+/// A later run's payload, landing in the user message at `message`.
+struct AdjacentLanding {
+    message: usize,
+    edge: Edge,
+    payload: Vec<Value>,
+}
+
+/// Where in its user message an adjacent payload lands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// After the message's content: the run followed it.
+    End,
+    /// After the `tool_result` blocks leading the message: the run preceded
+    /// it.
+    AfterToolResults,
 }
 
 struct RelocationPlan {
@@ -123,46 +188,59 @@ struct RelocationPlan {
 /// on the operator's behalf: no class fires, nothing is logged, and no shape
 /// is refused.
 fn plan_relocation(body: &Value, strict_mode: bool) -> Result<RelocationPlan, RelocationRefusal> {
-    let capture = capture_all(body);
+    let captures = capture_all(body);
     if strict_mode {
         return Ok(RelocationPlan {
-            landing: Landing::Nowhere,
+            landing: Landing::default(),
             outcome: RelocationOutcome::default(),
         });
     }
-    let reminder = build_reminder_block(&capture.texts);
-    let outcome = RelocationOutcome {
-        // Only a REDUCTION counts, and only when a reminder carries the
-        // surviving breakpoint.
-        cache_breakpoints_collapsed: reminder.is_some() && capture.folded_breakpoints > 1,
-        unrepresentable_block_dropped: capture.unrepresentable_block_dropped,
-    };
-    let payload: Vec<Value> = reminder.into_iter().chain(capture.carried).collect();
-    if payload.is_empty() {
-        return Ok(RelocationPlan {
-            landing: Landing::Nowhere,
-            outcome,
-        });
+    let mut outcome = RelocationOutcome::default();
+    let opening = payload_of(captures.opening, &mut outcome);
+    let adjacent: Vec<AdjacentLanding> = captures
+        .runs
+        .into_iter()
+        .filter_map(|run| {
+            let payload = payload_of(run.capture, &mut outcome);
+            (!payload.is_empty()).then_some(AdjacentLanding {
+                message: run.message,
+                edge: run.edge,
+                payload,
+            })
+        })
+        .collect();
+    let landing = Landing { opening, adjacent };
+    if landing.opening.is_empty() && landing.adjacent.is_empty() {
+        return Ok(RelocationPlan { landing, outcome });
     }
-    // Any relocated marker moves from ahead of every message to the landing
-    // point, which can sit after a history marker it used to precede -- the
+    conversation_has_user_turn(body.get("messages"))?;
+    // Any relocated marker moves from ahead of every message to its landing
+    // point, which can sit after a history marker it used to precede -- a
     // reminder's included. A payload with no marker adds nothing to check.
-    let carries_breakpoint = payload
-        .iter()
+    let carries_breakpoint = std::iter::once(&landing.opening)
+        .chain(landing.adjacent.iter().map(|a| &a.payload))
+        .flatten()
         .any(|block| block.get("cache_control").is_some());
-    let has_first_user = conversation_has_user_turn(body.get("messages"))?;
     if carries_breakpoint {
-        validate_candidate_breakpoints(body, &payload, has_first_user)?;
+        validate_candidate_breakpoints(body, &landing)?;
     }
-    Ok(RelocationPlan {
-        landing: Landing::Payload(payload),
-        outcome,
-    })
+    Ok(RelocationPlan { landing, outcome })
 }
 
-/// Whether the conversation left once system turns are removed has a user
-/// turn to land on, refusing the shapes with nowhere legal to land.
-fn conversation_has_user_turn(messages: Option<&Value>) -> Result<bool, RelocationRefusal> {
+/// One reminder plus the carried blocks of `capture`, noting what building it
+/// lost in `outcome`.
+fn payload_of(capture: SystemCapture, outcome: &mut RelocationOutcome) -> Vec<Value> {
+    let reminder = build_reminder_block(&capture.texts);
+    // Only a REDUCTION counts, and only when a reminder carries the surviving
+    // breakpoint.
+    outcome.cache_breakpoints_collapsed |= reminder.is_some() && capture.folded_breakpoints > 1;
+    outcome.unrepresentable_block_dropped |= capture.unrepresentable_block_dropped;
+    reminder.into_iter().chain(capture.carried).collect()
+}
+
+/// Refuse the shapes with nowhere legal to land: no message array, an entry
+/// with no string role, or no conversation once the system turns leave it.
+fn conversation_has_user_turn(messages: Option<&Value>) -> Result<(), RelocationRefusal> {
     let Some(messages) = messages else {
         return Err(refusal("the request carries no message array"));
     };
@@ -182,13 +260,12 @@ fn conversation_has_user_turn(messages: Option<&Value>) -> Result<bool, Relocati
             ),
         });
     }
-    let mut remaining = messages.iter().filter(|m| !is_role(m, "system")).peekable();
-    if remaining.peek().is_none() {
+    if messages.iter().all(|m| is_role(m, "system")) {
         return Err(refusal(
             "the request carries no conversation once its system content is relocated",
         ));
     }
-    Ok(remaining.any(|m| is_role(m, "user")))
+    Ok(())
 }
 
 fn refusal(detail: &str) -> RelocationRefusal {
@@ -202,52 +279,37 @@ fn is_role(message: &Value, role: &str) -> bool {
 }
 
 /// Run the existing breakpoint cap/ordering policy over the body the plan
-/// would produce. The payload's markers sit where the commit will put them:
-/// ahead of the first user message's own content, or in the synthetic message
-/// ahead of all history.
+/// would produce, committed on a copy so every payload's markers sit exactly
+/// where the commit will put them.
 fn validate_candidate_breakpoints(
     body: &Value,
-    payload: &[Value],
-    has_first_user: bool,
+    landing: &Landing,
 ) -> Result<(), RelocationRefusal> {
-    let candidate = CandidateBreakpoints {
-        body,
-        payload,
-        has_first_user,
-    };
-    cache_control::validate_source(&candidate).map_err(|e| RelocationRefusal {
-        detail: format!("relocated system blocks break the cache breakpoint policy: {e}"),
+    let mut candidate = body.clone();
+    let _ = commit_relocation(&mut candidate, landing);
+    cache_control::validate_source(&CandidateBreakpoints(&candidate)).map_err(|e| {
+        RelocationRefusal {
+            detail: format!("relocated system blocks break the cache breakpoint policy: {e}"),
+        }
     })
 }
 
-struct CandidateBreakpoints<'a> {
-    body: &'a Value,
-    payload: &'a [Value],
-    has_first_user: bool,
-}
+/// A committed candidate body: its `system` holds only the unmarked identity
+/// line, so its markers are those on tools, message blocks and the top level.
+struct CandidateBreakpoints<'a>(&'a Value);
 
 impl CacheBreakpointSource for CandidateBreakpoints<'_> {
     fn cache_breakpoints(&self) -> Vec<OwnedBreakpoint> {
+        let body = self.0;
         let mut out = Vec::new();
-        let tools = self.body.get("tools").and_then(Value::as_array);
+        let tools = body.get("tools").and_then(Value::as_array);
         push_markers(
             &mut out,
             BreakpointPosition::Tools,
             tools.into_iter().flatten(),
         );
-        if !self.has_first_user {
-            push_markers(&mut out, BreakpointPosition::Messages, self.payload.iter());
-        }
-        let mut payload_pending = self.has_first_user;
-        let messages = self.body.get("messages").and_then(Value::as_array);
+        let messages = body.get("messages").and_then(Value::as_array);
         for message in messages.into_iter().flatten() {
-            if is_role(message, "system") {
-                continue;
-            }
-            if payload_pending && is_role(message, "user") {
-                payload_pending = false;
-                push_markers(&mut out, BreakpointPosition::Messages, self.payload.iter());
-            }
             let blocks = message.get("content").and_then(Value::as_array);
             push_markers(
                 &mut out,
@@ -258,7 +320,7 @@ impl CacheBreakpointSource for CandidateBreakpoints<'_> {
         push_markers(
             &mut out,
             BreakpointPosition::TopLevel,
-            std::iter::once(self.body),
+            std::iter::once(body),
         );
         out
     }
@@ -282,44 +344,135 @@ fn push_markers<'a>(
     }
 }
 
-/// Apply a planned relocation. Infallible by construction: every shape the
-/// plan could not land was refused before this runs.
-fn commit_relocation(body: &mut Value, landing: Landing) {
+/// Apply a planned relocation, returning where each payload landed.
+/// Infallible by construction: every shape the plan could not land was
+/// refused before this runs.
+fn commit_relocation(body: &mut Value, landing: &Landing) -> Vec<Landed> {
+    let mut landed: Vec<Landed> = Vec::new();
+    let mut first_user = None;
     if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        for adjacent in &landing.adjacent {
+            if let Some(message) = messages.get_mut(adjacent.message) {
+                let change = insert_into_user_content(message, &adjacent.payload, adjacent.edge);
+                record_landing(&mut landed, adjacent.message, change);
+            }
+        }
+        first_user = messages.iter().position(|m| is_role(m, "user"));
         messages.retain(|m| !is_role(m, "system"));
     }
     set_identity_only_system(body);
-    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
-        return;
-    };
-    let Landing::Payload(payload) = landing else {
-        return;
-    };
-    match messages.iter_mut().find(|m| is_role(m, "user")) {
-        Some(user) => prepend_to_user_content(user, payload),
-        None => messages.insert(0, synthetic_user(payload)),
+    if landing.opening.is_empty() {
+        return landed;
     }
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return landed;
+    };
+    match (first_user, messages.iter_mut().find(|m| is_role(m, "user"))) {
+        (Some(index), Some(user)) => {
+            let change = prepend_to_user_content(user, &landing.opening);
+            record_opening(&mut landed, index, change, landing.opening.len());
+        }
+        _ => {
+            messages.insert(0, synthetic_user(landing.opening.clone()));
+            landed.insert(
+                0,
+                Landed {
+                    message: 0,
+                    change: LandedChange::Inserted,
+                },
+            );
+        }
+    }
+    landed
 }
 
 fn synthetic_user(payload: Vec<Value>) -> Value {
     json!({"role": "user", "content": payload})
 }
 
+/// Fold `change` into what is recorded for `message`, which a run before it
+/// and a run after it can both land in.
+fn record_landing(landed: &mut Vec<Landed>, message: usize, change: LandedChange) {
+    match landed.iter_mut().find(|l| l.message == message) {
+        Some(Landed {
+            change: LandedChange::BlocksAdded(earlier),
+            ..
+        }) => {
+            if let LandedChange::BlocksAdded(added) = change {
+                earlier.extend(added);
+            }
+        }
+        Some(_) => {}
+        None => landed.push(Landed { message, change }),
+    }
+}
+
+/// Record the opening payload's `count` blocks prepended to the first user
+/// message at `message`, shifting what an adjacent payload added there.
+fn record_opening(landed: &mut Vec<Landed>, message: usize, change: LandedChange, count: usize) {
+    if let Some(Landed {
+        change: LandedChange::BlocksAdded(added),
+        ..
+    }) = landed.iter_mut().find(|l| l.message == message)
+    {
+        let shifted = (0..count).chain(added.iter().map(|block| block + count));
+        *added = shifted.collect();
+        return;
+    }
+    record_landing(landed, message, change);
+    landed.sort_by_key(|l| l.message);
+}
+
 /// Prepend `payload` to a user message's content, promoting string content to
 /// a text block and creating the array when content is absent or null.
-fn prepend_to_user_content(user: &mut Value, payload: Vec<Value>) {
+fn prepend_to_user_content(user: &mut Value, payload: &[Value]) -> LandedChange {
     let Some(obj) = user.as_object_mut() else {
-        return;
+        return LandedChange::Rewritten;
     };
-    let content = match obj.remove("content") {
-        Some(Value::Array(blocks)) => payload.into_iter().chain(blocks).collect(),
-        Some(Value::String(text)) => payload
-            .into_iter()
-            .chain(std::iter::once(json!({"type": "text", "text": text})))
-            .collect(),
-        _ => payload,
+    let (content, change) = match obj.remove("content") {
+        Some(Value::Array(blocks)) => (
+            payload.iter().cloned().chain(blocks).collect(),
+            LandedChange::BlocksAdded((0..payload.len()).collect()),
+        ),
+        Some(Value::String(text)) => (
+            payload
+                .iter()
+                .cloned()
+                .chain(std::iter::once(json!({"type": "text", "text": text})))
+                .collect(),
+            LandedChange::Rewritten,
+        ),
+        _ => (payload.to_vec(), LandedChange::Rewritten),
     };
     obj.insert("content".into(), Value::Array(content));
+    change
+}
+
+/// Insert `payload` into a user message's content at `edge`, promoting string
+/// content to a text block and creating the array when content is absent or
+/// null.
+fn insert_into_user_content(user: &mut Value, payload: &[Value], edge: Edge) -> LandedChange {
+    let Some(obj) = user.as_object_mut() else {
+        return LandedChange::Rewritten;
+    };
+    let (mut blocks, change_of) = match obj.remove("content") {
+        Some(Value::Array(blocks)) => (blocks, None),
+        Some(Value::String(text)) => (
+            vec![json!({"type": "text", "text": text})],
+            Some(LandedChange::Rewritten),
+        ),
+        _ => (Vec::new(), Some(LandedChange::Rewritten)),
+    };
+    let at = match edge {
+        Edge::End => blocks.len(),
+        Edge::AfterToolResults => blocks
+            .iter()
+            .take_while(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .count(),
+    };
+    blocks.splice(at..at, payload.iter().cloned());
+    obj.insert("content".into(), Value::Array(blocks));
+    change_of.unwrap_or_else(|| LandedChange::BlocksAdded((at..at + payload.len()).collect()))
 }
 
 /// Log the losses this pass took, ONCE PER REQUEST each, at the levels their
@@ -345,14 +498,87 @@ fn log_relocation_losses(outcome: RelocationOutcome) {
     }
 }
 
-/// Capture the `system` field and every `role: "system"` turn, in that order.
-fn capture_all(body: &Value) -> SystemCapture {
-    let mut capture = capture_client_system(body.get("system"));
+/// The client's system content, split by where it lands.
+#[derive(Default)]
+struct Captures {
+    /// The `system` field, the leading run of system turns, and any later run
+    /// with no user neighbor, in that order: the first user message's payload.
+    opening: SystemCapture,
+    /// Each later run that has a user neighbor, in message order.
+    runs: Vec<LaterRun>,
+}
+
+/// A run of consecutive system turns after the conversation's first other
+/// message, captured for the user message beside it.
+struct LaterRun {
+    capture: SystemCapture,
+    message: usize,
+    edge: Edge,
+}
+
+/// A later run being collected: the message before it and what it holds.
+struct PendingRun {
+    preceding: (usize, bool),
+    capture: SystemCapture,
+}
+
+/// Capture the `system` field and every `role: "system"` turn, splitting the
+/// turns by where they land.
+fn capture_all(body: &Value) -> Captures {
+    let mut captures = Captures {
+        opening: capture_client_system(body.get("system")),
+        runs: Vec::new(),
+    };
     let turns = body.get("messages").and_then(Value::as_array);
-    for turn in turns.into_iter().flatten().filter(|m| is_role(m, "system")) {
-        capture.absorb(capture_client_system(turn.get("content")));
+    let mut preceding: Option<(usize, bool)> = None;
+    let mut pending: Option<PendingRun> = None;
+    for (index, turn) in turns.into_iter().flatten().enumerate() {
+        let is_system = is_role(turn, "system");
+        match (is_system, preceding) {
+            (true, None) => captures
+                .opening
+                .absorb(capture_client_system(turn.get("content"))),
+            (true, Some(before)) => pending
+                .get_or_insert_with(|| PendingRun {
+                    preceding: before,
+                    capture: SystemCapture::default(),
+                })
+                .capture
+                .absorb(capture_client_system(turn.get("content"))),
+            (false, _) => {
+                let is_user = is_role(turn, "user");
+                if let Some(run) = pending.take() {
+                    captures.place(run, Some((index, is_user)));
+                }
+                preceding = Some((index, is_user));
+            }
+        }
     }
-    capture
+    if let Some(run) = pending {
+        captures.place(run, None);
+    }
+    captures
+}
+
+impl Captures {
+    /// Land `run` beside its user neighbor: the preceding message when that is
+    /// a user message, else the `following` one when that is; with neither,
+    /// it folds into the opening payload.
+    fn place(&mut self, run: PendingRun, following: Option<(usize, bool)>) {
+        let target = match (run.preceding, following) {
+            ((index, true), _) => Some((index, Edge::End)),
+            (_, Some((index, true))) => Some((index, Edge::AfterToolResults)),
+            _ => None,
+        };
+        match target {
+            Some((message, edge)) => self.runs.push(LaterRun {
+                capture: run.capture,
+                message,
+                edge,
+            }),
+            None => self.opening.absorb(run.capture),
+        }
+    }
 }
 
 /// A captured client system text block: its text plus any `cache_control`

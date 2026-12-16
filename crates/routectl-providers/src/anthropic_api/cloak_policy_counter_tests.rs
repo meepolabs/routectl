@@ -410,8 +410,9 @@ fn a_forwarded_system_turn_with_unrepresentable_blocks_counts_one_drop() {
 }
 
 /// Several forwarded system turns, only the first of which loses a block. The
-/// passes are folded together, so a fold that OVERWRITES rather than
-/// accumulates would let the later clean turn erase the earlier turn's loss.
+/// later turn is captured for its own landing, so an outcome that OVERWRITES
+/// rather than accumulates would let the later clean turn erase the earlier
+/// turn's loss.
 #[test]
 fn a_clean_later_system_turn_does_not_erase_an_earlier_turn_s_dropped_block() {
     // Arrange
@@ -445,13 +446,15 @@ fn a_clean_later_system_turn_does_not_erase_an_earlier_turn_s_dropped_block() {
     );
     assert_not_logged(&events, COLLAPSE_LOG);
     assert_not_logged(&events, TOOL_SORT_LOG);
-    let reminder = body["messages"][0]["content"][0]["text"]
-        .as_str()
-        .expect("the reminder is a text block")
-        .to_string();
+    let content = &body["messages"][0]["content"];
+    let reminder_of = |block: &Value| block["text"].as_str().unwrap_or_default().to_string();
     assert!(
-        reminder.contains("first directive") && reminder.contains("second directive"),
-        "both directives must relocate: {body}"
+        reminder_of(&content[0]).contains("first directive"),
+        "the leading directive opens the first user message: {body}"
+    );
+    assert!(
+        reminder_of(&content[2]).contains("second directive"),
+        "the later directive follows the user message it came after: {body}"
     );
     assert!(
         !serde_json::to_string(&body).unwrap().contains("AAAA"),

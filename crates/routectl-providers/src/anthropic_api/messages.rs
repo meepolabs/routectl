@@ -506,15 +506,16 @@ fn message_has_unsigned_thinking(msg: &Message) -> bool {
     }
 }
 
-/// Whether the turn about to be appended to `out` would follow a system turn
-/// that reaches the wire. On the Anthropic wire a `system` turn must precede
-/// an `assistant` turn or end the array, so dropping the assistant turn after
+/// Whether the turn about to be appended to `out` follows a system turn that
+/// reaches the wire as a `role: "system"` message where it stands, whatever
+/// comes next. On the Anthropic wire a `system` turn must precede an
+/// `assistant` turn or end the array, so dropping the assistant turn after
 /// one would leave it followed by a user turn, a shape the upstream rejects.
-/// A system turn reaches the wire when the lift did not consume it and the
-/// forwarded screen keeps it: a lifted or screened-out turn leaves no wire
-/// message to strand, so the walk looks past it to the turn before.
-/// `sources` names the request index of each message in `out`, the index the
-/// policy speaks in.
+/// The run of system turns directly before the turn is checked: a lifted or
+/// screened-out turn leaves no wire message to strand, and a position-checked
+/// one is placed by whatever turn ends up after it, so neither can be
+/// stranded by the drop. `sources` names the request index of each message in
+/// `out`, the index the policy speaks in.
 fn follows_wire_system_turn(
     out: &[Message],
     sources: &[usize],
@@ -523,11 +524,11 @@ fn follows_wire_system_turn(
     out.iter()
         .zip(sources)
         .rev()
-        .find(|(m, source)| {
-            !matches!(m.role, Role::System)
-                || (!system_turns.lifts(**source) && forwarded_system_turn_reaches_wire(&m.content))
+        .take_while(|(m, _)| matches!(m.role, Role::System))
+        .any(|(m, source)| {
+            system_turns.always_in_place(*source, m)
+                && forwarded_system_turn_reaches_wire(&m.content)
         })
-        .is_some_and(|(m, _)| matches!(m.role, Role::System))
 }
 
 /// True iff `detail` will produce an Anthropic content block in
@@ -1359,9 +1360,14 @@ fn ensure_min_tool_result_content(content: Value) -> Value {
 /// either emitted or charged to one named lossy term, so an arm that
 /// forgets to account for what it dropped fails the request instead of
 /// deleting content silently.
+///
+/// `source_indices` names the client's index of each walked message when an
+/// earlier pass removed some (`None`: nothing was removed); every edit the
+/// walk declares names the client's index through it.
 pub(super) fn translate_messages(
     id: &str,
     messages: &[Message],
+    source_indices: Option<&[usize]>,
     policy: SystemTurnPolicy,
     fingerprint: &mut super::request::ClientFingerprintStripTally,
     tap: Option<&routectl_core::wire_check::WireTap>,
@@ -1389,11 +1395,26 @@ pub(super) fn translate_messages(
     system_turns.flush();
     let (wire, ledger) = out?;
     ledger.verify(id, wire.messages.len())?;
-    declare_dropped_system_turns(tap, &system_turns);
-    declare_carried_system_turns(tap, &system_turns.carried_turns, &wire.carry_edits);
-    declare_joined_member_rewrites(tap, &wire.joined_member_rewrites);
-    declare_seam_member_adds(tap, &wire.seam_member_adds);
+    let client = ClientIndices(source_indices);
+    declare_dropped_system_turns(tap, client, &system_turns);
+    declare_carried_system_turns(tap, client, &system_turns.carried_turns, &wire.carry_edits);
+    declare_joined_member_rewrites(tap, client, &wire.joined_member_rewrites);
+    declare_seam_member_adds(tap, client, &wire.seam_member_adds);
     Ok((wire.messages, WireOrigins(wire.origins)))
+}
+
+/// Maps the index of a walked message to the client's index of that message.
+#[derive(Clone, Copy)]
+struct ClientIndices<'a>(Option<&'a [usize]>);
+
+impl ClientIndices<'_> {
+    /// The client's index of walked message `walked`. Every walked message
+    /// was kept from the request, so it is always named.
+    fn of(self, walked: usize) -> usize {
+        self.0
+            .and_then(|sources| sources.get(walked).copied())
+            .unwrap_or(walked)
+    }
 }
 
 /// The message in the walked `messages` each wire message started from, in
@@ -1430,9 +1451,11 @@ impl WireOrigins {
 /// earlier turn's same-named member replaced on the joined message.
 fn declare_joined_member_rewrites(
     tap: Option<&routectl_core::wire_check::WireTap>,
+    client: ClientIndices<'_>,
     rewrites: &[(usize, String)],
 ) {
     for (index, key) in rewrites {
+        let index = client.of(*index);
         if let Some(path) = crate::wire_declare::member_pointer(&format!("/messages/{index}"), key)
         {
             super::wire_edits::declare(
@@ -1449,9 +1472,11 @@ fn declare_joined_member_rewrites(
 /// added to the earlier turn.
 fn declare_seam_member_adds(
     tap: Option<&routectl_core::wire_check::WireTap>,
+    client: ClientIndices<'_>,
     adds: &[(usize, String)],
 ) {
     for (index, key) in adds {
+        let index = client.of(*index);
         if let Some(path) = crate::wire_declare::member_pointer(&format!("/messages/{index}"), key)
         {
             super::wire_edits::declare(
@@ -1465,21 +1490,22 @@ fn declare_seam_member_adds(
 }
 
 /// Declare each forwarded system turn the screen dropped, and each same-role
-/// pair a drop then left adjacent and joined, at canonical indices -- the
-/// client's own indices on the Anthropic ingress, the one lane whose diff
-/// reads them. A join rewrites the earlier turn's content and removes the
-/// later turn.
+/// pair a drop then left adjacent and joined, at the client's indices. A
+/// join rewrites the earlier turn's content and removes the later turn.
 fn declare_dropped_system_turns(
     tap: Option<&routectl_core::wire_check::WireTap>,
+    client: ClientIndices<'_>,
     system_turns: &SystemTurnTally<'_>,
 ) {
     use routectl_core::wire_check::{EditKind, EditSite};
 
     for (index, site) in &system_turns.dropped_turns {
+        let index = client.of(*index);
         super::wire_edits::declare(tap, *site, format!("/messages/{index}"), EditKind::Remove);
     }
     let site = EditSite::DialectFieldStrip;
     for (into, merged) in &system_turns.merged_turns {
+        let (into, merged) = (client.of(*into), client.of(*merged));
         super::wire_edits::declare(
             tap,
             site,
@@ -1491,25 +1517,34 @@ fn declare_dropped_system_turns(
 }
 
 /// Declare each system turn whose text was carried into an adjacent user
-/// message: the turn removed at its canonical index, and the change to the
-/// message it landed in.
+/// message, at the client's indices: the turn removed, and the change to the
+/// message it landed in. A carried turn is a moved system turn, so it shares
+/// the lift's site.
 fn declare_carried_system_turns(
     tap: Option<&routectl_core::wire_check::WireTap>,
+    client: ClientIndices<'_>,
     carried: &[usize],
-    edits: &[(routectl_core::wire_check::EditKind, String)],
+    edits: &[CarryEdit],
 ) {
     use routectl_core::wire_check::{EditKind, EditSite};
 
+    let site = EditSite::SystemMessageLift;
     for index in carried {
-        super::wire_edits::declare(
-            tap,
-            EditSite::DialectFieldStrip,
-            format!("/messages/{index}"),
-            EditKind::Remove,
-        );
+        let index = client.of(*index);
+        super::wire_edits::declare(tap, site, format!("/messages/{index}"), EditKind::Remove);
     }
-    for (kind, path) in edits {
-        super::wire_edits::declare(tap, EditSite::DialectFieldStrip, path.clone(), *kind);
+    for edit in edits {
+        let (kind, path) = match *edit {
+            CarryEdit::ContentRewrite { into } => (
+                EditKind::Rewrite,
+                format!("/messages/{}/content", client.of(into)),
+            ),
+            CarryEdit::BlockAdd { into, block } => (
+                EditKind::Add,
+                format!("/messages/{}/content/{block}", client.of(into)),
+            ),
+        };
+        super::wire_edits::declare(tap, site, path, kind);
     }
 }
 
@@ -1525,8 +1560,16 @@ pub(super) fn translate_messages_untallied(
     policy: SystemTurnPolicy,
 ) -> Result<Vec<AnthropicMessage>> {
     let mut fingerprint = super::request::ClientFingerprintStripTally::default();
-    translate_messages(id, messages, policy, &mut fingerprint, None, Carriers::Emit)
-        .map(|(messages, _)| messages)
+    translate_messages(
+        id,
+        messages,
+        None,
+        policy,
+        &mut fingerprint,
+        None,
+        Carriers::Emit,
+    )
+    .map(|(messages, _)| messages)
 }
 
 /// Which canonical `Role::System` turns the legacy lift consumed into the
@@ -1957,10 +2000,19 @@ struct WireMessages {
     /// Canonical index of each held turn whose text was carried into an
     /// adjacent user message.
     carried: Vec<usize>,
-    /// What each carry did to the user message it landed in, as
-    /// `(kind, pointer)` at canonical indices; recorded only when
-    /// `records_joins`.
-    carry_edits: Vec<(routectl_core::wire_check::EditKind, String)>,
+    /// What each carry did to the user message it landed in, at walked
+    /// indices; recorded only when `records_joins`.
+    carry_edits: Vec<CarryEdit>,
+}
+
+/// One change a carry made to the user message it landed in, naming that
+/// message by its walked index.
+#[derive(Clone, Copy)]
+enum CarryEdit {
+    /// A string content became an array.
+    ContentRewrite { into: usize },
+    /// An array content gained the block at `block`.
+    BlockAdd { into: usize, block: usize },
 }
 
 /// A position-checked system turn that survived the screen, not yet placed.
@@ -2261,19 +2313,11 @@ fn leading_tool_results(content: &AnthropicContent) -> usize {
 /// The edits carrying `count` blocks into message `into` at block `at` makes
 /// to its content: a string becomes an array, which rewrites it whole, and
 /// an array gains one element per block.
-fn carry_edits(
-    into: usize,
-    content: &AnthropicContent,
-    at: usize,
-    count: usize,
-) -> Vec<(routectl_core::wire_check::EditKind, String)> {
-    use routectl_core::wire_check::EditKind;
+fn carry_edits(into: usize, content: &AnthropicContent, at: usize, count: usize) -> Vec<CarryEdit> {
     match content {
-        AnthropicContent::Text(_) => {
-            vec![(EditKind::Rewrite, format!("/messages/{into}/content"))]
-        }
+        AnthropicContent::Text(_) => vec![CarryEdit::ContentRewrite { into }],
         AnthropicContent::Blocks(_) => (at..at + count)
-            .map(|block| (EditKind::Add, format!("/messages/{into}/content/{block}")))
+            .map(|block| CarryEdit::BlockAdd { into, block })
             .collect(),
     }
 }

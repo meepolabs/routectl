@@ -1123,10 +1123,18 @@ pub(crate) fn normalize_deferring_format_key_warn(
     }
     let system = super::system::append_system(primary, legacy);
 
-    let walked_policy = system_turns.through(replay.source_indices.as_deref());
-    let (mut anthropic_messages, wire_origins) =
-        translate_messages(id, &messages, walked_policy, fingerprint, tap, carriers)?;
-    let wire_origins = wire_origins.through(replay.source_indices.as_deref());
+    let source_indices = replay.source_indices.as_deref();
+    let walked_policy = system_turns.through(source_indices);
+    let (mut anthropic_messages, wire_origins) = translate_messages(
+        id,
+        &messages,
+        source_indices,
+        walked_policy,
+        fingerprint,
+        tap,
+        carriers,
+    )?;
+    let wire_origins = wire_origins.through(source_indices);
     super::wire_edits::declare_tool_id_sanitize(tap, &req.messages, system_turns);
 
     // When context_management emulation is active, re-inject cached

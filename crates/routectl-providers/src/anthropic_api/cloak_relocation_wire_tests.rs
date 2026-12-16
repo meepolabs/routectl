@@ -152,8 +152,8 @@ fn image_and_document_blocks_ride_after_the_reminder_in_capture_order() {
     let mut body = json!({
         "system": [{"type": "text", "text": "top rules"}],
         "messages": [
-            {"role": "user", "content": "hi"},
             {"role": "system", "content": [document.clone(), {"type": "text", "text": "turn rules"}, image.clone()]},
+            {"role": "user", "content": "hi"},
         ]
     });
 
@@ -167,6 +167,78 @@ fn image_and_document_blocks_ride_after_the_reminder_in_capture_order() {
             image,
             {"type": "text", "text": "hi"},
         ]}])
+    );
+}
+
+/// A later turn's own payload has the same form: its reminder, then its image
+/// and document blocks in capture order, after the user message it followed.
+#[test]
+fn a_later_turn_s_carried_blocks_ride_after_its_own_reminder() {
+    let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "IMG1"}});
+    let document = json!({"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "DOC1"}});
+    let mut body = json!({
+        "system": [{"type": "text", "text": "top rules"}],
+        "messages": [
+            {"role": "user", "content": "hi"},
+            {"role": "system", "content": [document.clone(), {"type": "text", "text": "turn rules"}, image.clone()]},
+        ]
+    });
+
+    let wire = cloak_wire(&mut body).expect("relocates");
+
+    assert_eq!(
+        wire_messages(&wire),
+        json!([{"role": "user", "content": [
+            reminder("top rules"),
+            {"type": "text", "text": "hi"},
+            reminder("turn rules"),
+            document,
+            image,
+        ]}])
+    );
+}
+
+/// A later turn's breakpoint lands beside its user neighbor, after a history
+/// marker it used to precede, so the cap and TTL ordering check it there.
+#[test]
+fn a_later_turn_s_breakpoint_out_of_ttl_order_at_its_landing_is_refused_before_egress() {
+    assert_refused_untouched(
+        json!({
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral", "ttl": "5m"}}]},
+                {"role": "assistant", "content": "ok"},
+                {"role": "system", "content": [
+                    {"type": "text", "text": "note", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+                ]},
+                {"role": "user", "content": "next"},
+            ]
+        }),
+        "1h TTL",
+    );
+}
+
+/// Control for the refusal above: the same landing in TTL order relocates,
+/// and the later turn's marker rides on its own reminder.
+#[test]
+fn a_later_turn_s_breakpoint_in_ttl_order_rides_its_own_reminder() {
+    let mut body = json!({
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]},
+            {"role": "assistant", "content": "ok"},
+            {"role": "system", "content": [
+                {"type": "text", "text": "note", "cache_control": {"type": "ephemeral", "ttl": "5m"}},
+            ]},
+            {"role": "user", "content": "next"},
+        ]
+    });
+
+    let wire = cloak_wire(&mut body).expect("relocates");
+
+    let mut marked = reminder("note");
+    marked["cache_control"] = json!({"type": "ephemeral", "ttl": "5m"});
+    assert_eq!(
+        wire_messages(&wire)[2],
+        json!({"role": "user", "content": [marked, {"type": "text", "text": "next"}]})
     );
 }
 

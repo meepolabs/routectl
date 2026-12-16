@@ -541,3 +541,70 @@ fn a_same_role_join_across_a_dropped_system_turn_keeps_both_turns_members() {
         "{edits:?}"
     );
 }
+
+/// An assistant turn whose only content is unsigned thinking: the replay
+/// pass drops it before the message walk.
+fn unsigned_thinking_turn() -> Message {
+    message(
+        Role::Assistant,
+        MessageContent::Parts(vec![ContentPart::Known(KnownContentPart::Thinking {
+            thinking: "mull".into(),
+            signature: None,
+            extras: Map::new(),
+        })]),
+        Map::new(),
+    )
+}
+
+/// A declared pointer and the edit at it.
+type ExpectedPath = (&'static str, EditKind);
+
+/// A join the walk makes after the replay pass dropped a leading turn names
+/// the client's indices, one row per join kind.
+#[test]
+fn a_join_after_a_replay_dropped_turn_is_declared_at_client_indices() {
+    let first = || carried(&[("tag", json!("first")), ("only_first", json!(1))]);
+    let second = || carried(&[("tag", json!("second")), ("only_second", json!(2))]);
+    let seam = {
+        let mut req = seam_join_request(first(), second());
+        let mut messages = vec![unsigned_thinking_turn()];
+        messages.extend(req.messages.iter().cloned());
+        req.messages = Arc::from(messages);
+        req
+    };
+    let tool_run = {
+        let mut req = tool_run_request(first(), second());
+        let mut messages = vec![
+            message(Role::User, MessageContent::Text("go".into()), Map::new()),
+            unsigned_thinking_turn(),
+        ];
+        messages.extend(req.messages.iter().cloned());
+        req.messages = Arc::from(messages);
+        req
+    };
+    let rows: [(&str, ChatRequest, Vec<ExpectedPath>); 2] = [
+        (
+            "same-role join across a dropped system turn",
+            seam,
+            vec![
+                ("/messages/3/tag", EditKind::Rewrite),
+                ("/messages/1/only_second", EditKind::Add),
+            ],
+        ),
+        (
+            "folded tool run",
+            tool_run,
+            vec![("/messages/4/tag", EditKind::Rewrite)],
+        ),
+    ];
+    for (name, req, expected) in rows {
+        let (_, edits) = body_and_edits_on(&req, WireTap::admitted());
+
+        for (path, kind) in expected {
+            assert!(
+                edits.contains(&(EditSite::DialectFieldStrip, path.to_owned(), kind)),
+                "{name}: {path}: {edits:?}"
+            );
+        }
+    }
+}

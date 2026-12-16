@@ -749,3 +749,120 @@ async fn the_wire_check_explains_the_restored_tool_name_and_only_it() {
         );
     }
 }
+
+const SWITCH_NOTICE: &str = "<model_switch>now on another model</model_switch>";
+
+/// The messages a non-CC client on the cloak lane sends: the leading run,
+/// a first exchange, then `later` (when given) before the next user turn.
+fn non_cc_session(
+    provenance: routectl_core::RequestProvenance,
+    later: Option<&str>,
+) -> ChatRequest {
+    let mut messages = vec![
+        text(Role::System, "you are a coding agent"),
+        text(Role::User, "list the files"),
+        text(Role::Assistant, "done"),
+    ];
+    if let Some(notice) = later {
+        messages.push(text(Role::System, notice));
+    }
+    messages.push(text(Role::User, "now summarize"));
+    let mut req = ChatRequest {
+        model: "claude-x".into(),
+        system: Some(SystemContent::Text("client rules".into())),
+        messages: messages.into(),
+        max_tokens: Some(64),
+        ..Default::default()
+    };
+    req.routectl_internal.provenance = provenance;
+    req
+}
+
+/// The body the upstream received for `req` on the non-CC cloak lane.
+async fn cloaked_wire(req: ChatRequest) -> serde_json::Value {
+    let (server, bodies) = upstream(false).await;
+    let provider = cloak_lane_provider(&server);
+    provider.complete(req).await.expect("completes");
+    serde_json::from_slice(&received(&bodies)).expect("the wire body parses")
+}
+
+fn reminder_block(inner: &str) -> serde_json::Value {
+    serde_json::json!({"type": "text", "text": format!(
+        "{}\n{inner}\n{}",
+        super::cloak::SYSTEM_REMINDER_OPEN,
+        super::cloak::SYSTEM_REMINDER_CLOSE,
+    )})
+}
+
+/// Through the provider's assembly and the cloak, a later system turn lands
+/// in the user message beside it, with no system turn left in `messages[]`,
+/// and the first user message carries only the system prompt. A Responses
+/// client's model switch is carried there as text by the assembly, before
+/// the cloak runs; an Anthropic client's turn rides the assembly as sent and
+/// the cloak moves it there as a reminder.
+#[tokio::test]
+async fn a_later_system_turn_lands_beside_its_user_message_through_the_cloak() {
+    use routectl_core::RequestProvenance;
+    use serde_json::json;
+
+    let rows = [
+        (
+            "Responses model switch",
+            RequestProvenance::ResponsesIngress,
+            json!({"type": "text", "text": SWITCH_NOTICE}),
+        ),
+        (
+            "Anthropic client",
+            RequestProvenance::AnthropicIngress,
+            reminder_block(SWITCH_NOTICE),
+        ),
+    ];
+    for (name, provenance, landed) in rows {
+        let wire = cloaked_wire(non_cc_session(provenance, Some(SWITCH_NOTICE))).await;
+
+        assert_eq!(
+            wire["messages"],
+            json!([
+                {"role": "user", "content": [
+                    reminder_block("client rules\n\nyou are a coding agent"),
+                    {"type": "text", "text": "list the files"},
+                ]},
+                {"role": "assistant", "content": "done"},
+                {"role": "user", "content": [
+                    landed,
+                    {"type": "text", "text": "now summarize"},
+                ]},
+            ]),
+            "{name}"
+        );
+    }
+}
+
+/// The identity-only `system` and the first user message, the cached prefix
+/// on this lane, are the same bytes whether the later turn is absent, added
+/// or changed.
+#[tokio::test]
+async fn a_later_system_turn_leaves_the_cloaked_prefix_byte_identical() {
+    use routectl_core::RequestProvenance;
+
+    for provenance in [
+        RequestProvenance::ResponsesIngress,
+        RequestProvenance::AnthropicIngress,
+    ] {
+        let mut prefixes = Vec::new();
+        for later in [None, Some(SWITCH_NOTICE), Some("another notice")] {
+            let wire = cloaked_wire(non_cc_session(provenance, later)).await;
+            prefixes.push(
+                serde_json::to_string(&serde_json::json!([wire["system"], wire["messages"][0]]))
+                    .expect("serializes"),
+            );
+        }
+        assert!(
+            prefixes[0].contains("you are a coding agent"),
+            "{provenance:?}: the leading run rides the opening reminder: {}",
+            prefixes[0]
+        );
+        assert_eq!(prefixes[1], prefixes[0], "{provenance:?}: added");
+        assert_eq!(prefixes[2], prefixes[0], "{provenance:?}: changed");
+    }
+}

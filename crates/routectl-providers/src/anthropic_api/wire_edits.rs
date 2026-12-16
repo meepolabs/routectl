@@ -314,16 +314,7 @@ pub(super) struct CloakView {
     system_text: Option<String>,
     billing_blocks: Vec<usize>,
     system_turns: Vec<usize>,
-    first_user: Option<(usize, ContentShape)>,
-    message_count: usize,
     user_id: UserIdState,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ContentShape {
-    Blocks(usize),
-    Text,
-    Other,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -351,10 +342,6 @@ impl CloakView {
             .flatten()
             .map(|m| m.get("role").and_then(Value::as_str))
             .collect();
-        let first_user = roles
-            .iter()
-            .position(|role| *role == Some("user"))
-            .and_then(|index| Some((index, content_shape(messages?.get(index)?))));
         Some(Self {
             system_blocks: system.map(Vec::len).max(client_system_blocks),
             system_text: body
@@ -379,18 +366,8 @@ impl CloakView {
                 .filter(|(_, role)| **role == Some("system"))
                 .map(|(index, _)| index)
                 .collect(),
-            first_user,
-            message_count: roles.len(),
             user_id: user_id_state(body),
         })
-    }
-}
-
-fn content_shape(message: &Value) -> ContentShape {
-    match message.get("content") {
-        Some(Value::Array(blocks)) => ContentShape::Blocks(blocks.len()),
-        Some(Value::String(_)) => ContentShape::Text,
-        _ => ContentShape::Other,
     }
 }
 
@@ -422,11 +399,13 @@ pub(super) fn declare_cloak_billing_strip(tap: Option<&WireTap>, before: Option<
 
 /// Declare the client-system relocation: the `system` array replaced by the
 /// identity line, the `role: "system"` turns removed, and the relocated
-/// blocks landing in the first user turn or a synthetic leading one.
+/// blocks in each user message they `landed` in, or in a synthetic leading
+/// one.
 pub(super) fn declare_cloak_relocation(
     tap: Option<&WireTap>,
     before: Option<&CloakView>,
     body: &Value,
+    landed: &[super::cloak::Landed],
 ) {
     let Some(before) = before else {
         return;
@@ -457,7 +436,7 @@ pub(super) fn declare_cloak_relocation(
             EditKind::Remove,
         );
     }
-    declare_relocation_landing(tap, before, body);
+    declare_relocation_landing(tap, landed);
 }
 
 /// True when the client's `system` string `text` survives the swap for the
@@ -496,43 +475,34 @@ fn string_system_relocated(text: &str, body: &Value) -> bool {
         })
 }
 
-fn declare_relocation_landing(tap: Option<&WireTap>, before: &CloakView, body: &Value) {
-    let messages = body.get("messages").and_then(Value::as_array);
-    let after_count = messages.map_or(0, Vec::len);
-    let kept = before.message_count - before.system_turns.len();
-    if after_count > kept {
-        declare(tap, EditSite::Cloak, "/messages/0", EditKind::Add);
-        return;
-    }
-    let Some((index, shape)) = before.first_user else {
-        return;
-    };
-    let landed = before
-        .system_turns
-        .iter()
-        .filter(|turn| **turn < index)
-        .count();
-    let after = messages
-        .and_then(|m| m.get(index - landed))
-        .map_or(ContentShape::Other, content_shape);
-    match (shape, after) {
-        (ContentShape::Blocks(was), ContentShape::Blocks(now)) => {
-            for block in 0..now.saturating_sub(was) {
-                declare(
-                    tap,
-                    EditSite::Cloak,
-                    format!("/messages/{index}/content/{block}"),
-                    EditKind::Add,
-                );
+/// Declare each landing at the client's index of the message it changed. A
+/// synthetic user message has no client index: it is named where it sits.
+fn declare_relocation_landing(tap: Option<&WireTap>, landed: &[super::cloak::Landed]) {
+    use super::cloak::LandedChange;
+
+    for landing in landed {
+        let index = landing.message;
+        match &landing.change {
+            LandedChange::Inserted => {
+                declare(tap, EditSite::Cloak, "/messages/0", EditKind::Add);
             }
+            LandedChange::BlocksAdded(blocks) => {
+                for block in blocks {
+                    declare(
+                        tap,
+                        EditSite::Cloak,
+                        format!("/messages/{index}/content/{block}"),
+                        EditKind::Add,
+                    );
+                }
+            }
+            LandedChange::Rewritten => declare(
+                tap,
+                EditSite::Cloak,
+                format!("/messages/{index}/content"),
+                EditKind::Rewrite,
+            ),
         }
-        (was, now) if was != now => declare(
-            tap,
-            EditSite::Cloak,
-            format!("/messages/{index}/content"),
-            EditKind::Rewrite,
-        ),
-        _ => {}
     }
 }
 

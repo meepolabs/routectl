@@ -146,7 +146,8 @@ const TIER_ONE: &[TierOneRow] = &[
         gate: Gate::CloakPathNonCc,
         reason: "reduces `system` to the identity line and moves the client's real system content \
                  into the first user message (or one synthetic leading user message) as a \
-                 reminder block plus carried image and document blocks, refusing the request \
+                 reminder block plus carried image and document blocks, and each later system \
+                 turn into the user message beside it in the same form, refusing the request \
                  before egress when it has nowhere legal to land",
         known_loss: Some(
             "two counted classes: more than one client cache breakpoint on folded text \
