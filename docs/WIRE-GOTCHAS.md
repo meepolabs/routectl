@@ -272,9 +272,12 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   turns before the first other turn) is ever lifted into `system`; a later
   turn is an instruction at its position. A request that did not come
   through the Anthropic ingress has a later turn that would stand directly
-  before a user turn (a position the wire refuses) carried as text into
-  the adjacent user message; an Anthropic-ingress request is forwarded as
-  sent. The non-Claude-Code OAuth cloak still removes every `role:
+  before a user turn (a position the wire refuses) carried into the
+  adjacent user message, or lifted into `system` after the leading run
+  when that message cannot hold the whole turn; the decision reads what
+  the wire turn will carry, not members the lane withholds (every Codex
+  message item has an `id`). An Anthropic-ingress request is forwarded
+  as sent. The non-Claude-Code OAuth cloak still removes every `role:
   "system"` message, folding the leading run into the first user
   message's reminder and each later turn into a reminder beside its own
   user message.

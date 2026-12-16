@@ -3418,7 +3418,9 @@ routectl prompt-size --alias heavy --request ./fixture.json
 - `--request` -- a JSON request body parsed as a canonical `ChatRequest`.
   Both OpenAI Chat Completions and Anthropic Messages shapes work: a
   `system` prompt may sit at the top level OR as `role: "system"`
-  messages -- both are attributed to the SYSTEM tier.
+  messages. The top-level prompt and the leading `role: "system"`
+  messages (those before the first other message) are attributed to the
+  SYSTEM tier; a later `role: "system"` message counts under MESSAGES.
 
 The report has three sections:
 

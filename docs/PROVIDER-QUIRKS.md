@@ -291,7 +291,7 @@ for the detail.
 
 **Invoke: mid-conversation system turns ride in place.** With a top-level
 `system` in the request, `bedrock-invoke` sends each `role: "system"` turn
-at its own position in `messages`, text and any `tool_addition` /
+from an Anthropic Messages client at its own position in `messages`, text and any `tool_addition` /
 `tool_removal` blocks verbatim, the way anthropic-api and Bedrock Mantle
 Anthropic do. A 2026-11-10 capture saw InvokeModel accept such a turn on
 every Claude model it tried. With no top-level `system`, only the leading
@@ -299,8 +299,10 @@ run of system turns (those before the first other turn) is lifted into
 `system`, and each later turn is placed as on anthropic-api: in place where
 the Messages API accepts a system turn (before an assistant turn or at the
 end), and, for a request that did not come through the Anthropic ingress,
-as text in the adjacent user message where it would stand directly before a
-user turn. The client's
+as content of the adjacent user message where it would stand directly
+before a user turn (the same holds beside a top-level `system`), or, when
+that user message cannot hold the whole turn, lifted into `system` after
+the leading run. The client's
 `mid-conversation-system-2026-04-07` and
 `mid-conversation-tool-changes-2026-07-01` betas pass through like every
 other client flag, and routectl never adds them. A model that does not take
