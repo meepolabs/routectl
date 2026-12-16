@@ -34,7 +34,8 @@ license.
 - `src/lib.rs` -- crate root: module declarations and the crate's public
   re-exports (wire schema, `Error`, `Provider`, log and upstream-scrub helpers)
 - `src/schema.rs` -- canonical wire types: `ChatRequest`, `ChatResponse`,
-  `ChatChunk`, `Message`, `MessageContent` (`has_non_text_part`),
+  `ChatChunk`, `Message`, `leading_system_turn_count` (length of the leading
+  `Role::System` run), `MessageContent` (`has_non_text_part`),
   `ReasoningDetail`, `ReasoningConfig` (`is_off`, `is_off_effort`), `Usage`,
   `CacheCreation` (per-lifetime cache-write map: lifetime seconds -> tokens,
   capped at `MAX_CACHE_LIFETIME_ENTRIES`; wire serde in `cache_lifetime.rs`),
@@ -971,10 +972,11 @@ license.
   (`AnthropicRequest`, content blocks, system, thinking config, usage)
 - `src/anthropic_api/request.rs` -- orchestrator: builds the Anthropic wire
   body from `ChatRequest` via the system/messages/tools/extras submodules;
-  owns `normalize_for_lane` (entry point), top-level body assembly, the
-  forward-vs-lift decision for `Role::System` turns (resolved from
-  canonical-`system` presence, threaded into message translation as
-  `SystemTurnPolicy`), the per-request
+  owns `normalize_for_lane` (entry point), top-level body assembly,
+  `resolve_system_turn_policy` (the `SystemTurnPolicy` threaded into message
+  translation), `build_wire_system` (the wire `system` from the canonical
+  system plus the `LiftedTurns`: the leading run and any later turn the walk
+  could not place), the per-request
   `ForeignEnvelopeTally` (threaded into the replay-invariant pass and cache
   reinjection, flushed once after both), and cache_control
   breakpoint validation (`validate_breakpoints`); re-exports
@@ -994,8 +996,8 @@ license.
   one point `complete`, `stream` and `count_tokens` all pass through), and it
   flushes the per-request `ClientFingerprintStripTally` on both the Ok and the
   Err arm, shared by the three surfaces that can withhold the fingerprint --
-  the canonical `system`, the legacy lift, and a forwarded `Role::System` turn
-  screened in `messages.rs` -- so one request counts one policy action however
+  the canonical `system`, the legacy lift, and a forwarded or carried
+  `Role::System` turn screened in `messages.rs` -- so one request counts one policy action however
   many of them stripped; on the mantle lane `normalize_for_lane` ends with
   `withhold_mantle_credential_fields` (drops `mcp_servers`) and (cfg
   `bedrock`) `refuse_unforwardable_mantle_media` over `system` / `messages`
@@ -1007,8 +1009,8 @@ license.
   `translate_system` (typed `SystemContent` -> wire) +
   `lift_legacy_system_stripped` (Role::System fallback for direct callers
   that drops the Claude Code fingerprint block per part before joining) +
-  `append_system` (appends the lifted text when a lane lifts every remaining
-  system turn); `translate_system` and `lift_legacy_system_stripped` are
+  `append_system` (the canonical system, then the lifted text);
+  `translate_system` and `lift_legacy_system_stripped` are
   re-exported `pub(crate)` via `request.rs` for Bedrock reuse
 - `src/anthropic_api/tools.rs` -- tool + tool_choice translation:
   `translate_tools` (`ToolDef` -> `AnthropicTool`, a `ToolDef::Other` passed
@@ -1024,8 +1026,10 @@ license.
   `translate_messages`, `build_assistant_content`, `emit_reasoning_blocks`,
   `build_tool_message`, `normalize_replay_invariants` (strips unsigned
   thinking and omits foreign reasoning envelopes, dropping a turn left
-  empty); owns `SystemTurnPolicy` (forward a mid-conversation `role: "system"` turn in
-  place vs treat it as lift-consumed, resolved by `request.rs`), the
+  empty); owns `SystemTurnPolicy` / `LaterSystemTurns` (which `Role::System`
+  turns the lift consumed and where each later turn goes: in place as sent, or
+  position-checked and carried into the adjacent user turn; resolved by
+  `request.rs`), the
   billing/attribution and empty-turn screen on the forwarded path (also
   applied to a `developer` turn via `emit_other_role_turn`), and the
   accounted-identity ledger that turns an unaccounted message drop into a
@@ -1136,10 +1140,12 @@ license.
 - `src/anthropic_api/cloak/billing.rs` -- strips the Claude Code
   billing/attribution system block unconditionally (`strip_billing_block`)
 - `src/anthropic_api/cloak/identity.rs` -- transactional non-CC client system
-  relocation: `<system-reminder>` text plus carried image/document blocks into
-  the first (or a synthetic leading) user turn, identity-only system, minted
-  `metadata.user_id` (`relocate_client_system` -> `RelocationOutcome` /
-  `RelocationRefusal`, `mint_metadata_user_id`)
+  relocation: `<system-reminder>` text plus carried image/document blocks, the
+  system prompt into the first (or a synthetic leading) user turn and each later
+  system turn into the user turn beside it; identity-only system, minted
+  `metadata.user_id` (`relocate_client_system` -> `Relocated` (the
+  `RelocationOutcome` plus each `Landed` message) / `RelocationRefusal`,
+  `mint_metadata_user_id`)
 - `src/anthropic_api/cloak/tool_rename.rs` -- tool-name `mcp__` normalization
   over every tool-name path, recording the per-request reverse map
   (`normalize_tool_names_to_mcp`)
@@ -1382,8 +1388,10 @@ license.
   client's `function_call` and `reasoning` input items back on the items
   emitted under the same `call_id` / `id`; withholds, declares and counts
   (`unknown_member_withheld`) any entry with no emitted item to land on
-- `src/openai_responses/system.rs` -- canonical `system` and `Role::System`
-  message text -> Responses `instructions` string
+- `src/openai_responses/system.rs` -- canonical `system` and the leading
+  `Role::System` run -> Responses `instructions` string (`translate_system`);
+  `record_in_place_turn_withhold` records the fingerprint withheld from
+  system-authority turns riding `input[]` in place
 - `src/openai_responses/request_system_role_tests.rs` -- `include!`d into
   `request_tests.rs`: serialized-wire pins for system-message delivery
 - `src/openai_responses/request_tool_output_tests.rs` -- `include!`d into
@@ -1579,7 +1587,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `provider_body` (full-body assembly incl. extras selection through
   `client_extras_for` with `MatchingIngress::LibraryOnly`), system,
   contents, tools, thinking, and response-format builders, `merge_payload_extras`;
-  `withhold_developer_billing_block` screens a `developer` turn
+  `withhold_developer_billing_block` screens a `developer` turn;
+  `SystemTurnPlacement` puts a later system turn's text in the adjacent user
+  content, leaving what it cannot place to `build_system_instruction`
 - `src/gemini/request_drop_counter_tests.rs` -- `include!`d into
   `request.rs`'s `tests` module: the three-assertion pinning set per counted
   drop (warn/debug captured via `capture_events`, field absent from the
@@ -1676,7 +1686,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   wire types
 - `src/bedrock/converse/request.rs` -- canonical -> Converse request body
   orchestrator (camelCase + `additionalModelRequestFields`); owns
-  `ClientFingerprintStripTally`, the per-request tally the lane's three
+  `ClientFingerprintStripTally`, the per-request tally the lane's
   fingerprint-strip sites share, flushed on both the Ok and the Err arm so one
   request counts exactly one policy action however many sites stripped; runs
   `anthropic_api::output_schema::inject_additional_properties_false` once on
@@ -1688,14 +1698,17 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   module of `request.rs`: whole-`normalize_request` pins for the
   `additionalProperties: false` repair on the shipped
   `output_config.format.schema`
-- `src/bedrock/converse/system.rs` -- canonical `system` -> Converse
-  `[{text}|{cachePoint}]` block array; two of the lane's fingerprint-strip
-  sites (the top-level system field and the Role::System message lift) record
-  into the request's shared tally rather than counting separately
+- `src/bedrock/converse/system.rs` -- canonical `system` plus the lifted
+  `Role::System` turns -> Converse `[{text}|{cachePoint}]` block array
+  (`build_system`); `later_turn_text` (a later system turn as user-message
+  blocks), `count_lifted_turn_markers`, `declare_moved_system_turns`; its
+  fingerprint-strip sites record into the request's shared tally
 - `src/bedrock/converse/messages.rs` -- canonical messages -> Converse
   messages: `build_messages_counted` per-role dispatch (threads the caller's
   `ClientFingerprintStripTally` for a `developer` turn's withhold;
-  `build_messages` is a test-only shim), the three document paths
+  `build_messages` is a test-only shim; `SystemTurnPlacement` records each
+  later system turn moved into a user message or left for `build_system`),
+  the three document paths
   (`translate_document`, `document_to_tool_result`, the raw
   Anthropic-shape array element), image/tool_result carriers; a tool-role
   turn's part markers collapse into one sibling `cachePoint` after its
@@ -1805,9 +1818,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   Invoke, openai-compat, Responses and Gemini egresses, pinning
   where the turn and its unmodeled block survive or are counted as lost
 - `tests/later_system_turns.rs` -- leading vs later system turns on the
-  anthropic-api, Bedrock Mantle and Bedrock Invoke egresses: only the leading
-  run is lifted, a later turn rides in place or in the adjacent user turn,
-  and the wire `system` stays byte-identical
+  anthropic-api, Bedrock Mantle and Bedrock Invoke egresses: where the leading
+  run and each later turn land (in place, carried into a user turn, or lifted
+  after the run) and the wire `system` bytes a later turn leaves unchanged
 - `tests/contract_egress_openai_responses.rs` -- canonical -> OpenAI Responses
   body snapshots; pins flat tool/tool_choice shapes, the api-key
   `max_output_tokens` passthrough, and the bedrock-mantle store lock
@@ -8523,8 +8536,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (request-derived render values: the Responses `tool_namespaces`, also passed
   to `render_response_declared`), `read_alias_header`
   (`x-routectl-alias` override); `lift_system_messages` -> `LiftedSystem`
-  (system turns with no non-text part leave `messages`; the lifted indices
-  are returned for edit declaration); `normalize_max_completion_tokens` ->
+  (the leading run's liftable system turns leave `messages`, later ones stay
+  at their index; the lifted indices are returned for edit declaration); `normalize_max_completion_tokens` ->
   `MaxCompletionTokensFold`, declared as wire-check edits by
   `declare_max_completion_tokens_fold`;
   `normalize_client_betas` /
@@ -8567,8 +8580,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   dialect keeps only its own VOCABULARY and delegates the tail here.
   `derive_missing_session_key` fills a keyless request's key from
   `conversation_key` at arrival and sets `inbound_session_key_derived`
-- `src/ingress/openai.rs` -- OpenAI Chat Completions ingress; lifts
-  `role:"system"` and `role:"developer"` messages into `req.system`
+- `src/ingress/openai.rs` -- OpenAI Chat Completions ingress; lifts the
+  leading `role:"system"` / `role:"developer"` messages into `req.system`
   (preserving per-block `cache_control`), promotes the Cursor-style
   top-level `systemPrompt` alias into canonical `system` (explicit
   `system` wins; the alias key is always removed so it never reaches
