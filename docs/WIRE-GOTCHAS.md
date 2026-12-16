@@ -268,9 +268,10 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `resolve_system_turn_policy` from the lane, canonical-`system` presence,
   the leading run of system turns and the request's ingress, and threaded
   into the walk), and the walk carries an accounted-identity ledger so any
-  future unaccounted drop is a hard error. Only the leading run (system
-  turns before the first other turn) is ever lifted into `system`; a later
-  turn is an instruction at its position. A request that did not come
+  future unaccounted drop is a hard error. The leading run (system turns
+  before the first other turn) is the system prompt and is lifted into
+  `system`; a later turn is an instruction at its position, lifted only as
+  the fallback below. A request that did not come
   through the Anthropic ingress has a later turn that would stand directly
   before a user turn (a position the wire refuses) carried into the
   adjacent user message, or lifted into `system` after the leading run

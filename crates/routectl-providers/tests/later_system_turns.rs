@@ -7,10 +7,12 @@
 //! instruction at its position. Where the wire accepts a `role: "system"`
 //! turn there (an `assistant` turn follows, or nothing does), it rides in
 //! place. Before a `user` turn, a position the wire rejects, a request that
-//! did not arrive on the Anthropic ingress has the turn's text carried into
-//! the adjacent user message. Either way the wire `system` stays the same
-//! bytes whatever later turns the request carries, so the cached prefix
-//! holds.
+//! did not arrive on the Anthropic ingress has the turn's content carried
+//! into the adjacent user message, or, when that message cannot hold the
+//! whole turn (a field the lane sends), lifted into `system` after the
+//! leading run. Wherever a later turn rides in place or is carried, the
+//! wire `system` stays the same bytes whatever later turns the request
+//! carries, so the cached prefix holds.
 
 #![cfg(feature = "bedrock")]
 
