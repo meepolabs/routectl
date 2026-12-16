@@ -184,7 +184,8 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     // Anthropic-direct, which honors it). Bedrock InvokeModel for
     // Anthropic instead honors a PER-BLOCK marker inside a content block,
     // where a single marker caches all prefixes up to ~20 blocks before
-    // it. Lower the top-level marker to the last eligible block.
+    // it. Lower the top-level marker to the last eligible block of a user
+    // or assistant message (a `system` turn is never a target).
     let lowered = lower_top_level_cache_control_to_per_block(&cfg.id, obj)?;
     let client_message = match &lowered {
         Some(Lowered::Placed(placement)) => client_message_of(req, &origins, obj, placement),

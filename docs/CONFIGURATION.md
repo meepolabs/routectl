@@ -4097,8 +4097,9 @@ top-level marker on the wire:
 
 - `bedrock-invoke` gets `true/true`, so auto-emit
   runs. The bedrock-invoke egress lowers a routectl-injected top-level
-  `cache_control` onto the last cache-eligible content block -- the
-  per-block form Invoke honors -- and re-validates the resulting
+  `cache_control` onto the last cache-eligible content block of a user
+  or assistant message -- the per-block form Invoke honors; a `system`
+  turn kept in place is never a target and ships as sent -- and re-validates the resulting
   breakpoint sequence before the body ships. When no eligible block
   exists, the top-level marker is dropped and the request goes out
   uncached (logged at WARN) instead of 400ing. When the lowered
