@@ -14,6 +14,7 @@ use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::handlers::ingress_handle::ingress_handle;
+use crate::ingress::anthropic::AnthropicIngress;
 use crate::ingress::openai::OpenAiIngress;
 use crate::ingress::openai_responses::ResponsesIngress;
 use crate::server::AppState;
@@ -26,6 +27,7 @@ const NOTICE: &str = "<model_switch>now on another model</model_switch>";
 
 #[derive(Clone, Copy, Debug)]
 enum Ingress {
+    Anthropic,
     Chat,
     Responses,
 }
@@ -34,6 +36,7 @@ enum Ingress {
 enum Egress {
     AnthropicApi,
     OpenAiCompat,
+    OpenAiResponses,
 }
 
 impl Egress {
@@ -42,10 +45,20 @@ impl Egress {
         match self {
             Self::AnthropicApi => ProviderEntry::anthropic_api(key).with_base_url(base),
             Self::OpenAiCompat => ProviderEntry::openai_compat(base, key),
+            Self::OpenAiResponses => ProviderEntry::openai_responses(key)
+                .with_openai_responses_auth_kind(
+                    routectl_providers::openai_responses::AuthKind::ApiKey,
+                )
+                .with_openai_responses_base_url(base),
         }
     }
 
     fn reply(self) -> ResponseTemplate {
+        if matches!(self, Self::OpenAiResponses) {
+            return ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(responses_stream());
+        }
         ResponseTemplate::new(200).set_body_json(match self {
             Self::AnthropicApi => json!({
                 "id": "msg_1", "type": "message", "role": "assistant", "model": UPSTREAM,
@@ -58,8 +71,44 @@ impl Egress {
                 "choices": [{"index": 0, "finish_reason": "stop",
                              "message": {"role": "assistant", "content": "ok"}}],
                 "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}),
+            Self::OpenAiResponses => unreachable!("answered as a stream above"),
         })
     }
+}
+
+/// The Responses egress reads every answer as a stream: created, the output
+/// text, completed.
+fn responses_stream() -> String {
+    let done = json!({
+        "id": "resp_1", "object": "response", "created_at": 1_700_000_000_i64,
+        "status": "completed", "model": UPSTREAM,
+        "output": [{"type": "message", "id": "m1", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": "ok", "annotations": []}]}],
+        "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4}
+    });
+    let mut created = done.clone();
+    created["status"] = json!("in_progress");
+    created["output"] = json!([]);
+    let frames = [
+        json!({"type": "response.created", "response": created}),
+        json!({"type": "response.output_item.added", "output_index": 0,
+               "item": {"type": "message", "id": "m1", "role": "assistant",
+                        "status": "completed", "content": []}}),
+        json!({"type": "response.content_part.added", "output_index": 0, "content_index": 0,
+               "part": {"type": "output_text", "text": "", "annotations": []}}),
+        json!({"type": "response.output_text.delta", "output_index": 0, "content_index": 0,
+               "delta": "ok"}),
+        json!({"type": "response.completed", "response": done}),
+    ];
+    frames
+        .iter()
+        .map(|data| {
+            format!(
+                "event: {}\ndata: {data}\n\n",
+                data["type"].as_str().unwrap_or_default()
+            )
+        })
+        .collect()
 }
 
 async fn router(egress: Egress, base: &str) -> Router {
@@ -95,8 +144,14 @@ async fn upstream_body(ingress: Ingress, egress: Egress, body: &Value) -> Value 
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
+    if matches!(ingress, Ingress::Anthropic) {
+        headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+    }
     let bytes = Bytes::from(serde_json::to_vec(body).expect("body serializes"));
     let resp = match ingress {
+        Ingress::Anthropic => {
+            ingress_handle(state, headers, None, Ok(bytes), AnthropicIngress).await
+        }
         Ingress::Chat => ingress_handle(state, headers, None, Ok(bytes), OpenAiIngress).await,
         Ingress::Responses => {
             ingress_handle(state, headers, None, Ok(bytes), ResponsesIngress).await
@@ -261,4 +316,88 @@ async fn a_later_chat_system_turn_rides_in_place_on_each_egress() {
             "{egress:?}: {wire}"
         );
     }
+}
+
+const STANDING: &str = "You are a coding agent.";
+const REMINDER: &str = "<system-reminder>files changed</system-reminder>";
+const TRAILING: &str = "<system-reminder>todo list is empty</system-reminder>";
+
+/// The shape Claude Code sends: a top-level system, a system turn in the
+/// middle of the conversation, a tool round trip, and a trailing system turn.
+fn claude_code_body() -> Value {
+    json!({"model": ALIAS, "max_tokens": 64,
+    "system": [{"type": "text", "text": STANDING}],
+    "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "fix the test"}]},
+        {"role": "system", "content": [{"type": "text", "text": REMINDER}]},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "shell", "input": {}}]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]},
+        {"role": "system", "content": [{"type": "text", "text": TRAILING}]},
+    ]})
+}
+
+fn system_turn(kind: &str, text: &str) -> Value {
+    json!({"role": "system", "content": [{"type": kind, "text": text}]})
+}
+
+/// `instructions` holds only the top-level system; each system turn rides
+/// `input[]` as a system message item at its position.
+#[tokio::test]
+async fn claude_code_system_turns_ride_in_place_on_the_responses_egress() {
+    // Act
+    let wire = upstream_body(
+        Ingress::Anthropic,
+        Egress::OpenAiResponses,
+        &claude_code_body(),
+    )
+    .await;
+
+    // Assert
+    assert_eq!(wire["instructions"], json!(STANDING), "{wire}");
+    let system_item = |text: &str| {
+        let mut item = system_turn("input_text", text);
+        item["type"] = json!("message");
+        item
+    };
+    assert_eq!(
+        wire["input"],
+        json!([
+            text_item("user", "input_text", "fix the test"),
+            system_item(REMINDER),
+            {"type": "function_call", "call_id": "toolu_1", "name": "shell", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "toolu_1", "output": "ok"},
+            system_item(TRAILING),
+        ]),
+        "{wire}"
+    );
+}
+
+/// The leading wire system message holds only the top-level system; each
+/// system turn rides as a system message at its position.
+#[tokio::test]
+async fn claude_code_system_turns_ride_in_place_on_the_chat_egress() {
+    // Act
+    let wire = upstream_body(
+        Ingress::Anthropic,
+        Egress::OpenAiCompat,
+        &claude_code_body(),
+    )
+    .await;
+
+    // Assert
+    assert_eq!(
+        wire["messages"],
+        json!([
+            {"role": "system", "content": STANDING},
+            {"role": "user", "content": [{"type": "text", "text": "fix the test"}]},
+            system_turn("text", REMINDER),
+            {"role": "assistant", "content": null, "tool_calls": [{"id": "toolu_1",
+                "type": "function", "function": {"name": "shell", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "toolu_1", "content": "ok"},
+            system_turn("text", TRAILING),
+        ]),
+        "{wire}"
+    );
 }

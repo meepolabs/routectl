@@ -345,6 +345,54 @@ fn distinct_system_role_messages_survive_beside_a_top_level_system_in_caller_ord
 }
 
 #[test]
+fn a_later_system_turn_leaves_the_leading_wire_system_message_bytes_unchanged() {
+    let conversation = |later: Option<&str>| {
+        let mut messages = vec![
+            user_text_message("hi"),
+            Message {
+                role: Role::Assistant,
+                ..user_text_message("hello")
+            },
+        ];
+        messages.extend(later.map(system_text_message));
+        messages.push(user_text_message("again"));
+        req_with(
+            Some(routectl_core::SystemContent::Text(
+                "top-level prompt".into(),
+            )),
+            messages,
+        )
+    };
+    let leading_bytes = |body: &serde_json::Value| {
+        String::from_utf8(
+            serde_json::to_vec(&body["messages"][0]).expect("leading message serializes"),
+        )
+        .expect("serialized JSON is UTF-8")
+    };
+    let base = wire_without_strip(&conversation(None));
+    assert_eq!(
+        base["messages"][0],
+        json!({"role": "system", "content": "top-level prompt"})
+    );
+    let rows = [("added", "be brief"), ("changed", "be thorough")];
+    for (name, later) in rows {
+        // Arrange
+        let req = conversation(Some(later));
+
+        // Act
+        let body = wire_without_strip(&req);
+
+        // Assert
+        assert_eq!(leading_bytes(&body), leading_bytes(&base), "{name}");
+        assert_eq!(
+            body["messages"][3],
+            json!({"role": "system", "content": later}),
+            "{name}: the later turn rides at its position"
+        );
+    }
+}
+
+#[test]
 fn a_system_role_message_repeating_the_top_level_text_is_kept_not_deduplicated() {
     // Arrange -- equal content is not provenance; the caller sent both.
     let req = req_with(

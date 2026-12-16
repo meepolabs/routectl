@@ -7,16 +7,18 @@
 //! shape both ingresses produce. It accepts OpenAI Chat Completions and
 //! Anthropic Messages bodies structurally: `model` + `messages`, an optional
 //! top-level `system`, and optional `tools`. A `system` prompt may appear
-//! either as the top-level `system` field OR as `Role::System` messages; both
-//! are attributed to the SYSTEM tier in the breakdown below.
+//! either as the top-level `system` field OR as leading `Role::System`
+//! messages; both are attributed to the SYSTEM tier in the breakdown below. A
+//! system message after the first non-system message counts under MESSAGES.
 
 use std::fs;
 use std::path::Path;
 
 use routectl_core::cache_control::compute_frozen_floor;
 use routectl_core::context_reduction::{ReductionOutcome, apply_json_minify};
-use routectl_core::schema::Role;
-use routectl_core::{ChatRequest, Error, RefusalReason, Result, scan_volatile};
+use routectl_core::{
+    ChatRequest, Error, RefusalReason, Result, leading_system_turn_count, scan_volatile,
+};
 use routectl_router::{
     CacheRules, Config, GateDecision, KeepReason, PrefixReductionCandidate, SteadyStateTrimParams,
     alias_steps, break_even_k, cache_rules, collect_config_validation, evaluate,
@@ -319,19 +321,17 @@ fn project_auto_emit(
     }
 }
 
-/// SYSTEM tier bytes: the top-level `system` field plus any `Role::System`
-/// messages (the OpenAI-shape system tier before the ingress lifts it).
+/// SYSTEM tier bytes: the top-level `system` field plus the leading run of
+/// `Role::System` messages (the OpenAI-shape system prompt the ingress lifts).
+/// A system turn after the first non-system turn stays at its position, so it
+/// counts under MESSAGES.
 fn system_tier_bytes(req: &ChatRequest) -> usize {
-    let mut bytes = 0;
-    if let Some(system) = &req.system {
-        bytes += serialized_len(system);
-    }
-    for m in &*req.messages {
-        if matches!(m.role, Role::System) {
-            bytes += serialized_len(m);
-        }
-    }
-    bytes
+    let leading = leading_system_turn_count(&req.messages);
+    req.system.as_ref().map_or(0, serialized_len)
+        + req.messages[..leading]
+            .iter()
+            .map(serialized_len)
+            .sum::<usize>()
 }
 
 /// TOOLS tier bytes: the `tools` array (absent -> 0).
@@ -339,14 +339,11 @@ fn tools_tier_bytes(req: &ChatRequest) -> usize {
     req.tools.as_ref().map_or(0, serialized_len)
 }
 
-/// MESSAGES tier bytes: every non-system message (system messages are counted
-/// under the SYSTEM tier).
+/// MESSAGES tier bytes: every message after the leading system run (that run
+/// is counted under the SYSTEM tier), later system turns included.
 fn messages_tier_bytes(req: &ChatRequest) -> usize {
-    req.messages
-        .iter()
-        .filter(|m| !matches!(m.role, Role::System))
-        .map(serialized_len)
-        .sum()
+    let leading = leading_system_turn_count(&req.messages);
+    req.messages[leading..].iter().map(serialized_len).sum()
 }
 
 /// Serialized JSON byte length of any serializable value. A serialize failure
@@ -636,7 +633,7 @@ mod tests {
     use routectl_core::SystemContent;
     use routectl_core::cache_control::CacheControl;
     use routectl_core::content_part::{ContentPart, KnownContentPart};
-    use routectl_core::schema::{Message, MessageContent};
+    use routectl_core::schema::{Message, MessageContent, Role};
     use serde_json::json;
 
     fn user_text(text: &str) -> Message {
@@ -856,6 +853,87 @@ mod tests {
             report.total.bytes,
             report.system.bytes + report.tools.bytes + report.messages.bytes
         );
+    }
+
+    fn system_text(text: &str) -> Message {
+        Message {
+            role: Role::System,
+            ..user_text(text)
+        }
+    }
+
+    #[test]
+    fn only_the_leading_system_run_counts_in_the_system_tier() {
+        // Each row: the messages, and which of them belong to the SYSTEM tier.
+        let rows: [(&str, Vec<Message>, &[usize]); 4] = [
+            (
+                "leading only",
+                vec![system_text("lead"), user_text("hi")],
+                &[0],
+            ),
+            (
+                "later only",
+                vec![user_text("hi"), system_text("later"), user_text("go")],
+                &[],
+            ),
+            (
+                "leading and later",
+                vec![
+                    system_text("lead one"),
+                    system_text("lead two"),
+                    user_text("hi"),
+                    system_text("later"),
+                    user_text("go"),
+                ],
+                &[0, 1],
+            ),
+            (
+                "later after an assistant turn",
+                vec![
+                    system_text("lead"),
+                    user_text("hi"),
+                    Message {
+                        role: Role::Assistant,
+                        ..user_text("ok")
+                    },
+                    system_text("later"),
+                ],
+                &[0],
+            ),
+        ];
+        for (name, messages, system_indices) in rows {
+            // Arrange
+            let top_level = SystemContent::Text("You are a helpful assistant.".into());
+            let expected_system = serialized_len(&top_level)
+                + system_indices
+                    .iter()
+                    .map(|&i| serialized_len(&messages[i]))
+                    .sum::<usize>();
+            let expected_messages: usize = messages
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !system_indices.contains(i))
+                .map(|(_, m)| serialized_len(m))
+                .sum();
+            let req = ChatRequest {
+                model: "claude-sonnet-4".into(),
+                system: Some(top_level),
+                messages: messages.into(),
+                ..Default::default()
+            };
+
+            // Act
+            let report = build_report(&req, Some(true), true, true);
+
+            // Assert
+            assert_eq!(report.system.bytes, expected_system, "{name}: system");
+            assert_eq!(report.messages.bytes, expected_messages, "{name}: messages");
+            assert_eq!(
+                report.total.bytes,
+                report.system.bytes + report.tools.bytes + report.messages.bytes,
+                "{name}: total"
+            );
+        }
     }
 
     /// A config with two providers of known top-level cache capability:
