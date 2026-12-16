@@ -13,8 +13,9 @@
 //!   only: when no canonical system is supplied, the leading run of
 //!   Role::System messages in `req.messages` is lifted as the system
 //!   prompt. Every other system turn rides the wire as a `role: "system"`
-//!   message, or as text in the adjacent user turn where a system turn
-//!   cannot stand (see `messages::SystemTurnPolicy`).
+//!   message, or in the adjacent user turn where a system turn cannot
+//!   stand, or, when that user turn cannot hold all of it, is lifted after
+//!   the leading run (see `messages::LaterSystemTurns`).
 //! - User content is translated typed-block-by-typed-block. Unknown
 //!   blocks pass through via ContentPart::Other -> ContentBlock::Other.
 //! - Assistant content with reasoning_details (multi-turn tool-use)
@@ -37,6 +38,8 @@
 //! invariants), and `extras` (thinking-budget composition + post-merge
 //! body reconciliation). `normalize` wires them together and owns the
 //! top-level body assembly plus the cache_control breakpoint validation.
+
+use std::borrow::Cow;
 
 use serde_json::Value;
 
@@ -409,7 +412,7 @@ fn account_carried_members(req: &ChatRequest, foreign: &mut ForeignDialectExtraT
 /// ships (`filtered_system`), and every later turn is an instruction kept at
 /// its position. A client speaking the Anthropic wire gets its turns where
 /// it put them; any other request has each later turn placed where the wire
-/// accepts it.
+/// accepts it, the walk leaving to the lift only a turn it can place nowhere.
 fn resolve_system_turn_policy(
     req: &ChatRequest,
     forward_system_turns: bool,
@@ -435,9 +438,12 @@ fn resolve_system_turn_policy(
 /// legacy lift consumes: the lifted text keeps no message or block of its
 /// own to carry them. Returns whether any turn carried one. A name that is
 /// not token-shaped is left undeclared, so it still surfaces as a finding.
-fn declare_lifted_turn_members(tap: Option<&WireTap>, messages: &[Message]) -> bool {
+fn declare_lifted_turn_members<'m>(
+    tap: Option<&WireTap>,
+    turns: impl Iterator<Item = (usize, &'m Message)>,
+) -> bool {
     let mut carried = false;
-    for (index, msg) in messages.iter().enumerate() {
+    for (index, msg) in turns {
         if !matches!(msg.role, Role::System) {
             continue;
         }
@@ -472,6 +478,114 @@ fn declare_member_removed(tap: Option<&WireTap>, parent: &str, key: &str) {
             routectl_core::wire_check::EditKind::Remove,
         );
     }
+}
+
+/// The `Role::System` turns the legacy lift consumes, each with its index in
+/// `req.messages`: the turns the policy lifts, then each later turn the walk
+/// could not place.
+struct LiftedTurns<'a> {
+    messages: Cow<'a, [Message]>,
+    indices: Vec<usize>,
+}
+
+impl<'a> LiftedTurns<'a> {
+    fn of(req: &'a ChatRequest, policy: SystemTurnPolicy, later: &[usize]) -> Self {
+        let lifted = policy.lifted_messages(&req.messages);
+        let mut indices: Vec<usize> = (0..lifted.len()).collect();
+        if later.is_empty() {
+            return Self {
+                messages: Cow::Borrowed(lifted),
+                indices,
+            };
+        }
+        let later = later
+            .iter()
+            .filter_map(|&index| req.messages.get(index).map(|msg| (index, msg)));
+        let mut messages = lifted.to_vec();
+        for (index, msg) in later {
+            indices.push(index);
+            messages.push(msg.clone());
+        }
+        Self {
+            messages: Cow::Owned(messages),
+            indices,
+        }
+    }
+
+    fn turns(&self) -> impl Iterator<Item = (usize, &Message)> {
+        self.indices.iter().copied().zip(self.messages.iter())
+    }
+}
+
+/// The wire `system` field: the canonical system, then the text the legacy
+/// lift takes from `lifted`, counting and declaring what the lift loses.
+#[allow(clippy::too_many_arguments)]
+fn build_wire_system(
+    id: &str,
+    filtered_system: Option<&routectl_core::SystemContent>,
+    lifted: &LiftedTurns<'_>,
+    carriers: Carriers,
+    fingerprint: &mut ClientFingerprintStripTally,
+    system_parts: &mut SystemPartDropTally,
+    tap: Option<&WireTap>,
+) -> Option<AnthropicSystem> {
+    // A lifted system turn's non-text parts have no home in the `system`
+    // field, which carries text blocks only.
+    // TRANSLATION-DROP: lane=anthropic class=system_part_unrepresentable test=a_non_text_system_part_the_lift_cannot_carry_is_counted_on_the_anthropic_lane
+    // TRANSLATION-DROP: lane=bedrock-invoke class=system_part_unrepresentable test=a_non_text_system_part_is_counted_on_the_invoke_lane
+    if crate::system_filter::carries_non_text_system_part(&lifted.messages) {
+        system_parts.record();
+    }
+    // The same class: a lifted turn's carried members have no home in the
+    // `system` field either. A request whose members never ride this wire
+    // was already counted with its foreign-dialect extras.
+    if carriers == Carriers::Emit && declare_lifted_turn_members(tap, lifted.turns()) {
+        system_parts.record();
+    }
+    let primary = filtered_system.map(|system| translate_system_carrying(system, carriers));
+    if lifted.messages.is_empty() {
+        return primary;
+    }
+    // Legacy lift: strip the billing block from the lifted text too.
+    // lift_legacy_system_stripped joins Role::System messages into one
+    // flat system text. Filter each text part through the
+    // same billing predicate so the fingerprint never reaches a
+    // third-party host via this path either. A separate flag keeps
+    // the log line one-per-strip: the req.system branch already
+    // warned if it dropped.
+    //
+    // On a lane with no in-message system role every Role::System turn
+    // is lifted, after the canonical system when one is present, since
+    // the text of each turn left here would otherwise be lost. On a lane
+    // that has one, the leading run is lifted when no canonical system
+    // ships: it is the system prompt. A later turn is an instruction at its
+    // position and is lifted only when it can stand neither there nor in
+    // the adjacent user message.
+    let mut legacy_dropped = false;
+    let lifted_content = lift_legacy_system_stripped(&lifted.messages, &mut legacy_dropped);
+    if legacy_dropped {
+        tracing::debug!(
+            provider = id,
+            "anthropic-api egress: Claude Code billing/attribution system block \
+                 dropped (legacy Role::System path)",
+        );
+        // Same class, same tally, for the same reason stated at the
+        // canonical-system site -- one record per request, not one per
+        // surface that withheld the fingerprint.
+        // TRANSLATION-DROP: policy-action class=client_fingerprint_stripped test=the_legacy_lift_billing_strip_counts_one_policy_action
+        fingerprint.record();
+    }
+    let legacy = lifted_content.as_ref().map(translate_system);
+    let lifted_block = match (&primary, &legacy) {
+        (Some(AnthropicSystem::Blocks(blocks)), Some(_)) => Some(blocks.len()),
+        _ => None,
+    };
+    let into_string = matches!(
+        (&primary, &legacy),
+        (Some(AnthropicSystem::Text(_)), Some(_))
+    );
+    super::wire_edits::declare_system_turn_lift(tap, lifted.turns(), lifted_block, into_string);
+    super::system::append_system(primary, legacy)
 }
 
 // ---------------------------------------------------------------------------
@@ -1059,73 +1173,13 @@ pub(crate) fn normalize_deferring_format_key_warn(
             routectl_core::wire_check::EditKind::Add,
         );
     }
-    // A lifted system turn's non-text parts have no home in the `system`
-    // field, which carries text blocks only.
-    // TRANSLATION-DROP: lane=anthropic class=system_part_unrepresentable test=a_non_text_system_part_the_lift_cannot_carry_is_counted_on_the_anthropic_lane
-    // TRANSLATION-DROP: lane=bedrock-invoke class=system_part_unrepresentable test=a_non_text_system_part_is_counted_on_the_invoke_lane
-    let lifted_turns = system_turns.lifted_messages(&req.messages);
-    if crate::system_filter::carries_non_text_system_part(lifted_turns) {
-        system_parts.record();
-    }
     let carriers = Carriers::for_request(req);
-    // The same class: a lifted turn's carried members have no home in the
-    // `system` field either. A request whose members never ride this wire
-    // was already counted with its foreign-dialect extras.
-    if carriers == Carriers::Emit && declare_lifted_turn_members(tap, lifted_turns) {
-        system_parts.record();
-    }
-    let primary = filtered_system
-        .as_ref()
-        .map(|system| translate_system_carrying(system, carriers));
-    let lifts_any = !lifted_turns.is_empty();
-    let legacy = lifts_any.then(|| {
-        // Legacy lift: strip the billing block from the lifted text too.
-        // lift_legacy_system_stripped joins Role::System messages into one
-        // flat system text. Filter each text part through the
-        // same billing predicate so the fingerprint never reaches a
-        // third-party host via this path either. A separate flag keeps
-        // the log line one-per-strip: the req.system branch above already
-        // warned if it dropped.
-        //
-        // On a lane with no in-message system role every Role::System turn
-        // is lifted, after the canonical system when one is present, since
-        // the text of each turn left here would otherwise be lost. On a lane
-        // that has one, only the leading run is lifted, and only when no
-        // canonical system ships: it is the system prompt, and each later
-        // turn is an instruction at its position.
-        let mut legacy_dropped = false;
-        let lifted_content = lift_legacy_system_stripped(lifted_turns, &mut legacy_dropped);
-        if legacy_dropped {
-            tracing::debug!(
-                provider = id,
-                "anthropic-api egress: Claude Code billing/attribution system block \
-                     dropped (legacy Role::System path)",
-            );
-            // Same class, same tally, for the same reason stated at the
-            // canonical-system site above -- one record per request, not one
-            // per surface that withheld the fingerprint.
-            // TRANSLATION-DROP: policy-action class=client_fingerprint_stripped test=the_legacy_lift_billing_strip_counts_one_policy_action
-            fingerprint.record();
-        }
-        lifted_content.as_ref().map(translate_system)
-    });
-    let legacy = legacy.flatten();
-    if lifts_any {
-        let lifted_block = match (&primary, &legacy) {
-            (Some(AnthropicSystem::Blocks(blocks)), Some(_)) => Some(blocks.len()),
-            _ => None,
-        };
-        let into_string = matches!(
-            (&primary, &legacy),
-            (Some(AnthropicSystem::Text(_)), Some(_))
-        );
-        super::wire_edits::declare_system_turn_lift(tap, lifted_turns, lifted_block, into_string);
-    }
-    let system = super::system::append_system(primary, legacy);
-
+    // The walk runs before the `system` field is built: a later turn it can
+    // place neither in place nor in the adjacent user message is lifted
+    // there, after the leading run.
     let source_indices = replay.source_indices.as_deref();
     let walked_policy = system_turns.through(source_indices);
-    let (mut anthropic_messages, wire_origins) = translate_messages(
+    let translated = translate_messages(
         id,
         &messages,
         source_indices,
@@ -1134,8 +1188,25 @@ pub(crate) fn normalize_deferring_format_key_warn(
         tap,
         carriers,
     )?;
-    let wire_origins = wire_origins.through(source_indices);
-    super::wire_edits::declare_tool_id_sanitize(tap, &req.messages, system_turns);
+    let mut anthropic_messages = translated.messages;
+    let wire_origins = translated.origins.through(source_indices);
+    super::wire_edits::declare_tool_id_sanitize(
+        tap,
+        &req.messages,
+        system_turns,
+        &translated.lifted_later,
+    );
+
+    let lifted = LiftedTurns::of(req, system_turns, &translated.lifted_later);
+    let system = build_wire_system(
+        id,
+        filtered_system.as_ref(),
+        &lifted,
+        carriers,
+        fingerprint,
+        system_parts,
+        tap,
+    );
 
     // When context_management emulation is active, re-inject cached
     // thinking blocks before ToolUse blocks per the clear_thinking_20251015

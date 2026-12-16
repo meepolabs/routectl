@@ -90,8 +90,8 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
         false,
         // Bedrock InvokeModel accepts a mid-conversation `role: "system"`
         // turn on every Claude model a 2026-11-10 capture tried, so each turn
-        // after the leading run rides `messages[]`, tool_addition /
-        // tool_removal blocks included, as on anthropic-api. With no
+        // after the leading run, tool_addition / tool_removal blocks
+        // included, is placed as on anthropic-api. With no
         // top-level system the shared assembly lifts the leading run into
         // one. Stated EXPLICITLY so a default changing elsewhere cannot flip
         // this lane.

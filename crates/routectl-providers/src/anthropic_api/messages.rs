@@ -6,12 +6,12 @@
 //! Thinking / RedactedThinking blocks and re-emits OpenAI-shape
 //! `tool_calls` as ToolUse blocks for multi-turn replay); `Role::System`
 //! is either left to the legacy lift, FORWARDED in place as a wire
-//! `role: "system"` turn, or carried as text into the adjacent user turn
-//! where a system turn cannot stand, per the [`SystemTurnPolicy`] the
-//! caller resolves; Role::Tool becomes a synthesized
-//! user-role message carrying a tool_result block, and a run of
-//! consecutive Role::Tool turns folds into ONE such message with one
-//! block per turn.
+//! `role: "system"` turn, carried into the adjacent user turn where a
+//! system turn cannot stand, or handed back to the lift when that user turn
+//! cannot hold all of it, per the [`SystemTurnPolicy`] the caller resolves;
+//! Role::Tool becomes a synthesized user-role message carrying a
+//! tool_result block, and a run of consecutive Role::Tool turns folds into
+//! ONE such message with one block per turn.
 //!
 //! `normalize_replay_invariants` applies two outgoing invariants before
 //! translation: a hard reject for `Role::Tool` turns missing a
@@ -513,9 +513,9 @@ fn message_has_unsigned_thinking(msg: &Message) -> bool {
 /// one would leave it followed by a user turn, a shape the upstream rejects.
 /// The run of system turns directly before the turn is checked: a lifted or
 /// screened-out turn leaves no wire message to strand, and a position-checked
-/// one is placed by whatever turn ends up after it, so neither can be
-/// stranded by the drop. `sources` names the request index of each message in
-/// `out`, the index the policy speaks in.
+/// one, whatever it carries, is placed by whatever turn ends up after it, so
+/// neither can be stranded by the drop. `sources` names the request index of
+/// each message in `out`, the index the policy speaks in.
 fn follows_wire_system_turn(
     out: &[Message],
     sources: &[usize],
@@ -526,8 +526,7 @@ fn follows_wire_system_turn(
         .rev()
         .take_while(|(m, _)| matches!(m.role, Role::System))
         .any(|(m, source)| {
-            system_turns.always_in_place(*source, m)
-                && forwarded_system_turn_reaches_wire(&m.content)
+            system_turns.always_in_place(*source) && forwarded_system_turn_reaches_wire(&m.content)
         })
 }
 
@@ -1372,7 +1371,7 @@ pub(super) fn translate_messages(
     fingerprint: &mut super::request::ClientFingerprintStripTally,
     tap: Option<&routectl_core::wire_check::WireTap>,
     carriers: Carriers,
-) -> Result<(Vec<AnthropicMessage>, WireOrigins)> {
+) -> Result<TranslatedMessages> {
     let mut skips = ReasoningSkipTally::new(id);
     let mut system_turns = SystemTurnTally::new(id);
     let out = translate_messages_threaded(
@@ -1400,7 +1399,25 @@ pub(super) fn translate_messages(
     declare_carried_system_turns(tap, client, &system_turns.carried_turns, &wire.carry_edits);
     declare_joined_member_rewrites(tap, client, &wire.joined_member_rewrites);
     declare_seam_member_adds(tap, client, &wire.seam_member_adds);
-    Ok((wire.messages, WireOrigins(wire.origins)))
+    Ok(TranslatedMessages {
+        messages: wire.messages,
+        origins: WireOrigins(wire.origins),
+        lifted_later: wire
+            .lifted
+            .iter()
+            .map(|&walked| client.of(walked))
+            .collect(),
+    })
+}
+
+/// The wire `messages[]` a walk built, and what it left to the lift.
+pub(super) struct TranslatedMessages {
+    pub(super) messages: Vec<AnthropicMessage>,
+    pub(super) origins: WireOrigins,
+    /// Client index of each later system turn that could stand neither in
+    /// place nor in the adjacent user message, in request order: the caller
+    /// lifts its text into `system` after the leading run.
+    pub(super) lifted_later: Vec<usize>,
 }
 
 /// Maps the index of a walked message to the client's index of that message.
@@ -1569,7 +1586,7 @@ pub(super) fn translate_messages_untallied(
         None,
         Carriers::Emit,
     )
-    .map(|(messages, _)| messages)
+    .map(|translated| translated.messages)
 }
 
 /// Which canonical `Role::System` turns the legacy lift consumed into the
@@ -1604,9 +1621,13 @@ pub(super) enum LaterSystemTurns {
     /// a client speaking the Anthropic wire sent that shape itself.
     AsSent,
     /// In place where the wire accepts a system turn (an `assistant` turn
-    /// follows, or nothing does). Before any other turn, a position the wire
-    /// rejects, a text-only turn's text rides in the adjacent user message
-    /// instead; a turn carrying anything else stays in place.
+    /// follows, or nothing does), members included. Before any other turn, a
+    /// position the wire rejects, the turn never stays: decided on the wire
+    /// turn it would be, its blocks ride in the adjacent user message when
+    /// that message can hold all of it (text, image and document blocks, and
+    /// no member that rides the message itself). Otherwise its text is
+    /// lifted into `system` after the leading run, and what the lift cannot
+    /// carry is counted and declared as for any lifted turn.
     PositionChecked,
 }
 
@@ -1678,11 +1699,11 @@ impl SystemTurnPolicy {
         }
     }
 
-    /// Whether the system turn `msg` at `index` reaches the wire as a
+    /// Whether the system turn at `index` reaches the wire as a
     /// `role: "system"` message whatever follows it, once it survives the
-    /// screen.
-    fn always_in_place(self, index: usize, msg: &Message) -> bool {
-        !self.lifts(index) && (!self.position_checks(index) || msg.stays_in_place())
+    /// screen. A position-checked turn never does: what follows it decides.
+    const fn always_in_place(self, index: usize) -> bool {
+        !self.lifts(index) && !self.position_checks(index)
     }
 }
 
@@ -1697,6 +1718,7 @@ struct SystemTurnTally<'a> {
     provider: &'a str,
     forwarded: usize,
     carried: usize,
+    lifted: usize,
     billing_blocks_stripped: usize,
     billing_turns_dropped: usize,
     empty_turns_dropped: usize,
@@ -1720,6 +1742,7 @@ impl<'a> SystemTurnTally<'a> {
             provider,
             forwarded: 0,
             carried: 0,
+            lifted: 0,
             billing_blocks_stripped: 0,
             billing_turns_dropped: 0,
             empty_turns_dropped: 0,
@@ -1732,9 +1755,10 @@ impl<'a> SystemTurnTally<'a> {
         }
     }
 
-    const fn record_placed(&mut self, in_place: usize, carried: usize) {
+    const fn record_placed(&mut self, in_place: usize, carried: usize, lifted: usize) {
         self.forwarded = self.forwarded.saturating_add(in_place);
         self.carried = self.carried.saturating_add(carried);
+        self.lifted = self.lifted.saturating_add(lifted);
     }
 
     const fn record_forwarded(&mut self) {
@@ -1769,13 +1793,15 @@ impl<'a> SystemTurnTally<'a> {
     }
 
     fn flush(&self) {
-        if self.forwarded > 0 || self.carried > 0 {
+        if self.forwarded > 0 || self.carried > 0 || self.lifted > 0 {
             tracing::debug!(
                 provider = self.provider,
                 system_turns_forwarded = self.forwarded,
                 system_turns_carried_into_user_turn = self.carried,
-                "placing mid-conversation system turns: in place as a system turn, or as \
-                 text in the adjacent user turn where a system turn cannot stand"
+                system_turns_lifted_into_system = self.lifted,
+                "placing mid-conversation system turns: in place as a system turn, or in \
+                 the adjacent user turn where a system turn cannot stand, or lifted into \
+                 the system field when that user turn cannot hold all of it"
             );
         }
         if self.billing_blocks_stripped > 0 || self.empty_turns_dropped > 0 {
@@ -1883,7 +1909,7 @@ fn translate_messages_threaded(
                 if policy.lifts(i) {
                     ledger.system_turns_consumed_by_lift += 1;
                 } else {
-                    let placement = if policy.always_in_place(i, msg) {
+                    let placement = if policy.always_in_place(i) {
                         Placement::InPlace
                     } else {
                         Placement::ByPosition
@@ -1953,8 +1979,9 @@ fn translate_messages_threaded(
     }
     wire.release_held();
     system_turns.record_merges_skipped(wire.merges_skipped);
-    system_turns.record_placed(wire.held_in_place, wire.carried.len());
+    system_turns.record_placed(wire.held_in_place, wire.carried.len(), wire.lifted.len());
     ledger.system_turns_carried_into_user_turn += wire.carried.len();
+    ledger.system_turns_consumed_by_lift += wire.lifted.len();
     system_turns.merged_turns = std::mem::take(&mut wire.merged);
     system_turns.carried_turns = std::mem::take(&mut wire.carried);
     Ok((wire, ledger))
@@ -2000,6 +2027,9 @@ struct WireMessages {
     /// Canonical index of each held turn whose text was carried into an
     /// adjacent user message.
     carried: Vec<usize>,
+    /// Canonical index of each held turn a user message could not take
+    /// whole, left for the caller to lift into `system`.
+    lifted: Vec<usize>,
     /// What each carry did to the user message it landed in, at walked
     /// indices; recorded only when `records_joins`.
     carry_edits: Vec<CarryEdit>,
@@ -2019,6 +2049,26 @@ enum CarryEdit {
 struct HeldSystemTurn {
     origin: usize,
     message: AnthropicMessage,
+}
+
+impl HeldSystemTurn {
+    /// Whether a user message can take this turn whole: every block is one a
+    /// user message carries anywhere (text, image, document), and no member
+    /// rides the message itself, which has no slot for it inside another.
+    fn fits_a_user_message(&self) -> bool {
+        self.message.extras.is_empty()
+            && match &self.message.content {
+                AnthropicContent::Text(_) => true,
+                AnthropicContent::Blocks(blocks) => blocks.iter().all(|block| {
+                    matches!(
+                        block,
+                        ContentBlock::Text { .. }
+                            | ContentBlock::Image { .. }
+                            | ContentBlock::Document { .. }
+                    )
+                }),
+            }
+    }
 }
 
 /// How a system turn the lift did not consume is placed.
@@ -2090,6 +2140,7 @@ impl WireMessages {
             held: Vec::new(),
             held_in_place: 0,
             carried: Vec::new(),
+            lifted: Vec::new(),
             carry_edits: Vec::new(),
         }
     }
@@ -2109,13 +2160,20 @@ impl WireMessages {
         }
     }
 
-    /// Carry every held turn's text into a user message, since a system turn
+    /// Carry every held turn into a user message, since a system turn
     /// directly before user turn `next` is a position the wire rejects:
     /// appended to the preceding wire message when that is a user message,
     /// otherwise placed at the start of `next`, after any `tool_result`
-    /// blocks, which must lead it.
+    /// blocks, which must lead it. A turn no user message can take whole is
+    /// left to the lift instead.
     fn carry_held(&mut self, next_origin: usize, next: &mut AnthropicMessage) {
-        let held = std::mem::take(&mut self.held);
+        let (held, lifted): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(HeldSystemTurn::fits_a_user_message);
+        self.lifted.extend(lifted.iter().map(|h| h.origin));
+        if held.is_empty() {
+            return;
+        }
         self.carried.extend(held.iter().map(|h| h.origin));
         let carried: Vec<ContentBlock> = held
             .into_iter()

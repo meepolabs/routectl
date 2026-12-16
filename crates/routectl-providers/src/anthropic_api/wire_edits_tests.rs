@@ -715,6 +715,28 @@ fn system_turn_with_tool_result() -> ChatRequest {
     )
 }
 
+/// A later turn carrying a `tool_result` part before a user turn fits no
+/// user message slot and is lifted, so none of its ids reaches the wire and
+/// no id rewrite is declared for it.
+#[test]
+fn a_later_turn_lifted_before_a_user_turn_declares_no_tool_id_rewrite() {
+    let client = json!({"model": "claude-x", "max_tokens": 16, "messages": [
+        user_turn(),
+        {"role": "assistant", "content": "ok"},
+        {"role": "system", "content": [
+            {"type": "text", "text": "note"},
+            {"type": "tool_result", "tool_use_id": "call.1", "content": "ok"},
+        ]},
+        user_turn(),
+    ]});
+
+    let (body, edits) = assemble(request_from(client));
+
+    assert_eq!(body["system"], json!("note"), "{body}");
+    assert!(!body.to_string().contains("call"), "{body}");
+    assert!(edits_of(&edits, EditSite::ToolIdSanitize).is_empty());
+}
+
 #[test]
 fn forwarded_system_turn_tool_result_id_rewrite_is_declared() {
     let (forwarded, forward_edits) = assemble_on_lane(system_turn_with_tool_result(), true);
@@ -1051,9 +1073,9 @@ fn a_later_turn_carried_into_a_user_message_is_declared_at_both_ends() {
                    {"role": "system", "content": "note"},
                    user_turn()]),
             vec![
-                (EditKind::Remove, "/messages/0"),
                 (EditKind::Remove, "/messages/2"),
                 (EditKind::Rewrite, "/messages/3/content"),
+                (EditKind::Remove, "/messages/0"),
             ],
         ),
         (
@@ -1090,6 +1112,98 @@ fn a_later_turn_carried_into_a_user_message_is_declared_at_both_ends() {
         );
     }
 }
+
+/// A later turn before a user turn that is not shipped in place is declared
+/// where it went: carried into the user message with its image, or, when its
+/// member rides this wire and a user message has no slot for it, lifted into
+/// `system` with the member declared removed.
+#[test]
+fn a_later_turn_no_user_message_can_take_whole_is_declared_as_lifted() {
+    let image = json!({"role": "system", "content": [
+        {"type": "text", "text": "note"},
+        {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}},
+    ]});
+    let rows: [LaterTurnRow; 2] = [
+        (
+            "image carried",
+            image,
+            None,
+            Value::Null,
+            vec![
+                (EditSite::SystemMessageLift, EditKind::Remove, "/messages/2"),
+                (
+                    EditSite::SystemMessageLift,
+                    EditKind::Rewrite,
+                    "/messages/3/content",
+                ),
+            ],
+        ),
+        (
+            "member lifted",
+            json!({"role": "system", "content": "note"}),
+            Some("m5"),
+            json!("note"),
+            vec![
+                (
+                    EditSite::DialectFieldStrip,
+                    EditKind::Remove,
+                    "/messages/2/id",
+                ),
+                (EditSite::SystemMessageLift, EditKind::Remove, "/messages/2"),
+            ],
+        ),
+    ];
+    for (name, later, id, system, expected) in rows {
+        let mut req = request_from(json!({"model": "claude-x", "max_tokens": 16, "messages": [
+            user_turn(),
+            {"role": "assistant", "content": "ok"},
+            later,
+            user_turn(),
+        ]}));
+        if let Some(id) = id {
+            let mut messages = req.messages.to_vec();
+            messages[2].extras.insert("id".into(), json!(id));
+            req.messages = messages.into();
+        }
+
+        let (body, edits) = assemble(req);
+
+        assert_eq!(body["system"], system, "{name}: {body}");
+        assert!(
+            body["messages"]
+                .as_array()
+                .is_some_and(|turns| turns.iter().all(|turn| turn["role"] != "system")),
+            "{name}: {body}"
+        );
+        let declared: Vec<(EditSite, EditKind, String)> = edits
+            .iter()
+            .filter(|edit| {
+                matches!(
+                    edit.site(),
+                    EditSite::SystemMessageLift | EditSite::DialectFieldStrip
+                )
+            })
+            .map(|edit| (edit.site(), edit.kind(), edit.path().to_string()))
+            .collect();
+        let expected: Vec<(EditSite, EditKind, String)> = expected
+            .into_iter()
+            .map(|(site, kind, path)| (site, kind, path.to_owned()))
+            .collect();
+        assert_eq!(declared, expected, "{name}");
+    }
+}
+
+type SystemTurnEdit = (EditSite, EditKind, &'static str);
+
+/// A later turn, the `id` member set on it, the expected wire `system`, and
+/// the system-turn edits declared.
+type LaterTurnRow = (
+    &'static str,
+    Value,
+    Option<&'static str>,
+    Value,
+    Vec<SystemTurnEdit>,
+);
 
 /// An assistant turn whose only content is unsigned thinking, which the
 /// replay pass drops before the message walk.
@@ -1160,35 +1274,65 @@ fn walk_declarations_after_a_replay_dropped_turn_name_client_indices() {
 /// A user turn the replay pass emptied after a later system turn on a
 /// position-checked request is dropped: the system turn's placement adapts
 /// to what follows it, so nothing is stranded. The note, now last, rides in
-/// place, and no message ships with empty content.
+/// place, and no message ships with empty content. A note that carries an
+/// image or a member is placed the same way, so the drop happens for it too.
 #[test]
 fn an_emptied_user_turn_after_a_position_checked_system_turn_is_dropped() {
-    let client = json!({"model": "claude-x", "max_tokens": 16, "messages": [
-        {"role": "user", "content": "before"},
-        {"role": "system", "content": "note"},
-        unsigned_thinking_only("user"),
-    ]});
-
-    let (body, edits) = assemble(request_from(client));
-
-    assert_eq!(
-        body["messages"],
-        json!([
+    let image =
+        json!({"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}});
+    let text = json!({"type": "text", "text": "note"});
+    let rows: [(&str, Value, Option<&str>, Value); 3] = [
+        (
+            "plain text",
+            json!({"role": "system", "content": "note"}),
+            None,
+            json!({"role": "system", "content": "note"}),
+        ),
+        (
+            "image",
+            json!({"role": "system", "content": [text, image]}),
+            None,
+            json!({"role": "system", "content": [text, image]}),
+        ),
+        (
+            "member",
+            json!({"role": "system", "content": "note"}),
+            Some("m5"),
+            json!({"role": "system", "content": "note", "id": "m5"}),
+        ),
+    ];
+    for (name, note, id, shipped) in rows {
+        let mut req = request_from(json!({"model": "claude-x", "max_tokens": 16, "messages": [
             {"role": "user", "content": "before"},
-            {"role": "system", "content": "note"},
-        ])
-    );
-    assert_eq!(
-        edits_of(&edits, EditSite::SignatureStrip),
-        owned(&[
-            (EditKind::Remove, "/messages/2/content/0"),
-            (EditKind::Remove, "/messages/2"),
-        ])
-    );
-    assert!(
-        edits_of(&edits, EditSite::SystemMessageLift).is_empty(),
-        "nothing was carried: {edits:?}"
-    );
+            note,
+            unsigned_thinking_only("user"),
+        ]}));
+        if let Some(id) = id {
+            let mut messages = req.messages.to_vec();
+            messages[1].extras.insert("id".into(), json!(id));
+            req.messages = messages.into();
+        }
+
+        let (body, edits) = assemble(req);
+
+        assert_eq!(
+            body["messages"],
+            json!([{"role": "user", "content": "before"}, shipped]),
+            "{name}"
+        );
+        assert_eq!(
+            edits_of(&edits, EditSite::SignatureStrip),
+            owned(&[
+                (EditKind::Remove, "/messages/2/content/0"),
+                (EditKind::Remove, "/messages/2"),
+            ]),
+            "{name}"
+        );
+        assert!(
+            edits_of(&edits, EditSite::SystemMessageLift).is_empty(),
+            "{name}: nothing was carried: {edits:?}"
+        );
+    }
 }
 
 /// The Anthropic ingress keeps its system turns as sent, so the emptied user

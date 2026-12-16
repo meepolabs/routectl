@@ -136,13 +136,16 @@ pub fn declare_sampling_clamp(
 /// the client's own indices on the Anthropic ingress, the one lane whose diff
 /// reads them. Both ids are rewritten on every turn translated part by part:
 /// user, assistant and unrecognized-role turns, and every system turn
-/// `system_turns` does not lift (a lifted system turn carries text alone). Chat-shaped `tool_calls` and tool turns reach this egress only from
-/// a translating ingress, where no path is compared. The ids are re-sanitized
+/// `system_turns` does not lift and that the walk did not leave to the lift
+/// (`lifted_later`): a lifted system turn carries text alone. Chat-shaped
+/// `tool_calls` and tool turns reach this egress only from a translating
+/// ingress, where no path is compared. The ids are re-sanitized
 /// to learn whether any changes; the walk runs only with a tap.
 pub(super) fn declare_tool_id_sanitize(
     tap: Option<&WireTap>,
     messages: &[Message],
     system_turns: SystemTurnPolicy,
+    lifted_later: &[usize],
 ) {
     if tap.is_none() {
         return;
@@ -153,7 +156,7 @@ pub(super) fn declare_tool_id_sanitize(
         };
         let is_translated = match msg.role {
             Role::Tool => false,
-            Role::System => !system_turns.lifts(index),
+            Role::System => !system_turns.lifts(index) && !lifted_later.contains(&index),
             Role::User | Role::Assistant | Role::Other(_) => true,
         };
         if !is_translated {
@@ -194,9 +197,9 @@ pub(super) fn declare_tool_id_sanitize(
 /// own paths elsewhere. A turn with a non-text part, a text part carrying a
 /// cache marker or citations the flat lift cannot keep, or a billing block
 /// gets no whole-turn edit, so the diff still reports it.
-pub(super) fn declare_system_turn_lift(
+pub(super) fn declare_system_turn_lift<'m>(
     tap: Option<&WireTap>,
-    messages: &[Message],
+    turns: impl Iterator<Item = (usize, &'m Message)>,
     lifted_block: Option<usize>,
     into_string: bool,
 ) {
@@ -204,7 +207,7 @@ pub(super) fn declare_system_turn_lift(
         return;
     };
     let mut all_carried = true;
-    for (index, msg) in messages.iter().enumerate() {
+    for (index, msg) in turns {
         if !matches!(msg.role, Role::System) {
             continue;
         }

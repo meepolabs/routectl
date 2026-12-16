@@ -175,19 +175,28 @@ fn text_item(role: &str, kind: &str, text: &str) -> Value {
     json!({"type": "message", "role": role, "content": [{"type": kind, "text": text}]})
 }
 
+/// [`text_item`] with the `id` Codex puts on every item it sends.
+fn codex_item(id: &str, role: &str, kind: &str, text: &str) -> Value {
+    let mut item = text_item(role, kind, text);
+    item["id"] = json!(id);
+    item
+}
+
 /// The input Codex sends on a model switch: no `instructions`, leading
 /// developer items, and a later developer notice before the next user turn.
+/// Every item carries an `id`, as Codex sends it.
 fn model_switch_body() -> Value {
     json!({"model": ALIAS, "max_output_tokens": 64, "input": [
-        text_item("developer", "input_text", "permissions"),
-        text_item("developer", "input_text", "environment"),
-        text_item("user", "input_text", "context"),
-        text_item("user", "input_text", "fix the test"),
-        {"type": "function_call", "call_id": "c1", "name": "shell", "arguments": "{}"},
-        {"type": "function_call_output", "call_id": "c1", "output": "ok"},
-        text_item("assistant", "output_text", "done"),
-        text_item("developer", "input_text", NOTICE),
-        text_item("user", "input_text", "continue"),
+        codex_item("m0", "developer", "input_text", "permissions"),
+        codex_item("m1", "developer", "input_text", "environment"),
+        codex_item("m2", "user", "input_text", "context"),
+        codex_item("m3", "user", "input_text", "fix the test"),
+        {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "shell",
+         "arguments": "{}"},
+        {"type": "function_call_output", "id": "fco_1", "call_id": "c1", "output": "ok"},
+        codex_item("m4", "assistant", "output_text", "done"),
+        codex_item("m5", "developer", "input_text", NOTICE),
+        codex_item("m6", "user", "input_text", "continue"),
     ]})
 }
 
@@ -259,8 +268,16 @@ async fn a_later_developer_turn_opens_the_next_user_message_on_the_anthropic_api
         [(5, "user".to_string())],
         "{wire}"
     );
+    assert!(
+        !wire.to_string().contains("\"id\":\"m5\""),
+        "the item id stays off the wire: {wire}"
+    );
 }
 
+/// The Responses ingress keeps a developer item that carries an `id` in
+/// place rather than hoist it, so the chat egress sends each leading item as
+/// its own system message, and the later notice as a system message at its
+/// position.
 #[tokio::test]
 async fn a_later_developer_turn_rides_in_place_on_the_chat_egress() {
     // Act
@@ -273,16 +290,19 @@ async fn a_later_developer_turn_rides_in_place_on_the_chat_egress() {
 
     // Assert
     assert_eq!(
-        wire["messages"][0],
-        json!({"role": "system", "content": "permissions\nenvironment"}),
+        wire["messages"].as_array().expect("messages array")[..2],
+        [
+            json!({"role": "system", "content": "permissions"}),
+            json!({"role": "system", "content": "environment"}),
+        ],
         "{wire}"
     );
     assert_eq!(
         messages_carrying(&wire, NOTICE),
-        [(6, "system".to_string())],
+        [(7, "system".to_string())],
         "{wire}"
     );
-    assert_eq!(wire["messages"][7]["role"], "user", "{wire}");
+    assert_eq!(wire["messages"][8]["role"], "user", "{wire}");
 }
 
 /// The Chat ingress keeps a later system turn at its position, and the

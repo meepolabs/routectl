@@ -610,10 +610,11 @@ fn a_non_text_system_part_the_lift_cannot_carry_is_counted_on_the_anthropic_lane
     assert!(!body.to_string().contains("example.com"), "{body}");
 }
 
-/// With a canonical system the turn rides the wire in place, image and all,
-/// so nothing is counted.
+/// With a canonical system a later turn is not lifted. Before a user turn it
+/// cannot stand in place, so it rides at the start of that user message,
+/// image and all, and nothing is counted.
 #[test]
-fn a_forwarded_system_turn_keeps_its_image_and_counts_no_drop() {
+fn a_later_system_turn_carries_its_image_into_the_user_message_and_counts_no_drop() {
     let req = ChatRequest {
         system: Some(SystemContent::Text("be brief".into())),
         messages: vec![
@@ -630,9 +631,10 @@ fn a_forwarded_system_turn_keeps_its_image_and_counts_no_drop() {
     let after = system_part_drop_count();
 
     assert_eq!(after - before, 0);
-    assert_eq!(body["messages"][1]["role"], serde_json::json!("system"));
+    assert_eq!(body["system"], serde_json::json!("be brief"), "{body}");
+    assert_eq!(body["messages"][0]["role"], serde_json::json!("user"));
     assert_eq!(
-        body["messages"][1]["content"][1]["source"]["url"],
+        body["messages"][0]["content"][2]["source"]["url"],
         serde_json::json!("https://example.com/a.png"),
         "{body}"
     );
@@ -646,6 +648,41 @@ fn system_turn_with_members(text: &str) -> Message {
     Message {
         extras,
         ..system_turn(text)
+    }
+}
+
+/// A later turn before a user turn whose member this wire emits cannot join
+/// the user message, so its text is lifted: the member has no home in
+/// `system` and the request counts one system-part drop. The same turn
+/// before an assistant turn rides in place, member and all, and counts none.
+#[test]
+fn a_later_turn_lifted_for_its_member_counts_one_system_part_drop() {
+    let rows: [(&str, Role, u64); 2] = [
+        ("before a user turn", Role::User, 1),
+        ("before an assistant turn", Role::Assistant, 0),
+    ];
+    for (name, next, expected) in rows {
+        let req = ChatRequest {
+            messages: vec![
+                user_turn("hi"),
+                user_turn("more"),
+                system_turn_with_members("kept rule"),
+                Message {
+                    role: next,
+                    ..user_turn("next")
+                },
+            ]
+            .into(),
+            ..base_req()
+        };
+
+        let before = system_part_drop_count();
+        let body = assemble(&req);
+        let after = system_part_drop_count();
+
+        assert_eq!(after - before, expected, "{name}: {body}");
+        let shipped_in_system = body["system"] == serde_json::json!("kept rule");
+        assert_eq!(shipped_in_system, expected == 1, "{name}: {body}");
     }
 }
 

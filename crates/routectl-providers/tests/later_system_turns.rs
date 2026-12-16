@@ -14,7 +14,10 @@
 
 #![cfg(feature = "bedrock")]
 
-use routectl_core::{ChatRequest, Message, MessageContent, Provider, Role, SystemContent};
+use routectl_core::{
+    ChatRequest, ContentPart, KnownContentPart, Message, MessageContent, Provider,
+    RequestProvenance, Role, SystemContent,
+};
 use routectl_providers::anthropic_api::{
     AnthropicApiConfig, AnthropicApiProvider, AuthKind, CloakConfig, MantleAuth,
 };
@@ -413,5 +416,281 @@ fn a_later_system_turn_after_a_user_turn_is_appended_to_it_on_every_lane() {
             "{}",
             lane.name
         );
+    }
+}
+
+const IMAGE_URL: &str = "https://example.com/screen.png";
+
+/// The later notice as a client sent it, before the wire decides where it
+/// goes.
+#[derive(Clone, Copy, Debug)]
+enum LaterTurn {
+    /// Text with the `id` member every Codex message item carries.
+    WithMember,
+    /// Text and an image.
+    WithImage,
+}
+
+impl LaterTurn {
+    fn message(self, text: &str) -> Message {
+        match self {
+            Self::WithMember => {
+                let mut extras = serde_json::Map::new();
+                extras.insert("id".into(), json!("m5"));
+                Message {
+                    extras,
+                    ..message(Role::System, text)
+                }
+            }
+            Self::WithImage => Message {
+                content: MessageContent::Parts(vec![
+                    ContentPart::Known(KnownContentPart::Text {
+                        text: text.into(),
+                        citations: None,
+                        cache_control: None,
+                        extras: serde_json::Map::new(),
+                    }),
+                    ContentPart::Known(KnownContentPart::Image {
+                        source: json!({"type": "url", "url": IMAGE_URL}),
+                        cache_control: None,
+                        extras: serde_json::Map::new(),
+                    }),
+                ]),
+                ..message(Role::System, text)
+            },
+        }
+    }
+
+    /// The turn's blocks as they ride a user message.
+    fn blocks(self, text: &str) -> Vec<Value> {
+        let text = json!({"type": "text", "text": text});
+        match self {
+            Self::WithMember => vec![text],
+            Self::WithImage => vec![
+                text,
+                json!({"type": "image", "source": {"type": "url", "url": IMAGE_URL}}),
+            ],
+        }
+    }
+}
+
+/// The model-switch request with no top-level system, its later notice
+/// shaped as `turn`, from a client of `provenance`.
+fn model_switch_carrying(
+    turn: LaterTurn,
+    later: Option<&str>,
+    provenance: RequestProvenance,
+) -> ChatRequest {
+    let mut req = model_switch_without_system(None);
+    if let Some(text) = later {
+        let mut messages = req.messages.to_vec();
+        let next_user = messages.len() - 1;
+        messages.insert(next_user, turn.message(text));
+        req.messages = messages.into();
+    }
+    req.routectl_internal.provenance = provenance;
+    req
+}
+
+/// [`carried_wire_messages`] with the notice's blocks opening the last user
+/// message.
+fn wire_messages_carrying(blocks: Vec<Value>) -> Value {
+    let mut wire = carried_wire_messages();
+    let mut content = blocks;
+    content.push(json!({"type": "text", "text": "now summarize"}));
+    wire[5]["content"] = Value::Array(content);
+    wire
+}
+
+/// A later notice before a user turn never ships as a `role: "system"`
+/// message, whatever it carries: a member the lane does not emit decides
+/// nothing, and an image rides the user message, where it is legal. Both
+/// are carried into the next user message, and the wire `system` holds
+/// only the leading run.
+#[test]
+fn a_later_turn_with_a_withheld_member_or_an_image_is_carried_into_the_next_user_message() {
+    let rows = [
+        (
+            "member a Responses client sent",
+            LaterTurn::WithMember,
+            RequestProvenance::ResponsesIngress,
+        ),
+        (
+            "image from a Responses client",
+            LaterTurn::WithImage,
+            RequestProvenance::ResponsesIngress,
+        ),
+        (
+            "image from a library caller",
+            LaterTurn::WithImage,
+            RequestProvenance::Library,
+        ),
+    ];
+    for lane in LANES {
+        for (name, turn, provenance) in rows {
+            // Arrange
+            let req = model_switch_carrying(turn, Some(MODEL_SWITCH), provenance);
+
+            // Act
+            let body = (lane.normalize)(&req);
+
+            // Assert
+            assert_eq!(
+                body["system"],
+                json!(format!("{LEADING_PROMPT}\n{LEADING_PERMISSIONS}")),
+                "{} / {name}: {body}",
+                lane.name
+            );
+            assert_eq!(
+                body["messages"],
+                wire_messages_carrying(turn.blocks(MODEL_SWITCH)),
+                "{} / {name}",
+                lane.name
+            );
+        }
+    }
+}
+
+/// A later notice whose member the lane emits cannot join a user message
+/// without losing that member, and cannot stand before the user turn: its
+/// text is lifted into `system` after the leading run, as a lane with no
+/// in-message system role lifts it.
+#[test]
+fn a_later_turn_with_an_emitted_member_before_a_user_turn_is_lifted_into_system() {
+    for lane in LANES {
+        // Arrange
+        let req = model_switch_carrying(
+            LaterTurn::WithMember,
+            Some(MODEL_SWITCH),
+            RequestProvenance::Library,
+        );
+
+        // Act
+        let body = (lane.normalize)(&req);
+
+        // Assert
+        assert_eq!(
+            body["system"],
+            json!(format!(
+                "{LEADING_PROMPT}\n{LEADING_PERMISSIONS}\n{MODEL_SWITCH}"
+            )),
+            "{}: {body}",
+            lane.name
+        );
+        let mut expected = carried_wire_messages();
+        expected[5]["content"] = json!("now summarize");
+        assert_eq!(body["messages"], expected, "{}", lane.name);
+        assert!(
+            !body.to_string().contains("\"m5\""),
+            "{}: {body}",
+            lane.name
+        );
+    }
+}
+
+/// Before an assistant turn the wire accepts a system turn, so a later turn
+/// rides in place whatever it carries, its member included where the lane
+/// emits members.
+#[test]
+fn a_later_turn_with_a_member_or_an_image_before_an_assistant_turn_rides_in_place() {
+    let text = json!({"type": "text", "text": "note"});
+    let image = json!({"type": "image", "source": {"type": "url", "url": IMAGE_URL}});
+    let rows = [
+        (
+            "withheld member",
+            LaterTurn::WithMember,
+            RequestProvenance::ResponsesIngress,
+            json!({"role": "system", "content": "note"}),
+        ),
+        (
+            "emitted member",
+            LaterTurn::WithMember,
+            RequestProvenance::Library,
+            json!({"role": "system", "content": "note", "id": "m5"}),
+        ),
+        (
+            "image",
+            LaterTurn::WithImage,
+            RequestProvenance::ResponsesIngress,
+            json!({"role": "system", "content": [text, image]}),
+        ),
+    ];
+    for lane in LANES {
+        for (name, turn, provenance, in_place) in &rows {
+            // Arrange
+            let mut req = request(
+                None,
+                vec![
+                    message(Role::User, "u"),
+                    turn.message("note"),
+                    message(Role::Assistant, "a"),
+                ],
+            );
+            req.routectl_internal.provenance = *provenance;
+
+            // Act
+            let body = (lane.normalize)(&req);
+
+            // Assert
+            assert!(
+                body.get("system").is_none(),
+                "{} / {name}: {body}",
+                lane.name
+            );
+            assert_eq!(
+                body["messages"],
+                json!([
+                    {"role": "user", "content": "u"},
+                    in_place,
+                    {"role": "assistant", "content": "a"},
+                ]),
+                "{} / {name}",
+                lane.name
+            );
+        }
+    }
+}
+
+/// Where a later notice with a member or an image is carried, the wire
+/// `system` is the same bytes whether it is absent, added or changed. The
+/// row whose member forces the lift is exempt: a lifted turn's text is in
+/// `system` by construction.
+#[test]
+fn a_carried_later_turn_with_a_member_or_an_image_leaves_the_wire_system_byte_identical() {
+    let rows = [
+        (
+            "withheld member",
+            LaterTurn::WithMember,
+            RequestProvenance::ResponsesIngress,
+        ),
+        (
+            "image",
+            LaterTurn::WithImage,
+            RequestProvenance::ResponsesIngress,
+        ),
+    ];
+    for lane in LANES {
+        for (name, turn, provenance) in rows {
+            // Arrange
+            let requests = [
+                model_switch_carrying(turn, None, provenance),
+                model_switch_carrying(turn, Some(MODEL_SWITCH), provenance),
+                model_switch_carrying(
+                    turn,
+                    Some("<model_switch>another</model_switch>"),
+                    provenance,
+                ),
+            ];
+
+            // Act
+            let bytes: Vec<String> = requests
+                .iter()
+                .map(|req| system_bytes(&(lane.normalize)(req)))
+                .collect();
+
+            // Assert
+            assert_eq!(bytes[0], bytes[1], "{} / {name}: added turn", lane.name);
+            assert_eq!(bytes[0], bytes[2], "{} / {name}: changed turn", lane.name);
+        }
     }
 }
