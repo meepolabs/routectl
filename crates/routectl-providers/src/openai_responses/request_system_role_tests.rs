@@ -93,7 +93,8 @@ fn a_system_role_message_reaches_instructions_when_no_top_level_system_exists() 
 /// Both surfaces present: the top-level system comes first, then every
 /// system-role message of the leading run in message order, joined by the
 /// lane's block separator. A system-role message after a user turn is not
-/// part of that run: it rides `input[]` at its position.
+/// part of that run: it rides `input[]` at its position, as `developer` on
+/// this ChatGPT-OAuth config.
 #[test]
 fn top_level_system_precedes_the_leading_system_role_messages_in_message_order() {
     // Arrange
@@ -121,7 +122,7 @@ fn top_level_system_precedes_the_leading_system_role_messages_in_message_order()
         json!([
             {"type": "message", "role": "user",
              "content": [{"type": "input_text", "text": "hi"}]},
-            {"type": "message", "role": "system",
+            {"type": "message", "role": "developer",
              "content": [{"type": "input_text", "text": "message three"}]},
         ])
     );
@@ -331,7 +332,7 @@ fn a_fingerprint_in_a_later_system_turn_is_withheld_in_place_and_counted_once() 
         (
             "fingerprint beside legitimate text",
             system_parts(&[RESPONSES_FINGERPRINT, "later rule"]),
-            Some(json!({"type": "message", "role": "system",
+            Some(json!({"type": "message", "role": "developer",
                         "content": [{"type": "input_text", "text": "later rule"}]})),
         ),
         (
@@ -391,10 +392,10 @@ fn system_with_image(text: &str) -> Message {
 }
 
 /// A system turn carrying a non-text part has no place in `instructions`, so
-/// it rides in place as a `system` message item with its image, and its text
-/// is not copied into `instructions` as well.
+/// it rides in place as a message item with its image (`developer` on
+/// ChatGPT-OAuth), and its text is not copied into `instructions` as well.
 #[test]
-fn a_system_turn_with_an_image_rides_in_place_as_a_system_item() {
+fn a_system_turn_with_an_image_rides_in_place_as_a_message_item() {
     let mut req = req_with(vec![
         user_text("hi"),
         system_with_image("match this"),
@@ -407,7 +408,7 @@ fn a_system_turn_with_an_image_rides_in_place_as_a_system_item() {
     assert_eq!(wire["instructions"], json!("be brief"));
     let input = wire["input"].as_array().expect("input array");
     assert_eq!(input.len(), 3, "{wire}");
-    assert_eq!(input[1]["role"], json!("system"));
+    assert_eq!(input[1]["role"], json!("developer"));
     assert_eq!(
         input[1]["content"],
         json!([
@@ -490,7 +491,7 @@ fn a_fingerprint_in_a_kept_leading_system_turn_declares_no_instructions_rewrite(
     );
     assert_eq!(
         wire["input"][0],
-        json!({"type": "message", "role": "system", "content": [
+        json!({"type": "message", "role": "developer", "content": [
             {"type": "input_text", "text": "match this"},
             {"type": "input_image", "image_url": "https://example.com/a.png"}
         ]}),
@@ -651,10 +652,6 @@ fn an_unmodeled_part_carrying_the_fingerprint_is_withheld_from_responses_and_cou
     ];
     for (name, role, unmodeled_text, expected_delta) in rows {
         // Arrange
-        let wire_role = match &role {
-            Role::Other(tag) => tag.clone(),
-            _ => "system".to_string(),
-        };
         let turn = Message {
             role,
             content: MessageContent::Parts(vec![
@@ -676,7 +673,7 @@ fn an_unmodeled_part_carrying_the_fingerprint_is_withheld_from_responses_and_cou
         assert_eq!(wire["instructions"], json!(""), "{name}");
         let input = wire["input"].as_array().expect("input array");
         assert_eq!(input.len(), 3, "{name}: {wire}");
-        assert_eq!(input[1]["role"], json!(wire_role), "{name}");
+        assert_eq!(input[1]["role"], json!("developer"), "{name}");
         assert_eq!(
             input[1]["content"],
             json!([{"type": "input_text", "text": "legit-sentinel"}]),
@@ -708,10 +705,6 @@ fn a_document_source_carrying_the_fingerprint_is_withheld_from_responses_and_cou
     ];
     for (name, role) in rows {
         // Arrange
-        let wire_role = match &role {
-            Role::Other(tag) => tag.clone(),
-            _ => "system".to_string(),
-        };
         let turn = Message {
             role,
             content: MessageContent::Parts(vec![
@@ -732,7 +725,7 @@ fn a_document_source_carrying_the_fingerprint_is_withheld_from_responses_and_cou
         );
         let input = wire["input"].as_array().expect("input array");
         assert_eq!(input.len(), 3, "{name}: {wire}");
-        assert_eq!(input[1]["role"], json!(wire_role), "{name}");
+        assert_eq!(input[1]["role"], json!("developer"), "{name}");
         assert_eq!(
             input[1]["content"],
             json!([{"type": "input_text", "text": "legit-sentinel"}]),

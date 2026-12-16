@@ -370,7 +370,43 @@ impl<'a> Carriers<'a> {
     }
 }
 
+/// The wire role of a system turn that rides `input[]` in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InPlaceSystemRole {
+    /// The client sent a `developer` item.
+    Developer,
+    /// The client's `system`, forwarded as written.
+    System,
+    /// The client's `system`, sent as `developer` because the ChatGPT
+    /// backend refuses a `system` message in `input[]`.
+    SystemAsDeveloper,
+}
+
+impl InPlaceSystemRole {
+    const fn wire(self) -> &'static str {
+        match self {
+            Self::Developer | Self::SystemAsDeveloper => "developer",
+            Self::System => "system",
+        }
+    }
+}
+
 impl InputPolicy<'_> {
+    /// The role system turn `index` rides `input[]` under, or `None` when it
+    /// is a leading turn `system.rs` lifts into `instructions`.
+    fn in_place_system_role(&self, index: usize, msg: &Message) -> Option<InPlaceSystemRole> {
+        if index < self.leading_system_turns && !msg.stays_in_place() {
+            return None;
+        }
+        Some(if self.developer_turns.binary_search(&index).is_ok() {
+            InPlaceSystemRole::Developer
+        } else if matches!(self.auth_kind, AuthKind::ChatgptOauth) {
+            InPlaceSystemRole::SystemAsDeveloper
+        } else {
+            InPlaceSystemRole::System
+        })
+    }
+
     fn message_carried(&self, msg: &Message, wire_keys: &[&str]) -> CarriedMembers {
         self.carriers
             .carried(msg.forwardable_extras(), wire_keys, ITEM_MEMBER)
@@ -421,8 +457,47 @@ pub(super) fn build_request_input(
         leading_system_turns: routectl_core::leading_system_turn_count(&req.messages),
     };
     let out = build_input_with(id, policy, &req.messages, tap, cache_withheld);
+    declare_system_role_rewrites(req, &policy);
     withheld.flush(id, tap, member_withheld);
     out
+}
+
+/// Declare the role rewrite of each system turn sent as `developer` for the
+/// ChatGPT backend. Messages are named by the client's index; a Responses
+/// client's turns are `input[]` items, and this egress keeps no map from a
+/// canonical message to its item (calls and reasoning attach to messages,
+/// lifted items leave), so that rewrite is declared once under a wildcard
+/// item, only when some turn was rewritten.
+fn declare_system_role_rewrites(req: &ChatRequest, policy: &InputPolicy<'_>) {
+    let Some(tap) = crate::wire_declare::tap(req) else {
+        return;
+    };
+    let mut rewritten = req.messages.iter().enumerate().filter(|(index, msg)| {
+        matches!(msg.role, Role::System)
+            && policy.in_place_system_role(*index, msg)
+                == Some(InPlaceSystemRole::SystemAsDeveloper)
+    });
+    if req.routectl_internal.provenance == RequestProvenance::ResponsesIngress {
+        if rewritten.next().is_some() {
+            crate::wire_declare::declare(
+                tap,
+                EditSite::AuthSurfaceGate,
+                "/input/*/role",
+                EditKind::Rewrite,
+            );
+        }
+        return;
+    }
+    for (index, _) in rewritten {
+        if let Some(client) = crate::wire_declare::client_message_index(req, index) {
+            crate::wire_declare::declare(
+                tap,
+                EditSite::AuthSurfaceGate,
+                format!("/messages/{client}/role"),
+                EditKind::Rewrite,
+            );
+        }
+    }
 }
 
 /// Walk the canonical `messages[]` and produce a flat `input[]` array
@@ -495,16 +570,12 @@ fn build_input_tallied(
             // an input item would duplicate it. A later system turn, or a
             // leading one that stays in place (a non-text part, or unmodeled
             // members), rides in place as a message item instead; `system.rs`
-            // skips it.
+            // skips it. On ChatGPT-OAuth it rides as `developer`, since that
+            // backend refuses a `system` message in `input[]`.
             // TRANSLATION-DROP: structural -- a leading system turn is lifted into `instructions` by the system translation, and any other system turn is emitted in place below
             Role::System => {
-                if index >= policy.leading_system_turns || msg.stays_in_place() {
-                    let role = if policy.developer_turns.binary_search(&index).is_ok() {
-                        "developer"
-                    } else {
-                        "system"
-                    };
-                    translate_system_message(id, policy, role, msg, &mut out, tally)?;
+                if let Some(role) = policy.in_place_system_role(index, msg) {
+                    translate_system_message(id, policy, role.wire(), msg, &mut out, tally)?;
                 }
             }
             Role::User => translate_user_message(id, policy, msg, &mut out, tally)?,

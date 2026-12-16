@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, header};
-use routectl_router::{AliasValue, Config, ModelEntry, ProviderEntry, RetryPolicy, Router};
+use routectl_router::{
+    AliasValue, Config, ModelEntry, ProviderEntry, ResolvedModel, RetryPolicy, Router,
+};
 use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -37,6 +39,8 @@ enum Egress {
     AnthropicApi,
     OpenAiCompat,
     OpenAiResponses,
+    /// openai-responses on the ChatGPT subscription surface.
+    ChatgptOauthResponses,
 }
 
 impl Egress {
@@ -50,11 +54,17 @@ impl Egress {
                     routectl_providers::openai_responses::AuthKind::ApiKey,
                 )
                 .with_openai_responses_base_url(base),
+            Self::ChatgptOauthResponses => ProviderEntry::openai_responses(key)
+                .with_openai_responses_auth_kind(
+                    routectl_providers::openai_responses::AuthKind::ChatgptOauth,
+                )
+                .with_account_id_ref(crate::test_secret::file_ref("acct-synthetic"))
+                .with_openai_responses_base_url(base),
         }
     }
 
     fn reply(self) -> ResponseTemplate {
-        if matches!(self, Self::OpenAiResponses) {
+        if matches!(self, Self::OpenAiResponses | Self::ChatgptOauthResponses) {
             return ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
                 .set_body_string(responses_stream());
@@ -71,7 +81,9 @@ impl Egress {
                 "choices": [{"index": 0, "finish_reason": "stop",
                              "message": {"role": "assistant", "content": "ok"}}],
                 "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}}),
-            Self::OpenAiResponses => unreachable!("answered as a stream above"),
+            Self::OpenAiResponses | Self::ChatgptOauthResponses => {
+                unreachable!("answered as a stream above")
+            }
         })
     }
 }
@@ -121,10 +133,40 @@ async fn router(egress: Egress, base: &str) -> Router {
         retry,
         ..Default::default()
     };
+    if matches!(egress, Egress::ChatgptOauthResponses) {
+        return chatgpt_oauth_router(config, base);
+    }
     let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(routectl_auth::MemoryStore::new());
     crate::server::build_router_from_config(Arc::new(config), secrets)
         .await
         .expect("build router")
+}
+
+/// `config`'s router with its one model served by a real ChatGPT-OAuth
+/// Responses provider aimed at `base` under a synthetic bearer, since the
+/// subscription surface resolves its token from a login rather than a key.
+fn chatgpt_oauth_router(config: Config, base: &str) -> Router {
+    use routectl_providers::openai_responses::{
+        AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
+    };
+    let mut cfg = OpenAiResponsesConfig::new_with_auth(
+        PROVIDER,
+        Arc::new(routectl_core::StaticToken::new("synthetic-bearer")),
+    );
+    cfg.account_id = Some("acct-synthetic".into());
+    cfg.base_url = base.to_string();
+    cfg.auth_kind = AuthKind::ChatgptOauth;
+    let mut router = Router::new(Arc::new(config));
+    router.install_resolved_models(BTreeMap::from([(
+        NICKNAME.to_string(),
+        Arc::new(ResolvedModel::new(
+            NICKNAME,
+            PROVIDER,
+            Arc::new(OpenAiResponsesProvider::new(cfg)),
+            UPSTREAM,
+        )),
+    )]));
+    router
 }
 
 /// Send `body` through `ingress` to an `egress` mock and return the body the
@@ -419,5 +461,62 @@ async fn claude_code_system_turns_ride_in_place_on_the_chat_egress() {
             system_turn("text", TRAILING),
         ]),
         "{wire}"
+    );
+}
+
+const ENVIRONMENT: &str = "# Environment\nYou run in a sandbox.";
+
+/// The Claude Code shape a ChatGPT-OAuth smoke refused: a top-level system,
+/// a user turn of two text blocks, then a trailing system string.
+fn claude_code_trailing_system_body(trailing: Option<&str>) -> Value {
+    let mut messages = vec![json!({"role": "user", "content": [
+        {"type": "text", "text": "context"},
+        {"type": "text", "text": "fix the test"}]})];
+    messages.extend(trailing.map(|text| json!({"role": "system", "content": text})));
+    json!({"model": ALIAS, "max_tokens": 64,
+           "system": [{"type": "text", "text": STANDING}],
+           "messages": messages})
+}
+
+/// The ChatGPT backend refuses a `system` message in `input[]`, so the
+/// trailing system turn rides at its position as `developer`, and
+/// `instructions` is the same bytes with or without it.
+#[tokio::test]
+async fn a_trailing_system_turn_rides_as_developer_on_the_chatgpt_oauth_egress() {
+    // Act
+    let wire = upstream_body(
+        Ingress::Anthropic,
+        Egress::ChatgptOauthResponses,
+        &claude_code_trailing_system_body(Some(ENVIRONMENT)),
+    )
+    .await;
+    let without = upstream_body(
+        Ingress::Anthropic,
+        Egress::ChatgptOauthResponses,
+        &claude_code_trailing_system_body(None),
+    )
+    .await;
+
+    // Assert
+    let input = wire["input"].as_array().expect("input array");
+    assert!(
+        input.iter().all(|item| item["role"] != "system"),
+        "no system item reaches the ChatGPT backend: {wire}"
+    );
+    assert_eq!(
+        wire["input"],
+        json!([
+            {"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": "context"},
+                {"type": "input_text", "text": "fix the test"}]},
+            text_item("developer", "input_text", ENVIRONMENT),
+        ]),
+        "{wire}"
+    );
+    assert_eq!(wire["instructions"], json!(STANDING), "{wire}");
+    assert_eq!(
+        serde_json::to_vec(&wire["instructions"]).expect("serializes"),
+        serde_json::to_vec(&without["instructions"]).expect("serializes"),
+        "instructions must not change with the trailing turn"
     );
 }

@@ -2050,6 +2050,37 @@ fn responses_carrier_cases() -> Vec<Case> {
         Case {
             egress: Egress::ResponsesChatgptOauth,
             ..case(
+                "responses-chatgpt-oauth/later-system-item",
+                Ingress::Responses,
+                json!({"model": ALIAS, "input": [
+                    {"type": "message", "role": "user",
+                     "content": [{"type": "input_text", "text": "hi"}]},
+                    {"type": "message", "role": "system", "content": [
+                        {"type": "input_text", "text": "now be brief"}]},
+                    {"type": "message", "role": "user",
+                     "content": [{"type": "input_text", "text": "again"}]}]}),
+                responses_stream(),
+                responses_provider,
+            )
+        },
+        Case {
+            egress: Egress::ResponsesChatgptOauth,
+            ..case(
+                "responses-chatgpt-oauth/leading-system-item-with-image",
+                Ingress::Responses,
+                json!({"model": ALIAS, "input": [
+                    {"type": "message", "role": "system", "content": [
+                        {"type": "input_text", "text": "match this"},
+                        {"type": "input_image", "image_url": "https://example.com/a.png"}]},
+                    {"type": "message", "role": "user",
+                     "content": [{"type": "input_text", "text": "hi"}]}]}),
+                responses_stream(),
+                responses_provider,
+            )
+        },
+        Case {
+            egress: Egress::ResponsesChatgptOauth,
+            ..case(
                 "responses-chatgpt-oauth/codex-shaped-developer-items",
                 Ingress::Responses,
                 codex_shaped_body(),

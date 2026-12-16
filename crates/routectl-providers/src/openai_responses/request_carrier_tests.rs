@@ -200,8 +200,8 @@ fn only_the_breakpoint_record_places_a_prompt_cache_breakpoint() {
 
 /// A kept system turn rides `input[]` in place with its members, under the
 /// role the client wrote: `developer` when the ingress recorded it as a
-/// developer item, else `system`. Its text is not copied into
-/// `instructions`.
+/// developer item, else `system` (on api-key; ChatGPT-OAuth refuses a
+/// `system` input message). Its text is not copied into `instructions`.
 #[test]
 fn a_kept_system_turn_rides_in_place_with_its_members_and_its_inbound_role() {
     let kept = |id: &str, text: &str| {
@@ -228,7 +228,7 @@ fn a_kept_system_turn_rides_in_place_with_its_members_and_its_inbound_role() {
         req.routectl_internal.responses_developer_turns = developer_turns;
 
         // Act
-        let wire = translate_to_json(&cfg(), &req);
+        let wire = translate_to_json(&cfg_api_key(), &req);
 
         // Assert
         assert_eq!(
@@ -242,7 +242,7 @@ fn a_kept_system_turn_rides_in_place_with_its_members_and_its_inbound_role() {
 }
 
 /// With many kept system turns, exactly the recorded ones go out as
-/// `developer`, each at its own position.
+/// `developer` on api-key, each at its own position.
 #[test]
 fn many_kept_system_turns_take_the_developer_role_exactly_where_recorded() {
     // Arrange
@@ -262,7 +262,7 @@ fn many_kept_system_turns_take_the_developer_role_exactly_where_recorded() {
     req.routectl_internal.responses_developer_turns = recorded.clone();
 
     // Act
-    let wire = translate_to_json(&cfg(), &req);
+    let wire = translate_to_json(&cfg_api_key(), &req);
 
     // Assert
     let roles: Vec<&str> = (0..TURNS)
@@ -300,40 +300,79 @@ fn model_switch_conversation(later: Option<&str>) -> Vec<Message> {
     messages
 }
 
+/// The role-rewrite declarations among `edits`.
+fn role_rewrites(edits: &[DeclaredRequestEdit]) -> Vec<DeclaredRequestEdit> {
+    edits
+        .iter()
+        .filter(|(_, path, _)| path.ends_with("/role"))
+        .cloned()
+        .collect()
+}
+
 /// Only the leading run of system turns joins `instructions`; a later one
-/// rides `input[]` at its position under the role the client wrote:
-/// `developer` when the ingress recorded it as a developer item, else
-/// `system`. The same holds on every Responses surface.
+/// rides `input[]` at its position: `developer` when the ingress recorded it
+/// as a developer item, and on ChatGPT-OAuth, whose backend refuses a
+/// `system` input message, also when it did not, with the role change
+/// declared. Every other surface keeps the client's `system`, undeclared.
 #[test]
 fn a_later_system_turn_rides_in_place_and_only_the_leading_run_joins_instructions() {
+    use routectl_core::wire_check::{EditKind, EditSite};
+    let declared_rewrite = vec![(
+        EditSite::AuthSurfaceGate,
+        "/input/*/role".to_string(),
+        EditKind::Rewrite,
+    )];
     let rows = [
         (
             "chatgpt-oauth, recorded developer",
             cfg(),
             vec![0, 1, 7],
             "developer",
+            vec![],
         ),
-        ("chatgpt-oauth, not recorded", cfg(), vec![0, 1], "system"),
+        (
+            "chatgpt-oauth, not recorded",
+            cfg(),
+            vec![0, 1],
+            "developer",
+            declared_rewrite,
+        ),
         (
             "api-key, recorded developer",
             cfg_api_key(),
             vec![0, 1, 7],
             "developer",
+            vec![],
+        ),
+        (
+            "api-key, not recorded",
+            cfg_api_key(),
+            vec![0, 1],
+            "system",
+            vec![],
         ),
         (
             "bedrock-mantle, recorded developer",
             cfg_bedrock_mantle(),
             vec![0, 1, 7],
             "developer",
+            vec![],
+        ),
+        (
+            "bedrock-mantle, not recorded",
+            cfg_bedrock_mantle(),
+            vec![0, 1],
+            "system",
+            vec![],
         ),
     ];
-    for (row, cfg, developer_turns, role) in rows {
+    for (row, cfg, developer_turns, role, declared) in rows {
         // Arrange
         let mut req = responses_request(model_switch_conversation(Some(LATER_DEVELOPER_TEXT)));
         req.routectl_internal.responses_developer_turns = developer_turns;
 
         // Act
-        let wire = translate_to_json(&cfg, &req);
+        let (wire, edits) = translate_declaring(&cfg, &req);
 
         // Assert
         assert_eq!(
@@ -360,7 +399,98 @@ fn a_later_system_turn_rides_in_place_and_only_the_leading_run_joins_instruction
             ]),
             "{row}: {wire}"
         );
+        assert_eq!(role_rewrites(&edits), declared, "{row}");
     }
+}
+
+/// A system turn sent as `developer` for ChatGPT-OAuth is declared a role
+/// rewrite at the client's own message index: the later turn, and a leading
+/// turn that stays in place for its image, but never a leading turn lifted
+/// into `instructions`. The Chat ingress's index record names the client's
+/// index once its own lift removed a turn.
+#[test]
+fn a_system_turn_sent_as_developer_is_declared_at_the_clients_message_index() {
+    use routectl_core::RequestProvenance;
+    use routectl_core::wire_check::{EditKind, EditSite};
+    let image_turn = Message {
+        content: MessageContent::Parts(vec![
+            text_part("match this"),
+            ContentPart::Known(KnownContentPart::ImageUrl {
+                image_url: json!({"url": "https://example.com/a.png"}),
+                cache_control: None,
+                extras: serde_json::Map::new(),
+            }),
+        ]),
+        ..system_text("")
+    };
+    let rewrite = |path: &str| {
+        (
+            EditSite::AuthSurfaceGate,
+            path.to_string(),
+            EditKind::Rewrite,
+        )
+    };
+    let rows = [
+        (
+            "anthropic ingress",
+            RequestProvenance::AnthropicIngress,
+            vec![],
+            vec![rewrite("/messages/0/role"), rewrite("/messages/3/role")],
+        ),
+        (
+            "chat ingress after its own lift",
+            RequestProvenance::OpenaiIngress,
+            vec![1, 2, 3, 4, 5],
+            vec![rewrite("/messages/1/role"), rewrite("/messages/4/role")],
+        ),
+    ];
+    for (row, provenance, indices, expected) in rows {
+        // Arrange
+        let mut req = req_with(vec![
+            image_turn.clone(),
+            system_text("lifted rule"),
+            user_text("hi"),
+            system_text(LATER_DEVELOPER_TEXT),
+            user_text("again"),
+        ]);
+        req.routectl_internal.provenance = provenance;
+        req.routectl_internal.chat_message_indices = indices;
+
+        // Act
+        let (wire, edits) = translate_declaring(&cfg(), &req);
+
+        // Assert
+        assert_eq!(wire["instructions"], json!("lifted rule"), "{row}: {wire}");
+        let roles: Vec<&str> = wire["input"]
+            .as_array()
+            .expect("input array")
+            .iter()
+            .map(|item| item["role"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            roles,
+            ["developer", "user", "developer", "user"],
+            "{row}: {wire}"
+        );
+        assert_eq!(role_rewrites(&edits), expected, "{row}");
+    }
+}
+
+/// On ChatGPT-OAuth `instructions` holds the leading run only, byte for
+/// byte, whether a later system turn is absent, present or changed.
+#[test]
+fn chatgpt_oauth_instructions_ignore_a_later_system_turn() {
+    let instructions = |later: Option<&str>| {
+        translate_to_json(&cfg(), &responses_request(model_switch_conversation(later)))
+            ["instructions"]
+            .clone()
+    };
+
+    let without = instructions(None);
+
+    assert_eq!(without, json!("permissions\n\nenvironment"));
+    assert_eq!(instructions(Some(LATER_DEVELOPER_TEXT)), without);
+    assert_eq!(instructions(Some("another notice")), without);
 }
 
 /// The developer-turn record names a kept system turn only: a user turn at

@@ -626,7 +626,7 @@ fn a_system_turn_content_drop_logs_no_user_role() {
         assert_eq!(drops.len(), 1, "{row}: {events:?}");
         assert_eq!(drops[0].level, tracing::Level::WARN, "{row}");
         assert_eq!(drops[0].field("role"), None, "{row}: {:?}", drops[0]);
-        assert_eq!(wire["input"][0]["role"], "system", "{row}: {wire}");
+        assert_eq!(wire["input"][0]["role"], "developer", "{row}: {wire}");
         assert!(
             wire.to_string().contains("system-sentinel"),
             "{row}: the system turn rode in place: {wire}"
