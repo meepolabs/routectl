@@ -476,6 +476,71 @@ fn a_system_turn_sent_as_developer_is_declared_at_the_clients_message_index() {
     }
 }
 
+/// A role rewrite is declared only for a system turn that ships as a
+/// `developer` item. A later turn that is wholly the billing block, or has no
+/// content, emits no item on ChatGPT-OAuth, so nothing is declared for it:
+/// not at the client's index, not under the wildcard. The rows with a turn
+/// that ships are the control: the same fixture declares its rewrite.
+#[test]
+fn a_system_turn_that_emits_no_item_declares_no_role_rewrite() {
+    use routectl_core::RequestProvenance;
+    use routectl_core::wire_check::{EditKind, EditSite};
+    let rewrite = |path: &str| {
+        vec![(
+            EditSite::AuthSurfaceGate,
+            path.to_string(),
+            EditKind::Rewrite,
+        )]
+    };
+    let provenances = [
+        (
+            "anthropic",
+            RequestProvenance::AnthropicIngress,
+            "/messages/1/role",
+        ),
+        ("chat", RequestProvenance::OpenaiIngress, "/messages/1/role"),
+        (
+            "responses",
+            RequestProvenance::ResponsesIngress,
+            "/input/*/role",
+        ),
+    ];
+    for (ingress, provenance, declared_path) in provenances {
+        let rows = [
+            (
+                "wholly the billing fingerprint",
+                system_text(RESPONSES_FINGERPRINT),
+                2,
+                vec![],
+            ),
+            ("empty content", system_text(""), 2, vec![]),
+            (
+                "control: a turn that ships",
+                system_text("later rule"),
+                3,
+                rewrite(declared_path),
+            ),
+        ];
+        for (row, later, items, expected) in rows {
+            // Arrange
+            let mut req = req_with(vec![user_text("hi"), later, user_text("again")]);
+            req.routectl_internal.provenance = provenance;
+
+            // Act
+            let (wire, edits) = translate_declaring(&cfg(), &req);
+
+            // Assert
+            let input = wire["input"].as_array().expect("input array");
+            assert_eq!(input.len(), items, "{ingress}, {row}: {wire}");
+            assert!(
+                input.iter().all(|item| item["role"] != "system"),
+                "{ingress}, {row}: {wire}"
+            );
+            assert_eq!(role_rewrites(&edits), expected, "{ingress}, {row}");
+        }
+    }
+}
+
 /// On ChatGPT-OAuth `instructions` holds the leading run only, byte for
 /// byte, whether a later system turn is absent, present or changed.
 #[test]

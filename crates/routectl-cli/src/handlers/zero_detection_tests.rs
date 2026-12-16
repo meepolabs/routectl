@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
+use routectl_core::Provider;
 use routectl_core::wire_check::Leg;
 use routectl_providers::bedrock::{
     BedrockApiShape, BedrockConfig, BedrockCreds, BedrockProvider, auth,
@@ -2661,15 +2662,12 @@ fn bedrock_invoke_cases() -> Vec<Case> {
                    "cache_control": {"type": "ephemeral"}}),
         ),
         invoke(
-            "bedrock-invoke/cache-marker-before-a-trailing-system-turn",
-            json!({"model": ALIAS, "max_tokens": 16,
-                   "system": [{"type": "text", "text": "You are a coding agent."}],
-                   "messages": [
-                       {"role": "user", "content": [
-                           {"type": "text", "text": "context"},
-                           {"type": "text", "text": "fix the test"}]},
-                       {"role": "system", "content": "# Environment\nYou run in a sandbox."}],
-                   "cache_control": {"type": "ephemeral"}}),
+            "bedrock-invoke/client-cache-marker-before-a-trailing-system-turn",
+            claude_code_trailing_system_turn(Some(json!({"type": "ephemeral"}))),
+        ),
+        invoke(
+            "bedrock-invoke/automatic-cache-marker-before-a-trailing-system-turn",
+            claude_code_trailing_system_turn(None),
         ),
         invoke(
             "bedrock-invoke/client-metadata",
@@ -2677,6 +2675,24 @@ fn bedrock_invoke_cases() -> Vec<Case> {
                    "metadata": {"user_id": "u-1"}}),
         ),
     ]
+}
+
+/// Claude Code's shape on Bedrock Invoke: a system array, a user turn of two
+/// text blocks, then a trailing system string, with the client's own
+/// top-level `cache_control` when `marker` is set. Without one the router's
+/// automatic terminal marker is what Invoke lowers.
+fn claude_code_trailing_system_turn(marker: Option<Value>) -> Value {
+    let mut body = json!({"model": ALIAS, "max_tokens": 16,
+        "system": [{"type": "text", "text": "You are a coding agent."}],
+        "messages": [
+            {"role": "user", "content": [
+                {"type": "text", "text": "context"},
+                {"type": "text", "text": "fix the test"}]},
+            {"role": "system", "content": "# Environment\nYou run in a sandbox."}]});
+    if let Some(marker) = marker {
+        body["cache_control"] = marker;
+    }
+    body
 }
 
 fn bedrock_converse_cases() -> Vec<Case> {
@@ -2777,6 +2793,16 @@ fn bedrock_key() -> String {
 /// A router whose one target is a real Bedrock provider of `shape` serving
 /// `model_id`, its transport aimed at `origin`, checking every request.
 async fn bedrock_router(shape: BedrockShape, model_id: &str, origin: &str) -> Router {
+    bedrock_router_wrapped(shape, model_id, origin, |provider| provider).await
+}
+
+/// [`bedrock_router`], with `wrap` put around the Bedrock provider.
+async fn bedrock_router_wrapped(
+    shape: BedrockShape,
+    model_id: &str,
+    origin: &str,
+    wrap: impl FnOnce(Arc<dyn Provider>) -> Arc<dyn Provider>,
+) -> Router {
     let (api_shape, format) = match shape {
         BedrockShape::Invoke => (BedrockApiShape::Invoke, "bedrock-invoke"),
         BedrockShape::Converse => (BedrockApiShape::Converse, "bedrock-converse"),
@@ -2820,7 +2846,7 @@ async fn bedrock_router(shape: BedrockShape, model_id: &str, origin: &str) -> Ro
         Arc::new(ResolvedModel::new(
             NICKNAME,
             PROVIDER,
-            Arc::new(provider),
+            wrap(Arc::new(provider)),
             model_id,
         )),
     )]));
@@ -5138,4 +5164,99 @@ async fn only_a_responses_client_receives_the_output_text_part_members() {
             probe.name
         );
     }
+}
+
+/// The router's automatic terminal marker on Claude Code's trailing-system
+/// shape over Bedrock Invoke: Invoke lowers it onto the user turn's last
+/// block, never the system turn, and the router's add and the lowering are
+/// both declared, so the request check finds nothing. The walked row of the
+/// same shape compares both legs without the recording layer.
+#[tokio::test]
+async fn the_automatic_marker_lands_before_a_trailing_system_turn_on_invoke() {
+    use super::system_turn_placement_e2e_tests::{EditRecording, recorded};
+    use routectl_core::wire_check::{EditKind, EditSite};
+    // Arrange
+    let client = claude_code_trailing_system_turn(None);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(anthropic_complete())
+        .mount(&server)
+        .await;
+    let mut edits = None;
+    let router = bedrock_router_wrapped(
+        BedrockShape::Invoke,
+        BEDROCK_MODEL_ID,
+        &server.uri(),
+        |provider| {
+            let (wrapped, recorded) = EditRecording::wrap(provider);
+            edits = Some(recorded);
+            wrapped
+        },
+    )
+    .await;
+    let swap = Arc::new(arc_swap::ArcSwap::from_pointee(router));
+    let state = AppState::for_test(Arc::clone(&swap));
+    let body = Bytes::from(serde_json::to_vec(&client).expect("client body"));
+
+    // Act
+    let resp = ingress_handle(state, json_headers(), None, Ok(body), AnthropicIngress).await;
+    let status = resp.status();
+    let snapshot = settled_snapshot(&swap, 1).await;
+
+    // Assert
+    assert!(status.is_success(), "{status}");
+    let received = server.received_requests().await.expect("recording on");
+    assert_eq!(received.len(), 1);
+    let wire: Value = serde_json::from_slice(&received[0].body).expect("upstream body is JSON");
+    assert_eq!(
+        wire["messages"],
+        json!([
+            {"role": "user", "content": [
+                {"type": "text", "text": "context"},
+                {"type": "text", "text": "fix the test",
+                 "cache_control": {"type": "ephemeral", "ttl": "5m"}}]},
+            client["messages"][1].clone(),
+        ]),
+        "{wire}"
+    );
+    let marker_edits: Vec<(EditSite, String, EditKind)> =
+        recorded(&edits.expect("the provider was wrapped"))
+            .into_iter()
+            .filter(|(site, _, _)| {
+                matches!(
+                    site,
+                    EditSite::CachePlacement | EditSite::CacheMarkerLowering
+                )
+            })
+            .collect();
+    assert_eq!(
+        marker_edits,
+        [
+            (
+                EditSite::CachePlacement,
+                "/cache_control".to_string(),
+                EditKind::Add
+            ),
+            (
+                EditSite::CacheMarkerLowering,
+                "/cache_control".to_string(),
+                EditKind::Remove
+            ),
+            (
+                EditSite::CacheMarkerLowering,
+                "/messages/0/content/1/cache_control".to_string(),
+                EditKind::Add,
+            ),
+        ]
+    );
+    assert!(compared_checks(&snapshot) >= 1, "{:?}", snapshot.checks);
+    let seen: Vec<Seen> = findings_of("automatic marker", &snapshot)
+        .into_iter()
+        .filter(|s| s.leg == Leg::Request)
+        .collect();
+    assert!(
+        seen.is_empty(),
+        "{:?}",
+        seen.iter().map(|s| (&s.path, s.class)).collect::<Vec<_>>()
+    );
 }

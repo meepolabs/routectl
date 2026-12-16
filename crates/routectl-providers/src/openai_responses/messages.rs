@@ -456,29 +456,33 @@ pub(super) fn build_request_input(
         developer_turns: &req.routectl_internal.responses_developer_turns,
         leading_system_turns: routectl_core::leading_system_turn_count(&req.messages),
     };
-    let out = build_input_with(id, policy, &req.messages, tap, cache_withheld);
-    declare_system_role_rewrites(req, &policy);
+    let mut rewritten = Vec::new();
+    let out = build_input_with(
+        id,
+        policy,
+        &req.messages,
+        tap,
+        cache_withheld,
+        &mut rewritten,
+    );
+    declare_system_role_rewrites(req, &rewritten);
     withheld.flush(id, tap, member_withheld);
     out
 }
 
-/// Declare the role rewrite of each system turn sent as `developer` for the
-/// ChatGPT backend. Messages are named by the client's index; a Responses
-/// client's turns are `input[]` items, and this egress keeps no map from a
-/// canonical message to its item (calls and reasoning attach to messages,
-/// lifted items leave), so that rewrite is declared once under a wildcard
-/// item, only when some turn was rewritten.
-fn declare_system_role_rewrites(req: &ChatRequest, policy: &InputPolicy<'_>) {
+/// Declare the role rewrite of each system turn in `rewritten`, the
+/// canonical indices of the turns that went out as a `developer` item for
+/// the ChatGPT backend. Messages are named by the client's index; a
+/// Responses client's turns are `input[]` items, and this egress keeps no
+/// map from a canonical message to its item (calls and reasoning attach to
+/// messages, lifted items leave), so that rewrite is declared once under a
+/// wildcard item, only when some turn was rewritten.
+fn declare_system_role_rewrites(req: &ChatRequest, rewritten: &[usize]) {
     let Some(tap) = crate::wire_declare::tap(req) else {
         return;
     };
-    let mut rewritten = req.messages.iter().enumerate().filter(|(index, msg)| {
-        matches!(msg.role, Role::System)
-            && policy.in_place_system_role(*index, msg)
-                == Some(InPlaceSystemRole::SystemAsDeveloper)
-    });
     if req.routectl_internal.provenance == RequestProvenance::ResponsesIngress {
-        if rewritten.next().is_some() {
+        if !rewritten.is_empty() {
             crate::wire_declare::declare(
                 tap,
                 EditSite::AuthSurfaceGate,
@@ -488,7 +492,7 @@ fn declare_system_role_rewrites(req: &ChatRequest, policy: &InputPolicy<'_>) {
         }
         return;
     }
-    for (index, _) in rewritten {
+    for &index in rewritten {
         if let Some(client) = crate::wire_declare::client_message_index(req, index) {
             crate::wire_declare::declare(
                 tap,
@@ -533,7 +537,7 @@ pub(super) fn build_input(
         developer_turns: &[],
         leading_system_turns: routectl_core::leading_system_turn_count(messages),
     };
-    let out = build_input_with(id, policy, messages, tap, cache_withheld);
+    let out = build_input_with(id, policy, messages, tap, cache_withheld, &mut Vec::new());
     let mut member_withheld = UnknownMemberWithheldTally::default();
     withheld.flush(id, tap, &mut member_withheld);
     member_withheld.flush();
@@ -546,9 +550,10 @@ fn build_input_with(
     messages: &[Message],
     tap: Option<&WireTap>,
     cache_withheld: &mut PromptCacheWithheldTally,
+    rewritten: &mut Vec<usize>,
 ) -> Result<Vec<ResponseInputItem>> {
     let mut tally = ResponsesDropTally::default();
-    let out = build_input_tallied(id, policy, messages, &mut tally);
+    let out = build_input_tallied(id, policy, messages, &mut tally, rewritten);
     // Flushed before the `?`-free return so a request that FAILS after
     // dropping something still reports the drop it already made.
     tally.flush(tap, cache_withheld);
@@ -560,6 +565,7 @@ fn build_input_tallied(
     policy: InputPolicy<'_>,
     messages: &[Message],
     tally: &mut ResponsesDropTally,
+    rewritten: &mut Vec<usize>,
 ) -> Result<Vec<ResponseInputItem>> {
     let mut out: Vec<ResponseInputItem> = Vec::with_capacity(messages.len());
     for (index, msg) in messages.iter().enumerate() {
@@ -575,7 +581,11 @@ fn build_input_tallied(
             // TRANSLATION-DROP: structural -- a leading system turn is lifted into `instructions` by the system translation, and any other system turn is emitted in place below
             Role::System => {
                 if let Some(role) = policy.in_place_system_role(index, msg) {
-                    translate_system_message(id, policy, role.wire(), msg, &mut out, tally)?;
+                    let emitted =
+                        translate_system_message(id, policy, role.wire(), msg, &mut out, tally)?;
+                    if emitted && role == InPlaceSystemRole::SystemAsDeveloper {
+                        rewritten.push(index);
+                    }
                 }
             }
             Role::User => translate_user_message(id, policy, msg, &mut out, tally)?,
@@ -688,7 +698,8 @@ fn translate_other_message(
 /// emitted where it sits as a message item under `role` through the same
 /// content build a user turn takes. The billing/attribution part is
 /// withheld first; `system.rs` sees the same part and records the withhold,
-/// so it is counted once per request.
+/// so it is counted once per request. Returns whether an item was emitted:
+/// a turn that is wholly that block, or has no content left, emits none.
 fn translate_system_message(
     id: &str,
     policy: InputPolicy<'_>,
@@ -696,19 +707,20 @@ fn translate_system_message(
     msg: &Message,
     out: &mut Vec<ResponseInputItem>,
     tally: &mut ResponsesDropTally,
-) -> Result<()> {
+) -> Result<bool> {
     let Some(msg) = crate::system_filter::without_billing_attribution(msg) else {
-        return Ok(());
+        return Ok(false);
     };
     let content = build_user_content(id, policy, &msg.content, tally)?;
-    if !content.is_empty() {
-        out.push(ResponseInputItem::Message {
-            role: role.to_owned(),
-            content,
-            carried: policy.message_carried(&msg, MESSAGE_ITEM_KEYS),
-        });
+    if content.is_empty() {
+        return Ok(false);
     }
-    Ok(())
+    out.push(ResponseInputItem::Message {
+        role: role.to_owned(),
+        content,
+        carried: policy.message_carried(&msg, MESSAGE_ITEM_KEYS),
+    });
+    Ok(true)
 }
 
 /// Walk a user-message content and emit one FunctionCallOutput input

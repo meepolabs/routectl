@@ -4,10 +4,14 @@
 //! loopback mocks; no test leaves the host.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::{Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, header};
+use futures::stream::BoxStream;
+use routectl_core::wire_check::{DeclaredEdit, EditKind, EditSite, Leg, WireTap};
+use routectl_core::{ChatChunk, ChatRequest, ChatResponse, Provider, TokenCount};
+use routectl_router::wire_check_state::WireCheckParams;
 use routectl_router::{
     AliasValue, Config, ModelEntry, ProviderEntry, ResolvedModel, RetryPolicy, Router,
 };
@@ -20,6 +24,92 @@ use crate::ingress::anthropic::AnthropicIngress;
 use crate::ingress::openai::OpenAiIngress;
 use crate::ingress::openai_responses::ResponsesIngress;
 use crate::server::AppState;
+
+/// The request edits one attempt declared, as the wire check reads them.
+pub(super) type RecordedEdits = Arc<Mutex<Vec<DeclaredEdit>>>;
+
+/// A provider that records every request edit its attempt declared: the
+/// edits riding the request from the ingress and router, then the ones the
+/// inner provider declared on the attempt's tap. It hands the tap's body and
+/// edits back unchanged, so the router's own check still reads them.
+pub(super) struct EditRecording {
+    inner: Arc<dyn Provider>,
+    edits: RecordedEdits,
+}
+
+impl EditRecording {
+    pub(super) fn wrap(inner: Arc<dyn Provider>) -> (Arc<dyn Provider>, RecordedEdits) {
+        let edits = RecordedEdits::default();
+        let recording = Self {
+            inner,
+            edits: Arc::clone(&edits),
+        };
+        (Arc::new(recording), edits)
+    }
+
+    fn record(&self, mut seen: Vec<DeclaredEdit>, tap: Option<&WireTap>) {
+        if let Some(tap) = tap {
+            let contents = tap.take_request();
+            for edit in contents.edits(Leg::Request) {
+                tap.declare(edit.clone());
+                seen.push(edit.clone());
+            }
+            if let Some(body) = contents.request() {
+                tap.deposit(body.clone());
+            }
+        }
+        self.edits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(seen);
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for EditRecording {
+    fn id(&self) -> &str {
+        self.inner.id()
+    }
+    fn normalize_request(&self, req: &ChatRequest) -> routectl_core::Result<Value> {
+        self.inner.normalize_request(req)
+    }
+    fn normalize_response(&self, raw: Value) -> routectl_core::Result<ChatResponse> {
+        self.inner.normalize_response(raw)
+    }
+    async fn complete(&self, req: ChatRequest) -> routectl_core::Result<ChatResponse> {
+        let declared = req.routectl_internal.declared_edits.clone();
+        let tap = req.routectl_internal.wire_tap.clone();
+        let out = self.inner.complete(req).await;
+        self.record(declared, tap.as_ref());
+        out
+    }
+    async fn stream(
+        &self,
+        req: ChatRequest,
+    ) -> routectl_core::Result<BoxStream<'static, routectl_core::Result<ChatChunk>>> {
+        let declared = req.routectl_internal.declared_edits.clone();
+        let tap = req.routectl_internal.wire_tap.clone();
+        let out = self.inner.stream(req).await;
+        self.record(declared, tap.as_ref());
+        out
+    }
+    async fn count_tokens(&self, req: ChatRequest) -> routectl_core::Result<TokenCount> {
+        self.inner.count_tokens(req).await
+    }
+    fn replay_lane(&self) -> routectl_core::ReplayScheme {
+        self.inner.replay_lane()
+    }
+}
+
+/// `(site, path, kind)` of each recorded edit.
+pub(super) fn recorded(edits: &RecordedEdits) -> Vec<(EditSite, String, EditKind)> {
+    edits
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|edit| (edit.site(), edit.path().to_string(), edit.kind()))
+        .collect()
+}
 
 const ALIAS: &str = "placement";
 const NICKNAME: &str = "m";
@@ -134,7 +224,7 @@ async fn router(egress: Egress, base: &str) -> Router {
         ..Default::default()
     };
     if matches!(egress, Egress::ChatgptOauthResponses) {
-        return chatgpt_oauth_router(config, base);
+        return chatgpt_oauth_router(config, base, |provider| provider);
     }
     let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(routectl_auth::MemoryStore::new());
     crate::server::build_router_from_config(Arc::new(config), secrets)
@@ -145,7 +235,12 @@ async fn router(egress: Egress, base: &str) -> Router {
 /// `config`'s router with its one model served by a real ChatGPT-OAuth
 /// Responses provider aimed at `base` under a synthetic bearer, since the
 /// subscription surface resolves its token from a login rather than a key.
-fn chatgpt_oauth_router(config: Config, base: &str) -> Router {
+/// `wrap` may put a layer around that provider.
+fn chatgpt_oauth_router(
+    config: Config,
+    base: &str,
+    wrap: impl FnOnce(Arc<dyn Provider>) -> Arc<dyn Provider>,
+) -> Router {
     use routectl_providers::openai_responses::{
         AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
     };
@@ -162,7 +257,7 @@ fn chatgpt_oauth_router(config: Config, base: &str) -> Router {
         Arc::new(ResolvedModel::new(
             NICKNAME,
             PROVIDER,
-            Arc::new(OpenAiResponsesProvider::new(cfg)),
+            wrap(Arc::new(OpenAiResponsesProvider::new(cfg))),
             UPSTREAM,
         )),
     )]));
@@ -177,9 +272,20 @@ async fn upstream_body(ingress: Ingress, egress: Egress, body: &Value) -> Value 
         .respond_with(egress.reply())
         .mount(&server)
         .await;
-    let swap = Arc::new(arc_swap::ArcSwap::from_pointee(
-        router(egress, &server.uri()).await,
-    ));
+    let router = router(egress, &server.uri()).await;
+    send(ingress, egress, &server, router, body).await
+}
+
+/// Send `body` through `ingress` to `router`, whose upstream is `server`,
+/// and return the body the upstream received.
+async fn send(
+    ingress: Ingress,
+    egress: Egress,
+    server: &MockServer,
+    router: Router,
+    body: &Value,
+) -> Value {
+    let swap = Arc::new(arc_swap::ArcSwap::from_pointee(router));
     let state = AppState::for_test(swap);
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -478,18 +584,46 @@ fn claude_code_trailing_system_body(trailing: Option<&str>) -> Value {
            "messages": messages})
 }
 
+/// Send the Claude Code trailing-system shape through the Anthropic ingress
+/// to a ChatGPT-OAuth target whose attempts are all admitted to the wire
+/// check, returning the upstream body and every request edit declared on
+/// the attempt.
+async fn chatgpt_oauth_attempt(body: &Value) -> (Value, Vec<(EditSite, String, EditKind)>) {
+    let egress = Egress::ChatgptOauthResponses;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(egress.reply())
+        .mount(&server)
+        .await;
+    let mut retry = RetryPolicy::default();
+    retry.max_attempts = 1;
+    let config = Config {
+        providers: BTreeMap::from([(PROVIDER.to_string(), egress.provider(&server.uri()))]),
+        models: BTreeMap::from([(NICKNAME.to_string(), ModelEntry::new(PROVIDER, UPSTREAM))]),
+        aliases: BTreeMap::from([(ALIAS.to_string(), AliasValue::Single(NICKNAME.to_string()))]),
+        retry,
+        ..Default::default()
+    };
+    let mut edits = None;
+    let router = chatgpt_oauth_router(config, &server.uri(), |provider| {
+        let (wrapped, recorded) = EditRecording::wrap(provider);
+        edits = Some(recorded);
+        wrapped
+    })
+    .with_wire_check_params(WireCheckParams::sampling_for_tests(u32::MAX, 1));
+    let wire = send(Ingress::Anthropic, egress, &server, router, body).await;
+    (wire, recorded(&edits.expect("the provider was wrapped")))
+}
+
 /// The ChatGPT backend refuses a `system` message in `input[]`, so the
-/// trailing system turn rides at its position as `developer`, and
-/// `instructions` is the same bytes with or without it.
+/// trailing system turn rides at its position as `developer`, the role
+/// change is declared at the client's message index, and `instructions` is
+/// the same bytes with or without the turn.
 #[tokio::test]
 async fn a_trailing_system_turn_rides_as_developer_on_the_chatgpt_oauth_egress() {
     // Act
-    let wire = upstream_body(
-        Ingress::Anthropic,
-        Egress::ChatgptOauthResponses,
-        &claude_code_trailing_system_body(Some(ENVIRONMENT)),
-    )
-    .await;
+    let (wire, edits) =
+        chatgpt_oauth_attempt(&claude_code_trailing_system_body(Some(ENVIRONMENT))).await;
     let without = upstream_body(
         Ingress::Anthropic,
         Egress::ChatgptOauthResponses,
@@ -518,5 +652,17 @@ async fn a_trailing_system_turn_rides_as_developer_on_the_chatgpt_oauth_egress()
         serde_json::to_vec(&wire["instructions"]).expect("serializes"),
         serde_json::to_vec(&without["instructions"]).expect("serializes"),
         "instructions must not change with the trailing turn"
+    );
+    let role_edits: Vec<_> = edits
+        .into_iter()
+        .filter(|(_, path, _)| path.ends_with("/role"))
+        .collect();
+    assert_eq!(
+        role_edits,
+        [(
+            EditSite::AuthSurfaceGate,
+            "/messages/1/role".to_string(),
+            EditKind::Rewrite
+        )]
     );
 }
