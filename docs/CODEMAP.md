@@ -2835,7 +2835,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   internal (never serialized) served-provider stamp / requested-model relabel / evidence / quota
   commit. `StreamAdapter`: the first-content timeout
   (`stream_first_content_timed_out`) per attempt, `invoke` through
-  `stream_commit::try_stream_with_first_content` (first CONTENT, not
+  `stream_commit::try_stream_with_first_content` with the
+  `RouterOptions::attempt_opening` slot the adapter carries (first CONTENT, not
   stream-open, is the fallback boundary), and a commit that relabels and wraps
   the stream in `stream_commit::wrap_with_breaker_accounting`. The walk
   itself (chain resolution via `chain::dispatch_chain_for_request`, the
@@ -4348,7 +4349,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   consecutive run is buffered as one; carriage-only chunks
   (`precontent::is_carriage_only`) have their own bound,
   `MAX_PRECONTENT_CARRIAGE_CHUNKS`; its overflow and closed-before-content
-  errors append `precontent::precontent_summary` of the buffered kinds) and
+  errors append `precontent::precontent_summary` of the buffered kinds; with
+  the caller's `AttemptOpening` slot installed, its per-attempt `AttemptGuard`
+  is offered each Ok pre-content chunk's `opening_usage` and committed at
+  first content, without releasing any buffered chunk) and
   `wrap_with_breaker_accounting` over a `BreakerSlot` (settles a post-content
   error frame once through the shared `classify` + `breaker_outcome` rule, logging
   any `breaker_transition`; also the STREAMING quota seam, offering each Ok
@@ -7114,13 +7118,17 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `tokio::select!`s it (biased) against a `STREAM_EARLY_FLUSH_GRACE` (2500ms)
   flush-timing backstop. On a dialect with `reports_opening_usage` the
   admission builds an `OpeningMeter` first (see `opening_meter.rs`), carried
-  in a `StreamTurn`. FAST branch (resolves within grace): `Ok` seeds the
+  in a `StreamTurn`, and installs the meter's `AttemptOpening` slot as
+  `RouterOptions::attempt_opening`. FAST branch (resolves within grace): `Ok` seeds the
   served-lane opening and spawns `render_checked_stream_task` on the resolved stream
   (the winner's own opener, if its opening chunk carries one, renders
   instead); `Err` returns a REAL HTTP
   status via `map_error` (preserving the SDK pre-stream 529 retry).
-  GRACE-EXPIRY branch: commits the SSE `Response` (`build_sse_response`) and
-  spawns `warm_render_task`, which seeds the provisional head-lane opening and
+  GRACE-EXPIRY branch: reads the meter's `grace_snapshot` once, synchronously,
+  into `StreamRequestContext::early_opening` (the attempt in flight at the
+  grace mark), commits the SSE `Response` (`build_sse_response`) and
+  spawns `warm_render_task`, which seeds the provisional opening (that shown
+  opening when there is one, else the head-lane selection) and
   flushes the dialect `early_frame` as the
   first body byte BEFORE awaiting the still-pending dispatch
   (emit-then-dispatch invariant), then on `Ok` drives the shared
@@ -7225,10 +7233,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   measuring the request (bounded `AnchorKey`; no key -> unanchored), takes
   the admission ratio snapshot (an unkeyed turn also a `ModelRatioSlot`) and
   reads the route head and publication generation off the request's Router;
-  `served_opening` (fast path, final) / `provisional_opening` (warm path,
-  head lane) run `select_opening`; `observe_opening_chunk` records whether the
+  `served_opening` (fast path, final) runs `select_opening`;
+  `provisional_opening` (warm path) takes the opening shown at the grace mark
+  when there is one (a provisional `UpstreamWire`), else runs `select_opening`
+  on the head lane. The meter owns the turn's router `AttemptOpening` slot
+  (`attempt_opening`), read once by `grace_snapshot` -> `ShownOpening`; a
+  shown count never teaches a ratio or anchor. `observe_opening_chunk` records whether the
   fast winner's own opener replaced the seed (`OpeningOrigin::UpstreamWire`,
-  carrying `WireOpening { origin, from_vendor_endpoint }`: labelled
+  carrying `WireOpening { origin, from_vendor_endpoint, provisional }`: labelled
   `upstream_wire` for the vendor endpoint, `upstream_wire_unverified` for a
   compatible proxy);
   `terminal_candidate` (read before render) + `accept_rendered` (after
@@ -8551,7 +8563,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `reports_opening_usage`, default `false`, `true` only for Anthropic, which
   gates all opening/anchor work), `SseEvent`,
   `StreamRequestContext` (request-derived seed for `new_stream_state`:
-  opening input-token count + resolved model + `render`), `RenderContext`
+  opening input-token count + resolved model + `render` + `early_opening`,
+  the `ShownOpening` read at the grace mark), `RenderContext`
   (request-derived render values: the Responses `tool_namespaces`, also passed
   to `render_response_declared`), `read_alias_header`
   (`x-routectl-alias` override); `lift_system_messages` -> `LiftedSystem`
@@ -8640,7 +8653,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `handlers/stream_tool_identity_tests.rs` and
   `handlers/stream_tool_identity_slot_tests.rs`
 - `src/ingress/anthropic/mod.rs` -- `AnthropicIngress` impl (incl.
-  `early_frame`: flushes the synthesized `message_start` and sets
+  `early_frame`: flushes the synthesized `message_start`, carrying the
+  context's `early_opening` field for field when set, else the seeded
+  estimate, and sets
   `state.started` so the real first-content chunk dedups it) + streaming state
   types (`AnthropicStreamState`, `OpenBlockKind`) + `encrypted_detail_data`,
   the shared `redacted_thinking.data` encoder used by both flatten sites
@@ -8687,7 +8702,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   anthropic)
 - `src/ingress/anthropic/stream_edits.rs` -- response edits the Anthropic
   stream renderer declares to the wire check: straggler and repeated-stop
-  drops, closing usage fill and opening-count restatement
+  drops, closing usage fill and opening-count restatement, and
+  `declare_shown_opening_usage` (an early-frame opening whose attempt did not
+  serve: `/usage` plus an Add at each cache path it rendered)
 - `src/ingress/anthropic/stream_opaque.rs` -- replays opaque content-block
   events captured by the Anthropic-API egress onto the client stream,
   allocating ingress block indexes
@@ -8696,7 +8713,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `StreamRequestContext`; `emit_message_start` renders the opening chunk's
   `upstream_meta.opening_usage` field for field (input plus disjoint cache
   fields and TTL breakdown) when present, else the seeded opening count
-  (`output_tokens` stays 0)
+  (`output_tokens` stays 0); `declare_sent_start_edits` declares an
+  early-frame shown opening only when its attempt did not serve
 - `src/ingress/openai_responses/mod.rs` -- `ResponsesIngress` impl (`POST
   /v1/responses`, OpenAI Responses dialect / Codex client) + streaming state
   types (`ResponsesStreamState`, `OpenOutputItem`, `ToolCallBuffer`); inverse
