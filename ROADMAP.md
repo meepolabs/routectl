@@ -4,76 +4,21 @@ routectl is a local LLM gateway in a single binary. This file lists shipped
 releases, planned work, deferred items, and explicit non-goals. For
 per-feature change history see [CHANGELOG.md](CHANGELOG.md).
 
-## On develop (unreleased since v0.9.0)
+## Since v0.10.0
 
-A large body of work has landed on `develop` and awaits the next
-release cut. Highlights, roughly in dependency order:
-
-- **Production hardening** -- auth-store lock ordering + atomic
-  fsync-policy writes, network-exposure fail-closed middleware,
-  request-body caps and disconnect-cancel semantics, retry-boundary
-  fixes (no retry after first content chunk), usage-ledger accuracy
-  (`http_status`, error classes), OAuth refresh cooldown, log
-  redaction tightening.
-- **Per-failure-class retry policy** -- a stable failure-class
-  taxonomy (`rate-limited`, `auth`, `bad-request`, ...) with
-  `[retry.classes.<class>]` per-class retry/fallback overrides.
-- **Model prices** -- per-field price precedence
-  (`[models.X.pricing]`, the `routectl prices refresh`
-  table, the shipped table); window and output ceiling from
-  `[models.X]`; per-kind cache rules. The earlier cache-economics
-  catalog and its `routectl catalog` command are removed.
-- **Config schema v5** -- versioned config refused at load when its
-  version is not the current one; `config set/show/check` with
-  dotted-key paths; a committed JSON Schema (`routectl.schema.json`).
-- **Onboarding** -- `routectl init` wizard, `provider add` with
-  secret capture (`env://`/managed `file://`; inline `literal:` refs
-  now rejected), `doctor` diagnostics with exit-code contract,
-  reachability probes.
-- **Learned capability system** -- per-target capability registry
-  learned from live rejections and response evidence, persisted in
-  the usage ledger and rebuilt at boot; operator overrides
-  (`[capability.overrides]`); a doctor truth-matrix panel and
-  staleness hints.
-- **Learned sampling and output limits:** a refused `temperature`,
-  `top_p`, `presence_penalty` or `frequency_penalty` is dropped and
-  learned per lane; a `max_tokens` above the model's limit is clamped
-  to the limit the refusal names and learned; an omitted `max_tokens`
-  is filled from the model's `max_output_tokens` (else 64000) and
-  capped by a learned ceiling.
-- **Read-only status dashboard** -- `GET /` single-file dashboard +
-  `/status/{usage,health,config,doctor}` JSON panels; structurally
-  read-only.
-- **Streaming reliability** -- early-response commit with a
-  flush-first grace window; interim usage semantics.
-- **Bedrock surface expansion** -- Amazon Bedrock "mantle"
-  bearer-auth lanes (bearer-key access to Bedrock's Anthropic- and
-  OpenAI-vocabulary endpoints) on the Anthropic and OpenAI provider
-  classes; Converse request-side gap closure.
-- **Native Gemini egress** -- `generateContent` API-key and Cloud
-  Code OAuth auth modes.
-- **OpenAI Responses ingress** -- third ingress dialect
-  (`POST /v1/responses`).
-- **Performance** -- criterion bench harness + allocation reductions
-  on the hot path (zero-alloc token estimates, copy-on-write message
-  sharing, byte-oriented ingress).
-- **First-party passthrough** -- optional `[mitm]` front-proxy so
-  Claude Code can route inference through routectl while Remote
-  Control (Claude Code's remote-takeover feature) keeps working
-  against `api.anthropic.com`; per-target forwarded-credential mode
-  with strict transparency guarantees.
-- **Codex identity currency** -- config-overridable codex client
-  version (`codex_version`) reaching every fingerprint surface from
-  one derivation, plus a persistent installation id.
-- **Cache stability guardrails** -- advisory warning when a
-  caller-cached prefix carries volatile content; optional tool-array
-  normalization (`[cache] normalize_tools`).
-- **Advisory context reduction** -- lossless dedup/supersession
-  analysis with per-request would-save accounting and a
-  confidence-bounded cache-hit estimator (observation-only; no
-  request mutation).
+Nothing yet. Changes land in the `[Unreleased]` section of [CHANGELOG.md](CHANGELOG.md).
 
 ## Released
+
+- **v0.10.0** (2026-12-17) -- The first release meant for people other than its developers. One config
+  shape for every provider (`format`, `base_url` or `cloud`, `credential`, `auth`) under config schema
+  version 5; OpenAI Responses clients beside Anthropic Messages and OpenAI Chat Completions; account pools
+  placed by remaining usage, with background usage polling and login refresh; behaviour learned per provider
+  and model from live traffic; a read-only dashboard; usage and cost from price tables; binaries for four
+  platforms with a signed checksum file, an install script, a Homebrew formula and `cargo binstall`
+  metadata; user documentation and a support policy. BREAKING: a 0.9 config does not load (it has no
+  `version`); see the upgrade note in [CHANGELOG.md](CHANGELOG.md). Gemini and xAI subscription logins and
+  Remote Control are under development, not ready to use.
 
 - **v0.9.0** (2026-06-18) -- Per-request usage accounting
   (`routectl-usage` SQLite crate + `routectl usage` CLI with
@@ -139,10 +84,16 @@ release cut. Highlights, roughly in dependency order:
 
 ## Planned
 
+### Gemini and xAI subscription logins, Remote Control
+
+Present in the config and the commands, under development, not
+ready to use. Each needs validation against its live upstream
+before it is offered.
+
 ### Token reduction, active phase
 
-The observation layer shipped on develop (advisory dedup/
-supersession analysis + cache-hit estimator, see above). The
+The observation layer shipped in v0.10.0 (advisory dedup/
+supersession analysis + cache-hit estimator). The
 remaining planned phase is the live request-mutating cut, designed
 as adaptive self-gating (dormant where trimming is uneconomical,
 active where a workload earns it). Structural/size heuristics and
@@ -155,11 +106,9 @@ estimator warm-start follow behind it.
   to expose cache/latency/cost signals a client-side harness can
   route on, not to make the routing decision itself.
 - Spend tracking: per-request SQLite accounting and the `routectl
-  usage` CLI shipped in v0.9.0. The remaining deferred scope is the
+  usage` CLI shipped in v0.9.0, cost from price tables in v0.10.0. The remaining deferred scope is the
   `/v1/metrics` Prometheus exposition endpoint -- an in-process
   exporter, smaller now that the data layer exists.
-- `cargo dist` / Homebrew tap (manual `cargo build --release` for
-  now).
 - Live matrix in CI (currently runs on demand against real provider
   keys).
 
