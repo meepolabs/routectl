@@ -161,7 +161,11 @@ page.
 
 1. **A 0.9 config does not load.** It has no `version` line, so routectl refuses the file as a whole before
    it looks at any key, and the message names no key:
-   `config version missing; v5 required. Move the old file aside, run `routectl init` to write a new one, ...`.
+
+   ```
+   error: config version missing; v5 required. Move the old file aside, run `routectl init` to write a new one, and see https://github.com/meepolabs/routectl/blob/v0.10.0/docs/CONFIGURATION.md#config-schema-version-version for the current schema. Nothing was written.
+   ```
+
    Move the old file aside, run `routectl init` to write a new one, and carry your settings over by hand.
    Nothing converts a 0.9 file, and `routectl config migrate` is gone.
 2. **The fast path:** `routectl init`, or the shipped example (`routectl config example`), then

@@ -9,9 +9,9 @@ the TESTED label means and what it covers.
 | | |
 |---|---|
 | Release | 0.10.0 |
-| Run | the release run of 2026-12-17, report `20261217T170436Z`, 820 planned cells |
+| Run | the release run of 2026-12-17, 820 planned cells |
 | Commit tested | `4de15e52b28d4d75de1414711bdbc55916de120f`, built on Linux x86_64 with the pinned toolchain and lockfile |
-| Release commit | `d2b528b84` plus the version change to 0.10.0 (see [What differs from the tested commit](#what-differs-from-the-tested-commit)) |
+| Release commit | `88d141b55`: commit `d2b528b84` plus the version change to 0.10.0 (see [What differs from the tested commit](#what-differs-from-the-tested-commit)) |
 | Harness versions | Claude Code 2.1.341, Codex 0.177.1, Hermes Agent v1.0.2 (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`), pi 1.9.1 |
 | Client versions routectl presents | Claude Code 2.1.341 on a Claude subscription account, Codex 0.177.1 on a ChatGPT subscription account |
 | Result | PASS 646, FINDING 74, FAILED 8, NOT_RUN 92 |
@@ -28,16 +28,18 @@ Each row below is one harness on one provider route, over every cell the run pla
 - **clean**: every planned cell ran to the end, and none showed a problem that was not already known. A
   known problem is one an earlier run found and the project accepted as described; clean does not mean no
   findings.
-- **partial**: some planned cells did not run to the end, so the row is not fully tested. The cells that ran
-  showed no new problem.
+- **partial**: some planned cells did not run to the end, so the row is not fully covered.
 - **new-findings**: every planned cell ran, and at least one showed a new problem.
 - **not-tested**: no cell ran.
 
-Only a clean row counts as tested. "Covered" counts the cells that ran to the end out of those planned.
+"Covered" counts the cells that ran to the end out of those planned. A harness is TESTED when it ran in the
+release run at a named version, as the [support policy](SUPPORT.md) defines it; the verdicts say how much of
+each provider route the run covered for it, and why a row fell short is listed below the table.
 
 ## Harness by provider
 
-The table is copied from the run's report. "Lane" is the report's name for the provider route.
+The table is copied from the run's report. The Lane column is the identifier the report uses for each provider
+route.
 
 | Harness | Version | Presented client | Provider | Lane | Verdict | Covered | Commit | Date |
 |---|---|---|---|---|---|---|---|---|
@@ -113,16 +115,16 @@ The rows above stay as the release run reported them. A later run of a few cells
 
 ## Runs after the release run
 
-| Report | Commit | Cells | Result |
+| Date | Commit | Cells | Result |
 |---|---|---|---|
-| `20261217T174412Z` | `4de15e52b` (the tested commit) | the 8 Hermes Agent cells on DeepSeek, Anthropic Messages format, that the budget stopped | PASS 8 |
-| `20261217T193216Z` | `d2b528b84` | a sample of 38 cells across 13 providers, every harness | PASS 35, FINDING 3 (all three already known) |
-| `20261217T193806Z` | `d2b528b84` | the 12 Hermes Agent cells on opencode Go and NVIDIA NIM, including the cells with the two findings above | PASS 12 |
+| 2026-12-17 | `4de15e52b` (the tested commit) | the 8 Hermes Agent cells on DeepSeek, Anthropic Messages format, that the budget stopped | PASS 8 |
+| 2026-12-17 | `d2b528b84` | a sample of 38 cells across 13 providers, every harness | PASS 35, FINDING 3 (all three already known) |
+| 2026-12-17 | `d2b528b84` | the 12 Hermes Agent cells on opencode Go and NVIDIA NIM, including the cells with the two findings above | PASS 12 |
 
 ## What differs from the tested commit
 
-The release run tested commit `4de15e52b`. The release is built from a later commit, and the binary differs
-from the tested one in two ways:
+The release run tested commit `4de15e52b`. The release is built from commit `88d141b55`, and its binary
+differs from the tested one in two ways:
 
 - **The reasoning fix (commit `d2b528b84`).** When a Chat Completions client replays the reasoning of earlier
   turns, routectl sends it under one field name per turn on OpenAI-compatible providers, and records every
