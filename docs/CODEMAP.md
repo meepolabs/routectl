@@ -46,8 +46,9 @@ license.
   `RoutectlInternal` carrier (resolved per-model knobs plus the
   transport-internal capture fields, never serialized to the wire -- see the
   struct's own docs for the field-by-field contract), incl. the Chat
-  ingress's record of the client's reasoning key (`ChatReasoningKey`) and
-  client message indices, and
+  ingress's per-message record of the client's reasoning key
+  (`chat_reasoning_keys`, by client index; `ChatReasoningKey::keys` names the
+  wire key or keys) and client message indices, and
   `responses_cache_breakpoints`: the `ResponsesCacheBreakpoint` records
   (text-block ordinal, text digest, verbatim value, client pointer) the
   Responses ingress takes off client content blocks, and
@@ -653,7 +654,9 @@ license.
   the request's `WireTap`, return them for `.body()`), `declare` (a refused
   pattern is dropped at DEBUG, never sent), `member_pointer` and
   `declare_stream_flag`; `client_message_index` (the one owner of the Chat
-  client-index mapping for a canonical message); response side
+  client-index mapping for a canonical message) and `client_reasoning_key`
+  (the reasoning key the client wrote a canonical message under); response
+  side
   `deposit_response`, `response_tap`,
   `push_frame` and `declare_response`; every entry point is a no-op when the
   request carries no tap, and each is cfg-gated to the egress features that
@@ -1240,8 +1243,9 @@ license.
 
 - `src/openai_compat/dialects/mod.rs` -- `Dialect` trait +
   `ReasoningDialect::as_dyn` dispatch table; `HistoryReplay`, the
-  history-reasoning step's context (the Chat client's reasoning key, edit
-  declarations by client message index, whether reasoning was stripped)
+  history-reasoning step's context (`client_key`: the Chat client's
+  reasoning key per message, edit declarations by client message index,
+  whether reasoning was stripped)
 - `src/openai_compat/dialects/openai.rs` -- vanilla OpenAI:
   `reasoning_effort` param, drops sampling params for ids
   `uses_modern_chat_shape` matches
@@ -1257,8 +1261,10 @@ license.
 - `src/openai_compat/dialects/passthrough.rs` -- no-op dialect for unknown
   OpenAI-compat hosts
 - `src/openai_compat/dialects/util.rs` -- helpers shared between dialect impls
-  (lift, strip, preserve, `replay_under_client_keys` (prior-turn reasoning
-  under the Chat client's own key), drop_sampling_params, think-tag regex,
+  (lift, strip, preserve, `replay_under_client_keys` (each turn's prior-turn
+  reasoning under the key the Chat client wrote on it; a turn that carried
+  both goes out under `reasoning_content` alone), drop_sampling_params,
+  think-tag regex,
   `reasoning_enabled_for_wire` reasoning-signal predicate,
   `insert_reasoning_effort` `wire_effort`-result emitter shared by the openai,
   deepseek and vllm dialects)
@@ -8624,8 +8630,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `system` wins; the alias key is always removed so it never reaches
   `provider_extras`; a non-string alias is a local `Error::Validation`
   rather than a silent drop), records the client's reasoning key
-  (`chat_reasoning_key`, declaring each conflicting turn's discarded
-  `reasoning_content`) and client message indices, strips
+  on each message (`chat_reasoning_keys`, declaring each conflicting turn's
+  discarded `reasoning_content`) and client message indices, strips
   internal `matched_stop_sequence` on render, and stamps the OpenAI
   envelope on render (`object`, `system_fingerprint` mirrored from the
   upstream value carried on `UpstreamMeta` on a complete response and held
