@@ -3069,11 +3069,12 @@ or `auto` on a dialect that does not strip), the key it goes out under
 follows the client and the dialect:
 
 - `openai`, `passthrough`, `raw-think-tag`: the key a Chat Completions
-  client wrote its prior reasoning under. A client that sent
-  `reasoning_content` gets `reasoning_content` back, one that sent both
-  `reasoning` and `reasoning_content` gets both, with the same value. A
-  request with no Chat client key (another ingress, a library caller)
-  keeps `reasoning`.
+  client wrote on that turn. A turn sent under `reasoning_content` goes
+  back under `reasoning_content`; a turn sent under both `reasoning` and
+  `reasoning_content` goes back under `reasoning_content` alone, since an
+  upstream that reads one as an alias of the other rejects a message
+  carrying both. A request with no Chat client key (another ingress, a
+  library caller) keeps `reasoning`.
 - `openrouter`: `reasoning_details`, under `auto` too. Plain-text
   reasoning goes out as one `reasoning.text` entry; an array the client
   sent goes out as it came.
