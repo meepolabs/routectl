@@ -25,6 +25,7 @@ use crate::cost_gate::{
     CacheRules, UNPRICED_TTL_SECONDS, break_even_k, cache_rules, emission_break_even_k,
 };
 
+use super::attempt_opening::AttemptOpening;
 use super::cache_plan::AutoCacheRequestPlan;
 use super::capability_observe::{EvidencePolicy, UntranslatedCapabilities};
 use super::class_observe::{
@@ -178,8 +179,11 @@ impl SurfaceAdapter for CompleteAdapter {
 /// The streaming surface: one upstream stream per attempt, committed at its
 /// first CONTENT chunk and bounded until then by the resolved
 /// `stream_first_byte_timeout_ms`. Leading content-free chunks are buffered
-/// inside the attempt, so a failure before content still walks on.
-struct StreamAdapter;
+/// inside the attempt, so a failure before content still walks on. `opening`
+/// is the caller's slot for each attempt's first-event opening usage, if any.
+struct StreamAdapter {
+    opening: Option<AttemptOpening>,
+}
 
 /// The expiry text of a stream's first-content deadline.
 fn stream_first_content_timed_out(ms: u64) -> String {
@@ -210,7 +214,14 @@ impl SurfaceAdapter for StreamAdapter {
         provider: Arc<dyn Provider>,
         req: ChatRequest,
     ) -> Result<Self::Output> {
-        try_stream_with_first_content(&target.provider_name, &target.upstream, provider, req).await
+        try_stream_with_first_content(
+            &target.provider_name,
+            &target.upstream,
+            provider,
+            req,
+            self.opening.clone(),
+        )
+        .await
     }
 
     fn on_commit(&self, ctx: CommitCtx<'_, '_>, stream: Self::Output) -> Self::Output {
@@ -426,15 +437,12 @@ impl Router {
         let mut repair_budget = RepairBudget::per_request();
         let mut walk = RequestWalk::new();
         let observation = req.routectl_internal.observation.clone();
-        let result = Box::pin(self.run_walk(
-            StreamAdapter,
-            req,
-            opts,
-            &mut meta,
-            &mut repair_budget,
-            &mut walk,
-        ))
-        .await;
+        let adapter = StreamAdapter {
+            opening: opts.attempt_opening.clone(),
+        };
+        let result =
+            Box::pin(self.run_walk(adapter, req, opts, &mut meta, &mut repair_budget, &mut walk))
+                .await;
         self.finish_dispatch(
             &meta,
             &repair_budget,

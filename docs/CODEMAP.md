@@ -3451,6 +3451,17 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   past `ALIAS_MAX_RECURSION_DEPTH`). The caller supplies the nickname
   lookup: the installed model table in `chain.rs`, `[models]` in
   `alias_resolve.rs`
+- `src/router/attempt_opening.rs` -- `AttemptOpening` (public, re-exported
+  at the crate root): a per-request slot a caller installs through
+  `RouterOptions::attempt_opening` to read the in-flight stream attempt's
+  first-event `OpeningUsage` before that attempt commits (`read` ->
+  `(attempt id, OpeningUsage)`, `served` -> the committed attempt's id).
+  The crate-private RAII `AttemptGuard` that
+  `stream_commit::try_stream_with_first_content` takes per attempt starts a
+  new attempt id and empties the slot, keeps the attempt's first offered
+  opening, records `served` on commit, and empties the slot on every other
+  exit (error, deadline drop, cancellation); writes apply only to the
+  guard's own attempt. `std::sync::Mutex`, never held across an await
 - `src/router/alias_resolve.rs` -- config-only alias resolution, exported
   from the crate root: `resolve_alias_value` (exact key, longest prefix
   glob, direct nickname, `default`) and `alias_steps` (each top-level chain

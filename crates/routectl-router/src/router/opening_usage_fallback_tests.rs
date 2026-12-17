@@ -220,3 +220,50 @@ async fn a_failed_attempts_opening_usage_never_reaches_the_caller() {
     );
     assert_winner_opening(&chunks);
 }
+
+#[tokio::test]
+async fn an_installed_slot_ends_holding_the_serving_attempts_opening() {
+    // Arrange: the first leg opens and fails before content; the second
+    // leg opens and serves.
+    let failed = sse_upstream(format!(
+        "{}{OVERLOADED_EVENT}",
+        message_start("msg_lost", FAILED_LEG_INPUT, 1, 1)
+    ))
+    .await;
+    let winner = sse_upstream(format!(
+        "{}{TEXT_EVENTS}",
+        message_start(
+            "msg_win",
+            WINNER_INPUT,
+            WINNER_CACHE_WRITE,
+            WINNER_CACHE_READ
+        )
+    ))
+    .await;
+    let router = chain_router(vec![
+        ("lost", anthropic_leg("p-lost", &failed.uri())),
+        ("win", anthropic_leg("p-win", &winner.uri())),
+    ]);
+    let slot = AttemptOpening::new();
+    let mut opts = RouterOptions::new();
+    opts.attempt_opening = Some(slot.clone());
+
+    // Act
+    let chunks: Vec<ChatChunk> = router
+        .stream_with_options(alias_request(), opts)
+        .await
+        .result
+        .expect("the second leg commits")
+        .map(|item| item.expect("no mid-stream error"))
+        .collect()
+        .await;
+
+    // Assert
+    assert_winner_opening(&chunks);
+    assert_eq!(slot.served(), Some(2));
+    let (attempt, shown) = slot.read().expect("the serving attempt's opening");
+    assert_eq!(attempt, 2);
+    assert_eq!(shown.input_tokens, WINNER_INPUT);
+    assert_eq!(shown.cache_creation_input_tokens, Some(WINNER_CACHE_WRITE));
+    assert_eq!(shown.cache_read_input_tokens, Some(WINNER_CACHE_READ));
+}

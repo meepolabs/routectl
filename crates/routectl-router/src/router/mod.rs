@@ -27,6 +27,7 @@ use crate::runtime_state::ProviderState;
 
 mod alias_match;
 mod alias_resolve;
+mod attempt_opening;
 mod beta_report_learn;
 mod beta_withhold;
 mod breaker_transition;
@@ -86,6 +87,7 @@ mod wire_check;
 mod wire_rejection;
 mod wire_response;
 pub use alias_resolve::{AliasStep, AliasStepKind, alias_steps, resolve_alias_value};
+pub use attempt_opening::AttemptOpening;
 pub use capability_cleared::CapabilityClearedEvent;
 pub use capability_health::CapabilityPersistenceHealth;
 pub use capability_learn::CapabilityLearnEvent;
@@ -1236,6 +1238,12 @@ pub struct RouterOptions {
     /// The first failure (after retries) propagates verbatim.
     /// Wired to header `x-routectl-disable-fallbacks: 1`.
     pub disable_fallbacks: bool,
+    /// When set, a streamed dispatch copies each attempt's first-event
+    /// [`routectl_core::OpeningUsage`] into this slot while the attempt is
+    /// still before content, clears it when the attempt fails or is dropped
+    /// before content, and records which attempt committed. `None` (the
+    /// default) installs nothing; the complete path never reads it.
+    pub attempt_opening: Option<AttemptOpening>,
 }
 
 impl RouterOptions {

@@ -181,6 +181,7 @@ async fn guard_commit(chunks: Vec<ChatChunk>) -> Vec<ChatChunk> {
         "wire-1",
         FixedStream::provider(chunks),
         ChatRequest::default(),
+        None,
     )
     .await
     .expect("the guard commits");
@@ -196,6 +197,7 @@ async fn guard_error(chunks: Vec<ChatChunk>) -> String {
         "wire-1",
         FixedStream::provider(chunks),
         ChatRequest::default(),
+        None,
     )
     .await
     {
@@ -305,6 +307,7 @@ async fn content_chunk_commits_instead_of_being_summarized() {
         "wire-1",
         FixedStream::provider(vec![role(), empty_reasoning(), text("hi"), finish()]),
         ChatRequest::default(),
+        None,
     )
     .await
     .expect("text commits the stream");

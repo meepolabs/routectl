@@ -12,6 +12,7 @@ use routectl_core::{
     failure_class::{LastOutcome, classify},
 };
 
+use super::attempt_opening::{AttemptGuard, AttemptOpening};
 use super::breaker_transition;
 use super::outcome_rule::{BreakerOutcome, breaker_outcome, reset_hint_clamped_to};
 use super::precontent::{is_carriage_only, is_empty_reasoning_only, precontent_summary};
@@ -245,8 +246,10 @@ pub(super) fn is_content_bearing(chunk: &ChatChunk) -> bool {
 /// first content chunk, then the rest of the upstream stream -- mid-stream
 /// errors propagate.
 ///
-/// The buffer is never exposed to the client before content commits: the API
-/// cannot both surface those chunks and re-enter the outer fallback loop.
+/// The buffer is never released before content commits: the API cannot both
+/// surface those chunks and re-enter the outer fallback loop. When `opening`
+/// is installed, a copy of the attempt's first-event `opening_usage` is
+/// offered to it (see [`AttemptGuard`]); no chunk leaves the buffer.
 ///
 /// The returned future is the whole pre-content window: stream-open PLUS the
 /// pre-content pull loop. The dispatch walk's attempt deadline
@@ -262,6 +265,7 @@ pub(super) async fn try_stream_with_first_content(
     upstream_model: &str,
     provider: Arc<dyn Provider>,
     req: ChatRequest,
+    opening: Option<AttemptOpening>,
 ) -> Result<BoxStream<'static, Result<ChatChunk>>> {
     // Per-attempt clock for the first-activity mark below -- NOT the
     // request-level clock `UsageCapture::start` uses for `ttfb_ms`
@@ -275,6 +279,7 @@ pub(super) async fn try_stream_with_first_content(
     // is chain-walk overhead, a separate concern from the prefill gap
     // this instrumentation targets.
     let attempt_start = Instant::now();
+    let guard = AttemptGuard::begin(opening.as_ref());
     let mut upstream = provider.stream(req).await?;
     // First sign of upstream life: response headers arrived (every
     // egress's `stream()` awaits `client.execute()` -- which
@@ -305,8 +310,13 @@ pub(super) async fn try_stream_with_first_content(
     let mut counted = 0usize;
     let mut carriage = 0usize;
     loop {
-        match upstream.next().await {
+        let next = upstream.next().await;
+        if let Some(Ok(chunk)) = &next {
+            guard.offer(chunk);
+        }
+        match next {
             Some(Ok(chunk)) if is_content_bearing(&chunk) => {
+                guard.commit();
                 // Commit: buffered metadata (order + upstream_meta
                 // preserved) -> first content -> upstream tail.
                 let head = std::mem::take(&mut buffered);

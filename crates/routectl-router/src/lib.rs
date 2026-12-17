@@ -189,9 +189,9 @@ pub use quota::window::Billing;
 pub use resolved::ResolvedModel;
 pub use router::{
     ALIAS_MAX_RECURSION_DEPTH, AccountIdentities, AccountIdentity, ActingFieldVerdict,
-    CanaryPosture, CapabilityPersistenceHealth, DispatchMeta, Dispatched, DispatchedStream,
-    FidelitySnapshot, FieldPreflight, FieldPreflightAuthorizationRecord, FieldRepairCounters,
-    FieldVerdictStatus, LaneBudgetExhaustions, LaneLossyRepairs, LearnedFills,
+    AttemptOpening, CanaryPosture, CapabilityPersistenceHealth, DispatchMeta, Dispatched,
+    DispatchedStream, FidelitySnapshot, FieldPreflight, FieldPreflightAuthorizationRecord,
+    FieldRepairCounters, FieldVerdictStatus, LaneBudgetExhaustions, LaneLossyRepairs, LearnedFills,
     LearnedLaneProjection, LiveSampleSink, OpeningLane, PLACEMENT_RULE, PlacementBirths,
     PlacementEvent, PlacementMoves, PlacementRecord, PlacementStatus, PolledUsageRejection,
     PoolEligibility, PoolPlacement, PreflightBlockedReason, ProbeClearAcknowledgement,
