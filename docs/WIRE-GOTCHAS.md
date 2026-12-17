@@ -277,11 +277,15 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   adjacent user message, or lifted into `system` after the leading run
   when that message cannot hold the whole turn; the decision reads what
   the wire turn will carry, not members the lane withholds (every Codex
-  message item has an `id`). An Anthropic-ingress request is forwarded
-  as sent. The non-Claude-Code OAuth cloak still removes every `role:
-  "system"` message, folding the leading run into the first user
+  message item has an `id`). A leading turn that ships beside a
+  canonical `system` and stays in the messages (not lifted) is placed
+  the same way for such a request. An Anthropic-ingress request is
+  forwarded as sent. The non-Claude-Code OAuth cloak still removes every
+  `role: "system"` message, folding the leading run into the first user
   message's reminder and each later turn into a reminder beside its own
-  user message.
+  user message; on a request the cloak relocates, the leading run and a
+  later turn the walk would otherwise lift are left in place for the
+  cloak to land instead.
 
 - **The directive-only system form cannot round-trip canonical.**
   Anthropic accepts a system turn of `content: []` plus `output_config` at

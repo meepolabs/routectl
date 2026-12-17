@@ -300,9 +300,12 @@ run of system turns (those before the first other turn) is lifted into
 the Messages API accepts a system turn (before an assistant turn or at the
 end), and, for a request that did not come through the Anthropic ingress,
 as content of the adjacent user message where it would stand directly
-before a user turn (the same holds beside a top-level `system`), or, when
+before a user turn, or, when
 that user message cannot hold the whole turn, lifted into `system` after
-the leading run. The client's
+the leading run. Beside a top-level `system`, the same placement applies,
+for such a request, to a leading turn that stays in `messages` (one with a
+non-text part, or a Codex item carrying its `id`): it never ships as a
+`role: "system"` message directly before the first user turn. The client's
 `mid-conversation-system-2026-04-07` and
 `mid-conversation-tool-changes-2026-07-01` betas pass through like every
 other client flag, and routectl never adds them. A model that does not take

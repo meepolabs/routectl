@@ -1591,8 +1591,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `client_extras_for` with `MatchingIngress::LibraryOnly`), system,
   contents, tools, thinking, and response-format builders, `merge_payload_extras`;
   `withhold_developer_billing_block` screens a `developer` turn;
-  `SystemTurnPlacement` puts a later system turn's text in the adjacent user
-  content, leaving what it cannot place to `build_system_instruction`
+  `SystemTurnPlacement` (the gemini `LaterTurnPlacement`) puts a later system
+  turn's text in the adjacent user content, leaving what it cannot place to
+  `build_system_instruction`
 - `src/gemini/request_drop_counter_tests.rs` -- `include!`d into
   `request.rs`'s `tests` module: the three-assertion pinning set per counted
   drop (warn/debug captured via `capture_events`, field absent from the
@@ -1709,7 +1710,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/bedrock/converse/messages.rs` -- canonical messages -> Converse
   messages: `build_messages_counted` per-role dispatch (threads the caller's
   `ClientFingerprintStripTally` for a `developer` turn's withhold;
-  `build_messages` is a test-only shim; `SystemTurnPlacement` records each
+  `build_messages` is a test-only shim; `SystemTurnPlacement` (the Converse
+  `LaterTurnPlacement`) records each
   later system turn moved into a user message or left for `build_system`),
   the three document paths
   (`translate_document`, `document_to_tool_result`, the raw
