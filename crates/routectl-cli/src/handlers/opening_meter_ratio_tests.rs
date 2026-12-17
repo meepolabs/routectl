@@ -389,7 +389,7 @@ async fn an_unresolved_head_lane_opens_on_the_pair_ratio_provisionally() {
 
     // Act
     let mut meter = OpeningMeter::admit(&store, &router, &next);
-    let tokens = meter.provisional_opening(&router);
+    let tokens = meter.provisional_opening(&router, None);
 
     // Assert
     let selection = selection_of(&meter);

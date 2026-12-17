@@ -15,9 +15,15 @@
 //!   attempt's own first-event usage when its opening chunk carries one
 //!   (the renderer takes it field for field), else the selection against
 //!   the SERVED lane, which is final;
-//! - warm path (the grace expired first): the selection against the route
-//!   HEAD, flushed once as the provisional opening; the later upstream
-//!   opener is not rendered and the terminal `message_delta` corrects it.
+//! - warm path (the grace expired first): when the attempt in flight at the
+//!   grace mark had already sent its first event, that event's usage, read
+//!   once from the router's [`AttemptOpening`] slot and rendered field for
+//!   field; else the selection against the route HEAD. Either is flushed
+//!   once as the provisional opening: an opener arriving after the grace is
+//!   not rendered, the shown attempt may still fail over to another lane,
+//!   and the terminal `message_delta` carries the serving upstream's count.
+//!   A shown count never teaches anything: only the serving attempt's
+//!   terminal evidence does (below).
 //!
 //! Only a natural, fully delivered completion publishes an anchor, and only
 //! from terminal input evidence: usage the renderer accepted on the finish
@@ -54,7 +60,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use routectl_core::{ChatChunk, ChatRequest, OpeningUsage, OpeningUsageOrigin, UsageInputSource};
-use routectl_router::{DispatchMeta, Router, estimate_request};
+use routectl_router::{AttemptOpening, DispatchMeta, Router, estimate_request};
 
 use crate::handlers::stream_evidence_settle::StreamEvidenceSlot;
 
@@ -67,12 +73,14 @@ use crate::ingress::anthropic::context_anchor::{
     OpeningLaneBasis, OpeningRatios, OpeningSelection, PendingAnchor, RatioOutcome, RatioSnapshot,
     SettleOutcome, SettledTurn, TurnOutcome, select_opening,
 };
-use crate::ingress::{SseEvent, StreamRequestContext};
+use crate::ingress::{ShownOpening, SseEvent, StreamRequestContext};
 
 /// Where a turn's rendered opening count came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpeningOrigin {
-    /// The winning attempt's own first-event usage, rendered verbatim.
+    /// An upstream attempt's own first-event usage, rendered verbatim: the
+    /// winning attempt's on the fast path, the attempt in flight at the
+    /// grace mark on the warm path.
     UpstreamWire(WireOpening),
     /// A selected estimate: anchor, session ratio, model ratio, calibrated
     /// or raw.
@@ -88,6 +96,9 @@ pub struct WireOpening {
     /// Anthropic-compatible immediate upstream reported, which says nothing
     /// verified about that upstream's own backend.
     pub from_vendor_endpoint: bool,
+    /// Shown at the grace mark, before the dispatch resolved: the attempt
+    /// that sent it may not be the one that serves.
+    pub provisional: bool,
 }
 
 impl OpeningOrigin {
@@ -117,7 +128,7 @@ impl OpeningOrigin {
     /// Chosen before the winning lane was known.
     pub const fn is_provisional(self) -> bool {
         match self {
-            Self::UpstreamWire(_) => false,
+            Self::UpstreamWire(wire) => wire.provisional,
             Self::Selected(selection) => selection.provisional,
         }
     }
@@ -179,6 +190,9 @@ pub struct OpeningMeter {
     model_ratio_slot: Option<ModelRatioSlot>,
     ratios: RatioSnapshot,
     opening: OpeningState,
+    attempt_opening: AttemptOpening,
+    /// The cache-inclusive input of an opening shown at the grace mark.
+    shown_input: Option<u64>,
     upstream_opener: Option<UpstreamOpener>,
     finish_seen: bool,
     stopped: bool,
@@ -235,6 +249,8 @@ impl OpeningMeter {
             model_ratio_slot,
             ratios,
             opening: OpeningState::Pending,
+            attempt_opening: AttemptOpening::new(),
+            shown_input: None,
             upstream_opener: None,
             finish_seen: false,
             stopped: false,
@@ -259,9 +275,33 @@ impl OpeningMeter {
         }
     }
 
-    /// Pick the opening against the route head for the provisional frame
-    /// the warm path flushes at the grace deadline.
-    pub fn provisional_opening(&mut self, router: &Router) -> u64 {
+    /// The turn's slot the router fills with each stream attempt's
+    /// first-event usage.
+    pub const fn attempt_opening(&self) -> &AttemptOpening {
+        &self.attempt_opening
+    }
+
+    /// The first-event usage of the attempt in flight right now, if it sent
+    /// one.
+    pub fn grace_snapshot(&self) -> Option<ShownOpening> {
+        ShownOpening::snapshot(&self.attempt_opening)
+    }
+
+    /// The provisional opening the warm path flushes at the grace deadline:
+    /// `shown`, the in-flight attempt's first-event usage, when there is
+    /// one, else the selection against the route head. Returns the
+    /// cache-inclusive count.
+    pub fn provisional_opening(&mut self, router: &Router, shown: Option<&OpeningUsage>) -> u64 {
+        if let Some(shown) = shown {
+            let input = cache_inclusive_opening_input(shown);
+            self.shown_input = Some(input);
+            self.opening = OpeningState::Rendered(OpeningOrigin::UpstreamWire(WireOpening {
+                origin: shown.origin,
+                from_vendor_endpoint: shown.from_vendor_endpoint,
+                provisional: true,
+            }));
+            return input;
+        }
         let selection = self.select(router, OpeningLaneBasis::head(self.head_lane.as_ref()));
         self.opening = OpeningState::Rendered(OpeningOrigin::Selected(selection));
         selection.tokens
@@ -299,6 +339,7 @@ impl OpeningMeter {
         let wire = opening_usage.map(|opening| WireOpening {
             origin: opening.origin,
             from_vendor_endpoint: opening.from_vendor_endpoint,
+            provisional: false,
         });
         self.opening = OpeningState::Rendered(wire.map_or(
             OpeningOrigin::Selected(selection),
@@ -415,6 +456,9 @@ impl OpeningMeter {
 
     fn opening_facts(&self, origin: OpeningOrigin) -> OpeningFacts {
         let (input, selected_on_head, applied_ratio) = match origin {
+            OpeningOrigin::UpstreamWire(wire) if wire.provisional => {
+                (self.shown_input, false, None)
+            }
             OpeningOrigin::UpstreamWire(_) => (
                 self.upstream_opener
                     .map(|opener| opener.cache_inclusive_input),
@@ -537,10 +581,12 @@ impl StreamTurn {
         }
     }
 
-    /// Warm path: seed the provisional opening from the route head.
+    /// Warm path: seed the provisional opening from the opening shown at
+    /// the grace mark, else from the route head.
     pub fn seed_provisional(&mut self, router: &Router) {
         if let Some(meter) = self.meter.as_mut() {
-            self.ctx.input_tokens_estimate = meter.provisional_opening(router);
+            let shown = self.ctx.early_opening.as_ref().map(ShownOpening::usage);
+            self.ctx.input_tokens_estimate = meter.provisional_opening(router, shown);
         }
     }
 }

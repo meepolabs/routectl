@@ -11,13 +11,15 @@ use axum::http::StatusCode;
 use routectl_core::schema::{ChunkChoice, ChunkDelta, UsageDelta};
 use routectl_core::{ChatChunk, UpstreamMeta, UsageInputSource};
 use routectl_router::{DispatchMeta, Router, estimate_request};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::opening_rig::*;
 use super::tests::RenderChunkFailsOnceAdapter;
 use crate::handlers::opening_meter::OpeningMeter;
 use crate::ingress::anthropic::AnthropicIngress;
-use crate::ingress::anthropic::context_anchor::ratio::{RATIO_SAMPLE_FLOOR_TOKENS, apply_ratio};
+use crate::ingress::anthropic::context_anchor::ratio::{
+    RATIO_SAMPLE_FLOOR_TOKENS, RatioSample, apply_ratio,
+};
 use crate::ingress::anthropic::context_anchor::{AnchorKey, RatioSnapshot, SettleOutcome};
 use crate::ingress::{IngressAdapter, StreamRequestContext};
 use crate::server::AppState;
@@ -490,6 +492,119 @@ async fn a_fast_upstream_opener_wins_over_both_learned_ratios() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn a_shown_opener_from_a_failed_attempt_is_corrected_and_never_learned() {
+    // Arrange: lane a opens at once, then fails before content past the
+    // grace; lane b opens and serves at once with a different count. Both
+    // counts sit inside the model band, so either could be learned.
+    let upstream = Upstream::start().await;
+    let first = padded_body("padding", 0);
+    let grown = padded_body("padding", 1);
+    let raw1 = raw_total(&first);
+    let failed = terminal_for(&first, 1_700);
+    let winner = terminal_for(&first, 1_300);
+    assert_ne!(
+        failed.total(),
+        winner.total(),
+        "premise: fixture separates them"
+    );
+    upstream.mount(
+        "/a/v1/messages",
+        "follow-up",
+        Script::sse(anthropic_stream(None, Some(winner))),
+    );
+    upstream.mount(
+        "/a/v1/messages",
+        "",
+        Script::split(
+            anthropic_start(Some(failed)),
+            PAST_GRACE,
+            anthropic_overloaded(),
+        ),
+    );
+    upstream.mount(
+        "/b/v1/messages",
+        "",
+        Script::sse(anthropic_stream(Some(winner), Some(winner))),
+    );
+    let lane_config = || {
+        config(
+            vec![
+                ("a", anthropic_provider(upstream.base(), "/a")),
+                ("b", anthropic_provider(upstream.base(), "/b")),
+            ],
+            &[
+                ("opus-a", "a", "claude-opus-4-7"),
+                ("opus-b", "b", "claude-opus-4-7"),
+            ],
+            &[(MODEL, &["opus-a", "opus-b"])],
+        )
+    };
+    let (state, ledger) = ledger_daemon(build(lane_config()).await);
+
+    // Act
+    let turn = send_as(
+        &state,
+        AnthropicIngress,
+        session_headers(Some(SESSION)),
+        &first,
+        Some("failed-over"),
+    )
+    .await;
+    let row = ledger.only_row().await;
+    let learned = snapshot(&state);
+
+    // Assert: the client saw lane a's count, then lane b's at the end.
+    assert_eq!(upstream.hits("/a/v1/messages"), 1);
+    assert_eq!(upstream.hits("/b/v1/messages"), 1);
+    assert_eq!(
+        turn.opening(),
+        &json!({
+            "input_tokens": failed.input,
+            "output_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 0,
+            },
+        })
+    );
+    assert_eq!(turn.terminal_usage()["input_tokens"], winner.input);
+    let extra = &row.extra;
+    assert_eq!(extra["opening_provisional"], true);
+    assert_eq!(extra["opening_source"], "upstream_wire_unverified");
+    assert_eq!(extra["opening_input"], failed.total());
+    assert_eq!(extra["terminal_input"], winner.total());
+    let first_event = extra["opening_first_event_ms"].as_u64().expect("timed");
+    assert!(first_event >= 2_500, "{extra}");
+    assert_eq!(row.fallback_count, 1, "{row:?}");
+    let (checks, findings) = response_check(&state);
+    assert!(checks > 0, "premise: the response was checked");
+    assert!(findings.is_empty(), "{findings:?}");
+    // Only the serving terminal teaches the ratios.
+    let permille = RatioSample::admit(raw1, winner.total())
+        .expect("premise: an admitted sample")
+        .permille();
+    assert_eq!(
+        learned,
+        RatioSnapshot {
+            pair_permille: Some(permille),
+            model_permille: Some(permille),
+        }
+    );
+
+    // Act: the next turn of the pair, after a reload so the anchor misses.
+    reload(&state, build(lane_config()).await);
+    let next = anthropic_turn(&state, &grown).await;
+
+    // Assert
+    assert_eq!(
+        next.opening_input(),
+        apply_ratio(raw_total(&grown), permille)
+    );
 }
 
 // ------------------------------------------------------ the window gate

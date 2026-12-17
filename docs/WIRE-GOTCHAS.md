@@ -754,11 +754,21 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   the terminal `message_delta` usage (server-side tools add input
   mid-response). The router's pre-content buffer replays it only for the
   attempt that reaches first content; a failed attempt's opener is dropped
-  with its buffer. The Anthropic ingress renders it into the client
-  `message_start` only when the dispatch resolved inside the 2500ms flush
-  grace; after the grace the stream has already opened with an estimate
-  (session anchor, session ratio, model ratio, calibrated or raw), so the later opener
-  is not rendered and the terminal `message_delta` carries the real count.
+  with its buffer, and no failed attempt's opener reaches a later attempt.
+  The Anthropic ingress renders it into the client `message_start` when the
+  dispatch resolved inside the 2500ms flush grace. When the grace expires
+  first, a metered turn reads once, at the grace mark, a copy the router
+  keeps of the in-flight attempt's opener (`RouterOptions.attempt_opening`;
+  the buffer itself is still released only on first content). If that
+  attempt's first event had arrived, the early `message_start` carries it
+  field for field; otherwise it carries an estimate (session anchor, session
+  ratio, model ratio, calibrated or raw). Either way the opening is
+  provisional: an opener arriving after the grace is not rendered, the shown
+  attempt may still fail before content and fail over, and the terminal
+  `message_delta` carries the serving provider's count. Only that serving
+  terminal teaches the context meter's ratios; a shown count never does.
+  When the shown attempt did not serve, the response check declares its
+  usage as it declares an estimate.
 
 - **A terminal prompt count is not proof of terminal measurement.** The
   Anthropic parser backfills the closing chunk's input and cache fields from

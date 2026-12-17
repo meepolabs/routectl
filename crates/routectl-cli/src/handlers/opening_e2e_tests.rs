@@ -118,7 +118,7 @@ async fn a_slow_dispatch_flushes_one_estimated_opening_at_the_grace_and_corrects
 }
 
 #[tokio::test]
-async fn an_upstream_opener_seen_before_the_grace_does_not_open_a_stream_whose_content_is_late() {
+async fn an_upstream_opener_seen_before_the_grace_opens_a_stream_whose_content_is_late() {
     // Arrange: message_start at once, first content only after the grace.
     let upstream = Upstream::start().await;
     upstream.mount(
@@ -136,9 +136,27 @@ async fn an_upstream_opener_seen_before_the_grace_does_not_open_a_stream_whose_c
     // Act
     let turn = anthropic_turn(&state, &request).await;
 
-    // Assert
-    assert_eq!(turn.opening_input(), raw_estimate(&request));
-    assert!(turn.opening().get("cache_read_input_tokens").is_none());
+    // Assert: the frame flushed at the grace carries the in-flight attempt's
+    // own first event, field for field, never a summed count.
+    assert_eq!(
+        turn.opening(),
+        &json!({
+            "input_tokens": OPENER.input,
+            "output_tokens": 0,
+            "cache_creation_input_tokens": OPENER.cache_write(),
+            "cache_read_input_tokens": OPENER.cache_read,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": OPENER.cache_write_5m,
+                "ephemeral_1h_input_tokens": OPENER.cache_write_1h,
+            },
+        })
+    );
+    let first = turn.frames[0].at.duration_since(turn.started);
+    assert!(
+        first >= GRACE && first < PAST_GRACE,
+        "first body byte at the grace, before the first content: {first:?}"
+    );
+    assert_eq!(turn.terminal_usage()["input_tokens"], TERMINAL.input);
 }
 
 #[tokio::test]
@@ -223,6 +241,51 @@ async fn a_failed_pre_content_attempt_never_leaks_its_opener_into_the_fallback()
     assert_eq!(upstream.hits("/a/v1/messages"), 1);
     assert_eq!(upstream.hits("/b/v1/messages"), 1);
     assert_eq!(turn.opening_input(), WINNER.input);
+    assert!(!turn.raw.contains(&FAILED_OPENER.input.to_string()));
+}
+
+#[tokio::test]
+async fn a_failed_attempts_opener_never_reaches_the_frame_of_a_slow_fallback() {
+    // Arrange: lane a opens then fails before content at once; lane b sends
+    // nothing before the grace.
+    const FAILED_OPENER: InputUsage = InputUsage::plain(777_004);
+    let upstream = Upstream::start().await;
+    upstream.mount(
+        "/a/v1/messages",
+        "",
+        Script::sse(anthropic_start(Some(FAILED_OPENER)) + &anthropic_overloaded()),
+    );
+    upstream.mount(
+        "/b/v1/messages",
+        "",
+        Script::sse(anthropic_stream(Some(TERMINAL), Some(TERMINAL))).with_head_delay(PAST_GRACE),
+    );
+    let state = daemon(
+        build(config(
+            vec![
+                ("a", anthropic_provider(upstream.base(), "/a")),
+                ("b", anthropic_provider(upstream.base(), "/b")),
+            ],
+            &[
+                ("opus-a", "a", "claude-opus-4-7"),
+                ("opus-b", "b", "claude-opus-4-7"),
+            ],
+            &[("claude-opus", &["opus-a", "opus-b"])],
+        ))
+        .await,
+    );
+    let request = body(&turn_one());
+
+    // Act
+    let turn = anthropic_turn(&state, &request).await;
+
+    // Assert: premise -- both lanes were tried.
+    assert_eq!(upstream.hits("/a/v1/messages"), 1);
+    assert_eq!(upstream.hits("/b/v1/messages"), 1);
+    assert_eq!(
+        turn.opening(),
+        &json!({"input_tokens": raw_estimate(&request), "output_tokens": 0})
+    );
     assert!(!turn.raw.contains(&FAILED_OPENER.input.to_string()));
 }
 

@@ -459,6 +459,7 @@ pub(super) struct LedgerRow {
     pub(super) ingress: String,
     pub(super) outcome: String,
     pub(super) ttfb_ms: Option<i64>,
+    pub(super) fallback_count: i64,
     pub(super) extra: Value,
 }
 
@@ -474,14 +475,18 @@ impl Ledger {
         let db = routectl_usage::open_readonly(&self.path).expect("open ledger");
         let mut stmt = db
             .conn()
-            .prepare("SELECT ingress_dialect, outcome, ttfb_ms, extra FROM requests ORDER BY rowid")
+            .prepare(
+                "SELECT ingress_dialect, outcome, ttfb_ms, fallback_count, extra \
+                 FROM requests ORDER BY rowid",
+            )
             .expect("prepare");
         stmt.query_map([], |r| {
-            let extra: Option<String> = r.get(3)?;
+            let extra: Option<String> = r.get(4)?;
             Ok(LedgerRow {
                 ingress: r.get(0)?,
                 outcome: r.get(1)?,
                 ttfb_ms: r.get(2)?,
+                fallback_count: r.get(3)?,
                 extra: extra.map_or(Value::Null, |text| {
                     serde_json::from_str(&text).expect("extra json")
                 }),
@@ -538,6 +543,20 @@ pub(super) fn reload(state: &AppState, mut next: Router) {
     next.publish_probe_incarnation();
     assert!(next.publication_generation() > current.publication_generation());
     state.router.store(Arc::new(next));
+}
+
+/// The response check's record on `state`'s published Router: how many
+/// checks ran, and the path of every response-leg finding.
+pub(super) fn response_check(state: &AppState) -> (u64, Vec<String>) {
+    let snapshot = state.router.load().wire_check_snapshot();
+    let checks = snapshot.checks.iter().map(|c| c.reading.count).sum();
+    let findings = snapshot
+        .findings
+        .iter()
+        .filter(|f| f.leg == routectl_core::wire_check::Leg::Response)
+        .map(|f| f.path.as_str().to_string())
+        .collect();
+    (checks, findings)
 }
 
 // ---------------------------------------------------------------- requests

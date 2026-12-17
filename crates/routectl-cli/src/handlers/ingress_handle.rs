@@ -619,7 +619,7 @@ async fn complete_response<A: IngressAdapter>(
 async fn stream_response<A: IngressAdapter + 'static>(
     router: Arc<routectl_router::Router>,
     mut req: routectl_core::ChatRequest,
-    opts: RouterOptions,
+    mut opts: RouterOptions,
     adapter: A,
     usage: UsageHandle,
     confirmations: Arc<ConfirmationTracker>,
@@ -647,6 +647,9 @@ async fn stream_response<A: IngressAdapter + 'static>(
         render: RenderContext::of(&req),
         early_opening: None,
     };
+    // A metered turn lets the router copy each attempt's first-event usage
+    // into the meter's slot, read once if the grace expires.
+    opts.attempt_opening = meter.as_ref().map(|meter| meter.attempt_opening().clone());
     let turn = StreamTurn {
         session_key,
         ctx: stream_ctx,
@@ -768,9 +771,14 @@ async fn stream_dispatch_gated<A: IngressAdapter + 'static>(
             }
         }
         None => {
-            // Grace expired with the dispatch still pending. Commit the SSE
-            // response now; the warm task owns the still-pending future and
-            // flushes the early frame before awaiting it.
+            // Grace expired with the dispatch still pending. The future is
+            // not being polled here, so this one synchronous read sees
+            // exactly the attempt in flight at the grace mark; reading it
+            // inside the spawned task could see a later attempt.
+            turn.ctx.early_opening = turn.meter.as_ref().and_then(OpeningMeter::grace_snapshot);
+            // Commit the SSE response now; the warm task owns the
+            // still-pending future and flushes the early frame before
+            // awaiting it.
             tokio::spawn(
                 warm_render_task(fut, adapter, capture, tx, router, confirmations, turn)
                     .instrument(parent_span),
@@ -798,9 +806,14 @@ fn build_sse_response(rx: tokio::sync::mpsc::Receiver<SseEvent>, egress_id: &str
 
 /// Warm-hold render task (grace expired with the dispatch still pending).
 ///
-/// A metered turn first selects its provisional opening against the route
-/// head (the winner is not known yet); that is the count the early frame
-/// carries, and the winning attempt's own opener is not rendered after it.
+/// A metered turn's early frame carries the first-event usage of the attempt
+/// that was in flight at the grace mark, field for field, when that attempt
+/// had sent one (`turn.ctx.early_opening`, read before this task spawned);
+/// otherwise it selects its provisional opening against the route head (the
+/// winner is not known yet). Either way the opening is provisional: an
+/// opener arriving after the frame is not rendered, the shown attempt may
+/// still fail over, and the terminal `message_delta` carries the serving
+/// upstream's count.
 ///
 /// For a dialect that OVERRIDES `early_frame` (Anthropic: emits
 /// `message_start`), emit-then-dispatch is a hard invariant -- that frame

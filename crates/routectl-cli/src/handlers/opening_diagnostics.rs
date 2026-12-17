@@ -28,7 +28,11 @@
 //! - `opening_raw` and `opening_ratio_permille`: only on a `session_ratio` or
 //!   `model_ratio` opening, the raw request estimate the learned ratio
 //!   multiplied and that ratio in permille;
-//! - `opening_provisional`: chosen before the serving lane was known;
+//! - `opening_provisional`: chosen before the serving lane was known. An
+//!   upstream-wire opening is provisional when it was shown at the flush
+//!   grace from the attempt then in flight, which may not be the attempt
+//!   that served; `opening_input` is then the count shown, and
+//!   `terminal_input` the serving upstream's;
 //! - `opening_lane_switched`: the opening was selected against a lane other
 //!   than the one that served. Absent when no lane served;
 //! - `opening_first_event_ms`: request start to the upstream's own first

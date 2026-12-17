@@ -253,7 +253,7 @@ async fn the_head_lane_carries_the_same_generation_as_the_served_lane() {
 
     // Act: the warm path selects against the route head of the same Router.
     let mut meter = OpeningMeter::admit(&store, &router, &request(Some(SESSION), grown()));
-    meter.provisional_opening(&router);
+    meter.provisional_opening(&router, None);
 
     // Assert: the head lane matches the served one, generation included.
     let selection = selection_of(&meter);
@@ -308,6 +308,7 @@ async fn a_fast_opener_chunk_marks_the_opening_as_upstream_wire() {
         OpeningOrigin::UpstreamWire(WireOpening {
             origin: OpeningUsageOrigin::AnthropicMessages,
             from_vendor_endpoint: false,
+            provisional: false,
         })
     );
     assert_eq!(origin.source_label(), "upstream_wire_unverified");
@@ -337,6 +338,7 @@ async fn a_vendor_endpoint_opener_is_labelled_distinctly_from_a_proxy_one() {
         OpeningOrigin::UpstreamWire(WireOpening {
             origin: OpeningUsageOrigin::BedrockInvoke,
             from_vendor_endpoint: true,
+            provisional: false,
         })
     );
     assert_eq!(origin.source_label(), "upstream_wire");
@@ -348,7 +350,7 @@ async fn a_provisional_opening_is_not_replaced_by_a_later_opener() {
     let store = ContextAnchorStore::new();
     let router = router().await;
     let mut meter = OpeningMeter::admit(&store, &router, &request(Some(SESSION), history()));
-    meter.provisional_opening(&router);
+    meter.provisional_opening(&router, None);
 
     // Act
     meter.observe_opening_chunk(&opener_chunk());
@@ -358,6 +360,76 @@ async fn a_provisional_opening_is_not_replaced_by_a_later_opener() {
         meter.opening(),
         Some(OpeningOrigin::Selected(selection)) if selection.provisional
     ));
+}
+
+/// An opening usage of `input` uncached tokens plus a `cache_read`, first
+/// seen now.
+fn shown_usage(input: u32, cache_read: u32) -> OpeningUsage {
+    let mut opening = OpeningUsage::new(
+        OpeningUsageOrigin::AnthropicMessages,
+        std::time::Instant::now(),
+        input,
+    );
+    opening.cache_read_input_tokens = Some(cache_read);
+    opening
+}
+
+#[tokio::test]
+async fn an_opening_shown_at_the_grace_is_a_provisional_upstream_wire_opening() {
+    // Arrange
+    let store = ContextAnchorStore::new();
+    let router = router().await;
+    let mut meter = OpeningMeter::admit(&store, &router, &request(Some(SESSION), history()));
+    let shown = shown_usage(13, 41_000);
+
+    // Act
+    let tokens = meter.provisional_opening(&router, Some(&shown));
+
+    // Assert
+    let origin = meter.opening().expect("decided");
+    assert_eq!(
+        origin,
+        OpeningOrigin::UpstreamWire(WireOpening {
+            origin: OpeningUsageOrigin::AnthropicMessages,
+            from_vendor_endpoint: false,
+            provisional: true,
+        })
+    );
+    assert!(origin.is_provisional());
+    assert_eq!(origin.source_label(), "upstream_wire_unverified");
+    assert_eq!(origin.reason_label(), "upstream_opener");
+    assert_eq!(tokens, 41_013);
+    let facts = meter.diagnostics().opening.expect("an opening");
+    assert_eq!(facts.input, Some(41_013));
+    assert!(facts.provisional);
+}
+
+#[tokio::test]
+async fn a_later_opener_keeps_the_shown_input_and_times_the_first_event_from_its_own_chunk() {
+    // Arrange: a shown opening, then the serving attempt's own opener with
+    // a different count and a later first event.
+    let store = ContextAnchorStore::new();
+    let router = router().await;
+    let mut meter = OpeningMeter::admit(&store, &router, &request(Some(SESSION), history()));
+    let shown = shown_usage(13, 41_000);
+    meter.provisional_opening(&router, Some(&shown));
+    let mut later = shown_usage(29, 5_000);
+    later.observed_at = shown.observed_at + std::time::Duration::from_millis(5);
+    let later_at = later.observed_at;
+
+    // Act
+    meter.observe_opening_chunk(&ChatChunk {
+        upstream_meta: Some(UpstreamMeta::from_opening_usage(later)),
+        ..Default::default()
+    });
+
+    // Assert
+    let diagnostics = meter.diagnostics();
+    let facts = diagnostics.opening.expect("an opening");
+    assert_eq!(facts.input, Some(41_013));
+    assert_eq!(facts.source, "upstream_wire_unverified");
+    assert!(facts.provisional);
+    assert_eq!(diagnostics.upstream_first_event_at, Some(later_at));
 }
 
 #[tokio::test]

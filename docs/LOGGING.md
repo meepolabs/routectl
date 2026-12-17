@@ -1434,6 +1434,16 @@ comes from the endpoint the parser read the report from (the first-party API
 host, or an AWS Bedrock stream), never from numbers agreeing; `false` means
 not established: an explicit final report relayed by an Anthropic-compatible
 endpoint (a routectl back hop included) is only what that endpoint reported.
+A slow turn whose in-flight attempt had sent its first event when the 2500ms
+flush grace expired opens on that event's count: the row reads
+`opening_source` `upstream_wire` or `upstream_wire_unverified`,
+`opening_reason` `upstream_opener`, `opening_provisional` `true`, and
+`opening_input` the count the client was shown. That attempt may still fail
+before content and fail over to another lane (`opening_lane_switched` stays
+`false` for it; `fallback_count` shows the failover), so `opening_first_event_ms`
+and `terminal_input` are the serving upstream's, and only the serving
+terminal teaches the context meter's ratios. A fast-path upstream-wire
+opening has `opening_provisional` `false`.
 Other dialects' rows carry none of these keys. A naturally completed turn
 also logs the source, reason, provisional and terminal labels on the
 `context meter opening settled` DEBUG line. The vocabulary lives in

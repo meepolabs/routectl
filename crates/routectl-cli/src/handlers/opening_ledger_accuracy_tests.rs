@@ -220,7 +220,7 @@ async fn a_cold_slow_turn_records_a_provisional_raw_opening() {
 }
 
 #[tokio::test]
-async fn a_first_event_before_the_grace_with_late_content_is_not_an_upstream_opening() {
+async fn a_first_event_before_the_grace_with_late_content_records_a_provisional_upstream_opening() {
     // Arrange: message_start at once, first content only after the grace.
     let upstream = Upstream::start().await;
     upstream.mount(
@@ -235,16 +235,54 @@ async fn a_first_event_before_the_grace_with_late_content_is_not_an_upstream_ope
     let (state, ledger) = anthropic_ledger_daemon(&upstream).await;
 
     // Act
-    turn_as(&state, &body(&turn_one()), "late-content").await;
+    let turn = turn_as(&state, &body(&turn_one()), "late-content").await;
     let row = ledger.only_row().await;
 
-    // Assert: both instants recorded, and the opening is the estimate.
-    let first_event = row.extra["opening_first_event_ms"].as_u64().expect("timed");
+    // Assert: the shown first event is the opening, still provisional.
+    let extra = &row.extra;
+    assert_eq!(extra["opening_source"], "upstream_wire_unverified");
+    assert_eq!(extra["opening_reason"], "upstream_opener");
+    assert_eq!(extra["opening_provisional"], true);
+    assert_eq!(extra["opening_input"], OPENER.total());
+    assert_eq!(extra["opening_input"], frame_input(turn.opening()));
+    assert_eq!(extra["opening_lane_switched"], false);
+    let first_event = extra["opening_first_event_ms"].as_u64().expect("timed");
     let first_content = u64::try_from(row.ttfb_ms.expect("ttfb")).expect("positive");
-    assert!(first_event < GRACE.as_millis() as u64, "{}", row.extra);
+    assert!(first_event < GRACE.as_millis() as u64, "{extra}");
     assert!(first_content >= GRACE.as_millis() as u64, "{row:?}");
-    assert_eq!(row.extra["opening_source"], "raw");
-    assert_eq!(row.extra["opening_provisional"], true);
+    let (checks, findings) = response_check(&state);
+    assert!(checks > 0, "premise: the response was checked");
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[tokio::test]
+async fn no_first_event_by_the_grace_keeps_the_estimate_and_a_later_opener_does_not_rewrite_it() {
+    // Arrange: the head, opener included, arrives only after the grace.
+    let upstream = Upstream::start().await;
+    upstream.mount(
+        "/anth/v1/messages",
+        "",
+        Script::sse(anthropic_stream(Some(OPENER), Some(TERMINAL))).with_head_delay(PAST_GRACE),
+    );
+    let (state, ledger) = anthropic_ledger_daemon(&upstream).await;
+    let request = body(&turn_one());
+
+    // Act
+    let turn = turn_as(&state, &request, "no-first-event").await;
+    let row = ledger.only_row().await;
+
+    // Assert
+    assert_eq!(
+        turn.opening(),
+        &json!({"input_tokens": raw_estimate(&request), "output_tokens": 0})
+    );
+    let extra = &row.extra;
+    assert_eq!(extra["opening_source"], "raw");
+    assert_eq!(extra["opening_reason"], "cold");
+    assert_eq!(extra["opening_provisional"], true);
+    assert_eq!(extra["opening_input"], raw_estimate(&request));
+    let first_event = extra["opening_first_event_ms"].as_u64().expect("timed");
+    assert!(first_event >= GRACE.as_millis() as u64, "{extra}");
 }
 
 #[tokio::test]
