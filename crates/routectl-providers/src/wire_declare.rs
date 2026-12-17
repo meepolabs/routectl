@@ -150,6 +150,31 @@ pub fn client_message_index(req: &ChatRequest, index: usize) -> Option<usize> {
     }
 }
 
+/// The reasoning key the client wrote canonical message `index` under:
+/// canonical `reasoning` for a body no Chat ingress parsed, the message's
+/// own recorded key when the record still describes `req.messages`, and
+/// `None` when the message carried no recorded key, a Chat request holds no
+/// record, or the record no longer matches, so the caller names no key.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "anthropic-api",
+    feature = "gemini"
+))]
+pub fn client_reasoning_key(
+    req: &ChatRequest,
+    index: usize,
+) -> Option<routectl_core::ChatReasoningKey> {
+    let internal = &req.routectl_internal;
+    let record = &internal.chat_reasoning_keys;
+    if record.is_empty() {
+        return (internal.provenance != routectl_core::RequestProvenance::OpenaiIngress)
+            .then_some(routectl_core::ChatReasoningKey::Reasoning);
+    }
+    let client = client_message_index(req, index)?;
+    record.get(client).copied().flatten()
+}
+
 /// RFC 6901 pointer for member `key` under `parent` (`""` for the top
 /// level), or `None` when the key is not token-shaped: such a key renders
 /// as a wildcard in a finding, and a top-level wildcard pattern is refused

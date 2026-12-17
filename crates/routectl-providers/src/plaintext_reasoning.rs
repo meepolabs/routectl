@@ -11,7 +11,7 @@
 use routectl_core::wire_check::{EditKind, EditSite};
 use routectl_core::{
     ChatReasoningKey, ChatRequest, ContentPart, KnownContentPart, Message, MessageContent,
-    ReasoningDetail, RequestProvenance,
+    ReasoningDetail,
 };
 
 /// One typed reasoning entry of a message, which may hold the same text as
@@ -40,7 +40,6 @@ pub fn strip_plaintext_reasoning<'r>(
     sent_text: impl Fn(&'r Message, TypedReasoning<'r>) -> Option<&'r str>,
 ) -> bool {
     let tap = crate::wire_declare::tap(req);
-    let keys = client_keys(req);
     let mut lost = false;
     for (index, msg) in req.messages.iter().enumerate() {
         let Some(text) = msg.reasoning.as_deref() else {
@@ -52,6 +51,8 @@ pub fn strip_plaintext_reasoning<'r>(
         else {
             continue;
         };
+        let keys = crate::wire_declare::client_reasoning_key(req, index)
+            .map_or(&[][..], ChatReasoningKey::keys);
         for key in keys {
             crate::wire_declare::declare(
                 tap,
@@ -62,21 +63,6 @@ pub fn strip_plaintext_reasoning<'r>(
         }
     }
     lost
-}
-
-/// The key or keys the client body held the plain reasoning under. A Chat
-/// client's spelling is the one its ingress recorded; with none recorded,
-/// the Chat ingress folded a spelling it did not record, so no key can be
-/// named. Every other body carries the value under canonical `reasoning`.
-const fn client_keys(req: &ChatRequest) -> &'static [&'static str] {
-    let internal = &req.routectl_internal;
-    match (internal.chat_reasoning_key, internal.provenance) {
-        (Some(ChatReasoningKey::Reasoning), _) => &["reasoning"],
-        (Some(ChatReasoningKey::ReasoningContent), _) => &["reasoning_content"],
-        (Some(ChatReasoningKey::Both), _) => &["reasoning", "reasoning_content"],
-        (None, RequestProvenance::OpenaiIngress) | (Some(_), _) => &[],
-        (None, _) => &["reasoning"],
-    }
 }
 
 /// True when the text this lane sends for the typed entries of `msg` holds
@@ -167,7 +153,13 @@ pub mod test_support {
         };
         let internal = &mut req.routectl_internal;
         internal.provenance = RequestProvenance::OpenaiIngress;
-        internal.chat_reasoning_key = Some(ChatReasoningKey::Both);
+        internal.chat_reasoning_keys = (0..8)
+            .map(|client| {
+                [2, 4, 6]
+                    .contains(&client)
+                    .then_some(ChatReasoningKey::Both)
+            })
+            .collect();
         internal.chat_message_indices = (1..=7).collect();
         req
     }

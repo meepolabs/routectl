@@ -10,7 +10,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use routectl_core::wire_check::{EditKind, EditSite, WireTap};
-use routectl_core::{ChatRequest, Error, Message, MessageContent, Result};
+use routectl_core::{ChatReasoningKey, ChatRequest, Error, Message, MessageContent, Result};
 
 use super::HistoryReplay;
 
@@ -329,7 +329,8 @@ impl Carried {
 
 /// Declare that the reasoning of the message at wire index `index`, which
 /// carried `before`, now sits under `emitted` alone. Canonical `reasoning`
-/// stands for every key the client wrote it under: each such key other than
+/// stands for every key the client wrote on that message (none when the
+/// message cannot be matched to the client's): each such key other than
 /// `emitted` is removed, and `emitted` is added unless the client already
 /// sent that slot. A `reasoning_details` array lowered to text is declared
 /// removed only when `details_carried`: every entry was a plain text entry
@@ -345,7 +346,7 @@ fn declare_renamed(
     let site = EditSite::HistoryReasoningRename;
     let mut sent = Vec::with_capacity(3);
     if before.reasoning {
-        sent.extend_from_slice(replay.client_keys());
+        sent.extend_from_slice(replay.client_key(index).map_or(&[], ChatReasoningKey::keys));
     }
     if before.reasoning_content {
         sent.push("reasoning_content");
@@ -364,32 +365,40 @@ fn declare_renamed(
     }
 }
 
-/// Write each assistant turn's canonical `reasoning` under every key the
-/// Chat client wrote reasoning under. A request with no recorded key, or
-/// one whose client wrote `reasoning`, leaves the body as serialized.
+/// Write each assistant turn's canonical `reasoning` under the one key the
+/// Chat client wrote on that turn. A turn the client wrote under both keys
+/// goes out under `reasoning_content` alone, since an upstream that reads
+/// `reasoning` as an alias of `reasoning_content` rejects a message carrying
+/// both; the dropped `reasoning` is declared. A turn with no recorded key,
+/// or one the client wrote under `reasoning`, stays as serialized.
 pub(super) fn replay_under_client_keys(
     id: &str,
     obj: &mut serde_json::Map<String, Value>,
     replay: &HistoryReplay<'_>,
 ) -> Result<()> {
-    if !replay.renames_reasoning() {
-        return Ok(());
-    }
-    let keys = replay.client_keys();
-    for (_, m) in message_objects(id, obj)? {
+    for (index, m) in message_objects(id, obj)? {
         if !is_assistant(m) {
+            continue;
+        }
+        let key = replay.client_key(index);
+        if !matches!(
+            key,
+            Some(ChatReasoningKey::ReasoningContent | ChatReasoningKey::Both)
+        ) {
             continue;
         }
         let Some(value) = m.remove("reasoning") else {
             continue;
         };
-        let Some((last, rest)) = keys.split_last() else {
-            continue;
-        };
-        for key in rest {
-            m.insert((*key).to_string(), value.clone());
+        m.insert("reasoning_content".to_string(), value);
+        if key == Some(ChatReasoningKey::Both) {
+            replay.declare(
+                EditSite::HistoryReasoningRename,
+                index,
+                "reasoning",
+                EditKind::Remove,
+            );
         }
-        m.insert((*last).to_string(), value);
     }
     Ok(())
 }

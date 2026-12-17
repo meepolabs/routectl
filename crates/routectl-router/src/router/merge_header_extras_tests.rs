@@ -427,7 +427,7 @@ fn apply_layered_overlays_preserves_anthropic_thinking_display() {
 }
 
 #[test]
-fn apply_layered_overlays_carries_the_chat_reasoning_key_to_every_attempt() {
+fn apply_layered_overlays_carries_the_chat_reasoning_keys_to_every_attempt() {
     // Arrange
     let config = Config::default();
     let model: Arc<ResolvedModel> = Arc::new(ResolvedModel::new(
@@ -438,7 +438,13 @@ fn apply_layered_overlays_carries_the_chat_reasoning_key_to_every_attempt() {
     ));
     let target = into_one_dispatch_target(model);
     let mut req = req_with_betas(vec![]);
-    req.routectl_internal.chat_reasoning_key = Some(routectl_core::ChatReasoningKey::Both);
+    let keys = vec![
+        None,
+        Some(routectl_core::ChatReasoningKey::Both),
+        None,
+        Some(routectl_core::ChatReasoningKey::ReasoningContent),
+    ];
+    req.routectl_internal.chat_reasoning_keys = keys.clone();
     req.routectl_internal.chat_reasoning_value_conflict = true;
     req.routectl_internal.chat_message_indices = vec![1, 3];
 
@@ -448,8 +454,7 @@ fn apply_layered_overlays_carries_the_chat_reasoning_key_to_every_attempt() {
 
         // Assert
         assert_eq!(
-            req.routectl_internal.chat_reasoning_key,
-            Some(routectl_core::ChatReasoningKey::Both),
+            req.routectl_internal.chat_reasoning_keys, keys,
             "attempt {attempt}",
         );
         assert!(

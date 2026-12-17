@@ -858,11 +858,13 @@ fn client_message_indices(count: usize, lifted: &[usize]) -> Vec<usize> {
         .collect()
 }
 
-/// The client's reasoning spelling, read off the raw messages before
-/// [`coalesce_message_reasoning_keys`] folds it away.
+/// The client's reasoning spelling on each message, read off the raw
+/// messages before [`coalesce_message_reasoning_keys`] folds it away.
 #[derive(Debug, Default)]
 struct ReasoningKeyRecord {
-    key: Option<routectl_core::ChatReasoningKey>,
+    /// One entry per client message; empty when no assistant turn carried
+    /// non-null reasoning.
+    keys: Vec<Option<routectl_core::ChatReasoningKey>>,
     /// Client indices of the assistant turns whose two keys disagree.
     conflicts: Vec<usize>,
 }
@@ -875,7 +877,7 @@ impl ReasoningKeyRecord {
         use routectl_core::wire_check::DeclaredEdit;
 
         let internal = &mut req.routectl_internal;
-        internal.chat_reasoning_key = self.key;
+        internal.chat_reasoning_keys = self.keys;
         internal.chat_reasoning_value_conflict = !self.conflicts.is_empty();
         for index in self.conflicts {
             if let Ok(edit) = DeclaredEdit::new(
@@ -889,9 +891,9 @@ impl ReasoningKeyRecord {
     }
 }
 
-/// The reasoning key of the last assistant turn carrying non-null
-/// reasoning, and every assistant turn carrying both keys with different
-/// values.
+/// The reasoning key of each assistant turn carrying non-null reasoning,
+/// by client index, and every assistant turn carrying both keys with
+/// different values.
 fn record_reasoning_keys(body: &Value) -> ReasoningKeyRecord {
     use routectl_core::ChatReasoningKey;
 
@@ -899,23 +901,26 @@ fn record_reasoning_keys(body: &Value) -> ReasoningKeyRecord {
     let Some(messages) = body.get("messages").and_then(Value::as_array) else {
         return record;
     };
+    let mut keys = Vec::with_capacity(messages.len());
     for (index, msg) in messages.iter().enumerate() {
-        if msg.get("role").and_then(Value::as_str) != Some("assistant") {
-            continue;
-        }
         let present = |key: &str| msg.get(key).filter(|v| !v.is_null());
+        let is_assistant = msg.get("role").and_then(Value::as_str) == Some("assistant");
         let key = match (present("reasoning"), present("reasoning_content")) {
+            _ if !is_assistant => None,
             (Some(r), Some(rc)) => {
                 if r != rc {
                     record.conflicts.push(index);
                 }
-                ChatReasoningKey::Both
+                Some(ChatReasoningKey::Both)
             }
-            (Some(_), None) => ChatReasoningKey::Reasoning,
-            (None, Some(_)) => ChatReasoningKey::ReasoningContent,
-            (None, None) => continue,
+            (Some(_), None) => Some(ChatReasoningKey::Reasoning),
+            (None, Some(_)) => Some(ChatReasoningKey::ReasoningContent),
+            (None, None) => None,
         };
-        record.key = Some(key);
+        keys.push(key);
+    }
+    if keys.iter().any(Option::is_some) {
+        record.keys = keys;
     }
     record
 }
@@ -3164,76 +3169,68 @@ mod tests {
     }
 
     #[test]
-    fn ingress_records_the_reasoning_key_of_the_last_assistant_turn_carrying_reasoning() {
+    fn ingress_records_the_reasoning_key_of_each_message_by_client_index() {
         use routectl_core::ChatReasoningKey::{Both, Reasoning, ReasoningContent};
 
         let user = json!({"role": "user", "content": "hi"});
+        let system = json!({"role": "system", "content": "be brief"});
+        let tool = json!({"role": "tool", "tool_call_id": "call_1", "content": "found it"});
         let rows = [
             (
                 "no reasoning anywhere",
                 vec![user.clone(), assistant(json!({}))],
-                None,
+                vec![],
             ),
             (
                 "both keys null",
                 vec![assistant(
                     json!({"reasoning": null, "reasoning_content": null}),
                 )],
-                None,
+                vec![],
             ),
             (
                 "reasoning on a user turn only",
                 vec![json!({"role": "user", "content": "hi", "reasoning": "r"})],
-                None,
+                vec![],
             ),
             (
                 "reasoning only",
                 vec![user.clone(), assistant(json!({"reasoning": "r"}))],
-                Some(Reasoning),
+                vec![None, Some(Reasoning)],
             ),
             (
                 "reasoning_content only",
                 vec![user.clone(), assistant(json!({"reasoning_content": "r"}))],
-                Some(ReasoningContent),
+                vec![None, Some(ReasoningContent)],
             ),
             (
                 "both keys, equal values",
                 vec![assistant(
                     json!({"reasoning": "r", "reasoning_content": "r"}),
                 )],
-                Some(Both),
+                vec![Some(Both)],
             ),
             (
                 "null reasoning beside reasoning_content",
                 vec![assistant(
                     json!({"reasoning": null, "reasoning_content": "r"}),
                 )],
-                Some(ReasoningContent),
+                vec![Some(ReasoningContent)],
             ),
             (
                 "reasoning beside a null reasoning_content",
                 vec![assistant(
                     json!({"reasoning": "r", "reasoning_content": null}),
                 )],
-                Some(Reasoning),
+                vec![Some(Reasoning)],
             ),
             (
-                "reasoning_content then reasoning",
+                "reasoning on a user turn beside an assistant turn's",
                 vec![
+                    json!({"role": "user", "content": "hi", "reasoning": "r"}),
                     assistant(json!({"reasoning_content": "a"})),
-                    user.clone(),
-                    assistant(json!({"reasoning": "b"})),
                 ],
-                Some(Reasoning),
-            ),
-            (
-                "reasoning then reasoning_content",
-                vec![
-                    assistant(json!({"reasoning": "a"})),
-                    user.clone(),
-                    assistant(json!({"reasoning_content": "b"})),
-                ],
-                Some(ReasoningContent),
+                vec![None, Some(ReasoningContent)],
             ),
             (
                 "a later assistant turn without reasoning",
@@ -3242,7 +3239,28 @@ mod tests {
                     user.clone(),
                     assistant(json!({})),
                 ],
-                Some(ReasoningContent),
+                vec![Some(ReasoningContent), None, None],
+            ),
+            (
+                "both-key turns, then a reasoning_content pad turn, behind a system turn",
+                vec![
+                    system,
+                    user.clone(),
+                    assistant(json!({"reasoning": "a", "reasoning_content": "a"})),
+                    tool.clone(),
+                    assistant(json!({"reasoning": "b", "reasoning_content": "b"})),
+                    tool,
+                    assistant(json!({"reasoning_content": " "})),
+                ],
+                vec![
+                    None,
+                    None,
+                    Some(Both),
+                    None,
+                    Some(Both),
+                    None,
+                    Some(ReasoningContent),
+                ],
             ),
         ];
 
@@ -3251,7 +3269,7 @@ mod tests {
             let req = parse_messages(messages);
 
             // Assert
-            assert_eq!(req.routectl_internal.chat_reasoning_key, expected, "{row}");
+            assert_eq!(req.routectl_internal.chat_reasoning_keys, expected, "{row}");
         }
     }
 
@@ -3279,8 +3297,14 @@ mod tests {
             .collect();
         assert_eq!(assistants, vec![Some("kept"), Some("kept 2")]);
         assert_eq!(
-            req.routectl_internal.chat_reasoning_key,
-            Some(routectl_core::ChatReasoningKey::Both)
+            req.routectl_internal.chat_reasoning_keys,
+            [
+                None,
+                None,
+                Some(routectl_core::ChatReasoningKey::Both),
+                None,
+                Some(routectl_core::ChatReasoningKey::Both)
+            ]
         );
         assert!(req.routectl_internal.chat_reasoning_value_conflict);
         assert_eq!(

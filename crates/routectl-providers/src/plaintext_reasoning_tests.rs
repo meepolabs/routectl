@@ -79,7 +79,7 @@ fn declares_each_recorded_chat_key_at_the_client_index() {
     for (row, key, want) in rows {
         let mut req = request(vec![assistant(None), assistant(Some("thought"))]);
         req.routectl_internal.provenance = RequestProvenance::OpenaiIngress;
-        req.routectl_internal.chat_reasoning_key = Some(key);
+        req.routectl_internal.chat_reasoning_keys = vec![None, None, None, Some(key)];
         req.routectl_internal.chat_message_indices = vec![2, 3];
 
         let (lost, paths) = strip(&req);
@@ -87,6 +87,36 @@ fn declares_each_recorded_chat_key_at_the_client_index() {
         assert!(lost, "{row}");
         assert_eq!(paths, want, "{row}");
     }
+}
+
+/// A client that wrote both keys on earlier turns and one key on a later
+/// pad turn is declared under each turn's own keys, not the last turn's.
+#[test]
+fn declares_each_message_under_the_keys_its_client_wrote_on_that_message() {
+    use ChatReasoningKey::{Both, ReasoningContent};
+    let mut req = request(vec![
+        assistant(Some("one")),
+        assistant(Some("two")),
+        assistant(Some(" ")),
+    ]);
+    req.routectl_internal.provenance = RequestProvenance::OpenaiIngress;
+    req.routectl_internal.chat_reasoning_keys =
+        vec![None, Some(Both), Some(Both), Some(ReasoningContent)];
+    req.routectl_internal.chat_message_indices = vec![1, 2, 3];
+
+    let (lost, paths) = strip(&req);
+
+    assert!(lost);
+    assert_eq!(
+        paths,
+        [
+            "/messages/1/reasoning",
+            "/messages/1/reasoning_content",
+            "/messages/2/reasoning",
+            "/messages/2/reasoning_content",
+            "/messages/3/reasoning_content",
+        ]
+    );
 }
 
 #[test]
@@ -116,7 +146,7 @@ fn a_chat_request_with_no_recorded_key_counts_and_declares_nothing() {
 fn an_index_record_that_no_longer_matches_declares_nothing_but_still_loses() {
     let mut req = request(vec![assistant(Some("thought"))]);
     req.routectl_internal.provenance = RequestProvenance::OpenaiIngress;
-    req.routectl_internal.chat_reasoning_key = Some(ChatReasoningKey::Reasoning);
+    req.routectl_internal.chat_reasoning_keys = vec![Some(ChatReasoningKey::Reasoning)];
     req.routectl_internal.chat_message_indices = vec![0, 1, 2];
 
     let (lost, paths) = strip(&req);

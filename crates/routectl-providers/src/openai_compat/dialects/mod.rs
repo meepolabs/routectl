@@ -53,9 +53,10 @@ pub trait Dialect: Send + Sync {
     ///   - OpenRouter: plain-text reasoning goes out as a typed
     ///     `reasoning_details` entry; an existing array is kept as-is.
     ///   - OpenAI / Passthrough / RawThinkTag (the default): each
-    ///     assistant turn's reasoning goes out under every key the Chat
-    ///     client wrote it under, with the canonical value; a request
-    ///     with no recorded key keeps canonical `reasoning`.
+    ///     assistant turn's reasoning goes out under the one key the Chat
+    ///     client wrote on that turn, with the canonical value: a turn that
+    ///     carried both keys goes out under `reasoning_content` alone, and
+    ///     a turn with no recorded key keeps canonical `reasoning`.
     ///
     /// Called by the egress runtime whenever history reasoning is not
     /// stripped: `history_reasoning = "preserve"`, or `"auto"` on a
@@ -114,12 +115,14 @@ pub trait Dialect: Send + Sync {
 }
 
 /// What the history-reasoning step knows about a request beyond its body:
-/// the reasoning key the Chat client wrote, where each edit the step makes
-/// is declared to the wire check, and whether it stripped any reasoning.
-/// The default knows no key and declares nothing.
+/// the reasoning key the Chat client wrote on each message, where each edit
+/// the step makes is declared to the wire check, and whether it stripped any
+/// reasoning. The default knows no client key (every message reads as
+/// canonical `reasoning`) and declares nothing.
 #[derive(Default)]
 pub struct HistoryReplay<'a> {
-    key: Option<ChatReasoningKey>,
+    req: Option<&'a ChatRequest>,
+    leading: usize,
     tap: Option<&'a WireTap>,
     indices: MessageIndices<'a>,
     stripped: Cell<bool>,
@@ -160,7 +163,8 @@ impl<'a> HistoryReplay<'a> {
             MessageIndices::Unmatched
         };
         Self {
-            key: req.routectl_internal.chat_reasoning_key,
+            req: Some(req),
+            leading,
             tap: crate::wire_declare::tap(req),
             indices,
             stripped: Cell::new(false),
@@ -186,20 +190,19 @@ impl<'a> HistoryReplay<'a> {
         }
     }
 
-    /// The key or keys the client wrote prior-turn reasoning under;
-    /// canonical `reasoning` when no key is recorded.
-    pub(crate) const fn client_keys(&self) -> &'static [&'static str] {
-        match self.key {
-            Some(ChatReasoningKey::ReasoningContent) => &["reasoning_content"],
-            Some(ChatReasoningKey::Both) => &["reasoning", "reasoning_content"],
-            _ => &["reasoning"],
+    /// The key the client wrote the reasoning of the message at wire index
+    /// `wire` under: canonical `reasoning` for a request with no client
+    /// record, `None` when the message carried no recorded key or the
+    /// record no longer matches the body.
+    pub(crate) fn client_key(&self, wire: usize) -> Option<ChatReasoningKey> {
+        let Some(req) = self.req else {
+            return Some(ChatReasoningKey::Reasoning);
+        };
+        if matches!(self.indices, MessageIndices::Unmatched) {
+            return None;
         }
-    }
-
-    /// True when the client wrote reasoning under some key other than
-    /// canonical `reasoning` alone.
-    pub(crate) fn renames_reasoning(&self) -> bool {
-        self.client_keys() != ["reasoning"]
+        wire.checked_sub(self.leading)
+            .and_then(|index| crate::wire_declare::client_reasoning_key(req, index))
     }
 
     /// Declare an edit at `key` of the message at wire index `wire`, when

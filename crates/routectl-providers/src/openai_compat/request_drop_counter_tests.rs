@@ -737,7 +737,7 @@ fn an_unmodeled_thinking_type_counts_one_openai_compat_drop() {
 fn unequal_reasoning_keys_count_one_openai_compat_value_conflict_per_request() {
     // Arrange
     let mut req = simple_req("m");
-    req.routectl_internal.chat_reasoning_key = Some(routectl_core::ChatReasoningKey::Both);
+    req.routectl_internal.chat_reasoning_keys = vec![Some(routectl_core::ChatReasoningKey::Both)];
     req.routectl_internal.chat_reasoning_value_conflict = true;
     req.routectl_internal.observation = Some(routectl_core::RequestObservation::new());
     let read = || compat_drop_count("history_reasoning_value_conflict");
@@ -755,7 +755,7 @@ fn unequal_reasoning_keys_count_one_openai_compat_value_conflict_per_request() {
 fn reasoning_keys_without_a_value_conflict_count_nothing() {
     // Arrange
     let mut req = simple_req("m");
-    req.routectl_internal.chat_reasoning_key = Some(routectl_core::ChatReasoningKey::Both);
+    req.routectl_internal.chat_reasoning_keys = vec![Some(routectl_core::ChatReasoningKey::Both)];
 
     // Act + Assert
     wire_uncounted(&req, None, "history_reasoning_value_conflict");

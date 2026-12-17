@@ -34,7 +34,9 @@ fn tool_call() -> Value {
 }
 
 /// A multi-turn tool conversation: an assistant turn carrying reasoning
-/// and a tool call, its tool result, and the next user turn.
+/// and a tool call, its tool result, and the next user turn. `key` is the
+/// spelling a Chat client wrote the assistant turn under; `None` makes a
+/// library request, which records none.
 fn tool_conversation(key: Option<ChatReasoningKey>) -> ChatRequest {
     let mut req = ChatRequest {
         model: "m".into(),
@@ -54,7 +56,9 @@ fn tool_conversation(key: Option<ChatReasoningKey>) -> ChatRequest {
         .into(),
         ..Default::default()
     };
-    req.routectl_internal.chat_reasoning_key = key;
+    if key.is_some() {
+        req.routectl_internal.chat_reasoning_keys = vec![None, key, None, None];
+    }
     req
 }
 
@@ -117,7 +121,7 @@ type Edit = (EditSite, String, EditKind);
 const THOUGHT: &str = "I should call lookup";
 
 #[test]
-fn generic_dialects_send_the_reasoning_under_every_key_the_client_wrote() {
+fn generic_dialects_send_the_reasoning_under_one_key_the_client_wrote() {
     use ChatReasoningKey::{Both, Reasoning, ReasoningContent};
 
     let generic = [
@@ -132,7 +136,7 @@ fn generic_dialects_send_the_reasoning_under_every_key_the_client_wrote() {
             Some(ReasoningContent),
             &["reasoning_content"],
         ),
-        ("both", Some(Both), &["reasoning", "reasoning_content"]),
+        ("both", Some(Both), &["reasoning_content"]),
         ("library request", None, &["reasoning"]),
     ];
     for dialect in generic {
@@ -155,7 +159,12 @@ fn generic_dialects_send_the_reasoning_under_every_key_the_client_wrote() {
                     body["messages"][1]["tool_calls"][0]["id"], "call_1",
                     "{name}"
                 );
-                assert!(reasoning_edits(&edits).is_empty(), "{name}: {edits:?}");
+                let want_edits = if key == Some(Both) {
+                    vec![rename("/messages/1/reasoning", EditKind::Remove)]
+                } else {
+                    vec![]
+                };
+                assert_eq!(reasoning_edits(&edits), want_edits, "{name}");
             }
         }
     }
@@ -456,6 +465,14 @@ fn reasoning_edits_name_the_client_index_behind_a_lowered_system() {
         "be brief\nstay brief".into(),
     ));
     req.routectl_internal.chat_message_indices = vec![1, 3, 4, 5];
+    req.routectl_internal.chat_reasoning_keys = vec![
+        None,
+        None,
+        None,
+        Some(ChatReasoningKey::Reasoning),
+        None,
+        None,
+    ];
 
     // Act
     let (body, edits) = run(&req, ReasoningDialect::OpenRouter, HistoryReasoning::Auto);

@@ -232,10 +232,10 @@ pub enum RequestProvenance {
     ResponsesIngress,
 }
 
-/// Which spelling a Chat Completions client used for an assistant turn's
+/// Which spelling a Chat Completions client used for one assistant turn's
 /// prior-turn reasoning. The Chat ingress folds both spellings onto
-/// [`Message::reasoning`], so this record is the only place the client's own
-/// key survives.
+/// [`Message::reasoning`], so its per-message record of these is the only
+/// place the client's own key survives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ChatReasoningKey {
@@ -245,6 +245,18 @@ pub enum ChatReasoningKey {
     ReasoningContent,
     /// The turn carried both keys, each non-null.
     Both,
+}
+
+impl ChatReasoningKey {
+    /// The wire key or keys the turn carried its reasoning under.
+    #[must_use]
+    pub const fn keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Reasoning => &["reasoning"],
+            Self::ReasoningContent => &["reasoning_content"],
+            Self::Both => &["reasoning", "reasoning_content"],
+        }
+    }
 }
 
 /// One preserved Responses `input[]` item plus the number of MODELED
@@ -419,7 +431,7 @@ pub struct ResponsesCacheBreakpoint {
 /// `responses_namespaces`, `responses_developer_turns`,
 /// `responses_item_members`, `inbound_session_key`,
 /// `inbound_session_key_derived`, `forwarded_bearer`, `provenance`, `anthropic_thinking_display`,
-/// `anthropic_thinking`, `chat_reasoning_key`, `chat_reasoning_value_conflict`,
+/// `anthropic_thinking`, `chat_reasoning_keys`, `chat_reasoning_value_conflict`,
 /// `chat_message_indices`), which
 /// egresses read and re-emit deliberately rather than by serialization.
 /// The same holds for the per-request `withheld_betas` the router sets, the
@@ -774,12 +786,13 @@ pub struct RoutectlInternal {
     /// when the transcript is correctly paired, and for library consumers.
     pub transcript_defect: Option<crate::tool_pairing::ToolPairingDefect>,
 
-    /// The reasoning key the Chat client wrote on the last assistant turn
-    /// that carried non-null reasoning, recorded by the Chat ingress before
-    /// it folds both spellings onto [`Message::reasoning`]. `None` when no
-    /// assistant turn carried any, for every other ingress, and for library
-    /// consumers.
-    pub chat_reasoning_key: Option<ChatReasoningKey>,
+    /// The reasoning key the Chat client wrote on each of its messages, by
+    /// client index (see [`Self::chat_message_indices`]), recorded by the
+    /// Chat ingress before it folds both spellings onto
+    /// [`Message::reasoning`]. An entry is `None` for a message that carried
+    /// no non-null reasoning and for every non-assistant message. Empty for
+    /// every other ingress and for library consumers.
+    pub chat_reasoning_keys: Vec<Option<ChatReasoningKey>>,
 
     /// True when at least one assistant turn carried both reasoning keys
     /// with different non-null values; canonical keeps the `reasoning`
