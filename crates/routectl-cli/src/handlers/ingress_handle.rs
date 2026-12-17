@@ -645,6 +645,7 @@ async fn stream_response<A: IngressAdapter + 'static>(
         ),
         model: req.model.clone(),
         render: RenderContext::of(&req),
+        early_opening: None,
     };
     let turn = StreamTurn {
         session_key,

@@ -28,8 +28,8 @@ use routectl_core::{
 };
 
 use super::{
-    ErrorEnvelopeShape, IngressAdapter, IngressStreamState, RenderContext, ResponseEdits, SseEvent,
-    StreamErrorClass, StreamRequestContext,
+    ErrorEnvelopeShape, IngressAdapter, IngressStreamState, RenderContext, ResponseEdits,
+    ShownOpening, SseEvent, StreamErrorClass, StreamRequestContext,
 };
 
 /// The format tag the canonical layer uses for Anthropic-shape
@@ -121,10 +121,14 @@ pub struct AnthropicStreamState {
     /// Opening input-token count seeded from the request context (the
     /// selected opening on a metered stream). Emitted as
     /// `usage.input_tokens` on a `message_start` whose opening chunk
-    /// carries no upstream first-event usage, and on the early frame. The
-    /// terminal `message_delta` carries the authoritative upstream count.
-    /// Defaults to 0 on the `Default` path.
+    /// carries no upstream first-event usage, and on an early frame with no
+    /// `early_opening`. The terminal `message_delta` carries the
+    /// authoritative upstream count. Defaults to 0 on the `Default` path.
     pub(super) input_tokens_estimate: u64,
+    /// The in-flight attempt's opening usage from the request context. The
+    /// early frame renders it in place of the estimate; the response check
+    /// declares it unless its attempt served.
+    pub(super) early_opening: Option<ShownOpening>,
     /// What an Anthropic upstream carried beyond the canonical chunk, and
     /// how its blocks map onto the ones this render opened.
     carried: stream_carriage::CarriedState,
@@ -362,13 +366,15 @@ impl IngressAdapter for AnthropicIngress {
 
     fn early_frame(&self, state: &mut dyn IngressStreamState) -> Vec<SseEvent> {
         // Warm-hold first body byte: flush the synthesized message_start
-        // (carrying the local input-token estimate seeded on the state) and
-        // mark the state started so the real first-content chunk dedups it
-        // via the `!state.started` guard in `render_chunk_internal`.
+        // (carrying the shown opening when the context had one, else the
+        // input-token estimate seeded on the state) and mark the state
+        // started so the real first-content chunk dedups it via the
+        // `!state.started` guard in `render_chunk_internal`.
         let s = anthropic_state_mut(state);
         let mut events = Vec::new();
         if !s.started {
-            emit_message_start(s, None, None, &mut events);
+            let shown = s.early_opening.as_ref().map(|shown| shown.usage().clone());
+            emit_message_start(s, shown.as_ref(), None, &mut events);
             s.started = true;
         }
         events

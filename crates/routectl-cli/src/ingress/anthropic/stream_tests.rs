@@ -1604,6 +1604,7 @@ fn message_start_uses_req_model_when_chunk_carries_no_model() {
         model: "claude-opus-4-7".to_string(),
         input_tokens_estimate: 0,
         render: Default::default(),
+        early_opening: None,
     });
     let chunk = ChatChunk {
         id: "msg_01".into(),
@@ -1651,6 +1652,7 @@ fn message_start_carries_input_token_estimate_with_zero_output() {
         model: "claude-opus-4-7".to_string(),
         input_tokens_estimate: 137,
         render: Default::default(),
+        early_opening: None,
     });
 
     // Act: render the first chunk, which triggers message_start.

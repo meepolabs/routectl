@@ -3314,6 +3314,7 @@ async fn stream_gate_fast_ok_renders_message_start_with_estimate_no_early_frame(
         input_tokens_estimate: 42,
         model: "m".into(),
         render: Default::default(),
+        early_opening: None,
     };
 
     // Act
@@ -3434,6 +3435,7 @@ async fn warm_render_first_byte_is_message_start_with_estimate_no_duplicate() {
         input_tokens_estimate: 77,
         model: "m".into(),
         render: Default::default(),
+        early_opening: None,
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
 
@@ -3583,6 +3585,7 @@ async fn warm_render_dispatch_err_emits_one_terminal_error_and_pre_content_row()
             input_tokens_estimate: 10,
             model: "m".into(),
             render: Default::default(),
+            early_opening: None,
         };
         let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
 
@@ -3713,6 +3716,7 @@ async fn warm_render_cancels_pending_dispatch_on_client_disconnect_before_conten
         input_tokens_estimate: 5,
         model: "m".into(),
         render: Default::default(),
+        early_opening: None,
     };
     let (tx, mut rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
 
@@ -3781,6 +3785,7 @@ async fn stream_gate_grace_expiry_commits_sse_response() {
         input_tokens_estimate: 5,
         model: "m".into(),
         render: Default::default(),
+        early_opening: None,
     };
 
     // Act: with paused time + a pending dispatch, the runtime auto-advances to
@@ -3832,6 +3837,7 @@ async fn warm_render_ok_then_mid_stream_error_marks_mid_stream_stage() {
         input_tokens_estimate: 10,
         model: "m".into(),
         render: Default::default(),
+        early_opening: None,
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
 
@@ -3918,6 +3924,7 @@ async fn warm_render_post_content_anthropic_error_is_terminal_with_preserved_typ
         input_tokens_estimate: 10,
         model: "m".into(),
         render: Default::default(),
+        early_opening: None,
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
 
@@ -4001,6 +4008,7 @@ async fn warm_render_client_disconnect_before_flush_drops_to_client_disconnect()
         input_tokens_estimate: 10,
         model: "m".into(),
         render: Default::default(),
+        early_opening: None,
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
     drop(rx);
@@ -4061,6 +4069,7 @@ async fn warm_render_openai_dialect_commits_with_no_leading_early_frame() {
         input_tokens_estimate: 5,
         model: "m".into(),
         render: Default::default(),
+        early_opening: None,
     };
 
     // Act
@@ -4112,6 +4121,7 @@ async fn warm_render_openai_dialect_commits_with_no_leading_early_frame() {
                 input_tokens_estimate: 5,
                 model: "m".into(),
                 render: Default::default(),
+                early_opening: None,
             },
         ),
     )

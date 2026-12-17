@@ -92,6 +92,7 @@ pub(super) fn metered_turn(
             input_tokens_estimate: meter.raw_tokens(),
             model: req.model.clone(),
             render: Default::default(),
+            early_opening: None,
         },
         meter: Some(meter),
         evidence: crate::handlers::stream_evidence_settle::StreamEvidenceSlot::default(),

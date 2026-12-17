@@ -35,9 +35,11 @@ pub mod openai_responses;
 mod openai_tool_identity;
 mod response_edits;
 pub mod session_key;
+mod shown_opening;
 
 pub use conversation_key::ConversationKeySalt;
 pub use response_edits::ResponseEdits;
+pub use shown_opening::ShownOpening;
 
 /// Header used by harnesses that can override the canonical `model`
 /// field directly to pin routing to a specific configured alias.
@@ -911,14 +913,24 @@ pub enum ErrorEnvelopeShape {
 ///   id when the upstream stream's first chunk carries no model string.
 /// - `render`: the request-scoped values the complete-body render also
 ///   reads (see [`RenderContext`]).
+/// - `early_opening`: the in-flight attempt's first-event opening usage,
+///   read from the router's attempt slot before the dispatch committed
+///   (see [`ShownOpening`]). When set, the Anthropic early frame renders it
+///   field for field (input plus the disjoint cache fields) in place of
+///   `input_tokens_estimate`; when that attempt then does not serve, the
+///   response check declares it as it declares the estimate, plus an Add at
+///   each `/usage` cache path it rendered. `None` leaves the early frame on
+///   the estimate.
 ///
-/// The Anthropic adapter reads the first two; the Responses adapter reads
-/// `render`; the OpenAI adapter ignores the context entirely.
+/// The Anthropic adapter reads `input_tokens_estimate`, `model` and
+/// `early_opening`; the Responses adapter reads `render`; the OpenAI
+/// adapter ignores the context entirely.
 #[derive(Debug, Clone, Default)]
 pub struct StreamRequestContext {
     pub input_tokens_estimate: u64,
     pub model: String,
     pub render: RenderContext,
+    pub early_opening: Option<ShownOpening>,
 }
 
 /// Request-derived values a renderer needs that the canonical response
@@ -1045,10 +1057,11 @@ pub trait IngressAdapter: Send + Sync {
     /// flushes the head. Emit-then-dispatch is the invariant the warm
     /// render task relies on.
     ///
-    /// The Anthropic adapter emits a synthesized `message_start` carrying
-    /// the local input-token estimate from `state` and marks the state
-    /// started, so the real first-content chunk dedups it (no duplicate
-    /// `message_start`). The OpenAI and Responses dialects emit nothing
+    /// The Anthropic adapter emits a synthesized `message_start` and marks
+    /// the state started, so the real first-content chunk dedups it (no
+    /// duplicate `message_start`). Its usage is the context's
+    /// `early_opening` field for field when one was set, else the
+    /// input-token estimate from `state`. The OpenAI and Responses dialects emit nothing
     /// here -- their axum `KeepAlive` comment frame is the flush trigger.
     /// Default: no-op, so a dialect with no synthetic head compiles
     /// against the trait unchanged.
@@ -1058,7 +1071,11 @@ pub trait IngressAdapter: Send + Sync {
 
     /// Declare into `edits` the response edits the frames [`Self::early_frame`]
     /// already sent made, for a response check installed after they went
-    /// out. Default: nothing, matching the default empty early frame.
+    /// out. Called once the dispatch has resolved, so an Anthropic early
+    /// frame that showed an opening knows whether that attempt served: if it
+    /// did, the usage is the serving upstream's own and nothing is declared;
+    /// if not, it is declared like the estimate. Default: nothing, matching
+    /// the default empty early frame.
     fn declare_early_frame_edits(
         &self,
         _state: &mut dyn IngressStreamState,

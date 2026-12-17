@@ -17,7 +17,7 @@ use super::stream_carriage::{
 };
 use super::stream_edits::{
     declare_estimated_start_usage, declare_minted_start_id, declare_opening_carry,
-    declare_stop_drop, declare_straggler_drop, declare_usage_fill,
+    declare_shown_opening_usage, declare_stop_drop, declare_straggler_drop, declare_usage_fill,
 };
 use super::stream_opaque::replay_opaque_events;
 use super::{
@@ -69,13 +69,22 @@ pub(super) fn render_chunk_declared(
 }
 
 /// Declare the edits the `message_start` already sent made: a minted id,
-/// and the estimate standing in for an upstream first-event usage.
+/// and a usage standing in for the serving upstream's first-event usage.
+/// That is the request-seeded estimate, or a shown opening whose attempt
+/// did not serve (declared at `/usage` and at each cache path it rendered).
+/// A shown opening whose attempt served is the upstream's own and declares
+/// nothing.
 pub(super) fn declare_sent_start_edits(state: &AnthropicStreamState, edits: &mut ResponseEdits) {
     if !state.started {
         return;
     }
     declare_minted_start_id(state.minted_start_id, edits);
     declare_estimated_start_usage(state.estimated_start_usage, edits);
+    if let Some(shown) = state.early_opening.as_ref().filter(|shown| !shown.served())
+        && let Value::Object(usage) = opening_usage_json(shown.usage())
+    {
+        declare_shown_opening_usage(&usage, edits);
+    }
 }
 
 fn render_chunk_events(
@@ -786,6 +795,7 @@ pub(super) fn new_state(ctx: &StreamRequestContext) -> AnthropicStreamState {
     AnthropicStreamState {
         req_model: (!ctx.model.is_empty()).then(|| ctx.model.clone()),
         input_tokens_estimate: ctx.input_tokens_estimate,
+        early_opening: ctx.early_opening.clone(),
         ..Default::default()
     }
 }

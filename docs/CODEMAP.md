@@ -8599,6 +8599,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   dialect keeps only its own VOCABULARY and delegates the tail here.
   `derive_missing_session_key` fills a keyless request's key from
   `conversation_key` at arrival and sets `inbound_session_key_derived`
+- `src/ingress/shown_opening.rs` -- `ShownOpening`: an in-flight attempt's
+  first-event `OpeningUsage` read from a router `AttemptOpening` slot
+  (`snapshot`), carried on `StreamRequestContext::early_opening` for the
+  Anthropic early frame; `served()` is true when that attempt id is the
+  slot's committed one (identity, never value equality)
 - `src/ingress/openai.rs` -- OpenAI Chat Completions ingress; lifts the
   leading `role:"system"` / `role:"developer"` messages into `req.system`
   (preserving per-block `cache_control`), promotes the Cursor-style

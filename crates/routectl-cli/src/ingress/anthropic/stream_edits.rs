@@ -2,8 +2,10 @@
 //! withholds after `message_stop`, a repeated stop reason, and the closing
 //! usage counts it fills or restates.
 
-use routectl_core::wire_check::{EditKind, EditSite};
+use routectl_core::wire_check::{EditKind, EditSite, WirePath};
 use routectl_core::{ChatChunk, UsageDelta, UsageInputSource};
+
+use serde_json::{Map, Value};
 
 use crate::ingress::ResponseEdits;
 
@@ -120,5 +122,29 @@ pub(super) fn declare_minted_start_id(minted: bool, edits: &mut ResponseEdits) {
 pub(super) fn declare_estimated_start_usage(estimated: bool, edits: &mut ResponseEdits) {
     if estimated {
         edits.declare(EditSite::StreamEnvelopeStamp, "/usage", EditKind::Add);
+    }
+}
+
+/// A shown opening whose attempt did not serve stands in for a usage, as
+/// the estimate does; each member it rendered beyond the estimate's own
+/// (the cache counts and their per-TTL breakdown) is declared at its path.
+pub(super) fn declare_shown_opening_usage(usage: &Map<String, Value>, edits: &mut ResponseEdits) {
+    declare_estimated_start_usage(true, edits);
+    let base = WirePath::root().child("usage");
+    for (key, value) in usage {
+        if key == "input_tokens" || key == "output_tokens" {
+            continue;
+        }
+        let path = base.child(key);
+        if let Value::Object(members) = value {
+            for member in members.keys() {
+                edits.declare_at(
+                    EditSite::StreamEnvelopeStamp,
+                    || path.child(member),
+                    EditKind::Add,
+                );
+            }
+        }
+        edits.declare_at(EditSite::StreamEnvelopeStamp, || path, EditKind::Add);
     }
 }
