@@ -1176,6 +1176,8 @@ list with more narrative.
 
 ### Fixed
 
+- **The wire check no longer reports lossless reasoning rewrites on openai-compat lanes.** With `history_reasoning = "preserve"`, a client's prior-turn `reasoning_details` array sent upstream as `reasoning_content` is declared when every entry is a plain `reasoning.text` entry and the text sent is their joined text (or the array holds no text and another key supplied it), as with the per-chunk entries routectl itself streams. An array holding an encrypted, redacted, summary or signed entry still counts as a loss. On the response leg, the `reasoning_details` a reasoning-lifting dialect (DeepSeek, vLLM) adds is declared whether the upstream named its reasoning `reasoning` or `reasoning_content`, as is every `reasoning` or null `reasoning_content` key a complete response drops. Reasoning text an upstream sends under `reasoning_content` beside a non-null `reasoning`, which routectl discards, is still reported.
+
 - **`routectl whoami` shows a seat with a stored refresh token as usable after its access token expires.** Such a seat now reads `expires_in:  access token expired <time> ago; refreshes on next use`, matching `routectl doctor`'s "logged in", instead of telling you to log in again. A seat past expiry with no refresh token still shows `expired <time> ago` with the login command for that seat.
 
 - **A SIGTERM or SIGINT sent once `routectl serve` answers on its port now drains and exits cleanly.** The daemon registers its stop-signal handlers before its listener answers, so a stop sent the moment `/health` first answers runs the graceful shutdown, including the usage drain, instead of killing the process and losing queued usage rows.
