@@ -839,6 +839,26 @@ fn linked_anchors(text: &str, prefix: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `CHANGELOG.md` and every repo-root `CHANGELOG-*.md` archive of an older
+/// release's detailed log, sorted by name.
+fn changelog_files(root: &Path) -> Vec<String> {
+    let mut archives: Vec<String> = std::fs::read_dir(root)
+        .expect("read the repository root")
+        .map(|entry| entry.expect("read a repository root entry"))
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| {
+            name.strip_prefix("CHANGELOG-")
+                .and_then(|rest| rest.strip_suffix(".md"))
+                .is_some()
+        })
+        .collect();
+    archives.sort();
+    std::iter::once("CHANGELOG.md".to_string())
+        .chain(archives)
+        .collect()
+}
+
 #[test]
 fn the_slug_rule_resolves_the_anchors_the_repo_already_links() {
     // Arrange
@@ -846,13 +866,15 @@ fn the_slug_rule_resolves_the_anchors_the_repo_already_links() {
     let read = |path: &str| {
         std::fs::read_to_string(root.join(path)).unwrap_or_else(|err| panic!("read {path}: {err}"))
     };
-    let changelog = read("CHANGELOG.md");
     let configuration = read("docs/CONFIGURATION.md");
     let contents = configuration
         .split_once("\n## Contents\n")
         .and_then(|(_, rest)| rest.split_once("\n## ").map(|(contents, _)| contents))
         .expect("CONFIGURATION.md has a Contents section");
-    let mut links = linked_anchors(&changelog, "docs/");
+    let mut links: Vec<(String, String)> = changelog_files(&root)
+        .iter()
+        .flat_map(|name| linked_anchors(&read(name), "docs/"))
+        .collect();
     let changelog_links = links.len();
     links.extend(
         linked_anchors(contents, "#")
