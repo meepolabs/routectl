@@ -627,10 +627,13 @@ development, not ready to use.
 | `providers.<name>.kind` | set `format` and `auth`: `anthropic-api` is `anthropic-messages` with `x-api-key` (`bearer` for an `oauth://` login or over `cloud`), `openai-compat` is `openai-chat` with `bearer`, `openai-responses` stays and takes `bearer`, `gemini` is `gemini` with `x-goog-api-key` (`auth_mode = "cloud-code"`: `gemini-cloud-code` with `bearer`), `bedrock` is `bedrock-invoke` (`api_shape = "converse"`: `bedrock-converse`) over `cloud` with `aws-sigv4` for an `aws://` credential or `bearer` for a key |
 | `providers.<name>.max_thinking_entry_bytes` | the thinking-cache entry cap is fixed at 1 MiB |
 | `providers.<name>.region` | set `cloud = { name = "aws", region = "<region>" }` |
+| `providers.<name>.seat_selection` | set `seat_selection` on the `[pools.<name>]` block that groups the accounts |
 | `providers.<name>.unsupported_features` | use `[capability.overrides.<provider>] unsupported` |
 | `registry` | set prices under `[models.X.pricing]` |
 | `retry.classes.<name>.fallback` | chains and pools fall back; an unknown failure stays terminal |
 | `retry.classes.<name>.retry` | write the count as `[retry.classes] <class> = <n>` |
+| `retry.retry_allowlist` | per-class retry counts live in `[retry.classes]`; write `[retry.classes] <class> = <n>` |
+| `retry.retry_denylist` | per-class retry counts live in `[retry.classes]`; write `[retry.classes] <class> = <n>` |
 | `retry.retry_on_429` | set `[retry.classes] rate-limited = <n>` |
 | `retry.retry_on_5xx` | set `[retry.classes] server-error = <n>` and `overloaded = <n>` |
 | `retry.retry_on_network` | set `[retry.classes] timeout = <n>` and `network-error = <n>` |

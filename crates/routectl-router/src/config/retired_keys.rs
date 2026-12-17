@@ -241,6 +241,11 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         replacement: "set `cloud = { name = \"aws\", region = \"<region>\" }`",
     },
     RetiredKey {
+        path: &["providers", ANY_ENTRY, "seat_selection"],
+        refused_value: None,
+        replacement: "set `seat_selection` on the `[pools.<name>]` block that groups the accounts",
+    },
+    RetiredKey {
         path: &["providers", ANY_ENTRY, "unsupported_features"],
         refused_value: None,
         replacement: "use `[capability.overrides.<provider>] unsupported`",
@@ -259,6 +264,18 @@ pub const RETIRED_KEYS: &[RetiredKey] = &[
         path: &["retry", "classes", ANY_ENTRY, "retry"],
         refused_value: None,
         replacement: "write the count as `[retry.classes] <class> = <n>`",
+    },
+    RetiredKey {
+        path: &["retry", "retry_allowlist"],
+        refused_value: None,
+        replacement: "per-class retry counts live in `[retry.classes]`; write \
+                      `[retry.classes] <class> = <n>`",
+    },
+    RetiredKey {
+        path: &["retry", "retry_denylist"],
+        refused_value: None,
+        replacement: "per-class retry counts live in `[retry.classes]`; write \
+                      `[retry.classes] <class> = <n>`",
     },
     RetiredKey {
         path: &["retry", "retry_on_429"],
