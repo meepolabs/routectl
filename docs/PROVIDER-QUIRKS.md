@@ -155,6 +155,8 @@ stream_first_byte_timeout_ms = 180000   # 3 min, all NIM-routed models benefit
 
 Need different timeouts on different routes? Split into separate `[providers.X]` entries.
 
+**One reasoning key per replayed turn.** NIM reads `reasoning` as an alias of `reasoning_content` and rejects a message carrying both as a duplicate field, so routectl sends each prior assistant turn's reasoning under one key: a turn the Chat client wrote under both keys goes out under `reasoning_content` alone.
+
 ### Anthropic (api.anthropic.com)
 
 The default config is expected to work for Claude 4.5/4.6 / Haiku 4.5 (not re-verified for this release). The two times you need extras:
