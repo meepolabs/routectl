@@ -538,13 +538,13 @@ fn renames_reasoning_content(msg: &Value) -> bool {
         && msg.get("reasoning").is_none_or(Value::is_null)
 }
 
-/// True when [`merge_reasoning_keys`] drops non-empty `reasoning_content`
-/// text because a non-null `reasoning` sits beside it: a loss no edit
+/// True when [`merge_reasoning_keys`] drops a `reasoning_content` value
+/// that holds something because a non-null `reasoning` sits beside it:
+/// any non-null value but `""`, whatever its type. That is a loss no edit
 /// explains, so no choice's `reasoning_content` is declared removed.
 fn discards_reasoning_content(msg: &Value) -> bool {
     msg.get("reasoning_content")
-        .and_then(Value::as_str)
-        .is_some_and(|text| !text.is_empty())
+        .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
         && msg.get("reasoning").is_some_and(|v| !v.is_null())
 }
 

@@ -533,8 +533,8 @@ fn the_wire_check_explains_a_streamed_reasoning_lift_and_only_it() {
 /// null with no `reasoning_content` to fill it; a null `reasoning` that
 /// `reasoning_content` fills is rewritten; a null `reasoning_content` is
 /// always dropped. Each such removal is declared, and withheld it is
-/// reported. Text under `reasoning_content` discarded beside a non-null
-/// `reasoning`, on any choice, stays a finding.
+/// reported. Any non-null `reasoning_content` other than `""` discarded
+/// beside a non-null `reasoning`, on any choice, stays a finding.
 #[test]
 fn the_wire_check_explains_each_reasoning_key_a_complete_body_loses() {
     use ReasoningDialect::{DeepSeek, OpenAi};
@@ -542,7 +542,7 @@ fn the_wire_check_explains_each_reasoning_key_a_complete_body_loses() {
     const R: &str = "/choices/0/message/reasoning";
     const RC: &str = "/choices/0/message/reasoning_content";
     const DETAILS: &str = "/choices/0/message/reasoning_details";
-    let rows: [CompleteRow; 10] = [
+    let rows: [CompleteRow; 17] = [
         (
             "lifted reasoning",
             json!({"reasoning": "why"}),
@@ -613,6 +613,55 @@ fn the_wire_check_explains_each_reasoning_key_a_complete_body_loses() {
             &[RC],
             &[RC],
         ),
+        (
+            "empty reasoning_content beside reasoning",
+            json!({"reasoning": "a", "reasoning_content": ""}),
+            OpenAi,
+            &[],
+            &[RC],
+        ),
+        (
+            "object reasoning_content beside reasoning",
+            json!({"reasoning": "a", "reasoning_content": {"text": "b"}}),
+            OpenAi,
+            &[RC],
+            &[RC],
+        ),
+        (
+            "array reasoning_content beside reasoning",
+            json!({"reasoning": "a", "reasoning_content": ["b"]}),
+            OpenAi,
+            &[RC],
+            &[RC],
+        ),
+        (
+            "number reasoning_content beside reasoning",
+            json!({"reasoning": "a", "reasoning_content": 42}),
+            OpenAi,
+            &[RC],
+            &[RC],
+        ),
+        (
+            "boolean reasoning_content beside empty reasoning",
+            json!({"reasoning": "", "reasoning_content": false}),
+            OpenAi,
+            &[RC],
+            &[RC],
+        ),
+        (
+            "object reasoning_content beside lifted reasoning",
+            json!({"reasoning": "a", "reasoning_content": {"text": "b"}}),
+            DeepSeek,
+            &[RC],
+            &[R, RC, DETAILS],
+        ),
+        (
+            "number reasoning_content beside empty reasoning, lifting",
+            json!({"reasoning": "", "reasoning_content": 42}),
+            DeepSeek,
+            &[RC],
+            &[R, RC],
+        ),
     ];
     for (name, reasoning, dialect, want_declared, want_undeclared) in rows {
         // Arrange
@@ -634,27 +683,44 @@ fn the_wire_check_explains_each_reasoning_key_a_complete_body_loses() {
 }
 
 /// The `reasoning_content` declaration names every choice, so a choice
-/// whose `reasoning_content` text is discarded keeps it from being
-/// declared even when another choice only drops a null one.
+/// whose `reasoning_content` value is discarded keeps it from being
+/// declared even when another choice only drops a null one; an empty
+/// string discarded the same way loses nothing and is declared.
 #[test]
 fn reasoning_content_discarded_on_one_choice_stays_a_finding_beside_a_null_drop() {
-    // Arrange
-    let upstream = json!({"id": "c", "model": "m", "choices": [
-        {"index": 0, "finish_reason": "stop",
-         "message": {"role": "assistant", "content": "x", "reasoning_content": null}},
-        {"index": 1, "finish_reason": "stop",
-         "message": {"role": "assistant", "content": "y", "reasoning": "a", "reasoning_content": "b"}}
-    ]});
+    let rows: [(&str, Value, &[&str]); 3] = [
+        (
+            "text",
+            json!("b"),
+            &[
+                "/choices/0/message/reasoning_content",
+                "/choices/1/message/reasoning_content",
+            ],
+        ),
+        (
+            "object",
+            json!({"text": "b"}),
+            &[
+                "/choices/0/message/reasoning_content",
+                "/choices/1/message/reasoning_content",
+            ],
+        ),
+        ("empty string", json!(""), &[]),
+    ];
+    for (name, discarded, want) in rows {
+        // Arrange
+        let upstream = json!({"id": "c", "model": "m", "choices": [
+            {"index": 0, "finish_reason": "stop",
+             "message": {"role": "assistant", "content": "x", "reasoning_content": null}},
+            {"index": 1, "finish_reason": "stop",
+             "message": {"role": "assistant", "content": "y", "reasoning": "a",
+                         "reasoning_content": discarded}}
+        ]});
 
-    // Act
-    let (declared, _) = complete_body_findings(&upstream, ReasoningDialect::OpenAi);
+        // Act
+        let (declared, _) = complete_body_findings(&upstream, ReasoningDialect::OpenAi);
 
-    // Assert
-    assert_eq!(
-        declared,
-        [
-            "/choices/0/message/reasoning_content",
-            "/choices/1/message/reasoning_content"
-        ]
-    );
+        // Assert
+        assert_eq!(declared, want, "{name}");
+    }
 }
