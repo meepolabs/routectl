@@ -104,8 +104,8 @@ default           = "gpt"
 ```
 
 `upstream` is the provider's own id for the model. Take it from the provider's model list.
-[Tested models](TESTED_MODELS.md) lists the ids the release run covered. The two ids above are examples and
-are not among them.
+[Tested models](TESTED_MODELS.md) lists the ids the release run covered. The two ids above are examples: the
+release run covered `gpt-6.2-sol` on a ChatGPT account, and not `gpt-6-luna`.
 
 With this file:
 

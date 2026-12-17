@@ -2095,7 +2095,7 @@ upstream = "gemini-3.1-flash-lite"
 
 Cloud Code model ids are the upstream's own. Which ids it serves is not
 verified while this format is under development; see
-[TESTED_MODELS.md](TESTED_MODELS.md#cloud-code-gemini-format--gemini-cloud-code-antigravity-oauth)
+[LIVE-MATRIX.md](LIVE-MATRIX.md#cloud-code-gemini-format--gemini-cloud-code-antigravity-oauth)
 for that format's entry. routectl WARNs when a model on this format sets
 `upstream` to `gemini-2.5-flash` or `gemini-2.5-pro`, and the warning
 names the id to use instead.

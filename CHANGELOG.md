@@ -108,7 +108,33 @@ Their settings exist in the config and the commands. Do not depend on them.
 
 ### Tested in the release run
 
-The table, the commits and the harness versions are on [Tested models](docs/TESTED_MODELS.md).
+The release run of 2026-12-17 ran Claude Code 2.1.341, Codex 0.177.1, Hermes Agent v1.0.2 and pi 1.9.1
+through routectl against real providers, on commit `4de15e52b`: 820 planned cells, PASS 646, FINDING 74,
+FAILED 8, NOT_RUN 92. The release is built from a later commit that adds one fix and the version number; the
+fix was run again on a sample of 38 cells and on the 12 cells it addressed, all passing apart from three
+findings already known. Per provider, over every harness:
+
+| Provider | Lane | Verdict | Covered | Outcomes |
+|---|---|---|---|---|
+| DeepSeek, OpenAI Chat format | `openai-compat.deepseek` | clean | 89 of 89 | PASS 89 |
+| DeepSeek, Anthropic Messages format | `anthropic-api.deepseek` | partial | 24 of 32 | PASS 24, NOT_RUN 8 |
+| opencode Go (provider) | `openai-compat.opencode` | new-findings | 32 of 32 | PASS 30, FINDING 2 |
+| OpenRouter, paid models | `openai-compat.openrouter-paid` | clean | 27 of 27 | PASS 27 |
+| Claude subscription account | `anthropic-api` | clean | 81 of 81 | PASS 59, FINDING 22 |
+| Claude subscription account, front proxy | `anthropic-api.front-proxy` | clean | 18 of 18 | PASS 18 |
+| ChatGPT subscription account | `openai-responses` | partial | 80 of 81 | PASS 80, FAILED 1 |
+| AWS Bedrock, Invoke | `bedrock-invoke` | partial | 96 of 99 | PASS 73, FINDING 23, NOT_RUN 3 |
+| AWS Bedrock, Converse | `bedrock-converse` | partial | 92 of 98 | PASS 69, FINDING 23, FAILED 6 |
+| AWS Bedrock, Mantle | `bedrock-mantle` | clean | 95 of 95 | PASS 93, FINDING 2 |
+| Gemini subscription account (under development) | `gemini-cloud-code` | not-tested | 0 of 81 | NOT_RUN 81 |
+| Ollama | `openai-compat.ollama` | clean | 27 of 27 | PASS 27 |
+| OpenRouter, free models | `openai-compat.openrouter` | clean | 27 of 27 | PASS 27 |
+| NVIDIA NIM | `openai-compat.nim` | partial | 32 of 33 | PASS 30, FINDING 2, FAILED 1 |
+
+clean means every planned cell ran and none showed a problem not already known (a FINDING can be a known
+one); partial means some cells did not run to the end; new-findings means a cell showed a new problem (both such
+problems are fixed in this release); not-tested means no cell ran. [Tested models](docs/TESTED_MODELS.md) has each harness on each provider, why each row that is not clean
+is not, the later runs, and what differs from the tested commit.
 
 ### Config keys removed or renamed since 0.9.0
 

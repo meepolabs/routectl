@@ -781,7 +781,7 @@ Ordered surfaces a version bump must touch:
    `crates/routectl-cli/tests/live_matrix/oauth_antigravity.rs` -- re-read
    the live catalog under the new pin and add whatever ids appeared.
 4. The servable-set snapshot rows and date in
-   [TESTED_MODELS.md](TESTED_MODELS.md#cloud-code-gemini-format--gemini-cloud-code-antigravity-oauth),
+   [LIVE-MATRIX.md](LIVE-MATRIX.md#cloud-code-gemini-format--gemini-cloud-code-antigravity-oauth),
    with the live evidence for each new id.
 
 **Host-rejection diagnostic:** a wrong-host lane and a legitimately
@@ -819,7 +819,7 @@ still succeeds. The upstream behavior described here is not re-verified
 for this release. The same ids on a `format = "gemini"` entry are LIVE and
 never warn -- the WARNING is scoped to the cloud-code lane. Verified
 replacements, and the fact that the id set churns weekly, are in
-[TESTED_MODELS.md](TESTED_MODELS.md#cloud-code-gemini-format--gemini-cloud-code-antigravity-oauth).
+[LIVE-MATRIX.md](LIVE-MATRIX.md#cloud-code-gemini-format--gemini-cloud-code-antigravity-oauth).
 
 **Reused unchanged from the api-key path:** `thinkingConfig` mapping, `thoughtSignature` reasoning replay, `functionDeclarations`
 tool schema, structured-output (`responseMimeType` / `responseSchema`)

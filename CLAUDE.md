@@ -72,7 +72,7 @@ contributor workflow source of truth.
 | Tune a specific upstream (DeepSeek v4 echo-back, NIM cold-start, Opus 4.7+ adaptive thinking, Bedrock beta withholding) | [docs/PROVIDER-QUIRKS.md](docs/PROVIDER-QUIRKS.md) |
 | Triage a failing request (logs, env filter, redaction, request_id correlation, auth-failure shapes) | [docs/LOGGING.md](docs/LOGGING.md) |
 | Investigate an upstream wire-shape bug (does routectl already handle this? where in the code?) | [docs/WIRE-GOTCHAS.md](docs/WIRE-GOTCHAS.md) |
-| Verify against the known-good live-matrix baseline | [docs/TESTED_MODELS.md](docs/TESTED_MODELS.md) |
+| See what the release run tested (harness by provider, versions, models) | [docs/TESTED_MODELS.md](docs/TESTED_MODELS.md) |
 | Capture and replay against your local corpus (regression / feature dev) | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) "Adding a replay fixture" + [docs/REPLAY-FIXTURES.md](docs/REPLAY-FIXTURES.md) format |
 
 ## Style notes

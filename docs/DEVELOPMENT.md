@@ -56,9 +56,8 @@ cargo test --workspace --features bedrock,test-utils --profile test-release
 #   OPENAI_BEARER_KEY / OPENAI_ACCOUNT_ID
 #                                  -- openai-responses (2 tests)
 # There is no single absolute pass count: only the providers whose keys
-# are present run. Match the per-provider PASS rows against the baseline
-# in docs/TESTED_MODELS.md -- a missing key SKIPS that provider's tests
-# rather than failing them.
+# are present run, and a missing key SKIPS that provider's tests rather
+# than failing them. Each test prints a PASS / FAIL row per model.
 cargo test -p routectl-cli --features live-integration --profile test-release \
   --test live_matrix -- --nocapture --test-threads=1
 
@@ -163,7 +162,7 @@ mix live calls and multi-minute benchmarks into one run.
 
 | Test | What it costs | Command | When to run it |
 |---|---|---|---|
-| `oauth_antigravity_servable_set_sweep` | Live: one Cloud Code call per servable model id, on a quota-metered seat. Needs `GEMINI_OAUTH_ACCESS_TOKEN` | `cargo test -p routectl-cli --features live-integration --profile test-release --test live_matrix -- --ignored --exact oauth_antigravity::oauth_antigravity_servable_set_sweep --nocapture --test-threads=1` | Refreshing the servable-set snapshot in `docs/TESTED_MODELS.md`, or after bumping the pinned IDE version |
+| `oauth_antigravity_servable_set_sweep` | Live: one Cloud Code call per servable model id, on a quota-metered seat. Needs `GEMINI_OAUTH_ACCESS_TOKEN` | `cargo test -p routectl-cli --features live-integration --profile test-release --test live_matrix -- --ignored --exact oauth_antigravity::oauth_antigravity_servable_set_sweep --nocapture --test-threads=1` | Refreshing the servable-set snapshot in `docs/LIVE-MATRIX.md`, or after bumping the pinned IDE version |
 | `live_openai_unsupported_parameter_is_learned` | Live: real calls to the openai-compat provider at `ROUTECTL_LIVE_BASE_URL` (needs `ROUTECTL_LIVE_API_KEY`); panics when either is unset | `cargo test -p routectl-router --features live-integration --profile test-release --test live_learned_capability -- --exact live_openai_unsupported_parameter_is_learned --nocapture` | After changing the learned-capability resolver or the upstream 400 parsing it relies on |
 | `a_million_row_ledger_answers_inside_the_budget` | Seeds a 1M-row usage ledger: minutes of disk I/O | `cargo test -p routectl-cli --release --lib -- --ignored --exact handlers::status::usage::tests::a_million_row_ledger_answers_inside_the_budget --nocapture` | After changing the `/status/usage` panel collection or its read budget |
 | `a_five_million_row_ledger_answers_every_window_inside_the_query_budget` | Seeds a 5M-row, 90-day live-mix usage ledger in 10k-row transactions: about 35 s of seeding, then the timed matrix (6 windows x no series / series x cold / warm, 5 reps each, plus the `/status/usage` panel for today and all), about 15 min in all; 8.5 GB on disk under `TMPDIR`, removed on exit. Set `TMPDIR` to real storage (a tmpfs `/tmp` flatters every number) and cap memory with `ulimit -v`. Cold timing evicts the ledger with `posix_fadvise`, so it runs on Linux only | `(ulimit -v 16000000; TMPDIR=/var/tmp cargo test -p routectl-cli --release --lib -- --ignored --exact handlers::status::usage::read_budget_bench_tests::a_five_million_row_ledger_answers_every_window_inside_the_query_budget --nocapture)` | Before changing either status read budget, or after changing the usage query, its fold, the pricer, or the `requests` indexes |

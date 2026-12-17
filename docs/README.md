@@ -37,7 +37,7 @@ Each page gives the command with its arguments.
 | [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md) | Tune a specific upstream (Anthropic, DeepSeek, Bedrock, vLLM, ...) or debug a 4xx with the troubleshooting matrix. |
 | [LOGGING.md](LOGGING.md) | Triage a failing request: log levels, body tracing, redaction guarantees, the event catalog. |
 | [REMOTE-CONTROL.md](REMOTE-CONTROL.md) | Read about Remote Control for Claude Code through routectl. Under development, not ready to use. |
-| [TESTED_MODELS.md](TESTED_MODELS.md) | See which models are verified against the live integration matrix. |
+| [TESTED_MODELS.md](TESTED_MODELS.md) | See what the release run tested: each harness on each provider, with versions and models. |
 
 ## Contributing to routectl
 
@@ -47,6 +47,7 @@ Each page gives the command with its arguments.
 | [CODEMAP.md](CODEMAP.md) | Find which file owns what, per file. |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Build, test, and debug: the verification gate, runbooks, add-a-model and add-a-provider recipes. |
 | [WIRE-GOTCHAS.md](WIRE-GOTCHAS.md) | Understand upstream wire-shape weirdness routectl handles (and debug new breakage). |
+| [LIVE-MATRIX.md](LIVE-MATRIX.md) | See the opt-in live matrix tests and the models they last ran against (not the release run). |
 | [REPLAY-FIXTURES.md](REPLAY-FIXTURES.md) | Work with the replay-fixture corpus format (niche; only for replay-test debugging). |
 
 Project-level docs live at the repo root:

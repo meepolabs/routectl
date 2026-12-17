@@ -3,8 +3,8 @@
 This is the running log of upstream wire-shape weirdness routectl handles
 internally. Each entry names the wire-level reality, where in the code it's
 handled, and any residual seams. When a model breaks the live integration
-matrix (`docs/TESTED_MODELS.md` -- the opt-in tests against real provider
-keys), grep this doc first for similar patterns. For operator-facing config
+matrix (the opt-in tests against real provider keys; see DEVELOPMENT.md) or
+a release run cell, grep this doc first for similar patterns. For operator-facing config
 recipes see [PROVIDER-QUIRKS.md](PROVIDER-QUIRKS.md); for the debug runbook
 see [DEVELOPMENT.md](DEVELOPMENT.md).
 
