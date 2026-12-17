@@ -423,7 +423,7 @@ fn identity() -> ClaudeCodeIdentity {
 }
 
 fn cloak(body: &mut Value, req: &ChatRequest, is_non_cc: bool, config: &CloakConfig) {
-    cloak_oauth_egress(body, req, &identity(), is_non_cc, config).expect("cloak applies");
+    cloak_oauth_egress(body, req, &identity(), is_non_cc, config, None).expect("cloak applies");
 }
 
 fn cloak_edits(mut body: Value, is_non_cc: bool, config: &CloakConfig) -> Vec<(EditKind, String)> {

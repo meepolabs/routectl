@@ -1455,7 +1455,6 @@ impl WireOrigins {
     }
 
     /// The message wire message `wire` started from, if known.
-    #[cfg(feature = "bedrock")]
     pub fn source_of(&self, wire: usize) -> Option<usize> {
         self.0.get(wire).copied()
     }

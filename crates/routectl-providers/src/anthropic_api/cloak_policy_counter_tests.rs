@@ -92,7 +92,7 @@ fn cloak_deltas(body: &mut Value, is_non_cc: bool) -> ([u64; 3], Vec<CapturedEve
     let before = policy_counts();
     let retired_before = counts_of(RETIRED_CLASSES);
     let events = routectl_testkit::capture_events(|| {
-        cloak_oauth_egress(body, &req, &id, is_non_cc, &CloakConfig::default())
+        cloak_oauth_egress(body, &req, &id, is_non_cc, &CloakConfig::default(), None)
             .expect("cloak applies");
     });
     let after = policy_counts();
@@ -219,6 +219,7 @@ fn a_refused_relocation_counts_nothing_and_warns_once_without_content() {
                 &id,
                 true,
                 &CloakConfig::default(),
+                None,
             ));
         });
 
@@ -606,7 +607,7 @@ fn strict_mode_counts_no_relocation_policy_action() {
     // Act
     let before = policy_counts();
     let events = routectl_testkit::capture_events(|| {
-        cloak_oauth_egress(&mut body, &req, &id, true, &cfg).expect("cloak applies");
+        cloak_oauth_egress(&mut body, &req, &id, true, &cfg, None).expect("cloak applies");
     });
     let after = policy_counts();
 
@@ -652,7 +653,7 @@ fn the_tool_sort_kill_switch_counts_no_stand_down() {
     // Act
     let before = policy_counts();
     let events = routectl_testkit::capture_events(|| {
-        cloak_oauth_egress(&mut body, &req, &id, true, &cfg).expect("cloak applies");
+        cloak_oauth_egress(&mut body, &req, &id, true, &cfg, None).expect("cloak applies");
     });
     let after = policy_counts();
 

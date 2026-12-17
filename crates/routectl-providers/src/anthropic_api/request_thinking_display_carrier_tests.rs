@@ -80,6 +80,7 @@ fn cloak_leaves_the_thinking_object_untouched() {
         &ClaudeCodeIdentity::mint(Some("sess-carrier")),
         true,
         &CloakConfig::default(),
+        None,
     )
     .expect("cloak applies");
 

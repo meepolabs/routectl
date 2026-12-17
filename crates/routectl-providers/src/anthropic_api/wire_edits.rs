@@ -15,7 +15,7 @@ use routectl_core::{
     ChatRequest, ContentPart, KnownContentPart, Message, MessageContent, Role, SystemContent,
 };
 
-use super::messages::SystemTurnPolicy;
+use super::messages::{SystemTurnPolicy, WireOrigins};
 
 pub use crate::wire_declare::tap as tap_of;
 
@@ -403,12 +403,14 @@ pub(super) fn declare_cloak_billing_strip(tap: Option<&WireTap>, before: Option<
 /// Declare the client-system relocation: the `system` array replaced by the
 /// identity line, the `role: "system"` turns removed, and the relocated
 /// blocks in each user message they `landed` in, or in a synthetic leading
-/// one.
+/// one. Each message is named at the client's index through `origins` (see
+/// [`client_message`]).
 pub(super) fn declare_cloak_relocation(
     tap: Option<&WireTap>,
     before: Option<&CloakView>,
     body: &Value,
     landed: &[super::cloak::Landed],
+    origins: Option<&WireOrigins>,
 ) {
     let Some(before) = before else {
         return;
@@ -431,15 +433,26 @@ pub(super) fn declare_cloak_relocation(
     {
         declare_scalar_rewrite(tap, EditSite::Cloak, "/system");
     }
-    for index in &before.system_turns {
-        declare(
-            tap,
-            EditSite::Cloak,
-            format!("/messages/{index}"),
-            EditKind::Remove,
-        );
+    for &turn in &before.system_turns {
+        if let Some(index) = client_message(origins, turn) {
+            declare(
+                tap,
+                EditSite::Cloak,
+                format!("/messages/{index}"),
+                EditKind::Remove,
+            );
+        }
     }
-    declare_relocation_landing(tap, landed);
+    declare_relocation_landing(tap, landed, origins);
+}
+
+/// The client's index of message `index` of the body the cloak ran on: the
+/// same index when that body is the client's own (`origins` is `None`), else
+/// the client message the assembly started that wire message from. `None`
+/// when the origin is unknown, which leaves the edit undeclared so the check
+/// still reports it.
+fn client_message(origins: Option<&WireOrigins>, index: usize) -> Option<usize> {
+    origins.map_or(Some(index), |origins| origins.source_of(index))
 }
 
 /// True when the client's `system` string `text` survives the swap for the
@@ -480,15 +493,23 @@ fn string_system_relocated(text: &str, body: &Value) -> bool {
 
 /// Declare each landing at the client's index of the message it changed. A
 /// synthetic user message has no client index: it is named where it sits.
-fn declare_relocation_landing(tap: Option<&WireTap>, landed: &[super::cloak::Landed]) {
+fn declare_relocation_landing(
+    tap: Option<&WireTap>,
+    landed: &[super::cloak::Landed],
+    origins: Option<&WireOrigins>,
+) {
     use super::cloak::LandedChange;
 
     for landing in landed {
-        let index = landing.message;
+        if landing.change == LandedChange::Inserted {
+            declare(tap, EditSite::Cloak, "/messages/0", EditKind::Add);
+            continue;
+        }
+        let Some(index) = client_message(origins, landing.message) else {
+            continue;
+        };
         match &landing.change {
-            LandedChange::Inserted => {
-                declare(tap, EditSite::Cloak, "/messages/0", EditKind::Add);
-            }
+            LandedChange::Inserted => {}
             LandedChange::BlocksAdded(blocks) => {
                 for block in blocks {
                     declare(

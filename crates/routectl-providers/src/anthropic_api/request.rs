@@ -1543,6 +1543,7 @@ pub(crate) fn normalize(
         mantle_lane,
         &beta_gated,
     )
+    .map(|(body, _)| body)
 }
 
 /// Assemble the Anthropic Messages body and emit the deferred
@@ -1563,6 +1564,10 @@ pub(crate) fn normalize(
 /// withholds from the request; the caller owns the lane's beta floor, so it
 /// decides them (see [`crate::beta_withhold::withheld_marker_members`]).
 /// `cloak_relocates_system` is as on [`normalize_deferring_format_key_warn`].
+///
+/// Also returns the index in `req.messages` each wire message started from,
+/// for the cloak, which edits the assembled `messages` and declares each edit
+/// where the client's body holds it.
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub(crate) fn normalize_for_lane(
     id: &str,
@@ -1576,7 +1581,7 @@ pub(crate) fn normalize_for_lane(
     cloak_relocates_system: bool,
     mantle_lane: bool,
     beta_gated: &[&'static str],
-) -> Result<Value> {
+) -> Result<(Value, WireOrigins)> {
     let _observation = crate::translation_drop_metrics::ObservationScope::enter(req);
     // The one point every anthropic-api egress request passes exactly once,
     // on both the Ok and the Err arm: `complete`, `stream` and `count_tokens`
@@ -1637,7 +1642,7 @@ pub(crate) fn normalize_for_lane(
     flush_foreign_dialect_tally(&foreign, id, req);
     flush_system_part_tally(&system_parts, id, req);
     flush_marker_member_tally(&marker_members, id, req);
-    let (mut body, deferred, _) = assembled?;
+    let (mut body, deferred, origins) = assembled?;
     count_reasoning_remainder(id, req, &body);
     if mantle_lane {
         withhold_mantle_credential_fields(id, &mut body, req);
@@ -1647,7 +1652,7 @@ pub(crate) fn normalize_for_lane(
         refuse_unforwardable_mantle_media(id, &body)?;
     }
     deferred.warn(id);
-    Ok(body)
+    Ok((body, origins))
 }
 
 /// Replace the `metadata` of a Bedrock Mantle body with the operator's own

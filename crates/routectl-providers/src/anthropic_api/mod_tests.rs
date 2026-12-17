@@ -1666,7 +1666,9 @@ fn cloak_body_forwarded_leg_is_noop() {
     let mut body = cloak_test_body();
     let before = body.clone();
 
-    let result = provider.cloak_body(&mut body, &req).expect("cloak applies");
+    let result = provider
+        .cloak_body(&mut body, &req, None)
+        .expect("cloak applies");
 
     assert!(
         result.is_none(),
@@ -1741,7 +1743,7 @@ fn body_anthropic_beta_field_absent_on_all_egress_paths() {
         obj.remove("anthropic_beta");
     }
     provider
-        .cloak_body(&mut complete_body, &req)
+        .cloak_body(&mut complete_body, &req, None)
         .expect("cloak applies");
     assert!(
         complete_body.get("anthropic_beta").is_none(),
@@ -1755,7 +1757,7 @@ fn body_anthropic_beta_field_absent_on_all_egress_paths() {
         obj.remove("anthropic_beta");
     }
     provider
-        .cloak_body(&mut stream_body, &req)
+        .cloak_body(&mut stream_body, &req, None)
         .expect("cloak applies");
     assert!(
         stream_body.get("anthropic_beta").is_none(),
@@ -1764,7 +1766,9 @@ fn body_anthropic_beta_field_absent_on_all_egress_paths() {
 
     // count_tokens() path: cloak, then reshape through the allowlist.
     let mut ct = normalized.clone();
-    provider.cloak_body(&mut ct, &req).expect("cloak applies");
+    provider
+        .cloak_body(&mut ct, &req, None)
+        .expect("cloak applies");
     let ct_body = build_count_tokens_body(&ct);
     assert!(
         ct_body.get("anthropic_beta").is_none(),
@@ -1814,7 +1818,9 @@ fn cloak_body_non_cc_stamps_identity_and_metadata_and_strips_billing() {
     let req = req_with_claude_code_headers(vec![("x-claude-code-agent-id", "aid-7")]);
     let mut body = cloak_test_body();
 
-    provider.cloak_body(&mut body, &req).expect("cloak applies");
+    provider
+        .cloak_body(&mut body, &req, None)
+        .expect("cloak applies");
 
     // System is identity-only.
     let arr = body["system"].as_array().expect("system is array");
@@ -1855,7 +1861,9 @@ fn cloak_body_genuine_cc_strips_billing_only() {
     let req = req_with_claude_code_headers(vec![("x-claude-code-session-id", "sid-42")]);
     let mut body = cloak_test_body();
 
-    provider.cloak_body(&mut body, &req).expect("cloak applies");
+    provider
+        .cloak_body(&mut body, &req, None)
+        .expect("cloak applies");
 
     // Billing block stripped, leaving only the client system block.
     let arr = body["system"].as_array().expect("system is array");
@@ -1889,7 +1897,9 @@ fn cloak_body_api_key_path_leaves_body_untouched() {
     let mut body = cloak_test_body();
     let before = body.clone();
 
-    provider.cloak_body(&mut body, &req).expect("cloak applies");
+    provider
+        .cloak_body(&mut body, &req, None)
+        .expect("cloak applies");
 
     assert_eq!(
         body, before,
@@ -1911,7 +1921,9 @@ fn cloak_body_non_anthropic_host_leaves_body_untouched() {
     let mut body = cloak_test_body();
     let before = body.clone();
 
-    provider.cloak_body(&mut body, &req).expect("cloak applies");
+    provider
+        .cloak_body(&mut body, &req, None)
+        .expect("cloak applies");
 
     assert_eq!(
         body, before,
@@ -2010,7 +2022,9 @@ fn cloak_mode_never_skips_all_transforms() {
     });
     let before = body.clone();
 
-    let result = provider.cloak_body(&mut body, &req).expect("cloak applies");
+    let result = provider
+        .cloak_body(&mut body, &req, None)
+        .expect("cloak applies");
 
     assert!(
         result.is_none(),
@@ -2038,7 +2052,9 @@ fn cloak_mode_always_stamps_identity_even_with_session_header() {
     let req = req_with_claude_code_headers(vec![("x-claude-code-session-id", "sid-42")]);
     let mut body = cloak_test_body();
 
-    provider.cloak_body(&mut body, &req).expect("cloak applies");
+    provider
+        .cloak_body(&mut body, &req, None)
+        .expect("cloak applies");
 
     // Despite the session header, identity is stamped and metadata minted.
     assert_eq!(
@@ -2061,7 +2077,9 @@ fn cloak_mode_auto_matches_baseline_for_genuine_cc() {
     let req = req_with_claude_code_headers(vec![("x-claude-code-session-id", "sid-42")]);
     let mut body = cloak_test_body();
 
-    provider.cloak_body(&mut body, &req).expect("cloak applies");
+    provider
+        .cloak_body(&mut body, &req, None)
+        .expect("cloak applies");
 
     // Genuine CC under Auto: only the client block remains, no metadata.
     let arr = body["system"].as_array().expect("system is array");
@@ -3605,7 +3623,9 @@ fn req_with_sampling(temperature: Option<f64>, top_p: Option<f64>) -> ChatReques
 /// need the resulting body.
 fn final_body(provider: &AnthropicApiProvider, req: &ChatRequest) -> Value {
     let mut body = provider.normalize_request(req).expect("normalize");
-    provider.cloak_body(&mut body, req).expect("cloak applies");
+    provider
+        .cloak_body(&mut body, req, None)
+        .expect("cloak applies");
     if provider.is_cloak_lane(req) {
         extras::normalize_claude_sampling(&provider.cfg.id, &mut body);
     }
@@ -3659,7 +3679,7 @@ fn cloak_lane_strips_thinking_clamp_temperature() {
     // Precondition: without the strip the assembly emits temperature 1.0.
     let mut assembled = provider.normalize_request(&req).expect("normalize");
     provider
-        .cloak_body(&mut assembled, &req)
+        .cloak_body(&mut assembled, &req, None)
         .expect("cloak applies");
     assert_eq!(
         assembled["temperature"],
@@ -3693,7 +3713,7 @@ fn provider_extras_cannot_smuggle_sampling_onto_the_cloak_lane() {
 
     let mut pre_strip = provider.normalize_request(&req).expect("normalize");
     provider
-        .cloak_body(&mut pre_strip, &req)
+        .cloak_body(&mut pre_strip, &req, None)
         .expect("cloak applies");
     assert!(
         pre_strip.get("temperature").is_none() && pre_strip.get("top_p").is_none(),
@@ -3789,7 +3809,7 @@ fn off_lane_requests_keep_sampling_byte_unchanged() {
             // The un-stripped assembly is the byte baseline.
             let mut expected = provider.normalize_request(&req).expect("normalize");
             provider
-                .cloak_body(&mut expected, &req)
+                .cloak_body(&mut expected, &req, None)
                 .expect("cloak applies");
             assert!(
                 expected.get(kept_key).is_some(),
@@ -3844,7 +3864,7 @@ async fn complete_and_stream_both_strip_sampling_on_the_cloak_lane() {
             // the strip's doing and not an assembly accident.
             let mut pre_strip = provider.normalize_request(&req).expect("normalize");
             provider
-                .cloak_body(&mut pre_strip, &req)
+                .cloak_body(&mut pre_strip, &req, None)
                 .expect("cloak applies");
             assert!(
                 pre_strip.get(seeded_key).is_some(),
@@ -4105,7 +4125,7 @@ fn count_tokens_body_drops_sampling_by_allowlist_without_a_strip_warn() {
     let events = routectl_testkit::capture_events(|| {
         let mut normalized = provider.normalize_request(&req).expect("normalize");
         provider
-            .cloak_body(&mut normalized, &req)
+            .cloak_body(&mut normalized, &req, None)
             .expect("cloak applies");
         let body = build_count_tokens_body(&normalized);
         assert!(
@@ -4437,7 +4457,7 @@ fn a_background_probe_moves_neither_classification_numerator() {
         .normalize_request(&probe)
         .expect("the probe body must still translate");
     provider
-        .cloak_body(&mut body, &probe)
+        .cloak_body(&mut body, &probe, None)
         .expect("cloak applies");
 
     assert_eq!(
@@ -4479,7 +4499,7 @@ fn a_background_probe_is_counted_on_neither_classification_arm() {
     probe_non_cc.routectl_internal.background_probe = true;
     let mut body = cloak_test_body();
     provider
-        .cloak_body(&mut body, &probe_non_cc)
+        .cloak_body(&mut body, &probe_non_cc, None)
         .expect("cloak applies");
 
     // Genuine-CC shape, marked as a probe.
@@ -4487,7 +4507,7 @@ fn a_background_probe_is_counted_on_neither_classification_arm() {
     probe_cc.routectl_internal.background_probe = true;
     let mut body = cloak_test_body();
     provider
-        .cloak_body(&mut body, &probe_cc)
+        .cloak_body(&mut body, &probe_cc, None)
         .expect("cloak applies");
 
     assert_eq!(
@@ -4521,14 +4541,14 @@ fn a_background_probe_is_still_cloaked_like_the_traffic_it_probes_for() {
     let client = req_with_claude_code_headers(vec![("x-claude-code-agent-id", "aid-7")]);
     let mut client_body = cloak_test_body();
     let client_result = provider
-        .cloak_body(&mut client_body, &client)
+        .cloak_body(&mut client_body, &client, None)
         .expect("cloak applies");
 
     let mut probe = client.clone();
     probe.routectl_internal.background_probe = true;
     let mut probe_body = cloak_test_body();
     let probe_result = provider
-        .cloak_body(&mut probe_body, &probe)
+        .cloak_body(&mut probe_body, &probe, None)
         .expect("cloak applies");
 
     assert!(
@@ -4560,7 +4580,9 @@ fn a_non_cc_request_counts_the_non_cc_arm() {
     // Act
     let non_cc_before = cloak_split_count("cloak_classified_non_cc");
     let genuine_before = cloak_split_count("cloak_classified_genuine_cc");
-    provider.cloak_body(&mut body, &req).expect("cloak applies");
+    provider
+        .cloak_body(&mut body, &req, None)
+        .expect("cloak applies");
     let non_cc_after = cloak_split_count("cloak_classified_non_cc");
     let genuine_after = cloak_split_count("cloak_classified_genuine_cc");
 
@@ -4595,7 +4617,9 @@ fn a_genuine_cc_request_counts_the_genuine_cc_arm() {
     // Act
     let non_cc_before = cloak_split_count("cloak_classified_non_cc");
     let genuine_before = cloak_split_count("cloak_classified_genuine_cc");
-    provider.cloak_body(&mut body, &req).expect("cloak applies");
+    provider
+        .cloak_body(&mut body, &req, None)
+        .expect("cloak applies");
     let non_cc_after = cloak_split_count("cloak_classified_non_cc");
     let genuine_after = cloak_split_count("cloak_classified_genuine_cc");
 
@@ -4633,7 +4657,9 @@ fn a_request_the_cloak_skips_counts_neither_arm() {
     // Act
     let non_cc_before = cloak_split_count("cloak_classified_non_cc");
     let genuine_before = cloak_split_count("cloak_classified_genuine_cc");
-    let result = provider.cloak_body(&mut body, &req).expect("cloak applies");
+    let result = provider
+        .cloak_body(&mut body, &req, None)
+        .expect("cloak applies");
     let non_cc_after = cloak_split_count("cloak_classified_non_cc");
     let genuine_after = cloak_split_count("cloak_classified_genuine_cc");
 

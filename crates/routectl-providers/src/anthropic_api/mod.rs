@@ -157,37 +157,7 @@ impl Provider for AnthropicApiProvider {
     }
 
     fn normalize_request(&self, req: &ChatRequest) -> Result<Value> {
-        let beta_gated = self.withheld_marker_members(req);
-        request::normalize_for_lane(
-            &self.cfg.id,
-            req,
-            self.cfg.context_management,
-            if self.cfg.context_management {
-                Some(&*self.thinking_cache)
-            } else {
-                None
-            },
-            // The client boundary owns the base_url, so the terminal-host
-            // question is answered ONCE here and threaded down as a
-            // resolved bool. An anthropic-api provider can be pointed at
-            // any Anthropic-compatible host (another routectl hop
-            // included), and only the genuine host is terminal.
-            is_anthropic_api_host(&self.cfg.base_url),
-            // This lane targets the Anthropic Messages API, which accepts a
-            // mid-conversation `role: "system"` turn, so a system turn the
-            // client sent alongside a canonical top-level system rides
-            // through in place instead of being discarded. Stated EXPLICITLY
-            // here rather than inherited, so a default changing elsewhere
-            // cannot start shipping the shape on a lane whose target API has
-            // no such role.
-            true,
-            // The cloak, run on this body after assembly, removes every
-            // `role: "system"` message and folds the leading run into its
-            // opening reminder, so the assembly leaves that run in place.
-            self.cloak_relocates_system(req),
-            self.is_mantle(),
-            &beta_gated,
-        )
+        self.assemble(req).map(|(body, _)| body)
     }
 
     fn normalize_response(&self, raw: Value) -> Result<ChatResponse> {
@@ -199,7 +169,7 @@ impl Provider for AnthropicApiProvider {
         #[cfg(feature = "bedrock")]
         self.record_mantle_span_fields();
         let forwarded_leg = self.forwarded_leg(&req);
-        let mut body = self.normalize_request(&req)?;
+        let (mut body, origins) = self.assemble(&req)?;
         let tap = wire_edits::tap_of(&req);
         // Ensure stream is absent / false for the non-streaming path.
         if let Some(obj) = body.as_object_mut() {
@@ -231,7 +201,7 @@ impl Provider for AnthropicApiProvider {
         // after normalize_request and before serialize/resign. The returned
         // reverse map restores the client's original tool names on the
         // response below.
-        let cloak_result = self.cloak_body(&mut body, &req)?;
+        let cloak_result = self.cloak_body(&mut body, &req, Some(&origins))?;
 
         // Sampling strip, LAST word on the JSON before the outgoing trace:
         // on the OAuth own-anthropic lane the seat 400s a body carrying
@@ -462,7 +432,7 @@ impl Provider for AnthropicApiProvider {
         #[cfg(feature = "bedrock")]
         self.record_mantle_span_fields();
         let forwarded_leg = self.forwarded_leg(&req);
-        let mut body = self.normalize_request(&req)?;
+        let (mut body, origins) = self.assemble(&req)?;
         let tap = wire_edits::tap_of(&req);
         if let Some(obj) = body.as_object_mut() {
             obj.insert("stream".into(), serde_json::Value::Bool(true));
@@ -485,7 +455,7 @@ impl Provider for AnthropicApiProvider {
         // a non-CC client; mcp_ tool-name normalization). The reverse map
         // is threaded into SseState so streamed tool_use names are
         // restored to the client's originals.
-        let cloak_result = self.cloak_body(&mut body, &req)?;
+        let cloak_result = self.cloak_body(&mut body, &req, Some(&origins))?;
 
         // See complete(): strip caller/thinking-forced sampling the OAuth
         // seat rejects, gated on the credential lane, as the last body
@@ -784,7 +754,7 @@ impl Provider for AnthropicApiProvider {
         // self-gates on the forwarded leg (see the FORWARDING TRANSPARENCY
         // CONTRACT). `build_count_tokens_body` copies only the field
         // allowlist, which never includes `anthropic_beta`.
-        let mut normalized = self.normalize_request(&req)?;
+        let (mut normalized, origins) = self.assemble(&req)?;
         // Cloak before build_count_tokens_body reads `normalized`. In own
         // mode the metadata user_id is dropped by the count_tokens allowlist
         // (it is not in that schema), but the system-identity stamp, the
@@ -793,7 +763,7 @@ impl Provider for AnthropicApiProvider {
         // no-op, so none of these run. count_tokens has no response tool_use
         // surface to reverse, so the returned reverse map is discarded. A
         // relocation refusal propagates exactly as on the messages paths.
-        self.cloak_body(&mut normalized, &req)?;
+        self.cloak_body(&mut normalized, &req, Some(&origins))?;
         let body = build_count_tokens_body(&normalized);
 
         trace_outgoing_body(PROVIDER_KIND, &self.cfg.id, &body);
@@ -1018,6 +988,42 @@ async fn read_anthropic_error(
 }
 
 impl AnthropicApiProvider {
+    /// The request body this provider sends for `req` before the cloak, and
+    /// the client message each of its messages started from.
+    fn assemble(&self, req: &ChatRequest) -> Result<(Value, request::WireOrigins)> {
+        let beta_gated = self.withheld_marker_members(req);
+        request::normalize_for_lane(
+            &self.cfg.id,
+            req,
+            self.cfg.context_management,
+            if self.cfg.context_management {
+                Some(&*self.thinking_cache)
+            } else {
+                None
+            },
+            // The client boundary owns the base_url, so the terminal-host
+            // question is answered ONCE here and threaded down as a
+            // resolved bool. An anthropic-api provider can be pointed at
+            // any Anthropic-compatible host (another routectl hop
+            // included), and only the genuine host is terminal.
+            is_anthropic_api_host(&self.cfg.base_url),
+            // This lane targets the Anthropic Messages API, which accepts a
+            // mid-conversation `role: "system"` turn, so a system turn the
+            // client sent alongside a canonical top-level system rides
+            // through in place instead of being discarded. Stated EXPLICITLY
+            // here rather than inherited, so a default changing elsewhere
+            // cannot start shipping the shape on a lane whose target API has
+            // no such role.
+            true,
+            // The cloak, run on this body after assembly, removes every
+            // `role: "system"` message and folds the leading run into its
+            // opening reminder, so the assembly leaves that run in place.
+            self.cloak_relocates_system(req),
+            self.is_mantle(),
+            &beta_gated,
+        )
+    }
+
     /// The scope lane a response on this request was answered on: the
     /// provider's own OAuth bearer credential, off the Mantle endpoint and
     /// off the forwarded client-bearer leg. `None` on every other lane.

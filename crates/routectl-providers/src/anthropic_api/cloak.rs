@@ -284,12 +284,17 @@ impl CloakPolicyTally {
 /// Order is load-bearing and cache-safe: identity/billing transforms
 /// first, then the always-on tool-name normalization (every non-`mcp__`
 /// name to `mcp__`, recording the reverse map), then the tool sort.
+///
+/// `origins` names the client message each message of `body` started from
+/// when `body` was assembled from `req`, so a move is declared at the
+/// client's index; `None` when `body` is the client's own message array.
 pub fn cloak_oauth_egress(
     body: &mut Value,
     req: &ChatRequest,
     identity: &ClaudeCodeIdentity,
     is_non_cc: bool,
     config: &CloakConfig,
+    origins: Option<&super::request::WireOrigins>,
 ) -> Result<CloakResult, CloakRefusal> {
     let tap = wire_edits::tap_of(req);
     let mut tally = CloakPolicyTally::default();
@@ -314,7 +319,13 @@ pub fn cloak_oauth_egress(
             })
             .map_err(CloakRefusal::Relocation)?;
         tally.absorb_relocation(relocated.outcome);
-        wire_edits::declare_cloak_relocation(tap, before.as_ref(), body, &relocated.landed);
+        wire_edits::declare_cloak_relocation(
+            tap,
+            before.as_ref(),
+            body,
+            &relocated.landed,
+            origins,
+        );
         mint_metadata_user_id(body, identity);
         wire_edits::declare_cloak_user_id(tap, before.as_ref(), body);
     }

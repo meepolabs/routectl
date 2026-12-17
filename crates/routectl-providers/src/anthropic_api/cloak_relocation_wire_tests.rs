@@ -22,6 +22,7 @@ fn cloak_wire(body: &mut Value) -> Result<String, RelocationRefusal> {
         &identity(),
         true,
         &CloakConfig::default(),
+        None,
     )
     .map_err(|CloakRefusal::Relocation(relocation)| relocation)?;
     Ok(serde_json::to_string(body).expect("serializes"))
@@ -491,8 +492,15 @@ fn strict_mode_never_refuses_and_drops_the_client_system() {
     };
     let mut body = json!({"system": "client rules", "messages": []});
 
-    cloak_oauth_egress(&mut body, &ChatRequest::default(), &identity(), true, &cfg)
-        .expect("strict mode drops rather than relocates");
+    cloak_oauth_egress(
+        &mut body,
+        &ChatRequest::default(),
+        &identity(),
+        true,
+        &cfg,
+        None,
+    )
+    .expect("strict mode drops rather than relocates");
 
     assert_eq!(body["messages"], json!([]));
     assert!(

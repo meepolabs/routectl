@@ -778,7 +778,8 @@ fn cloak_non_cc_strips_billing_stamps_identity_and_metadata() {
     });
 
     // Act
-    cloak_oauth_egress(&mut body, &req, &id, true, &CloakConfig::default()).expect("cloak applies");
+    cloak_oauth_egress(&mut body, &req, &id, true, &CloakConfig::default(), None)
+        .expect("cloak applies");
 
     // Assert: billing gone, system is identity-only, the client system is
     // relocated into the first user message, metadata minted.
@@ -813,7 +814,7 @@ fn cloak_genuine_cc_strips_billing_but_does_not_stamp() {
     });
 
     // Act
-    cloak_oauth_egress(&mut body, &req, &id, false, &CloakConfig::default())
+    cloak_oauth_egress(&mut body, &req, &id, false, &CloakConfig::default(), None)
         .expect("cloak applies");
 
     // Assert: billing stripped, but identity NOT stamped, metadata absent,
@@ -847,7 +848,7 @@ fn cloak_genuine_cc_leaves_a_messages_system_turn_in_place() {
     });
 
     // Act
-    cloak_oauth_egress(&mut body, &req, &id, false, &CloakConfig::default())
+    cloak_oauth_egress(&mut body, &req, &id, false, &CloakConfig::default(), None)
         .expect("cloak applies");
 
     // Assert
@@ -1179,7 +1180,7 @@ fn cloak_oauth_egress_returns_reverse_map() {
     let mut body = json!({"tools": [{"name": "mcp_foo"}]});
 
     // Act
-    let result = cloak_oauth_egress(&mut body, &req, &id, true, &CloakConfig::default())
+    let result = cloak_oauth_egress(&mut body, &req, &id, true, &CloakConfig::default(), None)
         .expect("cloak applies");
 
     // Assert
@@ -1268,8 +1269,15 @@ fn default_config_byte_identical_to_base_transforms() {
     // body through the SAME base transforms applied directly (strip +
     // relocate + metadata + tool-name normalization).
     let mut via_config = template.clone();
-    cloak_oauth_egress(&mut via_config, &req, &id, true, &CloakConfig::default())
-        .expect("cloak applies");
+    cloak_oauth_egress(
+        &mut via_config,
+        &req,
+        &id,
+        true,
+        &CloakConfig::default(),
+        None,
+    )
+    .expect("cloak applies");
 
     let mut via_base = template;
     strip_billing_block(&mut via_base);
@@ -1323,8 +1331,15 @@ fn default_config_byte_identical_to_base_transforms_genuine_cc() {
     // (billing strip + tool-name normalize only -- no identity, no
     // user_id mint).
     let mut via_config = template.clone();
-    cloak_oauth_egress(&mut via_config, &req, &id, false, &CloakConfig::default())
-        .expect("cloak applies");
+    cloak_oauth_egress(
+        &mut via_config,
+        &req,
+        &id,
+        false,
+        &CloakConfig::default(),
+        None,
+    )
+    .expect("cloak applies");
 
     let mut via_base = template;
     strip_billing_block(&mut via_base);
@@ -1365,7 +1380,8 @@ fn non_cc_default_sorts_tools_by_name() {
     let mut body = json!({
         "tools": [{"name": "zebra"}, {"name": "alpha"}, {"name": "mango"}]
     });
-    cloak_oauth_egress(&mut body, &req, &id, true, &CloakConfig::default()).expect("cloak applies");
+    cloak_oauth_egress(&mut body, &req, &id, true, &CloakConfig::default(), None)
+        .expect("cloak applies");
     assert_eq!(
         tool_names(&body),
         vec!["mcp__alpha", "mcp__mango", "mcp__zebra"]
@@ -1381,7 +1397,7 @@ fn genuine_cc_leaves_tool_order_untouched() {
     let mut body = json!({
         "tools": [{"name": "zebra"}, {"name": "alpha"}]
     });
-    cloak_oauth_egress(&mut body, &req, &id, false, &CloakConfig::default())
+    cloak_oauth_egress(&mut body, &req, &id, false, &CloakConfig::default(), None)
         .expect("cloak applies");
     assert_eq!(tool_names(&body), vec!["mcp__zebra", "mcp__alpha"]);
 }
@@ -1398,7 +1414,7 @@ fn knob_off_leaves_tool_order_untouched() {
     let mut body = json!({
         "tools": [{"name": "zebra"}, {"name": "alpha"}]
     });
-    cloak_oauth_egress(&mut body, &req, &id, true, &cfg).expect("cloak applies");
+    cloak_oauth_egress(&mut body, &req, &id, true, &cfg, None).expect("cloak applies");
     assert_eq!(tool_names(&body), vec!["mcp__zebra", "mcp__alpha"]);
 }
 
@@ -1418,7 +1434,8 @@ fn non_cc_opaque_tool_stands_down_sort() {
             {"name": "alpha"}
         ]
     });
-    cloak_oauth_egress(&mut body, &req, &id, true, &CloakConfig::default()).expect("cloak applies");
+    cloak_oauth_egress(&mut body, &req, &id, true, &CloakConfig::default(), None)
+        .expect("cloak applies");
     // Builtins skip name normalization; the two customs are normalized but
     // NOT reordered (stand-down).
     assert_eq!(
@@ -1437,9 +1454,10 @@ fn non_cc_cloak_is_idempotent_over_tool_sort() {
         "tools": [{"name": "delta"}, {"name": "mcp_beta"}, {"name": "charlie"}]
     });
     let mut once = template.clone();
-    cloak_oauth_egress(&mut once, &req, &id, true, &CloakConfig::default()).expect("cloak applies");
+    cloak_oauth_egress(&mut once, &req, &id, true, &CloakConfig::default(), None)
+        .expect("cloak applies");
     let mut twice = once.clone();
-    cloak_oauth_egress(&mut twice, &req, &id, true, &CloakConfig::default())
+    cloak_oauth_egress(&mut twice, &req, &id, true, &CloakConfig::default(), None)
         .expect("cloak applies");
     assert_eq!(once, twice);
 }

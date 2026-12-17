@@ -900,8 +900,9 @@ async fn a_kept_leading_turn_on_the_cloak_lane_folds_into_the_opening_reminder()
 }
 
 /// A library caller's later turn whose member keeps it out of the user
-/// message beside it: the assembly lifts its text into `system`.
-fn library_session_lifting(later: Option<&str>) -> ChatRequest {
+/// message beside it, so off the cloak lane the walk would lift its text into
+/// `system`; on the cloak lane it is released in place for the cloak to move.
+fn library_session_unplaceable(later: Option<&str>) -> ChatRequest {
     let mut req = non_cc_session(routectl_core::RequestProvenance::Library, None);
     if let Some(notice) = later {
         let mut extras = serde_json::Map::new();
@@ -917,15 +918,15 @@ fn library_session_lifting(later: Option<&str>) -> ChatRequest {
     req
 }
 
-/// A later turn the assembly lifted into `system` still lands beside its
-/// user message through the cloak, declared there, and the opening reminder
-/// holds only the system prompt.
+/// A later turn the walk would otherwise lift, released in place for the
+/// cloak, lands beside its user message through the cloak, declared there,
+/// and the opening reminder holds only the system prompt.
 #[tokio::test]
-async fn a_lifted_later_system_turn_lands_beside_its_user_message_through_the_cloak() {
+async fn an_unplaceable_later_system_turn_lands_beside_its_user_message_through_the_cloak() {
     use serde_json::json;
 
     let tap = WireTap::default();
-    let mut req = library_session_lifting(Some(SWITCH_NOTICE));
+    let mut req = library_session_unplaceable(Some(SWITCH_NOTICE));
     req.routectl_internal.wire_tap = Some(tap.clone());
 
     let wire = cloaked_wire(req).await;
@@ -958,12 +959,13 @@ async fn a_lifted_later_system_turn_lands_beside_its_user_message_through_the_cl
 }
 
 /// The identity-only `system` and the first user message are the same bytes
-/// whether a lifted later turn is absent, added or changed.
+/// whether a later turn the walk would otherwise lift is absent, added or
+/// changed.
 #[tokio::test]
-async fn a_lifted_later_system_turn_leaves_the_cloaked_prefix_byte_identical() {
+async fn an_unplaceable_later_system_turn_leaves_the_cloaked_prefix_byte_identical() {
     let mut prefixes = Vec::new();
     for later in [None, Some(SWITCH_NOTICE), Some("another notice")] {
-        let wire = cloaked_wire(library_session_lifting(later)).await;
+        let wire = cloaked_wire(library_session_unplaceable(later)).await;
         prefixes.push(
             serde_json::to_string(&serde_json::json!([wire["system"], wire["messages"][0]]))
                 .expect("serializes"),
@@ -977,4 +979,175 @@ async fn a_lifted_later_system_turn_leaves_the_cloaked_prefix_byte_identical() {
     );
     assert_eq!(prefixes[1], prefixes[0], "added");
     assert_eq!(prefixes[2], prefixes[0], "changed");
+}
+
+/// A send path that cloaks the body it assembled.
+#[derive(Clone, Copy, Debug)]
+enum SendPath {
+    Complete,
+    Stream,
+    CountTokens,
+}
+
+/// The body the upstream received for `req` on the non-CC cloak lane, sent
+/// through `path`.
+async fn cloaked_wire_on(req: ChatRequest, path: SendPath) -> serde_json::Value {
+    let (server, bodies) = match path {
+        SendPath::Complete => upstream(false).await,
+        SendPath::Stream => upstream(true).await,
+        SendPath::CountTokens => count_upstream().await,
+    };
+    let provider = cloak_lane_provider(&server);
+    match path {
+        SendPath::Complete => {
+            provider.complete(req).await.expect("completes");
+        }
+        SendPath::Stream => {
+            let mut chunks = provider.stream(req).await.expect("stream opens");
+            while futures::StreamExt::next(&mut chunks).await.is_some() {}
+        }
+        SendPath::CountTokens => {
+            provider.count_tokens(req).await.expect("counts");
+        }
+    }
+    serde_json::from_slice(&received(&bodies)).expect("the wire body parses")
+}
+
+/// The cloak's concrete edits on `messages[]`, in path order.
+fn cloak_message_edits(tap: &WireTap) -> Vec<(String, EditKind)> {
+    let mut edits: Vec<(String, EditKind)> = site_edits(tap, EditSite::Cloak)
+        .into_iter()
+        .filter(|(_, path)| path.starts_with("/messages/") && !path.contains('*'))
+        .map(|(kind, path)| (path, kind))
+        .collect();
+    edits.sort_by(|a, b| a.0.cmp(&b.0));
+    edits
+}
+
+/// A case name, its provenance, the client's messages, the index of a turn
+/// given an `id` member, and the cloak's expected `messages[]` edits.
+type ClientIndexRow = (
+    &'static str,
+    routectl_core::RequestProvenance,
+    serde_json::Value,
+    Option<usize>,
+    Vec<(&'static str, EditKind)>,
+);
+
+/// When earlier messages change count on the way to the wire (two tool
+/// results folding into one user message), the cloak still declares the
+/// system turns it removes and the user message a later turn lands in at
+/// the client's index, not the assembled body's. The library row's member
+/// keeps its later turn out of the assembly's carry, so the cloak moves it.
+/// Every send path that cloaks declares the same edits.
+#[tokio::test]
+async fn the_cloak_declares_its_moves_at_the_client_message_index() {
+    use routectl_core::RequestProvenance;
+    use serde_json::json;
+
+    let rows: [ClientIndexRow; 3] = [
+        (
+            "Chat tool run folded",
+            RequestProvenance::Library,
+            json!([
+                {"role": "system", "content": "you are a coding agent"},
+                {"role": "user", "content": "list the files"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "ls", "arguments": "{}"}},
+                    {"id": "c2", "type": "function", "function": {"name": "pwd", "arguments": "{}"}},
+                ]},
+                {"role": "tool", "tool_call_id": "c1", "content": "a.rs"},
+                {"role": "tool", "tool_call_id": "c2", "content": "/src"},
+                {"role": "assistant", "content": "done"},
+                {"role": "system", "content": SWITCH_NOTICE},
+                {"role": "user", "content": "now summarize"},
+            ]),
+            Some(6),
+            vec![
+                ("/messages/0", EditKind::Remove),
+                ("/messages/1/content", EditKind::Rewrite),
+                ("/messages/6", EditKind::Remove),
+                ("/messages/7/content", EditKind::Rewrite),
+            ],
+        ),
+        (
+            "Anthropic tool results in one message",
+            RequestProvenance::AnthropicIngress,
+            json!([
+                {"role": "user", "content": "list the files"},
+                {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "t1", "name": "ls", "input": {}},
+                    {"type": "tool_use", "id": "t2", "name": "pwd", "input": {}},
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "a.rs"},
+                    {"type": "tool_result", "tool_use_id": "t2", "content": "/src"},
+                ]},
+                {"role": "assistant", "content": "done"},
+                {"role": "system", "content": SWITCH_NOTICE},
+                {"role": "user", "content": "now summarize"},
+            ]),
+            None,
+            vec![
+                ("/messages/0/content", EditKind::Rewrite),
+                ("/messages/4", EditKind::Remove),
+                ("/messages/5/content", EditKind::Rewrite),
+            ],
+        ),
+        (
+            "Anthropic unsigned thinking turn dropped",
+            RequestProvenance::AnthropicIngress,
+            json!([
+                {"role": "user", "content": "list the files"},
+                {"role": "assistant", "content": [{"type": "thinking", "thinking": "hmm"}]},
+                {"role": "user", "content": "go on"},
+                {"role": "assistant", "content": "done"},
+                {"role": "system", "content": SWITCH_NOTICE},
+                {"role": "user", "content": "now summarize"},
+            ]),
+            None,
+            vec![
+                ("/messages/0/content", EditKind::Rewrite),
+                ("/messages/4", EditKind::Remove),
+                ("/messages/5/content", EditKind::Rewrite),
+            ],
+        ),
+    ];
+    let cases = rows.into_iter().flat_map(|row| {
+        [SendPath::Complete, SendPath::Stream, SendPath::CountTokens]
+            .map(|path| (row.clone(), path))
+    });
+    for ((name, provenance, messages, member, expected), path) in cases {
+        let tap = WireTap::default();
+        let mut req: ChatRequest = serde_json::from_value(json!({
+            "model": "claude-x",
+            "max_tokens": 64,
+            "system": "client rules",
+            "messages": messages,
+        }))
+        .expect("fixture is a canonical request");
+        if let Some(index) = member {
+            let mut messages = req.messages.to_vec();
+            messages[index].extras.insert("id".into(), json!("m6"));
+            req.messages = messages.into();
+        }
+        req.routectl_internal.provenance = provenance;
+        req.routectl_internal.wire_tap = Some(tap.clone());
+
+        let wire = cloaked_wire_on(req, path).await;
+
+        assert!(
+            !wire["messages"].to_string().contains("\"role\":\"system\""),
+            "{name} {path:?}: {wire}"
+        );
+        let expected: Vec<(String, EditKind)> = expected
+            .into_iter()
+            .map(|(path, kind)| (path.to_string(), kind))
+            .collect();
+        assert_eq!(
+            cloak_message_edits(&tap),
+            expected,
+            "{name} {path:?}: {wire}"
+        );
+    }
 }

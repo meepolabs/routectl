@@ -1137,6 +1137,9 @@ impl AnthropicApiProvider {
     /// gets the identity block + minted metadata while a genuine CC client
     /// only has its billing block stripped.
     ///
+    /// `origins` is as on [`cloak::cloak_oauth_egress`]: the assembly's map
+    /// from each message of `body` to the client message it started from.
+    ///
     /// Returns `Some(CloakResult)` on the cloak path (carrying the
     /// per-request tool-name reverse map) and `None` on every non-cloak
     /// path (no client identity / forwarded leg / identity absent). Errors
@@ -1153,6 +1156,7 @@ impl AnthropicApiProvider {
         &self,
         body: &mut Value,
         req: &ChatRequest,
+        origins: Option<&super::request::WireOrigins>,
     ) -> Result<Option<cloak::CloakResult>> {
         // Off the cloak lane no transform runs: a provider without the
         // client identity ships its own body, and on the forwarded leg the
@@ -1227,8 +1231,9 @@ impl AnthropicApiProvider {
                 );
             }
         }
-        let result = cloak::cloak_oauth_egress(body, req, identity, is_non_cc, &self.cfg.cloak)
-            .map_err(|refusal| refusal.into_error(&self.cfg.id))?;
+        let result =
+            cloak::cloak_oauth_egress(body, req, identity, is_non_cc, &self.cfg.cloak, origins)
+                .map_err(|refusal| refusal.into_error(&self.cfg.id))?;
         // Decision log: provider + non-CC gate + how many tool names were
         // normalized. NEVER logs tool names or message content.
         tracing::debug!(
