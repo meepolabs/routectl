@@ -19,6 +19,7 @@ use routectl_core::wire_check::EgressKind;
 use routectl_core::{ChatRequest, ReasoningDetail, RefusalReason, Result, sanitize_for_log};
 use routectl_core::{ContentPart, KnownContentPart, Message, MessageContent, Role, ToolDef};
 
+use crate::later_turn_placement::{LaterTurnPlacement, TurnShape, WholeMoveRule};
 use crate::managed_keys::{
     Dialect, ForeignDialectExtraTally, MatchingIngress, client_extras_for, declare_foreign_keys,
     is_managed_key, withhold_carried_members,
@@ -569,11 +570,13 @@ fn build_contents(
         match &msg.role {
             // TRANSLATION-DROP: structural -- the leading run's text reaches the wire via `build_system_instruction`, and any non-text part is counted there; a second copy in `contents` would duplicate it
             Role::System if index < leading => {}
-            Role::System => placement.place(&mut contents, index, msg, fingerprint),
+            Role::System => {
+                place_later_turn(placement, &mut contents, index, msg, fingerprint);
+            }
             Role::User => {
                 let parts = content_to_parts(provider_id, &msg.content, &tool_name_by_id, tally)?;
                 if !parts.is_empty() {
-                    placement.push(&mut contents, "user", parts);
+                    placement.push_user(&mut contents, parts);
                 }
             }
             Role::Assistant => {
@@ -601,7 +604,7 @@ fn build_contents(
                 }
                 inject_skip_signature_sentinel(&req.model, &mut parts);
                 if !parts.is_empty() {
-                    placement.push(&mut contents, "model", parts);
+                    placement.push_peer(&mut contents, parts);
                 }
             }
             Role::Tool => {
@@ -629,9 +632,8 @@ fn build_contents(
                     }
                     MessageContent::Null => serde_json::json!({}),
                 };
-                placement.push(
+                placement.push_user(
                     &mut contents,
-                    "user",
                     vec![function_response_part(FunctionResponsePart {
                         name: tool_name,
                         response: response_content,
@@ -656,7 +658,7 @@ fn build_contents(
                 };
                 let parts = content_to_parts(provider_id, &msg.content, &tool_name_by_id, tally)?;
                 if !parts.is_empty() {
-                    placement.push(&mut contents, "user", parts);
+                    placement.push_user(&mut contents, parts);
                 }
             }
         }
@@ -666,103 +668,57 @@ fn build_contents(
     Ok(contents)
 }
 
-/// Where each later system turn of one request went. Gemini has no
-/// in-message system role, so a later turn's text rides as text parts in the
-/// adjacent user content: appended to the user content just emitted, or else
-/// prepended to the next one (after its `functionResponse` parts, which must
-/// open a content answering a function call). With neither, a user content
-/// holding only the text is synthesized where alternation allows it: before
-/// a model turn or at the end, but never after a model turn that calls a
-/// function, whose next user content must carry the responses. A turn that
-/// cannot be placed is left in `lifted` for `build_system_instruction`.
-#[derive(Default)]
-struct SystemTurnPlacement {
-    pending: Vec<(usize, Vec<String>, bool)>,
-    /// Canonical indices of later turns whose whole content rides in a user
-    /// content.
-    moved: Vec<usize>,
-    /// Canonical indices of later turns left for the instruction.
-    lifted: Vec<usize>,
-}
+/// Where each later system turn of one request went (see
+/// `crate::later_turn_placement`). Gemini has no in-message system role, so
+/// a later turn's text rides as text parts in the adjacent user content,
+/// after any `functionResponse` parts that open it. A turn that cannot be
+/// placed is left in `lifted` for `build_system_instruction`.
+type SystemTurnPlacement = LaterTurnPlacement<Content>;
 
-impl SystemTurnPlacement {
-    fn place(
-        &mut self,
-        contents: &mut [Content],
-        index: usize,
-        msg: &Message,
-        fingerprint: &mut ClientFingerprintStripTally,
-    ) {
-        let (texts, whole) = later_turn_texts(msg, fingerprint);
-        if texts.is_empty() {
-            // TRANSLATION-DROP: structural -- a later system turn with no text left after the billing strip has nothing to place; the strip and any non-text part are counted at their own sites
-            return;
-        }
-        match contents.last_mut() {
-            Some(last) if last.role == "user" && self.pending.is_empty() => {
-                last.parts.extend(texts.into_iter().map(text_part));
-                if whole {
-                    self.moved.push(index);
-                }
-            }
-            _ => self.pending.push((index, texts, whole)),
-        }
+impl TurnShape for Content {
+    type Block = Part;
+    const USER: &'static str = "user";
+    const PEER: &'static str = "model";
+
+    fn role(&self) -> &str {
+        &self.role
     }
 
-    fn push(&mut self, contents: &mut Vec<Content>, role: &str, mut parts: Vec<Part>) {
-        if role == "user" {
-            if !self.pending.is_empty() {
-                let at = parts
-                    .iter()
-                    .take_while(|p| p.function_response.is_some())
-                    .count();
-                let pending = self.take_pending();
-                parts.splice(at..at, pending);
-            }
-        } else {
-            self.flush_pending(contents);
-        }
-        contents.push(Content {
+    fn blocks_mut(&mut self) -> &mut Vec<Part> {
+        &mut self.parts
+    }
+
+    fn calls_tool(&self) -> bool {
+        self.parts.iter().any(|p| p.function_call.is_some())
+    }
+
+    fn opens_tool_answer(part: &Part) -> bool {
+        part.function_response.is_some()
+    }
+
+    fn append(out: &mut Vec<Self>, role: &'static str, parts: Vec<Part>) {
+        out.push(Self {
             role: role.into(),
             parts,
         });
     }
+}
 
-    fn finish(&mut self, contents: &mut Vec<Content>) {
-        self.flush_pending(contents);
+/// Place the later system turn `msg` at canonical `index`.
+fn place_later_turn(
+    placement: &mut SystemTurnPlacement,
+    contents: &mut [Content],
+    index: usize,
+    msg: &Message,
+    fingerprint: &mut ClientFingerprintStripTally,
+) {
+    let (texts, whole) = later_turn_texts(msg, fingerprint);
+    if texts.is_empty() {
+        // TRANSLATION-DROP: structural -- a later system turn with no text left after the billing strip has nothing to place; the strip and any non-text part are counted at their own sites
+        return;
     }
-
-    /// Synthesize a user content for the pending turns where alternation
-    /// allows one, else leave them for the instruction.
-    fn flush_pending(&mut self, contents: &mut Vec<Content>) {
-        if self.pending.is_empty() {
-            return;
-        }
-        let allowed = contents.last().is_none_or(|last| {
-            last.role == "model" && !last.parts.iter().any(|p| p.function_call.is_some())
-        });
-        if allowed {
-            let parts = self.take_pending();
-            contents.push(Content {
-                role: "user".into(),
-                parts,
-            });
-        } else {
-            self.lifted
-                .extend(self.pending.drain(..).map(|(index, _, _)| index));
-        }
-    }
-
-    fn take_pending(&mut self) -> Vec<Part> {
-        let mut parts = Vec::new();
-        for (index, texts, whole) in std::mem::take(&mut self.pending) {
-            parts.extend(texts.into_iter().map(text_part));
-            if whole {
-                self.moved.push(index);
-            }
-        }
-        parts
-    }
+    let parts = texts.into_iter().map(text_part).collect();
+    placement.place_blocks(contents, index, parts, whole);
 }
 
 /// A later system turn's text parts with the billing/attribution block
@@ -787,17 +743,16 @@ fn later_turn_texts(
              system-role turn",
         );
     }
-    let whole =
-        !withheld && !texts.is_empty() && !msg.stays_in_place() && !carries_cache_marker(msg);
+    let whole = !texts.is_empty() && GEMINI_WHOLE_MOVE.moves_whole(msg, withheld);
     (texts, whole)
 }
 
-fn carries_cache_marker(msg: &Message) -> bool {
-    match &msg.content {
-        MessageContent::Parts(parts) => parts.iter().any(|part| part.cache_control().is_some()),
-        MessageContent::Text(_) | MessageContent::Null => false,
-    }
-}
+/// Gemini has no slot for a cache marker, so a marked text part makes the
+/// turn partial; a citation on a text part does not.
+const GEMINI_WHOLE_MOVE: WholeMoveRule = WholeMoveRule {
+    carries_cache_marker: false,
+    citation_is_partial: false,
+};
 
 /// Declare each later system turn whose whole content moved into a user
 /// content removed at the client's own message index. A turn whose client

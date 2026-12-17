@@ -1374,14 +1374,10 @@ pub(super) fn translate_messages(
 ) -> Result<TranslatedMessages> {
     let mut skips = ReasoningSkipTally::new(id);
     let mut system_turns = SystemTurnTally::new(id);
-    let out = translate_messages_threaded(
-        id,
-        messages,
-        WireMessages::for_tap(messages.len(), tap, carriers),
-        policy,
-        &mut skips,
-        &mut system_turns,
-    );
+    let mut wire = WireMessages::for_tap(messages.len(), tap, carriers);
+    wire.unplaceable_in_place = policy.relocated_after();
+    let out =
+        translate_messages_threaded(id, messages, wire, policy, &mut skips, &mut system_turns);
     // The THIRD withhold site on this lane, sharing the caller's tally so a
     // request stripping here and on a canonical surface still counts once.
     // A request can reach both this and the legacy lift (a leading run lifted,
@@ -1607,13 +1603,15 @@ pub(super) enum SystemTurnPolicy {
     /// the legacy lift consumed when `lift_leading` is set (no canonical
     /// top-level `system` ships). Every other `Role::System` turn reaches the
     /// wire, placed per `later`: a leading turn the lift left (one beside a
-    /// canonical `system`) is placed as a later one is, unless
-    /// `leading_in_place` is set, when it rides where it stands for a pass
-    /// after the assembly that removes every system turn from the body.
+    /// canonical `system`) is placed as a later one is. `relocated_after`
+    /// is set when a pass after the assembly removes every system turn from
+    /// the body and places each itself: the leading run then rides where it
+    /// stands, and so does a turn the walk would otherwise lift, so that the
+    /// pass sees where each stood.
     Place {
         leading: usize,
         lift_leading: bool,
-        leading_in_place: bool,
+        relocated_after: bool,
         later: LaterSystemTurns,
     },
 }
@@ -1644,7 +1642,7 @@ impl SystemTurnPolicy {
     pub(super) const FORWARD: Self = Self::Place {
         leading: 0,
         lift_leading: false,
-        leading_in_place: false,
+        relocated_after: false,
         later: LaterSystemTurns::AsSent,
     };
 
@@ -1683,13 +1681,13 @@ impl SystemTurnPolicy {
             Self::Lift => false,
             Self::Place {
                 leading,
-                leading_in_place,
+                relocated_after,
                 later,
                 ..
             } => {
                 matches!(later, LaterSystemTurns::PositionChecked)
                     && !self.lifts(index)
-                    && (index >= leading || !leading_in_place)
+                    && (index >= leading || !relocated_after)
             }
         }
     }
@@ -1704,14 +1702,14 @@ impl SystemTurnPolicy {
                 Self::Place {
                     leading,
                     lift_leading,
-                    leading_in_place,
+                    relocated_after,
                     later,
                 },
                 Some(sources),
             ) => Self::Place {
                 leading: sources.iter().take_while(|&&s| s < leading).count(),
                 lift_leading,
-                leading_in_place,
+                relocated_after,
                 later,
             },
             (policy, _) => policy,
@@ -1723,6 +1721,19 @@ impl SystemTurnPolicy {
     /// screen. A position-checked turn never does: what follows it decides.
     const fn always_in_place(self, index: usize) -> bool {
         !self.lifts(index) && !self.position_checks(index)
+    }
+
+    /// Whether a pass after the assembly relocates every system turn, so a
+    /// turn the walk cannot place rides where it stands instead of being
+    /// lifted.
+    const fn relocated_after(self) -> bool {
+        matches!(
+            self,
+            Self::Place {
+                relocated_after: true,
+                ..
+            }
+        )
     }
 }
 
@@ -2043,6 +2054,10 @@ struct WireMessages {
     held: Vec<HeldSystemTurn>,
     /// How many held turns were released in place as `role: "system"`.
     held_in_place: usize,
+    /// Whether a held turn no user message can take whole stays in place
+    /// rather than being left to the lift (see
+    /// [`SystemTurnPolicy::relocated_after`]).
+    unplaceable_in_place: bool,
     /// Canonical index of each held turn whose text was carried into an
     /// adjacent user message.
     carried: Vec<usize>,
@@ -2158,6 +2173,7 @@ impl WireMessages {
             seam_member_adds: Vec::new(),
             held: Vec::new(),
             held_in_place: 0,
+            unplaceable_in_place: false,
             carried: Vec::new(),
             lifted: Vec::new(),
             carry_edits: Vec::new(),
@@ -2184,15 +2200,31 @@ impl WireMessages {
     /// appended to the preceding wire message when that is a user message,
     /// otherwise placed at the start of `next`, after any `tool_result`
     /// blocks, which must lead it. A turn no user message can take whole is
-    /// left to the lift instead.
+    /// left to the lift instead, or with `unplaceable_in_place` shipped in
+    /// place before `next`.
     fn carry_held(&mut self, next_origin: usize, next: &mut AnthropicMessage) {
-        let (held, lifted): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held)
+        let (held, unplaceable): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held)
             .into_iter()
             .partition(HeldSystemTurn::fits_a_user_message);
-        self.lifted.extend(lifted.iter().map(|h| h.origin));
-        if held.is_empty() {
-            return;
+        if !held.is_empty() {
+            self.carry_into_user(held, next_origin, next);
         }
+        if self.unplaceable_in_place {
+            self.held = unplaceable;
+            self.release_held();
+        } else {
+            self.lifted.extend(unplaceable.iter().map(|h| h.origin));
+        }
+    }
+
+    /// Carry `held` into the preceding wire message when that is a user
+    /// message, else into the start of `next` after its `tool_result` blocks.
+    fn carry_into_user(
+        &mut self,
+        held: Vec<HeldSystemTurn>,
+        next_origin: usize,
+        next: &mut AnthropicMessage,
+    ) {
         self.carried.extend(held.iter().map(|h| h.origin));
         let carried: Vec<ContentBlock> = held
             .into_iter()

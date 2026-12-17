@@ -294,6 +294,11 @@ pub(crate) mod system_filter;
 ))]
 pub use system_filter::is_billing_attribution_block;
 
+// Placement of later system turns into the adjacent user message, shared by
+// the egresses whose wire has no in-message system role.
+#[cfg(any(feature = "bedrock", feature = "gemini"))]
+pub(crate) mod later_turn_placement;
+
 // Body re-signer for the billing-header checksum. When routectl mutates
 // the canonical body on the egress path (effort injection, tool-id
 // sanitize, signature strip), any checksum the ingress client computed

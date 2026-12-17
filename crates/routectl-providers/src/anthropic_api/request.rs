@@ -416,8 +416,9 @@ fn account_carried_members(req: &ChatRequest, foreign: &mut ForeignDialectExtraT
 /// where the wire accepts it, the walk leaving to the lift only a turn it
 /// can place nowhere. When the cloak will relocate the client system
 /// (`cloak_relocates_system`), it removes every system turn after the
-/// assembly and folds the leading run into its opening reminder, so the
-/// leading run stays where it stands for it.
+/// assembly, folds the leading run into its opening reminder and lands a
+/// later turn beside its user message, so the leading run, and any turn the
+/// walk would lift, stays where it stands for it.
 fn resolve_system_turn_policy(
     req: &ChatRequest,
     forward_system_turns: bool,
@@ -436,7 +437,7 @@ fn resolve_system_turn_policy(
     SystemTurnPolicy::Place {
         leading: routectl_core::leading_system_turn_count(&req.messages),
         lift_leading: filtered_system.is_none(),
-        leading_in_place: cloak_relocates_system,
+        relocated_after: cloak_relocates_system,
         later,
     }
 }

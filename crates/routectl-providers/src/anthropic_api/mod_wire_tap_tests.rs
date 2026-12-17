@@ -898,3 +898,83 @@ async fn a_kept_leading_turn_on_the_cloak_lane_folds_into_the_opening_reminder()
     );
     assert!(!wire.to_string().contains("\"m0\""), "{wire}");
 }
+
+/// A library caller's later turn whose member keeps it out of the user
+/// message beside it: the assembly lifts its text into `system`.
+fn library_session_lifting(later: Option<&str>) -> ChatRequest {
+    let mut req = non_cc_session(routectl_core::RequestProvenance::Library, None);
+    if let Some(notice) = later {
+        let mut extras = serde_json::Map::new();
+        extras.insert("id".into(), serde_json::json!("m3"));
+        let turn = Message {
+            extras,
+            ..text(Role::System, notice)
+        };
+        let mut messages = req.messages.to_vec();
+        messages.insert(3, turn);
+        req.messages = messages.into();
+    }
+    req
+}
+
+/// A later turn the assembly lifted into `system` still lands beside its
+/// user message through the cloak, declared there, and the opening reminder
+/// holds only the system prompt.
+#[tokio::test]
+async fn a_lifted_later_system_turn_lands_beside_its_user_message_through_the_cloak() {
+    use serde_json::json;
+
+    let tap = WireTap::default();
+    let mut req = library_session_lifting(Some(SWITCH_NOTICE));
+    req.routectl_internal.wire_tap = Some(tap.clone());
+
+    let wire = cloaked_wire(req).await;
+
+    assert_eq!(
+        wire["messages"],
+        json!([
+            {"role": "user", "content": [
+                reminder_block("client rules\n\nyou are a coding agent"),
+                {"type": "text", "text": "list the files"},
+            ]},
+            {"role": "assistant", "content": "done"},
+            {"role": "user", "content": [
+                reminder_block(SWITCH_NOTICE),
+                {"type": "text", "text": "now summarize"},
+            ]},
+        ]),
+    );
+    assert!(!wire.to_string().contains("\"m3\""), "{wire}");
+    let cloak_edits = site_edits(&tap, EditSite::Cloak);
+    for declared in [
+        (EditKind::Remove, "/messages/3".to_string()),
+        (EditKind::Rewrite, "/messages/4/content".to_string()),
+    ] {
+        assert!(
+            cloak_edits.contains(&declared),
+            "{declared:?} is declared: {cloak_edits:?}"
+        );
+    }
+}
+
+/// The identity-only `system` and the first user message are the same bytes
+/// whether a lifted later turn is absent, added or changed.
+#[tokio::test]
+async fn a_lifted_later_system_turn_leaves_the_cloaked_prefix_byte_identical() {
+    let mut prefixes = Vec::new();
+    for later in [None, Some(SWITCH_NOTICE), Some("another notice")] {
+        let wire = cloaked_wire(library_session_lifting(later)).await;
+        prefixes.push(
+            serde_json::to_string(&serde_json::json!([wire["system"], wire["messages"][0]]))
+                .expect("serializes"),
+        );
+    }
+
+    assert!(
+        prefixes[0].contains("you are a coding agent"),
+        "the leading run rides the opening reminder: {}",
+        prefixes[0]
+    );
+    assert_eq!(prefixes[1], prefixes[0], "added");
+    assert_eq!(prefixes[2], prefixes[0], "changed");
+}

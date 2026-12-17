@@ -16,6 +16,8 @@ use routectl_core::{
 use crate::anthropic_api::request::{lift_legacy_system_stripped, translate_system};
 use crate::anthropic_api::types::{AnthropicSystem, AnthropicSystemBlock};
 
+use crate::later_turn_placement::WholeMoveRule;
+
 use super::request::ClientFingerprintStripTally;
 use super::types::{CachePoint, ConverseContentBlock, ConverseSystemBlock};
 
@@ -246,8 +248,7 @@ pub(super) fn later_turn_text(
              later system-role turn",
         );
     }
-    let whole =
-        !withheld && !blocks.is_empty() && is_plain_text(&msg.content) && msg.extras.is_empty();
+    let whole = !blocks.is_empty() && CONVERSE_WHOLE_MOVE.moves_whole(msg, withheld);
     LaterTurnText { blocks, whole }
 }
 
@@ -270,25 +271,12 @@ fn text_parts(content: &MessageContent) -> Vec<(&str, Option<&CacheControl>)> {
     }
 }
 
-/// Whether every part of `content` reaches a user message whole: a text part
-/// with no citations or unmodeled member, whose cache marker (if any) sits on
-/// non-blank text that can anchor the `{cachePoint}` it becomes.
-fn is_plain_text(content: &MessageContent) -> bool {
-    match content {
-        MessageContent::Text(_) | MessageContent::Null => true,
-        MessageContent::Parts(parts) => parts.iter().all(|part| {
-            matches!(
-                part,
-                ContentPart::Known(KnownContentPart::Text {
-                    text,
-                    citations: None,
-                    cache_control,
-                    extras,
-                }) if extras.is_empty() && (cache_control.is_none() || !text.trim().is_empty())
-            )
-        }),
-    }
-}
+/// Converse writes a text part's cache marker as a `{cachePoint}` after its
+/// text, and a citation on a text part has no slot in the user message.
+const CONVERSE_WHOLE_MOVE: WholeMoveRule = WholeMoveRule {
+    carries_cache_marker: true,
+    citation_is_partial: true,
+};
 
 /// Count and declare the cache markers on the text of later system turns
 /// that `messages.rs` could not place and `build_system` lifts: the lift

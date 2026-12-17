@@ -71,6 +71,7 @@ use routectl_core::{
 
 use crate::anthropic_api::parts::strip_text_after_tool_use;
 use crate::bounded_diagnostics::BoundedLogSample;
+use crate::later_turn_placement::{LaterTurnPlacement, TurnShape};
 use crate::translation_drop_metrics::{record_translation_drop, record_translation_lane_seen};
 
 use super::request::ClientFingerprintStripTally;
@@ -157,7 +158,7 @@ fn translate_messages(
     for (i, msg) in messages.iter().enumerate() {
         match &msg.role {
             Role::System if i < leading => leading_system_turn_lives_in_top_level_system(),
-            Role::System => placement.place(&mut out, i, msg, fingerprint),
+            Role::System => place_later_turn(placement, &mut out, i, msg, fingerprint),
             Role::User => {
                 let mut blocks = build_user_content_blocks(id, &msg.content, tally, content_drops)?;
                 drop_empty_text_blocks(&mut out, &mut blocks);
@@ -186,7 +187,7 @@ fn translate_messages(
                     );
                     continue;
                 }
-                placement.push_assistant(&mut out, blocks);
+                placement.push_peer(&mut out, blocks);
             }
             Role::Tool => {
                 let tool_msg = build_tool_message(id, msg, tally)?;
@@ -222,116 +223,58 @@ fn translate_messages(
     Ok(out)
 }
 
-/// Where each later system turn of one request went. Converse has no
-/// in-message system role, so a later turn's text rides as text blocks in
-/// the adjacent user message, each cache marker as a `{cachePoint}` right
-/// after its text: appended to the user message just emitted, or
-/// else prepended to the next one (after its tool results, which must open
-/// a message answering a tool call). With neither, a user message holding
-/// only the text is synthesized where alternation allows it: before an
-/// assistant turn or at the end, but never after an assistant turn that
-/// calls a tool, whose next user message must carry the results. A turn
-/// that cannot be placed is left in `lifted` for `build_system`.
-#[derive(Default)]
-pub(super) struct SystemTurnPlacement {
-    pending: Vec<(usize, LaterTurnText)>,
-    /// Canonical indices of later turns whose whole content rides in a user
-    /// message.
-    pub(super) moved: Vec<usize>,
-    /// Canonical indices of later turns left for `build_system` to lift.
-    pub(super) lifted: Vec<usize>,
+/// Where each later system turn of one request went (see
+/// `crate::later_turn_placement`). Converse has no in-message system role,
+/// so a later turn's text rides as text blocks in the adjacent user message,
+/// each cache marker as a `{cachePoint}` right after its text. A turn that
+/// cannot be placed is left in `lifted` for `build_system`.
+pub(super) type SystemTurnPlacement = LaterTurnPlacement<ConverseMessage>;
+
+impl TurnShape for ConverseMessage {
+    type Block = ConverseContentBlock;
+    const USER: &'static str = "user";
+    const PEER: &'static str = "assistant";
+
+    fn role(&self) -> &str {
+        &self.role
+    }
+
+    fn blocks_mut(&mut self) -> &mut Vec<ConverseContentBlock> {
+        &mut self.content
+    }
+
+    fn calls_tool(&self) -> bool {
+        self.content
+            .iter()
+            .any(|b| matches!(b, ConverseContentBlock::ToolUse { .. }))
+    }
+
+    fn opens_tool_answer(block: &ConverseContentBlock) -> bool {
+        matches!(
+            block,
+            ConverseContentBlock::ToolResult { .. } | ConverseContentBlock::CachePoint { .. }
+        )
+    }
+
+    fn append(out: &mut Vec<Self>, role: &'static str, blocks: Vec<ConverseContentBlock>) {
+        push_or_coalesce(out, role, blocks);
+    }
 }
 
-impl SystemTurnPlacement {
-    fn place(
-        &mut self,
-        out: &mut [ConverseMessage],
-        index: usize,
-        msg: &Message,
-        fingerprint: &mut ClientFingerprintStripTally,
-    ) {
-        let text = later_turn_text(msg, fingerprint);
-        if text.blocks.is_empty() {
-            // TRANSLATION-DROP: structural -- a later system turn with no text left after the billing strip has nothing to place; the strip and any non-text part are counted at their own sites
-            return;
-        }
-        match out.last_mut() {
-            Some(last) if last.role == "user" && self.pending.is_empty() => {
-                self.note_placed(index, &text);
-                last.content.extend(text.blocks);
-            }
-            _ => self.pending.push((index, text)),
-        }
+/// Place the later system turn `msg` at canonical `index`.
+fn place_later_turn(
+    placement: &mut SystemTurnPlacement,
+    out: &mut [ConverseMessage],
+    index: usize,
+    msg: &Message,
+    fingerprint: &mut ClientFingerprintStripTally,
+) {
+    let LaterTurnText { blocks, whole } = later_turn_text(msg, fingerprint);
+    if blocks.is_empty() {
+        // TRANSLATION-DROP: structural -- a later system turn with no text left after the billing strip has nothing to place; the strip and any non-text part are counted at their own sites
+        return;
     }
-
-    fn push_user(&mut self, out: &mut Vec<ConverseMessage>, mut blocks: Vec<ConverseContentBlock>) {
-        if !self.pending.is_empty() {
-            let at = blocks
-                .iter()
-                .take_while(|b| {
-                    matches!(
-                        b,
-                        ConverseContentBlock::ToolResult { .. }
-                            | ConverseContentBlock::CachePoint { .. }
-                    )
-                })
-                .count();
-            let pending = self.take_pending();
-            blocks.splice(at..at, pending);
-        }
-        push_or_coalesce(out, "user", blocks);
-    }
-
-    fn push_assistant(
-        &mut self,
-        out: &mut Vec<ConverseMessage>,
-        blocks: Vec<ConverseContentBlock>,
-    ) {
-        self.flush_pending(out);
-        push_or_coalesce(out, "assistant", blocks);
-    }
-
-    fn finish(&mut self, out: &mut Vec<ConverseMessage>) {
-        self.flush_pending(out);
-    }
-
-    /// Synthesize a user message for the pending turns where alternation
-    /// allows one, else leave them for `build_system` to lift.
-    fn flush_pending(&mut self, out: &mut Vec<ConverseMessage>) {
-        if self.pending.is_empty() {
-            return;
-        }
-        let allowed = out.last().is_none_or(|last| {
-            last.role == "assistant"
-                && !last
-                    .content
-                    .iter()
-                    .any(|b| matches!(b, ConverseContentBlock::ToolUse { .. }))
-        });
-        if allowed {
-            let blocks = self.take_pending();
-            push_or_coalesce(out, "user", blocks);
-        } else {
-            self.lifted
-                .extend(self.pending.drain(..).map(|(index, _)| index));
-        }
-    }
-
-    fn take_pending(&mut self) -> Vec<ConverseContentBlock> {
-        let pending = std::mem::take(&mut self.pending);
-        let mut blocks = Vec::new();
-        for (index, text) in pending {
-            self.note_placed(index, &text);
-            blocks.extend(text.blocks);
-        }
-        blocks
-    }
-
-    fn note_placed(&mut self, index: usize, text: &LaterTurnText) {
-        if text.whole {
-            self.moved.push(index);
-        }
-    }
+    placement.place_blocks(out, index, blocks, whole);
 }
 
 /// `msg` with the billing/attribution block withheld when it is a `developer`

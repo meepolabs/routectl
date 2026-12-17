@@ -667,6 +667,119 @@ async fn a_trailing_system_turn_rides_as_developer_on_the_chatgpt_oauth_egress()
     );
 }
 
+/// Send `body` through `ingress` to an anthropic-api OAuth seat presenting
+/// the Claude Code identity to a client that is not Claude Code, so the
+/// cloak relocates the client system. Every attempt is admitted to the wire
+/// check; returns the upstream body and every request edit declared.
+async fn cloak_seat_attempt(
+    ingress: Ingress,
+    body: &Value,
+) -> (Value, Vec<(EditSite, String, EditKind)>) {
+    use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider, AuthKind};
+
+    let egress = Egress::AnthropicApi;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(egress.reply())
+        .mount(&server)
+        .await;
+    let mut retry = RetryPolicy::default();
+    retry.max_attempts = 1;
+    let entry = ProviderEntry::anthropic_api(crate::test_secret::file_ref("k"))
+        .with_auth_kind(AuthKind::OauthBearer)
+        .with_base_url(server.uri());
+    let config = Config {
+        providers: BTreeMap::from([(PROVIDER.to_string(), entry)]),
+        models: BTreeMap::from([(NICKNAME.to_string(), ModelEntry::new(PROVIDER, UPSTREAM))]),
+        aliases: BTreeMap::from([(ALIAS.to_string(), AliasValue::Single(NICKNAME.to_string()))]),
+        retry,
+        ..Default::default()
+    };
+    let mut cfg = AnthropicApiConfig::new_with_auth(
+        PROVIDER,
+        Arc::new(routectl_core::StaticToken::new("synthetic-oauth-token")),
+    );
+    cfg.base_url = server.uri();
+    cfg.auth_kind = AuthKind::OauthBearer;
+    cfg.client_identity = true;
+    let (provider, edits) = EditRecording::wrap(Arc::new(AnthropicApiProvider::new(cfg)));
+    let mut router = Router::new(Arc::new(config));
+    router.install_resolved_models(BTreeMap::from([(
+        NICKNAME.to_string(),
+        Arc::new(ResolvedModel::new(NICKNAME, PROVIDER, provider, UPSTREAM)),
+    )]));
+    let router = router.with_wire_check_params(WireCheckParams::sampling_for_tests(u32::MAX, 1));
+    let wire = send(ingress, egress, &server, router, body).await;
+    (wire, recorded(&edits))
+}
+
+/// A pi-style Anthropic Messages client (no Claude Code session header):
+/// a top-level system, a first exchange, then a later system turn before
+/// the next user turn.
+fn anthropic_client_later_system_body() -> Value {
+    json!({"model": ALIAS, "max_tokens": 64,
+    "system": "client rules",
+    "messages": [
+        {"role": "user", "content": "list the files"},
+        {"role": "assistant", "content": "done"},
+        {"role": "system", "content": NOTICE},
+        {"role": "user", "content": "now summarize"},
+    ]})
+}
+
+/// On the cloak seat for a client that is not Claude Code, a later system
+/// or developer turn lands in the user message beside it: not in the
+/// first-user reminder, never as a `role: "system"` message, and the edits
+/// that put it there are declared at the client's message index. A Codex
+/// developer item is carried there by the assembly; an Anthropic client's
+/// turn rides the assembly as sent and the cloak moves it there as a
+/// reminder.
+#[tokio::test]
+async fn a_later_system_turn_lands_beside_its_user_message_on_the_cloak_seat() {
+    let reminder = |inner: &str| json!({"type": "text", "text": format!("<system-reminder>\n{inner}\n</system-reminder>")});
+    let rows = [
+        (
+            "Codex developer item",
+            Ingress::Responses,
+            model_switch_body(),
+            json!({"type": "text", "text": NOTICE}),
+            ["/messages/7".to_string(), "/messages/8/content".to_string()],
+        ),
+        (
+            "Anthropic client system turn",
+            Ingress::Anthropic,
+            anthropic_client_later_system_body(),
+            reminder(NOTICE),
+            ["/messages/2".to_string(), "/messages/3/content".to_string()],
+        ),
+    ];
+    for (name, ingress, body, landed, declared_paths) in rows {
+        // Act
+        let (wire, edits) = cloak_seat_attempt(ingress, &body).await;
+
+        // Assert
+        let messages = wire["messages"].as_array().expect("messages array");
+        assert!(
+            messages.iter().all(|m| m["role"] != "system"),
+            "{name}: no system message reaches the wire: {wire}"
+        );
+        assert!(
+            !messages[0].to_string().contains("model_switch"),
+            "{name}: the first-user reminder holds only the system prompt: {wire}"
+        );
+        let last = messages.last().expect("a last message");
+        assert_eq!(last["role"], "user", "{name}: {wire}");
+        assert_eq!(last["content"][0], landed, "{name}: {wire}");
+        let paths: Vec<&str> = edits.iter().map(|(_, path, _)| path.as_str()).collect();
+        for path in &declared_paths {
+            assert!(
+                paths.contains(&path.as_str()),
+                "{name}: {path} is declared: {edits:?}"
+            );
+        }
+    }
+}
+
 /// Codex beside `instructions`: the ingress keeps the leading developer item
 /// in the messages, since its `id` has no place in the system prompt, so the
 /// Anthropic egress places it by position. Before a user turn its text opens

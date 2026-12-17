@@ -691,6 +691,9 @@ license.
   egresses), the one effort/budget table (`budget_from_level`,
   `level_from_budget`) and (cfg `anthropic-api`) public
   `anthropic_effort_level`, a canonical level in Anthropic's effort range
+- `src/later_turn_placement.rs` -- `LaterTurnPlacement` over a lane's
+  `TurnShape`: places a later system turn in the adjacent user message
+  (Bedrock Converse, gemini), else leaves it for the lane to lift
 - `src/managed_keys.rs` -- `is_managed_key`, `client_extras_for` /
   `ClientExtras` (keyed by `MatchingIngress`: `Http(provenance)`, or
   `LibraryOnly` for the gemini egress), `readable_extra`,
