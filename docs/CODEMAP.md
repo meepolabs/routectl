@@ -945,7 +945,8 @@ license.
 - `src/anthropic_api/client.rs` -- `AnthropicApiConfig`, `AuthKind`,
   `AnthropicApiProvider` (`build_headers`, `cloak_body`, the lane predicates
   `is_cloak_lane` (config `client_identity`, off the forwarded leg),
-  `is_own_oauth_lane` and `resigns_cch`),
+  `is_own_oauth_lane`, `resigns_cch` and `cloak_relocates_system`, read from
+  the same gate as `cloak_body`),
   `BetaDecision`: provider construction, auth and header composition;
   `with_host_resolved_to_for_tests` / `with_host_resolved_to_and_root_ca_for_tests`
   (behind `test-utils`) pin the host to a stub, the latter trusting an extra
@@ -978,8 +979,9 @@ license.
   owns `normalize_for_lane` (entry point), top-level body assembly,
   `resolve_system_turn_policy` (the `SystemTurnPolicy` threaded into message
   translation), `build_wire_system` (the wire `system` from the canonical
-  system plus the `LiftedTurns`: the leading run and any later turn the walk
-  could not place), the per-request
+  system plus the `LiftedTurns`: the leading run when no canonical system
+  ships, and any later or kept leading turn the walk could not place), the
+  per-request
   `ForeignEnvelopeTally` (threaded into the replay-invariant pass and cache
   reinjection, flushed once after both), and cache_control
   breakpoint validation (`validate_breakpoints`); re-exports
@@ -1030,9 +1032,10 @@ license.
   `build_tool_message`, `normalize_replay_invariants` (strips unsigned
   thinking and omits foreign reasoning envelopes, dropping a turn left
   empty); owns `SystemTurnPolicy` / `LaterSystemTurns` (which `Role::System`
-  turns the lift consumed and where each later turn goes: in place as sent, or
-  position-checked and carried into the adjacent user turn; resolved by
-  `request.rs`), the
+  turns the lift consumed and where each later turn, and a leading turn kept
+  beside a canonical system, goes: in place as sent, or position-checked and
+  carried into the adjacent user turn, or left in place for the
+  non-Claude-Code cloak; resolved by `request.rs`), the
   billing/attribution and empty-turn screen on the forwarded path (also
   applied to a `developer` turn via `emit_other_role_turn`), and the
   accounted-identity ledger that turns an unaccounted message drop into a

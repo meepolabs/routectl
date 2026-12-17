@@ -1017,7 +1017,9 @@ impl AnthropicApiProvider {
             true,
             // The cloak, run on this body after assembly, removes every
             // `role: "system"` message and folds the leading run into its
-            // opening reminder, so the assembly leaves that run in place.
+            // opening reminder, so the assembly leaves that run in place, and
+            // a later turn no user message can hold whole stays in place for
+            // the cloak to land beside its user message.
             self.cloak_relocates_system(req),
             self.is_mantle(),
             &beta_gated,
