@@ -51,7 +51,7 @@ fn each_response_lift_is_declared_only_when_it_fires() {
     let cache = "/usage/cache_read_input_tokens";
     let write = "/usage/cache_creation_input_tokens";
     let reasoning_count = "/usage/reasoning_tokens";
-    let rows: [LiftRow; 12] = [
+    let rows: [LiftRow; 15] = [
         (
             "lifting dialect, complete body",
             body(reasoning.clone(), no_usage.clone()),
@@ -70,6 +70,36 @@ fn each_response_lift_is_declared_only_when_it_fires() {
             vec![
                 (ReasoningContentLift, rc, Remove),
                 (ReasoningContentLift, details, Add),
+                (ReasoningContentLift, r, Add),
+            ],
+        ),
+        (
+            "lifting dialect, complete body under reasoning",
+            body(
+                json!({"role": "assistant", "content": "x", "reasoning": "why"}),
+                no_usage.clone(),
+            ),
+            ReasoningDialect::DeepSeek,
+            false,
+            vec![
+                (ReasoningContentLift, details, Add),
+                (ReasoningContentLift, r, Remove),
+            ],
+        ),
+        (
+            "lifting dialect, stream chunk under reasoning",
+            chunk(json!({"reasoning": "why"})),
+            ReasoningDialect::DeepSeek,
+            true,
+            vec![(ReasoningContentLift, details, Add)],
+        ),
+        (
+            "lifting dialect, empty reasoning_content renames without a lift",
+            chunk(json!({"reasoning_content": ""})),
+            ReasoningDialect::DeepSeek,
+            true,
+            vec![
+                (ReasoningContentLift, rc, Remove),
                 (ReasoningContentLift, r, Add),
             ],
         ),
@@ -342,4 +372,104 @@ fn the_wire_check_explains_the_lifted_reasoning_count_and_only_it() {
             PathClass::Changed
         )]
     );
+}
+
+/// The reasoning findings the wire check reports for one upstream answer
+/// whose reasoning sits under `reasoning`, against the Chat body routectl
+/// builds from it on the DeepSeek dialect: `(declared, undeclared)`, the
+/// second with every response edit withheld.
+fn reasoning_findings_for_upstream_reasoning(streamed: bool) -> (Vec<String>, Vec<String>) {
+    use routectl_core::wire_check::{
+        Assembled, LaneClass, SseFrame, StreamAssembler, StreamExit, diff,
+    };
+
+    let dialect = ReasoningDialect::DeepSeek;
+    let tap = WireTap::checking_response(IngressDialect::Chat);
+    let (upstream, client) = if streamed {
+        let frames = [
+            json!({"id": "c", "model": "m",
+                   "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning": "weigh "}}]}),
+            json!({"id": "c", "model": "m",
+                   "choices": [{"index": 0, "delta": {"reasoning": "the options"}}]}),
+            json!({"id": "c", "model": "m",
+                   "choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": "stop"}]}),
+        ];
+        let mut client = StreamAssembler::new(IngressDialect::Chat);
+        let mut reasoning_index = 0;
+        for frame in &frames {
+            let data = frame.to_string();
+            crate::wire_declare::push_frame(Some(&tap), "", &data);
+            declare_response_lifts(Some(&tap), frame, dialect, true);
+            let rendered =
+                crate::openai_compat::sse::parse_event("t", &data, dialect, &mut reasoning_index)
+                    .expect("chunk parse")
+                    .expect("chunk present");
+            client.push(SseFrame::new(
+                None,
+                &serde_json::to_string(&rendered).expect("chunk serializes"),
+            ));
+        }
+        crate::wire_declare::push_frame(Some(&tap), "", "[DONE]");
+        client.push(SseFrame::new(None, "[DONE]"));
+        let Some(Assembled::Complete(upstream)) = tap.finish_response_stream(StreamExit::Ended)
+        else {
+            panic!("the upstream stream must assemble");
+        };
+        let Assembled::Complete(client) = client.finish(StreamExit::Ended) else {
+            panic!("the client stream must assemble");
+        };
+        (upstream, client)
+    } else {
+        let upstream = json!({"id": "c", "model": "m",
+                              "choices": [{"index": 0, "finish_reason": "stop",
+                                           "message": {"role": "assistant", "content": "x",
+                                                       "reasoning": "weigh the options"}}]});
+        declare_response_lifts(Some(&tap), &upstream, dialect, false);
+        let rendered =
+            super::normalize("t", upstream.clone(), dialect).expect("complete normalize");
+        (
+            upstream,
+            serde_json::to_value(&rendered).expect("response serializes"),
+        )
+    };
+    let contents = tap.take_response();
+    let findings = |edits: &[_]| -> Vec<String> {
+        diff(&upstream, &client, LaneClass::Fidelity, edits)
+            .findings
+            .into_iter()
+            .map(|f| f.path.as_str().to_string())
+            .filter(|path| path.starts_with("/choices/0/message/reasoning"))
+            .collect()
+    };
+    (findings(contents.edits(Leg::Response)), findings(&[]))
+}
+
+/// An upstream that answers under `reasoning`, lifted into
+/// `reasoning_details` by the DeepSeek dialect, leaves no undeclared
+/// reasoning difference: a stream keeps `reasoning` beside the added array,
+/// a complete body moves it there. Without the declarations, exactly those
+/// changes are reported.
+#[test]
+fn the_wire_check_explains_reasoning_lifted_from_upstream_reasoning() {
+    let rows: [(&str, bool, &[&str]); 2] = [
+        ("stream", true, &["/choices/0/message/reasoning_details"]),
+        (
+            "complete",
+            false,
+            &[
+                "/choices/0/message/reasoning",
+                "/choices/0/message/reasoning_details",
+            ],
+        ),
+    ];
+    for (name, streamed, undeclared_want) in rows {
+        // Act
+        let (declared, mut undeclared) = reasoning_findings_for_upstream_reasoning(streamed);
+
+        // Assert
+        assert_eq!(declared, Vec::<String>::new(), "{name}");
+        undeclared.sort();
+        undeclared.dedup();
+        assert_eq!(undeclared, undeclared_want, "{name}");
+    }
 }

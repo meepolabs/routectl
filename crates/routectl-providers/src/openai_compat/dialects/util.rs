@@ -331,9 +331,17 @@ impl Carried {
 /// carried `before`, now sits under `emitted` alone. Canonical `reasoning`
 /// stands for every key the client wrote it under: each such key other than
 /// `emitted` is removed, and `emitted` is added unless the client already
-/// sent that slot. A `reasoning_details` array lowered to text is not
-/// declared: lowering drops its non-text entries, so it stays a finding.
-fn declare_renamed(replay: &HistoryReplay<'_>, index: usize, before: &Carried, emitted: &str) {
+/// sent that slot. A `reasoning_details` array lowered to text is declared
+/// removed only when `details_carried`: every entry was a plain text entry
+/// and the emitted text is their joined text. Otherwise the array stays a
+/// finding, since the lowering dropped something it held.
+fn declare_renamed(
+    replay: &HistoryReplay<'_>,
+    index: usize,
+    before: &Carried,
+    emitted: &str,
+    details_carried: bool,
+) {
     let site = EditSite::HistoryReasoningRename;
     let mut sent = Vec::with_capacity(3);
     if before.reasoning {
@@ -347,7 +355,7 @@ fn declare_renamed(replay: &HistoryReplay<'_>, index: usize, before: &Carried, e
     }
     for key in sent
         .iter()
-        .filter(|key| **key != emitted && **key != "reasoning_details")
+        .filter(|key| **key != emitted && (details_carried || **key != "reasoning_details"))
     {
         replay.declare(site, index, key, EditKind::Remove);
     }
@@ -409,9 +417,12 @@ pub(super) fn preserve_history_reasoning_content(
         let before = Carried::of(m);
         match reasoning_content_text(id, m) {
             Some(text) => {
+                let details_carried = m
+                    .get("reasoning_details")
+                    .is_some_and(|details| details_lower_whole_to(details, &text, id));
                 remove_reasoning_keys(m);
                 m.insert("reasoning_content".into(), Value::String(text));
-                declare_renamed(replay, index, &before, "reasoning_content");
+                declare_renamed(replay, index, &before, "reasoning_content", details_carried);
             }
             None => {
                 remove_reasoning_keys(m).declare(replay, index);
@@ -441,8 +452,15 @@ fn reasoning_content_text(id: &str, m: &serde_json::Map<String, Value>) -> Optio
         return non_empty("reasoning");
     }
     m.get("reasoning_details")
-        .map(|details| lower_reasoning_details_to_text(details, id))
+        .map(|details| lower_reasoning_details_to_text(details, id).text)
         .filter(|lowered| !lowered.is_empty())
+}
+
+/// True when lowering `details` loses nothing `text` does not carry: every
+/// entry is a plain text entry and their joined text is `text`.
+fn details_lower_whole_to(details: &Value, text: &str, provider_id: &str) -> bool {
+    let lowered = lower_reasoning_details_to_text(details, provider_id);
+    lowered.whole && lowered.text == text
 }
 
 /// Preserve outgoing assistant reasoning as a structured
@@ -480,7 +498,7 @@ pub(super) fn preserve_history_reasoning_details(
                 m.remove("reasoning");
                 m.remove("reasoning_content");
                 if carried {
-                    declare_renamed(replay, index, &before, "reasoning_details");
+                    declare_renamed(replay, index, &before, "reasoning_details", false);
                 } else {
                     replay.declare_strip(index, true);
                 }
@@ -499,7 +517,7 @@ pub(super) fn preserve_history_reasoning_details(
                         "text": text,
                     }]),
                 );
-                declare_renamed(replay, index, &before, "reasoning_details");
+                declare_renamed(replay, index, &before, "reasoning_details", false);
             }
             None => removed.declare(replay, index),
         }
@@ -525,18 +543,48 @@ fn details_carry_text(details: &Value, text: &str) -> bool {
     texts.contains(&text) || texts.concat() == text
 }
 
+/// A `reasoning_details` array lowered to one string.
+struct Lowered {
+    text: String,
+    /// Every entry was a plain text entry ([`is_plain_text_entry`]), so the
+    /// joined text holds all the array carried that a plain-text slot can.
+    whole: bool,
+}
+
+/// The members a plain text entry may carry beside its text: block
+/// identity and ordering, which the joined string keeps in its order and
+/// a `reasoning_content` slot has no place for.
+const PLAIN_TEXT_ENTRY_KEYS: [&str; 5] = ["type", "id", "format", "index", "text"];
+
+/// A `reasoning.text` entry holding a string `text` and nothing but
+/// [`PLAIN_TEXT_ENTRY_KEYS`]: a signature or any other member would be
+/// dropped by lowering.
+fn is_plain_text_entry(obj: &serde_json::Map<String, Value>) -> bool {
+    obj.get("type").and_then(Value::as_str) == Some("reasoning.text")
+        && obj.get("text").is_some_and(Value::is_string)
+        && obj
+            .keys()
+            .all(|key| PLAIN_TEXT_ENTRY_KEYS.contains(&key.as_str()))
+}
+
 /// Lower a `reasoning_details` array (Anthropic-aligned typed shape)
 /// to plaintext by joining each entry's `text` (or `payload.text`)
 /// in order. Non-text entries are logged at DEBUG and skipped.
-fn lower_reasoning_details_to_text(details: &Value, provider_id: &str) -> String {
+fn lower_reasoning_details_to_text(details: &Value, provider_id: &str) -> Lowered {
     let Some(arr) = details.as_array() else {
-        return String::new();
+        return Lowered {
+            text: String::new(),
+            whole: false,
+        };
     };
     let mut parts: Vec<String> = Vec::new();
+    let mut whole = true;
     for d in arr {
         let Some(obj) = d.as_object() else {
+            whole = false;
             continue;
         };
+        whole &= is_plain_text_entry(obj);
         if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
             parts.push(text.to_string());
             continue;
@@ -557,7 +605,10 @@ fn lower_reasoning_details_to_text(details: &Value, provider_id: &str) -> String
             "preserve_history_reasoning_content: non-text reasoning detail dropped during lowering",
         );
     }
-    parts.join("")
+    Lowered {
+        text: parts.join(""),
+        whole,
+    }
 }
 
 /// Set of OpenAI/DeepSeek-style request fields that reasoning-only

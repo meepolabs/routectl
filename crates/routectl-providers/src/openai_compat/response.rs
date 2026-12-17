@@ -397,12 +397,13 @@ pub(crate) fn coalesce_reasoning_content_in_response(mut raw: Value) -> Value {
 }
 
 /// Declare, on a tap that checks the response, the response edits
-/// normalizing `raw` makes: a `reasoning_content` renamed to `reasoning`
-/// (and, for a dialect that lifts it, moved on into `reasoning_details`),
-/// and `cache_read_input_tokens` / `cache_creation_input_tokens` lifted
-/// from the usage sub-bags. `raw` is a
+/// normalizing `raw` makes: a `reasoning_content` renamed to `reasoning`;
+/// for a dialect that lifts reasoning, the `reasoning_details` it adds from
+/// non-empty text under either key; and `cache_read_input_tokens` /
+/// `cache_creation_input_tokens` lifted from the usage sub-bags. `raw` is a
 /// complete body or one stream chunk, whose choices carry `delta` in place
-/// of `message`; a lifting dialect keeps `reasoning` on a stream only.
+/// of `message`; a lifting dialect keeps `reasoning` on a stream only, so a
+/// complete body whose upstream sent `reasoning` loses that key.
 pub(crate) fn declare_response_lifts(
     tap: Option<&routectl_core::wire_check::WireTap>,
     raw: &Value,
@@ -415,26 +416,39 @@ pub(crate) fn declare_response_lifts(
         return;
     }
     let carrier = if streamed { "delta" } else { "message" };
-    let renames_reasoning = raw
-        .get("choices")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|choice| choice.get(carrier))
-        .any(|msg| {
-            msg.get("reasoning_content").is_some_and(|v| !v.is_null())
-                && msg.get("reasoning").is_none_or(Value::is_null)
+    let carriers = || {
+        raw.get("choices")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(move |choice| choice.get(carrier))
+    };
+    let renames_reasoning = carriers().any(|msg| {
+        msg.get("reasoning_content").is_some_and(|v| !v.is_null())
+            && msg.get("reasoning").is_none_or(Value::is_null)
+    });
+    let lifts = dialect.lifts_reasoning_content();
+    let lifts_text = lifts && carriers().any(|msg| merged_reasoning_text(msg).is_some());
+    let moves_reasoning = lifts_text
+        && !streamed
+        && carriers().any(|msg| {
+            msg.get("reasoning")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.is_empty())
         });
+    let site = EditSite::ReasoningContentLift;
+    let declare = |path, kind| crate::wire_declare::declare_response(tap, site, path, kind);
     if renames_reasoning {
-        let site = EditSite::ReasoningContentLift;
-        let declare = |path, kind| crate::wire_declare::declare_response(tap, site, path, kind);
         declare("/choices/*/message/reasoning_content", EditKind::Remove);
-        if dialect.lifts_reasoning_content() {
-            declare("/choices/*/message/reasoning_details", EditKind::Add);
-        }
-        if streamed || !dialect.lifts_reasoning_content() {
-            declare("/choices/*/message/reasoning", EditKind::Add);
-        }
+    }
+    if lifts_text {
+        declare("/choices/*/message/reasoning_details", EditKind::Add);
+    }
+    if renames_reasoning && (streamed || !lifts) {
+        declare("/choices/*/message/reasoning", EditKind::Add);
+    }
+    if moves_reasoning {
+        declare("/choices/*/message/reasoning", EditKind::Remove);
     }
     let usage = raw.get("usage");
     let lifts_reasoning = usage
@@ -483,6 +497,17 @@ pub(crate) fn declare_response_lifts(
             EditKind::Add,
         );
     }
+}
+
+/// The reasoning text [`merge_reasoning_keys`] leaves under `reasoning`
+/// for one message or delta, when it is a non-empty string: the lifting
+/// dialects move exactly that text into `reasoning_details`.
+fn merged_reasoning_text(msg: &Value) -> Option<&str> {
+    let reasoning = msg.get("reasoning").filter(|v| !v.is_null());
+    reasoning
+        .or_else(|| msg.get("reasoning_content"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
 }
 
 /// Merge `reasoning_content` into `reasoning`, preferring whichever is a

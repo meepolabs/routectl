@@ -228,3 +228,94 @@ fn a_message_index_record_that_no_longer_matches_declares_nothing() {
         "{findings:?}"
     );
 }
+
+/// One `reasoning.text` entry per streamed chunk, each with its own index
+/// and id, the shape the openai-compat stream lift hands a Chat client.
+fn split_text_details(parts: &[&str]) -> Value {
+    parts
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            json!({"type": "reasoning.text", "id": format!("rd-{index}"),
+                   "format": "deepseek-v1", "index": index, "text": text})
+        })
+        .collect()
+}
+
+/// A client replaying `reasoning_details` to a `reasoning_content` lane is
+/// lowered to one joined string. The array's removal is explained only when
+/// the string carries every entry: all text, and equal to the joined text.
+/// Anything else (an opaque entry, or a sibling key whose text differs from
+/// the array's) leaves the missing array as a finding.
+#[test]
+fn a_lowered_reasoning_details_array_is_explained_only_when_nothing_is_lost() {
+    let encrypted = json!({"type": "reasoning.encrypted", "id": "rd-x",
+                           "format": "deepseek-v1", "index": 2, "data": "b3BhcXVl"});
+    let mut with_encrypted = split_text_details(&["I should ", "call lookup"]);
+    with_encrypted
+        .as_array_mut()
+        .expect("array")
+        .push(encrypted.clone());
+    let mut signed = split_text_details(&["I should call lookup"]);
+    signed[0]["signature"] = json!("c2lnbmVk");
+    let mut summary = split_text_details(&["I should call lookup"]);
+    summary[0]["type"] = json!("reasoning.summary");
+    let rows: [(&str, Value, &[&str]); 7] = [
+        (
+            "text entries split per chunk",
+            json!({"reasoning_details": split_text_details(&["I should ", "call ", "lookup"])}),
+            &[],
+        ),
+        (
+            "an encrypted entry beside the text",
+            json!({"reasoning_details": with_encrypted.clone()}),
+            &["/messages/2/reasoning_details"],
+        ),
+        (
+            "a text entry carrying a signature",
+            json!({"reasoning_details": signed}),
+            &["/messages/2/reasoning_details"],
+        ),
+        (
+            "a summary entry",
+            json!({"reasoning_details": summary}),
+            &["/messages/2/reasoning_details"],
+        ),
+        (
+            "an encrypted entry beside a reasoning key",
+            json!({"reasoning": THOUGHT, "reasoning_details": with_encrypted}),
+            &["/messages/2/reasoning_details"],
+        ),
+        (
+            "a reasoning key carrying the same text",
+            json!({"reasoning": THOUGHT,
+                   "reasoning_details": split_text_details(&["I should ", "call lookup"])}),
+            &[],
+        ),
+        (
+            "a reasoning_content key carrying other text",
+            json!({"reasoning_content": THOUGHT,
+                   "reasoning_details": split_text_details(&["something else"])}),
+            &["/messages/2/reasoning_details"],
+        ),
+    ];
+    let lanes = [
+        (
+            CoreReasoningDialect::Deepseek,
+            CoreHistoryReasoning::Preserve,
+        ),
+        (CoreReasoningDialect::Vllm, CoreHistoryReasoning::Preserve),
+    ];
+    for (row, reasoning, want) in rows {
+        for lane in lanes {
+            // Arrange
+            let client = tool_conversation(&reasoning);
+
+            // Act
+            let findings = reasoning_findings(&client, lane, |_| {});
+
+            // Assert
+            assert_eq!(findings, want, "{row} on {lane:?}");
+        }
+    }
+}
