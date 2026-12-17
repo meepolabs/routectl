@@ -397,13 +397,15 @@ pub(crate) fn coalesce_reasoning_content_in_response(mut raw: Value) -> Value {
 }
 
 /// Declare, on a tap that checks the response, the response edits
-/// normalizing `raw` makes: a `reasoning_content` renamed to `reasoning`;
-/// for a dialect that lifts reasoning, the `reasoning_details` it adds from
-/// non-empty text under either key; and `cache_read_input_tokens` /
-/// `cache_creation_input_tokens` lifted from the usage sub-bags. `raw` is a
-/// complete body or one stream chunk, whose choices carry `delta` in place
-/// of `message`; a lifting dialect keeps `reasoning` on a stream only, so a
-/// complete body whose upstream sent `reasoning` loses that key.
+/// normalizing `raw` makes: a `reasoning_content` renamed to `reasoning`,
+/// or dropped as null; for a dialect that lifts reasoning, the
+/// `reasoning_details` it adds from non-empty text under either key; and
+/// `cache_read_input_tokens` / `cache_creation_input_tokens` lifted from
+/// the usage sub-bags. `raw` is a complete body or one stream chunk, whose
+/// choices carry `delta` in place of `message`. A lifting dialect keeps
+/// `reasoning` on a stream only, so a complete body loses any `reasoning`
+/// its upstream sent, empty or null included; on another dialect a complete
+/// body loses only a null one with nothing to fill it.
 pub(crate) fn declare_response_lifts(
     tap: Option<&routectl_core::wire_check::WireTap>,
     raw: &Value,
@@ -415,41 +417,7 @@ pub(crate) fn declare_response_lifts(
     if !tap.is_some_and(routectl_core::wire_check::WireTap::checks_response) {
         return;
     }
-    let carrier = if streamed { "delta" } else { "message" };
-    let carriers = || {
-        raw.get("choices")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(move |choice| choice.get(carrier))
-    };
-    let renames_reasoning = carriers().any(|msg| {
-        msg.get("reasoning_content").is_some_and(|v| !v.is_null())
-            && msg.get("reasoning").is_none_or(Value::is_null)
-    });
-    let lifts = dialect.lifts_reasoning_content();
-    let lifts_text = lifts && carriers().any(|msg| merged_reasoning_text(msg).is_some());
-    let moves_reasoning = lifts_text
-        && !streamed
-        && carriers().any(|msg| {
-            msg.get("reasoning")
-                .and_then(Value::as_str)
-                .is_some_and(|text| !text.is_empty())
-        });
-    let site = EditSite::ReasoningContentLift;
-    let declare = |path, kind| crate::wire_declare::declare_response(tap, site, path, kind);
-    if renames_reasoning {
-        declare("/choices/*/message/reasoning_content", EditKind::Remove);
-    }
-    if lifts_text {
-        declare("/choices/*/message/reasoning_details", EditKind::Add);
-    }
-    if renames_reasoning && (streamed || !lifts) {
-        declare("/choices/*/message/reasoning", EditKind::Add);
-    }
-    if moves_reasoning {
-        declare("/choices/*/message/reasoning", EditKind::Remove);
-    }
+    declare_reasoning_lifts(tap, raw, dialect, streamed);
     let usage = raw.get("usage");
     let lifts_reasoning = usage
         .and_then(|u| u.get("reasoning_tokens"))
@@ -497,6 +465,87 @@ pub(crate) fn declare_response_lifts(
             EditKind::Add,
         );
     }
+}
+
+/// Declare the reasoning edits normalizing `raw` makes; see
+/// [`declare_response_lifts`]. A stream's assembler never holds a null
+/// member, so only a complete body declares the null keys the coalesce
+/// drops.
+fn declare_reasoning_lifts(
+    tap: Option<&routectl_core::wire_check::WireTap>,
+    raw: &Value,
+    dialect: ReasoningDialect,
+    streamed: bool,
+) {
+    use routectl_core::wire_check::{EditKind, EditSite};
+
+    let carrier = if streamed { "delta" } else { "message" };
+    let carriers: Vec<&Value> = raw
+        .get("choices")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|choice| choice.get(carrier))
+        .collect();
+    let any = |test: fn(&Value) -> bool| carriers.iter().any(|msg| test(msg));
+    let complete = !streamed;
+    let lifts = dialect.lifts_reasoning_content();
+    let renames = any(renames_reasoning_content);
+    let drops_reasoning_content =
+        !any(discards_reasoning_content) && (renames || (complete && any(has_reasoning_content)));
+    let site = EditSite::ReasoningContentLift;
+    let declare = |path, kind| crate::wire_declare::declare_response(tap, site, path, kind);
+    if drops_reasoning_content {
+        declare("/choices/*/message/reasoning_content", EditKind::Remove);
+    }
+    if lifts
+        && carriers
+            .iter()
+            .any(|msg| merged_reasoning_text(msg).is_some())
+    {
+        declare("/choices/*/message/reasoning_details", EditKind::Add);
+    }
+    if renames && (streamed || !lifts) {
+        declare("/choices/*/message/reasoning", EditKind::Add);
+    }
+    let removes_reasoning = if lifts {
+        any(|msg| msg.get("reasoning").is_some())
+    } else {
+        any(|msg| null_reasoning(msg) && msg.get("reasoning_content").is_none_or(Value::is_null))
+    };
+    if complete && removes_reasoning {
+        declare("/choices/*/message/reasoning", EditKind::Remove);
+    }
+    let fills_null_reasoning = any(|msg| null_reasoning(msg) && renames_reasoning_content(msg));
+    if complete && !lifts && fills_null_reasoning {
+        declare("/choices/*/message/reasoning", EditKind::Rewrite);
+    }
+}
+
+/// True when `reasoning` is present and null.
+fn null_reasoning(msg: &Value) -> bool {
+    msg.get("reasoning").is_some_and(Value::is_null)
+}
+
+fn has_reasoning_content(msg: &Value) -> bool {
+    msg.get("reasoning_content").is_some()
+}
+
+/// True when [`merge_reasoning_keys`] moves `reasoning_content` onto an
+/// absent or null `reasoning`.
+fn renames_reasoning_content(msg: &Value) -> bool {
+    msg.get("reasoning_content").is_some_and(|v| !v.is_null())
+        && msg.get("reasoning").is_none_or(Value::is_null)
+}
+
+/// True when [`merge_reasoning_keys`] drops non-empty `reasoning_content`
+/// text because a non-null `reasoning` sits beside it: a loss no edit
+/// explains, so no choice's `reasoning_content` is declared removed.
+fn discards_reasoning_content(msg: &Value) -> bool {
+    msg.get("reasoning_content")
+        .and_then(Value::as_str)
+        .is_some_and(|text| !text.is_empty())
+        && msg.get("reasoning").is_some_and(|v| !v.is_null())
 }
 
 /// The reasoning text [`merge_reasoning_keys`] leaves under `reasoning`

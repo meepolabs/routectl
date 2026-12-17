@@ -374,102 +374,287 @@ fn the_wire_check_explains_the_lifted_reasoning_count_and_only_it() {
     );
 }
 
-/// The reasoning findings the wire check reports for one upstream answer
-/// whose reasoning sits under `reasoning`, against the Chat body routectl
-/// builds from it on the DeepSeek dialect: `(declared, undeclared)`, the
-/// second with every response edit withheld.
-fn reasoning_findings_for_upstream_reasoning(streamed: bool) -> (Vec<String>, Vec<String>) {
-    use routectl_core::wire_check::{
-        Assembled, LaneClass, SseFrame, StreamAssembler, StreamExit, diff,
-    };
+/// The findings under any choice's reasoning members when `client` is
+/// compared with `upstream` under `edits`.
+fn reasoning_findings(
+    upstream: &Value,
+    client: &Value,
+    edits: &[routectl_core::wire_check::DeclaredEdit],
+) -> Vec<String> {
+    use routectl_core::wire_check::{LaneClass, diff};
 
-    let dialect = ReasoningDialect::DeepSeek;
-    let tap = WireTap::checking_response(IngressDialect::Chat);
-    let (upstream, client) = if streamed {
-        let frames = [
-            json!({"id": "c", "model": "m",
-                   "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning": "weigh "}}]}),
-            json!({"id": "c", "model": "m",
-                   "choices": [{"index": 0, "delta": {"reasoning": "the options"}}]}),
-            json!({"id": "c", "model": "m",
-                   "choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": "stop"}]}),
-        ];
-        let mut client = StreamAssembler::new(IngressDialect::Chat);
-        let mut reasoning_index = 0;
-        for frame in &frames {
-            let data = frame.to_string();
-            crate::wire_declare::push_frame(Some(&tap), "", &data);
-            declare_response_lifts(Some(&tap), frame, dialect, true);
-            let rendered =
-                crate::openai_compat::sse::parse_event("t", &data, dialect, &mut reasoning_index)
-                    .expect("chunk parse")
-                    .expect("chunk present");
-            client.push(SseFrame::new(
-                None,
-                &serde_json::to_string(&rendered).expect("chunk serializes"),
-            ));
-        }
-        crate::wire_declare::push_frame(Some(&tap), "", "[DONE]");
-        client.push(SseFrame::new(None, "[DONE]"));
-        let Some(Assembled::Complete(upstream)) = tap.finish_response_stream(StreamExit::Ended)
-        else {
-            panic!("the upstream stream must assemble");
-        };
-        let Assembled::Complete(client) = client.finish(StreamExit::Ended) else {
-            panic!("the client stream must assemble");
-        };
-        (upstream, client)
-    } else {
-        let upstream = json!({"id": "c", "model": "m",
-                              "choices": [{"index": 0, "finish_reason": "stop",
-                                           "message": {"role": "assistant", "content": "x",
-                                                       "reasoning": "weigh the options"}}]});
-        declare_response_lifts(Some(&tap), &upstream, dialect, false);
-        let rendered =
-            super::normalize("t", upstream.clone(), dialect).expect("complete normalize");
-        (
-            upstream,
-            serde_json::to_value(&rendered).expect("response serializes"),
-        )
-    };
-    let contents = tap.take_response();
-    let findings = |edits: &[_]| -> Vec<String> {
-        diff(&upstream, &client, LaneClass::Fidelity, edits)
-            .findings
-            .into_iter()
-            .map(|f| f.path.as_str().to_string())
-            .filter(|path| path.starts_with("/choices/0/message/reasoning"))
-            .collect()
-    };
-    (findings(contents.edits(Leg::Response)), findings(&[]))
+    let mut findings: Vec<String> = diff(upstream, client, LaneClass::Fidelity, edits)
+        .findings
+        .into_iter()
+        .map(|f| f.path.as_str().to_string())
+        .filter(|path| {
+            path.split('/')
+                .nth(4)
+                .is_some_and(|key| key.starts_with("reasoning"))
+        })
+        .collect();
+    findings.sort();
+    findings.dedup();
+    findings
 }
 
-/// An upstream that answers under `reasoning`, lifted into
-/// `reasoning_details` by the DeepSeek dialect, leaves no undeclared
-/// reasoning difference: a stream keeps `reasoning` beside the added array,
-/// a complete body moves it there. Without the declarations, exactly those
-/// changes are reported.
+/// Assert the reasoning findings with the response edits declared and
+/// with them withheld.
+fn assert_reasoning_findings(
+    name: &str,
+    (declared, undeclared): (Vec<String>, Vec<String>),
+    want_declared: &[&str],
+    want_undeclared: &[&str],
+) {
+    assert_eq!(declared, want_declared, "{name}: declared");
+    assert_eq!(undeclared, want_undeclared, "{name}: undeclared");
+}
+
+/// The reasoning findings for one complete upstream body against the Chat
+/// body routectl builds from it: `(declared, undeclared)`.
+fn complete_body_findings(
+    upstream: &Value,
+    dialect: ReasoningDialect,
+) -> (Vec<String>, Vec<String>) {
+    let tap = WireTap::checking_response(IngressDialect::Chat);
+    declare_response_lifts(Some(&tap), upstream, dialect, false);
+    let rendered = super::normalize("t", upstream.clone(), dialect).expect("complete normalize");
+    let client = serde_json::to_value(&rendered).expect("response serializes");
+    let contents = tap.take_response();
+    (
+        reasoning_findings(upstream, &client, contents.edits(Leg::Response)),
+        reasoning_findings(upstream, &client, &[]),
+    )
+}
+
+/// The reasoning findings for an upstream stream of `deltas` against the
+/// Chat stream routectl renders from it: `(declared, undeclared)`.
+fn stream_findings(deltas: &[Value], dialect: ReasoningDialect) -> (Vec<String>, Vec<String>) {
+    use routectl_core::wire_check::{Assembled, SseFrame, StreamAssembler, StreamExit};
+
+    let tap = WireTap::checking_response(IngressDialect::Chat);
+    let mut client = StreamAssembler::new(IngressDialect::Chat);
+    let mut reasoning_index = 0;
+    let last = deltas.len().saturating_sub(1);
+    for (position, delta) in deltas.iter().enumerate() {
+        let finish = if position == last {
+            json!("stop")
+        } else {
+            Value::Null
+        };
+        let frame = json!({"id": "c", "model": "m",
+                           "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
+        let data = frame.to_string();
+        crate::wire_declare::push_frame(Some(&tap), "", &data);
+        declare_response_lifts(Some(&tap), &frame, dialect, true);
+        let rendered =
+            crate::openai_compat::sse::parse_event("t", &data, dialect, &mut reasoning_index)
+                .expect("chunk parse")
+                .expect("chunk present");
+        let rendered = serde_json::to_string(&rendered).expect("chunk serializes");
+        client.push(SseFrame::new(None, &rendered));
+    }
+    crate::wire_declare::push_frame(Some(&tap), "", "[DONE]");
+    client.push(SseFrame::new(None, "[DONE]"));
+    let Some(Assembled::Complete(upstream)) = tap.finish_response_stream(StreamExit::Ended) else {
+        panic!("the upstream stream must assemble");
+    };
+    let Assembled::Complete(client) = client.finish(StreamExit::Ended) else {
+        panic!("the client stream must assemble");
+    };
+    let contents = tap.take_response();
+    (
+        reasoning_findings(&upstream, &client, contents.edits(Leg::Response)),
+        reasoning_findings(&upstream, &client, &[]),
+    )
+}
+
+/// One stream row: its name, the upstream deltas, and the reasoning
+/// findings expected with the edits declared and withheld.
+type StreamRow = (
+    &'static str,
+    Vec<Value>,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+/// One complete-body row: its name, the message's reasoning members, the
+/// dialect, and the reasoning findings expected declared and withheld.
+type CompleteRow = (
+    &'static str,
+    Value,
+    ReasoningDialect,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+/// A streamed answer under `reasoning`, lifted into `reasoning_details` by
+/// the DeepSeek dialect while `reasoning` stays, leaves no undeclared
+/// reasoning difference; withheld, the added array is reported. Text under
+/// `reasoning_content` that a non-empty `reasoning` beside it discards
+/// stays a finding.
 #[test]
-fn the_wire_check_explains_reasoning_lifted_from_upstream_reasoning() {
-    let rows: [(&str, bool, &[&str]); 2] = [
-        ("stream", true, &["/choices/0/message/reasoning_details"]),
+fn the_wire_check_explains_a_streamed_reasoning_lift_and_only_it() {
+    let rows: [StreamRow; 2] = [
         (
-            "complete",
-            false,
+            "reasoning over two chunks",
+            vec![
+                json!({"role": "assistant", "reasoning": "weigh "}),
+                json!({"reasoning": "the options"}),
+                json!({"content": "x"}),
+            ],
+            &[],
+            &["/choices/0/message/reasoning_details"],
+        ),
+        (
+            "reasoning_content beside reasoning",
+            vec![
+                json!({"role": "assistant", "reasoning": "a", "reasoning_content": "b"}),
+                json!({"content": "x"}),
+            ],
+            &["/choices/0/message/reasoning_content"],
             &[
-                "/choices/0/message/reasoning",
+                "/choices/0/message/reasoning_content",
                 "/choices/0/message/reasoning_details",
             ],
         ),
     ];
-    for (name, streamed, undeclared_want) in rows {
+    for (name, deltas, want_declared, want_undeclared) in rows {
         // Act
-        let (declared, mut undeclared) = reasoning_findings_for_upstream_reasoning(streamed);
+        let findings = stream_findings(&deltas, ReasoningDialect::DeepSeek);
 
         // Assert
-        assert_eq!(declared, Vec::<String>::new(), "{name}");
-        undeclared.sort();
-        undeclared.dedup();
-        assert_eq!(undeclared, undeclared_want, "{name}");
+        assert_reasoning_findings(name, findings, want_declared, want_undeclared);
     }
+}
+
+/// A complete body loses `reasoning` whenever the coalesce or the lift
+/// takes it: under a lifting dialect always, and on any dialect when it is
+/// null with no `reasoning_content` to fill it; a null `reasoning` that
+/// `reasoning_content` fills is rewritten; a null `reasoning_content` is
+/// always dropped. Each such removal is declared, and withheld it is
+/// reported. Text under `reasoning_content` discarded beside a non-null
+/// `reasoning`, on any choice, stays a finding.
+#[test]
+fn the_wire_check_explains_each_reasoning_key_a_complete_body_loses() {
+    use ReasoningDialect::{DeepSeek, OpenAi};
+
+    const R: &str = "/choices/0/message/reasoning";
+    const RC: &str = "/choices/0/message/reasoning_content";
+    const DETAILS: &str = "/choices/0/message/reasoning_details";
+    let rows: [CompleteRow; 10] = [
+        (
+            "lifted reasoning",
+            json!({"reasoning": "why"}),
+            DeepSeek,
+            &[],
+            &[R, DETAILS],
+        ),
+        (
+            "empty reasoning, lifting",
+            json!({"reasoning": ""}),
+            DeepSeek,
+            &[],
+            &[R],
+        ),
+        (
+            "null reasoning, lifting",
+            json!({"reasoning": null}),
+            DeepSeek,
+            &[],
+            &[R],
+        ),
+        (
+            "null reasoning, non-lifting",
+            json!({"reasoning": null}),
+            OpenAi,
+            &[],
+            &[R],
+        ),
+        (
+            "empty reasoning, non-lifting",
+            json!({"reasoning": ""}),
+            OpenAi,
+            &[],
+            &[],
+        ),
+        (
+            "null reasoning beside reasoning_content, lifting",
+            json!({"reasoning": null, "reasoning_content": "why"}),
+            DeepSeek,
+            &[],
+            &[R, RC, DETAILS],
+        ),
+        (
+            "null reasoning filled from reasoning_content, non-lifting",
+            json!({"reasoning": null, "reasoning_content": "why"}),
+            OpenAi,
+            &[],
+            &[R, RC],
+        ),
+        (
+            "null reasoning_content",
+            json!({"reasoning_content": null}),
+            OpenAi,
+            &[],
+            &[RC],
+        ),
+        (
+            "reasoning_content beside empty reasoning, lifting",
+            json!({"reasoning": "", "reasoning_content": "why"}),
+            DeepSeek,
+            &[RC],
+            &[R, RC],
+        ),
+        (
+            "reasoning_content beside reasoning",
+            json!({"reasoning": "a", "reasoning_content": "b"}),
+            OpenAi,
+            &[RC],
+            &[RC],
+        ),
+    ];
+    for (name, reasoning, dialect, want_declared, want_undeclared) in rows {
+        // Arrange
+        let mut message = json!({"role": "assistant", "content": "x"});
+        message
+            .as_object_mut()
+            .expect("object")
+            .extend(reasoning.as_object().expect("object").clone());
+        let upstream = json!({"id": "c", "model": "m",
+                              "choices": [{"index": 0, "finish_reason": "stop", "message": message}]});
+
+        // Act
+        let findings = complete_body_findings(&upstream, dialect);
+
+        // Assert
+        let name = format!("{name} ({dialect:?})");
+        assert_reasoning_findings(&name, findings, want_declared, want_undeclared);
+    }
+}
+
+/// The `reasoning_content` declaration names every choice, so a choice
+/// whose `reasoning_content` text is discarded keeps it from being
+/// declared even when another choice only drops a null one.
+#[test]
+fn reasoning_content_discarded_on_one_choice_stays_a_finding_beside_a_null_drop() {
+    // Arrange
+    let upstream = json!({"id": "c", "model": "m", "choices": [
+        {"index": 0, "finish_reason": "stop",
+         "message": {"role": "assistant", "content": "x", "reasoning_content": null}},
+        {"index": 1, "finish_reason": "stop",
+         "message": {"role": "assistant", "content": "y", "reasoning": "a", "reasoning_content": "b"}}
+    ]});
+
+    // Act
+    let (declared, _) = complete_body_findings(&upstream, ReasoningDialect::OpenAi);
+
+    // Assert
+    assert_eq!(
+        declared,
+        [
+            "/choices/0/message/reasoning_content",
+            "/choices/1/message/reasoning_content"
+        ]
+    );
 }

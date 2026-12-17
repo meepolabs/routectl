@@ -256,11 +256,12 @@ fn a_lowered_reasoning_details_array_is_explained_only_when_nothing_is_lost() {
         .as_array_mut()
         .expect("array")
         .push(encrypted.clone());
+    let encrypted_only = encrypted;
     let mut signed = split_text_details(&["I should call lookup"]);
     signed[0]["signature"] = json!("c2lnbmVk");
     let mut summary = split_text_details(&["I should call lookup"]);
     summary[0]["type"] = json!("reasoning.summary");
-    let rows: [(&str, Value, &[&str]); 7] = [
+    let rows: [(&str, Value, &[&str]); 9] = [
         (
             "text entries split per chunk",
             json!({"reasoning_details": split_text_details(&["I should ", "call ", "lookup"])}),
@@ -291,6 +292,16 @@ fn a_lowered_reasoning_details_array_is_explained_only_when_nothing_is_lost() {
             json!({"reasoning": THOUGHT,
                    "reasoning_details": split_text_details(&["I should ", "call lookup"])}),
             &[],
+        ),
+        (
+            "a reasoning key beside text entries holding no text",
+            json!({"reasoning": THOUGHT, "reasoning_details": split_text_details(&["", ""])}),
+            &[],
+        ),
+        (
+            "a reasoning key beside only an encrypted entry",
+            json!({"reasoning": THOUGHT, "reasoning_details": [encrypted_only]}),
+            &["/messages/2/reasoning_details"],
         ),
         (
             "a reasoning_content key carrying other text",

@@ -415,11 +415,14 @@ pub(super) fn preserve_history_reasoning_content(
             continue;
         }
         let before = Carried::of(m);
-        match reasoning_content_text(id, m) {
+        let lowered = m
+            .get("reasoning_details")
+            .map(|details| lower_reasoning_details_to_text(details, id));
+        match reasoning_content_text(m, lowered.as_ref()) {
             Some(text) => {
-                let details_carried = m
-                    .get("reasoning_details")
-                    .is_some_and(|details| details_lower_whole_to(details, &text, id));
+                let details_carried = lowered
+                    .as_ref()
+                    .is_some_and(|lowered| lowered.carried_by(&text));
                 remove_reasoning_keys(m);
                 m.insert("reasoning_content".into(), Value::String(text));
                 declare_renamed(replay, index, &before, "reasoning_content", details_carried);
@@ -437,8 +440,12 @@ pub(super) fn preserve_history_reasoning_content(
 /// `reasoning` string, else its `reasoning_details` lowered to text.
 /// `Value::Null` in `reasoning` counts as absent so NIM's dual-null shape
 /// doesn't preempt the `reasoning_details` fallback. `None` when nothing
-/// non-empty is there.
-fn reasoning_content_text(id: &str, m: &serde_json::Map<String, Value>) -> Option<String> {
+/// non-empty is there. `lowered` is the message's `reasoning_details`
+/// already lowered, so the array is walked once per message.
+fn reasoning_content_text(
+    m: &serde_json::Map<String, Value>,
+    lowered: Option<&Lowered>,
+) -> Option<String> {
     let non_empty = |key: &str| {
         m.get(key)
             .and_then(Value::as_str)
@@ -451,16 +458,9 @@ fn reasoning_content_text(id: &str, m: &serde_json::Map<String, Value>) -> Optio
     if m.get("reasoning").is_some_and(|v| !v.is_null()) {
         return non_empty("reasoning");
     }
-    m.get("reasoning_details")
-        .map(|details| lower_reasoning_details_to_text(details, id).text)
-        .filter(|lowered| !lowered.is_empty())
-}
-
-/// True when lowering `details` loses nothing `text` does not carry: every
-/// entry is a plain text entry and their joined text is `text`.
-fn details_lower_whole_to(details: &Value, text: &str, provider_id: &str) -> bool {
-    let lowered = lower_reasoning_details_to_text(details, provider_id);
-    lowered.whole && lowered.text == text
+    lowered
+        .map(|lowered| lowered.text.clone())
+        .filter(|text| !text.is_empty())
 }
 
 /// Preserve outgoing assistant reasoning as a structured
@@ -549,6 +549,15 @@ struct Lowered {
     /// Every entry was a plain text entry ([`is_plain_text_entry`]), so the
     /// joined text holds all the array carried that a plain-text slot can.
     whole: bool,
+}
+
+impl Lowered {
+    /// True when sending `text` in place of the array loses nothing: every
+    /// entry is a plain text entry, and their joined text is `text` or holds
+    /// no text at all (the emitted text then came from another key).
+    fn carried_by(&self, text: &str) -> bool {
+        self.whole && (self.text.is_empty() || self.text == text)
+    }
 }
 
 /// The members a plain text entry may carry beside its text: block
@@ -732,6 +741,33 @@ mod tests {
         let m = obj["messages"][0].as_object().unwrap();
         assert_eq!(m["reasoning_content"], "first second");
         assert!(m.get("reasoning_details").is_none());
+    }
+
+    #[test]
+    fn preserve_content_logs_each_dropped_detail_once() {
+        // Arrange
+        let mut obj = body_with_messages(json!([{
+            "role": "assistant",
+            "content": "ok",
+            "reasoning_details": [
+                {"type": "reasoning.text", "text": "kept"},
+                {"type": "reasoning.encrypted", "data": "b3BhcXVl"},
+            ],
+        }]));
+
+        // Act
+        let events = routectl_testkit::capture_events(|| {
+            preserve_history_reasoning_content("test", &mut obj, &HistoryReplay::default())
+                .unwrap();
+        });
+
+        // Assert
+        let drops = events
+            .iter()
+            .filter(|e| e.message.contains("non-text reasoning detail dropped"))
+            .count();
+        assert_eq!(drops, 1);
+        assert_eq!(obj["messages"][0]["reasoning_content"], "kept");
     }
 
     #[test]
