@@ -181,6 +181,10 @@ impl Provider for AnthropicApiProvider {
             // cannot start shipping the shape on a lane whose target API has
             // no such role.
             true,
+            // The cloak, run on this body after assembly, removes every
+            // `role: "system"` message and folds the leading run into its
+            // opening reminder, so the assembly leaves that run in place.
+            self.cloak_relocates_system(req),
             self.is_mantle(),
             &beta_gated,
         )

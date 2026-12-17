@@ -1107,6 +1107,28 @@ impl AnthropicApiProvider {
         }
     }
 
+    /// The identity [`Self::cloak_body`] cloaks `req` with, or `None` when no
+    /// cloak transform runs for it.
+    fn cloak_identity(&self, req: &ChatRequest) -> Option<&cloak::ClaudeCodeIdentity> {
+        if !self.is_cloak_lane(req) {
+            return None;
+        }
+        // `Never` must short-circuit BEFORE `is_non_cc` is consulted: it
+        // skips ALL cloak transforms, so the classification is irrelevant
+        // here (it exists only for `is_non_cc`'s other callers, which do
+        // not early-return on `Never`).
+        if self.cfg.cloak.mode == cloak::CloakMode::Never {
+            return None;
+        }
+        self.identity.as_ref()
+    }
+
+    /// Whether [`Self::cloak_body`] relocates the client system for `req`,
+    /// removing every `role: "system"` message from the assembled body.
+    pub(super) fn cloak_relocates_system(&self, req: &ChatRequest) -> bool {
+        self.cloak_identity(req).is_some() && self.is_non_cc(req)
+    }
+
     /// Apply the Claude Code identity cloak to the outgoing body on the
     /// cloak lane (`client_identity`, not the forwarded leg) -- the same
     /// surface where `self.identity` is `Some`; a no-op on every other path. `is_non_cc` is true when the
@@ -1137,17 +1159,7 @@ impl AnthropicApiProvider {
         // egress is a byte-transparent forwarder (see the FORWARDING
         // TRANSPARENCY CONTRACT), so the client's body reaches Anthropic
         // verbatim.
-        if !self.is_cloak_lane(req) {
-            return Ok(None);
-        }
-        // `Never` must short-circuit BEFORE `is_non_cc` is consulted: it
-        // skips ALL cloak transforms, so the classification is irrelevant
-        // here (it exists only for `is_non_cc`'s other callers, which do
-        // not early-return on `Never`).
-        if self.cfg.cloak.mode == cloak::CloakMode::Never {
-            return Ok(None);
-        }
-        let Some(identity) = self.identity.as_ref() else {
+        let Some(identity) = self.cloak_identity(req) else {
             return Ok(None);
         };
         // Trust boundary: the session-id header is client-supplied, so this

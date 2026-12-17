@@ -96,6 +96,8 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
         // one. Stated EXPLICITLY so a default changing elsewhere cannot flip
         // this lane.
         true,
+        // No identity cloak runs on this lane.
+        false,
         // The fingerprint strip inside the shared assembly is real here too,
         // and this lane does not count it yet: the Invoke seam strips the
         // fingerprint again on the assembled body below, so a per-request

@@ -411,11 +411,17 @@ fn account_carried_members(req: &ChatRequest, foreign: &mut ForeignDialectExtraT
 /// leading run is the system prompt and is lifted when no canonical system
 /// ships (`filtered_system`), and every later turn is an instruction kept at
 /// its position. A client speaking the Anthropic wire gets its turns where
-/// it put them; any other request has each later turn placed where the wire
-/// accepts it, the walk leaving to the lift only a turn it can place nowhere.
+/// it put them; any other request has each turn the lift did not take (a
+/// later one, or a leading one kept beside the canonical system) placed
+/// where the wire accepts it, the walk leaving to the lift only a turn it
+/// can place nowhere. When the cloak will relocate the client system
+/// (`cloak_relocates_system`), it removes every system turn after the
+/// assembly and folds the leading run into its opening reminder, so the
+/// leading run stays where it stands for it.
 fn resolve_system_turn_policy(
     req: &ChatRequest,
     forward_system_turns: bool,
+    cloak_relocates_system: bool,
     filtered_system: Option<&routectl_core::SystemContent>,
 ) -> SystemTurnPolicy {
     if !forward_system_turns {
@@ -430,6 +436,7 @@ fn resolve_system_turn_policy(
     SystemTurnPolicy::Place {
         leading: routectl_core::leading_system_turn_count(&req.messages),
         lift_leading: filtered_system.is_none(),
+        leading_in_place: cloak_relocates_system,
         later,
     }
 }
@@ -481,8 +488,8 @@ fn declare_member_removed(tap: Option<&WireTap>, parent: &str, key: &str) {
 }
 
 /// The `Role::System` turns the legacy lift consumes, each with its index in
-/// `req.messages`: the turns the policy lifts, then each later turn the walk
-/// could not place.
+/// `req.messages`: the turns the policy lifts, then each position-checked
+/// turn the walk could not place.
 struct LiftedTurns<'a> {
     messages: Cow<'a, [Message]>,
     indices: Vec<usize>,
@@ -558,7 +565,8 @@ fn build_wire_system(
     // is lifted, after the canonical system when one is present, since
     // the text of each turn left here would otherwise be lost. On a lane
     // that has one, the leading run is lifted when no canonical system
-    // ships: it is the system prompt. A later turn is an instruction at its
+    // ships: it is the system prompt. Any other turn (a later one, or a
+    // leading one kept beside the canonical system) is placed by its
     // position and is lifted only when it can stand neither there nor in
     // the adjacent user message.
     let mut legacy_dropped = false;
@@ -1040,6 +1048,10 @@ const fn anthropic_tool_cache_control(t: &AnthropicTool) -> Option<&routectl_cor
 /// system when one is present.
 /// Stated at each call site, not defaulted.
 ///
+/// `cloak_relocates_system` states whether the identity cloak will relocate
+/// the client system of this body after assembly, removing every
+/// `role: "system"` message; the caller that runs the cloak decides it.
+///
 /// `fingerprint` is the caller-owned per-request tally for the client
 /// fingerprint this function withholds. It is recorded into, never flushed
 /// here: the flush belongs to whoever owns the request's lifetime AND knows
@@ -1067,6 +1079,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     >,
     terminal_anthropic_host: bool,
     forward_system_turns: bool,
+    cloak_relocates_system: bool,
     fingerprint: &mut ClientFingerprintStripTally,
     hosted: &mut HostedToolWithholdTally,
     response_format: &mut ResponseFormatTally,
@@ -1131,8 +1144,12 @@ pub(crate) fn normalize_deferring_format_key_warn(
     // BEFORE the replay-invariant walk because that walk's whole-turn drop
     // is positional: it must only refuse a drop after a system turn that
     // actually reaches the wire.
-    let system_turns =
-        resolve_system_turn_policy(req, forward_system_turns, filtered_system.as_ref());
+    let system_turns = resolve_system_turn_policy(
+        req,
+        forward_system_turns,
+        cloak_relocates_system,
+        filtered_system.as_ref(),
+    );
 
     // A `Role::Tool` turn with no tool_call_id is rejected upfront
     // (always, independent of history_reasoning): the egress builds its
@@ -1174,9 +1191,9 @@ pub(crate) fn normalize_deferring_format_key_warn(
         );
     }
     let carriers = Carriers::for_request(req);
-    // The walk runs before the `system` field is built: a later turn it can
-    // place neither in place nor in the adjacent user message is lifted
-    // there, after the leading run.
+    // The walk runs before the `system` field is built: a turn it can place
+    // neither in place nor in the adjacent user message is lifted there,
+    // after the leading run.
     let source_indices = replay.source_indices.as_deref();
     let walked_policy = system_turns.through(source_indices);
     let translated = translate_messages(
@@ -1521,6 +1538,7 @@ pub(crate) fn normalize(
         thinking_cache,
         terminal_anthropic_host,
         forward_system_turns,
+        false,
         mantle_lane,
         &beta_gated,
     )
@@ -1543,6 +1561,7 @@ pub(crate) fn normalize(
 /// `beta_gated` names the cache-marker members whose gating beta this lane
 /// withholds from the request; the caller owns the lane's beta floor, so it
 /// decides them (see [`crate::beta_withhold::withheld_marker_members`]).
+/// `cloak_relocates_system` is as on [`normalize_deferring_format_key_warn`].
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub(crate) fn normalize_for_lane(
     id: &str,
@@ -1553,6 +1572,7 @@ pub(crate) fn normalize_for_lane(
     >,
     terminal_anthropic_host: bool,
     forward_system_turns: bool,
+    cloak_relocates_system: bool,
     mantle_lane: bool,
     beta_gated: &[&'static str],
 ) -> Result<Value> {
@@ -1592,6 +1612,7 @@ pub(crate) fn normalize_for_lane(
         thinking_cache,
         terminal_anthropic_host,
         forward_system_turns,
+        cloak_relocates_system,
         &mut fingerprint,
         &mut hosted,
         &mut response_format,

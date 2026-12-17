@@ -1413,3 +1413,125 @@ fn the_cloak_declares_a_later_turn_landing_beside_its_user_neighbor() {
         );
     }
 }
+
+/// A leading turn kept beside a canonical system, before a user turn, is
+/// declared where it went at the client's index, as a later turn is: carried
+/// into the user message with its image, or lifted after the canonical
+/// system with the member it cannot carry declared removed.
+#[test]
+fn a_kept_leading_turn_before_a_user_turn_is_declared_where_it_went() {
+    let image = json!({"role": "system", "content": [
+        {"type": "text", "text": "note"},
+        {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}},
+    ]});
+    let rows: [LaterTurnRow; 2] = [
+        (
+            "image carried",
+            image,
+            None,
+            json!("rules"),
+            vec![
+                (EditSite::SystemMessageLift, EditKind::Remove, "/messages/0"),
+                (
+                    EditSite::SystemMessageLift,
+                    EditKind::Rewrite,
+                    "/messages/1/content",
+                ),
+            ],
+        ),
+        (
+            "member lifted",
+            json!({"role": "system", "content": "note"}),
+            Some("m0"),
+            json!([{"type": "text", "text": "rules"}, {"type": "text", "text": "note"}]),
+            vec![
+                (
+                    EditSite::DialectFieldStrip,
+                    EditKind::Remove,
+                    "/messages/0/id",
+                ),
+                (EditSite::SystemMessageLift, EditKind::Remove, "/messages/0"),
+                (EditSite::SystemMessageLift, EditKind::Rewrite, "/system"),
+            ],
+        ),
+    ];
+    for (name, leading, id, system, expected) in rows {
+        let mut req = request_from(json!({"model": "claude-x", "max_tokens": 16,
+            "system": "rules", "messages": [leading, user_turn()]}));
+        if let Some(id) = id {
+            let mut messages = req.messages.to_vec();
+            messages[0].extras.insert("id".into(), json!(id));
+            req.messages = messages.into();
+        }
+
+        let (body, edits) = assemble(req);
+
+        assert_eq!(body["system"], system, "{name}: {body}");
+        assert!(
+            body["messages"]
+                .as_array()
+                .is_some_and(|turns| turns.iter().all(|turn| turn["role"] != "system")),
+            "{name}: {body}"
+        );
+        let declared: Vec<(EditSite, EditKind, String)> = edits
+            .iter()
+            .filter(|edit| {
+                matches!(
+                    edit.site(),
+                    EditSite::SystemMessageLift | EditSite::DialectFieldStrip
+                )
+            })
+            .map(|edit| (edit.site(), edit.kind(), edit.path().to_string()))
+            .collect();
+        let expected: Vec<(EditSite, EditKind, String)> = expected
+            .into_iter()
+            .map(|(site, kind, path)| (site, kind, path.to_owned()))
+            .collect();
+        assert_eq!(declared, expected, "{name}");
+    }
+}
+
+/// A kept leading turn beside a canonical system is placed by what follows
+/// it, so a user turn the replay pass emptied after it is dropped, and the
+/// turn lands in the next user message, every edit named at the client's
+/// index.
+#[test]
+fn an_emptied_user_turn_after_a_kept_leading_turn_is_dropped() {
+    let mut req = request_from(json!({"model": "claude-x", "max_tokens": 16,
+    "system": "rules",
+    "messages": [
+        {"role": "system", "content": "note"},
+        unsigned_thinking_only("user"),
+        {"role": "user", "content": "after"},
+    ]}));
+    let mut messages = req.messages.to_vec();
+    messages[0].extras.insert("id".into(), json!("m0"));
+    req.messages = messages.into();
+    req.routectl_internal.provenance = routectl_core::RequestProvenance::ResponsesIngress;
+
+    let (body, edits) = assemble(req);
+
+    assert_eq!(body["system"], json!("rules"), "{body}");
+    assert_eq!(
+        body["messages"],
+        json!([{"role": "user", "content": [
+            {"type": "text", "text": "note"},
+            {"type": "text", "text": "after"},
+        ]}]),
+        "{body}"
+    );
+    assert_eq!(
+        edits_of(&edits, EditSite::SignatureStrip),
+        owned(&[
+            (EditKind::Remove, "/messages/1/content/0"),
+            (EditKind::Remove, "/messages/1"),
+        ])
+    );
+    assert_eq!(
+        edits_of(&edits, EditSite::SystemMessageLift),
+        owned(&[
+            (EditKind::Remove, "/messages/0"),
+            (EditKind::Rewrite, "/messages/2/content"),
+        ])
+    );
+}

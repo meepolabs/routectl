@@ -696,3 +696,206 @@ fn a_carried_later_turn_with_a_member_or_an_image_leaves_the_wire_system_byte_id
         }
     }
 }
+
+const KEPT_LEADING: &str = "the sandbox is read-only";
+
+/// The wire messages [`conversation`] (with no later notice) becomes.
+fn plain_wire_messages() -> Value {
+    let mut wire = carried_wire_messages();
+    wire[5]["content"] = json!("now summarize");
+    wire
+}
+
+/// A request beside a top-level system whose leading turn, shaped as `turn`,
+/// the ingress could not hoist into that system and left in the messages,
+/// followed by `rest`, from a client of `provenance`.
+fn kept_leading_turn(
+    turn: LaterTurn,
+    rest: Vec<Message>,
+    provenance: RequestProvenance,
+) -> ChatRequest {
+    let mut messages = vec![turn.message(KEPT_LEADING)];
+    messages.extend(rest);
+    let mut req = request(Some(SystemContent::Text(LEADING_PROMPT.into())), messages);
+    req.routectl_internal.provenance = provenance;
+    req
+}
+
+/// A leading turn kept beside a top-level system is placed by its position
+/// like a later one: before the first user turn it never ships as a
+/// `role: "system"` message, its blocks open that user message, and the
+/// wire `system` is the top-level system alone.
+#[test]
+fn a_kept_leading_turn_before_a_user_turn_is_carried_into_it_on_every_lane() {
+    let rows = [
+        (
+            "member a Responses client sent",
+            LaterTurn::WithMember,
+            RequestProvenance::ResponsesIngress,
+        ),
+        (
+            "image from a Responses client",
+            LaterTurn::WithImage,
+            RequestProvenance::ResponsesIngress,
+        ),
+        (
+            "image from a Chat client",
+            LaterTurn::WithImage,
+            RequestProvenance::OpenaiIngress,
+        ),
+        (
+            "image from a library caller",
+            LaterTurn::WithImage,
+            RequestProvenance::Library,
+        ),
+    ];
+    for lane in LANES {
+        for (name, turn, provenance) in rows {
+            // Arrange
+            let req = kept_leading_turn(turn, conversation(None), provenance);
+
+            // Act
+            let body = (lane.normalize)(&req);
+
+            // Assert
+            assert_eq!(
+                system_bytes(&body),
+                system_bytes(&json!({"system": LEADING_PROMPT})),
+                "{} / {name}: {body}",
+                lane.name
+            );
+            let mut expected = plain_wire_messages();
+            let mut opening = turn.blocks(KEPT_LEADING);
+            opening.push(json!({"type": "text", "text": "list the files"}));
+            expected[0]["content"] = Value::Array(opening);
+            assert_eq!(body["messages"], expected, "{} / {name}", lane.name);
+        }
+    }
+}
+
+/// A kept leading turn whose member the lane emits cannot join the user
+/// message without losing that member, and cannot stand before it: its text
+/// is lifted into `system` after the top-level system.
+#[test]
+fn a_kept_leading_turn_with_an_emitted_member_before_a_user_turn_is_lifted_into_system() {
+    for lane in LANES {
+        // Arrange
+        let req = kept_leading_turn(
+            LaterTurn::WithMember,
+            conversation(None),
+            RequestProvenance::Library,
+        );
+
+        // Act
+        let body = (lane.normalize)(&req);
+
+        // Assert
+        assert_eq!(
+            body["system"],
+            json!([
+                {"type": "text", "text": LEADING_PROMPT},
+                {"type": "text", "text": KEPT_LEADING},
+            ]),
+            "{}: {body}",
+            lane.name
+        );
+        assert_eq!(body["messages"], plain_wire_messages(), "{}", lane.name);
+        assert!(
+            !body.to_string().contains("\"m5\""),
+            "{}: {body}",
+            lane.name
+        );
+    }
+}
+
+/// Where the wire accepts a system turn (an `assistant` turn follows, or
+/// nothing does), a kept leading turn rides in place whatever it carries.
+#[test]
+fn a_kept_leading_turn_in_a_legal_position_rides_in_place_on_every_lane() {
+    let text = json!({"type": "text", "text": KEPT_LEADING});
+    let image = json!({"type": "image", "source": {"type": "url", "url": IMAGE_URL}});
+    let rows = [
+        (
+            "withheld member before an assistant turn",
+            LaterTurn::WithMember,
+            RequestProvenance::ResponsesIngress,
+            true,
+            json!({"role": "system", "content": KEPT_LEADING}),
+        ),
+        (
+            "emitted member before an assistant turn",
+            LaterTurn::WithMember,
+            RequestProvenance::Library,
+            true,
+            json!({"role": "system", "content": KEPT_LEADING, "id": "m5"}),
+        ),
+        (
+            "image ending the array",
+            LaterTurn::WithImage,
+            RequestProvenance::ResponsesIngress,
+            false,
+            json!({"role": "system", "content": [text, image]}),
+        ),
+    ];
+    for lane in LANES {
+        for (name, turn, provenance, assistant_follows, in_place) in &rows {
+            // Arrange
+            let rest = if *assistant_follows {
+                vec![message(Role::Assistant, "a")]
+            } else {
+                Vec::new()
+            };
+            let req = kept_leading_turn(*turn, rest, *provenance);
+
+            // Act
+            let body = (lane.normalize)(&req);
+
+            // Assert
+            assert_eq!(
+                body["system"],
+                json!(LEADING_PROMPT),
+                "{} / {name}",
+                lane.name
+            );
+            let mut expected = vec![in_place.clone()];
+            if *assistant_follows {
+                expected.push(json!({"role": "assistant", "content": "a"}));
+            }
+            assert_eq!(
+                body["messages"],
+                Value::Array(expected),
+                "{} / {name}",
+                lane.name
+            );
+        }
+    }
+}
+
+/// A request from the Anthropic ingress keeps a leading turn beside its
+/// top-level system where the client put it, before the user turn included.
+#[test]
+fn an_anthropic_ingress_request_keeps_its_leading_turn_as_sent_on_every_lane() {
+    for lane in LANES {
+        // Arrange
+        let req = kept_leading_turn(
+            LaterTurn::WithImage,
+            vec![message(Role::User, "u")],
+            RequestProvenance::AnthropicIngress,
+        );
+
+        // Act
+        let body = (lane.normalize)(&req);
+
+        // Assert
+        assert_eq!(body["system"], json!(LEADING_PROMPT), "{}", lane.name);
+        assert_eq!(
+            body["messages"],
+            json!([
+                {"role": "system", "content": LaterTurn::WithImage.blocks(KEPT_LEADING)},
+                {"role": "user", "content": "u"},
+            ]),
+            "{}",
+            lane.name
+        );
+    }
+}

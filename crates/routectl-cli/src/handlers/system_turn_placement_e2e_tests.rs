@@ -666,3 +666,51 @@ async fn a_trailing_system_turn_rides_as_developer_on_the_chatgpt_oauth_egress()
         )]
     );
 }
+
+/// Codex beside `instructions`: the ingress keeps the leading developer item
+/// in the messages, since its `id` has no place in the system prompt, so the
+/// Anthropic egress places it by position. Before a user turn its text opens
+/// that user message; before an assistant turn it rides in place. The wire
+/// `system` is `instructions` alone either way.
+#[tokio::test]
+async fn a_kept_leading_developer_item_is_placed_by_position_on_the_anthropic_api_egress() {
+    let rows = [
+        (
+            "before a user turn",
+            codex_item("m1", "user", "input_text", "fix the test"),
+            json!([
+                {"role": "user", "content": [
+                    {"type": "text", "text": "permissions"},
+                    {"type": "text", "text": "fix the test"}]},
+            ]),
+        ),
+        (
+            "before an assistant turn",
+            codex_item("m1", "assistant", "output_text", "on it"),
+            json!([
+                {"role": "system", "content": "permissions"},
+                {"role": "assistant", "content": "on it"},
+            ]),
+        ),
+    ];
+    for (name, next, expected) in rows {
+        // Arrange
+        let body = json!({"model": ALIAS, "max_output_tokens": 64,
+            "instructions": STANDING,
+            "input": [codex_item("m0", "developer", "input_text", "permissions"), next]});
+
+        // Act
+        let wire = upstream_body(Ingress::Responses, Egress::AnthropicApi, &body).await;
+
+        // Assert
+        assert_eq!(wire["system"], json!(STANDING), "{name}: {wire}");
+        assert_eq!(wire["messages"], expected, "{name}: {wire}");
+        let roles = roles_and_first_texts(&wire);
+        assert!(
+            roles
+                .windows(2)
+                .all(|pair| !(pair[0].0 == "system" && pair[1].0 == "user")),
+            "{name}: no system message precedes a user message: {wire}"
+        );
+    }
+}

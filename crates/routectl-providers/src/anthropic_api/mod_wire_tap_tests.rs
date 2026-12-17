@@ -866,3 +866,35 @@ async fn a_later_system_turn_leaves_the_cloaked_prefix_byte_identical() {
         assert_eq!(prefixes[2], prefixes[0], "{provenance:?}: changed");
     }
 }
+
+/// On the non-CC cloak lane the cloak removes every `role: "system"` message
+/// after the assembly, so a leading developer item kept beside the canonical
+/// system (its `id` kept it out of the system prompt) is left in place for
+/// the cloak to fold: its text joins the opening reminder after the
+/// canonical system, as for a leading turn the ingress hoisted.
+#[tokio::test]
+async fn a_kept_leading_turn_on_the_cloak_lane_folds_into_the_opening_reminder() {
+    use routectl_core::RequestProvenance;
+    use serde_json::json;
+
+    let mut req = non_cc_session(RequestProvenance::ResponsesIngress, None);
+    let mut messages = req.messages.to_vec();
+    messages[0].extras.insert("id".into(), json!("m0"));
+    req.messages = messages.into();
+
+    let wire = cloaked_wire(req).await;
+
+    assert_eq!(
+        wire["messages"],
+        json!([
+            {"role": "user", "content": [
+                reminder_block("client rules\n\nyou are a coding agent"),
+                {"type": "text", "text": "list the files"},
+            ]},
+            {"role": "assistant", "content": "done"},
+            {"role": "user", "content": "now summarize"},
+        ]),
+        "{wire}"
+    );
+    assert!(!wire.to_string().contains("\"m0\""), "{wire}");
+}

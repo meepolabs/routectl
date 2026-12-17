@@ -1414,9 +1414,10 @@ pub(super) fn translate_messages(
 pub(super) struct TranslatedMessages {
     pub(super) messages: Vec<AnthropicMessage>,
     pub(super) origins: WireOrigins,
-    /// Client index of each later system turn that could stand neither in
-    /// place nor in the adjacent user message, in request order: the caller
-    /// lifts its text into `system` after the leading run.
+    /// Client index of each position-checked system turn (a later one, or a
+    /// leading one kept beside a canonical `system`) that could stand neither
+    /// in place nor in the adjacent user message, in request order: the
+    /// caller lifts its text into `system` after the leading run.
     pub(super) lifted_later: Vec<usize>,
 }
 
@@ -1604,17 +1605,22 @@ pub(super) enum SystemTurnPolicy {
     Lift,
     /// The first `leading` messages are the leading system-turn run, which
     /// the legacy lift consumed when `lift_leading` is set (no canonical
-    /// top-level `system` ships) and which otherwise rides in place as sent.
-    /// Every later `Role::System` turn reaches the wire, placed per `later`.
+    /// top-level `system` ships). Every other `Role::System` turn reaches the
+    /// wire, placed per `later`: a leading turn the lift left (one beside a
+    /// canonical `system`) is placed as a later one is, unless
+    /// `leading_in_place` is set, when it rides where it stands for a pass
+    /// after the assembly that removes every system turn from the body.
     Place {
         leading: usize,
         lift_leading: bool,
+        leading_in_place: bool,
         later: LaterSystemTurns,
     },
 }
 
-/// Where a later `Role::System` turn, one after the leading run, reaches the
-/// wire.
+/// Where a `Role::System` turn the lift did not consume reaches the wire: a
+/// later turn, one after the leading run, or a leading turn kept beside a
+/// canonical `system`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum LaterSystemTurns {
     /// In place as a `role: "system"` message wherever the client put it:
@@ -1626,8 +1632,9 @@ pub(super) enum LaterSystemTurns {
     /// turn it would be, its blocks ride in the adjacent user message when
     /// that message can hold all of it (text, image and document blocks, and
     /// no member that rides the message itself). Otherwise its text is
-    /// lifted into `system` after the leading run, and what the lift cannot
-    /// carry is counted and declared as for any lifted turn.
+    /// lifted into `system` after the leading run (after the canonical
+    /// `system` when one ships), and what the lift cannot carry is counted
+    /// and declared as for any lifted turn.
     PositionChecked,
 }
 
@@ -1637,6 +1644,7 @@ impl SystemTurnPolicy {
     pub(super) const FORWARD: Self = Self::Place {
         leading: 0,
         lift_leading: false,
+        leading_in_place: false,
         later: LaterSystemTurns::AsSent,
     };
 
@@ -1667,12 +1675,21 @@ impl SystemTurnPolicy {
     }
 
     /// Whether the system turn at `index` is placed by its position rather
-    /// than shipped where it stands.
+    /// than shipped where it stands: every turn the lift did not consume, the
+    /// leading run's included unless it stays in place, once the request is
+    /// position-checked.
     const fn position_checks(self, index: usize) -> bool {
         match self {
             Self::Lift => false,
-            Self::Place { leading, later, .. } => {
-                index >= leading && matches!(later, LaterSystemTurns::PositionChecked)
+            Self::Place {
+                leading,
+                leading_in_place,
+                later,
+                ..
+            } => {
+                matches!(later, LaterSystemTurns::PositionChecked)
+                    && !self.lifts(index)
+                    && (index >= leading || !leading_in_place)
             }
         }
     }
@@ -1687,12 +1704,14 @@ impl SystemTurnPolicy {
                 Self::Place {
                     leading,
                     lift_leading,
+                    leading_in_place,
                     later,
                 },
                 Some(sources),
             ) => Self::Place {
                 leading: sources.iter().take_while(|&&s| s < leading).count(),
                 lift_leading,
+                leading_in_place,
                 later,
             },
             (policy, _) => policy,

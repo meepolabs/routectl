@@ -273,13 +273,14 @@ fn system_turn_with_image(text: &str) -> Message {
 /// With no top-level system, Invoke lifts a leading system turn's text into
 /// the `system` field and counts its image lost under this lane, never the
 /// anthropic lane whose assembly builds the body. With a top-level system the
-/// turn rides in place, so nothing is lost or counted.
+/// turn is placed by position: before the user turn it opens that message,
+/// image included, so nothing is lost or counted.
 #[test]
 fn a_non_text_system_part_is_counted_on_the_invoke_lane() {
     let class = "system_part_unrepresentable";
     let rows: [(&str, Option<&str>, u64); 2] = [
         ("lifted with no top-level system", None, 1),
-        ("forwarded beside a top-level system", Some("be brief"), 0),
+        ("carried beside a top-level system", Some("be brief"), 0),
     ];
     for (name, system, expected) in rows {
         let mut req = user_req();
@@ -298,7 +299,12 @@ fn a_non_text_system_part_is_counted_on_the_invoke_lane() {
             assert_eq!(body["system"], json!("match this"), "{name}: {body}");
             assert!(!body.to_string().contains("example.com"), "{name}: {body}");
         } else {
-            assert_eq!(body["messages"][0]["role"], "system", "{name}: {body}");
+            assert_eq!(body["system"], json!("be brief"), "{name}: {body}");
+            assert_eq!(body["messages"][0]["role"], "user", "{name}: {body}");
+            assert_eq!(
+                body["messages"][0]["content"][1]["type"], "image",
+                "{name}: {body}"
+            );
         }
     }
 }

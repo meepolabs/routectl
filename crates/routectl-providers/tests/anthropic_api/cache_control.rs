@@ -265,30 +265,45 @@ fn unknown_content_block_type_passes_through_verbatim() {
 }
 
 #[test]
-fn req_system_field_wins_system_field_and_role_system_turn_is_forwarded() {
+fn req_system_field_wins_system_field_and_role_system_turn_is_placed() {
     let provider = make_provider("https://api.anthropic.com");
     // Both present: a canonical req.system AND a Role::System message in the
-    // array. The canonical system owns the wire `system` field, and the
-    // system turn rides the messages array in place -- the legacy lift never
-    // ran, so nothing else carries it.
-    //
-    // Index 0 puts the system turn before a USER turn, which is an ILLEGAL
-    // upstream position (a wire system turn must precede an assistant turn or
-    // end the array). Forwarding it anyway is deliberate: routectl does not
-    // repair what the client sent, and a 400 naming the position is louder
-    // and more actionable than a silent deletion.
-    let mut req = base_req(
-        "claude-opus-4-7",
-        vec![system_msg("mid-conversation system"), user_msg("hi")],
-    );
-    req.system = Some(SystemContent::Text("structured top-level system".into()));
-    let body = provider.normalize_request(&req).unwrap();
-    assert_eq!(body["system"], "structured top-level system");
-    let msgs = body["messages"].as_array().unwrap();
-    assert_eq!(msgs.len(), 2, "got: {body}");
-    assert_eq!(msgs[0]["role"], "system");
-    assert_eq!(msgs[0]["content"], "mid-conversation system");
-    assert_eq!(msgs[1]["role"], "user");
+    // array. The canonical system owns the wire `system` field and the legacy
+    // lift never runs. The turn stands before a USER turn, a position the
+    // upstream refuses for a wire system turn. A client speaking the
+    // Anthropic wire sent that shape itself and gets it as sent; any other
+    // request has the turn's text open the user message.
+    let rows = [
+        (
+            "anthropic ingress",
+            routectl_core::RequestProvenance::AnthropicIngress,
+            json!([
+                {"role": "system", "content": "mid-conversation system"},
+                {"role": "user", "content": "hi"},
+            ]),
+        ),
+        (
+            "library caller",
+            routectl_core::RequestProvenance::Library,
+            json!([{"role": "user", "content": [
+                {"type": "text", "text": "mid-conversation system"},
+                {"type": "text", "text": "hi"},
+            ]}]),
+        ),
+    ];
+    for (name, provenance, expected) in rows {
+        let mut req = base_req(
+            "claude-opus-4-7",
+            vec![system_msg("mid-conversation system"), user_msg("hi")],
+        );
+        req.system = Some(SystemContent::Text("structured top-level system".into()));
+        req.routectl_internal.provenance = provenance;
+
+        let body = provider.normalize_request(&req).unwrap();
+
+        assert_eq!(body["system"], "structured top-level system", "{name}");
+        assert_eq!(body["messages"], expected, "{name}: {body}");
+    }
 }
 
 #[test]

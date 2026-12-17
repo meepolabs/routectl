@@ -8,8 +8,8 @@
 //! Claude Code billing/attribution block per text part before joining so
 //! the fingerprint never reaches a third-party host via the lift. On a lane
 //! that accepts an in-message system turn only the leading run of
-//! `Role::System` turns is lifted, and only with no canonical system; later
-//! turns stay at their position, except one that can stand neither there
+//! `Role::System` turns is lifted, and only with no canonical system; every
+//! other turn stays at its position, except one that can stand neither there
 //! nor in the adjacent user message (see `messages::LaterSystemTurns`). A lane
 //! that cannot forward them lifts every turn left in the messages and
 //! appends the lifted text after the canonical system (`append_system`).
