@@ -11,7 +11,7 @@ the TESTED label means and what it covers.
 | Release | 0.10.0 |
 | Run | the release run of 2026-12-17, 820 planned cells |
 | Commit tested | `4de15e52b28d4d75de1414711bdbc55916de120f`, built on Linux x86_64 with the pinned toolchain and lockfile |
-| Release commit | `88d141b55`: commit `d2b528b84` plus the version change to 0.10.0 (see [What differs from the tested commit](#what-differs-from-the-tested-commit)) |
+| Release commit | `fd76115fd` (see [What differs from the tested commit](#what-differs-from-the-tested-commit)) |
 | Harness versions | Claude Code 2.1.341, Codex 0.177.1, Hermes Agent v1.0.2 (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`), pi 1.9.1 |
 | Client versions routectl presents | Claude Code 2.1.341 on a Claude subscription account, Codex 0.177.1 on a ChatGPT subscription account |
 | Result | PASS 646, FINDING 74, FAILED 8, NOT_RUN 92 |
@@ -123,13 +123,18 @@ The rows above stay as the release run reported them. A later run of a few cells
 
 ## What differs from the tested commit
 
-The release run tested commit `4de15e52b`. The release is built from commit `88d141b55`, and its binary
-differs from the tested one in two ways:
+The release run tested commit `4de15e52b`. The release is built from commit `fd76115fd`, and its binary
+differs from the tested one in three ways:
 
 - **The reasoning fix (commit `d2b528b84`).** When a Chat Completions client replays the reasoning of earlier
   turns, routectl sends it under one field name per turn on OpenAI-compatible providers, and records every
   reasoning field it removes. This is the fix for the two findings above. It was run in the sample and the
   re-check listed above; the full set of 820 cells was not run on it.
+- **Three more config keys are refused by name.** A config that carries `retry.retry_allowlist`,
+  `retry.retry_denylist` or `providers.<name>.seat_selection` is refused at load, with a message naming the
+  key and what replaces it. The two retry keys were ignored before, and `seat_selection` on a provider entry was
+  refused without its name. This changes which configs load, not what routectl sends to a provider. No
+  configuration the release run used carries these keys.
 - **The version number.** The release commit sets the version to 0.10.0. The version is printed by
   `routectl --version`, shown by `/health`, `routectl doctor` and the dashboard, and used in the links that
   messages print. It changes nothing routectl sends to a provider.

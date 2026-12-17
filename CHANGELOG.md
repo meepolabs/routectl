@@ -110,9 +110,10 @@ Their settings exist in the config and the commands. Do not depend on them.
 
 The release run of 2026-12-17 ran Claude Code 2.1.341, Codex 0.177.1, Hermes Agent v1.0.2 and pi 1.9.1
 through routectl against real providers, on commit `4de15e52b`: 820 planned cells, PASS 646, FINDING 74,
-FAILED 8, NOT_RUN 92. The release is built from a later commit that adds one fix and the version number; the
-fix was run again on a sample of 38 cells and on the 12 cells it addressed, all passing apart from three
-findings already known. Per provider, over every harness:
+FAILED 8, NOT_RUN 92. The release is built from a later commit that adds two fixes and the version number.
+The reasoning fix was run again on a sample of 38 cells and on the 12 cells it addressed, all passing apart
+from three findings already known; the other fix names three more retired config keys when it refuses
+them. Per provider, over every harness:
 
 | Provider | Lane | Verdict | Covered | Outcomes |
 |---|---|---|---|---|
@@ -133,8 +134,9 @@ findings already known. Per provider, over every harness:
 
 clean means every planned cell ran and none showed a problem not already known (a FINDING can be a known
 one); partial means some cells did not run to the end; new-findings means a cell showed a new problem (both such
-problems are fixed in this release); not-tested means no cell ran. [Tested models](docs/TESTED_MODELS.md) has each harness on each provider, why each row that is not clean
-is not, the later runs, and what differs from the tested commit.
+problems are fixed in this release); not-tested means no cell ran. [Tested models](docs/TESTED_MODELS.md) has
+each harness on each provider, why each row that is not clean is not, the later runs, and what differs from the
+tested commit.
 
 ### Config keys removed or renamed since 0.9.0
 
