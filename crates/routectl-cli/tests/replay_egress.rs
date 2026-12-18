@@ -19,26 +19,36 @@
 //! field pins is bypassed -- see the "Corpus scope" section in
 //! `docs/REPLAY-FIXTURES.md`.
 //!
-//! The captured/ corpus is per-contributor and gitignored. An absent
-//! root prints one `SKIP egress_replay_all: ...` line and passes; a
-//! present root that loads no fixture, or asserts none, fails -- a run
-//! that compared nothing is never reported green.
+//! The captured/ corpus is per-contributor and gitignored, so
+//! `egress_replay_all` is an ignored diagnostic run by exact name (see
+//! docs/DEVELOPMENT.md "Explicit runs"). It is a thin wrapper over
+//! [`egress_replay_at`], which ends in `UNAVAILABLE:` (root absent or
+//! unreadable), `UNUSABLE:` (nothing loaded or nothing asserted),
+//! `DIFFERENCE:` (any fixture failed), or a pass that prints one count
+//! line. The non-ignored tests below drive every outcome from synthetic
+//! corpora in tempdirs.
 
 mod common;
 
+use std::path::Path;
 use std::sync::Arc;
 
+use routectl_cli::ingress::IngressAdapter;
+use routectl_cli::ingress::anthropic::AnthropicIngress;
 use routectl_core::{ChatRequest, Provider, StaticToken};
 use routectl_providers::anthropic_api::{
     AnthropicApiConfig, AnthropicApiProvider, AuthKind, CloakConfig,
 };
 use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
 use routectl_providers::openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
+use serde_json::{Value, json};
+use tempfile::tempdir;
 
 use common::replay::{
-    Fixture, FixtureOutcome, ReplayTally, bounded_body_diff, divergence_count,
-    diverges_only_in_messages, enrichment_skip_reason, load_local_corpus, local_root,
-    parse_fixture_canonical, system_turn_lift_skip_reason, unpinned_ingress_skip_reason,
+    CorpusCounts, DiagnosticOutcome, Fixture, FixtureOutcome, ReplayTally, bounded_body_diff,
+    current_meta, divergence_count, diverges_only_in_messages, enrichment_skip_reason, error_class,
+    load_private_corpus, local_root, parse_fixture_canonical, plant_fixture_with_bodies,
+    system_turn_lift_skip_reason, unpinned_ingress_skip_reason,
 };
 
 fn anthropic_api_provider() -> AnthropicApiProvider {
@@ -102,15 +112,25 @@ fn normalize_for_kind(
         "anthropic" => anthropic_api_provider()
             .normalize_request(canonical)
             .map(Some)
-            .map_err(|e| format!("anthropic normalize_request failed: {e}")),
+            .map_err(|e| format!("anthropic normalize_request failed: {}", error_class(&e))),
         "openai-compat" => openai_compat_provider()
             .normalize_request(canonical)
             .map(Some)
-            .map_err(|e| format!("openai-compat normalize_request failed: {e}")),
+            .map_err(|e| {
+                format!(
+                    "openai-compat normalize_request failed: {}",
+                    error_class(&e)
+                )
+            }),
         "openai-responses" => openai_responses_provider()
             .normalize_request(canonical)
             .map(Some)
-            .map_err(|e| format!("openai-responses normalize_request failed: {e}")),
+            .map_err(|e| {
+                format!(
+                    "openai-responses normalize_request failed: {}",
+                    error_class(&e)
+                )
+            }),
         // Bedrock egress replay is out of current scope.
         "bedrock-invoke" | "bedrock-converse" => Ok(None),
         other => Err(format!("unknown provider_kind `{other}`")),
@@ -177,21 +197,165 @@ fn run_egress_assertion(fixture: &Fixture) -> Result<FixtureOutcome, String> {
     Ok(FixtureOutcome::Asserted)
 }
 
-#[test]
-fn egress_replay_all() {
-    // The LIVE-BOX root, named explicitly: this driver is report-only
-    // and must never gate, because these bodies are real prompts.
-    let Some(fixtures) = load_local_corpus("egress_replay_all", &local_root()) else {
-        return;
+/// Replay every fixture of the private corpus at `root` through its
+/// egress and classify the run.
+fn egress_replay_at(root: &Path) -> DiagnosticOutcome {
+    let corpus = match load_private_corpus(root) {
+        Ok(corpus) => corpus,
+        Err(unavailable) => return unavailable.into(),
     };
-
-    let mut tally = ReplayTally::default();
-    for fixture in &fixtures {
+    let mut tally = ReplayTally::for_corpus(&corpus);
+    for fixture in &corpus.fixtures {
         tally.record(
             "replay_egress",
             &fixture.name,
             run_egress_assertion(fixture),
         );
     }
-    tally.assert_verdict("egress_replay_all", "replay_egress", fixtures.len());
+    tally.outcome()
+}
+
+#[test]
+#[ignore = "reads the private captured corpus; see docs/DEVELOPMENT.md \"Explicit runs\""]
+fn egress_replay_all() {
+    egress_replay_at(&local_root()).conclude("egress_replay_all");
+}
+
+const SENTINEL: &str = "sentinel-body-value-7f3a";
+
+fn ingress_body() -> Value {
+    json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": "hello"}],
+    })
+}
+
+/// The body the anthropic egress sends for [`ingress_body`], written
+/// out by hand.
+fn matching_outgoing_body() -> Value {
+    json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": "hello"}],
+    })
+}
+
+fn plant(root: &Path, name: &str, model: &str, ingress: &Value, outgoing: &Value) {
+    let mut meta = current_meta();
+    meta["model"] = json!(model);
+    plant_fixture_with_bodies(&root.join(name), &meta, ingress, outgoing);
+}
+
+fn counts_of(outcome: &DiagnosticOutcome) -> CorpusCounts {
+    match outcome {
+        DiagnosticOutcome::Unusable(c) | DiagnosticOutcome::Pass(c) => *c,
+        DiagnosticOutcome::Difference { counts, .. } => *counts,
+        DiagnosticOutcome::Unavailable(_) => CorpusCounts::default(),
+    }
+}
+
+#[test]
+fn absent_root_is_unavailable() {
+    let tmp = tempdir().unwrap();
+
+    let outcome = egress_replay_at(&tmp.path().join("captured"));
+
+    assert_eq!(outcome.prefix(), "UNAVAILABLE");
+}
+
+#[test]
+fn empty_root_is_unusable() {
+    let tmp = tempdir().unwrap();
+
+    let outcome = egress_replay_at(tmp.path());
+
+    assert_eq!(
+        outcome,
+        DiagnosticOutcome::Unusable(CorpusCounts::default())
+    );
+}
+
+#[test]
+fn corpus_of_only_enrichment_dependent_models_is_unusable() {
+    let tmp = tempdir().unwrap();
+    plant(
+        tmp.path(),
+        "a",
+        "deepseek-chat",
+        &ingress_body(),
+        &matching_outgoing_body(),
+    );
+
+    let outcome = egress_replay_at(tmp.path());
+
+    assert_eq!(outcome.prefix(), "UNUSABLE");
+    assert_eq!(counts_of(&outcome).skipped, 1);
+}
+
+#[test]
+fn matching_corpus_passes_with_one_asserted() {
+    let tmp = tempdir().unwrap();
+    plant(
+        tmp.path(),
+        "a",
+        "claude-sonnet-4-5",
+        &ingress_body(),
+        &matching_outgoing_body(),
+    );
+
+    let outcome = egress_replay_at(tmp.path());
+
+    assert_eq!(outcome.prefix(), "PASS", "{}", outcome.report("t"));
+    assert_eq!(counts_of(&outcome).asserted, 1);
+}
+
+#[test]
+fn planted_outgoing_mismatch_is_a_difference() {
+    let tmp = tempdir().unwrap();
+    let mut outgoing = matching_outgoing_body();
+    outgoing["max_tokens"] = json!(65);
+    plant(
+        tmp.path(),
+        "a",
+        "claude-sonnet-4-5",
+        &ingress_body(),
+        &outgoing,
+    );
+
+    let outcome = egress_replay_at(tmp.path());
+
+    assert_eq!(outcome.prefix(), "DIFFERENCE");
+    assert!(outcome.report("t").contains("max_tokens"));
+}
+
+#[test]
+fn a_failing_body_value_never_reaches_the_difference_message() {
+    let tmp = tempdir().unwrap();
+    let ingress = json!({"model": "claude-sonnet-4-5", "max_tokens": SENTINEL, "messages": []});
+    let leaked = AnthropicIngress
+        .parse_request(
+            &axum::http::HeaderMap::new(),
+            &serde_json::to_vec(&ingress).unwrap(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        leaked.contains(SENTINEL),
+        "control: the parse error text quotes the value: {leaked}"
+    );
+    plant(
+        tmp.path(),
+        "a",
+        "claude-sonnet-4-5",
+        &ingress,
+        &matching_outgoing_body(),
+    );
+
+    let outcome = egress_replay_at(tmp.path());
+
+    let report = outcome.report("t");
+    assert_eq!(outcome.prefix(), "DIFFERENCE", "{report}");
+    assert!(report.contains("fixture `a`"), "{report}");
+    assert!(!report.contains(SENTINEL), "{report}");
 }

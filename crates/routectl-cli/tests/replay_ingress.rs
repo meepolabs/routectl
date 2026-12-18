@@ -31,14 +31,19 @@
 //! field pins is bypassed -- see the "Corpus scope" section in
 //! `docs/REPLAY-FIXTURES.md`.
 //!
-//! The captured/ corpus is per-contributor and gitignored. An absent
-//! root prints one `SKIP ingress_replay_all: ...` line and passes; a
-//! present root that loads no fixture, or asserts none (for example one
-//! holding only out-of-scope captures), fails -- a run that compared
-//! nothing is never reported green.
+//! The captured/ corpus is per-contributor and gitignored, so
+//! `ingress_replay_all` is an ignored diagnostic run by exact name (see
+//! docs/DEVELOPMENT.md "Explicit runs"). It is a thin wrapper over
+//! [`ingress_replay_at`], which ends in `UNAVAILABLE:` (root absent or
+//! unreadable), `UNUSABLE:` (nothing loaded or nothing asserted, for
+//! example a corpus of only out-of-scope captures), `DIFFERENCE:` (any
+//! fixture failed), or a pass that prints one count line. The
+//! non-ignored tests below drive every outcome from synthetic corpora in
+//! tempdirs.
 
 mod common;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use routectl_cli::ingress::IngressAdapter;
@@ -48,13 +53,16 @@ use routectl_providers::anthropic_api::{
     AnthropicApiConfig, AnthropicApiProvider, AuthKind, CloakConfig,
 };
 use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
-use serde_json::Value;
+use serde_json::{Value, json};
+use tempfile::tempdir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use common::replay::{
-    Fixture, FixtureOutcome, ReplayTally, bounded_body_diff, enrichment_skip_reason,
-    load_local_corpus, local_root, parse_fixture_canonical, unpinned_ingress_skip_reason,
+    CorpusCounts, DiagnosticOutcome, Fixture, FixtureOutcome, ReplayTally, bounded_body_diff,
+    current_meta, enrichment_skip_reason, error_class, json_error_class, load_private_corpus,
+    local_root, parse_fixture_canonical, plant_fixture_with_bodies, unpinned_ingress_skip_reason,
+    write_response_bodies,
 };
 
 /// Description of which path + content-type the egress provider hits
@@ -191,15 +199,26 @@ async fn run_non_stream_fixture(fixture: &Fixture) -> Result<FixtureOutcome, Str
     let response = provider
         .complete(canonical)
         .await
-        .map_err(|e| format!("provider.complete failed: {e}"))?;
-    let rendered_bytes = AnthropicIngress
-        .render_response(response)
-        .map_err(|e| format!("AnthropicIngress.render_response failed: {e}"))?;
-    let rendered: Value = serde_json::from_slice(&rendered_bytes)
-        .map_err(|e| format!("rendered ingress response parse failed: {e}"))?;
+        .map_err(|e| format!("provider.complete failed: {}", error_class(&e)))?;
+    let rendered_bytes = AnthropicIngress.render_response(response).map_err(|e| {
+        format!(
+            "AnthropicIngress.render_response failed: {}",
+            error_class(&e)
+        )
+    })?;
+    let rendered: Value = serde_json::from_slice(&rendered_bytes).map_err(|e| {
+        format!(
+            "rendered ingress response parse failed: {}",
+            json_error_class(&e)
+        )
+    })?;
 
-    let expected: Value = serde_json::from_slice(&fixture.egress_response_bytes)
-        .map_err(|e| format!("egress_response.json parse failed: {e}"))?;
+    let expected: Value = serde_json::from_slice(&fixture.egress_response_bytes).map_err(|e| {
+        format!(
+            "egress_response.json parse failed: {}",
+            json_error_class(&e)
+        )
+    })?;
     if let Some(summary) = bounded_body_diff(&rendered, &expected, &[]) {
         return Err(format!("rendered ingress response mismatch: {summary}"));
     }
@@ -221,17 +240,184 @@ async fn run_fixture(fixture: &Fixture) -> Result<FixtureOutcome, String> {
     run_non_stream_fixture(fixture).await
 }
 
-#[tokio::test]
-async fn ingress_replay_all() {
-    // The LIVE-BOX root, named explicitly: this driver is report-only
-    // and must never gate, because these bodies are real prompts.
-    let Some(fixtures) = load_local_corpus("ingress_replay_all", &local_root()) else {
-        return;
+/// Replay every fixture of the private corpus at `root` through its
+/// egress and the Anthropic render, and classify the run.
+async fn ingress_replay_at(root: &Path) -> DiagnosticOutcome {
+    let corpus = match load_private_corpus(root) {
+        Ok(corpus) => corpus,
+        Err(unavailable) => return unavailable.into(),
     };
-
-    let mut tally = ReplayTally::default();
-    for fixture in &fixtures {
+    let mut tally = ReplayTally::for_corpus(&corpus);
+    for fixture in &corpus.fixtures {
         tally.record("replay_ingress", &fixture.name, run_fixture(fixture).await);
     }
-    tally.assert_verdict("ingress_replay_all", "replay_ingress", fixtures.len());
+    tally.outcome()
+}
+
+#[tokio::test]
+#[ignore = "reads the private captured corpus; see docs/DEVELOPMENT.md \"Explicit runs\""]
+async fn ingress_replay_all() {
+    ingress_replay_at(&local_root())
+        .await
+        .conclude("ingress_replay_all");
+}
+
+const SENTINEL: &str = "sentinel-body-value-7f3a";
+
+fn ingress_body() -> Value {
+    json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": "hello"}],
+    })
+}
+
+/// An Anthropic Messages response as the upstream returns it.
+fn upstream_response() -> Value {
+    json!({
+        "id": "msg_synthetic_01",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-5",
+        "content": [{"type": "text", "text": "hi there"}],
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "usage": {"input_tokens": 5, "output_tokens": 3},
+    })
+}
+
+/// The response the client receives for [`upstream_response`], written
+/// out by hand.
+fn matching_egress_response() -> Value {
+    json!({
+        "id": "msg_synthetic_01",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-sonnet-4-5",
+        "content": [{"type": "text", "text": "hi there"}],
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "usage": {"input_tokens": 5, "output_tokens": 3},
+    })
+}
+
+fn plant(root: &Path, name: &str, model: &str, ingress: &Value, egress: &Value) {
+    let dir = root.join(name);
+    let mut meta = current_meta();
+    meta["model"] = json!(model);
+    plant_fixture_with_bodies(&dir, &meta, ingress, &json!({"model": model}));
+    write_response_bodies(&dir, &upstream_response(), egress);
+}
+
+fn counts_of(outcome: &DiagnosticOutcome) -> CorpusCounts {
+    match outcome {
+        DiagnosticOutcome::Unusable(c) | DiagnosticOutcome::Pass(c) => *c,
+        DiagnosticOutcome::Difference { counts, .. } => *counts,
+        DiagnosticOutcome::Unavailable(_) => CorpusCounts::default(),
+    }
+}
+
+#[tokio::test]
+async fn absent_root_is_unavailable() {
+    let tmp = tempdir().unwrap();
+
+    let outcome = ingress_replay_at(&tmp.path().join("captured")).await;
+
+    assert_eq!(outcome.prefix(), "UNAVAILABLE");
+}
+
+#[tokio::test]
+async fn empty_root_is_unusable() {
+    let tmp = tempdir().unwrap();
+
+    let outcome = ingress_replay_at(tmp.path()).await;
+
+    assert_eq!(
+        outcome,
+        DiagnosticOutcome::Unusable(CorpusCounts::default())
+    );
+}
+
+#[tokio::test]
+async fn corpus_of_only_enrichment_dependent_models_is_unusable() {
+    let tmp = tempdir().unwrap();
+    plant(
+        tmp.path(),
+        "a",
+        "deepseek-chat",
+        &ingress_body(),
+        &matching_egress_response(),
+    );
+
+    let outcome = ingress_replay_at(tmp.path()).await;
+
+    assert_eq!(outcome.prefix(), "UNUSABLE");
+    assert_eq!(counts_of(&outcome).skipped, 1);
+}
+
+#[tokio::test]
+async fn matching_corpus_passes_with_one_asserted() {
+    let tmp = tempdir().unwrap();
+    plant(
+        tmp.path(),
+        "a",
+        "claude-sonnet-4-5",
+        &ingress_body(),
+        &matching_egress_response(),
+    );
+
+    let outcome = ingress_replay_at(tmp.path()).await;
+
+    assert_eq!(outcome.prefix(), "PASS", "{}", outcome.report("t"));
+    assert_eq!(counts_of(&outcome).asserted, 1);
+}
+
+#[tokio::test]
+async fn planted_egress_response_mismatch_is_a_difference() {
+    let tmp = tempdir().unwrap();
+    let mut egress = matching_egress_response();
+    egress["stop_reason"] = json!("max_tokens");
+    plant(
+        tmp.path(),
+        "a",
+        "claude-sonnet-4-5",
+        &ingress_body(),
+        &egress,
+    );
+
+    let outcome = ingress_replay_at(tmp.path()).await;
+
+    assert_eq!(outcome.prefix(), "DIFFERENCE");
+    assert!(outcome.report("t").contains("stop_reason"));
+}
+
+#[tokio::test]
+async fn a_failing_body_value_never_reaches_the_difference_message() {
+    let tmp = tempdir().unwrap();
+    let ingress = json!({"model": "claude-sonnet-4-5", "max_tokens": SENTINEL, "messages": []});
+    let leaked = AnthropicIngress
+        .parse_request(
+            &axum::http::HeaderMap::new(),
+            &serde_json::to_vec(&ingress).unwrap(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        leaked.contains(SENTINEL),
+        "control: the parse error text quotes the value: {leaked}"
+    );
+    plant(
+        tmp.path(),
+        "a",
+        "claude-sonnet-4-5",
+        &ingress,
+        &matching_egress_response(),
+    );
+
+    let outcome = ingress_replay_at(tmp.path()).await;
+
+    let report = outcome.report("t");
+    assert_eq!(outcome.prefix(), "DIFFERENCE", "{report}");
+    assert!(report.contains("fixture `a`"), "{report}");
+    assert!(!report.contains(SENTINEL), "{report}");
 }

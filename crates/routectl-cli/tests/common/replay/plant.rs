@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 
 use super::lane::egress_lane_from_token;
 use super::loader::{
-    FIXTURE_SCHEMA_VERSION, INGRESS_BODY, INGRESS_HEADERS, META_JSON, OUTGOING_BODY,
-    OUTGOING_HEADERS,
+    EGRESS_BODY, FIXTURE_SCHEMA_VERSION, INGRESS_BODY, INGRESS_HEADERS, META_JSON, OUTGOING_BODY,
+    OUTGOING_HEADERS, UPSTREAM_BODY,
 };
 
 /// The full current-schema `meta.json` a rig-written fixture carries.
@@ -81,6 +81,30 @@ pub fn write_required_files(dir: &Path, meta: &Value) {
 pub fn plant_fixture(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     write_required_files(dir, &current_meta());
+}
+
+/// Plant a loadable fixture directory at `dir` with the given `meta.json`
+/// and the given ingress and outgoing request bodies, creating parents.
+pub fn plant_fixture_with_bodies(dir: &Path, meta: &Value, ingress: &Value, outgoing: &Value) {
+    fs::create_dir_all(dir).unwrap();
+    write_required_files(dir, meta);
+    fs::write(dir.join(INGRESS_BODY), serde_json::to_vec(ingress).unwrap()).unwrap();
+    fs::write(
+        dir.join(OUTGOING_BODY),
+        serde_json::to_vec(outgoing).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Write the optional upstream and egress response bodies of the fixture
+/// at `dir`.
+pub fn write_response_bodies(dir: &Path, upstream: &Value, egress: &Value) {
+    fs::write(
+        dir.join(UPSTREAM_BODY),
+        serde_json::to_vec(upstream).unwrap(),
+    )
+    .unwrap();
+    fs::write(dir.join(EGRESS_BODY), serde_json::to_vec(egress).unwrap()).unwrap();
 }
 
 /// Plant a loadable driver-corpus case at `<root>/<lane>/<case_id>` (the

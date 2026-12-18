@@ -1,10 +1,18 @@
-//! Shared bits across the two replay test drivers (`replay_egress.rs`
-//! and `replay_ingress.rs`): the two fixture-root locators, the
-//! loader-vector to `HeaderMap` bridge, the per-fixture outcome enum,
-//! the ingress-adapter lookup keyed on `meta.ingress_kind`, the
-//! residual enrichment skip-reason helper, and
-//! the value-bounded divergence summary the drivers report failures
-//! through.
+//! Shared bits across the replay test drivers (`replay_egress.rs`,
+//! `replay_ingress.rs`) and the other private-corpus diagnostics: the
+//! two fixture-root locators, the private-corpus loader and the
+//! four-way [`DiagnosticOutcome`] an explicitly run diagnostic ends in,
+//! the loader-vector to `HeaderMap` bridge, the per-fixture outcome
+//! enum, the ingress-adapter lookup keyed on `meta.ingress_kind`, the
+//! residual enrichment skip-reason helper, and the value-bounded
+//! divergence summary the drivers report failures through.
+//!
+//! A private-corpus diagnostic is an ignored test run by exact name. It
+//! never reads `ok` when it compared nothing: an absent or unreadable
+//! root ends in `UNAVAILABLE:`, a corpus with nothing loaded or nothing
+//! asserted in `UNUSABLE:`, any per-fixture failure in `DIFFERENCE:`,
+//! and only a run with at least one asserted fixture passes, printing
+//! one count line.
 //!
 //! These were duplicated verbatim across both test files until they
 //! grew in lockstep one too many times. Hoisting them removes the
@@ -24,7 +32,7 @@ use routectl_core::ChatRequest;
 use serde_json::Value;
 
 use super::json_diff::{Divergence, DivergenceKind, diff_all};
-use super::loader::{Fixture, discover_fixtures};
+use super::loader::{Fixture, LoadedCorpus, ReplayError, discover_fixtures};
 
 /// LIVE-BOX fixture root: bodies captured from a real routectl session
 /// by `scripts/capture_fixtures.sh`. Per-contributor, gitignored, and
@@ -32,9 +40,9 @@ use super::loader::{Fixture, discover_fixtures};
 /// model outputs, so a comparison over this root may never become a
 /// commit gate, and the corpus may never be committed.
 ///
-/// An ABSENT root is the fresh-checkout state and the drivers skip it by
-/// name; a PRESENT root must load and assert at least one fixture (see
-/// [`load_local_corpus`] and [`ReplayTally::assert_verdict`]).
+/// Only explicitly run, ignored diagnostics read it, through
+/// [`load_private_corpus`]; an absent root ends such a run as
+/// UNAVAILABLE, never as a pass (see [`DiagnosticOutcome`]).
 pub fn local_root() -> PathBuf {
     fixtures_dir().join("captured")
 }
@@ -98,43 +106,163 @@ pub enum FixtureOutcome {
     Skipped(String),
 }
 
-/// Load the live-box corpus at `root` for the driver test `test_name`.
-///
-/// `None` when the root does not exist: a fresh checkout has no private
-/// corpus, so the driver prints one stable named SKIP line and returns.
-/// A root that EXISTS is a contributor's corpus and must yield at least
-/// one loadable fixture; loading none is a broken corpus (or a loader
-/// regression), never a pass, so it panics.
-pub fn load_local_corpus(test_name: &str, root: &Path) -> Option<Vec<Fixture>> {
-    if !root.exists() {
-        eprintln!(
-            "SKIP {test_name}: private replay corpus not present at {}",
-            root.display(),
-        );
-        return None;
-    }
-    let corpus = discover_fixtures(root)
-        .unwrap_or_else(|e| panic!("failed to discover fixtures under {}: {e}", root.display()));
-    assert!(
-        !corpus.fixtures.is_empty(),
-        "{test_name}: replay corpus at {} is present but loaded 0 fixtures \
-         ({} unloadable); remove the directory or recapture",
-        root.display(),
-        corpus.skipped,
-    );
-    Some(corpus.fixtures)
+/// Why a private corpus root could not be opened. `detail` names the
+/// path and the failure class only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorpusUnavailable {
+    pub detail: String,
 }
 
-/// Per-run tally of fixture outcomes, shared by both drivers so the
-/// verdict rules cannot drift between them.
+/// Open the private corpus at `root`, one directory level deep.
+///
+/// `Err` when there is nothing to walk: the root is absent (the
+/// fresh-checkout state), is not a directory, or cannot be read. A root
+/// that opens yields `Ok` even when it loads nothing; an empty or
+/// all-unloadable corpus is the classifier's UNUSABLE, not an error here.
+pub fn load_private_corpus(root: &Path) -> Result<LoadedCorpus, CorpusUnavailable> {
+    let unavailable = |why: String| CorpusUnavailable {
+        detail: format!("private corpus root {} {why}", root.display()),
+    };
+    match std::fs::metadata(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(unavailable("is not present".to_string()));
+        }
+        Err(e) => return Err(unavailable(format!("cannot be read ({:?})", e.kind()))),
+        Ok(meta) if !meta.is_dir() => return Err(unavailable("is not a directory".to_string())),
+        Ok(_) => {}
+    }
+    discover_fixtures(root).map_err(|e| match e {
+        ReplayError::Io { source, .. } => {
+            unavailable(format!("cannot be read ({:?})", source.kind()))
+        }
+        _ => unavailable("cannot be read".to_string()),
+    })
+}
+
+/// Counts behind a diagnostic outcome. `loaded` and `unloadable` come
+/// from the corpus walk; `asserted`, `skipped` and `failed` from the
+/// per-fixture runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CorpusCounts {
+    pub loaded: usize,
+    pub unloadable: usize,
+    pub asserted: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+impl std::fmt::Display for CorpusCounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "loaded={} unloadable={} asserted={} skipped={} failed={}",
+            self.loaded, self.unloadable, self.asserted, self.skipped, self.failed,
+        )
+    }
+}
+
+/// How an explicitly run private-corpus diagnostic ended. A run that
+/// compared nothing is never a pass: it is UNAVAILABLE when there was no
+/// corpus to open and UNUSABLE when the corpus yielded no asserted
+/// fixture.
+///
+/// Failure lines must stay bounded to fixture names, divergence paths and
+/// kinds, error classes and counts: the corpus is real prompt traffic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiagnosticOutcome {
+    Unavailable(CorpusUnavailable),
+    Unusable(CorpusCounts),
+    Difference {
+        counts: CorpusCounts,
+        failures: Vec<String>,
+    },
+    Pass(CorpusCounts),
+}
+
+impl From<CorpusUnavailable> for DiagnosticOutcome {
+    fn from(unavailable: CorpusUnavailable) -> Self {
+        Self::Unavailable(unavailable)
+    }
+}
+
+impl DiagnosticOutcome {
+    /// Classify a finished run. Any failure is a DIFFERENCE, whatever else
+    /// happened; otherwise a run with nothing loaded or nothing asserted
+    /// is UNUSABLE.
+    pub fn classify(counts: CorpusCounts, failures: Vec<String>) -> Self {
+        if !failures.is_empty() {
+            Self::Difference { counts, failures }
+        } else if counts.loaded == 0 || counts.asserted == 0 {
+            Self::Unusable(counts)
+        } else {
+            Self::Pass(counts)
+        }
+    }
+
+    /// The outcome's message prefix; `PASS` for a pass.
+    pub const fn prefix(&self) -> &'static str {
+        match self {
+            Self::Unavailable(_) => "UNAVAILABLE",
+            Self::Unusable(_) => "UNUSABLE",
+            Self::Difference { .. } => "DIFFERENCE",
+            Self::Pass(_) => "PASS",
+        }
+    }
+
+    /// The outcome rendered for the diagnostic `test_name`, starting with
+    /// [`Self::prefix`] and a colon.
+    pub fn report(&self, test_name: &str) -> String {
+        let prefix = self.prefix();
+        match self {
+            Self::Unavailable(u) => format!("{prefix}: {test_name}: {}", u.detail),
+            Self::Unusable(counts) => format!(
+                "{prefix}: {test_name}: {counts}; a run that compares nothing is not a pass"
+            ),
+            Self::Difference { counts, failures } => format!(
+                "{prefix}: {test_name}: {counts}\n  - {}",
+                failures.join("\n  - ")
+            ),
+            Self::Pass(counts) => format!("{prefix}: {test_name}: {counts}"),
+        }
+    }
+
+    /// End the diagnostic: print the one count line on a pass, panic with
+    /// the report on every other outcome.
+    pub fn conclude(&self, test_name: &str) {
+        let report = self.report(test_name);
+        if matches!(self, Self::Pass(_)) {
+            eprintln!("{report}");
+        } else {
+            panic!("{report}");
+        }
+    }
+}
+
+/// Per-run tally of fixture outcomes over one loaded corpus, shared by
+/// every private-corpus diagnostic so the verdict rules cannot drift
+/// between them.
 #[derive(Debug, Default)]
 pub struct ReplayTally {
+    pub loaded: usize,
+    pub unloadable: usize,
     pub asserted: usize,
     pub skipped: usize,
     pub failures: Vec<String>,
 }
 
 impl ReplayTally {
+    /// An empty tally for `corpus`, carrying its loaded and unloadable
+    /// counts.
+    pub const fn for_corpus(corpus: &LoadedCorpus) -> Self {
+        Self {
+            loaded: corpus.fixtures.len(),
+            unloadable: corpus.skipped,
+            asserted: 0,
+            skipped: 0,
+            failures: Vec::new(),
+        }
+    }
+
     /// Fold one fixture's outcome into the tally, logging a skip with its
     /// reason under the driver's `[log_tag]`.
     pub fn record(
@@ -155,29 +283,55 @@ impl ReplayTally {
         }
     }
 
-    /// Print the run summary and fail on any per-fixture failure, or on a
-    /// loaded corpus of which not one fixture was asserted: a run where
-    /// every fixture skipped compared nothing and must not read as green.
-    pub fn assert_verdict(&self, test_name: &str, log_tag: &str, loaded: usize) {
-        eprintln!(
-            "[{log_tag}] {loaded} fixture(s): {} asserted, {} skipped, {} failed",
-            self.asserted,
-            self.skipped,
-            self.failures.len(),
-        );
-        assert!(
-            self.failures.is_empty(),
-            "{} {log_tag} failure(s):\n  - {}",
-            self.failures.len(),
-            self.failures.join("\n  - "),
-        );
-        assert!(
-            self.asserted > 0,
-            "{test_name}: {loaded} fixture(s) loaded but 0 asserted ({} skipped); \
-             a run that compares nothing is not a pass",
-            self.skipped,
-        );
+    /// The run's counts so far.
+    pub const fn counts(&self) -> CorpusCounts {
+        CorpusCounts {
+            loaded: self.loaded,
+            unloadable: self.unloadable,
+            asserted: self.asserted,
+            skipped: self.skipped,
+            failed: self.failures.len(),
+        }
     }
+
+    /// Classify the run; see [`DiagnosticOutcome::classify`].
+    pub fn outcome(self) -> DiagnosticOutcome {
+        let counts = self.counts();
+        DiagnosticOutcome::classify(counts, self.failures)
+    }
+}
+
+/// A bounded class for a routectl error: the variant, plus the refusal
+/// reason when it carries one. Never the Display text, which can quote
+/// the request values a parse or normalization step refused.
+pub fn error_class(err: &routectl_core::Error) -> String {
+    use routectl_core::Error;
+    let variant = match err {
+        Error::Upstream { status, .. } => return format!("upstream(status={status})"),
+        Error::NormalizeRequest(..) => "normalize-request",
+        Error::NormalizeResponse(..) => "normalize-response",
+        Error::Validation(..) => "validation",
+        Error::LocalRefusal { .. } => "local-refusal",
+        Error::Streaming(_) => "streaming",
+        Error::Json(_) => "json",
+        Error::Io(_) => "io",
+        _ => "other",
+    };
+    err.refusal_reason().map_or_else(
+        || variant.to_string(),
+        |reason| format!("{variant}({})", reason.as_str()),
+    )
+}
+
+/// A bounded class for a JSON parse failure: the category and position.
+/// Never the Display text, which can quote the offending value.
+pub fn json_error_class(err: &serde_json::Error) -> String {
+    format!(
+        "json {:?} error at line {} column {}",
+        err.classify(),
+        err.line(),
+        err.column()
+    )
 }
 
 /// Model substrings whose replay needs an overlay value that NOTHING in
@@ -246,7 +400,8 @@ pub fn ingress_for_kind(kind: &str) -> Result<Option<&'static dyn IngressAdapter
 
 /// Parse a fixture's captured inbound request through the ingress the
 /// fixture was captured on. `Ok(None)` when the fixture pins no
-/// `ingress_kind`; the caller turns that into a skip.
+/// `ingress_kind`; the caller turns that into a skip. A parse failure
+/// reports the adapter and [`error_class`] only.
 pub fn parse_fixture_canonical(fixture: &Fixture) -> Result<Option<ChatRequest>, String> {
     let Some(ingress) = ingress_for_kind(&fixture.meta.ingress_kind)? else {
         return Ok(None);
@@ -257,7 +412,13 @@ pub fn parse_fixture_canonical(fixture: &Fixture) -> Result<Option<ChatRequest>,
             &headers,
             &serde_json::to_vec(&fixture.ingress_request).expect("wire serializes"),
         )
-        .map_err(|e| format!("{} ingress parse_request failed: {e}", ingress.id()))?;
+        .map_err(|e| {
+            format!(
+                "{} ingress parse_request failed: {}",
+                ingress.id(),
+                error_class(&e)
+            )
+        })?;
     Ok(Some(canonical))
 }
 

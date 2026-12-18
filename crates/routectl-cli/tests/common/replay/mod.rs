@@ -6,7 +6,8 @@
 //! per-contributor, gitignored, populated by
 //! `scripts/capture_fixtures.sh`, and REPORT-ONLY; and
 //! driver-generated fixtures, the only ones eligible for gating. The
-//! repo ships the harness, never the live-box data.
+//! repo ships the harness, never the live-box data. Live-box captures
+//! are read only by ignored diagnostics run by exact name.
 //!
 //! For the per-fixture directory layout and the `meta.json` schema,
 //! see [`docs/REPLAY-FIXTURES.md`](../../../../../../docs/REPLAY-FIXTURES.md).
@@ -30,6 +31,8 @@
 //! - [`gated_lanes`] -- the plain-text gated-lane list + its
 //!   fail-closed reader.
 //! - [`harness`] -- shared scaffolding (the two fixture-root locators,
+//!   the private-corpus loader and the UNAVAILABLE / UNUSABLE /
+//!   DIFFERENCE / pass outcome every private-corpus diagnostic ends in,
 //!   header-vec to `HeaderMap` bridge, per-fixture outcome enum,
 //!   `meta.ingress_kind` adapter lookup, residual enrichment skip)
 //!   used by the `replay_egress.rs` / `replay_ingress.rs` test drivers.
@@ -62,9 +65,10 @@ pub use gated_lanes::{
     read_gated_lanes, read_gated_lanes_at,
 };
 pub use harness::{
-    ENRICHMENT_DEPENDENT_MODELS, FixtureOutcome, ReplayTally, bounded_body_diff, divergence_count,
-    diverges_only_in_messages, driver_root, enrichment_skip_reason, headers_from_pairs,
-    ingress_for_kind, load_local_corpus, local_root, parse_fixture_canonical,
+    CorpusCounts, CorpusUnavailable, DiagnosticOutcome, ENRICHMENT_DEPENDENT_MODELS,
+    FixtureOutcome, ReplayTally, bounded_body_diff, divergence_count, diverges_only_in_messages,
+    driver_root, enrichment_skip_reason, error_class, headers_from_pairs, ingress_for_kind,
+    json_error_class, load_private_corpus, local_root, parse_fixture_canonical,
     system_turn_lift_skip_reason, unpinned_ingress_skip_reason,
 };
 pub use json_diff::{
@@ -87,7 +91,8 @@ pub use loader::{
 };
 pub use plant::{
     current_meta, make_conserved, plant_driver_case, plant_driver_case_with_ingress, plant_fixture,
-    plant_unloadable_driver_case, write_required_files,
+    plant_fixture_with_bodies, plant_unloadable_driver_case, write_required_files,
+    write_response_bodies,
 };
 pub use sse_diff::{ParseError, SseEventCmp, assert_sse_equal, parse_sse_events};
 
