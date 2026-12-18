@@ -6,7 +6,7 @@ use routectl_router::MAX_USAGE_BODY_BYTES;
 use routectl_router::config::ProviderEntry;
 use routectl_testkit::tls_front::TlsFront;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -475,18 +475,48 @@ async fn a_body_that_drips_past_the_total_timeout_is_a_timeout() {
     assert_eq!(result, FetchResult::Timeout);
 }
 
+/// The refused backend is a socket bound but never listening, held for the
+/// whole fetch: a dropped reservation would free the port for a concurrent
+/// test to listen on, and the fetch would then be answered. The same socket
+/// then listens behind the same front, so the refusal is the only difference
+/// between the failure and the control.
 #[tokio::test]
 async fn an_unreachable_host_is_a_transport_failure() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let backend = listener.local_addr().expect("addr");
-    drop(listener);
+    // Arrange
+    let reserved = TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind("127.0.0.1:0".parse().expect("loopback"))
+        .expect("bind");
+    let backend = reserved.local_addr().expect("addr");
+    let claim = TcpListener::bind(backend).await;
+    assert!(
+        claim.is_err(),
+        "premise: no other listener can take the reserved port {backend}"
+    );
     let front = TlsFront::start(ANTHROPIC_HOST, backend).await;
     let client = UsagePollClient::with_fronts_for_tests(&[(ANTHROPIC_HOST, &front)]);
     let token = SecretToken::new(TOKEN_SENTINEL);
 
-    let result = client.fetch(default_anthropic(&token)).await;
+    // Act
+    let refused = client.fetch(default_anthropic(&token)).await;
 
-    assert_eq!(result, FetchResult::Transport);
+    // Assert
+    assert_eq!(refused, FetchResult::Transport);
+    let listening = reserved
+        .listen(16)
+        .expect("listen")
+        .into_std()
+        .expect("std");
+    let server = MockServer::builder().listener(listening).start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string(BODY_MARKER))
+        .mount(&server)
+        .await;
+    assert_eq!(
+        client.fetch(default_anthropic(&token)).await,
+        FetchResult::Ok(BODY_MARKER.as_bytes().to_vec()),
+        "control: the same backend answers once it listens"
+    );
 }
 
 fn http_date_in(wait: Duration) -> String {
