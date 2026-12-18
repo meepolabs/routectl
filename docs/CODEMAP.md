@@ -3442,6 +3442,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   future and across a reload, and exactly-one-canary under 64 concurrent requests
   on a terminal non-retryable fixture (a retryable class re-dispatches the same
   body, which is correct but makes attempts and requests differ)
+- `src/router/chain_error.rs` -- `ChainError`, the error an exhausted
+  fallback walk returns: every recorded failure is ranked by
+  `rank_failure(&FailureClass) -> u8` (context window, then bad request /
+  content policy, then every other class), a higher tier wins and an equal
+  tier keeps the later error; a pre-dispatch refusal ranks lowest, a gate
+  refusal (`merge_gate_refusal`) is returned only when nothing else was
+  recorded, and an error held across a same-target recovery is replaced by
+  the recovery's own failure. `returned_after` names the chosen error for
+  the exhausted-chain WARN.
 - `src/router/class_observe.rs` -- pure classification/observability leaf
   shared across the dispatch surfaces: `DispatchSurface` (+ `as_str` and the
   `const fn` per-surface rows the walk branches on, e.g. `health_error_walks`,

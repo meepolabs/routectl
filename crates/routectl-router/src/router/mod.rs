@@ -39,6 +39,7 @@ mod capability_observe;
 mod capability_owner_sweep;
 mod capability_purge;
 mod chain;
+mod chain_error;
 mod class_observe;
 mod count_tokens;
 mod credential_park;

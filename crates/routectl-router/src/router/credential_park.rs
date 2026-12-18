@@ -20,6 +20,7 @@ use std::time::Instant;
 use routectl_core::{EligibilityReason, Error, UpstreamReason, sanitize_for_log};
 
 use super::Router;
+use super::chain_error::ChainError;
 use super::runtime_gate::ProbeSlotGuard;
 use crate::config::Config;
 use crate::runtime_state::{
@@ -100,7 +101,7 @@ pub(super) fn refuse_placeholder_seat(
     provider: &str,
     model: &str,
     message: &'static str,
-    last_err: &mut Option<Error>,
+    chain_err: &mut ChainError,
 ) {
     let refusal = unusable_seat_error();
     log_gate_refusal(
@@ -110,7 +111,7 @@ pub(super) fn refuse_placeholder_seat(
         &refusal,
         message,
     );
-    merge_gate_refusal(last_err, refusal);
+    chain_err.merge_refusal(refusal);
 }
 
 /// Fold a gate refusal into the chain's running error. Any held error that is

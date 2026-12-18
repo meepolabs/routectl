@@ -2,7 +2,8 @@
 //! `response.failed` event ends the walk for every chain entry on the same
 //! upstream model id: the real Responses provider turns the event into the
 //! 400 the router scopes to that id, so another account on the same model
-//! is never dialed, and an entry on another upstream id still serves.
+//! is never dialed, and an entry on another upstream id still serves. When
+//! every entry fails, the context-window refusal is the error returned.
 
 #![cfg(feature = "openai-responses")]
 
@@ -51,6 +52,23 @@ fn completed_sse() -> String {
                             "content": [{"type": "output_text", "text": "pong"}]}],
                 "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}),
     )
+}
+
+/// The cross-account reasoning rejection a Mantle account answered with,
+/// verbatim.
+const CROSS_ACCOUNT_REJECTION: &str = r#"{"error":{"code":"validation_error","message":"encrypted reasoning was created for a different account or provider","param":null,"type":"invalid_request_error"}}"#;
+
+async fn rejecting(status: u16, body: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(status)
+                .insert_header("content-type", "application/json")
+                .set_body_string(body),
+        )
+        .mount(&server)
+        .await;
+    server
 }
 
 async fn upstream(body: String) -> MockServer {
@@ -178,4 +196,45 @@ async fn an_in_stream_context_window_failure_skips_every_entry_on_the_same_upstr
     );
     assert_eq!(calls(&other_model).await, 1);
     assert_eq!(meta.attempt_count, 2, "two upstream dispatches in all");
+}
+
+/// Chain: sol on account A refuses in-stream for the context window, then
+/// another upstream id on account B answers the cross-account 400. The
+/// request returns the context-window refusal, as the 400 the client sees.
+///
+/// Mutation check: return the last recorded error -> red (the client gets
+/// the cross-account rejection).
+#[tokio::test]
+#[serial_test::serial]
+async fn an_exhausted_chain_returns_the_in_stream_context_window_failure() {
+    let jar_dir = tempfile::tempdir().expect("temp dir");
+    let _jar = routectl_testkit::ScopedEnv::set(
+        "ROUTECTL_COOKIE_FILE",
+        jar_dir.path().join("cookies.json"),
+    );
+    let refusing = upstream(failed_sse()).await;
+    let cross_account = rejecting(400, CROSS_ACCOUNT_REJECTION).await;
+    let router = router(&[
+        ("sol-account-a", "account-a", &refusing, SOL),
+        ("mini-account-b", "account-b", &cross_account, OTHER),
+    ]);
+
+    let Dispatched { result, .. } = router
+        .complete_with_options(request(), RouterOptions::new())
+        .await;
+
+    assert_eq!(calls(&cross_account).await, 1, "the fallback was dialed");
+    match result.expect_err("every entry fails") {
+        routectl_core::Error::Upstream {
+            status,
+            body,
+            upstream_code,
+            ..
+        } => {
+            assert_eq!(status, 400);
+            assert_eq!(upstream_code.as_deref(), Some("context_length_exceeded"));
+            assert!(body.contains(MANTLE_CONTEXT_WINDOW), "{body}");
+        }
+        other => panic!("expected an upstream error, got {other:?}"),
+    }
 }

@@ -31,10 +31,11 @@ use super::beta_report_learn::install_beta_assembly;
 use super::cache_plan::{AutoCacheRequestPlan, apply_auto_cache_placement, cache_target_gates};
 use super::capability_learn::LearnDedupeKey;
 use super::capability_observe::{UntranslatedCapabilities, install_translation_report};
+use super::chain_error::{ChainError, Returned};
 use super::class_observe::{DispatchSurface, upstream_facts};
 use super::credential_park::{
     CREDENTIAL_PARKED_GATE_KIND, CREDENTIAL_UNUSABLE_GATE_KIND, log_gate_refusal,
-    merge_gate_refusal, unusable_seat_error,
+    unusable_seat_error,
 };
 use super::edit_declare::{
     declare_cache_placement, declare_model_rename, declare_reduction, fidelity_dialect,
@@ -357,7 +358,7 @@ impl Router {
         if A::SURFACE.shapes_message() {
             self.observe_prefix_epoch(&req, meta);
         }
-        let mut last_err: Option<Error> = None;
+        let mut chain_err = ChainError::default();
         let mut any_admitted = false;
         // One learned-capability observation per request per
         // (state_key, feature): the error arm fires per attempt, so this
@@ -379,6 +380,7 @@ impl Router {
         // the same-target retries and the exclusions earlier failures set.
 
         'chain: for (chain_idx, target) in chain.iter().enumerate() {
+            chain_err.settle();
             let provider_name = target.provider_name.as_str();
             let state_key = target.state_key.as_str();
             let model = target.upstream.as_str();
@@ -420,7 +422,7 @@ impl Router {
                         provider_name,
                         target.nickname.as_deref().unwrap_or(""),
                         A::SURFACE.gate_blocked_message(),
-                        &mut last_err,
+                        &mut chain_err,
                     );
                     if opts.disable_fallbacks {
                         break 'chain;
@@ -433,7 +435,7 @@ impl Router {
                 if !A::SURFACE.unknown_provider_walks() {
                     return Err(err);
                 }
-                last_err = Some(err);
+                chain_err.record_local(err);
                 if opts.disable_fallbacks {
                     break 'chain;
                 }
@@ -468,7 +470,7 @@ impl Router {
                 && let Some(err) = egress_pairing_refusal(target, pairing.as_ref())
             {
                 self.count_refusal_error(&refusal_origin, target, &err);
-                last_err = Some(err);
+                chain_err.record_local(err);
                 if opts.disable_fallbacks {
                     break 'chain;
                 }
@@ -501,7 +503,7 @@ impl Router {
                 StripDecision::RouteAway(err) => {
                     self.count_refusal_error(&refusal_origin, target, &err);
                     if A::SURFACE.holds_recovered_errors() {
-                        last_err = Some(err);
+                        chain_err.record_local(err);
                     }
                     if opts.disable_fallbacks {
                         break 'chain;
@@ -610,13 +612,12 @@ impl Router {
                         {
                             return Err(gate_err);
                         }
-                        // Keep the FIRST real error: a local refusal on a
-                        // later chain entry must not overwrite an earlier
-                        // entry's genuine upstream failure, or the client
-                        // sees the refusal instead of the real 503/timeout.
+                        // A local refusal never displaces an earlier entry's
+                        // genuine upstream failure, or the client would see
+                        // the refusal instead of the real 503/timeout.
                         // Local refusals fold into one: the highest-priority
                         // reason and the earliest known wait.
-                        merge_gate_refusal(&mut last_err, gate_err);
+                        chain_err.merge_refusal(gate_err);
                         if opts.disable_fallbacks {
                             break 'chain;
                         }
@@ -809,7 +810,7 @@ impl Router {
                                 if !marked {
                                     return Err(refresh_err);
                                 }
-                                merge_gate_refusal(&mut last_err, unusable_seat_error());
+                                chain_err.merge_refusal(unusable_seat_error());
                                 if opts.disable_fallbacks {
                                     break 'chain;
                                 }
@@ -826,14 +827,12 @@ impl Router {
                             // fresh slot (the per-attempt accounting the
                             // in-loop gate promises).
                             probe_guard.release();
-                            // Preserve the genuine upstream 401 as last_err
-                            // before re-gating. If the re-gate then refuses
-                            // (CircuitOpen / RPM), the `last_err.is_none()`
-                            // guard above keeps this real error rather than
-                            // overwriting it with the local gate refusal, so
-                            // the client sees the true 401.
+                            // Hold the genuine upstream 401 across the
+                            // re-gate. If the re-gate then refuses
+                            // (CircuitOpen / RPM), the refusal cannot displace
+                            // it, so the client sees the true 401.
                             if A::SURFACE.holds_recovered_errors() {
-                                last_err = Some(e);
+                                chain_err.hold_recovered(e, &cf.class);
                             }
                             continue;
                         }
@@ -871,14 +870,13 @@ impl Router {
                             learning.on_rejection(rejection, &mut attempt_req, meta, repair_budget)
                         {
                             probe_guard.release();
-                            // Preserve the genuine rejection as last_err before
-                            // re-gating the repaired attempt: if the re-gate
-                            // refuses (CircuitOpen / RPM), the
-                            // `last_err.is_none()` guard keeps the real upstream
-                            // rejection rather than surfacing the local gate
-                            // refusal.
+                            // Hold the genuine rejection across the re-gate of
+                            // the repaired attempt: if the re-gate refuses
+                            // (CircuitOpen / RPM), the refusal cannot displace
+                            // the real upstream rejection.
                             if A::SURFACE.holds_recovered_errors() {
-                                last_err = Some(last_err_body_free.unwrap_or(e));
+                                chain_err
+                                    .hold_recovered(last_err_body_free.unwrap_or(e), &cf.class);
                             }
                             continue;
                         }
@@ -971,10 +969,10 @@ impl Router {
                             disposition.same_target,
                         );
                         if let SameProvider::Retry { sleep_floor } = disposition.same_target {
-                            // Keep the genuine upstream error as the running
-                            // last_err before re-gating, so a gate refusal on
-                            // the retry cannot replace it.
-                            last_err = Some(e);
+                            // Record the genuine upstream error before
+                            // re-gating, so a gate refusal on the retry cannot
+                            // replace it.
+                            chain_err.record(e, &cf.class);
                             if let Some(floor) = sleep_floor {
                                 backoff = backoff.max(floor);
                             }
@@ -983,8 +981,13 @@ impl Router {
                         if disposition.next == Next::Terminal {
                             return Err(e);
                         }
-                        log_walk_on(target, chain_idx + 1 < chain_len, &e);
-                        last_err = Some(e);
+                        log_walk_on(
+                            target,
+                            chain_idx + 1 < chain_len,
+                            &e,
+                            &chain_err.returned_after(&e, &cf.class),
+                        );
+                        chain_err.record(e, &cf.class);
                         continue 'chain;
                     }
                 }
@@ -992,7 +995,7 @@ impl Router {
         }
 
         Err(adapter.exhausted(Exhaustion {
-            last: last_err,
+            last: chain_err.into_error(),
             alias: &req.model,
             any_admitted,
         }))
@@ -1324,8 +1327,9 @@ fn log_retry_decision(
 }
 
 /// WARN that the walk leaves `target` after `err`, naming whether a later
-/// chain entry remains.
-fn log_walk_on(target: &DispatchTarget, has_next: bool, err: &Error) {
+/// chain entry remains. On the last entry it also names the error the
+/// request returns, which an earlier, higher-ranked failure may be.
+fn log_walk_on(target: &DispatchTarget, has_next: bool, err: &Error, returned: &Returned) {
     let model = sanitize_for_log(target.nickname.as_deref().unwrap_or(""));
     let state_key = sanitize_for_log(&target.state_key);
     let provider = target.provider_name.as_str();
@@ -1337,6 +1341,9 @@ fn log_walk_on(target: &DispatchTarget, has_next: bool, err: &Error) {
             model = %model,
             state_key = %state_key,
             error = ?err,
+            returned_class = returned.class,
+            returned_status = ?returned.status,
+            returned_from = if returned.is_candidate { "this_attempt" } else { "earlier_attempt" },
             "chain exhausted; no fallback target available; request will fail",
         );
     }

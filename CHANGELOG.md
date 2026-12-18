@@ -65,6 +65,8 @@ The [README](README.md#install) has the details.
 - **Defaults that keep a session going:** the circuit breaker is on (5 consecutive failures open it for 60
   seconds), same-target retries default to 3, and a pool picks `sticky-least-loaded` unless you set
   `seat_selection`.
+- **When every chain entry fails**, the client gets the most informative error (a context window exceeded
+  first, then a refused request) rather than the last entry's.
 - **A request too large for a model's context window** is not sent again to another chain entry on the same
   upstream model; an entry on the same model stays a fallback only when it declares a larger `context_window`.
 - **Images returned by tools** reach a non-Anthropic model as images (an `input_image` on OpenAI Responses, an

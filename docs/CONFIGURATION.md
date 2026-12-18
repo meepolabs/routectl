@@ -2262,7 +2262,7 @@ chain entries for its `[models]` entry: it may move to another seat of
 the same pool (a rate-limited seat does not mean the pool is out of
 quota), and it never dials the failed seat again, even when the chain
 names that pool a second time. Once the run is spent it returns the
-last upstream error. A probe's native 429 or 529 is never counted
+error the exhausted-chain ranking below chooses. A probe's native 429 or 529 is never counted
 against the seat's circuit breaker, on completions, streams (before or
 after first content) and `count_tokens` alike: the probe frees any
 half-open slot it held and takes no failure debit or park. Every other
@@ -2324,8 +2324,28 @@ chain target it would hit the same way, for the rest of that request:
 
 None of these is retried on the same target except the last, and a
 native 400 or 422 never debits the breaker. A
-request whose targets were all excluded returns the last upstream
-error it received.
+request whose targets were all excluded returns the error the
+exhausted-chain ranking below chooses.
+
+When no target serves, the request returns the error that says the
+most about the request, ranked by failure class, highest first:
+
+1. `context-window`
+2. `bad-request`, `content-policy`
+3. every other class: `feature-unsupported` (a refused reasoning
+   replay included), `auth`, `rate-limited`, `overloaded`,
+   `server-error`, `network-error`, `timeout`, and an unclassified
+   error
+
+A higher rank wins whatever the order; on an equal rank the later
+error wins, so a walk that met only outages returns its last error. A
+refusal routectl raised before dialing a target ranks in the lowest
+tier. A local gate refusal (a breaker, rate limit or parked credential
+that kept a target from being dialed) is returned only when no target
+answered. An error held across a same-target recovery (a 401 refresh,
+a repair resend) is replaced by the recovery's own failure, if any.
+Every attempt is still logged; see the exhausted-chain WARN in
+[LOGGING.md](LOGGING.md).
 
 Every upstream failure classifies into one of ten config-facing
 classes (`crates/routectl-router/src/class_policy.rs`), or into no class

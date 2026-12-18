@@ -117,7 +117,13 @@ failure.
 
 - **The harness sees one reply.** It gets the answer of the first entry that answers. The `model` field of
   the reply repeats the name the harness asked for, whichever entry answered.
-- **When every entry fails**, the harness gets the error of the last entry that was tried.
+- **When every entry fails**, the harness gets the error that says the most about the request, not
+  simply the last one. A context window exceeded ranks highest, then a refused request (400 or a content
+  policy refusal), then every other error (an unsupported feature, a rejected credential, a rate limit, an
+  outage, a timeout). Between errors of the same rank, the later one wins, so a chain that only hit
+  outages returns the last entry's error. A local refusal (an entry that was skipped without being called)
+  is returned only when no entry answered. The log keeps a line for every entry tried; see the
+  [configuration reference](CONFIGURATION.md#same-target-retry-counts-retryclasses).
 - **Put the second entry at a different provider.** A provider that answers 400 or 422 has judged the
   request itself, so routectl skips the later entries at that provider address for this request. Some
   refusals reach less far: when routectl recognizes that the request is too long for that model, or needs
@@ -239,7 +245,10 @@ it. Read the `WARN` lines above `fallback to next` in the log for the provider's
 first entry by its own name with `routectl test sonnet` to see the error.
 
 **The log says `chain exhausted; no fallback target available; request will fail`.** The last entry failed
-too, or the name the harness asked for did not reach the chain. A harness that asks for `sonnet` gets that
+too, or the name the harness asked for did not reach the chain. Its `error` field is the last entry's
+error; `returned_class` and `returned_status` name the error the harness gets, which an earlier entry may
+have returned (see "When every entry fails" above). The `fallback to next` lines above it show every
+entry's error. A harness that asks for `sonnet` gets that
 model entry alone. Only a name that resolves to the alias with the list gets the chain; see
 [Use your harness with a different model](USE-ANOTHER-MODEL.md).
 
