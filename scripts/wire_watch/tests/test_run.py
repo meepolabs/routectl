@@ -20,12 +20,14 @@ import sys
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from typing import Dict, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIRE_WATCH = os.path.dirname(HERE)
 REPO = os.path.abspath(os.path.join(WIRE_WATCH, "..", ".."))
 RUN_PY = os.path.join(WIRE_WATCH, "run.py")
+HELD_CLOCK_RUN = os.path.join(HERE, "held_clock_run.py")
 RUN_CAPTURE = os.path.join(REPO, "scripts", "container", "run_capture.sh")
 sys.path.insert(0, WIRE_WATCH)
 
@@ -308,10 +310,11 @@ class Rig:
         return ["--commit", RIG_COMMIT, "--binary-sha256", self.binary_sha256]
 
     def argv(
-        self, only: List[str], *flags: str, report: Optional[str] = None, identity: bool = True
+        self, only: List[str], *flags: str, report: Optional[str] = None, identity: bool = True,
+        program: str = RUN_PY,
     ) -> List[str]:
         argv = [
-            sys.executable, RUN_PY,
+            sys.executable, program,
             "--report-dir", report or self.report,
             *(self.identity_args() if identity else []),
             "--key-dir", self.keys,
@@ -326,10 +329,11 @@ class Rig:
 
     def run(
         self, only: List[str], *flags: str, extra_env: Optional[Dict[str, str]] = None, timeout: float = 120,
-        identity: bool = True,
+        identity: bool = True, program: str = RUN_PY,
     ):
         return subprocess.run(
-            self.argv(only, *flags, identity=identity), env=self.env(extra_env), capture_output=True, text=True,
+            self.argv(only, *flags, identity=identity, program=program), env=self.env(extra_env), capture_output=True,
+            text=True,
             timeout=timeout,
         )
 
@@ -1145,15 +1149,20 @@ class CredentialTests(RunTestCase):
 
 
 PLANTED_SEAT_TOKEN = "PLANTEDSEATTOKEN-7d2e91c4a0b35f68-do-not-echo"
+# The wall clock held_clock_run.py gives run.py, in unix seconds.
+HELD_WALL_CLOCK = 1_800_000_000
 
 
 class SeatExpiryTests(RunTestCase):
     """The seat token's expiry, read once on the host before any cell."""
 
     def seat(self, expires_in: Optional[float], key: str = "anthropic") -> str:
+        return self.seat_expiring_at(None if expires_in is None else int(time.time() + expires_in), key)
+
+    def seat_expiring_at(self, expiry: Optional[int], key: str = "anthropic") -> str:
         record = {"access_token": PLANTED_SEAT_TOKEN, "refresh_token": "PLANTEDREFRESH-do-not-echo"}
-        if expires_in is not None:
-            record["expires_at_unix"] = int(time.time() + expires_in)
+        if expiry is not None:
+            record["expires_at_unix"] = expiry
         path = os.path.join(self.rig.root, "seat.json")
         write_json_file(path, {"schema_version": 1, "providers": {key: record}})
         return path
@@ -1195,24 +1204,28 @@ class SeatExpiryTests(RunTestCase):
         self.assertEqual(self.rig.records("start"), {})
         self.assert_token_unprinted(done)
 
-    def test_a_near_seat_shortens_the_deadline_and_the_cut_run_is_not_complete(self) -> None:
+    def test_a_near_seat_admits_one_cell_then_caps_the_rest_by_deadline(self) -> None:
         cells = ids_matching(SEAT_PAIRING)[:4]
-        self.rig.behave({}, default={"sleep": 0.8, "full_evidence": {"reasoning_tokens": 0}})
-        seat = self.seat(self.life() + 2)
+        self.rig.behave({}, default={"full_evidence": {"reasoning_tokens": 0}})
+        seat = self.seat_expiring_at(HELD_WALL_CLOCK + self.life() + 2)
+        held = {"WIRE_WATCH_TEST_WALL_CLOCK": str(HELD_WALL_CLOCK), "WIRE_WATCH_TEST_CELL_SECONDS": "2"}
 
-        done = self.rig.run(cells, "--concurrency", "1", "--seat", seat)
+        done = self.rig.run(cells, "--concurrency", "1", "--seat", seat, extra_env=held, program=HELD_CLOCK_RUN)
 
         self.assertEqual(done.returncode, run.EXIT_INCOMPLETE, done.stderr)
-        self.assertRegex(done.stderr, r"event=deadline-shortened deadline_s=[12] requested_s=43200 ")
+        self.assertRegex(done.stderr, r"event=deadline-shortened deadline_s=2 requested_s=43200 ")
+        self.assertEqual(sorted(self.rig.records("start")), cells[:1])
         states = self.states()
-        capped = [c for c in cells if states[c].state is CellState.CAP_REACHED]
-        self.assertTrue(capped, "the shortened deadline capped nothing")
-        self.assertTrue(all(states[c].reason == "deadline" for c in capped))
         self.assertIs(states[cells[0]].state, CellState.EXITED)
+        for cell in cells[1:]:
+            with self.subTest(cell=cell):
+                self.assertEqual((states[cell].state, states[cell].reason), (CellState.CAP_REACHED, "deadline"))
+        self.assertTrue(any(ledger.bound_stopped(e) for e in self.rig.ledger().entries))
         paths = matrix.Paths.from_root(REPO)
         built = report.build(self.rig.report, paths, report.context(paths, None), "2026-01-01T00:00:00Z")
         self.assertFalse(built.complete)
-        self.assertNotIn("Status: COMPLETE", built.files[report.REPORT_MD])
+        self.assertIn("Status: INCOMPLETE", built.files[report.REPORT_MD])
+        self.assertIn("- 3 cell(s) CAP_REACHED", built.files[report.REPORT_MD])
         self.assert_token_unprinted(done)
 
     def test_a_far_seat_leaves_the_deadline_alone(self) -> None:
@@ -1257,6 +1270,64 @@ class SeatExpiryTests(RunTestCase):
         log = os.path.join(self.rig.stub_dir, "log")
         for name in os.listdir(log):
             os.unlink(os.path.join(log, name))
+
+
+class SeatClampTests(unittest.TestCase):
+    """clamp_to_seat against an explicit wall clock: the horizon is what
+    remains of the seat after one cell's life, floored to whole seconds."""
+
+    NOW = float(HELD_WALL_CLOCK)
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.seat = os.path.join(self._tmp.name, "seat.json")
+        self.opts = run.parse_args(["--report-dir", self._tmp.name, *IDENTITY_ARGS, "--seat", self.seat], {})
+        specs = [s for s in all_specs() if fnmatch.fnmatchcase(s.id, SEAT_PAIRING)][:1]
+        self.led = ledger.RunLedger.new(inputs_fixture.run_inputs(cases=()), specs)
+        self.life = seat_horizon.cell_life(run.cell_bound_seconds(self.opts))
+
+    def clamp(self, past_life: int, now: float) -> run.Options:
+        """Clamp at `now` a seat that expires `past_life` seconds after one
+        cell's life, counted from NOW."""
+        expiry = HELD_WALL_CLOCK + self.life + past_life
+        write_json_file(self.seat, {"schema_version": 1, "providers": {"anthropic": {"expires_at_unix": expiry}}})
+        return run.clamp_to_seat(self.opts, self.led, {}, now)
+
+    def test_a_near_seat_sets_the_deadline_to_the_whole_seconds_left_after_one_cell(self) -> None:
+        for name, past_life, now, deadline in (
+            ("100 s", 100, self.NOW, 100),
+            ("1 s", 1, self.NOW, 1),
+            ("1.75 s is floored", 2, self.NOW + 0.25, 1),
+        ):
+            with self.subTest(name):
+                with self.assertLogs("wire_watch.run", "WARNING") as logs:
+                    clamped = self.clamp(past_life, now)
+
+                self.assertEqual(clamped, replace(self.opts, deadline=float(deadline)))
+                self.assertIn(f"event=deadline-shortened deadline_s={deadline} requested_s=43200 ", logs.output[0])
+
+    def test_a_seat_that_cannot_outlast_one_cell_is_refused(self) -> None:
+        for name, past_life, now in (
+            ("0.5 s is floored to zero", 1, self.NOW + 0.5),
+            ("zero", 0, self.NOW),
+            ("negative", -60, self.NOW),
+        ):
+            with self.subTest(name):
+                with self.assertRaises(run.Refused) as refused:
+                    self.clamp(past_life, now)
+
+                self.assertEqual(refused.exception.code, run.EXIT_SEAT_HORIZON)
+                self.assertIn(f"one seat cell needs more than {self.life} s", str(refused.exception))
+                self.assertIn("renew the seat or shorten the run", str(refused.exception))
+
+    def test_a_seat_that_outlasts_the_requested_deadline_leaves_the_options_alone(self) -> None:
+        for name, past_life in (("equal", run.DEFAULT_DEADLINE_S), ("far", 2 * run.DEFAULT_DEADLINE_S)):
+            with self.subTest(name):
+                with self.assertNoLogs("wire_watch.run", "WARNING"):
+                    clamped = self.clamp(past_life, self.NOW)
+
+                self.assertIs(clamped, self.opts)
 
 
 class SeatHorizonWeldTests(unittest.TestCase):
