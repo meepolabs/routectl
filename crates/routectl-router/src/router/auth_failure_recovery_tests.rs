@@ -246,3 +246,74 @@ async fn router_second_consecutive_401_does_not_retry_again() {
         "on_auth_failure fires once; the auth_retry_attempted flag blocks the second call",
     );
 }
+
+/// A provider whose first call draws an upstream 401 and whose re-dispatch,
+/// after a successful refresh, refuses to build the request before dialing.
+struct RefusesAfterRefresh {
+    complete_calls: AtomicUsize,
+    on_auth_failure_calls: AtomicUsize,
+}
+
+#[async_trait]
+impl Provider for RefusesAfterRefresh {
+    fn id(&self) -> &'static str {
+        "p-recover"
+    }
+    fn normalize_request(&self, _: &ChatRequest) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({}))
+    }
+    fn normalize_response(&self, _: serde_json::Value) -> Result<ChatResponse> {
+        Err(Error::normalize_response("p-recover", "unused"))
+    }
+    async fn complete(&self, _: ChatRequest) -> Result<ChatResponse> {
+        if self.complete_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Err(Error::upstream("p-recover", 401, "stale token"))
+        } else {
+            Err(Error::normalize_request(
+                "p-recover",
+                "unrepresentable part",
+                routectl_core::RefusalReason::Unrepresentable,
+            ))
+        }
+    }
+    async fn stream(&self, _: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
+        unreachable!("not exercised by these tests")
+    }
+    async fn on_auth_failure(&self) -> Result<()> {
+        self.on_auth_failure_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// The 401 is held across the refresh; the re-dispatch's own failure, a
+/// refusal raised before dialing, replaces it even though both rank in the
+/// lowest tier.
+///
+/// Mutation check: keep the held error when the re-dispatch fails -> red
+/// (the settled 401 is the later error and is returned).
+#[tokio::test]
+async fn a_pre_dial_refusal_on_the_refreshed_re_dispatch_replaces_the_held_401() {
+    let provider = Arc::new(RefusesAfterRefresh {
+        complete_calls: AtomicUsize::new(0),
+        on_auth_failure_calls: AtomicUsize::new(0),
+    });
+    let router = build_router_with_provider(provider.clone() as Arc<dyn Provider>);
+
+    let err = router
+        .complete(req_for("alias"))
+        .await
+        .expect_err("the re-dispatch refuses");
+
+    assert!(
+        matches!(err, Error::NormalizeRequest(..)),
+        "the re-dispatch's refusal is returned, not the held 401: {err:?}"
+    );
+    assert_eq!(
+        (
+            provider.complete_calls.load(Ordering::SeqCst),
+            provider.on_auth_failure_calls.load(Ordering::SeqCst),
+        ),
+        (2, 1),
+        "one refresh between the 401 attempt and the refused re-dispatch",
+    );
+}

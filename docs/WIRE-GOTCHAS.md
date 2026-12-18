@@ -223,10 +223,13 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   because its `functionResponse` must name the call it answers, and the
   chain moves on. An upstream 400 or 422 on a defective transcript
   (`is_transcript_rejection`) is the client's defect, not the lane's: it is
-  scoped like any other native 400 or 422 (not retried on the same target;
-  the walk skips that endpoint, or that model when the rejection names a
-  model limit, and moves on to a target the exclusion does not cover), is not
-  field-repaired, and teaches no learned capability; it counts once as
+  scoped like any other native 400 or 422: not retried on the same target,
+  and its endpoint (or its model, when the rejection names a model limit)
+  is excluded for the rest of the request. The walk moves on to a target
+  the exclusion does not cover only where the surface and fallback policy
+  allow it (complete and stream, a class that falls back, no
+  `x-routectl-disable-fallbacks`); otherwise the error is returned. It is
+  not field-repaired and teaches no learned capability; it counts once as
   unlocalized. The one exception,
   on complete and stream only: when the rejection names one declared
   routectl edit (an operator payload extra or an auto-placed cache marker),

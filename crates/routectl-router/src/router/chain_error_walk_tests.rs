@@ -420,18 +420,25 @@ mod pre_dial_refusal {
         }
     }
 
-    /// The exhausted-chain WARN's `returned_status`, which the walk-on
-    /// prediction fills.
-    fn predicted_status(events: &[CapturedEvent]) -> String {
+    /// The exhausted-chain WARN's `(returned_class, returned_status,
+    /// returned_from)`, which the walk-on prediction fills.
+    fn predicted(events: &[CapturedEvent]) -> (String, String, String) {
         let exhausted: Vec<_> = events
             .iter()
             .filter(|e| e.message.starts_with("chain exhausted"))
             .collect();
         assert_eq!(exhausted.len(), 1, "one exhausted-chain WARN");
-        exhausted[0]
-            .field("returned_status")
-            .expect("returned_status")
-            .to_string()
+        let field = |name: &str| {
+            exhausted[0]
+                .field(name)
+                .unwrap_or_else(|| panic!("the WARN carries {name}"))
+                .to_string()
+        };
+        (
+            field("returned_class"),
+            field("returned_status"),
+            field("returned_from"),
+        )
     }
 
     fn status_field(err: &Error) -> String {
@@ -445,6 +452,10 @@ mod pre_dial_refusal {
         name: &'static str,
         legs: [Leg; 2],
         returned: &'static str,
+        /// The returned error's class label.
+        class: &'static str,
+        /// Whether the returned error is the last target's.
+        from: &'static str,
         received: [usize; 2],
     }
 
@@ -453,31 +464,39 @@ mod pre_dial_refusal {
             name: "dialed 400 then refusal",
             legs: [Leg::Dialed(400), Leg::Refuses],
             returned: "upstream 400",
+            class: "bad_request",
+            from: "earlier_attempt",
             received: [1, 0],
         },
         Row {
             name: "refusal then dialed 503",
             legs: [Leg::Refuses, Leg::Dialed(503)],
             returned: "upstream 503",
+            class: "server_error",
+            from: "this_attempt",
             received: [0, 1],
         },
         Row {
             name: "dialed 503 then refusal",
             legs: [Leg::Dialed(503), Leg::Refuses],
             returned: "refusal t1",
+            class: "bad_request",
+            from: "this_attempt",
             received: [1, 0],
         },
         Row {
             name: "refusal then dialed 400",
             legs: [Leg::Refuses, Leg::Dialed(400)],
             returned: "upstream 400",
+            class: "bad_request",
+            from: "this_attempt",
             received: [0, 1],
         },
     ];
 
     /// Each way the walk for `row` differs from it: the returned error, the
     /// requests each origin received, and the exhausted-chain WARN's
-    /// prediction of the returned status.
+    /// prediction of the returned class, status and attempt.
     async fn check(row: &Row, err: &Error, walk: &Walk, events: &[CapturedEvent]) -> Vec<String> {
         let mut mismatches = Vec::new();
         let returned = identity(err);
@@ -488,9 +507,14 @@ mod pre_dial_refusal {
         if received != row.received {
             mismatches.push(format!("{}: origins received {received:?}", row.name));
         }
-        let predicted = predicted_status(events);
-        if predicted != status_field(err) {
-            mismatches.push(format!("{}: WARN predicted {predicted}", row.name));
+        let expected = (
+            row.class.to_string(),
+            status_field(err),
+            row.from.to_string(),
+        );
+        let predicted = predicted(events);
+        if predicted != expected {
+            mismatches.push(format!("{}: WARN predicted {predicted:?}", row.name));
         }
         mismatches
     }
@@ -498,7 +522,7 @@ mod pre_dial_refusal {
     /// Mutation check: rank a provider's pre-dial refusal by its class again
     /// -> red on "dialed 400 then refusal" and "refusal then dialed 503".
     #[tokio::test]
-    async fn a_completion_returns_the_dialed_error_over_a_pre_dial_refusal() {
+    async fn a_completion_walk_ranks_a_pre_dial_refusal_in_the_lowest_tier() {
         let mut mismatches = Vec::new();
         for row in ROWS {
             let walk = walk(&row.legs).await;
@@ -517,7 +541,7 @@ mod pre_dial_refusal {
 
     /// The stream surface before its first byte ranks the same way.
     #[tokio::test]
-    async fn a_stream_returns_the_dialed_error_over_a_pre_dial_refusal() {
+    async fn a_stream_walk_before_first_byte_ranks_a_pre_dial_refusal_in_the_lowest_tier() {
         let mut mismatches = Vec::new();
         for row in ROWS {
             let walk = walk(&row.legs).await;

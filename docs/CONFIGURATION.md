@@ -831,12 +831,15 @@ when the id-less result follows a tool call turn, the pairing defect is
 recorded as well. An
 upstream 400 or 422 answering a mispaired transcript is scoped like any
 other native 400 or 422 (see [Same-target retry counts](#same-target-retry-counts-retryclasses)):
-it is not retried on the same target, the walk skips that endpoint (or,
-when the rejection names a model limit, that model) and moves on to any
-remaining target the exclusion does not cover, and the error is returned
-only when no target serves. It is not field-repaired and teaches no learned
-capability. The one exception, on completions and streams only: when the
-rejection names one change routectl itself made to the request (an
+it is not retried on the same target, and the endpoint (or, when the
+rejection names a model limit, the model) is excluded for the rest of
+the request. Where the request may fall back (a completion or stream
+whose failure class falls back, sent without the
+`x-routectl-disable-fallbacks` header) the walk moves on to a remaining
+target the exclusion does not cover; otherwise, or when no such target
+remains, the error is returned. It is not field-repaired and teaches no
+learned capability. The one exception, on completions and streams only:
+when the rejection names one change routectl itself made to the request (an
 operator payload extra or an auto-placed cache marker), routectl undoes
 that change and retries the same target once. routectl does not repair a malformed transcript by
 synthesizing or dropping turns.
@@ -2352,13 +2355,15 @@ refusal raised before dialing a target ranks in the lowest tier,
 whatever its class: one the router raises (an unknown provider, a tool
 pairing the target cannot translate) and one a provider raises while
 building the request for its wire (a part that egress cannot
-represent, a schema past its limits). So an upstream 400 that a
-target answered still wins over a later target's local refusal, and
-an earlier local refusal never hides a later upstream 503. A local gate
-refusal (a breaker, rate limit or parked credential
-that kept a target from being dialed) is returned only when no target
-answered. An error held across a same-target recovery (a 401 refresh,
-a repair resend) is replaced by the recovery's own failure, if any.
+represent, a schema past its limits). So an upstream answer ranked
+`context-window`, `bad-request` or `content-policy` wins over a local
+refusal in either order, while among lowest-rank failures (a local
+refusal, a 503, a 400 typed `feature-unsupported`) the later one wins.
+A local gate refusal (a breaker, rate limit or parked credential that
+kept a target from being dialed) is returned only when the walk
+recorded no other error. An error held across a same-target recovery
+(a 401 refresh, a repair resend) is replaced by the recovery's own
+failure, if any.
 Every attempt is still logged; see the exhausted-chain WARN in
 [LOGGING.md](LOGGING.md).
 
