@@ -80,8 +80,10 @@ impl WatchTarget {
 /// once it is at least this old, checked every quarter of it (the
 /// default tick). The window is per event, not a quiet period over a
 /// burst, so it does not guarantee one delivery per burst. A tempfile
-/// renamed into place does reach the target as one debounced event,
-/// because the debouncer folds the tempfile's events into the rename.
+/// renamed into place is the exception the writers rely on: the
+/// debouncer moves the tempfile's queue onto the target, so the
+/// target's reload-matching events leave in one batch, and the handler
+/// dedupes per batch.
 /// 250 ms keeps an interactive `routectl login` reflected in the
 /// daemon within human time.
 const DEBOUNCE_MS: u64 = 250;
@@ -401,8 +403,8 @@ mod tests {
     }
 
     /// Write `contents` to a tempfile in `target`'s directory and rename
-    /// it onto `target`, mirroring `write_to_temp` / `atomic_rename` in
-    /// oauth/file_io.rs.
+    /// it onto `target`, the pattern of
+    /// `routectl_auth::atomic_write::write_0600_atomic`.
     fn rename_into_place(target: &std::path::Path, contents: &[u8]) {
         let tmp = tempfile::Builder::new()
             .prefix(".rename.tmp.")

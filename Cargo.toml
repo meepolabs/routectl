@@ -101,7 +101,8 @@ lru = "0.18"
 # Filesystem watch + atomic Router hot-swap. `notify` is the
 # cross-platform fs-watch backend (inotify on Linux, FSEvents on
 # macOS, ReadDirectoryChangesW on Windows). `notify-debouncer-full`
-# coalesces a burst of events into one delivery. `arc-swap` is the
+# debounces each event on its own timestamp, so one burst can arrive as
+# more than one batch. `arc-swap` is the
 # lock-free Arc<T> hot-swap primitive used to publish a freshly-built
 # Router to handlers without per-request locking.
 notify = "8"
