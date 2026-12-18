@@ -2561,7 +2561,7 @@ advances to the next capable seat) do NOT emit it. Safe dimensions only
 | `event` | string | Always `count_tokens`. |
 | `state_key` | string | The seat's session/target key. |
 | `provider` | string | The provider name the seat dispatched to. |
-| `status` | integer | The upstream HTTP status, or `0` for a transport/non-upstream error. |
+| `status` | integer | The upstream HTTP status, or `0`, an internal status for an attempt with no upstream answer: a transport failure or a router deadline (`effective_class` tells them apart). |
 | `upstream_type` | string | The upstream error `type` token, or empty. |
 | `upstream_code` | string | The upstream error `code` token, or empty. |
 | `effective_class` | string | The failure class (`rate_limited`, `server_error`, `timeout`, `network_error`, `overloaded`, `bad_request`, `unknown`, ...). An expired `request_timeout_ms` is `timeout`; a transport failure is `network_error`. Both log `status=0`. |

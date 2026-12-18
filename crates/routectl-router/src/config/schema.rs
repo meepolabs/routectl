@@ -1959,11 +1959,12 @@ pub struct RetryPolicy {
 
     /// End-to-end per-attempt timeout on complete and count-tokens
     /// requests. The router wraps each such upstream call in
-    /// `tokio::time::timeout` and treats expiry as a `timeout` failure: a
-    /// status-0 upstream error whose same-target retries follow
-    /// `[retry.classes] timeout`, or the `network-error` count when
-    /// `timeout` is unset. A stream that has committed content is not
-    /// bounded by it. The workspace-wide tier: `[providers.X]` and
+    /// `tokio::time::timeout` and classifies expiry as a `timeout` failure,
+    /// as it does an expired `stream_first_byte_timeout_ms`. Only a
+    /// completion retries the same target, up to `[retry.classes] timeout`
+    /// (or the `network-error` count when `timeout` is unset); an expired
+    /// token count or stream walks on to the next eligible target. A stream
+    /// that has committed content is not bounded by it. The workspace-wide tier: `[providers.X]` and
     /// `[pools.X]` values win over this one. None here means inherit the
     /// shipped 30 min default, not "no timeout".
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2004,7 +2005,9 @@ pub struct RetryPolicy {
     /// Same-target retry count per failure class, written
     /// `[retry.classes] server-error = 2`. A class named here takes this
     /// count as its retry cap in place of its built-in one; a class not
-    /// named keeps the built-in cap. Fallback is never configured here:
+    /// named keeps the built-in cap, except `timeout`, which without its
+    /// own count takes the `network-error` count when that one is set.
+    /// Fallback is never configured here:
     /// every class but an unknown failure walks on. See
     /// [`RetryPolicy::resolved_class`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

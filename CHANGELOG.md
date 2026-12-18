@@ -14,10 +14,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 - **An attempt deadline is now the `timeout` failure class.** A completion or token count that outlives
   `request_timeout_ms`, or a stream with no content within `stream_first_byte_timeout_ms`, logs and records
-  `timeout` instead of `network-error`, and its same-target retries follow `[retry.classes] timeout`. With no
-  `timeout` count it keeps the `network-error` cap, so a config that sets only `network-error` behaves as
-  before. Transport failures stay `network-error`; the client response, fallback and breaker accounting are
-  unchanged.
+  `timeout` instead of `network-error`. A completion's same-target retries after a deadline follow
+  `[retry.classes] timeout`; with no `timeout` count they keep the `network-error` cap, so a config that sets
+  only `network-error` behaves as before. A token count or stream whose deadline expires still walks on to the
+  next eligible target without a same-target retry. Transport failures stay `network-error`; the client
+  response, fallback and breaker accounting are unchanged. The `retry class policy` rows of
+  `config show --effective` and the `/status/config` panel read `source=config` for `timeout` when it inherits
+  a `network-error` count.
 
 ## [0.10.0] - 2026-12-17
 

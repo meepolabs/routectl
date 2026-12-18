@@ -222,7 +222,8 @@ struct ClassPolicyWire {
     /// transient-health set has exactly one definition, and this wire field
     /// must never restate it.
     debits_breaker: bool,
-    /// `config` (operator leaf) or `baked-default`.
+    /// `config` (an operator count, for `timeout` its own or an inherited
+    /// `network-error` one) or `baked-default`.
     source: &'static str,
 }
 

@@ -4,7 +4,8 @@
 //! Several surfaces have more than one layer competing for a value, so only
 //! those carry provenance: a model's facts (context window, output fill and
 //! per-field prices, each tagged with its source), a retry class's
-//! policy (the baked class default vs a `[retry.classes]` count), and
+//! policy (the baked class default vs a `[retry.classes]` count, which for
+//! `timeout` includes an inherited `network-error` count), and
 //! a capability cell (the config-derived override layer, tagged with the
 //! source that set it). Every other config field is trivially the value in
 //! `config.toml`; annotating it would be noise.
@@ -240,7 +241,8 @@ pub enum ClassPolicySource {
     /// A `[retry.classes]` count the operator set: the class's own, or for
     /// `timeout` without one, the `network-error` count it inherits.
     Config,
-    /// The compiled-in baked class default (no operator count for this class).
+    /// The compiled-in baked class default: no operator count for this class
+    /// (and, for `timeout`, none for `network-error` either).
     BakedDefault,
 }
 

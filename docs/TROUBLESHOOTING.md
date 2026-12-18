@@ -115,13 +115,21 @@ The provider answered that something in the request is not valid for that model.
 names what. If the same request works when sent to the provider directly, this is worth
 [reporting](#report-a-problem).
 
-**The provider could not be reached.**
+**The provider did not answer.**
 
 ```
 upstream error (HTTP 0)
 ```
 
-Status 0 means no answer came back at all: the network is down, or the provider's address is wrong.
+The client receives HTTP 502 with this message. Status 0 is routectl's internal status for an attempt that got
+no answer at all, for one of two reasons, which the failure class tells apart:
+
+- `network-error`: the connection failed. The network is down, or the provider's address is wrong.
+- `timeout`: routectl's own deadline ran out first (`request_timeout_ms`, or `stream_first_byte_timeout_ms`
+  for a stream). The provider may be overloaded, or the deadline too short for the request.
+
+The class is `resolved_class` in the usage ledger, the key of the `/status/usage` error breakdown
+(`errors_by_class`), and `effective_class` (`timeout` or `network_error`) in the logs.
 
 ## routectl refused the request
 

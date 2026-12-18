@@ -10,7 +10,8 @@
 //!     another entry's value applies),
 //!   - model facts (context window, output fill and each price field, tagged
 //!     with a fixed source token and, for a table price, the table date),
-//!   - retry class policy (baked class default vs a `[retry.classes]` count),
+//!   - retry class policy (baked class default vs a `[retry.classes]` count,
+//!     which for `timeout` includes an inherited `network-error` count),
 //!   - resolved tuning (breaker, RPM and timeout cells, each tagged with the
 //!     model, provider, pool, global or default tier that supplied it), and
 //!   - capability cells (the config-derived override layer, tagged with the

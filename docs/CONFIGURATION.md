@@ -2394,8 +2394,12 @@ set, independent of the retry/fallback decision:
 `timeout` is a router-imposed attempt deadline: a completion or token
 count that outlived `request_timeout_ms`, or a stream with no content
 within `stream_first_byte_timeout_ms`. `network-error` is a transport
-failure (a refused or reset connection, a TLS or DNS failure). Both reach
-the client as the same status-0 gateway error. Without its own count,
+failure (a refused or reset connection, a TLS or DNS failure). Both carry
+the internal upstream status 0 and reach the client the same way: HTTP 502
+with the message `upstream error (HTTP 0)`. The class tells them apart:
+`timeout` or `network_error` in the logs, `timeout` or `network-error` in
+the usage ledger's `resolved_class` and the `/status/usage` error
+breakdown. Without its own count,
 `timeout` takes the resolved `network-error` cap, so a config that sets
 only `network-error = 0` also stops same-target retries after a
 deadline; `timeout = <n>` (zero included) overrides that for deadlines
