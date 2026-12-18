@@ -587,11 +587,12 @@ impl Error {
         }
     }
 
-    /// Construct the status-0 `Upstream` error a caller records when its own
-    /// per-attempt deadline expired before the provider answered. It renders
-    /// and maps to a client exactly as [`Error::upstream`] with status 0 does;
-    /// only [`Error::is_attempt_deadline`] tells it apart from a transport
-    /// failure, so the classifier reads it as
+    /// Construct the status-0 `Upstream` error the router records when its
+    /// own per-attempt deadline (`request_timeout_ms` or
+    /// `stream_first_byte_timeout_ms`) expired before the provider answered.
+    /// Not for a provider's own timeouts, which stay ordinary status-0
+    /// errors. It renders and maps to a client exactly as [`Error::upstream`]
+    /// with status 0 does; the classifier alone reads it as
     /// [`crate::failure_class::FailureClass::Timeout`].
     pub fn attempt_deadline(provider: impl Into<String>, body: impl Into<String>) -> Self {
         let mut err = Self::upstream(provider, 0, body);
@@ -605,7 +606,7 @@ impl Error {
     /// Whether this error was built by [`Error::attempt_deadline`]. `false`
     /// on any other variant and on every other `Upstream` error, whatever
     /// its status or text.
-    pub fn is_attempt_deadline(&self) -> bool {
+    pub(crate) fn is_attempt_deadline(&self) -> bool {
         match self {
             Self::Upstream { extras, .. } => extras.is_attempt_deadline(),
             _ => false,

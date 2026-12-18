@@ -1216,8 +1216,34 @@ fn the_cross_account_rejection_classifies_by_attempt_and_anchor_position() {
 
 // --- Router attempt deadline ---
 
+/// `err` rebuilt with `status`, keeping every other field and its extras,
+/// as a caller holding the public fields can do.
+fn with_status(err: Error, status: u16) -> Error {
+    let Error::Upstream {
+        provider,
+        body,
+        retry_after,
+        upstream_type,
+        upstream_code,
+        extras,
+        ..
+    } = err
+    else {
+        panic!("an upstream error");
+    };
+    Error::Upstream {
+        provider,
+        status,
+        body,
+        retry_after,
+        upstream_type,
+        upstream_code,
+        extras,
+    }
+}
+
 #[test]
-fn only_the_attempt_deadline_marker_makes_a_status_zero_error_a_timeout() {
+fn only_a_status_zero_error_with_the_deadline_marker_is_a_timeout() {
     let text = "request timed out after 5ms";
     let rows = [
         (
@@ -1236,6 +1262,18 @@ fn only_the_attempt_deadline_marker_makes_a_status_zero_error_a_timeout() {
             "transport failure",
             Error::upstream("p", 0, "connection refused"),
             FailureClass::NetworkError,
+            MatchedBy::Status,
+        ),
+        (
+            "marker kept on a 503",
+            with_status(Error::attempt_deadline("p", text), 503),
+            FailureClass::ServerError,
+            MatchedBy::Status,
+        ),
+        (
+            "marker kept on a 429",
+            with_status(Error::attempt_deadline("p", text), 429),
+            FailureClass::RateLimited,
             MatchedBy::Status,
         ),
     ];
