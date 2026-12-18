@@ -514,16 +514,11 @@ impl<'a> AttemptLearning<'a> {
 
     /// Open a failed attempt: classify the error NATIVELY (the replay carry
     /// lifts a proven replay rejection only when artifacts were carried).
-    ///
-    /// Also ends the canary's lossy repair record: it is settled only by the
-    /// success of ITS re-dispatch, so any failure after it (including a
-    /// second rejection a later repair then fixes) leaves it unsucceeded.
     pub(super) fn classify(
         &mut self,
         err: &Error,
         provider_kind: Option<&str>,
     ) -> ClassifiedFailure {
-        self.canary_lossy_repair = None;
         match self.replay_plan.as_ref() {
             Some(plan) => classify_with_attempt(err, provider_kind, plan.attempt()),
             None => classify(err, provider_kind),
@@ -533,8 +528,14 @@ impl<'a> AttemptLearning<'a> {
     /// Settle a failed attempt that auth recovery did not retry: a revert it
     /// re-sent did not succeed. An auth-refresh retry re-sends the same body,
     /// so a revert awaiting its outcome must survive it.
+    ///
+    /// The canary's lossy repair record ends here for the same reason: it is
+    /// settled only by the success of ITS re-dispatched body, so any failure
+    /// auth recovery does not re-send (including a second rejection a later
+    /// repair then fixes) leaves it unsucceeded.
     pub(super) const fn settle_failure(&mut self) {
         self.revert.on_failure();
+        self.canary_lossy_repair = None;
     }
 
     /// Reasoning-replay strip repair: when the optimistically carried variant
