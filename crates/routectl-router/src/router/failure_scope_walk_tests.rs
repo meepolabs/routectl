@@ -207,9 +207,18 @@ enum PoolB {
     /// Pool B is another `[models]` entry with another upstream id.
     OtherModel,
     /// Pool B is another `[models]` entry with the SAME upstream id plus a
-    /// beta header: a larger-window variant of pool A's model.
+    /// beta header, declaring a larger context window than pool A's: a
+    /// larger-window variant of pool A's model.
     BetaVariant,
+    /// Pool B is another `[models]` entry with the SAME upstream id that
+    /// declares no larger context window: another account on pool A's model.
+    SameUpstream,
 }
+
+/// Pool A's declared context window when pool B shares its upstream id.
+const POOL_A_WINDOW: u32 = 200_000;
+/// The larger window the beta variant declares.
+const BETA_VARIANT_WINDOW: u32 = 1_000_000;
 
 struct Chain {
     router: Router,
@@ -358,14 +367,19 @@ fn chain_configured(
         provider(&seats[POOL_B]),
         match pool_b {
             PoolB::OtherModel => pool_b_upstream,
-            PoolB::BetaVariant => "claude-pool-a",
+            PoolB::BetaVariant | PoolB::SameUpstream => "claude-pool-a",
         },
     );
     if pool_b == PoolB::BetaVariant {
-        b_model = b_model.with_header_extras(BTreeMap::from([(
-            "anthropic-beta".to_string(),
-            "context-1m-2025-08-07".to_string(),
-        )]));
+        b_model = b_model
+            .with_header_extras(BTreeMap::from([(
+                "anthropic-beta".to_string(),
+                "context-1m-2025-08-07".to_string(),
+            )]))
+            .with_context_window(BETA_VARIANT_WINDOW);
+    }
+    if pool_b == PoolB::SameUpstream {
+        b_model = b_model.with_context_window(POOL_A_WINDOW);
     }
     let b_model = b_model.with_seats(Arc::from(vec![SeatTarget::new(
         "b-0".into(),
@@ -383,6 +397,7 @@ fn chain_configured(
                     provider(&seats[0]),
                     "claude-pool-a",
                 )
+                .with_context_window(POOL_A_WINDOW)
                 .with_seats(Arc::from(pool_a)),
             ),
         ),
@@ -539,10 +554,11 @@ async fn an_unrecognized_429_is_bounded_by_the_request_wide_retries_plus_targets
     }
 }
 
-/// A typed capability 400 or an exceeded window is scoped to its `[models]`
-/// entry: pool A's siblings are skipped, and pool B, another entry on the
-/// SAME origin, is reached, whether it names another upstream or the same
-/// upstream as a beta-gated variant. On a lane whose classifier lifts both
+/// A typed capability 400 or an exceeded window skips pool A's siblings, and
+/// pool B, another entry on the SAME origin, is reached when it names
+/// another upstream, or the same upstream as a beta-gated variant declaring
+/// a larger window; a capability 400 also reaches the same upstream under an
+/// entry with no larger window. On a lane whose classifier lifts both
 /// classes.
 #[tokio::test]
 async fn a_capability_or_window_400_reaches_pool_b_on_the_same_origin() {
@@ -562,6 +578,11 @@ async fn a_capability_or_window_400_reaches_pool_b_on_the_same_origin() {
             "context window, beta variant",
             Failure::ContextWindow,
             PoolB::BetaVariant,
+        ),
+        (
+            "feature unsupported, same upstream",
+            Failure::FeatureUnsupported,
+            PoolB::SameUpstream,
         ),
     ];
     for (name, failure, pool_b) in rows {
@@ -585,6 +606,34 @@ async fn a_capability_or_window_400_reaches_pool_b_on_the_same_origin() {
         calls[POOL_B] = 1;
         assert_eq!(chain.calls(), calls, "{name}");
     }
+}
+
+/// An exceeded window skips every remaining target on the same upstream id
+/// whose entry declares no larger window: pool B, on pool A's upstream with
+/// pool A's window, is never dialed, while the passthrough on another
+/// upstream id still is. The chain is exhausted after two calls.
+///
+/// Mutation check: key the context-window exclusion back on the `[models]`
+/// entry -> red (pool B is dialed and serves).
+#[tokio::test]
+async fn a_window_400_skips_another_entry_on_the_same_upstream() {
+    let mut scripts = all_failing(Failure::ContextWindow);
+    scripts[POOL_B] = SERVE;
+    let chain = chain_with(&scripts, 3, PoolB::SameUpstream, Lane::OpenaiCompat, |_| {
+        quiet_breaker()
+    });
+
+    let dispatched = chain
+        .router
+        .complete_with_options(request(), RouterOptions::new())
+        .await;
+
+    assert!(dispatched.result.is_err(), "pool B must not serve");
+    let mut calls = vec![0; TARGETS];
+    calls[0] = 1;
+    calls[PASSTHROUGH] = 1;
+    assert_eq!(chain.calls(), calls);
+    assert_eq!(chain.calls().iter().sum::<usize>(), 2, "two dispatches");
 }
 
 /// How a row of the resolver-recognized 400 test dispatches.

@@ -526,8 +526,8 @@ fn a_walk_target_reads_its_fields_off_one_chain_target() {
         into_one_dispatch_target(resolved("sonnet", "gateway")),
     ];
 
-    let first = WalkTarget::at(&chain, 0, &cfg).expect("in range");
-    let second = WalkTarget::at(&chain, 1, &cfg).expect("in range");
+    let first = WalkTarget::at(&chain, 0, &cfg, "client-model").expect("in range");
+    let second = WalkTarget::at(&chain, 1, &cfg, "client-model").expect("in range");
 
     assert_eq!((first.model(), first.run()), ("opus", ChainRun(0)));
     assert_eq!(
@@ -539,7 +539,7 @@ fn a_walk_target_reads_its_fields_off_one_chain_target() {
         second.endpoint_key(),
         endpoint_key("gateway", cfg.providers.get("gateway"))
     );
-    assert!(WalkTarget::at(&chain, 2, &cfg).is_none());
+    assert!(WalkTarget::at(&chain, 2, &cfg, "client-model").is_none());
 }
 
 /// A probe's fence is the contiguous run of its `[models]` entry less the
@@ -556,24 +556,24 @@ fn a_probe_fence_covers_only_the_contiguous_run_of_its_entry() {
         into_one_dispatch_target(resolved("sonnet", "gateway")),
         into_one_dispatch_target(Arc::clone(&opus)),
     ];
-    let failed = WalkTarget::at(&chain, 0, &cfg).expect("in range");
+    let failed = WalkTarget::at(&chain, 0, &cfg, "client-model").expect("in range");
     let mut walk = RequestWalk::new();
     for exclusion in Exclusion::probe_fence(&failed) {
         walk.exclude(exclusion);
     }
 
     let admitted: Vec<bool> = (1..chain.len())
-        .map(|i| walk.admits(&WalkTarget::at(&chain, i, &cfg).expect("in range")))
+        .map(|i| walk.admits(&WalkTarget::at(&chain, i, &cfg, "client-model").expect("in range")))
         .collect();
 
     assert_eq!(admitted, [false, false, false]);
     assert_eq!(
-        WalkTarget::at(&chain, 1, &cfg).map(|t| t.run()),
+        WalkTarget::at(&chain, 1, &cfg, "client-model").map(|t| t.run()),
         Some(failed.run()),
         "premise: the second opus target is in the failed target's run"
     );
     assert_eq!(
-        WalkTarget::at(&chain, 3, &cfg).map(|t| t.model()),
+        WalkTarget::at(&chain, 3, &cfg, "client-model").map(|t| t.model()),
         Some("opus"),
         "premise: the later run names the same entry"
     );
@@ -641,13 +641,13 @@ fn pooled_router() -> Router {
 /// Whether the walk admits each target after the first, once a probe
 /// failed on the first and its fence is held.
 fn admitted_after_a_probe_fails_on_the_head(chain: &[DispatchTarget], cfg: &Config) -> Vec<bool> {
-    let failed = WalkTarget::at(chain, 0, cfg).expect("in range");
+    let failed = WalkTarget::at(chain, 0, cfg, "client-model").expect("in range");
     let mut walk = RequestWalk::new();
     for exclusion in Exclusion::probe_fence(&failed) {
         walk.exclude(exclusion);
     }
     (1..chain.len())
-        .map(|i| walk.admits(&WalkTarget::at(chain, i, cfg).expect("in range")))
+        .map(|i| walk.admits(&WalkTarget::at(chain, i, cfg, "client-model").expect("in range")))
         .collect()
 }
 
@@ -675,8 +675,9 @@ fn a_probe_never_dials_its_failed_seat_again_when_the_run_repeats_it() {
             "premise, {name}: both seats twice"
         );
         assert!(
-            (1..chain.len()).all(|i| WalkTarget::at(&chain, i, cfg).map(|t| t.run())
-                == WalkTarget::at(&chain, 0, cfg).map(|t| t.run())),
+            (1..chain.len()).all(|i| WalkTarget::at(&chain, i, cfg, "client-model")
+                .map(|t| t.run())
+                == WalkTarget::at(&chain, 0, cfg, "client-model").map(|t| t.run())),
             "premise, {name}: one chain run"
         );
 

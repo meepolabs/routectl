@@ -165,15 +165,26 @@ fn response_incomplete_content_filter_maps_to_finish_content_filter() {
     );
 }
 
+/// A failed or cancelled body is an error, never a response: the typed
+/// translator returns the same error the terminal-event paths build.
 #[test]
-fn response_failed_status_maps_to_error() {
-    let body = json!({
-        "status": "failed",
-        "error": {"message": "internal"},
-        "output": []
-    });
-    let resp = parse(body);
-    assert_eq!(resp.choices[0].finish_reason.as_deref(), Some("error"));
+fn a_failed_or_cancelled_body_translates_to_an_error() {
+    for status in ["failed", "cancelled"] {
+        let body = json!({
+            "status": status,
+            "error": {"message": "internal"},
+            "output": [{"type": "message", "id": "m1", "role": "assistant",
+                        "content": [{"type": "output_text", "text": "partial"}]}]
+        });
+        let typed: ResponsesResponse = serde_json::from_value(body).unwrap();
+
+        let err = translate("test", AuthKind::ChatgptOauth, typed).expect_err(status);
+
+        assert!(
+            matches!(&err, Error::Upstream { status: 0, body, .. } if body == "internal"),
+            "{status}: {err:?}"
+        );
+    }
 }
 
 #[test]

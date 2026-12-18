@@ -386,7 +386,7 @@ impl Router {
                 continue;
             }
             any_admitted = true;
-            let walk_target = WalkTarget::at(&chain, chain_idx, &self.config)
+            let walk_target = WalkTarget::at(&chain, chain_idx, &self.config, &req.model)
                 .expect("the walk index lies inside the chain it enumerates");
             // An excluded target is passed over before it is marked or gated:
             // it takes no RPM token, no half-open slot and no skip tally, and

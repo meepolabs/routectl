@@ -17,7 +17,8 @@
 //!   - status "completed" + at least one function_call   -> "tool_calls"
 //!   - status "incomplete" + reason "max_output_tokens"  -> "length"
 //!   - status "incomplete" + reason "content_filter"     -> "content_filter"
-//!   - status "failed" / "cancelled"                     -> "error"
+//!   - status "failed" / "cancelled"                     -> an error, never
+//!     a response (see [`upstream_error_from_failed`])
 //!   - anything else                                     -> passthrough
 //!     (mirrors the Bedrock Converse unknown-stop-reason policy).
 
@@ -154,6 +155,9 @@ fn translate_filtered(
     body: ResponsesResponse,
     filter: Option<&mut EmptyOptionalFilter>,
 ) -> Result<ChatResponse> {
+    if matches!(body.status.as_deref(), Some("failed" | "cancelled")) {
+        return Err(upstream_error_from_failed(provider_id, &body));
+    }
     let status = body.status.clone();
     let incomplete_reason = body
         .incomplete_details
@@ -721,28 +725,67 @@ pub fn codex_reset_hint(err_body: &Value) -> Option<Duration> {
     Some(Duration::from_secs(resets_at.saturating_sub(now)))
 }
 
-/// Build an `Error::Upstream` for a `status:"failed"` body. Lifts the
-/// `error.message` field when present so the operator-facing error
-/// is informative; falls back to a generic string otherwise.
+/// The classifier code a context-window refusal carries, and the code a
+/// recognized in-stream context-window failure is rebuilt with.
+const CONTEXT_WINDOW_CODE: &str = "context_length_exceeded";
+
+/// How Bedrock Mantle words a context-window refusal it sends as a
+/// `response.failed` event with no `code`.
+const CONTEXT_WINDOW_MESSAGE_PREFIX: &str = "Your input exceeds the context window of this model";
+
+/// Build an `Error::Upstream` for a `status:"failed"` (or `"cancelled"`)
+/// body, carrying the envelope's `error.type` and `error.code`.
+///
+/// The event arrives after a 200, so it has no HTTP status and is built at
+/// status 0. A context-window refusal is the exception: it is the same
+/// request fault a 400 reports, so it is rebuilt as a 400 with code
+/// `context_length_exceeded` and the error envelope as its body.
 pub fn upstream_error_from_failed(provider_id: &str, body: &ResponsesResponse) -> Error {
-    let msg = body
-        .error
+    // `body.error` is the bare error object (`{type, message, ...}`); the
+    // shared readers expect it nested under `/error`, so wrap it.
+    let envelope = body.error.as_ref().map(|e| json!({ "error": e }));
+    let (upstream_type, upstream_code) = envelope
         .as_ref()
-        .and_then(|v| v.get("message"))
-        .and_then(|v| v.as_str())
-        .map_or_else(
-            || "openai-responses: response.status=failed".to_string(),
-            std::string::ToString::to_string,
+        .map(crate::upstream_error::lift_nested_error_tokens)
+        .unwrap_or_default();
+    let message = envelope
+        .as_ref()
+        .and_then(|v| v.pointer("/error/message"))
+        .and_then(Value::as_str);
+    let retry_after = envelope.as_ref().and_then(codex_reset_hint);
+    if let Some(envelope) = envelope
+        .as_ref()
+        .filter(|_| names_context_window(upstream_code.as_deref(), message))
+    {
+        return Error::upstream_full(
+            provider_id,
+            400,
+            envelope.to_string(),
+            retry_after,
+            upstream_type,
+            Some(CONTEXT_WINDOW_CODE.to_string()),
         );
-    // `body.error` is the bare error object (`{type, message, ...}`);
-    // `codex_reset_hint` expects it nested under `/error`, so wrap it.
-    let retry_after = body
-        .error
-        .as_ref()
-        .map(|e| json!({ "error": e }))
-        .as_ref()
-        .and_then(codex_reset_hint);
-    Error::upstream_with_retry_after(provider_id, 0, msg, retry_after)
+    }
+    let msg = message.map_or_else(
+        || "openai-responses: response.status=failed".to_string(),
+        str::to_string,
+    );
+    Error::upstream_full(
+        provider_id,
+        0,
+        msg,
+        retry_after,
+        upstream_type,
+        upstream_code,
+    )
+}
+
+/// Whether a failed envelope reports an exceeded context window: its code
+/// is the context-window token, or its message is Mantle's context-window
+/// wording.
+fn names_context_window(upstream_code: Option<&str>, message: Option<&str>) -> bool {
+    upstream_code == Some(CONTEXT_WINDOW_CODE)
+        || message.is_some_and(|m| m.starts_with(CONTEXT_WINDOW_MESSAGE_PREFIX))
 }
 
 /// The Responses wire ships `arguments: ""` for a zero-argument call;

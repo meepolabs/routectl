@@ -86,6 +86,7 @@ enum Excludes {
     Target,
     Endpoint,
     Model,
+    Upstream,
 }
 
 fn excludes(disposition: &Disposition, target: &WalkTarget<'_>) -> Excludes {
@@ -94,6 +95,11 @@ fn excludes(disposition: &Disposition, target: &WalkTarget<'_>) -> Excludes {
         [Exclusion::Target(key)] if key == target.state_key() => Excludes::Target,
         [Exclusion::Endpoint(key)] if *key == target.endpoint_key() => Excludes::Endpoint,
         [Exclusion::Model(model)] if model == target.model() => Excludes::Model,
+        [Exclusion::Upstream { upstream, window }]
+            if upstream == target.upstream() && *window == target.context_window() =>
+        {
+            Excludes::Upstream
+        }
         other => panic!("unexpected exclusions {other:?}"),
     }
 }
@@ -105,7 +111,7 @@ fn excludes(disposition: &Disposition, target: &WalkTarget<'_>) -> Excludes {
 /// scope leaves that to the credential park.
 #[test]
 fn each_scope_source_sets_its_scope_retry_and_exclusion() {
-    use Excludes::{Endpoint, Model, Nothing, Target};
+    use Excludes::{Endpoint, Model, Nothing, Target, Upstream};
     let cfg = seats();
     let target = seat_a(&cfg);
     let policy = RetryPolicy::default();
@@ -132,7 +138,7 @@ fn each_scope_source_sets_its_scope_retry_and_exclusion() {
             FailureClass::ContextWindow,
             FailureScope::Model,
             false,
-            Model,
+            Upstream,
         ),
         (
             "native 400 generic",
@@ -705,17 +711,71 @@ fn a_bad_request_is_model_scoped_only_on_a_resolver_hit() {
     }
 }
 
-/// A model-scoped failure excludes the `[models]` entry, not the upstream
-/// id: a second entry sending the same upstream to the same origin (a
-/// larger-window variant gated by a beta header) stays reachable.
+/// A context-window 400 excludes every entry sending the same upstream id,
+/// under any nickname, except one that declares a strictly larger context
+/// window; an entry on the same id with an equal or undeclared window is
+/// skipped, and another upstream id stays admitted.
 #[test]
-fn a_context_window_400_leaves_another_entry_with_the_same_upstream_admitted() {
+fn a_context_window_400_spares_only_a_larger_window_entry_on_the_same_upstream() {
     let cfg = seats();
-    let failed = seat_a(&cfg);
-    let same_entry_sibling = WalkTarget::fixture("seat-b", cfg.providers.get("seat-b"), "opus", 0);
-    let wide_window = WalkTarget::fixture("seat-a", cfg.providers.get("seat-a"), "opus-1m", 2);
+    let failed = seat_a(&cfg).sending("claude-opus", Some(200_000));
+    let on = |provider, nickname, upstream, window| {
+        WalkTarget::fixture(provider, cfg.providers.get(provider), nickname, 2)
+            .sending(upstream, window)
+    };
+    let rows = [
+        (
+            "same entry, sibling seat",
+            on("seat-b", "opus", "claude-opus", Some(200_000)),
+            false,
+        ),
+        (
+            "same upstream, equal window",
+            on("seat-b", "opus-b", "claude-opus", Some(200_000)),
+            false,
+        ),
+        (
+            "same upstream, no window",
+            on("gateway", "opus-gw", "claude-opus", None),
+            false,
+        ),
+        (
+            "same upstream, larger window",
+            on("seat-a", "opus-1m", "claude-opus", Some(1_000_000)),
+            true,
+        ),
+        (
+            "another upstream",
+            on("seat-a", "sonnet", "claude-sonnet", None),
+            true,
+        ),
+    ];
     let err = Error::upstream("p", 400, "prompt is too long");
     let class = FailureClass::ContextWindow;
+    let disposition = decide_fresh(&failure(&err, &class, failed), &RetryPolicy::default());
+
+    for (name, candidate, admitted) in rows {
+        let mut walk = RequestWalk::new();
+        for exclusion in disposition.exclusions.clone() {
+            walk.exclude(exclusion);
+        }
+
+        assert_eq!(walk.admits(&candidate), admitted, "{name}");
+    }
+}
+
+/// An unsupported-feature 400 keeps the `[models]` entry exclusion: another
+/// entry sending the same upstream id stays reachable.
+#[test]
+fn a_feature_unsupported_400_leaves_another_entry_with_the_same_upstream_admitted() {
+    let cfg = seats();
+    let failed = seat_a(&cfg).sending("claude-opus", None);
+    let sibling = WalkTarget::fixture("seat-b", cfg.providers.get("seat-b"), "opus", 0)
+        .sending("claude-opus", None);
+    let other_entry = WalkTarget::fixture("seat-b", cfg.providers.get("seat-b"), "opus-b", 2)
+        .sending("claude-opus", None);
+    let err = Error::upstream("p", 400, "x");
+    let class = feature_unsupported();
     let mut walk = RequestWalk::new();
 
     let disposition = decide_fresh(&failure(&err, &class, failed), &RetryPolicy::default());
@@ -724,12 +784,12 @@ fn a_context_window_400_leaves_another_entry_with_the_same_upstream_admitted() {
     }
 
     assert!(
-        !walk.admits(&same_entry_sibling),
+        !walk.admits(&sibling),
         "the failed entry's seats are excluded"
     );
     assert!(
-        walk.admits(&wide_window),
-        "the larger-window entry stays admitted"
+        walk.admits(&other_entry),
+        "the same upstream under another entry stays"
     );
 }
 

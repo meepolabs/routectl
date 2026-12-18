@@ -197,6 +197,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "openai_responses/empty_optional_complete_tests.rs",
     "openai_responses/empty_optional_tests.rs",
     "openai_responses/excerpt_tests.rs",
+    "openai_responses/failed_event_tests.rs",
     "openai_responses/header_merge_tests.rs",
     "openai_responses/lane_mapping_tests.rs",
     "openai_responses/lane_tag_emission_tests.rs",

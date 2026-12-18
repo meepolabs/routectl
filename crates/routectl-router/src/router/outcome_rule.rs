@@ -359,14 +359,24 @@ fn retry_same_target(
 
 /// The exclusions `scope` sets, plus a probe's fence
 /// ([`Exclusion::probe_fence`]). The endpoint key is derived here, only for
-/// a scope that needs one. A target-scoped failure excludes the failed seat
-/// under every later chain entry naming it; a same-target retry is decided
-/// before the walk reads exclusions, so it is unaffected.
+/// a scope that needs one. A model-scoped exceeded context window excludes
+/// every target sending the same upstream id, sparing an entry that declares
+/// a larger window; any other model scope excludes the `[models]` entry, so
+/// an unsupported feature leaves the same upstream reachable on another lane
+/// or account. A target-scoped failure excludes the failed seat under every
+/// later chain entry naming it; a same-target retry is decided before the
+/// walk reads exclusions, so it is unaffected.
 fn exclusions_for(failure: &Failure<'_>, scope: FailureScope) -> Vec<Exclusion> {
     let target = &failure.target;
     let mut exclusions = Vec::new();
     match scope {
         FailureScope::Endpoint => exclusions.push(Exclusion::Endpoint(target.endpoint_key())),
+        FailureScope::Model if matches!(failure.native_class, FailureClass::ContextWindow) => {
+            exclusions.push(Exclusion::Upstream {
+                upstream: target.upstream().to_owned(),
+                window: target.context_window(),
+            });
+        }
         FailureScope::Model => exclusions.push(Exclusion::Model(target.model().to_owned())),
         FailureScope::Target => exclusions.push(Exclusion::Target(target.state_key().to_owned())),
         FailureScope::Account => {}

@@ -2289,18 +2289,27 @@ failure's scope, decided before any class leaf is read. A failure the
 upstream returned for the request itself excludes every remaining
 chain target it would hit the same way, for the rest of that request:
 
-- A native 400 or 422 the classifier types as an unsupported feature
-  or an exceeded context window, or whose message the capability
-  matcher recognizes as naming a capability the model lacks (a Bedrock
-  `ValidationException` naming a tool type, say), excludes its
-  `[models]` entry: the walk can still reach another entry, even on
-  the same origin with the same upstream id (a larger-window variant,
-  say). This holds whether or not `[capability]` learning is on. The
+- A native 400 or 422 the classifier types as an exceeded context
+  window excludes every remaining chain entry that sends the same
+  upstream model id (the exact string: `us.` and `global.` forms are
+  different ids), whatever its `[models]` nickname, provider or
+  account. A larger-window variant on the same upstream id stays
+  reachable only when its `[models]` entry declares a `context_window`
+  strictly larger than the failed entry's; when either entry declares
+  none, the variant is skipped too. An OpenAI Responses upstream that
+  reports an exceeded context window as an in-stream `response.failed`
+  event is treated as this 400.
+- A native 400 or 422 the classifier types as an unsupported feature,
+  or whose message the capability matcher recognizes as naming a
+  capability the model lacks (a Bedrock `ValidationException` naming a
+  tool type, say), excludes its `[models]` entry: the walk can still
+  reach another entry, even on the same origin with the same upstream
+  id. This holds whether or not `[capability]` learning is on. The
   exclusion covers that entry's seats on every origin, pool members
   on another base URL included: a capability the model lacks is a
-  fact about the model, not the endpoint that answered. An
-  Anthropic "prompt is too long" 400 is not recognized as either, so
-  it keeps endpoint scope.
+  fact about the model, not the endpoint that answered.
+- An Anthropic "prompt is too long" 400 is not recognized as either,
+  so it keeps endpoint scope.
 - Any other native 400 or 422 excludes its endpoint (the provider's
   normalized origin): pool siblings and every other entry on that
   origin are skipped, and the walk reaches only another origin.

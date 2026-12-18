@@ -8,18 +8,18 @@
 //! produced them. Exclusions last only for the request; cross-request memory
 //! stays with the breaker, the credential park and the capability filter.
 //!
-//! An exclusion keys on one of four identities: an endpoint (derived by
+//! An exclusion keys on one of five identities: an endpoint (derived by
 //! [`endpoint_key`], the one derivation every reader uses, and only when an
-//! endpoint exclusion is held), a `[models]` entry, a chain run, or one
-//! target's runtime-state key.
+//! endpoint exclusion is held), a `[models]` entry, the upstream model id a
+//! target sends, a chain run, or one target's runtime-state key.
 
 use std::fmt;
 use std::sync::Arc;
 
 use routectl_core::ScopeRow;
 
-use super::DispatchTarget;
 use super::class_observe::DispatchSurface;
+use super::{DispatchTarget, wire_upstream};
 use crate::config::{Config, ProviderEntry};
 use crate::config_effective::normalized_origin;
 
@@ -83,6 +83,10 @@ pub(super) struct WalkTarget<'a> {
     /// The `[models]` entry the target dispatches to; every seat of one pool
     /// shares it.
     model: &'a str,
+    /// The model id the target sends on the wire ([`wire_upstream`]).
+    upstream: &'a str,
+    /// The `[models]` entry's `context_window`, when it declares one.
+    context_window: Option<u32>,
     /// The chain index where the contiguous run of targets dispatching to
     /// this target's `[models]` entry starts.
     run: usize,
@@ -90,11 +94,13 @@ pub(super) struct WalkTarget<'a> {
 
 impl<'a> WalkTarget<'a> {
     /// The walk view of `chain[index]`, its provider entry read from
-    /// `config`; `None` when `index` is past the chain.
+    /// `config`; `None` when `index` is past the chain. `requested_model` is
+    /// the client's model, which a forwarded-credential target sends.
     pub(super) fn at(
         chain: &'a [DispatchTarget],
         index: usize,
         config: &'a Config,
+        requested_model: &'a str,
     ) -> Option<Self> {
         let target = chain.get(index)?;
         Some(Self {
@@ -102,12 +108,19 @@ impl<'a> WalkTarget<'a> {
             state_key: &target.state_key,
             entry: config.providers.get(&target.provider_name),
             model: &target.model.nickname,
+            upstream: wire_upstream(
+                target.use_forwarded_credential,
+                requested_model,
+                &target.upstream,
+            ),
+            context_window: target.model.context_window_tokens(),
             run: run_start(chain, index, target),
         })
     }
 
     /// A walk target whose state key is `model` itself, the key of a
-    /// target that is not a pool seat.
+    /// target that is not a pool seat, sending `model` as its upstream id
+    /// with no declared context window.
     #[cfg(test)]
     pub(super) const fn fixture(
         provider_name: &'a str,
@@ -120,7 +133,19 @@ impl<'a> WalkTarget<'a> {
             state_key: model,
             entry,
             model,
+            upstream: model,
+            context_window: None,
             run,
+        }
+    }
+
+    /// This fixture sending `upstream` with `context_window`.
+    #[cfg(test)]
+    pub(super) const fn sending(self, upstream: &'a str, context_window: Option<u32>) -> Self {
+        Self {
+            upstream,
+            context_window,
+            ..self
         }
     }
 
@@ -130,6 +155,14 @@ impl<'a> WalkTarget<'a> {
 
     pub(super) const fn model(&self) -> &'a str {
         self.model
+    }
+
+    pub(super) const fn upstream(&self) -> &'a str {
+        self.upstream
+    }
+
+    pub(super) const fn context_window(&self) -> Option<u32> {
+        self.context_window
     }
 
     pub(super) const fn run(&self) -> ChainRun {
@@ -149,6 +182,7 @@ impl fmt::Debug for WalkTarget<'_> {
         f.debug_struct("WalkTarget")
             .field("provider_name", &self.provider_name)
             .field("model", &self.model)
+            .field("upstream", &self.upstream)
             .field("run", &self.run)
             .finish_non_exhaustive()
     }
@@ -179,9 +213,16 @@ pub(super) enum Exclusion {
     /// Every target served by this endpoint.
     Endpoint(EndpointKey),
     /// Every target dispatching to this `[models]` entry. Another entry
-    /// sending the same upstream id (a larger-window variant, say) stays
-    /// admitted.
+    /// sending the same upstream id stays admitted.
     Model(String),
+    /// Every target sending this exact upstream model id, whatever its
+    /// `[models]` entry, except one whose entry declares a context window
+    /// strictly larger than `window`. With `window` unknown nothing is
+    /// spared, and a target declaring no window is never spared.
+    Upstream {
+        upstream: String,
+        window: Option<u32>,
+    },
     /// Every target outside this chain run: an availability probe stays in
     /// the run of seats it started in.
     OutsideRun(ChainRun),
@@ -205,7 +246,7 @@ impl Exclusion {
     pub(super) const fn scope(&self) -> ExclusionScope {
         match self {
             Self::Endpoint(_) => ExclusionScope::Endpoint,
-            Self::Model(_) => ExclusionScope::Model,
+            Self::Model(_) | Self::Upstream { .. } => ExclusionScope::Model,
             Self::OutsideRun(_) => ExclusionScope::ProbeRun,
             Self::Target(_) => ExclusionScope::Target,
         }
@@ -227,10 +268,19 @@ impl Exclusion {
         match self {
             Self::Endpoint(key) => endpoint.get(target) == key,
             Self::Model(model) => target.model == model,
+            Self::Upstream { upstream, window } => {
+                target.upstream == upstream && !has_larger_window(target.context_window, *window)
+            }
             Self::OutsideRun(run) => target.run() != *run,
             Self::Target(state_key) => target.state_key == state_key,
         }
     }
+}
+
+/// Whether `candidate` declares a context window strictly larger than
+/// `failed`; an unknown window on either side is not larger.
+const fn has_larger_window(candidate: Option<u32>, failed: Option<u32>) -> bool {
+    matches!((candidate, failed), (Some(candidate), Some(failed)) if candidate > failed)
 }
 
 #[derive(Default)]
@@ -385,3 +435,7 @@ mod walk_state_tests;
 #[cfg(test)]
 #[path = "walk_summary_tests.rs"]
 mod walk_summary_tests;
+
+#[cfg(test)]
+#[path = "walk_upstream_tests.rs"]
+mod walk_upstream_tests;

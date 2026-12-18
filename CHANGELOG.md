@@ -65,6 +65,8 @@ The [README](README.md#install) has the details.
 - **Defaults that keep a session going:** the circuit breaker is on (5 consecutive failures open it for 60
   seconds), same-target retries default to 3, and a pool picks `sticky-least-loaded` unless you set
   `seat_selection`.
+- **A request too large for a model's context window** is not sent again to another chain entry on the same
+  upstream model; an entry on the same model stays a fallback only when it declares a larger `context_window`.
 - **Amazon Bedrock** over Invoke, Converse and the Bedrock Mantle routes, with AWS profiles, the default
   credential chain or a bearer key.
 - **Releases you can install:** binaries for four platforms, a signed `SHA256SUMS`, an install script, a

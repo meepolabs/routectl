@@ -860,3 +860,7 @@ mod empty_optional_complete_tests;
 #[cfg(test)]
 #[path = "conversation_identity_tests.rs"]
 mod conversation_identity_tests;
+
+#[cfg(test)]
+#[path = "failed_event_tests.rs"]
+mod failed_event_tests;
