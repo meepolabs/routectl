@@ -10792,6 +10792,9 @@ new section or a second doc.
 - `wire_watch/tests/inputs_fixture.py` -- a schema 2 `RunInputs` for tests
   that do not test the inputs, plus a copier of the committed files
   `matrix.run_inputs` reads into a throwaway repo root
+- `wire_watch/tests/held_clock_run.py` -- launcher that runs `run.py`'s
+  `main` with the wall clock held and the monotonic clock advanced per cell
+  spawn, both set by `WIRE_WATCH_TEST_*` environment variables
 - `wire_watch/tests/test_compiled_clients.py` -- unit tests of
   `compiled_clients.py` over the committed tree and planted trees
 - `wire_watch/tests/test_harness_pins.py` -- unit tests of `harness_pins.py`,
