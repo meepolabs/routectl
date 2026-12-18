@@ -653,6 +653,39 @@ fn body_diff_never_renders_container_contents() {
     );
 }
 
+/// Numbers and bools follow the same leaf allowlist as strings: off it,
+/// a captured scalar reports its type only, whatever its size. Paired with
+/// an allowlisted bool (`stream`), which still renders, so the elision
+/// follows the leaf field rather than the type.
+#[test]
+fn body_diff_elides_numbers_and_bools_off_the_allowlist() {
+    // Arrange
+    let actual =
+        json!({"metadata": {"account": 7_301_552_918_u64, "opted_in": true}, "stream": true});
+    let expected =
+        json!({"metadata": {"account": 4_406_118_273_u64, "opted_in": false}, "stream": false});
+
+    // Act
+    let summary = bounded_body_diff(&actual, &expected, &[]).expect("differing bodies report");
+
+    // Assert
+    for leaked in ["7301552918", "4406118273"] {
+        assert!(!summary.contains(leaked), "`{leaked}` leaked: {summary}");
+    }
+    assert!(
+        summary.contains("metadata.account") && summary.contains("number(elided)"),
+        "the path and the scalar type survive: {summary}"
+    );
+    assert!(
+        summary.contains("metadata.opted_in: actual=bool(elided), expected=bool(elided)"),
+        "the path and the scalar type survive: {summary}"
+    );
+    assert!(
+        summary.contains("actual=bool(true), expected=bool(false)"),
+        "control: an allowlisted bool still renders: {summary}"
+    );
+}
+
 /// The skip reason reports a real count, so it must come from the same
 /// walk the classifier used rather than a recomputed guess.
 #[test]

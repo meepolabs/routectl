@@ -52,6 +52,48 @@ pub enum ReplayError {
     TruncatedBody { path: String, marker: String },
 }
 
+impl ReplayError {
+    /// A bounded rendering: for a read or parse failure, the file name plus
+    /// the io `ErrorKind` or the JSON error class and position. Never the
+    /// inner error's Display, since a serde type error quotes the rejected
+    /// `meta.json` value. The other variants carry only paths, schema
+    /// integers and routectl's own marker, so they render as `Display`.
+    pub fn class(&self) -> String {
+        let file = |path: &str| {
+            Path::new(path)
+                .file_name()
+                .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
+        };
+        match self {
+            Self::Io { path, source } => {
+                format!("io error reading {} ({:?})", file(path), source.kind())
+            }
+            Self::Json { path, source } => {
+                format!(
+                    "json parse error in {}: {}",
+                    file(path),
+                    json_error_class(source)
+                )
+            }
+            Self::MissingFile(_)
+            | Self::InvalidHeaderFormat { .. }
+            | Self::UnsupportedSchemaVersion { .. }
+            | Self::TruncatedBody { .. } => self.to_string(),
+        }
+    }
+}
+
+/// A bounded class for a JSON parse failure: the category and position.
+/// Never the Display text, which can quote the offending value.
+pub fn json_error_class(err: &serde_json::Error) -> String {
+    format!(
+        "json {:?} error at line {} column {}",
+        err.classify(),
+        err.line(),
+        err.column()
+    )
+}
+
 /// Fixture-format major version this loader reads. The integer IS the
 /// major: a format change that an existing fixture cannot satisfy bumps
 /// it, and `read_meta` refuses any other value outright rather than
@@ -337,6 +379,8 @@ pub fn load_fixture(dir: &Path) -> Result<Fixture, ReplayError> {
 pub struct LoadedCorpus {
     pub fixtures: Vec<Fixture>,
     pub skipped: usize,
+    /// The line logged for each unloadable entry, in walk order.
+    pub skip_lines: Vec<String>,
 }
 
 impl LoadedCorpus {
@@ -381,31 +425,42 @@ fn child_dirs(parent: &Path) -> Result<Vec<PathBuf>, ReplayError> {
 /// Load every directory in `dirs` as a fixture. One that fails to load
 /// (malformed `meta.json` or body JSON, missing required file,
 /// unsupported schema major) is logged to stderr naming the directory
-/// and the error, counted in `LoadedCorpus.skipped`, and skipped rather
+/// and the error class ([`ReplayError::class`]), counted in
+/// `LoadedCorpus.skipped`, and skipped rather
 /// than aborting the whole corpus -- so one bad fixture cannot blind the
 /// run to every other fixture's regression signal. A final summary line
 /// reports loaded vs skipped so a thin corpus is visible.
 fn load_all(dirs: Vec<PathBuf>) -> LoadedCorpus {
     let mut fixtures = Vec::with_capacity(dirs.len());
-    let mut skipped = 0usize;
+    let mut skip_lines = Vec::new();
     for dir in dirs {
         match load_fixture(&dir) {
             Ok(f) => fixtures.push(f),
             Err(e) => {
-                skipped += 1;
-                eprintln!(
-                    "[replay] skipping unloadable fixture `{}`: {e}",
-                    dir.display(),
+                let line = format!(
+                    "[replay] skipping unloadable fixture `{}`: {}",
+                    dir.file_name().map_or_else(
+                        || dir.display().to_string(),
+                        |n| n.to_string_lossy().into_owned()
+                    ),
+                    e.class(),
                 );
+                eprintln!("{line}");
+                skip_lines.push(line);
             }
         }
     }
+    let skipped = skip_lines.len();
     eprintln!(
         "[replay] corpus: loaded {}, skipped {} (parse errors / malformed fixtures)",
         fixtures.len(),
         skipped,
     );
-    LoadedCorpus { fixtures, skipped }
+    LoadedCorpus {
+        fixtures,
+        skipped,
+        skip_lines,
+    }
 }
 
 /// Walk `canon_root` for fixture subdirectories ONE level deep: this is

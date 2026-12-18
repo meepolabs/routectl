@@ -1203,6 +1203,34 @@ fn the_tool_identity_check_reads_injectivity_and_cardinality() {
     );
 }
 
+/// A collision's rendering names the class and the count, never a captured
+/// tool name: the names are client-declared and reach a diagnostic's
+/// failure lines through this `Display`.
+#[test]
+fn a_tool_identity_collision_renders_counts_and_no_tool_name() {
+    let names = |names: &[&str]| json!({"tools": names.iter().map(|n| json!({"name": n})).collect::<Vec<_>>()});
+    let err = tool_identity_preserved(
+        &names(&["acme_billing_x", "mcp_acme_billing_x"]),
+        &names(&["mcp__acme_billing_x", "mcp__acme_billing_x"]),
+    )
+    .expect_err("two names collapse onto one wire name");
+    assert!(
+        format!("{err:?}").contains("acme_billing_x"),
+        "control: the error carries the colliding names"
+    );
+
+    let rendered = err.to_string();
+
+    assert!(
+        !rendered.contains("acme_billing"),
+        "a tool name leaked: {rendered}"
+    );
+    assert!(
+        rendered.contains("2 distinct ingress tool names resolve to one wire name"),
+        "the class and count survive: {rendered}"
+    );
+}
+
 // ---------- the per-fixture eligibility gate ----------
 /// A minimal fixture carrying only the outgoing headers the gate reads.
 /// Bodies are irrelevant here: eligibility is decided before any

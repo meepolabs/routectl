@@ -32,6 +32,7 @@ use routectl_core::ChatRequest;
 use serde_json::Value;
 
 use super::json_diff::{Divergence, DivergenceKind, diff_all};
+pub use super::loader::json_error_class;
 use super::loader::{Fixture, LoadedCorpus, ReplayError, discover_fixtures};
 
 /// LIVE-BOX fixture root: bodies captured from a real routectl session
@@ -199,6 +200,16 @@ impl DiagnosticOutcome {
         }
     }
 
+    /// The run's counts; `None` for UNAVAILABLE, which walked nothing.
+    pub const fn counts(&self) -> Option<&CorpusCounts> {
+        match self {
+            Self::Unavailable(_) => None,
+            Self::Unusable(counts) | Self::Pass(counts) | Self::Difference { counts, .. } => {
+                Some(counts)
+            }
+        }
+    }
+
     /// The outcome's message prefix; `PASS` for a pass.
     pub const fn prefix(&self) -> &'static str {
         match self {
@@ -320,17 +331,6 @@ pub fn error_class(err: &routectl_core::Error) -> String {
     err.refusal_reason().map_or_else(
         || variant.to_string(),
         |reason| format!("{variant}({})", reason.as_str()),
-    )
-}
-
-/// A bounded class for a JSON parse failure: the category and position.
-/// Never the Display text, which can quote the offending value.
-pub fn json_error_class(err: &serde_json::Error) -> String {
-    format!(
-        "json {:?} error at line {} column {}",
-        err.classify(),
-        err.line(),
-        err.column()
     )
 }
 
@@ -502,9 +502,11 @@ fn is_verbatim_safe_path(path: &str) -> bool {
 /// Render one side of a divergence as its TYPE plus a size measure.
 ///
 /// Containers NEVER render their contents -- an object shows its key count
-/// and names, an array its length. A string renders verbatim only when its
-/// leaf field is on [`VERBATIM_SAFE_LEAF_SEGMENTS`] AND it is short (per
-/// [`MAX_VERBATIM_VALUE_CHARS`]); every other string reports length only.
+/// and names, an array its length. A scalar renders its value only when its
+/// leaf field is on [`VERBATIM_SAFE_LEAF_SEGMENTS`]: a number or bool off
+/// the allowlist reports its type only (a captured number can be an account
+/// id as easily as a limit), and a string additionally must be short (per
+/// [`MAX_VERBATIM_VALUE_CHARS`]), otherwise it reports length only.
 /// Object KEYS are wire field names rather than payload, so naming a few
 /// aids diagnosis without echoing content.
 fn summarize_value(value: Option<&Value>, allow_verbatim: bool) -> String {
@@ -513,8 +515,10 @@ fn summarize_value(value: Option<&Value>, allow_verbatim: bool) -> String {
     };
     match value {
         Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
+        Value::Bool(b) if allow_verbatim => format!("bool({b})"),
+        Value::Bool(_) => "bool(elided)".to_string(),
+        Value::Number(n) if allow_verbatim => format!("number({n})"),
+        Value::Number(_) => "number(elided)".to_string(),
         Value::String(s) => {
             let len = s.chars().count();
             if allow_verbatim && len <= MAX_VERBATIM_VALUE_CHARS {

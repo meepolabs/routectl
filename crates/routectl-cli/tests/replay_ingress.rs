@@ -309,14 +309,6 @@ fn plant(root: &Path, name: &str, model: &str, ingress: &Value, egress: &Value) 
     write_response_bodies(&dir, &upstream_response(), egress);
 }
 
-fn counts_of(outcome: &DiagnosticOutcome) -> CorpusCounts {
-    match outcome {
-        DiagnosticOutcome::Unusable(c) | DiagnosticOutcome::Pass(c) => *c,
-        DiagnosticOutcome::Difference { counts, .. } => *counts,
-        DiagnosticOutcome::Unavailable(_) => CorpusCounts::default(),
-    }
-}
-
 #[tokio::test]
 async fn absent_root_is_unavailable() {
     let tmp = tempdir().unwrap();
@@ -352,7 +344,10 @@ async fn corpus_of_only_enrichment_dependent_models_is_unusable() {
     let outcome = ingress_replay_at(tmp.path()).await;
 
     assert_eq!(outcome.prefix(), "UNUSABLE");
-    assert_eq!(counts_of(&outcome).skipped, 1);
+    assert_eq!(
+        outcome.counts().expect("the run walked a corpus").skipped,
+        1
+    );
 }
 
 #[tokio::test]
@@ -369,7 +364,10 @@ async fn matching_corpus_passes_with_one_asserted() {
     let outcome = ingress_replay_at(tmp.path()).await;
 
     assert_eq!(outcome.prefix(), "PASS", "{}", outcome.report("t"));
-    assert_eq!(counts_of(&outcome).asserted, 1);
+    assert_eq!(
+        outcome.counts().expect("the run walked a corpus").asserted,
+        1
+    );
 }
 
 #[tokio::test]

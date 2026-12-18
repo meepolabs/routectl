@@ -792,15 +792,24 @@ value or subtree. Captured fixtures are real prompt traffic and a test log
 is not a confidential sink: it reaches CI output, terminal scrollback, and
 pasted bug reports.
 
-A string value prints verbatim only when its leaf field is on an
-ALLOWLIST of wire identifiers and enums (`model`, `role`, `type`,
-`effort`, ...) and is short. The allowlist direction is deliberate -- a
+A scalar value prints only when its leaf field is on an ALLOWLIST of wire
+identifiers and enums (`model`, `role`, `type`, `effort`, `stream`, ...);
+a string must also be short. The allowlist direction is deliberate -- a
 denylist of prose fields fails OPEN on any key nobody enumerated, and the
 ingress's forward-compat sweep puts arbitrary client keys into a captured
-body. Over-cap and non-allowlisted values are reported as
-`string(len=N, elided)`; a truncated PREFIX is never emitted, since the
-opening bytes of a prompt are the system preamble. Path and kind are never
-abridged: they are the diagnostic and carry no payload.
+body. Over-cap and non-allowlisted strings are reported as
+`string(len=N, elided)`, and non-allowlisted numbers and booleans as
+`number(elided)` and `bool(elided)` (an allowlisted one reads
+`number(N)` or `bool(true)`); a truncated PREFIX is never emitted, since
+the opening bytes of a prompt are the system preamble. Path and kind are
+never abridged: they are the diagnostic and carry no payload.
+
+The same bound holds for the other lines a private run prints. An
+unloadable fixture is logged by directory name and error class (the
+failing file plus the io error kind or the JSON error category and
+position), never the parser's message, which quotes the rejected value. A
+conservation tool-identity collision reports how many ingress tool names
+collapsed onto one wire name, not the names.
 
 ### Divergence classes on the current corpus
 

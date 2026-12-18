@@ -583,14 +583,6 @@ fn paired_messages() -> Value {
     ])
 }
 
-fn counts_of(outcome: &DiagnosticOutcome) -> CorpusCounts {
-    match outcome {
-        DiagnosticOutcome::Unusable(c) | DiagnosticOutcome::Pass(c) => *c,
-        DiagnosticOutcome::Difference { counts, .. } => *counts,
-        DiagnosticOutcome::Unavailable(_) => CorpusCounts::default(),
-    }
-}
-
 #[test]
 fn private_pairing_over_an_absent_root_is_unavailable() {
     let tmp = tempdir().unwrap();
@@ -622,7 +614,10 @@ fn private_pairing_skips_a_fixture_with_no_pinned_ingress() {
     let outcome = private_pairing_at(tmp.path());
 
     assert_eq!(outcome.prefix(), "UNUSABLE", "{}", outcome.report("t"));
-    assert_eq!(counts_of(&outcome).skipped, 1);
+    assert_eq!(
+        outcome.counts().expect("the run walked a corpus").skipped,
+        1
+    );
 }
 
 #[test]
@@ -633,7 +628,10 @@ fn private_pairing_passes_a_paired_transcript() {
     let outcome = private_pairing_at(tmp.path());
 
     assert_eq!(outcome.prefix(), "PASS", "{}", outcome.report("t"));
-    assert_eq!(counts_of(&outcome).asserted, 1);
+    assert_eq!(
+        outcome.counts().expect("the run walked a corpus").asserted,
+        1
+    );
 }
 
 #[test]
@@ -658,7 +656,11 @@ fn private_pairing_reports_an_orphan_tool_result_as_a_difference() {
     // Assert
     let report = outcome.report("t");
     assert_eq!(outcome.prefix(), "DIFFERENCE", "{report}");
-    assert_eq!(counts_of(&outcome).asserted, 1, "{report}");
+    assert_eq!(
+        outcome.counts().expect("the run walked a corpus").asserted,
+        1,
+        "{report}"
+    );
     assert!(report.contains("fixture `b`"), "{report}");
     assert!(!report.contains("fixture `a`"), "{report}");
     assert!(report.contains("(orphan_result)"), "{report}");

@@ -1100,8 +1100,10 @@ fn is_tool_name_path(path: &str) -> bool {
 }
 
 /// Why a fixture's tool IDENTITY did not survive the rename, as the
-/// fixture-level check reports it. Both variants name only tool NAMES and
-/// counts, which are wire identifiers rather than caller prose.
+/// fixture-level check reports it. The variants carry the colliding names
+/// for a caller that inspects them, but `Display` renders the class and
+/// counts only: a captured tool name is client-declared and can name the
+/// operator's own MCP servers and tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolIdentityError {
     /// The `tools[]` arrays are different lengths, so no index-aligned
@@ -1130,11 +1132,12 @@ impl std::fmt::Display for ToolIdentityError {
                 "the tools[] array carries {ingress} name(s) on ingress and {wire} on the \
                  wire; the rename is prefix-only and changes no array length"
             ),
-            Self::Collision { wire, ingress } => write!(
+            Self::Collision { ingress, .. } => write!(
                 f,
-                "tool names {ingress:?} both resolve to the wire name `{wire}`; every \
+                "{} distinct ingress tool names resolve to one wire name; every \
                  individual rename is prefix-valid but tool identity collapsed and the \
-                 reverse map is ambiguous"
+                 reverse map is ambiguous",
+                ingress.len()
             ),
         }
     }

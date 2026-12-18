@@ -617,8 +617,16 @@ fn a_collision_fails_on_injectivity_though_every_divergence_is_prefix_valid() {
         collision_run
             .failures
             .iter()
-            .any(|f| f.contains("collision") && f.contains("mcp__x")),
-        "the failure must name the fixture and the collided wire name: {:?}",
+            .any(|f| f.contains("collision") && f.contains("tool identity collapsed")),
+        "the failure must name the fixture and the collision class: {:?}",
+        collision_run.failures,
+    );
+    assert!(
+        !collision_run
+            .failures
+            .iter()
+            .any(|f| f.contains("mcp__x") || f.contains("mcp_x") || f.contains("[\"x\"")),
+        "a captured tool name must not reach the failure text: {:?}",
         collision_run.failures,
     );
 }
