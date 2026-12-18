@@ -92,7 +92,9 @@ impl std::fmt::Debug for OpenAiResponsesConfig {
         let mut d = f.debug_struct("OpenAiResponsesConfig");
         d.field("id", &self.id)
             .field("auth", &"[REDACTED]")
-            .field("account_id", &self.account_id)
+            // Presence only: the account id names the ChatGPT account;
+            // keep its value out of logs.
+            .field("account_id", &self.account_id.is_some())
             .field("base_url", &self.base_url)
             .field("auth_kind", &self.auth_kind)
             .field("header_extras_len", &self.header_extras.len())

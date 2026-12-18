@@ -398,10 +398,20 @@ fn responses_dialect(ctx: &BuildContext<'_>) -> OpenaiResponsesAuthKind {
 /// An `openai-responses` provider.
 #[cfg(feature = "openai-responses")]
 async fn openai_responses_provider(ctx: &BuildContext<'_>) -> Result<Arc<dyn Provider>> {
-    let dialect = responses_dialect(ctx);
     let Some(base) = ctx.checked_base_url()? else {
         return openai_responses_cloud_provider(ctx).await;
     };
+    let cfg = openai_responses_config(ctx, base).await?;
+    Ok(Arc::new(OpenAiResponsesProvider::new(cfg)))
+}
+
+/// The provider config for an `openai-responses` entry over a base URL.
+#[cfg(feature = "openai-responses")]
+async fn openai_responses_config(
+    ctx: &BuildContext<'_>,
+    base: &str,
+) -> Result<OpenAiResponsesConfig> {
+    let dialect = responses_dialect(ctx);
     let bearer_is_oauth = matches!(ctx.plan.secret_ref(), Some(SecretRef::OAuth { .. }));
     validate_openai_responses_account_id(
         ctx.name,
@@ -437,7 +447,30 @@ async fn openai_responses_provider(ctx: &BuildContext<'_>) -> Result<Arc<dyn Pro
     cfg.installation_id = installation_id;
     cfg.client_identity = client_identity;
     cfg.persist_cookie_jar = ctx.opts.persist_cookie_jar;
-    Ok(Arc::new(OpenAiResponsesProvider::new(cfg)))
+    Ok(cfg)
+}
+
+/// [`openai_responses_config`] over a context built from its parts, for an
+/// entry whose plan has a base URL.
+#[cfg(all(test, feature = "openai-responses"))]
+pub(super) async fn openai_responses_config_for(
+    name: &str,
+    entry: &ProviderEntry,
+    secrets: Arc<dyn SecretStore>,
+    opts: BuildOptions,
+) -> Result<OpenAiResponsesConfig> {
+    let plan = plan_provider(name, entry)?;
+    let ctx = BuildContext {
+        name,
+        entry,
+        plan: &plan,
+        secrets,
+        opts,
+    };
+    let base = ctx
+        .checked_base_url()?
+        .ok_or_else(|| cloud_unavailable(name))?;
+    openai_responses_config(&ctx, base).await
 }
 
 /// An `openai-responses` provider on Bedrock's managed surface: the endpoint
@@ -869,37 +902,55 @@ impl routectl_core::TokenSource for ManagedToken {
 /// Resolve the ChatGPT account id for an openai-responses provider.
 ///
 /// Precedence:
-///   1. An operator-supplied `account_id_ref` always wins -- resolved
-///      one-shot through the `SecretStore` (env / file / literal /
-///      oauth). This is the explicit override escape hatch.
+///   1. An operator-supplied `account_id_ref` always wins. An
+///      `oauth://<provider>[#label]` reference reads the account id
+///      recorded for THAT seat through `SecretStore::account_id` (the
+///      `chatgpt_account_id` recorded at `routectl login`); a static
+///      reference (env / file) resolves one-shot through `get`.
 ///   2. Otherwise, for an `oauth://<provider>` bearer, derive the id
-///      from the logged-in session via `SecretStore::account_id` (the
-///      `chatgpt_account_id` recorded at `routectl login`, stable
-///      across token rotations). A missing session yields a clean
-///      `Error::Config` pointing the operator at `routectl login
-///      <provider>` rather than a confusing upstream 403 later.
+///      from the bearer seat's login the same way.
 ///   3. Otherwise `None`. The validator has already guaranteed this
 ///      case only arises for non-ChatgptOauth surfaces (where the id
 ///      must be absent), so `None` is correct.
+///
+/// A login with no recorded account id is a clean `Error::Config`
+/// pointing the operator at `routectl login <provider>`; no other value
+/// stands in for it.
 #[cfg(feature = "openai-responses")]
 async fn resolve_responses_account_id(ctx: &BuildContext<'_>) -> Result<Option<String>> {
     if let Some(uri) = &ctx.entry.account_id_ref {
         tracing::debug!(secret_scheme = scheme_of(uri), "resolving account id ref");
         let secret_ref = SecretRef::parse(uri)?;
+        if let SecretRef::OAuth { provider, .. } = &secret_ref {
+            return login_account_id(ctx, &secret_ref, provider).await.map(Some);
+        }
         return Ok(Some(ctx.secrets.get(&secret_ref).await?));
     }
-    let Some(parsed @ SecretRef::OAuth { provider, .. }) = ctx.plan.secret_ref() else {
-        return Ok(None);
-    };
-    match ctx.secrets.account_id(parsed).await? {
-        Some(id) => Ok(Some(id)),
-        None => Err(routectl_core::Error::Config(format!(
-            "openai-responses provider `{}`: no ChatGPT account id found for \
-             `oauth://{provider}`. Run `routectl login {provider}` first, or set \
-             `account_id_ref` explicitly.",
-            ctx.name
-        ))),
+    match ctx.plan.secret_ref() {
+        Some(parsed @ SecretRef::OAuth { provider, .. }) => {
+            login_account_id(ctx, parsed, provider).await.map(Some)
+        }
+        _ => Ok(None),
     }
+}
+
+/// The account id recorded for the `oauth://<provider>` seat `secret_ref`
+/// names.
+#[cfg(feature = "openai-responses")]
+async fn login_account_id(
+    ctx: &BuildContext<'_>,
+    secret_ref: &SecretRef,
+    provider: &str,
+) -> Result<String> {
+    if let Some(id) = ctx.secrets.account_id(secret_ref).await? {
+        return Ok(id);
+    }
+    Err(routectl_core::Error::Config(format!(
+        "openai-responses provider `{}`: no ChatGPT account id found for \
+         `oauth://{provider}`. Run `routectl login {provider}` first, or set \
+         `account_id_ref` explicitly.",
+        ctx.name
+    )))
 }
 
 /// Install the process-global codex identity from the config's resolved
@@ -1491,3 +1542,7 @@ mod build_tests;
 #[cfg(test)]
 #[path = "build_placeholder_tests.rs"]
 mod build_placeholder_tests;
+
+#[cfg(all(test, feature = "openai-responses"))]
+#[path = "responses_account_wire_tests.rs"]
+mod responses_account_wire_tests;

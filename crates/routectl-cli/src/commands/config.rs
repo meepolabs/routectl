@@ -1051,3 +1051,153 @@ mod check_resolution_order_tests {
         assert_eq!(gets, 0);
     }
 }
+
+#[cfg(test)]
+mod check_account_metadata_tests {
+    //! `config check` builds a Codex member whose `account_id_ref` is a
+    //! managed login by reading that seat's recorded account id from the
+    //! credentials file: no refresh, no write, even for a due seat.
+
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use routectl_auth::oauth::testing::{ScriptedRefresh, ScriptedRefreshFlow};
+    use routectl_auth::oauth::unix_now;
+    use routectl_auth::{OAuthStore, SecretRef, SecretStore};
+    use routectl_router::Config;
+    use routectl_testkit::ScopedEnv;
+
+    use crate::commands::config_member_build::{OfflineCheckStore, member_build_errors};
+
+    /// A Codex seat pooled behind model `gpt`, its account id read from
+    /// another seat of the same login.
+    const CODEX_POOL: &str = "[providers.seat-a]\n\
+         format = \"openai-responses\"\n\
+         base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+         credential = \"oauth://codex#seat-a\"\n\
+         auth = \"bearer\"\n\
+         account_id_ref = \"oauth://codex#seat-b\"\n\
+         [pools.beta]\n\
+         members = [\"seat-a\"]\n\
+         [models.gpt]\n\
+         provider = \"beta\"\n\
+         upstream = \"gpt-5-codex\"\n";
+
+    fn seat(token: &str, expires_at_unix: u64, account_id: Option<&str>) -> serde_json::Value {
+        serde_json::json!({
+            "access_token": token,
+            "refresh_token": "rtok-synthetic",
+            "token_type": "Bearer",
+            "expires_at_unix": expires_at_unix,
+            "scopes": [],
+            "account": { "email": null, "account_id": account_id },
+            "obtained_at_unix": 0
+        })
+    }
+
+    fn write_credentials(file: &Path, seats: &[(&str, serde_json::Value)]) {
+        let providers: serde_json::Map<String, serde_json::Value> = seats
+            .iter()
+            .map(|(key, rec)| ((*key).to_string(), rec.clone()))
+            .collect();
+        let doc = serde_json::json!({ "schema_version": 1, "providers": providers });
+        std::fs::write(file, serde_json::to_vec(&doc).expect("json")).expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
+    }
+
+    /// A scripted store over `seats`; any refresh POST is counted by the flow.
+    async fn scripted(
+        file: &Path,
+        seats: &[(&str, serde_json::Value)],
+    ) -> (Arc<ScriptedRefreshFlow>, OAuthStore) {
+        write_credentials(file, seats);
+        let flow = Arc::new(ScriptedRefreshFlow::new(ScriptedRefresh::Mint(
+            "tok-canary-synthetic-minted".into(),
+        )));
+        let oauth = OAuthStore::open_with_scripted_refresh_for_tests(file, Arc::clone(&flow))
+            .await
+            .expect("open the scripted store");
+        (flow, oauth)
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn check_reads_an_oauth_account_ref_from_the_store_without_refreshing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
+        let _cookie = ScopedEnv::unset("ROUTECTL_COOKIE_FILE");
+        runtime().block_on(async {
+            // Arrange: both seats are due for refresh; only seat-b records
+            // an account id. A second store over the same records, without
+            // seat-b's account id, is the control that the slot is read.
+            let due = unix_now() - 60;
+            let config: Config = toml::from_str(CODEX_POOL).expect("fixture parses");
+            let file = dir.path().join("credentials.json");
+            let (flow, oauth) = scripted(
+                &file,
+                &[
+                    ("codex#seat-a", seat("tok-canary-synthetic-a", due, None)),
+                    (
+                        "codex#seat-b",
+                        seat(
+                            "tok-canary-synthetic-b",
+                            due,
+                            Some("acct-canary-synthetic-b"),
+                        ),
+                    ),
+                ],
+            )
+            .await;
+            let before = std::fs::read(&file).expect("read credentials");
+            let control_file = dir.path().join("control-credentials.json");
+            let (control_flow, control_oauth) = scripted(
+                &control_file,
+                &[
+                    ("codex#seat-a", seat("tok-canary-synthetic-a", due, None)),
+                    ("codex#seat-b", seat("tok-canary-synthetic-b", due, None)),
+                ],
+            )
+            .await;
+
+            // Act
+            let refusals =
+                member_build_errors(&config, Arc::new(OfflineCheckStore::over(Some(oauth)))).await;
+            let control = member_build_errors(
+                &config,
+                Arc::new(OfflineCheckStore::over(Some(control_oauth.clone()))),
+            )
+            .await;
+            let live_probe = control_oauth
+                .probe_credential(&SecretRef::parse("oauth://codex#seat-a").expect("ref"))
+                .await;
+
+            // Assert
+            assert!(refusals.is_empty(), "the member builds from the stored id");
+            assert_eq!(flow.post_count(), 0, "config check must not refresh");
+            let after = std::fs::read(&file).expect("read credentials");
+            assert!(before == after, "config check must not write credentials");
+            assert_eq!(
+                control.len(),
+                1,
+                "control: no recorded id refuses the member"
+            );
+            assert_eq!(live_probe, Ok(()));
+            assert_eq!(
+                control_flow.post_count(),
+                1,
+                "control: the live probe refreshes a due seat"
+            );
+        });
+    }
+}

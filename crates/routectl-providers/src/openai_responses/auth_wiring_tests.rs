@@ -75,3 +75,26 @@ fn config_debug_redacts_auth_token() {
         "Debug must mark the auth field redacted; got: {dbg}"
     );
 }
+
+/// Debug for `OpenAiResponsesConfig` shows whether an account id is set,
+/// never its value.
+#[test]
+fn config_debug_shows_account_id_presence_only() {
+    // Arrange
+    let canary = "acct-canary-synthetic-debug";
+    let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "tok-canary-synthetic");
+    cfg.account_id = Some(canary.into());
+
+    // Act
+    let dbg = format!("{cfg:?}");
+
+    // Assert
+    assert!(
+        dbg.contains("account_id: true"),
+        "Debug must mark the account id as present"
+    );
+    assert!(
+        !dbg.contains(canary),
+        "Debug must not render the account id value"
+    );
+}

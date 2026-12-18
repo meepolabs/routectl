@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct CountingStore {
     calls: AtomicUsize,
+    account_reads: AtomicUsize,
 }
 
 impl CountingStore {
@@ -24,6 +25,11 @@ impl CountingStore {
 
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    #[cfg(feature = "openai-responses")]
+    fn account_reads(&self) -> usize {
+        self.account_reads.load(Ordering::SeqCst)
     }
 }
 
@@ -51,6 +57,7 @@ impl SecretStore for CountingStore {
     }
     async fn account_id(&self, _: &SecretRef) -> routectl_core::Result<Option<String>> {
         self.touch();
+        self.account_reads.fetch_add(1, Ordering::SeqCst);
         Ok(Some("counted-account".to_string()))
     }
     async fn list_seats(&self, sr: &SecretRef) -> routectl_core::Result<Vec<SecretRef>> {
@@ -436,7 +443,11 @@ async fn a_second_slot_naming_another_vendor_refuses_before_any_store_call() {
     )
     .await;
     assert!(built.is_ok(), "{:?}", built.err());
-    assert!(direct.calls() > 0, "its own account id slot is read");
+    assert_eq!(
+        direct.account_reads(),
+        1,
+        "its own account id slot is read as account metadata"
+    );
 }
 
 /// Positive control for the Bedrock credential path of
