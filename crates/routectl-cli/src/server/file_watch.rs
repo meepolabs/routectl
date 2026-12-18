@@ -494,11 +494,12 @@ mod tests {
         // into place rather than written: a plain write over a non-empty
         // file can surface as two data events (truncate, then write), and
         // two data events can expire in different debouncer ticks and send
-        // a second Credentials after this point. A rename leaves the
-        // target with one reload-matching event, so this one
-        // Credentials is the readiness write's only
-        // request, and any later Credentials fails the routing assertion
-        // below instead of passing as setup traffic.
+        // a second Credentials after this point. A rename delivers every
+        // reload-matching event for the target in one batch (see
+        // rename_into_place_emits_one_reload), so this one Credentials is
+        // the readiness update's only request, and any later Credentials
+        // fails the routing assertion below instead of passing as setup
+        // traffic.
         rename_into_place(&credentials, br#"{"ready":true}"#);
         let ready = wait_for_one(&mut rx, StdDuration::from_secs(3)).await;
         assert_eq!(
@@ -539,16 +540,18 @@ mod tests {
         // post-rename state and emit exactly one ReloadRequest
         // even though the temp path is also under the watched
         // parent. Exactly one holds across batches here, unlike a
-        // burst of plain writes, because the target ends up with one
-        // reload-matching event. The debouncer drops data writes that
-        // follow a create in the same queue, and at the rename it moves
-        // the tempfile's queue onto the target, where the Create is that
-        // event. If the tempfile's Create has already expired by the
-        // rename, a rename event goes to the front of the target's queue
-        // instead; events expire front first, so anything queued behind
-        // it is delivered in the same batch. The queue can also carry
-        // retargeted Access events, which the handler
-        // filters. This assumes nothing else touches the target during
+        // burst of plain writes, because every reload-matching event
+        // for the target is delivered in one batch and the handler
+        // dedupes per batch. At the rename the debouncer moves the
+        // tempfile's queue onto the target. While the tempfile's
+        // Create is still queued, data writes after it are dropped and
+        // the Create is the only matching event. If the Create has
+        // already expired, the rename event goes to the front of the
+        // target's queue, ahead of any retained data write; events
+        // expire front first, so those behind it leave in the same
+        // batch. Retargeted Access events are filtered by the handler.
+        // This assumes Linux inotify delivers the rename pair in order
+        // without overflow and nothing else touches the target during
         // the test.
         let dir = tempdir().unwrap();
         let target = dir.path().join("credentials.json");
