@@ -5870,7 +5870,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (a name prints as written, anything else as `NOT_AN_ENV_NAME_SHOWN`), which
   `SecretRef`'s Debug also uses
 - `src/memory_store.rs` -- default in-process `SecretStore` resolving
-  env/file/literal references at read-time; an unset var is named through
+  env/file references at read-time (`literal:` rejected); an unset var is named through
   `env_name_for_display`. `MemoryStore::validate` runs the same resolver as
   `get` without logging and returns only the payload-free `SecretRefProblem`
   (`Unresolved` / `Empty`)
@@ -6019,7 +6019,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 ### Tests
 
 - `tests/secret_resolution.rs` -- `SecretRef::parse` happy/error paths plus
-  `MemoryStore` env/file resolution
+  `MemoryStore` env/file resolution, `validate` agreement with `get` (no value,
+  no log), and FIFO / symlink `file://` refs handled without blocking
 - `tests/codex_refresh_tracing.rs` -- refresh-flow tracing coverage for the
   codex (chatgpt-oauth) provider; drives the public refresh path against a
   test-owned loopback sinkhole (the pinned token host resolved to it, so no
@@ -6564,6 +6565,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Anthropic-dialect route that forgets the MITM const fails a test too;
   the `/v1/*` routes take `status_gate::ingress_host_guard` when the resolved
   token set is empty, and `resolve_listener_tokens` logs one INFO line saying so),
+  the `[server.auth].tokens` walk startup shares with `config check`
+  (`each_listener_token`; `validate_listener_tokens` is the value-free check),
   the graceful
   bounded-drain shutdown
   (`serve_with_bounded_drain` + `drain_deadline_watcher` + `DRAIN_DEADLINE`),
@@ -9016,7 +9019,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   suite's errors and warnings unchanged (only `check` and `doctor` render the
   warning half; the gate callers read `errors` alone). Once validation passes, `check` also runs the pool-member
   build over `config_member_build::OfflineCheckStore`, so it refuses the same
-  member configs serve and reload refuse. `EXAMPLE_CONFIG`
+  member configs serve and reload refuse. `check` also reports the
+  `[server.auth].tokens` entry `serve` would refuse (`listener_token_error`
+  over `server::validate_listener_tokens`). `EXAMPLE_CONFIG`
   is the ONE `include_str!` of `examples/config.toml`, named by `config
   example` and by `init --scaffold`'s `STARTER_CONFIG`; an ungated test
   gate-loads it so no build can emit an example it cannot itself parse, and a
@@ -10251,8 +10256,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   tests
 - `tests/config_check_listener.rs` -- real-binary pins for `config check` over
   `[server.auth].tokens`: each source startup refuses fails check at the same
-  entry, usable tokens and auth-off pass, and no failing line carries the ref,
-  value, variable name or file path
+  entry, usable tokens and auth-off pass, a FIFO token is refused without
+  blocking, and no failing line carries the ref, value, variable name or file path
 - `tests/provider_add.rs` -- integration floor for `provider add`: drives the
   REAL command into a temp current-version config for each credential shape (`env://`,
   managed `file://`, `oauth://`, `forwarded`) and asserts the
