@@ -11,7 +11,7 @@ screen.
 1. **Keep the exact error text.** Copy the message your harness or `curl` showed. The first words tell you
    who refused the request:
    - `upstream error (HTTP <status>)` means the provider answered and refused. Status `0` is the exception:
-     no answer came back.
+     no HTTP failure status from the provider was recorded (see below).
    - `no eligible target for this request` means routectl refused before calling a provider.
    - `alias ... not configured` means routectl has no route for that model name.
    - A connection error means routectl was not reached at all.
@@ -115,21 +115,26 @@ The provider answered that something in the request is not valid for that model.
 names what. If the same request works when sent to the provider directly, this is worth
 [reporting](#report-a-problem).
 
-**The provider did not answer.**
+**No upstream HTTP status.**
 
 ```
 upstream error (HTTP 0)
 ```
 
-The client receives HTTP 502 with this message. Status 0 is routectl's internal status for an attempt that got
-no answer at all, for one of two reasons, which the failure class tells apart:
+When the request fails before a response has started, the client receives HTTP 502 with this message;
+when the provider sent an error message of its own, it follows a colon. Status 0 is routectl's internal status for a failed attempt with no upstream HTTP failure
+status recorded. The failure class tells the causes apart. The common ones are:
 
 - `network-error`: the connection failed. The network is down, or the provider's address is wrong.
 - `timeout`: routectl's own deadline ran out first (`request_timeout_ms`, or `stream_first_byte_timeout_ms`
   for a stream). The provider may be overloaded, or the deadline too short for the request.
 
-The class is `resolved_class` in the usage ledger, the key of the `/status/usage` error breakdown
-(`errors_by_class`), and `effective_class` (`timeout` or `network_error`) in the logs.
+Other classes can carry status 0 too: an OpenAI Responses provider that answers HTTP 200 and then reports the
+response `failed` or `cancelled` is also recorded at status 0, with its own failure class.
+
+The class is `effective_class` in the logs (`timeout`, `network_error`, ...) and `resolved_class` in the
+usage ledger. The `/status/usage` error breakdown (`errors_by_class`) counts inference requests only; a
+token-count failure is in the ledger and the logs but not in that breakdown.
 
 ## routectl refused the request
 

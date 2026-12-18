@@ -2395,11 +2395,14 @@ set, independent of the retry/fallback decision:
 count that outlived `request_timeout_ms`, or a stream with no content
 within `stream_first_byte_timeout_ms`. `network-error` is a transport
 failure (a refused or reset connection, a TLS or DNS failure). Both carry
-the internal upstream status 0 and reach the client the same way: HTTP 502
-with the message `upstream error (HTTP 0)`. The class tells them apart:
-`timeout` or `network_error` in the logs, `timeout` or `network-error` in
-the usage ledger's `resolved_class` and the `/status/usage` error
-breakdown. Without its own count,
+the internal upstream status 0, which means no upstream HTTP failure status
+was recorded; they are its common causes, not the only ones. Both reach the
+client the same way: HTTP 502 with the message `upstream error (HTTP 0)`.
+The class tells them apart: `timeout` or `network_error` in the logs, and
+`timeout` or `network-error` in the usage ledger's `resolved_class`. The
+`/status/usage` error breakdown (`errors_by_class`) counts inference
+requests only, so a token-count deadline appears in the ledger and the
+logs but not there. Without its own count,
 `timeout` takes the resolved `network-error` cap, so a config that sets
 only `network-error = 0` also stops same-target retries after a
 deadline; `timeout = <n>` (zero included) overrides that for deadlines
@@ -5565,7 +5568,8 @@ each series bucket. An error request with no recorded class counts under
 `unclassified`, and a class token this build does not know keeps its own
 key. A set with no errors carries `{}`. The class is a measure, never a
 `group_by` token. The `/status/usage` panel's `errors_by_class` uses the
-same class vocabulary.
+same class vocabulary. It counts inference requests only: token-count
+rows are left out, as they are from the rest of the metric set.
 
 The timing, throughput, context and cache-hit figures of every metric set
 mean what their names say. `ttft_avg_ms` and `ttft_max_ms` are the mean and

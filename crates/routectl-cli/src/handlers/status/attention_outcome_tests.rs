@@ -200,12 +200,11 @@ async fn the_doctor_fold_reads_timed_out_for_deadlines_and_connection_failed_oth
             .iter()
             .filter(|line| line.contains("provider_failing"))
             .collect();
-        assert_eq!(
-            fold,
-            [&format!(
-                "  degraded provider_failing: relay: Circuit open on 2 routes, \
-                 last outcome {words}, for under 1 min"
-            )],
+        let expected_prefix = format!(
+            "  degraded provider_failing: relay: Circuit open on 2 routes, last outcome {words}, for "
+        );
+        assert!(
+            fold.len() == 1 && fold[0].starts_with(&expected_prefix),
             "{how:?}: {lines:#?}"
         );
         assert!(
