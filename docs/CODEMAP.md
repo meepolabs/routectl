@@ -9305,7 +9305,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   builder `main` installs via `init`) and `EscapingFields`, the field
   formatter that escapes control, format, separator and default-ignorable
   characters (`needs_escape`, per `routectl_core::is_hidden_or_control`)
-- `src/test_child.rs` -- `in_child(module, test, extra_env, body)`
+- `src/test_child_tests.rs` -- `in_child(module, test, extra_env, body)`
   (`cfg(test)`): runs one test's body in a child copy of the test binary over
   a scratch config home and an allowlisted environment, with a bounded wait
   and a pass marker; `current_thread` drives an async body

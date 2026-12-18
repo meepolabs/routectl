@@ -1152,7 +1152,9 @@ fn full_run_leaves_config_dir_byte_identical() {
                 // whole run, makes that read a refused dial no other process
                 // can answer.
                 let daemon = tokio::net::TcpSocket::new_v4().expect("socket");
-                daemon.bind("127.0.0.1:0".parse().unwrap()).expect("bind");
+                daemon
+                    .bind("127.0.0.1:0".parse().expect("loopback addr"))
+                    .expect("bind");
                 let daemon_port = daemon.local_addr().expect("addr").port();
                 let config_path = cfg_dir.join("config.toml");
                 std::fs::write(
