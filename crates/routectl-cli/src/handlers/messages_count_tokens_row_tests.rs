@@ -21,6 +21,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 use crate::server::AppState;
+use crate::server::test_support::drain_usage_writer_strict;
 
 const COUNT_BODY: &str = r#"{"model":"a","messages":[{"role":"user","content":"hi"}]}"#;
 const WINDOW_FROM: i64 = 0;
@@ -127,6 +128,18 @@ fn router_with(double: CountDouble) -> routectl_router::Router {
     router
 }
 
+/// Create the usage schema before the writer starts, so creating and
+/// migrating a fresh database is not charged to the drain deadline of a
+/// writer shut down moments after it starts. First open of a fresh database
+/// is covered by the usage crate's writer and db tests.
+async fn create_schema(db_path: &Path) {
+    let path = db_path.to_path_buf();
+    tokio::task::spawn_blocking(move || routectl_usage::open(&path).map(drop))
+        .await
+        .expect("schema task")
+        .expect("create the usage schema before the writer starts");
+}
+
 /// What one request left behind: the client status, the `x-request-id` the
 /// client received, and the ledger it wrote to.
 struct Posted {
@@ -142,6 +155,7 @@ struct Posted {
 async fn post_count(double: CountDouble, body: &'static str) -> Posted {
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
+    create_schema(&db_path).await;
     let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state = AppState::for_test_with_usage(
         Arc::new(arc_swap::ArcSwap::from_pointee(router_with(double))),
@@ -171,9 +185,7 @@ async fn post_count(double: CountDouble, body: &'static str) -> Posted {
     to_bytes(resp.into_body(), usize::MAX)
         .await
         .expect("response body drains");
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("usage writer shutdown");
+    drain_usage_writer_strict(writer).await;
     Posted {
         status,
         response_request_id,
@@ -331,6 +343,7 @@ async fn a_count_row_keeps_no_session_id_while_an_inference_row_keeps_it() {
     const SESSION: &str = "count-row-session-5d1e";
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
+    create_schema(&db_path).await;
     let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state = AppState::for_test_with_usage(
         Arc::new(arc_swap::ArcSwap::from_pointee(router_with(
@@ -372,9 +385,8 @@ async fn a_count_row_keeps_no_session_id_while_an_inference_row_keeps_it() {
             .await
             .expect("response body drains");
     }
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("usage writer shutdown");
+    drop(app);
+    drain_usage_writer_strict(writer).await;
 
     // Assert
     let conn = rusqlite::Connection::open(&db_path).expect("read open");
@@ -428,6 +440,7 @@ async fn a_count_aborted_mid_dispatch_writes_one_cancelled_row_at_its_last_targe
     };
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
+    create_schema(&db_path).await;
     let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state = AppState::for_test_with_usage(
         Arc::new(arc_swap::ArcSwap::from_pointee(router_with(double))),
@@ -452,9 +465,7 @@ async fn a_count_aborted_mid_dispatch_writes_one_cancelled_row_at_its_last_targe
     let joined = tokio::time::timeout(wait, handler)
         .await
         .expect("the aborted handler finishes");
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("usage writer shutdown");
+    drain_usage_writer_strict(writer).await;
 
     // Assert
     assert!(joined.is_err_and(|e| e.is_cancelled()));

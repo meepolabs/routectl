@@ -16,7 +16,7 @@ use routectl_core::ChatChunk;
 use routectl_core::wire_check::StreamExit;
 use routectl_router::Router;
 use routectl_router::wire_check_state::{CheckOutcome, WireCheckSnapshot};
-use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageHandle, UsageWriter};
+use routectl_usage::{CHANNEL_CAPACITY, Outcome, ShutdownOutcome, UsageHandle, UsageWriter};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -34,6 +34,7 @@ use crate::ingress::{
     StreamErrorClass, StreamRequestContext,
 };
 use crate::server::AppState;
+use crate::server::test_support::drain_usage_writer_strict;
 
 const SESSION: &str = "sess-row-order";
 const ROW_WAIT: Duration = Duration::from_secs(10);
@@ -42,6 +43,11 @@ type RouterSwap = Arc<arc_swap::ArcSwap<Router>>;
 
 /// A usage ledger on a temp database, the handle the ingress writes through,
 /// and the writer that persists it.
+///
+/// The schema is created before the writer starts, so creating and migrating
+/// a fresh database is not charged to the drain deadline of a writer shut
+/// down moments after it starts. First open of a fresh database is covered
+/// by the usage crate's writer and db tests.
 struct Ledger {
     handle: Option<UsageHandle>,
     writer: Option<UsageWriter>,
@@ -57,9 +63,14 @@ struct Row {
 }
 
 impl Ledger {
+    /// Start a ledger outside any runtime, where the schema's blocking open
+    /// stalls no worker.
     fn start() -> Self {
         let dir = tempfile::tempdir().expect("usage tempdir");
         let db_path = dir.path().join("usage.db");
+        routectl_usage::open(&db_path)
+            .map(drop)
+            .expect("create the usage schema before the writer starts");
         let (handle, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
         Self {
             handle: Some(handle),
@@ -69,6 +80,13 @@ impl Ledger {
         }
     }
 
+    /// [`Self::start`] from inside a runtime, on the blocking pool.
+    async fn started() -> Self {
+        tokio::task::spawn_blocking(Self::start)
+            .await
+            .expect("ledger start task")
+    }
+
     fn state(&self, swap: &RouterSwap) -> Arc<AppState> {
         AppState::for_test_with_usage(
             Arc::clone(swap),
@@ -76,20 +94,22 @@ impl Ledger {
         )
     }
 
-    /// [`Self::rows`] outside any runtime.
+    /// [`Self::rows`] outside any runtime, where blocking on the drain stalls
+    /// no worker.
     fn rows_blocking(mut self) -> Vec<Row> {
         drop(self.handle.take());
-        self.writer.take().expect("writer present").shutdown();
+        assert_eq!(
+            self.writer.take().expect("writer present").shutdown(),
+            ShutdownOutcome::Drained,
+            "the usage writer must drain every queued row before its deadline"
+        );
         read_rows(&self.db_path)
     }
 
     /// Drain the writer once every other handle is gone, and read every row.
     async fn rows(mut self) -> Vec<Row> {
         drop(self.handle.take());
-        let writer = self.writer.take().expect("writer present");
-        tokio::task::spawn_blocking(move || writer.shutdown())
-            .await
-            .expect("usage writer shutdown");
+        drain_usage_writer_strict(self.writer.take().expect("writer present")).await;
         read_rows(&self.db_path)
     }
 }
@@ -168,7 +188,7 @@ async fn swap_over(dialect: Dialect, base: &str) -> RouterSwap {
 async fn rows_after_a_dropped_member(dialect: Dialect, stream: bool) -> (Vec<Row>, i64) {
     let server = upstream(dialect, stream, None).await;
     let swap = swap_over(dialect, &server.uri()).await;
-    let ledger = Ledger::start();
+    let ledger = Ledger::started().await;
 
     let resp = respond(dialect, ledger.state(&swap), stream, Render::Dropping).await;
     to_bytes(resp.into_body(), usize::MAX)
@@ -222,7 +242,7 @@ fn live_samples(router: &Router) -> (usize, usize) {
 async fn a_complete_body_fully_read_writes_one_ok_row_and_one_k_and_calibration_sample() {
     let server = upstream(Dialect::Chat, false, None).await;
     let swap = swap_over(Dialect::Chat, &server.uri()).await;
-    let ledger = Ledger::start();
+    let ledger = Ledger::started().await;
     let resp = respond(Dialect::Chat, ledger.state(&swap), false, Render::AsShipped).await;
     let before = live_samples(&swap.load());
 
@@ -250,7 +270,7 @@ fn handed_off_then_ok() -> Vec<Step> {
 async fn a_complete_body_dropped_unread_writes_one_disconnect_row_and_no_sample() {
     let server = upstream(Dialect::Chat, false, None).await;
     let swap = swap_over(Dialect::Chat, &server.uri()).await;
-    let ledger = Ledger::start();
+    let ledger = Ledger::started().await;
     let resp = respond(Dialect::Chat, ledger.state(&swap), false, Render::AsShipped).await;
 
     order_probe::start();
@@ -282,7 +302,7 @@ async fn a_complete_body_served_by_hyper_writes_its_row_after_the_compare() {
     let dialect = Dialect::Chat;
     let server = upstream(dialect, false, None).await;
     let swap = swap_over(dialect, &server.uri()).await;
-    let ledger = Ledger::start();
+    let ledger = Ledger::started().await;
     let state = ledger.state(&swap);
     let app = axum::Router::new().route(
         "/v1/chat/completions",
@@ -446,7 +466,7 @@ async fn upstream_for(exit: Exit) -> (Option<MockServer>, String) {
 
 async fn run_exit(exit: Exit) -> ExitRun {
     let dialect = Dialect::Anthropic;
-    let ledger = Ledger::start();
+    let ledger = Ledger::started().await;
     let (_server, base) = upstream_for(exit).await;
     let swap = swap_over(dialect, &base).await;
     order_probe::start();
@@ -667,7 +687,7 @@ impl IngressAdapter for EmptyBody {
 async fn an_empty_complete_body_writes_one_ok_row_without_being_polled() {
     let server = upstream(Dialect::Chat, false, None).await;
     let swap = swap_over(Dialect::Chat, &server.uri()).await;
-    let ledger = Ledger::start();
+    let ledger = Ledger::started().await;
     let resp = ingress_handle(
         ledger.state(&swap),
         headers(),

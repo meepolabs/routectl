@@ -14,6 +14,7 @@ use super::tests::{CHECK_EVERY, Dialect, router};
 use crate::handlers::ingress_handle::ingress_handle;
 use crate::ingress::anthropic::AnthropicIngress;
 use crate::server::AppState;
+use crate::server::test_support::drain_usage_writer_strict;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -100,6 +101,13 @@ async fn rows_after_aborting_mid_dispatch(stream: bool) -> Vec<CancelRow> {
     ));
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
+    // The schema exists before the writer starts, so creating and migrating
+    // a fresh database is not charged to the drain deadline.
+    let schema_path = db_path.clone();
+    tokio::task::spawn_blocking(move || routectl_usage::open(&schema_path).map(drop))
+        .await
+        .expect("schema task")
+        .expect("create the usage schema before the writer starts");
     let (usage, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
     let state = AppState::for_test_with_usage(Arc::clone(&swap), usage.clone());
     let body =
@@ -126,9 +134,7 @@ async fn rows_after_aborting_mid_dispatch(stream: bool) -> Vec<CancelRow> {
     );
     drop(usage);
     drop(swap);
-    tokio::task::spawn_blocking(move || writer.shutdown())
-        .await
-        .expect("usage writer shutdown");
+    drain_usage_writer_strict(writer).await;
     read_rows(&db_path)
 }
 
