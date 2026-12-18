@@ -1271,6 +1271,11 @@ order:
 - provider `anthropic-beta` -> `"claude-code-20250219,oauth-2025-04-20"`
 - model `anthropic-beta` -> `"context-1m-2025-08-07"`
 
+A model that enables a larger window this way and should stay reachable
+as a fallback after a context-window failure on the same upstream id
+also declares that window (`context_window`; see
+[Retry and fallback defaults](#retry-and-fallback-defaults)).
+
 Result: `req.anthropic_beta = ["foo", "claude-code-20250219",
 "oauth-2025-04-20", "context-1m-2025-08-07"]`. The Anthropic-API
 egress reads `req.anthropic_beta` and emits ONE
@@ -3007,6 +3012,7 @@ stream_first_byte_timeout_ms = 60000          # provider default
 provider                     = "bedrock"
 upstream                     = "us.anthropic.claude-opus-4-7-v1:0"
 header_extras                = { "anthropic-beta" = "context-1m-2025-08-07" }
+context_window               = 1000000        # the window the beta enables
 stream_first_byte_timeout_ms = 300000         # opus override
 
 [models.haiku45]
