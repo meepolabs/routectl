@@ -355,6 +355,14 @@ async fn a_missing_account_id_refuses_the_build_without_a_fallback_value() {
             withheld: Some("seat `b'"),
         },
         Missing {
+            case: "explicit oauth ref whose label the login flag reads as an option",
+            entry: codex("oauth://codex#seat-a").with_account_id_ref("oauth://codex#-seat-b"),
+            seats: vec![("codex#seat-a", seat(TOKEN_A, Some(ACCOUNT_A)))],
+            login: "`routectl login codex --label` with that seat's label",
+            alternative: "or change `account_id_ref`",
+            withheld: Some("-seat-b"),
+        },
+        Missing {
             case: "omitted ref with no account id on the bearer seat",
             entry: codex("oauth://codex#seat-b"),
             seats: vec![

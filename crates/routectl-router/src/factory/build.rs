@@ -967,13 +967,16 @@ async fn login_account_id(
 
 /// The `routectl login` command, in backticks, that records an account id
 /// for seat `label` of `provider`. A label prints only when it is one plain
-/// shell word: seat labels are free text, and any other label would need
-/// quoting to run as written, so the hint names the flag without it.
+/// shell word that does not start with `-`: seat labels are free text, any
+/// other label would need quoting to run as written, and `--label` does not
+/// take a value that reads as an option, so the hint names the flag without it.
 #[cfg(feature = "openai-responses")]
 fn seat_login_hint(provider: &str, label: Option<&str>) -> String {
     let is_plain_word = |word: &str| {
-        word.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        !word.starts_with('-')
+            && word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
     };
     match label {
         None => format!("`routectl login {provider}`"),
