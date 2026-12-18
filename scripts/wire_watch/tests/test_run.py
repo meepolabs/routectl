@@ -1216,11 +1216,12 @@ class SeatExpiryTests(RunTestCase):
         self.assertRegex(done.stderr, r"event=deadline-shortened deadline_s=2 requested_s=43200 ")
         self.assertEqual(sorted(self.rig.records("start")), cells[:1])
         states = self.states()
-        self.assertIs(states[cells[0]].state, CellState.EXITED)
+        admitted = states[cells[0]]
+        self.assertEqual((admitted.state, admitted.rc, admitted.detail), (CellState.EXITED, 0, None))
         for cell in cells[1:]:
             with self.subTest(cell=cell):
                 self.assertEqual((states[cell].state, states[cell].reason), (CellState.CAP_REACHED, "deadline"))
-        self.assertTrue(any(ledger.bound_stopped(e) for e in self.rig.ledger().entries))
+        self.assertEqual([c for c in cells if ledger.bound_stopped(states[c])], cells[1:])
         paths = matrix.Paths.from_root(REPO)
         built = report.build(self.rig.report, paths, report.context(paths, None), "2026-01-01T00:00:00Z")
         self.assertFalse(built.complete)
