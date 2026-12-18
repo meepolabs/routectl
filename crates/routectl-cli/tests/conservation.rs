@@ -38,7 +38,8 @@ use common::replay::{
 /// The one line a checkout with no driver fixtures must print.
 ///
 /// The driver corpus is tracked, so this line means a broken checkout or
-/// a deleted corpus. A leg that proves nothing must SAY it proves nothing: a bare green test result over an empty corpus is
+/// a deleted corpus. A leg that proves nothing must SAY it proves
+/// nothing: a bare green test result over an empty corpus is
 /// indistinguishable from a real gate, and the whole point of this
 /// harness is that the distinction stays visible.
 ///

@@ -103,14 +103,15 @@
 //! `resign_cch_in_place`
 //! (`crates/routectl-providers/src/claude_signing.rs`) rewrites five
 //! lowercase hex characters of one `cch=` token inside the `system`
-//! billing block AFTER the outgoing-body trace is emitted. It is present
-//! in 133 of the 250 live-box outgoing bodies, is length-preserving, and
-//! is a silent no-op when the token is absent. So the captured outgoing
-//! body differs from the true transmitted bytes by exactly those five
-//! characters, and this harness -- which compares captured ingress to
-//! captured outgoing -- cannot see them. Conservation here therefore
-//! proves structural conservation up to that token; a byte-identical
-//! deletion gate inherits the same limit.
+//! billing block AFTER the outgoing-body trace is emitted. It was present
+//! in 133 of 250 outgoing bodies of a private corpus measured on
+//! 2026-08-26 that no longer exists (no test asserts that count); it is
+//! length-preserving, and is a silent no-op when the token is absent. So
+//! the captured outgoing body differs from the true transmitted bytes by
+//! exactly those five characters, and this harness -- which compares
+//! captured ingress to captured outgoing -- cannot see them. Conservation
+//! here therefore proves structural conservation up to that token; a
+//! byte-identical deletion gate inherits the same limit.
 //!
 //! The transform gets NO exception entry: it produces no
 //! ingress-vs-outgoing divergence at all, so an entry for it would match

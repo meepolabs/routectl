@@ -612,7 +612,8 @@ const TRUNCATION_MARKER_WINDOW: usize =
 /// value. Only a clipped body has the marker as its final bytes.
 ///
 /// The empirical case for full-marker over bare-phrase matching, from
-/// the live-box corpus at 250 fixtures: the bare phrase matches 12
+/// a 250-fixture private corpus measured on 2026-08-26 that no longer
+/// exists (no test asserts these counts): the bare phrase matches 12
 /// files, every one of them legitimate prompt content (a captured
 /// system-reminder reading "...which was truncated at 27748 chars") and
 /// every one of them valid JSON; the full marker matches 0. A
