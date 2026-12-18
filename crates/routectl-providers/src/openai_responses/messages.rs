@@ -1889,9 +1889,21 @@ impl PartLocation {
 /// object. A value of any other JSON type has no string form to carry, so it
 /// fails the request.
 fn string_slot(id: &str, obj: &Value, key: &str, at: PartLocation, part: &str) -> Result<String> {
+    str_slot(id, obj, key, at, part).map(str::to_owned)
+}
+
+/// Borrowing form of [`string_slot`], for a value only read into a larger
+/// string.
+fn str_slot<'a>(
+    id: &str,
+    obj: &'a Value,
+    key: &str,
+    at: PartLocation,
+    part: &str,
+) -> Result<&'a str> {
     match obj.get(key) {
-        None | Some(Value::Null) => Ok(String::new()),
-        Some(Value::String(s)) => Ok(s.clone()),
+        None | Some(Value::Null) => Ok(""),
+        Some(Value::String(s)) => Ok(s.as_str()),
         Some(_) => Err(Error::normalize_request(
             id,
             format!(
@@ -1954,7 +1966,7 @@ fn translate_image_source(
                 .get("media_type")
                 .and_then(|m| m.as_str())
                 .unwrap_or("application/octet-stream");
-            let data = string_slot(id, source, "data", PartLocation::UserMessage, "image")?;
+            let data = str_slot(id, source, "data", PartLocation::UserMessage, "image")?;
             Ok(Some(ResponsesContentItem::InputImage {
                 image_url: format!("data:{media_type};base64,{data}"),
                 detail: None,
@@ -2144,7 +2156,7 @@ fn translate_tool_image_source(
                 .get("media_type")
                 .and_then(|m| m.as_str())
                 .unwrap_or("application/octet-stream");
-            let data = string_slot(id, source, "data", PartLocation::ToolResult, "image")?;
+            let data = str_slot(id, source, "data", PartLocation::ToolResult, "image")?;
             Ok(Some(FunctionCallOutputContentItem::InputImage {
                 image_url: format!("data:{media_type};base64,{data}"),
                 detail: None,

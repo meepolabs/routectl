@@ -309,6 +309,119 @@ fn tool_result_image_source_with_empty_base64_data_forwards_an_empty_data_uri() 
 }
 
 #[test]
+fn user_image_source_with_absent_or_null_base64_data_forwards_an_empty_data_uri() {
+    for (name, source) in [
+        (
+            "absent",
+            json!({"type": "base64", "media_type": "image/png"}),
+        ),
+        (
+            "null",
+            json!({"type": "base64", "media_type": "image/png", "data": null}),
+        ),
+    ] {
+        // Arrange
+        let req = req_with(vec![user_parts(vec![image_part(source)])]);
+
+        // Act
+        let v = translate_to_json(&cfg(), &req);
+
+        // Assert
+        assert_eq!(
+            v["input"][0]["content"],
+            json!([{"type": "input_image", "image_url": "data:image/png;base64,"}]),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn tool_result_image_source_with_absent_or_null_base64_data_forwards_an_empty_data_uri() {
+    for (name, source) in [
+        (
+            "absent",
+            json!({"type": "base64", "media_type": "image/png"}),
+        ),
+        (
+            "null",
+            json!({"type": "base64", "media_type": "image/png", "data": null}),
+        ),
+    ] {
+        // Arrange
+        let req = req_with(vec![
+            user_text("shot"),
+            tool_message_parts("call_1", vec![image_part(source)]),
+        ]);
+
+        // Act
+        let v = translate_to_json(&cfg(), &req);
+
+        // Assert
+        assert_eq!(
+            v["input"][1]["output"],
+            json!([{"type": "input_image", "image_url": "data:image/png;base64,"}]),
+            "{name}"
+        );
+    }
+}
+
+/// Asserts the exact error a non-string base64 `data` produces: variant,
+/// provider, message, refusal reason and rendered text.
+fn assert_non_string_data_refusal(messages: Vec<Message>, expected_msg: &str) {
+    // Act
+    let err = translate(&cfg(), &req_with(messages)).expect_err("non-string data must refuse");
+
+    // Assert
+    let text = err.to_string();
+    match err {
+        routectl_core::Error::NormalizeRequest(provider, msg, reason) => {
+            assert_eq!(provider, "openai-responses:test");
+            assert_eq!(msg, expected_msg);
+            assert_eq!(reason, RefusalReason::Unrepresentable);
+        }
+        other => panic!("expected NormalizeRequest, got {other:?}"),
+    }
+    assert_eq!(
+        text,
+        format!("provider `openai-responses:test`: request normalization failed: {expected_msg}")
+    );
+}
+
+#[test]
+fn user_image_source_with_non_string_base64_data_refuses_with_the_exact_error() {
+    // Arrange
+    let messages = vec![user_parts(vec![image_part(
+        json!({"type": "base64", "media_type": "image/png", "data": 7}),
+    )])];
+
+    // Act + Assert
+    assert_non_string_data_refusal(
+        messages,
+        "image content part on a user message has a non-string `data`",
+    );
+}
+
+#[test]
+fn tool_result_image_source_with_non_string_base64_data_refuses_with_the_exact_error() {
+    // Arrange
+    let messages = vec![
+        user_text("shot"),
+        tool_message_parts(
+            "call_1",
+            vec![image_part(
+                json!({"type": "base64", "media_type": "image/png", "data": [1]}),
+            )],
+        ),
+    ];
+
+    // Act + Assert
+    assert_non_string_data_refusal(
+        messages,
+        "image content part in a tool result has a non-string `data`",
+    );
+}
+
+#[test]
 fn tool_result_image_source_with_empty_url_forwards_an_empty_image_url() {
     // Arrange
     let req = req_with(vec![
