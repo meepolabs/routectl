@@ -1147,8 +1147,22 @@ fn full_run_leaves_config_dir_byte_identical() {
             crate::test_child::current_thread(async {
                 let cfg_dir = home.join("routectl");
                 std::fs::create_dir_all(&cfg_dir).unwrap();
+                // The run reads the daemon's attention list at the configured
+                // address; a socket bound but never listening, held for the
+                // whole run, makes that read a refused dial no other process
+                // can answer.
+                let daemon = tokio::net::TcpSocket::new_v4().expect("socket");
+                daemon.bind("127.0.0.1:0".parse().unwrap()).expect("bind");
+                let daemon_port = daemon.local_addr().expect("addr").port();
                 let config_path = cfg_dir.join("config.toml");
-                std::fs::write(&config_path, current_version_stamp().as_bytes()).unwrap();
+                std::fs::write(
+                    &config_path,
+                    format!(
+                        "{}[server]\nhost = \"127.0.0.1\"\nport = {daemon_port}\n",
+                        current_version_stamp()
+                    ),
+                )
+                .unwrap();
 
                 // Seed a credentials file the store will read, at 0600 (the loader
                 // refuses a world-readable credentials file). A doctor run must
@@ -1167,6 +1181,7 @@ fn full_run_leaves_config_dir_byte_identical() {
                 );
                 // v3 config, empty credentials store: no Fail -> exit 0.
                 assert_eq!(code, 0);
+                drop(daemon);
             });
         },
     );
