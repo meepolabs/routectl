@@ -243,6 +243,118 @@ fn failure_text_reports_paths_and_kinds_without_echoing_content() {
     );
 }
 
+/// Custom keys, path punctuation, control characters, tool input and
+/// numbers in an unexplained divergence: the failure text, and the panic a
+/// failing private run ends in, carry the count, kind and a location built
+/// from recognized keys only. No captured name or value reaches either.
+#[test]
+fn failure_text_conceals_custom_keys_and_values_and_keeps_the_location() {
+    let esc_key = "\u{1b}]0;KEYSENT-esc\u{7}\r";
+    let ingress = json!({
+        "model": "m",
+        "metadata": {"KEYSENT-acct": 7_301_552_918_u64},
+        "messages[0].role": "user",
+        esc_key: "VALSENT-esc",
+        "messages": [{"role": "user", "content": [
+            {"type": "tool_use", "id": "VALSENT-id", "input": {"KEYSENT-arg": "VALSENT-arg"}},
+        ]}],
+    });
+    let mut outgoing = ingress.clone();
+    outgoing["metadata"]["KEYSENT-acct"] = json!(7_301_552_919_u64);
+    outgoing["messages[0].role"] = json!("assistant");
+    outgoing[esc_key] = json!("VALSENT-esc-2");
+    outgoing["messages"][0]["content"][0]["input"]["KEYSENT-arg"] = json!("VALSENT-arg-2");
+    let corpus = vec![fixture(
+        "hostile",
+        "anthropic",
+        "anthropic",
+        ingress,
+        outgoing,
+    )];
+
+    let failing = run(&corpus);
+
+    assert_eq!(failing.verdict(), Verdict::Fail, "the pair must diverge");
+    assert_eq!(failing.lanes[0].unexplained, 4, "{:?}", failing.failures);
+    let text = failing.failures.join(" ");
+    let counts = CorpusCounts {
+        loaded: 1,
+        asserted: 1,
+        failed: 1,
+        ..CorpusCounts::default()
+    };
+    let outcome = DiagnosticOutcome::classify(counts, failing.failures.clone());
+    let panic_text = std::panic::catch_unwind(|| outcome.conclude("conservation_private"))
+        .expect_err("a DIFFERENCE outcome panics")
+        .downcast_ref::<String>()
+        .cloned()
+        .expect("the panic payload is the formatted report");
+    for rendering in [&text, &panic_text] {
+        for needle in [
+            "KEYSENT",
+            "VALSENT",
+            "7301552",
+            "\u{1b}",
+            "\u{7}",
+            "\r",
+            "\"user\"",
+            "\"assistant\"",
+            "messages[0].role",
+        ] {
+            assert!(
+                !rendering.contains(needle),
+                "`{}` leaked: {rendering:?}",
+                needle.escape_default()
+            );
+        }
+        assert!(
+            rendering.contains(
+                "4 unexplained: Changed at <key>; Changed at messages[0].content[0].input.<key>; \
+                 Changed at <key>; Changed at metadata.<key>"
+            ),
+            "count, kind and location survive: {rendering:?}"
+        );
+    }
+}
+
+/// Two distinct custom keys render alike in failure text but stay two
+/// unexplained divergences, and a baseline entry for ONE of them excuses
+/// that one only: adjudication keys on the raw path, never on its
+/// rendering.
+#[test]
+fn distinct_custom_keys_stay_distinct_in_counts_and_baseline_matching() {
+    let corpus = vec![translation_fixture(
+        "two-custom-keys",
+        json!({"model": "m", "max_tokens": 16, "KEYSENT-one": 1, "KEYSENT-two": 2}),
+    )];
+    let entry = |path: &str| BaselineEntry {
+        ingress: "anthropic".to_string(),
+        egress: "gemini".to_string(),
+        path: path.to_string(),
+    };
+
+    let unbaselined = adjudicate(&[slice(&corpus)], &GatedLanes::None, &[]);
+    let one_baselined = adjudicate(
+        &[slice(&corpus)],
+        &GatedLanes::None,
+        &[entry("KEYSENT-one")],
+    );
+
+    assert_eq!(unbaselined.lanes[0].unexplained, 2);
+    assert_eq!(unbaselined.lanes[0].report_only, 0);
+    let text = unbaselined.failures.join(" ");
+    assert!(
+        text.contains("2 unexplained: Added at <key>; Added at <key>"),
+        "{text}"
+    );
+    assert!(!text.contains("KEYSENT"), "{text}");
+    assert_eq!(one_baselined.lanes[0].unexplained, 2);
+    assert_eq!(one_baselined.lanes[0].report_only, 1);
+    let text = one_baselined.failures.join(" ");
+    assert!(text.contains("1 unexplained: Added at <key>"), "{text}");
+    assert!(!text.contains("KEYSENT"), "{text}");
+}
+
 // ---------- the per-fixture eligibility gate ----------
 
 /// The credential gate on `oauth-sampling-stripped`, both directions

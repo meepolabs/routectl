@@ -91,12 +91,13 @@
 //! # Output is BOUNDED, deliberately
 //!
 //! Captured bodies are real prompt traffic. Failure text reports the
-//! fixture name, the divergence PATH, and the divergence KIND -- never a
-//! value, never a subtree. A raw [`Divergence`] is never printed: its
-//! `render_verbose` renders both sides in full, so one membership divergence on
-//! `messages` would dump a whole prompt. Value shape, where it helps, comes
-//! from [`bounded_body_diff`], which caps both the number of divergences
-//! shown and what each may echo.
+//! fixture name, the divergence count, KIND and PATH -- never a value,
+//! never a subtree -- and the path names only keys the protocol vocabulary
+//! recognizes at their position. A raw [`Divergence`] is never printed
+//! through `render_verbose`, which renders both sides in full. Value
+//! shape, where it helps, comes from [`bounded_body_diff`], which caps the
+//! number of divergences shown and prints a value only when the vocabulary
+//! lists it at that position.
 //!
 //! # Stated limit of what this harness proves
 //!
@@ -123,7 +124,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::gated_lanes::{GatedLaneError, read_gated_lanes_at};
-use super::harness::{CorpusCounts, DiagnosticOutcome, bounded_body_diff};
+use super::harness::{CorpusCounts, DiagnosticOutcome, bounded_body_diff, bounded_path};
 use super::json_diff::{Divergence, DivergenceKind, diff_all};
 use super::lane::{
     INGRESS_IDS, LaneClass, LaneKey, all_exceptions, class_for_dialects,
@@ -570,9 +571,10 @@ fn static_ingress_token(token: &str) -> Option<&'static str> {
 
 /// Render the unexplained subset as KIND + PATH only, capped.
 ///
-/// Never a value and never a `Divergence`'s `render_verbose`: paths and kinds
-/// are the diagnostic and carry no payload, whereas a membership
-/// divergence's value is the whole subtree on the side that has it.
+/// Never a value and never a `Divergence`'s `render_verbose`. Each path goes
+/// through the reporter's bounded path renderer, which names only keys the
+/// protocol vocabulary recognizes at their position, so a captured custom
+/// key never reaches the failure text.
 fn bounded_paths(divergences: &[&Divergence]) -> String {
     let shown: Vec<String> = divergences
         .iter()
@@ -583,8 +585,7 @@ fn bounded_paths(divergences: &[&Divergence]) -> String {
                 DivergenceKind::Removed => "Removed",
                 DivergenceKind::Changed => "Changed",
             };
-            let path = if d.path.is_empty() { "<root>" } else { &d.path };
-            format!("{kind} at {path}")
+            format!("{kind} at {}", bounded_path(d))
         })
         .collect();
     let mut out = format!("{} unexplained", divergences.len());

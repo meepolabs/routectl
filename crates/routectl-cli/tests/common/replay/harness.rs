@@ -4,8 +4,8 @@
 //! four-way [`DiagnosticOutcome`] an explicitly run diagnostic ends in,
 //! the loader-vector to `HeaderMap` bridge, the per-fixture outcome
 //! enum, the ingress-adapter lookup keyed on `meta.ingress_kind`, the
-//! residual enrichment skip-reason helper, and the value-bounded
-//! divergence summary the drivers report failures through.
+//! residual enrichment skip-reason helper, and the bounded divergence
+//! summary the drivers report failures through.
 //!
 //! A private-corpus diagnostic is an ignored test run by exact name. It
 //! never reads `ok` when it compared nothing: an absent or unreadable
@@ -31,9 +31,10 @@ use routectl_cli::ingress::openai_responses::ResponsesIngress;
 use routectl_core::ChatRequest;
 use serde_json::Value;
 
-use super::json_diff::{Divergence, DivergenceKind, diff_all};
+use super::json_diff::{Divergence, DivergenceKind, Segment, diff_all};
 pub use super::loader::json_error_class;
 use super::loader::{Fixture, LoadedCorpus, ReplayError, discover_fixtures};
+use super::vocabulary::{KeyRule, Scope, key_rule, shown_string, shows_bool};
 
 /// LIVE-BOX fixture root: bodies captured from a real routectl session
 /// by `scripts/capture_fixtures.sh`. Per-contributor, gitignored, and
@@ -432,24 +433,13 @@ pub fn unpinned_ingress_skip_reason() -> String {
 // ---------------------------------------------------------------------------
 // Bounded divergence reporting
 // ---------------------------------------------------------------------------
-
-/// Longest string value echoed VERBATIM into a failure message.
-///
-/// A replay failure's diagnostic is the PATH and the KIND; the value is
-/// corroboration. Captured fixtures are real prompt traffic -- third-party
-/// source, addresses, whatever the operator was working on -- and a test
-/// log is not a confidential sink: it lands in CI output, terminal
-/// scrollback, and pasted bug reports. Echoing a whole subtree turned one
-/// failing fixture into a six-figure-byte log line dumping content
-/// unrelated to the wire shape under test.
-///
-/// A string longer than this is reported by LENGTH ONLY -- never as a
-/// prefix. A truncated prefix is still disclosure (the leading bytes of a
-/// prompt are exactly the system preamble), so the cap is a gate on
-/// whether the value prints at all, not a substring length. Short values
-/// are the ones where the value IS the diagnostic (`"sonnet"` vs
-/// `"claude-sonnet-4-5"`), and those are wire identifiers, not prose.
-const MAX_VERBATIM_VALUE_CHARS: usize = 48;
+//
+// Captured bodies are real prompt traffic, and a test log is not a
+// confidential sink: it lands in CI output, terminal scrollback and pasted
+// bug reports. The diagnostic is the divergence's count, kind and location;
+// values are corroboration. So a key name or scalar value prints only when
+// the protocol vocabulary (`vocabulary.rs`) recognizes it at the structural
+// position the walk recorded, and everything else is described by shape.
 
 /// Maximum divergences enumerated per fixture. A body-wide misalignment
 /// produces one per element; the first handful identify the transform,
@@ -464,104 +454,132 @@ const MAX_VERBATIM_VALUE_CHARS: usize = 48;
 /// returns the full set. The cap bounds the LOG, not the comparison.
 const MAX_DIVERGENCES_REPORTED: usize = 5;
 
-/// Terminal path segments whose values are wire IDENTIFIERS or enums --
-/// never caller prose -- and are therefore safe to echo verbatim when
-/// short.
-///
-/// An ALLOWLIST, deliberately, because the alternative fails open: a
-/// denylist of prose-bearing names prints any field it has not heard of,
-/// and a captured body carries forward-compat keys nobody enumerated
-/// (`provider_extras` sweeps whatever the client sent). A wire-shape
-/// divergence on a field outside this list is still fully diagnosable
-/// from its path, kind, and value shape.
-const VERBATIM_SAFE_LEAF_SEGMENTS: &[&str] = &[
-    "model",
-    "role",
-    "type",
-    "effort",
-    "stream",
-    "name",
-    "id",
-    "stop_reason",
-    "finish_reason",
-    "object",
-    "format",
-    "anthropic_version",
-    "service_tier",
-];
+/// Most recognized key names listed for one object side.
+const MAX_KEY_NAMES_REPORTED: usize = 4;
 
-/// Whether a divergence path's value may be echoed verbatim. Reads the
-/// LAST path segment (the leaf field name), with array indices stripped,
-/// so `messages[3].role` is judged as `role`.
-fn is_verbatim_safe_path(path: &str) -> bool {
-    let leaf = path.rsplit('.').next().unwrap_or(path);
-    let leaf = leaf.split('[').next().unwrap_or(leaf);
-    VERBATIM_SAFE_LEAF_SEGMENTS.contains(&leaf.to_ascii_lowercase().as_str())
+/// Placeholder for an object key the vocabulary does not recognize at its
+/// position.
+const UNRECOGNIZED_KEY: &str = "<key>";
+
+/// A divergence's location resolved against the protocol vocabulary: the
+/// path as it may be printed, the rule of the key that holds the diverging
+/// value (when that key is recognized and the value sits directly under
+/// it), and the scope an object value opens.
+struct Resolved {
+    path: String,
+    rule: Option<&'static KeyRule>,
+    scope: Scope,
 }
 
-/// Render one side of a divergence as its TYPE plus a size measure.
+/// Walk a divergence's structural segments from the body root. A key is
+/// named only when [`key_rule`] recognizes it at the current scope;
+/// otherwise it prints as [`UNRECOGNIZED_KEY`] and everything beneath it
+/// resolves in [`Scope::Opaque`]. Indices print as numbers. Every printed
+/// key name is the vocabulary's own spelling, never the captured string.
+fn resolve(divergence: &Divergence) -> Resolved {
+    let mut path = String::new();
+    let mut rule = None;
+    let mut scope = Scope::Body;
+    for segment in divergence.segments() {
+        match segment {
+            Segment::Key(key) => {
+                rule = key_rule(scope, key);
+                scope = rule.map_or(Scope::Opaque, |r| r.child);
+                if !path.is_empty() {
+                    path.push('.');
+                }
+                path.push_str(rule.map_or(UNRECOGNIZED_KEY, |r| r.key));
+            }
+            Segment::Index(i) => {
+                rule = None;
+                path.push_str(&format!("[{i}]"));
+            }
+        }
+    }
+    if path.is_empty() {
+        path.push_str("<root>");
+    }
+    Resolved { path, rule, scope }
+}
+
+/// The printable location of a divergence: recognized keys by name,
+/// indices by number, every other key as [`UNRECOGNIZED_KEY`]. Shared by
+/// the failure summary, `Divergence`'s `Debug` and conservation's path
+/// list, so none of them reads the flattened `path` string.
+pub(super) fn bounded_path(divergence: &Divergence) -> String {
+    resolve(divergence).path
+}
+
+/// Render one side of a divergence by its shape.
 ///
-/// Containers NEVER render their contents -- an object shows its key count
-/// and names, an array its length. A scalar renders its value only when its
-/// leaf field is on [`VERBATIM_SAFE_LEAF_SEGMENTS`]: a number or bool off
-/// the allowlist reports its type only (a captured number can be an account
-/// id as easily as a limit), and a string additionally must be short (per
-/// [`MAX_VERBATIM_VALUE_CHARS`]), otherwise it reports length only.
-/// Object KEYS are wire field names rather than payload, so naming a few
-/// aids diagnosis without echoing content.
-fn summarize_value(value: Option<&Value>, allow_verbatim: bool) -> String {
+/// A scalar prints its value only when `rule` (the recognized key that
+/// directly holds it) lists that exact value; the printed text is then the
+/// vocabulary's spelling. Every other string prints its length only, never
+/// a prefix; numbers and unlisted booleans print their type only. An array
+/// prints its length. An object prints its key count and names only the
+/// keys `scope` recognizes; the rest are counted, never named.
+fn summarize_value(value: Option<&Value>, rule: Option<&KeyRule>, scope: Scope) -> String {
     let Some(value) = value else {
         return "<absent>".to_string();
     };
     match value {
         Value::Null => "null".to_string(),
-        Value::Bool(b) if allow_verbatim => format!("bool({b})"),
-        Value::Bool(_) => "bool(elided)".to_string(),
-        Value::Number(n) if allow_verbatim => format!("number({n})"),
-        Value::Number(_) => "number(elided)".to_string(),
+        Value::Bool(b) if rule.is_some_and(shows_bool) => format!("bool({b})"),
+        Value::Bool(_) => "bool".to_string(),
+        Value::Number(_) => "number".to_string(),
         Value::String(s) => {
             let len = s.chars().count();
-            if allow_verbatim && len <= MAX_VERBATIM_VALUE_CHARS {
-                format!("string(len={len}, {s:?})")
-            } else {
-                format!("string(len={len}, elided)")
+            match rule.and_then(|r| shown_string(r, s)) {
+                Some(known) => format!("string(len={len}, {known:?})"),
+                None => format!("string(len={len})"),
             }
         }
         Value::Array(a) => format!("array(len={})", a.len()),
-        Value::Object(o) => {
-            let mut keys: Vec<&str> = o.keys().map(String::as_str).take(4).collect();
-            if o.len() > keys.len() {
-                keys.push("...");
-            }
-            format!("object(keys={}, [{}])", o.len(), keys.join(", "))
-        }
+        Value::Object(o) => summarize_object(o, scope),
     }
 }
 
-/// Both sides of a divergence, value-bounded under the same caps the
-/// failure summary uses: `(actual, expected)`. Also backs
-/// `Divergence`'s `Debug`, so `{:?}` is bounded too.
-pub(super) fn summarize_sides(divergence: &Divergence) -> (String, String) {
-    let verbatim = is_verbatim_safe_path(&divergence.path);
-    (
-        summarize_value(divergence.actual(), verbatim),
-        summarize_value(divergence.expected(), verbatim),
+fn summarize_object(object: &serde_json::Map<String, Value>, scope: Scope) -> String {
+    let recognized: Vec<&str> = object
+        .keys()
+        .filter_map(|key| key_rule(scope, key).map(|r| r.key))
+        .collect();
+    let unnamed = object.len() - recognized.len();
+    let mut names: Vec<&str> = recognized
+        .iter()
+        .copied()
+        .take(MAX_KEY_NAMES_REPORTED)
+        .collect();
+    if recognized.len() > names.len() {
+        names.push("...");
+    }
+    format!(
+        "object(keys={}, [{}], unrecognized={unnamed})",
+        object.len(),
+        names.join(", ")
     )
 }
 
-/// One-line, value-bounded rendering of a divergence: full path, full
-/// kind, summarized sides.
+/// Both sides of a divergence, rendered under the vocabulary rule:
+/// `(actual, expected)`. Also backs `Divergence`'s `Debug`, so `{:?}` is
+/// bounded the same way.
+pub(super) fn summarize_sides(divergence: &Divergence) -> (String, String) {
+    let at = resolve(divergence);
+    (
+        summarize_value(divergence.actual(), at.rule, at.scope),
+        summarize_value(divergence.expected(), at.rule, at.scope),
+    )
+}
+
+/// One-line rendering of a divergence: printable path, kind, and both
+/// sides by shape.
 fn summarize_divergence(divergence: &Divergence) -> String {
-    let noun = if divergence.path.ends_with(']') {
+    let noun = if matches!(divergence.segments().last(), Some(Segment::Index(_))) {
         "element mismatch"
     } else {
         "key mismatch"
     };
-    let path = if divergence.path.is_empty() {
-        "<root>"
-    } else {
-        &divergence.path
-    };
+    let path = bounded_path(divergence);
     let (actual, expected) = summarize_sides(divergence);
     match divergence.kind {
         DivergenceKind::Changed => {
@@ -580,10 +598,9 @@ fn summarize_divergence(divergence: &Divergence) -> String {
 /// when they agree structurally.
 ///
 /// Deliberately NOT `assert_json_equal_structural_verbose`: that renders both
-/// sides in full via `render_verbose`, which is what leaked whole prompt bodies
-/// into the log. This drives the same `diff_all` walk and formats the
-/// result under the caps above. The path and kind survive intact -- they
-/// are the diagnostic and carry no payload.
+/// sides in full via `render_verbose`. This drives the same `diff_all` walk,
+/// keeps its full divergence count, and renders each enumerated divergence's
+/// kind, location and sides under the vocabulary rule above.
 pub fn bounded_body_diff(
     actual: &Value,
     expected: &Value,

@@ -1,12 +1,15 @@
 use std::path::{Path, PathBuf};
 
 use routectl_core::{Error, RefusalReason};
+use serde_json::{Value, json};
 
 use crate::common::replay::{
     harness::{
-        CorpusCounts, DiagnosticOutcome, FixtureOutcome, ReplayTally, driver_root,
-        enrichment_skip_reason, error_class, json_error_class, load_private_corpus, local_root,
+        CorpusCounts, DiagnosticOutcome, FixtureOutcome, ReplayTally, bounded_body_diff,
+        driver_root, enrichment_skip_reason, error_class, json_error_class, load_private_corpus,
+        local_root,
     },
+    json_diff::diff_all,
     loader, plant,
 };
 
@@ -343,4 +346,321 @@ fn a_pass_report_is_one_count_line() {
         report,
         "PASS: some_replay_all: loaded=3 unloadable=1 asserted=2 skipped=1 failed=0"
     );
+}
+
+// ---------- bounded divergence reporting ----------
+
+/// Every sentinel below marks captured content: none may reach any
+/// rendering of a divergence.
+const KEY_SENTINEL: &str = "KEYSENT";
+const VALUE_SENTINEL: &str = "VALSENT";
+const DIGIT_SENTINEL: &str = "7301552";
+
+/// The renderings a contributor can see for one pair of bodies: the bounded
+/// summary, each divergence's `Debug`, and the panic message a failing
+/// private diagnostic ends in.
+fn every_rendering(actual: &Value, expected: &Value) -> Vec<String> {
+    let summary = bounded_body_diff(actual, expected, &[]).expect("the pair must diverge");
+    let mut out: Vec<String> = diff_all(actual, expected, &[])
+        .iter()
+        .map(|d| format!("{d:?}"))
+        .collect();
+    out.push(panic_message_of(&summary));
+    out.push(summary);
+    out
+}
+
+/// The text `DiagnosticOutcome::conclude` panics with when a fixture fails
+/// with `summary`.
+fn panic_message_of(summary: &str) -> String {
+    let counts = CorpusCounts {
+        loaded: 1,
+        asserted: 1,
+        failed: 1,
+        ..CorpusCounts::default()
+    };
+    let outcome = DiagnosticOutcome::classify(counts, vec![format!("fixture `a`: {summary}")]);
+    let payload = std::panic::catch_unwind(|| outcome.conclude("some_replay_all"))
+        .expect_err("a DIFFERENCE outcome panics");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .expect("the panic payload is the formatted report")
+}
+
+/// Hostile synthetic pairs: custom keys (also spelled like recognized paths
+/// or carrying terminal control characters), model / tool / id values,
+/// numbers, and recognized values nested in free-form data. Each row names
+/// what it must conceal and the location and shape it must still report.
+#[test]
+fn bounded_reporting_conceals_captured_names_and_values() {
+    let esc_key = format!("\u{1b}]0;{KEY_SENTINEL}\u{7}\r\0");
+    let esc_value = format!("\u{1b}[31m{VALUE_SENTINEL}\r\0\u{7}");
+    let rows: Vec<(&str, Value, Value, Vec<&str>, &str)> = vec![
+        (
+            "custom top-level key",
+            json!({"KEYSENT-a": "VALSENT-1"}),
+            json!({"KEYSENT-a": "VALSENT-22"}),
+            vec![KEY_SENTINEL, VALUE_SENTINEL],
+            "value mismatch at <key>: actual=string(len=9), expected=string(len=10)",
+        ),
+        (
+            "key spelled like a recognized path",
+            json!({"messages[0].role": "user"}),
+            json!({"messages[0].role": "assistant"}),
+            vec!["\"user\"", "\"assistant\"", "messages[0].role"],
+            "value mismatch at <key>: actual=string(len=4), expected=string(len=9)",
+        ),
+        (
+            "key with a dot holding a recognized leaf name",
+            json!({"a.role": "user"}),
+            json!({"a.role": "tool"}),
+            vec!["\"user\"", "\"tool\"", "a.role"],
+            "value mismatch at <key>: actual=string(len=4), expected=string(len=4)",
+        ),
+        (
+            "key carrying control characters",
+            json!({esc_key.clone(): 1}),
+            json!({esc_key.clone(): 2}),
+            vec![KEY_SENTINEL, "\u{1b}", "\r", "\0", "\u{7}"],
+            "value mismatch at <key>: actual=number, expected=number",
+        ),
+        (
+            "control characters in an unlisted value at a recognized key",
+            json!({"messages": [{"role": esc_value.clone()}]}),
+            json!({"messages": [{"role": "user"}]}),
+            vec![VALUE_SENTINEL, "\u{1b}", "\r", "\0", "\u{7}"],
+            "value mismatch at messages[0].role: actual=string(len=15), expected=string(len=4, \"user\")",
+        ),
+        (
+            "model name",
+            json!({"model": "VALSENT-model"}),
+            json!({"model": "VALSENT-model-2"}),
+            vec![VALUE_SENTINEL],
+            "value mismatch at model: actual=string(len=13), expected=string(len=15)",
+        ),
+        (
+            "tool name and schema property under a recognized declaration",
+            json!({"tools": [{"name": "VALSENT-tool", "input_schema": {"properties": {"KEYSENT-p": {"type": "text"}}}}]}),
+            json!({"tools": [{"name": "VALSENT-tool2", "input_schema": {"properties": {"KEYSENT-p": {"type": "image"}}}}]}),
+            vec![
+                KEY_SENTINEL,
+                VALUE_SENTINEL,
+                "properties",
+                "\"text\"",
+                "\"image\"",
+            ],
+            "value mismatch at tools[0].input_schema.<key>.<key>.<key>: actual=string(len=4), expected=string(len=5)",
+        ),
+        (
+            "content-part id and tool input",
+            json!({"messages": [{"content": [{"type": "tool_use", "id": "VALSENT-id", "input": {"KEYSENT-arg": "VALSENT-a"}}]}]}),
+            json!({"messages": [{"content": [{"type": "tool_use", "id": "VALSENT-id2", "input": {"KEYSENT-arg": "VALSENT-bb"}}]}]}),
+            vec![KEY_SENTINEL, VALUE_SENTINEL],
+            "value mismatch at messages[0].content[0].id: actual=string(len=10), expected=string(len=11)",
+        ),
+        (
+            "account number under metadata",
+            json!({"metadata": {"KEYSENT-acct": 7_301_552_918_u64}}),
+            json!({"metadata": {"KEYSENT-acct": 7_301_552_919_u64}}),
+            vec![KEY_SENTINEL, DIGIT_SENTINEL],
+            "value mismatch at metadata.<key>: actual=number, expected=number",
+        ),
+        (
+            "object side names only recognized keys",
+            json!({"messages": [{"role": "user", "KEYSENT-x": "VALSENT-x", "content": "VALSENT-c"}]}),
+            json!({"messages": []}),
+            vec![KEY_SENTINEL, VALUE_SENTINEL, "\"user\""],
+            "element mismatch at messages[0]: present in actual only, actual=object(keys=3, [content, role], unrecognized=1)",
+        ),
+    ];
+
+    for (row, actual, expected, forbidden, shown) in rows {
+        let renderings = every_rendering(&actual, &expected);
+
+        for rendering in &renderings {
+            for needle in &forbidden {
+                assert!(
+                    !rendering.contains(needle),
+                    "row `{row}`: `{}` leaked: {rendering:?}",
+                    needle.escape_default()
+                );
+            }
+        }
+        let summary = renderings.last().expect("the summary is rendered");
+        assert!(
+            summary.contains(shown),
+            "row `{row}`: the location and shape must survive: {summary:?}"
+        );
+    }
+}
+
+/// Each recognized protocol value prints at its own position, and the same
+/// key and value placed in free-form data (under a custom key, inside tool
+/// input, inside metadata, inside a schema) or on an identifier field does
+/// not. Pairs one shown row with its concealed counterparts.
+#[test]
+fn recognized_protocol_values_print_only_in_their_own_position() {
+    let shown: Vec<(&str, Value, Value, &str)> = vec![
+        (
+            "message role",
+            json!({"messages": [{"role": "user"}]}),
+            json!({"messages": [{"role": "assistant"}]}),
+            "messages[0].role: actual=string(len=4, \"user\"), expected=string(len=9, \"assistant\")",
+        ),
+        (
+            "content-part type",
+            json!({"messages": [{"content": [{"type": "text"}]}]}),
+            json!({"messages": [{"content": [{"type": "image"}]}]}),
+            "messages[0].content[0].type: actual=string(len=4, \"text\"), expected=string(len=5, \"image\")",
+        ),
+        (
+            "stop reason",
+            json!({"stop_reason": "end_turn"}),
+            json!({"stop_reason": "max_tokens"}),
+            "stop_reason: actual=string(len=8, \"end_turn\"), expected=string(len=10, \"max_tokens\")",
+        ),
+        (
+            "finish reason",
+            json!({"choices": [{"finish_reason": "stop"}]}),
+            json!({"choices": [{"finish_reason": "length"}]}),
+            "choices[0].finish_reason: actual=string(len=4, \"stop\"), expected=string(len=6, \"length\")",
+        ),
+        (
+            "stream flag",
+            json!({"stream": true}),
+            json!({"stream": false}),
+            "stream: actual=bool(true), expected=bool(false)",
+        ),
+    ];
+    for (row, actual, expected, needle) in shown {
+        let summary = bounded_body_diff(&actual, &expected, &[]).expect("the pair diverges");
+        assert!(
+            summary.contains(needle),
+            "row `{row}`: a recognized value must print: {summary}"
+        );
+    }
+
+    let concealed: Vec<(&str, Value, Value, &str)> = vec![
+        (
+            "role under a custom key",
+            json!({"KEYSENT": {"role": "user"}}),
+            json!({"KEYSENT": {"role": "assistant"}}),
+            "<key>.<key>: actual=string(len=4), expected=string(len=9)",
+        ),
+        (
+            "role inside metadata",
+            json!({"metadata": {"role": "user"}}),
+            json!({"metadata": {"role": "assistant"}}),
+            "metadata.<key>: actual=string(len=4), expected=string(len=9)",
+        ),
+        (
+            "role value on a name field",
+            json!({"messages": [{"name": "user"}]}),
+            json!({"messages": [{"name": "assistant"}]}),
+            "messages[0].name: actual=string(len=4), expected=string(len=9)",
+        ),
+        (
+            "type inside tool input",
+            json!({"messages": [{"content": [{"input": {"type": "text"}}]}]}),
+            json!({"messages": [{"content": [{"input": {"type": "image"}}]}]}),
+            "messages[0].content[0].input.<key>: actual=string(len=4), expected=string(len=5)",
+        ),
+        (
+            "type inside Chat Completions tool arguments object",
+            json!({"messages": [{"tool_calls": [{"function": {"arguments": {"type": "text"}}}]}]}),
+            json!({"messages": [{"tool_calls": [{"function": {"arguments": {"type": "image"}}}]}]}),
+            "messages[0].tool_calls[0].function.arguments.<key>: actual=string(len=4), expected=string(len=5)",
+        ),
+        (
+            "type inside a tool schema",
+            json!({"tools": [{"input_schema": {"type": "text"}}]}),
+            json!({"tools": [{"input_schema": {"type": "image"}}]}),
+            "tools[0].input_schema.<key>: actual=string(len=4), expected=string(len=5)",
+        ),
+        (
+            "stop reason inside metadata",
+            json!({"metadata": {"stop_reason": "end_turn"}}),
+            json!({"metadata": {"stop_reason": "max_tokens"}}),
+            "metadata.<key>: actual=string(len=8), expected=string(len=10)",
+        ),
+        (
+            "stream flag inside metadata",
+            json!({"metadata": {"stream": true}}),
+            json!({"metadata": {"stream": false}}),
+            "metadata.<key>: actual=bool, expected=bool",
+        ),
+        (
+            "finish reason at the body root",
+            json!({"finish_reason": "stop"}),
+            json!({"finish_reason": "length"}),
+            "<key>: actual=string(len=4), expected=string(len=6)",
+        ),
+    ];
+    for (row, actual, expected, needle) in concealed {
+        let summary = bounded_body_diff(&actual, &expected, &[]).expect("the pair diverges");
+        for value in [
+            "\"user\"",
+            "\"assistant\"",
+            "\"text\"",
+            "\"image\"",
+            "\"end_turn\"",
+            "\"max_tokens\"",
+            "\"stop\"",
+            "\"length\"",
+            "true",
+            "false",
+        ] {
+            assert!(
+                !summary.contains(value),
+                "row `{row}`: {value} printed out of position: {summary}"
+            );
+        }
+        assert!(
+            summary.contains(needle),
+            "row `{row}`: the location and shape must survive: {summary}"
+        );
+    }
+}
+
+/// A recognized key with an UNLISTED value prints the location and length
+/// but not the value, while the listed value on the other side prints.
+#[test]
+fn an_unlisted_value_at_a_recognized_position_prints_by_length_only() {
+    let actual = json!({"messages": [{"role": "VALSENT-role"}]});
+    let expected = json!({"messages": [{"role": "user"}]});
+
+    let summary = bounded_body_diff(&actual, &expected, &[]).expect("the pair diverges");
+
+    assert!(!summary.contains(VALUE_SENTINEL), "{summary}");
+    assert!(
+        summary
+            .contains("messages[0].role: actual=string(len=12), expected=string(len=4, \"user\")"),
+        "{summary}"
+    );
+}
+
+/// Two distinct custom keys render identically, but the comparison keeps
+/// them as two divergences: the count and the enumerated entries both say
+/// two, and neither name prints.
+#[test]
+fn distinct_custom_keys_stay_distinct_divergences_though_they_render_alike() {
+    let actual = json!({"KEYSENT-one": "VALSENT-a", "KEYSENT-two": "VALSENT-b"});
+    let expected = json!({"KEYSENT-one": "VALSENT-c", "KEYSENT-two": "VALSENT-d"});
+
+    let divergences = diff_all(&actual, &expected, &[]);
+    let summary = bounded_body_diff(&actual, &expected, &[]).expect("the pair diverges");
+
+    assert_eq!(divergences.len(), 2);
+    assert_ne!(divergences[0].path, divergences[1].path);
+    assert!(summary.starts_with("2 divergence(s): "), "{summary}");
+    assert_eq!(
+        summary.matches("value mismatch at <key>: ").count(),
+        2,
+        "{summary}"
+    );
+    for rendering in every_rendering(&actual, &expected) {
+        assert!(!rendering.contains(KEY_SENTINEL), "{rendering}");
+        assert!(!rendering.contains(VALUE_SENTINEL), "{rendering}");
+    }
 }

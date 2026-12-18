@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use crate::common::replay::json_diff::{
-    DEFAULT_HEADER_ALLOW_SKIP, Divergence, DivergenceKind, assert_headers_equal,
+    DEFAULT_HEADER_ALLOW_SKIP, Divergence, DivergenceKind, Segment, assert_headers_equal,
     assert_json_equal_structural_verbose, diff_all,
 };
 
@@ -476,4 +476,43 @@ fn headers_equal_fails_when_present_in_one_side_only() {
     let e: Vec<(String, String)> = Vec::new();
     let err = assert_headers_equal(&a, &e, DEFAULT_HEADER_ALLOW_SKIP).unwrap_err();
     assert!(err.to_string().contains("missing from expected"));
+}
+
+// ---------- structural location ----------
+
+/// The walk records each step it took, so a key containing path
+/// punctuation stays ONE key segment while the flattened `path` every
+/// matcher keys on is unchanged.
+#[test]
+fn diff_all_records_structural_segments_beside_the_flat_path() {
+    let a = json!({"messages": [{"a.b[0]": 1}]});
+    let e = json!({"messages": [{"a.b[0]": 2}]});
+
+    let divergence = diff_all(&a, &e, &[]).remove(0);
+
+    assert_eq!(divergence.path, "messages[0].a.b[0]");
+    assert_eq!(
+        divergence.segments(),
+        &[
+            Segment::Key("messages".to_string()),
+            Segment::Index(0),
+            Segment::Key("a.b[0]".to_string()),
+        ]
+    );
+}
+
+/// A divergence built from a bare path string has no walk behind it, so
+/// its whole path is one key segment rather than a parse of the string.
+#[test]
+fn a_divergence_built_from_a_path_string_keeps_it_as_one_segment() {
+    let divergence = Divergence::new("messages[0].role", DivergenceKind::Changed, None, None);
+
+    assert_eq!(
+        divergence.segments(),
+        &[Segment::Key("messages[0].role".to_string())]
+    );
+    assert!(
+        format!("{divergence:?}").contains("path: <key>"),
+        "{divergence:?}"
+    );
 }

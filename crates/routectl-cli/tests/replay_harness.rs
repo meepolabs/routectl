@@ -421,67 +421,59 @@ fn body_diff_returns_none_for_structurally_equal_bodies() {
     assert!(bounded_body_diff(&body, &body.clone(), &[]).is_none());
 }
 
-/// A short scalar is still shown: bounding must not blind the common case
-/// where the value IS the diagnostic (an alias-vs-upstream model string).
+/// A model name is an arbitrary identifier, so even a short one prints by
+/// length only. The location and kind still name the diagnostic.
 #[test]
-fn body_diff_shows_short_scalar_values_in_full() {
+fn body_diff_conceals_a_short_model_name_and_keeps_its_location() {
     // Arrange
-    let actual = json!({"model": "sonnet"});
-    let expected = json!({"model": "claude-sonnet-4-5"});
+    let actual = json!({"model": "mdl-sentinel-a"});
+    let expected = json!({"model": "mdl-sentinel-bb"});
 
     // Act
     let summary = bounded_body_diff(&actual, &expected, &[]).expect("differing bodies report");
 
     // Assert
     assert!(
-        summary.contains("sonnet") && summary.contains("claude-sonnet-4-5"),
-        "a short scalar must remain visible: {summary}"
+        !summary.contains("sentinel"),
+        "a model name leaked: {summary}"
+    );
+    assert_eq!(
+        summary,
+        "1 divergence(s): value mismatch at model: actual=string(len=14), \
+         expected=string(len=15)"
     );
 }
 
-/// On an allowlisted identifier path the length cap is the only gate: an
-/// over-cap value must report length only with NO prefix, while a short
-/// identifier on the same path (control) still renders verbatim, so the
-/// elision follows the cap rather than the path. A raw `Divergence`'s
-/// `Debug` is held to the same cap, while `render_verbose` (control) still
-/// renders the value in full.
+/// A long identifier reports its length only, with no prefix, through the
+/// summary and through a raw `Divergence`'s `Debug`, while `render_verbose`
+/// (control) still renders the value in full, so the concealment follows
+/// the bounded renderer and not the data.
 #[test]
-fn body_diff_elides_an_over_cap_identifier_with_no_prefix_and_keeps_a_short_one() {
-    // Arrange: the over-cap value's distinguishing lead is inside the
-    // first 48 chars, so any prefix-style cap would echo it.
-    let over_cap = format!("LEADING-MARKER-{}", "y".repeat(200));
-    let over = json!({"model": over_cap});
-    let short = json!({"model": "sonnet"});
-    let other = json!({"model": "claude-sonnet-4-5"});
+fn body_diff_and_debug_conceal_a_long_identifier_with_no_prefix() {
+    // Arrange: the distinguishing lead is in the first characters, so any
+    // prefix-style cap would echo it.
+    let long_value = format!("LEADING-MARKER-{}", "y".repeat(200));
+    let over = json!({"model": long_value});
+    let other = json!({"model": "mdl-other"});
 
     // Act
-    let elided = bounded_body_diff(&over, &other, &[]).expect("differing bodies report");
-    let control = bounded_body_diff(&short, &other, &[]).expect("differing bodies report");
+    let summary = bounded_body_diff(&over, &other, &[]).expect("differing bodies report");
     let divergence = diff_all(&over, &other, &[]).remove(0);
     let debugged = format!("{divergence:?}");
     let verbose = divergence.render_verbose();
 
     // Assert
-    assert!(elided.contains("model"), "path preserved: {elided}");
     assert!(
-        elided.contains("value mismatch"),
-        "kind preserved: {elided}"
+        summary.contains("value mismatch at model: actual=string(len=215)"),
+        "location, kind and length survive: {summary}"
     );
     assert!(
-        elided.contains("elided"),
-        "over-cap value not marked: {elided}"
+        !summary.contains("LEADING-MARKER"),
+        "a prefix leaked: {summary}"
     );
     assert!(
-        !elided.contains("LEADING-MARKER"),
-        "a prefix of the over-cap value leaked: {elided}"
-    );
-    assert!(
-        control.contains("\"sonnet\"") && control.contains("claude-sonnet-4-5"),
-        "a short identifier must render in full: {control}"
-    );
-    assert!(
-        debugged.contains("elided") && !debugged.contains("LEADING-MARKER"),
-        "Debug must summarize an over-cap value, not print it: {debugged}"
+        debugged.contains("string(len=215)") && !debugged.contains("LEADING-MARKER"),
+        "Debug must summarize the value, not print it: {debugged}"
     );
     assert!(
         debugged.len() < 200,
@@ -489,7 +481,7 @@ fn body_diff_elides_an_over_cap_identifier_with_no_prefix_and_keeps_a_short_one(
         debugged.len()
     );
     assert!(
-        verbose.contains(&over_cap),
+        verbose.contains(&long_value),
         "control: render_verbose is the full-value path and must print it"
     );
 }
@@ -606,16 +598,13 @@ fn body_diff_never_emits_a_prefix_of_a_long_prompt_value() {
         "a prefix of the prompt leaked: {summary}"
     );
     assert!(
-        summary.contains("elided"),
-        "an over-cap value must be marked elided: {summary}"
+        summary.contains("messages[0].content: actual=string(len="),
+        "the value must be described by length: {summary}"
     );
 }
 
-/// A SHORT prompt value is still content: length is the wrong gate on a
-/// prose-bearing path, so it is elided regardless of size. Paired with
-/// `body_diff_shows_short_scalar_values_in_full`, which proves a short
-/// value on an ALLOWLISTED path (`model`) does still print -- together
-/// they pin that the redaction follows the leaf field, not just length.
+/// A SHORT prompt value is still content: length is never a reason to
+/// print a value, so free-form text is concealed whatever its size.
 #[test]
 fn body_diff_elides_a_short_value_on_a_prompt_bearing_path() {
     // Arrange
@@ -633,10 +622,9 @@ fn body_diff_elides_a_short_value_on_a_prompt_bearing_path() {
     assert!(summary.contains("messages[0].content"), "path preserved");
 }
 
-/// The allowlist must fail CLOSED. An unenumerated leaf field (`note`
-/// here) carries unknown content, and a captured body sweeps
-/// forward-compat keys nobody listed, so anything off the allowlist is
-/// elided rather than printed.
+/// The vocabulary fails CLOSED: a key it does not list at its position
+/// (`note` under `metadata` here) carries unknown content, so neither its
+/// value nor its name prints.
 #[test]
 fn body_diff_never_renders_container_contents() {
     // Arrange
@@ -651,14 +639,22 @@ fn body_diff_never_renders_container_contents() {
         !summary.contains("sensitive-inner-value"),
         "container contents leaked: {summary}"
     );
+    assert!(
+        !summary.contains("note") && !summary.contains("other"),
+        "a custom key name leaked: {summary}"
+    );
+    assert!(
+        summary.contains("2 divergence(s)") && summary.contains("key mismatch at metadata.<key>"),
+        "both membership divergences keep their count, kind and location: {summary}"
+    );
 }
 
-/// Numbers and bools follow the same leaf allowlist as strings: off it,
-/// a captured scalar reports its type only, whatever its size. Paired with
-/// an allowlisted bool (`stream`), which still renders, so the elision
-/// follows the leaf field rather than the type.
+/// Numbers never print, and a bool prints only where the vocabulary lists
+/// one: off it, a captured scalar reports its type only. Paired with the
+/// top-level `stream` flag, which still renders, so the concealment follows
+/// the position rather than the type.
 #[test]
-fn body_diff_elides_numbers_and_bools_off_the_allowlist() {
+fn body_diff_conceals_numbers_and_unlisted_bools() {
     // Arrange
     let actual =
         json!({"metadata": {"account": 7_301_552_918_u64, "opted_in": true}, "stream": true});
@@ -673,12 +669,16 @@ fn body_diff_elides_numbers_and_bools_off_the_allowlist() {
         assert!(!summary.contains(leaked), "`{leaked}` leaked: {summary}");
     }
     assert!(
-        summary.contains("metadata.account") && summary.contains("number(elided)"),
-        "the path and the scalar type survive: {summary}"
+        !summary.contains("account") && !summary.contains("opted_in"),
+        "a custom key name leaked: {summary}"
     );
     assert!(
-        summary.contains("metadata.opted_in: actual=bool(elided), expected=bool(elided)"),
-        "the path and the scalar type survive: {summary}"
+        summary.contains("metadata.<key>: actual=number, expected=number"),
+        "the location and the scalar type survive: {summary}"
+    );
+    assert!(
+        summary.contains("metadata.<key>: actual=bool, expected=bool"),
+        "the location and the scalar type survive: {summary}"
     );
     assert!(
         summary.contains("actual=bool(true), expected=bool(false)"),

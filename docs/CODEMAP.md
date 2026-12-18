@@ -10093,8 +10093,8 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `error_class`, `headers_from_pairs`, `FixtureOutcome`, the
   `meta.ingress_kind` adapter lookup (`ingress_for_kind`,
   `parse_fixture_canonical`), the residual enrichment skip
-  (`enrichment_skip_reason`), and the value-bounded failure reporter
-  (`bounded_body_diff`, `diverges_only_in_messages`)
+  (`enrichment_skip_reason`), and the bounded failure reporter
+  (`bounded_body_diff`, `bounded_path`, `diverges_only_in_messages`)
 - `tests/common/replay/lane.rs` -- derived lane class (`lane_class`,
   `resolve_egress`) and the wire-conservation exception table
   (`all_exceptions`, `unexplained`, `unexplained_for_fixture`,
@@ -10115,10 +10115,13 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `translation_baseline.txt` reader (`read_translation_baseline`,
   `BaselineEntry`)
 - `tests/common/replay/json_diff.rs` -- structural JSON divergence comparator
-  (`diff_all`, `Divergence`, `DivergenceKind`) plus the header-bag comparator
+  (`diff_all`, `Divergence`, `DivergenceKind`, `Segment`) plus the header-bag comparator
   and its redacting allowlist
 - `tests/common/replay/sse_diff.rs` -- SSE event-sequence parser
   (`parse_sse_events`, `SseEventCmp`) and pairwise-equality comparator
+- `tests/common/replay/vocabulary.rs` -- the closed protocol vocabulary
+  (`Scope`, `KeyRule`, `key_rule`) deciding which key names and values the
+  bounded divergence reporter may print at each structural position
 - `tests/server.rs` -- end-to-end axum server tests with wiremock upstreams
 - `tests/hot_reload.rs` -- file-watch hot-reload integration tests;
   boots `serve_on_listener` against a tempdir-rooted config.toml +

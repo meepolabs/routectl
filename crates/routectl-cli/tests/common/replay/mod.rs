@@ -28,6 +28,8 @@
 //!   table (which ingress-vs-outgoing divergences are explained
 //!   routectl transforms).
 //! - [`sse_diff`] -- SSE event-sequence parser + comparator.
+//! - [`vocabulary`] -- the closed protocol vocabulary that decides which
+//!   key names and values the bounded divergence reporter may print.
 //! - [`gated_lanes`] -- the plain-text gated-lane list + its
 //!   fail-closed reader.
 //! - [`harness`] -- shared scaffolding (the two fixture-root locators,
@@ -48,6 +50,7 @@ pub mod lane;
 pub mod loader;
 pub mod plant;
 pub mod sse_diff;
+pub mod vocabulary;
 
 pub use conservation::{
     BaselineEntry, BaselineError, ConservationRun, CorpusSlice, ExceptionHits, GatedLanes,
@@ -72,7 +75,7 @@ pub use harness::{
     system_turn_lift_skip_reason, unpinned_ingress_skip_reason,
 };
 pub use json_diff::{
-    DEFAULT_HEADER_ALLOW_SKIP, Divergence, DivergenceKind, assert_headers_equal,
+    DEFAULT_HEADER_ALLOW_SKIP, Divergence, DivergenceKind, Segment, assert_headers_equal,
     assert_json_equal_structural_verbose, diff_all,
 };
 pub use lane::{
