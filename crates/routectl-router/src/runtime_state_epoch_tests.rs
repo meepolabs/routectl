@@ -41,7 +41,7 @@ type Step = fn(&mut ProviderState, Instant);
 
 #[test]
 fn the_epoch_advances_on_each_breaker_transition_and_nowhere_else() {
-    let rows: [(&str, Setup, Step, u64); 9] = [
+    let rows: [(&str, Setup, Step, u64); 11] = [
         (
             "closed -> open by debit",
             |_| closed(1),
@@ -82,6 +82,40 @@ fn the_epoch_advances_on_each_breaker_transition_and_nowhere_else() {
                     s.record_failure_debit(t + COOLDOWN, OUTCOME, s.epoch())
                         .opened
                 );
+            },
+            1,
+        ),
+        (
+            "lapsed-park re-test on a closed breaker settled by success",
+            |t0| {
+                let mut s = closed(1);
+                let park = CredentialPark {
+                    reason: UpstreamReason::CredentialExpired,
+                    until: t0,
+                };
+                let claim = s.admit_under_park(t0, AdmissionKind::ClientDispatch, Some(park));
+                assert!(claim.claimed_half_open, "premise: claimed");
+                s
+            },
+            |s, t| {
+                s.record_success_closing(t, s.epoch());
+                assert!(!s.half_open_probe_in_flight(), "slot freed");
+            },
+            1,
+        ),
+        (
+            "probe failure with the breaker disabled closes",
+            |t0| {
+                let mut s = closed(0);
+                s.force_open(t0, COOLDOWN);
+                let claim = s.try_dispatch_admitting(t0 + COOLDOWN);
+                assert!(claim.claimed_half_open, "premise: claimed");
+                s
+            },
+            |s, t| {
+                let debit = s.record_failure_debit(t + COOLDOWN, OUTCOME, s.epoch());
+                assert!(!debit.opened, "premise: the disabled breaker closes");
+                assert!(!s.half_open_probe_in_flight(), "slot freed");
             },
             1,
         ),
