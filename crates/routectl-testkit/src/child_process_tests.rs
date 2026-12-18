@@ -88,16 +88,21 @@ fn check_child_env_accepts_only_a_scratch_root_this_helper_laid_out() {
 #[cfg(unix)]
 const FIXTURE_MARKER: &str = "routectl-testkit-drain-fixture";
 
-/// How long a fixture descendant holds the child's pipes after it signals
-/// readiness, before it ends by itself: past [`DRAIN_GRACE`] and past each
-/// row's bound.
+/// How long a fixture descendant holds the child's pipes when nothing
+/// releases it: a cleanup backstop only, far past every bound a row waits
+/// under, so no row's outcome depends on it.
 #[cfg(unix)]
-const DESCENDANT_SECS: u64 = 6;
+const BACKSTOP_SECS: u64 = 300;
 
 /// How long a row waits for its fixture descendant to signal readiness.
 /// Separate from any runner deadline, which starts only once it has.
 #[cfg(unix)]
-const READY_BOUND: Duration = Duration::from_secs(10);
+const READY_BOUND: Duration = Duration::from_mins(1);
+
+/// How long a run's readers may take to exit once its descendant is
+/// released. The descendant checks for release about once a second.
+#[cfg(unix)]
+const EXIT_BOUND: Duration = Duration::from_secs(30);
 
 /// A `sh -c script` command over only `PATH`, with both output pipes piped.
 #[cfg(unix)]
@@ -117,15 +122,48 @@ fn fixture_shell(script: &str) -> std::process::Command {
 }
 
 /// A shell child that starts a descendant holding both its pipes, then runs
-/// `tail`. The descendant creates `<dir>/ready` and then holds the pipes for
-/// [`DESCENDANT_SECS`] before it ends.
+/// `tail`. The descendant creates `<dir>/ready`, then holds the pipes until
+/// `<dir>/release` exists, `<dir>/ready` is gone (the row's scratch folder
+/// was removed, possibly right after the release was written), or
+/// [`BACKSTOP_SECS`] have passed.
 #[cfg(unix)]
 fn lingering_child(tail: &str, dir: &Path) -> std::process::Command {
-    let script =
-        format!("sh -c ': > \"$1\"; sleep {DESCENDANT_SECS}; :' {FIXTURE_MARKER} \"$1\" & {tail}");
+    let script = format!(
+        "sh -c ': > \"$1\"; n=0; while [ -e \"$1\" ] && [ ! -e \"$2\" ] && [ \"$n\" -lt {BACKSTOP_SECS} ]; \
+         do sleep 1; n=$((n + 1)); done' {FIXTURE_MARKER} \"$1\" \"$2\" & {tail}"
+    );
     let mut command = fixture_shell(&script);
-    command.arg(dir.join("ready"));
+    command.args([dir.join("ready"), dir.join("release")]);
     command
+}
+
+/// Lets a [`lingering_child`] descendant end: on [`Release::now`], or when
+/// dropped, so a failing or panicking row still lets it go.
+#[cfg(unix)]
+struct Release {
+    path: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Release {
+    fn for_dir(dir: &Path) -> Self {
+        Self {
+            path: dir.join("release"),
+        }
+    }
+
+    fn now(self) {
+        drop(self);
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Release {
+    fn drop(&mut self) {
+        if let Err(why) = std::fs::write(&self.path, b"") {
+            eprintln!("release the fixture at {}: {why}", self.path.display());
+        }
+    }
 }
 
 /// Wait until `path` exists, or say the fixture never became ready.
@@ -145,26 +183,51 @@ fn wait_until_ready(path: &Path, bound: Duration) -> Result<(), String> {
     Ok(())
 }
 
-/// A child pipe that sends `done` its name when dropped, which its reader
-/// thread does as it ends.
+/// Sends its name once the thread that holds it exits: thread-local values
+/// are destroyed only after the thread's function has returned.
+#[cfg(unix)]
+struct ExitNote {
+    name: String,
+    exited: Sender<String>,
+}
+
+#[cfg(unix)]
+impl Drop for ExitNote {
+    fn drop(&mut self) {
+        let _ = self.exited.send(std::mem::take(&mut self.name));
+    }
+}
+
+#[cfg(unix)]
+std::thread_local! {
+    static ON_EXIT: std::cell::RefCell<Option<ExitNote>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A child pipe that, on its first read, arranges for its reader thread to
+/// send `exited` the pipe's name as that thread exits.
 #[cfg(unix)]
 struct Watched {
     pipe: Pipe,
-    name: String,
-    done: Sender<String>,
+    exit: Option<(String, Sender<String>)>,
+}
+
+#[cfg(unix)]
+impl Watched {
+    fn new(pipe: Pipe, name: &str, exited: &Sender<String>) -> Self {
+        Self {
+            pipe,
+            exit: Some((name.to_owned(), exited.clone())),
+        }
+    }
 }
 
 #[cfg(unix)]
 impl Read for Watched {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some((name, exited)) = self.exit.take() {
+            ON_EXIT.with(|slot| *slot.borrow_mut() = Some(ExitNote { name, exited }));
+        }
         self.pipe.read(buf)
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Watched {
-    fn drop(&mut self) {
-        let _ = self.done.send(std::mem::take(&mut self.name));
     }
 }
 
@@ -187,32 +250,39 @@ struct Ended {
     note: Option<String>,
     /// How long the ending step took.
     took: Duration,
-    /// Where this run's two readers say they ended.
+    /// Where this run's two reader threads say they exited.
     readers: Receiver<String>,
+    /// Still holding the descendant, which keeps both pipes open.
+    release: Release,
 }
 
-/// Spawn the row's fixture, wait for its descendant to hold the pipes, then
-/// end the run as `ending` says. A deadline counts from that readiness.
+/// Spawn the row's fixture, wait for its descendant to hold the pipes and
+/// then for `late`, and end the run as `ending` says. A deadline counts from
+/// then. The descendant holds the pipes until the returned release is used
+/// or dropped, and is released on any early return or panic.
 #[cfg(unix)]
-fn end_run(ending: Ending, dir: &Path, path: &'static str) -> Result<Ended, String> {
+fn end_run(
+    ending: Ending,
+    late: Duration,
+    dir: &Path,
+    path: &'static str,
+) -> Result<Ended, String> {
     let tail = match ending {
         Ending::Exits => "exit 0",
         Ending::Overruns(_) | Ending::Dropped => "exec sleep 60",
     };
-    let (done, readers) = mpsc::channel();
+    let release = Release::for_dir(dir);
+    let (exited, readers) = mpsc::channel();
     let mut spawned = spawn_piped(lingering_child(tail, dir), path, |name, pipe| {
-        Box::new(Watched {
-            pipe,
-            name: name.to_owned(),
-            done: done.clone(),
-        })
+        Box::new(Watched::new(pipe, name, &exited))
     });
-    drop(done);
+    drop(exited);
     let (sender, notes) = mpsc::channel();
     spawned.report = Box::new(move |note| {
         let _ = sender.send(note.to_owned());
     });
     wait_until_ready(&dir.join("ready"), READY_BOUND)?;
+    std::thread::sleep(late);
     let (note, took) = match ending {
         Ending::Exits => wait_out(spawned, Duration::from_mins(1)),
         Ending::Overruns(deadline) => wait_out(spawned, deadline),
@@ -226,6 +296,7 @@ fn end_run(ending: Ending, dir: &Path, path: &'static str) -> Result<Ended, Stri
         note,
         took,
         readers,
+        release,
     })
 }
 
@@ -237,26 +308,26 @@ fn wait_out(spawned: Spawned, deadline: Duration) -> (Option<String>, Duration) 
     (failure, started.elapsed())
 }
 
-/// Wait until both of a run's pipe wrappers have been dropped by their
-/// readers, naming those that were.
+/// Wait until both of a run's reader threads have exited, naming those that
+/// did.
 #[cfg(unix)]
-fn readers_finished(readers: &Receiver<String>, bound: Duration) -> Result<(), String> {
+fn readers_exited(readers: &Receiver<String>, bound: Duration) -> Result<(), String> {
     let until = Instant::now() + bound;
-    let mut finished = Vec::new();
-    while finished.len() < 2 {
+    let mut exited = Vec::new();
+    while exited.len() < 2 {
         let left = until.saturating_duration_since(Instant::now());
         match readers.recv_timeout(left) {
-            Ok(name) => finished.push(name),
+            Ok(name) => exited.push(name),
             Err(RecvTimeoutError::Timeout) => {
                 return Err(format!(
-                    "this run's pipe wrappers were not both dropped within {}ms; dropped: {finished:?}",
+                    "this run's reader threads did not both exit within {}ms; exited: {exited:?}",
                     bound.as_millis()
                 ));
             }
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(format!(
-                    "this run's pipes were let go without their readers reporting; \
-                     finished: {finished:?}"
+                    "this run's pipes were let go without their reader threads reporting \
+                     an exit; exited: {exited:?}"
                 ));
             }
         }
@@ -267,44 +338,58 @@ fn readers_finished(readers: &Receiver<String>, bound: Duration) -> Result<(), S
 #[cfg(unix)]
 #[test]
 fn a_descendant_holding_the_child_pipes_fails_the_run_within_a_bound() {
-    // Arrange: each row's child leaves a descendant holding both pipes for
-    // longer than the row may take, so only a bounded drain meets the bound.
-    // The bound covers the whole run from readiness for the exit and
-    // deadline rows, and the drop alone for the drop row.
+    // Arrange: each row's child leaves a descendant holding both pipes until
+    // the row releases it, so only a bounded drain meets the bound. The bound
+    // covers the whole run from readiness for the exit and deadline rows, and
+    // the drop alone for the drop row. One row starts its deadline long after
+    // readiness, as a heavily loaded machine might.
     const RUN_BOUND: Duration = Duration::from_secs(3);
     const DROP_BOUND: Duration = Duration::from_millis(500);
+    const LATE: Duration = Duration::from_secs(7);
     assert!(DRAIN_GRACE + Duration::from_millis(500) * 2 < RUN_BOUND);
-    assert!(RUN_BOUND * 2 <= Duration::from_secs(DESCENDANT_SECS));
-    let rows: [(&str, Ending, Duration, &[&str]); 3] = [
+    let wait_bound = READY_BOUND + LATE + RUN_BOUND + Duration::from_secs(10);
+    let rows: [(&str, Ending, Duration, Duration, &[&str]); 4] = [
         (
             "child exits",
             Ending::Exits,
+            Duration::ZERO,
             RUN_BOUND,
             &["the child exits child still holds its stdout and stderr open"],
         ),
         (
             "child overruns its deadline",
             Ending::Overruns(Duration::from_millis(500)),
+            Duration::ZERO,
+            RUN_BOUND,
+            &["did not finish within 500ms and was killed", "still holds"],
+        ),
+        (
+            "child overruns a deadline started late",
+            Ending::Overruns(Duration::from_millis(500)),
+            LATE,
             RUN_BOUND,
             &["did not finish within 500ms and was killed", "still holds"],
         ),
         (
             "run dropped",
             Ending::Dropped,
+            Duration::ZERO,
             DROP_BOUND,
             &["the run dropped child was dropped before its stdout and stderr"],
         ),
     ];
+    let released_by = wait_bound + EXIT_BOUND * u32::try_from(rows.len()).expect("few rows");
+    assert!(released_by < Duration::from_secs(BACKSTOP_SECS));
     let dir = tempfile::tempdir().expect("tempdir");
     let mut pending = Vec::new();
-    for (row, ending, _, _) in rows {
+    for (row, ending, late, _, _) in rows {
         let row_dir = dir.path().join(row.replace(' ', "-"));
         std::fs::create_dir(&row_dir).expect("row dir");
         let (sender, outcome) = mpsc::channel();
         std::thread::spawn(move || {
             // Act
             let ended = run_panics(|| {
-                let _ = sender.send(end_run(ending, &row_dir, row));
+                let _ = sender.send(end_run(ending, late, &row_dir, row));
             });
             if let Some(why) = ended {
                 eprintln!("{row}: {why}");
@@ -314,9 +399,7 @@ fn a_descendant_holding_the_child_pipes_fails_the_run_within_a_bound() {
     }
 
     // Assert
-    let wait_bound = READY_BOUND + RUN_BOUND + Duration::from_secs(10);
-    let lifetime = Duration::from_secs(DESCENDANT_SECS + 10);
-    for (outcome, (row, _, bound, names)) in pending.into_iter().zip(rows) {
+    for (outcome, (row, _, _, bound, names)) in pending.into_iter().zip(rows) {
         let ended = outcome
             .recv_timeout(wait_bound)
             .unwrap_or_else(|_| panic!("{row}: never returned"))
@@ -332,10 +415,109 @@ fn a_descendant_holding_the_child_pipes_fails_the_run_within_a_bound() {
         for name in names {
             assert!(text.contains(name), "{row}: does not name {name:?}: {text}");
         }
-        if let Err(why) = readers_finished(&ended.readers, lifetime) {
+        assert_eq!(
+            ended.readers.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "{row}: a reader exited before its descendant was released"
+        );
+        ended.release.now();
+        if let Err(why) = readers_exited(&ended.readers, EXIT_BOUND) {
             panic!("{row}: {why}");
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_row_that_panics_still_releases_its_descendant() {
+    // Arrange: one row keeps its scratch folder past the failure; the other
+    // removes it while unwinding, right after the release is written.
+    let rows = [("scratch kept", false), ("scratch removed", true)];
+    for (row, removed) in rows {
+        let kept_dir = tempfile::tempdir().expect("tempdir");
+        let (sender, kept) = mpsc::channel();
+
+        // Act: the row fails while its descendant still holds the pipes.
+        let failure = run_panics(|| {
+            let own_dir = removed.then(|| tempfile::tempdir().expect("tempdir"));
+            let dir = own_dir.as_ref().map_or(kept_dir.path(), |own| own.path());
+            let ended = end_run(Ending::Dropped, Duration::ZERO, dir, "panicking row")
+                .unwrap_or_else(|why| panic!("{why}"));
+            sender.send(ended.readers).expect("keep the readers");
+            panic!("synthetic row failure");
+        });
+
+        // Assert
+        assert_eq!(failure.as_deref(), Some("synthetic row failure"), "{row}");
+        let readers = kept.try_recv().expect("the row reached its failure");
+        if let Err(why) = readers_exited(&readers, EXIT_BOUND) {
+            panic!("{row}: {why}");
+        }
+    }
+}
+
+/// A [`Watched`] pipe that, once its reader thread drops it, keeps that
+/// thread running until `gate` opens or [`EXIT_BOUND`] passes.
+#[cfg(unix)]
+struct HeldAfterDrop {
+    watched: Option<Watched>,
+    dropped: Sender<String>,
+    gate: Receiver<()>,
+}
+
+#[cfg(unix)]
+impl Read for HeldAfterDrop {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.watched.as_mut().expect("a live pipe").read(buf)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for HeldAfterDrop {
+    fn drop(&mut self) {
+        drop(self.watched.take());
+        let _ = self.dropped.send("dropped".to_owned());
+        let _ = self.gate.recv_timeout(EXIT_BOUND);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_still_running_after_its_pipe_is_dropped_is_not_counted_as_exited() {
+    // Arrange: both pipe wrappers are dropped at end of file, and their
+    // reader threads then stay alive until the gates open.
+    let (exited, readers) = mpsc::channel();
+    let (dropped, wrappers) = mpsc::channel();
+    let gates = std::cell::RefCell::new(Vec::new());
+    let mut spawned = spawn_piped(fixture_shell("exit 0"), "held reader", |name, pipe| {
+        let (open, gate) = mpsc::channel::<()>();
+        gates.borrow_mut().push(open);
+        Box::new(HeldAfterDrop {
+            watched: Some(Watched::new(pipe, name, &exited)),
+            dropped: dropped.clone(),
+            gate,
+        })
+    });
+    drop((exited, dropped));
+    spawned.report = Box::new(|_| {});
+    drop(spawned);
+    for _ in 0..2 {
+        wrappers
+            .recv_timeout(EXIT_BOUND)
+            .expect("both pipe wrappers dropped at end of file");
+    }
+
+    // Act
+    let while_held = readers_exited(&readers, Duration::from_millis(300));
+    drop(gates);
+    let once_open = readers_exited(&readers, EXIT_BOUND);
+
+    // Assert
+    assert!(
+        while_held.is_err(),
+        "readers still running after their pipes were dropped counted as exited"
+    );
+    assert_eq!(once_open, Ok(()));
 }
 
 /// A child pipe that fails instead of reading, or instead of reporting end
