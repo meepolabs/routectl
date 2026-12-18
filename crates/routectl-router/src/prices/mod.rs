@@ -75,15 +75,23 @@
 //!
 //! `PriceTable::price_for` picks the table provider for a config target:
 //!
-//! 1. The normalized origin of the target's egress base URL against each
+//! 1. A target reached through a `cloud` (AWS, every format, Bedrock's
+//!    managed surface included) selects `amazon-bedrock`, before any origin
+//!    match: the cloud bills under its own model ids.
+//! 2. The normalized origin of the target's egress base URL against each
 //!    provider's `api_host`; a loopback base URL never matches. Several
 //!    providers on one origin are ranked by the longest common path prefix,
 //!    then by how many path segments they share in any position; a tie on
 //!    both is unknown, whichever provider lists the upstream id.
-//! 2. With no origin match, a first-party fallback for the kinds with a fixed
+//! 3. With no origin match, a first-party fallback for the kinds with a fixed
 //!    vendor: anthropic-api -> `anthropic`, openai-responses -> `openai`,
-//!    gemini -> `google`, bedrock -> `amazon-bedrock`.
-//! 3. The exact upstream id inside the selected provider. A miss is unknown.
+//!    gemini -> `google`, bedrock -> `amazon-bedrock`; and openai-compat on
+//!    exactly `https://api.openai.com` -> `openai`.
+//! 4. The exact upstream id inside the selected provider. A miss is unknown.
+//!
+//! A usage row whose provider entry is gone carries only its kind, so it
+//! selects by steps 3 and 4 with no base URL: a removed cloud target of a
+//! non-bedrock kind never selects `amazon-bedrock`, whatever its model id.
 //!
 //! A pool target uses its first member that names a provider entry, the same
 //! member the config's provider-kind resolution reads.
@@ -190,6 +198,9 @@ impl PriceTable {
         upstream: &str,
     ) -> Option<SelectedRow<'_>> {
         let (_, entry) = config.provider_entry_for_target(provider)?;
+        if let Some(cloud) = &entry.cloud {
+            return Self::row(self.select_cloud_provider(cloud)?, upstream);
+        }
         let base_url = entry.classifiable_egress_base_url();
         self.price_for_target(entry.kind_str(), base_url.as_deref(), upstream)
     }
@@ -206,7 +217,11 @@ impl PriceTable {
         base_url: Option<&str>,
         upstream: &str,
     ) -> Option<SelectedRow<'_>> {
-        let provider = self.select_provider(kind, base_url)?;
+        Self::row(self.select_provider(kind, base_url)?, upstream)
+    }
+
+    /// The row for the exact `upstream` id inside `provider`.
+    fn row<'t>(provider: &'t ProviderPrices, upstream: &str) -> Option<SelectedRow<'t>> {
         provider.models.get(upstream).map(|prices| SelectedRow {
             provider: provider.id.as_str(),
             prices: prices.clone(),

@@ -335,6 +335,111 @@ fn the_1h_write_is_derived_for_the_anthropic_family_only() {
     }
 }
 
+#[cfg(feature = "bedrock")]
+const MANTLE_CONFIG: &str = r#"
+[providers.mantle-messages]
+format = "anthropic-messages"
+cloud = { name = "aws", region = "us-east-1" }
+credential = "env://A"
+auth = "bearer"
+
+[providers.mantle-responses]
+format = "openai-responses"
+cloud = { name = "aws", region = "us-east-1" }
+credential = "env://B"
+auth = "bearer"
+"#;
+
+/// The shipped `amazon-bedrock` input price for `upstream`.
+#[cfg(feature = "bedrock")]
+fn shipped_bedrock_input(upstream: &str) -> f64 {
+    shipped_table()
+        .expect("shipped table parses")
+        .price_for_target("bedrock", None, upstream)
+        .and_then(|row| row.prices.input_per_mtok)
+        .unwrap_or_else(|| panic!("premise: the shipped bedrock row prices {upstream}"))
+}
+
+/// A managed-surface Claude target prices from the shipped `amazon-bedrock`
+/// row and derives its 1-hour write as Bedrock Claude does; a non-Anthropic
+/// model on the same surface derives none. The shipped rows carry no 1-hour
+/// price, so the figure can only be derived.
+#[cfg(feature = "bedrock")]
+#[test]
+fn a_managed_surface_claude_target_derives_the_1h_write_from_the_bedrock_row() {
+    let config: Config = toml::from_str(MANTLE_CONFIG).expect("config parses");
+    let shipped = shipped_table().expect("shipped table parses");
+    let claude = "anthropic.claude-opus-5-5";
+    let gpt = "openai.gpt-5.6-sol";
+    let rows = [
+        (
+            "mantle-messages",
+            claude,
+            Some((2.0 * shipped_bedrock_input(claude), PriceSource::Derived)),
+        ),
+        ("mantle-responses", gpt, None),
+    ];
+    for (provider, upstream, expected) in rows {
+        let (pricing, sources) = effective_pricing(
+            &config,
+            &PriceSubject {
+                model: None,
+                ..subject(provider, upstream)
+            },
+            None,
+            Some(shipped),
+        )
+        .expect(provider);
+
+        assert_eq!(
+            pricing.input_per_mtok,
+            Some(shipped_bedrock_input(upstream)),
+            "{provider}"
+        );
+        assert_eq!(sources.input, PriceSource::Shipped, "{provider}");
+        assert_eq!(
+            pricing
+                .cache_write_1h_per_mtok
+                .map(|value| (value, sources.cache_write_at(3600))),
+            expected,
+            "{provider}"
+        );
+    }
+}
+
+/// A usage row whose managed-surface provider entry is gone records only
+/// its kind, never its cloud: its Bedrock-form id is unknown rather than
+/// priced from `amazon-bedrock` by the shape of the id. The control is the
+/// same row with the entry present.
+#[cfg(feature = "bedrock")]
+#[test]
+fn a_removed_managed_surface_provider_prices_as_unknown() {
+    let config: Config = toml::from_str(MANTLE_CONFIG).expect("config parses");
+    let shipped = shipped_table().expect("shipped table parses");
+    let rows = [
+        (
+            "mantle-messages",
+            "anthropic-api",
+            "anthropic.claude-opus-5-5",
+        ),
+        ("mantle-responses", "openai-responses", "openai.gpt-5.6-sol"),
+    ];
+    for (provider, kind, upstream) in rows {
+        let row = |provider| PriceSubject {
+            model: None,
+            provider,
+            upstream,
+            persisted_kind: Some(kind),
+        };
+
+        let present = effective_pricing(&config, &row(provider), None, Some(shipped));
+        let removed = effective_pricing(&config, &row("removed"), None, Some(shipped));
+
+        assert!(present.is_some(), "{provider}: control, the entry prices");
+        assert_eq!(removed, None, "{provider}");
+    }
+}
+
 #[test]
 fn a_supplied_1h_write_is_never_replaced_by_the_derived_figure() {
     let shipped_with_1h = table_for(

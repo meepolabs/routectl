@@ -61,7 +61,7 @@ The [README](README.md#install) has the details.
   Doctor. It is read-only.
 - **Usage and cost:** every request is recorded; cost comes from `[models.X.pricing]`, a price table
   `routectl prices refresh` downloads, or the table that ships in the binary, field by field. A price nobody
-  set stays unknown, never `$0`.
+  set stays unknown, never `$0`. Every Bedrock lane, Mantle included, prices from the table's Bedrock rows.
 - **Defaults that keep a session going:** the circuit breaker is on (5 consecutive failures open it for 60
   seconds), same-target retries default to 3, and a pool picks `sticky-least-loaded` unless you set
   `seat_selection`.

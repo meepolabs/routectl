@@ -3526,7 +3526,8 @@ own, in this order, and the first source that gives a field wins:
 4. **`derived`**: for the Anthropic family only, the 1-hour cache-write
    price is twice the effective input price, when no source above gives
    it and the refreshed or shipped row came from the table's `anthropic`
-   provider (or the target is `bedrock` with an Anthropic model id). An
+   provider, or from its `amazon-bedrock` provider for an Anthropic model
+   id (Bedrock and its managed surface alike). An
    `anthropic-api` gateway priced from another table provider's row
    (OpenRouter, MiniMax) gets no derived figure.
 5. **`unknown`**: shown as unknown, never as zero.
@@ -3536,18 +3537,25 @@ order; it is still billed by seat, and the figure is its API-equivalent.
 A model on a `[pools]` entry prices through the pool's first member, the
 provider entry its usage rows bill under.
 
-The table provider for a target is chosen from the target's base URL:
-the table providers whose `api_host` has the same origin (scheme, host,
+A target reached through `cloud = { name = "aws", ... }` prices from the
+table's `amazon-bedrock` provider, whatever its `format` (the managed
+`anthropic-messages`, `openai-chat` and `openai-responses` lanes included),
+and its `upstream` is looked up as written (`openai.gpt-5.6-sol`,
+`us.anthropic.claude-opus-4-7`). Any other target's table provider is
+chosen from its base URL: the table providers whose `api_host` has the same origin (scheme, host,
 port) are ranked by the longest common path prefix, then by how many path
 segments they share in any position; a tie on both is unknown (whether a
 provider lists the upstream id never breaks it). An operator whose target
 host ties this way prices it through `[models.X.pricing]`. A loopback base URL never
 matches. With no origin match, `anthropic-api`, `openai-responses`,
 `gemini` and `bedrock` fall back to the vendor's own table provider
-(`gemini` is under development, not ready to use).
+(`gemini` is under development, not ready to use), and an `openai-chat`
+entry on exactly `https://api.openai.com` prices from the `openai` one.
 A usage row whose provider entry was since renamed or removed prices a
 first-party upstream (Anthropic, OpenAI, Google, Bedrock) through the
-provider kind recorded with the row.
+provider kind recorded with the row. The row records no `cloud`, so a
+removed `cloud` entry of another format never prices from
+`amazon-bedrock`: its Bedrock-form ids stay unknown.
 
 ```toml
 [models.sonnet]

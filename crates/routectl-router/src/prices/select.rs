@@ -2,11 +2,17 @@
 
 use std::collections::BTreeSet;
 
+use routectl_core::identity::is_exact_https_host_in;
 use routectl_core::provider_kind::config as kind;
 
 use super::format::ApiBase;
 use super::{PriceTable, ProviderPrices};
+use crate::config::Cloud;
 use crate::field_verdict::loopback_target_suppresses_minting;
+
+/// The table provider holding AWS Bedrock's prices, keyed by Bedrock's own
+/// model ids (`openai.gpt-5.6-sol`, `us.anthropic.claude-opus-4-7`).
+pub(super) const AWS_TABLE_PROVIDER: &str = "amazon-bedrock";
 
 /// The table provider a kind falls back to when no `api_host` matches: the
 /// vendor that kind always speaks to.
@@ -14,8 +20,15 @@ const FIRST_PARTY: &[(&str, &str)] = &[
     (kind::ANTHROPIC_API, "anthropic"),
     (kind::OPENAI_RESPONSES, "openai"),
     (kind::GEMINI, "google"),
-    (kind::BEDROCK, "amazon-bedrock"),
+    (kind::BEDROCK, AWS_TABLE_PROVIDER),
 ];
+
+/// The table provider for a kind with no fixed vendor whose base URL is
+/// exactly a vendor's own API host (https, no port): (kind, host, provider).
+/// The table lists first-party providers without an `api_host`, so the
+/// origin match alone never reaches them.
+const FIRST_PARTY_HOSTS: &[(&str, &str, &str)] =
+    &[(kind::OPENAI_COMPAT, "api.openai.com", "openai")];
 
 /// The outcome of the origin match.
 pub(super) enum HostMatch<'a> {
@@ -39,10 +52,16 @@ impl PriceTable {
                 HostMatch::None => {}
             }
         }
-        FIRST_PARTY
-            .iter()
-            .find(|(k, _)| *k == kind)
-            .and_then(|(_, id)| self.provider(id))
+        first_party(kind, base_url).and_then(|id| self.provider(id))
+    }
+
+    /// The table provider for a target reached through `cloud`: that cloud's
+    /// own, whatever the format and egress host, since the cloud bills every
+    /// format under its own model ids.
+    pub(super) fn select_cloud_provider(&self, cloud: &Cloud) -> Option<&ProviderPrices> {
+        match cloud {
+            Cloud::Aws { .. } => self.provider(AWS_TABLE_PROVIDER),
+        }
     }
 
     /// The same-origin provider that best fits `target`, ranked by the
@@ -76,6 +95,22 @@ impl PriceTable {
             None => HostMatch::None,
         }
     }
+}
+
+/// The first-party table provider for `kind` on `base_url`, when the kind
+/// always speaks to one vendor or the base URL is that vendor's own host.
+fn first_party(kind: &str, base_url: Option<&str>) -> Option<&'static str> {
+    let by_kind = FIRST_PARTY
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|row| row.1);
+    by_kind.or_else(|| {
+        let base_url = base_url?;
+        FIRST_PARTY_HOSTS
+            .iter()
+            .find(|(k, host, _)| *k == kind && is_exact_https_host_in(base_url, &[host]))
+            .map(|row| row.2)
+    })
 }
 
 /// How closely one same-origin provider's API path fits a target's, ordered

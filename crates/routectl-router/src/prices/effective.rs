@@ -9,17 +9,18 @@
 //!    target as the module's provider selection describes.
 //! 3. A derived 1-hour (3600 s) cache write for the Anthropic family: twice the
 //!    effective input price, only when a refreshed or shipped row was
-//!    selected from the `anthropic` table provider (or for a `bedrock` target
-//!    whose upstream is an Anthropic model) and no source above gives the
-//!    field. A gateway priced from another table provider gets no derived
-//!    figure, whatever its kind.
+//!    selected from the `anthropic` table provider, or from the
+//!    `amazon-bedrock` table provider for an Anthropic upstream (Bedrock and
+//!    its managed surface alike), and no source above gives the field. A
+//!    gateway priced from another table provider gets no derived figure,
+//!    whatever its kind.
 //! 4. Unknown.
 
 use std::collections::BTreeMap;
 
-use routectl_core::provider_kind::config as kind;
 use routectl_providers::anthropic_family::{AnthropicFamily, anthropic_family};
 
+use super::select::AWS_TABLE_PROVIDER;
 use super::{PriceTable, SelectedRow};
 use crate::config::{Config, PricingConfig};
 
@@ -191,11 +192,9 @@ fn model_pricing<'a>(config: &'a Config, subject: &PriceSubject<'_>) -> Option<&
     entry.pricing.as_ref()
 }
 
-/// The table rows selected for a subject and the provider kind that
-/// selected them.
+/// The table rows selected for a subject.
 #[derive(Default)]
 struct TableRows<'t> {
-    kind: Option<&'t str>,
     refreshed: Option<SelectedRow<'t>>,
     shipped: Option<SelectedRow<'t>>,
 }
@@ -208,12 +207,11 @@ impl<'t> TableRows<'t> {
         shipped: Option<&'t PriceTable>,
     ) -> Self {
         match config.provider_entry_for_target(subject.provider) {
-            Some((_, entry)) => {
+            Some(_) => {
                 let lookup = |table: &'t PriceTable| {
                     table.price_for(config, subject.provider, subject.upstream)
                 };
                 Self {
-                    kind: Some(entry.kind_str()),
                     refreshed: refreshed.and_then(lookup),
                     shipped: shipped.and_then(lookup),
                 }
@@ -225,7 +223,6 @@ impl<'t> TableRows<'t> {
                 let lookup =
                     |table: &'t PriceTable| table.price_for_target(kind, None, subject.upstream);
                 Self {
-                    kind: Some(kind),
                     refreshed: refreshed.and_then(lookup),
                     shipped: shipped.and_then(lookup),
                 }
@@ -234,20 +231,17 @@ impl<'t> TableRows<'t> {
     }
 
     /// Whether a derived 1-hour write applies: a selected row sits under the
-    /// `anthropic` table provider, or the target is Bedrock serving an
-    /// Anthropic model.
+    /// `anthropic` table provider, or under the `amazon-bedrock` table
+    /// provider for an Anthropic model.
     fn derives_1h_write(&self, upstream: &str) -> bool {
-        let rows = [self.refreshed.as_ref(), self.shipped.as_ref()];
-        if rows.iter().all(Option::is_none) {
-            return false;
-        }
-        let anthropic_row = rows
-            .iter()
+        let is_anthropic_model = anthropic_family(upstream) == AnthropicFamily::Yes;
+        [self.refreshed.as_ref(), self.shipped.as_ref()]
+            .into_iter()
             .flatten()
-            .any(|row| row.provider == ANTHROPIC_TABLE_PROVIDER);
-        let bedrock_anthropic =
-            self.kind == Some(kind::BEDROCK) && anthropic_family(upstream) == AnthropicFamily::Yes;
-        anthropic_row || bedrock_anthropic
+            .any(|row| {
+                row.provider == ANTHROPIC_TABLE_PROVIDER
+                    || (row.provider == AWS_TABLE_PROVIDER && is_anthropic_model)
+            })
     }
 }
 

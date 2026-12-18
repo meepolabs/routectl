@@ -1,6 +1,6 @@
 //! Provider selection: origin match ranked by path prefix and shared
 //! segments, loopback, ambiguity, first-party fallback, exact
-//! upstream lookup, and pools.
+//! upstream lookup, pools, and cloud targets.
 
 use serde_json::{Value, json};
 
@@ -368,6 +368,180 @@ fn config_targets_select_through_their_egress_base_url_and_pools_through_a_membe
             expected,
             "{name}"
         );
+    }
+}
+
+#[test]
+fn openai_chat_on_exactly_the_openai_api_host_prices_from_openai() {
+    let rows = [
+        ("the api host", "https://api.openai.com/v1", Some(8.0)),
+        ("host case", "https://API.openai.com/v1", Some(8.0)),
+        ("explicit port", "https://api.openai.com:8443/v1", None),
+        ("plain http", "http://api.openai.com/v1", None),
+        ("a suffix host", "https://api.openai.com.example/v1", None),
+        ("a subdomain", "https://eu.api.openai.com/v1", None),
+    ];
+    for (name, base, expected) in rows {
+        assert_eq!(input_for("openai-compat", Some(base)), expected, "{name}");
+    }
+    assert_eq!(
+        input_for("anthropic-api", Some("https://api.openai.com/v1")),
+        Some(7.0),
+        "the host maps only the openai-compat kind"
+    );
+}
+
+/// One `cloud = aws` provider entry per format, each serving its own model.
+const AWS_CLOUD_CONFIG: &str = r#"
+[providers.mantle-responses]
+format = "openai-responses"
+cloud = { name = "aws", region = "us-east-1" }
+credential = "env://A"
+auth = "bearer"
+
+[providers.mantle-chat]
+format = "openai-chat"
+cloud = { name = "aws", region = "us-east-1" }
+credential = "env://B"
+auth = "bearer"
+
+[providers.mantle-messages]
+format = "anthropic-messages"
+cloud = { name = "aws", region = "us-east-1" }
+credential = "env://C"
+auth = "bearer"
+
+[providers.invoke]
+format = "bedrock-invoke"
+cloud = { name = "aws", region = "us-east-1" }
+credential = "aws://chain"
+auth = "aws-sigv4"
+
+[providers.converse]
+format = "bedrock-converse"
+cloud = { name = "aws", region = "us-east-1" }
+credential = "aws://chain"
+auth = "aws-sigv4"
+"#;
+
+fn aws_cloud_config() -> crate::config::Config {
+    toml::from_str(AWS_CLOUD_CONFIG).expect("config parses")
+}
+
+/// Every format reached through AWS prices from the shipped `amazon-bedrock`
+/// row for its Bedrock-form upstream id, the managed surface included. The
+/// expected prices are read from that row, so the cases move with each
+/// regeneration of the shipped table.
+#[test]
+fn every_aws_cloud_format_prices_from_the_amazon_bedrock_row() {
+    let config = aws_cloud_config();
+    let shipped = shipped::shipped_table().expect("shipped table parses");
+    let bedrock = shipped.provider("amazon-bedrock").expect("bedrock listed");
+    let rows = [
+        (
+            "mantle openai-responses",
+            "mantle-responses",
+            "openai.gpt-5.6-sol",
+        ),
+        ("mantle openai-chat", "mantle-chat", "openai.gpt-oss-120b"),
+        (
+            "mantle anthropic-messages",
+            "mantle-messages",
+            "anthropic.claude-opus-5-5",
+        ),
+        (
+            "invoke us. profile",
+            "invoke",
+            "us.anthropic.claude-opus-4-7",
+        ),
+        ("invoke bare id", "invoke", "anthropic.claude-opus-4-7"),
+        (
+            "converse global. profile",
+            "converse",
+            "global.openai.gpt-5.6-sol",
+        ),
+    ];
+    for (name, target, upstream) in rows {
+        let expected = bedrock
+            .models
+            .get(upstream)
+            .unwrap_or_else(|| panic!("{name}: premise, the shipped table lists {upstream}"));
+        assert!(expected.input_per_mtok.is_some(), "{name}: premise, priced");
+
+        let selected = shipped.price_for(&config, target, upstream);
+
+        let selected = selected.unwrap_or_else(|| panic!("{name}: no row selected"));
+        assert_eq!(selected.provider, "amazon-bedrock", "{name}");
+        assert_eq!(&selected.prices, expected, "{name}");
+    }
+}
+
+/// An AWS target whose upstream the `amazon-bedrock` provider does not list
+/// exactly (an application inference profile ARN, a first-party spelling)
+/// is unknown: no other provider is consulted.
+#[test]
+fn an_aws_cloud_target_misses_on_an_id_bedrock_does_not_list() {
+    let config = aws_cloud_config();
+    let shipped = shipped::shipped_table().expect("shipped table parses");
+    let rows = [
+        (
+            "invoke",
+            "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/fixture",
+        ),
+        ("mantle-responses", "gpt-5.6-sol"),
+        ("mantle-messages", "claude-opus-4-7"),
+    ];
+    for (target, upstream) in rows {
+        assert!(
+            shipped.price_for(&config, target, upstream).is_none(),
+            "{target} {upstream}"
+        );
+    }
+    assert!(
+        shipped
+            .price_for_target("openai-responses", None, "gpt-5.6-sol")
+            .is_some(),
+        "control: the first-party table prices the bare id"
+    );
+}
+
+/// A table provider listing the derived managed-surface host would win the
+/// origin match; the cloud selects `amazon-bedrock` before any host match.
+#[cfg(feature = "bedrock")]
+#[test]
+fn a_cloud_target_selects_amazon_bedrock_over_a_host_match() {
+    let config = aws_cloud_config();
+    for target in [
+        "mantle-responses",
+        "mantle-chat",
+        "mantle-messages",
+        "invoke",
+    ] {
+        let (_, entry) = config
+            .provider_entry_for_target(target)
+            .expect("entry present");
+        let egress = entry
+            .classifiable_egress_base_url()
+            .expect("the region derives an endpoint")
+            .into_owned();
+        let t = parse_and_validate(&bytes(&table(json!([
+            provider("amazon-bedrock", None, 10.0),
+            provider("aws-host-listing", Some(&egress), 20.0),
+            provider("openai", None, 8.0),
+            provider("anthropic", None, 7.0),
+        ]))))
+        .expect("fixture parses");
+        assert_eq!(
+            t.price_for_target(entry.kind_str(), Some(&egress), "m")
+                .map(|row| row.provider),
+            Some("aws-host-listing"),
+            "{target}: control, the host alone selects the listing provider"
+        );
+
+        let selected = t.price_for(&config, target, "m").expect(target);
+
+        assert_eq!(selected.provider, "amazon-bedrock", "{target}");
+        assert_eq!(selected.prices.input_per_mtok, Some(10.0), "{target}");
     }
 }
 
