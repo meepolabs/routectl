@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use axum::Router as AxumRouter;
-use routectl_auth::{MemoryStore, SecretRef, SecretStore};
+use routectl_auth::{MemoryStore, SecretRef, SecretRefProblem, SecretStore};
 use routectl_core::{Error, Result};
 use routectl_router::{ActivationState, Config};
 use routectl_usage::{
@@ -1034,19 +1034,62 @@ pub(super) async fn resolve_listener_tokens(config: &Config) -> Result<Arc<Token
         return Ok(Arc::new(TokenSet::default()));
     }
 
-    let store = MemoryStore::new();
-    let mut resolved: Vec<String> = Vec::with_capacity(configured.len());
-    for (i, uri) in configured.iter().enumerate() {
-        // Identify the failing entry by position, never by raw value: a
-        // `literal:` token (or a bare misconfigured secret) would otherwise
-        // land in startup logs verbatim.
-        let entry = i + 1;
-        let secret_ref = SecretRef::parse(uri)
-            .map_err(|e| Error::Config(format!("[server.auth].tokens entry #{entry}: {e}")))?;
-        let value = store
+    let resolved = resolve_listener_token_values(configured)
+        .await
+        .map_err(|e| Error::Config(e.to_string()))?;
+    tracing::info!(
+        token_count = resolved.len(),
+        "listener auth enabled (x-api-key or Authorization: Bearer required)"
+    );
+    Ok(Arc::new(TokenSet::new(resolved)))
+}
+
+/// Why a `[server.auth].tokens` entry cannot serve as a listener token.
+#[derive(Debug)]
+pub enum ListenerTokenFailure {
+    /// The entry is not a secret reference startup accepts.
+    Parse(Error),
+    /// The reference parsed but its source did not yield a value.
+    Resolve(Error),
+    /// The source yielded an empty or all-whitespace value.
+    Empty,
+}
+
+/// The first unusable `[server.auth].tokens` entry, by 1-based position.
+#[derive(Debug)]
+pub struct ListenerTokenError {
+    pub entry: usize,
+    pub failure: ListenerTokenFailure,
+}
+
+/// The startup wording; the `Resolve` cause names the variable or path, so
+/// any surface printing this to a shared stream renders its own line.
+impl std::fmt::Display for ListenerTokenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let entry = self.entry;
+        match &self.failure {
+            ListenerTokenFailure::Parse(e) | ListenerTokenFailure::Resolve(e) => {
+                write!(f, "[server.auth].tokens entry #{entry}: {e}")
+            }
+            ListenerTokenFailure::Empty => write!(
+                f,
+                "[server.auth].tokens entry #{entry}: resolved to an empty token; an empty listener token would disable authentication"
+            ),
+        }
+    }
+}
+
+/// Resolve every configured listener token in order, stopping at the first
+/// unusable entry. Logs nothing of its own and starts nothing; the store it
+/// reads through handles `env://` and `file://` only.
+async fn resolve_listener_token_values(
+    configured: &[String],
+) -> std::result::Result<Vec<String>, ListenerTokenError> {
+    each_listener_token(configured, |secret_ref| async move {
+        let value = MemoryStore::new()
             .get(&secret_ref)
             .await
-            .map_err(|e| Error::Config(format!("[server.auth].tokens entry #{entry}: {e}")))?;
+            .map_err(ListenerTokenFailure::Resolve)?;
         // An empty (or all-whitespace) resolved token would silently
         // disable listener authentication: TokenSet would hold a value
         // that matches an absent / empty inbound credential. The
@@ -1054,17 +1097,54 @@ pub(super) async fn resolve_listener_tokens(config: &Config) -> Result<Arc<Token
         // source can resolve to "" at use-time -- so reject it here by
         // position, never echoing the raw value.
         if value.trim().is_empty() {
-            return Err(Error::Config(format!(
-                "[server.auth].tokens entry #{entry}: resolved to an empty token; an empty listener token would disable authentication"
-            )));
+            return Err(ListenerTokenFailure::Empty);
         }
-        resolved.push(value);
+        Ok(value)
+    })
+    .await
+}
+
+/// Refuse the first configured listener token startup would refuse, at the
+/// same entry, without holding any token value and without logging. A
+/// `Resolve` failure carries only the store's fixed validation text.
+pub async fn validate_listener_tokens(
+    configured: &[String],
+) -> std::result::Result<(), ListenerTokenError> {
+    each_listener_token(configured, |secret_ref| async move {
+        MemoryStore::new()
+            .validate(&secret_ref)
+            .await
+            .map_err(|problem| match problem {
+                SecretRefProblem::Empty => ListenerTokenFailure::Empty,
+                other => ListenerTokenFailure::Resolve(Error::Auth(other.to_string())),
+            })
+    })
+    .await
+    .map(drop)
+}
+
+/// The one walk over `[server.auth].tokens` that startup and `config check`
+/// share: parse each entry in order and run `step` on it, stopping at the
+/// first failure, which is reported by 1-based position.
+async fn each_listener_token<T, F, Fut>(
+    configured: &[String],
+    mut step: F,
+) -> std::result::Result<Vec<T>, ListenerTokenError>
+where
+    F: FnMut(SecretRef) -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<T, ListenerTokenFailure>>,
+{
+    let mut out = Vec::with_capacity(configured.len());
+    for (i, uri) in configured.iter().enumerate() {
+        // Identify the failing entry by position, never by raw value: a
+        // `literal:` token (or a bare misconfigured secret) would otherwise
+        // land in startup logs verbatim.
+        let entry = i + 1;
+        let fail = |failure| ListenerTokenError { entry, failure };
+        let secret_ref = SecretRef::parse(uri).map_err(|e| fail(ListenerTokenFailure::Parse(e)))?;
+        out.push(step(secret_ref).await.map_err(fail)?);
     }
-    tracing::info!(
-        token_count = resolved.len(),
-        "listener auth enabled (x-api-key or Authorization: Bearer required)"
-    );
-    Ok(Arc::new(TokenSet::new(resolved)))
+    Ok(out)
 }
 
 /// Whether the read-only `/status*` subtree (and the `GET /` dashboard)
@@ -1398,6 +1478,10 @@ fn build_axum_router(
 #[cfg(test)]
 #[path = "serve_tests.rs"]
 mod serve_tests;
+
+#[cfg(test)]
+#[path = "listener_token_parity_tests.rs"]
+mod listener_token_parity_tests;
 
 #[cfg(test)]
 #[path = "serve_drain_tests.rs"]

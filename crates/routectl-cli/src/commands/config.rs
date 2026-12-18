@@ -10,7 +10,7 @@ use crate::commands::config_member_build::{OfflineCheckStore, member_build_error
 use crate::commands::seat_report::{
     pool_rows, seat_pool_lines, seat_reference_is_stored, stored_seat_pool_rows,
 };
-use crate::server::CompositeStore;
+use crate::server::{CompositeStore, ListenerTokenFailure, validate_listener_tokens};
 
 /// Validate the loaded config: parse syntax (already done by main.rs), run
 /// the shared validator suite and report any aliases that reference unknown
@@ -48,6 +48,11 @@ pub async fn check(config: &Config, raw_text: Option<&str>) -> Result<()> {
                 .map(|e| locate(raw_text, e)),
         );
     }
+    errors.extend(
+        listener_token_error(config)
+            .await
+            .map(|e| locate(raw_text, e)),
+    );
 
     println!("config check:");
     println!("  providers: {}", config.providers.len());
@@ -115,6 +120,29 @@ async fn check_findings(
     };
     warnings.extend(report.warnings);
     CheckFindings { errors, warnings }
+}
+
+/// The `[server.auth].tokens` entry `serve` would refuse at startup, as one
+/// line, through the same per-entry walk and the store's validation-only
+/// check. The line names the entry and the ref scheme, never the ref, value,
+/// variable or path, and nothing about the entry is logged.
+pub(crate) async fn listener_token_error(config: &Config) -> Option<String> {
+    let tokens = config.server.auth.as_ref()?.tokens.as_slice();
+    let err = validate_listener_tokens(tokens).await.err()?;
+    let reason = match err.failure {
+        ListenerTokenFailure::Parse(e) => e.to_string(),
+        ListenerTokenFailure::Resolve(_) => format!(
+            "cannot resolve secret-ref (scheme `{}`)",
+            scheme_of(&tokens[err.entry - 1])
+        ),
+        ListenerTokenFailure::Empty => {
+            return Some(err.to_string());
+        }
+    };
+    Some(format!(
+        "[server.auth].tokens entry #{}: {reason}",
+        err.entry
+    ))
 }
 
 /// Longest reported error/warning line, in characters. Every validator

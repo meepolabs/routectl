@@ -23,7 +23,7 @@ mod secret_capture;
 mod secret_ref;
 mod store;
 
-pub use memory_store::MemoryStore;
+pub use memory_store::{MemoryStore, SecretRefProblem};
 pub use secret_capture::{
     ManagedSecretStore, SecretCaptureError, SecretCaptureResult, default_secret_dir, env_ref,
 };

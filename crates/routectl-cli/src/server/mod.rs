@@ -47,6 +47,7 @@ pub(crate) use config_load::parse_config_only;
 pub use config_load::{LoadedConfig, load_effective_config, load_effective_config_unvalidated};
 pub(crate) use router_build::{build_router_from_config, log_advisory_warnings};
 pub use secrets::CompositeStore;
+pub(crate) use serve::{ListenerTokenFailure, validate_listener_tokens};
 pub use serve::{serve, serve_on_listener, serve_on_listener_with_secrets};
 /// The usage poll's test-build network fence, for the integration tests that
 /// prove it is on in their build.

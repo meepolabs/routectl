@@ -25,24 +25,39 @@ impl MemoryStore {
     pub const fn new() -> Self {
         Self
     }
-}
 
-#[async_trait]
-impl SecretStore for MemoryStore {
-    async fn get(&self, secret_ref: &SecretRef) -> Result<String> {
+    /// Check that `secret_ref` resolves the way [`SecretStore::get`] would,
+    /// to a value that is not empty or all whitespace, without returning
+    /// the value and without logging. The same acceptance, permission and
+    /// size rules apply; the failure carries no name, path or OS error.
+    pub async fn validate(
+        &self,
+        secret_ref: &SecretRef,
+    ) -> std::result::Result<(), SecretRefProblem> {
+        match self.resolve(secret_ref, Failures::Quiet).await {
+            Ok(value) if value.trim().is_empty() => Err(SecretRefProblem::Empty),
+            Ok(_) => Ok(()),
+            Err(_) => Err(SecretRefProblem::Unresolved),
+        }
+    }
+
+    async fn resolve(&self, secret_ref: &SecretRef, failures: Failures) -> Result<String> {
+        let log = failures == Failures::Warn;
         match secret_ref {
             SecretRef::Env(var) => std::env::var(var).map_err(|_| {
                 let shown = crate::env_name_for_display(var);
-                tracing::warn!(
-                    scheme = "env://",
-                    var = %shown,
-                    reason = "not set",
-                    "secret resolution failed",
-                );
+                if log {
+                    tracing::warn!(
+                        scheme = "env://",
+                        var = %shown,
+                        reason = "not set",
+                        "secret resolution failed",
+                    );
+                }
                 Error::Auth(format!("env var {shown} not set"))
             }),
             SecretRef::Literal(_) => Err(crate::secret_ref::literal_rejected()),
-            SecretRef::File(path) => read_secret_file(path).await,
+            SecretRef::File(path) => read_secret_file(path, failures).await,
             SecretRef::OAuth { provider, .. } => {
                 // MemoryStore does not own the OAuth store. The
                 // composite store in routectl-cli (CompositeStore)
@@ -50,12 +65,14 @@ impl SecretStore for MemoryStore {
                 // here. If a caller wires only a MemoryStore (e.g.
                 // tests, downstream embedders), oauth:// is a hard
                 // error -- not a silent miss.
-                tracing::warn!(
-                    scheme = "oauth://",
-                    provider = %provider,
-                    reason = "MemoryStore does not handle oauth:// refs",
-                    "secret resolution failed",
-                );
+                if log {
+                    tracing::warn!(
+                        scheme = "oauth://",
+                        provider = %provider,
+                        reason = "MemoryStore does not handle oauth:// refs",
+                        "secret resolution failed",
+                    );
+                }
                 Err(Error::Auth(format!(
                     "oauth://{provider} cannot be resolved by MemoryStore; \
                      wire a CompositeStore that includes OAuthStore (or run \
@@ -63,6 +80,42 @@ impl SecretStore for MemoryStore {
                 )))
             }
         }
+    }
+}
+
+/// Whether a failed resolution logs its `secret resolution failed` line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failures {
+    Warn,
+    Quiet,
+}
+
+/// Why [`MemoryStore::validate`] refused a reference. Carries no text from
+/// the reference or its source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SecretRefProblem {
+    /// The reference names no usable source: unset, unreadable, refused by
+    /// a permission, type or size rule, or a scheme this store does not
+    /// resolve.
+    Unresolved,
+    /// The source resolved to an empty or all-whitespace value.
+    Empty,
+}
+
+impl std::fmt::Display for SecretRefProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unresolved => "secret reference did not resolve",
+            Self::Empty => "secret reference resolved to an empty value",
+        })
+    }
+}
+
+#[async_trait]
+impl SecretStore for MemoryStore {
+    async fn get(&self, secret_ref: &SecretRef) -> Result<String> {
+        self.resolve(secret_ref, Failures::Warn).await
     }
 
     async fn set(&self, _secret_ref: &SecretRef, _value: &str) -> Result<()> {
@@ -95,7 +148,8 @@ impl SecretStore for MemoryStore {
 /// at devices/fifos/etc.), and refuses any file with `0o077`-readable
 /// permissions (group or other has any bit set). `chmod 600` or `400`
 /// is the recommended pattern.
-async fn read_secret_file(path: &Path) -> Result<String> {
+async fn read_secret_file(path: &Path, failures: Failures) -> Result<String> {
+    let log = failures == Failures::Warn;
     let path_owned = path.to_path_buf();
     let display = path_owned.display().to_string();
 
@@ -109,12 +163,14 @@ async fn read_secret_file(path: &Path) -> Result<String> {
         // resolved against the process CWD. Refuse here so the
         // "absolute path" invariant holds at every entry point.
         if !path_owned.is_absolute() {
-            tracing::warn!(
-                scheme = "file://",
-                path = %path_owned.display(),
-                reason = "relative path",
-                "secret resolution failed",
-            );
+            if log {
+                tracing::warn!(
+                    scheme = "file://",
+                    path = %path_owned.display(),
+                    reason = "relative path",
+                    "secret resolution failed",
+                );
+            }
             return Err(Error::Auth(format!(
                 "secret file `{}` must be an absolute path; relative paths are refused (CWD-relative resolution is unsafe)",
                 path_owned.display()
@@ -122,13 +178,15 @@ async fn read_secret_file(path: &Path) -> Result<String> {
         }
 
         let file = std::fs::File::open(&path_owned).map_err(|e| {
-            tracing::warn!(
-                scheme = "file://",
-                path = %path_owned.display(),
-                reason = "open failed",
-                error = %e,
-                "secret resolution failed",
-            );
+            if log {
+                tracing::warn!(
+                    scheme = "file://",
+                    path = %path_owned.display(),
+                    reason = "open failed",
+                    error = %e,
+                    "secret resolution failed",
+                );
+            }
             Error::Auth(format!(
                 "failed to open secret file `{}`: {e}",
                 path_owned.display()
@@ -136,13 +194,15 @@ async fn read_secret_file(path: &Path) -> Result<String> {
         })?;
 
         let meta = file.metadata().map_err(|e| {
-            tracing::warn!(
-                scheme = "file://",
-                path = %path_owned.display(),
-                reason = "stat failed",
-                error = %e,
-                "secret resolution failed",
-            );
+            if log {
+                tracing::warn!(
+                    scheme = "file://",
+                    path = %path_owned.display(),
+                    reason = "stat failed",
+                    error = %e,
+                    "secret resolution failed",
+                );
+            }
             Error::Auth(format!(
                 "failed to stat secret file `{}`: {e}",
                 path_owned.display()
@@ -150,12 +210,14 @@ async fn read_secret_file(path: &Path) -> Result<String> {
         })?;
 
         if !meta.is_file() {
-            tracing::warn!(
-                scheme = "file://",
-                path = %path_owned.display(),
-                reason = "not a regular file",
-                "secret resolution failed",
-            );
+            if log {
+                tracing::warn!(
+                    scheme = "file://",
+                    path = %path_owned.display(),
+                    reason = "not a regular file",
+                    "secret resolution failed",
+                );
+            }
             return Err(Error::Auth(format!(
                 "secret file `{}` is not a regular file (refusing symlink to special file or directory)",
                 path_owned.display()
@@ -167,13 +229,15 @@ async fn read_secret_file(path: &Path) -> Result<String> {
             use std::os::unix::fs::PermissionsExt;
             let mode = meta.permissions().mode();
             if mode & 0o077 != 0 {
-                tracing::warn!(
-                    scheme = "file://",
-                    path = %path_owned.display(),
-                    mode = format!("{:o}", mode & 0o7777),
-                    reason = "group/other readable; chmod 600 or 400",
-                    "secret resolution failed",
-                );
+                if log {
+                    tracing::warn!(
+                        scheme = "file://",
+                        path = %path_owned.display(),
+                        mode = format!("{:o}", mode & 0o7777),
+                        reason = "group/other readable; chmod 600 or 400",
+                        "secret resolution failed",
+                    );
+                }
                 return Err(Error::Auth(format!(
                     "secret file `{}` has permissions {:o}; use chmod 600 or 400 to restrict reads to the owner",
                     path_owned.display(),
@@ -206,12 +270,14 @@ async fn read_secret_file(path: &Path) -> Result<String> {
         })?;
 
         let s = String::from_utf8(buf).map_err(|e| {
-            tracing::warn!(
-                scheme = "file://",
-                path = %path_owned.display(),
-                reason = "not utf8",
-                "secret resolution failed",
-            );
+            if log {
+                tracing::warn!(
+                    scheme = "file://",
+                    path = %path_owned.display(),
+                    reason = "not utf8",
+                    "secret resolution failed",
+                );
+            }
             Error::Auth(format!(
                 "secret file `{}` is not valid UTF-8: {e}",
                 path_owned.display()

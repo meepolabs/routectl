@@ -5861,6 +5861,12 @@ reads only what it classifies and never discloses a credential value.
 refs resolve, provider kinds map to known impls, alias chains reference
 existing model nicknames.
 
+Each `[server.auth].tokens` entry is checked by the rules `serve` applies
+at startup, in order, and the first one `serve` would refuse is reported
+by its position and scheme (`[server.auth].tokens entry #2: ...`). Unlike
+`serve`, the check logs no `secret resolution failed` line for a token
+entry, so neither output names the token's variable, file path or value.
+
 On a config declaring pools or `oauth://` refs, `config check` also prints
 the seat-pool readout ahead of its warnings and errors -- the same rows
 `doctor`'s `pools` section renders, documented under

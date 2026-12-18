@@ -5842,7 +5842,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 
 - `src/lib.rs` -- crate root; the public facade. `memory_store`,
   `secret_capture`, `secret_ref`, and `store` are crate-internal modules
-  surfaced only through root re-exports: `MemoryStore`, `SecretRef`,
+  surfaced only through root re-exports: `MemoryStore`, `SecretRefProblem`, `SecretRef`,
   `CredentialRef`, `SecretScheme`, the `env://` display surface
   (`env_name_for_display`, `secret_uri_for_display`, `NOT_AN_ENV_NAME`,
   `NOT_AN_ENV_NAME_SHOWN`), `SecretStore`, and the secret-capture surface (`ManagedSecretStore`,
@@ -5871,7 +5871,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `SecretRef`'s Debug also uses
 - `src/memory_store.rs` -- default in-process `SecretStore` resolving
   env/file/literal references at read-time; an unset var is named through
-  `env_name_for_display`
+  `env_name_for_display`. `MemoryStore::validate` runs the same resolver as
+  `get` without logging and returns only the payload-free `SecretRefProblem`
+  (`Unresolved` / `Empty`)
 - `src/atomic_write.rs` -- crate-internal (`pub(crate)`), unconditional (not
   behind the `oauth` feature) `write_0600_atomic(path, bytes)`: the ONE
   temp-file + fsync + rename + force-`0o600` + parent-dir-fsync (unix only)
@@ -10247,6 +10249,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   and `doctor`
 - `tests/commands.rs` -- `test` / `config` / `login` subcommand integration
   tests
+- `tests/config_check_listener.rs` -- real-binary pins for `config check` over
+  `[server.auth].tokens`: each source startup refuses fails check at the same
+  entry, usable tokens and auth-off pass, and no failing line carries the ref,
+  value, variable name or file path
 - `tests/provider_add.rs` -- integration floor for `provider add`: drives the
   REAL command into a temp current-version config for each credential shape (`env://`,
   managed `file://`, `oauth://`, `forwarded`) and asserts the

@@ -2,7 +2,8 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-use routectl_auth::{MemoryStore, SecretRef, SecretStore};
+use routectl_auth::{MemoryStore, SecretRef, SecretRefProblem, SecretStore};
+use routectl_testkit::{CapturedEvent, block_on_with_capture};
 use tempfile::NamedTempFile;
 
 // Note on env-mutating tests below: each test uses a UNIQUE
@@ -576,4 +577,237 @@ async fn oauth_store_returns_unknown_provider_error_for_typo_codex_id() {
         msg.contains("codeex-typo"),
         "expected provider name in error: {msg}"
     );
+}
+
+// --- MemoryStore::validate: the same rules as get, no value, no log ---
+
+/// A variable cargo sets for every test process it runs, so the valid
+/// `env://` row needs no change to this process's environment.
+const SET_BY_CARGO: &str = "CARGO_PKG_NAME";
+const UNSET_VAR: &str = "ROUTECTL_TEST_VALIDATE_CANARY_UNSET";
+const LITERAL_VALUE: &str = "validate-literal-canary";
+
+fn secret_file_ref(dir: &std::path::Path, name: &str, contents: &[u8], mode: u32) -> SecretRef {
+    let path = dir.join(name);
+    std::fs::write(&path, contents).expect("write secret file");
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    #[cfg(not(unix))]
+    let _ = mode;
+    SecretRef::File(path)
+}
+
+/// The text that would name a reference's source: the variable, the path,
+/// the literal value or the provider.
+fn source_text(r: &SecretRef) -> String {
+    match r {
+        SecretRef::Env(var) => var.clone(),
+        SecretRef::File(path) => path.display().to_string(),
+        SecretRef::Literal(value) => value.clone(),
+        SecretRef::OAuth { provider, .. } => provider.clone(),
+        other => panic!("no source text for {other:?}"),
+    }
+}
+
+/// (row, reference, what validate returns, whether get logs a warning)
+type ValidateRow = (&'static str, SecretRef, Result<(), SecretRefProblem>, bool);
+
+fn validate_rows(dir: &std::path::Path) -> Vec<ValidateRow> {
+    use SecretRefProblem::{Empty, Unresolved};
+    let file = |name: &str, contents: &[u8], mode: u32| secret_file_ref(dir, name, contents, mode);
+    let mut rows: Vec<ValidateRow> = vec![
+        (
+            "valid env",
+            SecretRef::Env(SET_BY_CARGO.into()),
+            Ok(()),
+            false,
+        ),
+        (
+            "valid file 0600",
+            file("ok600", b"tok\n", 0o600),
+            Ok(()),
+            false,
+        ),
+        (
+            "valid file 0400",
+            file("ok400", b"tok", 0o400),
+            Ok(()),
+            false,
+        ),
+        (
+            "file at the size cap",
+            file("cap", &vec![b'c'; 1 << 20], 0o600),
+            Ok(()),
+            false,
+        ),
+        (
+            "unset env",
+            SecretRef::Env(UNSET_VAR.into()),
+            Err(Unresolved),
+            true,
+        ),
+        ("empty file", file("empty", b"", 0o600), Err(Empty), false),
+        (
+            "blank file",
+            file("blank", b" \t\n", 0o600),
+            Err(Empty),
+            false,
+        ),
+        (
+            "unicode blank file",
+            file("nbsp", "\u{00a0}\u{3000}\n".as_bytes(), 0o600),
+            Err(Empty),
+            false,
+        ),
+        (
+            "missing file",
+            SecretRef::File(dir.join("absent-validate-canary")),
+            Err(Unresolved),
+            true,
+        ),
+        (
+            "directory",
+            SecretRef::File(dir.to_path_buf()),
+            Err(Unresolved),
+            true,
+        ),
+        (
+            "relative path",
+            SecretRef::File("relative/validate-canary".into()),
+            Err(Unresolved),
+            true,
+        ),
+        (
+            "over the size cap",
+            file("big", &vec![b'b'; (1 << 20) + 1], 0o600),
+            Err(Unresolved),
+            false,
+        ),
+        (
+            "not utf8",
+            file("binary", &[0xff, 0xfe, 0x41], 0o600),
+            Err(Unresolved),
+            true,
+        ),
+        (
+            "literal",
+            SecretRef::Literal(LITERAL_VALUE.into()),
+            Err(Unresolved),
+            false,
+        ),
+        (
+            "oauth",
+            SecretRef::OAuth {
+                provider: "anthropic".into(),
+                label: None,
+            },
+            Err(Unresolved),
+            true,
+        ),
+    ];
+    #[cfg(unix)]
+    rows.extend([
+        (
+            "world-readable file",
+            file("world", b"tok", 0o644),
+            Err(Unresolved),
+            true,
+        ),
+        (
+            "group-readable file",
+            file("group", b"tok", 0o640),
+            Err(Unresolved),
+            true,
+        ),
+    ]);
+    rows
+}
+
+fn validate_captured(r: &SecretRef) -> (Result<(), SecretRefProblem>, Vec<CapturedEvent>) {
+    block_on_with_capture(MemoryStore::new().validate(r))
+}
+
+fn get_captured(r: &SecretRef) -> (routectl_core::Result<String>, Vec<CapturedEvent>) {
+    block_on_with_capture(MemoryStore::new().get(r))
+}
+
+#[test]
+fn validate_accepts_exactly_the_refs_get_resolves_to_a_non_blank_value() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (row, r, want, _) in validate_rows(dir.path()) {
+        let (got, _) = validate_captured(&r);
+        let (value, _) = get_captured(&r);
+
+        assert_eq!(got, want, "{row}");
+        let usable = value.as_ref().is_ok_and(|v| !v.trim().is_empty());
+        assert_eq!(got.is_ok(), usable, "{row}: validate and get disagree");
+        assert_eq!(
+            got == Err(SecretRefProblem::Empty),
+            value.is_ok() && !usable,
+            "{row}: Empty is exactly a source get reads as blank"
+        );
+    }
+}
+
+#[test]
+fn validate_logs_nothing_and_its_failure_names_no_source() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (row, r, want, get_warns) in validate_rows(dir.path()) {
+        if want.is_ok() {
+            continue;
+        }
+        let source = source_text(&r);
+
+        let (got, events) = validate_captured(&r);
+        let (_, get_events) = get_captured(&r);
+
+        assert!(events.is_empty(), "{row}: validate logged {events:?}");
+        let problem = got.expect_err(row);
+        for text in [format!("{problem:?}"), problem.to_string()] {
+            assert!(!text.contains(&source), "{row}: names its source: {text}");
+            assert!(!text.contains("os error"), "{row}: carries OS text: {text}");
+        }
+        if get_warns {
+            let control = get_events
+                .iter()
+                .any(|e| e.message == "secret resolution failed");
+            assert!(
+                control,
+                "{row}: control, get's warning is captured: {get_events:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn get_keeps_its_warning_for_a_file_refused_inside_the_blocking_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("absent-get-canary");
+    let r = SecretRef::File(missing.clone());
+    let os_error = std::fs::File::open(&missing)
+        .expect_err("absent")
+        .to_string();
+
+    let (_, events) = get_captured(&r);
+
+    let warns: Vec<_> = events
+        .iter()
+        .filter(|e| e.message == "secret resolution failed")
+        .collect();
+    assert_eq!(warns.len(), 1, "{events:?}");
+    let warn = warns[0];
+    assert_eq!(warn.level, tracing::Level::WARN);
+    assert_eq!(warn.target, "routectl_auth::memory_store");
+    let expected = [
+        ("scheme", "file://".to_string()),
+        ("path", missing.display().to_string()),
+        ("reason", "open failed".to_string()),
+        ("error", os_error),
+    ];
+    let fields: Vec<(&str, String)> = warn
+        .fields
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
+    assert_eq!(fields, expected);
 }
