@@ -272,3 +272,268 @@ async fn a_same_upstream_exclusion_of_every_later_entry_logs_the_exhausted_chain
     assert_eq!(event.field("returned_status"), Some("Some(400)"));
     assert_eq!(event.field("returned_from"), Some("this_attempt"));
 }
+
+/// Walks over the real egresses: an anthropic-api target dialing a mock
+/// origin that answers with an error status, and an openai-responses target
+/// whose request translation refuses a user `image_url` that is not an
+/// object, before it dials its own mock origin. Every target has its own
+/// origin, so no exclusion hides a later one.
+#[cfg(feature = "openai-responses")]
+mod pre_dial_refusal {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use routectl_core::{ChatRequest, Error, Provider};
+    use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
+    use routectl_providers::openai_responses::{
+        AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
+    };
+    use routectl_testkit::{CapturedEvent, with_capture};
+    use serde_json::json;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::super::super::{Router, RouterOptions};
+    use crate::config::{AliasValue, Config, ProviderEntry};
+    use crate::resolved::ResolvedModel;
+
+    const ALIAS: &str = "walk";
+
+    /// What one chain entry does with the request.
+    #[derive(Clone, Copy)]
+    enum Leg {
+        /// Dials its origin, which answers with this status.
+        Dialed(u16),
+        /// Refuses the request before dialing its origin.
+        Refuses,
+    }
+
+    struct Walk {
+        router: Router,
+        origins: Vec<MockServer>,
+    }
+
+    async fn origin_answering(status: u16) -> MockServer {
+        let kind = if status == 400 {
+            "invalid_request_error"
+        } else {
+            "api_error"
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                "type": "error",
+                "error": {"type": kind, "message": format!("synthetic upstream {status}")}
+            })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn provider_for(leg: Leg, name: &str, base_url: &str) -> (ProviderEntry, Arc<dyn Provider>) {
+        match leg {
+            Leg::Dialed(_) => {
+                let mut cfg = AnthropicApiConfig::new(name, "test-key");
+                cfg.base_url = base_url.to_string();
+                (
+                    ProviderEntry::anthropic_api("env://TEST_KEY").with_base_url(base_url),
+                    Arc::new(AnthropicApiProvider::new(cfg)),
+                )
+            }
+            Leg::Refuses => {
+                let base_url = format!("{base_url}/v1");
+                let mut cfg = OpenAiResponsesConfig::new(name, "test-key");
+                cfg.auth_kind = AuthKind::ApiKey;
+                cfg.base_url.clone_from(&base_url);
+                (
+                    ProviderEntry::openai_responses("env://TEST_KEY").with_base_url(base_url),
+                    Arc::new(OpenAiResponsesProvider::new(cfg)),
+                )
+            }
+        }
+    }
+
+    async fn walk(legs: &[Leg]) -> Walk {
+        let mut config = Config::default();
+        config.retry.max_attempts = 1;
+        config.retry.initial_backoff_ms = 0;
+        config.retry.jitter_ms = 0;
+        let mut models: BTreeMap<String, Arc<ResolvedModel>> = BTreeMap::new();
+        let mut origins = Vec::new();
+        for (idx, leg) in legs.iter().enumerate() {
+            let origin = match leg {
+                Leg::Dialed(status) => origin_answering(*status).await,
+                Leg::Refuses => origin_answering(200).await,
+            };
+            let name = format!("t{idx}");
+            let (entry, provider) = provider_for(*leg, &name, &origin.uri());
+            config.providers.insert(name.clone(), entry);
+            models.insert(
+                name.clone(),
+                Arc::new(ResolvedModel::new(
+                    &name,
+                    &name,
+                    provider,
+                    format!("upstream-{idx}"),
+                )),
+            );
+            origins.push(origin);
+        }
+        config.aliases.insert(
+            ALIAS.into(),
+            AliasValue::Chain((0..legs.len()).map(|idx| format!("t{idx}")).collect()),
+        );
+        let mut router = Router::new(Arc::new(config));
+        router.install_resolved_models(models);
+        Walk { router, origins }
+    }
+
+    /// A user turn the anthropic-api egress forwards and the
+    /// openai-responses egress cannot represent.
+    fn request() -> ChatRequest {
+        serde_json::from_value(json!({
+            "model": ALIAS,
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "describe"},
+                {"type": "image_url", "image_url": "not-an-object"}
+            ]}]
+        }))
+        .expect("request json")
+    }
+
+    async fn requests_received(walk: &Walk) -> Vec<usize> {
+        let mut received = Vec::new();
+        for origin in &walk.origins {
+            received.push(origin.received_requests().await.map_or(0, |r| r.len()));
+        }
+        received
+    }
+
+    /// The returned error: the upstream status of a dialed target, or the
+    /// provider id of the one that refused.
+    fn identity(err: &Error) -> String {
+        match err {
+            Error::Upstream { status, .. } => format!("upstream {status}"),
+            Error::NormalizeRequest(provider, ..) => format!("refusal {provider}"),
+            other => panic!("unexpected returned error {other:?}"),
+        }
+    }
+
+    /// The exhausted-chain WARN's `returned_status`, which the walk-on
+    /// prediction fills.
+    fn predicted_status(events: &[CapturedEvent]) -> String {
+        let exhausted: Vec<_> = events
+            .iter()
+            .filter(|e| e.message.starts_with("chain exhausted"))
+            .collect();
+        assert_eq!(exhausted.len(), 1, "one exhausted-chain WARN");
+        exhausted[0]
+            .field("returned_status")
+            .expect("returned_status")
+            .to_string()
+    }
+
+    fn status_field(err: &Error) -> String {
+        match err {
+            Error::Upstream { status, .. } => format!("Some({status})"),
+            _ => "None".into(),
+        }
+    }
+
+    struct Row {
+        name: &'static str,
+        legs: [Leg; 2],
+        returned: &'static str,
+        received: [usize; 2],
+    }
+
+    const ROWS: [Row; 4] = [
+        Row {
+            name: "dialed 400 then refusal",
+            legs: [Leg::Dialed(400), Leg::Refuses],
+            returned: "upstream 400",
+            received: [1, 0],
+        },
+        Row {
+            name: "refusal then dialed 503",
+            legs: [Leg::Refuses, Leg::Dialed(503)],
+            returned: "upstream 503",
+            received: [0, 1],
+        },
+        Row {
+            name: "dialed 503 then refusal",
+            legs: [Leg::Dialed(503), Leg::Refuses],
+            returned: "refusal t1",
+            received: [1, 0],
+        },
+        Row {
+            name: "refusal then dialed 400",
+            legs: [Leg::Refuses, Leg::Dialed(400)],
+            returned: "upstream 400",
+            received: [0, 1],
+        },
+    ];
+
+    /// Each way the walk for `row` differs from it: the returned error, the
+    /// requests each origin received, and the exhausted-chain WARN's
+    /// prediction of the returned status.
+    async fn check(row: &Row, err: &Error, walk: &Walk, events: &[CapturedEvent]) -> Vec<String> {
+        let mut mismatches = Vec::new();
+        let returned = identity(err);
+        if returned != row.returned {
+            mismatches.push(format!("{}: returned {returned}", row.name));
+        }
+        let received = requests_received(walk).await;
+        if received != row.received {
+            mismatches.push(format!("{}: origins received {received:?}", row.name));
+        }
+        let predicted = predicted_status(events);
+        if predicted != status_field(err) {
+            mismatches.push(format!("{}: WARN predicted {predicted}", row.name));
+        }
+        mismatches
+    }
+
+    /// Mutation check: rank a provider's pre-dial refusal by its class again
+    /// -> red on "dialed 400 then refusal" and "refusal then dialed 503".
+    #[tokio::test]
+    async fn a_completion_returns_the_dialed_error_over_a_pre_dial_refusal() {
+        let mut mismatches = Vec::new();
+        for row in ROWS {
+            let walk = walk(&row.legs).await;
+
+            let (dispatched, events) = with_capture(Box::pin(
+                walk.router
+                    .complete_with_options(request(), RouterOptions::new()),
+            ))
+            .await;
+
+            let err = dispatched.result.expect_err("no target serves");
+            mismatches.extend(check(&row, &err, &walk, &events).await);
+        }
+        assert_eq!(mismatches, Vec::<String>::new());
+    }
+
+    /// The stream surface before its first byte ranks the same way.
+    #[tokio::test]
+    async fn a_stream_returns_the_dialed_error_over_a_pre_dial_refusal() {
+        let mut mismatches = Vec::new();
+        for row in ROWS {
+            let walk = walk(&row.legs).await;
+            let mut req = request();
+            req.stream = Some(true);
+
+            let (dispatched, events) = with_capture(Box::pin(
+                walk.router.stream_with_options(req, RouterOptions::new()),
+            ))
+            .await;
+
+            let Err(err) = dispatched.result else {
+                panic!("{}: no target serves", row.name)
+            };
+            mismatches.extend(check(&row, &err, &walk, &events).await);
+        }
+        assert_eq!(mismatches, Vec::<String>::new());
+    }
+}

@@ -10,11 +10,14 @@
 //!    `Overloaded`, `ServerError`, `NetworkError`, `Timeout`, `Unknown`)
 //!
 //! A higher tier wins; on an equal tier the later error wins, so a walk whose
-//! failures share one tier returns its last error. A refusal routectl raises
-//! before dialing a target (a translation it cannot make, an unknown
-//! provider) depends on that target, so it ranks in the lowest tier whatever
-//! its class. A local gate refusal (`LocallyUnavailable`) is held apart and
-//! returned only when the walk recorded nothing else.
+//! failures share one tier returns its last error. A refusal raised before
+//! dialing a target depends on that target, so it ranks in the lowest tier
+//! whatever its class: the router's own (an unknown provider, a pairing or a
+//! stripped capability the target cannot carry) and a provider's refusal to
+//! build the request for its wire (any error carrying a refusal reason, which
+//! providers raise only while preparing the request). A local gate refusal
+//! (`LocallyUnavailable`) is held apart and returned only when the walk
+//! recorded nothing else.
 
 use routectl_core::Error;
 use routectl_core::failure_class::{FailureClass, classify};
@@ -53,6 +56,16 @@ pub(super) const fn rank_failure(class: &FailureClass) -> u8 {
     }
 }
 
+/// The tier `err`, classified as `class`, ranks in. A refusal to build the
+/// request for this target was raised before it was dialed.
+const fn tier_of(err: &Error, class: &FailureClass) -> u8 {
+    if err.refusal_reason().is_some() {
+        TARGET_TIER
+    } else {
+        rank_failure(class)
+    }
+}
+
 /// One recorded error, its tier and its class label.
 struct Ranked {
     err: Error,
@@ -63,8 +76,8 @@ struct Ranked {
 impl Ranked {
     const fn classified(err: Error, class: &FailureClass) -> Self {
         Self {
+            tier: tier_of(&err, class),
             err,
-            tier: rank_failure(class),
             class: class_label(class),
         }
     }
@@ -135,7 +148,7 @@ impl ChainError {
     /// now.
     pub(super) fn returned_after(&self, err: &Error, class: &FailureClass) -> Returned {
         match self.chosen.as_ref() {
-            Some(chosen) if !self.takes(rank_failure(class)) => Returned {
+            Some(chosen) if !self.takes(tier_of(err, class)) => Returned {
                 class: chosen.class,
                 status: upstream_facts(&chosen.err).status,
                 is_candidate: false,
