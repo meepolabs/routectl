@@ -5903,12 +5903,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/oauth/types.rs` -- on-disk schema: `CredentialsFile`, `TokenRecord`
   (incl. optional `session_id` and optional `cloud_project_id`),
   `AccountInfo`, `SecretToken` (Drop-zeroized, redacted Debug),
-  `SCHEMA_VERSION`, `unix_now`; `seat_key(provider, label)` composes the
-  credentials-map key (bare provider for the default seat, `provider#label`
-  otherwise), `seat_description(seat)` names a seat key in operator messages
-  (the key when it prints exactly, else a provider-only phrase), and
-  `CredentialsFile::seats_for_provider` enumerates a provider's seats
-  (default first, then sorted labels)
+  `SCHEMA_VERSION`, `unix_now`; the three record types have hand-written
+  `Debug` showing only presence flags, counts, timestamps, the schema
+  version and a fixed token-type label; `seat_key(provider, label)` composes
+  the credentials-map key (bare provider for the default seat,
+  `provider#label` otherwise), `seat_description(seat)` names a seat key in
+  operator messages (the key when it prints exactly, else a provider-only
+  phrase), and `CredentialsFile::seats_for_provider` enumerates a provider's
+  seats (default first, then sorted labels)
 - `src/oauth/file_io.rs` -- atomic load/save of `credentials.json` under the
   shared `routectl_core::config_dir` folder (`default_path` errors when no
   folder resolves); load is TOCTOU-safe (fstat + `0o600`
