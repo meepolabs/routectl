@@ -112,7 +112,8 @@ to a command with `live-integration` enabled makes it a live command.
 
 Every live test sits in a `test = false` target, so `--ignored` /
 `--include-ignored` on a safe row select no live test; they do add the
-multi-minute measurement rows under "Explicit runs" below. The isolation
+multi-minute measurement rows and the private-corpus diagnostics under
+"Explicit runs" below. The isolation
 check does not pass those flags, so that half rests on where the live
 tests live, not on a network observation.
 
@@ -154,11 +155,13 @@ run the installed binary, not `cargo run`.
 
 Every `#[ignore]`d test in the workspace is listed here, plus the
 router live smoke (a `test = false` target rather than an ignored test),
-with the one command that runs it by exact name. None is wired into CI:
-the live rows spend money and the measurement rows need a quiet, stable
-machine.
+with the one command that runs it by exact name. None is wired into CI
+or the pre-push gate: the live rows spend money, the measurement rows need
+a quiet, stable machine, and the private-corpus rows read captures that
+exist only on your machine.
 Never run a broad `--ignored` / `--include-ignored` sweep -- it would
-mix live calls and multi-minute benchmarks into one run.
+mix live calls, multi-minute benchmarks and private-corpus reads into one
+run.
 
 | Test | What it costs | Command | When to run it |
 |---|---|---|---|
@@ -170,6 +173,37 @@ mix live calls and multi-minute benchmarks into one run.
 | `exact_timing_percentiles_on_five_million_rows` | Seeds the same 5M-row live-mix ledger (8.5 GB under `TMPDIR`, removed on exit), then times every `/status/query` cell cold and warm with the six `ttft_*` / `latency_*` percentile fields checked on every group, total and bucket (present, ordered, at or under the max), prints the peak resident memory of an all-time read and a last-7-days provider table beside the `routectl usage` TTFT p50. Fails when a cell reaches the query budget. About 15 min; Linux only, same `TMPDIR` and `ulimit -v` rules as above | `(ulimit -v 16000000; TMPDIR=/var/tmp cargo test -p routectl-cli --release --lib -- --ignored --exact handlers::status::usage::read_budget_bench_tests::exact_timing_percentiles_on_five_million_rows --nocapture)` | After changing the timing read, its slice merge or the `requests` indexes |
 | `exact_timing_percentiles_on_a_real_ledger_copy` | The percentile matrix, peak memory and provider table above, on a file copy of the ledger named by `ROUTECTL_BENCH_LEDGER_SNAPSHOT` (the copy is made writable and migrated; the source is never opened by SQLite), against the 2 s ceiling. Prints a skip line and passes when the variable is unset. Point it at a COPY you made of a ledger, never the live `usage.db` | `(ulimit -v 16000000; TMPDIR=/var/tmp ROUTECTL_BENCH_LEDGER_SNAPSHOT=/path/to/ledger-copy.db cargo test -p routectl-cli --release --lib -- --ignored --exact handlers::status::usage::read_budget_bench_tests::exact_timing_percentiles_on_a_real_ledger_copy --nocapture)` | With the 5M percentile run |
 | `a_million_row_ledger_answers_inside_the_served_budget` | Seeds a 1M-row usage ledger (60k rows in the last 6 h) in 10k-row transactions: about 10 s of disk I/O in release. Times the query alone on a fresh read-only connection (OS cache warm from the seeding): 134-140 ms over three runs (release, `CARGO_BUILD_JOBS=4`) against the 250 ms served budget. That deadline bounds the served doctor's cache-ignore open and query alone (its own share of the `/status` reserve); the doctor's other ledger panels carry no deadline. This number is the query on a warm cache, not the open | `cargo test -p routectl-usage --release --lib -- --ignored --exact query::cache_ignore::tests::a_million_row_ledger_answers_inside_the_served_budget --nocapture` | After changing the cache-ignore query, its row filter, or the `requests` indexes |
+| `egress_replay_all` | Private corpus: replays each fixture under your own `captured/` through the matching egress provider's request normalization and compares the body with the captured outgoing request; scope and skips are in REPLAY-FIXTURES.md "Corpus scope". Offline, no provider calls. Ends in one of the outcomes below | `cargo test -p routectl-cli --profile test-release --test replay_egress -- --ignored --exact egress_replay_all --nocapture` | After changing an ingress parser or an egress request build, against captures you hold |
+| `ingress_replay_all` | Private corpus: serves each fixture's captured upstream response from a local mock, renders the result through the Anthropic ingress and compares it with the captured `egress_response`; scope and skips are in REPLAY-FIXTURES.md "Corpus scope". Offline, no provider calls. Ends in one of the outcomes below | `cargo test -p routectl-cli --profile test-release --test replay_ingress -- --ignored --exact ingress_replay_all --nocapture` | After changing an egress response parse or the ingress response render, against captures you hold |
+| `conservation_over_the_private_corpus` | Private corpus: adjudicates each fixture's captured ingress body against its captured outgoing body through the lane class and the exception table, printing one bounded line per lane first. Re-runs no routectl code; never gateable. Ends in one of the outcomes below | `cargo test -p routectl-cli --profile test-release --test conservation -- --ignored --exact conservation_over_the_private_corpus --nocapture` | After changing the exception table or the lane classes, or to check a fresh capture for unexplained wire loss |
+| `every_private_fixture_transcript_passes_pairing_validation` | Private corpus: runs tool call / tool result pairing validation over each fixture's parsed ingress transcript. Offline. Ends in one of the outcomes below | `cargo test -p routectl-cli --profile test-release --test tool_pairing_ingress -- --ignored --exact every_private_fixture_transcript_passes_pairing_validation --nocapture` | After changing tool-pairing validation or an ingress parser, against captures you hold |
+
+The four private-corpus rows read
+`crates/routectl-cli/tests/fixtures/captured/`, the gitignored live-box
+corpus you capture yourself (see "Adding a replay fixture from a real
+session" below). No normal test, no pre-push leg and no CI job reads it.
+Each of these rows ends in exactly one outcome, so a run that compared
+nothing never reads as a pass:
+
+- `UNAVAILABLE: <test>: ...` (the test fails): the root is absent (the
+  state of every fresh checkout), is not a directory, or cannot be read.
+  The line names the path and the failure class.
+- `UNUSABLE: <test>: <counts>; a run that compares nothing is not a pass`
+  (the test fails): the root opened, but no fixture loaded or none was
+  asserted.
+- `DIFFERENCE: <test>: <counts>` followed by one `  - ` line per failure
+  (the test fails): at least one fixture failed, or for conservation a lane
+  or exception-table rule failed.
+- Pass (the test reads `ok`): at least one fixture was asserted and
+  nothing failed. It prints one line,
+  `PASS: <test>: loaded=N unloadable=N asserted=N skipped=N failed=0`,
+  which only `--nocapture` shows.
+
+`<counts>` is `loaded=N unloadable=N asserted=N skipped=N failed=N`:
+fixtures loaded, entries that would not load, fixtures compared, fixtures
+skipped with a logged reason, and failure lines. Every line stays bounded
+to fixture names, divergence paths and kinds, error classes and counts,
+because the corpus is real prompt traffic.
 
 ## Commit gate (one-time setup)
 
@@ -580,12 +614,18 @@ firing on the stream path too.
 
 ## Adding a replay fixture from a real session
 
-The replay harness (`crates/routectl-cli/tests/replay_egress.rs` +
-`replay_ingress.rs`) drives wire-shape regression tests off captures
-under `crates/routectl-cli/tests/fixtures/captured/`. That directory
-is gitignored: each contributor maintains their own corpus locally,
-relevant to their own development and regression-testing needs. The
-repo ships the harness and the capture script; the corpus is yours.
+The normal test suite reads only the committed driver corpus under
+`crates/routectl-cli/tests/fixtures/driver/` (see "Driver-mode capture"
+below), so it proves the same thing on every checkout. The recipe below
+builds a second, private corpus under
+`crates/routectl-cli/tests/fixtures/captured/`. That directory is
+gitignored: each contributor maintains their own corpus locally, relevant
+to their own development and regression-testing needs. Only the four
+private-corpus diagnostics under "Explicit runs" read it (the replay
+drivers in `crates/routectl-cli/tests/replay_egress.rs` and
+`replay_ingress.rs`, plus the private conservation and tool-pairing
+checks), each run by hand; no normal test, pre-push leg or CI job does.
+The repo ships the harness and the capture script; the corpus is yours.
 
 For the per-fixture directory layout and the `meta.json` schema, see
 [REPLAY-FIXTURES.md](REPLAY-FIXTURES.md). The recipe below walks the
@@ -689,36 +729,30 @@ day-to-day capture flow.
    cannot read prints a warning naming the dropped class rather than
    silently narrowing.
 
-5. **Run the replay tests against the local corpus:**
+5. **Run the private-corpus diagnostics against your corpus.** Each is
+   an ignored test, run one at a time by exact name with the command in
+   its row under "Explicit runs" above:
 
    ```
-   cargo test -p routectl-cli --profile test-release --test replay_egress -- --nocapture
-   cargo test -p routectl-cli --profile test-release --test replay_ingress -- --nocapture
+   cargo test -p routectl-cli --profile test-release --test replay_egress -- --ignored --exact egress_replay_all --nocapture
+   cargo test -p routectl-cli --profile test-release --test replay_ingress -- --ignored --exact ingress_replay_all --nocapture
+   cargo test -p routectl-cli --profile test-release --test conservation -- --ignored --exact conservation_over_the_private_corpus --nocapture
+   cargo test -p routectl-cli --profile test-release --test tool_pairing_ingress -- --ignored --exact every_private_fixture_transcript_passes_pairing_validation --nocapture
    ```
 
-   `--nocapture` surfaces the `[replay_*]` summary plus per-fixture
-   skip reasons on stderr; without it cargo swallows them and you
-   only see the asserted/skipped/failed counts when something blows
-   up.
+   Each run ends in one of the outcomes described under "Explicit
+   runs": `UNAVAILABLE:`, `UNUSABLE:`, `DIFFERENCE:`, or a pass with one
+   `PASS:` count line. `--nocapture` also surfaces the per-fixture skip
+   reasons and, for conservation, the bounded per-lane lines; without it
+   cargo shows only the panic message of a run that did not pass.
 
-   Both of these legs are known-red against a fixture corpus the
-   replay path cannot yet fully reproduce -- see
-   [REPLAY-FIXTURES.md](REPLAY-FIXTURES.md) for the per-class
-   breakdown. They drive real routectl code, so a
-   fixture the replay path cannot yet reproduce (an unresolved model
-   alias, a stale capture predating an invariant) fails rather than
-   skips. The leg that adjudicates the whole corpus today is
-   conservation, which re-runs no routectl code at all:
-
-   ```
-   cargo test -p routectl-cli --profile test-release --test conservation -- --nocapture
-   ```
-
-   It compares each fixture's captured ingress body against its captured
-   outgoing body through the lane class and the exception table, and
-   prints one bounded line per lane plus a `PASS|FAIL|DEGRADED` verdict.
-   Run it with `--nocapture` always: over an empty corpus it passes while
-   proving nothing, and the verdict line is what tells the two apart.
+   The two replay diagnostics drive real routectl code, so a fixture the
+   replay path cannot reproduce (an unresolved model alias, a capture
+   predating an invariant) is a `DIFFERENCE:`, not a skip; see
+   [REPLAY-FIXTURES.md](REPLAY-FIXTURES.md) "Corpus scope" for what each
+   replays and skips. Conservation re-runs no routectl code: it compares
+   each fixture's captured ingress body against its captured outgoing body
+   through the lane class and the exception table.
 
 The replay corpus is per-contributor and ephemeral. Recapture freely
 when routectl's wire output changes. The harness and the capture

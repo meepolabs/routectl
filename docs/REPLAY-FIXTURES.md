@@ -8,8 +8,10 @@ from a real session".
 
 The LIVE-BOX corpus at `captured/` is gitignored. Its fixtures are
 captured locally by `scripts/capture_fixtures.sh` from a TRACE-level
-routectl session and consumed by the replay test drivers in
-`crates/routectl-cli/tests/`. **Those fixtures never ship in the
+routectl session and read only by the private-corpus diagnostics in
+`crates/routectl-cli/tests/`: ignored tests run one at a time by exact
+name (see [DEVELOPMENT.md](DEVELOPMENT.md) "Explicit runs"). No normal
+test, pre-push leg or CI job reads it. **Those fixtures never ship in the
 repo.** Each contributor maintains their own such corpus relevant to
 their own development and regression-testing needs; the repo provides
 the harness, not the data.
@@ -20,9 +22,10 @@ never mixed](#two-corpus-roots-two-policies-never-mixed) below for the
 split.
 
 The live matrix at `crates/routectl-cli/tests/live_matrix.rs` stays
-the final regression gate. Replay catches wire-shape regressions
-cheaply between matrix runs against whatever corpus the contributor
-has on hand.
+the final regression gate. The normal suite checks the committed driver
+corpus on every checkout; the private diagnostics catch wire-shape
+regressions cheaply between matrix runs against whatever live-box corpus
+the contributor has on hand.
 
 ## Two corpus roots, two policies, never mixed
 
@@ -82,12 +85,14 @@ such a file is a PREFIX of the wire body and would diff as drift.
 
 The detector matches the full marker anchored at end-of-file (head
 literal, decimal cap, tail literal), never the bare phrase `truncated
-at`. Derivation, measured against a 250-fixture live-box corpus: the
-bare phrase matches 12 files, all of them legitimate prompt content
-(a captured system-reminder reading "...which was truncated at 27748
-chars") and all valid JSON, while the full marker matches 0. A
-bare-phrase detector would therefore refuse healthy fixtures at a 100%
-false-positive rate. Refusal flows through the normal skip-and-count
+at`. Derivation, a dated historical measurement (2026-08-26) of one
+contributor's 250-fixture live-box corpus that no longer exists, and that
+no test asserts: the bare phrase matched 12 files, all of them legitimate
+prompt content (a captured system-reminder reading "...which was
+truncated at 27748 chars") and all valid JSON, while the full marker
+matched 0. A bare-phrase detector would therefore have refused healthy
+fixtures at a 100% false-positive rate. The loader tests pin the full
+marker on planted fixtures. Refusal flows through the normal skip-and-count
 path, so one clipped fixture never blinds the run to the rest.
 
 Recapture a refused fixture with a larger `ROUTECTL_TRACE_BODY_BYTES`.
@@ -106,16 +111,15 @@ iterates over (whatever the contributor happens to have), while a body a
 NAMED test asserts against goes inline. Inlining is only appropriate for
 a small, secret-free body -- a rejection envelope, not a full response.
 
-The COMMITTED driver corpus is the exception: it ships in the repo, so a
-named test may assert directly against a driver fixture and that
-assertion runs on every checkout -- the pinned-metadata assertion in
-`tests/conservation.rs` does exactly this over every fixture under
-`driver/`. Such a test must SKIP BY NAME when the corpus is absent (print
-a NOT RUN line naming what is missing and return) rather than fail: a
-checkout without the corpus is missing evidence, not exhibiting a
-regression. State it over the corpus rather than against one named
-fixture: a per-fixture assertion goes on passing while a second fixture
-lands unpinned.
+The COMMITTED driver corpus is the exception: it is tracked in the repo,
+so a named test may assert directly against a driver fixture and that
+assertion runs on every checkout, in the pre-push gate and in CI -- the
+pinned-metadata assertion in `tests/conservation.rs` does exactly this
+over every fixture under `driver/`. An empty driver root means a broken
+checkout or a deleted corpus, not a normal state; conservation prints its
+`NOT RUN` line for it so the gap stays visible. State such an assertion
+over the corpus rather than against one named fixture: a per-fixture
+assertion goes on passing while a second fixture lands unpinned.
 
 Current inline captures:
 
@@ -138,8 +142,12 @@ For the loader and structural comparators (`load_fixture`,
 `gated_lanes.rs`, `lane.rs`, `conservation.rs`, and `harness.rs` as
 sub-modules. `harness.rs` holds
 shared scaffolding (`local_root`, `driver_root`, `headers_from_pairs`,
-`enrichment_skip_reason`, `ENRICHMENT_DEPENDENT_MODELS`) used by the
-`replay_egress.rs` and `replay_ingress.rs` drivers. For the day-to-day
+`enrichment_skip_reason`, `ENRICHMENT_DEPENDENT_MODELS`, the
+private-corpus loader and the outcome every private diagnostic ends in)
+used by the `replay_egress.rs` and `replay_ingress.rs` drivers and the
+other private diagnostics. The helpers' own tests live in one binary,
+`tests/replay_harness.rs` (its `tests/replay_harness/*_tests.rs`
+modules), not in every binary that compiles the shared module. For the day-to-day
 capture + replay flow see
 [DEVELOPMENT.md](DEVELOPMENT.md) "Adding a replay fixture".
 
@@ -692,7 +700,8 @@ Recapture IS the migration. Three clauses, and they are the whole rule:
    `!=` is CORRECT rather than a limitation: a fixture at a LOWER major
    is a directory shape this loader cannot read either, and half-loading
    it is the exact failure the gate exists to prevent. Do not weaken the
-   comparison. Both directions are pinned by tests in `loader.rs`.
+   comparison. Both directions are pinned by tests in
+   `tests/replay_harness/loader_tests.rs`.
 3. **There is no minor version, of any spelling.** A second integer
    replicated across `scripts/capture_fixtures.sh`, the Rust constant and
    this document, with nothing enforcing it, reads as a guarantee and is
@@ -711,9 +720,10 @@ not the rule for the committed driver corpus; that is the previous
 section.
 
 The loader TOLERATES such a fixture: the added fields carry serde
-defaults, so an existing per-contributor corpus keeps loading. That is
-deliberate -- a clean break would zero out the only wire evidence anyone
-has on disk, and a past session cannot be recaptured. Tolerance is not
+defaults, so an existing per-contributor corpus keeps loading for the
+private diagnostics. That is deliberate -- a clean break would zero out a
+contributor's private evidence, and a past session cannot be recaptured.
+The committed driver corpus does not depend on this tolerance. Tolerance is not
 permission to run an unpinned fixture through a GATED comparison: a
 consumer that needs a pinned lane, case, client, or config refuses the
 individual fixture that lacks it. `schema_version` stays a hard gate even
@@ -794,8 +804,11 @@ abridged: they are the diagnostic and carry no payload.
 
 ### Divergence classes on the current corpus
 
-Measured over the 250 loadable fixtures on the anthropic-ingress lane,
-the egress leg resolves to **2 asserted, 133 skipped, 115 failed**. The
+A dated historical measurement (2026-08-26) of one contributor's
+live-box corpus that no longer exists; no test asserts these numbers, and
+the egress diagnostic now reports any failing fixture as `DIFFERENCE:`.
+Measured then over the 250 loadable fixtures on the anthropic-ingress
+lane, the egress leg resolved to **2 asserted, 133 skipped, 115 failed**. The
 divergences behind those numbers fall into the classes below -- the first
 is a harness gap, the rest are findings about the code under test.
 
@@ -844,9 +857,10 @@ ingress, ..)`. That orientation is what the exception predicates are
 written against; swapping it inverts Added/Removed and un-matches every
 matcher.
 
-Measured over the 250 loadable live-box fixtures, all on the
-`anthropic` -> `anthropic-api` FIDELITY lane, the corpus reduces to
-exactly four explained classes with ZERO unexplained:
+Measured on 2026-08-26 over the 250 loadable fixtures of one
+contributor's live-box corpus, all on the `anthropic` -> `anthropic-api`
+FIDELITY lane, that corpus reduced to exactly four explained classes with
+ZERO unexplained (historical; no test asserts these counts):
 
 | class | fixtures / divergences | exception |
 |---|---|---|
@@ -890,7 +904,8 @@ still an error -- an unknown baseline adjudicates nothing.
 (`routectl-providers/src/claude_signing.rs`) rewrites five lowercase hex
 characters of one `cch=` token inside the `system` billing block AFTER the
 outgoing-body trace is emitted -- length-preserving, a silent no-op when
-the token is absent, and present in 133 of the 250 outgoing bodies. So the
+the token is absent, and present in 133 of the 250 outgoing bodies of the
+2026-08-26 live-box corpus above (historical; no test asserts it). So the
 captured outgoing body differs from the true transmitted bytes by exactly
 those five characters, and conservation cannot see them. It gets no
 exception entry, because it produces no ingress-vs-outgoing divergence at
