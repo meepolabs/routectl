@@ -400,6 +400,18 @@ mod tests {
         out
     }
 
+    /// Write `contents` to a tempfile in `target`'s directory and rename
+    /// it onto `target`, mirroring `write_to_temp` / `atomic_rename` in
+    /// oauth/file_io.rs.
+    fn rename_into_place(target: &std::path::Path, contents: &[u8]) {
+        let tmp = tempfile::Builder::new()
+            .prefix(".rename.tmp.")
+            .tempfile_in(target.parent().expect("target has a parent"))
+            .unwrap();
+        std::fs::write(tmp.path(), contents).unwrap();
+        tmp.persist(target).unwrap();
+    }
+
     #[tokio::test]
     async fn writing_watched_file_emits_reload_request() {
         // Arrange
@@ -477,25 +489,26 @@ mod tests {
         )
         .unwrap();
 
-        // Readiness through the real path: a credentials write must come
-        // back as Credentials before the burst starts. Everything that
-        // arrives before the burst is drained here, so a Config seen
-        // later cannot come from setup or from the readiness write.
-        std::fs::write(&credentials, b"{\"ready\":true}").unwrap();
+        // Readiness through the real path: a credentials.json update must
+        // come back as Credentials before the burst starts. It is renamed
+        // into place rather than written: a plain write over a non-empty
+        // file can surface as two data events (truncate, then write), and
+        // two data events can expire in different debouncer ticks and send
+        // a second Credentials after this point. A rename leaves the
+        // target with one reload-matching event, so this one
+        // Credentials is the readiness write's only
+        // request, and any later Credentials fails the routing assertion
+        // below instead of passing as setup traffic.
+        rename_into_place(&credentials, br#"{"ready":true}"#);
         let ready = wait_for_one(&mut rx, StdDuration::from_secs(3)).await;
         assert_eq!(
             ready,
             Some(ReloadRequest::Credentials),
-            "readiness write must be delivered before the burst",
-        );
-        let pre_burst = drain_quiet_window(&mut rx, StdDuration::from_millis(500)).await;
-        assert!(
-            pre_burst.iter().all(|r| *r == ReloadRequest::Credentials),
-            "only the readiness write may be delivered before the burst; got {pre_burst:?}",
+            "readiness update must be delivered before the burst",
         );
         assert!(
             matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-            "request queue must be empty before the burst",
+            "readiness update must not have queued a second request",
         );
 
         // Act
@@ -504,8 +517,11 @@ mod tests {
         std::fs::write(&config, b"# v3\n").unwrap();
 
         // Assert: at least one Config arrives, and nothing but Config.
-        // The count is not pinned: the debouncer dedupes per delivered
-        // batch, and a burst can be split across batches.
+        // The count is not pinned: the handler dedupes per delivered
+        // batch, and a burst can be split across batches. Only the two
+        // watched basenames can produce a request, and nothing touches
+        // credentials.json after the readiness update, so a Credentials
+        // here means misrouting or a second readiness request.
         let first = wait_for_one(&mut rx, StdDuration::from_secs(3)).await;
         assert_eq!(first, Some(ReloadRequest::Config));
         let rest = drain_quiet_window(&mut rx, StdDuration::from_millis(500)).await;
@@ -523,10 +539,17 @@ mod tests {
         // post-rename state and emit exactly one ReloadRequest
         // even though the temp path is also under the watched
         // parent. Exactly one holds across batches here, unlike a
-        // burst of plain writes: the debouncer drops writes that
-        // follow a create and moves the tempfile's queue onto the
-        // target at the rename, so the target gets a single
-        // debounced event.
+        // burst of plain writes, because the target ends up with one
+        // reload-matching event. The debouncer drops data writes that
+        // follow a create in the same queue, and at the rename it moves
+        // the tempfile's queue onto the target, where the Create is that
+        // event. If the tempfile's Create has already expired by the
+        // rename, a rename event goes to the front of the target's queue
+        // instead; events expire front first, so anything queued behind
+        // it is delivered in the same batch. The queue can also carry
+        // retargeted Access events, which the handler
+        // filters. This assumes nothing else touches the target during
+        // the test.
         let dir = tempdir().unwrap();
         let target = dir.path().join("credentials.json");
         std::fs::write(&target, b"{}").unwrap();
@@ -542,16 +565,8 @@ mod tests {
 
         tokio::time::sleep(StdDuration::from_millis(SETTLE_MS)).await;
 
-        // Act: tempfile + persist (atomic rename). NamedTempFile
-        // in the same parent dir mirrors `write_to_temp` /
-        // `atomic_rename` in oauth/file_io.rs.
-        let tmp = tempfile::Builder::new()
-            .prefix(".credentials.tmp.")
-            .suffix(".json")
-            .tempfile_in(dir.path())
-            .unwrap();
-        std::fs::write(tmp.path(), br#"{"schema_version":1,"providers":{}}"#).unwrap();
-        tmp.persist(&target).unwrap();
+        // Act
+        rename_into_place(&target, br#"{"schema_version":1,"providers":{}}"#);
 
         // Assert: exactly one ReloadRequest::Credentials arrives.
         let first = wait_for_one(&mut rx, StdDuration::from_secs(3)).await;
@@ -696,9 +711,10 @@ mod tests {
         (events, requests)
     }
 
-    /// Repeated matching events for one basename, in the shapes inotify
-    /// and the debouncer deliver for a write burst or a rename into
-    /// place.
+    /// Synthetic handler input: reload-matching event kinds repeated for
+    /// one basename. A real debounced batch was not observed to carry
+    /// more than one data event per path; this batch stresses the
+    /// handler's per-batch dedupe, not the debouncer.
     fn repeated_matching_events(path: &std::path::Path) -> Vec<DebouncedEvent> {
         use notify::event::{CreateKind, DataChange, ModifyKind, RenameMode};
         vec![

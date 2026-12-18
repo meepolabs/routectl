@@ -148,10 +148,13 @@ const RESTIMULUS_INTERVAL: Duration = Duration::from_secs(1);
 /// (returns true) or `max_wait` elapses (returns false).
 ///
 /// A write to a watched path is NOT reliably delivered to the watcher, and
-/// the loss is not confined to a startup window. Watch arming is not the
+/// the loss is not confined to a startup window. A late watch is not the
 /// cause on Linux: `debouncer.watch()` returns only after notify's event-loop
-/// thread has added the inotify watch, and the daemon arms it before it
-/// starts serving. But a single write has been observed never delivered LONG
+/// thread has added the inotify watch, so a SUCCESSFUL install completes
+/// before the daemon starts serving. A failed install (watcher init or a
+/// parent directory's watch) is logged as a WARN and the daemon serves
+/// anyway, with fs-event reload off for the affected targets. Even with the
+/// watch installed, a single write has been observed never delivered LONG
 /// AFTER the watch was armed -- with an earlier marker config on the same
 /// path already reloaded. Atomic-rename delivery through debouncing is
 /// best-effort at every point in a server's life, not just at boot.
