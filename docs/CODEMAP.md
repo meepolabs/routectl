@@ -82,8 +82,9 @@ license.
   fallback). The cli, router, auth and the providers cookie jar resolve
   through it
 - `src/config_dir_census_tests.rs` -- the config-folder census: fails when a
-  production source other than `config_dir.rs` and the cli's
-  `config_folder.rs` names `XDG_CONFIG_HOME`, `APPDATA`, `USERPROFILE`, a
+  source other than `config_dir.rs`, the cli's `config_folder.rs` and the one
+  exact-path test fixture `routectl-testkit/src/child_process.rs` names
+  `XDG_CONFIG_HOME`, `APPDATA`, `USERPROFILE`, a
   `.config` literal (followed by `"`, `/` or `\\`) or `dirs::`, skipping test
   files and inline test modules. A small lexer finds each module's closing
   line, ignoring braces in comments (nested too) and string, raw-string and

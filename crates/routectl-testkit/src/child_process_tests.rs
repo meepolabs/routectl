@@ -237,7 +237,8 @@ fn wait_out(spawned: Spawned, deadline: Duration) -> (Option<String>, Duration) 
     (failure, started.elapsed())
 }
 
-/// Wait until both of a run's readers have ended, naming those that did.
+/// Wait until both of a run's pipe wrappers have been dropped by their
+/// readers, naming those that were.
 #[cfg(unix)]
 fn readers_finished(readers: &Receiver<String>, bound: Duration) -> Result<(), String> {
     let until = Instant::now() + bound;
@@ -248,7 +249,7 @@ fn readers_finished(readers: &Receiver<String>, bound: Duration) -> Result<(), S
             Ok(name) => finished.push(name),
             Err(RecvTimeoutError::Timeout) => {
                 return Err(format!(
-                    "this run's readers did not both finish within {}ms; finished: {finished:?}",
+                    "this run's pipe wrappers were not both dropped within {}ms; dropped: {finished:?}",
                     bound.as_millis()
                 ));
             }
