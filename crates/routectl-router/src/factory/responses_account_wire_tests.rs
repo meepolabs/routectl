@@ -305,11 +305,15 @@ async fn the_account_header_carries_account_metadata_and_the_bearer_its_own_toke
 }
 
 /// One row whose account id is not recorded: the build is refused with a
-/// configuration error instead of sending anything else.
+/// configuration error instead of sending anything else, and the error names
+/// the login that records it and the config alternative.
 struct Missing {
     case: &'static str,
     entry: ProviderEntry,
     seats: Vec<(&'static str, serde_json::Value)>,
+    login: &'static str,
+    alternative: &'static str,
+    withheld: Option<&'static str>,
 }
 
 #[tokio::test]
@@ -322,11 +326,33 @@ async fn a_missing_account_id_refuses_the_build_without_a_fallback_value() {
                 ("codex#seat-a", seat(TOKEN_A, Some(ACCOUNT_A))),
                 ("codex#seat-b", seat(TOKEN_B, None)),
             ],
+            login: "`routectl login codex --label seat-b`",
+            alternative: "or change `account_id_ref`",
+            withheld: None,
         },
         Missing {
             case: "explicit oauth ref to a seat that is not stored",
             entry: codex("oauth://codex#seat-a").with_account_id_ref("oauth://codex#seat-b"),
             seats: vec![("codex#seat-a", seat(TOKEN_A, Some(ACCOUNT_A)))],
+            login: "`routectl login codex --label seat-b`",
+            alternative: "or change `account_id_ref`",
+            withheld: None,
+        },
+        Missing {
+            case: "explicit unlabelled oauth ref to the default seat",
+            entry: codex("oauth://codex#seat-a").with_account_id_ref("oauth://codex"),
+            seats: vec![("codex#seat-a", seat(TOKEN_A, Some(ACCOUNT_A)))],
+            login: "`routectl login codex`",
+            alternative: "or change `account_id_ref`",
+            withheld: None,
+        },
+        Missing {
+            case: "explicit oauth ref whose label is not one plain shell word",
+            entry: codex("oauth://codex#seat-a").with_account_id_ref("oauth://codex#seat `b'"),
+            seats: vec![("codex#seat-a", seat(TOKEN_A, Some(ACCOUNT_A)))],
+            login: "`routectl login codex --label` with that seat's label",
+            alternative: "or change `account_id_ref`",
+            withheld: Some("seat `b'"),
         },
         Missing {
             case: "omitted ref with no account id on the bearer seat",
@@ -335,6 +361,9 @@ async fn a_missing_account_id_refuses_the_build_without_a_fallback_value() {
                 ("codex#seat-a", seat(TOKEN_A, Some(ACCOUNT_A))),
                 ("codex#seat-b", seat(TOKEN_B, None)),
             ],
+            login: "`routectl login codex --label seat-b`",
+            alternative: "or set `account_id_ref`",
+            withheld: None,
         },
     ];
     for row in rows {
@@ -355,8 +384,18 @@ async fn a_missing_account_id_refuses_the_build_without_a_fallback_value() {
         );
         let msg = err.to_string();
         assert!(
-            msg.contains("routectl login codex"),
-            "{}: the error points at the login",
+            msg.contains(row.login),
+            "{}: the error names the seat's login",
+            row.case
+        );
+        assert!(
+            msg.contains(row.alternative),
+            "{}: the error names the config alternative",
+            row.case
+        );
+        assert!(
+            row.withheld.is_none_or(|label| !msg.contains(label)),
+            "{}: the error echoes a label it cannot quote",
             row.case
         );
         assert!(

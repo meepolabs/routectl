@@ -452,8 +452,8 @@ pub fn managed_vendor_of(uri: &str) -> Option<&'static str> {
 
 /// True when any credential reference slot of the entry (`credential`,
 /// `account_id_ref`) parses to an `oauth://<vendor>` reference, bare or
-/// labeled. Every slot counts: an account-id slot resolves through the same
-/// store and would carry the same token.
+/// labeled. Every slot counts: an account-id slot reads that vendor's login
+/// metadata, so an entry naming it is held to the same lane.
 fn carries_vendor_ref(entry: &ProviderEntry, vendor: &str) -> bool {
     std::iter::once(entry.credential.as_str())
         .chain(entry.account_id_ref.as_deref())

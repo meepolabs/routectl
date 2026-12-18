@@ -1065,7 +1065,6 @@ mod check_account_metadata_tests {
     use routectl_auth::oauth::unix_now;
     use routectl_auth::{OAuthStore, SecretRef, SecretStore};
     use routectl_router::Config;
-    use routectl_testkit::ScopedEnv;
 
     use crate::commands::config_member_build::{OfflineCheckStore, member_build_errors};
 
@@ -1132,11 +1131,8 @@ mod check_account_metadata_tests {
     }
 
     #[test]
-    #[serial_test::serial]
     fn check_reads_an_oauth_account_ref_from_the_store_without_refreshing() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", dir.path());
-        let _cookie = ScopedEnv::unset("ROUTECTL_COOKIE_FILE");
         runtime().block_on(async {
             // Arrange: both seats are due for refresh; only seat-b records
             // an account id. A second store over the same records, without

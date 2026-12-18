@@ -921,36 +921,67 @@ async fn resolve_responses_account_id(ctx: &BuildContext<'_>) -> Result<Option<S
     if let Some(uri) = &ctx.entry.account_id_ref {
         tracing::debug!(secret_scheme = scheme_of(uri), "resolving account id ref");
         let secret_ref = SecretRef::parse(uri)?;
-        if let SecretRef::OAuth { provider, .. } = &secret_ref {
-            return login_account_id(ctx, &secret_ref, provider).await.map(Some);
+        if let SecretRef::OAuth { provider, label } = &secret_ref {
+            return login_account_id(ctx, &secret_ref, provider, label.as_deref(), true)
+                .await
+                .map(Some);
         }
         return Ok(Some(ctx.secrets.get(&secret_ref).await?));
     }
     match ctx.plan.secret_ref() {
-        Some(parsed @ SecretRef::OAuth { provider, .. }) => {
-            login_account_id(ctx, parsed, provider).await.map(Some)
+        Some(parsed @ SecretRef::OAuth { provider, label }) => {
+            login_account_id(ctx, parsed, provider, label.as_deref(), false)
+                .await
+                .map(Some)
         }
         _ => Ok(None),
     }
 }
 
-/// The account id recorded for the `oauth://<provider>` seat `secret_ref`
-/// names.
+/// The account id recorded for the `oauth://<provider>[#label]` seat
+/// `secret_ref` names. `is_explicit` is true when the seat came from
+/// `account_id_ref` rather than from the bearer.
 #[cfg(feature = "openai-responses")]
 async fn login_account_id(
     ctx: &BuildContext<'_>,
     secret_ref: &SecretRef,
     provider: &str,
+    label: Option<&str>,
+    is_explicit: bool,
 ) -> Result<String> {
     if let Some(id) = ctx.secrets.account_id(secret_ref).await? {
         return Ok(id);
     }
+    let alternative = if is_explicit {
+        "or change `account_id_ref` to a seat that has one"
+    } else {
+        "or set `account_id_ref` explicitly"
+    };
     Err(routectl_core::Error::Config(format!(
-        "openai-responses provider `{}`: no ChatGPT account id found for \
-         `oauth://{provider}`. Run `routectl login {provider}` first, or set \
-         `account_id_ref` explicitly.",
-        ctx.name
+        "openai-responses provider `{}`: no ChatGPT account id is recorded for \
+         this seat of `oauth://{provider}`. Run {} first, {alternative}.",
+        ctx.name,
+        seat_login_hint(provider, label)
     )))
+}
+
+/// The `routectl login` command, in backticks, that records an account id
+/// for seat `label` of `provider`. A label prints only when it is one plain
+/// shell word: seat labels are free text, and any other label would need
+/// quoting to run as written, so the hint names the flag without it.
+#[cfg(feature = "openai-responses")]
+fn seat_login_hint(provider: &str, label: Option<&str>) -> String {
+    let is_plain_word = |word: &str| {
+        word.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    };
+    match label {
+        None => format!("`routectl login {provider}`"),
+        Some(label) if is_plain_word(label) => {
+            format!("`routectl login {provider} --label {label}`")
+        }
+        Some(_) => format!("`routectl login {provider} --label` with that seat's label"),
+    }
 }
 
 /// Install the process-global codex identity from the config's resolved
