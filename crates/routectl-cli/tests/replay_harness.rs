@@ -174,12 +174,14 @@ fn pre_adaptive_anthropic_model_replays_under_the_legacy_wire_shape() {
 
 /// The narrowed predicate still catches what it must: the DeepSeek family
 /// depends on a `history_reasoning` value no fixture field pins, and the
-/// skip reason names that missing overlay.
+/// skip reason names that missing overlay and the family entry that
+/// matched, never the captured model name.
 #[test]
-fn deepseek_model_still_skips_naming_the_missing_history_reasoning_overlay() {
-    // Arrange
+fn deepseek_model_still_skips_naming_the_overlay_and_family_but_not_the_model() {
+    // Arrange: a model name carrying a sentinel around the family token.
     let tmp = tempdir().unwrap();
-    let fixture = write_fixture_dir(tmp.path(), "ds", "anthropic", "deepseek-v4");
+    let model = "MODELSENT-DeepSeek-v4-9f1";
+    let fixture = write_fixture_dir(tmp.path(), "ds", "anthropic", model);
 
     // Act
     let skip = enrichment_skip_reason(&fixture);
@@ -191,9 +193,11 @@ fn deepseek_model_still_skips_naming_the_missing_history_reasoning_overlay() {
         "skip reason must name the missing overlay: {reason}"
     );
     assert!(
-        reason.contains("deepseek-v4"),
-        "skip reason must name the model: {reason}"
+        reason.contains("`deepseek` family"),
+        "skip reason must name the matched family entry: {reason}"
     );
+    assert!(!reason.contains("MODELSENT"), "model name leaked: {reason}");
+    assert!(!reason.contains("v4-9f1"), "model name leaked: {reason}");
 }
 
 /// Paired control for the narrowing: `opus-4` as a bare substring used to
@@ -261,12 +265,13 @@ fn each_known_ingress_kind_resolves_to_the_adapter_that_named_it() {
     }
 }
 
-/// Fail closed on a value outside the vocabulary, naming it, rather than
-/// falling back to a default dialect.
+/// Fail closed on a value outside the vocabulary rather than falling back
+/// to a default dialect. The error describes the value by length: an
+/// unrecognized token is not known to be a protocol value.
 #[test]
-fn unknown_ingress_kind_errors_naming_the_value() {
+fn unknown_ingress_kind_errors_by_length_without_echoing_the_value() {
     // Act
-    let err = match ingress_for_kind("gemini") {
+    let err = match ingress_for_kind("KINDSENT-gemini") {
         Err(e) => e,
         Ok(resolved) => panic!(
             "unknown token must fail closed, resolved to `{:?}`",
@@ -275,10 +280,7 @@ fn unknown_ingress_kind_errors_naming_the_value() {
     };
 
     // Assert
-    assert!(
-        err.contains("gemini"),
-        "error must name the offending value: {err}"
-    );
+    assert_eq!(err, "unknown ingress_kind <unrecognized len=15>");
 }
 
 /// The empty value is the meta contract's "unpinned", NOT an unknown
@@ -318,21 +320,20 @@ fn fixture_with_empty_ingress_kind_yields_no_canonical_request() {
 }
 
 /// A fixture carrying an out-of-vocabulary `ingress_kind` fails the
-/// driver rather than being replayed through a guessed dialect.
+/// driver rather than being replayed through a guessed dialect, and the
+/// failure does not echo the value.
 #[test]
-fn fixture_with_unknown_ingress_kind_fails_the_parse_naming_the_value() {
+fn fixture_with_unknown_ingress_kind_fails_the_parse_without_echoing_the_value() {
     // Arrange
     let tmp = tempdir().unwrap();
-    let fixture = write_fixture_dir(tmp.path(), "bogus", "bedrock-ingress", "claude-sonnet-4-5");
+    let fixture = write_fixture_dir(tmp.path(), "bogus", "KINDSENT-ingress", "claude-sonnet-4-5");
 
     // Act
     let err = parse_fixture_canonical(&fixture).expect_err("unknown kind must fail closed");
 
     // Assert
-    assert!(
-        err.contains("bedrock-ingress"),
-        "error must name the offending value: {err}"
-    );
+    assert!(err.contains("unknown ingress_kind"), "{err}");
+    assert!(!err.contains("KINDSENT"), "value leaked: {err}");
 }
 
 // ---------------------------------------------------------------------------

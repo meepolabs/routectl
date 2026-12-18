@@ -32,9 +32,12 @@ use routectl_core::ChatRequest;
 use serde_json::Value;
 
 use super::json_diff::{Divergence, DivergenceKind, Segment, diff_all};
+use super::lane::INGRESS_IDS;
 pub use super::loader::json_error_class;
-use super::loader::{Fixture, LoadedCorpus, ReplayError, discover_fixtures};
-use super::vocabulary::{KeyRule, Scope, key_rule, shown_string, shows_bool};
+use super::loader::{Fixture, LoadedCorpus, ReplayError, discover_fixtures, fixture_label};
+use super::vocabulary::{
+    KeyRule, Scope, closed_label, header_name_label, key_rule, shown_string, shows_bool,
+};
 
 /// LIVE-BOX fixture root: bodies captured from a real routectl session
 /// by `scripts/capture_fixtures.sh`. Per-contributor, gitignored, and
@@ -70,7 +73,8 @@ fn fixtures_dir() -> PathBuf {
 
 /// Build a `HeaderMap` from the `(name, value)` pairs persisted in a
 /// fixture's `*.headers.json`. A pair the `http` crate refuses to
-/// accept is logged to stderr (with the offending name) and skipped --
+/// accept is logged to stderr and skipped (the name prints only when it
+/// is a standard header, the value never) --
 /// this is a fixture-authoring bug we want to surface, but failing the
 /// whole test on it would mask the comparator output that pinpoints
 /// the real wire-shape issue.
@@ -80,24 +84,41 @@ pub fn headers_from_pairs(pairs: &[(String, String)]) -> HeaderMap {
         let parsed_name = if let Ok(n) = HeaderName::from_bytes(name.as_bytes()) {
             n
         } else {
-            eprintln!(
-                "[replay] dropping malformed header name `{name}` (header value not echoed; \
-                 fix the fixture's *.headers.json)",
-            );
+            eprintln!("{}", malformed_header_note(name, MalformedHeader::Name));
             continue;
         };
         let parsed_value = if let Ok(v) = HeaderValue::from_str(value) {
             v
         } else {
-            eprintln!(
-                "[replay] dropping malformed header value on `{name}` \
-                 (value not echoed; fix the fixture's *.headers.json)",
-            );
+            eprintln!("{}", malformed_header_note(name, MalformedHeader::Value));
             continue;
         };
         out.insert(parsed_name, parsed_value);
     }
     out
+}
+
+/// Which half of a captured header pair the `http` crate refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MalformedHeader {
+    Name,
+    Value,
+}
+
+/// The stderr line [`headers_from_pairs`] prints for a refused pair: the
+/// header named through [`header_name_label`], the value never.
+pub fn malformed_header_note(name: &str, which: MalformedHeader) -> String {
+    let label = header_name_label(name);
+    match which {
+        MalformedHeader::Name => format!(
+            "[replay] dropping malformed header name {label} (header value not echoed; \
+             fix the fixture's *.headers.json)"
+        ),
+        MalformedHeader::Value => format!(
+            "[replay] dropping malformed header value on {label} (value not echoed; fix the \
+             fixture's *.headers.json)"
+        ),
+    }
 }
 
 /// Outcome of one fixture's run. `Skipped` carries a human-readable
@@ -168,8 +189,9 @@ impl std::fmt::Display for CorpusCounts {
 /// corpus to open and UNUSABLE when the corpus yielded no asserted
 /// fixture.
 ///
-/// Failure lines must stay bounded to fixture names, divergence paths and
-/// kinds, error classes and counts: the corpus is real prompt traffic.
+/// Failure lines must stay bounded to escaped fixture names, divergence
+/// paths and kinds, error classes, closed protocol tokens and counts: the
+/// corpus is real prompt traffic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagnosticOutcome {
     Unavailable(CorpusUnavailable),
@@ -276,22 +298,22 @@ impl ReplayTally {
     }
 
     /// Fold one fixture's outcome into the tally, logging a skip with its
-    /// reason under the driver's `[log_tag]`.
+    /// reason under the driver's `[log_tag]`. The fixture name prints
+    /// through [`fixture_label`].
     pub fn record(
         &mut self,
         log_tag: &str,
         fixture_name: &str,
         outcome: Result<FixtureOutcome, String>,
     ) {
+        let name = fixture_label(fixture_name);
         match outcome {
             Ok(FixtureOutcome::Asserted) => self.asserted += 1,
             Ok(FixtureOutcome::Skipped(reason)) => {
-                eprintln!("[{log_tag}] skipping fixture `{fixture_name}`: {reason}");
+                eprintln!("[{log_tag}] skipping fixture `{name}`: {reason}");
                 self.skipped += 1;
             }
-            Err(msg) => self
-                .failures
-                .push(format!("fixture `{fixture_name}`: {msg}")),
+            Err(msg) => self.failures.push(format!("fixture `{name}`: {msg}")),
         }
     }
 
@@ -313,13 +335,32 @@ impl ReplayTally {
     }
 }
 
+/// Upstream statuses an error class prints by number. Any other status
+/// prints as its class (`4xx`, `5xx`, ...): an in-band error envelope can
+/// carry an arbitrary code, and a number outside this list says nothing
+/// the class does not.
+const SHOWN_UPSTREAM_STATUSES: &[u16] = &[
+    0, 200, 400, 401, 403, 404, 408, 409, 413, 422, 429, 500, 502, 503, 504, 529,
+];
+
+fn upstream_status_label(status: u16) -> String {
+    if SHOWN_UPSTREAM_STATUSES.contains(&status) {
+        status.to_string()
+    } else {
+        format!("{}xx", status / 100)
+    }
+}
+
 /// A bounded class for a routectl error: the variant, plus the refusal
-/// reason when it carries one. Never the Display text, which can quote
+/// reason when it carries one, or the upstream status (see
+/// [`SHOWN_UPSTREAM_STATUSES`]). Never the Display text, which can quote
 /// the request values a parse or normalization step refused.
 pub fn error_class(err: &routectl_core::Error) -> String {
     use routectl_core::Error;
     let variant = match err {
-        Error::Upstream { status, .. } => return format!("upstream(status={status})"),
+        Error::Upstream { status, .. } => {
+            return format!("upstream(status={})", upstream_status_label(*status));
+        }
         Error::NormalizeRequest(..) => "normalize-request",
         Error::NormalizeResponse(..) => "normalize-response",
         Error::Validation(..) => "validation",
@@ -352,22 +393,24 @@ pub fn error_class(err: &routectl_core::Error) -> String {
 /// (`deepseek-v4`, `deepseek/deepseek-chat`, ...) all hit.
 pub const ENRICHMENT_DEPENDENT_MODELS: &[&str] = &["deepseek"];
 
-fn model_matches(model: &str, needles: &[&str]) -> bool {
+/// The first entry of `needles` the model name contains, case-insensitively.
+fn matched_family(model: &str, needles: &[&'static str]) -> Option<&'static str> {
     let lc = model.to_ascii_lowercase();
-    needles.iter().any(|needle| lc.contains(needle))
+    needles.iter().copied().find(|needle| lc.contains(needle))
 }
 
 /// Residual enrichment filter: skip a fixture whose model needs an
 /// overlay value the replay can neither read off the fixture nor derive.
 /// Returns `None` for every other fixture.
+///
+/// The reason names the [`ENRICHMENT_DEPENDENT_MODELS`] entry that matched,
+/// never the captured model name, which is a free-form operator choice.
 pub fn enrichment_skip_reason(fixture: &Fixture) -> Option<String> {
     let model = fixture.meta.model.as_deref()?;
-    if !model_matches(model, ENRICHMENT_DEPENDENT_MODELS) {
-        return None;
-    }
+    let family = matched_family(model, ENRICHMENT_DEPENDENT_MODELS)?;
     Some(format!(
-        "model `{model}` needs a `history_reasoning` overlay that no fixture field pins; \
-         replay cannot tell a captured `Preserve` from a captured `Auto`",
+        "model matches the `{family}` family, which needs a `history_reasoning` overlay that \
+         no fixture field pins; replay cannot tell a captured `Preserve` from a captured `Auto`",
     ))
 }
 
@@ -387,15 +430,19 @@ static OPENAI_RESPONSES_INGRESS: ResponsesIngress = ResponsesIngress;
 /// silent wrong answer for a fixture captured on any other dialect.
 ///
 /// An unknown NON-empty value is a fixture-authoring bug or a vocabulary
-/// drift and fails closed naming the value, matching
-/// `replay_egress.rs::normalize_for_kind`'s treatment of `provider_kind`.
+/// drift and fails closed, matching `replay_egress.rs::normalize_for_kind`'s
+/// treatment of `provider_kind`. The error describes the value by length:
+/// a token outside the vocabulary is not known to be a protocol value.
 pub fn ingress_for_kind(kind: &str) -> Result<Option<&'static dyn IngressAdapter>, String> {
     match kind {
         "" => Ok(None),
         "anthropic" => Ok(Some(&ANTHROPIC_INGRESS)),
         "openai" => Ok(Some(&OPENAI_INGRESS)),
         "openai-responses" => Ok(Some(&OPENAI_RESPONSES_INGRESS)),
-        other => Err(format!("unknown ingress_kind `{other}`")),
+        other => Err(format!(
+            "unknown ingress_kind {}",
+            closed_label(other, INGRESS_IDS)
+        )),
     }
 }
 

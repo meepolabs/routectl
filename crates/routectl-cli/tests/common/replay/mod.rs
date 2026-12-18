@@ -9,6 +9,17 @@
 //! repo ships the harness, never the live-box data. Live-box captures
 //! are read only by ignored diagnostics run by exact name.
 //!
+//! Everything those diagnostics print is bounded, because a test log is
+//! not a confidential sink. A captured key, value, model name, header name
+//! or provider / ingress kind prints only when a closed vocabulary lists
+//! it (protocol keys and enums in [`vocabulary`], kinds in [`lane`], a
+//! short list of standard header names); anything else prints as a
+//! placeholder with its length. Errors print as their class, never their
+//! text. Fixture directory names print escaped ([`loader::fixture_label`]),
+//! since they are how a contributor finds the failing fixture. Display
+//! never feeds comparison: paths, keys and kinds are compared and counted
+//! by their raw values.
+//!
 //! For the per-fixture directory layout and the `meta.json` schema,
 //! see [`docs/REPLAY-FIXTURES.md`](../../../../../../docs/REPLAY-FIXTURES.md).
 //!
@@ -69,10 +80,11 @@ pub use gated_lanes::{
 };
 pub use harness::{
     CorpusCounts, CorpusUnavailable, DiagnosticOutcome, ENRICHMENT_DEPENDENT_MODELS,
-    FixtureOutcome, ReplayTally, bounded_body_diff, divergence_count, diverges_only_in_messages,
-    driver_root, enrichment_skip_reason, error_class, headers_from_pairs, ingress_for_kind,
-    json_error_class, load_private_corpus, local_root, parse_fixture_canonical,
-    system_turn_lift_skip_reason, unpinned_ingress_skip_reason,
+    FixtureOutcome, MalformedHeader, ReplayTally, bounded_body_diff, divergence_count,
+    diverges_only_in_messages, driver_root, enrichment_skip_reason, error_class,
+    headers_from_pairs, ingress_for_kind, json_error_class, load_private_corpus, local_root,
+    malformed_header_note, parse_fixture_canonical, system_turn_lift_skip_reason,
+    unpinned_ingress_skip_reason,
 };
 pub use json_diff::{
     DEFAULT_HEADER_ALLOW_SKIP, Divergence, DivergenceKind, Segment, assert_headers_equal,
@@ -83,14 +95,14 @@ pub use lane::{
     ExceptionKind, INGRESS_IDS, LaneClass, LaneError, LaneKey, MCP_TOOL_RENAME_ID, SymbolError,
     ToolIdentityError, Transform, all_exceptions, class_for_dialects,
     egress_lane_from_fixture_kind, egress_lane_from_token, exceptions_for_lane,
-    in_band_system_turns, ingress_dialect, lane_class, mcp_tool_rename_explained,
-    normalize_ingress_for_lane, normalize_ingress_for_pair, resolve_egress, resolve_site_symbol,
-    system_turns_were_lifted, tool_identity_preserved, unexplained, unexplained_for_fixture,
-    workspace_root,
+    in_band_system_turns, ingress_dialect, ingress_kind_label, lane_class,
+    mcp_tool_rename_explained, normalize_ingress_for_lane, normalize_ingress_for_pair,
+    provider_kind_label, resolve_egress, resolve_site_symbol, system_turns_were_lifted,
+    tool_identity_preserved, unexplained, unexplained_for_fixture, workspace_root,
 };
 pub use loader::{
     FIXTURE_SCHEMA_VERSION, Fixture, FixtureClient, FixtureMeta, LoadedCorpus, ReplayError,
-    discover_driver_fixtures, discover_fixtures, load_fixture,
+    discover_driver_fixtures, discover_fixtures, fixture_label, load_fixture,
 };
 pub use plant::{
     current_meta, make_conserved, plant_driver_case, plant_driver_case_with_ingress, plant_fixture,

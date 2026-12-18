@@ -61,8 +61,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use common::replay::{
     CorpusCounts, DiagnosticOutcome, Fixture, FixtureOutcome, ReplayTally, bounded_body_diff,
     current_meta, enrichment_skip_reason, error_class, json_error_class, load_private_corpus,
-    local_root, parse_fixture_canonical, plant_fixture_with_bodies, unpinned_ingress_skip_reason,
-    write_response_bodies,
+    local_root, parse_fixture_canonical, plant_fixture_with_bodies, provider_kind_label,
+    unpinned_ingress_skip_reason, write_response_bodies,
 };
 
 /// Description of which path + content-type the egress provider hits
@@ -95,7 +95,10 @@ fn mount_for_kind(kind: &str) -> Result<Option<EgressMount>, String> {
         "openai-responses" => Ok(None),
         // Bedrock egress replay is out of current scope.
         "bedrock-invoke" | "bedrock-converse" => Ok(None),
-        other => Err(format!("unknown provider_kind `{other}`")),
+        other => Err(format!(
+            "unknown provider_kind {}",
+            provider_kind_label(other)
+        )),
     }
 }
 
@@ -136,7 +139,10 @@ fn build_provider_for_kind(
         // FUTURE: replace with provider construction when SSE-aware ingress replay lands (see mount_for_kind comment).
         "openai-responses" => Ok(None),
         "bedrock-invoke" | "bedrock-converse" => Ok(None),
-        other => Err(format!("unknown provider_kind `{other}`")),
+        other => Err(format!(
+            "unknown provider_kind {}",
+            provider_kind_label(other)
+        )),
     }
 }
 
@@ -178,8 +184,8 @@ async fn run_non_stream_fixture(fixture: &Fixture) -> Result<FixtureOutcome, Str
 
     let Some(mount) = mount_for_kind(&fixture.meta.provider_kind)? else {
         return Ok(FixtureOutcome::Skipped(format!(
-            "provider_kind `{}` out of current scope",
-            fixture.meta.provider_kind,
+            "provider_kind {} out of current scope",
+            provider_kind_label(&fixture.meta.provider_kind),
         )));
     };
 
@@ -191,8 +197,8 @@ async fn run_non_stream_fixture(fixture: &Fixture) -> Result<FixtureOutcome, Str
     .await;
     let Some(provider) = build_provider_for_kind(&fixture.meta.provider_kind, server.uri())? else {
         return Ok(FixtureOutcome::Skipped(format!(
-            "provider_kind `{}` has no current-scope builder",
-            fixture.meta.provider_kind,
+            "provider_kind {} has no current-scope builder",
+            provider_kind_label(&fixture.meta.provider_kind),
         )));
     };
 
@@ -418,4 +424,154 @@ async fn a_failing_body_value_never_reaches_the_difference_message() {
     assert_eq!(outcome.prefix(), "DIFFERENCE", "{report}");
     assert!(report.contains("fixture `a`"), "{report}");
     assert!(!report.contains(SENTINEL), "{report}");
+}
+
+/// The one failure line of a DIFFERENCE run.
+fn only_failure(outcome: &DiagnosticOutcome) -> String {
+    let report = outcome.report("t");
+    let DiagnosticOutcome::Difference { failures, .. } = outcome else {
+        panic!("expected DIFFERENCE, got {report}");
+    };
+    assert_eq!(failures.len(), 1, "{report}");
+    failures[0].clone()
+}
+
+/// Replace the planted fixture's raw response file `file`.
+fn overwrite(root: &Path, name: &str, file: &str, bytes: &[u8]) {
+    std::fs::write(root.join(name).join(file), bytes).unwrap();
+}
+
+/// An upstream response the anthropic egress cannot normalize, because its
+/// `content` is a string: `provider.complete` fails with a parse error
+/// that quotes the string, and the failure line carries the class alone.
+#[tokio::test]
+async fn a_provider_complete_failure_reports_its_class_only() {
+    let tmp = tempdir().unwrap();
+    plant(
+        tmp.path(),
+        "a",
+        "claude-sonnet-4-5",
+        &ingress_body(),
+        &matching_egress_response(),
+    );
+    let mut upstream = upstream_response();
+    upstream["content"] = json!(SENTINEL);
+    overwrite(
+        tmp.path(),
+        "a",
+        "upstream_response.json",
+        &serde_json::to_vec(&upstream).unwrap(),
+    );
+    let display = serde_json::from_value::<Vec<u8>>(json!(SENTINEL))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        display.contains(SENTINEL),
+        "control: a serde type error quotes the value: {display}"
+    );
+
+    let outcome = ingress_replay_at(tmp.path()).await;
+
+    assert_eq!(
+        only_failure(&outcome),
+        "fixture `a`: provider.complete failed: normalize-response"
+    );
+}
+
+/// An upstream body that is not JSON at all fails inside the egress with
+/// the response status; the line carries the class and that status.
+#[tokio::test]
+async fn a_non_json_upstream_body_reports_the_upstream_class_and_status() {
+    let tmp = tempdir().unwrap();
+    plant(
+        tmp.path(),
+        "a",
+        "claude-sonnet-4-5",
+        &ingress_body(),
+        &matching_egress_response(),
+    );
+    overwrite(
+        tmp.path(),
+        "a",
+        "upstream_response.json",
+        format!("{SENTINEL} not json").as_bytes(),
+    );
+
+    let outcome = ingress_replay_at(tmp.path()).await;
+
+    assert_eq!(
+        only_failure(&outcome),
+        "fixture `a`: provider.complete failed: upstream(status=200)"
+    );
+}
+
+/// A captured `egress_response.json` that does not parse reports the JSON
+/// error category and position only. A serde syntax error names no input
+/// text, so the control is that its Display is not what the line prints.
+#[tokio::test]
+async fn an_unparseable_egress_response_reports_its_json_class_only() {
+    let tmp = tempdir().unwrap();
+    plant(
+        tmp.path(),
+        "a",
+        "claude-sonnet-4-5",
+        &ingress_body(),
+        &matching_egress_response(),
+    );
+    let broken = format!("{{\"id\": {SENTINEL}}}");
+    overwrite(tmp.path(), "a", "egress_response.json", broken.as_bytes());
+    let display = serde_json::from_slice::<Value>(broken.as_bytes())
+        .unwrap_err()
+        .to_string();
+
+    let outcome = ingress_replay_at(tmp.path()).await;
+
+    let line = only_failure(&outcome);
+    assert_eq!(
+        line,
+        "fixture `a`: egress_response.json parse failed: json Syntax error at line 1 column 8"
+    );
+    assert!(!line.contains(&display), "{line}");
+}
+
+/// Captured kinds outside the vocabulary fail closed by length; a
+/// recognized out-of-scope kind skips naming its token.
+#[tokio::test]
+async fn captured_kinds_print_only_when_the_vocabulary_lists_them() {
+    let tmp = tempdir().unwrap();
+    for (name, key, value) in [
+        ("a", "provider_kind", "KINDSENT-provider"),
+        ("b", "ingress_kind", "KINDSENT-ingress"),
+        ("c", "provider_kind", "openai-responses"),
+    ] {
+        let dir = tmp.path().join(name);
+        let mut meta = current_meta();
+        meta[key] = json!(value);
+        plant_fixture_with_bodies(&dir, &meta, &ingress_body(), &json!({}));
+        write_response_bodies(&dir, &upstream_response(), &matching_egress_response());
+    }
+
+    let outcome = ingress_replay_at(tmp.path()).await;
+
+    let report = outcome.report("t");
+    let DiagnosticOutcome::Difference { counts, failures } = &outcome else {
+        panic!("expected DIFFERENCE, got {report}");
+    };
+    assert_eq!((counts.failed, counts.skipped), (2, 1), "{report}");
+    assert_eq!(
+        failures,
+        &vec![
+            "fixture `a`: unknown provider_kind <unrecognized len=17>".to_string(),
+            "fixture `b`: unknown ingress_kind <unrecognized len=16>".to_string(),
+        ]
+    );
+    assert!(!report.contains("KINDSENT"), "{report}");
+    let skipped = common::replay::load_fixture(&tmp.path().join("c")).expect("the fixture loads");
+    let Ok(FixtureOutcome::Skipped(reason)) = run_fixture(&skipped).await else {
+        panic!("a recognized out-of-scope kind is a skip");
+    };
+    assert_eq!(
+        reason,
+        "provider_kind openai-responses out of current scope"
+    );
 }

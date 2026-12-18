@@ -1345,7 +1345,7 @@ fn two_sequential_walks_report_their_own_hits_rather_than_a_running_total() {
 // ---------- fail-closed lane resolution ----------
 
 #[test]
-fn an_unresolvable_lane_value_fails_naming_it() {
+fn an_unresolvable_lane_value_fails_without_echoing_it() {
     // POSITIVE CONTROL: the real vocabularies resolve, so the two
     // rejections below are boundaries and not a broken resolver.
     assert_eq!(
@@ -1355,7 +1355,7 @@ fn an_unresolvable_lane_value_fails_naming_it() {
 
     let bad_egress = fixture(
         "bad-egress",
-        "anthropic-messages",
+        "KINDSENT-egress",
         "anthropic",
         json!({"model": "m"}),
         json!({"model": "m"}),
@@ -1363,19 +1363,19 @@ fn an_unresolvable_lane_value_fails_naming_it() {
     let egress_run = run(&[bad_egress]);
 
     assert_eq!(egress_run.verdict(), Verdict::Fail);
-    assert!(
-        egress_run
-            .failures
-            .iter()
-            .any(|f| f.contains("anthropic-messages") && f.contains("provider_kind")),
-        "got: {:?}",
+    assert_eq!(
         egress_run.failures,
+        vec![
+            "fixture `bad-egress` (synthetic): meta.provider_kind <unrecognized len=15> resolves \
+             to no egress lane"
+                .to_string()
+        ],
     );
 
     let bad_ingress = fixture(
         "bad-ingress",
         "anthropic",
-        "anthropic-api",
+        "KINDSENT-ingress",
         json!({"model": "m"}),
         json!({"model": "m"}),
     );
@@ -1383,13 +1383,56 @@ fn an_unresolvable_lane_value_fails_naming_it() {
 
     assert_eq!(ingress_run.verdict(), Verdict::Fail);
     assert!(
-        ingress_run
-            .failures
-            .iter()
-            .any(|f| f.contains("anthropic-api") && f.contains("ingress_kind")),
+        ingress_run.failures.iter().any(|f| f
+            .contains("meta.ingress_kind <unrecognized len=16> resolves to no ingress dialect")),
         "got: {:?}",
         ingress_run.failures,
     );
+    let printed = ingress_run.summary_lines().join("\n");
+    assert!(!printed.contains("KINDSENT"), "{printed}");
+    assert!(
+        printed.contains("lane <unrecognized len=16>->anthropic-api"),
+        "{printed}"
+    );
+}
+
+/// Two unrecognized ingress kinds that print alike are still two lanes:
+/// the lane key is the raw value, only its rendering is concealed.
+#[test]
+fn unrecognized_ingress_kinds_that_print_alike_stay_distinct_lanes() {
+    let a = fixture(
+        "a",
+        "anthropic",
+        "KINDSENT-a",
+        json!({"model": "m"}),
+        json!({"model": "m"}),
+    );
+    let b = fixture(
+        "b",
+        "anthropic",
+        "KINDSENT-b",
+        json!({"model": "m"}),
+        json!({"model": "m"}),
+    );
+
+    let ran = run(&[a, b]);
+
+    assert_eq!(ran.lanes.len(), 2, "{:?}", ran.lanes);
+    let fixture_failures = ran
+        .failures
+        .iter()
+        .filter(|f| f.starts_with("fixture `"))
+        .count();
+    assert_eq!(fixture_failures, 2, "{:?}", ran.failures);
+    let printed = ran.summary_lines().join("\n");
+    assert_eq!(
+        printed
+            .matches("conservation: lane <unrecognized len=10>->anthropic-api class=")
+            .count(),
+        2,
+        "{printed}"
+    );
+    assert!(!printed.contains("KINDSENT"), "{printed}");
 }
 
 #[test]
@@ -1863,4 +1906,32 @@ fn a_run_that_asserted_nothing_maps_to_unusable_not_pass() {
             failed: 0,
         }),
     );
+}
+
+/// A fixture name carrying control characters prints escaped in both a
+/// divergence failure and a lane-resolution failure.
+#[test]
+fn conservation_failures_print_fixture_names_escaped() {
+    let name = "req\u{1b}]0;t\u{7}";
+    let divergent = fixture(
+        name,
+        "anthropic",
+        "anthropic",
+        json!({"model": "m", "max_tokens": 1}),
+        json!({"model": "m", "max_tokens": 2}),
+    );
+    let unresolvable = fixture(name, "KINDSENT", "anthropic", json!({}), json!({}));
+
+    let ran = run(&[divergent, unresolvable]);
+
+    let fixture_failures: Vec<&String> =
+        ran.failures.iter().filter(|f| f.contains("req")).collect();
+    assert_eq!(fixture_failures.len(), 2, "{:?}", ran.failures);
+    for failure in fixture_failures {
+        assert!(
+            failure.starts_with("fixture `req\\u{1b}]0;t\\u{7}`"),
+            "{failure:?}"
+        );
+        assert!(!failure.chars().any(char::is_control), "{failure:?}");
+    }
 }

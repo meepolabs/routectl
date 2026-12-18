@@ -664,3 +664,165 @@ fn distinct_custom_keys_stay_distinct_divergences_though_they_render_alike() {
         assert!(!rendering.contains(VALUE_SENTINEL), "{rendering}");
     }
 }
+
+/// A fixture name prints with every non-printable or non-ASCII character
+/// escaped and a backslash doubled, so it cannot drive the terminal and
+/// two names that differ only in those characters still print apart.
+#[test]
+fn fixture_labels_escape_everything_outside_printable_ascii() {
+    let rows = [
+        (
+            "printable name kept",
+            "case-01__drv__cfg.x",
+            "case-01__drv__cfg.x",
+        ),
+        ("escape sequence", "a\u{1b}[31mb", "a\\u{1b}[31mb"),
+        (
+            "title-setting osc",
+            "a\u{1b}]0;t\u{7}",
+            "a\\u{1b}]0;t\\u{7}",
+        ),
+        ("carriage return and nul", "a\r\0b", "a\\u{d}\\u{0}b"),
+        ("delete", "a\u{7f}", "a\\u{7f}"),
+        ("bidi override", "a\u{202e}b", "a\\u{202e}b"),
+        ("non-ascii letter", "caf\u{e9}", "caf\\u{e9}"),
+        ("backslash doubled", "a\\u{1b}", "a\\\\u{1b}"),
+    ];
+
+    for (row, name, want) in rows {
+        let label = loader::fixture_label(name);
+
+        assert_eq!(label, want, "{row}");
+        assert!(!label.chars().any(|c| !(' '..='~').contains(&c)), "{row}");
+    }
+    assert_ne!(
+        loader::fixture_label("a\u{1b}"),
+        loader::fixture_label("a\\u{1b}"),
+        "an escape and its literal spelling must print apart"
+    );
+}
+
+/// One unloadable-entry row: its name, how it breaks a planted fixture,
+/// and the class text the skip line must carry.
+type UnloadableRow = (&'static str, fn(&Path), &'static str);
+
+/// Every unloadable-entry class names the fixture file by its own name,
+/// never the directory it sits in, and never a value from the file. The
+/// directory carries a sentinel and control characters; the line still
+/// names it once, escaped.
+#[test]
+fn each_unloadable_class_names_only_the_file_and_the_escaped_directory() {
+    let dir_name = "DIRSENT\u{1b}[2J";
+    let rows: Vec<UnloadableRow> = vec![
+        (
+            "missing meta.json",
+            |dir| std::fs::remove_file(dir.join(loader::META_JSON)).unwrap(),
+            "missing required file: meta.json",
+        ),
+        (
+            "meta.json type error",
+            |dir| {
+                let mut meta = plant::current_meta();
+                meta["stream"] = json!(SENTINEL);
+                plant::write_required_files(dir, &meta);
+            },
+            "json parse error in meta.json: json Data error at line",
+        ),
+        (
+            "unsupported schema major",
+            |dir| {
+                let mut meta = plant::current_meta();
+                meta["schema_version"] = json!(99);
+                plant::write_required_files(dir, &meta);
+            },
+            "unsupported fixture schema_version 99 in meta.json: this loader reads major 1",
+        ),
+        (
+            "header file of the wrong shape",
+            |dir| {
+                std::fs::write(
+                    dir.join(loader::INGRESS_HEADERS),
+                    format!("[\"{SENTINEL}\"]"),
+                )
+                .unwrap();
+            },
+            "invalid header file format in ingress_request.headers.json",
+        ),
+        (
+            "truncated body",
+            |dir| {
+                std::fs::write(
+                    dir.join(loader::INGRESS_BODY),
+                    format!("{{\"a\": \"{SENTINEL}... [truncated at 64 bytes]"),
+                )
+                .unwrap();
+            },
+            "ingress_request.json ends with routectl's own trace truncation marker \
+             `... [truncated at 64 bytes]`",
+        ),
+    ];
+
+    for (row, break_it, want) in rows {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(dir_name);
+        plant::plant_fixture(&dir);
+        break_it(&dir);
+        let raw = loader::load_fixture(&dir).expect_err(row).to_string();
+        assert!(
+            raw.contains("DIRSENT"),
+            "{row}: control: Display names the path"
+        );
+
+        let corpus = load_private_corpus(tmp.path()).expect("the root opens");
+
+        assert_eq!(corpus.skip_lines.len(), 1, "{row}");
+        let line = &corpus.skip_lines[0];
+        assert!(
+            line.starts_with("[replay] skipping unloadable fixture `DIRSENT\\u{1b}[2J`: "),
+            "{row}: {line}"
+        );
+        assert!(line.contains(want), "{row}: {line}");
+        assert_eq!(line.matches("DIRSENT").count(), 1, "{row}: {line}");
+        assert!(!line.contains(SENTINEL), "{row}: {line}");
+        assert!(!line.chars().any(char::is_control), "{row}: {line:?}");
+    }
+}
+
+/// A malformed captured header pair is logged naming the header only when
+/// it is standard, and never its value.
+#[test]
+fn a_malformed_header_note_names_only_a_standard_header() {
+    use crate::common::replay::harness::{MalformedHeader, malformed_header_note};
+
+    let custom = malformed_header_note("x-HDRSENT\u{1b}", MalformedHeader::Name);
+    let standard = malformed_header_note("Content-Type", MalformedHeader::Value);
+
+    assert_eq!(
+        custom,
+        "[replay] dropping malformed header name <header>(len=10) (header value not echoed; \
+         fix the fixture's *.headers.json)"
+    );
+    assert_eq!(
+        standard,
+        "[replay] dropping malformed header value on content-type (value not echoed; fix the \
+         fixture's *.headers.json)"
+    );
+}
+
+/// An upstream status prints by number only when it is on the fixed list;
+/// any other prints as its class.
+#[test]
+fn an_upstream_error_class_prints_only_a_listed_status() {
+    let rows = [
+        (429, "upstream(status=429)"),
+        (0, "upstream(status=0)"),
+        (418, "upstream(status=4xx)"),
+        (599, "upstream(status=5xx)"),
+    ];
+
+    for (status, want) in rows {
+        let class = error_class(&Error::upstream(SENTINEL, status, SENTINEL));
+
+        assert_eq!(class, want, "status {status}");
+    }
+}

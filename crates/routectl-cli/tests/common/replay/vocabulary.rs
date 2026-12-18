@@ -27,6 +27,11 @@
 //! settings) and the `stream` flag. Model names, ids, tool names,
 //! descriptions, schemas, metadata, numbers and every free-form string
 //! are never listed.
+//!
+//! The same closed-list rule covers the other captured tokens a
+//! diagnostic prints: [`closed_label`] for kinds whose lists live with the
+//! code that dispatches on them, and [`header_name_label`] for header
+//! names.
 
 /// A structural position in a request or response body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -424,4 +429,56 @@ pub fn shown_string(rule: &KeyRule, value: &str) -> Option<&'static str> {
 /// Whether a boolean at `rule` is shown.
 pub fn shows_bool(rule: &KeyRule) -> bool {
     rule.shown == Shown::Bool
+}
+
+/// A captured token outside its closed vocabulary, by length only.
+pub fn unrecognized(value: &str) -> String {
+    format!("<unrecognized len={}>", value.chars().count())
+}
+
+/// `value` in the vocabulary's own spelling when `known` lists it exactly,
+/// otherwise [`unrecognized`]. For captured tokens that select code paths
+/// (provider and ingress kinds), whose closed tables live with the code
+/// that dispatches on them.
+pub fn closed_label(value: &str, known: &[&'static str]) -> String {
+    known
+        .iter()
+        .find(|k| **k == value)
+        .map_or_else(|| unrecognized(value), |k| (*k).to_string())
+}
+
+/// Standard HTTP and provider-protocol header names a header diagnostic
+/// may print, lowercase. Any other name prints as [`UNRECOGNIZED_HEADER`].
+pub const STANDARD_HEADER_NAMES: &[&str] = &[
+    "accept",
+    "accept-encoding",
+    "anthropic-beta",
+    "anthropic-version",
+    "authorization",
+    "cache-control",
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "host",
+    "retry-after",
+    "transfer-encoding",
+    "user-agent",
+    "x-api-key",
+];
+
+/// Placeholder for a header name outside [`STANDARD_HEADER_NAMES`].
+pub const UNRECOGNIZED_HEADER: &str = "<header>";
+
+/// A header name as a diagnostic prints it: the list's spelling when the
+/// name matches an entry case-insensitively, otherwise
+/// [`UNRECOGNIZED_HEADER`] and the name's length.
+pub fn header_name_label(name: &str) -> String {
+    STANDARD_HEADER_NAMES
+        .iter()
+        .find(|known| known.eq_ignore_ascii_case(name))
+        .map_or_else(
+            || format!("{UNRECOGNIZED_HEADER}(len={})", name.chars().count()),
+            |known| (*known).to_string(),
+        )
 }

@@ -128,10 +128,11 @@ use super::harness::{CorpusCounts, DiagnosticOutcome, bounded_body_diff, bounded
 use super::json_diff::{Divergence, DivergenceKind, diff_all};
 use super::lane::{
     INGRESS_IDS, LaneClass, LaneKey, all_exceptions, class_for_dialects,
-    egress_lane_from_fixture_kind, exceptions_for_lane, ingress_dialect, mcp_tool_rename_explained,
-    normalize_ingress_for_pair, tool_identity_preserved, unexplained_for_fixture,
+    egress_lane_from_fixture_kind, exceptions_for_lane, ingress_dialect, ingress_kind_label,
+    mcp_tool_rename_explained, normalize_ingress_for_pair, provider_kind_label,
+    tool_identity_preserved, unexplained_for_fixture,
 };
-use super::loader::Fixture;
+use super::loader::{Fixture, fixture_label};
 
 /// Paths excluded from the conservation comparison: NONE.
 ///
@@ -385,7 +386,9 @@ impl std::fmt::Display for Verdict {
 /// Per-lane counts. One of these renders one terminal line.
 #[derive(Debug, Clone, Default)]
 pub struct LaneSummary {
-    /// Raw `meta.ingress_kind`, or [`UNPINNED_INGRESS_LABEL`].
+    /// Raw `meta.ingress_kind`, or [`UNPINNED_INGRESS_LABEL`]. It keys
+    /// the lane and is printed through [`ingress_kind_label`], so two
+    /// unrecognized values stay two lanes while neither is echoed.
     pub ingress: String,
     /// The egress lane token.
     pub egress: String,
@@ -506,7 +509,7 @@ impl ConservationRun {
                 format!(
                     "conservation: lane {}->{} class={} gated={} fixtures={} asserted={} \
                      explained={} unexplained={} report_only={} normalized={} skipped={} failed={}",
-                    lane.ingress,
+                    lane_ingress_label(&lane.ingress),
                     lane.egress,
                     lane.class_label(),
                     if lane.gated { "yes" } else { "no" },
@@ -561,6 +564,16 @@ enum FixtureOutcome {
     },
     /// Not compared, with a reason.
     Skipped(String),
+}
+
+/// A lane's ingress key as a summary line prints it: the unpinned label,
+/// or the token through [`ingress_kind_label`].
+fn lane_ingress_label(ingress: &str) -> String {
+    if ingress == UNPINNED_INGRESS_LABEL {
+        UNPINNED_INGRESS_LABEL.to_string()
+    } else {
+        ingress_kind_label(ingress)
+    }
 }
 
 /// The `'static` spelling of an ingress token, so a resolved token can key
@@ -635,7 +648,7 @@ fn compare_fixture(
     if !failing.is_empty() {
         let mut msg = format!(
             "fixture `{}` on lane {}->{} ({}): {}",
-            fixture.name,
+            fixture_label(&fixture.name),
             lane_key.ingress,
             lane_key.egress,
             match class {
@@ -666,7 +679,9 @@ fn compare_fixture(
         failures.push(format!(
             "fixture `{}` on lane {}->{}: the tool-name rename was explained per name but \
              tool identity did not survive it: {e}",
-            fixture.name, lane_key.ingress, lane_key.egress,
+            fixture_label(&fixture.name),
+            lane_key.ingress,
+            lane_key.egress,
         ));
     }
 
@@ -705,8 +720,10 @@ pub fn adjudicate(
         for fixture in slice.fixtures {
             let Ok(egress) = egress_lane_from_fixture_kind(&fixture.meta.provider_kind) else {
                 run.failures.push(format!(
-                    "fixture `{}` ({}): meta.provider_kind `{}` resolves to no egress lane",
-                    fixture.name, slice.label, fixture.meta.provider_kind,
+                    "fixture `{}` ({}): meta.provider_kind {} resolves to no egress lane",
+                    fixture_label(&fixture.name),
+                    slice.label,
+                    provider_kind_label(&fixture.meta.provider_kind),
                 ));
                 continue;
             };
@@ -748,9 +765,10 @@ pub fn adjudicate(
                 ingress_dialect(ingress_raw),
             ) else {
                 run.failures.push(format!(
-                    "fixture `{}` ({}): meta.ingress_kind `{ingress_raw}` resolves to no \
-                     ingress dialect",
-                    fixture.name, slice.label,
+                    "fixture `{}` ({}): meta.ingress_kind {} resolves to no ingress dialect",
+                    fixture_label(&fixture.name),
+                    slice.label,
+                    ingress_kind_label(ingress_raw),
                 ));
                 continue;
             };
@@ -766,7 +784,7 @@ pub fn adjudicate(
                     entry.skipped += 1;
                     eprintln!(
                         "conservation: skipping fixture `{}`: {reason}",
-                        fixture.name,
+                        fixture_label(&fixture.name),
                     );
                 }
                 FixtureOutcome::Compared {
@@ -844,7 +862,10 @@ pub fn unexercised_exception_failures(
                 out.push(format!(
                     "exception `{}` matched zero divergences on populated lane {}->{} \
                      ({} fixture(s) asserted); an unexercised entry is an untested claim",
-                    hit.id, lane.ingress, lane.egress, lane.asserted,
+                    hit.id,
+                    lane_ingress_label(&lane.ingress),
+                    lane.egress,
+                    lane.asserted,
                 ));
             }
         }
@@ -902,7 +923,9 @@ fn degradations(run: &ConservationRun) -> Vec<String> {
     for lane in run.lanes.iter().filter(|l| l.asserted == 0 && !l.gated) {
         out.push(format!(
             "non-gated lane {}->{} has {} fixture(s) and none asserted",
-            lane.ingress, lane.egress, lane.fixtures,
+            lane_ingress_label(&lane.ingress),
+            lane.egress,
+            lane.fixtures,
         ));
     }
     out

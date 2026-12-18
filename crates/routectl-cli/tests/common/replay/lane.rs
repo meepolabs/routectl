@@ -462,6 +462,20 @@ impl std::fmt::Display for LaneError {
 
 impl std::error::Error for LaneError {}
 
+/// A captured `meta.ingress_kind` as a diagnostic prints it: the token
+/// when [`INGRESS_IDS`] lists it, a length-only placeholder otherwise.
+pub fn ingress_kind_label(token: &str) -> String {
+    super::vocabulary::closed_label(token, INGRESS_IDS)
+}
+
+/// A captured `meta.provider_kind` as a diagnostic prints it: the fixture
+/// spelling of an [`EgressLane`] when it is one, a length-only placeholder
+/// otherwise.
+pub fn provider_kind_label(kind: &str) -> String {
+    let known: Vec<&'static str> = EgressLane::ALL.iter().map(|l| l.fixture_kind()).collect();
+    super::vocabulary::closed_label(kind, &known)
+}
+
 /// Resolve an ingress token to its dialect. Fails closed.
 pub fn ingress_dialect(token: &str) -> Result<Dialect, LaneError> {
     match token {

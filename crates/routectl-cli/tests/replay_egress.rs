@@ -48,7 +48,7 @@ use common::replay::{
     CorpusCounts, DiagnosticOutcome, Fixture, FixtureOutcome, ReplayTally, bounded_body_diff,
     current_meta, divergence_count, diverges_only_in_messages, enrichment_skip_reason, error_class,
     load_private_corpus, local_root, parse_fixture_canonical, plant_fixture_with_bodies,
-    system_turn_lift_skip_reason, unpinned_ingress_skip_reason,
+    provider_kind_label, system_turn_lift_skip_reason, unpinned_ingress_skip_reason,
 };
 
 fn anthropic_api_provider() -> AnthropicApiProvider {
@@ -133,7 +133,10 @@ fn normalize_for_kind(
             }),
         // Bedrock egress replay is out of current scope.
         "bedrock-invoke" | "bedrock-converse" => Ok(None),
-        other => Err(format!("unknown provider_kind `{other}`")),
+        other => Err(format!(
+            "unknown provider_kind {}",
+            provider_kind_label(other)
+        )),
     }
 }
 
@@ -173,8 +176,8 @@ fn run_egress_assertion(fixture: &Fixture) -> Result<FixtureOutcome, String> {
 
     let Some(actual_body) = normalize_for_kind(&fixture.meta.provider_kind, &canonical)? else {
         return Ok(FixtureOutcome::Skipped(format!(
-            "provider_kind `{}` out of current scope",
-            fixture.meta.provider_kind,
+            "provider_kind {} out of current scope",
+            provider_kind_label(&fixture.meta.provider_kind),
         )));
     };
 
@@ -356,4 +359,200 @@ fn a_failing_body_value_never_reaches_the_difference_message() {
     assert_eq!(outcome.prefix(), "DIFFERENCE", "{report}");
     assert!(report.contains("fixture `a`"), "{report}");
     assert!(!report.contains(SENTINEL), "{report}");
+}
+
+/// Plant a fixture whose `meta.json` is [`current_meta`] with `edits`
+/// applied, under the directory `name`.
+fn plant_with_meta(root: &Path, name: &str, edits: &[(&str, Value)], ingress: &Value) {
+    let mut meta = current_meta();
+    for (key, value) in edits {
+        meta[*key] = value.clone();
+    }
+    plant_fixture_with_bodies(&root.join(name), &meta, ingress, &matching_outgoing_body());
+}
+
+/// The one failure line of a DIFFERENCE run, with its prefix checked.
+fn only_failure(outcome: &DiagnosticOutcome) -> String {
+    let report = outcome.report("t");
+    let DiagnosticOutcome::Difference { failures, .. } = outcome else {
+        panic!("expected DIFFERENCE, got {report}");
+    };
+    assert_eq!(failures.len(), 1, "{report}");
+    failures[0].clone()
+}
+
+/// Five cache breakpoints in one user turn: past the Anthropic cap, so
+/// the anthropic egress refuses the body in `normalize_request`.
+fn over_cap_cache_ingress() -> Value {
+    let part = json!({"type": "text", "text": "x", "cache_control": {"type": "ephemeral"}});
+    json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": [part, part, part, part, part]}],
+    })
+}
+
+/// The anthropic arm of `normalize_for_kind` reports the refusal by its
+/// class, and the line is exact: a rendering of the error's Display (which
+/// names the provider and the refusal text) would not match it.
+#[test]
+fn an_anthropic_normalize_refusal_reports_its_class_only() {
+    let tmp = tempdir().unwrap();
+    plant_with_meta(tmp.path(), "a", &[], &over_cap_cache_ingress());
+    let canonical = AnthropicIngress
+        .parse_request(
+            &axum::http::HeaderMap::new(),
+            &serde_json::to_vec(&over_cap_cache_ingress()).unwrap(),
+        )
+        .expect("the ingress accepts five breakpoints");
+    let display = anthropic_api_provider()
+        .normalize_request(&canonical)
+        .expect_err("control: the egress refuses the body")
+        .to_string();
+    assert!(display.contains("breakpoints exceeds"), "{display}");
+
+    let outcome = egress_replay_at(tmp.path());
+
+    assert_eq!(
+        only_failure(&outcome),
+        "fixture `a`: anthropic normalize_request failed: validation(cache-breakpoint-cap)"
+    );
+}
+
+/// A chat-completions file part whose only carrier is not a string has no
+/// Responses slot, so the openai-responses arm refuses it; the line is the
+/// class alone.
+#[test]
+fn an_openai_responses_normalize_refusal_reports_its_class_only() {
+    let tmp = tempdir().unwrap();
+    let ingress = json!({
+        "model": "gpt-5",
+        "messages": [{"role": "user", "content": [
+            {"type": "file", "file": {"file_id": 7, "filename": "VALSENT.pdf"}}
+        ]}],
+    });
+    plant_with_meta(
+        tmp.path(),
+        "a",
+        &[
+            ("provider_kind", json!("openai-responses")),
+            ("lane", json!("openai-responses")),
+            ("ingress_kind", json!("openai")),
+            ("model", json!("gpt-5")),
+        ],
+        &ingress,
+    );
+
+    let outcome = egress_replay_at(tmp.path());
+
+    let line = only_failure(&outcome);
+    assert_eq!(
+        line,
+        "fixture `a`: openai-responses normalize_request failed: \
+         normalize-request(unrepresentable)"
+    );
+}
+
+/// Captured kinds outside the vocabulary fail closed and print by length;
+/// a recognized but out-of-scope kind is a skip that names its token.
+#[test]
+fn captured_kinds_print_only_when_the_vocabulary_lists_them() {
+    let tmp = tempdir().unwrap();
+    plant_with_meta(
+        tmp.path(),
+        "a",
+        &[("provider_kind", json!("KINDSENT-provider"))],
+        &ingress_body(),
+    );
+    plant_with_meta(
+        tmp.path(),
+        "b",
+        &[("ingress_kind", json!("KINDSENT-ingress"))],
+        &ingress_body(),
+    );
+    plant_with_meta(
+        tmp.path(),
+        "c",
+        &[("provider_kind", json!("bedrock-converse"))],
+        &ingress_body(),
+    );
+
+    let outcome = egress_replay_at(tmp.path());
+
+    let report = outcome.report("t");
+    let DiagnosticOutcome::Difference { counts, failures } = &outcome else {
+        panic!("expected DIFFERENCE, got {report}");
+    };
+    assert_eq!((counts.failed, counts.skipped), (2, 1), "{report}");
+    assert_eq!(
+        failures,
+        &vec![
+            "fixture `a`: unknown provider_kind <unrecognized len=17>".to_string(),
+            "fixture `b`: unknown ingress_kind <unrecognized len=16>".to_string(),
+        ]
+    );
+    assert!(!report.contains("KINDSENT"), "{report}");
+    let skip = run_egress_assertion(
+        &common::replay::load_fixture(&tmp.path().join("c")).expect("the fixture loads"),
+    );
+    match skip {
+        Ok(FixtureOutcome::Skipped(reason)) => {
+            assert_eq!(
+                reason,
+                "provider_kind bedrock-converse out of current scope"
+            );
+        }
+        _ => panic!("a recognized out-of-scope kind is a skip"),
+    }
+}
+
+/// The skip reason of an enrichment-dependent model names the family the
+/// fixed list matched, through the real driver, and never the captured
+/// model name.
+#[test]
+fn an_enrichment_skip_names_the_family_and_not_the_captured_model() {
+    let tmp = tempdir().unwrap();
+    plant_with_meta(
+        tmp.path(),
+        "a",
+        &[("model", json!("MODELSENT-deepseek-chat"))],
+        &ingress_body(),
+    );
+    let fixture = common::replay::load_fixture(&tmp.path().join("a")).expect("the fixture loads");
+
+    let outcome = run_egress_assertion(&fixture);
+
+    let Ok(FixtureOutcome::Skipped(reason)) = outcome else {
+        panic!("an enrichment-dependent model skips");
+    };
+    assert!(
+        reason.starts_with("model matches the `deepseek` family"),
+        "{reason}"
+    );
+    assert!(!reason.contains("MODELSENT"), "{reason}");
+}
+
+/// A fixture directory name with control characters prints escaped in the
+/// failure line, so it cannot drive the terminal, and stays findable.
+#[test]
+fn a_fixture_name_with_control_characters_prints_escaped() {
+    let tmp = tempdir().unwrap();
+    let mut outgoing = matching_outgoing_body();
+    outgoing["max_tokens"] = json!(65);
+    plant(
+        tmp.path(),
+        "case\u{1b}]0;t\u{7}\r",
+        "claude-sonnet-4-5",
+        &ingress_body(),
+        &outgoing,
+    );
+
+    let outcome = egress_replay_at(tmp.path());
+
+    let line = only_failure(&outcome);
+    assert!(
+        line.starts_with("fixture `case\\u{1b}]0;t\\u{7}\\u{d}`: "),
+        "{line}"
+    );
+    assert!(!line.chars().any(char::is_control), "{line:?}");
 }

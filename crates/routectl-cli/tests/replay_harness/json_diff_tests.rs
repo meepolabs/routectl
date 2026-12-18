@@ -451,23 +451,97 @@ fn headers_equal_uses_case_insensitive_name_match() {
     assert!(assert_headers_equal(&a, &e, DEFAULT_HEADER_ALLOW_SKIP).is_ok());
 }
 
+/// A value mismatch on a header outside the standard list: the name is a
+/// placeholder with its length, each value its length, and no prefix of
+/// either value prints.
 #[test]
-fn headers_equal_fails_on_non_allowlisted_value_mismatch() {
-    let a = vec![("x-custom".to_string(), "secret-value-xyz".to_string())];
-    let e = vec![("x-custom".to_string(), "different-secret-abc".to_string())];
-    let err = assert_headers_equal(&a, &e, DEFAULT_HEADER_ALLOW_SKIP).unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("header value mismatch on x-custom"),
-        "got: {msg}"
+fn headers_equal_fails_on_a_custom_header_naming_neither_it_nor_a_value_prefix() {
+    let a = vec![("x-HDRSENT-name".to_string(), "VALSENT-actual".to_string())];
+    let e = vec![(
+        "x-hdrsent-name".to_string(),
+        "VALSENT-expected-1".to_string(),
+    )];
+
+    let msg = assert_headers_equal(&a, &e, DEFAULT_HEADER_ALLOW_SKIP)
+        .unwrap_err()
+        .to_string();
+
+    assert_eq!(
+        msg,
+        "header value mismatch on <header>(len=14): actual=<value>(len=14), \
+         expected=<value>(len=18)"
     );
-    // Redacted values must not leak the full mismatched value.
-    assert!(!msg.contains("secret-value-xyz"), "leaked actual: {msg}");
-    assert!(
-        !msg.contains("different-secret-abc"),
-        "leaked expected: {msg}"
+}
+
+/// One header-comparison row: its name, the actual and expected header
+/// bags, and the exact failure message.
+type HeaderRow = (
+    &'static str,
+    Vec<(String, String)>,
+    Vec<(String, String)>,
+    &'static str,
+);
+
+/// A standard header keeps its name, its value still prints by length
+/// alone, and a one-sided custom header is a placeholder in both
+/// directions. Each row's control is that the comparison still fails.
+#[test]
+fn header_failures_name_only_standard_headers_and_never_a_value() {
+    let rows: Vec<HeaderRow> = vec![
+        (
+            "standard header value mismatch",
+            vec![("Content-Type".into(), "VALSENT/json".into())],
+            vec![("content-type".into(), "VALSENT/xml".into())],
+            "header value mismatch on content-type: actual=<value>(len=12), \
+             expected=<value>(len=11)",
+        ),
+        (
+            "custom header only in actual",
+            vec![("x-HDRSENT".into(), "1".into())],
+            Vec::new(),
+            "header <header>(len=9) present in actual, missing from expected",
+        ),
+        (
+            "custom header only in expected",
+            Vec::new(),
+            vec![("x-HDRSENT".into(), "1".into())],
+            "header <header>(len=9) present in expected, missing from actual",
+        ),
+        (
+            "standard header only in expected",
+            Vec::new(),
+            vec![("anthropic-version".into(), "VALSENT".into())],
+            "header anthropic-version present in expected, missing from actual",
+        ),
+    ];
+
+    for (row, actual, expected, want) in rows {
+        let msg = assert_headers_equal(&actual, &expected, DEFAULT_HEADER_ALLOW_SKIP)
+            .expect_err(row)
+            .to_string();
+
+        assert_eq!(msg, want, "{row}");
+        assert!(!msg.contains("SENT"), "{row}: leaked: {msg}");
+    }
+}
+
+/// Two custom headers that render alike are still compared by their real
+/// names: each one-sided header is its own failure, and equal values on
+/// equal names pass.
+#[test]
+fn custom_header_names_that_render_alike_stay_distinct_in_the_comparison() {
+    let a = vec![("x-aaaa".to_string(), "1".to_string())];
+    let e = vec![("x-bbbb".to_string(), "1".to_string())];
+
+    let msg = assert_headers_equal(&a, &e, DEFAULT_HEADER_ALLOW_SKIP)
+        .unwrap_err()
+        .to_string();
+
+    assert_eq!(
+        msg,
+        "header <header>(len=6) present in actual, missing from expected"
     );
-    assert!(msg.contains("(len="), "diff missing length tag: {msg}");
+    assert!(assert_headers_equal(&a, &a, DEFAULT_HEADER_ALLOW_SKIP).is_ok());
 }
 
 #[test]

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::DiffMessage;
 use super::harness::{bounded_path, summarize_sides};
+use super::vocabulary::header_name_label;
 
 /// One step from a parent JSON value to a child, as the [`diff_all`] walk
 /// took it. The walk records these alongside the flattened `path` string
@@ -427,6 +428,9 @@ pub const DEFAULT_HEADER_ALLOW_SKIP: &[&str] = &[
 /// case-insensitive name; if both sides agree on a header, values
 /// must match. Headers whose lowercased name appears in `allow_skip`
 /// are exempt.
+///
+/// The failure message names a header only when it is on the standard
+/// list ([`header_name_label`]) and describes each value by length alone.
 pub fn assert_headers_equal(
     actual: &[(String, String)],
     expected: &[(String, String)],
@@ -446,19 +450,21 @@ pub fn assert_headers_equal(
             (Some(a), Some(e)) => {
                 return Err(DiffMessage(format!(
                     "header value mismatch on {}: actual={}, expected={}",
-                    name,
+                    header_name_label(name),
                     redact_for_diff(a),
                     redact_for_diff(e)
                 )));
             }
             (Some(_), None) => {
                 return Err(DiffMessage(format!(
-                    "header {name} present in actual, missing from expected"
+                    "header {} present in actual, missing from expected",
+                    header_name_label(name)
                 )));
             }
             (None, Some(_)) => {
                 return Err(DiffMessage(format!(
-                    "header {name} present in expected, missing from actual"
+                    "header {} present in expected, missing from actual",
+                    header_name_label(name)
                 )));
             }
             (None, None) => unreachable!(),
@@ -475,10 +481,9 @@ fn headers_to_map(pairs: &[(String, String)]) -> std::collections::BTreeMap<Stri
     out
 }
 
-/// Redact a header value for diff output: keep the first 6 characters
-/// plus a length tag. Any token longer than the prefix stays
-/// unreadable in CI logs even when the comparator screams.
+/// A header value for diff output: its length only. No prefix, whatever
+/// the header: a credential, a session id or a client-chosen value is
+/// readable from its opening characters.
 fn redact_for_diff(value: &str) -> String {
-    let prefix: String = value.chars().take(6).collect();
-    format!("{}...(len={})", prefix, value.chars().count())
+    format!("<value>(len={})", value.chars().count())
 }

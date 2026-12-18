@@ -53,34 +53,76 @@ pub enum ReplayError {
 }
 
 impl ReplayError {
-    /// A bounded rendering: for a read or parse failure, the file name plus
-    /// the io `ErrorKind` or the JSON error class and position. Never the
-    /// inner error's Display, since a serde type error quotes the rejected
-    /// `meta.json` value. The other variants carry only paths, schema
-    /// integers and routectl's own marker, so they render as `Display`.
+    /// A bounded rendering: the fixture file's own name (never the full
+    /// path, whose directories are the caller's), plus the io `ErrorKind`,
+    /// the JSON error class and position, the schema integers or
+    /// routectl's own truncation marker. Never the inner error's Display,
+    /// since a serde type error quotes the rejected `meta.json` value.
     pub fn class(&self) -> String {
-        let file = |path: &str| {
-            Path::new(path)
-                .file_name()
-                .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
-        };
         match self {
             Self::Io { path, source } => {
-                format!("io error reading {} ({:?})", file(path), source.kind())
+                format!(
+                    "io error reading {} ({:?})",
+                    file_label(path),
+                    source.kind()
+                )
             }
             Self::Json { path, source } => {
                 format!(
                     "json parse error in {}: {}",
-                    file(path),
+                    file_label(path),
                     json_error_class(source)
                 )
             }
-            Self::MissingFile(_)
-            | Self::InvalidHeaderFormat { .. }
-            | Self::UnsupportedSchemaVersion { .. }
-            | Self::TruncatedBody { .. } => self.to_string(),
+            Self::MissingFile(path) => format!("missing required file: {}", file_label(path)),
+            Self::InvalidHeaderFormat { path } => format!(
+                "invalid header file format in {}: expected array of [name, value] pairs",
+                file_label(path)
+            ),
+            Self::UnsupportedSchemaVersion {
+                path,
+                found,
+                supported,
+            } => format!(
+                "unsupported fixture schema_version {found} in {}: this loader reads major \
+                 {supported}",
+                file_label(path)
+            ),
+            Self::TruncatedBody { path, marker } => format!(
+                "{} ends with routectl's own trace truncation marker `{marker}`",
+                file_label(path)
+            ),
         }
     }
+}
+
+/// The last component of a fixture file path, through [`fixture_label`].
+/// The loader only ever builds these paths from a fixture directory and
+/// one of the file-name constants below.
+fn file_label(path: &str) -> String {
+    let name = Path::new(path)
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    fixture_label(&name)
+}
+
+/// A fixture directory or file name as diagnostics print it. Printable
+/// ASCII is kept and a backslash is doubled; every other character
+/// (control characters, DEL, non-ASCII, and the replacement character a
+/// non-UTF-8 byte became) is written as a `\u{..}` escape, so a name on
+/// disk cannot move the cursor, recolor or retitle the terminal reading
+/// the log. The name stays recognizable, because it is how a contributor
+/// finds the failing fixture.
+pub fn fixture_label(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            ' '..='~' => out.push(c),
+            other => out.push_str(&format!("\\u{{{:x}}}", u32::from(other))),
+        }
+    }
+    out
 }
 
 /// A bounded class for a JSON parse failure: the category and position.
@@ -437,12 +479,12 @@ fn load_all(dirs: Vec<PathBuf>) -> LoadedCorpus {
         match load_fixture(&dir) {
             Ok(f) => fixtures.push(f),
             Err(e) => {
+                let name = dir
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 let line = format!(
                     "[replay] skipping unloadable fixture `{}`: {}",
-                    dir.file_name().map_or_else(
-                        || dir.display().to_string(),
-                        |n| n.to_string_lossy().into_owned()
-                    ),
+                    fixture_label(&name),
                     e.class(),
                 );
                 eprintln!("{line}");

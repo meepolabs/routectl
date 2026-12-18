@@ -787,29 +787,52 @@ operator choice `meta.json` does not pin.
 ### Failure reporting is value-bounded
 
 A replay failure reports the divergence PATH, the KIND, and a SHAPE
-summary of each side (type, length, object key names) -- never a whole
-value or subtree. Captured fixtures are real prompt traffic and a test log
-is not a confidential sink: it reaches CI output, terminal scrollback, and
-pasted bug reports.
+summary of each side -- never a whole value or subtree. Captured fixtures
+are real prompt traffic and a test log is not a confidential sink: it
+reaches CI output, terminal scrollback, and pasted bug reports.
 
-A scalar value prints only when its leaf field is on an ALLOWLIST of wire
-identifiers and enums (`model`, `role`, `type`, `effort`, `stream`, ...);
-a string must also be short. The allowlist direction is deliberate -- a
-denylist of prose fields fails OPEN on any key nobody enumerated, and the
-ingress's forward-compat sweep puts arbitrary client keys into a captured
-body. Over-cap and non-allowlisted strings are reported as
-`string(len=N, elided)`, and non-allowlisted numbers and booleans as
-`number(elided)` and `bool(elided)` (an allowlisted one reads
-`number(N)` or `bool(true)`); a truncated PREFIX is never emitted, since
-the opening bytes of a prompt are the system preamble. Path and kind are
-never abridged: they are the diagnostic and carry no payload.
+A key name or a scalar value prints only when a closed protocol
+vocabulary (`crates/routectl-cli/tests/common/replay/vocabulary.rs`)
+recognizes it at its structural position, read from the key and index
+steps the diff walk recorded rather than from the flattened path string.
+A key it does not recognize prints as `<key>`, and nothing beneath it is
+named. A string prints its value only when that exact value is a listed
+protocol enum at that key (a message role, a content-part type, a stop
+or finish reason, the `stream` flag, ...); otherwise it prints as
+`string(len=N)`, with no prefix. Numbers print as `number`, unlisted
+booleans as `bool`, arrays by length, and objects by key count, naming
+only recognized keys. Model names, ids, tool names, custom keys and
+free-form text never print, even when short.
 
-The same bound holds for the other lines a private run prints. An
-unloadable fixture is logged by directory name and error class (the
-failing file plus the io error kind or the JSON error category and
-position), never the parser's message, which quotes the rejected value. A
-conservation tool-identity collision reports how many ingress tool names
-collapsed onto one wire name, not the names.
+The same bound holds for every other line a private run prints:
+
+- Fixture directory names print because they are how you find the
+  failing fixture on disk. Printable ASCII is kept; every other character
+  (control characters, escape sequences, non-ASCII) is written as a
+  `\u{..}` escape, so a name cannot drive the terminal.
+- An unloadable fixture is logged by directory name and error class: the
+  failing file's own name plus the io error kind, the JSON error category
+  and position, or the schema integers, never the parser's message,
+  which quotes the rejected value.
+- A routectl error prints as its class: the variant, the refusal reason
+  when it carries one, or `upstream(status=N)` where N is a common HTTP
+  status (any other prints as its class, such as `4xx`). Never the error
+  text.
+- A captured `provider_kind` or `ingress_kind` prints when it is a known
+  token, and as `<unrecognized len=N>` otherwise.
+- An enrichment skip names the matched entry of
+  `ENRICHMENT_DEPENDENT_MODELS` (for example "model matches the
+  `deepseek` family"), never the captured model name.
+- A header comparison names a header only when it is on a short list of
+  standard headers (`content-type`, `anthropic-version`, ...); any other
+  prints as `<header>(len=N)`. Values print as `<value>(len=N)`. A
+  dropped malformed header pair follows the same rule.
+- A conservation tool-identity collision reports how many ingress tool
+  names collapsed onto one wire name, not the names.
+
+The rendering never changes the comparison. Paths, keys and kinds are
+compared and counted by their raw values, so two distinct custom keys,
+header names or unknown kinds that print alike stay two failures.
 
 ### Divergence classes on the current corpus
 
