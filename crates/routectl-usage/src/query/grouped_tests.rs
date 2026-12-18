@@ -43,6 +43,12 @@ struct Fixture {
     cache_read: Option<i64>,
     cache_write_5m: Option<i64>,
     cache_write_1h: Option<i64>,
+    /// The v21 cache-write total of every lifetime, which replaces the two
+    /// legacy per-tier columns on newer rows.
+    cache_write_tokens: Option<i64>,
+    /// The raw per-lifetime split of `cache_write_tokens`; writes it does not
+    /// cover have an unknown lifetime.
+    cache_write_lifetimes: Option<&'static str>,
     /// The raw `server_tool_use` JSON object, whose integer values sum into
     /// `server_tool_calls`.
     server_tool_use: Option<&'static str>,
@@ -70,6 +76,8 @@ impl Default for Fixture {
             cache_read: None,
             cache_write_5m: None,
             cache_write_1h: None,
+            cache_write_tokens: None,
+            cache_write_lifetimes: None,
             server_tool_use: None,
         }
     }
@@ -83,9 +91,10 @@ fn insert(db: &UsageDb, f: &Fixture) {
              latency_ms, ttfb_ms, tool_count, msg_count, attempt_count, \
              fallback_count, input_tokens, output_tokens, reasoning_tokens, \
              cache_read, cache_write_5m, cache_write_1h, server_tool_use, seat, \
-             resolved_class) \
+             resolved_class, cache_write_tokens, cache_write_lifetimes) \
              VALUES (?1, ?1, ?2, 'openai', 'req-model', ?3, ?4, ?5, ?6, ?7, ?8, \
-             ?9, ?10, 0, 0, 1, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+             ?9, ?10, 0, 0, 1, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, \
+             ?21, ?22)",
             rusqlite::params![
                 f.ts_start,
                 f.request_id,
@@ -107,6 +116,8 @@ fn insert(db: &UsageDb, f: &Fixture) {
                 f.server_tool_use,
                 f.seat,
                 f.resolved_class,
+                f.cache_write_tokens,
+                f.cache_write_lifetimes,
             ],
         )
         .expect("insert fixture row");
