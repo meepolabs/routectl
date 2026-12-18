@@ -13,7 +13,6 @@
 //! bounds, cost bifurcation) are unit-testable against a temp DB with a fixed
 //! reference instant.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -483,8 +482,8 @@ fn parse_local_date_end(zone: &LocalZone, s: &str) -> Result<i64, UsageError> {
 // --- rollup + cost ------------------------------------------------------
 
 /// One display row: a group's figures exactly as the shared grouped query
-/// folded them, plus the one thing that query does not carry: whether any of
-/// the group's rows were subscription usage (the `+sub` cost marker).
+/// folded them, plus whether any of the group's rows were subscription usage
+/// (the `+sub` cost marker), read from the query's `equivalent_status`.
 #[derive(Debug, Clone)]
 pub struct DisplayRow {
     pub label: String,
@@ -956,32 +955,26 @@ pub fn build_window_report(
         bucket: None,
         entry_accounts: AccountIdentities::from_config(config).entry_accounts(),
     };
-    let subscription_labels = RefCell::new(BTreeSet::new());
-    let price = |row: &AggRow| {
-        let cost = cost_for_row(config, prices, row);
-        if matches!(cost, RowCost::Subscription(..)) {
-            subscription_labels
-                .borrow_mut()
-                .insert(spec.group_label(&row.key));
-        }
-        cost
-    };
-    let result = query(db, &spec, price, Instant::now() + REPORT_READ_HORIZON)?;
-    let subscription_labels = subscription_labels.into_inner();
+    let result = query(
+        db,
+        &spec,
+        |row| cost_for_row(config, prices, row),
+        Instant::now() + REPORT_READ_HORIZON,
+    )?;
 
     let groups = result
         .groups
         .into_iter()
         .map(|group| DisplayRow {
-            any_subscription: subscription_labels.contains(&group.label),
+            any_subscription: group.metrics.equivalent_status != EquivalentStatus::NoSubscription,
             label: group.label,
             metrics: group.metrics,
         })
         .collect();
     let total = DisplayRow {
         label: "total".to_string(),
+        any_subscription: result.totals.equivalent_status != EquivalentStatus::NoSubscription,
         metrics: result.totals,
-        any_subscription: !subscription_labels.is_empty(),
     };
 
     let diagnostics = if detail {
