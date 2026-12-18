@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use routectl_core::failure_class::FailureClass;
 use routectl_core::{EligibilityReason, Error, RefusalReason};
 
@@ -44,6 +46,108 @@ fn rank_table_tiers_every_class() {
     for (class, tier) in rows {
         assert_eq!(rank_failure(&class), tier, "{class:?}");
     }
+}
+
+/// The variants a `pub enum FailureClass` declaration in `source` names, in
+/// order. Reads only the enum's own body, at its own brace depth, so a
+/// struct variant's fields and the doc comments are not taken for variants.
+fn declared_variants(source: &str) -> Vec<String> {
+    let (_, after) = source
+        .split_once("pub enum FailureClass {")
+        .expect("the source declares FailureClass");
+    let mut variants = Vec::new();
+    let mut depth = 1usize;
+    for line in after.lines() {
+        let line = line.trim();
+        if line.starts_with("//") || line.starts_with("#[") {
+            continue;
+        }
+        if depth == 1 {
+            let name: String = line
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                variants.push(name);
+            }
+        }
+        for c in line.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if depth == 0 {
+            return variants;
+        }
+    }
+    panic!("the FailureClass declaration never closes");
+}
+
+/// The body of `fn rank_failure` in `source`, through the first line that
+/// closes it at column zero.
+fn rank_failure_body(source: &str) -> &str {
+    let (_, after) = source
+        .split_once("const fn rank_failure(")
+        .expect("the source defines rank_failure");
+    let end = after
+        .find("\n}\n")
+        .expect("rank_failure closes at column zero");
+    &after[..end]
+}
+
+/// Each declared variant that `rank_body` never names in a match arm.
+fn unranked(variants: &[String], rank_body: &str) -> Vec<String> {
+    variants
+        .iter()
+        .filter(|variant| {
+            let arm = format!("FailureClass::{variant}");
+            !rank_body.match_indices(&arm).any(|(at, _)| {
+                !rank_body[at + arm.len()..]
+                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+fn read_source(relative: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+/// The catch-all in `rank_failure` must stay (core's enum is non-exhaustive),
+/// so the compiler cannot flag a class core adds later. This census reads
+/// core's declaration and fails until every declared class is tiered by name.
+#[test]
+fn rank_failure_names_every_declared_failure_class() {
+    let variants = declared_variants(&read_source("../routectl-core/src/failure_class.rs"));
+    let ranking = read_source("src/router/chain_error.rs");
+
+    assert!(
+        variants.iter().any(|v| v == "ContextWindow")
+            && variants.iter().any(|v| v == "FeatureUnsupported"),
+        "the parse reaches unit and struct variants: {variants:?}"
+    );
+    assert_eq!(
+        unranked(&variants, rank_failure_body(&ranking)),
+        Vec::<String>::new()
+    );
+}
+
+/// Control for the census: a declared class no arm names is reported, a
+/// struct variant's field is not taken for a class, and a name that only
+/// prefixes a ranked one does not count as ranked.
+#[test]
+fn the_census_reports_a_declared_class_no_arm_names() {
+    let declaration = "pub enum FailureClass {\n    /// Doc.\n    Auth,\n    Feature {\n        Field: String,\n    },\n    Rate,\n}\n";
+    let ranking = "pub(super) const fn rank_failure(c: &C) -> u8 {\n    match c {\n        FailureClass::Auth | FailureClass::Feature { .. } | FailureClass::RateLimited => 1,\n        _ => 1,\n    }\n}\nfn after() { FailureClass::Rate; }\n";
+
+    let variants = declared_variants(declaration);
+
+    assert_eq!(variants, ["Auth", "Feature", "Rate"]);
+    assert_eq!(unranked(&variants, rank_failure_body(ranking)), ["Rate"]);
 }
 
 #[test]

@@ -125,10 +125,12 @@ failure.
   is returned only when no entry answered. The log keeps a line for every entry tried; see the
   [configuration reference](CONFIGURATION.md#same-target-retry-counts-retryclasses).
 - **Put the second entry at a different provider.** A provider that answers 400 or 422 has judged the
-  request itself, so routectl skips the later entries at that provider address for this request. Some
-  refusals reach less far: when routectl recognizes that the request is too long for that model, or needs
-  a feature that model lacks, it skips only that model entry. Which refusals it recognizes is under
-  "Same-target retry counts" in the
+  request itself, so routectl skips the later entries at that provider address for this request. Two
+  refusals it recognizes reach differently. A request too long for the model skips every later entry
+  that sends the same upstream model id, at any provider and on any account, except an entry whose
+  `[models]` entry declares a strictly larger `context_window` than the one that failed. A request that
+  needs a feature the model lacks skips only that `[models]` entry; another entry sending the same
+  model id is still tried. Which refusals it recognizes is under "Same-target retry counts" in the
   [configuration reference](CONFIGURATION.md#same-target-retry-counts-retryclasses).
 - **Running out of time is slow by default.** An attempt may take 30 minutes, and a streamed reply 5
   minutes until its first content, before routectl gives up on it. Both limits can be set per provider;

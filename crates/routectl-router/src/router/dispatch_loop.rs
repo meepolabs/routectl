@@ -126,8 +126,9 @@ pub(super) enum ErrorDisposition {
 
 /// What the walk knows when no attempt committed.
 pub(super) struct Exhaustion<'a> {
-    /// The last error the walk recorded, if any.
-    pub(super) last: Option<Error>,
+    /// The error the walk returns: the highest-ranked failure it recorded
+    /// (see [`ChainError`]), else its folded gate refusal, if any.
+    pub(super) chosen: Option<Error>,
     /// The client's requested alias.
     pub(super) alias: &'a str,
     /// Whether any chain target passed [`SurfaceAdapter::admits`].
@@ -328,7 +329,6 @@ impl Router {
         // also carries a forwarded bearer.
         let is_forwarded = req.routectl_internal.forwarded_bearer.is_some();
         let refusal_origin = RefusalOrigin::of(&req);
-        let chain_len = chain.len();
         let policy = self.policy_for(&req.model);
         // Availability-probe detection, computed ONCE: `max_tokens` is
         // stable across the chain (overlays never touch it). A probe's
@@ -418,12 +418,11 @@ impl Router {
                         observation.add_skip(EligibilityReason::CredentialUnusable);
                     }
                     meta.fallback_count = chain_idx as u32;
-                    super::credential_park::refuse_placeholder_seat(
+                    chain_err.merge_refusal(super::credential_park::refuse_placeholder_seat(
                         provider_name,
                         target.nickname.as_deref().unwrap_or(""),
                         A::SURFACE.gate_blocked_message(),
-                        &mut chain_err,
-                    );
+                    ));
                     if opts.disable_fallbacks {
                         break 'chain;
                     }
@@ -983,7 +982,7 @@ impl Router {
                         }
                         log_walk_on(
                             target,
-                            chain_idx + 1 < chain_len,
+                            self.walk_reaches_beyond(&adapter, &chain, chain_idx, walk, &req.model),
                             &e,
                             &chain_err.returned_after(&e, &cf.class),
                         );
@@ -995,10 +994,29 @@ impl Router {
         }
 
         Err(adapter.exhausted(Exhaustion {
-            last: chain_err.into_error(),
+            chosen: chain_err.into_error(),
             alias: &req.model,
             any_admitted,
         }))
+    }
+
+    /// Whether the walk would still dial a chain entry after `index`: one the
+    /// surface admits and no exclusion the walk holds now covers.
+    fn walk_reaches_beyond<A: SurfaceAdapter>(
+        &self,
+        adapter: &A,
+        chain: &[DispatchTarget],
+        index: usize,
+        walk: &RequestWalk,
+        requested_model: &str,
+    ) -> bool {
+        (index + 1..chain.len()).any(|later| {
+            chain
+                .get(later)
+                .is_some_and(|target| adapter.admits(target))
+                && WalkTarget::at(chain, later, &self.config, requested_model)
+                    .is_some_and(|walk_target| walk.would_admit(&walk_target))
+        })
     }
 
     /// Shape one target's attempt as a message dispatch: context reduction,
@@ -1326,8 +1344,9 @@ fn log_retry_decision(
     }
 }
 
-/// WARN that the walk leaves `target` after `err`, naming whether a later
-/// chain entry remains. On the last entry it also names the error the
+/// WARN that the walk leaves `target` after `err`, naming whether it would
+/// still dial a later chain entry. When none is left (the chain ends, or the
+/// walk's exclusions cover every later entry) it also names the error the
 /// request returns, which an earlier, higher-ranked failure may be.
 fn log_walk_on(target: &DispatchTarget, has_next: bool, err: &Error, returned: &Returned) {
     let model = sanitize_for_log(target.nickname.as_deref().unwrap_or(""));

@@ -1,6 +1,7 @@
 //! Which error an exhausted fallback walk returns: the most informative one
 //! by failure class, the later one on a tie. Every target sits on its own
-//! origin and upstream id, so no failure's exclusion hides a later target.
+//! origin, and unless a test says otherwise on its own upstream id, so no
+//! failure's exclusion hides a later target.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -82,6 +83,11 @@ impl Provider for Failing {
 /// One openai-compat target per answer, each on its own origin and upstream
 /// id, with no same-target retry.
 fn chain(answers: &[fn() -> Error]) -> (Router, Vec<Arc<Failing>>) {
+    chain_sending(answers, None)
+}
+
+/// As [`chain`], every target sending `upstream` when it is given.
+fn chain_sending(answers: &[fn() -> Error], upstream: Option<&str>) -> (Router, Vec<Arc<Failing>>) {
     let mut config = Config::default();
     config.retry.max_attempts = 1;
     config.retry.initial_backoff_ms = 0;
@@ -105,7 +111,7 @@ fn chain(answers: &[fn() -> Error]) -> (Router, Vec<Arc<Failing>>) {
                 &name,
                 &name,
                 Arc::clone(&target) as Arc<dyn Provider>,
-                format!("upstream-{idx}"),
+                upstream.map_or_else(|| format!("upstream-{idx}"), str::to_owned),
             )),
         );
         targets.push(target);
@@ -216,4 +222,53 @@ async fn the_exhausted_chain_warn_names_the_returned_error() {
     assert_eq!(event.field("returned_class"), Some("context_window"));
     assert_eq!(event.field("returned_status"), Some("Some(400)"));
     assert_eq!(event.field("returned_from"), Some("earlier_attempt"));
+}
+
+/// A context-window failure excludes every later entry sending the same
+/// upstream id, so the walk ends on the first target: the WARN for it is the
+/// exhausted-chain line naming the returned error, never "fallback to next".
+///
+/// Mutation check: decide the WARN on whether the chain has a later index
+/// -> red (the first target logs "fallback to next").
+#[tokio::test]
+async fn a_same_upstream_exclusion_of_every_later_entry_logs_the_exhausted_chain_warn() {
+    let (router, targets) = chain_sending(
+        &[
+            context_window,
+            context_window,
+            context_window,
+            context_window,
+        ],
+        Some("shared-upstream"),
+    );
+
+    let (dispatched, events) = with_capture(Box::pin(
+        router.complete_with_options(request(), RouterOptions::new()),
+    ))
+    .await;
+
+    let calls: Vec<usize> = targets
+        .iter()
+        .map(|target| target.calls.load(Ordering::SeqCst))
+        .collect();
+    assert_eq!(calls, [1, 0, 0, 0], "only the first entry is dialed");
+    assert_eq!(
+        status_and_body(&dispatched.result.expect_err("no entry serves")).0,
+        400
+    );
+    let fallback = events
+        .iter()
+        .filter(|e| e.message == "fallback to next")
+        .count();
+    assert_eq!(fallback, 0, "no fallback WARN when nothing is left to dial");
+    let exhausted: Vec<_> = events
+        .iter()
+        .filter(|e| e.message.starts_with("chain exhausted"))
+        .collect();
+    assert_eq!(exhausted.len(), 1, "one exhausted-chain WARN");
+    let event = exhausted[0];
+    assert_eq!(event.field("provider"), Some("t0"));
+    assert_eq!(event.field("returned_class"), Some("context_window"));
+    assert_eq!(event.field("returned_status"), Some("Some(400)"));
+    assert_eq!(event.field("returned_from"), Some("this_attempt"));
 }

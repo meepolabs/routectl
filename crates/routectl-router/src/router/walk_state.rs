@@ -412,19 +412,27 @@ impl RequestWalk {
     /// the scope of the first exclusion covering it. Derives the target's
     /// endpoint key only when an endpoint exclusion is held.
     pub(super) fn admits(&mut self, target: &WalkTarget<'_>) -> bool {
-        let mut endpoint = LazyEndpoint::default();
-        let covering = self
-            .exclusions
-            .iter()
-            .find(|exclusion| exclusion.covers(target, &mut endpoint))
-            .map(Exclusion::scope);
-        match covering {
+        match self.covering(target) {
             Some(scope) => {
                 self.excluded_by.tally(scope);
                 false
             }
             None => true,
         }
+    }
+
+    /// Whether [`Self::admits`] would pass `target` now, without tallying.
+    pub(super) fn would_admit(&self, target: &WalkTarget<'_>) -> bool {
+        self.covering(target).is_none()
+    }
+
+    /// The scope of the first held exclusion covering `target`, if any.
+    fn covering(&self, target: &WalkTarget<'_>) -> Option<ExclusionScope> {
+        let mut endpoint = LazyEndpoint::default();
+        self.exclusions
+            .iter()
+            .find(|exclusion| exclusion.covers(target, &mut endpoint))
+            .map(Exclusion::scope)
     }
 }
 

@@ -172,7 +172,7 @@ impl SurfaceAdapter for CountAdapter {
         // The walk holds only a timed-out attempt's error or a parked or
         // unusable seat's refusal (a timeout is kept over either refusal,
         // either way round), and any of them outranks both 501 shapes below.
-        if let Some(parked) = exhaustion.last {
+        if let Some(parked) = exhaustion.chosen {
             return parked;
         }
         // Two distinct terminal shapes, both mapping to a 501 at the

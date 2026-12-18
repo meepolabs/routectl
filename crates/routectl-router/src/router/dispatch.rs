@@ -171,7 +171,7 @@ impl SurfaceAdapter for CompleteAdapter {
 
     fn exhausted(&self, exhaustion: Exhaustion<'_>) -> Error {
         exhaustion
-            .last
+            .chosen
             .unwrap_or_else(|| Error::UnknownAlias(exhaustion.alias.to_string()))
     }
 }
@@ -314,7 +314,7 @@ impl SurfaceAdapter for StreamAdapter {
 
     fn exhausted(&self, exhaustion: Exhaustion<'_>) -> Error {
         exhaustion
-            .last
+            .chosen
             .unwrap_or_else(|| Error::UnknownAlias(exhaustion.alias.to_string()))
     }
 }
