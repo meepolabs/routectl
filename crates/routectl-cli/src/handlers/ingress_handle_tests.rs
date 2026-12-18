@@ -66,12 +66,11 @@ impl ClosingUpstream {
 /// single emitted row back so tests can assert the per-outcome matrix against
 /// the persisted record (the real contract).
 ///
-/// The schema is created before the writer starts. These tests shut the
-/// writer down moments after starting it, so without that the drain deadline
-/// would be spent on the writer's first open and migration, which a loaded
-/// machine can stretch past it; with it, the deadline measures the drain. The
-/// writer's own first open of a fresh database is covered by the usage
-/// crate's writer and db tests, not here.
+/// The schema is created before the writer starts, so creating and migrating
+/// a fresh database is not charged to the drain deadline of a writer shut
+/// down moments after it starts. The writer's own reopen can still overlap
+/// shutdown. Its first open of a fresh database is covered by the usage
+/// crate's writer and db tests.
 struct CaptureRig {
     handle: Option<UsageHandle>,
     writer: Option<UsageWriter>,
@@ -82,11 +81,10 @@ impl CaptureRig {
     async fn new() -> Self {
         let db_path = crate::test_usage_dir::usage_dir().join("usage.db");
         let schema_path = db_path.clone();
-        let schema = tokio::task::spawn_blocking(move || routectl_usage::open(&schema_path))
+        tokio::task::spawn_blocking(move || routectl_usage::open(&schema_path).map(drop))
             .await
             .expect("schema task")
             .expect("create the usage schema before the writer starts");
-        drop(schema);
         // retention_days=0 (no prune), enabled=true so try_send accepts.
         let (handle, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
         Self {

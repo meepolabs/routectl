@@ -30,6 +30,11 @@ fn request() -> routectl_core::ChatRequest {
 }
 
 /// A capture over a fresh slot and a readable database.
+///
+/// [`rig`] creates the schema before the writer starts, so creating and
+/// migrating a fresh database is not charged to the drain deadline of a
+/// writer shut down moments after it starts. It does blocking IO, so an
+/// async test builds it on the blocking pool.
 struct Rig {
     capture: UsageCapture,
     slot: RequestObservation,
@@ -42,6 +47,9 @@ struct Rig {
 fn rig() -> Rig {
     let dir = tempfile::tempdir().expect("usage tempdir");
     let db_path = dir.path().join("usage.db");
+    routectl_usage::open(&db_path)
+        .map(drop)
+        .expect("create the usage schema before the writer starts");
     let (handle, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
     let slot = RequestObservation::new();
     let draft = build_usage_draft(
@@ -266,7 +274,9 @@ async fn observed_meta_identity_wins_over_the_slots_last_target() {
     // Arrange: the meta names the target that served; the slot names a
     // different one, so the row shows which source won.
     let meta = super::tests::any_dispatch_meta().await;
-    let mut rig = rig();
+    let mut rig = tokio::task::spawn_blocking(rig)
+        .await
+        .expect("rig construction task");
     rig.slot.set_last_target(last_target());
     rig.capture.observe_meta(&meta, 0, 0);
 
