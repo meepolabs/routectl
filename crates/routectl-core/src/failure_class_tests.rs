@@ -1168,3 +1168,48 @@ fn classify_with_attempt_is_total_across_statuses_and_attempts() {
         }
     }
 }
+
+/// The captured cross-account replay rejection, byte-exact.
+const CROSS_ACCOUNT_REJECTION_BODY: &str = r#"{"error":{"code":"validation_error","message":"encrypted reasoning was created for a different account or provider","param":null,"type":"invalid_request_error"}}"#;
+
+#[test]
+fn the_cross_account_rejection_classifies_by_attempt_and_anchor_position() {
+    // Arrange: (row, message body, carried gray artifacts, expected class).
+    // The production reader leaves the canonical tokens empty, so every row
+    // relies on the envelope's own type and code.
+    let near_miss = r#"{"error":{"code":"validation_error","message":"the encrypted reasoning was created for a different account or provider","param":null,"type":"invalid_request_error"}}"#;
+    let rows = [
+        (
+            "captured, carried",
+            CROSS_ACCOUNT_REJECTION_BODY,
+            1,
+            replay_class(),
+        ),
+        (
+            "captured, nothing carried",
+            CROSS_ACCOUNT_REJECTION_BODY,
+            0,
+            FailureClass::BadRequest,
+        ),
+        (
+            "anchor mid-message, carried",
+            near_miss,
+            1,
+            FailureClass::BadRequest,
+        ),
+    ];
+
+    for (row, body, gray, expected) in rows {
+        let err = Error::upstream_full("p", 400, body, None, None, None);
+
+        // Act
+        let got = classify_with_attempt(
+            &err,
+            Some(REPLAY_KIND),
+            ReplayAttempt::with_gray_artifacts(gray),
+        );
+
+        // Assert
+        assert_eq!(got.class, expected, "{row}");
+    }
+}

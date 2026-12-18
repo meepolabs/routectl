@@ -31,6 +31,15 @@ use crate::resolved::ResolvedModel;
 /// carries no secret.
 const REPLAY_REJECT_BODY: &str = r#"{"error":{"code":"validation_error","message":"encrypted content missing recognized prefix (expected `rsn_` or `smry_`)","param":null,"type":"invalid_request_error"}}"#;
 
+/// The cross-account replay rejection as captured from the content-prefix
+/// family, byte-exact: a blob with a recognized prefix minted under another
+/// account.
+const CROSS_ACCOUNT_REJECT_BODY: &str = r#"{"error":{"code":"validation_error","message":"encrypted reasoning was created for a different account or provider","param":null,"type":"invalid_request_error"}}"#;
+
+/// The cross-account tokens around a message that only embeds the anchor,
+/// so the anchor must hold at the start of the message to match.
+const CROSS_ACCOUNT_NEAR_MISS_BODY: &str = r#"{"error":{"code":"validation_error","message":"the encrypted reasoning was created for a different account or provider","param":null,"type":"invalid_request_error"}}"#;
+
 /// A generic 400 that is NOT a replay rejection: its tokens match no proven
 /// signature, so the classifier keeps it a plain bad request.
 const GENERIC_400_BODY: &str =
@@ -40,14 +49,16 @@ const GENERIC_400_BODY: &str =
 /// replay rejection on any request that still carries a reasoning artifact
 /// and succeeds once the artifacts are stripped, so a repair round trip is
 /// exactly two counted provider calls. `always_reject` keeps rejecting even
-/// the stripped variant (the repeat-rejection release path); `generic_400`
-/// answers a non-replay 400 regardless (the ordinary path). Once `heal` is
+/// the stripped variant (the repeat-rejection release path); `fixed_400`
+/// answers its 400 regardless (the ordinary path). `reject_body` is the
+/// rejection a carried artifact draws. Once `heal` is
 /// set, upstream serves the CARRIED variant too (the fix that lets a lapsed
 /// negative's re-probe succeed outright) -- the clear-on-success path.
 struct ReplayMockProvider {
     calls: AtomicUsize,
     always_reject: bool,
-    generic_400: bool,
+    fixed_400: Option<&'static str>,
+    reject_body: &'static str,
     healed: AtomicBool,
 }
 
@@ -56,26 +67,37 @@ impl ReplayMockProvider {
         Self {
             calls: AtomicUsize::new(0),
             always_reject: false,
-            generic_400: false,
+            fixed_400: None,
+            reject_body: REPLAY_REJECT_BODY,
             healed: AtomicBool::new(false),
         }
     }
 
     fn always_reject() -> Self {
         Self {
-            calls: AtomicUsize::new(0),
             always_reject: true,
-            generic_400: false,
-            healed: AtomicBool::new(false),
+            ..Self::new()
         }
     }
 
     fn generic_400() -> Self {
+        Self::answering_400(GENERIC_400_BODY)
+    }
+
+    /// Answers `body` with a 400 on every request, carried or stripped.
+    fn answering_400(body: &'static str) -> Self {
         Self {
-            calls: AtomicUsize::new(0),
-            always_reject: false,
-            generic_400: true,
-            healed: AtomicBool::new(false),
+            fixed_400: Some(body),
+            ..Self::new()
+        }
+    }
+
+    /// Rejects a carried artifact with `body` instead of the prefix
+    /// rejection, and serves the stripped variant.
+    fn rejecting_carried_with(body: &'static str) -> Self {
+        Self {
+            reject_body: body,
+            ..Self::new()
         }
     }
 
@@ -102,8 +124,8 @@ impl Provider for ReplayMockProvider {
     }
     async fn complete(&self, req: ChatRequest) -> Result<ChatResponse> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.generic_400 {
-            return Err(Error::upstream("replay-mock", 400, GENERIC_400_BODY));
+        if let Some(body) = self.fixed_400 {
+            return Err(Error::upstream("replay-mock", 400, body));
         }
         if self.healed.load(Ordering::SeqCst) {
             return Ok(success_response());
@@ -113,7 +135,7 @@ impl Provider for ReplayMockProvider {
             .iter()
             .any(|message| !message.reasoning_details.is_empty());
         if self.always_reject || carries_artifact {
-            return Err(Error::upstream("replay-mock", 400, REPLAY_REJECT_BODY));
+            return Err(Error::upstream("replay-mock", 400, self.reject_body));
         }
         Ok(success_response())
     }
@@ -628,4 +650,87 @@ async fn live_generation_commit_settles_repair_as_learned() {
         .map(|record| (record.repair_succeeded, record.learned))
         .collect();
     assert_eq!(records, vec![(true, true)]);
+}
+
+#[tokio::test]
+async fn cross_account_rejection_of_a_gray_artifact_strips_and_redispatches_once() {
+    // Arrange -- an artifact whose scheme is unestablished for the lane,
+    // rejected with the captured cross-account body.
+    let provider = Arc::new(ReplayMockProvider::rejecting_carried_with(
+        CROSS_ACCOUNT_REJECT_BODY,
+    ));
+    let router = router_from_toml(SINGLE_TARGET_TOML, provider.clone());
+
+    // Act
+    let dispatched = router
+        .complete_with_options(
+            req_carrying(OPENAI_RESPONSES_V1),
+            super::super::RouterOptions::default(),
+        )
+        .await;
+
+    // Assert -- the mock serves only a request with no reasoning left, so
+    // success on the second call proves the same target was re-dispatched
+    // stripped.
+    assert!(dispatched.result.is_ok(), "the stripped repair served");
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        2,
+        "one carried attempt plus one stripped repair",
+    );
+    let records: Vec<_> = dispatched
+        .meta
+        .replay_degradations
+        .iter()
+        .map(|record| record.repair_succeeded)
+        .collect();
+    assert_eq!(records, vec![true]);
+}
+
+#[tokio::test]
+async fn cross_account_body_with_no_artifact_carried_takes_the_ordinary_path() {
+    // Arrange -- the captured body, on a request that carried no reasoning.
+    let provider = Arc::new(ReplayMockProvider::answering_400(CROSS_ACCOUNT_REJECT_BODY));
+    let router = router_from_toml(SINGLE_TARGET_TOML, provider.clone());
+    let mut bare_turn = assistant_with_artifact(OPENAI_RESPONSES_V1);
+    bare_turn.reasoning_details.clear();
+    let req = ChatRequest {
+        model: "m1".into(),
+        messages: vec![bare_turn].into(),
+        ..Default::default()
+    };
+
+    // Act
+    let dispatched = router
+        .complete_with_options(req, super::super::RouterOptions::default())
+        .await;
+
+    // Assert -- one call, no repair record, nothing learned.
+    assert!(dispatched.result.is_err());
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert!(dispatched.meta.replay_degradations.is_empty());
+    assert!(router.learned_capability_snapshot().is_empty());
+}
+
+#[tokio::test]
+async fn cross_account_anchor_embedded_mid_message_is_not_a_replay_rejection() {
+    // Arrange -- same type and code, carried gray artifact, but the anchor
+    // does not open the message.
+    let provider = Arc::new(ReplayMockProvider::answering_400(
+        CROSS_ACCOUNT_NEAR_MISS_BODY,
+    ));
+    let router = router_from_toml(SINGLE_TARGET_TOML, provider.clone());
+
+    // Act
+    let dispatched = router
+        .complete_with_options(
+            req_carrying(OPENAI_RESPONSES_V1),
+            super::super::RouterOptions::default(),
+        )
+        .await;
+
+    // Assert -- the ordinary bad-request path: one call, no repair.
+    assert!(dispatched.result.is_err());
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert!(dispatched.meta.replay_degradations.is_empty());
 }

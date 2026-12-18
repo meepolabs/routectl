@@ -125,6 +125,11 @@ Current inline captures:
   the closed replay-rejection matcher. 166 bytes, no secret: it carries
   only the upstream's own validation tokens and its prose message, no
   request content and no artifact bytes.
+- The cross-account reasoning-replay rejection envelope (a 400 whose
+  `error.message` reports encrypted reasoning created for a different
+  account or provider), pinned in the same `failure_class` tests and in the
+  router's replay-repair tests. It carries the same validation tokens and a
+  prose message, no request content and no artifact bytes.
 
 For the loader and structural comparators (`load_fixture`,
 `assert_json_equal_structural_verbose`, `assert_sse_equal`, ...) see

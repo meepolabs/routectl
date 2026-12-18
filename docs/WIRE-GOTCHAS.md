@@ -1240,7 +1240,9 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   family: codex-oauth and openai-apikey validate the reasoning item id and
   ignore the blob content; Bedrock mantle validates the content prefix
   (`rsn_` / `smry_`) and ignores the id, 400ing with
-  `encrypted content missing recognized prefix` on a foreign blob. Both
+  `encrypted content missing recognized prefix` on a foreign blob, and
+  with `encrypted reasoning was created for a different account or
+  provider` on a blob minted under another account. Both
   lanes mint `rs_`-prefixed ids, so id shape can never discriminate --
   only the tag can. `openai-responses-v1` maps to `ReplayScheme::Gray`
   because both lanes emitted it, so a detail bearing it is genuinely

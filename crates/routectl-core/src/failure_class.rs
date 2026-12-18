@@ -364,11 +364,24 @@ mod replay {
 
     /// GATE 4: every proven replay-rejection shape. Grounded in captured
     /// envelopes only -- an unverified shape waits for its capture.
-    const PROVEN_REJECTIONS: &[ReplaySignature] = &[ReplaySignature {
-        upstream_type: Some("invalid_request_error"),
-        upstream_code: Some("validation_error"),
-        message_anchor: Some("encrypted content missing recognized prefix"),
-    }];
+    ///
+    /// The second row is the content-prefix-validating family refusing a
+    /// blob that carries a recognized prefix but was minted under another
+    /// account.
+    const PROVEN_REJECTIONS: &[ReplaySignature] = &[
+        ReplaySignature {
+            upstream_type: Some("invalid_request_error"),
+            upstream_code: Some("validation_error"),
+            message_anchor: Some("encrypted content missing recognized prefix"),
+        },
+        ReplaySignature {
+            upstream_type: Some("invalid_request_error"),
+            upstream_code: Some("validation_error"),
+            message_anchor: Some(
+                "encrypted reasoning was created for a different account or provider",
+            ),
+        },
+    ];
 
     /// What the attempted request carried, supplied by the DISPATCHER.
     ///
