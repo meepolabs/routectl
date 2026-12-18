@@ -115,18 +115,18 @@ Their settings exist in the config and the commands. Do not depend on them.
 
 ### Tested in the release run
 
-The release run of 2026-12-17 ran Claude Code 2.1.341, Codex 0.177.1, Hermes Agent v1.0.2 and pi 1.9.1
-through routectl against real providers, on commit `4de15e52b`: 820 planned cells, PASS 646, FINDING 74,
-FAILED 8, NOT_RUN 92. The release is built from a later commit that adds two fixes and the version number.
-The reasoning fix was run again on a sample of 38 cells and on the 12 cells it addressed, all passing apart
-from three findings already known; the other fix names three more retired config keys when it refuses
-them. Per provider, over every harness:
+The release run of 2026-12-18 ran Claude Code 2.1.341, Codex 0.177.1, Hermes Agent v1.0.2 and pi 1.9.1
+through routectl against real providers, on commit `644b0aff0`, the commit this release is built from: 820
+planned cells, PASS 597, FINDING 71, FAILED 14, TIMEOUT 1, NOT_RUN 137. A re-run on the same commit and
+binary ran the 62 cells that did not run, timed out, failed on NVIDIA NIM or showed the new finding: PASS 61,
+FAILED 1 (the provider's rate limit); the table below stays as the release run reported it. Per provider,
+over every harness:
 
 | Provider | Lane | Verdict | Covered | Outcomes |
 |---|---|---|---|---|
-| DeepSeek, OpenAI Chat format | `openai-compat.deepseek` | clean | 89 of 89 | PASS 89 |
-| DeepSeek, Anthropic Messages format | `anthropic-api.deepseek` | partial | 24 of 32 | PASS 24, NOT_RUN 8 |
-| opencode Go (provider) | `openai-compat.opencode` | new-findings | 32 of 32 | PASS 30, FINDING 2 |
+| DeepSeek, OpenAI Chat format | `openai-compat.deepseek` | partial | 35 of 89 | PASS 35, NOT_RUN 53, TIMEOUT 1 |
+| DeepSeek, Anthropic Messages format | `anthropic-api.deepseek` | new-findings | 32 of 32 | PASS 31, FINDING 1 |
+| opencode Go (provider) | `openai-compat.opencode` | clean | 32 of 32 | PASS 32 |
 | OpenRouter, paid models | `openai-compat.openrouter-paid` | clean | 27 of 27 | PASS 27 |
 | Claude subscription account | `anthropic-api` | clean | 81 of 81 | PASS 59, FINDING 22 |
 | Claude subscription account, front proxy | `anthropic-api.front-proxy` | clean | 18 of 18 | PASS 18 |
@@ -137,13 +137,12 @@ them. Per provider, over every harness:
 | Gemini subscription account (under development) | `gemini-cloud-code` | not-tested | 0 of 81 | NOT_RUN 81 |
 | Ollama | `openai-compat.ollama` | clean | 27 of 27 | PASS 27 |
 | OpenRouter, free models | `openai-compat.openrouter` | clean | 27 of 27 | PASS 27 |
-| NVIDIA NIM | `openai-compat.nim` | partial | 32 of 33 | PASS 30, FINDING 2, FAILED 1 |
+| NVIDIA NIM | `openai-compat.nim` | partial | 26 of 33 | PASS 26, FAILED 7 |
 
 clean means every planned cell ran and none showed a problem not already known (a FINDING can be a known
-one); partial means some cells did not run to the end; new-findings means a cell showed a new problem (both such
-problems are fixed in this release); not-tested means no cell ran. [Tested models](docs/TESTED_MODELS.md) has
-each harness on each provider, why each row that is not clean is not, the later runs, and what differs from the
-tested commit.
+one); partial means some cells did not run to the end; new-findings means a cell showed a new problem (that
+cell passed in the re-run); not-tested means no cell ran. [Tested models](docs/TESTED_MODELS.md) has each
+harness on each provider, why each row that is not clean is not, and the re-run.
 
 ### Config keys removed or renamed since 0.9.0
 

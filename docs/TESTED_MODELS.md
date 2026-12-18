@@ -9,12 +9,12 @@ the TESTED label means and what it covers.
 | | |
 |---|---|
 | Release | 0.10.0 |
-| Run | the release run of 2026-12-17, 820 planned cells |
-| Commit tested | `4de15e52b28d4d75de1414711bdbc55916de120f`, built on Linux x86_64 with the pinned toolchain and lockfile |
-| Release commit | `fd76115fd` (see [What differs from the tested commit](#what-differs-from-the-tested-commit)) |
+| Run | the release run of 2026-12-18, 820 planned cells |
+| Commit tested | `644b0aff0edd26e13482408a8ca84c740f03dd3b`, built on Linux x86_64 with the pinned toolchain and lockfile |
+| Release commit | the tested commit; the release is tagged on a documents-only commit on top of it (see [What differs from the tested commit](#what-differs-from-the-tested-commit)) |
 | Harness versions | Claude Code 2.1.341, Codex 0.177.1, Hermes Agent v1.0.2 (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`), pi 1.9.1 |
 | Client versions routectl presents | Claude Code 2.1.341 on a Claude subscription account, Codex 0.177.1 on a ChatGPT subscription account |
-| Result | PASS 646, FINDING 74, FAILED 8, NOT_RUN 92 |
+| Result | PASS 597, FINDING 71, FAILED 14, TIMEOUT 1, NOT_RUN 137 |
 
 A cell is one harness, one provider route, one model and one scripted session (a plain turn, tool calls over
 several turns, thinking, prompt caching, a large context, and others), run through routectl against the real
@@ -43,73 +43,77 @@ route.
 
 | Harness | Version | Presented client | Provider | Lane | Verdict | Covered | Commit | Date |
 |---|---|---|---|---|---|---|---|---|
-| Claude Code | `2.1.341` | `2.1.341` | DeepSeek, OpenAI Chat format | `openai-compat.deepseek` | clean | 22 of 22 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | DeepSeek, Anthropic Messages format | `anthropic-api.deepseek` | clean | 10 of 10 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | opencode Go (provider) | `openai-compat.opencode` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | OpenRouter, paid models | `openai-compat.openrouter-paid` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | Claude subscription account | `anthropic-api` | clean | 18 of 18 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | Claude subscription account, front proxy | `anthropic-api.front-proxy` | clean | 18 of 18 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | ChatGPT subscription account | `openai-responses` | clean | 18 of 18 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | AWS Bedrock, Invoke | `bedrock-invoke` | partial | 33 of 36 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | AWS Bedrock, Converse | `bedrock-converse` | partial | 29 of 35 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | AWS Bedrock, Mantle | `bedrock-mantle` | clean | 22 of 22 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | Gemini subscription account | `gemini-cloud-code` | not-tested | 0 of 18 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | Ollama | `openai-compat.ollama` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | OpenRouter, free models | `openai-compat.openrouter` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Claude Code | `2.1.341` | `2.1.341` | NVIDIA NIM | `openai-compat.nim` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | DeepSeek, OpenAI Chat format | `openai-compat.deepseek` | clean | 10 of 10 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | DeepSeek, Anthropic Messages format | `anthropic-api.deepseek` | clean | 10 of 10 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | opencode Go (provider) | `openai-compat.opencode` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | OpenRouter, paid models | `openai-compat.openrouter-paid` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | Claude subscription account | `anthropic-api` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | ChatGPT subscription account | `openai-responses` | partial | 8 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | AWS Bedrock, Invoke | `bedrock-invoke` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | AWS Bedrock, Converse | `bedrock-converse` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | AWS Bedrock, Mantle | `bedrock-mantle` | clean | 13 of 13 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | Gemini subscription account | `gemini-cloud-code` | not-tested | 0 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | Ollama | `openai-compat.ollama` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | OpenRouter, free models | `openai-compat.openrouter` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Codex | `0.177.1` | `0.177.1` | NVIDIA NIM | `openai-compat.nim` | partial | 8 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | DeepSeek, OpenAI Chat format | `openai-compat.deepseek` | clean | 27 of 27 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | DeepSeek, Anthropic Messages format | `anthropic-api.deepseek` | partial | 4 of 12 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | opencode Go (provider) | `openai-compat.opencode` | new-findings | 14 of 14 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | OpenRouter, paid models | `openai-compat.openrouter-paid` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | Claude subscription account | `anthropic-api` | clean | 27 of 27 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | ChatGPT subscription account | `openai-responses` | clean | 27 of 27 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | AWS Bedrock, Invoke | `bedrock-invoke` | clean | 27 of 27 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | AWS Bedrock, Converse | `bedrock-converse` | clean | 27 of 27 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | AWS Bedrock, Mantle | `bedrock-mantle` | clean | 30 of 30 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | Gemini subscription account | `gemini-cloud-code` | not-tested | 0 of 27 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | Ollama | `openai-compat.ollama` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | OpenRouter, free models | `openai-compat.openrouter` | clean | 9 of 9 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | NVIDIA NIM | `openai-compat.nim` | new-findings | 15 of 15 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| pi | `1.9.1` | - | DeepSeek, OpenAI Chat format | `openai-compat.deepseek` | clean | 30 of 30 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| pi | `1.9.1` | - | Claude subscription account | `anthropic-api` | clean | 27 of 27 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| pi | `1.9.1` | - | ChatGPT subscription account | `openai-responses` | clean | 27 of 27 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| pi | `1.9.1` | - | AWS Bedrock, Invoke | `bedrock-invoke` | clean | 27 of 27 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| pi | `1.9.1` | - | AWS Bedrock, Converse | `bedrock-converse` | clean | 27 of 27 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| pi | `1.9.1` | - | AWS Bedrock, Mantle | `bedrock-mantle` | clean | 30 of 30 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
-| pi | `1.9.1` | - | Gemini subscription account | `gemini-cloud-code` | not-tested | 0 of 27 | `4de15e52b28d4d75de1414711bdbc55916de120f` | `2026-12-17` |
+| Claude Code | `2.1.341` | `2.1.341` | DeepSeek, OpenAI Chat format | `openai-compat.deepseek` | clean | 22 of 22 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | DeepSeek, Anthropic Messages format | `anthropic-api.deepseek` | new-findings | 10 of 10 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | opencode Go (provider) | `openai-compat.opencode` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | OpenRouter, paid models | `openai-compat.openrouter-paid` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | Claude subscription account | `anthropic-api` | clean | 18 of 18 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | Claude subscription account, front proxy | `anthropic-api.front-proxy` | clean | 18 of 18 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | ChatGPT subscription account | `openai-responses` | clean | 18 of 18 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | AWS Bedrock, Invoke | `bedrock-invoke` | partial | 33 of 36 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | AWS Bedrock, Converse | `bedrock-converse` | partial | 29 of 35 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | AWS Bedrock, Mantle | `bedrock-mantle` | clean | 22 of 22 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | Gemini subscription account | `gemini-cloud-code` | not-tested | 0 of 18 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | Ollama | `openai-compat.ollama` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | OpenRouter, free models | `openai-compat.openrouter` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Claude Code | `2.1.341` | `2.1.341` | NVIDIA NIM | `openai-compat.nim` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | DeepSeek, OpenAI Chat format | `openai-compat.deepseek` | clean | 10 of 10 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | DeepSeek, Anthropic Messages format | `anthropic-api.deepseek` | clean | 10 of 10 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | opencode Go (provider) | `openai-compat.opencode` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | OpenRouter, paid models | `openai-compat.openrouter-paid` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | Claude subscription account | `anthropic-api` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | ChatGPT subscription account | `openai-responses` | partial | 8 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | AWS Bedrock, Invoke | `bedrock-invoke` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | AWS Bedrock, Converse | `bedrock-converse` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | AWS Bedrock, Mantle | `bedrock-mantle` | clean | 13 of 13 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | Gemini subscription account | `gemini-cloud-code` | not-tested | 0 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | Ollama | `openai-compat.ollama` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | OpenRouter, free models | `openai-compat.openrouter` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Codex | `0.177.1` | `0.177.1` | NVIDIA NIM | `openai-compat.nim` | partial | 2 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | DeepSeek, OpenAI Chat format | `openai-compat.deepseek` | partial | 3 of 27 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | DeepSeek, Anthropic Messages format | `anthropic-api.deepseek` | clean | 12 of 12 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | opencode Go (provider) | `openai-compat.opencode` | clean | 14 of 14 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | OpenRouter, paid models | `openai-compat.openrouter-paid` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | Claude subscription account | `anthropic-api` | clean | 27 of 27 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | ChatGPT subscription account | `openai-responses` | clean | 27 of 27 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | AWS Bedrock, Invoke | `bedrock-invoke` | clean | 27 of 27 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | AWS Bedrock, Converse | `bedrock-converse` | clean | 27 of 27 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | AWS Bedrock, Mantle | `bedrock-mantle` | clean | 30 of 30 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | Gemini subscription account | `gemini-cloud-code` | not-tested | 0 of 27 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | Ollama | `openai-compat.ollama` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | OpenRouter, free models | `openai-compat.openrouter` | clean | 9 of 9 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| Hermes Agent | `v1.0.2` (commit `750c82d8c6ea29fe0d431cd71d4baef86692eb64`) | - | NVIDIA NIM | `openai-compat.nim` | clean | 15 of 15 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| pi | `1.9.1` | - | DeepSeek, OpenAI Chat format | `openai-compat.deepseek` | not-tested | 0 of 30 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| pi | `1.9.1` | - | Claude subscription account | `anthropic-api` | clean | 27 of 27 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| pi | `1.9.1` | - | ChatGPT subscription account | `openai-responses` | clean | 27 of 27 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| pi | `1.9.1` | - | AWS Bedrock, Invoke | `bedrock-invoke` | clean | 27 of 27 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| pi | `1.9.1` | - | AWS Bedrock, Converse | `bedrock-converse` | clean | 27 of 27 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| pi | `1.9.1` | - | AWS Bedrock, Mantle | `bedrock-mantle` | clean | 30 of 30 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
+| pi | `1.9.1` | - | Gemini subscription account | `gemini-cloud-code` | not-tested | 0 of 27 | `644b0aff0edd26e13482408a8ca84c740f03dd3b` | `2026-12-18` |
 
 ## Why a row is not clean
 
 - **Gemini subscription account, every harness: not-tested.** The Gemini subscription login is under
   development, not ready to use, and was held out of the run.
+- **Hermes Agent and pi on DeepSeek, OpenAI Chat format: partial and not-tested.** One Hermes Agent cell (tool
+  calls through an MCP server) timed out and left no record of what it spent. With that provider's spending no
+  longer known, the run started no further cells on it: 53 cells did not run, 23 for Hermes Agent and all 30
+  for pi. The re-run listed under [Runs after the release run](#runs-after-the-release-run) ran these 53 cells
+  and the one that timed out on the same commit and binary, and all 54 passed.
+- **Claude Code on DeepSeek, Anthropic Messages format: new-findings.** In one cell (thinking with tool calls),
+  routectl added a content block to the third message of the request it sent and did not record the change.
+  The cell's capture was not kept, so the change could not be examined. The re-run ran this cell on the same
+  commit and binary, and it passed.
 - **Claude Code on AWS Bedrock Invoke: partial.** The three cells for `claude-fable-5-2` did not run: the
   test account had no access to that model.
 - **Claude Code on AWS Bedrock Converse: partial.** Six cells, for `kimi-k3.1` and `ergo-1.0`, failed in the
-  harness. The same cells failed in the previous run, where the provider refused the requests with its rate
-  limit (status 429, "Too many tokens").
-- **Codex on the ChatGPT subscription account: partial.** One cell failed on network errors between the test
-  machine and the provider.
-- **Codex on NVIDIA NIM: partial.** One cell failed on the provider's rate limit (status 429).
-- **Hermes Agent on DeepSeek, Anthropic Messages format: partial.** Eight cells did not run because the run
-  reached its spending budget for that provider. They ran later on the same commit and passed (see
-  [Runs after the release run](#runs-after-the-release-run)).
-- **Hermes Agent on opencode Go and on NVIDIA NIM: new-findings.** On the opencode Go provider, routectl removed
-  a duplicate reasoning field from earlier turns without recording that it did. On NVIDIA NIM, routectl sent
-  the reasoning of earlier turns under two field names, and the provider refused the request. Both are fixed in
-  the release commit and were run again (see [Runs after the release run](#runs-after-the-release-run)).
+  harness. The same cells failed in earlier runs, where the provider refused the requests with its rate limit
+  (status 429, "Too many tokens").
+- **Codex on the ChatGPT subscription account: partial.** One cell (prompt caching) failed in the harness. The
+  same cell failed in the previous run, on network errors between the test machine and the provider.
+- **Codex on NVIDIA NIM: partial.** Seven cells for `nemotron-3.5-lightning` failed on the provider's rate
+  limit (status 429), which routectl passed through to the client. The re-run ran these seven cells on the same
+  commit and binary: six passed, and one failed on the provider's rate limit again.
 
 The rows above stay as the release run reported them. A later run of a few cells does not change a row.
 
@@ -117,30 +121,17 @@ The rows above stay as the release run reported them. A later run of a few cells
 
 | Date | Commit | Cells | Result |
 |---|---|---|---|
-| 2026-12-17 | `4de15e52b` (the tested commit) | the 8 Hermes Agent cells on DeepSeek, Anthropic Messages format, that the budget stopped | PASS 8 |
-| 2026-12-17 | `d2b528b84` | a sample of 38 cells across 13 providers, every harness | PASS 35, FINDING 3 (all three already known) |
-| 2026-12-17 | `d2b528b84` | the 12 Hermes Agent cells on opencode Go and NVIDIA NIM, including the cells with the two findings above | PASS 12 |
+| 2026-12-18 | `644b0aff0` (the tested commit, the same binary) | 62 cells: the 54 cells on DeepSeek, OpenAI Chat format, that did not run or timed out (24 Hermes Agent, 30 pi); the Claude Code cell on DeepSeek, Anthropic Messages format, with the new finding; the 7 Codex cells on NVIDIA NIM that failed | PASS 61, FAILED 1 (a Codex cell on NVIDIA NIM, provider rate limit) |
+
+Per harness and provider, the re-run covered: Hermes Agent on DeepSeek, OpenAI Chat format, 24 cells, all
+passed; pi on DeepSeek, OpenAI Chat format, 30 of 30, all passed; Claude Code on DeepSeek, Anthropic Messages
+format, 1 cell, passed with no finding; Codex on NVIDIA NIM, 7 cells, 6 passed.
 
 ## What differs from the tested commit
 
-The release run tested commit `4de15e52b`. The release is built from commit `fd76115fd`, and its binary
-differs from the tested one in three ways:
-
-- **The reasoning fix (commit `d2b528b84`).** When a Chat Completions client replays the reasoning of earlier
-  turns, routectl sends it under one field name per turn on OpenAI-compatible providers, and records every
-  reasoning field it removes. This is the fix for the two findings above. It was run in the sample and the
-  re-check listed above; the full set of 820 cells was not run on it.
-- **Three more config keys are refused by name.** A config that carries `retry.retry_allowlist`,
-  `retry.retry_denylist` or `providers.<name>.seat_selection` is refused at load, with a message naming the
-  key and what replaces it. The two retry keys were ignored before, and `seat_selection` on a provider entry was
-  refused without its name. This changes which configs load, not what routectl sends to a provider. No
-  configuration the release run used carries these keys.
-- **The version number.** The release commit sets the version to 0.10.0. The version is printed by
-  `routectl --version`, shown by `/health`, `routectl doctor` and the dashboard, and used in the links that
-  messages print. It changes nothing routectl sends to a provider.
-
-The documentation commit the release is tagged on changes documents only (`*.md` files); none of them is
-compiled into the binary.
+The release run tested commit `644b0aff0`, and the release is built from the same code. The release is tagged
+on a documentation commit on top of it, which changes documents only (`*.md` files); none of them is compiled
+into the binary.
 
 ## Models in the run
 
