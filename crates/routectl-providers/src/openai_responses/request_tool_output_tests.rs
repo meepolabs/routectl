@@ -223,11 +223,16 @@ fn tool_result_file_on_the_mantle_lane_drops_and_counts() {
     let v = translate_to_json(&cfg_bedrock_mantle(), &req);
     let after = responses_drop_count("tool_result_part_unsupported");
 
-    // Assert: the text ships, the file does not, and the drop is counted.
+    // Assert: the text ships, the file leaves only the placeholder, and the
+    // drop is counted.
     assert_eq!(
         v["input"][1]["output"],
-        json!([{"type": "input_text", "text": "kept"}])
+        json!([
+            {"type": "input_text", "text": "kept"},
+            {"type": "input_text", "text": crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER}
+        ])
     );
+    assert!(!v.to_string().contains("bWFya2Vy"), "{v}");
     assert_eq!(after - before, 1);
 }
 

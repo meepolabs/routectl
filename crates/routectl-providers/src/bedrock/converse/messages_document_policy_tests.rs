@@ -371,19 +371,16 @@ fn untranslatable_file_parts_still_warn_drop() {
 /// because they translate one source shape and must agree on it.
 #[test]
 fn unreadable_tool_result_document_sources_keep_the_json_fallback() {
-    // Arrange: sources whose KIND this wire cannot carry, or whose media
-    // type AWS does not model. None is provably a broken carryable source.
+    // Arrange: sources whose KIND this wire cannot carry and that hold no
+    // declared base64 bytes. None is provably a broken carryable source. A
+    // base64 source AWS cannot type drops instead (see the tool-result media
+    // drop tests).
     let sources = vec![
         json!("future-provider-shape"),
         json!({"media_type": "application/pdf", "data": "JVBERi0xLjQ="}),
         json!({"type": "", "media_type": "application/pdf", "data": "JVBERi0xLjQ="}),
         json!({"type": 7, "media_type": "application/pdf", "data": "JVBERi0xLjQ="}),
         json!({"type": "url", "url": "https://example.com/x.pdf"}),
-        json!({
-            "type": "base64",
-            "media_type": "application/vnd.sqlite3",
-            "data": "JVBERi0xLjQ=",
-        }),
     ];
 
     // Act / Assert

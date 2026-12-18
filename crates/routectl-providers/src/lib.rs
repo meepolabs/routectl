@@ -264,6 +264,17 @@ mod seat_reason_tests;
 ))]
 pub(crate) mod tool_id;
 
+// Readings of Anthropic-shape tool result blocks (inline media, the
+// `tool_reference` text form) shared by the egresses that rebuild those
+// blocks for another wire.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "bedrock",
+    feature = "openai-responses",
+    feature = "gemini"
+))]
+pub(crate) mod tool_result_blocks;
+
 // Shared parse step for OpenAI-shape `Message.tool_calls` entries. The
 // bedrock-converse and openai-responses egresses re-emit those calls as
 // their native tool-use items so a following tool_result turn is not

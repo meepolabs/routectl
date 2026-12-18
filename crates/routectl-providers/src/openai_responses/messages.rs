@@ -108,6 +108,7 @@ use super::types::{
     ResponsesContentItem, TOOL_OUTPUT_TEXT_KEYS,
 };
 use super::{AuthKind, lane_scheme};
+use crate::tool_result_blocks;
 use crate::translation_drop_metrics::record_translation_drop;
 use routectl_core::{ReasoningDetail, ReasoningDetailKind, RefusalReason};
 
@@ -632,7 +633,7 @@ fn translate_user_message(
     // `function_call_output` input items keyed by call_id. Without
     // this lift, the upstream 400s with "No tool output found for
     // function call <id>".
-    extract_tool_results(id, &msg.content, out);
+    extract_tool_results(id, policy, &msg.content, out, tally)?;
 
     let content = build_user_content(id, policy, &msg.content, tally)?;
     if content.is_empty() {
@@ -675,7 +676,7 @@ fn translate_other_message(
         return Ok(());
     };
     let msg = &msg;
-    extract_tool_results(id, &msg.content, out);
+    extract_tool_results(id, policy, &msg.content, out, tally)?;
 
     let content = build_user_content(id, policy, &msg.content, tally)?;
     if content.is_empty() {
@@ -733,9 +734,15 @@ fn translate_system_message(
 /// `translate_tool_message` forwards an absent or empty `tool_call_id` on
 /// the canonical `Role::Tool` shape. Nothing here pairs an output with its
 /// call, so whether the id names one is the upstream's call.
-fn extract_tool_results(id: &str, content: &MessageContent, out: &mut Vec<ResponseInputItem>) {
+fn extract_tool_results(
+    id: &str,
+    policy: InputPolicy<'_>,
+    content: &MessageContent,
+    out: &mut Vec<ResponseInputItem>,
+    tally: &mut ResponsesDropTally,
+) -> Result<()> {
     let MessageContent::Parts(parts) = content else {
-        return;
+        return Ok(());
     };
     for p in parts {
         // Every non-ToolResult part is skipped by this pass ONLY: the
@@ -752,47 +759,43 @@ fn extract_tool_results(id: &str, content: &MessageContent, out: &mut Vec<Respon
         else {
             continue;
         };
-        let output = tool_result_to_output_body(id, content);
+        let output = tool_result_to_output_body(id, policy, content, tally)?;
         out.push(ResponseInputItem::FunctionCallOutput {
             call_id: crate::tool_id::sanitize_tool_id(tool_use_id).into_owned(),
             output,
             carried: CarriedMembers::default(),
         });
     }
+    Ok(())
 }
 
 /// Translate the Anthropic-shape `tool_result.content` value into a
 /// FunctionCallOutputBody. Anthropic's content slot is permissive: a
-/// flat string, an array of blocks, or any JSON value. Codex parity
-/// prefers a flat string when possible.
-fn tool_result_to_output_body(id: &str, content: &Value) -> FunctionCallOutputBody {
+/// flat string, an array of blocks, or any JSON value. An array of text
+/// blocks collapses to a flat string (codex parity); any other array goes
+/// through the same typed item build the canonical tool turn uses, so an
+/// image becomes an `input_image` item. A value outside an array keeps its
+/// JSON text unless it holds inline media, which is built as a one-block
+/// array instead: media never rides as text.
+fn tool_result_to_output_body(
+    id: &str,
+    policy: InputPolicy<'_>,
+    content: &Value,
+    tally: &mut ResponsesDropTally,
+) -> Result<FunctionCallOutputBody> {
     if let Some(s) = content.as_str() {
-        return FunctionCallOutputBody::Text(s.to_string());
+        return Ok(FunctionCallOutputBody::Text(s.to_string()));
     }
     if let Some(arr) = content.as_array() {
-        // Walk the array as if it were canonical parts. If every entry
-        // is a `{type: "text", text: "..."}` block, collapse to a
-        // flat string. Otherwise fall back to a JSON-encoded text body
-        // so the upstream still sees the structured payload.
-        let mut buf = String::new();
-        let mut all_text = true;
-        for v in arr {
-            if let (Some("text"), Some(text)) = (
-                v.get("type").and_then(Value::as_str),
-                v.get("text").and_then(Value::as_str),
-            ) {
-                if !buf.is_empty() {
-                    buf.push('\n');
-                }
-                buf.push_str(text);
-            } else {
-                all_text = false;
-                break;
-            }
+        if let Some(text) = joined_text_blocks(arr) {
+            return Ok(FunctionCallOutputBody::Text(text));
         }
-        if all_text {
-            return FunctionCallOutputBody::Text(buf);
-        }
+        let parts: Vec<ContentPart> = arr.iter().map(tool_result_block_part).collect();
+        return build_tool_output_items(id, policy, &parts, tally);
+    }
+    if tool_result_blocks::carries_inline_media(content) {
+        let parts = [tool_result_block_part(content)];
+        return build_tool_output_items(id, policy, &parts, tally);
     }
     // Anything else: serialize the value so the model gets the raw
     // structured output. Better than dropping the payload.
@@ -804,7 +807,74 @@ fn tool_result_to_output_body(id: &str, content: &Value) -> FunctionCallOutputBo
         );
         String::new()
     });
-    FunctionCallOutputBody::Text(serialized)
+    Ok(FunctionCallOutputBody::Text(serialized))
+}
+
+/// The `text` fields of `blocks` joined by newlines, when every block is a
+/// `{type: "text", text: "..."}` block; `None` otherwise.
+fn joined_text_blocks(blocks: &[Value]) -> Option<String> {
+    let mut buf = String::new();
+    for v in blocks {
+        let (Some("text"), Some(text)) = (
+            v.get("type").and_then(Value::as_str),
+            v.get("text").and_then(Value::as_str),
+        ) else {
+            return None;
+        };
+        if !buf.is_empty() {
+            buf.push('\n');
+        }
+        buf.push_str(text);
+    }
+    Some(buf)
+}
+
+/// The canonical part one Anthropic-shape tool result block becomes.
+///
+/// A modeled block parses into its typed part. A `tool_reference` becomes
+/// text naming the tool, which this wire has no content type for. A bare
+/// string is text. Any other block keeps reaching the model as its JSON
+/// text, unless it holds inline media: then it stays an unmodeled part, so
+/// the item build drops it with its record rather than sending the bytes as
+/// text.
+fn tool_result_block_part(block: &Value) -> ContentPart {
+    if let Some(text) = tool_result_blocks::tool_reference_text(block) {
+        return text_content_part(text);
+    }
+    if let Some(s) = block.as_str() {
+        return text_content_part(s.to_string());
+    }
+    let parsed = serde_json::from_value::<ContentPart>(block.clone()).ok();
+    if let Some(part @ ContentPart::Known(_)) = parsed {
+        return part;
+    }
+    if tool_result_blocks::carries_inline_media(block) {
+        return parsed.unwrap_or_else(|| opaque_part(block));
+    }
+    text_content_part(serde_json::to_string(block).unwrap_or_default())
+}
+
+fn text_content_part(text: String) -> ContentPart {
+    ContentPart::Known(KnownContentPart::Text {
+        text,
+        citations: None,
+        cache_control: None,
+        extras: Map::new(),
+    })
+}
+
+/// An untyped block held as an unmodeled part with an empty tag, so the
+/// item build's unsupported-part drop handles it like any other.
+fn opaque_part(block: &Value) -> ContentPart {
+    let extras = match block {
+        Value::Object(map) => map.clone(),
+        other => Map::from_iter([("value".to_string(), other.clone())]),
+    };
+    ContentPart::Other {
+        type_tag: String::new(),
+        cache_control: None,
+        extras,
+    }
 }
 
 /// Assistant turn translation. Walks each part, splitting into a
@@ -1940,7 +2010,18 @@ fn build_tool_output_body(
         }
         return Ok(FunctionCallOutputBody::Text(buf));
     }
+    build_tool_output_items(id, policy, parts, tally)
+}
 
+/// The typed half of [`build_tool_output_body`]: each part becomes an item,
+/// with no flat-string collapse. A body left with no item after drops
+/// collapses to an empty string.
+fn build_tool_output_items(
+    id: &str,
+    policy: InputPolicy<'_>,
+    parts: &[ContentPart],
+    tally: &mut ResponsesDropTally,
+) -> Result<FunctionCallOutputBody> {
     let mut items: Vec<FunctionCallOutputContentItem> = Vec::with_capacity(parts.len());
     for p in parts {
         if let Some(item) = translate_tool_output_part(id, policy, p, tally)? {
@@ -2014,9 +2095,21 @@ fn translate_tool_output_part(
                 "dropping unsupported tool result part on Responses egress"
             );
             tally.record_tool_result_part_unsupported();
-            Ok(None)
+            Ok(media_omitted_item(other))
         }
     }
+}
+
+/// The text item left where a dropped part held inline media, so the model
+/// sees the tool returned something there; `None` for any other dropped
+/// part.
+fn media_omitted_item(part: &ContentPart) -> Option<FunctionCallOutputContentItem> {
+    serde_json::to_value(part)
+        .is_ok_and(|v| tool_result_blocks::carries_inline_media(&v))
+        .then(|| FunctionCallOutputContentItem::InputText {
+            text: tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER.to_string(),
+            carried: CarriedMembers::default(),
+        })
 }
 
 /// Translate an OpenAI-shape `image_url` object inside a tool result.

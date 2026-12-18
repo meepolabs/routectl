@@ -91,14 +91,14 @@ use marker::{
 const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
     ("anthropic_api/request.rs", 17),
     ("bedrock/converse/extras.rs", 6),
-    ("bedrock/converse/messages.rs", 24),
+    ("bedrock/converse/messages.rs", 25),
     ("bedrock/converse/request.rs", 2),
     ("bedrock/converse/system.rs", 7),
     ("bedrock/converse/tools.rs", 13),
     ("bedrock/invoke.rs", 7),
     ("gemini/cloudcode.rs", 2),
     ("gemini/mod.rs", 1),
-    ("gemini/request.rs", 25),
+    ("gemini/request.rs", 26),
     ("gemini/schema.rs", 7),
     ("openai_compat/request.rs", 18),
     ("openai_compat/wire_lift/content.rs", 8),
@@ -123,7 +123,7 @@ const EXPECTED_MARKERS_PER_FILE: &[(&str, usize)] = &[
 
 /// Population per verdict shape. A cheap review signal on bulk retagging: a
 /// counted arm relabelled `structural` keeps the per-file total unchanged.
-const EXPECTED_LANE_MARKERS: usize = 128;
+const EXPECTED_LANE_MARKERS: usize = 130;
 const EXPECTED_POLICY_ACTION_MARKERS: usize = 30;
 const EXPECTED_STRUCTURAL_MARKERS: usize = 54;
 
@@ -186,6 +186,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "gemini/request_extras_boundary_tests.rs",
     "gemini/request_fingerprint_tests.rs",
     "gemini/request_later_system_turn_tests.rs",
+    "gemini/request_tool_result_media_tests.rs",
     "gemini/sse_tests.rs",
     "gemini/wire_tap_tests.rs",
     "openai_compat/wire_lift/content_tests.rs",
@@ -220,6 +221,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "openai_responses/request_test_support.rs",
     "openai_responses/request_tool_member_tests.rs",
     "openai_responses/request_tool_output_tests.rs",
+    "openai_responses/request_tool_result_media_tests.rs",
     "openai_responses/request_tests.rs",
     "openai_responses/response_tests.rs",
     "openai_responses/sse_carriage_tests.rs",

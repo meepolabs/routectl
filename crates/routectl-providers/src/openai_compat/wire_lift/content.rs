@@ -354,18 +354,8 @@ pub(super) fn is_unmodeled_tag(tag: &str) -> bool {
 /// no content type naming a tool. `None` for any other block, and for a
 /// `tool_reference` whose `tool_name` is missing, not a string, or blank.
 pub(super) fn tool_reference_as_text(part: &Value) -> Option<Value> {
-    let obj = part.as_object()?;
-    if obj.get("type").and_then(Value::as_str) != Some("tool_reference") {
-        return None;
-    }
-    let name = obj
-        .get("tool_name")
-        .and_then(Value::as_str)
-        .filter(|name| !name.trim().is_empty())?;
-    Some(serde_json::json!({
-        "type": "text",
-        "text": format!("Tool reference: {name}")
-    }))
+    let text = crate::tool_result_blocks::tool_reference_text(part)?;
+    Some(serde_json::json!({"type": "text", "text": text}))
 }
 
 /// Whether this lift passes a part tagged `tag` on unchanged because the

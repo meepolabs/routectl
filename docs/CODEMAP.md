@@ -767,6 +767,11 @@ license.
   prefix, any form over the ceiling folds to a digest) -- injective on the
   escape path, collision-resistant on the digest fold -- and deterministic, so
   a `tool_use` id still equals its `tool_result` correlator on every lane
+- `src/tool_result_blocks.rs` -- readings of Anthropic-shape tool result
+  blocks shared by the egresses that rebuild them: `carries_inline_media`
+  (base64 sources, `data:` URIs, `inlineData`, at any depth), the
+  `tool_reference` text form, and the placeholder a lane leaves where it
+  drops tool-result media its wire cannot carry
 - `src/upstream_log.rs` -- `warn_upstream_failure`: the shared upstream-failure
   WARN emitter; its `pub` `#[cfg(test)]` `tests` module holds the
   planted-credential fixtures and checks other lanes' tests share

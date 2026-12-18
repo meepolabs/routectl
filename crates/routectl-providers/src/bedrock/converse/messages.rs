@@ -190,7 +190,7 @@ fn translate_messages(
                 placement.push_peer(&mut out, blocks);
             }
             Role::Tool => {
-                let tool_msg = build_tool_message(id, msg, tally)?;
+                let tool_msg = build_tool_message(id, msg, tally, content_drops)?;
                 placement.push_user(&mut out, tool_msg.content);
             }
             // Converse only models `user` and `assistant` roles, so an
@@ -313,10 +313,12 @@ fn withhold_developer_billing_block<'m>(
 /// images is ONE drop event against the lane's request-volume denominator,
 /// not three.
 ///
-/// The tool-result carriers are deliberately absent from this tally: their
-/// `Ok(None)` is wrapped by the caller as a `ConverseToolResultContent::Json`
-/// payload the model still receives, so there is no loss there to count.
-/// Every drop recorded here is a real absence from the emitted wire value.
+/// A tool-result carrier's `Ok(None)` is wrapped by the caller as a
+/// `ConverseToolResultContent::Json` payload the model still receives, so
+/// it is no loss, EXCEPT when that payload holds inline media: those bytes
+/// would reach the model as JSON text, so `tool_result_json` drops them and
+/// records `tool_result_media_unrepresentable` here. Every drop recorded
+/// here is a real absence from the emitted wire value.
 #[derive(Default)]
 struct ContentDropTally {
     image_source_unrepresentable: bool,
@@ -325,6 +327,7 @@ struct ContentDropTally {
     document_source_unrepresentable: bool,
     document_media_type_unsupported: bool,
     file_part_unrepresentable: bool,
+    tool_result_media_unrepresentable: bool,
 }
 
 impl ContentDropTally {
@@ -350,6 +353,9 @@ impl ContentDropTally {
         }
         if self.file_part_unrepresentable {
             record_translation_drop(super::LANE, "file_part_unrepresentable");
+        }
+        if self.tool_result_media_unrepresentable {
+            record_translation_drop(super::LANE, "tool_result_media_unrepresentable");
         }
     }
 }
@@ -1006,7 +1012,8 @@ fn translate_known_part(
             is_error,
             ..
         } => {
-            let mut result_content = translate_tool_result_content(id, content, tally)?;
+            let mut result_content =
+                translate_tool_result_content(id, content, tally, content_drops)?;
             ensure_min_tool_result_content(&mut result_content);
             Ok(Some(ConverseContentBlock::ToolResult {
                 tool_result: ConverseToolResult {
@@ -1594,21 +1601,28 @@ fn document_source(
     }
 }
 
+/// A bare object takes the same typed dispatch as an array element, so a
+/// lone image block is an image rather than a JSON blob; an object with no
+/// recognized `type` still takes the JSON fallback.
 fn translate_tool_result_content(
     id: &str,
     content: &Value,
     tally: &mut CitationsDropTally<'_>,
+    content_drops: &mut ContentDropTally,
 ) -> Result<Vec<ConverseToolResultContent>> {
     match content {
         Value::String(s) => Ok(vec![ConverseToolResultContent::Text { text: s.clone() }]),
         Value::Array(arr) => arr
             .iter()
-            .map(|v| translate_tool_result_array_element(id, v, tally))
+            .map(|v| translate_tool_result_array_element(id, v, tally, content_drops))
             .collect(),
         Value::Null => Ok(Vec::new()),
-        other => Ok(vec![ConverseToolResultContent::Json {
-            json: other.clone(),
-        }]),
+        other => Ok(vec![translate_tool_result_array_element(
+            id,
+            other,
+            tally,
+            content_drops,
+        )?]),
     }
 }
 
@@ -1636,52 +1650,75 @@ fn translate_tool_result_array_element(
     id: &str,
     v: &Value,
     tally: &mut CitationsDropTally<'_>,
+    content_drops: &mut ContentDropTally,
 ) -> Result<ConverseToolResultContent> {
     if let Value::String(s) = v {
         return Ok(ConverseToolResultContent::Text { text: s.clone() });
     }
     let Some(obj) = v.as_object() else {
-        return Ok(ConverseToolResultContent::Json { json: v.clone() });
+        return Ok(tool_result_json(id, v.clone(), content_drops));
     };
     let kind = obj.get("type").and_then(|t| t.as_str()).unwrap_or("");
-    match kind {
+    let typed = match kind {
         "text" => {
             let text = obj
                 .get("text")
                 .and_then(|t| t.as_str())
                 .unwrap_or("")
                 .to_string();
-            Ok(ConverseToolResultContent::Text { text })
+            return Ok(ConverseToolResultContent::Text { text });
         }
-        "image" => {
-            let Some(source) = obj.get("source") else {
-                return Ok(ConverseToolResultContent::Json { json: v.clone() });
-            };
-            // Same two-class policy as the canonical Parts path: reuse its
-            // translator so one image source shape cannot mean two things
-            // depending on which tool_result carrier it arrived in.
-            Ok(image_source_to_tool_result(id, source)?
-                .unwrap_or_else(|| ConverseToolResultContent::Json { json: v.clone() }))
-        }
-        "document" => {
-            let Some(source) = obj.get("source") else {
-                return Ok(ConverseToolResultContent::Json { json: v.clone() });
-            };
-            // Same divergence as the image arm: this carrier's fallback
-            // PRESERVES the payload, so an unreadable source wraps as JSON
-            // rather than failing the request. Delegated so one document
-            // source shape cannot mean two things depending on carrier.
-            Ok(document_to_tool_result(
+        // Same two-class policy as the canonical Parts path: reuse its
+        // translator so one image source shape cannot mean two things
+        // depending on which tool_result carrier it arrived in.
+        "image" => match obj.get("source") {
+            Some(source) => image_source_to_tool_result(id, source)?,
+            None => None,
+        },
+        // Same divergence as the image arm: this carrier's fallback
+        // PRESERVES the payload, so an unreadable source wraps as JSON
+        // rather than failing the request. Delegated so one document
+        // source shape cannot mean two things depending on carrier.
+        "document" => match obj.get("source") {
+            Some(source) => document_to_tool_result(
                 id,
                 source,
                 obj.get("title").and_then(|t| t.as_str()),
                 obj.get("citations"),
                 tally,
-            )?
-            .unwrap_or_else(|| ConverseToolResultContent::Json { json: v.clone() }))
-        }
-        _ => Ok(ConverseToolResultContent::Json { json: v.clone() }),
+            )?,
+            None => None,
+        },
+        "image_url" => obj.get("image_url").and_then(image_url_to_tool_result),
+        _ => None,
+    };
+    Ok(typed.unwrap_or_else(|| tool_result_json(id, v.clone(), content_drops)))
+}
+
+/// The JSON fallback for a tool-result element no typed variant holds: the
+/// model still receives it as structured data. A value holding inline media
+/// is the exception, since its bytes would reach the model as JSON text,
+/// costing their full length in tokens and carrying no image; it drops, and
+/// a short text placeholder keeps its position.
+///
+// TRANSLATION-DROP: lane=bedrock-converse class=tool_result_media_unrepresentable test=tool_result_media_the_wire_cannot_type_drops_with_a_placeholder_and_one_count
+fn tool_result_json(
+    id: &str,
+    json: Value,
+    content_drops: &mut ContentDropTally,
+) -> ConverseToolResultContent {
+    if crate::tool_result_blocks::carries_inline_media(&json) {
+        content_drops.tool_result_media_unrepresentable = true;
+        tracing::warn!(
+            provider = id,
+            block_type = %sanitize_for_log(json.get("type").and_then(|t| t.as_str()).unwrap_or("")),
+            "dropping tool result media Converse cannot type; a placeholder keeps its position"
+        );
+        return ConverseToolResultContent::Text {
+            text: crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER.to_string(),
+        };
     }
+    ConverseToolResultContent::Json { json }
 }
 
 /// Build a synthetic user-role message from a canonical `Role::Tool`
@@ -1694,6 +1731,7 @@ fn build_tool_message(
     id: &str,
     msg: &Message,
     tally: &mut CitationsDropTally<'_>,
+    content_drops: &mut ContentDropTally,
 ) -> Result<ConverseMessage> {
     // Sanitize to the charset the toolUse emit uses (via
     // `normalize_tool_calls`) so a result for an OpenAI-origin id still
@@ -1706,7 +1744,7 @@ fn build_tool_message(
         MessageContent::Text(t) => vec![ConverseToolResultContent::Text { text: t.clone() }],
         MessageContent::Parts(parts) => parts
             .iter()
-            .map(|p| translate_part_for_tool_result(id, p, tally))
+            .map(|p| translate_part_for_tool_result(id, p, tally, content_drops))
             .collect::<Result<Vec<_>>>()?,
         MessageContent::Null => Vec::new(),
     };
@@ -1783,52 +1821,84 @@ fn ttl_rank(ttl: &str) -> u8 {
 /// carries and then holds a non-string `data` or `media_type` fails the
 /// request; an absent or empty one forwards verbatim; every other source
 /// this egress cannot represent takes the JSON fallback, which still
-/// delivers the payload to the model.
+/// delivers the payload to the model unless it holds inline media. An
+/// OpenAI-shape `image_url` data URI and a base64 PDF `file` take the same
+/// image and document variants the plain message path gives them.
 fn translate_part_for_tool_result(
     id: &str,
     p: &ContentPart,
     tally: &mut CitationsDropTally<'_>,
+    content_drops: &mut ContentDropTally,
 ) -> Result<ConverseToolResultContent> {
-    match p {
+    let typed = match p {
         ContentPart::Known(KnownContentPart::Text { text, .. }) => {
-            Ok(ConverseToolResultContent::Text { text: text.clone() })
+            return Ok(ConverseToolResultContent::Text { text: text.clone() });
         }
         ContentPart::Known(KnownContentPart::Image { source, .. }) => {
-            Ok(image_source_to_tool_result(id, source)?
-                .unwrap_or_else(|| content_part_to_json_fallback(p)))
+            image_source_to_tool_result(id, source)?
+        }
+        ContentPart::Known(KnownContentPart::ImageUrl { image_url, .. }) => {
+            image_url_to_tool_result(image_url)
         }
         ContentPart::Known(KnownContentPart::Document {
             source,
             title,
             citations,
             ..
-        }) => Ok(
-            document_to_tool_result(id, source, title.as_deref(), citations.as_ref(), tally)?
-                .unwrap_or_else(|| content_part_to_json_fallback(p)),
-        ),
+        }) => document_to_tool_result(id, source, title.as_deref(), citations.as_ref(), tally)?,
+        ContentPart::Known(KnownContentPart::File { file, .. }) => {
+            match file_data_to_document_source(file) {
+                Some((source, title)) => {
+                    document_to_tool_result(id, &source, title.as_deref(), None, tally)?
+                }
+                None => None,
+            }
+        }
         _ => {
             tracing::debug!(
                 "tool_result Parts element falls back to Json wrap; \
                  canonical part type has no AWS toolResult variant"
             );
-            Ok(content_part_to_json_fallback(p))
+            None
         }
-    }
+    };
+    Ok(typed.unwrap_or_else(|| content_part_to_json_fallback(id, p, content_drops)))
 }
 
 /// Wrap a part this egress has no typed carrier for as an opaque JSON
-/// payload, so the model still receives it.
+/// payload through [`tool_result_json`].
 ///
 /// The `cache_control` marker is REMOVED from that payload rather than
 /// riding along inside it: the marker is carried once, as the sibling
 /// `cachePoint` after the enclosing `toolResult` (`tool_result_cache_point`),
 /// and an opaque blob is not a cache anchor.
-fn content_part_to_json_fallback(p: &ContentPart) -> ConverseToolResultContent {
+fn content_part_to_json_fallback(
+    id: &str,
+    p: &ContentPart,
+    content_drops: &mut ContentDropTally,
+) -> ConverseToolResultContent {
     let mut json = serde_json::to_value(p).unwrap_or(Value::Null);
     if let Some(obj) = json.as_object_mut() {
         obj.remove("cache_control");
     }
-    ConverseToolResultContent::Json { json }
+    tool_result_json(id, json, content_drops)
+}
+
+/// The toolResult `Image` variant for an OpenAI-shape `image_url` whose url
+/// is a base64 `data:` URI with a media type AWS's image table maps; `None`
+/// for any other url, which the caller's JSON fallback then judges.
+fn image_url_to_tool_result(image_url: &Value) -> Option<ConverseToolResultContent> {
+    let url = image_url.get("url").and_then(Value::as_str)?;
+    let (media_type, b64) = url.strip_prefix("data:")?.split_once(";base64,")?;
+    let format = media_type_to_image_format(media_type)?;
+    Some(ConverseToolResultContent::Image {
+        image: ConverseImage {
+            format,
+            source: ConverseImageSource {
+                bytes: b64.to_string(),
+            },
+        },
+    })
 }
 
 /// Translate a canonical Anthropic-shape image source into the AWS
@@ -1846,11 +1916,11 @@ fn image_source_to_tool_result(
     id: &str,
     source: &Value,
 ) -> Result<Option<ConverseToolResultContent>> {
-    // TRANSLATION-DROP: structural -- every caller wraps this None as a ConverseToolResultContent::Json, so the source rides to the model verbatim
+    // TRANSLATION-DROP: structural -- every caller hands this None to the JSON fallback, which keeps a source with no inline bytes and drops and counts one that has them
     let Some(obj) = source.as_object() else {
         return Ok(None);
     };
-    // TRANSLATION-DROP: structural -- every caller wraps this None as a ConverseToolResultContent::Json, so the source rides to the model verbatim
+    // TRANSLATION-DROP: structural -- every caller hands this None to the JSON fallback, which keeps a source with no inline bytes and drops and counts one that has them
     let Some(kind) = obj
         .get("type")
         .and_then(|v| v.as_str())
@@ -1858,7 +1928,7 @@ fn image_source_to_tool_result(
     else {
         return Ok(None);
     };
-    // TRANSLATION-DROP: structural -- every caller wraps this None as a ConverseToolResultContent::Json, so the source rides to the model verbatim
+    // TRANSLATION-DROP: structural -- every caller hands this None to the JSON fallback, which keeps a source with no inline bytes and drops and counts one that has them
     if kind != "base64" {
         return Ok(None);
     }
@@ -1878,7 +1948,7 @@ fn image_source_to_tool_result(
             RefusalReason::Unrepresentable,
         ));
     };
-    // TRANSLATION-DROP: structural -- every caller wraps this None as a ConverseToolResultContent::Json, so the source rides to the model verbatim
+    // TRANSLATION-DROP: structural -- every caller hands this None to the JSON fallback, which keeps a source with no inline bytes and drops and counts one that has them
     let Some(format) = forwarded_image_format(media_type) else {
         return Ok(None);
     };
@@ -1913,11 +1983,11 @@ fn document_to_tool_result(
     citations: Option<&Value>,
     tally: &mut CitationsDropTally<'_>,
 ) -> Result<Option<ConverseToolResultContent>> {
-    // TRANSLATION-DROP: structural -- every caller wraps this None as a ConverseToolResultContent::Json, so the source rides to the model verbatim
+    // TRANSLATION-DROP: structural -- every caller hands this None to the JSON fallback, which keeps a source with no inline bytes and drops and counts one that has them
     let Some(obj) = source.as_object() else {
         return Ok(None);
     };
-    // TRANSLATION-DROP: structural -- every caller wraps this None as a ConverseToolResultContent::Json, so the source rides to the model verbatim
+    // TRANSLATION-DROP: structural -- every caller hands this None to the JSON fallback, which keeps a source with no inline bytes and drops and counts one that has them
     let Some(kind) = obj
         .get("type")
         .and_then(|v| v.as_str())
@@ -1941,7 +2011,7 @@ fn document_to_tool_result(
             RefusalReason::Unrepresentable,
         ));
     };
-    // TRANSLATION-DROP: structural -- every caller wraps this None as a ConverseToolResultContent::Json, so the source rides to the model verbatim
+    // TRANSLATION-DROP: structural -- every caller hands this None to the JSON fallback, which keeps a source with no inline bytes and drops and counts one that has them
     let Some(format) = forwarded_document_format(media_type) else {
         return Ok(None);
     };
@@ -3144,8 +3214,13 @@ mod tests {
         };
 
         // Act
-        let result = build_tool_message(TEST_ID, &msg, &mut CitationsDropTally::new("test"))
-            .expect("Null-content tool message must translate");
+        let result = build_tool_message(
+            TEST_ID,
+            &msg,
+            &mut CitationsDropTally::new("test"),
+            &mut ContentDropTally::default(),
+        )
+        .expect("Null-content tool message must translate");
 
         // Assert
         let tool_result = result
@@ -3282,6 +3357,7 @@ mod tests {
             TEST_ID,
             &element,
             &mut CitationsDropTally::new("test"),
+            &mut ContentDropTally::default(),
         )
         .expect("a well-formed document element must translate");
         let ConverseToolResultContent::Document { document } = out else {
@@ -3334,6 +3410,7 @@ mod tests {
             TEST_ID,
             &element,
             &mut CitationsDropTally::new("test"),
+            &mut ContentDropTally::default(),
         )
         .expect("a base64 document element must translate");
         let ConverseToolResultContent::Document { document } = out else {
@@ -3985,6 +4062,7 @@ mod tests {
             TEST_ID,
             &raw_document_element(citations),
             &mut CitationsDropTally::new("test"),
+            &mut ContentDropTally::default(),
         )
         .expect("a well-formed document element must translate");
         let ConverseToolResultContent::Document { document } = out else {

@@ -346,3 +346,149 @@ fn representable_content_parts_advance_no_content_drop_counter() {
         "a request with nothing dropped must advance no content-drop counter"
     );
 }
+
+// ---------------------------------------------------------------------------
+// tool_result_media_unrepresentable -- inline media a tool result carries
+// that no Converse toolResult variant can type
+// ---------------------------------------------------------------------------
+
+fn tool_result_png_block(media_type: &str, b64: &str) -> Value {
+    json!({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": b64}})
+}
+
+/// Every shape of untypeable media, through both tool-result carriers: the
+/// raw Anthropic-shape array, a bare object, and the canonical tool turn.
+/// Each row drops the bytes, leaves the placeholder beside the sibling text,
+/// warns without the payload, and counts once.
+#[test]
+fn tool_result_media_the_wire_cannot_type_drops_with_a_placeholder_and_one_count() {
+    let b64 = crate::tool_result_blocks::fixture::png_base64();
+    let rows: Vec<(&str, Message)> = vec![
+        (
+            "raw array, unmapped image media type",
+            raw_tool_result_turn(json!([
+                {"type": "text", "text": "anchor"},
+                tool_result_png_block("image/heic", &b64),
+            ])),
+        ),
+        (
+            "raw array, media nested in an unmodeled block",
+            raw_tool_result_turn(json!([
+                {"type": "text", "text": "anchor"},
+                {"type": "search_result", "content": [tool_result_png_block("image/png", &b64)]},
+            ])),
+        ),
+        (
+            "raw bare object, unmapped document media type",
+            raw_tool_result_turn(json!({
+                "type": "document",
+                "source": {"type": "base64", "media_type": "application/vnd.sqlite3", "data": b64},
+            })),
+        ),
+        (
+            "tool turn, image_url data uri with an unmapped media type",
+            tool_turn(vec![
+                text_part("anchor"),
+                image_url_part(json!({"url": format!("data:image/heic;base64,{b64}")})),
+            ]),
+        ),
+        (
+            "tool turn, unmapped image media type",
+            tool_turn(vec![
+                text_part("anchor"),
+                image_part(json!({"type": "base64", "media_type": "image/heic", "data": b64})),
+            ]),
+        ),
+    ];
+    for (name, message) in rows {
+        // Arrange
+        let messages = vec![message];
+        let before = converse_drop_count("tool_result_media_unrepresentable");
+
+        // Act
+        let mut wire = Value::Null;
+        let events = capture_events(|| wire = emitted_wire_value(&messages));
+        let after = converse_drop_count("tool_result_media_unrepresentable");
+
+        // Assert
+        assert!(
+            !wire_contains(&wire, &b64),
+            "{name}: bytes reached the wire: {wire}"
+        );
+        assert!(
+            wire_texts(&wire)
+                .iter()
+                .any(|t| t == crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER),
+            "{name}: placeholder missing: {wire}"
+        );
+        assert!(
+            events.iter().any(|e| e.level == tracing::Level::WARN
+                && e.message.contains("dropping tool result media")),
+            "{name}: {events:?}"
+        );
+        assert!(
+            !format!("{events:?}").contains(&b64[..64]),
+            "{name}: payload in a log"
+        );
+        assert_eq!(after - before, 1, "{name}: one count for the request");
+    }
+}
+
+/// POSITIVE CONTROL: the canonical tool turn's `image_url` data URI with a
+/// mapped media type, and a bare image object on the raw carrier, ship as
+/// the typed toolResult image with the bytes in `source.bytes` only.
+#[test]
+fn tool_result_image_shapes_ship_as_the_typed_image_variant() {
+    let b64 = crate::tool_result_blocks::fixture::png_base64();
+    let rows = [
+        (
+            "tool turn image_url data uri",
+            tool_turn(vec![image_url_part(
+                json!({"url": format!("data:image/png;base64,{b64}")}),
+            )]),
+        ),
+        (
+            "raw bare image object",
+            raw_tool_result_turn(tool_result_png_block("image/png", &b64)),
+        ),
+    ];
+    for (name, message) in rows {
+        // Arrange
+        let messages = vec![message];
+        let before = converse_drop_count("tool_result_media_unrepresentable");
+
+        // Act
+        let wire = emitted_wire_value(&messages);
+        let after = converse_drop_count("tool_result_media_unrepresentable");
+
+        // Assert
+        let holders = crate::tool_result_blocks::fixture::strings_holding(&wire, &b64);
+        assert_eq!(holders.len(), 1, "{name}: {wire}");
+        assert_eq!(holders[0].0, "bytes", "{name}");
+        let image = &wire[0]["content"][0]["toolResult"]["content"][0]["image"];
+        assert_eq!(image["format"], "png", "{name}: {wire}");
+        assert_eq!(after - before, 0, "{name}");
+    }
+}
+
+/// A tool result value with no inline bytes keeps its JSON fallback: the
+/// drop is for media only.
+#[test]
+fn tool_result_json_without_media_is_kept_and_not_counted() {
+    // Arrange
+    let messages = vec![raw_tool_result_turn(json!([
+        {"type": "search_result", "title": "kept-search", "content": [{"type": "text", "text": "x"}]},
+    ]))];
+    let before = converse_drop_count("tool_result_media_unrepresentable");
+
+    // Act
+    let wire = emitted_wire_value(&messages);
+    let after = converse_drop_count("tool_result_media_unrepresentable");
+
+    // Assert
+    assert_eq!(
+        wire[0]["content"][0]["toolResult"]["content"][0]["json"]["title"],
+        "kept-search"
+    );
+    assert_eq!(after - before, 0);
+}

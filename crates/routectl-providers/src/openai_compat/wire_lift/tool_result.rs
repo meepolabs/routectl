@@ -371,7 +371,8 @@ fn mark_error_content(content: Value) -> Value {
 ///     backends (DeepSeek, older vLLM) 400 on an array here and accept
 ///     only a string.
 ///   - any other block kept -> the array of kept blocks
-/// - Object / scalar -> stringified JSON
+/// - Object holding inline media -> as a one-block array
+/// - Other object / scalar -> stringified JSON
 ///
 /// SEED-VERDICT: acceptance-seed -- every backend accepts the joined string, so
 /// no rejection could retire the join, and it rewrites tool history:
@@ -404,6 +405,11 @@ fn translate_tool_result_content(
                 return (Value::Array(kept), images);
             }
             (join_text_blocks(&kept), images)
+        }
+        // A lone block holding inline media takes the array path, so an
+        // image is lifted and hoisted rather than stringified.
+        other if crate::tool_result_blocks::carries_inline_media(&other) => {
+            translate_tool_result_content(lift, Value::Array(vec![other]), tally)
         }
         // Object or scalar: encode as string for OpenAI's wire (which
         // expects string content on tool messages outside of multimodal).

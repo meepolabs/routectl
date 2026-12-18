@@ -168,6 +168,35 @@ fn tool_result_image_hoists_into_following_user_message() {
     );
 }
 
+/// A tool result whose content is one bare image object (not wrapped in an
+/// array) is lifted and hoisted the same way, never stringified into the
+/// tool message; a bare object holding no media keeps its JSON text.
+#[test]
+fn a_bare_image_object_tool_result_is_hoisted_not_stringified() {
+    // Arrange
+    let b64 = crate::tool_result_blocks::fixture::png_base64();
+    let messages = json!([
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": image_block(&b64)},
+            {"type": "tool_result", "tool_use_id": "t2", "content": {"result": 42}}
+        ]}
+    ]);
+
+    // Act
+    let obj = run(messages);
+
+    // Assert
+    let msgs = obj["messages"].as_array().unwrap();
+    assert_eq!(roles(&obj), vec!["tool", "tool", "user"], "got: {msgs:?}");
+    assert_eq!(msgs[0]["content"], json!(""));
+    assert_eq!(msgs[1]["content"], json!(r#"{"result":42}"#));
+    assert_eq!(msgs[2]["content"], json!([image_url_part(&b64)]));
+    let wire = Value::Object(obj.clone());
+    let holders = crate::tool_result_blocks::fixture::strings_holding(&wire, &b64);
+    assert_eq!(holders.len(), 1, "base64 only in the image_url: {obj:?}");
+    assert_eq!(holders[0].0, "url");
+}
+
 #[test]
 fn parallel_tool_result_images_hoist_into_one_user_message_after_all_tools() {
     // Arrange -- two results of one parallel call turn, each with an image.

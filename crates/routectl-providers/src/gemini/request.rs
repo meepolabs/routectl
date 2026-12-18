@@ -78,6 +78,7 @@ struct GeminiDropTally {
     schema_keyword_unsupported: bool,
     reasoning_effort_unrecognized: bool,
     system_part_unrepresentable: bool,
+    tool_result_media_unrepresentable: bool,
 }
 
 impl GeminiDropTally {
@@ -146,6 +147,10 @@ impl GeminiDropTally {
             (
                 self.system_part_unrepresentable,
                 "system_part_unrepresentable",
+            ),
+            (
+                self.tool_result_media_unrepresentable,
+                "tool_result_media_unrepresentable",
             ),
         ] {
             if fired {
@@ -626,9 +631,7 @@ fn build_contents(
                         serde_json::json!({"content": t})
                     }
                     MessageContent::Parts(parts) => {
-                        let texts: Vec<String> =
-                            parts.iter().filter_map(extract_text_from_part).collect();
-                        serde_json::json!({"content": texts.join("\n")})
+                        serde_json::json!({"content": tool_turn_text(provider_id, parts, tally)})
                     }
                     MessageContent::Null => serde_json::json!({}),
                 };
@@ -1023,7 +1026,7 @@ fn content_part_to_part(
                 );
                 Ok(Some(function_response_part(FunctionResponsePart {
                     name,
-                    response: content.clone(),
+                    response: tool_result_response(provider_id, content, tally),
                 })))
             }
             KnownContentPart::Thinking {
@@ -1156,11 +1159,90 @@ fn content_part_to_part(
     }
 }
 
-fn extract_text_from_part(part: &ContentPart) -> Option<String> {
-    match part {
-        ContentPart::Known(KnownContentPart::Text { text, .. }) => Some(text.clone()),
-        _ => None,
+/// The text a canonical tool turn's `functionResponse` carries: its text
+/// parts joined by newlines, with the media placeholder where a media part
+/// sat. Other non-text parts carry nothing into the response.
+fn tool_turn_text(provider_id: &str, parts: &[ContentPart], tally: &mut GeminiDropTally) -> String {
+    let mut texts: Vec<String> = Vec::with_capacity(parts.len());
+    for part in parts {
+        match part {
+            ContentPart::Known(KnownContentPart::Text { text, .. }) => texts.push(text.clone()),
+            media if is_media_part(media) => {
+                texts.push(drop_tool_result_media(provider_id, media.type_tag(), tally).into());
+            }
+            _ => {}
+        }
     }
+    texts.join("\n")
+}
+
+/// Whether a canonical part is an image or file, or holds inline media.
+fn is_media_part(part: &ContentPart) -> bool {
+    match part {
+        ContentPart::Known(
+            KnownContentPart::Image { .. }
+            | KnownContentPart::ImageUrl { .. }
+            | KnownContentPart::File { .. }
+            | KnownContentPart::Document { .. },
+        ) => true,
+        ContentPart::Other { extras, .. } => extras
+            .values()
+            .any(crate::tool_result_blocks::carries_inline_media),
+        ContentPart::Known(_) => false,
+    }
+}
+
+/// An Anthropic-shape `tool_result.content` as the `functionResponse`
+/// carries it: verbatim, except that each element holding inline media is
+/// replaced by a text block naming the omission, and a bare value holding
+/// media by the placeholder string. A url image reference carries no bytes
+/// and stays.
+fn tool_result_response(provider_id: &str, content: &Value, tally: &mut GeminiDropTally) -> Value {
+    let block_type = |v: &Value| {
+        v.get("type")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_default()
+    };
+    match content {
+        Value::Array(blocks) => Value::Array(
+            blocks
+                .iter()
+                .map(|block| {
+                    if crate::tool_result_blocks::carries_inline_media(block) {
+                        let text = drop_tool_result_media(provider_id, &block_type(block), tally);
+                        serde_json::json!({"type": "text", "text": text})
+                    } else {
+                        block.clone()
+                    }
+                })
+                .collect(),
+        ),
+        other if crate::tool_result_blocks::carries_inline_media(other) => {
+            Value::String(drop_tool_result_media(provider_id, &block_type(other), tally).into())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Drop one piece of tool-result media and return the placeholder text
+/// that keeps its position. `functionResponse` is structured data the
+/// model reads as text, so bytes placed there would bill as prose and carry
+/// no image; the `parts` member that can hold media is limited to newer
+/// models and has no wire evidence on this egress yet.
+/// TRANSLATION-DROP: lane=gemini class=tool_result_media_unrepresentable test=tool_result_media_drops_with_a_placeholder_and_one_count
+fn drop_tool_result_media(
+    provider_id: &str,
+    block_type: &str,
+    tally: &mut GeminiDropTally,
+) -> &'static str {
+    tally.tool_result_media_unrepresentable = true;
+    tracing::warn!(
+        provider = %provider_id,
+        block_type = %sanitize_for_log(block_type),
+        "gemini: dropping tool result media; a placeholder keeps its position"
+    );
+    crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER
 }
 
 /// Convert an OpenAI-shape tool_call JSON value to a `functionCall` Part.
@@ -4496,6 +4578,7 @@ mod tests {
     // The three-assertion pinning set for every counted drop, plus the lane
     // denominator, lives in a sibling fragment so this file stays navigable.
     include!("request_drop_counter_tests.rs");
+    include!("request_tool_result_media_tests.rs");
     include!("request_fingerprint_tests.rs");
     include!("request_extras_boundary_tests.rs");
     include!("request_later_system_turn_tests.rs");

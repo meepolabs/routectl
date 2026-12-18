@@ -67,6 +67,9 @@ The [README](README.md#install) has the details.
   `seat_selection`.
 - **A request too large for a model's context window** is not sent again to another chain entry on the same
   upstream model; an entry on the same model stays a fallback only when it declares a larger `context_window`.
+- **Images returned by tools** reach a non-Anthropic model as images (an `input_image` on OpenAI Responses, an
+  image block on Bedrock Converse), never as base64 text; where a route has no place for one in a tool result,
+  it is dropped, counted and replaced by a short note.
 - **Amazon Bedrock** over Invoke, Converse and the Bedrock Mantle routes, with AWS profiles, the default
   credential chain or a bearer key.
 - **Releases you can install:** binaries for four platforms, a signed `SHA256SUMS`, an install script, a
