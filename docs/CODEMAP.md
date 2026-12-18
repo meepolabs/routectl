@@ -10540,8 +10540,9 @@ Dev-dependency crate: shared test doubles and harnesses every other crate's
 - `src/child_process.rs` -- `in_child(module, test, extra_env, body)` /
   `is_child`: runs one test's body in a child copy of the test binary over a
   scratch config home and an allowlisted environment, with a bounded wait, a
-  bounded pipe drain that fails when a descendant keeps a pipe open, and a
-  pass marker; callable from any crate's tests
+  bounded pipe drain that fails when a descendant keeps a pipe open or a read
+  fails, a drop that never waits on the pipes and reports any still open, and
+  a pass marker; callable from any crate's tests
 
 ## scripts/ -- the capture container path and fixture promotion
 

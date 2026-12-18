@@ -5,7 +5,7 @@
 //! or integration test binary.
 
 use std::ffi::OsStr;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
@@ -35,8 +35,13 @@ const CHILD_DEADLINE: Duration = Duration::from_mins(5);
 
 /// How long the pipe readers may take to reach end of file once the child
 /// has exited or been killed. Past it a descendant still holds a pipe, and
-/// waiting longer could wait forever.
-const DRAIN_GRACE: Duration = Duration::from_secs(5);
+/// waiting longer could wait forever. Shorter in this crate's own tests so a
+/// fixture descendant can outlive it without slowing the suite.
+const DRAIN_GRACE: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(5)
+};
 
 /// The only inherited variables: what the test binary itself needs to start,
 /// find its temp dir and report a failure. Everything else (credentials,
@@ -202,28 +207,72 @@ struct ChildRun {
     stderr: String,
 }
 
+/// A pipe reader's thread: the pipe's text, or the error that ended the read.
+type Reader = JoinHandle<std::io::Result<String>>;
+
+/// What one pipe reader yielded by the time the run stopped waiting for it.
+enum Drained {
+    Read(String),
+    Failed(std::io::Error),
+    Lingering,
+}
+
+impl Drained {
+    fn into_text(self) -> String {
+        match self {
+            Self::Read(text) => text,
+            Self::Failed(_) | Self::Lingering => String::new(),
+        }
+    }
+
+    fn shown(&self) -> &str {
+        match self {
+            Self::Read(text) => text,
+            Self::Failed(_) => "<read failed>",
+            Self::Lingering => "<truncated>",
+        }
+    }
+}
+
 /// A spawned child and the readers draining its pipes. Dropping it kills the
-/// child if it is still running, reaps it, and joins every reader that ends
-/// within [`DRAIN_GRACE`], so no exit from [`spawn_and_wait`], a panic
-/// included, leaves the child behind or blocks on a pipe a descendant holds.
+/// child if it is still running and reaps it, without waiting on the
+/// readers: a reader that has not reached end of file is left to end once
+/// the last holder of its pipe closes it, and `report` is given a note
+/// naming the test and the pipe. The drop never panics.
 struct Spawned {
+    path: String,
     child: Child,
-    stdout: Option<JoinHandle<String>>,
-    stderr: Option<JoinHandle<String>>,
+    stdout: Option<Reader>,
+    stderr: Option<Reader>,
+    report: Box<dyn FnMut(&str) + Send>,
 }
 
 impl Drop for Spawned {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let readers = [self.stdout.take(), self.stderr.take()];
-        let deadline = Instant::now() + DRAIN_GRACE;
-        for reader in readers.into_iter().flatten() {
-            if let Some(reader) = finished_by(reader, deadline) {
-                let _ = reader.join();
-            }
+        let open: Vec<&str> = [
+            ("stdout", self.stdout.take()),
+            ("stderr", self.stderr.take()),
+        ]
+        .into_iter()
+        .filter(|(_, reader)| reader.as_ref().is_some_and(|reader| !reader.is_finished()))
+        .map(|(name, _)| name)
+        .collect();
+        if !open.is_empty() {
+            let note = format!(
+                "the {} child was dropped before its {} reached end of file; \
+                 a descendant may still hold them, output discarded",
+                self.path,
+                open.join(" and ")
+            );
+            (self.report)(&note);
         }
     }
+}
+
+fn write_to_stderr(note: &str) {
+    let _ = writeln!(std::io::stderr(), "{note}");
 }
 
 /// Spawn `command` with both pipes drained by reader threads.
@@ -232,9 +281,11 @@ fn spawn(mut command: Command, path: &str) -> Spawned {
         .spawn()
         .unwrap_or_else(|why| panic!("spawn the {path} child: {why}"));
     let mut spawned = Spawned {
+        path: path.to_owned(),
         child,
         stdout: None,
         stderr: None,
+        report: Box::new(write_to_stderr),
     };
     let stdout = spawned.child.stdout.take().expect("piped stdout");
     spawned.stdout = Some(drain(stdout, "stdout").expect("start the stdout reader"));
@@ -243,7 +294,9 @@ fn spawn(mut command: Command, path: &str) -> Spawned {
     spawned
 }
 
-/// Run `command` to completion, killing it once `deadline` passes.
+/// Run `command` to completion, killing it once `deadline` passes. Fails
+/// when the child was killed, or when either pipe failed to read or did not
+/// reach end of file within [`DRAIN_GRACE`] of the child ending.
 fn spawn_and_wait(command: Command, path: &str, deadline: Duration) -> ChildRun {
     let mut spawned = spawn(command, path);
     let started = Instant::now();
@@ -263,29 +316,45 @@ fn spawn_and_wait(command: Command, path: &str, deadline: Duration) -> ChildRun 
     let drained = Instant::now() + DRAIN_GRACE;
     let stdout = join_reader(spawned.stdout.take(), drained);
     let stderr = join_reader(spawned.stderr.take(), drained);
-    let killed = finished.is_none().then(|| {
-        format!(
-            "the {path} child did not finish within {}ms and was killed\n",
-            deadline.as_millis()
-        )
-    });
-    let lingering: Vec<&str> = [("stdout", &stdout), ("stderr", &stderr)]
-        .into_iter()
-        .filter_map(|(name, output)| output.is_none().then_some(name))
-        .collect();
-    assert!(
-        killed.is_none() && lingering.is_empty(),
-        "{}{}--- child stdout ---\n{}\n--- child stderr ---\n{}",
-        killed.unwrap_or_default(),
-        lingering_note(path, &lingering),
-        stdout.as_deref().unwrap_or("<truncated>"),
-        stderr.as_deref().unwrap_or("<truncated>"),
-    );
+    let killed = finished.is_none().then_some(deadline);
+    if let Some(failure) = run_failure(path, killed, &[("stdout", &stdout), ("stderr", &stderr)]) {
+        panic!("{failure}");
+    }
     ChildRun {
         status,
-        stdout: stdout.unwrap_or_default(),
-        stderr: stderr.unwrap_or_default(),
+        stdout: stdout.into_text(),
+        stderr: stderr.into_text(),
     }
+}
+
+/// Why a run fails, or `None` when the child finished in time and both pipes
+/// read to end of file. `killed` is the deadline the child overran.
+fn run_failure(path: &str, killed: Option<Duration>, pipes: &[(&str, &Drained)]) -> Option<String> {
+    let mut failure = String::new();
+    if let Some(deadline) = killed {
+        failure += &format!(
+            "the {path} child did not finish within {}ms and was killed\n",
+            deadline.as_millis()
+        );
+    }
+    let lingering: Vec<&str> = pipes
+        .iter()
+        .filter(|(_, drained)| matches!(drained, Drained::Lingering))
+        .map(|(name, _)| *name)
+        .collect();
+    failure += &lingering_note(path, &lingering);
+    for (name, drained) in pipes {
+        if let Drained::Failed(why) = drained {
+            failure += &format!("reading the {path} child's {name} failed: {why}\n");
+        }
+    }
+    if failure.is_empty() {
+        return None;
+    }
+    for (name, drained) in pipes {
+        failure += &format!("--- child {name} ---\n{}\n", drained.shown());
+    }
+    Some(failure)
 }
 
 fn lingering_note(path: &str, lingering: &[&str]) -> String {
@@ -300,15 +369,20 @@ fn lingering_note(path: &str, lingering: &[&str]) -> String {
     )
 }
 
-/// The reader's output, or `None` when it has not reached end of file by
-/// `deadline`. An unfinished reader is detached: it ends once the last
-/// holder of its pipe closes it.
-fn join_reader(reader: Option<JoinHandle<String>>, deadline: Instant) -> Option<String> {
-    let reader = finished_by(reader.expect("a started reader"), deadline)?;
-    Some(reader.join().expect("the reader thread"))
+/// What the reader yielded, or [`Drained::Lingering`] when it has not
+/// reached end of file by `deadline`. An unfinished reader is detached: it
+/// ends once the last holder of its pipe closes it.
+fn join_reader(reader: Option<Reader>, deadline: Instant) -> Drained {
+    let Some(reader) = finished_by(reader.expect("a started reader"), deadline) else {
+        return Drained::Lingering;
+    };
+    match reader.join().expect("the reader thread") {
+        Ok(text) => Drained::Read(text),
+        Err(why) => Drained::Failed(why),
+    }
 }
 
-fn finished_by(reader: JoinHandle<String>, deadline: Instant) -> Option<JoinHandle<String>> {
+fn finished_by(reader: Reader, deadline: Instant) -> Option<Reader> {
     while !reader.is_finished() {
         if Instant::now() >= deadline {
             return None;
@@ -318,13 +392,13 @@ fn finished_by(reader: JoinHandle<String>, deadline: Instant) -> Option<JoinHand
     Some(reader)
 }
 
-fn drain(mut pipe: impl Read + Send + 'static, name: &str) -> std::io::Result<JoinHandle<String>> {
+fn drain(mut pipe: impl Read + Send + 'static, name: &str) -> std::io::Result<Reader> {
     std::thread::Builder::new()
         .name(format!("test-child-{name}"))
         .spawn(move || {
             let mut bytes = Vec::new();
-            let _ = pipe.read_to_end(&mut bytes);
-            String::from_utf8_lossy(&bytes).into_owned()
+            pipe.read_to_end(&mut bytes)?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
         })
 }
 

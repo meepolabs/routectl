@@ -1,9 +1,13 @@
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-use super::{CONFIG_SUBDIR, MARKER_FILE, check_child_env};
+use super::{
+    CONFIG_SUBDIR, Drained, MARKER_FILE, check_child_env, drain, join_reader, run_failure,
+};
 #[cfg(unix)]
-use super::{spawn, spawn_and_wait};
+use super::{DRAIN_GRACE, spawn, spawn_and_wait};
 
 /// Row name, marker value, scratch variable, config home variable, accepted.
 type EnvRow<'a> = (&'a str, &'a str, Option<&'a OsStr>, Option<&'a OsStr>, bool);
@@ -77,148 +81,208 @@ fn check_child_env_accepts_only_a_scratch_root_this_helper_laid_out() {
     }
 }
 
+/// A pipe that yields `prefix` and then fails, like a read error mid-stream.
+struct BrokenPipe {
+    prefix: &'static [u8],
+}
+
+impl Read for BrokenPipe {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.prefix.is_empty() {
+            return Err(std::io::Error::other("synthetic read failure"));
+        }
+        let len = self.prefix.len().min(buf.len());
+        buf[..len].copy_from_slice(&self.prefix[..len]);
+        self.prefix = &self.prefix[len..];
+        Ok(len)
+    }
+}
+
+#[test]
+fn a_pipe_read_error_fails_the_run_and_names_the_pipe() {
+    let rows: [(&str, &'static [u8]); 2] = [
+        ("fails before any output", b""),
+        (
+            "fails after a passing summary",
+            b"routectl-test-child-passed\ntest result: ok. 1 passed;\n",
+        ),
+    ];
+    for (row, prefix) in rows {
+        // Arrange
+        let reader = drain(BrokenPipe { prefix }, "stdout").expect("start the reader");
+        let stderr = Drained::Read(String::new());
+
+        // Act
+        let stdout = join_reader(Some(reader), Instant::now() + Duration::from_secs(5));
+        let failure = run_failure(
+            "some::row",
+            None,
+            &[("stdout", &stdout), ("stderr", &stderr)],
+        );
+
+        // Assert
+        let failure = failure.unwrap_or_else(|| panic!("{row}: a read error passed the run"));
+        assert!(
+            failure.contains("child's stdout failed: synthetic read failure"),
+            "{row}: {failure}"
+        );
+    }
+}
+
+/// Marks this module's fixture processes, so a leftover one can be found by
+/// its command line.
+#[cfg(unix)]
+const FIXTURE_MARKER: &str = "routectl-testkit-drain-fixture";
+
+/// How long a fixture descendant holds the child's pipes before it ends by
+/// itself: past [`DRAIN_GRACE`] and past each row's bound.
+#[cfg(unix)]
+const DESCENDANT_SECS: u64 = 4;
+
+/// A shell child that starts a descendant holding both its pipes, creates
+/// `<dir>/ready` once that descendant exists, then runs `tail`. The
+/// descendant creates `<dir>/ready.ended` as its last act.
+#[cfg(unix)]
+fn lingering_child(tail: &str, dir: &Path) -> std::process::Command {
+    use std::process::{Command, Stdio};
+    let script = format!(
+        "sh -c 'sleep {DESCENDANT_SECS}; : > \"$1\"' {FIXTURE_MARKER} \"$1.ended\" & \
+         : > \"$1\"; {tail}"
+    );
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", &script, "sh"])
+        .arg(dir.join("ready"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+/// Wait until `path` exists, failing past `bound`.
+#[cfg(unix)]
+fn wait_for_file(path: &Path, bound: Duration) {
+    let waiting = Instant::now();
+    while !path.exists() {
+        assert!(
+            waiting.elapsed() < bound,
+            "{} never appeared",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// How a lingering-pipe row ends its child.
 #[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Ending {
     /// The child exits by itself; its descendant keeps the pipes open.
     Exits,
-    /// The child overruns its deadline and is killed.
-    Overruns,
+    /// The child overruns this deadline and is killed.
+    Overruns(Duration),
     /// The run is dropped while the child still runs, as on a panic.
     Dropped,
 }
 
-/// Row name, how the child ends, the shell tail after it starts its
-/// descendant, and the fragments the failure must name (`None`: the run is
-/// dropped and only has to return).
+/// What a row's run left behind: the failure or drop note (`None` when the
+/// run passed silently) and how long the ending step took.
 #[cfg(unix)]
-type PipeRow = (
-    &'static str,
-    Ending,
-    &'static str,
-    Option<&'static [&'static str]>,
-);
+type Outcome = (Option<String>, Duration);
+
+#[cfg(unix)]
+fn end_run(ending: Ending, dir: &Path, path: &'static str) -> Outcome {
+    match ending {
+        Ending::Exits => wait_out(lingering_child("exit 0", dir), path, Duration::from_mins(1)),
+        Ending::Overruns(deadline) => {
+            wait_out(lingering_child("exec sleep 60", dir), path, deadline)
+        }
+        Ending::Dropped => {
+            let mut spawned = spawn(lingering_child("exec sleep 60", dir), path);
+            let (sender, notes) = std::sync::mpsc::channel();
+            spawned.report = Box::new(move |note| {
+                let _ = sender.send(note.to_owned());
+            });
+            wait_for_file(&dir.join("ready"), Duration::from_secs(10));
+            let dropping = Instant::now();
+            drop(spawned);
+            (notes.try_recv().ok(), dropping.elapsed())
+        }
+    }
+}
+
+#[cfg(unix)]
+fn wait_out(command: std::process::Command, path: &str, deadline: Duration) -> Outcome {
+    let started = Instant::now();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drop(spawn_and_wait(command, path, deadline));
+    }));
+    (
+        result.err().map(|panic| panic_text(&*panic)),
+        started.elapsed(),
+    )
+}
 
 #[cfg(unix)]
 #[test]
 fn a_descendant_holding_the_child_pipes_fails_the_run_within_a_bound() {
-    use std::process::{Command, Stdio};
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
 
-    // Arrange: each child starts a descendant that inherits both pipes and
-    // outlives the test's own bound, then records both pids.
-    const DESCENDANT_SECS: &str = "30";
-    const TEST_BOUND: Duration = Duration::from_secs(15);
-    let rows: [PipeRow; 3] = [
+    // Arrange: each row's child leaves a descendant holding both pipes for
+    // longer than the row may take, so only a bounded drain meets the bound.
+    // The bound covers the whole run for the exit and deadline rows, and the
+    // drop alone for the drop row.
+    const RUN_BOUND: Duration = Duration::from_secs(3);
+    const DROP_BOUND: Duration = Duration::from_millis(500);
+    assert!(DRAIN_GRACE + Duration::from_millis(500) * 2 < RUN_BOUND);
+    assert!(RUN_BOUND < Duration::from_secs(DESCENDANT_SECS));
+    let rows: [(&str, Ending, Duration, &[&str]); 3] = [
         (
             "child exits",
             Ending::Exits,
-            "exit 0",
-            Some(&["still holds", "stdout"]),
+            RUN_BOUND,
+            &["the child exits child still holds its stdout and stderr open"],
         ),
         (
             "child overruns its deadline",
-            Ending::Overruns,
-            "exec sleep 60",
-            Some(&["was killed", "still holds"]),
+            Ending::Overruns(Duration::from_millis(500)),
+            RUN_BOUND,
+            &["did not finish within 500ms and was killed", "still holds"],
         ),
-        ("run dropped", Ending::Dropped, "exec sleep 60", None),
+        (
+            "run dropped",
+            Ending::Dropped,
+            DROP_BOUND,
+            &["the run dropped child was dropped before its stdout and stderr"],
+        ),
     ];
     let dir = tempfile::tempdir().expect("tempdir");
-    let started = Instant::now();
     let mut pending = Vec::new();
-    for (row, ending, tail, _) in rows {
-        let pid_file = dir.path().join(row.replace(' ', "-"));
-        let mut command = Command::new("sh");
-        command
-            .args([
-                "-c",
-                &format!("sleep {DESCENDANT_SECS} & echo $$ $! > \"$1\"; {tail}"),
-            ])
-            .args(["sh", pid_file.to_str().expect("a UTF-8 temp path")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+    for (row, ending, _, _) in rows {
+        let row_dir = dir.path().join(row.replace(' ', "-"));
+        std::fs::create_dir(&row_dir).expect("row dir");
         let (sender, outcome) = mpsc::channel();
-        let watched = pid_file.clone();
+        let thread_dir = row_dir.clone();
         std::thread::spawn(move || {
             // Act
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match ending {
-                Ending::Exits => drop(spawn_and_wait(command, row, Duration::from_mins(1))),
-                Ending::Overruns => drop(spawn_and_wait(command, row, Duration::from_secs(2))),
-                Ending::Dropped => {
-                    let spawned = spawn(command, row);
-                    wait_for(|| watched.exists(), "the pid file");
-                    drop(spawned);
-                }
-            }));
-            let _ = sender.send(result.map_err(|panic| panic_text(&*panic)));
+            let _ = sender.send(end_run(ending, &thread_dir, row));
         });
-        pending.push((row, pid_file, outcome));
+        pending.push((row_dir, outcome));
     }
 
     // Assert
-    let mut failures = Vec::new();
-    let mut pids = Vec::new();
-    for ((row, pid_file, outcome), (_, _, _, names)) in pending.into_iter().zip(rows) {
-        let waited = outcome.recv_timeout(TEST_BOUND.saturating_sub(started.elapsed()));
-        if let Ok(recorded) = std::fs::read_to_string(&pid_file) {
-            pids.extend(
-                recorded
-                    .split_whitespace()
-                    .map(|pid| pid.parse::<i32>().expect("a pid")),
-            );
+    for ((row_dir, outcome), (row, _, bound, names)) in pending.into_iter().zip(rows) {
+        let (text, took) = outcome
+            .recv_timeout(RUN_BOUND + Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("{row}: never returned"));
+        assert!(took < bound, "{row}: took {took:?}, past {bound:?}");
+        let text = text.unwrap_or_else(|| panic!("{row}: ended without naming the held pipes"));
+        for name in names {
+            assert!(text.contains(name), "{row}: does not name {name:?}: {text}");
         }
-        match (waited, names) {
-            (Err(_), _) => failures.push(format!("{row}: still running after {TEST_BOUND:?}")),
-            (Ok(Ok(())), Some(_)) => failures.push(format!("{row}: passed with truncated output")),
-            (Ok(Err(text)), Some(names)) if !names.iter().all(|name| text.contains(name)) => {
-                failures.push(format!("{row}: failure does not name {names:?}: {text}"));
-            }
-            (Ok(Err(text)), None) => failures.push(format!("{row}: drop panicked: {text}")),
-            _ => {}
-        }
+        let lifetime = Duration::from_secs(DESCENDANT_SECS + 10);
+        wait_for_file(&row_dir.join("ready.ended"), lifetime);
     }
-    for pid in &pids {
-        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(*pid), nix::sys::signal::SIGKILL);
-    }
-    wait_for(
-        || pids.iter().all(|pid| !alive(*pid)),
-        "every child and descendant to be gone",
-    );
-    assert_eq!(pids.len(), 6, "each row records its child and descendant");
-    assert!(failures.is_empty(), "{failures:#?}");
-    #[cfg(target_os = "linux")]
-    wait_for(|| reader_threads() == 0, "every pipe reader to end");
-}
-
-#[cfg(unix)]
-fn wait_for(done: impl Fn() -> bool, what: &str) {
-    let started = std::time::Instant::now();
-    while !done() {
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(10),
-            "timed out waiting for {what}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
-#[cfg(unix)]
-fn alive(pid: i32) -> bool {
-    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
-}
-
-/// Live threads of this process named like the pipe readers.
-#[cfg(target_os = "linux")]
-fn reader_threads() -> usize {
-    std::fs::read_dir("/proc/self/task")
-        .expect("list this process's threads")
-        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
-        .filter(|name| name.starts_with("test-child-"))
-        .count()
 }
 
 #[cfg(unix)]
