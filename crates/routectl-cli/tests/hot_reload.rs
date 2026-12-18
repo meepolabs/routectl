@@ -148,16 +148,13 @@ const RESTIMULUS_INTERVAL: Duration = Duration::from_secs(1);
 /// (returns true) or `max_wait` elapses (returns false).
 ///
 /// A write to a watched path is NOT reliably delivered to the watcher, and
-/// the loss is not confined to a startup window. The best-understood case is
-/// watch arming: the inotify watch is armed on notify's background
-/// event-loop thread AFTER `spawn_watcher` returns -- `debouncer.watch()`
-/// only enqueues the `add_watch`, it does not block on it (this is why the
-/// file_watch.rs unit tests interpose a `SETTLE_MS` sleep before their first
-/// mutation), and the server answers `/health` before that watch is live. But
-/// a single write has also been observed never delivered LONG AFTER the watch
-/// was provably armed -- with an earlier marker config on the same path
-/// already reloaded. Atomic-rename delivery through debouncing is best-effort
-/// at every point in a server's life, not just at boot.
+/// the loss is not confined to a startup window. Watch arming is not the
+/// cause on Linux: `debouncer.watch()` returns only after notify's event-loop
+/// thread has added the inotify watch, and the daemon arms it before it
+/// starts serving. But a single write has been observed never delivered LONG
+/// AFTER the watch was armed -- with an earlier marker config on the same
+/// path already reloaded. Atomic-rename delivery through debouncing is
+/// best-effort at every point in a server's life, not just at boot.
 ///
 /// There is no fs-event re-delivery, so a dropped event means the reload
 /// simply never fires: a bare write plus a fixed sleep can observe NOTHING
