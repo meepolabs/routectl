@@ -894,9 +894,17 @@ async fn the_aggregate_member_serializes_the_standalone_payload() {
 
 // ------------------------------------------------- a lapsed breaker cooldown
 
+/// Far longer than the gap between the failure and the first endpoint read,
+/// so that read sees the breaker still inside its window.
+const LAPSE_COOLDOWN: Duration = Duration::from_hours(1);
+
 /// A lane whose breaker opened and whose cooldown has since lapsed, with no
 /// request succeeding on it, has not served anything since it failed: its
 /// row does not read `ok`.
+///
+/// The breaker dates its window with the monotonic clock, which a paused
+/// tokio clock does not move, so the window is lapsed by re-opening the
+/// breaker with a zero cooldown.
 #[tokio::test]
 async fn a_lane_past_its_cooldown_without_a_success_does_not_read_ok() {
     // Arrange
@@ -904,7 +912,8 @@ async fn a_lane_past_its_cooldown_without_a_success_does_not_read_ok() {
         "version = {CURRENT_CONFIG_VERSION}\n[retry]\nmax_attempts = 1\n\n\
          [providers.hop]\nformat = \"openai-chat\"\nbase_url = \"https://hop.example.invalid/v1\"\n\
          credential = \"env://MODELS_LAPSE_TEST_KEY\"\nauth = \"bearer\"\n\
-         circuit_failures = 1\ncircuit_cooldown_ms = 100\n"
+         circuit_failures = 1\ncircuit_cooldown_ms = {}\n",
+        LAPSE_COOLDOWN.as_millis()
     ))
     .expect("fixture config parses");
     let failing: Arc<dyn Provider> = Arc::new(ServerError);
@@ -917,14 +926,19 @@ async fn a_lane_past_its_cooldown_without_a_success_does_not_read_ok() {
         .complete_with_options(request("lapse"), Default::default())
         .await;
     assert!(dispatched.result.is_err(), "premise: the request fails");
-    let state = status_state(router);
+    let served = Arc::new(ArcSwap::from_pointee(router));
+    let app = AppState::for_test(Arc::clone(&served));
+    let state = Arc::new(StatusState::from_app(&app, None, DaemonMeta::for_test()));
     let open = get(&state, "/status/models").await;
     assert_eq!(
         row(&open, "hop#up-lapse")["state"],
         "breaker_open",
         "premise"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    assert!(
+        served.load().force_open_breaker("lapse", Duration::ZERO),
+        "premise: the lane has a breaker slot"
+    );
 
     // Act
     let lapsed = get(&state, "/status/models").await;
@@ -934,4 +948,52 @@ async fn a_lane_past_its_cooldown_without_a_success_does_not_read_ok() {
     assert_ne!(lane["state"], "ok", "no request has succeeded: {lane}");
     assert_eq!(lane["state"], "breaker_retrying", "{lane}");
     assert!(lane["since_ms"].is_i64(), "dated from the opening: {lane}");
+}
+
+/// An open or retrying breaker row is dated from the circuit's first
+/// opening, not from its latest re-opening or from the read. The fixture
+/// gate opened first five minutes before the read and last re-opened
+/// twenty seconds before it.
+#[test]
+fn a_breaker_row_is_dated_from_the_first_opening() {
+    // Arrange
+    let targets: Vec<RouteTargetStatus> = fixture_targets()
+        .into_iter()
+        .filter_map(|target| {
+            let gate = match target.state_key.as_str() {
+                "sonnet" => gate_of(None, CircuitPhase::HalfOpenReady, false),
+                "glm" => gate_of(
+                    Some(EligibilityReason::BreakerOpen),
+                    CircuitPhase::Open,
+                    false,
+                ),
+                _ => return None,
+            };
+            Some(RouteTargetStatus { gate, ..target })
+        })
+        .collect();
+    let first_opened_ms = FIXTURE_NOW_MS - 300_000;
+    let reopened_ms = FIXTURE_NOW_MS - 20_000;
+
+    // Act
+    let panel = models_panel(ModelInputs {
+        now_ms: FIXTURE_NOW_MS,
+        targets,
+        credentials: BTreeMap::new(),
+        lanes: Vec::new(),
+        transit: WireCheckState::default().transit_snapshot(),
+    });
+
+    // Assert
+    let json = serde_json::json!({ "data": panel });
+    for (lane, state) in [
+        ("compat#glm-5", "breaker_open"),
+        ("anthropic#claude-sonnet-4-5", "breaker_retrying"),
+    ] {
+        let row = row(&json, lane);
+        assert_eq!(row["state"], state, "{row}");
+        assert_eq!(row["since_ms"], first_opened_ms, "{row}");
+        assert_ne!(row["since_ms"], reopened_ms, "not the re-opening: {row}");
+        assert_ne!(row["since_ms"], FIXTURE_NOW_MS, "not the read: {row}");
+    }
 }
