@@ -10,6 +10,11 @@
 //! `//` comments, `/* */` comments (nested too), string literals (an escaped
 //! quote does not end one), `r#"` and `br#"` raw strings, and char literals,
 //! escaped or multi-byte.
+//!
+//! One test fixture is allowed beside the owners: the shared test runner in
+//! `routectl-testkit` sets a scratch config home for the child processes it
+//! spawns and checks that a child sees it. It resolves no folder for
+//! production use, and the allowance names that one file, nothing else.
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +30,10 @@ const OWNERS: &[&str] = &[
     "routectl-core/src/config_dir.rs",
     "routectl-cli/src/config_folder.rs",
 ];
+/// A test fixture, not a third production resolver: it sets scratch config
+/// homes for test child processes and verifies a child sees them. Matched
+/// against the trailing path components exactly, like `OWNERS`.
+const TEST_FIXTURES: &[&str] = &["routectl-testkit/src/child_process.rs"];
 /// The walk reached 544 files on 2026-10-24
 /// (`rg --files crates/*/src -g '*.rs' -g '!*_tests.rs' | wc -l`); the floor
 /// only catches a walk that silently stopped early.
@@ -195,10 +204,12 @@ fn only_the_owners_build_a_config_folder() {
         }
     }
     let mut hits = Vec::new();
-    for path in files
-        .iter()
-        .filter(|path| !OWNERS.iter().any(|owner| path.ends_with(owner)))
-    {
+    for path in files.iter().filter(|path| {
+        !OWNERS
+            .iter()
+            .chain(TEST_FIXTURES)
+            .any(|allowed| path.ends_with(allowed))
+    }) {
         let rel = path.display().to_string();
         let text = std::fs::read_to_string(path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
