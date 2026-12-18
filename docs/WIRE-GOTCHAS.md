@@ -1086,7 +1086,11 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   `response.failed` / `response.cancelled` event, and extracts the `response`
   field from that event as the final body. `response.incomplete` is
   success-with-cutoff (maps to a `length` finish_reason); `response.failed`
-  and `response.cancelled` surface as upstream errors. The streaming tests
+  and `response.cancelled` surface as upstream errors at status 0, except
+  one that reports an exceeded context window (code `context_length_exceeded`,
+  or, with no code, Bedrock Mantle's "Your input exceeds the context window
+  of this model" wording), which becomes a 400 with that code so the router
+  treats it as a context-window failure. The streaming tests
   in `mod.rs::e2e_tests` use a wiremock that returns an SSE
   `response.completed` event rather than a plain JSON body.
 

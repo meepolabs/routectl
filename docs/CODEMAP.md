@@ -562,7 +562,9 @@ license.
   record of what went on the wire -- unrecoverable from the rejection
   itself), the provider `kind` is one the matcher has a captured envelope
   for, and the type/code tokens plus an anchored prefix of the normalized
-  `/error/message` match a proven signature. The tokens are taken from the
+  `/error/message` match a proven signature (`PROVEN_REJECTIONS`: a blob
+  missing a recognized prefix, and one minted for a different account or
+  provider). The tokens are taken from the
   canonical `upstream_type`/`upstream_code` when set, falling back to the
   body envelope's own `error.type`/`error.code` -- a provider that
   recognizes a first-party `{"error":{...}}` body carries it RAW and leaves
@@ -1013,7 +1015,10 @@ license.
   `Role::System` turn screened in `messages.rs` -- so one request counts one policy action however
   many of them stripped; on the mantle lane `normalize_for_lane` ends with
   `withhold_mantle_credential_fields` (drops `mcp_servers`) and (cfg
-  `bedrock`) `refuse_unforwardable_mantle_media` over `system` / `messages`
+  `bedrock`) `refuse_unforwardable_mantle_media` over `system` / `messages`;
+  `ToolResultMediaTally` records a tool turn's inline file bytes replaced by
+  the media placeholder (the assembly is shared with Bedrock Invoke, and each
+  lane flushes its own `tool_result_media_unrepresentable` count)
 - `src/anthropic_api/request_drop_counter_tests.rs` -- the lane's telemetry
   pinning set: the denominator counts a failed assembly as well as a clean
   one, and one single-source test per fingerprint-strip site (plus the
@@ -1047,8 +1052,11 @@ license.
   billing/attribution and empty-turn screen on the forwarded path (also
   applied to a `developer` turn via `emit_other_role_turn`), and the
   accounted-identity ledger that turns an unaccounted message drop into a
-  normalize error. Sidecar `request_body_beta_tests.rs` pins that the shared
-  normalizer leaves the body `anthropic_beta` carrier to each egress
+  normalize error; a tool turn's file part with no document form that holds
+  inline bytes becomes the shared media placeholder text
+  (`tool_result_part_value`) rather than an opaque `file` block. Sidecar
+  `request_body_beta_tests.rs` pins that the shared normalizer leaves the
+  body `anthropic_beta` carrier to each egress
 - `src/anthropic_api/extras.rs` -- `compose_thinking`, `build_output_config`,
   `merge_provider_extras`, `normalize_claude_sampling`: Anthropic-shape
   thinking, effort and post-merge body passes; `translate_thinking` maps
@@ -1290,7 +1298,9 @@ license.
   base64 source and url source shapes -> `image_url`), drops documents,
   unrepresentable image sources and unmodeled blocks from other-dialect
   requests (counted via `ContentDropTally`), removes a system turn left
-  empty, and strips Anthropic-only per-block `cache_control`
+  empty, and strips Anthropic-only per-block `cache_control`; on a
+  `role: "tool"` turn a block holding inline media outside a media slot
+  becomes the shared media placeholder text (`omit_tool_turn_media`, counted)
 - `src/openai_compat/wire_lift/thinking.rs` -- assistant
   `thinking`/`redacted_thinking` blocks -> message-envelope
   `reasoning_details`
@@ -1302,7 +1312,11 @@ license.
   blocks -> top-level `tool_calls` array
 - `src/openai_compat/wire_lift/tool_result.rs` -- user-message `tool_result`
   blocks -> `role:"tool"` messages, inner images hoisted into one user message
-  per run; drops inner documents and unknown image sources (`ToolResultDropTally`)
+  per run; drops inner documents and unknown image sources (`ToolResultDropTally`);
+  a kept element still holding inline media (a `file` block, an untagged
+  block, a bare data URI string) becomes the media placeholder text block
+  (`omit_inline_media`, `holds_unsent_media`, counted), and an object holding
+  media is lifted as a one-block array rather than stringified
 - `src/openai_compat/wire_lift/tool_choice.rs` -- Anthropic tool_choice tagged
   objects -> OpenAI bare-string / function-object form
 - `src/openai_compat/wire_lift/response_format.rs` -- `output_config.format`
@@ -1414,6 +1428,9 @@ license.
 - `src/openai_responses/request_tool_output_tests.rs` -- `include!`d into
   `request_tests.rs`: tool-result file forwarding and the counted
   `tool_result_part_unsupported` drop
+- `src/openai_responses/request_tool_result_media_tests.rs` -- `include!`d
+  into `request_tests.rs`: an Anthropic-shape `tool_result` image ships as a
+  typed `input_image` item, and no base64 payload rides in a text field
 - `src/openai_responses/messages.rs` -- canonical `messages[]` -> Responses
   `input[]` (Message/Reasoning/FunctionCall/FunctionCallOutput items); gates
   reasoning replay per target lane (family recognition + carry/strip/gray);
@@ -1433,7 +1450,13 @@ license.
   `function_call` and `function_call_output` sites) through `tool_id` so one
   logical id keeps one wire id and a tool result still correlates; content
   parts are forwarded, refused (`unrepresentable`, no wire slot can hold the
-  value) or dropped with a WARN, per the module doc. An unmodeled content
+  value) or dropped with a WARN, per the module doc. An Anthropic-shape
+  `tool_result` array that is not all text goes through the same typed item
+  build as the canonical tool turn (`tool_result_block_part`,
+  `build_tool_output_items`), so an image becomes an `input_image` item, a
+  `tool_reference` becomes text, and a dropped part holding inline media
+  leaves the media placeholder item; inline media never rides as text. An
+  unmodeled content
   part follows `UnknownParts`: from the Responses ingress it is forwarded
   verbatim on ApiKey / ChatGPT-OAuth (less a `prompt_cache_breakpoint` the
   surface refuses); on Bedrock Mantle an `input_file` is rebuilt as a modeled
@@ -1493,7 +1516,16 @@ license.
   `ResponsesEnvelope`, with each message item's `output_text` part members
   keyed by `MessageItemKey` and the `message_part` of a sole text part;
   `translate_for_request` runs the codex-lane
-  `EmptyOptionalFilter` against the request's tools
+  `EmptyOptionalFilter` against the request's tools; a `failed` /
+  `cancelled` status is an error built by `upstream_error_from_failed`
+  (shared with `mod.rs` and `sse.rs`): the envelope's `error.type` /
+  `error.code` ride as status 0, except a context-window refusal (code
+  `context_length_exceeded`, or no code and Bedrock Mantle's context-window
+  wording) rebuilt as a 400 with that code so it classifies `ContextWindow`
+- `src/openai_responses/failed_event_tests.rs` -- `#[path]` sidecar of
+  `mod.rs`: a `response.failed` / `response.cancelled` event becomes an
+  upstream error on the stream state machine, the draining `complete()` and
+  `stream()`; the context-window case is the 400, every other stays status 0
 - `src/openai_responses/sse.rs` -- Responses SSE state machine keyed on
   `output_index` (Text/Reasoning/ToolUse blocks); carries the lane on
   `ResponsesStreamState::new` so streamed reasoning details bear the same
@@ -1607,7 +1639,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `withhold_developer_billing_block` screens a `developer` turn;
   `SystemTurnPlacement` (the gemini `LaterTurnPlacement`) puts a later system
   turn's text in the adjacent user content, leaving what it cannot place to
-  `build_system_instruction`
+  `build_system_instruction`; tool-result media in a `functionResponse`
+  (`tool_turn_text` for a `Role::Tool` turn, `tool_result_response` for an
+  Anthropic-shape `tool_result`) is dropped by `drop_tool_result_media` with
+  a counted record and the media placeholder, never sent as base64 text
 - `src/gemini/request_drop_counter_tests.rs` -- `include!`d into
   `request.rs`'s `tests` module: the three-assertion pinning set per counted
   drop (warn/debug captured via `capture_events`, field absent from the
@@ -1618,6 +1653,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `request.rs`'s `tests` module: system-surface fingerprint withhold pins
 - `src/gemini/request_extras_boundary_tests.rs` -- `include!`d into
   `request.rs`'s `tests` module: extras-source and `metadata` withhold pins
+- `src/gemini/request_tool_result_media_tests.rs` -- `include!`d into
+  `request.rs`'s `tests` module after `request_drop_counter_tests.rs`:
+  tool-result media drops with its counted record and the placeholder on both
+  carriers (Anthropic-shape `tool_result` and the `Role::Tool` turn)
 - `src/gemini/schema.rs` -- `clean_schema_reporting`, `SchemaBudget`,
   `SchemaTooLarge`: JSON-Schema -> Gemini OpenAPI-subset cleaner for tool
   parameters and responseSchema; ceilings and cost model in the module doc
@@ -1677,7 +1716,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   members when the request's lane captures them); `StreamCompletion` terminal
   `message_stop`; delegates the framing byte loop and DoS cap to `frame.rs`
 - `src/bedrock/invoke.rs` -- `normalize_request` / `normalize_response`,
-  `dedup_betas`: InvokeModel body assembly and response mapping
+  `dedup_betas`: InvokeModel body assembly and response mapping;
+  `flush_tool_result_media_tally` counts a tool turn's inline file bytes the
+  shared Anthropic assembly replaced with the media placeholder on this lane
 - `src/bedrock/betas.rs` -- `withhold_betas`, `union_and_deposit_betas`:
   `anthropic_beta` handling shared by the Invoke body and the Converse bag;
   one TRACE per normalized attempt names the shipped set
@@ -1729,7 +1770,11 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   later system turn moved into a user message or left for `build_system`),
   the three document paths
   (`translate_document`, `document_to_tool_result`, the raw
-  Anthropic-shape array element), image/tool_result carriers; a tool-role
+  Anthropic-shape array element), image/tool_result carriers (a bare object
+  takes the array element's typed dispatch, an `image_url` data URI becomes
+  the toolResult `Image` variant via `image_url_to_tool_result`, and the JSON
+  fallback `tool_result_json` drops a value holding inline media for a
+  placeholder, counted as `tool_result_media_unrepresentable`); a tool-role
   turn's part markers collapse into one sibling `cachePoint` after its
   `toolResult`. Three per-request drop tallies flush unconditionally from
   `build_messages_counted` (so the
@@ -2351,7 +2396,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   gen_schema`; pinned by the `schema_gen` golden test
 - `src/prices/mod.rs` -- `PriceTable` (`generated_at`, `skipped_row_count`,
   `to_canonical_json`), `PriceTableError`; the usage-cost price table module,
-  format and rules in its `//!` doc
+  format and rules in its `//!` doc; row selection for a target: a `cloud`
+  entry selects its cloud's table provider before any origin match, else
+  origin match, else the first-party fallback, then the exact upstream id
 - `src/prices/format.rs` -- canonical on-disk serde shapes, `TableDate`, the
   normalized provider API base; a row prices 300 s / 3600 s writes in the legacy
   `cache_write_5m` / `cache_write_1h` keys and every other lifetime in a
@@ -2370,7 +2417,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   canonical table
 - `src/prices/select.rs` -- provider selection for a config target: origin
   match ranked by common path prefix, then shared segments; a remaining tie
-  is unknown (which provider lists the upstream never breaks it)
+  is unknown (which provider lists the upstream never breaks it);
+  `select_cloud_provider` (AWS -> `AWS_TABLE_PROVIDER`, `amazon-bedrock`, for
+  every format); the first-party fallback by kind, plus `FIRST_PARTY_HOSTS`
+  (openai-compat on exactly `https://api.openai.com` -> `openai`)
 - `src/prices/shipped.rs` -- `shipped_table()`: the release table embedded with
   `include_str!`, parsed once. Tests in `shipped_tests.rs`
 - `src/prices_shipped.json` -- the shipped price table, output of
@@ -2378,7 +2428,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   "Releasing"); its models.dev MIT notice is `src/prices_shipped.NOTICE`
 - `src/prices/effective.rs` -- `effective_pricing`: per-field price precedence
   (`[models.X.pricing]`, refreshed, shipped, derived
-  Anthropic-family 1h write) with a `PriceSource` per field; `PriceSources`
+  Anthropic-family 1h write, derived only for a row from the `anthropic`
+  table provider or an Anthropic upstream's `amazon-bedrock` row) with a
+  `PriceSource` per field; `PriceSources`
   holds the write sources as a lifetime-seconds map. Tests in
   `effective_tests.rs`
 - `src/prices/prices_test_support.rs` -- shared table builders for the price-table
@@ -2811,12 +2863,14 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `Disposition` settles the breaker, then `after_breaker` and `record_on` the
   request's `walk_state::RequestWalk`), credential park, the per-target
   `RequestWalk::admits` check (an excluded target is passed over before it is
-  marked or gated), fallback, the last error and `DispatchMeta`
-  advancement, and stamps the walk's `WalkCounts` on the request observation. The per-attempt deadline is `tokio::time::timeout` around
+  marked or gated), fallback, the walk's `chain_error::ChainError` holder
+  (every failure, local refusal and gate refusal is recorded there) and
+  `DispatchMeta` advancement, and stamps the walk's `WalkCounts` on the request observation. The per-attempt deadline is `tokio::time::timeout` around
   `invoke`; expiry is the typed `DeadlineFired`, rendered by the adapter's
   `Deadline` as a status-0 upstream error. `CommitCtx` carries what a
   committed attempt hands the adapter, `Exhaustion` what a walk that
-  committed nothing hands it, `FailureObservation` what a settled failure
+  committed nothing hands it (`chosen`: the error `ChainError` ranked
+  highest, else its folded gate refusal), `FailureObservation` what a settled failure
   hands `observe_failure`. Boolean surface differences are
   `const fn` rows on `class_observe::DispatchSurface`
   (`unknown_provider_walks`, `health_error_walks`,
@@ -2832,7 +2886,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   walk's shared shaping and retry helpers: `apply_context_reduction` (+
   `reduction_strategy_token`), the forwarded-credential guards
   (`missing_forwarded_bearer_error`, `forwarded_terminal_status`,
-  `log_forwarded_auth_terminal`), and `add_jitter`/`mul_duration`;
+  `log_forwarded_auth_terminal`), `add_jitter`/`mul_duration`, and the
+  walk-on WARN (`log_walk_on`, which names whether `walk_reaches_beyond`
+  finds a later entry the surface admits and no held exclusion covers, and
+  when none is left, the error the request returns);
   `dispatch` and `count_tokens` import them from
   here, and the loop imports nothing from `dispatch`
 - `src/router/dispatch.rs` -- the two message surfaces of the dispatch walk
@@ -3451,6 +3508,15 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   recorded, and an error held across a same-target recovery is replaced by
   the recovery's own failure. `returned_after` names the chosen error for
   the exhausted-chain WARN.
+- `src/router/chain_error_tests.rs` -- `#[path]` sidecar of
+  `chain_error.rs`: the tier ranking, tie order, local and gate refusals,
+  and held recovery errors, unit level, plus a source census that
+  `rank_failure` names every declared `FailureClass` variant
+- `src/router/chain_error_walk_tests.rs` -- `#[path]` sidecar of
+  `chain_error.rs`: which error a real exhausted walk returns (context
+  window over a later bad request, bad request over a later outage, the last
+  error within one tier) and the exhausted-chain WARN, including when a
+  same-upstream exclusion covers every later entry
 - `src/router/class_observe.rs` -- pure classification/observability leaf
   shared across the dispatch surfaces: `DispatchSurface` (+ `as_str` and the
   `const fn` per-surface rows the walk branches on, e.g. `health_error_walks`,
@@ -4520,8 +4586,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   park or unusable refusal at DEBUG and every other gate kind at WARN;
   `parked_seat_error` / `unusable_seat_error` build the
   `Error::LocallyUnavailable` refusal (`account_parked` with the remaining
-  wait, `credential_unusable` with none), `refuse_placeholder_seat` refuses a
-  placeholder seat, and `merge_gate_refusal` folds a gate refusal into the
+  wait, `credential_unusable` with none), `refuse_placeholder_seat` logs and
+  returns a placeholder seat's refusal for the walk to fold, and
+  `merge_gate_refusal` folds a gate refusal into the
   chain's running error, keeping the first real error and, between local
   refusals, the higher-priority reason and the earliest known wait; the walk
   walks past a parked or unusable seat (`CREDENTIAL_PARKED_GATE_KIND`,
@@ -4539,7 +4606,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/router/outcome_rule.rs` -- the failure-outcome rule, built around
   `decide(&Failure, policy, reset_hint, &RequestWalk) -> Disposition` (scope,
   `BreakerOutcome`, `SameProvider { No, Retry { sleep_floor } }`, the
-  request-scoped `Exclusion`s, the recognized `ScopeRow`, `Next { Walk,
+  request-scoped `Exclusion`s from `exclusions_for` (a model-scoped context
+  window excludes the upstream id, `Exclusion::Upstream`; any other model
+  scope the `[models]` entry), the recognized `ScopeRow`, `Next { Walk,
   Terminal }`; `Disposition::after_breaker` drops a retry once the seat's
   breaker reads open, `record_on` writes the retry, exclusions and row onto the
   walk and counts an endpoint- or model-scope failure as request-caused). The scope comes from a recognized `ScopeRow`, else a typed credential
@@ -4629,10 +4698,20 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   otherwise it excludes its endpoint and the walk reaches only another origin)
 - `src/router/walk_state.rs` -- request-scoped walk state (`RequestWalk`:
   same-target retries spent, exclusions, the recognized scope row, skips per
-  scope, request-caused failures) and `endpoint_key`, the one endpoint-identity derivation (normalized
+  scope, request-caused failures; `would_admit` answers `admits` without
+  tallying), the five `Exclusion` identities (endpoint, `[models]` entry,
+  `Upstream { upstream, window }` covering every target sending that wire
+  upstream id except one declaring a strictly larger context window, chain
+  run, runtime-state key), `WalkTarget` (carries the target's wire upstream
+  id and declared window) and `endpoint_key`, the one endpoint-identity derivation (normalized
   origin of the provider entry's egress or forwarded base, else
   `provider:<name>`) and `RequestWalk::log_summary`, the INFO `walk summary`
-  line; tests in `walk_state_tests.rs` and `walk_summary_tests.rs`
+  line; tests in `walk_state_tests.rs`, `walk_summary_tests.rs` and
+  `walk_upstream_tests.rs`
+- `src/router/walk_upstream_tests.rs` -- `#[path]` sidecar of
+  `walk_state.rs`: which targets an upstream-id exclusion covers under every
+  nickname, the strictly-larger-window spare, and the upstream id and window
+  a `WalkTarget` reads off its chain target
 - `src/router/failure_scope_walk_tests.rs` -- `#[path]` sidecar of
   `dispatch_loop.rs`: how far one failure reaches across a whole request on a
   pool -> passthrough -> pool chain over two origins (upstream calls and
@@ -5742,7 +5821,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   Responses fallback against mock upstreams: system-content filtering on each hop
 - `tests/context_window_same_upstream.rs` -- the real Responses provider
   against mock upstreams: an in-stream context-window `response.failed` skips
-  every later chain entry on the same upstream id, and another id serves
+  every later chain entry on the same upstream id, another id serves, and
+  when every entry fails the context-window refusal is returned
 - `tests/precontent_carriage.rs` -- the real Responses and Anthropic providers
   against mock upstreams: a stream with more carriage-only chunks before first
   content than the metadata cap commits for a same-dialect client as it does
