@@ -1,4 +1,100 @@
 pub mod routectl_usage
+pub enum routectl_usage::AccountReadingReport
+pub routectl_usage::AccountReadingReport::NoWindows
+pub routectl_usage::AccountReadingReport::Windows
+impl routectl_usage::AccountReadingReport
+pub const routectl_usage::AccountReadingReport::ALL: [Self; 2]
+pub const fn routectl_usage::AccountReadingReport::as_str(self) -> &'static str
+impl core::clone::Clone for routectl_usage::AccountReadingReport
+pub fn routectl_usage::AccountReadingReport::clone(&self) -> routectl_usage::AccountReadingReport
+impl core::cmp::Eq for routectl_usage::AccountReadingReport
+impl core::cmp::PartialEq for routectl_usage::AccountReadingReport
+pub fn routectl_usage::AccountReadingReport::eq(&self, &routectl_usage::AccountReadingReport) -> bool
+impl core::fmt::Debug for routectl_usage::AccountReadingReport
+pub fn routectl_usage::AccountReadingReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for routectl_usage::AccountReadingReport
+impl core::marker::StructuralPartialEq for routectl_usage::AccountReadingReport
+impl core::marker::Freeze for routectl_usage::AccountReadingReport
+impl core::marker::Send for routectl_usage::AccountReadingReport
+impl core::marker::Sync for routectl_usage::AccountReadingReport
+impl core::marker::Unpin for routectl_usage::AccountReadingReport
+impl core::marker::UnsafeUnpin for routectl_usage::AccountReadingReport
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::AccountReadingReport
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::AccountReadingReport
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::AccountReadingReport where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::AccountReadingReport::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::AccountReadingReport where U: core::convert::From<T>
+pub fn routectl_usage::AccountReadingReport::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::AccountReadingReport where U: core::convert::Into<T>
+pub type routectl_usage::AccountReadingReport::Error = core::convert::Infallible
+pub fn routectl_usage::AccountReadingReport::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::AccountReadingReport where U: core::convert::TryFrom<T>
+pub type routectl_usage::AccountReadingReport::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::AccountReadingReport::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::AccountReadingReport where T: core::clone::Clone
+pub type routectl_usage::AccountReadingReport::Owned = T
+pub fn routectl_usage::AccountReadingReport::clone_into(&self, &mut T)
+pub fn routectl_usage::AccountReadingReport::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::AccountReadingReport where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::AccountReadingReport::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::AccountReadingReport where T: ?core::marker::Sized
+pub fn routectl_usage::AccountReadingReport::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::AccountReadingReport where T: ?core::marker::Sized
+pub fn routectl_usage::AccountReadingReport::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::AccountReadingReport where T: core::clone::Clone
+pub unsafe fn routectl_usage::AccountReadingReport::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::AccountReadingReport
+pub fn routectl_usage::AccountReadingReport::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::AccountReadingReport
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::AccountReadingReport
+pub enum routectl_usage::AccountReadingSource
+pub routectl_usage::AccountReadingSource::Poll
+pub routectl_usage::AccountReadingSource::Response
+impl routectl_usage::AccountReadingSource
+pub const routectl_usage::AccountReadingSource::ALL: [Self; 2]
+pub const fn routectl_usage::AccountReadingSource::as_str(self) -> &'static str
+impl core::clone::Clone for routectl_usage::AccountReadingSource
+pub fn routectl_usage::AccountReadingSource::clone(&self) -> routectl_usage::AccountReadingSource
+impl core::cmp::Eq for routectl_usage::AccountReadingSource
+impl core::cmp::PartialEq for routectl_usage::AccountReadingSource
+pub fn routectl_usage::AccountReadingSource::eq(&self, &routectl_usage::AccountReadingSource) -> bool
+impl core::fmt::Debug for routectl_usage::AccountReadingSource
+pub fn routectl_usage::AccountReadingSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for routectl_usage::AccountReadingSource
+impl core::marker::StructuralPartialEq for routectl_usage::AccountReadingSource
+impl core::marker::Freeze for routectl_usage::AccountReadingSource
+impl core::marker::Send for routectl_usage::AccountReadingSource
+impl core::marker::Sync for routectl_usage::AccountReadingSource
+impl core::marker::Unpin for routectl_usage::AccountReadingSource
+impl core::marker::UnsafeUnpin for routectl_usage::AccountReadingSource
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::AccountReadingSource
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::AccountReadingSource
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::AccountReadingSource where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::AccountReadingSource::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::AccountReadingSource where U: core::convert::From<T>
+pub fn routectl_usage::AccountReadingSource::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::AccountReadingSource where U: core::convert::Into<T>
+pub type routectl_usage::AccountReadingSource::Error = core::convert::Infallible
+pub fn routectl_usage::AccountReadingSource::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::AccountReadingSource where U: core::convert::TryFrom<T>
+pub type routectl_usage::AccountReadingSource::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::AccountReadingSource::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::AccountReadingSource where T: core::clone::Clone
+pub type routectl_usage::AccountReadingSource::Owned = T
+pub fn routectl_usage::AccountReadingSource::clone_into(&self, &mut T)
+pub fn routectl_usage::AccountReadingSource::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::AccountReadingSource where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::AccountReadingSource::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::AccountReadingSource where T: ?core::marker::Sized
+pub fn routectl_usage::AccountReadingSource::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::AccountReadingSource where T: ?core::marker::Sized
+pub fn routectl_usage::AccountReadingSource::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::AccountReadingSource where T: core::clone::Clone
+pub unsafe fn routectl_usage::AccountReadingSource::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::AccountReadingSource
+pub fn routectl_usage::AccountReadingSource::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::AccountReadingSource
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::AccountReadingSource
 pub enum routectl_usage::BatchCommit
 pub routectl_usage::BatchCommit::ChannelFull
 pub routectl_usage::BatchCommit::Committed
@@ -150,59 +246,67 @@ impl<T> core::convert::From<T> for routectl_usage::CostStatus
 pub fn routectl_usage::CostStatus::from(T) -> T
 impl<T> tracing::instrument::Instrument for routectl_usage::CostStatus
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::CostStatus
-pub enum routectl_usage::DowngradeError
-pub routectl_usage::DowngradeError::InUse
-pub routectl_usage::DowngradeError::MetaMismatch
-pub routectl_usage::DowngradeError::MetaMismatch::expected: alloc::string::String
-pub routectl_usage::DowngradeError::MetaMismatch::found: core::option::Option<alloc::string::String>
-pub routectl_usage::DowngradeError::NoData
-pub routectl_usage::DowngradeError::NoData::path: alloc::string::String
-pub routectl_usage::DowngradeError::NotAdditive
-pub routectl_usage::DowngradeError::NotAdditive::reason: routectl_usage::NotAdditiveReason
-pub routectl_usage::DowngradeError::Open
-pub routectl_usage::DowngradeError::Open::path: alloc::string::String
-pub routectl_usage::DowngradeError::Open::source: rusqlite::error::Error
-pub routectl_usage::DowngradeError::Sqlite(rusqlite::error::Error)
-pub routectl_usage::DowngradeError::UnexpectedVersion
-pub routectl_usage::DowngradeError::UnexpectedVersion::expected: i64
-pub routectl_usage::DowngradeError::UnexpectedVersion::found: i64
-impl core::error::Error for routectl_usage::DowngradeError
-pub fn routectl_usage::DowngradeError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
-impl core::fmt::Debug for routectl_usage::DowngradeError
-pub fn routectl_usage::DowngradeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for routectl_usage::DowngradeError
-pub fn routectl_usage::DowngradeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Freeze for routectl_usage::DowngradeError
-impl core::marker::Send for routectl_usage::DowngradeError
-impl core::marker::Sync for routectl_usage::DowngradeError
-impl core::marker::Unpin for routectl_usage::DowngradeError
-impl core::marker::UnsafeUnpin for routectl_usage::DowngradeError
-impl !core::panic::unwind_safe::RefUnwindSafe for routectl_usage::DowngradeError
-impl !core::panic::unwind_safe::UnwindSafe for routectl_usage::DowngradeError
-impl<T, U> core::convert::Into<U> for routectl_usage::DowngradeError where U: core::convert::From<T>
-pub fn routectl_usage::DowngradeError::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for routectl_usage::DowngradeError where U: core::convert::Into<T>
-pub type routectl_usage::DowngradeError::Error = core::convert::Infallible
-pub fn routectl_usage::DowngradeError::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for routectl_usage::DowngradeError where U: core::convert::TryFrom<T>
-pub type routectl_usage::DowngradeError::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn routectl_usage::DowngradeError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::string::ToString for routectl_usage::DowngradeError where T: core::fmt::Display + ?core::marker::Sized
-pub fn routectl_usage::DowngradeError::to_string(&self) -> alloc::string::String
-impl<T> core::any::Any for routectl_usage::DowngradeError where T: 'static + ?core::marker::Sized
-pub fn routectl_usage::DowngradeError::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for routectl_usage::DowngradeError where T: ?core::marker::Sized
-pub fn routectl_usage::DowngradeError::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for routectl_usage::DowngradeError where T: ?core::marker::Sized
-pub fn routectl_usage::DowngradeError::borrow_mut(&mut self) -> &mut T
-impl<T> core::convert::From<T> for routectl_usage::DowngradeError
-pub fn routectl_usage::DowngradeError::from(T) -> T
-impl<T> tracing::instrument::Instrument for routectl_usage::DowngradeError
-impl<T> tracing::instrument::WithSubscriber for routectl_usage::DowngradeError
+pub enum routectl_usage::EquivalentStatus
+pub routectl_usage::EquivalentStatus::Complete
+pub routectl_usage::EquivalentStatus::NoSubscription
+pub routectl_usage::EquivalentStatus::Partial
+impl routectl_usage::EquivalentStatus
+pub const fn routectl_usage::EquivalentStatus::as_str(self) -> &'static str
+impl core::clone::Clone for routectl_usage::EquivalentStatus
+pub fn routectl_usage::EquivalentStatus::clone(&self) -> routectl_usage::EquivalentStatus
+impl core::cmp::Eq for routectl_usage::EquivalentStatus
+impl core::cmp::PartialEq for routectl_usage::EquivalentStatus
+pub fn routectl_usage::EquivalentStatus::eq(&self, &routectl_usage::EquivalentStatus) -> bool
+impl core::default::Default for routectl_usage::EquivalentStatus
+pub fn routectl_usage::EquivalentStatus::default() -> routectl_usage::EquivalentStatus
+impl core::fmt::Debug for routectl_usage::EquivalentStatus
+pub fn routectl_usage::EquivalentStatus::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for routectl_usage::EquivalentStatus
+impl core::marker::StructuralPartialEq for routectl_usage::EquivalentStatus
+impl serde_core::ser::Serialize for routectl_usage::EquivalentStatus
+pub fn routectl_usage::EquivalentStatus::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for routectl_usage::EquivalentStatus
+impl core::marker::Send for routectl_usage::EquivalentStatus
+impl core::marker::Sync for routectl_usage::EquivalentStatus
+impl core::marker::Unpin for routectl_usage::EquivalentStatus
+impl core::marker::UnsafeUnpin for routectl_usage::EquivalentStatus
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::EquivalentStatus
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::EquivalentStatus
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::EquivalentStatus where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::EquivalentStatus::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::EquivalentStatus where U: core::convert::From<T>
+pub fn routectl_usage::EquivalentStatus::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::EquivalentStatus where U: core::convert::Into<T>
+pub type routectl_usage::EquivalentStatus::Error = core::convert::Infallible
+pub fn routectl_usage::EquivalentStatus::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::EquivalentStatus where U: core::convert::TryFrom<T>
+pub type routectl_usage::EquivalentStatus::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::EquivalentStatus::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::EquivalentStatus where T: core::clone::Clone
+pub type routectl_usage::EquivalentStatus::Owned = T
+pub fn routectl_usage::EquivalentStatus::clone_into(&self, &mut T)
+pub fn routectl_usage::EquivalentStatus::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::EquivalentStatus where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::EquivalentStatus::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::EquivalentStatus where T: ?core::marker::Sized
+pub fn routectl_usage::EquivalentStatus::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::EquivalentStatus where T: ?core::marker::Sized
+pub fn routectl_usage::EquivalentStatus::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::EquivalentStatus where T: core::clone::Clone
+pub unsafe fn routectl_usage::EquivalentStatus::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::EquivalentStatus
+pub fn routectl_usage::EquivalentStatus::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::EquivalentStatus
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::EquivalentStatus
 pub enum routectl_usage::GroupDim
 pub routectl_usage::GroupDim::Alias
 pub routectl_usage::GroupDim::Model
 pub routectl_usage::GroupDim::Provider
+pub routectl_usage::GroupDim::Seat
+impl routectl_usage::GroupDim
+pub const routectl_usage::GroupDim::ALL: [Self; 4]
+pub const fn routectl_usage::GroupDim::as_str(self) -> &'static str
+pub fn routectl_usage::GroupDim::parse(&str) -> core::option::Option<Self>
 impl core::clone::Clone for routectl_usage::GroupDim
 pub fn routectl_usage::GroupDim::clone(&self) -> routectl_usage::GroupDim
 impl core::cmp::Eq for routectl_usage::GroupDim
@@ -212,6 +316,8 @@ impl core::fmt::Debug for routectl_usage::GroupDim
 pub fn routectl_usage::GroupDim::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for routectl_usage::GroupDim
 impl core::marker::StructuralPartialEq for routectl_usage::GroupDim
+impl<'de> serde_core::de::Deserialize<'de> for routectl_usage::GroupDim
+pub fn routectl_usage::GroupDim::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 impl core::marker::Freeze for routectl_usage::GroupDim
 impl core::marker::Send for routectl_usage::GroupDim
 impl core::marker::Sync for routectl_usage::GroupDim
@@ -243,8 +349,70 @@ impl<T> core::clone::CloneToUninit for routectl_usage::GroupDim where T: core::c
 pub unsafe fn routectl_usage::GroupDim::clone_to_uninit(&self, *mut u8)
 impl<T> core::convert::From<T> for routectl_usage::GroupDim
 pub fn routectl_usage::GroupDim::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for routectl_usage::GroupDim where T: for<'de> serde_core::de::Deserialize<'de>
 impl<T> tracing::instrument::Instrument for routectl_usage::GroupDim
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::GroupDim
+pub enum routectl_usage::Harness
+pub routectl_usage::Harness::ClaudeCode
+pub routectl_usage::Harness::CodexCli
+pub routectl_usage::Harness::Other
+impl routectl_usage::Harness
+pub const fn routectl_usage::Harness::as_str(&self) -> &'static str
+impl core::clone::Clone for routectl_usage::Harness
+pub fn routectl_usage::Harness::clone(&self) -> routectl_usage::Harness
+impl core::cmp::Eq for routectl_usage::Harness
+impl core::cmp::PartialEq for routectl_usage::Harness
+pub fn routectl_usage::Harness::eq(&self, &routectl_usage::Harness) -> bool
+impl core::convert::TryFrom<&str> for routectl_usage::Harness
+pub type routectl_usage::Harness::Error = routectl_usage::ParseHarnessError
+pub fn routectl_usage::Harness::try_from(&str) -> core::result::Result<Self, Self::Error>
+impl core::default::Default for routectl_usage::Harness
+pub fn routectl_usage::Harness::default() -> routectl_usage::Harness
+impl core::fmt::Debug for routectl_usage::Harness
+pub fn routectl_usage::Harness::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for routectl_usage::Harness
+impl core::marker::StructuralPartialEq for routectl_usage::Harness
+impl core::str::traits::FromStr for routectl_usage::Harness
+pub type routectl_usage::Harness::Err = routectl_usage::ParseHarnessError
+pub fn routectl_usage::Harness::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for routectl_usage::Harness
+pub fn routectl_usage::Harness::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for routectl_usage::Harness
+pub fn routectl_usage::Harness::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for routectl_usage::Harness
+impl core::marker::Send for routectl_usage::Harness
+impl core::marker::Sync for routectl_usage::Harness
+impl core::marker::Unpin for routectl_usage::Harness
+impl core::marker::UnsafeUnpin for routectl_usage::Harness
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::Harness
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::Harness
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::Harness where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::Harness::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::Harness where U: core::convert::From<T>
+pub fn routectl_usage::Harness::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::Harness where U: core::convert::Into<T>
+pub type routectl_usage::Harness::Error = core::convert::Infallible
+pub fn routectl_usage::Harness::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::Harness where U: core::convert::TryFrom<T>
+pub type routectl_usage::Harness::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::Harness::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::Harness where T: core::clone::Clone
+pub type routectl_usage::Harness::Owned = T
+pub fn routectl_usage::Harness::clone_into(&self, &mut T)
+pub fn routectl_usage::Harness::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::Harness where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::Harness::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::Harness where T: ?core::marker::Sized
+pub fn routectl_usage::Harness::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::Harness where T: ?core::marker::Sized
+pub fn routectl_usage::Harness::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::Harness where T: core::clone::Clone
+pub unsafe fn routectl_usage::Harness::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::Harness
+pub fn routectl_usage::Harness::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for routectl_usage::Harness where T: for<'de> serde_core::de::Deserialize<'de>
+impl<T> tracing::instrument::Instrument for routectl_usage::Harness
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::Harness
 pub enum routectl_usage::MigrateError
 pub routectl_usage::MigrateError::Sqlite(rusqlite::error::Error)
 pub routectl_usage::MigrateError::VersionTooNew
@@ -287,54 +455,10 @@ impl<T> core::convert::From<T> for routectl_usage::MigrateError
 pub fn routectl_usage::MigrateError::from(T) -> T
 impl<T> tracing::instrument::Instrument for routectl_usage::MigrateError
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::MigrateError
-pub enum routectl_usage::NotAdditiveReason
-pub routectl_usage::NotAdditiveReason::ColumnCount
-pub routectl_usage::NotAdditiveReason::ColumnShape
-impl routectl_usage::NotAdditiveReason
-pub const fn routectl_usage::NotAdditiveReason::description(self) -> &'static str
-impl core::clone::Clone for routectl_usage::NotAdditiveReason
-pub fn routectl_usage::NotAdditiveReason::clone(&self) -> routectl_usage::NotAdditiveReason
-impl core::cmp::Eq for routectl_usage::NotAdditiveReason
-impl core::cmp::PartialEq for routectl_usage::NotAdditiveReason
-pub fn routectl_usage::NotAdditiveReason::eq(&self, &routectl_usage::NotAdditiveReason) -> bool
-impl core::fmt::Debug for routectl_usage::NotAdditiveReason
-pub fn routectl_usage::NotAdditiveReason::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for routectl_usage::NotAdditiveReason
-impl core::marker::StructuralPartialEq for routectl_usage::NotAdditiveReason
-impl core::marker::Freeze for routectl_usage::NotAdditiveReason
-impl core::marker::Send for routectl_usage::NotAdditiveReason
-impl core::marker::Sync for routectl_usage::NotAdditiveReason
-impl core::marker::Unpin for routectl_usage::NotAdditiveReason
-impl core::marker::UnsafeUnpin for routectl_usage::NotAdditiveReason
-impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::NotAdditiveReason
-impl core::panic::unwind_safe::UnwindSafe for routectl_usage::NotAdditiveReason
-impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::NotAdditiveReason where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn routectl_usage::NotAdditiveReason::equivalent(&self, &K) -> bool
-impl<T, U> core::convert::Into<U> for routectl_usage::NotAdditiveReason where U: core::convert::From<T>
-pub fn routectl_usage::NotAdditiveReason::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for routectl_usage::NotAdditiveReason where U: core::convert::Into<T>
-pub type routectl_usage::NotAdditiveReason::Error = core::convert::Infallible
-pub fn routectl_usage::NotAdditiveReason::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for routectl_usage::NotAdditiveReason where U: core::convert::TryFrom<T>
-pub type routectl_usage::NotAdditiveReason::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn routectl_usage::NotAdditiveReason::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for routectl_usage::NotAdditiveReason where T: core::clone::Clone
-pub type routectl_usage::NotAdditiveReason::Owned = T
-pub fn routectl_usage::NotAdditiveReason::clone_into(&self, &mut T)
-pub fn routectl_usage::NotAdditiveReason::to_owned(&self) -> T
-impl<T> core::any::Any for routectl_usage::NotAdditiveReason where T: 'static + ?core::marker::Sized
-pub fn routectl_usage::NotAdditiveReason::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for routectl_usage::NotAdditiveReason where T: ?core::marker::Sized
-pub fn routectl_usage::NotAdditiveReason::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for routectl_usage::NotAdditiveReason where T: ?core::marker::Sized
-pub fn routectl_usage::NotAdditiveReason::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for routectl_usage::NotAdditiveReason where T: core::clone::Clone
-pub unsafe fn routectl_usage::NotAdditiveReason::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for routectl_usage::NotAdditiveReason
-pub fn routectl_usage::NotAdditiveReason::from(T) -> T
-impl<T> tracing::instrument::Instrument for routectl_usage::NotAdditiveReason
-impl<T> tracing::instrument::WithSubscriber for routectl_usage::NotAdditiveReason
 pub enum routectl_usage::OpenError
+pub routectl_usage::OpenError::CopyAside
+pub routectl_usage::OpenError::CopyAside::dir: alloc::string::String
+pub routectl_usage::OpenError::CopyAside::source: core::io::error::Error
 pub routectl_usage::OpenError::CreateDir
 pub routectl_usage::OpenError::CreateDir::path: alloc::string::String
 pub routectl_usage::OpenError::CreateDir::source: core::io::error::Error
@@ -352,6 +476,7 @@ pub routectl_usage::OpenError::Permissions::source: core::io::error::Error
 pub routectl_usage::OpenError::Pragma(rusqlite::error::Error)
 pub routectl_usage::OpenError::VersionTooNew
 pub routectl_usage::OpenError::VersionTooNew::found: i64
+pub routectl_usage::OpenError::VersionTooNew::path: alloc::string::String
 pub routectl_usage::OpenError::VersionTooNew::supported: i64
 pub routectl_usage::OpenError::VersionTooOld
 pub routectl_usage::OpenError::VersionTooOld::found: i64
@@ -391,6 +516,66 @@ impl<T> core::convert::From<T> for routectl_usage::OpenError
 pub fn routectl_usage::OpenError::from(T) -> T
 impl<T> tracing::instrument::Instrument for routectl_usage::OpenError
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::OpenError
+pub enum routectl_usage::Operation
+pub routectl_usage::Operation::CountTokens
+pub routectl_usage::Operation::Inference
+impl routectl_usage::Operation
+pub const fn routectl_usage::Operation::as_str(&self) -> &'static str
+impl core::clone::Clone for routectl_usage::Operation
+pub fn routectl_usage::Operation::clone(&self) -> routectl_usage::Operation
+impl core::cmp::Eq for routectl_usage::Operation
+impl core::cmp::PartialEq for routectl_usage::Operation
+pub fn routectl_usage::Operation::eq(&self, &routectl_usage::Operation) -> bool
+impl core::convert::TryFrom<&str> for routectl_usage::Operation
+pub type routectl_usage::Operation::Error = routectl_usage::ParseOperationError
+pub fn routectl_usage::Operation::try_from(&str) -> core::result::Result<Self, Self::Error>
+impl core::default::Default for routectl_usage::Operation
+pub fn routectl_usage::Operation::default() -> routectl_usage::Operation
+impl core::fmt::Debug for routectl_usage::Operation
+pub fn routectl_usage::Operation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for routectl_usage::Operation
+impl core::marker::StructuralPartialEq for routectl_usage::Operation
+impl core::str::traits::FromStr for routectl_usage::Operation
+pub type routectl_usage::Operation::Err = routectl_usage::ParseOperationError
+pub fn routectl_usage::Operation::from_str(&str) -> core::result::Result<Self, Self::Err>
+impl serde_core::ser::Serialize for routectl_usage::Operation
+pub fn routectl_usage::Operation::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for routectl_usage::Operation
+pub fn routectl_usage::Operation::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for routectl_usage::Operation
+impl core::marker::Send for routectl_usage::Operation
+impl core::marker::Sync for routectl_usage::Operation
+impl core::marker::Unpin for routectl_usage::Operation
+impl core::marker::UnsafeUnpin for routectl_usage::Operation
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::Operation
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::Operation
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::Operation where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::Operation::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::Operation where U: core::convert::From<T>
+pub fn routectl_usage::Operation::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::Operation where U: core::convert::Into<T>
+pub type routectl_usage::Operation::Error = core::convert::Infallible
+pub fn routectl_usage::Operation::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::Operation where U: core::convert::TryFrom<T>
+pub type routectl_usage::Operation::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::Operation::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::Operation where T: core::clone::Clone
+pub type routectl_usage::Operation::Owned = T
+pub fn routectl_usage::Operation::clone_into(&self, &mut T)
+pub fn routectl_usage::Operation::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::Operation where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::Operation::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::Operation where T: ?core::marker::Sized
+pub fn routectl_usage::Operation::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::Operation where T: ?core::marker::Sized
+pub fn routectl_usage::Operation::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::Operation where T: core::clone::Clone
+pub unsafe fn routectl_usage::Operation::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::Operation
+pub fn routectl_usage::Operation::from(T) -> T
+impl<T> serde_core::de::DeserializeOwned for routectl_usage::Operation where T: for<'de> serde_core::de::Deserialize<'de>
+impl<T> tracing::instrument::Instrument for routectl_usage::Operation
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::Operation
 pub enum routectl_usage::Outcome
 pub routectl_usage::Outcome::Cancelled
 pub routectl_usage::Outcome::ClientDisconnect
@@ -455,131 +640,6 @@ pub fn routectl_usage::Outcome::from(T) -> T
 impl<T> serde_core::de::DeserializeOwned for routectl_usage::Outcome where T: for<'de> serde_core::de::Deserialize<'de>
 impl<T> tracing::instrument::Instrument for routectl_usage::Outcome
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::Outcome
-pub enum routectl_usage::PaidProbeAdmission
-pub routectl_usage::PaidProbeAdmission::Admitted(routectl_usage::PaidProbeReceipt)
-pub routectl_usage::PaidProbeAdmission::Saturated
-pub routectl_usage::PaidProbeAdmission::Unavailable
-impl core::marker::Freeze for routectl_usage::PaidProbeAdmission
-impl core::marker::Send for routectl_usage::PaidProbeAdmission
-impl core::marker::Sync for routectl_usage::PaidProbeAdmission
-impl core::marker::Unpin for routectl_usage::PaidProbeAdmission
-impl core::marker::UnsafeUnpin for routectl_usage::PaidProbeAdmission
-impl !core::panic::unwind_safe::RefUnwindSafe for routectl_usage::PaidProbeAdmission
-impl !core::panic::unwind_safe::UnwindSafe for routectl_usage::PaidProbeAdmission
-impl<T, U> core::convert::Into<U> for routectl_usage::PaidProbeAdmission where U: core::convert::From<T>
-pub fn routectl_usage::PaidProbeAdmission::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for routectl_usage::PaidProbeAdmission where U: core::convert::Into<T>
-pub type routectl_usage::PaidProbeAdmission::Error = core::convert::Infallible
-pub fn routectl_usage::PaidProbeAdmission::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for routectl_usage::PaidProbeAdmission where U: core::convert::TryFrom<T>
-pub type routectl_usage::PaidProbeAdmission::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn routectl_usage::PaidProbeAdmission::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> core::any::Any for routectl_usage::PaidProbeAdmission where T: 'static + ?core::marker::Sized
-pub fn routectl_usage::PaidProbeAdmission::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for routectl_usage::PaidProbeAdmission where T: ?core::marker::Sized
-pub fn routectl_usage::PaidProbeAdmission::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for routectl_usage::PaidProbeAdmission where T: ?core::marker::Sized
-pub fn routectl_usage::PaidProbeAdmission::borrow_mut(&mut self) -> &mut T
-impl<T> core::convert::From<T> for routectl_usage::PaidProbeAdmission
-pub fn routectl_usage::PaidProbeAdmission::from(T) -> T
-impl<T> tracing::instrument::Instrument for routectl_usage::PaidProbeAdmission
-impl<T> tracing::instrument::WithSubscriber for routectl_usage::PaidProbeAdmission
-pub enum routectl_usage::PaidProbeCommit
-pub routectl_usage::PaidProbeCommit::CapExhausted
-#[non_exhaustive] pub routectl_usage::PaidProbeCommit::Committed
-pub routectl_usage::PaidProbeCommit::Committed::cap: u32
-pub routectl_usage::PaidProbeCommit::Committed::used: u32
-pub routectl_usage::PaidProbeCommit::MalformedState
-pub routectl_usage::PaidProbeCommit::Unavailable
-pub routectl_usage::PaidProbeCommit::WriteFailed
-impl core::clone::Clone for routectl_usage::PaidProbeCommit
-pub fn routectl_usage::PaidProbeCommit::clone(&self) -> routectl_usage::PaidProbeCommit
-impl core::cmp::Eq for routectl_usage::PaidProbeCommit
-impl core::cmp::PartialEq for routectl_usage::PaidProbeCommit
-pub fn routectl_usage::PaidProbeCommit::eq(&self, &routectl_usage::PaidProbeCommit) -> bool
-impl core::fmt::Debug for routectl_usage::PaidProbeCommit
-pub fn routectl_usage::PaidProbeCommit::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for routectl_usage::PaidProbeCommit
-impl core::marker::StructuralPartialEq for routectl_usage::PaidProbeCommit
-impl core::marker::Freeze for routectl_usage::PaidProbeCommit
-impl core::marker::Send for routectl_usage::PaidProbeCommit
-impl core::marker::Sync for routectl_usage::PaidProbeCommit
-impl core::marker::Unpin for routectl_usage::PaidProbeCommit
-impl core::marker::UnsafeUnpin for routectl_usage::PaidProbeCommit
-impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::PaidProbeCommit
-impl core::panic::unwind_safe::UnwindSafe for routectl_usage::PaidProbeCommit
-impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::PaidProbeCommit where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn routectl_usage::PaidProbeCommit::equivalent(&self, &K) -> bool
-impl<T, U> core::convert::Into<U> for routectl_usage::PaidProbeCommit where U: core::convert::From<T>
-pub fn routectl_usage::PaidProbeCommit::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for routectl_usage::PaidProbeCommit where U: core::convert::Into<T>
-pub type routectl_usage::PaidProbeCommit::Error = core::convert::Infallible
-pub fn routectl_usage::PaidProbeCommit::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for routectl_usage::PaidProbeCommit where U: core::convert::TryFrom<T>
-pub type routectl_usage::PaidProbeCommit::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn routectl_usage::PaidProbeCommit::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for routectl_usage::PaidProbeCommit where T: core::clone::Clone
-pub type routectl_usage::PaidProbeCommit::Owned = T
-pub fn routectl_usage::PaidProbeCommit::clone_into(&self, &mut T)
-pub fn routectl_usage::PaidProbeCommit::to_owned(&self) -> T
-impl<T> core::any::Any for routectl_usage::PaidProbeCommit where T: 'static + ?core::marker::Sized
-pub fn routectl_usage::PaidProbeCommit::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for routectl_usage::PaidProbeCommit where T: ?core::marker::Sized
-pub fn routectl_usage::PaidProbeCommit::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for routectl_usage::PaidProbeCommit where T: ?core::marker::Sized
-pub fn routectl_usage::PaidProbeCommit::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for routectl_usage::PaidProbeCommit where T: core::clone::Clone
-pub unsafe fn routectl_usage::PaidProbeCommit::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for routectl_usage::PaidProbeCommit
-pub fn routectl_usage::PaidProbeCommit::from(T) -> T
-impl<T> tracing::instrument::Instrument for routectl_usage::PaidProbeCommit
-impl<T> tracing::instrument::WithSubscriber for routectl_usage::PaidProbeCommit
-#[non_exhaustive] pub enum routectl_usage::PaidProbeUsage
-pub routectl_usage::PaidProbeUsage::Committed(u32)
-pub routectl_usage::PaidProbeUsage::Malformed
-pub routectl_usage::PaidProbeUsage::Unreadable
-impl core::clone::Clone for routectl_usage::PaidProbeUsage
-pub fn routectl_usage::PaidProbeUsage::clone(&self) -> routectl_usage::PaidProbeUsage
-impl core::cmp::Eq for routectl_usage::PaidProbeUsage
-impl core::cmp::PartialEq for routectl_usage::PaidProbeUsage
-pub fn routectl_usage::PaidProbeUsage::eq(&self, &routectl_usage::PaidProbeUsage) -> bool
-impl core::fmt::Debug for routectl_usage::PaidProbeUsage
-pub fn routectl_usage::PaidProbeUsage::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for routectl_usage::PaidProbeUsage
-impl core::marker::StructuralPartialEq for routectl_usage::PaidProbeUsage
-impl core::marker::Freeze for routectl_usage::PaidProbeUsage
-impl core::marker::Send for routectl_usage::PaidProbeUsage
-impl core::marker::Sync for routectl_usage::PaidProbeUsage
-impl core::marker::Unpin for routectl_usage::PaidProbeUsage
-impl core::marker::UnsafeUnpin for routectl_usage::PaidProbeUsage
-impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::PaidProbeUsage
-impl core::panic::unwind_safe::UnwindSafe for routectl_usage::PaidProbeUsage
-impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::PaidProbeUsage where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
-pub fn routectl_usage::PaidProbeUsage::equivalent(&self, &K) -> bool
-impl<T, U> core::convert::Into<U> for routectl_usage::PaidProbeUsage where U: core::convert::From<T>
-pub fn routectl_usage::PaidProbeUsage::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for routectl_usage::PaidProbeUsage where U: core::convert::Into<T>
-pub type routectl_usage::PaidProbeUsage::Error = core::convert::Infallible
-pub fn routectl_usage::PaidProbeUsage::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for routectl_usage::PaidProbeUsage where U: core::convert::TryFrom<T>
-pub type routectl_usage::PaidProbeUsage::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn routectl_usage::PaidProbeUsage::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> alloc::borrow::ToOwned for routectl_usage::PaidProbeUsage where T: core::clone::Clone
-pub type routectl_usage::PaidProbeUsage::Owned = T
-pub fn routectl_usage::PaidProbeUsage::clone_into(&self, &mut T)
-pub fn routectl_usage::PaidProbeUsage::to_owned(&self) -> T
-impl<T> core::any::Any for routectl_usage::PaidProbeUsage where T: 'static + ?core::marker::Sized
-pub fn routectl_usage::PaidProbeUsage::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for routectl_usage::PaidProbeUsage where T: ?core::marker::Sized
-pub fn routectl_usage::PaidProbeUsage::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for routectl_usage::PaidProbeUsage where T: ?core::marker::Sized
-pub fn routectl_usage::PaidProbeUsage::borrow_mut(&mut self) -> &mut T
-impl<T> core::clone::CloneToUninit for routectl_usage::PaidProbeUsage where T: core::clone::Clone
-pub unsafe fn routectl_usage::PaidProbeUsage::clone_to_uninit(&self, *mut u8)
-impl<T> core::convert::From<T> for routectl_usage::PaidProbeUsage
-pub fn routectl_usage::PaidProbeUsage::from(T) -> T
-impl<T> tracing::instrument::Instrument for routectl_usage::PaidProbeUsage
-impl<T> tracing::instrument::WithSubscriber for routectl_usage::PaidProbeUsage
 pub enum routectl_usage::QueryError
 pub routectl_usage::QueryError::Interrupted
 pub routectl_usage::QueryError::InvalidBucket
@@ -619,17 +679,63 @@ impl<T> core::convert::From<T> for routectl_usage::QueryError
 pub fn routectl_usage::QueryError::from(T) -> T
 impl<T> tracing::instrument::Instrument for routectl_usage::QueryError
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::QueryError
+pub enum routectl_usage::QueueAtDeadline
+pub routectl_usage::QueueAtDeadline::Abandoned(u64)
+pub routectl_usage::QueueAtDeadline::Empty
+pub routectl_usage::QueueAtDeadline::Unknown
+impl core::clone::Clone for routectl_usage::QueueAtDeadline
+pub fn routectl_usage::QueueAtDeadline::clone(&self) -> routectl_usage::QueueAtDeadline
+impl core::cmp::Eq for routectl_usage::QueueAtDeadline
+impl core::cmp::PartialEq for routectl_usage::QueueAtDeadline
+pub fn routectl_usage::QueueAtDeadline::eq(&self, &routectl_usage::QueueAtDeadline) -> bool
+impl core::fmt::Debug for routectl_usage::QueueAtDeadline
+pub fn routectl_usage::QueueAtDeadline::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for routectl_usage::QueueAtDeadline
+impl core::marker::StructuralPartialEq for routectl_usage::QueueAtDeadline
+impl core::marker::Freeze for routectl_usage::QueueAtDeadline
+impl core::marker::Send for routectl_usage::QueueAtDeadline
+impl core::marker::Sync for routectl_usage::QueueAtDeadline
+impl core::marker::Unpin for routectl_usage::QueueAtDeadline
+impl core::marker::UnsafeUnpin for routectl_usage::QueueAtDeadline
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::QueueAtDeadline
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::QueueAtDeadline
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::QueueAtDeadline where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::QueueAtDeadline::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::QueueAtDeadline where U: core::convert::From<T>
+pub fn routectl_usage::QueueAtDeadline::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::QueueAtDeadline where U: core::convert::Into<T>
+pub type routectl_usage::QueueAtDeadline::Error = core::convert::Infallible
+pub fn routectl_usage::QueueAtDeadline::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::QueueAtDeadline where U: core::convert::TryFrom<T>
+pub type routectl_usage::QueueAtDeadline::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::QueueAtDeadline::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::QueueAtDeadline where T: core::clone::Clone
+pub type routectl_usage::QueueAtDeadline::Owned = T
+pub fn routectl_usage::QueueAtDeadline::clone_into(&self, &mut T)
+pub fn routectl_usage::QueueAtDeadline::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::QueueAtDeadline where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::QueueAtDeadline::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::QueueAtDeadline where T: ?core::marker::Sized
+pub fn routectl_usage::QueueAtDeadline::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::QueueAtDeadline where T: ?core::marker::Sized
+pub fn routectl_usage::QueueAtDeadline::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::QueueAtDeadline where T: core::clone::Clone
+pub unsafe fn routectl_usage::QueueAtDeadline::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::QueueAtDeadline
+pub fn routectl_usage::QueueAtDeadline::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::QueueAtDeadline
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::QueueAtDeadline
 pub enum routectl_usage::RowCost
 pub routectl_usage::RowCost::Priced(f64)
-pub routectl_usage::RowCost::Subscription(core::option::Option<f64>)
-pub routectl_usage::RowCost::Unpriced
+pub routectl_usage::RowCost::PricedPart(f64, alloc::vec::Vec<alloc::string::String>)
+pub routectl_usage::RowCost::Subscription(core::option::Option<f64>, alloc::vec::Vec<alloc::string::String>)
+pub routectl_usage::RowCost::Unpriced(alloc::vec::Vec<alloc::string::String>)
 impl core::clone::Clone for routectl_usage::RowCost
 pub fn routectl_usage::RowCost::clone(&self) -> routectl_usage::RowCost
 impl core::cmp::PartialEq for routectl_usage::RowCost
 pub fn routectl_usage::RowCost::eq(&self, &routectl_usage::RowCost) -> bool
 impl core::fmt::Debug for routectl_usage::RowCost
 pub fn routectl_usage::RowCost::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for routectl_usage::RowCost
 impl core::marker::StructuralPartialEq for routectl_usage::RowCost
 impl core::marker::Freeze for routectl_usage::RowCost
 impl core::marker::Send for routectl_usage::RowCost
@@ -662,6 +768,240 @@ impl<T> core::convert::From<T> for routectl_usage::RowCost
 pub fn routectl_usage::RowCost::from(T) -> T
 impl<T> tracing::instrument::Instrument for routectl_usage::RowCost
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::RowCost
+pub enum routectl_usage::ShutdownOutcome
+pub routectl_usage::ShutdownOutcome::Drained
+pub routectl_usage::ShutdownOutcome::Panicked
+pub routectl_usage::ShutdownOutcome::TimedOut
+pub routectl_usage::ShutdownOutcome::TimedOut::queue: routectl_usage::QueueAtDeadline
+impl core::clone::Clone for routectl_usage::ShutdownOutcome
+pub fn routectl_usage::ShutdownOutcome::clone(&self) -> routectl_usage::ShutdownOutcome
+impl core::cmp::Eq for routectl_usage::ShutdownOutcome
+impl core::cmp::PartialEq for routectl_usage::ShutdownOutcome
+pub fn routectl_usage::ShutdownOutcome::eq(&self, &routectl_usage::ShutdownOutcome) -> bool
+impl core::fmt::Debug for routectl_usage::ShutdownOutcome
+pub fn routectl_usage::ShutdownOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for routectl_usage::ShutdownOutcome
+impl core::marker::StructuralPartialEq for routectl_usage::ShutdownOutcome
+impl core::marker::Freeze for routectl_usage::ShutdownOutcome
+impl core::marker::Send for routectl_usage::ShutdownOutcome
+impl core::marker::Sync for routectl_usage::ShutdownOutcome
+impl core::marker::Unpin for routectl_usage::ShutdownOutcome
+impl core::marker::UnsafeUnpin for routectl_usage::ShutdownOutcome
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::ShutdownOutcome
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::ShutdownOutcome
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::ShutdownOutcome where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::ShutdownOutcome::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::ShutdownOutcome where U: core::convert::From<T>
+pub fn routectl_usage::ShutdownOutcome::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::ShutdownOutcome where U: core::convert::Into<T>
+pub type routectl_usage::ShutdownOutcome::Error = core::convert::Infallible
+pub fn routectl_usage::ShutdownOutcome::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::ShutdownOutcome where U: core::convert::TryFrom<T>
+pub type routectl_usage::ShutdownOutcome::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::ShutdownOutcome::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::ShutdownOutcome where T: core::clone::Clone
+pub type routectl_usage::ShutdownOutcome::Owned = T
+pub fn routectl_usage::ShutdownOutcome::clone_into(&self, &mut T)
+pub fn routectl_usage::ShutdownOutcome::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::ShutdownOutcome where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::ShutdownOutcome::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::ShutdownOutcome where T: ?core::marker::Sized
+pub fn routectl_usage::ShutdownOutcome::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::ShutdownOutcome where T: ?core::marker::Sized
+pub fn routectl_usage::ShutdownOutcome::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::ShutdownOutcome where T: core::clone::Clone
+pub unsafe fn routectl_usage::ShutdownOutcome::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::ShutdownOutcome
+pub fn routectl_usage::ShutdownOutcome::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::ShutdownOutcome
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::ShutdownOutcome
+pub enum routectl_usage::WindowLengthClass
+pub routectl_usage::WindowLengthClass::Long
+pub routectl_usage::WindowLengthClass::Short
+impl routectl_usage::WindowLengthClass
+pub const routectl_usage::WindowLengthClass::ALL: [Self; 2]
+pub const fn routectl_usage::WindowLengthClass::as_str(self) -> &'static str
+impl core::clone::Clone for routectl_usage::WindowLengthClass
+pub fn routectl_usage::WindowLengthClass::clone(&self) -> routectl_usage::WindowLengthClass
+impl core::cmp::Eq for routectl_usage::WindowLengthClass
+impl core::cmp::PartialEq for routectl_usage::WindowLengthClass
+pub fn routectl_usage::WindowLengthClass::eq(&self, &routectl_usage::WindowLengthClass) -> bool
+impl core::fmt::Debug for routectl_usage::WindowLengthClass
+pub fn routectl_usage::WindowLengthClass::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for routectl_usage::WindowLengthClass
+impl core::marker::StructuralPartialEq for routectl_usage::WindowLengthClass
+impl core::marker::Freeze for routectl_usage::WindowLengthClass
+impl core::marker::Send for routectl_usage::WindowLengthClass
+impl core::marker::Sync for routectl_usage::WindowLengthClass
+impl core::marker::Unpin for routectl_usage::WindowLengthClass
+impl core::marker::UnsafeUnpin for routectl_usage::WindowLengthClass
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::WindowLengthClass
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::WindowLengthClass
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::WindowLengthClass where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::WindowLengthClass::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::WindowLengthClass where U: core::convert::From<T>
+pub fn routectl_usage::WindowLengthClass::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::WindowLengthClass where U: core::convert::Into<T>
+pub type routectl_usage::WindowLengthClass::Error = core::convert::Infallible
+pub fn routectl_usage::WindowLengthClass::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::WindowLengthClass where U: core::convert::TryFrom<T>
+pub type routectl_usage::WindowLengthClass::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::WindowLengthClass::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::WindowLengthClass where T: core::clone::Clone
+pub type routectl_usage::WindowLengthClass::Owned = T
+pub fn routectl_usage::WindowLengthClass::clone_into(&self, &mut T)
+pub fn routectl_usage::WindowLengthClass::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::WindowLengthClass where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::WindowLengthClass::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::WindowLengthClass where T: ?core::marker::Sized
+pub fn routectl_usage::WindowLengthClass::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::WindowLengthClass where T: ?core::marker::Sized
+pub fn routectl_usage::WindowLengthClass::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::WindowLengthClass where T: core::clone::Clone
+pub unsafe fn routectl_usage::WindowLengthClass::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::WindowLengthClass
+pub fn routectl_usage::WindowLengthClass::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::WindowLengthClass
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::WindowLengthClass
+pub enum routectl_usage::WindowStarted
+pub routectl_usage::WindowStarted::No
+pub routectl_usage::WindowStarted::Unknown
+pub routectl_usage::WindowStarted::Yes
+impl routectl_usage::WindowStarted
+pub const routectl_usage::WindowStarted::ALL: [Self; 3]
+pub const fn routectl_usage::WindowStarted::as_str(self) -> &'static str
+impl core::clone::Clone for routectl_usage::WindowStarted
+pub fn routectl_usage::WindowStarted::clone(&self) -> routectl_usage::WindowStarted
+impl core::cmp::Eq for routectl_usage::WindowStarted
+impl core::cmp::PartialEq for routectl_usage::WindowStarted
+pub fn routectl_usage::WindowStarted::eq(&self, &routectl_usage::WindowStarted) -> bool
+impl core::fmt::Debug for routectl_usage::WindowStarted
+pub fn routectl_usage::WindowStarted::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for routectl_usage::WindowStarted
+impl core::marker::StructuralPartialEq for routectl_usage::WindowStarted
+impl core::marker::Freeze for routectl_usage::WindowStarted
+impl core::marker::Send for routectl_usage::WindowStarted
+impl core::marker::Sync for routectl_usage::WindowStarted
+impl core::marker::Unpin for routectl_usage::WindowStarted
+impl core::marker::UnsafeUnpin for routectl_usage::WindowStarted
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::WindowStarted
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::WindowStarted
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::WindowStarted where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::WindowStarted::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::WindowStarted where U: core::convert::From<T>
+pub fn routectl_usage::WindowStarted::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::WindowStarted where U: core::convert::Into<T>
+pub type routectl_usage::WindowStarted::Error = core::convert::Infallible
+pub fn routectl_usage::WindowStarted::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::WindowStarted where U: core::convert::TryFrom<T>
+pub type routectl_usage::WindowStarted::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::WindowStarted::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::WindowStarted where T: core::clone::Clone
+pub type routectl_usage::WindowStarted::Owned = T
+pub fn routectl_usage::WindowStarted::clone_into(&self, &mut T)
+pub fn routectl_usage::WindowStarted::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::WindowStarted where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::WindowStarted::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::WindowStarted where T: ?core::marker::Sized
+pub fn routectl_usage::WindowStarted::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::WindowStarted where T: ?core::marker::Sized
+pub fn routectl_usage::WindowStarted::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::WindowStarted where T: core::clone::Clone
+pub unsafe fn routectl_usage::WindowStarted::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::WindowStarted
+pub fn routectl_usage::WindowStarted::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::WindowStarted
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::WindowStarted
+pub struct routectl_usage::AccountReadingRow
+pub routectl_usage::AccountReadingRow::account: alloc::string::String
+pub routectl_usage::AccountReadingRow::source: routectl_usage::AccountReadingSource
+pub routectl_usage::AccountReadingRow::ts_ms: i64
+pub routectl_usage::AccountReadingRow::window: core::option::Option<routectl_usage::AccountReadingWindow>
+impl routectl_usage::AccountReadingRow
+pub const fn routectl_usage::AccountReadingRow::report(&self) -> routectl_usage::AccountReadingReport
+impl core::clone::Clone for routectl_usage::AccountReadingRow
+pub fn routectl_usage::AccountReadingRow::clone(&self) -> routectl_usage::AccountReadingRow
+impl core::cmp::PartialEq for routectl_usage::AccountReadingRow
+pub fn routectl_usage::AccountReadingRow::eq(&self, &routectl_usage::AccountReadingRow) -> bool
+impl core::fmt::Debug for routectl_usage::AccountReadingRow
+pub fn routectl_usage::AccountReadingRow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for routectl_usage::AccountReadingRow
+impl core::marker::Freeze for routectl_usage::AccountReadingRow
+impl core::marker::Send for routectl_usage::AccountReadingRow
+impl core::marker::Sync for routectl_usage::AccountReadingRow
+impl core::marker::Unpin for routectl_usage::AccountReadingRow
+impl core::marker::UnsafeUnpin for routectl_usage::AccountReadingRow
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::AccountReadingRow
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::AccountReadingRow
+impl<T, U> core::convert::Into<U> for routectl_usage::AccountReadingRow where U: core::convert::From<T>
+pub fn routectl_usage::AccountReadingRow::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::AccountReadingRow where U: core::convert::Into<T>
+pub type routectl_usage::AccountReadingRow::Error = core::convert::Infallible
+pub fn routectl_usage::AccountReadingRow::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::AccountReadingRow where U: core::convert::TryFrom<T>
+pub type routectl_usage::AccountReadingRow::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::AccountReadingRow::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::AccountReadingRow where T: core::clone::Clone
+pub type routectl_usage::AccountReadingRow::Owned = T
+pub fn routectl_usage::AccountReadingRow::clone_into(&self, &mut T)
+pub fn routectl_usage::AccountReadingRow::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::AccountReadingRow where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::AccountReadingRow::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::AccountReadingRow where T: ?core::marker::Sized
+pub fn routectl_usage::AccountReadingRow::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::AccountReadingRow where T: ?core::marker::Sized
+pub fn routectl_usage::AccountReadingRow::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::AccountReadingRow where T: core::clone::Clone
+pub unsafe fn routectl_usage::AccountReadingRow::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::AccountReadingRow
+pub fn routectl_usage::AccountReadingRow::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::AccountReadingRow
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::AccountReadingRow
+pub struct routectl_usage::AccountReadingWindow
+pub routectl_usage::AccountReadingWindow::length_class: routectl_usage::WindowLengthClass
+pub routectl_usage::AccountReadingWindow::reset_ms: core::option::Option<i64>
+pub routectl_usage::AccountReadingWindow::scope: core::option::Option<alloc::string::String>
+pub routectl_usage::AccountReadingWindow::started: routectl_usage::WindowStarted
+pub routectl_usage::AccountReadingWindow::used: f64
+pub routectl_usage::AccountReadingWindow::window_secs: i64
+impl core::clone::Clone for routectl_usage::AccountReadingWindow
+pub fn routectl_usage::AccountReadingWindow::clone(&self) -> routectl_usage::AccountReadingWindow
+impl core::cmp::PartialEq for routectl_usage::AccountReadingWindow
+pub fn routectl_usage::AccountReadingWindow::eq(&self, &routectl_usage::AccountReadingWindow) -> bool
+impl core::fmt::Debug for routectl_usage::AccountReadingWindow
+pub fn routectl_usage::AccountReadingWindow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for routectl_usage::AccountReadingWindow
+impl core::marker::Freeze for routectl_usage::AccountReadingWindow
+impl core::marker::Send for routectl_usage::AccountReadingWindow
+impl core::marker::Sync for routectl_usage::AccountReadingWindow
+impl core::marker::Unpin for routectl_usage::AccountReadingWindow
+impl core::marker::UnsafeUnpin for routectl_usage::AccountReadingWindow
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::AccountReadingWindow
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::AccountReadingWindow
+impl<T, U> core::convert::Into<U> for routectl_usage::AccountReadingWindow where U: core::convert::From<T>
+pub fn routectl_usage::AccountReadingWindow::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::AccountReadingWindow where U: core::convert::Into<T>
+pub type routectl_usage::AccountReadingWindow::Error = core::convert::Infallible
+pub fn routectl_usage::AccountReadingWindow::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::AccountReadingWindow where U: core::convert::TryFrom<T>
+pub type routectl_usage::AccountReadingWindow::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::AccountReadingWindow::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::AccountReadingWindow where T: core::clone::Clone
+pub type routectl_usage::AccountReadingWindow::Owned = T
+pub fn routectl_usage::AccountReadingWindow::clone_into(&self, &mut T)
+pub fn routectl_usage::AccountReadingWindow::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::AccountReadingWindow where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::AccountReadingWindow::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::AccountReadingWindow where T: ?core::marker::Sized
+pub fn routectl_usage::AccountReadingWindow::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::AccountReadingWindow where T: ?core::marker::Sized
+pub fn routectl_usage::AccountReadingWindow::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::AccountReadingWindow where T: core::clone::Clone
+pub unsafe fn routectl_usage::AccountReadingWindow::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::AccountReadingWindow
+pub fn routectl_usage::AccountReadingWindow::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::AccountReadingWindow
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::AccountReadingWindow
 pub struct routectl_usage::AggRow
 pub routectl_usage::AggRow::cache_read_avg: i64
 pub routectl_usage::AggRow::cache_read_billed: i64
@@ -671,6 +1011,10 @@ pub routectl_usage::AggRow::cache_write_1h: i64
 pub routectl_usage::AggRow::cache_write_1h_present: i64
 pub routectl_usage::AggRow::cache_write_5m: i64
 pub routectl_usage::AggRow::cache_write_5m_present: i64
+pub routectl_usage::AggRow::cache_write_lifetimes: core::option::Option<routectl_usage::CacheWriteLifetimes>
+pub routectl_usage::AggRow::cache_write_present: i64
+pub routectl_usage::AggRow::cache_write_tokens: i64
+pub routectl_usage::AggRow::cancelled_total: i64
 pub routectl_usage::AggRow::client_disconnect_pre_dispatch: i64
 pub routectl_usage::AggRow::client_disconnect_total: i64
 pub routectl_usage::AggRow::errors: i64
@@ -849,13 +1193,244 @@ impl<T> core::convert::From<T> for routectl_usage::CacheDecisionSummary
 pub fn routectl_usage::CacheDecisionSummary::from(T) -> T
 impl<T> tracing::instrument::Instrument for routectl_usage::CacheDecisionSummary
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::CacheDecisionSummary
+pub struct routectl_usage::CacheIgnoreLane
+pub routectl_usage::CacheIgnoreLane::active_turns: i64
+pub routectl_usage::CacheIgnoreLane::evidence_turns: i64
+pub routectl_usage::CacheIgnoreLane::model: core::option::Option<alloc::string::String>
+pub routectl_usage::CacheIgnoreLane::provider: alloc::string::String
+pub routectl_usage::CacheIgnoreLane::provider_kind: alloc::string::String
+pub routectl_usage::CacheIgnoreLane::seat: core::option::Option<alloc::string::String>
+pub routectl_usage::CacheIgnoreLane::sessions: i64
+impl core::clone::Clone for routectl_usage::CacheIgnoreLane
+pub fn routectl_usage::CacheIgnoreLane::clone(&self) -> routectl_usage::CacheIgnoreLane
+impl core::cmp::Eq for routectl_usage::CacheIgnoreLane
+impl core::cmp::PartialEq for routectl_usage::CacheIgnoreLane
+pub fn routectl_usage::CacheIgnoreLane::eq(&self, &routectl_usage::CacheIgnoreLane) -> bool
+impl core::fmt::Debug for routectl_usage::CacheIgnoreLane
+pub fn routectl_usage::CacheIgnoreLane::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for routectl_usage::CacheIgnoreLane
+impl core::marker::Freeze for routectl_usage::CacheIgnoreLane
+impl core::marker::Send for routectl_usage::CacheIgnoreLane
+impl core::marker::Sync for routectl_usage::CacheIgnoreLane
+impl core::marker::Unpin for routectl_usage::CacheIgnoreLane
+impl core::marker::UnsafeUnpin for routectl_usage::CacheIgnoreLane
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::CacheIgnoreLane
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::CacheIgnoreLane
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::CacheIgnoreLane where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreLane::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::CacheIgnoreLane where U: core::convert::From<T>
+pub fn routectl_usage::CacheIgnoreLane::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::CacheIgnoreLane where U: core::convert::Into<T>
+pub type routectl_usage::CacheIgnoreLane::Error = core::convert::Infallible
+pub fn routectl_usage::CacheIgnoreLane::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::CacheIgnoreLane where U: core::convert::TryFrom<T>
+pub type routectl_usage::CacheIgnoreLane::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::CacheIgnoreLane::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::CacheIgnoreLane where T: core::clone::Clone
+pub type routectl_usage::CacheIgnoreLane::Owned = T
+pub fn routectl_usage::CacheIgnoreLane::clone_into(&self, &mut T)
+pub fn routectl_usage::CacheIgnoreLane::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::CacheIgnoreLane where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreLane::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::CacheIgnoreLane where T: ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreLane::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::CacheIgnoreLane where T: ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreLane::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::CacheIgnoreLane where T: core::clone::Clone
+pub unsafe fn routectl_usage::CacheIgnoreLane::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::CacheIgnoreLane
+pub fn routectl_usage::CacheIgnoreLane::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::CacheIgnoreLane
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::CacheIgnoreLane
+pub struct routectl_usage::CacheIgnoreLanes
+pub routectl_usage::CacheIgnoreLanes::lanes: alloc::vec::Vec<routectl_usage::CacheIgnoreLane>
+pub routectl_usage::CacheIgnoreLanes::truncated: bool
+impl core::clone::Clone for routectl_usage::CacheIgnoreLanes
+pub fn routectl_usage::CacheIgnoreLanes::clone(&self) -> routectl_usage::CacheIgnoreLanes
+impl core::cmp::Eq for routectl_usage::CacheIgnoreLanes
+impl core::cmp::PartialEq for routectl_usage::CacheIgnoreLanes
+pub fn routectl_usage::CacheIgnoreLanes::eq(&self, &routectl_usage::CacheIgnoreLanes) -> bool
+impl core::default::Default for routectl_usage::CacheIgnoreLanes
+pub fn routectl_usage::CacheIgnoreLanes::default() -> routectl_usage::CacheIgnoreLanes
+impl core::fmt::Debug for routectl_usage::CacheIgnoreLanes
+pub fn routectl_usage::CacheIgnoreLanes::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for routectl_usage::CacheIgnoreLanes
+impl core::marker::Freeze for routectl_usage::CacheIgnoreLanes
+impl core::marker::Send for routectl_usage::CacheIgnoreLanes
+impl core::marker::Sync for routectl_usage::CacheIgnoreLanes
+impl core::marker::Unpin for routectl_usage::CacheIgnoreLanes
+impl core::marker::UnsafeUnpin for routectl_usage::CacheIgnoreLanes
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::CacheIgnoreLanes
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::CacheIgnoreLanes
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::CacheIgnoreLanes where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreLanes::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::CacheIgnoreLanes where U: core::convert::From<T>
+pub fn routectl_usage::CacheIgnoreLanes::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::CacheIgnoreLanes where U: core::convert::Into<T>
+pub type routectl_usage::CacheIgnoreLanes::Error = core::convert::Infallible
+pub fn routectl_usage::CacheIgnoreLanes::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::CacheIgnoreLanes where U: core::convert::TryFrom<T>
+pub type routectl_usage::CacheIgnoreLanes::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::CacheIgnoreLanes::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::CacheIgnoreLanes where T: core::clone::Clone
+pub type routectl_usage::CacheIgnoreLanes::Owned = T
+pub fn routectl_usage::CacheIgnoreLanes::clone_into(&self, &mut T)
+pub fn routectl_usage::CacheIgnoreLanes::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::CacheIgnoreLanes where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreLanes::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::CacheIgnoreLanes where T: ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreLanes::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::CacheIgnoreLanes where T: ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreLanes::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::CacheIgnoreLanes where T: core::clone::Clone
+pub unsafe fn routectl_usage::CacheIgnoreLanes::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::CacheIgnoreLanes
+pub fn routectl_usage::CacheIgnoreLanes::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::CacheIgnoreLanes
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::CacheIgnoreLanes
+pub struct routectl_usage::CacheIgnoreRule
+pub routectl_usage::CacheIgnoreRule::lifetime_ms: i64
+pub routectl_usage::CacheIgnoreRule::min_prompt_tokens: i64
+pub routectl_usage::CacheIgnoreRule::provider: alloc::string::String
+impl core::clone::Clone for routectl_usage::CacheIgnoreRule
+pub fn routectl_usage::CacheIgnoreRule::clone(&self) -> routectl_usage::CacheIgnoreRule
+impl core::cmp::Eq for routectl_usage::CacheIgnoreRule
+impl core::cmp::PartialEq for routectl_usage::CacheIgnoreRule
+pub fn routectl_usage::CacheIgnoreRule::eq(&self, &routectl_usage::CacheIgnoreRule) -> bool
+impl core::fmt::Debug for routectl_usage::CacheIgnoreRule
+pub fn routectl_usage::CacheIgnoreRule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for routectl_usage::CacheIgnoreRule
+impl core::marker::Freeze for routectl_usage::CacheIgnoreRule
+impl core::marker::Send for routectl_usage::CacheIgnoreRule
+impl core::marker::Sync for routectl_usage::CacheIgnoreRule
+impl core::marker::Unpin for routectl_usage::CacheIgnoreRule
+impl core::marker::UnsafeUnpin for routectl_usage::CacheIgnoreRule
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::CacheIgnoreRule
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::CacheIgnoreRule
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::CacheIgnoreRule where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreRule::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::CacheIgnoreRule where U: core::convert::From<T>
+pub fn routectl_usage::CacheIgnoreRule::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::CacheIgnoreRule where U: core::convert::Into<T>
+pub type routectl_usage::CacheIgnoreRule::Error = core::convert::Infallible
+pub fn routectl_usage::CacheIgnoreRule::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::CacheIgnoreRule where U: core::convert::TryFrom<T>
+pub type routectl_usage::CacheIgnoreRule::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::CacheIgnoreRule::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::CacheIgnoreRule where T: core::clone::Clone
+pub type routectl_usage::CacheIgnoreRule::Owned = T
+pub fn routectl_usage::CacheIgnoreRule::clone_into(&self, &mut T)
+pub fn routectl_usage::CacheIgnoreRule::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::CacheIgnoreRule where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreRule::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::CacheIgnoreRule where T: ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreRule::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::CacheIgnoreRule where T: ?core::marker::Sized
+pub fn routectl_usage::CacheIgnoreRule::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::CacheIgnoreRule where T: core::clone::Clone
+pub unsafe fn routectl_usage::CacheIgnoreRule::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::CacheIgnoreRule
+pub fn routectl_usage::CacheIgnoreRule::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::CacheIgnoreRule
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::CacheIgnoreRule
+pub struct routectl_usage::CacheWriteColumns
+pub routectl_usage::CacheWriteColumns::lifetimes: core::option::Option<alloc::string::String>
+pub routectl_usage::CacheWriteColumns::tokens: core::option::Option<u64>
+impl core::clone::Clone for routectl_usage::CacheWriteColumns
+pub fn routectl_usage::CacheWriteColumns::clone(&self) -> routectl_usage::CacheWriteColumns
+impl core::cmp::Eq for routectl_usage::CacheWriteColumns
+impl core::cmp::PartialEq for routectl_usage::CacheWriteColumns
+pub fn routectl_usage::CacheWriteColumns::eq(&self, &routectl_usage::CacheWriteColumns) -> bool
+impl core::fmt::Debug for routectl_usage::CacheWriteColumns
+pub fn routectl_usage::CacheWriteColumns::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for routectl_usage::CacheWriteColumns
+impl core::marker::Freeze for routectl_usage::CacheWriteColumns
+impl core::marker::Send for routectl_usage::CacheWriteColumns
+impl core::marker::Sync for routectl_usage::CacheWriteColumns
+impl core::marker::Unpin for routectl_usage::CacheWriteColumns
+impl core::marker::UnsafeUnpin for routectl_usage::CacheWriteColumns
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::CacheWriteColumns
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::CacheWriteColumns
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::CacheWriteColumns where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::CacheWriteColumns::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::CacheWriteColumns where U: core::convert::From<T>
+pub fn routectl_usage::CacheWriteColumns::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::CacheWriteColumns where U: core::convert::Into<T>
+pub type routectl_usage::CacheWriteColumns::Error = core::convert::Infallible
+pub fn routectl_usage::CacheWriteColumns::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::CacheWriteColumns where U: core::convert::TryFrom<T>
+pub type routectl_usage::CacheWriteColumns::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::CacheWriteColumns::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::CacheWriteColumns where T: core::clone::Clone
+pub type routectl_usage::CacheWriteColumns::Owned = T
+pub fn routectl_usage::CacheWriteColumns::clone_into(&self, &mut T)
+pub fn routectl_usage::CacheWriteColumns::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::CacheWriteColumns where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::CacheWriteColumns::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::CacheWriteColumns where T: ?core::marker::Sized
+pub fn routectl_usage::CacheWriteColumns::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::CacheWriteColumns where T: ?core::marker::Sized
+pub fn routectl_usage::CacheWriteColumns::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::CacheWriteColumns where T: core::clone::Clone
+pub unsafe fn routectl_usage::CacheWriteColumns::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::CacheWriteColumns
+pub fn routectl_usage::CacheWriteColumns::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::CacheWriteColumns
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::CacheWriteColumns
+pub struct routectl_usage::CacheWriteLifetimes
+pub routectl_usage::CacheWriteLifetimes::invalid_split: bool
+pub routectl_usage::CacheWriteLifetimes::tokens_by_lifetime: alloc::collections::btree::map::BTreeMap<u32, i64>
+pub routectl_usage::CacheWriteLifetimes::unknown_tokens: i64
+impl core::clone::Clone for routectl_usage::CacheWriteLifetimes
+pub fn routectl_usage::CacheWriteLifetimes::clone(&self) -> routectl_usage::CacheWriteLifetimes
+impl core::cmp::Eq for routectl_usage::CacheWriteLifetimes
+impl core::cmp::PartialEq for routectl_usage::CacheWriteLifetimes
+pub fn routectl_usage::CacheWriteLifetimes::eq(&self, &routectl_usage::CacheWriteLifetimes) -> bool
+impl core::default::Default for routectl_usage::CacheWriteLifetimes
+pub fn routectl_usage::CacheWriteLifetimes::default() -> routectl_usage::CacheWriteLifetimes
+impl core::fmt::Debug for routectl_usage::CacheWriteLifetimes
+pub fn routectl_usage::CacheWriteLifetimes::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for routectl_usage::CacheWriteLifetimes
+impl core::marker::Freeze for routectl_usage::CacheWriteLifetimes
+impl core::marker::Send for routectl_usage::CacheWriteLifetimes
+impl core::marker::Sync for routectl_usage::CacheWriteLifetimes
+impl core::marker::Unpin for routectl_usage::CacheWriteLifetimes
+impl core::marker::UnsafeUnpin for routectl_usage::CacheWriteLifetimes
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::CacheWriteLifetimes
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::CacheWriteLifetimes
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::CacheWriteLifetimes where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::CacheWriteLifetimes::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::CacheWriteLifetimes where U: core::convert::From<T>
+pub fn routectl_usage::CacheWriteLifetimes::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::CacheWriteLifetimes where U: core::convert::Into<T>
+pub type routectl_usage::CacheWriteLifetimes::Error = core::convert::Infallible
+pub fn routectl_usage::CacheWriteLifetimes::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::CacheWriteLifetimes where U: core::convert::TryFrom<T>
+pub type routectl_usage::CacheWriteLifetimes::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::CacheWriteLifetimes::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::CacheWriteLifetimes where T: core::clone::Clone
+pub type routectl_usage::CacheWriteLifetimes::Owned = T
+pub fn routectl_usage::CacheWriteLifetimes::clone_into(&self, &mut T)
+pub fn routectl_usage::CacheWriteLifetimes::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::CacheWriteLifetimes where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::CacheWriteLifetimes::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::CacheWriteLifetimes where T: ?core::marker::Sized
+pub fn routectl_usage::CacheWriteLifetimes::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::CacheWriteLifetimes where T: ?core::marker::Sized
+pub fn routectl_usage::CacheWriteLifetimes::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::CacheWriteLifetimes where T: core::clone::Clone
+pub unsafe fn routectl_usage::CacheWriteLifetimes::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::CacheWriteLifetimes
+pub fn routectl_usage::CacheWriteLifetimes::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::CacheWriteLifetimes
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::CacheWriteLifetimes
 pub struct routectl_usage::CalibrationSampleRow
 pub routectl_usage::CalibrationSampleRow::estimated_tokens: i64
-pub routectl_usage::CalibrationSampleRow::model: alloc::string::String
 pub routectl_usage::CalibrationSampleRow::prompt_tokens: i64
 pub routectl_usage::CalibrationSampleRow::provider_kind: alloc::string::String
 pub routectl_usage::CalibrationSampleRow::session_id: core::option::Option<alloc::string::String>
 pub routectl_usage::CalibrationSampleRow::ts_start_ms: i64
+pub routectl_usage::CalibrationSampleRow::upstream: alloc::string::String
 impl core::clone::Clone for routectl_usage::CalibrationSampleRow
 pub fn routectl_usage::CalibrationSampleRow::clone(&self) -> routectl_usage::CalibrationSampleRow
 impl core::cmp::Eq for routectl_usage::CalibrationSampleRow
@@ -897,6 +1472,47 @@ impl<T> core::convert::From<T> for routectl_usage::CalibrationSampleRow
 pub fn routectl_usage::CalibrationSampleRow::from(T) -> T
 impl<T> tracing::instrument::Instrument for routectl_usage::CalibrationSampleRow
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::CalibrationSampleRow
+pub struct routectl_usage::CancelFlag
+impl routectl_usage::CancelFlag
+pub fn routectl_usage::CancelFlag::cancel(&self)
+pub fn routectl_usage::CancelFlag::is_cancelled(&self) -> bool
+impl core::clone::Clone for routectl_usage::CancelFlag
+pub fn routectl_usage::CancelFlag::clone(&self) -> routectl_usage::CancelFlag
+impl core::default::Default for routectl_usage::CancelFlag
+pub fn routectl_usage::CancelFlag::default() -> routectl_usage::CancelFlag
+impl core::fmt::Debug for routectl_usage::CancelFlag
+pub fn routectl_usage::CancelFlag::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for routectl_usage::CancelFlag
+impl core::marker::Send for routectl_usage::CancelFlag
+impl core::marker::Sync for routectl_usage::CancelFlag
+impl core::marker::Unpin for routectl_usage::CancelFlag
+impl core::marker::UnsafeUnpin for routectl_usage::CancelFlag
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::CancelFlag
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::CancelFlag
+impl<T, U> core::convert::Into<U> for routectl_usage::CancelFlag where U: core::convert::From<T>
+pub fn routectl_usage::CancelFlag::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::CancelFlag where U: core::convert::Into<T>
+pub type routectl_usage::CancelFlag::Error = core::convert::Infallible
+pub fn routectl_usage::CancelFlag::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::CancelFlag where U: core::convert::TryFrom<T>
+pub type routectl_usage::CancelFlag::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::CancelFlag::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::CancelFlag where T: core::clone::Clone
+pub type routectl_usage::CancelFlag::Owned = T
+pub fn routectl_usage::CancelFlag::clone_into(&self, &mut T)
+pub fn routectl_usage::CancelFlag::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::CancelFlag where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::CancelFlag::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::CancelFlag where T: ?core::marker::Sized
+pub fn routectl_usage::CancelFlag::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::CancelFlag where T: ?core::marker::Sized
+pub fn routectl_usage::CancelFlag::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::CancelFlag where T: core::clone::Clone
+pub unsafe fn routectl_usage::CancelFlag::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::CancelFlag
+pub fn routectl_usage::CancelFlag::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::CancelFlag
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::CancelFlag
 pub struct routectl_usage::CapabilityBatch
 pub routectl_usage::CapabilityBatch::ack: tokio::sync::oneshot::Sender<routectl_usage::BatchCommit>
 pub routectl_usage::CapabilityBatch::events: alloc::vec::Vec<routectl_usage::CapabilityEvent>
@@ -1064,8 +1680,7 @@ impl<T> tracing::instrument::Instrument for routectl_usage::CapabilityEventRow
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::CapabilityEventRow
 pub struct routectl_usage::CostBreakdown
 pub routectl_usage::CostBreakdown::cache_read_usd: f64
-pub routectl_usage::CostBreakdown::cache_write_1h_usd: f64
-pub routectl_usage::CostBreakdown::cache_write_5m_usd: f64
+pub routectl_usage::CostBreakdown::cache_write_usd: f64
 pub routectl_usage::CostBreakdown::input_usd: f64
 pub routectl_usage::CostBreakdown::output_usd: f64
 pub routectl_usage::CostBreakdown::reasoning_usd: f64
@@ -1110,16 +1725,21 @@ impl<T> tracing::instrument::Instrument for routectl_usage::CostBreakdown
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::CostBreakdown
 pub struct routectl_usage::DeadlineGuard<'a>
 impl<'a> routectl_usage::DeadlineGuard<'a>
-pub fn routectl_usage::DeadlineGuard<'a>::install(&'a routectl_usage::UsageDb, std::time::Instant) -> core::result::Result<Self, routectl_usage::QueryError>
+pub fn routectl_usage::DeadlineGuard<'a>::install(&'a mut routectl_usage::UsageDb, impl core::convert::Into<routectl_usage::ReadLimit>) -> core::result::Result<Self, routectl_usage::QueryError>
+impl core::ops::deref::Deref for routectl_usage::DeadlineGuard<'_>
+pub type routectl_usage::DeadlineGuard<'_>::Target = routectl_usage::UsageDb
+pub fn routectl_usage::DeadlineGuard<'_>::deref(&self) -> &routectl_usage::UsageDb
 impl core::ops::drop::Drop for routectl_usage::DeadlineGuard<'_>
 pub fn routectl_usage::DeadlineGuard<'_>::drop(&mut self)
 impl<'a> core::marker::Freeze for routectl_usage::DeadlineGuard<'a>
-impl<'a> !core::marker::Send for routectl_usage::DeadlineGuard<'a>
+impl<'a> core::marker::Send for routectl_usage::DeadlineGuard<'a>
 impl<'a> !core::marker::Sync for routectl_usage::DeadlineGuard<'a>
 impl<'a> core::marker::Unpin for routectl_usage::DeadlineGuard<'a>
 impl<'a> core::marker::UnsafeUnpin for routectl_usage::DeadlineGuard<'a>
 impl<'a> !core::panic::unwind_safe::RefUnwindSafe for routectl_usage::DeadlineGuard<'a>
 impl<'a> !core::panic::unwind_safe::UnwindSafe for routectl_usage::DeadlineGuard<'a>
+impl<P, T> core::ops::deref::Receiver for routectl_usage::DeadlineGuard<'a> where P: core::ops::deref::Deref<Target = T> + ?core::marker::Sized, T: ?core::marker::Sized
+pub type routectl_usage::DeadlineGuard<'a>::Target = T
 impl<T, U> core::convert::Into<U> for routectl_usage::DeadlineGuard<'a> where U: core::convert::From<T>
 pub fn routectl_usage::DeadlineGuard<'a>::into(self) -> U
 impl<T, U> core::convert::TryFrom<U> for routectl_usage::DeadlineGuard<'a> where U: core::convert::Into<T>
@@ -1143,6 +1763,7 @@ pub routectl_usage::GroupKey::alias: alloc::string::String
 pub routectl_usage::GroupKey::model: core::option::Option<alloc::string::String>
 pub routectl_usage::GroupKey::provider: core::option::Option<alloc::string::String>
 pub routectl_usage::GroupKey::provider_kind: core::option::Option<alloc::string::String>
+pub routectl_usage::GroupKey::seat: core::option::Option<alloc::string::String>
 pub routectl_usage::GroupKey::upstream: core::option::Option<alloc::string::String>
 impl core::clone::Clone for routectl_usage::GroupKey
 pub fn routectl_usage::GroupKey::clone(&self) -> routectl_usage::GroupKey
@@ -1232,6 +1853,57 @@ impl<T> core::convert::From<T> for routectl_usage::KCalibration
 pub fn routectl_usage::KCalibration::from(T) -> T
 impl<T> tracing::instrument::Instrument for routectl_usage::KCalibration
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::KCalibration
+pub struct routectl_usage::MissingPrice
+pub routectl_usage::MissingPrice::config_key: core::option::Option<alloc::string::String>
+pub routectl_usage::MissingPrice::dimension: alloc::string::String
+pub routectl_usage::MissingPrice::model: alloc::string::String
+impl core::clone::Clone for routectl_usage::MissingPrice
+pub fn routectl_usage::MissingPrice::clone(&self) -> routectl_usage::MissingPrice
+impl core::cmp::Eq for routectl_usage::MissingPrice
+impl core::cmp::Ord for routectl_usage::MissingPrice
+pub fn routectl_usage::MissingPrice::cmp(&self, &routectl_usage::MissingPrice) -> core::cmp::Ordering
+impl core::cmp::PartialEq for routectl_usage::MissingPrice
+pub fn routectl_usage::MissingPrice::eq(&self, &routectl_usage::MissingPrice) -> bool
+impl core::cmp::PartialOrd for routectl_usage::MissingPrice
+pub fn routectl_usage::MissingPrice::partial_cmp(&self, &routectl_usage::MissingPrice) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for routectl_usage::MissingPrice
+pub fn routectl_usage::MissingPrice::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for routectl_usage::MissingPrice
+impl serde_core::ser::Serialize for routectl_usage::MissingPrice
+pub fn routectl_usage::MissingPrice::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for routectl_usage::MissingPrice
+impl core::marker::Send for routectl_usage::MissingPrice
+impl core::marker::Sync for routectl_usage::MissingPrice
+impl core::marker::Unpin for routectl_usage::MissingPrice
+impl core::marker::UnsafeUnpin for routectl_usage::MissingPrice
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::MissingPrice
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::MissingPrice
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::MissingPrice where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::MissingPrice::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::MissingPrice where U: core::convert::From<T>
+pub fn routectl_usage::MissingPrice::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::MissingPrice where U: core::convert::Into<T>
+pub type routectl_usage::MissingPrice::Error = core::convert::Infallible
+pub fn routectl_usage::MissingPrice::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::MissingPrice where U: core::convert::TryFrom<T>
+pub type routectl_usage::MissingPrice::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::MissingPrice::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::MissingPrice where T: core::clone::Clone
+pub type routectl_usage::MissingPrice::Owned = T
+pub fn routectl_usage::MissingPrice::clone_into(&self, &mut T)
+pub fn routectl_usage::MissingPrice::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::MissingPrice where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::MissingPrice::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::MissingPrice where T: ?core::marker::Sized
+pub fn routectl_usage::MissingPrice::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::MissingPrice where T: ?core::marker::Sized
+pub fn routectl_usage::MissingPrice::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::MissingPrice where T: core::clone::Clone
+pub unsafe fn routectl_usage::MissingPrice::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::MissingPrice
+pub fn routectl_usage::MissingPrice::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::MissingPrice
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::MissingPrice
 pub struct routectl_usage::NearLosslessAttributionSummary
 pub routectl_usage::NearLosslessAttributionSummary::context_fraction_present: i64
 pub routectl_usage::NearLosslessAttributionSummary::context_fraction_sum: f64
@@ -1281,34 +1953,131 @@ impl<T> core::convert::From<T> for routectl_usage::NearLosslessAttributionSummar
 pub fn routectl_usage::NearLosslessAttributionSummary::from(T) -> T
 impl<T> tracing::instrument::Instrument for routectl_usage::NearLosslessAttributionSummary
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::NearLosslessAttributionSummary
-pub struct routectl_usage::PaidProbeReceipt
-impl routectl_usage::PaidProbeReceipt
-pub async fn routectl_usage::PaidProbeReceipt::await_outcome(self) -> routectl_usage::PaidProbeCommit
-impl core::marker::Freeze for routectl_usage::PaidProbeReceipt
-impl core::marker::Send for routectl_usage::PaidProbeReceipt
-impl core::marker::Sync for routectl_usage::PaidProbeReceipt
-impl core::marker::Unpin for routectl_usage::PaidProbeReceipt
-impl core::marker::UnsafeUnpin for routectl_usage::PaidProbeReceipt
-impl !core::panic::unwind_safe::RefUnwindSafe for routectl_usage::PaidProbeReceipt
-impl !core::panic::unwind_safe::UnwindSafe for routectl_usage::PaidProbeReceipt
-impl<T, U> core::convert::Into<U> for routectl_usage::PaidProbeReceipt where U: core::convert::From<T>
-pub fn routectl_usage::PaidProbeReceipt::into(self) -> U
-impl<T, U> core::convert::TryFrom<U> for routectl_usage::PaidProbeReceipt where U: core::convert::Into<T>
-pub type routectl_usage::PaidProbeReceipt::Error = core::convert::Infallible
-pub fn routectl_usage::PaidProbeReceipt::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
-impl<T, U> core::convert::TryInto<U> for routectl_usage::PaidProbeReceipt where U: core::convert::TryFrom<T>
-pub type routectl_usage::PaidProbeReceipt::Error = <U as core::convert::TryFrom<T>>::Error
-pub fn routectl_usage::PaidProbeReceipt::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-impl<T> core::any::Any for routectl_usage::PaidProbeReceipt where T: 'static + ?core::marker::Sized
-pub fn routectl_usage::PaidProbeReceipt::type_id(&self) -> core::any::TypeId
-impl<T> core::borrow::Borrow<T> for routectl_usage::PaidProbeReceipt where T: ?core::marker::Sized
-pub fn routectl_usage::PaidProbeReceipt::borrow(&self) -> &T
-impl<T> core::borrow::BorrowMut<T> for routectl_usage::PaidProbeReceipt where T: ?core::marker::Sized
-pub fn routectl_usage::PaidProbeReceipt::borrow_mut(&mut self) -> &mut T
-impl<T> core::convert::From<T> for routectl_usage::PaidProbeReceipt
-pub fn routectl_usage::PaidProbeReceipt::from(T) -> T
-impl<T> tracing::instrument::Instrument for routectl_usage::PaidProbeReceipt
-impl<T> tracing::instrument::WithSubscriber for routectl_usage::PaidProbeReceipt
+pub struct routectl_usage::ObservationTotals
+pub routectl_usage::ObservationTotals::excluded_endpoint: i64
+pub routectl_usage::ObservationTotals::excluded_model: i64
+pub routectl_usage::ObservationTotals::excluded_probe_run: i64
+pub routectl_usage::ObservationTotals::excluded_target: i64
+pub routectl_usage::ObservationTotals::field_repairs: i64
+pub routectl_usage::ObservationTotals::gap_dropped: i64
+pub routectl_usage::ObservationTotals::gap_rows: i64
+pub routectl_usage::ObservationTotals::local_refusals: i64
+pub routectl_usage::ObservationTotals::missing_terminals: i64
+pub routectl_usage::ObservationTotals::request_caused_failures: i64
+pub routectl_usage::ObservationTotals::translation_drops: i64
+pub routectl_usage::ObservationTotals::wire_losses: i64
+impl routectl_usage::ObservationTotals
+pub const fn routectl_usage::ObservationTotals::has_gap(&self) -> bool
+impl core::clone::Clone for routectl_usage::ObservationTotals
+pub fn routectl_usage::ObservationTotals::clone(&self) -> routectl_usage::ObservationTotals
+impl core::cmp::Eq for routectl_usage::ObservationTotals
+impl core::cmp::PartialEq for routectl_usage::ObservationTotals
+pub fn routectl_usage::ObservationTotals::eq(&self, &routectl_usage::ObservationTotals) -> bool
+impl core::default::Default for routectl_usage::ObservationTotals
+pub fn routectl_usage::ObservationTotals::default() -> routectl_usage::ObservationTotals
+impl core::fmt::Debug for routectl_usage::ObservationTotals
+pub fn routectl_usage::ObservationTotals::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for routectl_usage::ObservationTotals
+impl core::marker::StructuralPartialEq for routectl_usage::ObservationTotals
+impl core::marker::Freeze for routectl_usage::ObservationTotals
+impl core::marker::Send for routectl_usage::ObservationTotals
+impl core::marker::Sync for routectl_usage::ObservationTotals
+impl core::marker::Unpin for routectl_usage::ObservationTotals
+impl core::marker::UnsafeUnpin for routectl_usage::ObservationTotals
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::ObservationTotals
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::ObservationTotals
+impl<Q, K> hashbrown::Equivalent<K> for routectl_usage::ObservationTotals where Q: core::cmp::Eq + ?core::marker::Sized, K: core::borrow::Borrow<Q> + ?core::marker::Sized
+pub fn routectl_usage::ObservationTotals::equivalent(&self, &K) -> bool
+impl<T, U> core::convert::Into<U> for routectl_usage::ObservationTotals where U: core::convert::From<T>
+pub fn routectl_usage::ObservationTotals::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::ObservationTotals where U: core::convert::Into<T>
+pub type routectl_usage::ObservationTotals::Error = core::convert::Infallible
+pub fn routectl_usage::ObservationTotals::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::ObservationTotals where U: core::convert::TryFrom<T>
+pub type routectl_usage::ObservationTotals::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::ObservationTotals::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::ObservationTotals where T: core::clone::Clone
+pub type routectl_usage::ObservationTotals::Owned = T
+pub fn routectl_usage::ObservationTotals::clone_into(&self, &mut T)
+pub fn routectl_usage::ObservationTotals::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::ObservationTotals where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::ObservationTotals::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::ObservationTotals where T: ?core::marker::Sized
+pub fn routectl_usage::ObservationTotals::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::ObservationTotals where T: ?core::marker::Sized
+pub fn routectl_usage::ObservationTotals::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::ObservationTotals where T: core::clone::Clone
+pub unsafe fn routectl_usage::ObservationTotals::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::ObservationTotals
+pub fn routectl_usage::ObservationTotals::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::ObservationTotals
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::ObservationTotals
+pub struct routectl_usage::ParseHarnessError(pub alloc::string::String)
+impl core::error::Error for routectl_usage::ParseHarnessError
+impl core::fmt::Debug for routectl_usage::ParseHarnessError
+pub fn routectl_usage::ParseHarnessError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for routectl_usage::ParseHarnessError
+pub fn routectl_usage::ParseHarnessError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for routectl_usage::ParseHarnessError
+impl core::marker::Send for routectl_usage::ParseHarnessError
+impl core::marker::Sync for routectl_usage::ParseHarnessError
+impl core::marker::Unpin for routectl_usage::ParseHarnessError
+impl core::marker::UnsafeUnpin for routectl_usage::ParseHarnessError
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::ParseHarnessError
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::ParseHarnessError
+impl<T, U> core::convert::Into<U> for routectl_usage::ParseHarnessError where U: core::convert::From<T>
+pub fn routectl_usage::ParseHarnessError::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::ParseHarnessError where U: core::convert::Into<T>
+pub type routectl_usage::ParseHarnessError::Error = core::convert::Infallible
+pub fn routectl_usage::ParseHarnessError::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::ParseHarnessError where U: core::convert::TryFrom<T>
+pub type routectl_usage::ParseHarnessError::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::ParseHarnessError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::string::ToString for routectl_usage::ParseHarnessError where T: core::fmt::Display + ?core::marker::Sized
+pub fn routectl_usage::ParseHarnessError::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for routectl_usage::ParseHarnessError where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::ParseHarnessError::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::ParseHarnessError where T: ?core::marker::Sized
+pub fn routectl_usage::ParseHarnessError::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::ParseHarnessError where T: ?core::marker::Sized
+pub fn routectl_usage::ParseHarnessError::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for routectl_usage::ParseHarnessError
+pub fn routectl_usage::ParseHarnessError::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::ParseHarnessError
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::ParseHarnessError
+pub struct routectl_usage::ParseOperationError(pub alloc::string::String)
+impl core::error::Error for routectl_usage::ParseOperationError
+impl core::fmt::Debug for routectl_usage::ParseOperationError
+pub fn routectl_usage::ParseOperationError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for routectl_usage::ParseOperationError
+pub fn routectl_usage::ParseOperationError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for routectl_usage::ParseOperationError
+impl core::marker::Send for routectl_usage::ParseOperationError
+impl core::marker::Sync for routectl_usage::ParseOperationError
+impl core::marker::Unpin for routectl_usage::ParseOperationError
+impl core::marker::UnsafeUnpin for routectl_usage::ParseOperationError
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::ParseOperationError
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::ParseOperationError
+impl<T, U> core::convert::Into<U> for routectl_usage::ParseOperationError where U: core::convert::From<T>
+pub fn routectl_usage::ParseOperationError::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::ParseOperationError where U: core::convert::Into<T>
+pub type routectl_usage::ParseOperationError::Error = core::convert::Infallible
+pub fn routectl_usage::ParseOperationError::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::ParseOperationError where U: core::convert::TryFrom<T>
+pub type routectl_usage::ParseOperationError::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::ParseOperationError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::string::ToString for routectl_usage::ParseOperationError where T: core::fmt::Display + ?core::marker::Sized
+pub fn routectl_usage::ParseOperationError::to_string(&self) -> alloc::string::String
+impl<T> core::any::Any for routectl_usage::ParseOperationError where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::ParseOperationError::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::ParseOperationError where T: ?core::marker::Sized
+pub fn routectl_usage::ParseOperationError::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::ParseOperationError where T: ?core::marker::Sized
+pub fn routectl_usage::ParseOperationError::borrow_mut(&mut self) -> &mut T
+impl<T> core::convert::From<T> for routectl_usage::ParseOperationError
+pub fn routectl_usage::ParseOperationError::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::ParseOperationError
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::ParseOperationError
 pub struct routectl_usage::ParseOutcomeError(pub alloc::string::String)
 impl core::error::Error for routectl_usage::ParseOutcomeError
 impl core::fmt::Debug for routectl_usage::ParseOutcomeError
@@ -1345,6 +2114,7 @@ impl<T> tracing::instrument::WithSubscriber for routectl_usage::ParseOutcomeErro
 pub struct routectl_usage::QueryGroup
 pub routectl_usage::QueryGroup::label: alloc::string::String
 pub routectl_usage::QueryGroup::metrics: routectl_usage::QueryMetrics
+pub routectl_usage::QueryGroup::requests_by_model: core::option::Option<alloc::collections::btree::map::BTreeMap<alloc::string::String, i64>>
 impl core::clone::Clone for routectl_usage::QueryGroup
 pub fn routectl_usage::QueryGroup::clone(&self) -> routectl_usage::QueryGroup
 impl core::cmp::PartialEq for routectl_usage::QueryGroup
@@ -1388,28 +2158,45 @@ impl<T> tracing::instrument::WithSubscriber for routectl_usage::QueryGroup
 pub struct routectl_usage::QueryMetrics
 pub routectl_usage::QueryMetrics::cache_hit_pct: core::option::Option<f64>
 pub routectl_usage::QueryMetrics::cache_read_billed: i64
+pub routectl_usage::QueryMetrics::cache_read_present: i64
 pub routectl_usage::QueryMetrics::cache_write_1h: i64
 pub routectl_usage::QueryMetrics::cache_write_5m: i64
+pub routectl_usage::QueryMetrics::cache_write_present: i64
+pub routectl_usage::QueryMetrics::cache_write_tokens: i64
+pub routectl_usage::QueryMetrics::cache_write_unknown_tokens: i64
+pub routectl_usage::QueryMetrics::cancelled_total: i64
+pub routectl_usage::QueryMetrics::client_disconnect_pre_dispatch: i64
 pub routectl_usage::QueryMetrics::client_disconnect_total: i64
 pub routectl_usage::QueryMetrics::cost_status: routectl_usage::CostStatus
 pub routectl_usage::QueryMetrics::cost_usd: core::option::Option<f64>
 pub routectl_usage::QueryMetrics::ctx_avg: core::option::Option<i64>
 pub routectl_usage::QueryMetrics::ctx_peak: core::option::Option<i64>
 pub routectl_usage::QueryMetrics::equivalent_cost_usd: core::option::Option<f64>
+pub routectl_usage::QueryMetrics::equivalent_status: routectl_usage::EquivalentStatus
 pub routectl_usage::QueryMetrics::errors: i64
+pub routectl_usage::QueryMetrics::errors_by_class: alloc::collections::btree::map::BTreeMap<alloc::string::String, i64>
 pub routectl_usage::QueryMetrics::fallback_served: i64
 pub routectl_usage::QueryMetrics::input_tokens: i64
+pub routectl_usage::QueryMetrics::latency_avg_ms: core::option::Option<i64>
+pub routectl_usage::QueryMetrics::latency_max_ms: core::option::Option<i64>
 pub routectl_usage::QueryMetrics::latency_p50_ms: core::option::Option<i64>
-pub routectl_usage::QueryMetrics::latency_p95_ms: core::option::Option<i64>
+pub routectl_usage::QueryMetrics::latency_p90_ms: core::option::Option<i64>
+pub routectl_usage::QueryMetrics::latency_p99_ms: core::option::Option<i64>
+pub routectl_usage::QueryMetrics::missing_price_dimensions: alloc::vec::Vec<alloc::string::String>
+pub routectl_usage::QueryMetrics::missing_prices: alloc::vec::Vec<routectl_usage::MissingPrice>
 pub routectl_usage::QueryMetrics::ok: i64
 pub routectl_usage::QueryMetrics::output_tokens: i64
 pub routectl_usage::QueryMetrics::reasoning_tokens: i64
 pub routectl_usage::QueryMetrics::requests: i64
 pub routectl_usage::QueryMetrics::server_tool_calls: i64
+pub routectl_usage::QueryMetrics::server_tool_present: i64
 pub routectl_usage::QueryMetrics::stream_count: i64
 pub routectl_usage::QueryMetrics::throughput_tok_s: core::option::Option<f64>
+pub routectl_usage::QueryMetrics::ttft_avg_ms: core::option::Option<i64>
+pub routectl_usage::QueryMetrics::ttft_max_ms: core::option::Option<i64>
 pub routectl_usage::QueryMetrics::ttft_p50_ms: core::option::Option<i64>
-pub routectl_usage::QueryMetrics::ttft_p95_ms: core::option::Option<i64>
+pub routectl_usage::QueryMetrics::ttft_p90_ms: core::option::Option<i64>
+pub routectl_usage::QueryMetrics::ttft_p99_ms: core::option::Option<i64>
 impl core::clone::Clone for routectl_usage::QueryMetrics
 pub fn routectl_usage::QueryMetrics::clone(&self) -> routectl_usage::QueryMetrics
 impl core::cmp::PartialEq for routectl_usage::QueryMetrics
@@ -1542,10 +2329,14 @@ impl<T> tracing::instrument::WithSubscriber for routectl_usage::QuerySeries
 pub struct routectl_usage::QuerySpec
 pub routectl_usage::QuerySpec::alias_filter: core::option::Option<alloc::string::String>
 pub routectl_usage::QuerySpec::bucket: core::option::Option<routectl_usage::BucketSpec>
+pub routectl_usage::QuerySpec::entry_accounts: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub routectl_usage::QuerySpec::from_ms: i64
 pub routectl_usage::QuerySpec::group_by: routectl_usage::GroupDim
+pub routectl_usage::QuerySpec::model_filter: core::option::Option<alloc::string::String>
 pub routectl_usage::QuerySpec::provider_filter: core::option::Option<alloc::string::String>
 pub routectl_usage::QuerySpec::to_ms: i64
+impl routectl_usage::QuerySpec
+pub fn routectl_usage::QuerySpec::group_label(&self, &routectl_usage::GroupKey) -> alloc::string::String
 impl core::clone::Clone for routectl_usage::QuerySpec
 pub fn routectl_usage::QuerySpec::clone(&self) -> routectl_usage::QuerySpec
 impl core::fmt::Debug for routectl_usage::QuerySpec
@@ -1628,8 +2419,7 @@ impl<T> tracing::instrument::Instrument for routectl_usage::QuotaSnapshot
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::QuotaSnapshot
 pub struct routectl_usage::Rates
 pub routectl_usage::Rates::cache_read_per_mtok: core::option::Option<f64>
-pub routectl_usage::Rates::cache_write_1h_per_mtok: core::option::Option<f64>
-pub routectl_usage::Rates::cache_write_5m_per_mtok: core::option::Option<f64>
+pub routectl_usage::Rates::cache_write_per_mtok: alloc::collections::btree::map::BTreeMap<u32, f64>
 pub routectl_usage::Rates::input_per_mtok: core::option::Option<f64>
 pub routectl_usage::Rates::output_per_mtok: core::option::Option<f64>
 pub routectl_usage::Rates::reasoning_per_mtok: core::option::Option<f64>
@@ -1673,6 +2463,46 @@ impl<T> core::convert::From<T> for routectl_usage::Rates
 pub fn routectl_usage::Rates::from(T) -> T
 impl<T> tracing::instrument::Instrument for routectl_usage::Rates
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::Rates
+pub struct routectl_usage::ReadLimit
+pub routectl_usage::ReadLimit::cancel: routectl_usage::CancelFlag
+pub routectl_usage::ReadLimit::deadline: std::time::Instant
+impl core::clone::Clone for routectl_usage::ReadLimit
+pub fn routectl_usage::ReadLimit::clone(&self) -> routectl_usage::ReadLimit
+impl core::convert::From<std::time::Instant> for routectl_usage::ReadLimit
+pub fn routectl_usage::ReadLimit::from(std::time::Instant) -> Self
+impl core::fmt::Debug for routectl_usage::ReadLimit
+pub fn routectl_usage::ReadLimit::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for routectl_usage::ReadLimit
+impl core::marker::Send for routectl_usage::ReadLimit
+impl core::marker::Sync for routectl_usage::ReadLimit
+impl core::marker::Unpin for routectl_usage::ReadLimit
+impl core::marker::UnsafeUnpin for routectl_usage::ReadLimit
+impl core::panic::unwind_safe::RefUnwindSafe for routectl_usage::ReadLimit
+impl core::panic::unwind_safe::UnwindSafe for routectl_usage::ReadLimit
+impl<T, U> core::convert::Into<U> for routectl_usage::ReadLimit where U: core::convert::From<T>
+pub fn routectl_usage::ReadLimit::into(self) -> U
+impl<T, U> core::convert::TryFrom<U> for routectl_usage::ReadLimit where U: core::convert::Into<T>
+pub type routectl_usage::ReadLimit::Error = core::convert::Infallible
+pub fn routectl_usage::ReadLimit::try_from(U) -> core::result::Result<T, <T as core::convert::TryFrom<U>>::Error>
+impl<T, U> core::convert::TryInto<U> for routectl_usage::ReadLimit where U: core::convert::TryFrom<T>
+pub type routectl_usage::ReadLimit::Error = <U as core::convert::TryFrom<T>>::Error
+pub fn routectl_usage::ReadLimit::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+impl<T> alloc::borrow::ToOwned for routectl_usage::ReadLimit where T: core::clone::Clone
+pub type routectl_usage::ReadLimit::Owned = T
+pub fn routectl_usage::ReadLimit::clone_into(&self, &mut T)
+pub fn routectl_usage::ReadLimit::to_owned(&self) -> T
+impl<T> core::any::Any for routectl_usage::ReadLimit where T: 'static + ?core::marker::Sized
+pub fn routectl_usage::ReadLimit::type_id(&self) -> core::any::TypeId
+impl<T> core::borrow::Borrow<T> for routectl_usage::ReadLimit where T: ?core::marker::Sized
+pub fn routectl_usage::ReadLimit::borrow(&self) -> &T
+impl<T> core::borrow::BorrowMut<T> for routectl_usage::ReadLimit where T: ?core::marker::Sized
+pub fn routectl_usage::ReadLimit::borrow_mut(&mut self) -> &mut T
+impl<T> core::clone::CloneToUninit for routectl_usage::ReadLimit where T: core::clone::Clone
+pub unsafe fn routectl_usage::ReadLimit::clone_to_uninit(&self, *mut u8)
+impl<T> core::convert::From<T> for routectl_usage::ReadLimit
+pub fn routectl_usage::ReadLimit::from(T) -> T
+impl<T> tracing::instrument::Instrument for routectl_usage::ReadLimit
+impl<T> tracing::instrument::WithSubscriber for routectl_usage::ReadLimit
 pub struct routectl_usage::ReductionSummary
 pub routectl_usage::ReductionSummary::bytes_saved: i64
 pub routectl_usage::ReductionSummary::decided_requests: i64
@@ -2054,6 +2884,7 @@ impl<T> tracing::instrument::WithSubscriber for routectl_usage::TombstoneRow
 pub struct routectl_usage::UsageDb
 impl routectl_usage::UsageDb
 pub const fn routectl_usage::UsageDb::conn(&self) -> &rusqlite::Connection
+pub const fn routectl_usage::UsageDb::conn_mut(&mut self) -> &mut rusqlite::Connection
 pub fn routectl_usage::UsageDb::into_conn(self) -> rusqlite::Connection
 pub fn routectl_usage::UsageDb::path(&self) -> &std::path::Path
 impl !core::marker::Freeze for routectl_usage::UsageDb
@@ -2090,11 +2921,8 @@ pub fn routectl_usage::UsageHandle::admit_capability_batch_at(&self, alloc::vec:
 pub fn routectl_usage::UsageHandle::commit_capability_events_blocking(&self, alloc::vec::Vec<routectl_usage::CapabilityEvent>, u64) -> routectl_usage::BatchCommit
 pub fn routectl_usage::UsageHandle::commit_capability_events_blocking_at(&self, alloc::vec::Vec<routectl_usage::CapabilityEvent>, u64, u64) -> routectl_usage::BatchCommit
 impl routectl_usage::UsageHandle
-pub fn routectl_usage::UsageHandle::admit_paid_probe_reservation(&self, &str, u32) -> routectl_usage::PaidProbeAdmission
-impl routectl_usage::UsageHandle
-pub fn routectl_usage::UsageHandle::is_enabled(&self) -> bool
-pub fn routectl_usage::UsageHandle::set_enabled(&self, bool)
 pub fn routectl_usage::UsageHandle::try_send(&self, routectl_usage::UsageRecord)
+pub fn routectl_usage::UsageHandle::try_send_account_readings(&self, alloc::vec::Vec<routectl_usage::AccountReadingRow>)
 pub fn routectl_usage::UsageHandle::try_send_capability_event_at(&self, routectl_usage::CapabilityEvent, u64, u64)
 pub fn routectl_usage::UsageHandle::try_send_capability_event_in_generation(&self, routectl_usage::CapabilityEvent, u64)
 impl core::clone::Clone for routectl_usage::UsageHandle
@@ -2138,22 +2966,34 @@ pub routectl_usage::UsageRecord::cache_read: core::option::Option<u64>
 pub routectl_usage::UsageRecord::cache_terminal_decision: core::option::Option<alloc::string::String>
 pub routectl_usage::UsageRecord::cache_write_1h: core::option::Option<u64>
 pub routectl_usage::UsageRecord::cache_write_5m: core::option::Option<u64>
+pub routectl_usage::UsageRecord::cache_write_lifetimes: core::option::Option<alloc::collections::btree::map::BTreeMap<u32, u64>>
+pub routectl_usage::UsageRecord::cache_write_tokens: core::option::Option<u64>
 pub routectl_usage::UsageRecord::calib_estimated_tokens: core::option::Option<u64>
 pub routectl_usage::UsageRecord::calib_prompt_tokens: core::option::Option<u64>
 pub routectl_usage::UsageRecord::error_class: core::option::Option<alloc::string::String>
+pub routectl_usage::UsageRecord::excluded_endpoint: u64
+pub routectl_usage::UsageRecord::excluded_model: u64
+pub routectl_usage::UsageRecord::excluded_probe_run: u64
+pub routectl_usage::UsageRecord::excluded_target: u64
 pub routectl_usage::UsageRecord::extra: core::option::Option<serde_json::value::Value>
 pub routectl_usage::UsageRecord::fallback_count: u32
+pub routectl_usage::UsageRecord::field_repairs: u64
 pub routectl_usage::UsageRecord::finish_reason: core::option::Option<alloc::string::String>
+pub routectl_usage::UsageRecord::harness: routectl_usage::Harness
 pub routectl_usage::UsageRecord::http_status: core::option::Option<u16>
 pub routectl_usage::UsageRecord::ingress_dialect: alloc::string::String
 pub routectl_usage::UsageRecord::input_tokens: core::option::Option<u64>
 pub routectl_usage::UsageRecord::latency_ms: i64
+pub routectl_usage::UsageRecord::local_refusals: u64
 pub routectl_usage::UsageRecord::max_tokens_req: core::option::Option<u32>
+pub routectl_usage::UsageRecord::missing_terminals: u64
 pub routectl_usage::UsageRecord::model: core::option::Option<alloc::string::String>
 pub routectl_usage::UsageRecord::msg_count: u32
+pub routectl_usage::UsageRecord::operation: routectl_usage::Operation
 pub routectl_usage::UsageRecord::outcome: routectl_usage::Outcome
 pub routectl_usage::UsageRecord::output_tokens: core::option::Option<u64>
 pub routectl_usage::UsageRecord::prefix_epoch_event: core::option::Option<i64>
+pub routectl_usage::UsageRecord::probe: bool
 pub routectl_usage::UsageRecord::provider: core::option::Option<alloc::string::String>
 pub routectl_usage::UsageRecord::provider_kind: core::option::Option<alloc::string::String>
 pub routectl_usage::UsageRecord::quota_claim: core::option::Option<alloc::string::String>
@@ -2169,6 +3009,7 @@ pub routectl_usage::UsageRecord::reduction_decision: core::option::Option<alloc:
 pub routectl_usage::UsageRecord::reduction_strings_compressed: core::option::Option<u64>
 pub routectl_usage::UsageRecord::reduction_strings_rejected: core::option::Option<u64>
 pub routectl_usage::UsageRecord::reduction_strings_skipped: core::option::Option<u64>
+pub routectl_usage::UsageRecord::request_caused_failures: u64
 pub routectl_usage::UsageRecord::request_id: alloc::string::String
 pub routectl_usage::UsageRecord::requested_model: alloc::string::String
 pub routectl_usage::UsageRecord::resolved_class: core::option::Option<alloc::string::String>
@@ -2176,21 +3017,28 @@ pub routectl_usage::UsageRecord::seat: core::option::Option<alloc::string::Strin
 pub routectl_usage::UsageRecord::server_tool_use: core::option::Option<serde_json::value::Value>
 pub routectl_usage::UsageRecord::service_tier: core::option::Option<alloc::string::String>
 pub routectl_usage::UsageRecord::session_id: core::option::Option<alloc::string::String>
+pub routectl_usage::UsageRecord::skip_account_parked: u64
+pub routectl_usage::UsageRecord::skip_breaker_open: u64
+pub routectl_usage::UsageRecord::skip_capability: u64
+pub routectl_usage::UsageRecord::skip_context_window: u64
+pub routectl_usage::UsageRecord::skip_credential_unusable: u64
+pub routectl_usage::UsageRecord::skip_rate_limited: u64
 pub routectl_usage::UsageRecord::stream: bool
 pub routectl_usage::UsageRecord::thinking_req: core::option::Option<u32>
 pub routectl_usage::UsageRecord::thinking_req_kind: core::option::Option<alloc::string::String>
 pub routectl_usage::UsageRecord::tool_count: u32
+pub routectl_usage::UsageRecord::translation_drops: u64
 pub routectl_usage::UsageRecord::ts_end: i64
 pub routectl_usage::UsageRecord::ts_start: i64
 pub routectl_usage::UsageRecord::ttfb_ms: core::option::Option<i64>
 pub routectl_usage::UsageRecord::upstream: core::option::Option<alloc::string::String>
+pub routectl_usage::UsageRecord::wire_losses: u64
 pub routectl_usage::UsageRecord::would_trim_break_even_k: core::option::Option<f64>
 pub routectl_usage::UsageRecord::would_trim_context_fraction: core::option::Option<f64>
 pub routectl_usage::UsageRecord::would_trim_dedup_tokens: core::option::Option<u64>
 pub routectl_usage::UsageRecord::would_trim_k_floor: core::option::Option<f64>
 pub routectl_usage::UsageRecord::would_trim_path_extractable: core::option::Option<u64>
 pub routectl_usage::UsageRecord::would_trim_path_units: core::option::Option<u64>
-pub routectl_usage::UsageRecord::would_trim_raw_marks: core::option::Option<serde_json::value::Value>
 pub routectl_usage::UsageRecord::would_trim_recorder_version: core::option::Option<i64>
 pub routectl_usage::UsageRecord::would_trim_shadow_misfire: core::option::Option<i64>
 pub routectl_usage::UsageRecord::would_trim_supersession_tokens: core::option::Option<u64>
@@ -2234,8 +3082,8 @@ impl<T> tracing::instrument::Instrument for routectl_usage::UsageRecord
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::UsageRecord
 pub struct routectl_usage::UsageWriter
 impl routectl_usage::UsageWriter
-pub fn routectl_usage::UsageWriter::shutdown(self)
-pub fn routectl_usage::UsageWriter::start(std::path::PathBuf, usize, u32, bool) -> (routectl_usage::UsageHandle, Self)
+pub fn routectl_usage::UsageWriter::shutdown(self) -> routectl_usage::ShutdownOutcome
+pub fn routectl_usage::UsageWriter::start(std::path::PathBuf, usize, u32) -> (routectl_usage::UsageHandle, Self)
 impl core::ops::drop::Drop for routectl_usage::UsageWriter
 pub fn routectl_usage::UsageWriter::drop(&mut self)
 impl core::marker::Freeze for routectl_usage::UsageWriter
@@ -2314,19 +3162,22 @@ impl<T> core::convert::From<T> for routectl_usage::WouldTrimSummary
 pub fn routectl_usage::WouldTrimSummary::from(T) -> T
 impl<T> tracing::instrument::Instrument for routectl_usage::WouldTrimSummary
 impl<T> tracing::instrument::WithSubscriber for routectl_usage::WouldTrimSummary
+pub const routectl_usage::CACHE_IGNORE_LANE_CAP: usize
 pub const routectl_usage::CHANNEL_CAPACITY: usize
 pub const routectl_usage::PREFIX_EPOCH_RESEEDED: i64
 pub const routectl_usage::PREFIX_EPOCH_REWRITTEN: i64
 pub const routectl_usage::PREFIX_EPOCH_STABLE: i64
 pub const routectl_usage::SCHEMA_VERSION: i64
 pub const routectl_usage::SUPPRESSED_SESSION_CAP: usize
+pub const routectl_usage::UNATTRIBUTED: &str
 pub fn routectl_usage::aggregate(&routectl_usage::UsageDb, i64, i64) -> core::result::Result<alloc::vec::Vec<routectl_usage::AggRow>, routectl_usage::QueryError>
+pub fn routectl_usage::aggregate_with_cache_lifetimes(&routectl_usage::UsageDb, i64, i64) -> core::result::Result<alloc::vec::Vec<routectl_usage::AggRow>, routectl_usage::QueryError>
 pub fn routectl_usage::cache_decision_summary(&routectl_usage::UsageDb, i64, i64) -> core::result::Result<routectl_usage::CacheDecisionSummary, routectl_usage::QueryError>
-pub fn routectl_usage::committed_units(&rusqlite::Connection, &str, i64) -> routectl_usage::PaidProbeUsage
-pub fn routectl_usage::downgrade_to_v16(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<(), routectl_usage::DowngradeError>
+pub fn routectl_usage::cache_ignore_lanes(&routectl_usage::UsageDb, i64, i64, &[routectl_usage::CacheIgnoreRule]) -> core::result::Result<routectl_usage::CacheIgnoreLanes, routectl_usage::QueryError>
+pub fn routectl_usage::cache_write_columns(core::option::Option<u64>, core::option::Option<&alloc::collections::btree::map::BTreeMap<u32, u64>>) -> routectl_usage::CacheWriteColumns
 pub fn routectl_usage::earliest_ts_start(&routectl_usage::UsageDb, i64) -> core::result::Result<core::option::Option<i64>, routectl_usage::QueryError>
 pub fn routectl_usage::errors_by_class(&routectl_usage::UsageDb, i64, i64) -> core::result::Result<alloc::vec::Vec<(routectl_usage::GroupKey, alloc::string::String, i64)>, routectl_usage::QueryError>
-pub fn routectl_usage::estimate_cost_tokens(i64, i64, i64, i64, i64, i64, &routectl_usage::Rates) -> core::option::Option<routectl_usage::CostBreakdown>
+pub fn routectl_usage::estimate_cost_tokens(i64, i64, i64, i64, &alloc::collections::btree::map::BTreeMap<u32, i64>, &routectl_usage::Rates) -> core::option::Option<routectl_usage::CostBreakdown>
 pub fn routectl_usage::for_each_stream_extra(&routectl_usage::UsageDb, &str, i64, i64, impl core::ops::function::FnMut(routectl_usage::StreamExtraRow)) -> core::result::Result<u64, routectl_usage::QueryError>
 pub fn routectl_usage::insert_capability_event(&rusqlite::Connection, &routectl_usage::CapabilityEvent) -> core::result::Result<usize, rusqlite::error::Error>
 pub fn routectl_usage::insert_capability_events_atomic(&rusqlite::Connection, &[routectl_usage::CapabilityEvent]) -> core::result::Result<usize, rusqlite::error::Error>
@@ -2334,17 +3185,16 @@ pub fn routectl_usage::k_calibration_summary(&routectl_usage::UsageDb) -> core::
 pub fn routectl_usage::latest_quota_by_seat(&routectl_usage::UsageDb) -> core::result::Result<alloc::vec::Vec<routectl_usage::QuotaSnapshot>, routectl_usage::QueryError>
 pub fn routectl_usage::latest_tombstone(&rusqlite::Connection) -> rusqlite::Result<core::option::Option<routectl_usage::TombstoneRow>>
 pub fn routectl_usage::near_lossless_attribution_summary(&routectl_usage::UsageDb, i64, i64) -> core::result::Result<routectl_usage::NearLosslessAttributionSummary, routectl_usage::QueryError>
+pub fn routectl_usage::observation_totals(&routectl_usage::UsageDb, i64, i64) -> core::result::Result<routectl_usage::ObservationTotals, routectl_usage::QueryError>
 pub fn routectl_usage::open(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<routectl_usage::UsageDb, routectl_usage::OpenError>
 pub fn routectl_usage::open_readonly(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<routectl_usage::UsageDb, routectl_usage::OpenError>
 pub fn routectl_usage::open_readonly_fastfail(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<routectl_usage::UsageDb, routectl_usage::OpenError>
-pub fn routectl_usage::open_rw(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<routectl_usage::UsageDb, routectl_usage::OpenError>
-pub fn routectl_usage::query(&routectl_usage::UsageDb, &routectl_usage::QuerySpec, impl core::ops::function::Fn(&routectl_usage::AggRow) -> routectl_usage::RowCost, std::time::Instant) -> core::result::Result<routectl_usage::QueryResult, routectl_usage::QueryError>
+pub fn routectl_usage::query(&mut routectl_usage::UsageDb, &routectl_usage::QuerySpec, impl core::ops::function::Fn(&routectl_usage::AggRow) -> routectl_usage::RowCost, impl core::convert::Into<routectl_usage::ReadLimit>) -> core::result::Result<routectl_usage::QueryResult, routectl_usage::QueryError>
 pub fn routectl_usage::read_calibration_samples_since(&rusqlite::Connection, i64, usize) -> rusqlite::Result<alloc::vec::Vec<routectl_usage::CalibrationSampleRow>>
 pub fn routectl_usage::read_capability_events_after(&rusqlite::Connection, i64, usize) -> rusqlite::Result<alloc::vec::Vec<routectl_usage::CapabilityEventRow>>
 pub fn routectl_usage::read_reuse_samples_since(&rusqlite::Connection, i64, usize) -> rusqlite::Result<alloc::vec::Vec<routectl_usage::ReuseSampleRow>>
 pub fn routectl_usage::reduction_summary(&routectl_usage::UsageDb, i64, i64) -> core::result::Result<routectl_usage::ReductionSummary, routectl_usage::QueryError>
 pub fn routectl_usage::shadow_misfire_summary(&routectl_usage::UsageDb, i64, i64) -> core::result::Result<routectl_usage::ShadowMisfireSummary, routectl_usage::QueryError>
 pub fn routectl_usage::suppressed_sessions(&routectl_usage::UsageDb, i64, i64) -> core::result::Result<routectl_usage::SuppressedSessions, routectl_usage::QueryError>
-pub fn routectl_usage::ttfbs(&routectl_usage::UsageDb, i64, i64) -> core::result::Result<alloc::vec::Vec<(routectl_usage::GroupKey, i64)>, routectl_usage::QueryError>
 pub fn routectl_usage::would_trim_summary(&routectl_usage::UsageDb, i64, i64) -> core::result::Result<routectl_usage::WouldTrimSummary, routectl_usage::QueryError>
 pub type routectl_usage::QueryTotals = routectl_usage::QueryMetrics
