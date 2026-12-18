@@ -1065,8 +1065,6 @@ mod tests {
         out
     }
 
-    use routectl_testkit::ScopedEnv;
-
     fn one_provider_config() -> String {
         format!("version = {CURRENT_CONFIG_VERSION}\n") + ONE_PROVIDER_BODY
     }
@@ -1079,44 +1077,56 @@ credential = \"literal:k\"
 auth = \"bearer\"
 ";
 
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn run_unknown_name_exits_nonzero_without_probing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", tmp.path());
-        let cfg_dir = tmp.path().join("routectl");
-        std::fs::create_dir_all(&cfg_dir).unwrap();
-        let config_path = cfg_dir.join("config.toml");
-        std::fs::write(&config_path, one_provider_config()).unwrap();
+    #[test]
+    fn run_unknown_name_exits_nonzero_without_probing() {
+        crate::test_child::in_child(
+            module_path!(),
+            "run_unknown_name_exits_nonzero_without_probing",
+            &[],
+            |home| {
+                crate::test_child::current_thread(async {
+                    let cfg_dir = home.join("routectl");
+                    std::fs::create_dir_all(&cfg_dir).unwrap();
+                    let config_path = cfg_dir.join("config.toml");
+                    std::fs::write(&config_path, one_provider_config()).unwrap();
 
-        let before = snapshot_dir(tmp.path());
-        let code = run(&config_path, Some("missing".to_string()), false).await;
-        let after = snapshot_dir(tmp.path());
+                    let before = snapshot_dir(home);
+                    let code = run(&config_path, Some("missing".to_string()), false).await;
+                    let after = snapshot_dir(home);
 
-        assert_eq!(code, 1, "an unknown provider name must exit nonzero");
-        assert_eq!(
-            before, after,
-            "the unknown-name error path must write nothing"
+                    assert_eq!(code, 1, "an unknown provider name must exit nonzero");
+                    assert_eq!(
+                        before, after,
+                        "the unknown-name error path must write nothing"
+                    );
+                });
+            },
         );
     }
 
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn full_run_leaves_config_dir_byte_identical() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", tmp.path());
-        let cfg_dir = tmp.path().join("routectl");
-        std::fs::create_dir_all(&cfg_dir).unwrap();
-        let config_path = cfg_dir.join("config.toml");
-        std::fs::write(&config_path, one_provider_config()).unwrap();
+    #[test]
+    fn full_run_leaves_config_dir_byte_identical() {
+        crate::test_child::in_child(
+            module_path!(),
+            "full_run_leaves_config_dir_byte_identical",
+            &[],
+            |home| {
+                crate::test_child::current_thread(async {
+                    let cfg_dir = home.join("routectl");
+                    std::fs::create_dir_all(&cfg_dir).unwrap();
+                    let config_path = cfg_dir.join("config.toml");
+                    std::fs::write(&config_path, one_provider_config()).unwrap();
 
-        let before = snapshot_dir(tmp.path());
-        // alpha points at a closed loopback port -> Unreachable -> nonzero,
-        // but the run itself mutates nothing.
-        let code = run(&config_path, None, false).await;
-        let after = snapshot_dir(tmp.path());
+                    let before = snapshot_dir(home);
+                    // alpha points at a closed loopback port -> Unreachable -> nonzero,
+                    // but the run itself mutates nothing.
+                    let code = run(&config_path, None, false).await;
+                    let after = snapshot_dir(home);
 
-        assert_ne!(code, 0, "an unreachable provider must exit nonzero");
-        assert_eq!(before, after, "a probe run must not mutate any file");
+                    assert_ne!(code, 0, "an unreachable provider must exit nonzero");
+                    assert_eq!(before, after, "a probe run must not mutate any file");
+                });
+            },
+        );
     }
 }

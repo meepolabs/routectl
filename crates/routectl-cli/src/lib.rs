@@ -29,6 +29,8 @@ pub mod log_sink;
 pub mod proxy;
 pub mod server;
 #[cfg(test)]
+pub(crate) mod test_child;
+#[cfg(test)]
 pub(crate) mod test_secret;
 #[cfg(test)]
 pub(crate) mod test_tz;

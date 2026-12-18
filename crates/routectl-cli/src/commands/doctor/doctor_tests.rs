@@ -1137,33 +1137,39 @@ fn snapshot_dir(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
-#[tokio::test]
-#[serial_test::serial]
-async fn full_run_leaves_config_dir_byte_identical() {
-    let tmp = tempfile::tempdir().unwrap();
-    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", tmp.path());
-    let cfg_dir = tmp.path().join("routectl");
-    std::fs::create_dir_all(&cfg_dir).unwrap();
-    let config_path = cfg_dir.join("config.toml");
-    std::fs::write(&config_path, current_version_stamp().as_bytes()).unwrap();
+#[test]
+fn full_run_leaves_config_dir_byte_identical() {
+    crate::test_child::in_child(
+        module_path!(),
+        "full_run_leaves_config_dir_byte_identical",
+        &[],
+        |home| {
+            crate::test_child::current_thread(async {
+                let cfg_dir = home.join("routectl");
+                std::fs::create_dir_all(&cfg_dir).unwrap();
+                let config_path = cfg_dir.join("config.toml");
+                std::fs::write(&config_path, current_version_stamp().as_bytes()).unwrap();
 
-    // Seed a credentials file the store will read, at 0600 (the loader
-    // refuses a world-readable credentials file). A doctor run must
-    // leave it byte-identical.
-    let creds_path = cfg_dir.join("credentials.json");
-    std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
-    set_mode(&creds_path, 0o600);
+                // Seed a credentials file the store will read, at 0600 (the loader
+                // refuses a world-readable credentials file). A doctor run must
+                // leave it byte-identical.
+                let creds_path = cfg_dir.join("credentials.json");
+                std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
+                set_mode(&creds_path, 0o600);
 
-    let before = snapshot_dir(tmp.path());
-    let code = run(&config_path, &[], false).await;
-    let after = snapshot_dir(tmp.path());
+                let before = snapshot_dir(home);
+                let code = run(&config_path, &[], false).await;
+                let after = snapshot_dir(home);
 
-    assert_eq!(
-        before, after,
-        "a doctor run must not mutate or create any file"
+                assert_eq!(
+                    before, after,
+                    "a doctor run must not mutate or create any file"
+                );
+                // v3 config, empty credentials store: no Fail -> exit 0.
+                assert_eq!(code, 0);
+            });
+        },
     );
-    // v3 config, empty credentials store: no Fail -> exit 0.
-    assert_eq!(code, 0);
 }
 
 #[tokio::test]
@@ -2616,66 +2622,72 @@ fn pools_section_is_in_both_section_lists_and_renders_its_title() {
 /// End-to-end through the real gather: a stored seat with no matching
 /// provider entry surfaces on the report, and the run leaves the credentials
 /// file byte-identical.
-#[tokio::test]
-#[serial_test::serial]
-async fn full_run_reports_an_orphan_seat_without_touching_the_store() {
-    let tmp = tempfile::tempdir().unwrap();
-    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", tmp.path());
-    let cfg_dir = tmp.path().join("routectl");
-    std::fs::create_dir_all(&cfg_dir).unwrap();
-    let config_path = cfg_dir.join("config.toml");
-    std::fs::write(
-        &config_path,
-        format!(
-            "version = {CURRENT_CONFIG_VERSION}\n[providers.anthropic]\n\
+#[test]
+fn full_run_reports_an_orphan_seat_without_touching_the_store() {
+    crate::test_child::in_child(
+        module_path!(),
+        "full_run_reports_an_orphan_seat_without_touching_the_store",
+        &[],
+        |home| {
+            crate::test_child::current_thread(async {
+                let cfg_dir = home.join("routectl");
+                std::fs::create_dir_all(&cfg_dir).unwrap();
+                let config_path = cfg_dir.join("config.toml");
+                std::fs::write(
+                    &config_path,
+                    format!(
+                        "version = {CURRENT_CONFIG_VERSION}\n[providers.anthropic]\n\
              format = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\n\
              credential = \"oauth://anthropic#seat-b\"\nauth = \"bearer\"\n"
-        )
-        .as_bytes(),
-    )
-    .unwrap();
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
 
-    // Two stored seats: the label-pinned one the config reaches, and the
-    // default seat nothing references.
-    let creds_path = cfg_dir.join("credentials.json");
-    std::fs::write(
-        &creds_path,
-        br#"{"schema_version":1,"providers":{
+                // Two stored seats: the label-pinned one the config reaches, and the
+                // default seat nothing references.
+                let creds_path = cfg_dir.join("credentials.json");
+                std::fs::write(
+                    &creds_path,
+                    br#"{"schema_version":1,"providers":{
             "anthropic":{"access_token":"at-orphan","refresh_token":"rt-orphan",
               "expires_at_unix":9999999999,"scopes":["user:inference"],"obtained_at_unix":0},
             "anthropic#seat-b":{"access_token":"at-used","refresh_token":"rt-used",
               "expires_at_unix":9999999999,"scopes":["user:inference"],"obtained_at_unix":0}
         }}"#,
-    )
-    .unwrap();
-    set_mode(&creds_path, 0o600);
+                )
+                .unwrap();
+                set_mode(&creds_path, 0o600);
 
-    let before = snapshot_dir(tmp.path());
-    let context = gather_context_no_network(
-        &config_path,
-        GatherSources::Disk,
-        &[],
-        &crate::local_time::LocalZone::utc(),
-    )
-    .await;
-    let report = build_report_no_network(&context);
-    let after = snapshot_dir(tmp.path());
+                let before = snapshot_dir(home);
+                let context = gather_context_no_network(
+                    &config_path,
+                    GatherSources::Disk,
+                    &[],
+                    &crate::local_time::LocalZone::utc(),
+                )
+                .await;
+                let report = build_report_no_network(&context);
+                let after = snapshot_dir(home);
 
-    assert_eq!(before, after, "the seat scan must not mutate any file");
-    assert_eq!(
-        find(&report.findings, "seats", "anthropic").status,
-        Status::Warn
+                assert_eq!(before, after, "the seat scan must not mutate any file");
+                assert_eq!(
+                    find(&report.findings, "seats", "anthropic").status,
+                    Status::Warn
+                );
+                assert!(
+                    !report
+                        .findings
+                        .iter()
+                        .any(|f| f.section == "seats" && f.name == "anthropic#seat-b"),
+                    "the referenced seat must not be reported as an orphan"
+                );
+                let human = render_human(&report).join("\n");
+                assert!(!human.contains("at-orphan"), "token leaked: {human}");
+                assert!(!human.contains("rt-orphan"), "token leaked: {human}");
+            });
+        },
     );
-    assert!(
-        !report
-            .findings
-            .iter()
-            .any(|f| f.section == "seats" && f.name == "anthropic#seat-b"),
-        "the referenced seat must not be reported as an orphan"
-    );
-    let human = render_human(&report).join("\n");
-    assert!(!human.contains("at-orphan"), "token leaked: {human}");
-    assert!(!human.contains("rt-orphan"), "token leaked: {human}");
 }
 
 /// End-to-end: a doctor run over a config with an `oauth://` provider and
@@ -2683,48 +2695,55 @@ async fn full_run_reports_an_orphan_seat_without_touching_the_store() {
 /// credentials record, and the secret dir byte-identical -- the oauth
 /// presence check uses `probe_local` (no refresh) and the orphan scan is
 /// read-only.
-#[tokio::test]
-#[serial_test::serial]
-async fn full_run_leaves_secret_dir_byte_identical() {
-    let tmp = tempfile::tempdir().unwrap();
-    let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", tmp.path());
-    let cfg_dir = tmp.path().join("routectl");
-    std::fs::create_dir_all(&cfg_dir).unwrap();
-    let config_path = cfg_dir.join("config.toml");
-    std::fs::write(
-        &config_path,
-        format!(
-            "version = {CURRENT_CONFIG_VERSION}\n[providers.anthropic]\n\
+#[test]
+fn full_run_leaves_secret_dir_byte_identical() {
+    crate::test_child::in_child(
+        module_path!(),
+        "full_run_leaves_secret_dir_byte_identical",
+        &[],
+        |home| {
+            crate::test_child::current_thread(async {
+                let cfg_dir = home.join("routectl");
+                std::fs::create_dir_all(&cfg_dir).unwrap();
+                let config_path = cfg_dir.join("config.toml");
+                std::fs::write(
+                    &config_path,
+                    format!(
+                        "version = {CURRENT_CONFIG_VERSION}\n[providers.anthropic]\n\
              format = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\n\
              credential = \"oauth://anthropic\"\nauth = \"bearer\"\n"
-        )
-        .as_bytes(),
-    )
-    .unwrap();
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
 
-    let creds_path = cfg_dir.join("credentials.json");
-    std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
-    set_mode(&creds_path, 0o600);
+                let creds_path = cfg_dir.join("credentials.json");
+                std::fs::write(&creds_path, br#"{"schema_version":1,"providers":{}}"#).unwrap();
+                set_mode(&creds_path, 0o600);
 
-    let secret_dir = cfg_dir.join("secrets");
-    std::fs::create_dir_all(&secret_dir).unwrap();
-    set_mode(&secret_dir, 0o700);
-    let orphan = secret_dir.join("stranded-key");
-    std::fs::write(&orphan, b"secret-bytes").unwrap();
-    set_mode(&orphan, 0o600);
+                let secret_dir = cfg_dir.join("secrets");
+                std::fs::create_dir_all(&secret_dir).unwrap();
+                set_mode(&secret_dir, 0o700);
+                let orphan = secret_dir.join("stranded-key");
+                std::fs::write(&orphan, b"secret-bytes").unwrap();
+                set_mode(&orphan, 0o600);
 
-    let before = snapshot_dir(tmp.path());
-    let context = gather_context(&config_path, &[], &crate::local_time::LocalZone::utc()).await;
-    let report = build_report(&context);
-    let after = snapshot_dir(tmp.path());
+                let before = snapshot_dir(home);
+                let context =
+                    gather_context(&config_path, &[], &crate::local_time::LocalZone::utc()).await;
+                let report = build_report(&context);
+                let after = snapshot_dir(home);
 
-    assert_eq!(
-        before, after,
-        "a doctor run must not mutate, create, or delete any file"
+                assert_eq!(
+                    before, after,
+                    "a doctor run must not mutate, create, or delete any file"
+                );
+                let orphan_finding = find(&report.findings, "secrets", "stranded-key");
+                assert_eq!(orphan_finding.status, Status::Warn);
+                assert!(orphan.exists(), "the orphan secret must survive the run");
+            });
+        },
     );
-    let orphan_finding = find(&report.findings, "secrets", "stranded-key");
-    assert_eq!(orphan_finding.status, Status::Warn);
-    assert!(orphan.exists(), "the orphan secret must survive the run");
 }
 
 #[test]

@@ -22,11 +22,6 @@ use super::attention::Attention;
 use super::daemon_attention::ATTENTION_PATH;
 use super::{build_report, gather_context, overall_exit, run_within};
 
-/// Set only in a child's environment, naming the one case it runs.
-const CHILD_ENV: &str = "ROUTECTL_DOCTOR_ATTENTION_RUN_CHILD";
-/// Printed by a child after its case passed, so the parent can tell a child
-/// that ran the case from one whose filter selected nothing.
-const CHILD_PASSED: &str = "doctor-attention-run-child-passed";
 /// Read timeout for every case that is not about the timeout.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// The first check section's title line.
@@ -39,58 +34,14 @@ type Case = fn(PathBuf) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()
 /// Run `case` in a child of this test binary with a fresh scratch config
 /// home and `extra_env`, or, inside that child, run it here.
 fn in_child(test: &'static str, extra_env: &[(&str, String)], case: Case) {
-    if std::env::var_os(CHILD_ENV).is_some_and(|named| named == test) {
-        let xdg = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").expect("scratch XDG set"));
+    crate::test_child::in_child(module_path!(), test, extra_env, |xdg| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .expect("a runtime")
-            .block_on(case(xdg));
-        println!("\n{CHILD_PASSED}");
-        return;
-    }
-    let scratch = tempfile::tempdir().expect("scratch config home");
-    let module = module_path!()
-        .split_once("::")
-        .map_or("", |(_crate, rest)| rest);
-    let program = std::env::current_exe().expect("the running test binary");
-    let mut command = std::process::Command::new(&program);
-    command
-        .args([
-            &format!("{module}::{test}"),
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(CHILD_ENV, test)
-        .env("XDG_CONFIG_HOME", scratch.path())
-        .env_remove("ROUTECTL_CONFIG")
-        .env_remove("ROUTECTL_LOG");
-    for proxy in [
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-    ] {
-        command.env_remove(proxy);
-    }
-    for (key, value) in extra_env {
-        command.env(key, value);
-    }
-    let run = command
-        .output()
-        .unwrap_or_else(|why| panic!("run child {}: {why}", program.display()));
-    let stdout = String::from_utf8_lossy(&run.stdout);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(
-        run.status.success() && stdout.lines().any(|line| line == CHILD_PASSED),
-        "the {test} child must pass and print its marker; status {}\n\
-         --- child stdout ---\n{stdout}\n--- child stderr ---\n{stderr}",
-        run.status
-    );
+            .block_on(case(xdg.to_path_buf()));
+    });
 }
 
 // --- Fixtures ---
@@ -776,7 +727,7 @@ const PROXY_CONTROL_PATH: &str = "/proxy-control";
 #[test]
 fn a_proxy_in_the_environment_never_carries_the_daemon_read() {
     const TEST: &str = "a_proxy_in_the_environment_never_carries_the_daemon_read";
-    if std::env::var_os(CHILD_ENV).is_some_and(|named| named == TEST) {
+    if crate::test_child::is_child() {
         in_child(TEST, &[], |xdg| Box::pin(proxied_child_case(xdg)));
         return;
     }
