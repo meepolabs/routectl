@@ -820,3 +820,114 @@ fn get_keeps_its_warning_for_a_file_refused_inside_the_blocking_read() {
         .collect();
     assert_eq!(fields, expected);
 }
+
+// --- file:// naming a FIFO: refused as not a regular file ---
+
+/// How long one resolution may take before the test calls it hung.
+#[cfg(unix)]
+const RESOLVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Run `f` on its own thread; the receiver yields its result. A resolution
+/// that hangs leaves only that thread behind, so the test fails at its
+/// deadline instead of holding the suite.
+#[cfg(unix)]
+fn spawn_resolution<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> std::sync::mpsc::Receiver<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx
+}
+
+#[cfg(unix)]
+type GetOutcome = (routectl_core::Result<String>, Vec<CapturedEvent>);
+#[cfg(unix)]
+type ValidateOutcome = (Result<(), SecretRefProblem>, Vec<CapturedEvent>);
+
+/// `get` and `validate` on `r`, run side by side under one deadline.
+#[cfg(unix)]
+fn get_and_validate_within_deadline(row: &str, r: &SecretRef) -> (GetOutcome, ValidateOutcome) {
+    let deadline = std::time::Instant::now() + RESOLVE_DEADLINE;
+    let (get_ref, validate_ref) = (r.clone(), r.clone());
+    let get_rx = spawn_resolution(move || get_captured(&get_ref));
+    let validate_rx = spawn_resolution(move || validate_captured(&validate_ref));
+    let left = || deadline.saturating_duration_since(std::time::Instant::now());
+    let got = get_rx.recv_timeout(left());
+    let validated = validate_rx.recv_timeout(left());
+    match (got, validated) {
+        (Ok(got), Ok(validated)) => (got, validated),
+        (got, validated) => panic!(
+            "{row}: still blocked after {RESOLVE_DEADLINE:?}: get {}, validate {}",
+            got.is_err(),
+            validated.is_err()
+        ),
+    }
+}
+
+#[cfg(unix)]
+fn make_fifo(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL in path");
+    // SAFETY: `c_path` is a valid NUL-terminated string that outlives the call.
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo: {}", std::io::Error::last_os_error());
+}
+
+/// A FIFO with no writer, named directly or through a symlink, is refused
+/// as not a regular file: `get` warns and `validate` stays quiet, and
+/// neither waits for a writer.
+#[cfg(unix)]
+#[test]
+fn file_ref_to_a_fifo_is_refused_without_waiting_for_a_writer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fifo = dir.path().join("fifo-canary");
+    make_fifo(&fifo);
+    let linked = dir.path().join("link-to-fifo-canary");
+    std::os::unix::fs::symlink(&fifo, &linked).expect("symlink");
+
+    for (row, path) in [("fifo", fifo), ("symlink to a fifo", linked)] {
+        let r = SecretRef::File(path);
+
+        let ((value, get_events), (problem, events)) = get_and_validate_within_deadline(row, &r);
+
+        assert!(value.is_err(), "{row}: get resolved a FIFO");
+        let refused = get_events.iter().any(|e| {
+            e.message == "secret resolution failed"
+                && e.fields
+                    .contains(&("reason".to_string(), "not a regular file".to_string()))
+        });
+        assert!(refused, "{row}: get's refusal: {get_events:?}");
+        assert_eq!(problem, Err(SecretRefProblem::Unresolved), "{row}");
+        assert!(events.is_empty(), "{row}: validate logged {events:?}");
+    }
+}
+
+/// The non-blocking open keeps a regular file, named directly or through a
+/// symlink, readable as before.
+#[cfg(unix)]
+#[test]
+fn file_ref_to_a_regular_file_resolves_directly_and_through_a_symlink() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let SecretRef::File(target) = secret_file_ref(dir.path(), "target", b"tok-canary\n", 0o600)
+    else {
+        unreachable!("secret_file_ref builds a file ref")
+    };
+    let linked = dir.path().join("link-to-target");
+    std::os::unix::fs::symlink(&target, &linked).expect("symlink");
+
+    for (row, path) in [
+        ("regular file", target),
+        ("symlink to a regular file", linked),
+    ] {
+        let r = SecretRef::File(path);
+
+        let ((value, _), (problem, events)) = get_and_validate_within_deadline(row, &r);
+
+        assert_eq!(value.expect(row), "tok-canary", "{row}");
+        assert_eq!(problem, Ok(()), "{row}");
+        assert!(events.is_empty(), "{row}: validate logged {events:?}");
+    }
+}

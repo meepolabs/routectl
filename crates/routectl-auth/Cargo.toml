@@ -61,6 +61,15 @@ webbrowser = { version = "1", optional = true }
 # so the lean build does not pull it in.
 fd-lock = { version = "4", optional = true }
 
+# O_NONBLOCK for opening a `file://` secret, so the regular-file check
+# runs on the opened descriptor for every file type. libc's
+# platform-correct constant is preferred over hardcoding the raw flag
+# value, which differs between Linux and macOS. Already resolved across
+# the dependency graph; a direct dep here since this crate's own code now
+# names it.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 uuid.workspace = true

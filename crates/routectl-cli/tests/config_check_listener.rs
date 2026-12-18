@@ -581,3 +581,111 @@ fn config_check_reports_listener_and_provider_errors_together() {
         run.stdout
     );
 }
+
+/// How long one `config check` run may take before the test calls it hung.
+#[cfg(unix)]
+const CHECK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// `routectl --config <config> config check`, killed and reported as hung if
+/// it has not exited by `CHECK_DEADLINE`.
+#[cfg(unix)]
+fn check_within_deadline(row: &str, dir: &Path, config: &Path) -> Run {
+    use std::io::Read;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_routectl"))
+        .env("XDG_CONFIG_HOME", dir)
+        .env("HOME", dir)
+        .env("NO_COLOR", "1")
+        .env_remove("ROUTECTL_LOG")
+        .env_remove("RUST_LOG")
+        .arg("--config")
+        .arg(config)
+        .args(["config", "check"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn routectl binary");
+    let deadline = std::time::Instant::now() + CHECK_DEADLINE;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll child") {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{row}: config check still running after {CHECK_DEADLINE:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    child
+        .stdout
+        .take()
+        .expect("stdout")
+        .read_to_string(&mut stdout)
+        .expect("read stdout");
+    child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("read stderr");
+    Run {
+        code: status.code().unwrap_or(-1),
+        stdout,
+        stderr,
+    }
+}
+
+#[cfg(unix)]
+fn make_fifo(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL in path");
+    // SAFETY: `c_path` is a valid NUL-terminated string that outlives the call.
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo: {}", std::io::Error::last_os_error());
+}
+
+/// A listener token naming a FIFO with no writer is refused by entry and
+/// scheme without waiting for a writer, and neither stream names the path.
+/// A readable token file in the same layout is accepted with quiet output.
+#[cfg(unix)]
+#[test]
+fn config_check_refuses_a_fifo_listener_token_without_blocking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fifo = tmp.path().join("fifo-listener-canary-token");
+    make_fifo(&fifo);
+    let regular = token_file(tmp.path(), "regular-listener-canary-token", "tok");
+    let fifo_uri = format!("file://{}", fifo.display());
+    let refused = write_config(tmp.path(), Some(&[fifo_uri]), "");
+
+    let run = check_within_deadline("fifo", tmp.path(), &refused);
+
+    assert_eq!(run.code, 1, "{}", run.combined());
+    assert!(
+        run.stdout.contains(
+            "[server.auth].tokens entry #1: cannot resolve secret-ref (scheme `file://`)"
+        ),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        !run.stdout.contains("fifo-listener-canary"),
+        "path on stdout"
+    );
+    assert!(
+        !run.stderr.contains("fifo-listener-canary"),
+        "path on stderr"
+    );
+
+    let accepted = write_config(tmp.path(), Some(&[regular]), "");
+
+    let run = check_within_deadline("regular file", tmp.path(), &accepted);
+
+    assert_eq!(run.code, 0, "{}", run.combined());
+    assert!(run.stdout.contains("\nok."), "{}", run.stdout);
+    assert!(warn_lines(&run.stderr).is_empty(), "{}", run.stderr);
+}

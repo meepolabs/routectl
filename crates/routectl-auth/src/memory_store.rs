@@ -179,7 +179,7 @@ async fn read_secret_file(path: &Path, failures: Failures) -> Result<String> {
             )));
         }
 
-        let file = std::fs::File::open(&path_owned).map_err(|e| {
+        let file = open_secret_file(&path_owned).map_err(|e| {
             if log {
                 tracing::warn!(
                     scheme = "file://",
@@ -292,6 +292,21 @@ async fn read_secret_file(path: &Path, failures: Failures) -> Result<String> {
         let kind = if e.is_panic() { "panicked" } else { "was cancelled" };
         Error::Auth(format!("secret file read for `{display}` {kind}: {e}"))
     })?
+}
+
+/// Open `path` read-only for [`read_secret_file`]. On Unix the open is
+/// non-blocking, so every file type opens at once and is validated by the
+/// regular-file check on the same descriptor; a regular file reads as
+/// usual.
+fn open_secret_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    options.open(path)
 }
 
 #[cfg(test)]
