@@ -118,9 +118,9 @@ Their settings exist in the config and the commands. Do not depend on them.
 The release run of 2026-12-18 ran Claude Code 2.1.341, Codex 0.177.1, Hermes Agent v1.0.2 and pi 1.9.1
 through routectl against real providers, on commit `644b0aff0`, the commit this release is built from: 820
 planned cells, PASS 597, FINDING 71, FAILED 14, TIMEOUT 1, NOT_RUN 137. A re-run on the same commit and
-binary ran the 62 cells that did not run, timed out, failed on NVIDIA NIM or showed the new finding: PASS 61,
-FAILED 1 (the provider's rate limit); the table below stays as the release run reported it. Per provider,
-over every harness:
+binary ran 62 selected cells: the 54 on DeepSeek, OpenAI Chat format, that did not run or timed out, the one
+cell with the new finding, and the 7 that failed on NVIDIA NIM. It ended PASS 61, FAILED 1 (the provider's rate
+limit); the table below stays as the release run reported it. Per provider, over every harness:
 
 | Provider | Lane | Verdict | Covered | Outcomes |
 |---|---|---|---|---|

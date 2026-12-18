@@ -101,9 +101,8 @@ route.
   for pi. The re-run listed under [Runs after the release run](#runs-after-the-release-run) ran these 53 cells
   and the one that timed out on the same commit and binary, and all 54 passed.
 - **Claude Code on DeepSeek, Anthropic Messages format: new-findings.** In one cell (thinking with tool calls),
-  routectl added a content block to the third message of the request it sent and did not record the change.
-  The cell's capture was not kept, so the change could not be examined. The re-run ran this cell on the same
-  commit and binary, and it passed.
+  the request routectl sent upstream differed from the client's request in a way routectl did not record. The
+  re-run ran this cell on the same commit and binary, and it passed with no finding.
 - **Claude Code on AWS Bedrock Invoke: partial.** The three cells for `claude-fable-5-2` did not run: the
   test account had no access to that model.
 - **Claude Code on AWS Bedrock Converse: partial.** Six cells, for `kimi-k3.1` and `ergo-1.0`, failed in the
