@@ -271,8 +271,8 @@ fn mixed_era_rows() -> Vec<Fixture> {
             server_tool_use: Some("{}"),
             ..Fixture::default()
         },
-        // A hangup after dispatch: a served model is recorded. Its class is
-        // not an error class.
+        // A hangup after dispatch: a served model is recorded. Not an error
+        // row, so its class is not counted.
         Fixture {
             request_id: "a4",
             ts_start: 2200,
@@ -418,7 +418,7 @@ fn every_additive_bucket_metric_sums_to_the_window_totals() {
         .expect("query");
 
         // Assert: every fold against the hand-computed figures, not only
-        // against each other -- the bucket and window folds share one
+        // against each other. The bucket and window folds share one
         // accumulator, so a field it drops would still reconcile.
         let name = case.name;
         assert_eq!(additive(&result.totals), case.expected, "{name}: totals");
