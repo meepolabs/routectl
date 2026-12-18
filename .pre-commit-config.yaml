@@ -242,9 +242,10 @@ repos:
       # an ignored router smoke that reads ROUTECTL_LIVE_* and dials out.
       #
       # The conservation suite is deliberately NOT run here. It is a known
-      # intermittent (the shared test module compiles into 21 test binaries
-      # that run in parallel, and its process-global counters race), which
-      # blocked roughly one commit in two while it was a commit-stage leg.
+      # intermittent (the shared replay helpers keep process-global
+      # counters, and tests on parallel threads of one binary race on them),
+      # which blocked roughly one commit in two while it was a commit-stage
+      # leg.
       # A flaky check on a path where a human is waiting costs more than it
       # catches; CI runs it serially with nobody blocked.
       #

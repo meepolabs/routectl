@@ -64,7 +64,7 @@ else
 fi
 
 WIRE_WATCH_STEP="bash scripts/wire_watch/wire_watch.test.sh"
-PRE_PUSH_CARGO="cargo test --workspace --profile test-release --no-fail-fast -- --skip egress_replay_all --skip ingress_replay_all"
+PRE_PUSH_CARGO="cargo test --workspace --profile test-release --no-fail-fast --"
 # Welded to CI's matrix under "wiring" below.
 PRE_PUSH_CLIPPY="$(bash "$REGISTRY" --print pre-push | grep '^cargo clippy ')"
 PRE_PUSH_ALL="$(printf '%s\n' "$WIRE_WATCH_STEP" "$PRE_PUSH_CLIPPY" "$PRE_PUSH_CARGO --exact x")"

@@ -18,7 +18,6 @@
 #       bash scripts/wire_watch/wire_watch.test.sh
 #       cargo clippy <LANE> --all-targets -- -D warnings   (each REDUCED_LANES)
 #       cargo test --workspace --profile test-release --no-fail-fast
-#         -- --skip egress_replay_all --skip ingress_replay_all
 #       The wire-watch self-test runs first: it is stdlib python with no
 #       build (well under a minute), and it holds the welds to the daemon's
 #       wire schema versions, so a schema bump without its weld update
@@ -27,9 +26,8 @@
 #       them; here they are linted only), run before the long workspace test
 #       because they fail sooner. --no-fail-fast runs every test binary and
 #       still exits non-zero if any failed. HARNESS_ARGS reach
-#       only the cargo test. The two skipped names are kept verbatim: those
-#       tests are report-only drivers over the local captured corpus and
-#       never gate.
+#       only the cargo test. Diagnostics over the local captured corpus are
+#       #[ignore] tests, so this selection leaves them out with no filter.
 #   test-gate.sh workspace-all-features [HARNESS_ARGS...]
 #       cargo test --workspace --all-features --profile test-release
 #         --offline --no-fail-fast
@@ -132,8 +130,7 @@ case "$subcommand" in
             read -ra lane_args <<<"$lane"
             step cargo clippy "${lane_args[@]}" --all-targets -- -D warnings
         done
-        run cargo test --workspace --profile test-release --no-fail-fast \
-            -- --skip egress_replay_all --skip ingress_replay_all "$@"
+        run cargo test --workspace --profile test-release --no-fail-fast -- "$@"
         ;;
     workspace-all-features)
         run "${WORKSPACE_ALL_FEATURES[@]}" -- "$@"
