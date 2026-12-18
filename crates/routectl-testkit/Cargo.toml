@@ -24,13 +24,12 @@ uuid = { workspace = true, features = ["v4"] }
 rcgen.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
+# `child_process` lays out each child's scratch root in a temp dir.
+tempfile = "3"
 
 # `temp_reaper` probes whether a dir's owning pid is still live.
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["signal"] }
-
-[dev-dependencies]
-tempfile = "3"
 
 # The owner-only secret-dir test sets a permissive umask.
 [target.'cfg(unix)'.dev-dependencies]

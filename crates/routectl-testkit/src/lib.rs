@@ -37,6 +37,8 @@ use tracing::field::{Field, Visit};
 pub mod bench_alloc;
 pub mod bench_fixtures;
 
+pub mod child_process;
+
 pub mod loopback_vectors;
 
 pub mod redirect_pin;

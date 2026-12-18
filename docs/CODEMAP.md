@@ -9305,10 +9305,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   builder `main` installs via `init`) and `EscapingFields`, the field
   formatter that escapes control, format, separator and default-ignorable
   characters (`needs_escape`, per `routectl_core::is_hidden_or_control`)
-- `src/test_child_tests.rs` -- `in_child(module, test, extra_env, body)`
-  (`cfg(test)`): runs one test's body in a child copy of the test binary over
-  a scratch config home and an allowlisted environment, with a bounded wait
-  and a pass marker; `current_thread` drives an async body
+- `src/test_child_tests.rs` -- (`cfg(test)`) re-exports `in_child` /
+  `is_child` from `routectl-testkit::child_process`; `current_thread` drives
+  an async body
 - `src/test_tz.rs` -- `in_zone(tz, module, test, body)` (`cfg(test)`): runs a
   test body in a child copy of the test binary with `TZ` set, so a local-time
   assertion is pinned to a named zone without touching the shared process
@@ -10538,6 +10537,11 @@ Dev-dependency crate: shared test doubles and harnesses every other crate's
   and their start-of-run reaper; safety rules in the module doc
 - `src/secret_file.rs` -- `secret_file_ref`, a `file://` ref to an
   owner-only file in this process's reapable secret dir
+- `src/child_process.rs` -- `in_child(module, test, extra_env, body)` /
+  `is_child`: runs one test's body in a child copy of the test binary over a
+  scratch config home and an allowlisted environment, with a bounded wait, a
+  bounded pipe drain that fails when a descendant keeps a pipe open, and a
+  pass marker; callable from any crate's tests
 
 ## scripts/ -- the capture container path and fixture promotion
 

@@ -1130,70 +1130,83 @@ mod check_account_metadata_tests {
             .expect("test runtime")
     }
 
+    /// Building the member builds a provider, which reads its cookie jar
+    /// path from the environment, so the body runs in a child process whose
+    /// environment is built at spawn.
     #[test]
     fn check_reads_an_oauth_account_ref_from_the_store_without_refreshing() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        runtime().block_on(async {
-            // Arrange: both seats are due for refresh; only seat-b records
-            // an account id. A second store over the same records, without
-            // seat-b's account id, is the control that the slot is read.
-            let due = unix_now() - 60;
-            let config: Config = toml::from_str(CODEX_POOL).expect("fixture parses");
-            let file = dir.path().join("credentials.json");
-            let (flow, oauth) = scripted(
-                &file,
-                &[
-                    ("codex#seat-a", seat("tok-canary-synthetic-a", due, None)),
-                    (
-                        "codex#seat-b",
-                        seat(
-                            "tok-canary-synthetic-b",
-                            due,
-                            Some("acct-canary-synthetic-b"),
-                        ),
-                    ),
-                ],
-            )
-            .await;
-            let before = std::fs::read(&file).expect("read credentials");
-            let control_file = dir.path().join("control-credentials.json");
-            let (control_flow, control_oauth) = scripted(
-                &control_file,
-                &[
-                    ("codex#seat-a", seat("tok-canary-synthetic-a", due, None)),
-                    ("codex#seat-b", seat("tok-canary-synthetic-b", due, None)),
-                ],
-            )
-            .await;
+        crate::test_child::in_child(
+            module_path!(),
+            "check_reads_an_oauth_account_ref_from_the_store_without_refreshing",
+            &[],
+            |_| {
+                let dir = tempfile::tempdir().expect("tempdir");
+                runtime().block_on(async {
+                    // Arrange: both seats are due for refresh; only seat-b records
+                    // an account id. A second store over the same records, without
+                    // seat-b's account id, is the control that the slot is read.
+                    let due = unix_now() - 60;
+                    let config: Config = toml::from_str(CODEX_POOL).expect("fixture parses");
+                    let file = dir.path().join("credentials.json");
+                    let (flow, oauth) = scripted(
+                        &file,
+                        &[
+                            ("codex#seat-a", seat("tok-canary-synthetic-a", due, None)),
+                            (
+                                "codex#seat-b",
+                                seat(
+                                    "tok-canary-synthetic-b",
+                                    due,
+                                    Some("acct-canary-synthetic-b"),
+                                ),
+                            ),
+                        ],
+                    )
+                    .await;
+                    let before = std::fs::read(&file).expect("read credentials");
+                    let control_file = dir.path().join("control-credentials.json");
+                    let (control_flow, control_oauth) = scripted(
+                        &control_file,
+                        &[
+                            ("codex#seat-a", seat("tok-canary-synthetic-a", due, None)),
+                            ("codex#seat-b", seat("tok-canary-synthetic-b", due, None)),
+                        ],
+                    )
+                    .await;
 
-            // Act
-            let refusals =
-                member_build_errors(&config, Arc::new(OfflineCheckStore::over(Some(oauth)))).await;
-            let control = member_build_errors(
-                &config,
-                Arc::new(OfflineCheckStore::over(Some(control_oauth.clone()))),
-            )
-            .await;
-            let live_probe = control_oauth
-                .probe_credential(&SecretRef::parse("oauth://codex#seat-a").expect("ref"))
-                .await;
+                    // Act
+                    let refusals = member_build_errors(
+                        &config,
+                        Arc::new(OfflineCheckStore::over(Some(oauth))),
+                    )
+                    .await;
+                    let control = member_build_errors(
+                        &config,
+                        Arc::new(OfflineCheckStore::over(Some(control_oauth.clone()))),
+                    )
+                    .await;
+                    let live_probe = control_oauth
+                        .probe_credential(&SecretRef::parse("oauth://codex#seat-a").expect("ref"))
+                        .await;
 
-            // Assert
-            assert!(refusals.is_empty(), "the member builds from the stored id");
-            assert_eq!(flow.post_count(), 0, "config check must not refresh");
-            let after = std::fs::read(&file).expect("read credentials");
-            assert!(before == after, "config check must not write credentials");
-            assert_eq!(
-                control.len(),
-                1,
-                "control: no recorded id refuses the member"
-            );
-            assert_eq!(live_probe, Ok(()));
-            assert_eq!(
-                control_flow.post_count(),
-                1,
-                "control: the live probe refreshes a due seat"
-            );
-        });
+                    // Assert
+                    assert!(refusals.is_empty(), "the member builds from the stored id");
+                    assert_eq!(flow.post_count(), 0, "config check must not refresh");
+                    let after = std::fs::read(&file).expect("read credentials");
+                    assert!(before == after, "config check must not write credentials");
+                    assert_eq!(
+                        control.len(),
+                        1,
+                        "control: no recorded id refuses the member"
+                    );
+                    assert_eq!(live_probe, Ok(()));
+                    assert_eq!(
+                        control_flow.post_count(),
+                        1,
+                        "control: the live probe refreshes a due seat"
+                    );
+                });
+            },
+        );
     }
 }
