@@ -26,6 +26,8 @@ const NEEDLES: &[&str] = &[
 ];
 const DOT_CONFIG: &str = "\".config";
 const DOT_CONFIG_FOLLOWERS: &[&[u8]] = &[b"\"", b"/", b"\\\\"];
+/// The production resolvers. Each entry is a path relative to the walked
+/// `crates` directory, matched whole.
 const OWNERS: &[&str] = &[
     "routectl-core/src/config_dir.rs",
     "routectl-cli/src/config_folder.rs",
@@ -178,13 +180,25 @@ fn offending(rel: &str, text: &str) -> Vec<usize> {
     hits
 }
 
+/// Whether `path`, relative to `crates`, is exactly one of `entries`.
+fn is_listed(entries: &[&str], crates: &Path, path: &Path) -> bool {
+    path.strip_prefix(crates)
+        .is_ok_and(|rel| entries.iter().any(|entry| rel == Path::new(entry)))
+}
+
+/// Whether `path`, relative to `crates`, is exactly an `OWNERS` entry.
+fn is_owner(crates: &Path, path: &Path) -> bool {
+    is_listed(OWNERS, crates, path)
+}
+
 /// Whether `path`, relative to `crates`, is exactly a `TEST_FIXTURES` entry.
 fn is_test_fixture(crates: &Path, path: &Path) -> bool {
-    path.strip_prefix(crates).is_ok_and(|rel| {
-        TEST_FIXTURES
-            .iter()
-            .any(|fixture| rel == Path::new(fixture))
-    })
+    is_listed(TEST_FIXTURES, crates, path)
+}
+
+/// Whether the walk skips `path`: an owner or a test fixture, matched whole.
+fn is_exempt(crates: &Path, path: &Path) -> bool {
+    is_owner(crates, path) || is_test_fixture(crates, path)
 }
 
 fn production_sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -213,9 +227,7 @@ fn only_the_owners_build_a_config_folder() {
         }
     }
     let mut hits = Vec::new();
-    for path in files.iter().filter(|path| {
-        !OWNERS.iter().any(|owner| path.ends_with(owner)) && !is_test_fixture(crates, path)
-    }) {
+    for path in files.iter().filter(|path| !is_exempt(crates, path)) {
         let rel = path.display().to_string();
         let text = std::fs::read_to_string(path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
@@ -267,6 +279,76 @@ fn only_the_exact_fixture_path_is_allowed() {
             is_test_fixture(crates, Path::new(path)),
             expected,
             "row {name}"
+        );
+    }
+}
+
+#[test]
+fn only_exact_owner_and_fixture_paths_are_exempt() {
+    let crates = Path::new("/repo/crates");
+    // (row, path, is an owner, is a test fixture)
+    let rows = [
+        (
+            "the core owner",
+            "/repo/crates/routectl-core/src/config_dir.rs",
+            true,
+            false,
+        ),
+        (
+            "the cli owner",
+            "/repo/crates/routectl-cli/src/config_folder.rs",
+            true,
+            false,
+        ),
+        (
+            "the test fixture",
+            "/repo/crates/routectl-testkit/src/child_process.rs",
+            false,
+            true,
+        ),
+        (
+            "a nested core owner lookalike",
+            "/repo/crates/other/src/routectl-core/src/config_dir.rs",
+            false,
+            false,
+        ),
+        (
+            "a nested cli owner lookalike",
+            "/repo/crates/other/src/routectl-cli/src/config_folder.rs",
+            false,
+            false,
+        ),
+        (
+            "a nested fixture lookalike",
+            "/repo/crates/other/src/routectl-testkit/src/child_process.rs",
+            false,
+            false,
+        ),
+        (
+            "an owner outside the crates directory",
+            "/elsewhere/routectl-core/src/config_dir.rs",
+            false,
+            false,
+        ),
+        (
+            "an unrelated file",
+            "/repo/crates/routectl-core/src/lib.rs",
+            false,
+            false,
+        ),
+    ];
+    for (name, path, owner, fixture) in rows {
+        let path = Path::new(path);
+        assert_eq!(is_owner(crates, path), owner, "row {name}: owner");
+        assert_eq!(
+            is_test_fixture(crates, path),
+            fixture,
+            "row {name}: fixture"
+        );
+        assert_eq!(
+            is_exempt(crates, path),
+            owner || fixture,
+            "row {name}: exempt"
         );
     }
 }
