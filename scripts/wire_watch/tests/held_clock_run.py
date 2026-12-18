@@ -34,7 +34,8 @@ class HeldClock:
 
 
 def main(argv) -> int:
-    clock = HeldClock(float(os.environ["WIRE_WATCH_TEST_WALL_CLOCK"]), float(os.environ["WIRE_WATCH_TEST_CELL_SECONDS"]))
+    wall = float(os.environ["WIRE_WATCH_TEST_WALL_CLOCK"])
+    clock = HeldClock(wall, float(os.environ["WIRE_WATCH_TEST_CELL_SECONDS"]))
     spawn = run.cell_process.spawn_runner
 
     def spawn_and_advance(*args, **kwargs):
