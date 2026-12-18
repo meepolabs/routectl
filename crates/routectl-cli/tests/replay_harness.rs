@@ -5,8 +5,41 @@
 //! Both are driven off hand-built fixtures rather than the captured
 //! corpus: the corpus is per-contributor and gitignored, so a test that
 //! needed it would silently assert nothing on a fresh checkout.
+//!
+//! This binary also owns the unit tests of the shared `common::replay`
+//! helpers, one `replay_harness/<concern>_tests.rs` module per helper
+//! module. The helpers themselves carry no tests, so the other binaries
+//! that declare `mod common` compile and run none of them.
 
 mod common;
+
+#[cfg(test)]
+#[path = "replay_harness/conservation_tests.rs"]
+mod conservation_tests;
+#[cfg(test)]
+#[path = "replay_harness/front_proxy_tests.rs"]
+mod front_proxy_tests;
+#[cfg(test)]
+#[path = "replay_harness/gated_lanes_tests.rs"]
+mod gated_lanes_tests;
+#[cfg(test)]
+#[path = "replay_harness/harness_tests.rs"]
+mod harness_tests;
+#[cfg(test)]
+#[path = "replay_harness/json_diff_tests.rs"]
+mod json_diff_tests;
+#[cfg(test)]
+#[path = "replay_harness/lane_tests.rs"]
+mod lane_tests;
+#[cfg(test)]
+#[path = "replay_harness/loader_tests.rs"]
+mod loader_tests;
+#[cfg(test)]
+#[path = "replay_harness/plant_tests.rs"]
+mod plant_tests;
+#[cfg(test)]
+#[path = "replay_harness/sse_diff_tests.rs"]
+mod sse_diff_tests;
 
 use std::fs;
 use std::path::Path;
