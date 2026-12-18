@@ -61,10 +61,17 @@ impl ClosingUpstream {
 }
 
 /// A usage writer + handle for capture tests over a reaped per-process dir
-/// (a rig dropped without `flush_and_read` leaves its writer thread opening
-/// the DB after the test returns). `flush_and_read` drains the writer and
-/// reads the single emitted row back so tests can assert the per-outcome
-/// matrix against the persisted record (the real contract).
+/// (a rig dropped without `flush_and_read` leaves its writer thread running
+/// after the test returns). `flush_and_read` drains the writer and reads the
+/// single emitted row back so tests can assert the per-outcome matrix against
+/// the persisted record (the real contract).
+///
+/// The schema is created before the writer starts. These tests shut the
+/// writer down moments after starting it, so without that the drain deadline
+/// would be spent on the writer's first open and migration, which a loaded
+/// machine can stretch past it; with it, the deadline measures the drain. The
+/// writer's own first open of a fresh database is covered by the usage
+/// crate's writer and db tests, not here.
 struct CaptureRig {
     handle: Option<UsageHandle>,
     writer: Option<UsageWriter>,
@@ -72,8 +79,14 @@ struct CaptureRig {
 }
 
 impl CaptureRig {
-    fn new() -> Self {
+    async fn new() -> Self {
         let db_path = crate::test_usage_dir::usage_dir().join("usage.db");
+        let schema_path = db_path.clone();
+        let schema = tokio::task::spawn_blocking(move || routectl_usage::open(&schema_path))
+            .await
+            .expect("schema task")
+            .expect("create the usage schema before the writer starts");
+        drop(schema);
         // retention_days=0 (no prune), enabled=true so try_send accepts.
         let (handle, writer) = UsageWriter::start(db_path.clone(), CHANNEL_CAPACITY, 0);
         Self {
@@ -1454,7 +1467,7 @@ async fn render_checked_stream_task_anthropic_emits_chunk_then_terminal_error_ev
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
 
     // Act
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-stream-err");
     let response_check = unsampled_response_check().await;
     let ((), logs) = routectl_testkit::with_capture(Box::pin(render_checked_stream_task(
@@ -1576,7 +1589,7 @@ async fn drive_stream_cancels_immediately_on_client_disconnect() {
             dropped: Arc::clone(&dropped),
         });
     let (tx, mut rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-disconnect");
 
     // Act: spawn the render task, drain the first event so the loop is
@@ -1656,7 +1669,7 @@ async fn drive_stream_preserves_partial_usage_on_client_disconnect() {
             dropped: Arc::clone(&dropped),
         });
     let (tx, mut rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture(
         "anthropic",
         &sample_request("m", true),
@@ -1712,7 +1725,7 @@ async fn render_checked_stream_task_openai_emits_chunk_then_error_chunk_then_don
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
 
     // Act
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("openai", &sample_request("m", true), "req-openai-err");
     let response_check = unsampled_response_check().await;
     render_checked_stream_task(
@@ -1774,7 +1787,7 @@ async fn render_checked_stream_task_compares_a_sampled_stream_with_its_upstream(
     );
     let stream = dispatched.result.expect("the dispatch succeeded");
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("openai", &sample_request("a", true), "req-checked");
 
     // Act
@@ -1820,7 +1833,7 @@ async fn render_checked_stream_task_natural_eos_emits_render_eos_not_error() {
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
 
     // Act
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("openai", &sample_request("m", true), "req-openai-eos");
     let response_check = unsampled_response_check().await;
     render_checked_stream_task(
@@ -1945,7 +1958,7 @@ async fn render_checked_stream_task_anthropic_render_chunk_failure_emits_termina
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
 
     // Act
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-render-fail");
     let response_check = unsampled_response_check().await;
     render_checked_stream_task(
@@ -2016,7 +2029,7 @@ async fn render_checked_stream_task_anthropic_render_chunk_failure_emits_termina
 #[tokio::test]
 async fn capture_non_stream_ok_emits_single_ok_row() {
     // Arrange
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let req = sample_request("alias-x", false);
     let mut capture = rig.capture("openai", &req, "req-ok-1");
 
@@ -2052,7 +2065,7 @@ async fn capture_non_stream_ok_emits_single_ok_row() {
 #[tokio::test]
 async fn capture_non_stream_render_failure_emits_upstream_error_row() {
     // Arrange
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let req = sample_request("alias-x", false);
     let mut capture = rig.capture("openai", &req, "req-render-502");
 
@@ -2156,7 +2169,7 @@ async fn a_render_failure_leaves_no_live_calibration_evidence() {
 
     // Act: the real non-streaming handler path, with an adapter that fails
     // to serialize the response the upstream delivered.
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let req = sample_request("a", false);
     let draft = build_usage_draft(
         "openai",
@@ -2218,7 +2231,7 @@ async fn a_render_failure_leaves_no_live_k_sample() {
 
     // Act: the real non-streaming handler path, with an adapter that fails to
     // serialize the response the upstream delivered.
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let draft = build_usage_draft(
         "openai",
         &req,
@@ -2262,7 +2275,7 @@ async fn a_clean_completion_records_a_live_k_sample() {
 
     let upstream = calibration_upstream().await;
     let router = Arc::new(calibration_recording_router(&upstream.uri()).await);
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let mut req = sample_request("a", false);
     req.routectl_internal.inbound_session_key = Some("sess-k-render-ok".into());
     let draft = build_usage_draft(
@@ -2303,7 +2316,7 @@ async fn a_clean_completion_records_live_calibration_evidence() {
 
     let upstream = calibration_upstream().await;
     let router = Arc::new(calibration_recording_router(&upstream.uri()).await);
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let req = sample_request("a", false);
     let draft = build_usage_draft(
         "openai",
@@ -2402,7 +2415,7 @@ async fn calibration_recording_router(upstream_base: &str) -> routectl_router::R
 #[tokio::test]
 async fn capture_stream_render_failure_after_head_commit_keeps_200() {
     // Arrange
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let req = sample_request("a", true);
     let mut capture = rig.capture("anthropic", &req, "req-stream-render-502");
 
@@ -2431,7 +2444,7 @@ async fn capture_stream_render_failure_after_head_commit_keeps_200() {
 #[tokio::test]
 async fn capture_finalize_then_drop_does_not_double_send() {
     // Arrange
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let req = sample_request("a", false);
     let mut capture = rig.capture("openai", &req, "req-once");
 
@@ -2452,7 +2465,7 @@ async fn capture_finalize_then_drop_does_not_double_send() {
 #[tokio::test]
 async fn capture_drop_without_finalize_emits_cancelled() {
     // Arrange
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let req = sample_request("a", true);
     let capture = rig.capture("anthropic", &req, "req-dropped");
 
@@ -2490,7 +2503,7 @@ async fn capture_stream_natural_eos_emits_single_ok_row() {
     let upstream: futures::stream::BoxStream<'static, routectl_core::Result<_>> =
         Box::pin(futures::stream::iter(vec![Ok(chunk)]));
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("openai", &sample_request("a", true), "req-stream-ok");
 
     // Act
@@ -2538,7 +2551,7 @@ async fn capture_stream_mid_stream_error_emits_upstream_error_row() {
             Err(Error::upstream("p", 503, "boom")),
         ]));
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("openai", &sample_request("a", true), "req-stream-mid-err");
 
     // Act
@@ -2610,7 +2623,7 @@ async fn dispatch_err_with_attempts_maps_to_upstream_error() {
 
     // Act: drive a real dispatch THROUGH the capture guard so the
     // persisted row carries the router-built DispatchMeta fields.
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let req = sample_request("a", false);
     let mut capture = rig.capture("openai", &req, "req-upstream-err");
     let dispatched = router
@@ -2760,7 +2773,7 @@ async fn an_all_parked_request_is_never_dialed_and_still_writes_one_row() {
     }
 
     // Act
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let req = sample_request("a", false);
     let mut capture = rig.capture("openai", &req, "req-all-parked");
     let dispatched = router.complete_with_options(req, Default::default()).await;
@@ -2834,7 +2847,7 @@ async fn record_k_sample_lands_keyed_sample_and_skips_keyless() {
 
     // Act (keyed): run a dispatch, stamp the meta onto a capture, then
     // record with a session key.
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let req = sample_request("a", false);
     let mut capture = rig.capture("openai", &req, "req-k");
     let dispatched = router.complete_with_options(req, Default::default()).await;
@@ -2909,7 +2922,7 @@ async fn sub_trigger_keyed_dispatch_still_lands_a_k_sample() {
     let upstream = calibration_upstream().await;
     let router = Arc::new(calibration_recording_router(&upstream.uri()).await);
     let trigger_tokens = routectl_router::SteadyStateTrimParams::default().trigger_tokens;
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let mut req = sample_request("a", false);
     req.routectl_internal.inbound_session_key = Some("sess-sub-trigger".to_string());
     let draft = build_usage_draft(
@@ -3160,7 +3173,7 @@ async fn render_checked_stream_task_records_one_k_sample_on_eos_and_none_on_erro
         .clone()
         .expect("served model stamped on meta");
 
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let mut capture = rig.capture("openai", &sample_request("a", true), "req-k-eos");
     capture.observe_meta(&meta, 0, 0);
 
@@ -3199,7 +3212,7 @@ async fn render_checked_stream_task_records_one_k_sample_on_eos_and_none_on_erro
 
     // Arrange (mid-stream error): a fresh router so the store starts empty.
     let (router_err, mut meta_err) = k_recording_router_and_meta().await;
-    let rig_err = CaptureRig::new();
+    let rig_err = CaptureRig::new().await;
     let mut capture_err = rig_err.capture("openai", &sample_request("a", true), "req-k-err");
     capture_err.observe_meta(&meta_err, 0, 0);
 
@@ -3306,7 +3319,7 @@ async fn stream_gate_fast_ok_renders_message_start_with_estimate_no_early_frame(
         futures::stream::iter(vec![Ok(streaming_text_chunk("hello"))]),
     );
     let fut = ready_dispatch(meta, Ok(stream));
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-fast-ok");
     let stream_ctx = StreamRequestContext {
         input_tokens_estimate: 42,
@@ -3367,7 +3380,7 @@ async fn stream_gate_fast_err_returns_http_status_not_in_stream_frame() {
     // exhaustion.
     let (router, meta) = k_recording_router_and_meta().await;
     let fut = ready_dispatch(meta, Err(Error::upstream("p", 529, "overloaded")));
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-fast-err");
 
     // Act
@@ -3427,7 +3440,7 @@ async fn warm_render_first_byte_is_message_start_with_estimate_no_duplicate() {
         futures::stream::iter(vec![Ok(streaming_text_chunk("hello"))]),
     );
     let fut = ready_dispatch(meta, Ok(stream));
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-warm-ok");
     let stream_ctx = StreamRequestContext {
         input_tokens_estimate: 77,
@@ -3577,7 +3590,7 @@ async fn warm_render_dispatch_err_emits_one_terminal_error_and_pre_content_row()
         // Arrange: warm-hold, then the dispatch resolves Err.
         let name = row.name;
         let fut = ready_dispatch(row.meta, Err(row.err));
-        let rig = CaptureRig::new();
+        let rig = CaptureRig::new().await;
         let capture = rig.capture("anthropic", &sample_request("m", true), "req-warm-err");
         let stream_ctx = StreamRequestContext {
             input_tokens_estimate: 10,
@@ -3708,7 +3721,7 @@ async fn warm_render_cancels_pending_dispatch_on_client_disconnect_before_conten
         dropped: Arc::clone(&dropped),
     });
     let router = k_test_router();
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-warm-disco");
     let stream_ctx = StreamRequestContext {
         input_tokens_estimate: 5,
@@ -3777,7 +3790,7 @@ async fn stream_gate_grace_expiry_commits_sse_response() {
     // Arrange: a dispatch that never resolves; an empty router (no I/O).
     let router = k_test_router();
     let fut = pending_dispatch();
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-grace");
     let stream_ctx = StreamRequestContext {
         input_tokens_estimate: 5,
@@ -3829,7 +3842,7 @@ async fn warm_render_ok_then_mid_stream_error_marks_mid_stream_stage() {
             Err(Error::upstream("p", 503, "boom")),
         ]));
     let fut = ready_dispatch(meta, Ok(stream));
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("anthropic", &sample_request("m", true), "req-warm-mid-err");
     let stream_ctx = StreamRequestContext {
         input_tokens_estimate: 10,
@@ -3912,7 +3925,7 @@ async fn warm_render_post_content_anthropic_error_is_terminal_with_preserved_typ
             Err(decoded),
         ]));
     let fut = ready_dispatch(meta, Ok(stream));
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture(
         "anthropic",
         &sample_request("m", true),
@@ -3996,7 +4009,7 @@ async fn warm_render_client_disconnect_before_flush_drops_to_client_disconnect()
         futures::stream::iter(vec![Ok(streaming_text_chunk("hello"))]),
     );
     let fut = ready_dispatch(meta, Ok(stream));
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture(
         "anthropic",
         &sample_request("m", true),
@@ -4061,7 +4074,7 @@ async fn warm_render_openai_dialect_commits_with_no_leading_early_frame() {
     // expiry and the warm-hold commit path, with the OpenAI dialect.
     let router = k_test_router();
     let fut = pending_dispatch();
-    let rig = CaptureRig::new();
+    let rig = CaptureRig::new().await;
     let capture = rig.capture("openai", &sample_request("m", true), "req-warm-openai");
     let stream_ctx = StreamRequestContext {
         input_tokens_estimate: 5,
@@ -4103,7 +4116,7 @@ async fn warm_render_openai_dialect_commits_with_no_leading_early_frame() {
         futures::stream::iter(vec![Ok(streaming_text_chunk("hello"))]),
     );
     let fut2 = ready_dispatch(meta2, Ok(stream));
-    let rig2 = CaptureRig::new();
+    let rig2 = CaptureRig::new().await;
     let capture2 = rig2.capture("openai", &sample_request("m", true), "req-warm-openai-2");
     let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(64);
     warm_render_task(
@@ -6054,7 +6067,7 @@ async fn a_client_leaving_during_a_send_compares_before_its_row() {
             SendFailsAt::EndOfStream => Box::pin(futures::stream::empty()),
         };
         let (tx, rx) = tokio::sync::mpsc::channel::<SseEvent>(1);
-        let rig = CaptureRig::new();
+        let rig = CaptureRig::new().await;
         let capture = rig.capture("openai", &sample_request("a", true), "req-send-fails");
 
         order_probe::start();
