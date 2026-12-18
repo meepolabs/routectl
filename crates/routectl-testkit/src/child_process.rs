@@ -275,8 +275,17 @@ fn write_to_stderr(note: &str) {
     let _ = writeln!(std::io::stderr(), "{note}");
 }
 
+/// A child's pipe as its reader thread sees it.
+type Pipe = Box<dyn Read + Send>;
+
 /// Spawn `command` with both pipes drained by reader threads.
-fn spawn(mut command: Command, path: &str) -> Spawned {
+fn spawn(command: Command, path: &str) -> Spawned {
+    spawn_piped(command, path, |_, pipe| pipe)
+}
+
+/// [`spawn`], handing each pipe and its name through `wrap` before its
+/// reader starts.
+fn spawn_piped(mut command: Command, path: &str, wrap: impl Fn(&str, Pipe) -> Pipe) -> Spawned {
     let child = command
         .spawn()
         .unwrap_or_else(|why| panic!("spawn the {path} child: {why}"));
@@ -288,17 +297,25 @@ fn spawn(mut command: Command, path: &str) -> Spawned {
         report: Box::new(write_to_stderr),
     };
     let stdout = spawned.child.stdout.take().expect("piped stdout");
+    let stdout = wrap("stdout", Box::new(stdout));
     spawned.stdout = Some(drain(stdout, "stdout").expect("start the stdout reader"));
     let stderr = spawned.child.stderr.take().expect("piped stderr");
+    let stderr = wrap("stderr", Box::new(stderr));
     spawned.stderr = Some(drain(stderr, "stderr").expect("start the stderr reader"));
     spawned
 }
 
 /// Run `command` to completion, killing it once `deadline` passes. Fails
-/// when the child was killed, or when either pipe failed to read or did not
-/// reach end of file within [`DRAIN_GRACE`] of the child ending.
+/// as [`finish`] does.
 fn spawn_and_wait(command: Command, path: &str, deadline: Duration) -> ChildRun {
-    let mut spawned = spawn(command, path);
+    finish(spawn(command, path), deadline)
+}
+
+/// Wait for a spawned child, killing it once `deadline` passes from this
+/// call. Fails when the child was killed, or when either pipe failed to read
+/// or did not reach end of file within [`DRAIN_GRACE`] of the child ending.
+fn finish(mut spawned: Spawned, deadline: Duration) -> ChildRun {
+    let path = spawned.path.clone();
     let started = Instant::now();
     let finished = loop {
         if let Some(status) = spawned.child.try_wait().expect("poll the child") {
@@ -317,7 +334,7 @@ fn spawn_and_wait(command: Command, path: &str, deadline: Duration) -> ChildRun 
     let stdout = join_reader(spawned.stdout.take(), drained);
     let stderr = join_reader(spawned.stderr.take(), drained);
     let killed = finished.is_none().then_some(deadline);
-    if let Some(failure) = run_failure(path, killed, &[("stdout", &stdout), ("stderr", &stderr)]) {
+    if let Some(failure) = run_failure(&path, killed, &[("stdout", &stdout), ("stderr", &stderr)]) {
         panic!("{failure}");
     }
     ChildRun {
