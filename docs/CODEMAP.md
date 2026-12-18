@@ -10052,14 +10052,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   never a sleep
 - `tests/common/replay/mod.rs` -- replay-harness module root; re-exports the
   loader, comparators, gated-lane reader, and shared scaffolding, plus
-  `DiffMessage`
+  `DiffMessage`; the helper modules carry no tests of their own (their unit
+  tests live under `tests/replay_harness/`)
 - `tests/common/replay/loader.rs` -- on-disk fixture format (`FixtureMeta`,
   `Fixture`, `ReplayError`), `load_fixture`, and the two corpus walks:
   `discover_fixtures` (flat live-box root) / `discover_driver_fixtures`
   (`<root>/<lane>/<case_id>__<driver>__<config_variant>`)
 - `tests/common/replay/plant.rs` -- the one writer of a synthetic fixture
-  corpus in a tempdir (`plant_fixture`, `plant_driver_case`,
-  `plant_unloadable_driver_case`, `current_meta`, `write_required_files`)
+  corpus in a tempdir (`plant_fixture`, `plant_fixture_with_bodies`,
+  `plant_driver_case`, `plant_unloadable_driver_case`, `current_meta`,
+  `write_required_files`, `write_response_bodies`)
 - `tests/common/replay/gated_lanes.rs` -- the `gated_lanes.txt` reader:
   `read_gated_lanes`, `parse_gated_lanes`, `is_lane_gated`, `GatedLaneError`
 - `tests/common/replay/front_proxy.rs` -- front-proxy reachability per ingress
@@ -10068,14 +10070,14 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `src/proxy/pin.rs` by a comment-and-literal-stripped top-level-item scan
   (`mitm_pinned_host`, `parse_mitm_pinned_host`, `PinError`)
 - `tests/common/replay/harness.rs` -- the two fixture roots (`local_root`,
-  `driver_root`), `headers_from_pairs`, `FixtureOutcome`, the
+  `driver_root`), the private-corpus loader and run outcome
+  (`load_private_corpus`, `CorpusUnavailable`, `CorpusCounts`, `ReplayTally`,
+  `DiagnosticOutcome`: UNAVAILABLE / UNUSABLE / DIFFERENCE / pass),
+  `error_class`, `headers_from_pairs`, `FixtureOutcome`, the
   `meta.ingress_kind` adapter lookup (`ingress_for_kind`,
   `parse_fixture_canonical`), the residual enrichment skip
-  (`enrichment_skip_reason`), and the
-  value-bounded failure reporter (`bounded_body_diff`,
-  `diverges_only_in_messages`), and the live-box run verdict
-  (`load_local_corpus`: absent root is a named SKIP, present-but-empty
-  panics; `ReplayTally`: zero asserted fixtures panics)
+  (`enrichment_skip_reason`), and the value-bounded failure reporter
+  (`bounded_body_diff`, `diverges_only_in_messages`)
 - `tests/common/replay/lane.rs` -- derived lane class (`lane_class`,
   `resolve_egress`) and the wire-conservation exception table
   (`all_exceptions`, `unexplained`, `unexplained_for_fixture`,
@@ -10293,8 +10295,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `tests/tool_pairing_ingress.rs` -- malformed tool call / result pairing:
   chat completions, messages and responses (complete and stream) forward it
   unchanged with exactly one call to a two-target chain's upstream;
-  so does count_tokens; paired control
-  reaches upstream; every replay fixture transcript passes the validator
+  so does count_tokens; paired control reaches upstream;
+  `every_committed_fixture_transcript_passes_pairing_validation` over the
+  driver corpus, plus the ignored private-corpus diagnostic
+  `every_private_fixture_transcript_passes_pairing_validation`
 - `tests/tool_choice_egress_e2e.rs` -- chained tool_choice path: a flat
   Responses `{type:function,name:X}` through the `/v1/responses` ingress
   reaches the Anthropic egress as `{type:tool,name:X}` and the openai-compat
@@ -10333,47 +10337,49 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Anthropic wire body via `render_response`
 - `tests/contract_stream_ingress.rs` -- canonical chunk sequences -> Anthropic
   SSE events (asserts terminal-event ordering)
-- `tests/replay_egress.rs` -- replay-driven egress contract test; walks
-  `tests/fixtures/captured/`, parses each captured ingress request through the
-  adapter named by `meta.ingress_kind`, drives the canonical request
-  directly through the matching egress provider's
-  `normalize_request`, and structurally diffs the upstream-bound body against
-  the on-disk `outgoing_request.json` (anthropic / openai-compat /
-  openai-responses). Failures report path + kind + value SHAPE only; a fixture
-  whose divergences are all inside `messages[]` skips pending the system-turn
-  lift normalizer. Absent corpus prints `SKIP egress_replay_all: ...`; a
-  present corpus that loads or asserts zero fixtures fails
-- `tests/conservation.rs` -- wire-conservation driver over BOTH fixture
-  roots: adjudicates each fixture's captured ingress body against its
-  captured outgoing body (no code re-runs; both files came from one real
-  request), prints one bounded line per lane plus a `PASS|FAIL|DEGRADED`
-  verdict, and pins the measured live-box baseline (four explained classes,
-  zero unexplained) when that per-contributor corpus is present -- skipping
-  loudly when it is not. Emits `NO_DRIVER_CORPUS` (the
-  `conservation: NOT RUN ...` named skip) whenever zero driver fixtures
-  loaded; the driver corpus is tracked, so CI's conservation step asserts
-  the run verdict and fails if that line appears or if the gated lane
-  asserted zero fixtures. Also pins that every fixture in the committed
-  driver corpus records a non-empty `ingress_kind` (an empty one makes this
-  harness skip, which turns a gated lane red for zero coverage) and a
-  non-empty `wire_pattern`
-- `tests/replay_ingress.rs` -- replay-driven ingress contract test; walks
-  captured fixtures, mounts the upstream response in wiremock, drives egress
-  `complete()`, renders the canonical `ChatResponse` via
-  `AnthropicIngress::render_response`, and asserts it matches the captured
-  egress response structurally (`meta.ingress_kind`-dispatched request leg,
-  Anthropic-only render leg, non-stream scope). Absent corpus prints
-  `SKIP ingress_replay_all: ...`; a present corpus that loads or asserts zero
-  fixtures fails
+- `tests/replay_egress.rs` -- replay-driven egress contract test: drives each
+  captured ingress request through the matching egress provider's
+  `normalize_request` and structurally diffs the result against the captured
+  `outgoing_request.json`; `egress_replay_all` is an ignored private-corpus
+  diagnostic run by exact name, its outcomes driven from planted corpora
+- `tests/conservation.rs` -- wire-conservation driver: adjudicates each
+  fixture's captured ingress body against its captured outgoing body (no code
+  re-runs; both files came from one real request) and prints one bounded line
+  per lane plus a `PASS|FAIL|DEGRADED` verdict.
+  `conservation_over_the_committed_corpus` reads only the committed driver
+  corpus and emits `NO_DRIVER_CORPUS` (the `conservation: NOT RUN ...` line)
+  when it loads nothing; CI's conservation step asserts the verdict and fails
+  on that line or on a gated lane with zero asserted fixtures.
+  `conservation_over_the_private_corpus` is an ignored diagnostic run by exact
+  name. Also pins that every committed driver fixture records a non-empty
+  `ingress_kind` and `wire_pattern`
+- `tests/replay_ingress.rs` -- replay-driven ingress contract test: mounts the
+  captured upstream response in wiremock, drives egress `complete()`, and
+  diffs the `AnthropicIngress::render_response` body against the captured
+  egress response; `ingress_replay_all` is an ignored private-corpus
+  diagnostic run by exact name, its outcomes driven from planted corpora
 - `tests/replay_harness.rs` -- unit coverage over hand-built fixtures for the
-  replay harness's three decisions: the `meta.ingress_kind` adapter lookup
-  (identity round-trip against `IngressAdapter::id()`, fail-closed on an
-  unknown token, unpinned-not-defaulted on the empty one), the per-model
-  enrichment skip (a pre-adaptive Anthropic capture replays under the
-  legacy wire shape, and the residual skip list still catches the models
-  whose overlay no fixture field pins), and
-  the value-bounded failure reporter (no prompt text, no prefix of one, no
-  container contents, allowlist fails closed, path and kind preserved)
+  `meta.ingress_kind` adapter lookup, the residual enrichment skip, and the
+  value-bounded failure reporter; owns the `replay_harness/*_tests.rs`
+  modules that test the shared `common::replay` helpers
+- `tests/replay_harness/conservation_tests.rs` -- tests of the conservation
+  adjudicator, gated-lane resolver, and translation baseline reader
+- `tests/replay_harness/front_proxy_tests.rs` -- tests of front-proxy
+  reachability and the MITM host-pin parse
+- `tests/replay_harness/gated_lanes_tests.rs` -- tests of the
+  `gated_lanes.txt` reader, including the committed list
+- `tests/replay_harness/harness_tests.rs` -- tests of the fixture roots, the
+  private-corpus loader and outcome classification, and `error_class`
+- `tests/replay_harness/json_diff_tests.rs` -- tests of the structural JSON
+  and header comparators
+- `tests/replay_harness/lane_tests.rs` -- tests of lane-class derivation and
+  the wire-conservation exception table
+- `tests/replay_harness/loader_tests.rs` -- tests of the fixture loader and
+  both corpus walks
+- `tests/replay_harness/plant_tests.rs` -- tests of the synthetic driver-case
+  writer
+- `tests/replay_harness/sse_diff_tests.rs` -- tests of the SSE parser and
+  comparator
 - `tests/scrub_gate_provider_shapes.rs` -- drift detector over the
   sentinel-delimited `PROVIDER_SHAPE_KINDS` / `PROVIDER_SHAPE_EXCLUDED`
   classification block in `scripts/scrub-fixture.sh`
