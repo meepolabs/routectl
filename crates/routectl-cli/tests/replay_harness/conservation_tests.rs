@@ -11,6 +11,7 @@ use crate::common::replay::{
         resolve_gated_lanes, resolve_gated_lanes_at, unexercised_exception_failures,
     },
     gated_lanes::GatedLaneError,
+    harness::{CorpusCounts, DiagnosticOutcome},
     json_diff::diff_all,
     lane::{LaneClass, MCP_TOOL_RENAME_ID, in_band_system_turns, system_turns_were_lifted},
     loader::{FIXTURE_SCHEMA_VERSION, Fixture, FixtureClient, FixtureMeta},
@@ -1661,5 +1662,85 @@ fn the_report_ends_with_a_three_valued_verdict_line_and_one_line_per_lane() {
         ]
         .contains(&verdict_line.as_str()),
         "got: {verdict_line}",
+    );
+}
+
+// ---------- private-corpus diagnostic outcome ----------
+
+#[test]
+fn an_every_transform_run_maps_to_a_pass_carrying_its_counts() {
+    let corpus = every_transform_corpus("outcome-pass");
+
+    let outcome = run(&corpus).into_outcome(corpus.len());
+
+    assert_eq!(
+        outcome,
+        DiagnosticOutcome::Pass(CorpusCounts {
+            loaded: 2,
+            unloadable: 0,
+            asserted: 2,
+            skipped: 0,
+            failed: 0,
+        }),
+    );
+}
+
+#[test]
+fn a_run_with_an_unexplained_divergence_maps_to_a_difference() {
+    let mut lossy = all_transforms("outcome-lossy");
+    lossy.outgoing_request["max_tokens"] = json!(512);
+    let mut corpus = every_transform_corpus("outcome-explained");
+    corpus.push(lossy);
+
+    let outcome = run(&corpus).into_outcome(corpus.len());
+
+    let DiagnosticOutcome::Difference { counts, failures } = &outcome else {
+        panic!("expected DIFFERENCE, got {}", outcome.prefix());
+    };
+    assert_eq!(counts.asserted, 3);
+    assert_eq!(counts.failed, failures.len());
+    assert!(
+        failures
+            .iter()
+            .any(|f| f.contains("outcome-lossy") && f.contains("max_tokens")),
+        "the difference must name the fixture and the path: {failures:?}",
+    );
+    assert!(
+        outcome
+            .report("diagnostic")
+            .starts_with("DIFFERENCE: diagnostic: "),
+        "{}",
+        outcome.report("diagnostic"),
+    );
+}
+
+#[test]
+fn a_run_that_asserted_nothing_maps_to_unusable_not_pass() {
+    let unpinned = fixture(
+        "outcome-unpinned",
+        "anthropic",
+        "",
+        json!({"model": "m"}),
+        json!({"model": "m"}),
+    );
+    let corpus = vec![unpinned];
+
+    let unpinned_run = run(&corpus);
+    let outcome = unpinned_run.clone().into_outcome(corpus.len());
+
+    assert!(
+        unpinned_run.failures.is_empty(),
+        "the precondition is a run that failed nothing: {:?}",
+        unpinned_run.failures,
+    );
+    assert_eq!(
+        outcome,
+        DiagnosticOutcome::Unusable(CorpusCounts {
+            loaded: 1,
+            unloadable: 0,
+            asserted: 0,
+            skipped: 1,
+            failed: 0,
+        }),
     );
 }

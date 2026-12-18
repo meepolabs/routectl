@@ -288,7 +288,7 @@ jobs:
             --nocapture --test-threads=1 2>&1 | tee "$log"
 
           block="$RUNNER_TEMP/conservation-committed-corpus.log"
-          awk '/^test conservation_over_both_fixture_roots \.\.\./ { inblock = 1 }
+          awk '/^test conservation_over_the_committed_corpus \.\.\./ { inblock = 1 }
                inblock { print }
                inblock && /^(ok|FAILED)$/ { exit }' "$log" > "$block"
           if ! grep -q . "$block"; then

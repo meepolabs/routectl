@@ -122,7 +122,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::gated_lanes::{GatedLaneError, read_gated_lanes_at};
-use super::harness::bounded_body_diff;
+use super::harness::{CorpusCounts, DiagnosticOutcome, bounded_body_diff};
 use super::json_diff::{Divergence, DivergenceKind, diff_all};
 use super::lane::{
     INGRESS_IDS, LaneClass, LaneKey, all_exceptions, class_for_dialects,
@@ -469,6 +469,21 @@ impl ConservationRun {
     /// Fixtures compared, across every lane.
     pub fn asserted(&self) -> usize {
         self.lanes.iter().map(|l| l.asserted).sum()
+    }
+
+    /// The private-corpus diagnostic outcome of this run over a corpus
+    /// that loaded `loaded` fixtures. Every failure line, fixture-level or
+    /// table-level, is a DIFFERENCE and is counted in `failed`; a run that
+    /// asserted nothing is UNUSABLE.
+    pub fn into_outcome(self, loaded: usize) -> DiagnosticOutcome {
+        let counts = CorpusCounts {
+            loaded,
+            unloadable: self.unloadable,
+            asserted: self.asserted(),
+            skipped: self.lanes.iter().map(|l| l.skipped).sum(),
+            failed: self.failures.len(),
+        };
+        DiagnosticOutcome::classify(counts, self.failures)
     }
 
     /// Terminal output: one line per lane, one per exception, then the

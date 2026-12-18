@@ -1,23 +1,23 @@
 //! Wire-conservation driver: captured ingress vs captured outgoing.
 //!
-//! Walks BOTH fixture roots -- the live-box captures under
-//! `tests/fixtures/captured/` and the driver-generated corpus under
-//! `tests/fixtures/driver/` -- and adjudicates each fixture's
+//! The normal tests walk only the COMMITTED driver corpus under
+//! `tests/fixtures/driver/` and adjudicate each fixture's
 //! `ingress_request.json` against its `outgoing_request.json` through the
 //! lane class and the exception table. No routectl code re-runs here: both
 //! files came from the same real request, so the comparison is pure data.
+//! Which driver lanes GATE comes from the committed gated-lane list, not
+//! from mere presence under the root.
 //!
-//! The two roots differ only in GATING eligibility, which the harness
-//! reads off the committed gated-lane list rather than off mere presence
-//! under a root. Live-box bodies are real prompt traffic and are
-//! report-only whatever that list says; a lane may be gated only on the
-//! driver corpus.
+//! The driver corpus is tracked, so every checkout walks it. A driver root
+//! that holds no entry at all still emits [`NO_DRIVER_CORPUS`], the one
+//! greppable line that says the gating half of this leg walked nothing.
 //!
-//! Absence of either root is not a failure. The live-box root is
-//! per-contributor and gitignored, so a fresh checkout has neither and
-//! reports DEGRADED with a loud note rather than red. An empty DRIVER
-//! root additionally emits [`NO_DRIVER_CORPUS`], the one greppable line
-//! that says the gating half of this leg walked nothing.
+//! The per-contributor live-box captures under `tests/fixtures/captured/`
+//! never reach a normal test: their bodies are real prompt traffic,
+//! report-only, and a contributor's private data must not move this
+//! binary's verdict. `conservation_over_the_private_corpus` adjudicates
+//! them as an ignored diagnostic run by exact name, ending in one of
+//! UNAVAILABLE, UNUSABLE, DIFFERENCE, or a pass line with counts.
 //!
 //! Output is BOUNDED: fixture names, divergence paths, divergence kinds,
 //! and counts. No body value is printed, because a captured body is the
@@ -25,18 +25,20 @@
 
 mod common;
 
+use std::path::Path;
+
 use common::replay::{
-    ConservationRun, CorpusSlice, Fixture, Verdict, adjudicate, current_meta,
-    discover_driver_fixtures, discover_fixtures, driver_root, local_root, make_conserved,
-    plant_driver_case, plant_unloadable_driver_case, read_translation_baseline,
-    resolve_gated_lanes, write_required_files,
+    BaselineEntry, ConservationRun, CorpusSlice, DiagnosticOutcome, Fixture, GatedLanes,
+    LoadedCorpus, Verdict, adjudicate, current_meta, discover_driver_fixtures, driver_root,
+    load_private_corpus, make_conserved, plant_driver_case, plant_fixture,
+    plant_unloadable_driver_case, read_translation_baseline, resolve_gated_lanes,
+    write_required_files,
 };
 
 /// The one line a checkout with no driver fixtures must print.
 ///
-/// CI has no driver corpus (the root is gitignored), so the gating half
-/// of this leg walks nothing there. A leg that proves nothing must SAY
-/// it proves nothing: a bare green test result over an empty corpus is
+/// The driver corpus is tracked, so this line means a broken checkout or
+/// a deleted corpus. A leg that proves nothing must SAY it proves nothing: a bare green test result over an empty corpus is
 /// indistinguishable from a real gate, and the whole point of this
 /// harness is that the distinction stays visible.
 ///
@@ -58,39 +60,27 @@ struct LoadedRoot {
     absent: Option<String>,
 }
 
-/// The two roots' walks differ in DEPTH: the live-box corpus is flat and
-/// request-id-keyed, the driver corpus is `<lane>/<leaf>`, two levels.
-#[derive(Clone, Copy)]
-enum Walk {
-    LiveBox,
-    Driver,
-}
-
-fn load_root(
-    label: &'static str,
-    root: &std::path::Path,
-    walk: Walk,
-    gateable: bool,
-) -> LoadedRoot {
+/// The driver root, ALWAYS walked at driver depth (`<lane>/<leaf>`, two
+/// levels) and ALWAYS gateable. Both the production path and the
+/// planted-corpus tests go through this function, so the pairing of root
+/// to walk depth is fixed in one place.
+fn driver_root_loaded(root: &Path) -> LoadedRoot {
+    let label = "driver";
     if !root.exists() {
         return LoadedRoot {
             label,
             fixtures: Vec::new(),
             unloadable: 0,
-            gateable,
+            gateable: true,
             absent: Some(format!("{label} fixture root is not present")),
         };
     }
-    let walked = match walk {
-        Walk::LiveBox => discover_fixtures(root),
-        Walk::Driver => discover_driver_fixtures(root),
-    };
-    match walked {
+    match discover_driver_fixtures(root) {
         Ok(corpus) => LoadedRoot {
             label,
             fixtures: corpus.fixtures,
             unloadable: corpus.skipped,
-            gateable,
+            gateable: true,
             absent: None,
         },
         // A filesystem-level failure reading a root that EXISTS is not a
@@ -103,27 +93,23 @@ fn load_root(
     }
 }
 
-/// The driver root, ALWAYS walked at driver depth and ALWAYS gateable.
-///
-/// The pairing of root to walk depth is fixed HERE rather than chosen at
-/// each call site: `Walk` makes depth a parameter, so a mis-paired call
-/// would reinstate exactly the bug this module fixes -- and with no driver
-/// corpus in CI the symptom is invisible, so nothing would catch it. Both
-/// the production path and the planted-corpus test go through this
-/// function, which is what makes the mis-pairing unwritable rather than
-/// merely untested.
-fn driver_root_loaded(root: &std::path::Path) -> LoadedRoot {
-    load_root("driver", root, Walk::Driver, true)
+/// The live-box corpus as a root, NEVER gateable: its bodies are
+/// real prompt traffic, report-only whatever the gated-lane list says.
+/// Takes an already-opened corpus, so a root that cannot be opened never
+/// reaches this point (see [`private_conservation_at`]).
+fn live_box_root_loaded(corpus: LoadedCorpus) -> LoadedRoot {
+    LoadedRoot {
+        label: "live-box",
+        fixtures: corpus.fixtures,
+        unloadable: corpus.skipped,
+        gateable: false,
+        absent: None,
+    }
 }
 
-/// The live-box root, ALWAYS walked single-level and NEVER gateable: its
-/// bodies are real prompt traffic, report-only whatever the gated-lane
-/// list says.
-fn live_box_root_loaded(root: &std::path::Path) -> LoadedRoot {
-    load_root("live-box", root, Walk::LiveBox, false)
-}
-
-fn run_conservation() -> ConservationRun {
+/// The committed gated-lane list and translation baseline, both read fail
+/// closed.
+fn committed_inputs() -> (GatedLanes, Vec<BaselineEntry>) {
     let gated = match resolve_gated_lanes() {
         Ok(lanes) => lanes,
         // Fail closed: an unreadable list leaves the gated set UNKNOWN,
@@ -136,12 +122,44 @@ fn run_conservation() -> ConservationRun {
         Ok(entries) => entries,
         Err(e) => panic!("cannot read the translation-lane baseline: {e}"),
     };
+    (gated, baseline)
+}
 
-    let roots = [
-        live_box_root_loaded(&local_root()),
-        driver_root_loaded(&driver_root()),
-    ];
+fn run_conservation() -> ConservationRun {
+    let (gated, baseline) = committed_inputs();
+    let roots = [driver_root_loaded(&driver_root())];
     adjudicate_roots(&roots, &gated, &baseline)
+}
+
+/// Adjudicate the private live-box corpus at `root` and classify the run.
+///
+/// The root is opened through the private-corpus loader first, so an
+/// absent root, a regular file, or an unreadable directory ends as
+/// UNAVAILABLE rather than as a walk panic. The corpus is never gateable,
+/// so every non-gateable lane rule applies in full: a populated lane fails
+/// on any unexplained divergence and on any exception it never exercised.
+fn private_conservation_at(root: &Path) -> DiagnosticOutcome {
+    let corpus = match load_private_corpus(root) {
+        Ok(corpus) => corpus,
+        Err(unavailable) => return unavailable.into(),
+    };
+    let loaded = corpus.fixtures.len();
+    let live_box = live_box_root_loaded(corpus);
+    let (gated, baseline) = committed_inputs();
+    let run = adjudicate(
+        &[CorpusSlice {
+            label: live_box.label,
+            fixtures: &live_box.fixtures,
+            unloadable: live_box.unloadable,
+            gateable: live_box.gateable,
+        }],
+        &gated,
+        &baseline,
+    );
+    for line in run.report_lines() {
+        eprintln!("{line}");
+    }
+    run.into_outcome(loaded)
 }
 
 /// Adjudicate already-walked roots. Split out from [`run_conservation`]
@@ -200,10 +218,9 @@ const fn driver_corpus_note(driver_entries: usize) -> Option<&'static str> {
     }
 }
 
-/// Walk a PLANTED driver root through the same `load_root` the real run
-/// uses, and adjudicate it. The live-box slice is deliberately absent so
-/// the assertions below are about the driver half alone.
-fn planted_driver_run(root: &std::path::Path) -> (ConservationRun, Option<&'static str>) {
+/// Walk a PLANTED driver root through the same `driver_root_loaded` the
+/// committed run uses, and adjudicate it.
+fn planted_driver_run(root: &Path) -> (ConservationRun, Option<&'static str>) {
     // The SAME helper the production path uses, so this test covers the
     // real pairing rather than re-asserting a pairing it chose itself.
     let roots = [driver_root_loaded(root)];
@@ -340,9 +357,9 @@ fn one_conserved_driver_case_adjudicates_without_indicting_the_exception_table()
     );
 }
 
-/// Fixtures adjudicated across every lane of a run.
+/// Fixtures adjudicated across every lane of the committed driver corpus.
 #[test]
-fn conservation_over_both_fixture_roots() {
+fn conservation_over_the_committed_corpus() {
     let run = run_conservation();
 
     assert_ne!(
@@ -351,6 +368,76 @@ fn conservation_over_both_fixture_roots() {
         "{} conservation failure(s):\n  - {}",
         run.failures.len(),
         run.failures.join("\n  - "),
+    );
+}
+
+#[test]
+#[ignore = "reads the private captured corpus; see docs/DEVELOPMENT.md \"Explicit runs\""]
+fn conservation_over_the_private_corpus() {
+    private_conservation_at(&common::replay::local_root())
+        .conclude("conservation_over_the_private_corpus");
+}
+
+#[test]
+fn an_absent_private_root_is_unavailable() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    let outcome = private_conservation_at(&tmp.path().join("captured"));
+
+    assert_eq!(outcome.prefix(), "UNAVAILABLE", "{}", outcome.report("t"));
+}
+
+#[test]
+fn a_regular_file_private_root_is_unavailable_rather_than_a_walk_panic() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file_root = tmp.path().join("captured");
+    std::fs::write(&file_root, b"not a directory").unwrap();
+
+    let outcome = private_conservation_at(&file_root);
+
+    assert_eq!(outcome.prefix(), "UNAVAILABLE", "{}", outcome.report("t"));
+}
+
+#[test]
+fn an_empty_private_root_is_unusable() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    let outcome = private_conservation_at(tmp.path());
+
+    assert_eq!(outcome.prefix(), "UNUSABLE", "{}", outcome.report("t"));
+}
+
+#[test]
+fn a_private_root_of_only_unloadable_entries_is_unusable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let broken = tmp.path().join("req-unloadable");
+    plant_fixture(&broken);
+    std::fs::remove_file(broken.join(common::replay::loader::META_JSON)).unwrap();
+
+    let outcome = private_conservation_at(tmp.path());
+
+    let DiagnosticOutcome::Unusable(counts) = &outcome else {
+        panic!("expected UNUSABLE, got {}", outcome.report("t"));
+    };
+    assert_eq!((counts.loaded, counts.unloadable), (0, 1));
+}
+
+#[test]
+fn an_unconserved_private_fixture_is_a_difference() {
+    let tmp = tempfile::tempdir().unwrap();
+    plant_fixture(&tmp.path().join("req-divergent"));
+
+    let outcome = private_conservation_at(tmp.path());
+
+    let DiagnosticOutcome::Difference { counts, failures } = &outcome else {
+        panic!("expected DIFFERENCE, got {}", outcome.report("t"));
+    };
+    assert_eq!(counts.asserted, 1);
+    assert!(
+        failures
+            .iter()
+            .any(|f| f.contains("req-divergent") && f.contains("unexplained")),
+        "the unexplained divergence must be among the failures: {failures:?}",
     );
 }
 
