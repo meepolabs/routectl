@@ -34,17 +34,46 @@ impl Run {
 fn write_config(dir: &Path, tokens: Option<&[String]>, extra: &str) -> PathBuf {
     let mut text = format!("version = {CURRENT}\n");
     if let Some(tokens) = tokens {
-        let list = tokens
-            .iter()
-            .map(|t| format!("\"{t}\""))
-            .collect::<Vec<_>>()
-            .join(", ");
-        text.push_str(&format!("[server.auth]\ntokens = [{list}]\n"));
+        text.push_str(&format!("[server.auth]\ntokens = {}\n", toml_array(tokens)));
     }
     text.push_str(extra);
     let path = dir.join("config.toml");
     std::fs::write(&path, text).expect("write config");
     path
+}
+
+/// `value` as a TOML string, escaped by the TOML serializer.
+fn toml_string(value: &str) -> String {
+    toml::Value::String(value.to_string()).to_string()
+}
+
+/// `values` as a TOML array of strings.
+fn toml_array(values: &[String]) -> String {
+    let items: Vec<String> = values.iter().map(|v| toml_string(v)).collect();
+    format!("[{}]", items.join(", "))
+}
+
+/// A token holding TOML's escape and quote characters, as a Windows path or
+/// an operator's value can, is written so the parser reads back the same text.
+#[test]
+fn write_config_round_trips_backslash_and_quote_in_a_token() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tokens = vec![
+        r"file://C:\Users\canary\token".to_string(),
+        r#"env://A"B\C'D"#.to_string(),
+    ];
+
+    let path = write_config(tmp.path(), Some(&tokens), "");
+
+    let text = std::fs::read_to_string(path).expect("read config");
+    let doc: toml::Table = text.parse().expect("written config parses as TOML");
+    let read: Vec<&str> = doc["server"]["auth"]["tokens"]
+        .as_array()
+        .expect("tokens array")
+        .iter()
+        .map(|v| v.as_str().expect("string token"))
+        .collect();
+    assert_eq!(read, tokens);
 }
 
 /// Write `contents` to a 0600 file under `dir` and return its `file://` URI.
@@ -116,7 +145,7 @@ fn config_check_refuses_each_unusable_listener_token_by_entry() {
     let blank_file = token_file(tmp.path(), "blank-token", "   \n");
     let missing_file = format!("file://{}", tmp.path().join("absent-token").display());
     let valid = format!("env://{SET_NAME}");
-    let mut rows: Vec<RefusedRow> = vec![
+    let rows: Vec<RefusedRow> = vec![
         (
             "unset env",
             vec![format!("env://{UNSET_NAME}")],
@@ -196,18 +225,18 @@ fn config_check_refuses_each_unusable_listener_token_by_entry() {
             "#2",
             "scheme `env://`",
         ),
+        #[cfg(unix)]
+        (
+            "permissive file",
+            vec![format!(
+                "file://{}",
+                permissive_file(tmp.path(), "open-token").display()
+            )],
+            None,
+            "#1",
+            "scheme `file://`",
+        ),
     ];
-    #[cfg(unix)]
-    rows.push((
-        "permissive file",
-        vec![format!(
-            "file://{}",
-            permissive_file(tmp.path(), "open-token").display()
-        )],
-        None,
-        "#1",
-        "scheme `file://`",
-    ));
 
     for (row, tokens, set_value, entry, reason) in rows {
         let run = check(tmp.path(), Some(&tokens), set_value);
@@ -314,11 +343,12 @@ fn config_check_listener_output_carries_no_token_value_or_raw_entry() {
 /// A provider whose key is read from `secret` and whose name is
 /// `PROVIDER_NAME`, routed by the default alias.
 fn provider_block(secret: &str) -> String {
+    let credential = toml_string(secret);
     format!(
         "[providers.{PROVIDER_NAME}]\n\
          format = \"openai-chat\"\n\
          base_url = \"http://127.0.0.1:1/v1\"\n\
-         credential = \"{secret}\"\n\
+         credential = {credential}\n\
          auth = \"bearer\"\n\
          [models.m]\n\
          provider = \"{PROVIDER_NAME}\"\n\
@@ -363,14 +393,12 @@ fn missing_file_warn(path: &Path) -> String {
 type NameRow = (&'static str, String, String, String, String);
 
 /// A file `file://` reads but refuses: group and other readable.
+#[cfg(unix)]
 fn permissive_file(dir: &Path, name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
     std::fs::write(&path, "canary-permissive-contents").expect("write permissive file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
-    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
     path
 }
 
@@ -394,7 +422,7 @@ fn file_name_row(row: &'static str, listener: &Path, provider: &Path) -> NameRow
 fn name_rows(dir: &Path) -> Vec<NameRow> {
     let listener_path = dir.join("absent-listener-canary-token");
     let provider_path = dir.join("absent-provider-canary-key");
-    let mut rows = vec![
+    vec![
         (
             "unset env",
             UNSET_NAME.to_string(),
@@ -414,14 +442,13 @@ fn name_rows(dir: &Path) -> Vec<NameRow> {
             &directory(dir, "dir-listener-canary-token"),
             &directory(dir, "dir-provider-canary-key"),
         ),
-    ];
-    #[cfg(unix)]
-    rows.push(file_name_row(
-        "permissive file",
-        &permissive_file(dir, "open-listener-canary-token"),
-        &permissive_file(dir, "open-provider-canary-key"),
-    ));
-    rows
+        #[cfg(unix)]
+        file_name_row(
+            "permissive file",
+            &permissive_file(dir, "open-listener-canary-token"),
+            &permissive_file(dir, "open-provider-canary-key"),
+        ),
+    ]
 }
 
 /// A failing listener entry names neither its variable nor its file path on
@@ -514,7 +541,7 @@ fn serve_keeps_the_listener_resolution_warning() {
         let config = write_config(
             tmp.path(),
             None,
-            &format!("{server}[server.auth]\ntokens = [\"{token}\"]\n"),
+            &format!("{server}[server.auth]\ntokens = {}\n", toml_array(&[token])),
         );
 
         let run = routectl(tmp.path(), &config, &["serve"], None);

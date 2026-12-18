@@ -615,7 +615,7 @@ type ValidateRow = (&'static str, SecretRef, Result<(), SecretRefProblem>, bool)
 fn validate_rows(dir: &std::path::Path) -> Vec<ValidateRow> {
     use SecretRefProblem::{Empty, Unresolved};
     let file = |name: &str, contents: &[u8], mode: u32| secret_file_ref(dir, name, contents, mode);
-    let mut rows: Vec<ValidateRow> = vec![
+    vec![
         (
             "valid env",
             SecretRef::Env(SET_BY_CARGO.into()),
@@ -704,23 +704,21 @@ fn validate_rows(dir: &std::path::Path) -> Vec<ValidateRow> {
             Err(Unresolved),
             true,
         ),
-    ];
-    #[cfg(unix)]
-    rows.extend([
+        #[cfg(unix)]
         (
             "world-readable file",
             file("world", b"tok", 0o644),
             Err(Unresolved),
             true,
         ),
+        #[cfg(unix)]
         (
             "group-readable file",
             file("group", b"tok", 0o640),
             Err(Unresolved),
             true,
         ),
-    ]);
-    rows
+    ]
 }
 
 fn validate_captured(r: &SecretRef) -> (Result<(), SecretRefProblem>, Vec<CapturedEvent>) {
@@ -776,6 +774,17 @@ fn validate_logs_nothing_and_its_failure_names_no_source() {
                 "{row}: control, get's warning is captured: {get_events:?}"
             );
         }
+    }
+}
+
+/// A refusal is a standard error with no cause chain, so a caller walking
+/// `source()` finds nothing from the reference or the OS beneath it.
+#[test]
+fn validate_problem_is_an_error_without_a_source() {
+    for problem in [SecretRefProblem::Unresolved, SecretRefProblem::Empty] {
+        let err: &dyn std::error::Error = &problem;
+
+        assert!(err.source().is_none(), "{problem:?} has a source");
     }
 }
 

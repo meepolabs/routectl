@@ -48,7 +48,7 @@ fn rows(dir: &std::path::Path) -> Vec<Row> {
     let missing = format!("file://{}", dir.join("absent").display());
     let not_utf8 = file("binary", "tok");
     std::fs::write(dir.join("binary"), [0xff, 0xfe]).expect("write non-utf8 token");
-    let mut rows = vec![
+    vec![
         ("auth block absent", None, None),
         ("empty token list", Some(vec![]), None),
         ("valid env", Some(vec![env(VALID)]), None),
@@ -81,16 +81,23 @@ fn rows(dir: &std::path::Path) -> Vec<Row> {
         ("oauth", Some(vec!["oauth://anthropic".into()]), Some(1)),
         ("later entry", Some(vec![env(VALID), env(UNSET)]), Some(2)),
         ("first of two", Some(vec![env(UNSET), env(VALID)]), Some(1)),
-    ];
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let permissive = file("permissive", "tok");
-        let open = std::fs::Permissions::from_mode(0o644);
-        std::fs::set_permissions(dir.join("permissive"), open).expect("chmod 644");
-        rows.push(("permissive file", Some(vec![permissive]), Some(1)));
-    }
-    rows
+        #[cfg(unix)]
+        (
+            "permissive file",
+            Some(vec![permissive_token_file(dir)]),
+            Some(1),
+        ),
+    ]
+}
+
+/// A token file startup refuses only for its mode: group and other readable.
+#[cfg(unix)]
+fn permissive_token_file(dir: &std::path::Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let uri = token_file(dir, "permissive", "tok");
+    let open = std::fs::Permissions::from_mode(0o644);
+    std::fs::set_permissions(dir.join("permissive"), open).expect("chmod 644");
+    uri
 }
 
 #[test]

@@ -112,6 +112,8 @@ impl std::fmt::Display for SecretRefProblem {
     }
 }
 
+impl std::error::Error for SecretRefProblem {}
+
 #[async_trait]
 impl SecretStore for MemoryStore {
     async fn get(&self, secret_ref: &SecretRef) -> Result<String> {
