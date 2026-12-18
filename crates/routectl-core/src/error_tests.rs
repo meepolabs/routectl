@@ -643,3 +643,27 @@ fn scrubbed_renderings_leave_the_carried_text_raw() {
     };
     assert_eq!(carried, &text);
 }
+
+#[test]
+fn an_attempt_deadline_is_a_status_zero_upstream_error_that_keeps_its_marker() {
+    // Arrange
+    let text = "request timed out after 5ms";
+
+    // Act
+    let marked = Error::attempt_deadline("p", text)
+        .with_upstream_request_id(Some("req-1".into()))
+        .with_upstream_reason(None)
+        .with_scope_row(None);
+    let plain = Error::upstream("p", 0, text);
+
+    // Assert
+    assert_eq!(marked.to_string(), plain.to_string());
+    assert!(matches!(
+        &marked,
+        Error::Upstream { status: 0, body, upstream_type: None, upstream_code: None, .. }
+            if body == text
+    ));
+    assert!(marked.is_attempt_deadline());
+    assert!(!plain.is_attempt_deadline());
+    assert!(!Error::Streaming("x".into()).is_attempt_deadline());
+}

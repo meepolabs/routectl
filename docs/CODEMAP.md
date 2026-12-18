@@ -10341,6 +10341,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `message_delta`) reach the usage ledger's `reasoning_tokens` column through
   a real server and mock anthropic-api upstream; a non-thinking response
   records none
+- `tests/deadline_retry_class.rs` -- an attempt deadline against a refused
+  loopback connection through the real config loader and egress: the
+  deadline is the `timeout` class under its own cap or the inherited
+  `network-error` cap, the transport failure stays `network-error`, and an
+  exhausted deadline keeps its client response while the ledger records
+  `timeout`
 - `tests/served_provider_wire_absence.rs` -- no ingress puts
   `routectl_provider` on the client body, while the ledger row still records
   the served provider

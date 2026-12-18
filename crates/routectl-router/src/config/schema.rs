@@ -1959,8 +1959,10 @@ pub struct RetryPolicy {
 
     /// End-to-end per-attempt timeout on complete and count-tokens
     /// requests. The router wraps each such upstream call in
-    /// `tokio::time::timeout` and treats expiry as a network error
-    /// (status 0, retryable). A stream that has committed content is not
+    /// `tokio::time::timeout` and treats expiry as a `timeout` failure: a
+    /// status-0 upstream error whose same-target retries follow
+    /// `[retry.classes] timeout`, or the `network-error` count when
+    /// `timeout` is unset. A stream that has committed content is not
     /// bounded by it. The workspace-wide tier: `[providers.X]` and
     /// `[pools.X]` values win over this one. None here means inherit the
     /// shipped 30 min default, not "no timeout".

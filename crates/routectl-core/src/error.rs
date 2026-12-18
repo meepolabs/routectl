@@ -367,6 +367,7 @@ struct UpstreamExtrasInner {
     parsed: Option<ParsedErrorBody>,
     reason: Option<UpstreamReason>,
     scope_row: Option<ScopeRow>,
+    attempt_deadline: bool,
 }
 
 type ExtrasParts = (
@@ -374,6 +375,7 @@ type ExtrasParts = (
     Option<ParsedErrorBody>,
     Option<UpstreamReason>,
     Option<ScopeRow>,
+    bool,
 );
 
 impl UpstreamExtras {
@@ -382,8 +384,14 @@ impl UpstreamExtras {
         parsed: Option<ParsedErrorBody>,
         reason: Option<UpstreamReason>,
         scope_row: Option<ScopeRow>,
+        attempt_deadline: bool,
     ) -> Self {
-        if request_id.is_none() && parsed.is_none() && reason.is_none() && scope_row.is_none() {
+        if request_id.is_none()
+            && parsed.is_none()
+            && reason.is_none()
+            && scope_row.is_none()
+            && !attempt_deadline
+        {
             return Self(None);
         }
         Self(Some(Box::new(UpstreamExtrasInner {
@@ -391,6 +399,7 @@ impl UpstreamExtras {
             parsed,
             reason,
             scope_row,
+            attempt_deadline,
         })))
     }
 
@@ -401,9 +410,14 @@ impl UpstreamExtras {
                 inner.parsed,
                 inner.reason,
                 inner.scope_row,
+                inner.attempt_deadline,
             ),
-            None => (None, None, None, None),
+            None => (None, None, None, None, false),
         }
+    }
+
+    fn is_attempt_deadline(&self) -> bool {
+        self.0.as_ref().is_some_and(|inner| inner.attempt_deadline)
     }
 
     /// The upstream correlation id; see [`Error::upstream_request_id`].
@@ -569,7 +583,32 @@ impl Error {
             retry_after,
             upstream_type: upstream_type.map(Into::into),
             upstream_code: upstream_code.map(Into::into),
-            extras: UpstreamExtras::new(None, parsed_body, None, None),
+            extras: UpstreamExtras::new(None, parsed_body, None, None, false),
+        }
+    }
+
+    /// Construct the status-0 `Upstream` error a caller records when its own
+    /// per-attempt deadline expired before the provider answered. It renders
+    /// and maps to a client exactly as [`Error::upstream`] with status 0 does;
+    /// only [`Error::is_attempt_deadline`] tells it apart from a transport
+    /// failure, so the classifier reads it as
+    /// [`crate::failure_class::FailureClass::Timeout`].
+    pub fn attempt_deadline(provider: impl Into<String>, body: impl Into<String>) -> Self {
+        let mut err = Self::upstream(provider, 0, body);
+        if let Self::Upstream { extras, .. } = &mut err {
+            let (request_id, parsed, reason, scope_row, _) = extras.take_parts();
+            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, true);
+        }
+        err
+    }
+
+    /// Whether this error was built by [`Error::attempt_deadline`]. `false`
+    /// on any other variant and on every other `Upstream` error, whatever
+    /// its status or text.
+    pub fn is_attempt_deadline(&self) -> bool {
+        match self {
+            Self::Upstream { extras, .. } => extras.is_attempt_deadline(),
+            _ => false,
         }
     }
 
@@ -583,8 +622,8 @@ impl Error {
     #[must_use]
     pub fn with_upstream_request_id(mut self, id: Option<String>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (_, parsed, reason, scope_row) = extras.take_parts();
-            *extras = UpstreamExtras::new(id.map(Into::into), parsed, reason, scope_row);
+            let (_, parsed, reason, scope_row, deadline) = extras.take_parts();
+            *extras = UpstreamExtras::new(id.map(Into::into), parsed, reason, scope_row, deadline);
         }
         self
     }
@@ -595,8 +634,8 @@ impl Error {
     #[must_use]
     pub fn with_upstream_reason(mut self, reason: Option<UpstreamReason>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (request_id, parsed, _, scope_row) = extras.take_parts();
-            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row);
+            let (request_id, parsed, _, scope_row, deadline) = extras.take_parts();
+            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, deadline);
         }
         self
     }
@@ -608,8 +647,8 @@ impl Error {
     #[must_use]
     pub fn with_scope_row(mut self, scope_row: Option<ScopeRow>) -> Self {
         if let Self::Upstream { extras, .. } = &mut self {
-            let (request_id, parsed, reason, _) = extras.take_parts();
-            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row);
+            let (request_id, parsed, reason, _, deadline) = extras.take_parts();
+            *extras = UpstreamExtras::new(request_id, parsed, reason, scope_row, deadline);
         }
         self
     }

@@ -82,11 +82,12 @@ impl Deadline {
 struct DeadlineFired(Deadline);
 
 impl DeadlineFired {
-    /// The status-0 upstream error the walk records for the expired attempt,
-    /// attributed to the config-key provider name the chain walks so it lines
-    /// up with gate errors and `routectl_provider`, never `provider.id()`.
+    /// The status-0 attempt-deadline error the walk records for the expired
+    /// attempt (the `timeout` class), attributed to the config-key provider
+    /// name the chain walks so it lines up with gate errors and
+    /// `routectl_provider`, never `provider.id()`.
     fn error(self, provider_name: &str) -> Error {
-        Error::upstream(provider_name, 0, (self.0.describe)(self.0.ms))
+        Error::attempt_deadline(provider_name, (self.0.describe)(self.0.ms))
     }
 }
 

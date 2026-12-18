@@ -47,11 +47,12 @@ pub enum FailureClass {
     ContextWindow,
     /// Upstream server-side failure (HTTP 5xx).
     ServerError,
-    /// Deadline exceeded. Never produced by [`classify`]; reserved for a
-    /// later configuration key set.
+    /// A caller's per-attempt deadline expired before the upstream answered:
+    /// an error built by [`Error::attempt_deadline`].
     Timeout,
     /// Transport-level failure with no HTTP status (status 0) or a
-    /// streaming transport error.
+    /// streaming transport error. A status-0 error is this class unless it
+    /// carries the attempt-deadline marker, whatever its text.
     NetworkError,
     /// Upstream signalled temporary overload (HTTP 529, or 503 with an
     /// overloaded token).
@@ -539,8 +540,9 @@ pub use replay::ReplayAttempt;
 /// Total: every [`Error`] variant and every status in `{0} U 400..=599`
 /// yields a value without panicking. `provider_kind` is the config `kind`
 /// string (e.g. `"anthropic-api"`, `"openai-compat"`, `"bedrock"`); pass
-/// `None` to use the union token table. Never returns
-/// [`FailureClass::Timeout`].
+/// `None` to use the union token table. Returns [`FailureClass::Timeout`]
+/// only for an error built by [`Error::attempt_deadline`] (matched by
+/// variant); every other status-0 error is [`FailureClass::NetworkError`].
 ///
 /// Equivalent to [`classify_with_attempt`] with [`ReplayAttempt::none`]:
 /// a caller that did not replay reasoning artifacts cannot have hit a
@@ -564,6 +566,7 @@ pub fn classify_with_attempt(
     attempt: ReplayAttempt,
 ) -> ClassifiedFailure {
     match err {
+        Error::Upstream { .. } if err.is_attempt_deadline() => by_variant(FailureClass::Timeout),
         Error::Upstream {
             status,
             upstream_type,

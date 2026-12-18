@@ -144,6 +144,37 @@ fn build_panel_maps_every_effective_surface_with_provenance() {
     assert!(panel.activation.is_empty());
 }
 
+/// The panel's `timeout` row reads `config` when its cap comes from a
+/// `network-error` count it inherits, even one equal to the default.
+#[test]
+fn the_timeout_row_reports_an_inherited_network_error_cap_as_config() {
+    let rows: [(&str, &str, u32, &str); 3] = [
+        ("no count", "", 3, "baked-default"),
+        ("inherited count", "network-error = 0\n", 0, "config"),
+        (
+            "inherited default value",
+            "network-error = 3\n",
+            3,
+            "config",
+        ),
+    ];
+    for (name, classes, cap, source) in rows {
+        let config: Config = toml::from_str(&format!(
+            "[retry]\nmax_attempts = 3\n[retry.classes]\n{classes}"
+        ))
+        .expect("valid config");
+
+        let panel = panel_from_config(&config);
+
+        let row = panel
+            .classes
+            .iter()
+            .find(|c| c.class == "timeout")
+            .expect("a timeout row");
+        assert_eq!((row.retry_cap, row.source), (cap, source), "{name}");
+    }
+}
+
 /// A `Single` alias serializes as a one-element chain and a `Chain` keeps
 /// the operator's order verbatim -- the chain order IS the fallback
 /// sequence dispatch walks, so a sort or a dedupe would misreport routing.

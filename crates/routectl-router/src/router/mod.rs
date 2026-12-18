@@ -3431,6 +3431,10 @@ mod dispatch_deadline_tests;
 mod count_tokens_deadline_tests;
 
 #[cfg(test)]
+#[path = "deadline_class_tests.rs"]
+mod deadline_class_tests;
+
+#[cfg(test)]
 #[path = "probe_activation_boundary_tests.rs"]
 mod probe_activation_boundary_tests;
 

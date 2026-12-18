@@ -67,6 +67,60 @@ fn class_with_operator_leaf_tags_config_others_baked_default() {
 }
 
 #[test]
+fn the_timeout_row_reads_config_when_either_deadline_count_sets_its_cap() {
+    type Row = (
+        &'static str,
+        &'static [(ConfigFailureClass, u32)],
+        u32,
+        ClassPolicySource,
+    );
+    let rows: [Row; 5] = [
+        ("no count", &[], 3, ClassPolicySource::BakedDefault),
+        (
+            "timeout count",
+            &[(ConfigFailureClass::Timeout, 0)],
+            0,
+            ClassPolicySource::Config,
+        ),
+        (
+            "inherited network-error count",
+            &[(ConfigFailureClass::NetworkError, 1)],
+            1,
+            ClassPolicySource::Config,
+        ),
+        (
+            "inherited count equal to the default",
+            &[(ConfigFailureClass::NetworkError, 3)],
+            3,
+            ClassPolicySource::Config,
+        ),
+        (
+            "an unrelated count",
+            &[(ConfigFailureClass::ServerError, 1)],
+            3,
+            ClassPolicySource::BakedDefault,
+        ),
+    ];
+    for (name, counts, cap, source) in rows {
+        // Arrange
+        let mut config = Config::default();
+        config.retry.max_attempts = 3;
+        config.retry.classes.extend(counts.iter().copied());
+
+        // Act
+        let view = derive_effective_view(&config, None, None);
+
+        // Assert
+        let row = view
+            .classes
+            .iter()
+            .find(|c| c.class == ConfigFailureClass::Timeout)
+            .unwrap();
+        assert_eq!((row.retry_cap, row.source), (cap, source), "{name}");
+    }
+}
+
+#[test]
 fn a_server_error_count_resolves_its_cap_from_config_and_leaves_the_rest_built_in() {
     // Arrange
     let config: Config = toml::from_str(

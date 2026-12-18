@@ -92,15 +92,30 @@ impl ConfigFailureClass {
 impl RetryPolicy {
     /// Resolve the `(retry_cap, fallback)` pair for `class`: the built-in
     /// class default, with the retry cap replaced by the operator's
-    /// `[retry.classes]` count for that class when one is set. Fallback is
-    /// always the built-in value.
+    /// `[retry.classes]` count for that class when one is set. A `timeout`
+    /// with no count of its own takes the `network-error` count when that
+    /// one is set. Fallback is always the built-in value.
     #[must_use]
     pub fn resolved_class(&self, class: &FailureClass) -> (u32, bool) {
         let (built_in_cap, fallback) = baked_class_defaults(self, class);
-        let retry_cap = ConfigFailureClass::from_failure_class(class)
-            .and_then(|cfg_class| self.classes.get(&cfg_class).copied())
-            .unwrap_or(built_in_cap);
+        let retry_cap = self.configured_cap(class).unwrap_or(built_in_cap);
         (retry_cap, fallback)
+    }
+
+    /// The `[retry.classes]` count that sets `class`'s retry cap, if any:
+    /// its own count, or for `timeout` without one, the `network-error`
+    /// count. Older configs bound deadline retries with `network-error`
+    /// alone, so an unset `timeout` keeps following it.
+    #[must_use]
+    pub(crate) fn configured_cap(&self, class: &FailureClass) -> Option<u32> {
+        let own = ConfigFailureClass::from_failure_class(class)
+            .and_then(|cfg_class| self.classes.get(&cfg_class).copied());
+        match class {
+            FailureClass::Timeout => {
+                own.or_else(|| self.classes.get(&ConfigFailureClass::NetworkError).copied())
+            }
+            _ => own,
+        }
     }
 }
 
@@ -112,11 +127,6 @@ const fn baked_class_defaults(policy: &RetryPolicy, class: &FailureClass) -> (u3
         FailureClass::RateLimited | FailureClass::ServerError | FailureClass::Overloaded => {
             (policy.max_attempts, true)
         }
-        // `Timeout` has no live producer in the classifier yet (router.rs's
-        // predicate wildcard currently gives it a 0 cap); this arm
-        // anticipates the classifier gaining a Timeout producer and
-        // intentionally diverges from that wildcard so the two don't
-        // silently drift once it does.
         FailureClass::Timeout | FailureClass::NetworkError => (policy.max_attempts, true),
         FailureClass::Auth
         | FailureClass::BadRequest
@@ -400,8 +410,9 @@ mod tests {
     }
 
     #[test]
-    fn a_class_count_sets_only_its_own_retry_cap_and_keeps_the_built_in_fallback() {
-        // Arrange: one count per row; every other class must keep the baked row.
+    fn a_class_count_sets_its_own_retry_cap_and_keeps_the_built_in_fallback() {
+        // Arrange: one count per row; every other class must keep the baked
+        // row, except that an unset `timeout` inherits a `network-error` count.
         for (cfg_class, _key) in all_kebab_pairs() {
             let mut policy = RetryPolicy {
                 max_attempts: 7,
@@ -413,7 +424,10 @@ mod tests {
             // Act + Assert
             for class in all_core_variants() {
                 let baked = expected_baked(&class, 7);
-                let expected = if ConfigFailureClass::from_failure_class(&class) == Some(cfg_class)
+                let inherits =
+                    cfg_class == ConfigFailureClass::NetworkError && class == FailureClass::Timeout;
+                let expected = if inherits
+                    || ConfigFailureClass::from_failure_class(&class) == Some(cfg_class)
                 {
                     (2, baked.1)
                 } else {
@@ -436,6 +450,45 @@ mod tests {
         // Act + Assert
         assert_eq!(policy.resolved_class(&FailureClass::ServerError), (0, true));
         assert_eq!(policy.resolved_class(&FailureClass::Overloaded), (7, true));
+    }
+
+    #[test]
+    fn a_timeout_cap_is_its_own_count_else_the_resolved_network_error_cap() {
+        let rows: [(&str, &str, u32, u32); 6] = [
+            ("both omitted", "", 7, 7),
+            ("timeout only", "timeout = 0\n", 0, 7),
+            ("network-error only", "network-error = 0\n", 0, 0),
+            ("network-error only, raised", "network-error = 9\n", 9, 9),
+            (
+                "timeout 0 beats network-error 2",
+                "timeout = 0\nnetwork-error = 2\n",
+                0,
+                2,
+            ),
+            (
+                "timeout 2 beats network-error 0",
+                "timeout = 2\nnetwork-error = 0\n",
+                2,
+                0,
+            ),
+        ];
+        for (name, classes, timeout_cap, network_cap) in rows {
+            // Arrange
+            let policy = parse_retry(&format!(
+                "[retry]\nmax_attempts = 7\n[retry.classes]\n{classes}"
+            ));
+
+            // Act
+            let timeout = policy.resolved_class(&FailureClass::Timeout);
+            let network = policy.resolved_class(&FailureClass::NetworkError);
+
+            // Assert
+            assert_eq!(
+                (timeout, network),
+                ((timeout_cap, true), (network_cap, true)),
+                "{name}"
+            );
+        }
     }
 
     #[test]

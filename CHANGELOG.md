@@ -10,6 +10,15 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ## [Unreleased]
 
+### Changed
+
+- **An attempt deadline is now the `timeout` failure class.** A completion or token count that outlives
+  `request_timeout_ms`, or a stream with no content within `stream_first_byte_timeout_ms`, logs and records
+  `timeout` instead of `network-error`, and its same-target retries follow `[retry.classes] timeout`. With no
+  `timeout` count it keeps the `network-error` cap, so a config that sets only `network-error` behaves as
+  before. Transport failures stay `network-error`; the client response, fallback and breaker accounting are
+  unchanged.
+
 ## [0.10.0] - 2026-12-17
 
 **Any AI tool. Any model you pay for. One local gateway that keeps them working.**

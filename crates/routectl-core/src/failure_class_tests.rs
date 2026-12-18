@@ -575,10 +575,10 @@ fn local_credential_variants_are_auth_matched_by_variant() {
     }
 }
 
-// --- Totality + Timeout is never produced ---
+// --- Totality + Timeout is never produced from a status ---
 
 #[test]
-fn classify_is_total_and_never_returns_timeout() {
+fn classify_is_total_and_never_returns_timeout_for_an_unmarked_error() {
     let kinds = [
         None,
         Some("anthropic-api"),
@@ -1211,5 +1211,39 @@ fn the_cross_account_rejection_classifies_by_attempt_and_anchor_position() {
 
         // Assert
         assert_eq!(got.class, expected, "{row}");
+    }
+}
+
+// --- Router attempt deadline ---
+
+#[test]
+fn only_the_attempt_deadline_marker_makes_a_status_zero_error_a_timeout() {
+    let text = "request timed out after 5ms";
+    let rows = [
+        (
+            "marked attempt deadline",
+            Error::attempt_deadline("p", text),
+            FailureClass::Timeout,
+            MatchedBy::Variant,
+        ),
+        (
+            "same text, no marker",
+            Error::upstream("p", 0, text),
+            FailureClass::NetworkError,
+            MatchedBy::Status,
+        ),
+        (
+            "transport failure",
+            Error::upstream("p", 0, "connection refused"),
+            FailureClass::NetworkError,
+            MatchedBy::Status,
+        ),
+    ];
+    for (name, err, class, matched_by) in rows {
+        assert_eq!(
+            classify(&err, Some("anthropic-api")),
+            ClassifiedFailure { class, matched_by },
+            "{name}"
+        );
     }
 }

@@ -2382,7 +2382,7 @@ set, independent of the retry/fallback decision:
 | `rate-limited` | `max_attempts` | yes | yes |
 | `server-error` | `max_attempts` | yes | yes |
 | `overloaded` | `max_attempts` | yes | yes |
-| `timeout` | `max_attempts` | yes | yes |
+| `timeout` | `network-error`'s cap | yes | yes |
 | `network-error` | `max_attempts` | yes | yes |
 | `auth` | 0 | yes | no |
 | `bad-request` | 0 | yes | no |
@@ -2390,6 +2390,18 @@ set, independent of the retry/fallback decision:
 | `context-window` | 0 | yes | no |
 | `feature-unsupported` | 0 (reserved -- see below) | yes | no |
 | unknown (not nameable) | 0 | no | no |
+
+`timeout` is a router-imposed attempt deadline: a completion or token
+count that outlived `request_timeout_ms`, or a stream with no content
+within `stream_first_byte_timeout_ms`. `network-error` is a transport
+failure (a refused or reset connection, a TLS or DNS failure). Both reach
+the client as the same status-0 gateway error. Without its own count,
+`timeout` takes the resolved `network-error` cap, so a config that sets
+only `network-error = 0` also stops same-target retries after a
+deadline; `timeout = <n>` (zero included) overrides that for deadlines
+alone. Only a completion retries the same target: a stream or a token
+count whose deadline expires walks on to the next target whatever the
+cap.
 
 To change one class's same-target retry count, name it under
 `[retry.classes]`:
@@ -3855,10 +3867,13 @@ Five sections are printed:
     no provider id or host from a downloaded table is printed.
 - **retry class policy** -- one row per failure class, showing the
   resolved `retry`/`fallback` pair and a `source=` tag:
-  - `config` -- a `[retry.classes]` count set this class's retry cap;
-  - `baked-default` -- no count, so the baked class default applies
-    (see "Same-target retry counts"). Fallback is always the built-in
-    value.
+  - `config` -- a `[retry.classes]` count set this class's retry cap.
+    The `timeout` row also reads `config` when it has no count of its
+    own and takes a `network-error` count, even one equal to the
+    default;
+  - `baked-default` -- no count set the cap, so the baked class default
+    applies (see "Same-target retry counts"). Fallback is always the
+    built-in value.
 - **resolved tuning** -- one row per `[providers.X]` entry (pool members
   included), then the rows of each `[models.X]` entry that sets its own
   `stream_first_byte_timeout_ms`: one row under the nickname for a model

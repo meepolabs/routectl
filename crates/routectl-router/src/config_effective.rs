@@ -237,7 +237,8 @@ pub struct ClassPolicyCell {
 /// Which layer supplied a [`ClassPolicyCell`]'s value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClassPolicySource {
-    /// A `[retry.classes]` count the operator set.
+    /// A `[retry.classes]` count the operator set: the class's own, or for
+    /// `timeout` without one, the `network-error` count it inherits.
     Config,
     /// The compiled-in baked class default (no operator count for this class).
     BakedDefault,
@@ -685,7 +686,7 @@ pub fn derive_effective_view(
         .map(|&class| {
             let canonical: FailureClass = class.to_failure_class();
             let (retry_cap, fallback) = config.retry.resolved_class(&canonical);
-            let source = if config.retry.classes.contains_key(&class) {
+            let source = if config.retry.configured_cap(&canonical).is_some() {
                 ClassPolicySource::Config
             } else {
                 ClassPolicySource::BakedDefault

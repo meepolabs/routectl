@@ -779,7 +779,7 @@
           "type": "integer"
         },
         "request_timeout_ms": {
-          "description": "End-to-end per-attempt timeout on complete and count-tokens\nrequests. The router wraps each such upstream call in\n`tokio::time::timeout` and treats expiry as a network error\n(status 0, retryable). A stream that has committed content is not\nbounded by it. The workspace-wide tier: `[providers.X]` and\n`[pools.X]` values win over this one. None here means inherit the\nshipped 30 min default, not \"no timeout\".",
+          "description": "End-to-end per-attempt timeout on complete and count-tokens\nrequests. The router wraps each such upstream call in\n`tokio::time::timeout` and treats expiry as a `timeout` failure: a\nstatus-0 upstream error whose same-target retries follow\n`[retry.classes] timeout`, or the `network-error` count when\n`timeout` is unset. A stream that has committed content is not\nbounded by it. The workspace-wide tier: `[providers.X]` and\n`[pools.X]` values win over this one. None here means inherit the\nshipped 30 min default, not \"no timeout\".",
           "format": "uint64",
           "minimum": 0,
           "type": [

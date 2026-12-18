@@ -2564,7 +2564,7 @@ advances to the next capable seat) do NOT emit it. Safe dimensions only
 | `status` | integer | The upstream HTTP status, or `0` for a transport/non-upstream error. |
 | `upstream_type` | string | The upstream error `type` token, or empty. |
 | `upstream_code` | string | The upstream error `code` token, or empty. |
-| `effective_class` | string | The failure class (`rate_limited`, `server_error`, `timeout`, `network_error`, `overloaded`, `bad_request`, `unknown`, ...). |
+| `effective_class` | string | The failure class (`rate_limited`, `server_error`, `timeout`, `network_error`, `overloaded`, `bad_request`, `unknown`, ...). An expired `request_timeout_ms` is `timeout`; a transport failure is `network_error`. Both log `status=0`. |
 | `matched_by` | string | How the native class was decided (`variant`, `status`, `upstream_type`). |
 | `debit` | bool | `true` when the class-based rule debited or parked the seat's circuit breaker: a threshold-gated debit for a debiting class, or a park when a non-probe request carried an upstream reset hint longer than 5 seconds. A probe's 429 or 529 is excluded whatever its hint and logs `false`, as does a non-debiting class; the slot is then released without a health debit. A native 400 or 422 logs `false`. |
 
