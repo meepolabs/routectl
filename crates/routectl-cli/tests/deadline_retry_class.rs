@@ -5,7 +5,8 @@
 //! The deadline comes from a provider that never answers under a short
 //! `request_timeout_ms`; the transport failure from the real egress dialing a
 //! loopback port that is bound but not listening, so the connection is
-//! refused. Each `[retry.classes]` cell sets the two caps independently:
+//! refused. The refusing provider gets a deadline far longer than a refusal
+//! takes, so a loaded machine cannot turn its failure into a deadline. Each `[retry.classes]` cell sets the two caps independently:
 //! an explicit `timeout` count wins, and without one the deadline inherits
 //! the resolved `network-error` cap.
 
@@ -34,6 +35,7 @@ use serde_json::{Value, json};
 mod common;
 
 const DEADLINE_MS: u64 = 100;
+const TRANSPORT_DEADLINE_MS: u64 = 30_000;
 const OUTER_BOUND: Duration = Duration::from_secs(30);
 const CLASS_DECISION: &str = "router failure class decision";
 
@@ -90,7 +92,7 @@ impl Provider for Counted {
     }
 }
 
-/// Reaches the upstream and never answers.
+/// A provider whose calls never return; it opens no connection.
 struct Hanging;
 
 #[async_trait::async_trait]
@@ -135,12 +137,13 @@ impl RefusedPort {
 fn config_text(classes: &str, refused: u16, cred: &str) -> String {
     format!(
         "version = {CURRENT_CONFIG_VERSION}\n\n\
-         [retry]\nmax_attempts = 2\ninitial_backoff_ms = 0\njitter_ms = 0\n\
-         request_timeout_ms = {DEADLINE_MS}\n\n{classes}\n\
+         [retry]\nmax_attempts = 2\ninitial_backoff_ms = 0\njitter_ms = 0\n\n{classes}\n\
          [providers.p-hang]\nformat = \"anthropic-messages\"\n\
-         base_url = \"http://127.0.0.1:{refused}\"\ncredential = \"{cred}\"\nauth = \"x-api-key\"\n\n\
+         base_url = \"http://127.0.0.1:{refused}\"\ncredential = \"{cred}\"\nauth = \"x-api-key\"\n\
+         request_timeout_ms = {DEADLINE_MS}\n\n\
          [providers.p-net]\nformat = \"anthropic-messages\"\n\
-         base_url = \"http://127.0.0.1:{refused}\"\ncredential = \"{cred}\"\nauth = \"x-api-key\"\n\n\
+         base_url = \"http://127.0.0.1:{refused}\"\ncredential = \"{cred}\"\nauth = \"x-api-key\"\n\
+         request_timeout_ms = {TRANSPORT_DEADLINE_MS}\n\n\
          [models.hang]\nprovider = \"p-hang\"\nupstream = \"up-hang\"\n\n\
          [models.net]\nprovider = \"p-net\"\nupstream = \"up-net\"\n\n\
          [aliases]\nhang1 = [\"hang\"]\nnet1 = [\"net\"]\n"
@@ -391,11 +394,13 @@ async fn serve(stalls: u16, refused: u16) -> (String, PathBuf) {
     let cred = common::file_ref("k");
     let text = format!(
         "version = {CURRENT_CONFIG_VERSION}\n\n\
-         [retry]\nmax_attempts = 1\nrequest_timeout_ms = {DEADLINE_MS}\n\n\
+         [retry]\nmax_attempts = 1\n\n\
          [providers.p-stall]\nformat = \"anthropic-messages\"\n\
-         base_url = \"http://127.0.0.1:{stalls}\"\ncredential = \"{cred}\"\nauth = \"x-api-key\"\n\n\
+         base_url = \"http://127.0.0.1:{stalls}\"\ncredential = \"{cred}\"\nauth = \"x-api-key\"\n\
+         request_timeout_ms = {DEADLINE_MS}\n\n\
          [providers.p-net]\nformat = \"anthropic-messages\"\n\
-         base_url = \"http://127.0.0.1:{refused}\"\ncredential = \"{cred}\"\nauth = \"x-api-key\"\n\n\
+         base_url = \"http://127.0.0.1:{refused}\"\ncredential = \"{cred}\"\nauth = \"x-api-key\"\n\
+         request_timeout_ms = {TRANSPORT_DEADLINE_MS}\n\n\
          [models.stall]\nprovider = \"p-stall\"\nupstream = \"up-stall\"\n\n\
          [models.net]\nprovider = \"p-net\"\nupstream = \"up-net\"\n\n\
          [aliases]\nstall1 = [\"stall\"]\nnet1 = [\"net\"]\n"
@@ -419,7 +424,11 @@ async fn serve(stalls: u16, refused: u16) -> (String, PathBuf) {
 
 /// Send one Messages turn tagged `request_id`; return the status and body.
 async fn send_turn(base: &str, alias: &str, request_id: &str) -> (u16, Value) {
-    let resp = reqwest::Client::new()
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client");
+    let resp = client
         .post(format!("{base}/v1/messages"))
         .header("x-request-id", request_id)
         .json(&json!({

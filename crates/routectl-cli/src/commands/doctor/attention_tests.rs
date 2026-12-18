@@ -1890,3 +1890,39 @@ fn a_provider_fold_names_an_account_only_when_its_routes_share_one() {
         assert_eq!(items[0].account.as_deref(), expected, "{name}");
     }
 }
+
+/// A fold after router deadlines says the routes timed out; one after
+/// transport failures says the connection failed. Each keeps its own key and
+/// raw token.
+#[test]
+fn a_deadline_fold_reads_timed_out_and_a_transport_fold_connection_failed() {
+    let rows = [
+        (
+            LastOutcome::Timeout,
+            "provider_failing:relay/timeout",
+            "Circuit open on 2 routes, last outcome timed out, for 2 min",
+            "breaker_open (last_outcome=timeout, routes=2)",
+        ),
+        (
+            LastOutcome::TransportError,
+            "provider_failing:relay/transport_error",
+            "Circuit open on 2 routes, last outcome connection failed, for 2 min",
+            "breaker_open (last_outcome=transport_error, routes=2)",
+        ),
+    ];
+    for (outcome, key, cause, raw_token) in rows {
+        let row = AttentionInputs {
+            routes: vec![
+                on_entry("pt-a", "relay", outcome),
+                on_entry("pt-b", "relay", outcome),
+            ],
+            ..inputs()
+        };
+
+        let items = active_items(&row);
+
+        assert_eq!(keys_of(&items), [key], "{outcome:?}");
+        assert_eq!(items[0].cause, cause, "{outcome:?}");
+        assert_eq!(items[0].raw_token, raw_token, "{outcome:?}");
+    }
+}

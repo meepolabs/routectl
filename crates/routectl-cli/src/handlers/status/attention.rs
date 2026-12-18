@@ -475,3 +475,7 @@ mod wire_tests;
 #[cfg(test)]
 #[path = "attention_retrying_tests.rs"]
 mod retrying_tests;
+
+#[cfg(test)]
+#[path = "attention_outcome_tests.rs"]
+mod outcome_tests;

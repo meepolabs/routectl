@@ -3,6 +3,8 @@
 //! allow a retry, the walk moves to the next eligible seat, and the seat's
 //! breaker is debited exactly as a transport failure debits it. A stream that
 //! has committed content still never falls back.
+//!
+//! Each provider call is awaited inside the test, so nothing here dials.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -13,7 +15,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use routectl_core::failure_class::LastOutcome;
 use routectl_core::{
-    ChatChunk, ChatRequest, ChatResponse, ChunkChoice, ChunkDelta, Error, Provider, Result,
+    ChatChunk, ChatRequest, ChatResponse, ChunkChoice, ChunkDelta, Error, Provider, Result, Role,
     TokenCount,
 };
 use routectl_testkit::{CapturedEvent, with_capture};
@@ -34,8 +36,12 @@ const OUTER_BOUND: Duration = Duration::from_secs(5);
 /// How the first seat fails every call.
 #[derive(Clone, Copy, Debug)]
 enum Failing {
-    /// Reaches the upstream and never answers, so the attempt deadline fires.
+    /// The provider call never returns, so the attempt deadline fires
+    /// before a stream opens.
     Hangs,
+    /// Opens a stream that yields one content-free role opener and then
+    /// never yields again, so the first-content deadline fires after open.
+    OpensThenStalls,
     /// A status-0 transport failure.
     RefusesConnection,
     /// Delivers one content chunk, then a status-0 transport failure.
@@ -62,11 +68,26 @@ impl FailingProvider {
     async fn fail<T>(&self) -> Result<T> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match self.how {
-            Failing::Hangs => std::future::pending().await,
+            Failing::Hangs | Failing::OpensThenStalls => std::future::pending().await,
             Failing::RefusesConnection | Failing::ContentThenRefuses => {
                 Err(Error::upstream("scripted", 0, "connection refused"))
             }
         }
+    }
+}
+
+fn role_opener() -> ChatChunk {
+    ChatChunk {
+        choices: vec![ChunkChoice {
+            index: 0,
+            delta: ChunkDelta {
+                role: Some(Role::Assistant),
+                ..Default::default()
+            },
+            finish_reason: None,
+            matched_stop_sequence: None,
+        }],
+        ..Default::default()
     }
 }
 
@@ -100,12 +121,19 @@ impl Provider for FailingProvider {
         self.fail().await
     }
     async fn stream(&self, _: ChatRequest) -> Result<BoxStream<'static, Result<ChatChunk>>> {
-        if matches!(self.how, Failing::ContentThenRefuses) {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            let refused = Error::upstream("scripted", 0, "connection refused");
-            return Ok(futures::stream::iter([Ok(content_chunk()), Err(refused)]).boxed());
+        match self.how {
+            Failing::OpensThenStalls => {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let opener = futures::stream::iter([Ok(role_opener())]);
+                Ok(opener.chain(futures::stream::pending()).boxed())
+            }
+            Failing::ContentThenRefuses => {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let refused = Error::upstream("scripted", 0, "connection refused");
+                Ok(futures::stream::iter([Ok(content_chunk()), Err(refused)]).boxed())
+            }
+            Failing::Hangs | Failing::RefusesConnection => self.fail().await,
         }
-        self.fail().await
     }
     async fn count_tokens(&self, _: ChatRequest) -> Result<TokenCount> {
         self.fail().await
@@ -176,32 +204,45 @@ struct Walk {
     breaker: (u32, Option<LastOutcome>),
 }
 
-async fn stream_walk(how: Failing) -> Walk {
+/// What a client saw of one stream: the open error, or every frame the
+/// opened stream yielded.
+type Delivered = std::result::Result<Vec<Result<ChatChunk>>, Error>;
+
+/// Run one stream request over `how` and a healthy second seat, bounding the
+/// open and the drain together.
+async fn stream_run(how: Failing) -> (Delivered, Walk) {
     let first = FailingProvider::new(how);
     let second = ScriptedProvider::new(None, |_| Ok(()));
     let router = router_over(first.clone(), second.clone());
 
-    let (served, events) = with_capture(async {
-        let opened = tokio::time::timeout(OUTER_BOUND, Box::pin(router.stream(request())))
-            .await
-            .expect("the walk ends");
-        match opened {
-            Ok(stream) => {
-                let frames: Vec<_> = stream.collect().await;
-                frames.iter().all(Result::is_ok)
+    let (delivered, events) = with_capture(async {
+        let walk = async {
+            match Box::pin(router.stream(request())).await {
+                Ok(stream) => Ok(stream.collect::<Vec<_>>().await),
+                Err(e) => Err(e),
             }
-            Err(_) => false,
-        }
+        };
+        tokio::time::timeout(OUTER_BOUND, walk)
+            .await
+            .expect("the walk ends")
     })
     .await;
 
-    Walk {
+    let served = delivered
+        .as_ref()
+        .is_ok_and(|frames| frames.iter().all(Result::is_ok));
+    let walk = Walk {
         served,
         first_calls: first.calls(),
         second_calls: second.calls(),
         classes: first_seat_classes(&events, "router failure class decision"),
         breaker: first_seat_breaker(&router),
-    }
+    };
+    (delivered, walk)
+}
+
+async fn stream_walk(how: Failing) -> Walk {
+    stream_run(how).await.1
 }
 
 async fn count_walk(how: Failing) -> Walk {
@@ -247,8 +288,13 @@ fn walk(
 async fn a_stream_first_content_deadline_is_a_timeout_dialed_once_that_walks_on() {
     let rows = [
         (
-            "first-content deadline",
+            "deadline before the stream opens",
             Failing::Hangs,
+            walk(true, (1, 1), "timeout", (1, Some(LastOutcome::Timeout))),
+        ),
+        (
+            "deadline after a content-free opener",
+            Failing::OpensThenStalls,
             walk(true, (1, 1), "timeout", (1, Some(LastOutcome::Timeout))),
         ),
         (
@@ -293,10 +339,16 @@ async fn a_count_deadline_is_a_timeout_dialed_once_that_walks_on() {
 
 #[tokio::test(start_paused = true)]
 async fn a_stream_that_committed_content_does_not_fall_back_when_it_fails() {
-    let observed = stream_walk(Failing::ContentThenRefuses).await;
+    let (delivered, observed) = stream_run(Failing::ContentThenRefuses).await;
 
-    assert_eq!(
-        (observed.served, observed.first_calls, observed.second_calls),
-        (false, 1, 0)
+    let frames = delivered.expect("the stream opened");
+    let [Ok(first), Err(tail)] = frames.as_slice() else {
+        panic!("one content frame then one error, got {frames:?}");
+    };
+    assert_eq!(first.choices[0].delta.content.as_deref(), Some("hi"));
+    assert!(
+        matches!(tail, Error::Upstream { status: 0, .. }),
+        "{tail:?}"
     );
+    assert_eq!((observed.first_calls, observed.second_calls), (1, 0));
 }
