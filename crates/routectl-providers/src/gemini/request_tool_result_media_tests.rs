@@ -150,3 +150,54 @@ fn tool_result_without_inline_media_is_unchanged_and_not_counted() {
     assert!(!wire.contains(crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER));
     assert_eq!(after - before, 0);
 }
+
+/// A whole-string tool result is the text the tool wrote: it reaches the
+/// `functionResponse` as that text even when it is a data URI, as on every
+/// other lane, and nothing is counted. An unmodeled block whose `inlineData`
+/// / `inline_data` holds no bytes is kept. An uppercase base64 marker is still
+/// media.
+#[test]
+fn string_results_and_byte_free_inline_data_stay_while_an_uppercase_marker_drops() {
+    let b64 = crate::tool_result_blocks::fixture::png_base64();
+    let uri = format!("data:image/png;base64,{b64}");
+    let byte_free = json!({"type": "search_result", "inlineData": null, "inline_data": {}});
+    let placeholder = crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER;
+    let rows: Vec<(&str, Value, Value, u64)> = vec![
+        ("whole string data uri", json!(uri), json!(uri), 0),
+        (
+            "unmodeled block with null and empty inline data",
+            json!([byte_free]),
+            json!([byte_free]),
+            0,
+        ),
+        (
+            "uppercase scheme and base64 marker",
+            json!([{"type": "future_media", "payload": format!("DATA:image/png;BASE64,{b64}")}]),
+            json!([{"type": "text", "text": placeholder}]),
+            1,
+        ),
+    ];
+    for (name, content, expected, expected_delta) in rows {
+        // Arrange
+        let req = tool_media_request(vec![anthropic_tool_result_turn(content)]);
+        let before = gemini_drop_count("tool_result_media_unrepresentable");
+
+        // Act
+        let body = wire_body(&req);
+        let after = gemini_drop_count("tool_result_media_unrepresentable");
+
+        // Assert
+        let responses: Vec<&Value> = body["contents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|c| c["parts"].as_array().into_iter().flatten())
+            .filter_map(|p| p.get("functionResponse"))
+            .collect();
+        assert_eq!(responses.len(), 1, "{name}: {body}");
+        let response = &responses[0]["response"];
+        let carried = response.get("content").unwrap_or(response);
+        assert_eq!(carried, &expected, "{name}: {body}");
+        assert_eq!(after - before, expected_delta, "{name}");
+    }
+}

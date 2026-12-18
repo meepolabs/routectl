@@ -833,15 +833,17 @@ fn joined_text_blocks(blocks: &[Value]) -> Option<String> {
 ///
 /// A modeled block parses into its typed part. A `tool_reference` becomes
 /// text naming the tool, which this wire has no content type for. A bare
-/// string is text. Any other block keeps reaching the model as its JSON
-/// text, unless it holds inline media: then it stays an unmodeled part, so
-/// the item build drops it with its record rather than sending the bytes as
-/// text.
+/// string is text unless it is a base64 data URI. Any other block keeps
+/// reaching the model as its JSON text, unless it holds inline media: then
+/// it stays an unmodeled part, so the item build drops it with its record
+/// rather than sending the bytes as text.
 fn tool_result_block_part(block: &Value) -> ContentPart {
     if let Some(text) = tool_result_blocks::tool_reference_text(block) {
         return text_content_part(text);
     }
-    if let Some(s) = block.as_str() {
+    if let Some(s) = block.as_str()
+        && !tool_result_blocks::carries_inline_media(block)
+    {
         return text_content_part(s.to_string());
     }
     let parsed = serde_json::from_value::<ContentPart>(block.clone()).ok();

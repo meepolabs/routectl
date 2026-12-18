@@ -108,7 +108,8 @@ fn a_context_window_failure_is_a_400_classified_context_window() {
 /// Every other failed envelope stays at status 0 with its own type and
 /// code, and classifies as a network error: a generic invalid request, a
 /// server error, an envelope with no message, a message that only mentions
-/// the context window, and a cancelled body.
+/// the context window, another code beside the context-window wording, and a
+/// cancelled body.
 #[test]
 fn any_other_failed_or_cancelled_body_stays_at_status_zero() {
     let rows = [
@@ -131,6 +132,13 @@ fn any_other_failed_or_cancelled_body_stays_at_status_zero() {
             "failed",
             json!({"message": format!("note: {MANTLE_CONTEXT_WINDOW}")}),
             None,
+        ),
+        (
+            "another code with the context-window wording",
+            "failed",
+            json!({"type": "invalid_request_error", "code": "invalid_value",
+                   "message": MANTLE_CONTEXT_WINDOW}),
+            Some("invalid_value"),
         ),
         (
             "cancelled",

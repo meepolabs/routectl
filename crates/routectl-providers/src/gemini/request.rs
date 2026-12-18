@@ -1194,9 +1194,10 @@ fn is_media_part(part: &ContentPart) -> bool {
 
 /// An Anthropic-shape `tool_result.content` as the `functionResponse`
 /// carries it: verbatim, except that each element holding inline media is
-/// replaced by a text block naming the omission, and a bare value holding
+/// replaced by a text block naming the omission, and a bare object holding
 /// media by the placeholder string. A url image reference carries no bytes
-/// and stays.
+/// and stays, and so does content that is one string: that is the text the
+/// tool wrote, as every other lane sends it.
 fn tool_result_response(provider_id: &str, content: &Value, tally: &mut GeminiDropTally) -> Value {
     let block_type = |v: &Value| {
         v.get("type")
@@ -1218,6 +1219,7 @@ fn tool_result_response(provider_id: &str, content: &Value, tally: &mut GeminiDr
                 })
                 .collect(),
         ),
+        Value::String(_) => content.clone(),
         other if crate::tool_result_blocks::carries_inline_media(other) => {
             Value::String(drop_tool_result_media(provider_id, &block_type(other), tally).into())
         }

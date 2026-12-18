@@ -211,6 +211,41 @@ impl SystemPartDropTally {
     }
 }
 
+/// Per-request record that a canonical tool turn's file part lost its inline
+/// bytes to the media placeholder: the file has no document form on this
+/// wire, and the opaque block it would otherwise ride in carries the bytes
+/// in a JSON field rather than a media slot. Caller-owned for the same
+/// reason as [`ResponseFormatTally`].
+#[must_use = "a tool-result media drop counts nothing until its lane flushes it"]
+#[derive(Debug, Default)]
+pub(crate) struct ToolResultMediaTally {
+    dropped: bool,
+}
+
+impl ToolResultMediaTally {
+    /// Whether this request lost tool-result media to the placeholder.
+    pub(crate) const fn dropped(&self) -> bool {
+        self.dropped
+    }
+}
+
+/// Count this request's dropped tool-result media on the anthropic lane.
+/// Takes the request so a background probe records nothing.
+/// TRANSLATION-DROP: lane=anthropic class=tool_result_media_unrepresentable test=a_tool_turn_inline_file_without_a_document_form_becomes_the_placeholder_on_anthropic_api
+fn flush_tool_result_media_tally(tally: &ToolResultMediaTally, id: &str, req: &ChatRequest) {
+    if tally.dropped() && super::is_client_traffic(req) {
+        crate::translation_drop_metrics::record_translation_drop(
+            super::LANE,
+            "tool_result_media_unrepresentable",
+        );
+        tracing::warn!(
+            provider = id,
+            "anthropic-api egress: dropping tool result file bytes with no document form; a \
+             placeholder keeps their position",
+        );
+    }
+}
+
 pub(crate) use crate::cache_marker_members::CacheMarkerMemberTally;
 use crate::cache_marker_members::MemberStrip;
 
@@ -1087,6 +1122,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
     foreign: &mut ForeignDialectExtraTally,
     system_parts: &mut SystemPartDropTally,
     marker_members: MarkerMembers<'_>,
+    tool_media: &mut ToolResultMediaTally,
 ) -> Result<(Value, DeferredOutputConfigDiagnostics, WireOrigins)> {
     // The canonical sampling knobs have no Anthropic Messages home and are
     // gated out of the provider_extras merge as canonical keys; log once at
@@ -1206,6 +1242,7 @@ pub(crate) fn normalize_deferring_format_key_warn(
         tap,
         carriers,
     )?;
+    tool_media.dropped |= translated.tool_result_media_dropped;
     let mut anthropic_messages = translated.messages;
     let wire_origins = translated.origins.through(source_indices);
     super::wire_edits::declare_tool_id_sanitize(
@@ -1611,6 +1648,7 @@ pub(crate) fn normalize_for_lane(
     let mut foreign = ForeignDialectExtraTally::default();
     let mut system_parts = SystemPartDropTally::default();
     let mut marker_members = CacheMarkerMemberTally::default();
+    let mut tool_media = ToolResultMediaTally::default();
     let assembled = normalize_deferring_format_key_warn(
         id,
         req,
@@ -1628,6 +1666,7 @@ pub(crate) fn normalize_for_lane(
             beta_gated,
             tally: &mut marker_members,
         },
+        &mut tool_media,
     );
     // Flushed on BOTH arms and outside every fallible step of the assembly: a
     // request whose entire system IS the fingerprint block assembles to no
@@ -1642,6 +1681,7 @@ pub(crate) fn normalize_for_lane(
     flush_foreign_dialect_tally(&foreign, id, req);
     flush_system_part_tally(&system_parts, id, req);
     flush_marker_member_tally(&marker_members, id, req);
+    flush_tool_result_media_tally(&tool_media, id, req);
     let (mut body, deferred, origins) = assembled?;
     count_reasoning_remainder(id, req, &body);
     if mantle_lane {

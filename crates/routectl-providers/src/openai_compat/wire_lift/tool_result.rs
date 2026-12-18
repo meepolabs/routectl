@@ -41,6 +41,11 @@
 //! foreign blocks inside its results too: a `tool_reference` becomes a text
 //! block naming the tool, and a block whose tag no canonical content part
 //! has is dropped. A request written for this wire forwards both.
+//!
+//! Inline media bytes never stay on a tool message: any kept element other
+//! than a text block that still holds them (a `file` block, an untagged
+//! block, a bare data URI string) is replaced by a text block holding the
+//! shared media placeholder, and the request counts one drop.
 
 use serde_json::{Map, Value};
 
@@ -64,6 +69,7 @@ struct ToolResultDropTally {
     image_source: bool,
     unmodeled_block: bool,
     tool_reference_text: bool,
+    media: bool,
 }
 
 impl ToolResultDropTally {
@@ -89,6 +95,12 @@ impl ToolResultDropTally {
                 "tool_result_unknown_block_unrepresentable",
             );
         }
+        if self.media {
+            crate::translation_drop_metrics::record_translation_drop(
+                super::super::LANE,
+                "tool_result_media_unrepresentable",
+            );
+        }
         let Some(tap) = tap else {
             return;
         };
@@ -100,7 +112,7 @@ impl ToolResultDropTally {
                 EditKind::Remove,
             );
         }
-        if self.tool_reference_text {
+        if self.tool_reference_text || self.media {
             crate::wire_declare::declare(
                 tap,
                 EditSite::DialectFieldStrip,
@@ -363,7 +375,8 @@ fn mark_error_content(content: Value) -> Value {
 ///   blocks (document, unknown image source) are dropped with a warn via
 ///   `drop_unrepresentable`. For a request written for another wire, a
 ///   tool_reference becomes text and an unmodeled block is dropped the same
-///   way. The blocks
+///   way. A kept block still holding inline media becomes the media
+///   placeholder text. The blocks
 ///   kept on the tool message then decide its content, whether or not an
 ///   image was hoisted:
 ///   - none kept -> `""`
@@ -392,6 +405,7 @@ fn translate_tool_result_content(
                 let Some(out) = lift_inner_block(lift, block, tally) else {
                     continue;
                 };
+                let out = omit_inline_media(lift.id, out, tally);
                 // TRANSLATION-DROP: structural -- a lifted image is relocated, not
                 // lost: OpenAI tool messages admit only text, so it rides in the user
                 // message emitted right after the run of tool messages.
@@ -415,6 +429,51 @@ fn translate_tool_result_content(
         // expects string content on tool messages outside of multimodal).
         other => (Value::String(other.to_string()), Vec::new()),
     }
+}
+
+/// `block`, or the media placeholder text block when `block` holds inline
+/// media bytes outside a media slot. OpenAI tool message content is text, so
+/// bytes left in a kept block would reach the model as text, costing their
+/// full length in tokens and carrying no image.
+// TRANSLATION-DROP: lane=openai-compat class=tool_result_media_unrepresentable test=inline_media_in_a_kept_tool_result_element_becomes_the_placeholder
+fn omit_inline_media(id: &str, block: Value, tally: &mut ToolResultDropTally) -> Value {
+    if !holds_unsent_media(&block) {
+        return block;
+    }
+    tally.media = true;
+    let tag = block.get("type").and_then(Value::as_str).unwrap_or("");
+    drop_unrepresentable(
+        id,
+        "tool_result block",
+        &format!(
+            "inline media in a `{}` block (tool messages carry text only)",
+            sanitize_for_log(tag)
+        ),
+    );
+    media_placeholder_block()
+}
+
+/// Whether `block` holds inline media bytes anywhere but an `image_url`
+/// block's url or a text block's own `text`, which is what the tool wrote.
+pub(super) fn holds_unsent_media(block: &Value) -> bool {
+    if is_image_url_block(block) {
+        return false;
+    }
+    match block.as_object() {
+        Some(obj) if is_text_block(block) => obj
+            .iter()
+            .filter(|(key, _)| key.as_str() != "text")
+            .any(|(_, v)| crate::tool_result_blocks::carries_inline_media(v)),
+        _ => crate::tool_result_blocks::carries_inline_media(block),
+    }
+}
+
+/// The text block left where a tool-result element's media was dropped.
+pub(super) fn media_placeholder_block() -> Value {
+    serde_json::json!({
+        "type": "text",
+        "text": crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER,
+    })
 }
 
 /// Join the `text` fields of text blocks with "\n\n" into one string.
@@ -444,7 +503,8 @@ fn is_image_url_block(part: &Value) -> bool {
 /// Returns `None` when an unrepresentable block is dropped. Recognized
 /// base64 / url image blocks lift to `image_url`; a block with a tag no
 /// canonical part has follows `lift.unmodeled`; all other recognized blocks
-/// pass through with Anthropic-only `cache_control` stripped.
+/// pass through with Anthropic-only `cache_control` stripped. The caller
+/// then replaces any surviving block that holds inline media.
 fn lift_inner_block(
     lift: &LiftContext<'_>,
     block: Value,
@@ -452,7 +512,7 @@ fn lift_inner_block(
 ) -> Option<Value> {
     let id = lift.id;
     // TRANSLATION-DROP: structural -- a non-object or untagged inner block rides
-    // through verbatim; nothing is lost.
+    // through verbatim to the caller's inline-media check; nothing is lost here.
     let Some(obj) = block.as_object() else {
         return Some(block);
     };
@@ -499,7 +559,8 @@ fn lift_inner_block(
     // TRANSLATION-DROP: structural -- a non-image recognized block, or an
     // unmodeled one a request written for this wire sent, rides through with
     // only the Anthropic-only cache_control marker stripped, which the
-    // top-level content lift's own strip site owns.
+    // top-level content lift's own strip site owns; the caller's inline-media
+    // check still applies to it.
     if t != "image" {
         return Some(strip_cache_control(block));
     }

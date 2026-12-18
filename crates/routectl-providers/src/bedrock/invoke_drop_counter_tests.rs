@@ -390,3 +390,43 @@ fn responses_reasoning_controls_count_once_and_are_declared_on_the_invoke_lane()
         body.get("thinking").cloned().unwrap_or_default()
     });
 }
+
+/// Invoke shares the Anthropic assembly: a tool turn's inline file with no
+/// document form becomes the placeholder, counted once under this lane and
+/// never under the anthropic lane.
+#[test]
+fn a_tool_turn_inline_file_without_a_document_form_becomes_the_placeholder_on_invoke() {
+    use crate::anthropic_api::request_drop_counter_tests::{
+        file_content_part, inline_png_file, tool_result_media_drop_count, tool_turn_request,
+    };
+    // Arrange
+    let b64 = crate::tool_result_blocks::fixture::png_base64();
+    let req = tool_turn_request(
+        "anthropic.claude-haiku-4-5",
+        vec![file_content_part(inline_png_file(&b64, "data"))],
+    );
+    let before = (
+        tool_result_media_drop_count(LANE),
+        tool_result_media_drop_count("anthropic"),
+    );
+
+    // Act
+    let body = normalize_request(&cfg(), &req).expect("assembles");
+    let after = (
+        tool_result_media_drop_count(LANE),
+        tool_result_media_drop_count("anthropic"),
+    );
+
+    // Assert
+    assert!(
+        crate::tool_result_blocks::fixture::strings_holding(&body, &b64).is_empty(),
+        "bytes reached the wire"
+    );
+    assert_eq!(
+        body["messages"][2]["content"][0]["content"],
+        json!([{"type": "text", "text": crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER}]),
+        "{body}"
+    );
+    assert_eq!(after.0 - before.0, 1);
+    assert_eq!(after.1 - before.1, 0);
+}

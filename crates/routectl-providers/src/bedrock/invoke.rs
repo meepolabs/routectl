@@ -69,6 +69,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     let mut system_parts = crate::anthropic_api::request::SystemPartDropTally::default();
     let mut hosted = crate::anthropic_api::request::HostedToolWithholdTally::default();
     let mut marker_members = crate::anthropic_api::request::CacheMarkerMemberTally::default();
+    let mut tool_media = crate::anthropic_api::request::ToolResultMediaTally::default();
     // The same withheld set and operator floor the body beta withhold below
     // applies, so a member ships exactly when its gating beta does.
     let beta_gated = crate::beta_withhold::withheld_marker_members(
@@ -116,6 +117,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
             beta_gated: &beta_gated,
             tally: &mut marker_members,
         },
+        &mut tool_media,
     );
     // Flushed on BOTH arms of the assembly, so a request that dropped its
     // directive and then failed is still in the numerator its denominator
@@ -125,6 +127,7 @@ pub fn normalize_request(cfg: &BedrockConfig, req: &ChatRequest) -> Result<Value
     flush_system_part_tally(&cfg.id, &system_parts);
     flush_hosted_web_search_tally(&hosted, req);
     flush_marker_member_tally(&cfg.id, &marker_members);
+    flush_tool_result_media_tally(&cfg.id, &tool_media);
     let (mut body, deferred, origins) = assembled?;
     count_reasoning_remainder(&cfg.id, req, &body);
     let obj = body.as_object_mut().ok_or_else(|| {
@@ -413,6 +416,27 @@ fn flush_system_part_tally(
             provider = %provider_id,
             "bedrock-invoke egress: non-text parts of a system-role turn dropped; the system \
              field carries text only",
+        );
+    }
+}
+
+/// Count this request's dropped tool-result media on the Invoke lane. The
+/// shared Anthropic assembly replaced a tool turn's inline file bytes that
+/// have no document form with the media placeholder.
+/// TRANSLATION-DROP: lane=bedrock-invoke class=tool_result_media_unrepresentable test=a_tool_turn_inline_file_without_a_document_form_becomes_the_placeholder_on_invoke
+fn flush_tool_result_media_tally(
+    provider_id: &str,
+    tally: &crate::anthropic_api::request::ToolResultMediaTally,
+) {
+    if tally.dropped() {
+        crate::translation_drop_metrics::record_translation_drop(
+            LANE,
+            "tool_result_media_unrepresentable",
+        );
+        tracing::warn!(
+            provider = %provider_id,
+            "bedrock-invoke egress: dropping tool result file bytes with no document form; a \
+             placeholder keeps their position",
         );
     }
 }

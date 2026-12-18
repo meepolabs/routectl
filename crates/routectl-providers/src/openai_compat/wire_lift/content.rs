@@ -25,6 +25,11 @@
 //!        (a Chat Completions client or a library caller); otherwise
 //!        warn + drop, counted once per request.
 //!
+//! On a `role: "tool"` turn, a kept block holding inline media outside a
+//! media slot (a `file` block's `file_data`, an untagged block) is replaced
+//! by a text block holding the shared media placeholder and counted, since
+//! the tool message carries text: the bytes never ride as text.
+//!
 //! A `role: "system"` turn whose every block this lift dropped (an
 //! unmodeled block, a document, an image with an unsupported source) is
 //! removed rather than shipped as `content: []`, whatever the request's
@@ -60,6 +65,7 @@ struct ContentDropTally {
     image_source: bool,
     unmodeled_block: bool,
     tool_reference_text: bool,
+    tool_media: bool,
 }
 
 impl ContentDropTally {
@@ -93,7 +99,13 @@ impl ContentDropTally {
                 );
             }
         }
-        if self.tool_reference_text
+        if self.tool_media {
+            crate::translation_drop_metrics::record_translation_drop(
+                super::super::LANE,
+                "tool_result_media_unrepresentable",
+            );
+        }
+        if (self.tool_reference_text || self.tool_media)
             && let Some(tap) = tap
         {
             crate::wire_declare::declare(
@@ -176,7 +188,9 @@ fn rewrite_message(
     let Some(msg_obj) = msg.as_object_mut() else {
         return true;
     };
-    let is_system_turn = msg_obj.get("role").and_then(Value::as_str) == Some("system");
+    let role = msg_obj.get("role").and_then(Value::as_str);
+    let is_system_turn = role == Some("system");
+    let is_tool_turn = role == Some("tool");
     // TRANSLATION-DROP: structural -- a message with no content key has no
     // blocks to rewrite; the message rides on untouched.
     let Some(content_val) = msg_obj.get_mut("content") else {
@@ -190,6 +204,9 @@ fn rewrite_message(
     };
     let had_parts = !parts.is_empty();
     rewrite_parts(ctx, msg_idx, parts, tally);
+    if is_tool_turn {
+        omit_tool_turn_media(ctx.id, msg_idx, parts, tally);
+    }
     // TRANSLATION-DROP: structural -- a system turn whose every block was
     // dropped above is removed rather than shipped as `content: []`; the
     // loss is the blocks, already counted at their arm.
@@ -315,6 +332,34 @@ fn rewrite_parts(
                 parts.push(part);
             }
         }
+    }
+}
+
+/// Replace each part of a tool turn that holds inline media outside a media
+/// slot with the media placeholder text block. A tool message carries text,
+/// so the bytes would reach the model as text and carry no image.
+// TRANSLATION-DROP: lane=openai-compat class=tool_result_media_unrepresentable test=a_tool_turn_part_holding_inline_media_becomes_the_placeholder
+fn omit_tool_turn_media(
+    id: &str,
+    msg_idx: usize,
+    parts: &mut [Value],
+    tally: &mut ContentDropTally,
+) {
+    for part in parts.iter_mut() {
+        if !super::tool_result::holds_unsent_media(part) {
+            continue;
+        }
+        tally.tool_media = true;
+        let tag = part.get("type").and_then(Value::as_str).unwrap_or("");
+        drop_unrepresentable(
+            id,
+            &format!("message {msg_idx}"),
+            &format!(
+                "inline media in a `{}` tool message part (tool messages carry text only)",
+                sanitize_for_log(tag)
+            ),
+        );
+        *part = super::tool_result::media_placeholder_block();
     }
 }
 

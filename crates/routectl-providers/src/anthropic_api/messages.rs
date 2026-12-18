@@ -1263,10 +1263,14 @@ fn translate_simple_content(c: &MessageContent, carriers: Carriers) -> Anthropic
 /// The joined message carries the union of the run's carried members, the
 /// earlier turn winning a name two of them carry; each later member that
 /// loses is returned as `(canonical index, name)` for the caller to declare.
+///
+/// `media_dropped` is set when a tool turn's file part lost its inline bytes
+/// to the media placeholder (see [`tool_result_part_value`]).
 fn build_tool_message(
     run: &[&Message],
     first: usize,
     carriers: Carriers,
+    media_dropped: &mut bool,
 ) -> (AnthropicMessage, Vec<(usize, String)>) {
     let (extras, replaced) = carriers.joined_messages(run, first);
     let message = AnthropicMessage {
@@ -1274,7 +1278,7 @@ fn build_tool_message(
         content: AnthropicContent::Blocks(
             run.iter()
                 .copied()
-                .map(|m| build_tool_result_block(m, carriers))
+                .map(|m| build_tool_result_block(m, carriers, media_dropped))
                 .collect(),
         ),
         extras,
@@ -1282,7 +1286,11 @@ fn build_tool_message(
     (message, replaced)
 }
 
-fn build_tool_result_block(msg: &Message, carriers: Carriers) -> ContentBlock {
+fn build_tool_result_block(
+    msg: &Message,
+    carriers: Carriers,
+    media_dropped: &mut bool,
+) -> ContentBlock {
     // Sanitize to the same charset the tool_use emit uses so a result
     // for an OpenAI-origin id (`call.foo:1`) still correlates with its
     // tool_use block after both are mapped to the same wire id.
@@ -1296,9 +1304,7 @@ fn build_tool_result_block(msg: &Message, carriers: Carriers) -> ContentBlock {
         MessageContent::Parts(parts) => Value::Array(
             parts
                 .iter()
-                .map(|p| {
-                    serde_json::to_value(translate_content_part(p, carriers)).unwrap_or(Value::Null)
-                })
+                .map(|p| tool_result_part_value(p, carriers, media_dropped))
                 .collect(),
         ),
         MessageContent::Null => Value::Null,
@@ -1310,6 +1316,25 @@ fn build_tool_result_block(msg: &Message, carriers: Carriers) -> ContentBlock {
         is_error: None,
         extras: serde_json::Map::new(),
     }
+}
+
+/// One canonical tool-turn part as a `tool_result.content` element. A file
+/// part with no document form here that still holds inline bytes becomes the
+/// media placeholder text, and `media_dropped` is set: the opaque `file`
+/// block it would otherwise become carries the bytes in a JSON field, not a
+/// media slot. A file reference with no bytes keeps that opaque block.
+fn tool_result_part_value(p: &ContentPart, carriers: Carriers, media_dropped: &mut bool) -> Value {
+    if let ContentPart::Known(KnownContentPart::File { file, .. }) = p
+        && parse_file_document_source(file).is_none()
+        && crate::tool_result_blocks::carries_inline_media(file)
+    {
+        *media_dropped = true;
+        return json!({
+            "type": "text",
+            "text": crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER,
+        });
+    }
+    serde_json::to_value(translate_content_part(p, carriers)).unwrap_or(Value::Null)
 }
 
 /// Anthropic rejects `tool_result.content: null` and `content: []`
@@ -1396,6 +1421,7 @@ pub(super) fn translate_messages(
     declare_joined_member_rewrites(tap, client, &wire.joined_member_rewrites);
     declare_seam_member_adds(tap, client, &wire.seam_member_adds);
     Ok(TranslatedMessages {
+        tool_result_media_dropped: wire.tool_result_media_dropped,
         messages: wire.messages,
         origins: WireOrigins(wire.origins),
         lifted_later: wire
@@ -1415,6 +1441,9 @@ pub(super) struct TranslatedMessages {
     /// in place nor in the adjacent user message, in request order: the
     /// caller lifts its text into `system` after the leading run.
     pub(super) lifted_later: Vec<usize>,
+    /// Whether a tool turn's file part lost its inline bytes to the media
+    /// placeholder; the caller counts it on its own lane.
+    pub(super) tool_result_media_dropped: bool,
 }
 
 /// Maps the index of a walked message to the client's index of that message.
@@ -1982,7 +2011,8 @@ fn translate_messages_threaded(
                 let (run, run_end) = collect_tool_run(messages, i);
                 ledger.tool_turns_consumed += run.len();
                 ledger.tool_runs_emitted += 1;
-                let (joined, replaced) = build_tool_message(&run, i, carriers);
+                let (joined, replaced) =
+                    build_tool_message(&run, i, carriers, &mut wire.tool_result_media_dropped);
                 wire.joined_member_rewrites.extend(replaced);
                 wire.push(i, joined, &mut ledger);
                 i = run_end;
@@ -2029,6 +2059,9 @@ fn translate_messages_threaded(
 /// adjacent, the same shape a caller-sent same-role pair ships as.
 struct WireMessages {
     messages: Vec<AnthropicMessage>,
+    /// Whether a tool turn's file part lost its inline bytes to the media
+    /// placeholder.
+    tool_result_media_dropped: bool,
     after_dropped_system_turn: bool,
     merges_skipped: usize,
     /// Canonical index of the message each wire message started from.
@@ -2162,6 +2195,7 @@ impl WireMessages {
     ) -> Self {
         Self {
             messages: Vec::with_capacity(capacity),
+            tool_result_media_dropped: false,
             after_dropped_system_turn: false,
             merges_skipped: 0,
             origins: Vec::with_capacity(capacity),
@@ -4031,7 +4065,7 @@ mod tool_use_dedup_tests {
     }
 
     fn joined(run: &[&Message]) -> AnthropicMessage {
-        build_tool_message(run, 0, Carriers::Emit).0
+        build_tool_message(run, 0, Carriers::Emit, &mut false).0
     }
 
     fn tool_result_content(m: &AnthropicMessage) -> &Value {

@@ -753,9 +753,10 @@ pub fn upstream_error_from_failed(provider_id: &str, body: &ResponsesResponse) -
         .and_then(|v| v.pointer("/error/message"))
         .and_then(Value::as_str);
     let retry_after = envelope.as_ref().and_then(codex_reset_hint);
+    let raw_code = envelope.as_ref().and_then(|v| v.pointer("/error/code"));
     if let Some(envelope) = envelope
         .as_ref()
-        .filter(|_| names_context_window(upstream_code.as_deref(), message))
+        .filter(|_| names_context_window(raw_code, upstream_code.as_deref(), message))
     {
         return Error::upstream_full(
             provider_id,
@@ -781,11 +782,19 @@ pub fn upstream_error_from_failed(provider_id: &str, body: &ResponsesResponse) -
 }
 
 /// Whether a failed envelope reports an exceeded context window: its code
-/// is the context-window token, or its message is Mantle's context-window
-/// wording.
-fn names_context_window(upstream_code: Option<&str>, message: Option<&str>) -> bool {
-    upstream_code == Some(CONTEXT_WINDOW_CODE)
-        || message.is_some_and(|m| m.starts_with(CONTEXT_WINDOW_MESSAGE_PREFIX))
+/// is the context-window token, or it carries no code (absent or null) and
+/// its message is Mantle's context-window wording. Any other code keeps the
+/// envelope on the status-0 path whatever its message says.
+fn names_context_window(
+    raw_code: Option<&Value>,
+    upstream_code: Option<&str>,
+    message: Option<&str>,
+) -> bool {
+    if upstream_code == Some(CONTEXT_WINDOW_CODE) {
+        return true;
+    }
+    raw_code.is_none_or(Value::is_null)
+        && message.is_some_and(|m| m.starts_with(CONTEXT_WINDOW_MESSAGE_PREFIX))
 }
 
 /// The Responses wire ships `arguments: ""` for a zero-argument call;

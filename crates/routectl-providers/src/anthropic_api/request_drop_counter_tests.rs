@@ -1184,3 +1184,147 @@ fn responses_reasoning_controls_count_once_and_are_declared_on_the_anthropic_lan
         });
     }
 }
+
+// ---------------------------------------------------------------------------
+// Tool-result media with no document form.
+// ---------------------------------------------------------------------------
+
+/// The `(lane, tool_result_media_unrepresentable)` drop counter.
+pub fn tool_result_media_drop_count(lane: &str) -> u64 {
+    crate::translation_drop_metrics::translation_drop_snapshot()
+        .into_iter()
+        .find(|e| e.lane == lane && e.drop_class == "tool_result_media_unrepresentable")
+        .map_or(0, |e| e.drop_count)
+}
+
+/// A user turn, the assistant call, and a canonical tool turn whose content is
+/// `parts`, for `model`.
+pub fn tool_turn_request(model: &str, parts: Vec<routectl_core::ContentPart>) -> ChatRequest {
+    let call = Message {
+        role: Role::Assistant,
+        content: MessageContent::Null,
+        tool_calls: Some(vec![serde_json::json!({
+            "id": "call_read",
+            "type": "function",
+            "function": {"name": "read", "arguments": "{}"}
+        })]),
+        ..user_turn("")
+    };
+    let result = Message {
+        role: Role::Tool,
+        content: MessageContent::Parts(parts),
+        tool_call_id: Some("call_read".into()),
+        ..user_turn("")
+    };
+    ChatRequest {
+        model: model.into(),
+        messages: vec![user_turn("read it"), call, result].into(),
+        max_tokens: Some(64),
+        ..Default::default()
+    }
+}
+
+pub fn file_content_part(file: serde_json::Value) -> routectl_core::ContentPart {
+    routectl_core::ContentPart::Known(routectl_core::KnownContentPart::File {
+        file,
+        cache_control: None,
+        extras: serde_json::Map::new(),
+    })
+}
+
+pub fn text_content_part(text: &str) -> routectl_core::ContentPart {
+    routectl_core::ContentPart::Known(routectl_core::KnownContentPart::Text {
+        text: text.into(),
+        citations: None,
+        cache_control: None,
+        extras: serde_json::Map::new(),
+    })
+}
+
+/// The base64 payload of a realistic PNG behind a non-PDF media type, which
+/// has no document form on the Messages wire.
+pub fn inline_png_file(b64: &str, scheme: &str) -> serde_json::Value {
+    serde_json::json!({
+        "filename": "shot.png",
+        "file_data": format!("{scheme}:image/png;base64,{b64}"),
+    })
+}
+
+/// A tool turn's file part with no document form that holds inline bytes
+/// becomes the placeholder text inside `tool_result.content`, and the request
+/// counts one drop; the text beside it, non-ASCII included, is kept.
+#[test]
+fn a_tool_turn_inline_file_without_a_document_form_becomes_the_placeholder_on_anthropic_api() {
+    let b64 = crate::tool_result_blocks::fixture::png_base64();
+    let rows = [("lowercase scheme", "data"), ("uppercase scheme", "DATA")];
+    for (name, scheme) in rows {
+        // Arrange
+        let req = tool_turn_request(
+            "claude-sonnet-4-5",
+            vec![
+                text_content_part("caf\u{e9} \u{1f600} before"),
+                file_content_part(inline_png_file(&b64, scheme)),
+            ],
+        );
+        let before = tool_result_media_drop_count(super::LANE);
+
+        // Act
+        let body = assemble(&req);
+        let after = tool_result_media_drop_count(super::LANE);
+
+        // Assert
+        assert!(
+            crate::tool_result_blocks::fixture::strings_holding(&body, &b64).is_empty(),
+            "{name}: bytes reached the wire"
+        );
+        let content = &body["messages"][2]["content"][0]["content"];
+        assert_eq!(
+            content,
+            &serde_json::json!([
+                {"type": "text", "text": "caf\u{e9} \u{1f600} before"},
+                {"type": "text", "text": crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER},
+            ]),
+            "{name}: {body}"
+        );
+        assert_eq!(after - before, 1, "{name}");
+    }
+}
+
+/// POSITIVE CONTROL: a file reference holds no bytes and keeps today's
+/// opaque `file` block; a base64 PDF still becomes a document block. Neither
+/// is counted.
+#[test]
+fn a_tool_turn_file_with_no_bytes_or_a_document_form_is_kept_and_not_counted_on_anthropic_api() {
+    let rows = [
+        (
+            "file_id reference",
+            serde_json::json!({"file_id": "file-kept-ref"}),
+            "file",
+        ),
+        (
+            "base64 pdf",
+            serde_json::json!({"filename": "a.pdf", "file_data": "data:application/pdf;base64,JVBERi0x"}),
+            "document",
+        ),
+    ];
+    for (name, file, expected_type) in rows {
+        // Arrange
+        let req = tool_turn_request("claude-sonnet-4-5", vec![file_content_part(file)]);
+        let before = tool_result_media_drop_count(super::LANE);
+
+        // Act
+        let body = assemble(&req);
+        let after = tool_result_media_drop_count(super::LANE);
+
+        // Assert
+        let block = &body["messages"][2]["content"][0]["content"][0];
+        assert_eq!(block["type"], expected_type, "{name}: {body}");
+        assert!(
+            !body
+                .to_string()
+                .contains(crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER),
+            "{name}: {body}"
+        );
+        assert_eq!(after - before, 0, "{name}");
+    }
+}

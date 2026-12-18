@@ -11,7 +11,6 @@ use serde_json::{Map, Value};
 
 /// The text a lane leaves where it dropped media it cannot carry, so the
 /// model still sees that the tool returned something there.
-#[cfg(any(feature = "bedrock", feature = "openai-responses", feature = "gemini"))]
 pub const MEDIA_OMITTED_PLACEHOLDER: &str =
     "[media omitted: this upstream cannot receive it in a tool result]";
 
@@ -33,7 +32,7 @@ pub fn tool_reference_text(block: &Value) -> Option<String> {
 
 /// Whether `value` holds inline media bytes anywhere: a base64 `data:` URI,
 /// an Anthropic-shape source declaring `type: "base64"` with string `data`,
-/// or a Gemini `inlineData` member. A url reference carries no bytes and is
+/// or a Gemini `inlineData` / `inline_data` object with string `data`. A url reference carries no bytes and is
 /// not inline media.
 pub fn carries_inline_media(value: &Value) -> bool {
     match value {
@@ -41,8 +40,8 @@ pub fn carries_inline_media(value: &Value) -> bool {
         Value::Array(items) => items.iter().any(carries_inline_media),
         Value::Object(map) => {
             is_base64_source(map)
-                || map.contains_key("inlineData")
-                || map.contains_key("inline_data")
+                || is_gemini_inline_data(map.get("inlineData"))
+                || is_gemini_inline_data(map.get("inline_data"))
                 || map.values().any(carries_inline_media)
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => false,
@@ -54,13 +53,25 @@ fn is_base64_source(map: &Map<String, Value>) -> bool {
         && map.get("data").is_some_and(Value::is_string)
 }
 
+fn is_gemini_inline_data(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_object)
+        .and_then(|blob| blob.get("data"))
+        .is_some_and(Value::is_string)
+}
+
 fn is_base64_data_uri(s: &str) -> bool {
-    // URI schemes are case-insensitive; compared as bytes because byte 5 of
-    // client text need not be a char boundary.
-    s.as_bytes()
+    // The scheme and the base64 marker are both case-insensitive; compared
+    // as bytes because a byte offset in client text need not be a char
+    // boundary.
+    const MARKER: &[u8] = b";base64,";
+    let bytes = s.as_bytes();
+    bytes
         .get(..5)
         .is_some_and(|p| p.eq_ignore_ascii_case(b"data:"))
-        && s.contains(";base64,")
+        && bytes
+            .windows(MARKER.len())
+            .any(|w| w.eq_ignore_ascii_case(MARKER))
 }
 
 /// A realistic screenshot-sized tool result image for the egress tests.
@@ -219,6 +230,22 @@ mod tests {
                 json!({"inlineData": {"mimeType": "image/png", "data": "AAAA"}}),
             ),
             (
+                "gemini snake_case inline data",
+                json!({"inline_data": {"mime_type": "image/png", "data": "AAAA"}}),
+            ),
+            (
+                "uppercase base64 marker",
+                json!("DATA:image/png;BASE64,AAAA"),
+            ),
+            (
+                "mixed-case base64 marker",
+                json!({"url": "data:image/png;Base64,AAAA"}),
+            ),
+            (
+                "inside an object nested in an array in an object",
+                json!({"result": {"pages": [[{"note": "\u{e9}t\u{e9}"}, {"img": "data:image/png;base64,AAAA"}]]}}),
+            ),
+            (
                 "nested in an unmodeled block",
                 json!([{"type": "search_result", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}]}]),
             ),
@@ -256,6 +283,17 @@ mod tests {
             ),
             ("scalar", json!({"result": 42, "ok": true})),
             ("null", json!(null)),
+            ("empty array", json!([])),
+            ("inlineData null", json!({"inlineData": null})),
+            ("inline_data empty object", json!({"inline_data": {}})),
+            (
+                "inlineData without string data",
+                json!({"inlineData": {"mimeType": "image/png", "data": 7}}),
+            ),
+            (
+                "non-ascii text near a base64 word",
+                json!({"text": "r\u{e9}sum\u{e9} ;base64, \u{1f600}"}),
+            ),
         ];
         for (name, value) in rows {
             assert!(!carries_inline_media(&value), "{name}");

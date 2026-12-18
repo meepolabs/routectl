@@ -492,3 +492,51 @@ fn tool_result_json_without_media_is_kept_and_not_counted() {
     );
     assert_eq!(after - before, 0);
 }
+
+/// A whole-string tool result is the text the tool wrote: it ships as a text
+/// block even when it is a data URI, and nothing is counted. An unmodeled
+/// block whose `inlineData` / `inline_data` holds no bytes keeps its JSON
+/// fallback. An uppercase base64 marker is still media.
+#[test]
+fn string_results_and_byte_free_inline_data_stay_while_an_uppercase_marker_drops() {
+    let b64 = crate::tool_result_blocks::fixture::png_base64();
+    let uri = format!("data:image/png;base64,{b64}");
+    let byte_free = json!({"type": "search_result", "inlineData": null, "inline_data": {}});
+    let rows: Vec<(&str, Value, Value, u64)> = vec![
+        ("whole string data uri", json!(uri), json!({"text": uri}), 0),
+        (
+            "unmodeled block with null and empty inline data",
+            json!([byte_free]),
+            json!({"json": byte_free}),
+            0,
+        ),
+        (
+            "uppercase scheme and base64 marker",
+            json!([{"type": "future_media", "payload": format!("DATA:image/png;BASE64,{b64}")}]),
+            json!({"text": crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER}),
+            1,
+        ),
+        (
+            "data uri string element",
+            json!([uri]),
+            json!({"text": crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER}),
+            1,
+        ),
+    ];
+    for (name, content, expected, expected_delta) in rows {
+        // Arrange
+        let messages = vec![raw_tool_result_turn(content)];
+        let before = converse_drop_count("tool_result_media_unrepresentable");
+
+        // Act
+        let wire = emitted_wire_value(&messages);
+        let after = converse_drop_count("tool_result_media_unrepresentable");
+
+        // Assert
+        assert_eq!(
+            wire[0]["content"][0]["toolResult"]["content"][0], expected,
+            "{name}: {wire}"
+        );
+        assert_eq!(after - before, expected_delta, "{name}");
+    }
+}

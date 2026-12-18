@@ -1644,15 +1644,17 @@ fn ensure_min_tool_result_content(content: &mut Vec<ConverseToolResultContent>) 
 /// or `{"type":"image","source":{...}}`. The naive `Json` wrap loses
 /// type discrimination and AWS rejects multimodal tool results on
 /// Claude 3+. Dispatch on the `type` tag so each shape lands in the
-/// correct AWS variant; bare strings stay as Text; unknown shapes fall
-/// to Json.
+/// correct AWS variant; bare strings stay as Text unless they are a base64
+/// data URI; unknown shapes fall to Json.
 fn translate_tool_result_array_element(
     id: &str,
     v: &Value,
     tally: &mut CitationsDropTally<'_>,
     content_drops: &mut ContentDropTally,
 ) -> Result<ConverseToolResultContent> {
-    if let Value::String(s) = v {
+    if let Value::String(s) = v
+        && !crate::tool_result_blocks::carries_inline_media(v)
+    {
         return Ok(ConverseToolResultContent::Text { text: s.clone() });
     }
     let Some(obj) = v.as_object() else {

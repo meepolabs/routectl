@@ -359,6 +359,11 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("anthropic_api/request.rs", "flush_system_part_tally", 1),
     (
         "anthropic_api/request.rs",
+        "flush_tool_result_media_tally",
+        1,
+    ),
+    (
+        "anthropic_api/request.rs",
         "normalize_deferring_format_key_warn",
         1,
     ),
@@ -453,6 +458,7 @@ const EXPECTED_RESOLVED_LOG_COUNTS: &[(&str, &str, usize)] = &[
     ("bedrock/invoke.rs", "flush_foreign_dialect_tally", 1),
     ("bedrock/invoke.rs", "flush_marker_member_tally", 1),
     ("bedrock/invoke.rs", "flush_system_part_tally", 1),
+    ("bedrock/invoke.rs", "flush_tool_result_media_tally", 1),
     ("gemini/request.rs", "build_response_format", 1),
     ("gemini/request.rs", "build_system_instruction", 2),
     ("gemini/request.rs", "build_tools_and_config", 2),

@@ -224,3 +224,57 @@ fn a_document_in_a_claude_shape_tool_result_on_mantle_drops_with_a_placeholder()
     assert!(strings_holding(&mantle, &b64).is_empty(), "{mantle}");
     assert_eq!(oauth["input"][1]["output"][0]["type"], "input_file");
 }
+
+/// A whole-string tool result is the text the tool wrote: it ships as that
+/// text even when it is a data URI, and nothing is counted. A block whose
+/// `inlineData` / `inline_data` holds no bytes keeps reaching the model as
+/// its JSON text. An uppercase base64 marker is still media.
+#[test]
+fn string_results_and_byte_free_inline_data_stay_text_while_an_uppercase_marker_drops() {
+    let b64 = png_base64();
+    let uri = format!("data:image/png;base64,{b64}");
+    let byte_free = json!({"type": "search_result", "inlineData": null, "inline_data": {}});
+    let rows: Vec<(&str, Value, Value, u64)> = vec![
+        ("whole string data uri", json!(uri), json!(uri), 0),
+        (
+            "unmodeled block with null and empty inline data",
+            json!([{"type": "text", "text": "\u{e9}t\u{e9}"}, byte_free]),
+            json!([
+                {"type": "input_text", "text": "\u{e9}t\u{e9}"},
+                {"type": "input_text", "text": byte_free.to_string()},
+            ]),
+            0,
+        ),
+        (
+            "uppercase scheme and base64 marker",
+            json!([{"type": "future_media", "payload": format!("DATA:image/png;BASE64,{b64}")}]),
+            json!([{"type": "input_text", "text": MEDIA_OMITTED_PLACEHOLDER}]),
+            1,
+        ),
+        (
+            "data uri string element beside non-ascii text",
+            json!(["\u{4e2d}\u{6587}", uri]),
+            json!([
+                {"type": "input_text", "text": "\u{4e2d}\u{6587}"},
+                {"type": "input_text", "text": MEDIA_OMITTED_PLACEHOLDER},
+            ]),
+            1,
+        ),
+    ];
+    for (name, content, expected, expected_delta) in rows {
+        // Arrange
+        let req = tool_result_request(content);
+        let before = responses_drop_count("tool_result_part_unsupported");
+
+        // Act
+        let wire = translate_to_json(&cfg(), &req);
+        let after = responses_drop_count("tool_result_part_unsupported");
+
+        // Assert
+        assert_eq!(wire["input"][1]["output"], expected, "{name}: {wire}");
+        assert_eq!(after - before, expected_delta, "{name}");
+        if expected_delta == 1 {
+            assert!(strings_holding(&wire, &b64).is_empty(), "{name}: {wire}");
+        }
+    }
+}

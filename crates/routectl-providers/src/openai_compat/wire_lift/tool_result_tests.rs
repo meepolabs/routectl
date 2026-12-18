@@ -1563,3 +1563,222 @@ mod nested_blocks_by_provenance {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 }
+
+/// Inline media in a kept tool-result element, through the whole request
+/// translation: the element becomes the media placeholder text, the request
+/// counts one drop, and the bytes are absent from every string on the wire.
+mod inline_media_elements {
+    use routectl_core::wire_check::{EditKind, EditSite, Leg, WireTap};
+    use routectl_core::{
+        ChatRequest, ContentPart, Message, MessageContent, RequestProvenance, Role,
+    };
+    use serde_json::{Value, json};
+
+    use crate::openai_compat::HistoryReasoning;
+    use crate::openai_compat::dialect::ReasoningDialect;
+    use crate::openai_compat::request::normalize;
+    use crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER;
+    use crate::tool_result_blocks::fixture::{png_base64, strings_holding};
+
+    const CLASS: &str = "tool_result_media_unrepresentable";
+
+    fn drop_count() -> u64 {
+        crate::translation_drop_metrics::translation_drop_snapshot()
+            .into_iter()
+            .find(|e| e.lane == "openai-compat" && e.drop_class == CLASS)
+            .map_or(0, |e| e.drop_count)
+    }
+
+    fn text(body: &str) -> Value {
+        json!({"type": "text", "text": body})
+    }
+
+    fn placeholder() -> Value {
+        text(MEDIA_OMITTED_PLACEHOLDER)
+    }
+
+    /// One user turn carrying one tool result with `content`, decoded through
+    /// `ContentPart`'s own deserializer.
+    fn result_turn(content: Value) -> Message {
+        let parts: Vec<ContentPart> = serde_json::from_value(json!([
+            {"type": "tool_result", "tool_use_id": "t1", "content": content}
+        ]))
+        .expect("blocks decode");
+        Message {
+            refusal: None,
+            role: Role::User,
+            content: MessageContent::Parts(parts),
+            reasoning: None,
+            reasoning_details: vec![],
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            extras: serde_json::Map::new(),
+        }
+    }
+
+    /// The wire body, the drop delta, the declared nested rewrites, and the
+    /// WARN events of one translation.
+    fn translate(
+        provenance: RequestProvenance,
+        content: Value,
+    ) -> (Value, u64, usize, Vec<routectl_testkit::CapturedEvent>) {
+        let tap = WireTap::default();
+        let mut req = ChatRequest {
+            model: "m".into(),
+            messages: vec![result_turn(content)].into(),
+            ..Default::default()
+        };
+        req.routectl_internal.provenance = provenance;
+        req.routectl_internal.wire_tap = Some(tap.clone());
+        let before = drop_count();
+        let mut body = Value::Null;
+        let events = routectl_testkit::capture_events(|| {
+            body = normalize(
+                "test",
+                &req,
+                ReasoningDialect::Passthrough,
+                HistoryReasoning::Auto,
+                None,
+            )
+            .expect("normalize");
+        });
+        let rewrites = tap
+            .take_request()
+            .edits(Leg::Request)
+            .iter()
+            .filter(|e| {
+                e.site() == EditSite::DialectFieldStrip
+                    && e.kind() == EditKind::Rewrite
+                    && e.path() == "/messages/*/content/*/content/*"
+            })
+            .count();
+        let warns = events
+            .into_iter()
+            .filter(|e| e.level == tracing::Level::WARN)
+            .collect();
+        (body, drop_count() - before, rewrites, warns)
+    }
+
+    /// Each kept element holding inline media becomes the placeholder; a
+    /// text sibling, non-ASCII included, keeps its place; a lone image still
+    /// hoists. Every request-wire provenance takes the same rule.
+    #[test]
+    fn inline_media_in_a_kept_tool_result_element_becomes_the_placeholder() {
+        let b64 = png_base64();
+        let uri = format!("data:image/png;base64,{b64}");
+        let rows: Vec<(&str, Value, Value)> = vec![
+            (
+                "file block with inline file_data",
+                json!([text("r\u{e9}sum\u{e9} \u{1f600}"),
+                       {"type": "file", "file": {"filename": "a.png", "file_data": uri}}]),
+                json!(format!(
+                    "r\u{e9}sum\u{e9} \u{1f600}\n\n{MEDIA_OMITTED_PLACEHOLDER}"
+                )),
+            ),
+            (
+                "untagged object holding a data uri in a nested array",
+                json!([{"result": {"pages": [[{"img": uri}]]}}]),
+                json!(MEDIA_OMITTED_PLACEHOLDER),
+            ),
+            (
+                "bare data uri string element",
+                json!(["\u{4e2d}\u{6587}", uri]),
+                json!(["\u{4e2d}\u{6587}", placeholder()]),
+            ),
+            (
+                "uppercase scheme and base64 marker",
+                json!([{"payload": format!("DATA:image/png;BASE64,{b64}")}]),
+                json!(MEDIA_OMITTED_PLACEHOLDER),
+            ),
+            (
+                "gemini inline_data object",
+                json!([{"inline_data": {"mime_type": "image/png", "data": b64}}]),
+                json!(MEDIA_OMITTED_PLACEHOLDER),
+            ),
+            (
+                "text block carrying media in another member",
+                json!([{"type": "text", "text": "kept", "attachment": uri}]),
+                json!(MEDIA_OMITTED_PLACEHOLDER),
+            ),
+        ];
+        for provenance in [
+            RequestProvenance::OpenaiIngress,
+            RequestProvenance::AnthropicIngress,
+        ] {
+            for (name, content, expected) in &rows {
+                // Act
+                let (body, delta, rewrites, warns) = translate(provenance, content.clone());
+
+                // Assert
+                assert!(
+                    strings_holding(&body, &b64).is_empty(),
+                    "{name} ({provenance:?}): bytes reached the wire: {body}"
+                );
+                assert_eq!(
+                    body["messages"][0]["content"], *expected,
+                    "{name} ({provenance:?})"
+                );
+                assert_eq!(delta, 1, "{name} ({provenance:?}): one count");
+                assert_eq!(rewrites, 1, "{name} ({provenance:?}): one declared rewrite");
+                assert!(
+                    warns
+                        .iter()
+                        .any(|e| e.field("what").is_some_and(|w| w.contains("inline media"))),
+                    "{name} ({provenance:?}): {warns:?}"
+                );
+                assert!(
+                    !format!("{warns:?}").contains(&b64[..64]),
+                    "{name} ({provenance:?}): payload in a log"
+                );
+            }
+        }
+    }
+
+    /// POSITIVE CONTROL: values that hold no bytes outside a media slot are
+    /// unchanged and nothing is counted: a string result that is itself a data
+    /// URI (the text the tool wrote), a text block whose own text quotes one,
+    /// an empty array, a file reference, an object with a null or empty
+    /// `inlineData`, and an image that hoists into the user message.
+    #[test]
+    fn a_tool_result_without_unsent_media_is_unchanged_and_not_counted() {
+        let b64 = png_base64();
+        let uri = format!("data:image/png;base64,{b64}");
+        let rows: Vec<(&str, Value, Value)> = vec![
+            ("whole string data uri", json!(uri), json!(uri)),
+            (
+                "text block quoting a data uri",
+                json!([text(&uri)]),
+                json!(uri),
+            ),
+            ("empty array", json!([]), json!("")),
+            (
+                "file reference",
+                json!([{"type": "file", "file": {"file_id": "file-kept"}}]),
+                json!([{"type": "file", "file": {"file_id": "file-kept"}}]),
+            ),
+            (
+                "null and empty inline data",
+                json!([{"inlineData": null, "inline_data": {}, "note": "\u{e9}"}]),
+                json!([{"inlineData": null, "inline_data": {}, "note": "\u{e9}"}]),
+            ),
+            (
+                "image block hoists",
+                json!([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}}]),
+                json!(""),
+            ),
+        ];
+        for (name, content, expected) in rows {
+            // Act
+            let (body, delta, _, _) = translate(RequestProvenance::OpenaiIngress, content);
+
+            // Assert
+            assert_eq!(body["messages"][0]["content"], expected, "{name}");
+            assert_eq!(delta, 0, "{name}: nothing counted");
+            assert!(
+                !body.to_string().contains(MEDIA_OMITTED_PLACEHOLDER),
+                "{name}: {body}"
+            );
+        }
+    }
+}

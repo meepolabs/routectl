@@ -525,3 +525,81 @@ fn unmodeled_blocks_forward_on_their_own_wire_and_drop_counted_elsewhere() {
     // Assert
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// A canonical tool turn's part holding inline media outside a media slot
+/// (a `file` part's `file_data`) becomes the placeholder text and the request
+/// counts one drop; a file reference and plain string content are unchanged.
+#[test]
+fn a_tool_turn_part_holding_inline_media_becomes_the_placeholder() {
+    use crate::tool_result_blocks::MEDIA_OMITTED_PLACEHOLDER;
+    use crate::tool_result_blocks::fixture::{png_base64, strings_holding};
+
+    let media_count = || {
+        crate::translation_drop_metrics::translation_drop_snapshot()
+            .into_iter()
+            .find(|e| {
+                e.lane == "openai-compat" && e.drop_class == "tool_result_media_unrepresentable"
+            })
+            .map_or(0, |e| e.drop_count)
+    };
+    let b64 = png_base64();
+    let uri = format!("data:image/png;base64,{b64}");
+    let tool = |content: MessageContent| Message {
+        tool_call_id: Some("call_1".into()),
+        ..message(Role::Tool, content)
+    };
+    let rows: Vec<(&str, Message, Value, u64)> = vec![
+        (
+            "inline file part",
+            tool(MessageContent::Parts(
+                serde_json::from_value(json!([
+                    text("caf\u{e9}"),
+                    {"type": "file", "file": {"filename": "a.png", "file_data": uri}}
+                ]))
+                .expect("parts decode"),
+            )),
+            json!([text("caf\u{e9}"), text(MEDIA_OMITTED_PLACEHOLDER)]),
+            1,
+        ),
+        (
+            "file reference",
+            tool(MessageContent::Parts(
+                serde_json::from_value(json!([file_part()])).expect("parts decode"),
+            )),
+            json!([file_part()]),
+            0,
+        ),
+        (
+            "whole string data uri",
+            tool(MessageContent::Text(uri.clone())),
+            json!(uri),
+            0,
+        ),
+    ];
+    for (name, msg, expected, expected_delta) in rows {
+        // Arrange
+        let req = ChatRequest {
+            model: "m".into(),
+            messages: vec![msg].into(),
+            ..Default::default()
+        };
+        let before = media_count();
+
+        // Act
+        let body = normalize(
+            "test",
+            &req,
+            ReasoningDialect::Passthrough,
+            HistoryReasoning::Auto,
+            None,
+        )
+        .expect("normalize");
+
+        // Assert
+        assert_eq!(body["messages"][0]["content"], expected, "{name}: {body}");
+        assert_eq!(media_count() - before, expected_delta, "{name}");
+        if expected_delta == 1 {
+            assert!(strings_holding(&body, &b64).is_empty(), "{name}: {body}");
+        }
+    }
+}
