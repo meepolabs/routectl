@@ -1,13 +1,15 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
+use super::Reader;
 use super::{CONFIG_SUBDIR, MARKER_FILE, check_child_env};
 #[cfg(unix)]
 use super::{DRAIN_GRACE, Pipe, Spawned, finish, spawn_piped};
+use std::cell::RefCell;
 #[cfg(unix)]
 use std::io::Read;
 #[cfg(unix)]
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -80,6 +82,48 @@ fn check_child_env_accepts_only_a_scratch_root_this_helper_laid_out() {
         if accepted {
             assert_eq!(checked.unwrap().as_os_str(), home, "{row}");
         }
+    }
+}
+
+std::thread_local! {
+    /// Where the runner hands the reader threads it detaches on this thread,
+    /// while a [`KeepDetached`] is installed here.
+    static DETACHED: RefCell<Option<Vec<Reader>>> = const { RefCell::new(None) };
+}
+
+/// Keep a reader thread the runner detached, when this thread collects
+/// them; otherwise drop it, detaching it as the runner does outside tests.
+pub(super) fn keep_detached(reader: Reader) {
+    DETACHED.with_borrow_mut(|kept| match kept {
+        Some(kept) => kept.push(reader),
+        None => drop(reader),
+    });
+}
+
+/// Collects the reader threads the runner detaches on this thread until it
+/// is taken or dropped, then restores whatever collected before it.
+#[cfg(unix)]
+struct KeepDetached {
+    previous: Option<Vec<Reader>>,
+}
+
+#[cfg(unix)]
+impl KeepDetached {
+    fn install() -> Self {
+        Self {
+            previous: DETACHED.replace(Some(Vec::new())),
+        }
+    }
+
+    fn take(self) -> Vec<Reader> {
+        DETACHED.with_borrow_mut(|kept| kept.take().unwrap_or_default())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for KeepDetached {
+    fn drop(&mut self) {
+        let _ = DETACHED.replace(self.previous.take());
     }
 }
 
@@ -183,54 +227,6 @@ fn wait_until_ready(path: &Path, bound: Duration) -> Result<(), String> {
     Ok(())
 }
 
-/// Sends its name once the thread that holds it exits: thread-local values
-/// are destroyed only after the thread's function has returned.
-#[cfg(unix)]
-struct ExitNote {
-    name: String,
-    exited: Sender<String>,
-}
-
-#[cfg(unix)]
-impl Drop for ExitNote {
-    fn drop(&mut self) {
-        let _ = self.exited.send(std::mem::take(&mut self.name));
-    }
-}
-
-#[cfg(unix)]
-std::thread_local! {
-    static ON_EXIT: std::cell::RefCell<Option<ExitNote>> = const { std::cell::RefCell::new(None) };
-}
-
-/// A child pipe that, on its first read, arranges for its reader thread to
-/// send `exited` the pipe's name as that thread exits.
-#[cfg(unix)]
-struct Watched {
-    pipe: Pipe,
-    exit: Option<(String, Sender<String>)>,
-}
-
-#[cfg(unix)]
-impl Watched {
-    fn new(pipe: Pipe, name: &str, exited: &Sender<String>) -> Self {
-        Self {
-            pipe,
-            exit: Some((name.to_owned(), exited.clone())),
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Read for Watched {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if let Some((name, exited)) = self.exit.take() {
-            ON_EXIT.with(|slot| *slot.borrow_mut() = Some(ExitNote { name, exited }));
-        }
-        self.pipe.read(buf)
-    }
-}
-
 /// How a lingering-pipe row ends its child.
 #[cfg(unix)]
 #[derive(Clone, Copy)]
@@ -250,8 +246,8 @@ struct Ended {
     note: Option<String>,
     /// How long the ending step took.
     took: Duration,
-    /// Where this run's two reader threads say they exited.
-    readers: Receiver<String>,
+    /// The reader threads this run detached instead of joining.
+    readers: Vec<Reader>,
     /// Still holding the descendant, which keeps both pipes open.
     release: Release,
 }
@@ -272,11 +268,8 @@ fn end_run(
         Ending::Overruns(_) | Ending::Dropped => "exec sleep 60",
     };
     let release = Release::for_dir(dir);
-    let (exited, readers) = mpsc::channel();
-    let mut spawned = spawn_piped(lingering_child(tail, dir), path, |name, pipe| {
-        Box::new(Watched::new(pipe, name, &exited))
-    });
-    drop(exited);
+    let detached = KeepDetached::install();
+    let mut spawned = spawn_piped(lingering_child(tail, dir), path, |_, pipe| pipe);
     let (sender, notes) = mpsc::channel();
     spawned.report = Box::new(move |note| {
         let _ = sender.send(note.to_owned());
@@ -295,7 +288,7 @@ fn end_run(
     Ok(Ended {
         note,
         took,
-        readers,
+        readers: detached.take(),
         release,
     })
 }
@@ -308,29 +301,39 @@ fn wait_out(spawned: Spawned, deadline: Duration) -> (Option<String>, Duration) 
     (failure, started.elapsed())
 }
 
-/// Wait until both of a run's reader threads have exited, naming those that
-/// did.
+/// Wait until both of a run's reader threads have finished, then join them.
+/// Leaves `readers` in place when they do not all finish within `bound`.
 #[cfg(unix)]
-fn readers_exited(readers: &Receiver<String>, bound: Duration) -> Result<(), String> {
+fn readers_exited(readers: &mut Vec<Reader>, bound: Duration) -> Result<(), String> {
+    let mut names: Vec<_> = readers
+        .iter()
+        .map(|reader| reader.thread().name())
+        .collect();
+    names.sort_unstable();
+    if names != [Some("test-child-stderr"), Some("test-child-stdout")] {
+        return Err(format!(
+            "this run detached the readers {names:?}, not its two"
+        ));
+    }
     let until = Instant::now() + bound;
-    let mut exited = Vec::new();
-    while exited.len() < 2 {
-        let left = until.saturating_duration_since(Instant::now());
-        match readers.recv_timeout(left) {
-            Ok(name) => exited.push(name),
-            Err(RecvTimeoutError::Timeout) => {
-                return Err(format!(
-                    "this run's reader threads did not both exit within {}ms; exited: {exited:?}",
-                    bound.as_millis()
-                ));
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(format!(
-                    "this run's pipes were let go without their reader threads reporting \
-                     an exit; exited: {exited:?}"
-                ));
-            }
+    while !readers.iter().all(Reader::is_finished) {
+        if Instant::now() >= until {
+            let running = readers
+                .iter()
+                .filter(|reader| !reader.is_finished())
+                .count();
+            return Err(format!(
+                "{running} of this run's reader threads did not exit within {}ms",
+                bound.as_millis()
+            ));
         }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for reader in readers.drain(..) {
+        reader
+            .join()
+            .map_err(|panic| format!("a reader thread panicked: {}", panic_text(&*panic)))?
+            .map_err(|why| format!("a reader thread failed to read: {why}"))?;
     }
     Ok(())
 }
@@ -415,13 +418,13 @@ fn a_descendant_holding_the_child_pipes_fails_the_run_within_a_bound() {
         for name in names {
             assert!(text.contains(name), "{row}: does not name {name:?}: {text}");
         }
-        assert_eq!(
-            ended.readers.try_recv(),
-            Err(mpsc::TryRecvError::Empty),
+        let mut readers = ended.readers;
+        assert!(
+            !readers.iter().any(Reader::is_finished),
             "{row}: a reader exited before its descendant was released"
         );
         ended.release.now();
-        if let Err(why) = readers_exited(&ended.readers, EXIT_BOUND) {
+        if let Err(why) = readers_exited(&mut readers, EXIT_BOUND) {
             panic!("{row}: {why}");
         }
     }
@@ -449,18 +452,18 @@ fn a_row_that_panics_still_releases_its_descendant() {
 
         // Assert
         assert_eq!(failure.as_deref(), Some("synthetic row failure"), "{row}");
-        let readers = kept.try_recv().expect("the row reached its failure");
-        if let Err(why) = readers_exited(&readers, EXIT_BOUND) {
+        let mut readers = kept.try_recv().expect("the row reached its failure");
+        if let Err(why) = readers_exited(&mut readers, EXIT_BOUND) {
             panic!("{row}: {why}");
         }
     }
 }
 
-/// A [`Watched`] pipe that, once its reader thread drops it, keeps that
-/// thread running until `gate` opens or [`EXIT_BOUND`] passes.
+/// A child pipe that, once its reader thread drops it, keeps that thread
+/// running until `gate` opens or [`EXIT_BOUND`] passes.
 #[cfg(unix)]
 struct HeldAfterDrop {
-    watched: Option<Watched>,
+    pipe: Option<Pipe>,
     dropped: Sender<String>,
     gate: Receiver<()>,
 }
@@ -468,14 +471,14 @@ struct HeldAfterDrop {
 #[cfg(unix)]
 impl Read for HeldAfterDrop {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.watched.as_mut().expect("a live pipe").read(buf)
+        self.pipe.as_mut().expect("a live pipe").read(buf)
     }
 }
 
 #[cfg(unix)]
 impl Drop for HeldAfterDrop {
     fn drop(&mut self) {
-        drop(self.watched.take());
+        drop(self.pipe.take());
         let _ = self.dropped.send("dropped".to_owned());
         let _ = self.gate.recv_timeout(EXIT_BOUND);
     }
@@ -486,21 +489,22 @@ impl Drop for HeldAfterDrop {
 fn a_reader_still_running_after_its_pipe_is_dropped_is_not_counted_as_exited() {
     // Arrange: both pipe wrappers are dropped at end of file, and their
     // reader threads then stay alive until the gates open.
-    let (exited, readers) = mpsc::channel();
     let (dropped, wrappers) = mpsc::channel();
-    let gates = std::cell::RefCell::new(Vec::new());
-    let mut spawned = spawn_piped(fixture_shell("exit 0"), "held reader", |name, pipe| {
+    let gates = RefCell::new(Vec::new());
+    let detached = KeepDetached::install();
+    let mut spawned = spawn_piped(fixture_shell("exit 0"), "held reader", |_, pipe| {
         let (open, gate) = mpsc::channel::<()>();
         gates.borrow_mut().push(open);
         Box::new(HeldAfterDrop {
-            watched: Some(Watched::new(pipe, name, &exited)),
+            pipe: Some(pipe),
             dropped: dropped.clone(),
             gate,
         })
     });
-    drop((exited, dropped));
+    drop(dropped);
     spawned.report = Box::new(|_| {});
     drop(spawned);
+    let mut readers = detached.take();
     for _ in 0..2 {
         wrappers
             .recv_timeout(EXIT_BOUND)
@@ -508,9 +512,9 @@ fn a_reader_still_running_after_its_pipe_is_dropped_is_not_counted_as_exited() {
     }
 
     // Act
-    let while_held = readers_exited(&readers, Duration::from_millis(300));
+    let while_held = readers_exited(&mut readers, Duration::from_millis(300));
     drop(gates);
-    let once_open = readers_exited(&readers, EXIT_BOUND);
+    let once_open = readers_exited(&mut readers, EXIT_BOUND);
 
     // Assert
     assert!(

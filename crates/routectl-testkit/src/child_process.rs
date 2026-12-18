@@ -251,14 +251,15 @@ impl Drop for Spawned {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let open: Vec<&str> = [
+        let readers = [
             ("stdout", self.stdout.take()),
             ("stderr", self.stderr.take()),
-        ]
-        .into_iter()
-        .filter(|(_, reader)| reader.as_ref().is_some_and(|reader| !reader.is_finished()))
-        .map(|(name, _)| name)
-        .collect();
+        ];
+        let open: Vec<&str> = readers
+            .iter()
+            .filter(|(_, reader)| reader.as_ref().is_some_and(|reader| !reader.is_finished()))
+            .map(|(name, _)| *name)
+            .collect();
         if !open.is_empty() {
             let note = format!(
                 "the {} child was dropped before its {} reached end of file; \
@@ -267,6 +268,12 @@ impl Drop for Spawned {
                 open.join(" and ")
             );
             (self.report)(&note);
+        }
+        #[cfg(test)]
+        for (_, reader) in readers {
+            if let Some(reader) = reader {
+                tests::keep_detached(reader);
+            }
         }
     }
 }
@@ -402,6 +409,8 @@ fn join_reader(reader: Option<Reader>, deadline: Instant) -> Drained {
 fn finished_by(reader: Reader, deadline: Instant) -> Option<Reader> {
     while !reader.is_finished() {
         if Instant::now() >= deadline {
+            #[cfg(test)]
+            tests::keep_detached(reader);
             return None;
         }
         std::thread::sleep(Duration::from_millis(10));
