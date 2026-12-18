@@ -227,10 +227,13 @@ Surfaces: [openai-compat](#openai-compat-surface) -
   and its endpoint (or its model, when the rejection names a model limit)
   is excluded for the rest of the request. The walk moves on to a target
   the exclusion does not cover only where the surface and fallback policy
-  allow it (complete and stream, a class that falls back, no
-  `x-routectl-disable-fallbacks`); otherwise the error is returned. It is
-  not field-repaired and teaches no learned capability; it counts once as
-  unlocalized. The one exception,
+  allow it (complete and stream, a class that falls back, fallback not
+  disabled by a truthy `x-routectl-disable-fallbacks`); otherwise this
+  error is returned at once, and a walk that runs out of targets returns
+  the error the exhausted-chain ranking chooses. It is not field-repaired
+  and teaches no learned capability; where learning is on and the target
+  is not a forwarded-credential one, it counts once as unlocalized
+  (`observe_transcript_rejection`). The one exception,
   on complete and stream only: when the rejection names one declared
   routectl edit (an operator payload extra or an auto-placed cache marker),
   routectl undoes it and retries the same target once. The anthropic-api

@@ -834,10 +834,12 @@ other native 400 or 422 (see [Same-target retry counts](#same-target-retry-count
 it is not retried on the same target, and the endpoint (or, when the
 rejection names a model limit, the model) is excluded for the rest of
 the request. Where the request may fall back (a completion or stream
-whose failure class falls back, sent without the
-`x-routectl-disable-fallbacks` header) the walk moves on to a remaining
-target the exclusion does not cover; otherwise, or when no such target
-remains, the error is returned. It is not field-repaired and teaches no
+whose failure class falls back, and fallback not disabled by a truthy
+`x-routectl-disable-fallbacks` header) the walk moves on to a remaining target the exclusion does not
+cover; otherwise this error is returned at once. A walk that runs out of
+targets returns the error the exhausted-chain ranking chooses (see
+[Same-target retry counts](#same-target-retry-counts-retryclasses)), which
+may be an earlier one. It is not field-repaired and teaches no
 learned capability. The one exception, on completions and streams only:
 when the rejection names one change routectl itself made to the request (an
 operator payload extra or an auto-placed cache marker), routectl undoes
