@@ -6,7 +6,7 @@
 
 use super::*;
 use routectl_core::{EligibilityReason, Message, MessageContent, Role, WalkCounts};
-use routectl_usage::{CHANNEL_CAPACITY, UsageWriter};
+use routectl_usage::{CHANNEL_CAPACITY, ShutdownOutcome, UsageWriter};
 
 const ROW_ID: &str = "observed-row";
 
@@ -76,8 +76,11 @@ struct ObservedRow {
 }
 
 impl Rig {
-    /// Finalize the capture by dropping it (or by `finish`), flush the
-    /// writer, and read the row back.
+    /// Finalize the capture by dropping it (or by `finish`), require the
+    /// writer to report a complete drain, and read the row back.
+    ///
+    /// `UsageWriter::shutdown` blocks, so an async test calls this from the
+    /// blocking pool, never on a runtime worker.
     fn persist(self, finish: impl FnOnce(UsageCapture)) -> ObservedRow {
         let Self {
             capture,
@@ -89,12 +92,17 @@ impl Rig {
         } = self;
         finish(capture);
         drop(handle);
-        writer.shutdown();
+        assert_eq!(
+            writer.shutdown(),
+            ShutdownOutcome::Drained,
+            "the usage writer must drain the finalized row before it is read"
+        );
         read_row(&db_path)
     }
 
-    /// Finalize and flush like [`Self::persist`], handing back the temp dir
-    /// so the caller reads the database before it is removed.
+    /// Finalize and require a complete drain like [`Self::persist`], handing
+    /// back the temp dir so the caller reads the database before it is
+    /// removed.
     fn persist_keeping_dir(self, finish: impl FnOnce(UsageCapture)) -> tempfile::TempDir {
         let Self {
             capture,
@@ -106,7 +114,11 @@ impl Rig {
         } = self;
         finish(capture);
         drop(handle);
-        writer.shutdown();
+        assert_eq!(
+            writer.shutdown(),
+            ShutdownOutcome::Drained,
+            "the usage writer must drain the finalized row before it is read"
+        );
         _dir
     }
 }

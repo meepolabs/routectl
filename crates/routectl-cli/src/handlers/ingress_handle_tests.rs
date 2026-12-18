@@ -21,6 +21,7 @@
 //! mapping without needing a server.
 
 use super::*;
+use crate::server::test_support::drain_usage_writer_strict;
 use axum::body::to_bytes;
 use routectl_core::{Error, UpstreamBody};
 use routectl_usage::{CHANNEL_CAPACITY, Outcome, UsageWriter};
@@ -105,21 +106,18 @@ impl CaptureRig {
         )
     }
 
-    /// Drop the producer handle, drain the writer, and return every
-    /// persisted row. The matrix tests assert exactly one row.
+    /// Drop the producer handle, require the writer to report a complete
+    /// drain, and return every persisted row. The matrix tests assert
+    /// exactly one row.
     ///
-    /// `UsageWriter::shutdown` joins the writer thread and is blocking, so
-    /// it must not run on a runtime worker. Offload it to a blocking thread
-    /// via `spawn_blocking` (works on any runtime flavor, including the
-    /// default current-thread one) rather than calling it inline.
+    /// A drain that times out fails here even when the row already landed,
+    /// so a passing read always follows a writer that finished. Every
+    /// capture built from this rig must be finalized or dropped first: a
+    /// live handle clone keeps the channel open and times the drain out.
     async fn flush_and_read(mut self) -> Vec<PersistedRow> {
-        // Drop our handle clone so the channel can close once the writer
-        // drops its own sender during shutdown.
         drop(self.handle.take());
         let writer = self.writer.take().expect("writer present");
-        tokio::task::spawn_blocking(move || writer.shutdown())
-            .await
-            .expect("usage writer shutdown task");
+        drain_usage_writer_strict(writer).await;
         let db = routectl_usage::open(&self.db_path).expect("open usage db");
         read_rows(&db)
     }
