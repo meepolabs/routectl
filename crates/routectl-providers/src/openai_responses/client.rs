@@ -181,8 +181,29 @@ impl OpenAiResponsesProvider {
     /// and `client_identity` cleared here, so the request translation's
     /// Mantle withholds and the signing transport can never disagree about
     /// the lane, and no codex identity rides an AWS-signed request.
+    pub fn new(cfg: OpenAiResponsesConfig) -> Self {
+        Self::build(cfg, cookies::default_cookie_path)
+    }
+
+    /// [`Self::new`] with the cookie jar at `cookie_path` instead of the
+    /// default path (`ROUTECTL_COOKIE_FILE`, else the config folder), so a
+    /// test reads and writes only a scratch jar it owns: the environment is
+    /// never consulted. The jar is still written back on drop only when
+    /// `persist_cookie_jar` is set, and a Mantle config still carries no jar.
+    #[cfg(any(test, feature = "test-utils"))]
+    #[must_use]
+    pub fn new_with_cookie_path_for_tests(
+        cfg: OpenAiResponsesConfig,
+        cookie_path: std::path::PathBuf,
+    ) -> Self {
+        Self::build(cfg, || Some(cookie_path))
+    }
+
     #[cfg_attr(not(feature = "bedrock"), allow(unused_mut))]
-    pub fn new(mut cfg: OpenAiResponsesConfig) -> Self {
+    fn build(
+        mut cfg: OpenAiResponsesConfig,
+        cookie_path: impl FnOnce() -> Option<std::path::PathBuf>,
+    ) -> Self {
         #[cfg(feature = "bedrock")]
         if cfg.mantle.is_some() {
             cfg.auth_kind = AuthKind::BedrockMantle;
@@ -226,7 +247,7 @@ impl OpenAiResponsesProvider {
         // `chatgpt-account-id` are not both covered by reqwest's
         // default cross-host strip list, so a followed 3xx could carry
         // the account id to an unintended host.
-        let cookie_path = cookies::default_cookie_path();
+        let cookie_path = cookie_path();
         let (client, cookie_jar) = match cookie_path.as_deref() {
             Some(path) => {
                 let jar = cookies::load_jar(path);

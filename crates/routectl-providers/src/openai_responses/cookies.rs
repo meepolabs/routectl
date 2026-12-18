@@ -192,7 +192,6 @@ mod tests {
     use super::*;
     use reqwest::cookie::CookieStore;
     use reqwest::header::HeaderValue;
-    use routectl_testkit::ScopedEnv;
 
     fn touch_jar_with(jar: &CookieStoreMutex, name: &str, value: &str) {
         let url = reqwest::Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
@@ -321,38 +320,49 @@ mod tests {
         );
     }
 
-    /// `#[serial_test::serial]` is the `ScopedEnv` contract -- see its
-    /// module docs. It also shares the lock with every other
-    /// env-mutating test in this binary, which `serial_test` can only
-    /// coordinate across participating tests.
+    /// The resolver reads the process environment, so each case runs in a
+    /// child process whose environment is built at spawn and the parent's is
+    /// never changed. `serial` keeps them off the env-mutating redirect tests.
     #[test]
     #[serial_test::serial]
     fn default_cookie_path_honors_env_override() {
-        let _cookie_file = ScopedEnv::set("ROUTECTL_COOKIE_FILE", "/tmp/routectl-cookie-test.json");
-        let p = default_cookie_path().expect("path");
-        assert_eq!(p, Path::new("/tmp/routectl-cookie-test.json"));
+        let scratch = tempfile::tempdir().expect("override scratch");
+        let planned = scratch.path().join("chatgpt.json").display().to_string();
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "default_cookie_path_honors_env_override",
+            &[("ROUTECTL_COOKIE_FILE", planned)],
+            |home| {
+                // Arrange
+                let named = std::env::var_os("ROUTECTL_COOKIE_FILE").expect("override set");
+
+                // Act
+                let p = default_cookie_path().expect("path");
+
+                // Assert
+                assert_eq!(p, Path::new(&named));
+                assert!(!p.starts_with(home), "the override beats the config home");
+            },
+        );
     }
 
     #[test]
     #[serial_test::serial]
     fn default_cookie_path_honors_xdg_config_home() {
-        // Arrange
-        let xdg = tempfile::tempdir().expect("xdg tempdir");
-        let home = tempfile::tempdir().expect("home tempdir");
-        let _cookie_file = ScopedEnv::unset("ROUTECTL_COOKIE_FILE");
-        let _xdg = ScopedEnv::set("XDG_CONFIG_HOME", xdg.path());
-        let _home = ScopedEnv::set("HOME", home.path());
+        routectl_testkit::child_process::in_child(
+            module_path!(),
+            "default_cookie_path_honors_xdg_config_home",
+            &[],
+            |home| {
+                // Act
+                let p = default_cookie_path().expect("path");
 
-        // Act
-        let p = default_cookie_path().expect("path");
-
-        // Assert
-        assert_eq!(
-            p,
-            xdg.path()
-                .join("routectl")
-                .join("cookies")
-                .join("chatgpt.json")
+                // Assert
+                assert_eq!(
+                    p,
+                    home.join("routectl").join("cookies").join("chatgpt.json")
+                );
+            },
         );
     }
 

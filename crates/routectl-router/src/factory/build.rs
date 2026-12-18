@@ -62,6 +62,25 @@ pub struct BuildOptions {
     /// to disk when the provider drops. `false` reads an existing jar and
     /// writes none: the posture of a read-only command. Default `true`.
     pub persist_cookie_jar: bool,
+    #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
+    cookie_path_for_tests: TestCookiePath,
+}
+
+/// A cookie-jar path a test injects in place of the default resolution.
+/// Its `Debug` shows only whether one is set.
+#[cfg(all(feature = "openai-responses", feature = "test-utils"))]
+#[derive(Clone, Default)]
+struct TestCookiePath(Option<std::path::PathBuf>);
+
+#[cfg(all(feature = "openai-responses", feature = "test-utils"))]
+impl std::fmt::Debug for TestCookiePath {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Some(<path>)"
+        } else {
+            "None"
+        })
+    }
 }
 
 impl Default for BuildOptions {
@@ -70,6 +89,8 @@ impl Default for BuildOptions {
             normalize_tools: true,
             mint_installation_id: true,
             persist_cookie_jar: true,
+            #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
+            cookie_path_for_tests: TestCookiePath::default(),
         }
     }
 }
@@ -95,6 +116,18 @@ impl BuildOptions {
     /// Set whether built providers write the cookie jar back on drop.
     pub const fn with_persist_cookie_jar(mut self, persist: bool) -> Self {
         self.persist_cookie_jar = persist;
+        self
+    }
+
+    /// Give every openai-responses provider this build makes the cookie jar
+    /// at `path` instead of the default resolution, which reads
+    /// `ROUTECTL_COOKIE_FILE` and the config folder. `path` belongs in a
+    /// scratch folder the test owns and keeps alive through construction,
+    /// and through the drained save on drop when the jar persists.
+    #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
+    #[must_use]
+    pub fn with_cookie_path_for_tests(mut self, path: std::path::PathBuf) -> Self {
+        self.cookie_path_for_tests = TestCookiePath(Some(path));
         self
     }
 }
@@ -402,7 +435,23 @@ async fn openai_responses_provider(ctx: &BuildContext<'_>) -> Result<Arc<dyn Pro
         return openai_responses_cloud_provider(ctx).await;
     };
     let cfg = openai_responses_config(ctx, base).await?;
-    Ok(Arc::new(OpenAiResponsesProvider::new(cfg)))
+    Ok(Arc::new(new_openai_responses(cfg, &ctx.opts)))
+}
+
+/// An openai-responses provider over `cfg`, on the test cookie path when
+/// `opts` carries one.
+#[cfg(feature = "openai-responses")]
+fn new_openai_responses(
+    cfg: OpenAiResponsesConfig,
+    opts: &BuildOptions,
+) -> OpenAiResponsesProvider {
+    #[cfg(feature = "test-utils")]
+    if let Some(path) = opts.cookie_path_for_tests.0.clone() {
+        return OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, path);
+    }
+    #[cfg(not(feature = "test-utils"))]
+    let _ = opts;
+    OpenAiResponsesProvider::new(cfg)
 }
 
 /// The provider config for an `openai-responses` entry over a base URL.
@@ -490,7 +539,7 @@ async fn openai_responses_cloud_provider(ctx: &BuildContext<'_>) -> Result<Arc<d
         cfg.header_extras = ctx.header_extras();
         cfg.user_agent = ctx.entry.user_agent.clone();
         cfg.mantle = Some(mantle_auth(ctx, region).await?);
-        return Ok(Arc::new(OpenAiResponsesProvider::new(cfg)));
+        return Ok(Arc::new(new_openai_responses(cfg, &ctx.opts)));
     }
     Err(cloud_unavailable(ctx.name))
 }
@@ -1580,3 +1629,7 @@ mod build_placeholder_tests;
 #[cfg(all(test, feature = "openai-responses"))]
 #[path = "responses_account_wire_tests.rs"]
 mod responses_account_wire_tests;
+
+#[cfg(all(test, unix, feature = "openai-responses"))]
+#[path = "cookie_path_isolation_tests.rs"]
+mod cookie_path_isolation_tests;

@@ -745,8 +745,9 @@ async fn whoami_lists_seats_grouped_by_provider() {
 // freshly-built binary path via `CARGO_BIN_EXE_routectl`, so no extra
 // dev-dependency (assert_cmd etc.) is needed.
 
-/// Point `XDG_CONFIG_HOME` and `HOME` at `dir` and drop `APPDATA`, so the
-/// spawned binary reads no real config folder, credentials or old folder.
+/// Point `XDG_CONFIG_HOME` and `HOME` at `dir` and drop `APPDATA` and
+/// `ROUTECTL_COOKIE_FILE`, so the spawned binary reads no real config folder,
+/// credentials, old folder or cookie jar.
 fn sandboxed<'a>(
     command: &'a mut std::process::Command,
     dir: &std::path::Path,
@@ -755,6 +756,7 @@ fn sandboxed<'a>(
         .env("XDG_CONFIG_HOME", dir)
         .env("HOME", dir)
         .env_remove("APPDATA")
+        .env_remove("ROUTECTL_COOKIE_FILE")
 }
 
 /// Run `routectl <args...>` with a sandboxed (empty) XDG dir and HOME and
@@ -2792,4 +2794,69 @@ fn config_check_exits_non_zero_for_a_pool_member_that_cannot_be_built() {
         "{stdout}"
     );
     assert!(!stdout.contains("seeded-access"), "{stdout}");
+}
+
+/// Run `routectl config check` over a Codex pool whose member builds, with
+/// `ROUTECTL_COOKIE_FILE` naming a probe on the spawned command: placed
+/// before `sandboxed` (as an inherited value would be) or after it. Returns
+/// whether the binary read the probe.
+#[cfg(unix)]
+fn config_check_reads_cookie_override(set_after_sandbox: bool) -> bool {
+    use routectl_testkit::cookie_probe::CookieFileProbe;
+
+    let tmp = tempfile::tempdir().unwrap();
+    seed_credentials(tmp.path(), &[("codex#seat-c", "seat-c@example.com")]);
+    let config_path = tmp.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "version = {CURRENT}\n\
+             [providers.seat-c]\n\
+             format = \"openai-responses\"\n\
+             base_url = \"https://chatgpt.com/backend-api/codex\"\n\
+             credential = \"oauth://codex#seat-c\"\n\
+             auth = \"bearer\"\n\
+             [pools.beta]\n\
+             members = [\"seat-c\"]\n\
+             [models.gpt]\n\
+             provider = \"beta\"\n\
+             upstream = \"gpt-5-codex\"\n"
+        ),
+    )
+    .unwrap();
+    let probe_dir = tempfile::tempdir().unwrap();
+    let probe = CookieFileProbe::arm(&probe_dir.path().join("chatgpt.json"));
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_routectl"));
+    if !set_after_sandbox {
+        command.env("ROUTECTL_COOKIE_FILE", probe.path());
+    }
+    sandboxed(&mut command, tmp.path());
+    if set_after_sandbox {
+        command.env("ROUTECTL_COOKIE_FILE", probe.path());
+    }
+    let out = command
+        .args(["--config", config_path.to_str().unwrap(), "config", "check"])
+        .output()
+        .expect("spawn routectl binary");
+    assert!(
+        out.status.success(),
+        "the member builds: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    probe.was_read_within(std::time::Duration::from_millis(300))
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sandbox_keeps_a_cookie_file_override_from_the_spawned_binary() {
+    // Act
+    let read_through_sandbox = config_check_reads_cookie_override(false);
+    let read_when_set_after = config_check_reads_cookie_override(true);
+
+    // Assert
+    assert!(!read_through_sandbox, "the sandbox must drop the override");
+    assert!(
+        read_when_set_after,
+        "control: the binary reads an override it sees"
+    );
 }

@@ -809,6 +809,10 @@ mod e2e_tests;
 #[path = "redirect_tests.rs"]
 mod redirect_tests;
 
+#[cfg(all(test, unix))]
+#[path = "cookie_path_isolation_tests.rs"]
+mod cookie_path_isolation_tests;
+
 #[cfg(test)]
 #[path = "excerpt_tests.rs"]
 mod excerpt_tests;

@@ -39,6 +39,9 @@ pub mod bench_fixtures;
 
 pub mod child_process;
 
+#[cfg(unix)]
+pub mod cookie_probe;
+
 pub mod loopback_vectors;
 
 pub mod redirect_pin;

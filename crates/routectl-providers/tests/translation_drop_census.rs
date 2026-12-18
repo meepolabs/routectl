@@ -194,6 +194,7 @@ const EXPECTED_TEST_FILES: &[&str] = &[
     "openai_responses/auth_wiring_tests.rs",
     "openai_responses/client_identity_wire_tests.rs",
     "openai_responses/conversation_identity_tests.rs",
+    "openai_responses/cookie_path_isolation_tests.rs",
     "openai_responses/e2e_tests.rs",
     "openai_responses/empty_optional_complete_tests.rs",
     "openai_responses/empty_optional_tests.rs",

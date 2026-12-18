@@ -69,6 +69,38 @@ pub async fn build_router_from_config(
     config: Arc<Config>,
     secrets: Arc<dyn SecretStore>,
 ) -> Result<Router> {
+    let opts =
+        routectl_router::BuildOptions::new().with_normalize_tools(config.cache.normalize_tools);
+    build_router_with_options(config, secrets, opts).await
+}
+
+/// [`build_router_from_config`] with every openai-responses provider's cookie
+/// jar at `cookie_path` instead of the default resolution, which reads
+/// `ROUTECTL_COOKIE_FILE` and the config folder.
+///
+/// For tests that build a `Router` and never assert a jar save or reload:
+/// such a caller may hand in a non-existent path inside a scratch folder it
+/// holds at least until this returns, with `persist_cookie_jar` left as
+/// built (the save on drop then lands in that scratch or fails quietly). A
+/// test that asserts a save or a reload must own the scratch folder until
+/// the dropped providers' saves have drained.
+#[cfg(test)]
+pub async fn build_router_from_config_with_cookie_path_for_tests(
+    config: Arc<Config>,
+    secrets: Arc<dyn SecretStore>,
+    cookie_path: std::path::PathBuf,
+) -> Result<Router> {
+    let opts = routectl_router::BuildOptions::new()
+        .with_normalize_tools(config.cache.normalize_tools)
+        .with_cookie_path_for_tests(cookie_path);
+    build_router_with_options(config, secrets, opts).await
+}
+
+async fn build_router_with_options(
+    config: Arc<Config>,
+    secrets: Arc<dyn SecretStore>,
+    opts: routectl_router::BuildOptions,
+) -> Result<Router> {
     // The whole shared validation suite, in its one deterministic order,
     // BEFORE any construction. Running the suite rather than a hand-picked
     // subset is what keeps this builder's accept set identical to the one
@@ -94,9 +126,6 @@ pub async fn build_router_from_config(
     }
 
     let mut router = Router::new(config.clone());
-
-    let opts =
-        routectl_router::BuildOptions::new().with_normalize_tools(config.cache.normalize_tools);
 
     // v0.6.0: walk `[models]` once, building one provider per unique
     // non-Bedrock provider entry (cached) and one provider per Bedrock
@@ -156,3 +185,7 @@ mod router_build_tests;
 #[cfg(test)]
 #[path = "advisory_cadence_tests.rs"]
 mod advisory_cadence_tests;
+
+#[cfg(all(test, unix))]
+#[path = "router_build_cookie_path_tests.rs"]
+mod router_build_cookie_path_tests;

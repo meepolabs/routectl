@@ -10595,6 +10595,10 @@ Dev-dependency crate: shared test doubles and harnesses every other crate's
   bounded pipe drain that fails when a descendant keeps a pipe open or a read
   fails, a drop that never waits on the pipes and reports any still open, and
   a pass marker; callable from any crate's tests
+- `src/cookie_probe.rs` -- `CookieFileProbe` (a FIFO at a scratch cookie-jar
+  path reporting blocking reads and atomic replacement separately) and
+  `in_child_with_cookie_override`, which runs a test body in a child whose
+  `ROUTECTL_COOKIE_FILE` names a scratch path; unix only
 
 ## scripts/ -- the capture container path and fixture promotion
 
