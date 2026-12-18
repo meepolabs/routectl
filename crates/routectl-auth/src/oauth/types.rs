@@ -39,8 +39,9 @@ pub fn unix_now() -> u64 {
 }
 
 /// Newtype wrapping a sensitive `String` so that:
-/// - `Debug` redacts the inner value (so `tracing::debug!(?record)`
-///   never leaks tokens)
+/// - `Debug` redacts the inner value, so a record embedding it prints
+///   no token bytes; identity fields are kept out by each record's own
+///   `Debug`
 /// - `Drop` zeroizes the inner buffer (so freed allocations do not
 ///   leave token bytes lingering in the heap)
 /// - `Serialize`/`Deserialize` round-trip the raw String (the on-disk
@@ -98,7 +99,7 @@ impl<'de> Deserialize<'de> for SecretToken {
 /// the upstream token endpoint response. `expires_at_unix` is
 /// computed at exchange time as `now + expires_in` so a clock jump on
 /// disk does not corrupt validity.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TokenRecord {
     /// Access token presented to the upstream provider.
@@ -157,9 +158,36 @@ fn default_token_type() -> String {
     "Bearer".into()
 }
 
+/// `token_type` is free text from the token endpoint, so `Debug` shows a
+/// fixed label: `Bearer` (compared case-insensitively, as OAuth does) or
+/// `[OTHER]`.
+const fn token_type_label(token_type: &str) -> &'static str {
+    if token_type.eq_ignore_ascii_case("bearer") {
+        "Bearer"
+    } else {
+        "[OTHER]"
+    }
+}
+
+impl fmt::Debug for TokenRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TokenRecord")
+            .field("access_token", &!self.access_token.expose().is_empty())
+            .field("refresh_token", &!self.refresh_token.expose().is_empty())
+            .field("token_type", &token_type_label(&self.token_type))
+            .field("expires_at_unix", &self.expires_at_unix)
+            .field("scope_count", &self.scopes.len())
+            .field("account", &self.account)
+            .field("obtained_at_unix", &self.obtained_at_unix)
+            .field("session_id", &self.session_id.is_some())
+            .field("cloud_project_id", &self.cloud_project_id.is_some())
+            .finish()
+    }
+}
+
 /// Operator-facing identity bits associated with a credential, shown by
 /// `routectl whoami`. Best-effort and never trusted for authentication.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct AccountInfo {
     /// Account email, when known.
@@ -168,6 +196,15 @@ pub struct AccountInfo {
     /// Stable account identifier, when known.
     #[serde(default)]
     pub account_id: Option<String>,
+}
+
+impl fmt::Debug for AccountInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountInfo")
+            .field("email", &self.email.is_some())
+            .field("account_id", &self.account_id.is_some())
+            .finish()
+    }
 }
 
 impl TokenRecord {
@@ -234,7 +271,7 @@ pub(crate) fn seat_description(seat: &str) -> String {
 /// `provider` key. An old single-seat file therefore parses
 /// identically, and the get/upsert/remove accessors already take the
 /// composite key verbatim (the key is just a string).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CredentialsFile {
     /// On-disk schema version.
@@ -242,6 +279,17 @@ pub struct CredentialsFile {
     /// Stored records keyed by provider seat.
     #[serde(default)]
     pub providers: BTreeMap<String, TokenRecord>,
+}
+
+/// Seat keys carry operator-chosen labels after `#`, so `Debug` shows how
+/// many seats there are, not which.
+impl fmt::Debug for CredentialsFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialsFile")
+            .field("schema_version", &self.schema_version)
+            .field("seat_count", &self.providers.len())
+            .finish()
+    }
 }
 
 impl Default for CredentialsFile {
@@ -435,17 +483,6 @@ mod tests {
     }
 
     #[test]
-    fn debug_token_record_redacts_tokens() {
-        let rec = rec_at(123);
-        let dbg = format!("{rec:?}");
-        // The inner SecretToken's Debug must not leak the literal
-        // value of either the access or refresh token.
-        assert!(!dbg.contains("tok\""), "access token leaked in {dbg}");
-        assert!(!dbg.contains("rtok\""), "refresh token leaked in {dbg}");
-        assert!(dbg.contains("REDACTED"));
-    }
-
-    #[test]
     fn seat_key_unlabeled_is_bare_provider() {
         // Arrange / Act
         let key = seat_key("anthropic", None);
@@ -605,3 +642,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "types_debug_tests.rs"]
+mod debug_tests;
