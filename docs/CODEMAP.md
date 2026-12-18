@@ -6973,8 +6973,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `/v1/*` host refusal (403) in the route's API-format error envelope
 - `src/server/file_watch.rs` -- `notify-debouncer-full` fs-watch task; watches
   the parent dirs of `config.toml` / `credentials.json`, basename-routes
-  events back to a `ReloadRequest::{Config,Credentials}` channel; debounce
-  coalesces tempfile + rename bursts
+  events back to a `ReloadRequest::{Config,Credentials}` channel; at most
+  one request per target per debounced batch (a tempfile + rename lands in
+  one batch; a burst of plain writes can span several)
 - `src/server/purge_settlement.rs` -- DAEMON-OWNED settlement of admitted
   capability purges: `SettlementTracker` (in-flight count + `Notify` +
   closed flag + an unaccounted-settlement channel), `SettlingPurge` (a learned
