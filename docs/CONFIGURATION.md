@@ -417,7 +417,8 @@ upstream needs them.
 - `account_id_ref` (`openai-responses` only) -- a reference to the
   ChatGPT account id, for a `base_url` on the Codex host. Optional with an
   `oauth://codex` login (read from the login), required with a static
-  credential there, refused anywhere else. See
+  credential there, refused anywhere else. An `oauth://codex#<label>`
+  reference reads the account id recorded for that seat at login. See
   [ChatGPT / Codex provider](#chatgpt--codex-provider).
 - `cloud_project_id` (`gemini-cloud-code` only, a format that is under
   development, not ready to use): the Cloud Code project id. See

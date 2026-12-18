@@ -14,7 +14,8 @@ impl OAuthStore {
     /// responses omit it). The `chatgpt_account_id` is stable across
     /// token rotations, so the openai-responses factory reads it once
     /// at build time to populate `OpenAiResponsesConfig.account_id`
-    /// when the operator omits `account_id_ref` on an `oauth://` ref.
+    /// for the seat an `oauth://` `account_id_ref` names, or for the
+    /// bearer's seat when `account_id_ref` is omitted.
     pub async fn peek_account_id(&self, provider: &str) -> Option<String> {
         self.inner
             .file
