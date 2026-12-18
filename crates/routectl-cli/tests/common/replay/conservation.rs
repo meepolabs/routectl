@@ -486,9 +486,17 @@ impl ConservationRun {
         DiagnosticOutcome::classify(counts, self.failures)
     }
 
-    /// Terminal output: one line per lane, one per exception, then the
-    /// verdict. Every line is bounded -- no body value appears here.
+    /// Terminal output: [`Self::summary_lines`], then the verdict line.
     pub fn report_lines(&self) -> Vec<String> {
+        let mut out = self.summary_lines();
+        out.push(format!("conservation: {}", self.verdict()));
+        out
+    }
+
+    /// One line per lane, one per exception, the unloadable count, then
+    /// every degradation and failure; no verdict. Every line is bounded --
+    /// no body value appears here.
+    pub fn summary_lines(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .lanes
             .iter()
@@ -527,7 +535,6 @@ impl ConservationRun {
         for failure in &self.failures {
             out.push(format!("conservation: FAILURE {failure}"));
         }
-        out.push(format!("conservation: {}", self.verdict()));
         out
     }
 }

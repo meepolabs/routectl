@@ -139,9 +139,21 @@ fn run_conservation() -> ConservationRun {
 /// so every non-gateable lane rule applies in full: a populated lane fails
 /// on any unexplained divergence and on any exception it never exercised.
 fn private_conservation_at(root: &Path) -> DiagnosticOutcome {
+    let (lines, outcome) = private_conservation_report(root);
+    for line in lines {
+        eprintln!("{line}");
+    }
+    outcome
+}
+
+/// The lines [`private_conservation_at`] prints, and its outcome. The
+/// lines are the run's bounded summary without the committed run's
+/// verdict line: the private run's verdict is the outcome's prefix, and
+/// an internal `PASS` printed ahead of an `UNUSABLE` would contradict it.
+fn private_conservation_report(root: &Path) -> (Vec<String>, DiagnosticOutcome) {
     let corpus = match load_private_corpus(root) {
         Ok(corpus) => corpus,
-        Err(unavailable) => return unavailable.into(),
+        Err(unavailable) => return (Vec::new(), unavailable.into()),
     };
     let loaded = corpus.fixtures.len();
     let live_box = live_box_root_loaded(corpus);
@@ -156,10 +168,7 @@ fn private_conservation_at(root: &Path) -> DiagnosticOutcome {
         &gated,
         &baseline,
     );
-    for line in run.report_lines() {
-        eprintln!("{line}");
-    }
-    run.into_outcome(loaded)
+    (run.summary_lines(), run.into_outcome(loaded))
 }
 
 /// Adjudicate already-walked roots. Split out from [`run_conservation`]
@@ -420,6 +429,53 @@ fn a_private_root_of_only_unloadable_entries_is_unusable() {
         panic!("expected UNUSABLE, got {}", outcome.report("t"));
     };
     assert_eq!((counts.loaded, counts.unloadable), (0, 1));
+}
+
+/// The private run prints no internal verdict line: its verdict is the
+/// outcome. The control is the same run's committed-style report, which
+/// does end in one, so the absence is the private path's choice and not
+/// an empty run.
+#[test]
+fn the_private_run_prints_no_internal_verdict_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let broken = tmp.path().join("req-unloadable");
+    plant_fixture(&broken);
+    std::fs::remove_file(broken.join(common::replay::loader::META_JSON)).unwrap();
+    let (gated, baseline) = committed_inputs();
+    let control = adjudicate(
+        &[CorpusSlice {
+            label: "live-box",
+            fixtures: &[],
+            unloadable: 1,
+            gateable: false,
+        }],
+        &gated,
+        &baseline,
+    )
+    .report_lines();
+    let is_verdict = |l: &String| {
+        [
+            "conservation: PASS",
+            "conservation: FAIL",
+            "conservation: DEGRADED",
+        ]
+        .contains(&l.as_str())
+    };
+    assert!(
+        control.iter().any(is_verdict),
+        "control: the full report ends in a verdict: {control:?}"
+    );
+
+    let (lines, outcome) = private_conservation_report(tmp.path());
+
+    assert_eq!(outcome.prefix(), "UNUSABLE", "{}", outcome.report("t"));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "conservation: unloadable entries 1"),
+        "the bounded summary still prints: {lines:?}"
+    );
+    assert!(!lines.iter().any(is_verdict), "{lines:?}");
 }
 
 #[test]
