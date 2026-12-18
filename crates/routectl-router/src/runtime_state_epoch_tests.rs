@@ -115,6 +115,11 @@ fn the_epoch_advances_on_each_breaker_transition_and_nowhere_else() {
             |s, t| {
                 let debit = s.record_failure_debit(t + COOLDOWN, OUTCOME, s.epoch());
                 assert!(!debit.opened, "premise: the disabled breaker closes");
+                assert_eq!(
+                    s.gate_status(t + COOLDOWN).circuit,
+                    CircuitPhase::Closed,
+                    "probe failure with the breaker disabled closes: circuit closed"
+                );
                 assert!(!s.half_open_probe_in_flight(), "slot freed");
             },
             1,
