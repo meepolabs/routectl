@@ -63,7 +63,7 @@ const ANTHROPIC: &str = "format = \"anthropic-messages\"\nbase_url = \"https://a
 
 /// Two models over one labeled Anthropic login (`anthropic#work`, entries
 /// `seat-z` and `seat-b`) and one over an API key (`#gamma`).
-fn seats_config() -> String {
+pub(super) fn seats_config() -> String {
     format!(
         "version = {CURRENT_CONFIG_VERSION}\n\
          [providers.seat-z]\n{ANTHROPIC}credential = \"oauth://anthropic#work\"\n\
@@ -77,7 +77,7 @@ fn seats_config() -> String {
 }
 
 /// A router over [`seats_config`] with each model hand-installed.
-fn seats_router() -> Router {
+pub(super) fn seats_router() -> Router {
     let config = parse_config(&seats_config()).expect("fixture parses");
     let mut router = Router::new(Arc::new(config));
     let provider: Arc<dyn Provider> = Arc::new(Failing);
@@ -98,7 +98,7 @@ fn seats_router() -> Router {
 }
 
 /// A status state over `swap`, its attention memory started `uptime` ago.
-fn state_over(
+pub(super) fn state_over(
     swap: Arc<ArcSwap<Router>>,
     meta: Arc<DaemonMeta>,
     config_path: Option<std::path::PathBuf>,
@@ -114,11 +114,11 @@ fn state_over(
     (Arc::new(status), app)
 }
 
-fn swap_of(router: Router) -> Arc<ArcSwap<Router>> {
+pub(super) fn swap_of(router: Router) -> Arc<ArcSwap<Router>> {
     Arc::new(ArcSwap::from_pointee(router))
 }
 
-const LONG_UP: Duration = Duration::from_hours(1);
+pub(super) const LONG_UP: Duration = Duration::from_hours(1);
 
 async fn send(state: &Arc<StatusState>, method: &str) -> (StatusCode, Value) {
     let resp = status_router()
@@ -887,4 +887,59 @@ async fn each_build_is_recorded_on_the_attention_counters() {
         state.observability.accounts.last_available.lock().is_none(),
         "control: another panel's counters are untouched"
     );
+}
+
+/// Two reads of the live daemon sample in one order and reconcile in the
+/// other: the first sampled before the account was marked unusable and with a
+/// doctor report, the second after and without one. The older read, reconciled
+/// last, renders its own instant and its own doctor coverage, and does not show
+/// the account recovered; the next read keeps the item's first start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_sampled_before_a_newer_one_renders_its_own_panel_without_reversing_it() {
+    // Arrange
+    let swap = swap_of(seats_router());
+    let (state, _app) = state_over(Arc::clone(&swap), DaemonMeta::for_test(), None, LONG_UP);
+    let attention = &state.attention;
+    let older_gather = attention.doctor_gather_ended(attention.doctor_gather_began());
+    let (older, older_sources) = read_sources(&state, Some(Vec::new()));
+    let older_ms = older_sources.now_ms;
+    assert!(
+        swap.load()
+            .mark_credential_unusable_for_tests("m-b", UnusableCause::NotLoggedIn)
+    );
+    let newer_gather = attention.doctor_gather_ended(attention.doctor_gather_began());
+    let (newer, newer_sources) = read_sources(&state, None);
+    let newer_panel = attention.build_sampled(newer, newer_gather, newer_sources);
+
+    // Act
+    let older_panel = attention.build_sampled(older, older_gather, older_sources);
+    let next = read(&state).await;
+
+    // Assert
+    let as_json = |panel: &AttentionPanel| serde_json::to_value(panel).expect("serializes");
+    let (newer_json, older_json) = (as_json(&newer_panel), as_json(&older_panel));
+    let unusable = |json: &Value| {
+        json["items"]
+            .as_array()
+            .expect("items array")
+            .iter()
+            .find(|item| item["kind"] == "account_unusable")
+            .cloned()
+    };
+    let listed = unusable(&newer_json).unwrap_or_else(|| panic!("premise: {newer_json}"));
+    assert_eq!(listed["state"], "active", "premise: {newer_json}");
+    assert_eq!(newer_json["coverage"]["doctor"], "unavailable", "premise");
+    assert_eq!(
+        older_json["coverage"]["doctor"], "current",
+        "its own coverage"
+    );
+    assert_eq!(unusable(&older_json), None, "{older_json}");
+    assert_eq!(older_json["counts"]["recovered"], 0, "{older_json}");
+    assert!(
+        older_ms <= listed["since_ms"].as_i64().expect("dated"),
+        "premise"
+    );
+    let kept = unusable(&next["data"]).unwrap_or_else(|| panic!("listed: {next}"));
+    assert_eq!(kept["state"], "active", "{next}");
+    assert_eq!(kept["since_ms"], listed["since_ms"], "{next}");
 }

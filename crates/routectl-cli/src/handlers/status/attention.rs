@@ -25,7 +25,9 @@ use routectl_router::{
 };
 use serde::Serialize;
 
-use super::attention_memory::{AttentionMemory, DoctorCoverage};
+use super::attention_memory::{
+    AttentionMemory, DoctorCoverage, DoctorGather, DoctorRead, GatherBegan, SampleTicket,
+};
 use super::router_view::{AccountCredential, StatusRouterView};
 use super::usage_health::LedgerHealth;
 use super::vocabulary::codes;
@@ -91,20 +93,48 @@ impl AttentionState {
         }
     }
 
-    fn build(&self, sources: AttentionSources) -> AttentionPanel {
-        let coverage = match sources.doctor_findings {
-            Some(_) => DoctorCoverage::Current,
-            None => DoctorCoverage::Unavailable,
+    /// Marks this daemon's next doctor gather as begun, before its first I/O.
+    pub(super) fn doctor_gather_began(&self) -> GatherBegan {
+        self.memory.doctor_gather_began()
+    }
+
+    /// Marks the doctor gather that `began` as ended, once it returned.
+    pub(super) fn doctor_gather_ended(&self, began: GatherBegan) -> DoctorGather {
+        self.memory.doctor_gather_ended(began)
+    }
+
+    /// The panel for the read that sampled `sources` under `ticket`, its
+    /// doctor findings (when it has any) gathered over `gather`.
+    fn build_sampled(
+        &self,
+        ticket: SampleTicket,
+        gather: DoctorGather,
+        sources: AttentionSources,
+    ) -> AttentionPanel {
+        let doctor = match sources.doctor_findings {
+            Some(_) => DoctorRead::Current(gather),
+            None => DoctorRead::Unavailable,
         };
-        let attention = self.memory.build(inputs_from(sources), coverage);
+        let attention = self
+            .memory
+            .build_sampled(ticket, inputs_from(sources), doctor);
         AttentionPanel {
             verdict: attention.verdict,
             counts: attention.counts,
             coverage: Coverage {
-                doctor: coverage_token(coverage),
+                doctor: coverage_token(doctor.coverage()),
             },
             items: attention.items,
         }
+    }
+
+    /// [`Self::build_sampled`] for sources gathered and sampled now, as the
+    /// next read.
+    #[cfg(test)]
+    fn build(&self, sources: AttentionSources) -> AttentionPanel {
+        let gather = self.memory.gathered_now();
+        let (ticket, ()) = self.memory.sample_with(|| ());
+        self.build_sampled(ticket, gather, sources)
     }
 }
 
@@ -365,7 +395,7 @@ fn duration_ms(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The daemon facts a read copies, taken on the async side.
+/// The daemon facts a read copies.
 struct DaemonReads {
     poll_state: Option<UsagePollState>,
     refresh_failures: BTreeMap<String, RefreshFailure>,
@@ -386,9 +416,24 @@ impl DaemonReads {
     }
 }
 
+/// One read's sources and the ticket that orders it against every other read
+/// of the daemon's list. The router snapshot and the daemon facts are both
+/// taken inside the ticketed sample, so a read's ticket orders all of them.
+fn read_sources(
+    state: &StatusState,
+    doctor_findings: Option<Vec<Finding>>,
+) -> (SampleTicket, AttentionSources) {
+    let attention = &state.attention;
+    attention.memory.sample_with(|| {
+        let view = state.router.view();
+        let daemon = DaemonReads::of(state);
+        sample_sources(&view, daemon, attention.started, doctor_findings)
+    })
+}
+
 /// Read every router source from one snapshot at one pinned instant: the
 /// monotonic half of the account readings' stamp anchors every elapsed age.
-fn read_sources(
+fn sample_sources(
     view: &StatusRouterView,
     daemon: DaemonReads,
     started: Instant,
@@ -428,29 +473,37 @@ fn read_sources(
 
 /// The panel for the standalone route: gathers its own no-network doctor
 /// report first, then builds the list from it.
-pub(super) async fn build(state: &StatusState) -> Panel<AttentionPanel> {
+pub(super) async fn build(state: &Arc<StatusState>) -> Panel<AttentionPanel> {
+    #[cfg(test)]
+    state.test_hooks.hold_before_gather.pass().await;
+    let began = state.attention.doctor_gather_began();
     let doctor_findings = super::doctor::report_fail_findings(state).await;
-    build_with_doctor(state, doctor_findings).await
+    let gather = state.attention.doctor_gather_ended(began);
+    build_with_doctor(state, doctor_findings, gather).await
 }
 
 /// The panel over doctor Fail findings the caller already holds (`None` when
-/// it could build no report), so a caller that built the doctor panel in the
-/// same request does not gather a second report.
+/// it could build no report), gathered over `gather`, so a caller that built
+/// the doctor panel in the same request does not gather a second report.
 pub(super) async fn build_with_doctor(
-    state: &StatusState,
+    state: &Arc<StatusState>,
     doctor_findings: Option<Vec<Finding>>,
+    gather: DoctorGather,
 ) -> Panel<AttentionPanel> {
-    let view = state.router.view();
-    let daemon = DaemonReads::of(state);
-    let attention = Arc::clone(&state.attention);
+    #[cfg(test)]
+    state.test_hooks.hold_before_sample.pass().await;
+    let sampled = Arc::clone(state);
     let panel = guard_panel(
         &state.builder_capacity,
         SCHEMA_VERSION,
         codes::DB_UNAVAILABLE,
         move || {
-            let sources = read_sources(&view, daemon, attention.started, doctor_findings);
+            let (ticket, sources) = read_sources(&sampled, doctor_findings);
+            #[cfg(test)]
+            futures::executor::block_on(sampled.test_hooks.hold_before_reconcile.pass());
             let as_of = utc_rfc3339(sources.now_ms);
-            Panel::available(SCHEMA_VERSION, as_of, attention.build(sources))
+            let data = sampled.attention.build_sampled(ticket, gather, sources);
+            Panel::available(SCHEMA_VERSION, as_of, data)
         },
     )
     .await;
@@ -471,6 +524,10 @@ mod tests;
 #[cfg(test)]
 #[path = "attention_wire_tests.rs"]
 mod wire_tests;
+
+#[cfg(test)]
+#[path = "attention_order_wire_tests.rs"]
+mod order_wire_tests;
 
 #[cfg(test)]
 #[path = "attention_retrying_tests.rs"]

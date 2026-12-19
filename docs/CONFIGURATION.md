@@ -6521,7 +6521,11 @@ should read `panels.attention` from it rather than also polling
   the routes a `provider_failing` item names; null on every other kind).
   A `doctor_failure` item carries the
   finding's remediation there and a null `fix`. Times are epoch ms; a key a
-  kind does not use is null.
+  kind does not use is null. When concurrent reads finish out of order, a
+  read that observed the daemon before a newer one renders only what both
+  agree on and leaves the remembered history unchanged; on that read
+  `since_ms` or `recovered_at_ms` may be null, and the next read shows the
+  remembered times again.
 
 The kinds form a closed set: `pool_empty` (a pool with seats configured and
 none usable; the only `broken` kind), `provider_failing` (two or more

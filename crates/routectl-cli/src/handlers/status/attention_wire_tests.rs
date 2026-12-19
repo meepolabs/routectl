@@ -1,9 +1,11 @@
 //! `/status/attention` on the wire: the aggregate member serializes what the
-//! standalone route does, the aggregate runs one doctor gather, the closed
-//! token sets are welded to their enums, and the populated fixtures carry
-//! every item state and both doctor coverage states.
+//! standalone route does, the aggregate runs one doctor gather, a read whose
+//! doctor gather overlapped a newer read's renders its own findings without
+//! changing doctor history,
+//! the closed token sets are welded to their enums, and the populated
+//! fixtures carry every item state and both doctor coverage states.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -28,6 +30,21 @@ use crate::server::AppState;
 struct Home {
     _xdg: ScopedEnv,
     _dir: tempfile::TempDir,
+    /// The credential store the doctor's auth section reads.
+    creds: std::path::PathBuf,
+}
+
+impl Home {
+    /// Make the credential store unparseable, which the doctor fails.
+    fn break_store(&self) {
+        std::fs::write(&self.creds, "not json").expect("write a malformed credential store");
+    }
+
+    /// Remove the credential store, which the doctor passes on a config
+    /// naming no credential.
+    fn repair_store(&self) {
+        std::fs::remove_file(&self.creds).expect("remove the credential store");
+    }
 }
 
 /// A daemon with an on-disk config and a malformed credential store under a
@@ -45,7 +62,6 @@ fn doctor_state() -> (Arc<StatusState>, Arc<AtomicUsize>, Home) {
     .expect("write config");
     let creds = dir.path().join("routectl").join("credentials.json");
     std::fs::create_dir_all(creds.parent().expect("parent")).expect("mkdir");
-    std::fs::write(&creds, "not json").expect("write a malformed credential store");
     let router = Router::new(Arc::new(Config::default()));
     let app = AppState::for_test(Arc::new(ArcSwap::from_pointee(router)));
     let hooks = StatusTestHooks::default();
@@ -53,14 +69,13 @@ fn doctor_state() -> (Arc<StatusState>, Arc<AtomicUsize>, Home) {
     let mut status = StatusState::from_app(&app, Some(config_path), DaemonMeta::for_test())
         .with_test_hooks(hooks);
     status.usage_db_path = dir.path().join("absent-usage.db");
-    (
-        Arc::new(status),
-        gathers,
-        Home {
-            _xdg: xdg,
-            _dir: dir,
-        },
-    )
+    let home = Home {
+        _xdg: xdg,
+        _dir: dir,
+        creds,
+    };
+    home.break_store();
+    (Arc::new(status), gathers, home)
 }
 
 async fn get(state: &Arc<StatusState>, uri: &str) -> Value {
@@ -137,6 +152,197 @@ async fn one_aggregate_read_runs_one_doctor_gather() {
     );
     assert_eq!(after_aggregate, 1, "one gather per aggregate read");
     assert_eq!(after_standalone, 2, "control: the standalone route gathers");
+}
+
+/// `state`, `since_ms` and `recovered_at_ms` of each doctor item in an
+/// attention payload, by key.
+fn doctor_items(attention: &Value) -> BTreeMap<String, (Value, Value, Value)> {
+    attention["data"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("items: {attention}"))
+        .iter()
+        .filter(|item| item["kind"] == "doctor_failure")
+        .map(|item| {
+            (
+                item["key"].as_str().expect("key").to_string(),
+                (
+                    item["state"].clone(),
+                    item["since_ms"].clone(),
+                    item["recovered_at_ms"].clone(),
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The attention panel of a read of `uri`.
+async fn attention_of(state: &Arc<StatusState>, uri: &'static str) -> Value {
+    let body = get(state, uri).await;
+    if uri == "/status" {
+        body["panels"]["attention"].clone()
+    } else {
+        body
+    }
+}
+
+/// Which way the doctor verdict changes between the two reads.
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    /// The credential store goes from broken to repaired.
+    Repair,
+    /// The credential store goes from fine to broken.
+    Break,
+}
+
+impl Change {
+    fn before(self, home: &Home) {
+        if matches!(self, Self::Break) {
+            home.repair_store();
+        }
+    }
+
+    fn apply(self, home: &Home) {
+        match self {
+            Self::Repair => home.repair_store(),
+            Self::Break => home.break_store(),
+        }
+    }
+
+    /// The doctor item's state once the change is seen.
+    const fn seen(self) -> &'static str {
+        match self {
+            Self::Repair => "recovered",
+            Self::Break => "active",
+        }
+    }
+
+    /// What the stale read, which did not see the change, shows: its own
+    /// finding active and undated, or nothing where it saw none; and its
+    /// `doctor_fail` and `recovered` counts.
+    fn stale_shows(self, key: &str) -> (BTreeMap<String, (Value, Value, Value)>, u64) {
+        match self {
+            Self::Repair => (
+                BTreeMap::from([(
+                    key.to_string(),
+                    (Value::from("active"), Value::Null, Value::Null),
+                )]),
+                1,
+            ),
+            Self::Break => (BTreeMap::new(), 0),
+        }
+    }
+}
+
+/// How the two reads overlap. In both, the stale read observes the doctor
+/// before the change and reaches the memory after the fresh read has.
+#[derive(Debug, Clone, Copy)]
+enum Overlap {
+    /// The stale read gathers first; the fresh read starts, gathers and
+    /// finishes while the stale one waits to sample.
+    StaleGathersFirst,
+    /// The fresh read starts first but stalls before its gather; the stale
+    /// read starts later, gathers, and waits to sample while the fresh one
+    /// gathers and finishes.
+    GathersOverlap,
+}
+
+/// The attention panels of the stale and the fresh read of `uri`, driven
+/// through `overlap` with `change` landing between the two doctor gathers.
+async fn stale_and_fresh(
+    state: &Arc<StatusState>,
+    home: &Home,
+    uri: &'static str,
+    change: Change,
+    overlap: Overlap,
+) -> (Value, Value) {
+    let hooks = &state.test_hooks;
+    let spawn_read = || {
+        let state = Arc::clone(state);
+        tokio::spawn(async move { attention_of(&state, uri).await })
+    };
+    match overlap {
+        Overlap::StaleGathersFirst => {
+            hooks.hold_before_sample.arm();
+            let stale = spawn_read();
+            hooks.hold_before_sample.arrived().await;
+            change.apply(home);
+            let fresh = attention_of(state, uri).await;
+            hooks.hold_before_sample.release();
+            (stale.await.expect("the stale read finishes"), fresh)
+        }
+        Overlap::GathersOverlap => {
+            hooks.hold_before_gather.arm();
+            let fresh = spawn_read();
+            hooks.hold_before_gather.arrived().await;
+            hooks.hold_before_sample.arm();
+            let stale = spawn_read();
+            hooks.hold_before_sample.arrived().await;
+            change.apply(home);
+            hooks.hold_before_gather.release();
+            let fresh = fresh.await.expect("the fresh read finishes");
+            hooks.hold_before_sample.release();
+            (stale.await.expect("the stale read finishes"), fresh)
+        }
+    }
+}
+
+/// A read whose doctor gather observed the doctor before a change reaches the
+/// memory only after a read that observed the change. Its gather overlapped
+/// the applied one, so its result is read-only: it shows its own finding
+/// active and undated, or omits the item it did not see, never with a date
+/// or a recovery from the memory, and its counts match what it lists. The
+/// next read shows exactly what the fresh read did: state, first sighting
+/// and recovery time stand. Both the aggregate and the standalone route,
+/// whichever read started first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn a_read_with_an_older_doctor_gather_cannot_reverse_a_doctor_item() {
+    let mut failures = Vec::new();
+    for uri in ["/status", "/status/attention"] {
+        for change in [Change::Repair, Change::Break] {
+            for overlap in [Overlap::StaleGathersFirst, Overlap::GathersOverlap] {
+                // Arrange
+                let case = format!("{uri} {change:?} {overlap:?}");
+                let (state, _gathers, home) = doctor_state();
+                change.before(&home);
+                let first = attention_of(&state, uri).await;
+
+                // Act
+                let (stale, fresh) = stale_and_fresh(&state, &home, uri, change, overlap).await;
+                let next = attention_of(&state, uri).await;
+
+                // Assert
+                let fresh_items = doctor_items(&fresh);
+                assert!(
+                    !fresh_items.is_empty()
+                        && fresh_items
+                            .values()
+                            .all(|(seen, _, _)| seen == change.seen()),
+                    "premise {case}: the fresh read saw the change: first {first} fresh {fresh}"
+                );
+                let key = fresh_items.keys().next().expect("premise: one doctor item");
+                let (stale_expected, stale_doctor_fail) = change.stale_shows(key);
+                let stale_items = doctor_items(&stale);
+                let stale_counts = &stale["data"]["counts"];
+                if stale_items != stale_expected
+                    || stale_counts["doctor_fail"] != stale_doctor_fail
+                    || stale_counts["recovered"] != 0
+                {
+                    failures.push(format!(
+                        "{case}: stale reply {stale_items:?} counts {stale_counts}, \
+                         expected {stale_expected:?} with doctor_fail {stale_doctor_fail}"
+                    ));
+                }
+                let next_items = doctor_items(&next);
+                if next_items != fresh_items {
+                    failures.push(format!(
+                        "{case}: next read {next_items:?}, fresh {fresh_items:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// Every variant of an enum, guarded by an exhaustive match so an added

@@ -17,25 +17,25 @@ use crate::commands::doctor::attention::{
     RECORDS_DROPPED_HOLD_MS, RefreshFailure, RouteSnapshot,
 };
 
-const START: i64 = 1_800_000_000_000;
-const SEC: i64 = 1_000;
-const MIN: i64 = 60 * SEC;
+pub(super) const START: i64 = 1_800_000_000_000;
+pub(super) const SEC: i64 = 1_000;
+pub(super) const MIN: i64 = 60 * SEC;
 const READ_EVERY: i64 = 5 * SEC;
 
-const POOL: &str = "claude-pool";
-const POOL_KEY: &str = "pool_empty:claude-pool";
-const ROUTE_KEY: &str = "route_circuit_open:claude-a";
-const RECORDS_KEY: &str = "records_dropped:ledger";
-const DOCTOR_KEY: &str = "doctor_failure:config/served-config";
+pub(super) const POOL: &str = "claude-pool";
+pub(super) const POOL_KEY: &str = "pool_empty:claude-pool";
+pub(super) const ROUTE_KEY: &str = "route_circuit_open:claude-a";
+pub(super) const RECORDS_KEY: &str = "records_dropped:ledger";
+pub(super) const DOCTOR_KEY: &str = "doctor_failure:config/served-config";
 
-fn at(now_ms: i64) -> AttentionInputs {
+pub(super) fn at(now_ms: i64) -> AttentionInputs {
     AttentionInputs {
         now_ms,
         ..AttentionInputs::default()
     }
 }
 
-fn empty_pool(name: &str, configured: usize) -> PoolSnapshot {
+pub(super) fn empty_pool(name: &str, configured: usize) -> PoolSnapshot {
     PoolSnapshot {
         pool: name.to_string(),
         configured,
@@ -43,14 +43,14 @@ fn empty_pool(name: &str, configured: usize) -> PoolSnapshot {
     }
 }
 
-fn with_empty_pool(now_ms: i64) -> AttentionInputs {
+pub(super) fn with_empty_pool(now_ms: i64) -> AttentionInputs {
     AttentionInputs {
         pools: vec![empty_pool(POOL, 2)],
         ..at(now_ms)
     }
 }
 
-fn with_open_route(now_ms: i64, open_since_ms: i64) -> AttentionInputs {
+pub(super) fn with_open_route(now_ms: i64, open_since_ms: i64) -> AttentionInputs {
     AttentionInputs {
         routes: vec![RouteSnapshot {
             state_key: "claude-a".to_string(),
@@ -65,7 +65,7 @@ fn with_open_route(now_ms: i64, open_since_ms: i64) -> AttentionInputs {
     }
 }
 
-fn with_loss(
+pub(super) fn with_loss(
     now_ms: i64,
     dropped_full: u64,
     dropped_closed: u64,
@@ -82,7 +82,7 @@ fn with_loss(
     }
 }
 
-fn with_doctor_failure(now_ms: i64) -> AttentionInputs {
+pub(super) fn with_doctor_failure(now_ms: i64) -> AttentionInputs {
     AttentionInputs {
         doctor_findings: vec![Finding {
             section: "config",
@@ -95,15 +95,15 @@ fn with_doctor_failure(now_ms: i64) -> AttentionInputs {
     }
 }
 
-fn read(memory: &AttentionMemory, inputs: AttentionInputs) -> Vec<AttentionItem> {
+pub(super) fn read(memory: &AttentionMemory, inputs: AttentionInputs) -> Vec<AttentionItem> {
     memory.build(inputs, DoctorCoverage::Current).items
 }
 
-fn find<'a>(items: &'a [AttentionItem], key: &str) -> Option<&'a AttentionItem> {
+pub(super) fn find<'a>(items: &'a [AttentionItem], key: &str) -> Option<&'a AttentionItem> {
     items.iter().find(|item| item.key == key)
 }
 
-fn expect_item<'a>(items: &'a [AttentionItem], key: &str) -> &'a AttentionItem {
+pub(super) fn expect_item<'a>(items: &'a [AttentionItem], key: &str) -> &'a AttentionItem {
     find(items, key).unwrap_or_else(|| panic!("{key} is on the list: {items:#?}"))
 }
 
@@ -298,9 +298,9 @@ fn a_lower_total_from_an_older_read_is_not_a_rise() {
     assert_eq!(expect_item(&items, RECORDS_KEY).state, ItemState::Recovered);
 }
 
-const ACCOUNT: &str = "anthropic#a";
+pub(super) const ACCOUNT: &str = "anthropic#a";
 
-fn seat(credential: CredentialState, refresh_failing: bool) -> AccountSnapshot {
+pub(super) fn seat(credential: CredentialState, refresh_failing: bool) -> AccountSnapshot {
     AccountSnapshot {
         account: ACCOUNT.to_string(),
         display: "claude-a (a)".to_string(),
@@ -318,21 +318,25 @@ fn seat(credential: CredentialState, refresh_failing: bool) -> AccountSnapshot {
     }
 }
 
-const fn expired(since_ms: i64) -> CredentialState {
+pub(super) const fn expired(since_ms: i64) -> CredentialState {
     CredentialState::Unusable {
         cause: UnusableCause::Expired,
         since_ms,
     }
 }
 
-const fn parked() -> CredentialState {
+pub(super) const fn parked() -> CredentialState {
     CredentialState::Parked {
         reason: routectl_core::UpstreamReason::CredentialInvalid,
         until_ms: START + 30 * MIN,
     }
 }
 
-fn with_seat(now_ms: i64, account: AccountSnapshot, route_open: bool) -> AttentionInputs {
+pub(super) fn with_seat(
+    now_ms: i64,
+    account: AccountSnapshot,
+    route_open: bool,
+) -> AttentionInputs {
     AttentionInputs {
         accounts: vec![account],
         routes: vec![RouteSnapshot {
@@ -348,7 +352,7 @@ fn with_seat(now_ms: i64, account: AccountSnapshot, route_open: bool) -> Attenti
     }
 }
 
-fn with_pool_failure(now_ms: i64, pool_counted: bool) -> AttentionInputs {
+pub(super) fn with_pool_failure(now_ms: i64, pool_counted: bool) -> AttentionInputs {
     AttentionInputs {
         pools: if pool_counted {
             vec![empty_pool(POOL, 2)]

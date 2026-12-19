@@ -221,6 +221,8 @@ struct PinnedGather {
     handle: tokio::runtime::Handle,
     #[cfg(test)]
     gathers: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    fail: bool,
 }
 
 impl PinnedGather {
@@ -242,6 +244,11 @@ impl PinnedGather {
             handle: tokio::runtime::Handle::current(),
             #[cfg(test)]
             gathers: Arc::clone(&state.test_hooks.doctor_gathers),
+            #[cfg(test)]
+            fail: state
+                .test_hooks
+                .fail_next_doctor_gather
+                .swap(false, std::sync::atomic::Ordering::SeqCst),
         }
     }
 
@@ -251,6 +258,8 @@ impl PinnedGather {
         #[cfg(test)]
         self.gathers
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(test)]
+        assert!(!self.fail, "doctor gather failed by a test hook");
         let ctx = self.handle.block_on(gather_context_no_network(
             &self.config_path,
             GatherSources::Served(Box::new(self.served)),
