@@ -1383,7 +1383,9 @@ license.
   `crate::mantle::sign`, and `record_mantle_span_fields` stamps
   `lane`/`auth_mode`/`region` on the request span;
   `with_host_resolved_to_and_root_ca_for_tests` (behind `test-utils`) pins the
-  host to a stub trusting an extra PEM root
+  host to a stub trusting an extra PEM root;
+  `new_with_cookie_path_for_tests` (behind `cfg(test)` or `test-utils`) loads
+  the jar from a given path instead of `default_cookie_path`
 - `src/openai_responses/types.rs` -- request wire types: `ResponsesRequest`,
   `ResponseInput` wrapper (`Item(ResponseInputItem)` | untagged
   `Passthrough(Value)` re-emitting preserved unknown input kinds),
@@ -2295,7 +2297,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `build_resolved_models`, `build_resolved_models_reported`,
   `pool_member_refusals`, `ResolvedModelBuild`, `BuildOptions`
   (`normalize_tools`, `mint_installation_id`, `persist_cookie_jar`; `config
-  check` builds with minting and cookie-jar persistence off), the
+  check` builds with minting and cookie-jar persistence off; with
+  `openai-responses` and `test-utils`, `with_cookie_path_for_tests` points
+  every openai-responses build at one jar path), the
   `validate_*` family, `resolve_model_provider`,
   `resolved_codex_version` / `configured_codex_version`,
   `collect_config_validation`, `ConfigValidation`, `MAX_POOL_MEMBERS`,
@@ -6785,7 +6789,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   category; called at serve startup and per accepted config reload, never from
   the build, which also runs on seat-set changes). Split out of `serve`
   so the `reload` coordinator depends on this builder directly, keeping the
-  serve <-> reload edge one-way; re-exported at a `server::` path from `mod.rs`
+  serve <-> reload edge one-way; re-exported at a `server::` path from `mod.rs`.
+  `build_router_from_config_with_cookie_path_for_tests` (`cfg(test)`) is the
+  same build with a given cookie-jar path and persist choice
 - `src/server/reload.rs` -- config/credential/seat reload + activation
   coordinator, owning the `spawn_blocking` hot-reload boundary.
   `spawn_reload_pipeline` wires the file-watch task + SIGHUP trigger
