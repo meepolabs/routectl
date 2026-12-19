@@ -4838,10 +4838,10 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   upstream): one constructor and one first-`#` parser over the serialized
   `provider_entry#upstream` ledger `lane_key`; no `Display`, only the
   sanitized `for_log`. Distinct from the runtime breaker `state_key`
-- `src/test_cookie_jar.rs` -- (`cfg(test)`) `ScratchJar`: a private scratch
-  cookie-jar path for lib tests that build openai-responses providers,
-  directly (`provider`) or through the factory (`options`), with the
-  drop-time save off
+- `src/cookie_jar_test_support.rs` -- (`cfg(test)`) `ScratchJar`: a private
+  scratch cookie-jar path for lib tests that build openai-responses
+  providers, directly (`provider`) or through the factory (`options`), with
+  the drop-time save off
 - `src/wire_check_env.rs` -- `resolve_wire_check_params(env)`: the
   wire check's one environment override, `ROUTECTL_WIRE_CHECK_SAMPLE_ONE_IN`
   (a positive `u32` replaces the 1-in-100 rate; any other set value is

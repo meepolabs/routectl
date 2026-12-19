@@ -2366,9 +2366,11 @@ fn responses_egress_body(req: &ChatRequest) -> serde_json::Value {
     use routectl_core::Provider;
     use routectl_providers::openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
 
+    let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "literal:test");
+    cfg.persist_cookie_jar = false;
     let scratch = tempfile::tempdir().expect("cookie scratch");
     OpenAiResponsesProvider::new_with_cookie_path_for_tests(
-        OpenAiResponsesConfig::new("openai-responses:test", "literal:test"),
+        cfg,
         scratch.path().join("chatgpt.json"),
     )
     .normalize_request(req)
@@ -2383,6 +2385,7 @@ fn responses_egress_body_api_key(req: &ChatRequest) -> serde_json::Value {
 
     let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "literal:test");
     cfg.auth_kind = AuthKind::ApiKey;
+    cfg.persist_cookie_jar = false;
     let scratch = tempfile::tempdir().expect("cookie scratch");
     OpenAiResponsesProvider::new_with_cookie_path_for_tests(
         cfg,

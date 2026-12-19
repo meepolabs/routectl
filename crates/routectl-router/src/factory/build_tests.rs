@@ -1039,7 +1039,7 @@ mod openai_responses_account_id_tests {
             .expect("derivation should succeed");
         assert_eq!(derived, Some("acct-from-jwt".to_string()));
 
-        let jar = crate::test_cookie_jar::ScratchJar::new();
+        let jar = crate::cookie_jar_test_support::ScratchJar::new();
         let provider = build_provider_with_options(
             "codex-pro",
             &entry,
@@ -2536,7 +2536,7 @@ mod managed_family_store_read_tests {
 
     #[tokio::test]
     async fn an_accepted_managed_family_probes_its_credential_once() {
-        let jar = crate::test_cookie_jar::ScratchJar::new();
+        let jar = crate::cookie_jar_test_support::ScratchJar::new();
         for lane in lanes() {
             let r = format!("oauth://{}", lane.family);
             let counting = Arc::new(CountingStore::default());

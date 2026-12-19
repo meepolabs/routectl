@@ -20,17 +20,17 @@ mod common;
 
 const FILE_DATA: &str = "data:text/plain;base64,S0lURS03NzMx";
 
-async fn spawn(config: Arc<Config>) -> String {
+async fn spawn(config: Arc<Config>) -> (String, tokio::task::JoinHandle<()>) {
     let config = common::isolate_usage_db(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
+    let daemon = tokio::spawn(async move {
         routectl_cli::server::serve_on_listener(config, listener, None)
             .await
             .expect("server failed");
     });
     common::readiness::await_health(&base_url).await;
-    base_url
+    (base_url, daemon)
 }
 
 /// The Responses upstream is drained as SSE, so the mock answers with one
@@ -124,7 +124,7 @@ fn a_tool_result_file_reaches_the_responses_upstream_as_input_file() {
         async {
             // Arrange
             let (upstream, config) = responses_lane().await;
-            let base = spawn(config).await;
+            let (base, _daemon) = spawn(config).await;
 
             // Act
             let resp = reqwest::Client::new()
@@ -161,4 +161,119 @@ fn a_tool_result_file_reaches_the_responses_upstream_as_input_file() {
             );
         },
     );
+}
+
+/// Whether the daemon's production router build reads or replaces the cookie
+/// jar an inherited `ROUTECTL_COOKIE_FILE` names, through a full boot and
+/// graceful shutdown.
+#[cfg(unix)]
+mod cookie_override {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use routectl_testkit::ScopedEnv;
+    use routectl_testkit::child_process::in_child;
+    use routectl_testkit::cookie_probe::CookieFileProbe;
+
+    use super::{common, responses_lane, spawn};
+
+    const OVERRIDE_ENV: &str = "ROUTECTL_COOKIE_FILE";
+    /// Set only in the child that holds the override, never in the daemon
+    /// child it spawns.
+    const HOLDER_ENV: &str = "ROUTECTL_DAEMON_PROBE_HOLDER";
+    /// Long enough for a probe event that already happened to be recorded.
+    const SETTLE: Duration = Duration::from_millis(300);
+    /// The bound on waiting for an event that must happen.
+    const BOUND: Duration = Duration::from_secs(5);
+
+    /// The child launcher's private marker variables, copied because they
+    /// are not public. If they are renamed, the holder runs the daemon in its
+    /// own process, with the override in view, and the test fails on the read.
+    const CHILD_MARKERS: [&str; 2] = ["ROUTECTL_TEST_CHILD", "ROUTECTL_TEST_CHILD_SCRATCH"];
+
+    /// Boot the daemon on the Responses lane and stop it the way an operator
+    /// does, returning once its shutdown sequence has finished. SIGTERM is
+    /// sent only after the health check answers, so the daemon's own handler
+    /// is installed and the signal never reaches the default action.
+    async fn daemon_lifecycle() {
+        let (_upstream, config) = responses_lane().await;
+        let (_base, daemon) = spawn(config).await;
+        nix::sys::signal::raise(nix::sys::signal::Signal::SIGTERM).expect("signal the daemon");
+        daemon.await.expect("the daemon shuts down");
+    }
+
+    /// Run `test` in a child whose own environment carries
+    /// `ROUTECTL_COOKIE_FILE` at a scratch path, and hand that path to
+    /// `holder` there. A daemon child the holder spawns through
+    /// [`common::in_child`] runs the daemon lifecycle instead.
+    fn with_inherited_override(test: &str, holder: impl FnOnce(&Path)) {
+        let scratch = tempfile::tempdir().expect("override scratch");
+        let folder = scratch.path().join("override");
+        std::fs::create_dir(&folder).expect("override folder");
+        let planned = folder.join("chatgpt.json").display().to_string();
+        let env = [(OVERRIDE_ENV, planned), (HOLDER_ENV, "1".to_owned())];
+        in_child(module_path!(), test, &env, |_| {
+            if std::env::var_os(HOLDER_ENV).is_some() {
+                let over = std::env::var_os(OVERRIDE_ENV).expect("the holder carries the override");
+                holder(Path::new(&over));
+            } else {
+                common::in_child(module_path!(), test, daemon_lifecycle());
+            }
+        });
+    }
+
+    #[test]
+    fn a_child_wrapped_daemon_neither_reads_nor_replaces_an_inherited_cookie_override() {
+        const TEST: &str =
+            "a_child_wrapped_daemon_neither_reads_nor_replaces_an_inherited_cookie_override";
+        with_inherited_override(TEST, |over| {
+            // Arrange
+            let probe = CookieFileProbe::arm(over);
+
+            // Act
+            {
+                let _cleared = CHILD_MARKERS.map(ScopedEnv::unset);
+                common::in_child(module_path!(), TEST, daemon_lifecycle());
+            }
+
+            // Assert
+            assert!(
+                !probe.was_read_within(SETTLE),
+                "the override must not be read"
+            );
+            assert!(
+                !probe.was_replaced_within(SETTLE),
+                "the override must not be replaced"
+            );
+        });
+    }
+
+    #[test]
+    fn a_daemon_that_sees_the_cookie_override_reads_and_replaces_it() {
+        with_inherited_override(
+            "a_daemon_that_sees_the_cookie_override_reads_and_replaces_it",
+            |over| {
+                // Arrange
+                let probe = CookieFileProbe::arm(over);
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime");
+
+                // Act
+                runtime.block_on(daemon_lifecycle());
+                let read = probe.was_read_within(BOUND);
+                // Dropping the runtime waits for its blocking pool, where the
+                // dropped providers' jar saves run.
+                drop(runtime);
+
+                // Assert
+                assert!(read, "control: the daemon reads the override");
+                assert!(
+                    probe.was_replaced_within(BOUND),
+                    "control: the daemon saves over the override"
+                );
+            },
+        );
+    }
 }

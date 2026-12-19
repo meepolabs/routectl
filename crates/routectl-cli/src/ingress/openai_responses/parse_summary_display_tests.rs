@@ -146,9 +146,11 @@ fn openai_compat_body(req: &ChatRequest) -> Value {
 }
 
 fn openai_responses_body(req: &ChatRequest) -> Value {
+    let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "literal:test");
+    cfg.persist_cookie_jar = false;
     let scratch = tempfile::tempdir().expect("cookie scratch");
     OpenAiResponsesProvider::new_with_cookie_path_for_tests(
-        OpenAiResponsesConfig::new("openai-responses:test", "literal:test"),
+        cfg,
         scratch.path().join("chatgpt.json"),
     )
     .normalize_request(req)

@@ -882,7 +882,7 @@ mod sent_effort_and_thinking {
         use routectl_providers::openai_responses::{AuthKind, OpenAiResponsesConfig};
         let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "literal:test");
         cfg.auth_kind = AuthKind::ApiKey;
-        let jar = crate::test_cookie_jar::ScratchJar::new();
+        let jar = crate::cookie_jar_test_support::ScratchJar::new();
         jar.provider(cfg)
             .normalize_request(req)
             .expect("the responses body assembles")

@@ -4,11 +4,11 @@
 
 use super::*;
 use crate::config::{Auth, Config, ModelEntry, PoolEntry};
+use crate::cookie_jar_test_support::ScratchJar;
 use crate::factory::{
     BuildOptions, build_provider, build_provider_with_options, build_resolved_models,
     pool_member_refusals,
 };
-use crate::test_cookie_jar::ScratchJar;
 use async_trait::async_trait;
 use routectl_auth::{CredentialProbeFailure, SecretRef, SecretStore};
 use routectl_providers::anthropic_api::AuthKind;

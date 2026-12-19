@@ -233,6 +233,7 @@ fn api_key_egress(req: &ChatRequest) -> Value {
     let scratch = tempfile::tempdir().expect("cookie tempdir");
     let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "literal:test");
     cfg.auth_kind = AuthKind::ApiKey;
+    cfg.persist_cookie_jar = false;
     OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, scratch.path().join("jar.json"))
         .normalize_request(req)
         .expect("responses egress normalize")

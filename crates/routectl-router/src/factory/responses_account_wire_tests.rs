@@ -27,7 +27,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{BuildOptions, openai_responses_config_for};
 use crate::config::ProviderEntry;
-use crate::test_cookie_jar::ScratchJar;
+use crate::cookie_jar_test_support::ScratchJar;
 
 const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
 

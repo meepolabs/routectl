@@ -1220,6 +1220,7 @@ mod item_normalization {
         let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "test-key");
         cfg.base_url = "https://example.invalid/v1".into();
         cfg.auth_kind = auth_kind;
+        cfg.persist_cookie_jar = false;
         OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, cookie_jar.to_path_buf())
     }
 

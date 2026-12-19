@@ -43,5 +43,5 @@ impl ScratchJar {
 }
 
 #[cfg(all(unix, feature = "openai-responses"))]
-#[path = "test_cookie_jar_tests.rs"]
+#[path = "cookie_jar_test_support_tests.rs"]
 mod tests;

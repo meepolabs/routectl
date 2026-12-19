@@ -39,6 +39,8 @@ pub(crate) mod config_locate;
 pub(crate) mod config_path;
 pub(crate) mod config_write;
 pub(crate) mod context_trim;
+#[cfg(test)]
+pub(crate) mod cookie_jar_test_support;
 pub(crate) mod cost_gate;
 pub(crate) mod doctor;
 pub(crate) mod factory;
@@ -67,8 +69,6 @@ pub mod schema_gen;
 pub mod seat_naming;
 pub(crate) mod seat_pool;
 pub(crate) mod state_key;
-#[cfg(test)]
-pub(crate) mod test_cookie_jar;
 #[cfg(test)]
 pub(crate) mod test_secret;
 pub mod wire_check_env;

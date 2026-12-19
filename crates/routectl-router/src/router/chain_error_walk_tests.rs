@@ -293,8 +293,8 @@ mod pre_dial_refusal {
 
     use super::super::super::{Router, RouterOptions};
     use crate::config::{AliasValue, Config, ProviderEntry};
+    use crate::cookie_jar_test_support::ScratchJar;
     use crate::resolved::ResolvedModel;
-    use crate::test_cookie_jar::ScratchJar;
 
     const ALIAS: &str = "walk";
 

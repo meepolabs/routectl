@@ -197,7 +197,7 @@ fn responses_body(
     let mut cfg =
         routectl_providers::openai_responses::OpenAiResponsesConfig::new("chain-seat", "k");
     cfg.auth_kind = auth_kind;
-    let jar = crate::test_cookie_jar::ScratchJar::new();
+    let jar = crate::cookie_jar_test_support::ScratchJar::new();
     jar.provider(cfg).normalize_request(req)
 }
 

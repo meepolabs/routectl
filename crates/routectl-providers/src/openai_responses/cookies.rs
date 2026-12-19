@@ -322,7 +322,7 @@ mod tests {
 
     /// The resolver reads the process environment, so each case runs in a
     /// child process whose environment is built at spawn and the parent's is
-    /// never changed. `serial` keeps them off the env-mutating redirect tests.
+    /// never changed.
     #[test]
     #[serial_test::serial]
     fn default_cookie_path_honors_env_override() {
