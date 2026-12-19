@@ -14,8 +14,11 @@ use crate::capability_precedence::{
 use crate::capability_strip::{Outcome, RequestInterceptor, StripContext, StripInterceptor};
 use crate::learned_capability::{BetaLaneReading, ProbeClaim};
 
+use crate::field_verdict_value::VerdictValue;
+
 use super::class_observe::{DispatchSurface, UpstreamFacts, matched_by_label};
 use super::edit_declare::{declare_learned_strip, strip_before};
+use super::field_repair::{CeilingFit, ceiling_fit, max_tokens_path};
 use super::{DispatchTarget, ProbeAdmission, Router};
 
 /// A request feature key (e.g. `web_search`, `structured_output`). Same
@@ -84,10 +87,15 @@ impl Router {
     /// fails the request with `Error::CapabilityUnsupportedEverywhere`
     /// before the claiming pass runs (see
     /// [`Self::refuse_if_excluded_everywhere`]).
-    pub(super) fn filter_chain_by_features(
+    ///
+    /// `limit` is the request's explicit output limit: a learned output
+    /// ceiling that limit fits leaves its target in place (see
+    /// [`ExplicitLimit`]).
+    pub(super) fn filter_chain_for_request(
         &self,
         chain: Vec<DispatchTarget>,
         features: &[String],
+        limit: Option<&ExplicitLimit>,
         alias: &str,
         surface: DispatchSurface,
         admissions: &mut Vec<ProbeAdmission>,
@@ -105,9 +113,10 @@ impl Router {
         let mut route_aways: Vec<(String, String, FilterSource)> = Vec::new();
         for mut target in chain {
             let mut strip_keys: Vec<String> = Vec::new();
-            match self.unsupported_feature_for_target(
+            match self.unsupported_feature_for_target_within(
                 &target,
                 features,
+                limit,
                 admissions,
                 &mut strip_keys,
             ) {
@@ -212,10 +221,17 @@ impl Router {
     /// Mapping: a learned tail demotes the whole target with `strip_keys`
     /// left empty (a target is never half-stripped); otherwise every
     /// strip-in-place feature lands in `strip_keys` (sorted, normalized).
-    fn unsupported_feature_for_target(
+    ///
+    /// A learned tail on the output-limit key is the one exception: when
+    /// `limit` fits the target's own valid learned ceiling, that verdict says
+    /// nothing about this request, so the cell resolves as if it had no
+    /// learned opinion. Every other feature, and every operator decision,
+    /// resolves as before.
+    fn unsupported_feature_for_target_within(
         &self,
         target: &DispatchTarget,
         features: &[FeatureKey],
+        limit: Option<&ExplicitLimit>,
         admissions: &mut Vec<ProbeAdmission>,
         strip_keys: &mut Vec<String>,
     ) -> Option<(FeatureKey, FilterSource)> {
@@ -228,10 +244,56 @@ impl Router {
             .into_iter()
             .map(|(feature, ctx, cell)| {
                 let learned = self.learned_input_for(target, feature, ctx, cell, admissions, now);
-                (feature, resolve_open(learned, None, cell))
+                let resolution = resolve_open(learned, None, cell);
+                let fits = resolution.routing() == Routing::Tail
+                    && limit.is_some_and(|limit| {
+                        limit.names(feature) && self.limit_fits_learned_ceiling(target, limit, now)
+                    });
+                if fits {
+                    (feature, resolve_open(None, None, cell))
+                } else {
+                    (feature, resolution)
+                }
             })
             .collect();
         map_resolutions(&resolved, target.provider_kind, strip_keys)
+    }
+
+    /// Whether `limit` is at or below the output ceiling the target's lane
+    /// holds as an ACTING learned verdict, read for that verdict's own
+    /// incarnation. A lane with no acting verdict, no recorded value for that
+    /// incarnation, or a value below the floor every clamp honors has no
+    /// ceiling this request can fit.
+    fn limit_fits_learned_ceiling(
+        &self,
+        target: &DispatchTarget,
+        limit: &ExplicitLimit,
+        now: Instant,
+    ) -> bool {
+        let (Some(lane), Some(provider_kind)) =
+            (target.learned_lane.as_ref(), target.provider_kind)
+        else {
+            return false;
+        };
+        let Some(key) = crate::field_verdict::FieldVerdictKey::new(lane, limit.path, provider_kind)
+        else {
+            return false;
+        };
+        let Some(facts) = self.learned_capabilities.field_acting_facts_in_generation(
+            self.registry_generation(),
+            key.registry_key(),
+            key.capability_key(),
+            key.provider_kind(),
+            now,
+        ) else {
+            return false;
+        };
+        match self.field_verdicts().verdict_value(&key, facts.incarnation) {
+            Some(VerdictValue::Ceiling(ceiling)) => {
+                ceiling_fit(limit.value, ceiling) == CeilingFit::Within
+            }
+            _ => false,
+        }
     }
 
     /// The operator stage for every feature: `Break` with the first feature
@@ -526,6 +588,61 @@ impl Router {
                 StripDecision::RouteAway(err)
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl Router {
+    /// [`Self::filter_chain_for_request`] for a request with no explicit
+    /// output limit.
+    pub(super) fn filter_chain_by_features(
+        &self,
+        chain: Vec<DispatchTarget>,
+        features: &[String],
+        alias: &str,
+        surface: DispatchSurface,
+        admissions: &mut Vec<ProbeAdmission>,
+    ) -> Result<Vec<DispatchTarget>> {
+        self.filter_chain_for_request(chain, features, None, alias, surface, admissions)
+    }
+
+    /// [`Self::unsupported_feature_for_target_within`] for a request with no
+    /// explicit output limit.
+    fn unsupported_feature_for_target(
+        &self,
+        target: &DispatchTarget,
+        features: &[FeatureKey],
+        admissions: &mut Vec<ProbeAdmission>,
+        strip_keys: &mut Vec<String>,
+    ) -> Option<(FeatureKey, FilterSource)> {
+        self.unsupported_feature_for_target_within(target, features, None, admissions, strip_keys)
+    }
+}
+
+/// The output limit a client request states explicitly, with the field key
+/// a learned ceiling on it is stored under. Read once per request, before
+/// any target is chosen, so it is the client's own value and never one an
+/// egress fills.
+#[derive(Debug, Clone)]
+pub(super) struct ExplicitLimit {
+    path: &'static str,
+    key: String,
+    value: u32,
+}
+
+impl ExplicitLimit {
+    /// The explicit limit `req` carries, or `None` when the client sent none.
+    pub(super) fn of(req: &ChatRequest) -> Option<Self> {
+        let value = req.max_tokens?;
+        let path = max_tokens_path()?;
+        let key = crate::field_capability::field_capability_key(path)?;
+        Some(Self { path, key, value })
+    }
+
+    /// Whether `feature` is the key a learned ceiling on this limit is
+    /// stored under.
+    fn names(&self, feature: &str) -> bool {
+        self.key == feature
     }
 }
 

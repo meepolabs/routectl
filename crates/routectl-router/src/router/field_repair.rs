@@ -620,7 +620,7 @@ impl FieldSurface {
         };
         match emitted_max_tokens(req) {
             Some(emitted) => {
-                clampable && MIN_LEARNED_OUTPUT_CEILING <= ceiling && ceiling < emitted
+                clampable && matches!(ceiling_fit(emitted, ceiling), CeilingFit::Above)
             }
             None => false,
         }
@@ -641,6 +641,31 @@ impl FieldSurface {
 /// least 1024 and below `max_tokens`, so one learned from untrusted error text
 /// would break every thinking request on the lane until it decays.
 pub(in crate::router) const MIN_LEARNED_OUTPUT_CEILING: u32 = 4096;
+
+/// How a token limit compares with a learned output ceiling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CeilingFit {
+    /// The ceiling is below [`MIN_LEARNED_OUTPUT_CEILING`]: it names no limit
+    /// any decision may rest on.
+    Invalid,
+    /// The limit is at or below the ceiling.
+    Within,
+    /// The limit is above the ceiling.
+    Above,
+}
+
+/// Compare `limit` with `ceiling`: the one rule both the clamp (which lowers
+/// only an [`CeilingFit::Above`] limit) and the chain filter (which keeps a
+/// target only for a [`CeilingFit::Within`] limit) apply.
+pub(super) const fn ceiling_fit(limit: u32, ceiling: u32) -> CeilingFit {
+    if ceiling < MIN_LEARNED_OUTPUT_CEILING {
+        CeilingFit::Invalid
+    } else if limit <= ceiling {
+        CeilingFit::Within
+    } else {
+        CeilingFit::Above
+    }
+}
 
 /// The output ceiling the learned registry holds for `lane` at `now`: the
 /// lowest value among the lane's unlapsed `max_tokens` negatives that a clamp
@@ -682,10 +707,15 @@ pub(super) fn learned_output_ceiling(
 
 /// The capability key a learned `max_tokens` verdict is stored under.
 pub(super) fn max_tokens_capability_key() -> Option<String> {
-    let row = FIELD_REPAIRS
+    crate::field_capability::field_capability_key(max_tokens_path()?)
+}
+
+/// The closed-table path of the `max_tokens` row.
+pub(super) fn max_tokens_path() -> Option<&'static str> {
+    FIELD_REPAIRS
         .iter()
-        .find(|row| matches!(row.surface, FieldSurface::MaxTokens))?;
-    crate::field_capability::field_capability_key(row.path)
+        .find(|row| matches!(row.surface, FieldSurface::MaxTokens))
+        .map(|row| row.path)
 }
 
 /// The `max_tokens` the request's egress sends: the client's value; else,

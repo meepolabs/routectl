@@ -1306,4 +1306,11 @@ mod converse_ceiling {
 
     // A committed ceiling applied pre-flight on the next request.
     include!("field_repair_ceiling_preflight_tests.rs");
+
+    // A ceiling learned on the preferred of two seats, and the chain order after.
+    include!("field_repair_ceiling_order_tests.rs");
+
+    // The same pair across surfaces, the kill switch, lapse, restart, operator
+    // overrides and restrictions the output limit does not answer.
+    include!("field_repair_ceiling_order_scope_tests.rs");
 }

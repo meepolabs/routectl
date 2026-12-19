@@ -395,10 +395,17 @@ impl Router {
         let chain = self.detach_providers_for_tests(chain);
         let observation = req.routectl_internal.observation.as_ref();
         let features = super::field_repair::request_feature_keys(self.field_repair_table(), req);
+        let limit = super::feature_filter::ExplicitLimit::of(req);
         let mut admissions = Vec::new();
         let before = observation.map(|_| tally_keys(&chain));
-        let filtered =
-            self.filter_chain_by_features(chain, &features, &req.model, surface, &mut admissions);
+        let filtered = self.filter_chain_for_request(
+            chain,
+            &features,
+            limit.as_ref(),
+            &req.model,
+            surface,
+            &mut admissions,
+        );
         if let (Some(observation), Some(before)) = (observation, before.as_deref()) {
             // An error means the filter dropped every target, so each one
             // is tallied before the error propagates.
