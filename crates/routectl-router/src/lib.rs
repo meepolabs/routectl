@@ -68,6 +68,8 @@ pub mod seat_naming;
 pub(crate) mod seat_pool;
 pub(crate) mod state_key;
 #[cfg(test)]
+pub(crate) mod test_cookie_jar;
+#[cfg(test)]
 pub(crate) mod test_secret;
 pub mod wire_check_env;
 pub mod wire_check_state;

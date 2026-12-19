@@ -189,26 +189,16 @@ fn anthropic_router(seat: &Arc<ChainSeat>, extra_toml: &str) -> Router {
 }
 
 /// The body the OpenAI Responses egress on `auth_kind` assembles for `req`.
-///
-/// Built and dropped on a thread with no async runtime: the provider's drop
-/// persists its cookie jar under the user's home directory whenever a runtime
-/// is reachable, and a test must never write there.
 #[cfg(feature = "openai-responses")]
 fn responses_body(
     auth_kind: routectl_providers::openai_responses::AuthKind,
     req: &ChatRequest,
 ) -> Result<serde_json::Value> {
-    use routectl_providers::openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let mut cfg = OpenAiResponsesConfig::new("chain-seat", "k");
-                cfg.auth_kind = auth_kind;
-                OpenAiResponsesProvider::new(cfg).normalize_request(req)
-            })
-            .join()
-            .expect("the body assembly thread finishes")
-    })
+    let mut cfg =
+        routectl_providers::openai_responses::OpenAiResponsesConfig::new("chain-seat", "k");
+    cfg.auth_kind = auth_kind;
+    let jar = crate::test_cookie_jar::ScratchJar::new();
+    jar.provider(cfg).normalize_request(req)
 }
 
 // -----------------------------------------------------------------------

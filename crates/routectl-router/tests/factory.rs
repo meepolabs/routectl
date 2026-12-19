@@ -271,7 +271,7 @@ async fn resolved_model_retains_env_secret_ref_for_openai_compat() {
 mod openai_responses_tests {
     use routectl_auth::MemoryStore;
     use routectl_core::Error;
-    use routectl_router::{Config, build_provider};
+    use routectl_router::{BuildOptions, Config, build_provider, build_provider_with_options};
 
     #[tokio::test]
     async fn factory_builds_openai_responses_chatgpt_oauth_provider() {
@@ -294,9 +294,15 @@ account_id_ref = "{account_id_ref}"
             std::sync::Arc::new(MemoryStore);
 
         // Act
-        let provider = build_provider("gpt", entry, store.clone())
-            .await
-            .expect("build");
+        let jar = crate::common::ScratchJar::new();
+        let provider = build_provider_with_options(
+            "gpt",
+            entry,
+            store.clone(),
+            jar.options(BuildOptions::default()),
+        )
+        .await
+        .expect("build");
 
         // Assert
         assert_eq!(provider.id(), "openai-responses:gpt");
@@ -350,12 +356,108 @@ auth = "bearer"
             std::sync::Arc::new(MemoryStore);
 
         // Act
-        let provider = build_provider("gpt-api", entry, store.clone())
-            .await
-            .expect("build");
+        let jar = crate::common::ScratchJar::new();
+        let provider = build_provider_with_options(
+            "gpt-api",
+            entry,
+            store.clone(),
+            jar.options(BuildOptions::default()),
+        )
+        .await
+        .expect("build");
 
         // Assert
         assert_eq!(provider.id(), "openai-responses:gpt-api");
+    }
+
+    /// Build through `build` with a probe at the override and one at the
+    /// shared scratch jar, drop and drain the save, and check that only the
+    /// jar was read and nothing was saved.
+    #[cfg(unix)]
+    fn assert_scratch_jar_only(
+        over: &std::path::Path,
+        build: impl AsyncFnOnce(
+            &crate::common::ScratchJar,
+        ) -> std::sync::Arc<dyn routectl_core::Provider>,
+    ) {
+        use routectl_testkit::cookie_probe::CookieFileProbe;
+        use std::time::Duration;
+
+        let settle = Duration::from_millis(300);
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(async {
+                let jar = crate::common::ScratchJar::new();
+                let over_probe = CookieFileProbe::arm(over);
+                let jar_probe = CookieFileProbe::arm(&jar.path());
+
+                let built = build(&jar).await;
+                let jar_read = jar_probe.was_read_within(Duration::from_secs(5));
+                let over_read = over_probe.was_read_within(settle);
+                drop(built);
+                tokio::task::spawn_blocking(|| ()).await.expect("drain");
+
+                assert!(!over_read, "the override must not be read");
+                assert!(
+                    !over_probe.was_replaced_within(settle),
+                    "the override must not be replaced"
+                );
+                assert!(jar_read, "the build reads the scratch jar");
+                assert!(
+                    !jar_probe.was_replaced_within(settle),
+                    "the scratch jar must not be saved"
+                );
+            });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_scratch_jar_provider_reads_only_its_own_jar_and_saves_nothing() {
+        routectl_testkit::cookie_probe::in_child_with_cookie_override(
+            module_path!(),
+            "a_shared_scratch_jar_provider_reads_only_its_own_jar_and_saves_nothing",
+            |over, _| {
+                assert_scratch_jar_only(over, async |jar| {
+                    let mut cfg = routectl_providers::openai_responses::OpenAiResponsesConfig::new(
+                        "probe", "k",
+                    );
+                    cfg.auth_kind = routectl_providers::openai_responses::AuthKind::ApiKey;
+                    let provider: std::sync::Arc<dyn routectl_core::Provider> =
+                        std::sync::Arc::new(jar.provider(cfg));
+                    provider
+                });
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_scratch_jar_factory_build_reads_only_its_own_jar_and_saves_nothing() {
+        routectl_testkit::cookie_probe::in_child_with_cookie_override(
+            module_path!(),
+            "a_shared_scratch_jar_factory_build_reads_only_its_own_jar_and_saves_nothing",
+            |over, _| {
+                assert_scratch_jar_only(over, async |jar| {
+                    let entry = routectl_router::ProviderEntry::openai_responses(
+                        crate::common::file_ref("k"),
+                    )
+                    .with_openai_responses_auth_kind(
+                        routectl_providers::openai_responses::AuthKind::ApiKey,
+                    )
+                    .with_openai_responses_base_url("https://api.openai.com/v1");
+                    let store: std::sync::Arc<dyn routectl_auth::SecretStore> =
+                        std::sync::Arc::new(MemoryStore);
+                    let opts = BuildOptions::new().with_mint_installation_id(false);
+                    build_provider_with_options("probe", &entry, store, jar.options(opts))
+                        .await
+                        .expect("the entry builds")
+                });
+            },
+        );
     }
 
     #[tokio::test]

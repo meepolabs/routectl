@@ -879,12 +879,11 @@ mod sent_effort_and_thinking {
     /// The OpenAI Responses body on the api-key auth lane.
     #[cfg(feature = "openai-responses")]
     fn responses_body(req: &ChatRequest) -> Value {
-        use routectl_providers::openai_responses::{
-            AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
-        };
+        use routectl_providers::openai_responses::{AuthKind, OpenAiResponsesConfig};
         let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "literal:test");
         cfg.auth_kind = AuthKind::ApiKey;
-        OpenAiResponsesProvider::new(cfg)
+        let jar = crate::test_cookie_jar::ScratchJar::new();
+        jar.provider(cfg)
             .normalize_request(req)
             .expect("the responses body assembles")
     }

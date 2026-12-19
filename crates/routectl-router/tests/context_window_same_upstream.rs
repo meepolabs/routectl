@@ -96,7 +96,7 @@ fn provider(id: &str, server: &MockServer) -> Arc<OpenAiResponsesProvider> {
     let mut cfg = OpenAiResponsesConfig::new(id, "test-key");
     cfg.auth_kind = AuthKind::ApiKey;
     cfg.base_url = server.uri();
-    Arc::new(OpenAiResponsesProvider::new(cfg))
+    Arc::new(common::ScratchJar::new().provider(cfg))
 }
 
 /// One chain entry: nickname, provider name, its upstream, the upstream id.
@@ -159,13 +159,7 @@ fn request() -> ChatRequest {
 /// A, then another model on account B. Two upstream calls: the refusal,
 /// not retried, and the other model, which serves.
 #[tokio::test]
-#[serial_test::serial]
 async fn an_in_stream_context_window_failure_skips_every_entry_on_the_same_upstream() {
-    let jar_dir = tempfile::tempdir().expect("temp dir");
-    let _jar = routectl_testkit::ScopedEnv::set(
-        "ROUTECTL_COOKIE_FILE",
-        jar_dir.path().join("cookies.json"),
-    );
     let refusing = upstream(failed_sse()).await;
     let same_model_b = upstream(completed_sse()).await;
     let same_model_a_again = upstream(completed_sse()).await;
@@ -205,13 +199,7 @@ async fn an_in_stream_context_window_failure_skips_every_entry_on_the_same_upstr
 /// Mutation check: return the last recorded error -> red (the client gets
 /// the cross-account rejection).
 #[tokio::test]
-#[serial_test::serial]
 async fn an_exhausted_chain_returns_the_in_stream_context_window_failure() {
-    let jar_dir = tempfile::tempdir().expect("temp dir");
-    let _jar = routectl_testkit::ScopedEnv::set(
-        "ROUTECTL_COOKIE_FILE",
-        jar_dir.path().join("cookies.json"),
-    );
     let refusing = upstream(failed_sse()).await;
     let cross_account = rejecting(400, CROSS_ACCOUNT_REJECTION).await;
     let router = router(&[

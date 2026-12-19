@@ -1039,7 +1039,14 @@ mod openai_responses_account_id_tests {
             .expect("derivation should succeed");
         assert_eq!(derived, Some("acct-from-jwt".to_string()));
 
-        let provider = build_provider("codex-pro", &entry, store.clone()).await;
+        let jar = crate::test_cookie_jar::ScratchJar::new();
+        let provider = build_provider_with_options(
+            "codex-pro",
+            &entry,
+            store.clone(),
+            jar.options(BuildOptions::default()),
+        )
+        .await;
         assert!(
             provider.is_ok(),
             "provider should build from a logged-in session: {:?}",
@@ -2529,13 +2536,15 @@ mod managed_family_store_read_tests {
 
     #[tokio::test]
     async fn an_accepted_managed_family_probes_its_credential_once() {
+        let jar = crate::test_cookie_jar::ScratchJar::new();
         for lane in lanes() {
             let r = format!("oauth://{}", lane.family);
             let counting = Arc::new(CountingStore::default());
             let store: Arc<dyn SecretStore> = counting.clone();
             let cfg = one_member_pool((lane.entry)(&r, lane.own_base), lane.upstream);
 
-            let built = build_resolved_models_reported(&cfg, store, quiet_options()).await;
+            let built =
+                build_resolved_models_reported(&cfg, store, jar.options(quiet_options())).await;
 
             let built = built.unwrap_or_else(|e| panic!("{r} on {}: {e}", lane.own_base));
             assert!(built.failed.is_empty(), "{r}: {:?}", built.failed);

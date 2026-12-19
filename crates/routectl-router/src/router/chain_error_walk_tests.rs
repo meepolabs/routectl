@@ -285,9 +285,7 @@ mod pre_dial_refusal {
 
     use routectl_core::{ChatRequest, Error, Provider};
     use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
-    use routectl_providers::openai_responses::{
-        AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
-    };
+    use routectl_providers::openai_responses::{AuthKind, OpenAiResponsesConfig};
     use routectl_testkit::{CapturedEvent, with_capture};
     use serde_json::json;
     use wiremock::matchers::method;
@@ -296,6 +294,7 @@ mod pre_dial_refusal {
     use super::super::super::{Router, RouterOptions};
     use crate::config::{AliasValue, Config, ProviderEntry};
     use crate::resolved::ResolvedModel;
+    use crate::test_cookie_jar::ScratchJar;
 
     const ALIAS: &str = "walk";
 
@@ -311,6 +310,7 @@ mod pre_dial_refusal {
     struct Walk {
         router: Router,
         origins: Vec<MockServer>,
+        _jar: ScratchJar,
     }
 
     async fn origin_answering(status: u16) -> MockServer {
@@ -330,7 +330,12 @@ mod pre_dial_refusal {
         server
     }
 
-    fn provider_for(leg: Leg, name: &str, base_url: &str) -> (ProviderEntry, Arc<dyn Provider>) {
+    fn provider_for(
+        leg: Leg,
+        name: &str,
+        base_url: &str,
+        jar: &ScratchJar,
+    ) -> (ProviderEntry, Arc<dyn Provider>) {
         match leg {
             Leg::Dialed(_) => {
                 let mut cfg = AnthropicApiConfig::new(name, "test-key");
@@ -347,7 +352,7 @@ mod pre_dial_refusal {
                 cfg.base_url.clone_from(&base_url);
                 (
                     ProviderEntry::openai_responses("env://TEST_KEY").with_base_url(base_url),
-                    Arc::new(OpenAiResponsesProvider::new(cfg)),
+                    Arc::new(jar.provider(cfg)),
                 )
             }
         }
@@ -360,13 +365,14 @@ mod pre_dial_refusal {
         config.retry.jitter_ms = 0;
         let mut models: BTreeMap<String, Arc<ResolvedModel>> = BTreeMap::new();
         let mut origins = Vec::new();
+        let jar = ScratchJar::new();
         for (idx, leg) in legs.iter().enumerate() {
             let origin = match leg {
                 Leg::Dialed(status) => origin_answering(*status).await,
                 Leg::Refuses => origin_answering(200).await,
             };
             let name = format!("t{idx}");
-            let (entry, provider) = provider_for(*leg, &name, &origin.uri());
+            let (entry, provider) = provider_for(*leg, &name, &origin.uri(), &jar);
             config.providers.insert(name.clone(), entry);
             models.insert(
                 name.clone(),
@@ -385,7 +391,11 @@ mod pre_dial_refusal {
         );
         let mut router = Router::new(Arc::new(config));
         router.install_resolved_models(models);
-        Walk { router, origins }
+        Walk {
+            router,
+            origins,
+            _jar: jar,
+        }
     }
 
     /// A user turn the anthropic-api egress forwards and the

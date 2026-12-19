@@ -19,7 +19,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use routectl_auth::{MemoryStore, OAuthStore, SecretRef, SecretStore};
 use routectl_core::{ChatRequest, Error, Message, MessageContent, Provider, Role};
-use routectl_providers::openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
+use routectl_providers::openai_responses::OpenAiResponsesConfig;
 use routectl_testkit::tls_front::TlsFront;
 use serde_json::json;
 use wiremock::matchers::{method, path};
@@ -27,6 +27,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{BuildOptions, openai_responses_config_for};
 use crate::config::ProviderEntry;
+use crate::test_cookie_jar::ScratchJar;
 
 const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
 
@@ -206,7 +207,9 @@ async fn send(cfg: OpenAiResponsesConfig) -> AuthPair {
         .mount(&upstream)
         .await;
     let front = TlsFront::start("chatgpt.com", *upstream.address()).await;
-    let provider = OpenAiResponsesProvider::new(cfg)
+    let jar = ScratchJar::new();
+    let provider = jar
+        .provider(cfg)
         .with_host_resolved_to_and_root_ca_for_tests(front.addr, &front.ca_pem);
 
     let completed = provider.complete(request()).await.is_ok();
@@ -236,89 +239,72 @@ struct Row {
     account: &'static str,
 }
 
-/// Building the provider reads its cookie jar path from the environment, so
-/// the rows run in a child process whose environment is built at spawn.
-#[test]
-fn the_account_header_carries_account_metadata_and_the_bearer_its_own_token() {
-    routectl_testkit::child_process::in_child(
-        module_path!(),
-        "the_account_header_carries_account_metadata_and_the_bearer_its_own_token",
-        &[],
-        |_| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("test runtime")
-                .block_on(async {
-                    let rows = [
-                        Row {
-                            case: "explicit labelled oauth ref reads its own seat's account id",
-                            entry: codex("oauth://codex#seat-a")
-                                .with_account_id_ref("oauth://codex#seat-b"),
-                            bearer: TOKEN_A,
-                            account: ACCOUNT_B,
-                        },
-                        Row {
-                            case: "explicit oauth ref naming the bearer's own seat",
-                            entry: codex("oauth://codex#seat-a")
-                                .with_account_id_ref("oauth://codex#seat-a"),
-                            bearer: TOKEN_A,
-                            account: ACCOUNT_A,
-                        },
-                        Row {
-                            case: "omitted ref reads the bearer seat's account id",
-                            entry: codex("oauth://codex#seat-b"),
-                            bearer: TOKEN_B,
-                            account: ACCOUNT_B,
-                        },
-                        Row {
-                            case: "static file ref with a managed bearer",
-                            entry: codex("oauth://codex#seat-a")
-                                .with_account_id_ref(crate::test_secret::file_ref(STATIC_ACCOUNT)),
-                            bearer: TOKEN_A,
-                            account: STATIC_ACCOUNT,
-                        },
-                        Row {
-                            case: "static file ref with a static bearer",
-                            entry: codex(&crate::test_secret::file_ref(STATIC_TOKEN))
-                                .with_account_id_ref(crate::test_secret::file_ref(STATIC_ACCOUNT)),
-                            bearer: STATIC_TOKEN,
-                            account: STATIC_ACCOUNT,
-                        },
-                    ];
-                    for row in rows {
-                        // Arrange
-                        let (_dir, store) = store_with(&two_seats()).await;
-                        let cfg = config_for(&row.entry, store).await;
-                        assert!(cfg.is_ok(), "{}: the factory builds the config", row.case);
-
-                        // Act
-                        let wire = send(cfg.expect("checked above")).await;
-
-                        // Assert
-                        let expected_bearer = format!("Bearer {}", row.bearer);
-                        assert!(
-                            wire.authorization.as_deref() == Some(expected_bearer.as_str()),
-                            "{}: authorization header mismatch",
-                            row.case
-                        );
-                        assert!(
-                            wire.account.as_deref() == Some(row.account),
-                            "{}: account header mismatch",
-                            row.case
-                        );
-                        let account_is_a_token = [TOKEN_A, TOKEN_B, STATIC_TOKEN]
-                            .iter()
-                            .any(|t| wire.account.as_deref() == Some(*t));
-                        assert!(
-                            !account_is_a_token,
-                            "{}: the account header carries a token",
-                            row.case
-                        );
-                    }
-                });
+#[tokio::test]
+async fn the_account_header_carries_account_metadata_and_the_bearer_its_own_token() {
+    let rows = [
+        Row {
+            case: "explicit labelled oauth ref reads its own seat's account id",
+            entry: codex("oauth://codex#seat-a").with_account_id_ref("oauth://codex#seat-b"),
+            bearer: TOKEN_A,
+            account: ACCOUNT_B,
         },
-    );
+        Row {
+            case: "explicit oauth ref naming the bearer's own seat",
+            entry: codex("oauth://codex#seat-a").with_account_id_ref("oauth://codex#seat-a"),
+            bearer: TOKEN_A,
+            account: ACCOUNT_A,
+        },
+        Row {
+            case: "omitted ref reads the bearer seat's account id",
+            entry: codex("oauth://codex#seat-b"),
+            bearer: TOKEN_B,
+            account: ACCOUNT_B,
+        },
+        Row {
+            case: "static file ref with a managed bearer",
+            entry: codex("oauth://codex#seat-a")
+                .with_account_id_ref(crate::test_secret::file_ref(STATIC_ACCOUNT)),
+            bearer: TOKEN_A,
+            account: STATIC_ACCOUNT,
+        },
+        Row {
+            case: "static file ref with a static bearer",
+            entry: codex(&crate::test_secret::file_ref(STATIC_TOKEN))
+                .with_account_id_ref(crate::test_secret::file_ref(STATIC_ACCOUNT)),
+            bearer: STATIC_TOKEN,
+            account: STATIC_ACCOUNT,
+        },
+    ];
+    for row in rows {
+        // Arrange
+        let (_dir, store) = store_with(&two_seats()).await;
+        let cfg = config_for(&row.entry, store).await;
+        assert!(cfg.is_ok(), "{}: the factory builds the config", row.case);
+
+        // Act
+        let wire = send(cfg.expect("checked above")).await;
+
+        // Assert
+        let expected_bearer = format!("Bearer {}", row.bearer);
+        assert!(
+            wire.authorization.as_deref() == Some(expected_bearer.as_str()),
+            "{}: authorization header mismatch",
+            row.case
+        );
+        assert!(
+            wire.account.as_deref() == Some(row.account),
+            "{}: account header mismatch",
+            row.case
+        );
+        let account_is_a_token = [TOKEN_A, TOKEN_B, STATIC_TOKEN]
+            .iter()
+            .any(|t| wire.account.as_deref() == Some(*t));
+        assert!(
+            !account_is_a_token,
+            "{}: the account header carries a token",
+            row.case
+        );
+    }
 }
 
 /// One row whose account id is not recorded: the build is refused with a

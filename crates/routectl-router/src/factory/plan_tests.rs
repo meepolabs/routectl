@@ -4,7 +4,11 @@
 
 use super::*;
 use crate::config::{Auth, Config, ModelEntry, PoolEntry};
-use crate::factory::{BuildOptions, build_provider, build_resolved_models, pool_member_refusals};
+use crate::factory::{
+    BuildOptions, build_provider, build_provider_with_options, build_resolved_models,
+    pool_member_refusals,
+};
+use crate::test_cookie_jar::ScratchJar;
 use async_trait::async_trait;
 use routectl_auth::{CredentialProbeFailure, SecretRef, SecretStore};
 use routectl_providers::anthropic_api::AuthKind;
@@ -376,12 +380,15 @@ async fn containment_refuses_before_any_store_call() {
 /// the zero count on those lanes' refused rows a pin for the plan.
 #[tokio::test]
 async fn the_own_lane_reaches_the_store_on_every_build_path() {
+    let jar = ScratchJar::new();
     for lane in vendor_lanes() {
         let r = format!("oauth://{}", lane.vendor);
         let entry = (lane.entry)(&r, lane.own_base);
 
         let (direct, store) = counting();
-        let built = build_provider("p", &entry, store).await;
+        let built =
+            build_provider_with_options("p", &entry, store, jar.options(BuildOptions::default()))
+                .await;
         assert!(built.is_ok(), "{r}: {:?}", built.err());
         assert_eq!(
             direct.calls() > 0,
@@ -393,7 +400,7 @@ async fn the_own_lane_reaches_the_store_on_every_build_path() {
         let refusals = pool_member_refusals(
             &one_member_pool(entry.clone(), lane.upstream),
             store,
-            quiet(),
+            jar.options(quiet()),
         )
         .await;
         assert!(refusals.is_empty(), "{r}: {refusals:?}");
@@ -404,7 +411,7 @@ async fn the_own_lane_reaches_the_store_on_every_build_path() {
             ("direct", direct_model(entry.clone(), lane.upstream)),
         ] {
             let (resolved, store) = counting();
-            let (models, failed) = build_resolved_models(&cfg, store, quiet())
+            let (models, failed) = build_resolved_models(&cfg, store, jar.options(quiet()))
                 .await
                 .expect("the own lane builds");
             assert!(failed.is_empty(), "{r} {path}: {failed:?}");
@@ -436,10 +443,12 @@ async fn a_second_slot_naming_another_vendor_refuses_before_any_store_call() {
     }
 
     let (direct, store) = counting();
-    let built = build_provider(
+    let jar = ScratchJar::new();
+    let built = build_provider_with_options(
         "p",
         &own().with_account_id_ref("oauth://codex#seat-b"),
         store,
+        jar.options(BuildOptions::default()),
     )
     .await;
     assert!(built.is_ok(), "{:?}", built.err());

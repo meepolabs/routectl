@@ -14,9 +14,7 @@ use std::sync::Arc;
 use futures::stream::StreamExt;
 use routectl_core::{ChatChunk, ChatRequest, Provider, RequestProvenance};
 use routectl_providers::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
-use routectl_providers::openai_responses::{
-    AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
-};
+use routectl_providers::openai_responses::{AuthKind, OpenAiResponsesConfig};
 use routectl_router::{AliasValue, Config, ProviderEntry, ResolvedModel, RetryPolicy, Router};
 use serde_json::{Value, json};
 use wiremock::matchers::method;
@@ -123,7 +121,7 @@ fn responses_leg(base_url: &str) -> Arc<dyn Provider> {
     let mut cfg = OpenAiResponsesConfig::new("p-leg", "test-key");
     cfg.auth_kind = AuthKind::ApiKey;
     cfg.base_url = base_url.to_owned();
-    Arc::new(OpenAiResponsesProvider::new(cfg))
+    Arc::new(common::ScratchJar::new().provider(cfg))
 }
 
 fn anthropic_leg(base_url: &str) -> Arc<dyn Provider> {
@@ -208,15 +206,8 @@ fn text_of(chunks: &[ChatChunk]) -> String {
 }
 
 #[tokio::test]
-#[serial_test::serial]
 async fn a_responses_stream_opening_many_items_commits_with_and_without_carriage() {
-    // Arrange: the provider's cookie jar would otherwise persist under the
-    // real home directory on drop.
-    let jar_dir = tempfile::tempdir().expect("temp dir");
-    let _jar = routectl_testkit::ScopedEnv::set(
-        "ROUTECTL_COOKIE_FILE",
-        jar_dir.path().join("cookies.json"),
-    );
+    // Arrange
     let upstream = sse_upstream(responses_body()).await;
     let router = one_leg_router(
         ProviderEntry::openai_responses(common::file_ref("k")),
