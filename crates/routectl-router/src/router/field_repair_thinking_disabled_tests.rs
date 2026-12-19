@@ -285,6 +285,124 @@ async fn the_committed_adaptive_rewrite_preflights_a_disabled_request_with_no_re
     }
 }
 
+/// A one-seat anthropic-api router over `seat` with the learned-capability
+/// switch set to `enabled`, otherwise as [`thinking_chain`] builds it.
+fn anthropic_seat_learning(seat: &Arc<ThinkingTypeSeat>, enabled: bool) -> Router {
+    let mut config: Config = toml::from_str(&format!("\n[providers.p0]\n{ANTHROPIC_API_TOML}"))
+        .expect("valid test toml");
+    config.retry.max_attempts = 1;
+    config.capability.enabled = enabled;
+    config
+        .aliases
+        .insert(ALIAS.to_string(), AliasValue::Chain(vec!["m0".to_string()]));
+    let mut router = Router::new(Arc::new(config)).with_wire_check_params(WIRE_CHECK_EVERY);
+    router.install_resolved_models(BTreeMap::from([(
+        "m0".to_string(),
+        Arc::new(ResolvedModel::new(
+            "m0",
+            "p0",
+            Arc::clone(seat) as Arc<dyn Provider>,
+            "upstream",
+        )),
+    )]));
+    router.with_capability_writes_assumed_durable_for_tests()
+}
+
+/// One disabled-thinking request through a fresh seat refusing `disabled`:
+/// the first send keeps the client's disabled thinking, and the refusal is
+/// repaired on the same target with adaptive thinking that serves.
+async fn a_refused_disabled_thinking_is_rewritten_and_served(
+    enabled: bool,
+) -> (Router, Arc<ThinkingTypeSeat>, crate::router::Dispatched) {
+    let seat = Arc::new(ThinkingTypeSeat::refusing_types(
+        &["disabled"],
+        anthropic_disabled_rejection,
+        AfterRefusal::Serve,
+    ));
+    let router = anthropic_seat_learning(&seat, enabled);
+
+    let dispatched = router
+        .complete_with_options(disabled_req(Some("high")), RouterOptions::new())
+        .await;
+
+    let row = format!("learning enabled={enabled}");
+    let bodies = seat.bodies();
+    assert_eq!(
+        bodies.first().map(|body| &body["thinking"]),
+        Some(&json!({"type": "disabled"})),
+        "{row}: the first send keeps the client's thinking",
+    );
+    assert!(
+        dispatched.result.is_ok(),
+        "{row}: the rewritten retry serves",
+    );
+    assert_eq!(bodies.len(), 2, "{row}: one refused attempt, one retry");
+    assert_eq!(bodies[1]["thinking"], json!({"type": "adaptive"}), "{row}");
+    assert_eq!(bodies[1]["output_config"]["effort"], json!("high"), "{row}");
+    let [repair] = dispatched.meta.field_repairs.as_slice() else {
+        panic!("{row}: exactly one repair record");
+    };
+    assert!(repair.repair_attempted && repair.repair_succeeded, "{row}");
+    assert_eq!(repair.action, super::FIELD_ACTION_REWRITE_REPAIR, "{row}");
+    (router, seat, dispatched)
+}
+
+#[tokio::test]
+async fn with_learning_enabled_a_refused_disabled_thinking_is_rewritten_served_and_learned() {
+    let (router, _seat, dispatched) =
+        a_refused_disabled_thinking_is_rewritten_and_served(true).await;
+
+    assert!(dispatched.meta.field_repairs[0].learned);
+    assert_eq!(dispatched.meta.learned_capabilities.len(), 1);
+    assert_eq!(router.field_verdicts().snapshot_len(), 1);
+}
+
+#[tokio::test]
+async fn with_learning_disabled_a_refused_disabled_thinking_is_rewritten_and_served_without_learning()
+ {
+    let (router, seat, first) = a_refused_disabled_thinking_is_rewritten_and_served(false).await;
+
+    assert!(
+        !first.meta.field_repairs[0].learned,
+        "the repair is not learned"
+    );
+    assert!(first.meta.learned_capabilities.is_empty(), "no learn event");
+    assert!(first.meta.cleared_capabilities.is_empty(), "no clear event");
+    assert_eq!(router.field_repair_counters().verdicts_learned, 0);
+    assert_eq!(
+        router.field_verdicts().snapshot_len(),
+        0,
+        "nothing resident"
+    );
+
+    let second = router
+        .complete_with_options(disabled_req(Some("high")), RouterOptions::new())
+        .await;
+
+    assert!(
+        second.result.is_ok(),
+        "the next request is repaired and served"
+    );
+    let bodies = seat.bodies();
+    assert_eq!(
+        bodies.len(),
+        4,
+        "the next request is sent as asked, refused again, and repaired again",
+    );
+    assert_eq!(bodies[2]["thinking"], json!({"type": "disabled"}));
+    assert_eq!(bodies[3]["thinking"], json!({"type": "adaptive"}));
+    assert!(
+        second
+            .meta
+            .field_preflight
+            .iter()
+            .all(|record| !record.acted),
+        "no learned pre-flight acts",
+    );
+    assert!(second.meta.learned_capabilities.is_empty());
+    assert_eq!(router.field_verdicts().snapshot_len(), 0);
+}
+
 /// Control for the rows above: the same seat refusing nothing serves the
 /// client's disabled thinking as sent.
 #[tokio::test]

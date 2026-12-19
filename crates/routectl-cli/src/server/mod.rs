@@ -249,6 +249,10 @@ mod replay_learning_switch_restart_tests;
 mod replay_learning_switch_reload_tests;
 
 #[cfg(test)]
+#[path = "field_repair_learning_switch_restart_tests.rs"]
+mod field_repair_learning_switch_restart_tests;
+
+#[cfg(test)]
 #[path = "capability_positive_window_tests.rs"]
 mod capability_positive_window_tests;
 

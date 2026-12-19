@@ -1862,11 +1862,16 @@ impl Router {
     /// `preflighted`) the row is dropped, so the two arms never handle one
     /// identity on one attempt.
     ///
+    /// With the learned-capability switch off the walk is planned as
+    /// [`FieldSettlementMode::NonSettling`] whatever its caller can settle:
+    /// the switch withdraws authority over learned state, not the immediate
+    /// repair of a rejection. Such a plan reads no resident verdict, claims no
+    /// slot, and holds no guard to commit or clear through.
+    ///
     /// Every refusal is a refusal to ACT, checked before any state is claimed:
     ///
     /// - the caller cannot SETTLE (`mode`): a walk whose settlement rows have
     ///   nowhere to go must not claim a slot it cannot resolve;
-    /// - the learned-capability kill switch is off;
     /// - the target's provider kind is not one field repair acts on;
     /// - the target authenticates with a FORWARDED client credential;
     /// - the attempt carries no field in the closed table, so no L0 drop could
@@ -1893,9 +1898,11 @@ impl Router {
         now: Instant,
         preflighted: &[FieldVerdictKey],
     ) -> Option<FieldRepairPlan<'a>> {
-        if !self.config.capability.enabled {
-            return None;
-        }
+        let mode = if self.config.capability.enabled {
+            mode
+        } else {
+            FieldSettlementMode::NonSettling
+        };
         let provider_kind = target.provider_kind?;
         if !field_repair_admits_kind(provider_kind) {
             return None;

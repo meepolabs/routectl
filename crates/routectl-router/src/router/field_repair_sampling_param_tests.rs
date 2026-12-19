@@ -737,4 +737,141 @@ mod openai_compat_sampling {
             );
         }
     }
+
+    /// [`compat_router`] with the learned-capability switch set to `enabled`.
+    fn compat_router_learning(seat: &Arc<CompatSeat>, enabled: bool) -> Router {
+        let mut config: Config = toml::from_str(OPENAI_COMPAT_SEAT_TOML).expect("valid test toml");
+        config.capability.enabled = enabled;
+        config
+            .aliases
+            .insert(ALIAS.to_string(), AliasValue::Chain(vec!["m0".to_string()]));
+        let mut router = Router::new(Arc::new(config))
+            .with_wire_check_params(WireCheckParams::sampling_for_tests(8, 1));
+        router.install_resolved_models(BTreeMap::from([(
+            "m0".to_string(),
+            Arc::new(ResolvedModel::new(
+                "m0",
+                "p0",
+                Arc::clone(seat) as Arc<dyn Provider>,
+                UNPROFILED_MODEL,
+            )),
+        )]));
+        router.with_capability_writes_assumed_durable_for_tests()
+    }
+
+    fn temperature_case() -> Case {
+        cases()
+            .into_iter()
+            .find(|case| case.key == "temperature")
+            .expect("the temperature row")
+    }
+
+    /// One request through a fresh temperature-refusing seat: the original
+    /// attempt carries the client value, the refusal is repaired on the same
+    /// target by dropping exactly that key, and the retry serves. Returns the
+    /// router, the seat, and the dispatch for the caller's learning checks.
+    async fn a_refused_temperature_is_dropped_and_served(
+        enabled: bool,
+    ) -> (Router, Arc<CompatSeat>, crate::router::Dispatched) {
+        let case = temperature_case();
+        let seat = Arc::new(CompatSeat {
+            key: case.key,
+            fixture: case.fixture,
+            bodies: Mutex::new(Vec::new()),
+        });
+        let router = compat_router_learning(&seat, enabled);
+
+        let dispatched = router
+            .complete_with_options(sampling_req(&case), RouterOptions::new())
+            .await;
+
+        let row = format!("learning enabled={enabled}");
+        let bodies = seat.bodies();
+        assert_eq!(
+            bodies.first().and_then(|body| body.get("temperature")),
+            Some(&json!(0.5)),
+            "{row}: the first send keeps the client's value",
+        );
+        assert!(
+            dispatched.result.is_ok(),
+            "{row}: the repaired retry serves",
+        );
+        assert_eq!(bodies.len(), 2, "{row}: one refused attempt, one retry");
+        let mut without_key = bodies[0].clone();
+        without_key
+            .as_object_mut()
+            .expect("an object")
+            .remove("temperature");
+        assert_eq!(
+            bodies[1], without_key,
+            "{row}: the retry drops only the key"
+        );
+        let [repair] = dispatched.meta.field_repairs.as_slice() else {
+            panic!("{row}: exactly one repair record");
+        };
+        assert!(repair.repair_attempted && repair.repair_succeeded, "{row}");
+        assert_eq!(repair.field_path, "temperature", "{row}");
+        assert_eq!(
+            repair.action,
+            super::super::FIELD_ACTION_DROP_REPAIR,
+            "{row}"
+        );
+        (router, seat, dispatched)
+    }
+
+    #[tokio::test]
+    async fn with_learning_enabled_a_refused_temperature_is_dropped_served_and_learned() {
+        let (router, _seat, dispatched) = a_refused_temperature_is_dropped_and_served(true).await;
+
+        assert!(dispatched.meta.field_repairs[0].learned);
+        assert_eq!(dispatched.meta.learned_capabilities.len(), 1);
+        assert_eq!(router.field_repair_counters().verdicts_learned, 1);
+        assert_eq!(router.field_verdicts().snapshot_len(), 1);
+    }
+
+    #[tokio::test]
+    async fn with_learning_disabled_a_refused_temperature_is_dropped_and_served_without_learning() {
+        let (router, seat, first) = a_refused_temperature_is_dropped_and_served(false).await;
+
+        assert!(
+            !first.meta.field_repairs[0].learned,
+            "the repair is not learned"
+        );
+        assert!(first.meta.learned_capabilities.is_empty(), "no learn event");
+        assert!(first.meta.cleared_capabilities.is_empty(), "no clear event");
+        assert_eq!(router.field_repair_counters().verdicts_learned, 0);
+        assert_eq!(
+            router.field_verdicts().snapshot_len(),
+            0,
+            "nothing resident"
+        );
+
+        let second = router
+            .complete_with_options(sampling_req(&temperature_case()), RouterOptions::new())
+            .await;
+
+        assert!(
+            second.result.is_ok(),
+            "the next request is repaired and served"
+        );
+        let bodies = seat.bodies();
+        assert_eq!(
+            bodies.len(),
+            4,
+            "the next request is sent as asked, refused again, and repaired again",
+        );
+        assert_eq!(bodies[2].get("temperature"), Some(&json!(0.5)));
+        assert_eq!(bodies[3].get("temperature"), None);
+        assert!(
+            second
+                .meta
+                .field_preflight
+                .iter()
+                .all(|record| !record.acted),
+            "no learned pre-flight acts",
+        );
+        assert_eq!(second.meta.field_repairs.len(), 1);
+        assert!(second.meta.learned_capabilities.is_empty());
+        assert_eq!(router.field_verdicts().snapshot_len(), 0);
+    }
 }

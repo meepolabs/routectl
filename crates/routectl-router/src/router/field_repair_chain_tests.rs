@@ -21,6 +21,7 @@ mod repair_chain {
     include!("field_repair_chain_effort_tests.rs");
     include!("field_repair_chain_effort_claim_tests.rs");
     include!("field_repair_chain_effort_pick_tests.rs");
+    include!("field_repair_learning_off_tests.rs");
 
     #[cfg(feature = "openai-responses")]
     mod responses {

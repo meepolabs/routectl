@@ -232,9 +232,15 @@ fn content_chunk() -> ChatChunk {
 }
 
 fn member_router(seat: &Arc<MemberSeat>) -> Router {
+    member_router_learning(seat, true)
+}
+
+/// [`member_router`] with the learned-capability switch at `enabled`.
+fn member_router_learning(seat: &Arc<MemberSeat>, enabled: bool) -> Router {
     let toml_text = "[providers.p0]\nformat = \"anthropic-messages\"\nbase_url = \"https://api.anthropic.com\"\ncredential = \"literal:k\"\nauth = \"x-api-key\"\n";
     let mut config: Config = toml::from_str(toml_text).expect("valid test toml");
     config.retry.max_attempts = 1;
+    config.capability.enabled = enabled;
     config
         .aliases
         .insert(ALIAS.to_string(), AliasValue::Chain(vec!["m0".to_string()]));
@@ -806,3 +812,5 @@ impl Provider for NoopSeat {
 
 #[path = "field_preflight_member_tests.rs"]
 mod preflight;
+
+include!("field_repair_generic_learning_off_tests.rs");

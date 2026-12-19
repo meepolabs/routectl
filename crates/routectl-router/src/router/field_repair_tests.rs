@@ -493,7 +493,18 @@ fn key_resident(router: &Router, state_key: &str, key: &str) -> bool {
 /// FORWARDED client credential, plus a request carrying a client bearer (a
 /// forwarded target with no bearer fails terminally before dispatch).
 fn forwarded_seat(answer: Answer) -> (Router, Arc<Observed>, ChatRequest) {
+    forwarded_seat_on(chain_config(ALIAS, 1), answer)
+}
+
+/// [`forwarded_seat`] answering `ServeRepaired`, with the learned-capability
+/// switch at `enabled`.
+fn forwarded_seat_learning(enabled: bool) -> (Router, Arc<Observed>, ChatRequest) {
     let mut config = chain_config(ALIAS, 1);
+    config.capability.enabled = enabled;
+    forwarded_seat_on(config, Answer::ServeRepaired)
+}
+
+fn forwarded_seat_on(mut config: Config, answer: Answer) -> (Router, Arc<Observed>, ChatRequest) {
     let entry = config
         .providers
         .remove("p0")
@@ -512,6 +523,17 @@ fn forwarded_seat(answer: Answer) -> (Router, Arc<Observed>, ChatRequest) {
 /// A one-seat `anthropic-api` chain on a LOOPBACK base URL -- a local hop,
 /// which this stage must not attribute a rejection to at all.
 fn loopback_seat(answer: Answer) -> (Router, Arc<Observed>) {
+    let (router, observed, _) = loopback_seat_on(true, answer);
+    (router, observed)
+}
+
+/// [`loopback_seat`] answering `ServeRepaired`, with the learned-capability
+/// switch at `enabled`, and the request it is sent.
+fn loopback_seat_learning(enabled: bool) -> (Router, Arc<Observed>, ChatRequest) {
+    loopback_seat_on(enabled, Answer::ServeRepaired)
+}
+
+fn loopback_seat_on(enabled: bool, answer: Answer) -> (Router, Arc<Observed>, ChatRequest) {
     let mut config: Config = toml::from_str(
         "\n[providers.p0]\nformat = \"anthropic-messages\"\nbase_url = \"http://127.0.0.1:18080\"\ncredential = \"literal:k\"\nauth = \"x-api-key\"\n",
     )
@@ -519,8 +541,9 @@ fn loopback_seat(answer: Answer) -> (Router, Arc<Observed>) {
     config
         .aliases
         .insert(ALIAS.to_string(), AliasValue::Chain(vec!["m0".to_string()]));
+    config.capability.enabled = enabled;
     let (router, mut observed, _mocks) = install(config, 1, answer);
-    (router, observed.remove(0))
+    (router, observed.remove(0), req_on(ALIAS))
 }
 
 /// A one-seat `anthropic-api` chain on the BEDROCK MANTLE sub-lane.
@@ -1063,30 +1086,77 @@ async fn an_unknown_field_path_repairs_nothing_and_learns_nothing() {
     );
 }
 
-#[tokio::test]
-async fn the_kill_switch_off_disables_the_repair_entirely() {
-    let _injection = provisional::inject(REJECTED_PATH);
+/// The display row with the learned-capability switch at `enabled`: the same
+/// seat, request and rejection, so the enabled row proves the disabled row
+/// reached the same repair.
+async fn display_repair_with_learning(
+    enabled: bool,
+) -> (Router, Arc<Observed>, crate::router::Dispatched) {
     let mut config = chain_config(ALIAS, 1);
-    config.capability.enabled = false;
-    let (router, observed, _mocks) = install(config, 1, Answer::ServeRepaired);
-
+    config.capability.enabled = enabled;
+    let (router, mut observed, _mocks) = install(config, 1, Answer::ServeRepaired);
     let dispatched = router
         .complete_with_options(req_on(ALIAS), RouterOptions::new())
         .await;
+    (router, observed.remove(0), dispatched)
+}
 
-    assert!(
-        dispatched.result.is_err(),
-        "with the repair disabled the rejection stands",
-    );
+#[tokio::test]
+async fn with_learning_on_a_refused_display_is_dropped_served_and_learned() {
+    let _injection = provisional::inject(REJECTED_PATH);
+
+    let (router, seen, dispatched) = display_repair_with_learning(true).await;
+
+    assert!(dispatched.result.is_ok(), "the repaired retry serves");
+    assert_eq!(seen.carried_per_attempt(), vec![true, false]);
+    assert_eq!(dispatched.meta.learned_capabilities.len(), 1);
+    assert!(verdict_resident(&router, "m0"));
+}
+
+/// Mutation check: restore the early `None` for a disabled switch in
+/// `plan_field_carry` -> red (one attempt, the rejection stands).
+#[tokio::test]
+async fn with_learning_off_a_refused_display_is_dropped_and_served_without_learning() {
+    let _injection = provisional::inject(REJECTED_PATH);
+
+    let (router, seen, dispatched) = display_repair_with_learning(false).await;
+
+    assert!(dispatched.result.is_ok(), "the repaired retry serves");
     assert_eq!(
-        observed[0].calls(),
-        1,
-        "the kill switch stops the repair before it re-dispatches",
+        seen.carried_per_attempt(),
+        vec![true, false],
+        "sent as asked, then repaired once on the same target",
     );
-    assert!(
-        dispatched.meta.learned_capabilities.is_empty(),
-        "and before it can learn",
-    );
+    let [repair] = dispatched.meta.field_repairs.as_slice() else {
+        panic!("exactly one repair record");
+    };
+    assert!(repair.repair_attempted && repair.repair_succeeded);
+    assert!(!repair.learned, "the record claims no learning");
+    assert!(dispatched.meta.learned_capabilities.is_empty());
+    assert!(dispatched.meta.cleared_capabilities.is_empty());
+    assert!(!verdict_resident(&router, "m0"));
+    assert!(router.learned_capability_snapshot().is_empty());
+}
+
+/// The local-hop and forwarded-credential refusals hold with learning off:
+/// the request is sent once, unmodified, and the rejection stands.
+#[tokio::test]
+async fn with_learning_off_a_loopback_or_forwarded_target_still_performs_no_field_repair() {
+    let _injection = provisional::inject(REJECTED_PATH);
+    let rows = [
+        ("loopback", loopback_seat_learning(false)),
+        ("forwarded", forwarded_seat_learning(false)),
+    ];
+    for (name, (router, seen, req)) in rows {
+        let dispatched = router
+            .complete_with_options(req, RouterOptions::new())
+            .await;
+
+        assert_eq!(seen.calls(), 1, "{name}: dispatched once, never repaired");
+        assert!(carries_field(&seen.attempt(0)), "{name}: untouched");
+        assert!(dispatched.meta.field_repairs.is_empty(), "{name}");
+        assert!(dispatched.result.is_err(), "{name}: the rejection stands");
+    }
 }
 
 #[tokio::test]
