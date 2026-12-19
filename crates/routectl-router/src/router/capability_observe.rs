@@ -29,7 +29,7 @@ use routectl_core::capability::{
     EvidenceSource, FailurePhase, STRUCTURED_OUTPUT, SignalTier, WEB_SEARCH,
 };
 use routectl_core::{ChatRequest, ChatResponse, ReasoningConfig};
-use routectl_core::{TranslationReason, TranslationReport};
+use routectl_core::{TranslationKey, TranslationReason, TranslationReport};
 use serde_json::Value;
 
 use super::{DispatchTarget, Router};
@@ -54,24 +54,36 @@ pub(super) fn install_translation_report(attempt_req: &mut ChatRequest) -> Trans
 }
 
 /// The capabilities one attempt's egress did not carry onto the wire, read
-/// once after the call returns. The upstream answered a request without
-/// them, so that attempt's success or rejection is no evidence about them,
-/// and neither learner takes any.
+/// once after the call returns: the tools it withheld or refused, and the
+/// request controls (thinking, structured output) its body went out without.
+/// The upstream answered a request without them, so that attempt's success or
+/// rejection is no evidence about them, and neither learner takes any.
 #[derive(Debug, Clone, Default)]
-pub(super) struct UntranslatedCapabilities(Vec<TranslationReason>);
+pub(super) struct UntranslatedCapabilities {
+    reasons: Vec<TranslationReason>,
+    withheld: Vec<TranslationKey>,
+}
 
 impl UntranslatedCapabilities {
     /// Drain `report` into the attempt's untranslated set.
     pub(super) fn take_from(report: &TranslationReport) -> Self {
-        Self(report.take())
+        Self {
+            reasons: report.take(),
+            withheld: report.take_withheld_capabilities(),
+        }
     }
 
     /// Whether the attempt's egress withheld or refused `capability_key`.
     pub(super) fn names(&self, capability_key: &str) -> bool {
-        self.0.iter().any(|reason| match reason {
+        let reason_names = self.reasons.iter().any(|reason| match reason {
             TranslationReason::HostedToolWithheld(key)
             | TranslationReason::TranslationRejected(key) => key.as_str() == capability_key,
-        })
+        });
+        reason_names
+            || self
+                .withheld
+                .iter()
+                .any(|key| key.as_str() == capability_key)
     }
 }
 
@@ -179,7 +191,14 @@ pub struct EvidencePolicy {
 
 impl Router {
     /// The evidence scope of a successful attempt on `target`, or `None` when
-    /// no response evidence may be read for it: the kill switch is off
+    /// no response evidence may be read for it.
+    ///
+    /// `req` is the client's request: the observation's feature keys stay its
+    /// own. `sent` is the canonical request the attempt succeeded with, after
+    /// every repair: the detectors read what it asks for, and `untranslated`
+    /// names what its egress then left off the wire.
+    ///
+    /// `None` when the kill switch is off
     /// (`!config.capability.enabled`), the target dispatches on a forwarded
     /// credential (the wire model is the client's, so the target's lane does
     /// not describe what served; the learn path gates its negatives the same
@@ -188,6 +207,7 @@ impl Router {
     pub(super) fn evidence_scope(
         &self,
         req: &ChatRequest,
+        sent: &ChatRequest,
         target: &DispatchTarget,
         untranslated: &UntranslatedCapabilities,
     ) -> Option<EvidenceScope> {
@@ -195,9 +215,10 @@ impl Router {
             return None;
         }
         let provider_kind = target.provider_kind?;
-        let request_features =
-            super::field_repair::request_feature_keys(self.field_repair_table(), req);
-        let detector_context = detector_context(req, &request_features);
+        let table = self.field_repair_table();
+        let request_features = super::field_repair::request_feature_keys(table, req);
+        let sent_features = super::field_repair::request_feature_keys(table, sent);
+        let detector_context = detector_context(sent, &sent_features);
         let learned_keys = capability_detect::DETECTABLE_CAPABILITIES
             .iter()
             .filter_map(|&key| target.learned_key(key).map(|lane| (key, lane.to_string())))
@@ -299,7 +320,7 @@ impl Router {
         meta: &mut super::DispatchMeta,
         now: Instant,
     ) {
-        let Some(scope) = self.evidence_scope(req, target, untranslated) else {
+        let Some(scope) = self.evidence_scope(req, req, target, untranslated) else {
             return;
         };
         self.observe_response_evidence_at(
@@ -543,15 +564,7 @@ fn forces_web_search(tool_choice: Option<&Value>) -> bool {
 /// `enabled: false` disables regardless of the other fields; otherwise a
 /// budget, a non-`none` effort, or `enabled: true` requests it.
 pub(super) fn reasoning_requested(reasoning: Option<&ReasoningConfig>) -> bool {
-    let Some(reasoning) = reasoning else {
-        return false;
-    };
-    if reasoning.enabled == Some(false) {
-        return false;
-    }
-    reasoning.enabled == Some(true)
-        || reasoning.max_tokens.is_some()
-        || reasoning.effort.as_deref().is_some_and(|e| e != "none")
+    reasoning.is_some_and(ReasoningConfig::requests_reasoning)
 }
 
 /// Whether the request carries any prompt-cache breakpoint: the top-level

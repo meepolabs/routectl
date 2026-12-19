@@ -742,7 +742,8 @@ impl<'a> AttemptLearning<'a> {
     /// rebuild does not resurrect a negative this request disproved.
     ///
     /// `req` is the client's request, which features key on; `sent` is the
-    /// body that succeeded, whose effort level the field settlement reads.
+    /// body that succeeded, whose effort level the field settlement reads and
+    /// whose requested capabilities the response evidence is read against.
     ///
     /// Returns the scope the attempt's response evidence is read against, or
     /// `None` when none may be read: on the count surface (a token count
@@ -793,7 +794,7 @@ impl<'a> AttemptLearning<'a> {
         if self.count_surface {
             return None;
         }
-        self.router.evidence_scope(req, target, untranslated)
+        self.router.evidence_scope(req, sent, target, untranslated)
     }
 }
 

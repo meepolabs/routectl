@@ -244,6 +244,10 @@ pub(super) fn normalize_for_upstream(
     declare_stripped_keys(tap, obj, &stripped);
     declare_effort_withheld(tap, obj, req);
     drop_credential_bearing_fields(id, obj, tap);
+    crate::withheld_capability::report_withheld(
+        req,
+        crate::withheld_capability::ShippedControls::chat_completions(&body),
+    );
 
     Ok(body)
 }

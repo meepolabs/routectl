@@ -154,6 +154,7 @@ fn translate_tallied(
     let inference_config = build_inference_config(req, thinking_type);
 
     validate_breakpoints(req)?;
+    report_withheld_controls(req, additional_model_request_fields.as_ref());
 
     Ok(ConverseRequest {
         messages,
@@ -168,6 +169,17 @@ fn translate_tallied(
                 .collect(),
         ),
     })
+}
+
+/// Report the thinking and structured-output controls the field bag went out
+/// without. Converse carries both only in the bag: its `toolSpec` has no
+/// `strict` member, so a strict tool alone asks for nothing this body carries.
+fn report_withheld_controls(req: &ChatRequest, bag: Option<&Value>) {
+    let shipped = bag.map_or_else(
+        crate::withheld_capability::ShippedControls::default,
+        crate::withheld_capability::ShippedControls::anthropic_shape,
+    );
+    crate::withheld_capability::report_withheld(req, shipped);
 }
 
 /// Declare a Responses client's reasoning remainder removed from the

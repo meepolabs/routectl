@@ -1465,6 +1465,10 @@ pub(crate) fn normalize_deferring_format_key_warn(
     // `output_config` over the composed one.
     reconcile_output_config_effort(req, &mut body);
     super::wire_edits::declare_effort_edits(tap, req, &body);
+    crate::withheld_capability::report_withheld(
+        req,
+        crate::withheld_capability::ShippedControls::anthropic_shape(&body),
+    );
     Ok((
         body,
         DeferredOutputConfigDiagnostics {

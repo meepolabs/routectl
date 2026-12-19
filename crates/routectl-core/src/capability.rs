@@ -395,6 +395,40 @@ fn is_field_namespace_key(raw: &str) -> bool {
         .is_some_and(|(namespace, _)| namespace == FIELD_NAMESPACE)
 }
 
+/// Whether a request asks for constrained decoding, the
+/// [`STRUCTURED_OUTPUT`] feature: a canonical `response_format` requesting
+/// json (`json_schema` / `json_object`), an `output_config.format` set to a
+/// non-null value in `provider_extras`, or any strict tool
+/// (`ToolDef::Custom` with `strict == Some(true)`, or `ToolDef::Other`
+/// carrying `"strict": true`). A `{"type":"text"}` directive, a non-object,
+/// or an absent value is not a structured-output request.
+#[must_use]
+pub fn requests_structured_output(
+    tools: &[crate::ToolDef],
+    provider_extras: Option<&serde_json::Value>,
+    response_format: Option<&serde_json::Value>,
+) -> bool {
+    let json_response_format = response_format
+        .and_then(serde_json::Value::as_object)
+        .and_then(|o| o.get("type"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|t| matches!(t, "json_schema" | "json_object"));
+    if json_response_format {
+        return true;
+    }
+    let has_format = provider_extras
+        .and_then(|v| v.get("output_config"))
+        .and_then(|oc| oc.get("format"))
+        .is_some_and(|fmt| !fmt.is_null());
+    has_format
+        || tools.iter().any(|tool| match tool {
+            crate::ToolDef::Custom(c) => c.strict == Some(true),
+            crate::ToolDef::Other(v) => {
+                v.get("strict").and_then(serde_json::Value::as_bool) == Some(true)
+            }
+        })
+}
+
 fn normalize_bedrock_key(raw: &str) -> String {
     let mut segments = raw.split('.').filter(|segment| !segment.is_empty());
     let Some(first) = segments.next() else {

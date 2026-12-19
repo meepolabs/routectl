@@ -136,6 +136,14 @@ pub mod translation_drop_metrics;
 // whatever provider features this crate was built with.
 pub mod stream_terminal_metrics;
 
+// What each egress tells the router about the thinking and structured-output
+// controls its finished body went out without.
+pub(crate) mod withheld_capability;
+
+// Each egress reports the controls its finished body went out without.
+#[cfg(all(test, feature = "anthropic-api", feature = "bedrock"))]
+mod withheld_capability_egress_tests;
+
 // Shared helpers for the Bedrock mantle lanes. The URL builders and the
 // service-scope constant are pure and dependency-free, so they stay
 // unconditional (`routectl-router` derives lane base URLs from a region

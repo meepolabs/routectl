@@ -203,6 +203,10 @@ impl Provider for OpenAiResponsesProvider {
         if self.is_mantle() {
             mantle_media::check_forwarded_media_urls(&self.cfg.id, &body)?;
         }
+        crate::withheld_capability::report_withheld(
+            req,
+            crate::withheld_capability::ShippedControls::responses(&body),
+        );
         Ok(body)
     }
 

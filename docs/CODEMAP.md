@@ -752,6 +752,10 @@ license.
   anthropic-api, Bedrock Invoke and Bedrock Converse bodies and reports the
   loss they count as `reasoning_controls_unrepresentable` (a summary shipped
   as `thinking.display = "summarized"` is not a loss)
+- `src/withheld_capability.rs` -- `report_withheld` / `ShippedControls`:
+  each egress records on the attempt's translation report the thinking and
+  structured-output controls the request asked for that its finished body
+  went out without, so the router reads no evidence about them from the reply
 - `src/system_filter.rs` -- predicate + strip helpers for the Claude Code
   billing/attribution system block, shared by every egress
   (`is_billing_attribution_block`, `is_billing_attribution_part`,

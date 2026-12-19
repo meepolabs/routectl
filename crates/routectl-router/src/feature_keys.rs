@@ -143,42 +143,16 @@ fn token_reaches_beta_namespace(token: &str) -> bool {
         .any(crate::beta_capability::capability_key_is_beta)
 }
 
-/// True when the request needs constrained decoding: a canonical
-/// `response_format` requesting json (`json_schema` / `json_object`), an
-/// `output_config.format` set to a non-null value, or any strict tool
-/// (`ToolDef::Custom` with `strict == Some(true)`, or `ToolDef::Other`
-/// carrying `"strict": true`).
+/// True when the request needs constrained decoding; see
+/// [`routectl_core::capability::requests_structured_output`], which the
+/// egresses read too, so a request this keys as structured output is the one
+/// an egress reports withheld when its body carries no such control.
 fn needs_structured_output(
     tools: &[ToolDef],
     provider_extras: Option<&Value>,
     response_format: Option<&Value>,
 ) -> bool {
-    if response_format_requests_json(response_format) {
-        return true;
-    }
-    let has_format = provider_extras
-        .and_then(|v| v.get("output_config"))
-        .and_then(|oc| oc.get("format"))
-        .is_some_and(|fmt| !fmt.is_null());
-    if has_format {
-        return true;
-    }
-    tools.iter().any(|tool| match tool {
-        ToolDef::Custom(c) => c.strict == Some(true),
-        ToolDef::Other(v) => v.get("strict").and_then(serde_json::Value::as_bool) == Some(true),
-    })
-}
-
-/// True when a canonical `response_format` directive requests constrained
-/// JSON output (`{"type":"json_schema"}` or `{"type":"json_object"}`). A
-/// `{"type":"text"}` directive, a non-object, or an absent value is not a
-/// structured-output request.
-fn response_format_requests_json(response_format: Option<&Value>) -> bool {
-    response_format
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("type"))
-        .and_then(Value::as_str)
-        .is_some_and(|t| matches!(t, "json_schema" | "json_object"))
+    routectl_core::capability::requests_structured_output(tools, provider_extras, response_format)
 }
 
 /// How a `tool_choice` directive forces tool use.

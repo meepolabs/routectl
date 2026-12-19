@@ -822,6 +822,8 @@ fn reasoning_requested_reads_the_config() {
     assert!(requested(cfg(None, Some("high"), None)));
     assert!(requested(cfg(None, None, Some(1024))));
     assert!(!requested(cfg(None, Some("none"), None)));
+    // A "none" effort is off whatever `enabled` says, as every egress reads it.
+    assert!(!requested(cfg(Some(true), Some("none"), None)));
     // An explicit disable wins over any other field.
     assert!(!requested(cfg(Some(false), Some("high"), Some(1024))));
     assert!(!reasoning_requested(None));
@@ -973,6 +975,7 @@ fn a_policy_without_suspects_admits_verified_evidence_only() {
             router
                 .evidence_scope(
                     &forced_search_request(),
+                    &forced_search_request(),
                     &target,
                     &UntranslatedCapabilities::default(),
                 )
@@ -1014,7 +1017,7 @@ fn a_verified_only_policy_still_admits_a_verified_positive() {
     let target = openai_target(&router);
     let req = structured_output_request(&["name"]);
     let scope = router
-        .evidence_scope(&req, &target, &UntranslatedCapabilities::default())
+        .evidence_scope(&req, &req, &target, &UntranslatedCapabilities::default())
         .expect("a scope");
     let resp = clean_response(assistant_text(r#"{"name":"ok"}"#), None);
     let mut events = Vec::new();
@@ -1052,6 +1055,7 @@ fn a_scope_taken_before_a_reload_still_admits() {
         let req = structured_output_request(&["name"]);
         let scope = scoping
             .evidence_scope(
+                &req,
                 &req,
                 &openai_target(scoping),
                 &UntranslatedCapabilities::default(),
@@ -1154,6 +1158,7 @@ auth = "bearer"
         let scope = old
             .evidence_scope(
                 &structured_output_request(&["name"]),
+                &structured_output_request(&["name"]),
                 &openai_target(&old),
                 &UntranslatedCapabilities::default(),
             )
@@ -1209,6 +1214,7 @@ fn a_field_namespace_suspect_absence_is_refused_and_a_catalog_one_is_admitted() 
         let target = openai_target(&router);
         let scope = router
             .evidence_scope(
+                &forced_search_request(),
                 &forced_search_request(),
                 &target,
                 &UntranslatedCapabilities::default(),

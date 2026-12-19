@@ -1144,6 +1144,17 @@ impl ReasoningConfig {
         self.enabled == Some(false) || self.effort.as_deref().is_some_and(Self::is_off_effort)
     }
 
+    /// Whether this config asks for reasoning: it is not off
+    /// ([`Self::is_off`], so an explicit `enabled: false` or a `"none"`
+    /// effort wins over every other field), and it sets `enabled: true`, a
+    /// budget, or an effort. A config carrying none of those asks for
+    /// nothing.
+    #[must_use]
+    pub fn requests_reasoning(&self) -> bool {
+        !self.is_off()
+            && (self.enabled == Some(true) || self.max_tokens.is_some() || self.effort.is_some())
+    }
+
     /// Whether a bare effort token means reasoning off. Exact,
     /// case-sensitive match on `"none"`.
     #[must_use]

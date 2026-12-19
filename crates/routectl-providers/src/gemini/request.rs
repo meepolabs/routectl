@@ -196,6 +196,12 @@ pub(super) fn provider_body(provider_id: &str, req: &ChatRequest) -> Result<Valu
     report_withheld_ingress_extras(provider_id, &client_extras.foreign_keys);
     declare_foreign_keys(crate::wire_declare::tap(req), &client_extras.foreign_keys);
     withhold_foreign_carried_members(provider_id, req);
+    if let Ok(body) = body.as_ref() {
+        crate::withheld_capability::report_withheld(
+            req,
+            crate::withheld_capability::ShippedControls::gemini(body),
+        );
+    }
     body
 }
 
