@@ -6521,11 +6521,16 @@ should read `panels.attention` from it rather than also polling
   the routes a `provider_failing` item names; null on every other kind).
   A `doctor_failure` item carries the
   finding's remediation there and a null `fix`. Times are epoch ms; a key a
-  kind does not use is null. When concurrent reads finish out of order, a
-  read that observed the daemon before a newer one renders only what both
-  agree on and leaves the remembered history unchanged; on that read
-  `since_ms` or `recovered_at_ms` may be null, and the next read shows the
-  remembered times again.
+  kind does not use is null. Concurrent reads can finish out of order, and
+  each source family is ordered on its own. Router and daemon items: a read
+  whose sample is older than one already applied leaves their history
+  unchanged and lists only the items its sample and the remembered state
+  both hold active, plus recorded recoveries. Doctor items: a doctor result
+  whose gather began before the last applied gather ended leaves doctor
+  history unchanged; that read lists its own findings with null `since_ms`
+  and `recovered_at_ms`, and may also list recorded recoveries. A doctor
+  result applies on its own order even when the same read's router sample
+  is older. No item carries a time later than the read's own instant.
 
 The kinds form a closed set: `pool_empty` (a pool with seats configured and
 none usable; the only `broken` kind), `provider_failing` (two or more
