@@ -19,9 +19,11 @@
 //! them as an ignored diagnostic run by exact name, ending in one of
 //! UNAVAILABLE, UNUSABLE, DIFFERENCE, or a pass line with counts.
 //!
-//! Output is BOUNDED: fixture names, divergence paths, divergence kinds,
-//! and counts. No body value is printed, because a captured body is the
-//! operator's real traffic.
+//! Output is BOUNDED, because a captured body is the operator's real
+//! traffic. A private fixture is named by its position and length only,
+//! a divergence by its kind and a path of recognized protocol keys, plus
+//! counts. A value prints only when it is a protocol value the vocabulary
+//! lists at that position.
 
 mod common;
 
