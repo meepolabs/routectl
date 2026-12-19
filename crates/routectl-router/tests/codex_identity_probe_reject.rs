@@ -24,8 +24,8 @@ use routectl_testkit::with_capture;
 
 use common::ScratchJar;
 
-/// The probed entry's credential variable. Unset in an offline run, so the
-/// build stops before it constructs a provider unless a probe sets it.
+/// The probed entry's credential variable. The build constructs a provider
+/// only when this key is present in the environment; the probes set it.
 const PROBE_KEY: &str = "ROUTECTL_PROBE_REJECT_UNSET_KEY";
 
 /// An openai-responses provider whose codex_version carries a control byte

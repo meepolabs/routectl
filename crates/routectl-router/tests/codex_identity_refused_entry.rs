@@ -18,9 +18,9 @@ use routectl_router::{BuildOptions, Config, build_provider_with_options};
 
 use common::ScratchJar;
 
-/// The accepted entry's credential variable. Unset in an offline run, so
-/// the accepted build stops before it constructs a provider unless a probe
-/// sets it.
+/// The accepted entry's credential variable. The accepted build constructs a
+/// provider only when this key is present in the environment; the probes
+/// set it.
 const ACCEPTED_KEY: &str = "ROUTECTL_REFUSED_ENTRY_TEST_KEY";
 
 const PROVIDERS: &str = "[providers.refused]\n\
