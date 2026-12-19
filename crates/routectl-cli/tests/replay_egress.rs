@@ -85,11 +85,13 @@ fn openai_compat_provider() -> OpenAiCompatProvider {
 // store/account_id-gated body shape. The current corpus is scoped
 // to ChatgptOauth-captured fixtures; if that ever changes, pin
 // `auth_kind` in `meta.json` and branch the builder here.
-fn openai_responses_provider() -> OpenAiResponsesProvider {
-    OpenAiResponsesProvider::new(OpenAiResponsesConfig::new(
-        "openai-responses-replay",
-        "test-key",
-    ))
+//
+// The jar at `cookie_jar` replaces the default resolution
+// (`ROUTECTL_COOKIE_FILE`, then the config folder) and is never saved.
+fn openai_responses_provider(cookie_jar: &Path) -> OpenAiResponsesProvider {
+    let mut cfg = OpenAiResponsesConfig::new("openai-responses-replay", "test-key");
+    cfg.persist_cookie_jar = false;
+    OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, cookie_jar.to_path_buf())
 }
 
 /// Drive `normalize_request` for the egress matched by
@@ -122,15 +124,18 @@ fn normalize_for_kind(
                     error_class(&e)
                 )
             }),
-        "openai-responses" => openai_responses_provider()
-            .normalize_request(canonical)
-            .map(Some)
-            .map_err(|e| {
-                format!(
-                    "openai-responses normalize_request failed: {}",
-                    error_class(&e)
-                )
-            }),
+        "openai-responses" => {
+            let scratch = tempdir().map_err(|e| format!("cookie scratch: {e}"))?;
+            openai_responses_provider(&scratch.path().join("chatgpt.json"))
+                .normalize_request(canonical)
+                .map(Some)
+                .map_err(|e| {
+                    format!(
+                        "openai-responses normalize_request failed: {}",
+                        error_class(&e)
+                    )
+                })
+        }
         // Bedrock egress replay is out of current scope.
         "bedrock-invoke" | "bedrock-converse" => Ok(None),
         other => Err(format!(
@@ -417,44 +422,35 @@ fn an_anthropic_normalize_refusal_reports_its_class_only() {
 
 /// A chat-completions file part whose only carrier is not a string has no
 /// Responses slot, so the openai-responses arm refuses it; the line is the
-/// class alone. Runs in a child process with a scratch home and a cleared
-/// environment, because building the Responses provider reads the
-/// per-user cookie file.
+/// class alone.
 #[test]
 fn an_openai_responses_normalize_refusal_reports_its_class_only() {
-    routectl_testkit::child_process::in_child(
-        module_path!(),
-        "an_openai_responses_normalize_refusal_reports_its_class_only",
-        &[],
-        |_xdg| {
-            let tmp = tempdir().unwrap();
-            let ingress = json!({
-                "model": "gpt-5",
-                "messages": [{"role": "user", "content": [
-                    {"type": "file", "file": {"file_id": 7, "filename": "VALSENT.pdf"}}
-                ]}],
-            });
-            plant_with_meta(
-                tmp.path(),
-                "a",
-                &[
-                    ("provider_kind", json!("openai-responses")),
-                    ("lane", json!("openai-responses")),
-                    ("ingress_kind", json!("openai")),
-                    ("model", json!("gpt-5")),
-                ],
-                &ingress,
-            );
+    let tmp = tempdir().unwrap();
+    let ingress = json!({
+        "model": "gpt-5",
+        "messages": [{"role": "user", "content": [
+            {"type": "file", "file": {"file_id": 7, "filename": "VALSENT.pdf"}}
+        ]}],
+    });
+    plant_with_meta(
+        tmp.path(),
+        "a",
+        &[
+            ("provider_kind", json!("openai-responses")),
+            ("lane", json!("openai-responses")),
+            ("ingress_kind", json!("openai")),
+            ("model", json!("gpt-5")),
+        ],
+        &ingress,
+    );
 
-            let outcome = egress_replay_at(tmp.path());
+    let outcome = egress_replay_at(tmp.path());
 
-            let line = only_failure(&outcome);
-            assert_eq!(
-                line,
-                "fixture `<fixture #1 len=1>`: openai-responses normalize_request failed: \
-                 normalize-request(unrepresentable)"
-            );
-        },
+    let line = only_failure(&outcome);
+    assert_eq!(
+        line,
+        "fixture `<fixture #1 len=1>`: openai-responses normalize_request failed: \
+         normalize-request(unrepresentable)"
     );
 }
 
@@ -646,4 +642,54 @@ fn same_length_private_names_stay_distinct_failures() {
         ]
     );
     assert!(!outcome.report("t").contains("0190c3a2"));
+}
+
+/// Where the openai-responses replay provider reads and writes its cookie
+/// jar, each case in a child whose `ROUTECTL_COOKIE_FILE` names a probe.
+#[cfg(unix)]
+mod cookie_jar {
+    use routectl_testkit::cookie_probe::in_child_with_cookie_override;
+
+    use super::common::cookie_probe::{
+        assert_only_the_scratch_jar_is_read, assert_the_override_is_read_and_replaced, observe,
+    };
+    use super::{OpenAiResponsesConfig, OpenAiResponsesProvider, openai_responses_provider};
+
+    #[test]
+    fn the_responses_replay_provider_reads_only_its_scratch_jar() {
+        in_child_with_cookie_override(
+            module_path!(),
+            "the_responses_replay_provider_reads_only_its_scratch_jar",
+            |over, home| {
+                // Arrange
+                let jar = home.join("chatgpt.json");
+
+                // Act
+                let seen = observe(over, Some(&jar), || openai_responses_provider(&jar));
+
+                // Assert
+                assert_only_the_scratch_jar_is_read(&seen);
+            },
+        );
+    }
+
+    #[test]
+    fn the_default_responses_constructor_reads_and_replaces_the_override() {
+        in_child_with_cookie_override(
+            module_path!(),
+            "the_default_responses_constructor_reads_and_replaces_the_override",
+            |over, _| {
+                // Act
+                let seen = observe(over, None, || {
+                    OpenAiResponsesProvider::new(OpenAiResponsesConfig::new(
+                        "openai-responses-replay",
+                        "test-key",
+                    ))
+                });
+
+                // Assert
+                assert_the_override_is_read_and_replaced(&seen);
+            },
+        );
+    }
 }

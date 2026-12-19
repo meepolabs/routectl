@@ -9,6 +9,7 @@
 //! into the second request's `input[]`, and that request is parsed by
 //! `ResponsesIngress::parse_request` and built by each egress.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
@@ -25,6 +26,8 @@ use routectl_providers::openai_responses::{
     AuthKind as ResponsesAuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
 };
 use serde_json::{Value, json};
+
+mod common;
 
 const SIGNATURE: &str = "EqQBCkYIBxgCKkDmarker-signature";
 const THINKING: &str = "multiply the tens then the ones";
@@ -48,11 +51,15 @@ fn anthropic_provider() -> AnthropicApiProvider {
     })
 }
 
-fn responses_provider(auth_kind: ResponsesAuthKind) -> OpenAiResponsesProvider {
+/// A provider on `auth_kind` whose cookie jar is `cookie_jar` in place of
+/// the default resolution (`ROUTECTL_COOKIE_FILE`, then the config folder),
+/// never saved.
+fn responses_provider(auth_kind: ResponsesAuthKind, cookie_jar: &Path) -> OpenAiResponsesProvider {
     let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "test-key");
     cfg.base_url = "https://example.invalid/v1".into();
     cfg.auth_kind = auth_kind;
-    OpenAiResponsesProvider::new(cfg)
+    cfg.persist_cookie_jar = false;
+    OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, cookie_jar.to_path_buf())
 }
 
 fn claude_detail(
@@ -173,7 +180,8 @@ fn an_echoed_claude_reasoning_item_never_reaches_a_responses_upstream() {
         ResponsesAuthKind::ChatgptOauth,
     ] {
         // Act
-        let sent = responses_provider(lane)
+        let scratch = tempfile::tempdir().expect("cookie scratch");
+        let sent = responses_provider(lane, &scratch.path().join("chatgpt.json"))
             .normalize_request(&req)
             .expect("responses normalize");
 
@@ -231,7 +239,8 @@ fn undeclared_findings(client: &Value, lane: ResponsesAuthKind) -> Vec<String> {
         .expect("responses ingress parse");
     let tap = WireTap::admitted();
     req.routectl_internal.wire_tap = Some(tap.clone());
-    let mut sent = responses_provider(lane)
+    let scratch = tempfile::tempdir().expect("cookie scratch");
+    let mut sent = responses_provider(lane, &scratch.path().join("chatgpt.json"))
         .normalize_request(&req)
         .expect("responses egress normalize");
     // The body is built non-streaming; the send then sets `stream` to the
@@ -344,4 +353,29 @@ fn an_echoed_message_then_claude_item_replays_as_one_assistant_turn() {
     );
     assert_eq!(blocks[1]["type"], "text");
     assert_eq!(blocks.len(), 2, "{blocks:?}");
+}
+
+/// Where the Responses provider these replays build reads and writes its
+/// cookie jar, in a child whose `ROUTECTL_COOKIE_FILE` names a probe.
+#[cfg(unix)]
+#[test]
+fn the_replay_responses_provider_reads_only_its_scratch_jar() {
+    use common::cookie_probe::{assert_only_the_scratch_jar_is_read, observe};
+
+    routectl_testkit::cookie_probe::in_child_with_cookie_override(
+        module_path!(),
+        "the_replay_responses_provider_reads_only_its_scratch_jar",
+        |over, home| {
+            // Arrange
+            let jar = home.join("chatgpt.json");
+
+            // Act
+            let seen = observe(over, Some(&jar), || {
+                responses_provider(ResponsesAuthKind::ChatgptOauth, &jar)
+            });
+
+            // Assert
+            assert_only_the_scratch_jar_is_read(&seen);
+        },
+    );
 }
