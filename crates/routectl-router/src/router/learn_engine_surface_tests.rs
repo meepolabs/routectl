@@ -360,10 +360,15 @@ fn count_tokens_engine_skips_the_generic_drift_observers() {
 #[cfg(feature = "openai-responses")]
 #[test]
 fn count_tokens_engine_drops_a_repaired_replay_carry() {
-    for surface in SURFACES {
+    let disabled = format!("[capability]\nenabled = false\n{OPENAI_RESPONSES}");
+    let rows = SURFACES
+        .into_iter()
+        .flat_map(|surface| [(surface, true), (surface, false)]);
+    for (surface, enabled) in rows {
         // Arrange: a codex artifact carried toward a mantle lane, refused with
-        // the proven replay rejection.
-        let router = router(OPENAI_RESPONSES, ReplayScheme::Mantle);
+        // the proven replay rejection, with capability learning on or off.
+        let toml_text = if enabled { OPENAI_RESPONSES } else { &disabled };
+        let router = router(toml_text, ReplayScheme::Mantle);
         let mut req = request();
         req.messages = vec![assistant_with_codex_artifact()].into();
         let target = target(&router, &req);
@@ -398,7 +403,7 @@ fn count_tokens_engine_drops_a_repaired_replay_carry() {
         );
         assert!(
             matches!(decision, FailureDecision::Retry { .. }),
-            "{surface:?}: premise: the strip repair took"
+            "{surface:?} enabled={enabled}: premise: the strip repair took"
         );
 
         // Act
@@ -428,24 +433,42 @@ fn count_tokens_engine_drops_a_repaired_replay_carry() {
         assert_eq!(
             meta.replay_degradations.len(),
             1,
-            "{surface:?}: one repair, one record"
+            "{surface:?} enabled={enabled}: one repair, one record"
         );
         let degradation = &meta.replay_degradations[0];
-        assert!(degradation.repair_succeeded, "{surface:?}: repair served");
+        assert!(
+            degradation.repair_succeeded,
+            "{surface:?} enabled={enabled}: repair served"
+        );
         let committed = !meta.learned_capabilities.is_empty();
         let resident = !router.learned_capability_snapshot().is_empty();
-        if surface == DispatchSurface::Complete {
-            assert!(degradation.learned, "{surface:?}: the control learns");
-            assert!(committed, "{surface:?}: and commits the negative");
-            assert!(resident, "{surface:?}: into the registry");
-            assert!(!sibling_carries, "{surface:?}: the negative now acts");
+        if surface == DispatchSurface::Complete && enabled {
+            assert!(
+                degradation.learned,
+                "{surface:?} enabled={enabled}: the control learns"
+            );
+            assert!(
+                committed,
+                "{surface:?} enabled={enabled}: and commits the negative"
+            );
+            assert!(resident, "{surface:?} enabled={enabled}: into the registry");
+            assert!(
+                !sibling_carries,
+                "{surface:?} enabled={enabled}: the negative now acts"
+            );
         } else {
-            assert!(!degradation.learned, "{surface:?}: nothing learned");
-            assert!(!committed, "{surface:?}: nothing committed");
-            assert!(!resident, "{surface:?}: nothing resident");
+            assert!(
+                !degradation.learned,
+                "{surface:?} enabled={enabled}: nothing learned"
+            );
+            assert!(
+                !committed,
+                "{surface:?} enabled={enabled}: nothing committed"
+            );
+            assert!(!resident, "{surface:?} enabled={enabled}: nothing resident");
             assert!(
                 sibling_carries,
-                "{surface:?}: success released the slot, so a sibling claims it"
+                "{surface:?} enabled={enabled}: success released the slot, so a sibling claims it"
             );
         }
     }

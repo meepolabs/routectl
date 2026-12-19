@@ -286,7 +286,10 @@ impl Router {
     /// learned lane, or no non-portable artifact is present, and `None`
     /// (after stripping `attempt_req` in place, and re-stamping the
     /// calibration estimate to match the stripped payload) when any pair is
-    /// acting-negative or already under a peer probe.
+    /// acting-negative or already under a peer probe. With capability
+    /// learning off it returns a guardless plan for any non-portable
+    /// artifact: the carry goes out as sent, the immediate strip repair stays
+    /// available, and settlement neither commits nor clears.
     pub(super) fn plan_replay_carry<'a>(
         &'a self,
         target: &DispatchTarget,
@@ -302,6 +305,18 @@ impl Router {
         let schemes = nonportable_schemes(attempt_req, lane);
         if schemes.is_empty() {
             return None;
+        }
+        let gray_count = nonportable_count(attempt_req, lane);
+        if !self.config.capability.enabled {
+            // Learning off: learned state is neither read nor claimed, so no
+            // proactive strip and no guard to commit or clear. The plan still
+            // carries what the immediate strip repair needs.
+            return Some(ReplayCarryPlan {
+                lane,
+                gray_count,
+                schemes,
+                guards: Vec::new(),
+            });
         }
         let provider_kind = target.provider_kind.unwrap_or("");
         let mut guards: Vec<ReplayProbeGuard<'a>> = Vec::with_capacity(schemes.len());
@@ -337,7 +352,6 @@ impl Router {
                 }
             }
         }
-        let gray_count = nonportable_count(attempt_req, lane);
         Some(ReplayCarryPlan {
             lane,
             gray_count,
@@ -454,3 +468,8 @@ mod replay_strip_tests;
 #[cfg(feature = "openai-responses")]
 #[path = "replay_strip_calibration_tests.rs"]
 mod replay_strip_calibration_tests;
+
+#[cfg(test)]
+#[cfg(feature = "openai-responses")]
+#[path = "replay_learning_switch_tests.rs"]
+mod replay_learning_switch_tests;

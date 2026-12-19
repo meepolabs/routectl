@@ -241,6 +241,14 @@ mod tests;
 mod capability_lifecycle_tests;
 
 #[cfg(test)]
+#[path = "replay_learning_switch_restart_tests.rs"]
+mod replay_learning_switch_restart_tests;
+
+#[cfg(test)]
+#[path = "replay_learning_switch_reload_tests.rs"]
+mod replay_learning_switch_reload_tests;
+
+#[cfg(test)]
 #[path = "capability_positive_window_tests.rs"]
 mod capability_positive_window_tests;
 
