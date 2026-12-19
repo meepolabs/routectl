@@ -121,6 +121,12 @@ pub(crate) struct StatusTestHooks {
     pub(crate) doctor_gathers: Arc<AtomicUsize>,
     /// Hold an attention read before its doctor gather.
     pub(crate) hold_before_gather: Arc<ReadHold>,
+    /// Hold a read whose doctor report is built, inside its doctor gather:
+    /// before the gather is marked ended.
+    pub(crate) hold_in_gather: Arc<ReadHold>,
+    /// Hold a read whose doctor gather is marked ended, before its builder
+    /// goes on to the rest of the doctor panel.
+    pub(crate) hold_after_gather: Arc<ReadHold>,
     /// Hold an attention read with its doctor findings in hand, before it
     /// samples the daemon.
     pub(crate) hold_before_sample: Arc<ReadHold>,
@@ -174,6 +180,39 @@ impl ReadHold {
     }
 }
 
+/// The holds a doctor builder passes on its blocking worker, around the
+/// instant its report is built.
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the module is private, but this is a \
+    test-only seam named from a sibling module tree, so the crate visibility is \
+    load-bearing rather than cosmetic -- `pub` would widen it past the crate"
+)]
+pub(crate) struct GatherHolds {
+    in_gather: Arc<ReadHold>,
+    after_gather: Arc<ReadHold>,
+}
+
+impl GatherHolds {
+    pub(super) fn of(hooks: &StatusTestHooks) -> Self {
+        Self {
+            in_gather: Arc::clone(&hooks.hold_in_gather),
+            after_gather: Arc::clone(&hooks.hold_after_gather),
+        }
+    }
+
+    /// Pass [`StatusTestHooks::hold_in_gather`], blocking this worker.
+    pub(super) fn in_gather(&self) {
+        futures::executor::block_on(self.in_gather.pass());
+    }
+
+    /// Pass [`StatusTestHooks::hold_after_gather`], blocking this worker.
+    pub(super) fn after_gather(&self) {
+        futures::executor::block_on(self.after_gather.pass());
+    }
+}
+
 impl StatusTestHooks {
     /// Hooks that observe fidelity events and leave every panel healthy.
     pub(crate) fn observing() -> (Self, FidelityEvents) {
@@ -185,6 +224,8 @@ impl StatusTestHooks {
                 stall_query_read: false,
                 doctor_gathers: Arc::default(),
                 hold_before_gather: Arc::default(),
+                hold_in_gather: Arc::default(),
+                hold_after_gather: Arc::default(),
                 hold_before_sample: Arc::default(),
                 hold_before_reconcile: Arc::default(),
                 fail_next_doctor_gather: Arc::default(),

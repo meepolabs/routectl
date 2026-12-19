@@ -606,15 +606,18 @@ async fn status_aggregate(State(state): State<Arc<StatusState>>) -> Json<StatusA
     #[cfg(test)]
     state.test_hooks.hold_before_gather.pass().await;
     let began = state.attention.doctor_gather_began();
-    let doctor = doctor::build_with_emission(&state, emission).await;
-    let gather = state.attention.doctor_gather_ended(began);
+    let (doctor, gather) = doctor::build_gathered(&state, emission, began).await;
     let accounts = accounts::build(&state).await;
     // The attention list reads the Fail findings of the report the doctor panel
     // just built: a second no-network gather would not fit the aggregate's
     // reserve. An unavailable doctor panel gives it no findings, which it
     // reports as doctor coverage `unavailable`.
-    let doctor_findings = doctor.data.as_ref().map(doctor::DoctorPanel::fail_findings);
-    let attention = attention::build_with_doctor(&state, doctor_findings, gather).await;
+    let doctor_read = doctor
+        .data
+        .as_ref()
+        .map(doctor::DoctorPanel::fail_findings)
+        .zip(gather);
+    let attention = attention::build_with_doctor(&state, doctor_read).await;
     let models = models::build(&state).await;
     Json(StatusAggregate {
         panels: AggregatePanels {

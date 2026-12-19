@@ -105,6 +105,7 @@ impl AttentionState {
 
     /// The panel for the read that sampled `sources` under `ticket`, its
     /// doctor findings (when it has any) gathered over `gather`.
+    #[cfg(test)]
     fn build_sampled(
         &self,
         ticket: SampleTicket,
@@ -115,6 +116,17 @@ impl AttentionState {
             Some(_) => DoctorRead::Current(gather),
             None => DoctorRead::Unavailable,
         };
+        self.build_read(ticket, doctor, sources)
+    }
+
+    /// The panel for the read that sampled `sources` under `ticket`, with
+    /// what its doctor gather gave it.
+    fn build_read(
+        &self,
+        ticket: SampleTicket,
+        doctor: DoctorRead,
+        sources: AttentionSources,
+    ) -> AttentionPanel {
         let attention = self
             .memory
             .build_sampled(ticket, inputs_from(sources), doctor);
@@ -477,19 +489,22 @@ pub(super) async fn build(state: &Arc<StatusState>) -> Panel<AttentionPanel> {
     #[cfg(test)]
     state.test_hooks.hold_before_gather.pass().await;
     let began = state.attention.doctor_gather_began();
-    let doctor_findings = super::doctor::report_fail_findings(state).await;
-    let gather = state.attention.doctor_gather_ended(began);
-    build_with_doctor(state, doctor_findings, gather).await
+    let doctor_read = super::doctor::report_fail_findings(state, began).await;
+    build_with_doctor(state, doctor_read).await
 }
 
-/// The panel over doctor Fail findings the caller already holds (`None` when
-/// it could build no report), gathered over `gather`, so a caller that built
-/// the doctor panel in the same request does not gather a second report.
+/// The panel over doctor Fail findings the caller already holds, with the
+/// gather that built them (`None` when it could build no report), so a
+/// caller that built the doctor panel in the same request does not gather a
+/// second report.
 pub(super) async fn build_with_doctor(
     state: &Arc<StatusState>,
-    doctor_findings: Option<Vec<Finding>>,
-    gather: DoctorGather,
+    doctor_read: Option<(Vec<Finding>, DoctorGather)>,
 ) -> Panel<AttentionPanel> {
+    let (doctor_findings, doctor) = match doctor_read {
+        Some((findings, gather)) => (Some(findings), DoctorRead::Current(gather)),
+        None => (None, DoctorRead::Unavailable),
+    };
     #[cfg(test)]
     state.test_hooks.hold_before_sample.pass().await;
     let sampled = Arc::clone(state);
@@ -502,7 +517,7 @@ pub(super) async fn build_with_doctor(
             #[cfg(test)]
             futures::executor::block_on(sampled.test_hooks.hold_before_reconcile.pass());
             let as_of = utc_rfc3339(sources.now_ms);
-            let data = sampled.attention.build_sampled(ticket, gather, sources);
+            let data = sampled.attention.build_read(ticket, doctor, sources);
             Panel::available(SCHEMA_VERSION, as_of, data)
         },
     )

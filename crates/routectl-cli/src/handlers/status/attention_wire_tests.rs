@@ -243,7 +243,11 @@ enum Overlap {
     /// The fresh read starts first but stalls before its gather; the stale
     /// read starts later, gathers, and waits to sample while the fresh one
     /// gathers and finishes.
-    GathersOverlap,
+    FreshStallsBeforeGather,
+    /// The stale read has built its report and stalls inside its gather,
+    /// before the gather is marked ended; the fresh read gathers and finishes
+    /// within that interval.
+    ConcurrentGathers,
 }
 
 /// The attention panels of the stale and the fresh read of `uri`, driven
@@ -270,7 +274,7 @@ async fn stale_and_fresh(
             hooks.hold_before_sample.release();
             (stale.await.expect("the stale read finishes"), fresh)
         }
-        Overlap::GathersOverlap => {
+        Overlap::FreshStallsBeforeGather => {
             hooks.hold_before_gather.arm();
             let fresh = spawn_read();
             hooks.hold_before_gather.arrived().await;
@@ -281,6 +285,15 @@ async fn stale_and_fresh(
             hooks.hold_before_gather.release();
             let fresh = fresh.await.expect("the fresh read finishes");
             hooks.hold_before_sample.release();
+            (stale.await.expect("the stale read finishes"), fresh)
+        }
+        Overlap::ConcurrentGathers => {
+            hooks.hold_in_gather.arm();
+            let stale = spawn_read();
+            hooks.hold_in_gather.arrived().await;
+            change.apply(home);
+            let fresh = attention_of(state, uri).await;
+            hooks.hold_in_gather.release();
             (stale.await.expect("the stale read finishes"), fresh)
         }
     }
@@ -300,7 +313,11 @@ async fn a_read_with_an_older_doctor_gather_cannot_reverse_a_doctor_item() {
     let mut failures = Vec::new();
     for uri in ["/status", "/status/attention"] {
         for change in [Change::Repair, Change::Break] {
-            for overlap in [Overlap::StaleGathersFirst, Overlap::GathersOverlap] {
+            for overlap in [
+                Overlap::StaleGathersFirst,
+                Overlap::FreshStallsBeforeGather,
+                Overlap::ConcurrentGathers,
+            ] {
                 // Arrange
                 let case = format!("{uri} {change:?} {overlap:?}");
                 let (state, _gathers, home) = doctor_state();
@@ -343,6 +360,68 @@ async fn a_read_with_an_older_doctor_gather_cannot_reverse_a_doctor_item() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A read whose doctor report is complete is ordered from that moment, not
+/// from when the rest of its panel work ends. Read A builds its report while
+/// the doctor fails and stalls before its remaining panel work; the store is
+/// repaired; read B, on the other route, gathers the repair and waits before
+/// it samples; A finishes; B then finishes. B's gather began after A's report
+/// was complete, so B's result applies: its reply shows the recovery, dated,
+/// and the next read keeps that date. Each route as A.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn a_gather_that_begins_after_a_completed_report_applies_after_that_read() {
+    let pairs: [(&'static str, &'static str); 2] = [
+        ("/status", "/status/attention"),
+        ("/status/attention", "/status"),
+    ];
+    for (a_uri, b_uri) in pairs {
+        // Arrange
+        let case = format!("A {a_uri}, B {b_uri}");
+        let (state, _gathers, home) = doctor_state();
+        let hooks = &state.test_hooks;
+        let first = attention_of(&state, b_uri).await;
+        let spawn_read = |uri: &'static str| {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move { attention_of(&state, uri).await })
+        };
+
+        // Act
+        hooks.hold_after_gather.arm();
+        let a = spawn_read(a_uri);
+        hooks.hold_after_gather.arrived().await;
+        home.repair_store();
+        hooks.hold_before_sample.arm();
+        let b = spawn_read(b_uri);
+        hooks.hold_before_sample.arrived().await;
+        hooks.hold_after_gather.release();
+        let a = a.await.expect("A finishes");
+        hooks.hold_before_sample.release();
+        let b = b.await.expect("B finishes");
+        let next = attention_of(&state, b_uri).await;
+
+        // Assert
+        let failing = doctor_items(&first);
+        assert!(
+            !failing.is_empty() && failing.values().all(|(seen, _, _)| seen == "active"),
+            "premise {case}: {first}"
+        );
+        assert_eq!(
+            doctor_items(&a),
+            failing,
+            "premise {case}: A saw the failure"
+        );
+        let b_items = doctor_items(&b);
+        assert!(
+            !b_items.is_empty()
+                && b_items
+                    .values()
+                    .all(|(seen, _, recovered)| seen == "recovered" && recovered.is_i64()),
+            "{case}: B's result applies: {b}"
+        );
+        assert_eq!(doctor_items(&next), b_items, "{case}: next read {next}");
+    }
 }
 
 /// Every variant of an enum, guarded by an exhaustive match so an added

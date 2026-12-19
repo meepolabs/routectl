@@ -240,6 +240,13 @@ impl Reach {
         }
     }
 
+    /// Whether this read may age out or push out items of `kind`. Only a
+    /// fresh sample's instant is the latest, so a doctor result that applies
+    /// on an older sample changes what it observed and nothing more.
+    fn maintains(self, kind: AttentionKind) -> bool {
+        self.sample_fresh && self.changes(kind)
+    }
+
     const fn coverage(self) -> DoctorCoverage {
         match self.doctor {
             DoctorReach::Unavailable => DoctorCoverage::Unavailable,
@@ -258,6 +265,18 @@ impl Reach {
             now
         } else {
             now.max(previous_ms)
+        }
+    }
+
+    /// The start an item keeps when it recurs at `start_ms` folded under a
+    /// worse item, having last shown `stored`. A change dated by
+    /// [`Self::transition_ms`] past the read's own instant starts its new
+    /// episode there, so the item later unfolds with that start.
+    const fn recurrence_since(self, stored: Option<i64>, start_ms: i64) -> Option<i64> {
+        if self.sample_fresh {
+            stored
+        } else {
+            Some(start_ms)
         }
     }
 }
@@ -307,21 +326,29 @@ struct Entry {
     folded: bool,
 }
 
-/// The highest loss totals seen so far and when one of them last rose. The
-/// counters start at zero with the process, as the memory does.
+/// The highest loss totals seen so far, when one of them last rose and the
+/// totals that rise was seen with. The counters start at zero with the
+/// process, as the memory does.
 #[derive(Debug, Default, Clone, Copy)]
 struct LossTrack {
     dropped_full: u64,
     dropped_closed: u64,
     write_errors: u64,
     last_rise_ms: Option<i64>,
+    rise_totals: [u64; 3],
 }
 
 impl LossTrack {
-    /// This read's totals with the last rise, recording nothing.
-    const fn peek(self, loss: RecordLoss) -> RecordLoss {
+    /// This read's totals with the last rise, recording nothing. A read that
+    /// sampled the counters before that rise does not carry it: its totals
+    /// must reach the ones the rise was seen with.
+    fn peek(self, loss: RecordLoss) -> RecordLoss {
+        let saw_rise = totals(loss)
+            .iter()
+            .zip(self.rise_totals)
+            .all(|(sampled, risen)| *sampled >= risen);
         RecordLoss {
-            last_rise_ms: self.last_rise_ms,
+            last_rise_ms: self.last_rise_ms.filter(|_| saw_rise),
             ..loss
         }
     }
@@ -338,6 +365,7 @@ impl LossTrack {
         self.write_errors = self.write_errors.max(loss.write_errors);
         if rose {
             self.last_rise_ms = Some(now_ms);
+            self.rise_totals = totals(loss);
         }
         RecordLoss {
             last_rise_ms: self.last_rise_ms,
@@ -402,7 +430,10 @@ impl Store {
             self.entries
                 .iter()
                 .filter(|(key, entry)| {
-                    reach.changes(entry.item.kind) && !current.contains(*key) && !entry.folded
+                    reach.changes(entry.item.kind)
+                        && !current.contains(*key)
+                        && !entry.folded
+                        && entry.within_hold(now)
                 })
                 .map(|(_, entry)| entry.shown()),
         );
@@ -509,6 +540,10 @@ impl Store {
         } else {
             Some(first_seen_ms)
         };
+        let crowded = stored.is_none() && self.entries.len() >= MAX_ENTRIES;
+        if crowded && !reach.maintains(item.kind) {
+            return item;
+        }
         self.entries.insert(
             item.key.clone(),
             Entry {
@@ -536,6 +571,8 @@ impl Store {
             };
             if let Some(at_ms) = entry.recovered_at_ms.take() {
                 entry.first_seen_ms = reach.transition_ms(now, at_ms);
+                entry.item.since_ms =
+                    reach.recurrence_since(entry.item.since_ms, entry.first_seen_ms);
             }
             entry.folded = true;
             entry.last_seen_ms = reach.transition_ms(now, entry.last_seen_ms);
@@ -545,7 +582,8 @@ impl Store {
     /// Marks stored items neither active nor folded in this read as
     /// recovered, holds doctor items while the doctor report is unavailable,
     /// and forgets what has outlived its hold. Items this read may not change
-    /// are left as they are.
+    /// are left as they are, and only a read that maintains an item forgets
+    /// it.
     fn settle_absent(
         &mut self,
         current: &BTreeSet<String>,
@@ -565,16 +603,17 @@ impl Store {
                 return now - entry.last_seen_ms <= FORGET_AFTER_MS;
             }
             entry.folded = false;
-            let cleared_at = reach.transition_ms(now, entry.last_seen_ms);
-            let recovered_at = *entry.recovered_at_ms.get_or_insert(cleared_at);
-            now - recovered_at <= FORGET_AFTER_MS
+            let cleared_at = reach.transition_ms(now, entry.episode_mark_ms());
+            entry.recovered_at_ms.get_or_insert(cleared_at);
+            !reach.maintains(entry.item.kind) || entry.within_hold(now)
         });
     }
 
     /// Drops the stalest entries past `MAX_ENTRIES` among those this read may
-    /// change: entries not active in this read go first, oldest last change
-    /// first. The store was within the bound before the read and the read
-    /// adds only entries it may change, so they always suffice.
+    /// maintain: entries not active in this read go first, oldest last change
+    /// first. The store was within the bound before the read, the read adds
+    /// only entries it may change, and one that may not maintain them adds
+    /// none at the bound, so they always suffice.
     fn evict_past_bound(&mut self, current: &BTreeSet<String>, reach: Reach) {
         let excess = self.entries.len().saturating_sub(MAX_ENTRIES);
         if excess == 0 {
@@ -583,7 +622,7 @@ impl Store {
         let mut order: Vec<(bool, i64, String)> = self
             .entries
             .iter()
-            .filter(|(_, entry)| reach.changes(entry.item.kind))
+            .filter(|(_, entry)| reach.maintains(entry.item.kind))
             .map(|(key, entry)| {
                 let changed = entry.recovered_at_ms.unwrap_or(entry.last_seen_ms);
                 (current.contains(key), changed, key.clone())
@@ -597,12 +636,30 @@ impl Store {
 }
 
 impl Entry {
+    /// Whether a recovered entry is still within its hold at `now`. An
+    /// unrecovered one always is.
+    fn within_hold(&self, now: i64) -> bool {
+        self.recovered_at_ms
+            .is_none_or(|at_ms| now - at_ms <= FORGET_AFTER_MS)
+    }
+
+    /// The latest instant the current episode records: its start or its
+    /// last sighting, whichever is later.
+    fn episode_mark_ms(&self) -> i64 {
+        let since = self.item.since_ms.unwrap_or(i64::MIN);
+        self.last_seen_ms.max(self.first_seen_ms).max(since)
+    }
+
     fn shown(&self) -> AttentionItem {
         match self.recovered_at_ms {
             Some(at_ms) => self.item.clone().into_recovered(at_ms),
             None => self.item.clone(),
         }
     }
+}
+
+const fn totals(loss: RecordLoss) -> [u64; 3] {
+    [loss.dropped_full, loss.dropped_closed, loss.write_errors]
 }
 
 /// `item` without a date after `now`.
@@ -628,3 +685,7 @@ mod tests;
 #[cfg(test)]
 #[path = "attention_order_tests.rs"]
 mod order_tests;
+
+#[cfg(test)]
+#[path = "attention_mixed_tests.rs"]
+mod mixed_tests;
