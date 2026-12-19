@@ -14,12 +14,23 @@ use super::vocabulary::header_name_label;
 /// took it. The walk records these alongside the flattened `path` string
 /// because an object key may itself contain `.`, `[` or `]`, so the string
 /// cannot be split back into the steps that produced it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` shows a key by its length only, since a key is captured data.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Segment {
     /// An object member, by its literal key.
     Key(String),
     /// An array element, by position.
     Index(usize),
+}
+
+impl std::fmt::Debug for Segment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Key(key) => write!(f, "Key(len={})", key.chars().count()),
+            Self::Index(i) => write!(f, "Index({i})"),
+        }
+    }
 }
 
 /// One structural difference between an actual and an expected JSON
@@ -34,15 +45,20 @@ pub enum Segment {
 /// [`DivergenceKind::Removed`] fills only `expected`, and
 /// [`DivergenceKind::Changed`] fills both.
 ///
+/// Equality compares `path`, `kind` and both sides, never the segments:
+/// a walked divergence equals one built by [`Divergence::new`] at the
+/// same flattened path. `path` is read-only, so it cannot drift from the
+/// segments the renderer reads.
+///
 /// There is deliberately no `Display`, and `Debug` is bounded (it renders
 /// the location and each side through the same renderer
 /// `bounded_body_diff` uses), so `{:?}` on a captured-body divergence
 /// prints no captured key or value outside the protocol vocabulary.
 /// [`Divergence::render_verbose`] is the only full-value rendering, and a
 /// caller must select it by name.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Divergence {
-    pub path: String,
+    path: String,
     pub kind: DivergenceKind,
     segments: Vec<Segment>,
     actual: Option<Value>,
@@ -74,6 +90,12 @@ impl Divergence {
         }
     }
 
+    /// The flattened dot/bracket path every matcher, baseline and ignore
+    /// list keys on.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// The structural steps from the compared root to this divergence.
     pub fn segments(&self) -> &[Segment] {
         &self.segments
@@ -96,6 +118,17 @@ impl Divergence {
         format_divergence(self).0
     }
 }
+
+impl PartialEq for Divergence {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.kind == other.kind
+            && self.actual == other.actual
+            && self.expected == other.expected
+    }
+}
+
+impl Eq for Divergence {}
 
 impl std::fmt::Debug for Divergence {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

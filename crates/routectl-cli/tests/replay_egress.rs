@@ -209,11 +209,7 @@ fn egress_replay_at(root: &Path) -> DiagnosticOutcome {
     };
     let mut tally = ReplayTally::for_corpus(&corpus);
     for fixture in &corpus.fixtures {
-        tally.record(
-            "replay_egress",
-            &fixture.name,
-            run_egress_assertion(fixture),
-        );
+        tally.record("replay_egress", fixture, run_egress_assertion(fixture));
     }
     tally.outcome()
 }
@@ -421,35 +417,44 @@ fn an_anthropic_normalize_refusal_reports_its_class_only() {
 
 /// A chat-completions file part whose only carrier is not a string has no
 /// Responses slot, so the openai-responses arm refuses it; the line is the
-/// class alone.
+/// class alone. Runs in a child process with a scratch home and a cleared
+/// environment, because building the Responses provider reads the
+/// per-user cookie file.
 #[test]
 fn an_openai_responses_normalize_refusal_reports_its_class_only() {
-    let tmp = tempdir().unwrap();
-    let ingress = json!({
-        "model": "gpt-5",
-        "messages": [{"role": "user", "content": [
-            {"type": "file", "file": {"file_id": 7, "filename": "VALSENT.pdf"}}
-        ]}],
-    });
-    plant_with_meta(
-        tmp.path(),
-        "a",
-        &[
-            ("provider_kind", json!("openai-responses")),
-            ("lane", json!("openai-responses")),
-            ("ingress_kind", json!("openai")),
-            ("model", json!("gpt-5")),
-        ],
-        &ingress,
-    );
+    routectl_testkit::child_process::in_child(
+        module_path!(),
+        "an_openai_responses_normalize_refusal_reports_its_class_only",
+        &[],
+        |_xdg| {
+            let tmp = tempdir().unwrap();
+            let ingress = json!({
+                "model": "gpt-5",
+                "messages": [{"role": "user", "content": [
+                    {"type": "file", "file": {"file_id": 7, "filename": "VALSENT.pdf"}}
+                ]}],
+            });
+            plant_with_meta(
+                tmp.path(),
+                "a",
+                &[
+                    ("provider_kind", json!("openai-responses")),
+                    ("lane", json!("openai-responses")),
+                    ("ingress_kind", json!("openai")),
+                    ("model", json!("gpt-5")),
+                ],
+                &ingress,
+            );
 
-    let outcome = egress_replay_at(tmp.path());
+            let outcome = egress_replay_at(tmp.path());
 
-    let line = only_failure(&outcome);
-    assert_eq!(
-        line,
-        "fixture `a`: openai-responses normalize_request failed: \
-         normalize-request(unrepresentable)"
+            let line = only_failure(&outcome);
+            assert_eq!(
+                line,
+                "fixture `a`: openai-responses normalize_request failed: \
+                 normalize-request(unrepresentable)"
+            );
+        },
     );
 }
 
@@ -532,27 +537,50 @@ fn an_enrichment_skip_names_the_family_and_not_the_captured_model() {
     assert!(!reason.contains("MODELSENT"), "{reason}");
 }
 
-/// A fixture directory name with control characters prints escaped in the
-/// failure line, so it cannot drive the terminal, and stays findable.
+/// A rig-written fixture name prints in its failure line. A name outside
+/// the rig grammar (printable, or carrying control characters) prints as
+/// its walk position and length, and two such names stay two failures.
 #[test]
-fn a_fixture_name_with_control_characters_prints_escaped() {
+fn failure_lines_print_only_rig_written_fixture_names() {
     let tmp = tempdir().unwrap();
     let mut outgoing = matching_outgoing_body();
     outgoing["max_tokens"] = json!(65);
-    plant(
-        tmp.path(),
-        "case\u{1b}]0;t\u{7}\r",
-        "claude-sonnet-4-5",
-        &ingress_body(),
-        &outgoing,
-    );
+    for name in [
+        "0a1b-c2d3",
+        "NAMESENT-customer-export",
+        "NAMESENT\u{1b}]0;t\u{7}\r",
+    ] {
+        plant(
+            tmp.path(),
+            name,
+            "claude-sonnet-4-5",
+            &ingress_body(),
+            &outgoing,
+        );
+    }
 
     let outcome = egress_replay_at(tmp.path());
 
-    let line = only_failure(&outcome);
-    assert!(
-        line.starts_with("fixture `case\\u{1b}]0;t\\u{7}\\u{d}`: "),
-        "{line}"
+    let DiagnosticOutcome::Difference { counts, failures } = &outcome else {
+        panic!("expected DIFFERENCE, got {}", outcome.report("t"));
+    };
+    assert_eq!((counts.loaded, counts.failed), (3, 3));
+    let prefixes: Vec<&str> = failures
+        .iter()
+        .map(|line| line.split_once(": ").expect("a failure line").0)
+        .collect();
+    assert_eq!(
+        prefixes,
+        [
+            "fixture `0a1b-c2d3`",
+            "fixture `<fixture #2 len=15>`",
+            "fixture `<fixture #3 len=24>`",
+        ]
     );
-    assert!(!line.chars().any(char::is_control), "{line:?}");
+    let report = outcome.report("t");
+    assert!(!report.contains("NAMESENT"), "{report}");
+    assert!(
+        !report.chars().any(|c| c.is_control() && c != '\n'),
+        "{report:?}"
+    );
 }

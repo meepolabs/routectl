@@ -96,33 +96,90 @@ impl ReplayError {
     }
 }
 
-/// The last component of a fixture file path, through [`fixture_label`].
-/// The loader only ever builds these paths from a fixture directory and
-/// one of the file-name constants below.
+/// The file names a fixture directory may hold, the only ones a load
+/// error names. The loader builds every path it reports from a fixture
+/// directory and one of these.
+const FIXTURE_FILE_NAMES: &[&str] = &[
+    META_JSON,
+    INGRESS_BODY,
+    INGRESS_HEADERS,
+    OUTGOING_BODY,
+    OUTGOING_HEADERS,
+    UPSTREAM_BODY,
+    UPSTREAM_HEADERS,
+    EGRESS_BODY,
+    EGRESS_HEADERS,
+];
+
+/// The last component of a path a load error carries: one of
+/// [`FIXTURE_FILE_NAMES`], or `<file len=N>` (N in bytes) for anything
+/// else.
 fn file_label(path: &str) -> String {
     let name = Path::new(path)
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    fixture_label(&name)
+    FIXTURE_FILE_NAMES
+        .iter()
+        .find(|known| **known == name)
+        .map_or_else(
+            || format!("<file len={}>", name.len()),
+            |known| (*known).to_string(),
+        )
 }
 
-/// A fixture directory or file name as diagnostics print it. Printable
-/// ASCII is kept and a backslash is doubled; every other character
-/// (control characters, DEL, non-ASCII, and the replacement character a
-/// non-UTF-8 byte became) is written as a `\u{..}` escape, so a name on
-/// disk cannot move the cursor, recolor or retitle the terminal reading
-/// the log. The name stays recognizable, because it is how a contributor
-/// finds the failing fixture.
-pub fn fixture_label(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for c in name.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            ' '..='~' => out.push(c),
-            other => out.push_str(&format!("\\u{{{:x}}}", u32::from(other))),
-        }
+/// Longest fixture directory name a diagnostic prints, in bytes.
+pub const MAX_FIXTURE_NAME_BYTES: usize = 255;
+
+/// Longest request id the capture rig names a live-box directory by.
+const MAX_REQUEST_ID_BYTES: usize = 128;
+
+/// Separator between the three tokens of a driver fixture leaf,
+/// `<case_id>__<driver>__<config_variant>`.
+pub const LEAF_SEP: &str = "__";
+
+/// Whether `token` matches the rig's leaf-token grammar,
+/// `^[a-z0-9]+([.-][a-z0-9]+)*$`: runs of ASCII lowercase letters and
+/// digits joined by single `.` or `-`.
+pub fn is_leaf_token(token: &str) -> bool {
+    token.split(['.', '-']).all(|run| {
+        !run.is_empty()
+            && run
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
+/// Whether `name` is a directory name the capture rig writes: a request
+/// id (`^[0-9a-f-]{1,128}$`) or a driver leaf of exactly three
+/// [`is_leaf_token`] tokens joined by [`LEAF_SEP`], at most
+/// [`MAX_FIXTURE_NAME_BYTES`] bytes.
+pub fn is_rig_fixture_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > MAX_FIXTURE_NAME_BYTES {
+        return false;
     }
-    out
+    let is_request_id = name.len() <= MAX_REQUEST_ID_BYTES
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'));
+    let tokens: Vec<&str> = name.split(LEAF_SEP).collect();
+    let is_driver_leaf = tokens.len() == 3 && tokens.iter().all(|t| is_leaf_token(t));
+    is_request_id || is_driver_leaf
+}
+
+/// A fixture directory name as diagnostics print it. A name the capture
+/// rig writes ([`is_rig_fixture_name`]) prints as is, because it is how a
+/// contributor finds the failing fixture and carries no captured content.
+/// Any other name prints as `<fixture #k len=N>`: k is the directory's
+/// 1-based position in the sorted corpus walk (`position`) and N its length
+/// in bytes. Without a walk position it prints as `<fixture len=N>`.
+pub fn fixture_label(name: &str, position: Option<usize>) -> String {
+    if is_rig_fixture_name(name) {
+        return name.to_string();
+    }
+    match position {
+        Some(k) => format!("<fixture #{k} len={}>", name.len()),
+        None => format!("<fixture len={}>", name.len()),
+    }
 }
 
 /// A bounded class for a JSON parse failure: the category and position.
@@ -347,6 +404,9 @@ pub struct FixtureMeta {
 #[derive(Debug, Clone)]
 pub struct Fixture {
     pub name: String,
+    /// The directory's 1-based position in the sorted corpus walk that
+    /// loaded it; `None` for a fixture loaded on its own.
+    pub position: Option<usize>,
     pub ingress_request: Value,
     pub ingress_request_headers: Vec<(String, String)>,
     pub outgoing_request: Value,
@@ -360,6 +420,13 @@ pub struct Fixture {
     /// Empty when `egress_response.headers.json` is absent.
     pub egress_response_headers: Vec<(String, String)>,
     pub meta: FixtureMeta,
+}
+
+impl Fixture {
+    /// The fixture's name as diagnostics print it; see [`fixture_label`].
+    pub fn label(&self) -> String {
+        fixture_label(&self.name, self.position)
+    }
 }
 
 /// File names expected inside a fixture directory.
@@ -394,6 +461,7 @@ pub fn load_fixture(dir: &Path) -> Result<Fixture, ReplayError> {
 
     Ok(Fixture {
         name,
+        position: None,
         ingress_request,
         ingress_request_headers,
         outgoing_request,
@@ -467,7 +535,8 @@ fn child_dirs(parent: &Path) -> Result<Vec<PathBuf>, ReplayError> {
 /// Load every directory in `dirs` as a fixture. One that fails to load
 /// (malformed `meta.json` or body JSON, missing required file,
 /// unsupported schema major) is logged to stderr naming the directory
-/// and the error class ([`ReplayError::class`]), counted in
+/// through [`fixture_label`] and the error class ([`ReplayError::class`]),
+/// counted in
 /// `LoadedCorpus.skipped`, and skipped rather
 /// than aborting the whole corpus -- so one bad fixture cannot blind the
 /// run to every other fixture's regression signal. A final summary line
@@ -475,16 +544,17 @@ fn child_dirs(parent: &Path) -> Result<Vec<PathBuf>, ReplayError> {
 fn load_all(dirs: Vec<PathBuf>) -> LoadedCorpus {
     let mut fixtures = Vec::with_capacity(dirs.len());
     let mut skip_lines = Vec::new();
-    for dir in dirs {
+    for (index, dir) in dirs.into_iter().enumerate() {
+        let position = Some(index + 1);
         match load_fixture(&dir) {
-            Ok(f) => fixtures.push(f),
+            Ok(f) => fixtures.push(Fixture { position, ..f }),
             Err(e) => {
                 let name = dir
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 let line = format!(
                     "[replay] skipping unloadable fixture `{}`: {}",
-                    fixture_label(&name),
+                    fixture_label(&name, position),
                     e.class(),
                 );
                 eprintln!("{line}");

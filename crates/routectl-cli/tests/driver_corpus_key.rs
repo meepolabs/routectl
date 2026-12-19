@@ -25,10 +25,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use common::replay::loader::{LEAF_SEP, is_leaf_token};
 use common::replay::{FixtureMeta, discover_driver_fixtures, driver_root, load_fixture};
-
-/// Separator between the three leaf tokens, as the rig writes it.
-const LEAF_SEP: &str = "__";
 
 /// Case directories the committed corpus holds today. A floor, not an exact
 /// count: a walk that found fewer has lost fixtures (or walked the wrong
@@ -41,18 +39,6 @@ struct Entry {
     lane_dir: String,
     leaf: String,
     meta: FixtureMeta,
-}
-
-/// Whether `token` matches the rig's leaf-token grammar,
-/// `^[a-z0-9]+([.-][a-z0-9]+)*$`: runs of ASCII lowercase letters and
-/// digits joined by single `.` or `-`.
-fn is_leaf_token(token: &str) -> bool {
-    token.split(['.', '-']).all(|run| {
-        !run.is_empty()
-            && run
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-    })
 }
 
 /// The leaf the rig composes from a fixture's metadata.

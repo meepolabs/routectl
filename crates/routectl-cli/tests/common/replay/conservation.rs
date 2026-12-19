@@ -91,13 +91,13 @@
 //! # Output is BOUNDED, deliberately
 //!
 //! Captured bodies are real prompt traffic. Failure text reports the
-//! fixture name, the divergence count, KIND and PATH -- never a value,
-//! never a subtree -- and the path names only keys the protocol vocabulary
-//! recognizes at their position. A raw [`Divergence`] is never printed
-//! through `render_verbose`, which renders both sides in full. Value
-//! shape, where it helps, comes from [`bounded_body_diff`], which caps the
-//! number of divergences shown and prints a value only when the vocabulary
-//! lists it at that position.
+//! fixture label ([`Fixture::label`]), the divergence count, KIND and PATH
+//! -- never a subtree -- and the path names only keys the protocol
+//! vocabulary recognizes at their position. A raw [`Divergence`] is never
+//! printed through `render_verbose`, which renders both sides in full.
+//! Value shape, where it helps, comes from [`bounded_body_diff`], which
+//! caps the number of divergences shown and prints a complete value only
+//! when it is a protocol value the vocabulary lists at that position.
 //!
 //! # Stated limit of what this harness proves
 //!
@@ -132,7 +132,7 @@ use super::lane::{
     mcp_tool_rename_explained, normalize_ingress_for_pair, provider_kind_label,
     tool_identity_preserved, unexplained_for_fixture,
 };
-use super::loader::{Fixture, fixture_label};
+use super::loader::Fixture;
 
 /// Paths excluded from the conservation comparison: NONE.
 ///
@@ -584,7 +584,7 @@ fn static_ingress_token(token: &str) -> Option<&'static str> {
 
 /// Render the unexplained subset as KIND + PATH only, capped.
 ///
-/// Never a value and never a `Divergence`'s `render_verbose`. Each path goes
+/// No side of a divergence and never its `render_verbose`. Each path goes
 /// through the reporter's bounded path renderer, which names only keys the
 /// protocol vocabulary recognizes at their position, so a captured custom
 /// key never reaches the failure text.
@@ -641,14 +641,14 @@ fn compare_fixture(
         LaneClass::Fidelity => (Vec::new(), residual.clone()),
         LaneClass::Translation => residual
             .iter()
-            .partition(|d| baseline_covers(baseline, lane_key.ingress, lane_key.egress, &d.path)),
+            .partition(|d| baseline_covers(baseline, lane_key.ingress, lane_key.egress, d.path())),
     };
 
     let mut failures: Vec<String> = Vec::new();
     if !failing.is_empty() {
         let mut msg = format!(
             "fixture `{}` on lane {}->{} ({}): {}",
-            fixture_label(&fixture.name),
+            fixture.label(),
             lane_key.ingress,
             lane_key.egress,
             match class {
@@ -679,7 +679,7 @@ fn compare_fixture(
         failures.push(format!(
             "fixture `{}` on lane {}->{}: the tool-name rename was explained per name but \
              tool identity did not survive it: {e}",
-            fixture_label(&fixture.name),
+            fixture.label(),
             lane_key.ingress,
             lane_key.egress,
         ));
@@ -721,7 +721,7 @@ pub fn adjudicate(
             let Ok(egress) = egress_lane_from_fixture_kind(&fixture.meta.provider_kind) else {
                 run.failures.push(format!(
                     "fixture `{}` ({}): meta.provider_kind {} resolves to no egress lane",
-                    fixture_label(&fixture.name),
+                    fixture.label(),
                     slice.label,
                     provider_kind_label(&fixture.meta.provider_kind),
                 ));
@@ -766,7 +766,7 @@ pub fn adjudicate(
             ) else {
                 run.failures.push(format!(
                     "fixture `{}` ({}): meta.ingress_kind {} resolves to no ingress dialect",
-                    fixture_label(&fixture.name),
+                    fixture.label(),
                     slice.label,
                     ingress_kind_label(ingress_raw),
                 ));
@@ -784,7 +784,7 @@ pub fn adjudicate(
                     entry.skipped += 1;
                     eprintln!(
                         "conservation: skipping fixture `{}`: {reason}",
-                        fixture_label(&fixture.name),
+                        fixture.label(),
                     );
                 }
                 FixtureOutcome::Compared {

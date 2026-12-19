@@ -52,6 +52,7 @@ fn fixture(
 ) -> Fixture {
     Fixture {
         name: name.to_string(),
+        position: None,
         ingress_request: ingress,
         ingress_request_headers: Vec::new(),
         outgoing_request: outgoing,
@@ -656,10 +657,9 @@ fn a_tampered_tool_name_still_fails_however_it_starts_with_the_prefix() {
             tampered_run.failures,
         );
         assert!(
-            tampered_run
-                .failures
-                .iter()
-                .any(|f| f.contains(label) && f.contains("no exception explains these")),
+            tampered_run.failures.iter().any(|f| f
+                .starts_with(&format!("fixture `<fixture len={}>`", label.len()))
+                && f.contains("no exception explains these")),
             "{label} must fail as an unexplained DIVERGENCE, so the verdict is the value \
              constraint rather than the fixture-level identity check: {:?}",
             tampered_run.failures,
@@ -707,7 +707,7 @@ fn a_canonically_renamed_name_outside_the_producer_paths_still_fails() {
 #[test]
 fn a_collision_fails_on_injectivity_though_every_divergence_is_prefix_valid() {
     let collided = tool_pair(
-        "collision",
+        "collision__drv__cfg",
         &["x", "mcp_x"],
         &["mcp__x", "mcp__x"],
         ("x", "mcp__x"),
@@ -729,7 +729,7 @@ fn a_collision_fails_on_injectivity_though_every_divergence_is_prefix_valid() {
         collision_run
             .failures
             .iter()
-            .any(|f| f.contains("collision") && f.contains("tool identity collapsed")),
+            .any(|f| f.contains("collision__drv__cfg") && f.contains("tool identity collapsed")),
         "the failure must name the fixture and the collision class: {:?}",
         collision_run.failures,
     );
@@ -749,7 +749,7 @@ fn a_collision_fails_on_injectivity_though_every_divergence_is_prefix_valid() {
 #[test]
 fn a_tools_array_shorter_on_the_wire_fails_on_cardinality() {
     let mut truncated = tool_pair(
-        "dropped-declaration",
+        "dropped-declaration__drv__cfg",
         &["Read", "Write"],
         &["mcp__Read", "mcp__Write"],
         ("Read", "mcp__Read"),
@@ -764,7 +764,7 @@ fn a_tools_array_shorter_on_the_wire_fails_on_cardinality() {
         truncated_run
             .failures
             .iter()
-            .any(|f| f.contains("dropped-declaration")),
+            .any(|f| f.contains("dropped-declaration__drv__cfg")),
         "got: {:?}",
         truncated_run.failures,
     );
@@ -812,7 +812,7 @@ fn the_normalizer_runs_before_the_diff_so_a_middle_removal_reconciles() {
     let raw = diff_all(&f.outgoing_request, &f.ingress_request, &[]);
     let raw_messages = raw
         .iter()
-        .filter(|d| d.path.starts_with("messages"))
+        .filter(|d| d.path().starts_with("messages"))
         .count();
     assert!(
         raw_messages > 0,
@@ -885,7 +885,7 @@ fn a_lifted_pair_is_normalized_and_realigns() {
     // not a pair that was already aligned.
     let raw = diff_all(&lifted.outgoing_request, &lifted.ingress_request, &[]);
     assert!(
-        raw.iter().any(|d| d.path.starts_with("messages")),
+        raw.iter().any(|d| d.path().starts_with("messages")),
         "got: {raw:?}",
     );
 
@@ -944,7 +944,7 @@ fn a_preserved_pair_is_not_normalized_and_adjudicates_clean() {
 #[test]
 fn a_partial_loss_pair_is_not_normalized_and_fails() {
     let partial = system_turn_pair(
-        "partial-loss",
+        "partial-loss__drv__cfg",
         json!([
             user("one"),
             system("survives"),
@@ -977,7 +977,7 @@ fn a_partial_loss_pair_is_not_normalized_and_fails() {
         partial_run
             .failures
             .iter()
-            .any(|f| f.contains("partial-loss") && f.contains("messages")),
+            .any(|f| f.contains("partial-loss__drv__cfg") && f.contains("messages")),
         "the failure must name the fixture and the subtree: {:?}",
         partial_run.failures,
     );
@@ -1354,7 +1354,7 @@ fn an_unresolvable_lane_value_fails_without_echoing_it() {
     );
 
     let bad_egress = fixture(
-        "bad-egress",
+        "bad-egress__drv__cfg",
         "KINDSENT-egress",
         "anthropic",
         json!({"model": "m"}),
@@ -1366,7 +1366,7 @@ fn an_unresolvable_lane_value_fails_without_echoing_it() {
     assert_eq!(
         egress_run.failures,
         vec![
-            "fixture `bad-egress` (synthetic): meta.provider_kind <unrecognized len=15> resolves \
+            "fixture `bad-egress__drv__cfg` (synthetic): meta.provider_kind <unrecognized len=15> resolves \
              to no egress lane"
                 .to_string()
         ],
@@ -1850,7 +1850,7 @@ fn an_every_transform_run_maps_to_a_pass_carrying_its_counts() {
 
 #[test]
 fn a_run_with_an_unexplained_divergence_maps_to_a_difference() {
-    let mut lossy = all_transforms("outcome-lossy");
+    let mut lossy = all_transforms("outcome-lossy__drv__cfg");
     lossy.outgoing_request["max_tokens"] = json!(512);
     let mut corpus = every_transform_corpus("outcome-explained");
     corpus.push(lossy);
@@ -1865,7 +1865,7 @@ fn a_run_with_an_unexplained_divergence_maps_to_a_difference() {
     assert!(
         failures
             .iter()
-            .any(|f| f.contains("outcome-lossy") && f.contains("max_tokens")),
+            .any(|f| f.contains("fixture `outcome-lossy__drv__cfg`") && f.contains("max_tokens")),
         "the difference must name the fixture and the path: {failures:?}",
     );
     assert!(
@@ -1908,30 +1908,52 @@ fn a_run_that_asserted_nothing_maps_to_unusable_not_pass() {
     );
 }
 
-/// A fixture name carrying control characters prints escaped in both a
-/// divergence failure and a lane-resolution failure.
+/// A fixture name outside the rig grammar prints as its walk position and
+/// length in both a divergence failure and a lane-resolution failure, so
+/// two such fixtures stay two distinct failures; a rig-written name prints
+/// as is.
 #[test]
-fn conservation_failures_print_fixture_names_escaped() {
-    let name = "req\u{1b}]0;t\u{7}";
-    let divergent = fixture(
-        name,
+fn conservation_failures_print_only_rig_written_fixture_names() {
+    let at = |position: usize, base: Fixture| Fixture {
+        position: Some(position),
+        ..base
+    };
+    let divergent = |name: &str| {
+        fixture(
+            name,
+            "anthropic",
+            "anthropic",
+            json!({"model": "m", "max_tokens": 1}),
+            json!({"model": "m", "max_tokens": 2}),
+        )
+    };
+    let unresolvable = fixture(
+        "NAMESENT\u{1b}]0;t\u{7}",
+        "KINDSENT",
         "anthropic",
-        "anthropic",
-        json!({"model": "m", "max_tokens": 1}),
-        json!({"model": "m", "max_tokens": 2}),
+        json!({}),
+        json!({}),
     );
-    let unresolvable = fixture(name, "KINDSENT", "anthropic", json!({}), json!({}));
 
-    let ran = run(&[divergent, unresolvable]);
+    let ran = run(&[
+        at(1, divergent("0a1b")),
+        at(2, divergent("NAMESENT-customer-export")),
+        at(3, unresolvable),
+    ]);
 
-    let fixture_failures: Vec<&String> =
-        ran.failures.iter().filter(|f| f.contains("req")).collect();
-    assert_eq!(fixture_failures.len(), 2, "{:?}", ran.failures);
-    for failure in fixture_failures {
-        assert!(
-            failure.starts_with("fixture `req\\u{1b}]0;t\\u{7}`"),
-            "{failure:?}"
-        );
+    let fixture_failures: Vec<&String> = ran
+        .failures
+        .iter()
+        .filter(|f| f.starts_with("fixture `"))
+        .collect();
+    assert_eq!(fixture_failures.len(), 3, "{:?}", ran.failures);
+    for (failure, want) in fixture_failures.iter().zip([
+        "fixture `0a1b` ",
+        "fixture `<fixture #2 len=24>` ",
+        "fixture `<fixture #3 len=14>` ",
+    ]) {
+        assert!(failure.starts_with(want), "{failure:?}");
+        assert!(!failure.contains("NAMESENT"), "{failure:?}");
         assert!(!failure.chars().any(char::is_control), "{failure:?}");
     }
 }

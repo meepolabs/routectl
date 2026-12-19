@@ -482,7 +482,7 @@ fn the_private_run_prints_no_internal_verdict_line() {
 #[test]
 fn an_unconserved_private_fixture_is_a_difference() {
     let tmp = tempfile::tempdir().unwrap();
-    plant_fixture(&tmp.path().join("req-divergent"));
+    plant_fixture(&tmp.path().join("req-divergent__drv__cfg"));
 
     let outcome = private_conservation_at(tmp.path());
 
@@ -493,7 +493,7 @@ fn an_unconserved_private_fixture_is_a_difference() {
     assert!(
         failures
             .iter()
-            .any(|f| f.contains("req-divergent") && f.contains("unexplained")),
+            .any(|f| f.contains("fixture `req-divergent__drv__cfg`") && f.contains("unexplained")),
         "the unexplained divergence must be among the failures: {failures:?}",
     );
 }

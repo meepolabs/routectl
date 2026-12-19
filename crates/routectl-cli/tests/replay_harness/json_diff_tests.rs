@@ -111,13 +111,13 @@ fn json_equal_reports_only_the_first_of_several_divergences() {
 // ---------- diff_all ----------
 
 fn paths(divergences: &[Divergence]) -> Vec<&str> {
-    divergences.iter().map(|d| d.path.as_str()).collect()
+    divergences.iter().map(|d| d.path()).collect()
 }
 
 fn at<'a>(divergences: &'a [Divergence], path: &str) -> &'a Divergence {
     divergences
         .iter()
-        .find(|d| d.path == path)
+        .find(|d| d.path() == path)
         .unwrap_or_else(|| panic!("no divergence at {path}; got {:?}", paths(divergences)))
 }
 
@@ -564,7 +564,7 @@ fn diff_all_records_structural_segments_beside_the_flat_path() {
 
     let divergence = diff_all(&a, &e, &[]).remove(0);
 
-    assert_eq!(divergence.path, "messages[0].a.b[0]");
+    assert_eq!(divergence.path(), "messages[0].a.b[0]");
     assert_eq!(
         divergence.segments(),
         &[
@@ -588,5 +588,36 @@ fn a_divergence_built_from_a_path_string_keeps_it_as_one_segment() {
     assert!(
         format!("{divergence:?}").contains("path: <key>"),
         "{divergence:?}"
+    );
+}
+
+/// Equality is the flattened path, the kind and both sides. A walked
+/// nested divergence records several segments where `Divergence::new`
+/// records one, and the two are still equal; a different side is not.
+#[test]
+fn a_walked_divergence_equals_one_built_from_the_same_path_and_sides() {
+    let walked = diff_all(
+        &json!({"messages": [{"role": "user"}]}),
+        &json!({"messages": [{"role": "assistant"}]}),
+        &[],
+    )
+    .remove(0);
+    let built = Divergence::new(
+        "messages[0].role",
+        DivergenceKind::Changed,
+        Some(json!("user")),
+        Some(json!("assistant")),
+    );
+
+    assert_ne!(walked.segments(), built.segments());
+    assert_eq!(walked, built);
+    assert_ne!(
+        walked,
+        Divergence::new(
+            "messages[0].role",
+            DivergenceKind::Changed,
+            Some(json!("user")),
+            Some(json!("tool")),
+        )
     );
 }

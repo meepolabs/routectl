@@ -34,7 +34,7 @@ use serde_json::Value;
 use super::json_diff::{Divergence, DivergenceKind, Segment, diff_all};
 use super::lane::INGRESS_IDS;
 pub use super::loader::json_error_class;
-use super::loader::{Fixture, LoadedCorpus, ReplayError, discover_fixtures, fixture_label};
+use super::loader::{Fixture, LoadedCorpus, ReplayError, discover_fixtures, is_leaf_token};
 use super::vocabulary::{
     KeyRule, Scope, closed_label, header_name_label, key_rule, shown_string, shows_bool,
 };
@@ -130,11 +130,29 @@ pub enum FixtureOutcome {
 }
 
 /// Why a private corpus root could not be opened. `detail` names the
-/// path and the failure class only.
+/// root through [`private_root_label`] and the failure class only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorpusUnavailable {
     pub detail: String,
 }
+
+/// The private corpus root as a diagnostic prints it, never as an absolute
+/// path (which carries the contributor's home directory):
+/// `tests/fixtures/captured` for [`local_root`], otherwise the root's last
+/// component when it is a plain lowercase token such as `captured`, and
+/// `<root>` for anything else.
+pub fn private_root_label(root: &Path) -> String {
+    if root == local_root() {
+        return LOCAL_ROOT_LABEL.to_string();
+    }
+    root.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| is_leaf_token(name))
+        .map_or_else(|| "<root>".to_string(), str::to_string)
+}
+
+/// [`local_root`] relative to the crate, as diagnostics name it.
+const LOCAL_ROOT_LABEL: &str = "tests/fixtures/captured";
 
 /// Open the private corpus at `root`, one directory level deep.
 ///
@@ -144,7 +162,7 @@ pub struct CorpusUnavailable {
 /// all-unloadable corpus is the classifier's UNUSABLE, not an error here.
 pub fn load_private_corpus(root: &Path) -> Result<LoadedCorpus, CorpusUnavailable> {
     let unavailable = |why: String| CorpusUnavailable {
-        detail: format!("private corpus root {} {why}", root.display()),
+        detail: format!("private corpus root {} {why}", private_root_label(root)),
     };
     match std::fs::metadata(root) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -189,9 +207,9 @@ impl std::fmt::Display for CorpusCounts {
 /// corpus to open and UNUSABLE when the corpus yielded no asserted
 /// fixture.
 ///
-/// Failure lines must stay bounded to escaped fixture names, divergence
-/// paths and kinds, error classes, closed protocol tokens and counts: the
-/// corpus is real prompt traffic.
+/// Failure lines must stay bounded to fixture labels, divergence paths and
+/// kinds, error classes, closed protocol tokens and counts: the corpus is
+/// real prompt traffic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagnosticOutcome {
     Unavailable(CorpusUnavailable),
@@ -298,15 +316,15 @@ impl ReplayTally {
     }
 
     /// Fold one fixture's outcome into the tally, logging a skip with its
-    /// reason under the driver's `[log_tag]`. The fixture name prints
-    /// through [`fixture_label`].
+    /// reason under the driver's `[log_tag]`. The fixture prints through
+    /// [`Fixture::label`].
     pub fn record(
         &mut self,
         log_tag: &str,
-        fixture_name: &str,
+        fixture: &Fixture,
         outcome: Result<FixtureOutcome, String>,
     ) {
-        let name = fixture_label(fixture_name);
+        let name = fixture.label();
         match outcome {
             Ok(FixtureOutcome::Asserted) => self.asserted += 1,
             Ok(FixtureOutcome::Skipped(reason)) => {
@@ -707,7 +725,7 @@ fn is_messages_path(path: &str) -> bool {
 /// findings -- see the divergence-class list in `docs/REPLAY-FIXTURES.md`.
 pub fn diverges_only_in_messages(actual: &Value, expected: &Value, ignore_paths: &[&str]) -> bool {
     let divergences = diff_all(actual, expected, ignore_paths);
-    !divergences.is_empty() && divergences.iter().all(|d| is_messages_path(&d.path))
+    !divergences.is_empty() && divergences.iter().all(|d| is_messages_path(d.path()))
 }
 
 /// Skip reason naming the prerequisite a lift-affected fixture is waiting

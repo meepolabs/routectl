@@ -7,13 +7,14 @@ use crate::common::replay::{
     harness::{
         CorpusCounts, DiagnosticOutcome, FixtureOutcome, ReplayTally, bounded_body_diff,
         driver_root, enrichment_skip_reason, error_class, json_error_class, load_private_corpus,
-        local_root,
+        local_root, private_root_label,
     },
-    json_diff::diff_all,
+    json_diff::{Segment, diff_all},
     loader, plant,
 };
 
 const SENTINEL: &str = "sentinel-captured-value-9d2b";
+const ROOT_SENTINEL: &str = "ROOTSENT-home";
 
 /// The two policies must not be able to collapse onto one directory.
 #[test]
@@ -53,9 +54,20 @@ fn tally_with_every_fixture_skipped(root: &Path) -> ReplayTally {
     let mut tally = ReplayTally::for_corpus(&corpus);
     for fixture in &corpus.fixtures {
         let reason = enrichment_skip_reason(fixture).expect("planted model skips");
-        tally.record("test", &fixture.name, Ok(FixtureOutcome::Skipped(reason)));
+        tally.record("test", fixture, Ok(FixtureOutcome::Skipped(reason)));
     }
     tally
+}
+
+/// A loaded synthetic fixture named `name`, as if walked on its own.
+fn fixture_named(name: &str) -> loader::Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("planted");
+    plant::plant_fixture(&dir);
+    loader::Fixture {
+        name: name.to_string(),
+        ..loader::load_fixture(&dir).expect("a planted fixture loads")
+    }
 }
 
 /// Plants fixtures on an enrichment-dependent model, so each one skips.
@@ -92,6 +104,39 @@ fn private_root_that_is_a_regular_file_is_unavailable() {
     assert!(outcome.report("t").contains("is not a directory"));
 }
 
+/// An UNAVAILABLE line names the root by its last component, never by the
+/// absolute path above it.
+#[test]
+fn an_unavailable_root_is_named_without_its_absolute_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let parent = tmp.path().join(ROOT_SENTINEL);
+    let rows = [
+        ("plain last component", parent.join("captured"), "captured"),
+        (
+            "last component outside the token grammar",
+            parent.join("Captured Copy"),
+            "<root>",
+        ),
+    ];
+
+    for (row, root, label) in rows {
+        let report = DiagnosticOutcome::from(load_private_corpus(&root).unwrap_err()).report("t");
+
+        assert_eq!(
+            report,
+            format!("UNAVAILABLE: t: private corpus root {label} is not present"),
+            "{row}"
+        );
+        assert!(!report.contains(ROOT_SENTINEL), "{row}: {report}");
+    }
+}
+
+/// The real private root prints as its crate-relative path.
+#[test]
+fn the_local_root_label_is_crate_relative() {
+    assert_eq!(private_root_label(&local_root()), "tests/fixtures/captured");
+}
+
 #[test]
 fn empty_private_root_is_unusable() {
     let tmp = tempfile::tempdir().unwrap();
@@ -121,7 +166,7 @@ fn private_root_of_only_unloadable_entries_is_unusable() {
 #[test]
 fn an_unloadable_entry_logs_its_class_and_not_the_rejected_value() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("mistyped-meta");
+    let dir = tmp.path().join("mistyped-meta__drv__cfg");
     std::fs::create_dir_all(&dir).unwrap();
     let mut meta = plant::current_meta();
     meta["schema_version"] = serde_json::json!(SENTINEL);
@@ -143,7 +188,8 @@ fn an_unloadable_entry_logs_its_class_and_not_the_rejected_value() {
         "the rejected value leaked: {line}"
     );
     assert!(
-        line.contains("`mistyped-meta`") && line.contains("json parse error in meta.json"),
+        line.contains("`mistyped-meta__drv__cfg`")
+            && line.contains("json parse error in meta.json"),
         "the line names the directory, the file and the class: {line}"
     );
 }
@@ -267,7 +313,7 @@ fn one_asserted_fixture_with_no_failure_passes() {
     plant_skipping_fixtures(tmp.path(), &["a"]);
     let mut tally = tally_with_every_fixture_skipped(tmp.path());
 
-    tally.record("test", "c", Ok(FixtureOutcome::Asserted));
+    tally.record("test", &fixture_named("c"), Ok(FixtureOutcome::Asserted));
     let outcome = tally.outcome();
 
     assert_eq!(
@@ -290,7 +336,7 @@ fn a_failed_fixture_is_a_difference() {
     plant_skipping_fixtures(tmp.path(), &["a"]);
     let mut tally = tally_with_every_fixture_skipped(tmp.path());
 
-    tally.record("test", "b", Err("mismatch at model".into()));
+    tally.record("test", &fixture_named("b"), Err("mismatch at model".into()));
     let outcome = tally.outcome();
 
     let DiagnosticOutcome::Difference { counts, failures } = outcome else {
@@ -357,14 +403,14 @@ const VALUE_SENTINEL: &str = "VALSENT";
 const DIGIT_SENTINEL: &str = "7301552";
 
 /// The renderings a contributor can see for one pair of bodies: the bounded
-/// summary, each divergence's `Debug`, and the panic message a failing
+/// summary, each divergence's `Debug` and its segments' `Debug`, and the
+/// panic message a failing
 /// private diagnostic ends in.
 fn every_rendering(actual: &Value, expected: &Value) -> Vec<String> {
     let summary = bounded_body_diff(actual, expected, &[]).expect("the pair must diverge");
-    let mut out: Vec<String> = diff_all(actual, expected, &[])
-        .iter()
-        .map(|d| format!("{d:?}"))
-        .collect();
+    let divergences = diff_all(actual, expected, &[]);
+    let mut out: Vec<String> = divergences.iter().map(|d| format!("{d:?}")).collect();
+    out.extend(divergences.iter().map(|d| format!("{:?}", d.segments())));
     out.push(panic_message_of(&summary));
     out.push(summary);
     out
@@ -475,6 +521,13 @@ fn bounded_reporting_conceals_captured_names_and_values() {
         ),
     ];
 
+    assert_eq!(
+        format!(
+            "{:?}",
+            [Segment::Key(format!("{KEY_SENTINEL}-a")), Segment::Index(3)]
+        ),
+        "[Key(len=9), Index(3)]"
+    );
     for (row, actual, expected, forbidden, shown) in rows {
         let renderings = every_rendering(&actual, &expected);
 
@@ -623,6 +676,72 @@ fn recognized_protocol_values_print_only_in_their_own_position() {
     }
 }
 
+/// An array inside free-form data keeps the walk in opaque scope, so
+/// protocol-shaped structure beneath the index stays concealed. Each row
+/// pairs the concealed shape with the same shape at a recognized location,
+/// which does print.
+#[test]
+fn an_index_inside_opaque_data_keeps_protocol_shaped_structure_concealed() {
+    let turns = |role: &str| json!([{"messages": [{"role": role}]}]);
+    let rows: Vec<(&str, Value, Value, &str)> = vec![
+        (
+            "array under metadata",
+            json!({"metadata": turns("user")}),
+            json!({"metadata": turns("assistant")}),
+            "value mismatch at metadata[0].<key>[0].<key>: actual=string(len=4), expected=string(len=9)",
+        ),
+        (
+            "array as tool input",
+            json!({"messages": [{"content": [{"type": "tool_use", "input": turns("user")}]}]}),
+            json!({"messages": [{"content": [{"type": "tool_use", "input": turns("assistant")}]}]}),
+            "value mismatch at messages[0].content[0].input[0].<key>[0].<key>: actual=string(len=4), expected=string(len=9)",
+        ),
+        (
+            "array as Chat Completions tool-call arguments",
+            json!({"messages": [{"tool_calls": [{"function": {"arguments": turns("user")}}]}]}),
+            json!({"messages": [{"tool_calls": [{"function": {"arguments": turns("assistant")}}]}]}),
+            "value mismatch at messages[0].tool_calls[0].function.arguments[0].<key>[0].<key>: actual=string(len=4), expected=string(len=9)",
+        ),
+        (
+            "array under a custom key",
+            json!({"KEYSENT-list": turns("user")}),
+            json!({"KEYSENT-list": turns("assistant")}),
+            "value mismatch at <key>[0].<key>[0].<key>: actual=string(len=4), expected=string(len=9)",
+        ),
+    ];
+    let control = bounded_body_diff(
+        &json!({"messages": [{"role": "user"}]}),
+        &json!({"messages": [{"role": "assistant"}]}),
+        &[],
+    )
+    .expect("the control pair diverges");
+    assert!(
+        control.contains(
+            "value mismatch at messages[0].role: actual=string(len=4, \"user\"), \
+             expected=string(len=9, \"assistant\")"
+        ),
+        "control: the same shape at a recognized location prints: {control}"
+    );
+
+    for (row, actual, expected, shown) in rows {
+        let renderings = every_rendering(&actual, &expected);
+
+        for rendering in &renderings {
+            for needle in ["\"user\"", "\"assistant\"", "role", KEY_SENTINEL] {
+                assert!(
+                    !rendering.contains(needle),
+                    "row `{row}`: `{needle}` leaked: {rendering:?}"
+                );
+            }
+        }
+        let summary = renderings.last().expect("the summary is rendered");
+        assert!(
+            summary.contains(shown),
+            "row `{row}`: the location and shape must survive: {summary:?}"
+        );
+    }
+}
+
 /// A recognized key with an UNLISTED value prints the location and length
 /// but not the value, while the listed value on the other side prints.
 #[test]
@@ -652,7 +771,7 @@ fn distinct_custom_keys_stay_distinct_divergences_though_they_render_alike() {
     let summary = bounded_body_diff(&actual, &expected, &[]).expect("the pair diverges");
 
     assert_eq!(divergences.len(), 2);
-    assert_ne!(divergences[0].path, divergences[1].path);
+    assert_ne!(divergences[0].path(), divergences[1].path());
     assert!(summary.starts_with("2 divergence(s): "), "{summary}");
     assert_eq!(
         summary.matches("value mismatch at <key>: ").count(),
@@ -665,40 +784,54 @@ fn distinct_custom_keys_stay_distinct_divergences_though_they_render_alike() {
     }
 }
 
-/// A fixture name prints with every non-printable or non-ASCII character
-/// escaped and a backslash doubled, so it cannot drive the terminal and
-/// two names that differ only in those characters still print apart.
+/// A fixture name prints as is only when it is a name the capture rig
+/// writes; any other name prints as its walk position and length.
 #[test]
-fn fixture_labels_escape_everything_outside_printable_ascii() {
-    let rows = [
+fn fixture_labels_print_only_rig_written_names() {
+    let leaf_at_cap = format!("{}__drv__cfg", "a".repeat(255 - 10));
+    let leaf_over_cap = format!("{}__drv__cfg", "a".repeat(256 - 10));
+    let id_over_cap = "a".repeat(129);
+    let printed = [
+        ("request id", "0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e11"),
+        ("hex request id", "4f2a9c"),
+        ("driver leaf", "plain-turn-01__claude-code__anthropic-api"),
         (
-            "printable name kept",
-            "case-01__drv__cfg.x",
-            "case-01__drv__cfg.x",
+            "driver leaf with a dotted variant",
+            "plain-turn-01-fp__claude-code__anthropic-api.front-proxy",
         ),
-        ("escape sequence", "a\u{1b}[31mb", "a\\u{1b}[31mb"),
-        (
-            "title-setting osc",
-            "a\u{1b}]0;t\u{7}",
-            "a\\u{1b}]0;t\\u{7}",
-        ),
-        ("carriage return and nul", "a\r\0b", "a\\u{d}\\u{0}b"),
-        ("delete", "a\u{7f}", "a\\u{7f}"),
-        ("bidi override", "a\u{202e}b", "a\\u{202e}b"),
-        ("non-ascii letter", "caf\u{e9}", "caf\\u{e9}"),
-        ("backslash doubled", "a\\u{1b}", "a\\\\u{1b}"),
+        ("driver leaf at the byte cap", leaf_at_cap.as_str()),
     ];
-
-    for (row, name, want) in rows {
-        let label = loader::fixture_label(name);
-
-        assert_eq!(label, want, "{row}");
-        assert!(!label.chars().any(|c| !(' '..='~').contains(&c)), "{row}");
+    for (row, name) in printed {
+        assert_eq!(loader::fixture_label(name, Some(4)), name, "{row}");
     }
-    assert_ne!(
-        loader::fixture_label("a\u{1b}"),
-        loader::fixture_label("a\\u{1b}"),
-        "an escape and its literal spelling must print apart"
+
+    let concealed = [
+        (
+            "printable name outside both grammars",
+            "NAMESENT-customer-export",
+        ),
+        (
+            "uppercase leaf token",
+            "NAMESENT__claude-code__anthropic-api",
+        ),
+        ("two leaf tokens", "plain-turn-01__claude-code"),
+        ("four leaf tokens", "a__b__c__d"),
+        ("empty leaf token", "a____c"),
+        ("driver leaf over the byte cap", leaf_over_cap.as_str()),
+        ("request id over its cap", id_over_cap.as_str()),
+        ("control characters", "a\u{1b}]0;t\u{7}"),
+        ("non-ascii", "caf\u{e9}"),
+        ("empty", ""),
+    ];
+    for (row, name) in concealed {
+        let label = loader::fixture_label(name, Some(4));
+
+        assert_eq!(label, format!("<fixture #4 len={}>", name.len()), "{row}");
+    }
+    assert_eq!(
+        loader::fixture_label("NAMESENT", None),
+        "<fixture len=8>",
+        "a fixture outside a walk has no position"
     );
 }
 
@@ -707,11 +840,11 @@ fn fixture_labels_escape_everything_outside_printable_ascii() {
 type UnloadableRow = (&'static str, fn(&Path), &'static str);
 
 /// Every unloadable-entry class names the fixture file by its own name,
-/// never the directory it sits in, and never a value from the file. The
-/// directory carries a sentinel and control characters; the line still
-/// names it once, escaped.
+/// never the directory it sits in, and never a value from the file. A
+/// directory outside the rig grammar prints as its walk position; a
+/// rig-written one sitting beside it prints as is and takes position 1.
 #[test]
-fn each_unloadable_class_names_only_the_file_and_the_escaped_directory() {
+fn each_unloadable_class_names_only_the_file_and_the_directory_position() {
     let dir_name = "DIRSENT\u{1b}[2J";
     let rows: Vec<UnloadableRow> = vec![
         (
@@ -767,6 +900,9 @@ fn each_unloadable_class_names_only_the_file_and_the_escaped_directory() {
         let dir = tmp.path().join(dir_name);
         plant::plant_fixture(&dir);
         break_it(&dir);
+        let rig_named = tmp.path().join("0a1b");
+        plant::plant_fixture(&rig_named);
+        break_it(&rig_named);
         let raw = loader::load_fixture(&dir).expect_err(row).to_string();
         assert!(
             raw.contains("DIRSENT"),
@@ -775,14 +911,19 @@ fn each_unloadable_class_names_only_the_file_and_the_escaped_directory() {
 
         let corpus = load_private_corpus(tmp.path()).expect("the root opens");
 
-        assert_eq!(corpus.skip_lines.len(), 1, "{row}");
-        let line = &corpus.skip_lines[0];
+        assert_eq!(corpus.skip_lines.len(), 2, "{row}");
         assert!(
-            line.starts_with("[replay] skipping unloadable fixture `DIRSENT\\u{1b}[2J`: "),
+            corpus.skip_lines[0].starts_with("[replay] skipping unloadable fixture `0a1b`: "),
+            "{row}: {}",
+            corpus.skip_lines[0]
+        );
+        let line = &corpus.skip_lines[1];
+        assert!(
+            line.starts_with("[replay] skipping unloadable fixture `<fixture #2 len=11>`: "),
             "{row}: {line}"
         );
         assert!(line.contains(want), "{row}: {line}");
-        assert_eq!(line.matches("DIRSENT").count(), 1, "{row}: {line}");
+        assert!(!line.contains("DIRSENT"), "{row}: {line}");
         assert!(!line.contains(SENTINEL), "{row}: {line}");
         assert!(!line.chars().any(char::is_control), "{row}: {line:?}");
     }

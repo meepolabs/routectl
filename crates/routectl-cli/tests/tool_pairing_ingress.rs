@@ -552,7 +552,7 @@ fn private_pairing_at(root: &Path) -> DiagnosticOutcome {
     };
     let mut tally = ReplayTally::for_corpus(&corpus);
     for fixture in &corpus.fixtures {
-        tally.record("tool-pairing", &fixture.name, pairing_outcome(fixture));
+        tally.record("tool-pairing", fixture, pairing_outcome(fixture));
     }
     tally.outcome()
 }

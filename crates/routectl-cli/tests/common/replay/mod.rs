@@ -10,15 +10,22 @@
 //! are read only by ignored diagnostics run by exact name.
 //!
 //! Everything those diagnostics print is bounded, because a test log is
-//! not a confidential sink. A captured key, value, model name, header name
-//! or provider / ingress kind prints only when a closed vocabulary lists
-//! it (protocol keys and enums in [`vocabulary`], kinds in [`lane`], a
-//! short list of standard header names); anything else prints as a
-//! placeholder with its length. Errors print as their class, never their
-//! text. Fixture directory names print escaped ([`loader::fixture_label`]),
-//! since they are how a contributor finds the failing fixture. Display
-//! never feeds comparison: paths, keys and kinds are compared and counted
-//! by their raw values.
+//! not a confidential sink. A captured key, header name or provider /
+//! ingress kind prints only when a closed vocabulary lists it (protocol
+//! keys in [`vocabulary`], kinds in [`lane`], a short list of standard
+//! header names). A complete value prints only when it is a listed
+//! protocol enum at a recognized location (a message role at
+//! `messages[i].role`, not the same word inside metadata); the `stream`
+//! flag is a boolean and prints as one at the body root. Anything else
+//! prints as a placeholder with its length. Errors print as their class,
+//! never their text. A fixture directory name prints as is only when it
+//! matches a grammar the capture rig writes (a request id or a
+//! `<case_id>__<driver>__<config_variant>` leaf, at most 255 bytes), and
+//! otherwise as `<fixture #k len=N>`, its position in the sorted walk
+//! ([`loader::fixture_label`]). The private root prints as
+//! `tests/fixtures/captured`, never as an absolute path
+//! ([`harness::private_root_label`]). Display never feeds comparison:
+//! paths, keys and kinds are compared and counted by their raw values.
 //!
 //! For the per-fixture directory layout and the `meta.json` schema,
 //! see [`docs/REPLAY-FIXTURES.md`](../../../../../../docs/REPLAY-FIXTURES.md).

@@ -189,7 +189,8 @@ nothing never reads as a pass:
 
 - `UNAVAILABLE: <test>: ...` (the test fails): the root is absent (the
   state of every fresh checkout), is not a directory, or cannot be read.
-  The line names the path and the failure class.
+  The line names the root as `tests/fixtures/captured`, never an
+  absolute path, and the failure class.
 - `UNUSABLE: <test>: <counts>; a run that compares nothing is not a pass`
   (the test fails): the root opened, but no fixture loaded or none was
   asserted.
@@ -204,10 +205,11 @@ nothing never reads as a pass:
 `<counts>` is `loaded=N unloadable=N asserted=N skipped=N failed=N`:
 fixtures loaded, entries that would not load, fixtures compared, fixtures
 skipped with a logged reason, and failure lines. Every line stays bounded
-to escaped fixture names, divergence paths and kinds, error classes,
-closed protocol tokens and counts, because the corpus is real prompt
-traffic: a captured key, value, model name, header name or kind that the
-protocol vocabulary does not list prints as a placeholder with its length.
+to fixture labels, divergence paths and kinds, error classes, closed
+protocol tokens and counts, because the corpus is real prompt traffic: a
+captured key, value, model name, header name, kind or fixture name that
+no closed list or rig grammar covers prints as a placeholder with its
+length.
 See REPLAY-FIXTURES.md "Failure reporting is value-bounded".
 
 ## Commit gate (one-time setup)

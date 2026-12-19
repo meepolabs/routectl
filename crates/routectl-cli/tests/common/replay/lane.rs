@@ -730,7 +730,7 @@ impl Exception {
         let Transform::Matcher(predicate) = self.transform else {
             return false;
         };
-        if !(self.path_predicate)(&divergence.path) || !predicate(divergence) {
+        if !(self.path_predicate)(divergence.path()) || !predicate(divergence) {
             return false;
         }
         self.matched.fetch_add(1, Ordering::Relaxed);
@@ -1587,7 +1587,7 @@ pub fn mcp_tool_rename_explained(fixture: &Fixture, explained: &[&Divergence]) -
     else {
         return false;
     };
-    entry.eligible_for(fixture) && explained.iter().any(|d| (entry.path_predicate)(&d.path))
+    entry.eligible_for(fixture) && explained.iter().any(|d| (entry.path_predicate)(d.path()))
 }
 
 /// The entries claimed for `lane`.

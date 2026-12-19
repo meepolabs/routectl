@@ -586,7 +586,7 @@ fn a_normalizer_never_explains_a_divergence() {
     );
 
     assert!(
-        (entry.path_predicate)(&divergence.path),
+        (entry.path_predicate)(divergence.path()),
         "the path predicate does cover the subtree it rewrites"
     );
     assert!(
@@ -1239,6 +1239,7 @@ fn fixture_with_outgoing_headers(headers: &[(&str, &str)]) -> loader::Fixture {
     use crate::common::replay::loader::{FIXTURE_SCHEMA_VERSION, FixtureClient, FixtureMeta};
     loader::Fixture {
         name: "synthetic".to_string(),
+        position: None,
         ingress_request: json!({}),
         ingress_request_headers: Vec::new(),
         outgoing_request: json!({}),

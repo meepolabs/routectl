@@ -787,33 +787,44 @@ operator choice `meta.json` does not pin.
 ### Failure reporting is value-bounded
 
 A replay failure reports the divergence PATH, the KIND, and a SHAPE
-summary of each side -- never a whole value or subtree. Captured fixtures
-are real prompt traffic and a test log is not a confidential sink: it
-reaches CI output, terminal scrollback, and pasted bug reports.
+summary of each side, never a subtree. A complete value prints only when
+it is a recognized protocol value at a recognized location. Captured
+fixtures are real prompt traffic and a test log is not a confidential
+sink: it reaches CI output, terminal scrollback, and pasted bug reports.
 
 A key name or a scalar value prints only when a closed protocol
 vocabulary (`crates/routectl-cli/tests/common/replay/vocabulary.rs`)
 recognizes it at its structural position, read from the key and index
 steps the diff walk recorded rather than from the flattened path string.
 A key it does not recognize prints as `<key>`, and nothing beneath it is
-named. A string prints its value only when that exact value is a listed
-protocol enum at that key (a message role, a content-part type, a stop
-or finish reason, the `stream` flag, ...); otherwise it prints as
-`string(len=N)`, with no prefix. Numbers print as `number`, unlisted
-booleans as `bool`, arrays by length, and objects by key count, naming
-only recognized keys. Model names, ids, tool names, custom keys and
-free-form text never print, even when short.
+named, including through arrays: `metadata[0].messages[0].role` prints
+as `metadata[0].<key>[0].<key>` and shows no value. A string prints its
+value only when that exact value is a listed protocol enum at that key (a
+message role, a content-part type, a stop or finish reason, ...);
+otherwise it prints as `string(len=N)`, with no prefix. `stream` is a
+boolean, not a string enum: at the body root it prints as `bool(true)` or
+`bool(false)`, and every other boolean prints as `bool`. Numbers print as
+`number`, arrays by length, and objects by key count, naming only
+recognized keys. Model names, ids, tool names, custom keys and free-form
+text never print, even when short.
 
 The same bound holds for every other line a private run prints:
 
-- Fixture directory names print because they are how you find the
-  failing fixture on disk. Printable ASCII is kept; every other character
-  (control characters, escape sequences, non-ASCII) is written as a
-  `\u{..}` escape, so a name cannot drive the terminal.
-- An unloadable fixture is logged by directory name and error class: the
-  failing file's own name plus the io error kind, the JSON error category
-  and position, or the schema integers, never the parser's message,
-  which quotes the rejected value.
+- A fixture directory name prints as is only when it matches a name the
+  capture rig writes: a request id (`[0-9a-f-]`, 1 to 128 bytes) or a
+  driver leaf `<case_id>__<driver>__<config_variant>` whose three tokens
+  each match `^[a-z0-9]+([.-][a-z0-9]+)*$`, at most 255 bytes in all. Any
+  other name (hand-renamed, over the cap, or carrying control or non-ASCII
+  characters) prints as `<fixture #k len=N>`, where k is its 1-based
+  position in the walk and N its length in bytes. The walk visits
+  non-hidden subdirectories in byte order, so in the flat private root
+  `LC_ALL=C ls -d */ | sed -n kp` finds it.
+- An unloadable fixture is logged by its directory label, as above, and
+  error class: the failing fixture file's name plus the io error kind,
+  the JSON error category and position, or the schema integers, never the
+  parser's message, which quotes the rejected value.
+- An `UNAVAILABLE` line names the private root as
+  `tests/fixtures/captured`, never as an absolute path.
 - A routectl error prints as its class: the variant, the refusal reason
   when it carries one, or `upstream(status=N)` where N is a common HTTP
   status (any other prints as its class, such as `4xx`). Never the error
@@ -832,7 +843,8 @@ The same bound holds for every other line a private run prints:
 
 The rendering never changes the comparison. Paths, keys and kinds are
 compared and counted by their raw values, so two distinct custom keys,
-header names or unknown kinds that print alike stay two failures.
+fixture names, header names or unknown kinds that print alike stay two
+failures.
 
 ### Divergence classes on the current corpus
 

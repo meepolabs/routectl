@@ -255,7 +255,7 @@ async fn ingress_replay_at(root: &Path) -> DiagnosticOutcome {
     };
     let mut tally = ReplayTally::for_corpus(&corpus);
     for fixture in &corpus.fixtures {
-        tally.record("replay_ingress", &fixture.name, run_fixture(fixture).await);
+        tally.record("replay_ingress", fixture, run_fixture(fixture).await);
     }
     tally.outcome()
 }
