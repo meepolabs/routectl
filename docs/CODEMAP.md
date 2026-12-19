@@ -175,7 +175,8 @@ license.
   per-response message item identity),
   `wire_dialect` (the dialect a parser read the body in) with
   `renders_unknowns` (may a render emit response members so stamped: the
-  response-leg same-dialect decision), plus
+  response-leg same-dialect decision), the upstream refusal mark
+  (`refusal`, `refused`, `without_refusal`), plus
   `OpeningUsage` (an Anthropic-shape stream's first-event input + disjoint
   cache fields, exact, with `OpeningUsageOrigin` wire label, `observed_at` and
   `from_vendor_endpoint` (first-party host or InvokeModel vs any compatible
@@ -391,7 +392,8 @@ license.
   and re-exported from there
 - `src/token_source.rs` -- `TokenSource` async trait (`Arc<dyn TokenSource>`
   per-provider) + `StaticToken` default impl; lets OAuth refresh rotate
-  without daemon restart
+  without daemon restart. `credential` returns a `Credential` (token plus an
+  optional `CredentialIdentity`: the stored login's account and session ids)
 - `src/cloud_project.rs` -- `CloudProjectCache` async trait (`Arc<dyn
   CloudProjectCache>` held by a provider so the Cloud Code project id resolves
   lazily instead of being baked in at construction): `get` / `put` /
@@ -2299,7 +2301,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (`normalize_tools`, `mint_installation_id`, `persist_cookie_jar`; `config
   check` builds with minting and cookie-jar persistence off; with
   `openai-responses` and `test-utils`, `with_cookie_path_for_tests` points
-  every openai-responses build at one jar path), the
+  every openai-responses build at one jar path and
+  `with_host_resolved_to_and_root_ca_for_tests` supplies a test dial address
+  and trust root without changing the base URL), the
   `validate_*` family, `resolve_model_provider`,
   `resolved_codex_version` / `configured_codex_version`,
   `collect_config_validation`, `ConfigValidation`, `MAX_POOL_MEMBERS`,
@@ -4546,7 +4550,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   empty_text > empty_reasoning > finish > usage > upstream_meta >
   empty_choices > other) and `precontent_summary` (ordered run-length
   list, e.g. `role, empty_reasoning, usage x2, finish`) appended to the guard's
-  errors; pinned in `src/router/precontent_guard_tests.rs`
+  errors; pinned in `src/router/precontent_guard_tests.rs`. Classification
+  ignores the refusal mark; `carry_refusal` preserves it when duplicate
+  empty reasoning chunks coalesce
 - `src/router/prefix_rewrite.rs` -- the pure prefix-rewrite detector:
   `fingerprint_prefix` (FNV-1a over system + tools + `messages[0..len-1]`,
   newest turn EXCLUDED because it grows every turn by construction, cache
@@ -5875,7 +5881,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `PeekedAccessToken` / `PeekedCredential` peek outcomes),
   and the unconditional `CredentialProbeFailure`. Carries
   `#![warn(missing_docs)]`
-- `src/store.rs` -- `SecretStore` async trait (get/set/delete) for credential
+- `src/store.rs` -- `SecretStore` async trait (get/set/delete, and
+  `credential` for a token read with its stored login identity) for credential
   providers, plus `probe_credential` returning a text-free
   `CredentialProbeFailure` {NotLoggedIn, Unreadable}
 - `src/secret_ref.rs` -- `SecretRef` enum (`env://`, `file://`, `oauth://`,
@@ -9773,7 +9780,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   item (subject `<entry>/<outcome>`, its route keys in `targets`); a route
   behind a blocked account is subsumed by that account's item;
   `cause_key_for_route` names the item key covering a route (for the models
-  panel). An open circuit whose window has lapsed reads "retrying"
+  panel). `pool_empty_key_naming` maps a pools-section doctor failure to
+  its `pool_empty` key for both the builder and `attention_memory.rs`.
+  An open circuit whose window has lapsed reads "retrying"
   (`RETRYING_SUFFIX`), which `AttentionItem::into_recovered` strips.
   `Attention::from_items` folds any item list
   (active or recovered) into `{verdict, counts}`; `credential_cause` is the
