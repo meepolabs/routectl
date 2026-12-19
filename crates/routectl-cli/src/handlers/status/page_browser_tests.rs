@@ -553,8 +553,13 @@ fn run_page_in_zone(
         scratch.path(),
     );
     runtime.shutdown_background();
+    finish_report(scenario, &dom, &origin)
+}
 
-    let report = driver_report_json(&dom);
+/// The driver's report out of `dom`, failing when the scenario threw, never
+/// finished, or the page asked anything but `origin`'s status routes.
+fn finish_report(scenario: &Scenario, dom: &str, origin: &str) -> DriverReport {
+    let report = driver_report_json(dom);
     assert_eq!(report["scenario"], scenario.name);
     assert_eq!(
         report["error"],
@@ -567,11 +572,69 @@ fn run_page_in_zone(
         .as_array()
         .expect("the request log")
         .clone();
-    assert_harness_requests_only(&requests, &origin);
+    assert_harness_requests_only(&requests, origin);
     DriverReport {
         result: report["result"].clone(),
         requests,
     }
+}
+
+/// How long the server side of a live run may take once Chrome has exited.
+const LIVE_SERVER_SIDE_LIMIT: Duration = Duration::from_secs(30);
+
+/// [`run_scenario`] against the real status routes over `state`, not the
+/// fixtures: the page and every `/status` read go through `status_router`,
+/// while `server_side` runs beside the browser on the server's runtime (to
+/// hold, change and release the daemon between the page's own polls).
+/// Returns the driver's report and what `server_side` returned.
+pub(super) fn run_live_scenario<T, F>(
+    scenario: &Scenario,
+    state: Arc<crate::handlers::status::StatusState>,
+    server_side: F,
+) -> (DriverReport, T)
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    let page = page_with_driver(scenario);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .expect("bind a loopback port");
+    let origin = format!("http://{}", listener.local_addr().expect("a local address"));
+    let app = axum::Router::new()
+        .route(
+            "/",
+            axum::routing::get(move || async move { axum::response::Html(page) }),
+        )
+        .merge(crate::handlers::status::status_router().with_state(state));
+    let server = runtime.spawn(async move { axum::serve(listener, app).await });
+    let server_side = runtime.spawn(server_side);
+
+    let scratch = tempfile::tempdir().expect("a scratch dir");
+    let dom = dump_dom(
+        &format!("{origin}/#{}", scenario.hash),
+        scenario.budget_ms,
+        &[],
+        BROWSER_TIME_ZONE,
+        scratch.path(),
+    );
+    let served = runtime
+        .block_on(async { tokio::time::timeout(LIVE_SERVER_SIDE_LIMIT, server_side).await })
+        .unwrap_or_else(|_| panic!("the server side ran past {LIVE_SERVER_SIDE_LIMIT:?}"))
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()));
+    server.abort();
+    match runtime.block_on(server) {
+        Err(e) if e.is_cancelled() => {}
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+        Ok(served) => panic!("the status server stopped on its own: {served:?}"),
+    }
+    runtime.shutdown_background();
+    (finish_report(scenario, &dom, &origin), served)
 }
 
 const FOCUS_BUDGET_MS: u64 = 30_000;
@@ -1113,4 +1176,9 @@ fn the_driver_report_is_read_from_the_dumped_dom() {
         format!("<html><body>{RESULT_OPEN}{{\"a\":\"x &amp;&lt;b&gt;\"}}</pre></body></html>");
 
     assert_eq!(driver_report_json(&dom)["a"], "x &<b>");
+}
+
+mod order {
+    use super::*;
+    include!("page_browser_order_tests.rs");
 }

@@ -61,14 +61,15 @@ const RECOVERED: ItemState = ItemState::Recovered;
 // ---- router and daemon items: ticket order -------------------------------
 
 /// What a ticket-stale sample shows for a router item, by what it saw and
-/// what the memory holds after a newer read. It shows the item only where
-/// both hold it active, with the remembered start, and the memory's own
-/// recovery only when its date is not after the stale read's instant; it
-/// omits every other case, so it never shows the item recovered from the
-/// memory's absence nor active after the memory recovered it. The memory is
-/// left byte for byte as the newer read left it.
+/// what the memory holds after a newer read. Whatever it saw, it shows the
+/// item as the memory holds it: active with the remembered start, recovered
+/// with the stored dates, or not at all when the memory holds no entry. So
+/// an older all-clear never hides a newer problem, an older problem never
+/// undoes a newer recovery, and a date after the stale read's own instant
+/// (equal wall times, a clock that stepped either way) is shown as none.
+/// The memory is left byte for byte as the newer read left it.
 #[test]
-fn a_stale_sample_shows_a_router_item_only_where_it_and_the_memory_agree() {
+fn a_stale_sample_shows_a_router_item_as_the_memory_holds_it() {
     type Inputs = fn(i64) -> AttentionInputs;
     struct Row {
         name: &'static str,
@@ -97,12 +98,36 @@ fn a_stale_sample_shows_a_router_item_only_where_it_and_the_memory_agree() {
             counts: counts(1, 0, 0, 0),
         },
         Row {
-            name: "memory active, stale sample without it: omitted, not recovered",
+            name: "memory active, stale sample without it: shown with the remembered start",
             history: &[(START, with_empty_pool)],
             stale_now: START + SEC,
             stale_saw: at,
-            shown: None,
-            counts: counts(0, 0, 0, 0),
+            shown: Some((ACTIVE, Some(START), None)),
+            counts: counts(1, 0, 0, 0),
+        },
+        Row {
+            name: "memory active, stale sample without it at the same instant",
+            history: &[(START, with_empty_pool)],
+            stale_now: START,
+            stale_saw: at,
+            shown: Some((ACTIVE, Some(START), None)),
+            counts: counts(1, 0, 0, 0),
+        },
+        Row {
+            name: "memory active, stale sample without it, its clock behind the start",
+            history: &[(START, with_empty_pool)],
+            stale_now: START - 2 * SEC,
+            stale_saw: at,
+            shown: Some((ACTIVE, None, None)),
+            counts: counts(1, 0, 0, 0),
+        },
+        Row {
+            name: "memory active, stale sample without it, past the hold: still shown",
+            history: &[(START, with_empty_pool)],
+            stale_now: START + 2 * FORGET_AFTER_MS,
+            stale_saw: at,
+            shown: Some((ACTIVE, Some(START), None)),
+            counts: counts(1, 0, 0, 0),
         },
         Row {
             name: "memory absent, stale sample with it: omitted",
@@ -121,12 +146,20 @@ fn a_stale_sample_shows_a_router_item_only_where_it_and_the_memory_agree() {
             counts: counts(0, 0, 1, 0),
         },
         Row {
-            name: "memory recovered after the stale instant: omitted",
+            name: "memory recovered after the stale instant: recovered, undated",
             history: &[(START, with_empty_pool), (START + 2 * SEC, at)],
             stale_now: START + SEC,
             stale_saw: with_empty_pool,
-            shown: None,
-            counts: counts(0, 0, 0, 0),
+            shown: Some((RECOVERED, Some(START), None)),
+            counts: counts(0, 0, 1, 0),
+        },
+        Row {
+            name: "memory recovered, stale sample without it: the stored recovery",
+            history: &[(START, with_empty_pool), (START + SEC, at)],
+            stale_now: START + 2 * SEC,
+            stale_saw: at,
+            shown: Some((RECOVERED, Some(START), Some(START + SEC))),
+            counts: counts(0, 0, 1, 0),
         },
     ];
     for row in rows {
@@ -155,8 +188,9 @@ fn a_stale_sample_shows_a_router_item_only_where_it_and_the_memory_agree() {
 
 /// The reversed pair from the field: the read that sampled second saw the
 /// pool empty and reached the memory first; the read that sampled first,
-/// without the pool, reached it second. The older read does not show the
-/// pool recovered, and the next read keeps the start the newer read listed.
+/// without the pool, reached it second. The older read still shows the pool
+/// active (its start, after the older read's instant, undated), and the next
+/// read keeps the start the newer read listed.
 #[test]
 fn a_newer_condition_seen_only_by_the_later_sample_is_kept_when_an_older_read_lands_after() {
     // Arrange
@@ -175,9 +209,10 @@ fn a_newer_condition_seen_only_by_the_later_sample_is_kept_when_an_older_read_la
     assert_eq!(state_of(&newer_read.items, POOL_KEY), active, "premise");
     assert_eq!(
         state_of(&older_read.items, POOL_KEY),
-        None,
+        Some((ACTIVE, None, None)),
         "{older_read:#?}"
     );
+    assert_eq!(older_read.counts, counts(1, 0, 0, 0));
     assert_eq!(state_of(&next, POOL_KEY), active, "{next:#?}");
 }
 
@@ -221,8 +256,9 @@ fn a_transient_condition_only_the_later_sample_saw_is_applied_in_either_arrival_
 
 /// The mirror case: a newer read saw the pool cleared, and an older read
 /// that still saw it empty arrives after. The recovery stands, dated by the
-/// newer read, the stale reply does not show the pool active again, and
-/// later reads keep that date.
+/// newer read; the stale reply shows it recovered, not active again, with
+/// no recovery date, since that date is after its own instant; later reads
+/// keep that date.
 #[test]
 fn an_older_read_with_an_item_after_its_newer_recovery_does_not_show_it_active() {
     // Arrange
@@ -242,9 +278,10 @@ fn an_older_read_with_an_item_after_its_newer_recovery_does_not_show_it_active()
     assert_eq!(state_of(&newer_read.items, POOL_KEY), recovered, "premise");
     assert_eq!(
         state_of(&older_read.items, POOL_KEY),
-        None,
+        Some((RECOVERED, Some(START), None)),
         "{older_read:#?}"
     );
+    assert_eq!(older_read.counts, counts(0, 0, 1, 0));
     assert_eq!(state_of(&next, POOL_KEY), recovered, "{next:#?}");
 }
 
@@ -459,13 +496,14 @@ fn overlapping(memory: &AttentionMemory) -> (DoctorGather, DoctorGather) {
 }
 
 /// What a doctor result whose gather overlapped an applied one shows, by
-/// what it saw and what the memory holds. Its own findings are listed
-/// undated, once, and counted active; a remembered active item it did not
-/// see is omitted; a remembered recovery it did not see is shown as stored.
+/// what it saw and what the memory holds. A doctor item the memory holds is
+/// shown as the memory holds it, whatever the result saw: active with its
+/// start, or recovered with its dates. A finding of its own that the memory
+/// holds no entry for is listed undated and counted active. Each key once.
 /// The router items of the same read, sampled fresh, apply as usual. Doctor
 /// memory is left as the fresh gather left it.
 #[test]
-fn a_read_only_doctor_result_shows_its_own_findings_undated_and_nothing_it_did_not_see() {
+fn a_read_only_doctor_result_shows_the_memory_s_doctor_items_and_its_own_unheld_findings() {
     type Inputs = fn(i64) -> AttentionInputs;
     struct Row {
         name: &'static str,
@@ -483,28 +521,36 @@ fn a_read_only_doctor_result_shows_its_own_findings_undated_and_nothing_it_did_n
     let pool_only: Inputs = with_empty_pool;
     let rows = [
         Row {
-            name: "memory recovered, stale result lists it: active undated, not also recovered",
+            name: "memory recovered, stale result lists it: the stored recovery, not active",
             history: &[(START, with_doctor_failure)],
+            fresh_saw: pool_only,
+            stale_saw: with_both,
+            shown: Some((RECOVERED, Some(START), Some(START + SEC))),
+            counts: counts(1, 0, 1, 0),
+        },
+        Row {
+            name: "memory active, stale result lists it: the remembered start",
+            history: &[],
+            fresh_saw: with_both,
+            stale_saw: with_both,
+            shown: Some((ACTIVE, Some(START + SEC), None)),
+            counts: counts(1, 1, 0, 1),
+        },
+        Row {
+            name: "memory active, stale result without it: shown with the remembered start",
+            history: &[],
+            fresh_saw: with_both,
+            stale_saw: pool_only,
+            shown: Some((ACTIVE, Some(START + SEC), None)),
+            counts: counts(1, 1, 0, 1),
+        },
+        Row {
+            name: "memory holds none, stale result lists it: its own finding, undated",
+            history: &[],
             fresh_saw: pool_only,
             stale_saw: with_both,
             shown: Some((ACTIVE, None, None)),
             counts: counts(1, 1, 0, 1),
-        },
-        Row {
-            name: "memory active, stale result lists it: active undated",
-            history: &[],
-            fresh_saw: with_both,
-            stale_saw: with_both,
-            shown: Some((ACTIVE, None, None)),
-            counts: counts(1, 1, 0, 1),
-        },
-        Row {
-            name: "memory active, stale result without it: omitted",
-            history: &[],
-            fresh_saw: with_both,
-            stale_saw: pool_only,
-            shown: None,
-            counts: counts(1, 0, 0, 0),
         },
         Row {
             name: "memory recovered, stale result without it: the stored recovery",
@@ -675,8 +721,9 @@ fn a_read_only_doctor_result_expires_and_evicts_no_doctor_item() {
 /// another read's doctor result. Read A gathers a failure, samples first and
 /// lands last; read B samples later with no report, marking the pool empty;
 /// read C sees the doctor clear. A's failure is recorded from A's own
-/// instant, B's pool stands, C records the recovery from its instant, and
-/// the read after C shows no recurrence.
+/// instant, and A's reply also lists B's newer pool, undated since B saw it
+/// after A's instant. B's pool stands, C records the recovery from its
+/// instant, and the read after C shows no recurrence.
 #[test]
 fn a_read_with_no_report_neither_changes_doctor_items_nor_stops_an_older_sample_s_result() {
     // Arrange
@@ -707,10 +754,10 @@ fn a_read_with_no_report_neither_changes_doctor_items_nor_stops_an_older_sample_
     );
     assert_eq!(
         state_of(&a.items, POOL_KEY),
-        None,
-        "A's stale sample omits B's pool"
+        Some((ACTIVE, None, None)),
+        "A's stale sample lists B's pool"
     );
-    assert_eq!(a.counts, counts(0, 1, 0, 1));
+    assert_eq!(a.counts, counts(1, 1, 0, 1));
     let pool = Some((ACTIVE, Some(START + SEC), None));
     assert_eq!(state_of(&c, POOL_KEY), pool, "B's pool stands");
     let recovery = Some((RECOVERED, Some(START), Some(START + 2 * SEC)));
@@ -737,6 +784,83 @@ fn a_stale_read_with_no_report_shows_held_doctor_items_and_changes_nothing() {
         Some((ACTIVE, Some(START), None))
     );
     assert_eq!(memory.stored_debug(), before);
+}
+
+/// A read with no report and a stale sample lists a remembered doctor
+/// recovery as stored, but never with a date after its own instant: a
+/// recovery the newer read dated later than the stale read's clock shows
+/// as plain recovered, one dated at or before it keeps its date. The memory
+/// is unchanged either way.
+#[test]
+fn a_stale_read_with_no_report_shows_a_doctor_recovery_dated_only_up_to_its_own_instant() {
+    let recovered_at = START + 2 * SEC;
+    let rows: [(&str, i64, Option<i64>); 3] = [
+        ("recovery after the stale instant", START + SEC, None),
+        (
+            "recovery at the stale instant",
+            recovered_at,
+            Some(recovered_at),
+        ),
+        (
+            "recovery before the stale instant",
+            START + 3 * SEC,
+            Some(recovered_at),
+        ),
+    ];
+    for (name, stale_now, shown_recovery) in rows {
+        // Arrange
+        let memory = AttentionMemory::new();
+        let stale = sample(&memory);
+        read(&memory, with_doctor_failure(START));
+        read(&memory, at(recovered_at));
+        let before = memory.stored_debug();
+
+        // Act
+        let shown = memory.build_sampled(stale, at(stale_now), DoctorRead::Unavailable);
+
+        // Assert
+        assert_eq!(
+            state_of(&shown.items, DOCTOR_KEY),
+            Some((RECOVERED, Some(START), shown_recovery)),
+            "{name}"
+        );
+        assert_eq!(shown.counts, counts(0, 0, 1, 0), "{name}");
+        assert_eq!(memory.stored_debug(), before, "{name}");
+    }
+}
+
+/// A restart starts a new memory whose tickets begin again. Its first read
+/// is fresh whatever ticket it holds, so it lists what it sees, nothing from
+/// the old process, and the next clear read clears it.
+#[test]
+fn after_a_restart_the_first_read_is_fresh_and_the_next_clears_it() {
+    // Arrange
+    let old = AttentionMemory::new();
+    for n in 0..5 {
+        read(&old, with_empty_pool(START + n * SEC));
+    }
+    let restarted = AttentionMemory::new();
+
+    // Act
+    let first = read(&restarted, with_doctor_failure(START - MIN));
+    let cleared = read(&restarted, at(START - MIN + SEC));
+
+    // Assert
+    assert_eq!(
+        old.newest_sample(),
+        Some(SampleTicket(4)),
+        "premise: the old process advanced its tickets"
+    );
+    assert_eq!(restarted.newest_sample(), Some(SampleTicket(1)));
+    assert_eq!(state_of(&first, POOL_KEY), None, "{first:#?}");
+    assert_eq!(
+        state_of(&first, DOCTOR_KEY),
+        Some((ACTIVE, Some(START - MIN), None))
+    );
+    assert_eq!(
+        state_of(&cleared, DOCTOR_KEY),
+        Some((RECOVERED, Some(START - MIN), Some(START - MIN + SEC)))
+    );
 }
 
 /// The mixed case: a doctor result newer by its gather, carried by a read

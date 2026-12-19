@@ -892,8 +892,9 @@ async fn each_build_is_recorded_on_the_attention_counters() {
 /// Two reads of the live daemon sample in one order and reconcile in the
 /// other: the first sampled before the account was marked unusable and with a
 /// doctor report, the second after and without one. The older read, reconciled
-/// last, renders its own instant and its own doctor coverage, and does not show
-/// the account recovered; the next read keeps the item's first start.
+/// last, renders its own instant and its own doctor coverage, and lists the
+/// account active as the newer read recorded it, never recovered; the next
+/// read keeps the item's first start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_sampled_before_a_newer_one_renders_its_own_panel_without_reversing_it() {
     // Arrange
@@ -933,7 +934,12 @@ async fn a_read_sampled_before_a_newer_one_renders_its_own_panel_without_reversi
         older_json["coverage"]["doctor"], "current",
         "its own coverage"
     );
-    assert_eq!(unusable(&older_json), None, "{older_json}");
+    let shown = unusable(&older_json).unwrap_or_else(|| panic!("{older_json}"));
+    assert_eq!(shown["state"], "active", "{older_json}");
+    assert!(
+        shown["since_ms"] == listed["since_ms"] || shown["since_ms"].is_null(),
+        "the newer read's start or none: {older_json}"
+    );
     assert_eq!(older_json["counts"]["recovered"], 0, "{older_json}");
     assert!(
         older_ms <= listed["since_ms"].as_i64().expect("dated"),

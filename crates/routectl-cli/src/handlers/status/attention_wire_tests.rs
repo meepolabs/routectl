@@ -223,38 +223,31 @@ impl Change {
             Self::Break => "active",
         }
     }
+}
 
-    /// What a read-only read that saw the change shows: its own finding
-    /// active and undated, or nothing where it saw none; and its
-    /// `doctor_fail` count.
-    fn read_only_shows(self, key: &str) -> (BTreeMap<String, (Value, Value, Value)>, u64) {
-        match self {
-            Self::Repair => (BTreeMap::new(), 0),
-            Self::Break => (
-                BTreeMap::from([(
-                    key.to_string(),
-                    (Value::from("active"), Value::Null, Value::Null),
-                )]),
-                1,
-            ),
-        }
-    }
+/// Whether a read-only reply's doctor items are `recorded`, the items the
+/// applied read listed: the same keys in the same states, each date that
+/// read's or none (a date after the reply's own instant is never shown).
+fn lists_as_recorded(
+    shown: &BTreeMap<String, (Value, Value, Value)>,
+    recorded: &BTreeMap<String, (Value, Value, Value)>,
+) -> bool {
+    shown.len() == recorded.len()
+        && shown.iter().all(|(key, (state, since, recovered))| {
+            recorded
+                .get(key)
+                .is_some_and(|(r_state, r_since, r_recovered)| {
+                    state == r_state
+                        && (since == r_since || since.is_null())
+                        && (recovered == r_recovered || recovered.is_null())
+                })
+        })
+}
 
-    /// What the stale read, which did not see the change, shows: its own
-    /// finding active and undated, or nothing where it saw none; and its
-    /// `doctor_fail` and `recovered` counts.
-    fn stale_shows(self, key: &str) -> (BTreeMap<String, (Value, Value, Value)>, u64) {
-        match self {
-            Self::Repair => (
-                BTreeMap::from([(
-                    key.to_string(),
-                    (Value::from("active"), Value::Null, Value::Null),
-                )]),
-                1,
-            ),
-            Self::Break => (BTreeMap::new(), 0),
-        }
-    }
+/// `(doctor_fail, recovered)` of the doctor items in `items`.
+fn doctor_tally(items: &BTreeMap<String, (Value, Value, Value)>) -> (u64, u64) {
+    let of = |state: &str| items.values().filter(|(s, _, _)| s == state).count() as u64;
+    (of("active"), of("recovered"))
 }
 
 /// How the two reads overlap. In both, the stale read observes the doctor
@@ -325,11 +318,12 @@ async fn stale_and_fresh(
 
 /// A read whose doctor gather observed the doctor before a change reaches the
 /// memory only after a read that observed the change. Its gather overlapped
-/// the applied one, so its result is read-only: it shows its own finding
-/// active and undated, or omits the item it did not see, never with a date
-/// or a recovery from the memory, and its counts match what it lists. The
-/// next read shows exactly what the fresh read did: state, first sighting
-/// and recovery time stand. Both the aggregate and the standalone route,
+/// the applied one, so its result is read-only: it lists the doctor item as
+/// the fresh read recorded it, never its own older observation (an older
+/// failure does not undo the fresh recovery, an older pass does not hide
+/// the fresh failure), and its counts match what it lists. The next read
+/// shows exactly what the fresh read did: state, first sighting and
+/// recovery time stand. Both the aggregate and the standalone route,
 /// whichever read started first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial_test::serial]
@@ -361,17 +355,16 @@ async fn a_read_with_an_older_doctor_gather_cannot_reverse_a_doctor_item() {
                             .all(|(seen, _, _)| seen == change.seen()),
                     "premise {case}: the fresh read saw the change: first {first} fresh {fresh}"
                 );
-                let key = fresh_items.keys().next().expect("premise: one doctor item");
-                let (stale_expected, stale_doctor_fail) = change.stale_shows(key);
                 let stale_items = doctor_items(&stale);
                 let stale_counts = &stale["data"]["counts"];
-                if stale_items != stale_expected
-                    || stale_counts["doctor_fail"] != stale_doctor_fail
-                    || stale_counts["recovered"] != 0
+                let (doctor_fail, recovered) = doctor_tally(&fresh_items);
+                if !lists_as_recorded(&stale_items, &fresh_items)
+                    || stale_counts["doctor_fail"] != doctor_fail
+                    || stale_counts["recovered"] != recovered
                 {
                     failures.push(format!(
                         "{case}: stale reply {stale_items:?} counts {stale_counts}, \
-                         expected {stale_expected:?} with doctor_fail {stale_doctor_fail}"
+                         expected the fresh read's {fresh_items:?}"
                     ));
                 }
                 let next_items = doctor_items(&next);
@@ -452,10 +445,11 @@ async fn a_gather_that_begins_after_a_completed_report_applies_after_that_read()
 /// gather is read-only, even when it observed a change and reaches the memory
 /// last. Read A has built its report and stalls inside its gather, before the
 /// gather is marked ended; the change lands; read B gathers it and waits
-/// before it samples; A finishes and applies; B then finishes. B's reply shows
-/// its own observation undated and records nothing, so once the change is
-/// undone the next read shows exactly what A did. Both routes, both
-/// directions of change.
+/// before it samples; A finishes and applies; B then finishes. B's reply
+/// lists the doctor items as A recorded them, so the repair B saw does not
+/// hide A's failure; a failure B saw that A recorded nothing for is listed
+/// from B, undated. B records nothing, so once the change is undone the next
+/// read shows exactly what A did. Both routes, both directions of change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial_test::serial]
 async fn a_gather_that_began_inside_an_applied_gather_is_read_only() {
@@ -496,22 +490,31 @@ async fn a_gather_that_began_inside_an_applied_gather_is_read_only() {
                 "premise {case}: A saw the doctor before the change: first {first} A {a}"
             );
             let b_items = doctor_items(&b);
-            let key = a_items
-                .keys()
-                .chain(b_items.keys())
-                .next()
-                .unwrap_or_else(|| panic!("premise {case}: one doctor item: A {a} B {b}"))
-                .clone();
-            let (b_expected, b_doctor_fail) = change.read_only_shows(&key);
             let b_counts = &b["data"]["counts"];
+            let expected = match change {
+                Change::Repair => a_items.clone(),
+                Change::Break => b_items
+                    .keys()
+                    .map(|key| {
+                        (
+                            key.clone(),
+                            (Value::from("active"), Value::Null, Value::Null),
+                        )
+                    })
+                    .collect(),
+            };
+            assert!(
+                !expected.is_empty(),
+                "premise {case}: one doctor item: A {a} B {b}"
+            );
+            let (doctor_fail, recovered) = doctor_tally(&expected);
             if b["data"]["coverage"]["doctor"] != "current"
-                || b_items != b_expected
-                || b_counts["doctor_fail"] != b_doctor_fail
-                || b_counts["recovered"] != 0
+                || !lists_as_recorded(&b_items, &expected)
+                || b_counts["doctor_fail"] != doctor_fail
+                || b_counts["recovered"] != recovered
             {
                 failures.push(format!(
-                    "{case}: B reply {b_items:?} counts {b_counts}, \
-                     expected {b_expected:?} with doctor_fail {b_doctor_fail}"
+                    "{case}: B reply {b_items:?} counts {b_counts}, expected A's {a_items:?}"
                 ));
             }
             let next_items = doctor_items(&next);

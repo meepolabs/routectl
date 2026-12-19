@@ -622,7 +622,7 @@ pub fn active_items_with_subsumed(inputs: &AttentionInputs) -> ActiveItems {
         let Some(item) = doctor_item(finding) else {
             continue;
         };
-        if pool_empty_names_it(&pool_empty_keys, finding) {
+        if pool_empty_key_naming(&item).is_some_and(|key| pool_empty_keys.contains(&key)) {
             out.subsumed.insert(item.key);
         } else {
             out.items.push(item);
@@ -631,11 +631,13 @@ pub fn active_items_with_subsumed(inputs: &AttentionInputs) -> ActiveItems {
     out
 }
 
-/// Whether `finding` is a pools-section finding about a pool that one of
-/// `pool_empty_keys`, the `pool_empty` items this read lists, names.
-fn pool_empty_names_it(pool_empty_keys: &BTreeSet<String>, finding: &Finding) -> bool {
-    finding.section == POOLS_SECTION
-        && pool_empty_keys.contains(&item_key(AttentionKind::PoolEmpty, &finding.name))
+/// The key of the `pool_empty` item that names `item` when both would be
+/// listed: a pools-section doctor failure's pool. `None` for every other
+/// item, none of which another family's item names.
+pub fn pool_empty_key_naming(item: &AttentionItem) -> Option<String> {
+    let prefix = format!("{}:{POOLS_SECTION}/", AttentionKind::DoctorFailure.as_str());
+    let pool = item.key.strip_prefix(&prefix)?;
+    (item.kind == AttentionKind::DoctorFailure).then(|| item_key(AttentionKind::PoolEmpty, pool))
 }
 
 /// An item's stable identity: its kind plus its subject's key.

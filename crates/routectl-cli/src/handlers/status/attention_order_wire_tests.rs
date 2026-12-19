@@ -214,14 +214,15 @@ fn wall_ms() -> i64 {
 }
 
 /// A read whose router sample is older reaches the memory after a newer
-/// read that changed a router item. It renders its own coverage and instant,
-/// shows the item only where it and the memory agree, never shows it
-/// recovered from the newer read's state nor active after the newer read's
-/// recovery, and its counts are its listed items'. The next read shows what
-/// the newer read did.
+/// read that changed a router item. It renders its own coverage and instant
+/// but lists the item as the newer read recorded it: newly unusable stays
+/// active though the older sample saw it usable, newly cleared stays
+/// recovered though the older sample saw it unusable. A date after its own
+/// instant is shown as none, and its counts are its listed items'. The next
+/// read shows what the newer read did.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial_test::serial]
-async fn a_stale_router_sample_omits_what_the_newer_read_moved_on_both_routes() {
+async fn a_stale_router_sample_lists_what_the_newer_read_recorded_on_both_routes() {
     // (name, before the reads, the change between them, the newer read shows)
     type Step = fn(&Daemon);
     let rows: [(&str, Step, Step, &str); 2] = [
@@ -258,12 +259,18 @@ async fn a_stale_router_sample_omits_what_the_newer_read_moved_on_both_routes() 
                 Some(newer_state),
                 "premise {case}: {newer}"
             );
-            // A recovery the newer read dated within the stale read's own
-            // millisecond is not after its instant, so the stale read may
-            // show it as stored: the same item the newer read showed.
-            let stale_item = item(&stale, UNUSABLE_KEY);
-            let may_show_stored = newer_state == "recovered" && stale_item == newer_item;
-            assert!(stale_item.is_none() || may_show_stored, "{case}: {stale}");
+            let (state, since, recovered) = newer_item.clone().expect("premise");
+            let (stale_state, stale_since, stale_recovered) =
+                item(&stale, UNUSABLE_KEY).unwrap_or_else(|| panic!("{case}: {stale}"));
+            assert_eq!(stale_state, state, "{case}: {stale}");
+            assert!(
+                stale_since == since || stale_since.is_null(),
+                "{case}: the newer read's start or none: {stale}"
+            );
+            assert!(
+                stale_recovered == recovered || stale_recovered.is_null(),
+                "{case}: the newer read's recovery or none: {stale}"
+            );
             assert_eq!(stale["data"]["coverage"]["doctor"], "current", "{case}");
             assert!(
                 as_of_ms(&stale) <= as_of_ms(&newer),
@@ -278,8 +285,9 @@ async fn a_stale_router_sample_omits_what_the_newer_read_moved_on_both_routes() 
 /// A doctor result whose gather overlapped an applied one, carried by a read
 /// whose router sample is the newest: its router change applies (the account
 /// marked unusable after the fresh read is listed from it and kept by the
-/// next read), while its doctor finding shows undated and changes no doctor
-/// history.
+/// next read), while the failure its older gather saw does not undo the
+/// fresh read's recovery: it lists the recovery as stored and changes no
+/// doctor history.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial_test::serial]
 async fn a_read_only_doctor_result_on_the_newest_sample_still_applies_its_router_change() {
@@ -311,11 +319,11 @@ async fn a_read_only_doctor_result_on_the_newest_sample_still_applies_its_router
         assert_eq!(unusable.0, "active", "{uri}");
         assert_eq!(
             item(&shown, DOCTOR_KEY),
-            Some(("active".to_string(), Value::Null, Value::Null)),
-            "{uri}: its own finding, undated"
+            item(&fresh, DOCTOR_KEY),
+            "{uri}: the fresh read's recovery, not its own older finding"
         );
         let [_, _, recovered, doctor_fail] = counts(&shown);
-        assert_eq!((recovered, doctor_fail), (0, 1), "{uri}: {shown}");
+        assert_eq!((recovered, doctor_fail), (1, 0), "{uri}: {shown}");
         assert_self_consistent(&shown, uri);
         assert_eq!(item(&next, UNUSABLE_KEY), Some(unusable), "{uri}");
         assert_eq!(
@@ -332,9 +340,10 @@ async fn a_read_only_doctor_result_on_the_newest_sample_still_applies_its_router
 
 /// Read A gathers a doctor failure and samples, then waits; read B samples
 /// later with no doctor report and sees the account newly unusable; A then
-/// reaches the memory. A's finding is recorded from A's own instant, B's
-/// account stands, a clear read C records the recovery from its instant,
-/// and the read after C shows no recurrence.
+/// reaches the memory. A's finding is recorded from A's own instant, A's
+/// reply also lists B's newer account, B's account stands, a clear read C
+/// records the recovery from its instant, and the read after C shows no
+/// recurrence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial_test::serial]
 async fn an_older_sample_s_doctor_finding_applies_around_a_newer_read_with_no_report() {
@@ -378,10 +387,11 @@ async fn an_older_sample_s_doctor_finding_applies_around_a_newer_read_with_no_re
             a_since <= as_of_ms(&a) + 999 && a_since < as_of_ms(&b) + 999,
             "{uri}"
         );
-        assert_eq!(
-            item(&a, UNUSABLE_KEY),
-            None,
-            "{uri}: A's stale sample omits B's account"
+        let a_unusable = item(&a, UNUSABLE_KEY).unwrap_or_else(|| panic!("{uri}: {a}"));
+        assert_eq!(a_unusable.0, "active", "{uri}: A lists B's account");
+        assert!(
+            a_unusable.1 == b_unusable.1 || a_unusable.1.is_null(),
+            "{uri}: B's start or none: {a}"
         );
         assert_self_consistent(&a, uri);
         assert_eq!(

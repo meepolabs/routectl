@@ -10,7 +10,7 @@ use crate::commands::doctor::attention::ItemState;
 
 use super::tests::{
     DOCTOR_KEY, POOL, RECORDS_KEY, SEC, START, at, empty_pool, find, read, with_doctor_failure,
-    with_loss, with_pool_failure,
+    with_empty_pool, with_loss, with_pool_failure,
 };
 use super::*;
 
@@ -148,9 +148,9 @@ fn a_mixed_clearance_after_a_clock_step_back_is_never_dated_before_the_start() {
 }
 
 /// A recovered pools finding that recurs on a mixed read folded under the
-/// read's own `pool_empty` starts its new episode no earlier than the
-/// recovery; when a later ordered read lists it on its own, it shows that
-/// start, not the start of the episode before the recovery.
+/// `pool_empty` a newer sample recorded starts its new episode no earlier
+/// than the recovery; when a later ordered read lists it on its own, it
+/// shows that start, not the start of the episode before the recovery.
 #[test]
 fn a_folded_recurrence_on_a_mixed_read_unfolds_with_its_own_start() {
     // Arrange
@@ -159,7 +159,7 @@ fn a_folded_recurrence_on_a_mixed_read_unfolds_with_its_own_start() {
     let memory = AttentionMemory::new();
     read(&memory, with_pool_failure(START, false));
     read(&memory, at(recovered_at));
-    let (ticket, gather) = mixed_after(&memory, at(START + 2 * SEC));
+    let (ticket, gather) = mixed_after(&memory, with_empty_pool(START + 2 * SEC));
     let mixed = memory.build_sampled(
         ticket,
         with_pool_failure(START + SEC / 2, true),
@@ -178,19 +178,77 @@ fn a_folded_recurrence_on_a_mixed_read_unfolds_with_its_own_start() {
     );
 }
 
-/// A stale sample uses the remembered loss-counter rise only when its own
-/// totals show it. The counters only grow, so each row's history starts from
-/// zero and holds only the rises its stale totals imply. Read B samples after
-/// A and records a rise; A, reaching the memory after B, lists a
-/// records-dropped item only when its own totals are as high as those B rose
-/// to. B's own reply is the positive control.
+/// A fresh doctor result on a router sample behind the memory's lists both
+/// families' newest state: the pool the newer sample recorded, though this
+/// read's sample saw no pool (its start, after this read's instant, shown
+/// as none), and the doctor failure this read newly observed, applied from
+/// its own instant. The newer sample stays the memory's newest, and the
+/// next read keeps both starts.
 #[test]
-fn a_stale_sample_shows_a_loss_rise_only_when_its_own_totals_show_it() {
+fn a_fresh_doctor_result_on_a_behind_sample_lists_the_newer_router_state_and_its_own_finding() {
+    // Arrange
+    let memory = AttentionMemory::new();
+    let pool_seen = START + 2 * SEC;
+    let (ticket, gather) = mixed_after(&memory, with_empty_pool(pool_seen));
+    let newest = memory.newest_sample();
+
+    // Act
+    let mixed = memory.build_sampled(
+        ticket,
+        with_doctor_failure(START + SEC),
+        DoctorRead::Current(gather),
+    );
+    let newest_after_mixed = memory.newest_sample();
+    let next = read(
+        &memory,
+        AttentionInputs {
+            pools: vec![empty_pool(POOL, 2)],
+            ..with_doctor_failure(START + 3 * SEC)
+        },
+    );
+
+    // Assert
+    let pool_key = format!("pool_empty:{POOL}");
+    assert_eq!(
+        state_of(&mixed.items, &pool_key),
+        Some((ACTIVE, None, None)),
+        "{mixed:#?}"
+    );
+    assert_eq!(
+        state_of(&mixed.items, DOCTOR_KEY),
+        Some((ACTIVE, Some(START + SEC), None)),
+        "{mixed:#?}"
+    );
+    assert_eq!(
+        (mixed.counts.broken, mixed.counts.doctor_fail),
+        (1, 1),
+        "{mixed:#?}"
+    );
+    assert_eq!(newest_after_mixed, newest, "the newer sample stays newest");
+    assert_eq!(
+        state_of(&next, &pool_key),
+        Some((ACTIVE, Some(pool_seen), None))
+    );
+    assert_eq!(
+        state_of(&next, DOCTOR_KEY),
+        Some((ACTIVE, Some(START + SEC), None))
+    );
+}
+
+/// A stale sample lists the loss-counter rise as the memory holds it,
+/// whatever its own totals. Read B samples after A and records a rise when
+/// its totals are above every earlier read's; A, reaching the memory after
+/// B, lists a records-dropped item exactly when the memory holds one active,
+/// even when A sampled the counters before the rise. With no rise recorded
+/// anywhere, A lists none.
+#[test]
+fn a_stale_sample_shows_the_loss_rise_the_memory_holds() {
     struct Row {
         name: &'static str,
         earlier_rise: Option<(u64, u64, u64)>,
         stale_now: i64,
         stale_totals: (u64, u64, u64),
+        newer_totals: (u64, u64, u64),
         shown: bool,
     }
     let rows = [
@@ -199,28 +257,40 @@ fn a_stale_sample_shows_a_loss_rise_only_when_its_own_totals_show_it() {
             earlier_rise: None,
             stale_now: START - SEC,
             stale_totals: (0, 0, 0),
-            shown: false,
+            newer_totals: (1, 0, 1),
+            shown: true,
         },
         Row {
             name: "sampled in the same millisecond, before the first rise",
             earlier_rise: None,
             stale_now: START,
             stale_totals: (0, 0, 0),
-            shown: false,
+            newer_totals: (1, 0, 1),
+            shown: true,
         },
         Row {
             name: "sampled after an earlier rise, before the rise in another counter",
             earlier_rise: Some((1, 0, 0)),
             stale_now: START,
             stale_totals: (1, 0, 0),
-            shown: false,
+            newer_totals: (1, 0, 1),
+            shown: true,
         },
         Row {
             name: "sampled after the counters rose",
             earlier_rise: Some((1, 0, 0)),
             stale_now: START,
             stale_totals: (1, 0, 1),
+            newer_totals: (1, 0, 1),
             shown: true,
+        },
+        Row {
+            name: "no rise recorded",
+            earlier_rise: None,
+            stale_now: START,
+            stale_totals: (0, 0, 0),
+            newer_totals: (0, 0, 0),
+            shown: false,
         },
     ];
     for row in rows {
@@ -231,7 +301,12 @@ fn a_stale_sample_shows_a_loss_rise_only_when_its_own_totals_show_it() {
         }
         let (stale, ()) = memory.sample_with(|| ());
         let (full, closed, errors) = row.stale_totals;
-        let b = memory.build(with_loss(START, 1, 0, 1), DoctorCoverage::Current);
+        let (newer_full, newer_closed, newer_errors) = row.newer_totals;
+        let b = memory.build(
+            with_loss(START, newer_full, newer_closed, newer_errors),
+            DoctorCoverage::Current,
+        );
+        let before = memory.sample_state_debug();
 
         // Act
         let a = memory.build_sampled(
@@ -242,14 +317,14 @@ fn a_stale_sample_shows_a_loss_rise_only_when_its_own_totals_show_it() {
 
         // Assert
         assert_eq!(
-            state_of(&b.items, RECORDS_KEY).map(|state| state.0),
-            Some(ACTIVE),
-            "{}: control, the newer read lists the rise",
+            find(&b.items, RECORDS_KEY).is_some(),
+            row.shown,
+            "{}: control, the newer read's own list",
             row.name
         );
         assert_eq!(
-            find(&a.items, RECORDS_KEY).is_some(),
-            row.shown,
+            state_of(&a.items, RECORDS_KEY).map(|state| state.0),
+            row.shown.then_some(ACTIVE),
             "{}: {:#?}",
             row.name,
             a.items
@@ -261,5 +336,6 @@ fn a_stale_sample_shows_a_loss_rise_only_when_its_own_totals_show_it() {
             row.name,
             a.items
         );
+        assert_eq!(memory.sample_state_debug(), before, "{}", row.name);
     }
 }

@@ -20,8 +20,10 @@
 //!   gather. A result whose gather began before the last applied gather ended
 //!   changes no doctor item.
 //!
-//! A read that may not change a family of items still renders its own
-//! observation of it, limited by [`Store::unchanged_view`].
+//! A read that may not change a family of items lists that family as the
+//! memory holds it, through [`Store::unchanged_view`]: a reply that reaches
+//! the memory behind a newer read shows what the newer read recorded, not
+//! its own older observation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,8 +31,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use parking_lot::Mutex;
 
 use crate::commands::doctor::attention::{
-    Attention, AttentionInputs, AttentionItem, AttentionKind, RecordLoss,
-    active_items_with_subsumed,
+    ActiveItems, Attention, AttentionInputs, AttentionItem, AttentionKind, ItemState, RecordLoss,
+    active_items_with_subsumed, pool_empty_key_naming,
 };
 
 /// How long a recovered item stays on the list after its first observed
@@ -195,6 +197,22 @@ impl AttentionMemory {
     fn newest_sample(&self) -> Option<SampleTicket> {
         self.store.lock().sampled
     }
+
+    /// The first-seen time stored under `key`, `None` when nothing is.
+    #[cfg(test)]
+    fn stored_first_seen(&self, key: &str) -> Option<i64> {
+        self.store
+            .lock()
+            .entries
+            .get(key)
+            .map(|entry| entry.first_seen_ms)
+    }
+
+    /// When a loss counter last rose, as stored.
+    #[cfg(test)]
+    fn stored_last_rise(&self) -> Option<i64> {
+        self.store.lock().loss.last_rise_ms
+    }
 }
 
 #[derive(Debug, Default)]
@@ -326,33 +344,17 @@ struct Entry {
     folded: bool,
 }
 
-/// The highest loss totals seen so far, when one of them last rose and the
-/// totals that rise was seen with. The counters start at zero with the
-/// process, as the memory does.
+/// The highest loss totals seen so far and when one of them last rose. The
+/// counters start at zero with the process, as the memory does.
 #[derive(Debug, Default, Clone, Copy)]
 struct LossTrack {
     dropped_full: u64,
     dropped_closed: u64,
     write_errors: u64,
     last_rise_ms: Option<i64>,
-    rise_totals: [u64; 3],
 }
 
 impl LossTrack {
-    /// This read's totals with the last rise, recording nothing. A read that
-    /// sampled the counters before that rise does not carry it: its totals
-    /// must reach the ones the rise was seen with.
-    fn peek(self, loss: RecordLoss) -> RecordLoss {
-        let saw_rise = totals(loss)
-            .iter()
-            .zip(self.rise_totals)
-            .all(|(sampled, risen)| *sampled >= risen);
-        RecordLoss {
-            last_rise_ms: self.last_rise_ms.filter(|_| saw_rise),
-            ..loss
-        }
-    }
-
     /// Records this read's totals and returns them with the last rise. A total
     /// below the highest seen comes from a read that sampled the counters
     /// earlier; it is neither a rise nor a new baseline.
@@ -365,7 +367,6 @@ impl LossTrack {
         self.write_errors = self.write_errors.max(loss.write_errors);
         if rose {
             self.last_rise_ms = Some(now_ms);
-            self.rise_totals = totals(loss);
         }
         RecordLoss {
             last_rise_ms: self.last_rise_ms,
@@ -407,12 +408,10 @@ impl Store {
 
     fn reconcile(&mut self, mut inputs: AttentionInputs, reach: Reach) -> Vec<AttentionItem> {
         let now = inputs.now_ms;
-        inputs.record_loss = if reach.sample_fresh {
-            self.loss.observe(inputs.record_loss, now)
-        } else {
-            self.loss.peek(inputs.record_loss)
-        };
-        let built = active_items_with_subsumed(&inputs);
+        if reach.sample_fresh {
+            inputs.record_loss = self.loss.observe(inputs.record_loss, now);
+        }
+        let built = self.build_items(&inputs, reach);
         let (changed, unchanged): (Vec<AttentionItem>, Vec<AttentionItem>) = built
             .items
             .into_iter()
@@ -432,84 +431,96 @@ impl Store {
                 .filter(|(key, entry)| {
                     reach.changes(entry.item.kind)
                         && !current.contains(*key)
-                        && !entry.folded
+                        && !entry.hidden_by_fold()
                         && entry.within_hold(now)
                 })
                 .map(|(_, entry)| entry.shown()),
         );
         for family in Unchanged::of(reach) {
-            let own = unchanged
-                .iter()
-                .filter(|item| family.covers(item.kind))
-                .cloned();
-            items.extend(self.unchanged_view(family, own.collect(), now));
+            items.extend(self.unchanged_view(family, now));
+            if family == Unchanged::DoctorResult {
+                items.extend(self.unheld_findings(&unchanged));
+            }
         }
         if !reach.sample_fresh {
             items = items.into_iter().map(|item| dated_by(item, now)).collect();
         }
-        items
+        without_items_named_by_listed_pools(items)
     }
 
-    /// What a read shows for a family of items it may not change. It never
-    /// shows a state the memory has moved past, and nothing missing from the
-    /// memory reads as recovered:
-    ///
-    /// - a stale sample's item is shown only while the memory holds it active
-    ///   too, with the remembered start;
-    /// - a read-only doctor result's own findings are shown, undated;
-    /// - a read with no report and a stale sample shows the held doctor items
-    ///   as a fresh read with no report would;
-    /// - every family shows the memory's recoveries still in their hold,
-    ///   unless the read lists that item itself.
-    ///
-    /// A date after the read's own instant is never shown.
-    fn unchanged_view(
-        &self,
-        family: Unchanged,
-        own: Vec<AttentionItem>,
-        now: i64,
-    ) -> Vec<AttentionItem> {
-        let mut shown: Vec<AttentionItem> = match family {
-            Unchanged::StaleSample => own
-                .into_iter()
-                .filter_map(|item| {
-                    let held = self
-                        .entries
-                        .get(&item.key)
-                        .filter(|entry| entry.recovered_at_ms.is_none() && !entry.folded)?;
-                    Some(AttentionItem {
-                        since_ms: held.item.since_ms,
-                        ..item
-                    })
-                })
-                .collect(),
-            Unchanged::DoctorResult => own
-                .into_iter()
-                .map(|item| AttentionItem {
-                    since_ms: None,
-                    recovered_at_ms: None,
-                    ..item
-                })
-                .collect(),
-            Unchanged::NoDoctorReport => Vec::new(),
-        };
-        let listed: BTreeSet<String> = shown.iter().map(|item| item.key.clone()).collect();
-        let remembered = self
+    /// The builder's items for `inputs`. A sample older than the memory's
+    /// does not decide which doctor failures its pools name: the pools this
+    /// read lists are the memory's, so a doctor failure is folded under a
+    /// pool the memory holds empty, never under the read's own older count.
+    fn build_items(&self, inputs: &AttentionInputs, reach: Reach) -> ActiveItems {
+        if reach.sample_fresh {
+            return active_items_with_subsumed(inputs);
+        }
+        let mut built = active_items_with_subsumed(&AttentionInputs {
+            pools: Vec::new(),
+            ..inputs.clone()
+        });
+        let empty_pools: BTreeSet<String> = self
             .entries
             .iter()
-            .filter(|(key, entry)| {
-                family.covers(entry.item.kind) && !entry.folded && !listed.contains(*key)
+            .filter(|(_, entry)| {
+                entry.item.kind == AttentionKind::PoolEmpty && entry.recovered_at_ms.is_none()
             })
-            .filter_map(|(_, entry)| match entry.recovered_at_ms {
-                Some(at_ms) => {
-                    (at_ms <= now && now - at_ms <= FORGET_AFTER_MS).then(|| entry.shown())
-                }
-                None => (family == Unchanged::NoDoctorReport
-                    && now - entry.last_seen_ms <= FORGET_AFTER_MS)
-                    .then(|| entry.item.clone()),
+            .map(|(key, _)| key.clone())
+            .collect();
+        let (named, kept): (Vec<AttentionItem>, Vec<AttentionItem>) =
+            built.items.into_iter().partition(|item| {
+                pool_empty_key_naming(item).is_some_and(|pool| empty_pools.contains(&pool))
             });
-        shown.extend(remembered);
-        shown.into_iter().map(|item| dated_by(item, now)).collect()
+        built.items = kept;
+        built
+            .subsumed
+            .extend(named.into_iter().map(|item| item.key));
+        built
+    }
+
+    /// What a read shows for a family of items it may not change: the family
+    /// as the memory holds it now, whatever the read observed. A newer read
+    /// may already have reconciled, and the memory holds what it saw, so an
+    /// older observation never hides a newer problem nor undoes a newer
+    /// recovery. Listed are the active entries and the recoveries within
+    /// their hold, except one folded under a worse item of its own family; a
+    /// doctor failure folded under its pool's `pool_empty` is left off only
+    /// while the reply lists that pool empty. Only a read that
+    /// may change an item ages it out, so an active entry stays listed past
+    /// [`FORGET_AFTER_MS`], except a doctor item held for a read with no
+    /// report, which lists it as a fresh read with no report would. The
+    /// memory is not changed, and a date after the read's own instant is
+    /// never shown.
+    fn unchanged_view(&self, family: Unchanged, now: i64) -> Vec<AttentionItem> {
+        self.entries
+            .values()
+            .filter(|entry| family.covers(entry.item.kind) && !entry.hidden_by_fold())
+            .filter(|entry| match entry.recovered_at_ms {
+                Some(_) => entry.within_hold(now),
+                None => {
+                    family != Unchanged::NoDoctorReport
+                        || now - entry.last_seen_ms <= FORGET_AFTER_MS
+                }
+            })
+            .map(|entry| dated_by(entry.shown(), now))
+            .collect()
+    }
+
+    /// A read-only doctor result's own findings that the memory holds no
+    /// entry for, undated: a failure no applied gather recorded is still
+    /// listed, while one the memory holds keeps the memory's state.
+    fn unheld_findings(&self, own: &[AttentionItem]) -> Vec<AttentionItem> {
+        own.iter()
+            .filter(|item| {
+                item.kind == AttentionKind::DoctorFailure && !self.entries.contains_key(&item.key)
+            })
+            .map(|item| AttentionItem {
+                since_ms: None,
+                recovered_at_ms: None,
+                ..item.clone()
+            })
+            .collect()
     }
 
     /// Stores an active item, keeping its first-seen time and its start
@@ -650,6 +661,14 @@ impl Entry {
         self.last_seen_ms.max(self.first_seen_ms).max(since)
     }
 
+    /// Whether the stored fold keeps this entry off the list. A fold under
+    /// another family's item, a pools failure under its pool's `pool_empty`,
+    /// is decided against each reply's list instead: a read may list that
+    /// family as a newer read left it, or may not change the entry's own.
+    fn hidden_by_fold(&self) -> bool {
+        self.folded && pool_empty_key_naming(&self.item).is_none()
+    }
+
     fn shown(&self) -> AttentionItem {
         match self.recovered_at_ms {
             Some(at_ms) => self.item.clone().into_recovered(at_ms),
@@ -658,8 +677,21 @@ impl Entry {
     }
 }
 
-const fn totals(loss: RecordLoss) -> [u64; 3] {
-    [loss.dropped_full, loss.dropped_closed, loss.write_errors]
+/// `items` without each active item that an active `pool_empty` in `items`
+/// names, so a reply folds a doctor failure exactly under the pools it lists.
+fn without_items_named_by_listed_pools(items: Vec<AttentionItem>) -> Vec<AttentionItem> {
+    let empty_pools: BTreeSet<String> = items
+        .iter()
+        .filter(|item| item.kind == AttentionKind::PoolEmpty && item.state == ItemState::Active)
+        .map(|item| item.key.clone())
+        .collect();
+    items
+        .into_iter()
+        .filter(|item| {
+            item.state != ItemState::Active
+                || pool_empty_key_naming(item).is_none_or(|pool| !empty_pools.contains(&pool))
+        })
+        .collect()
 }
 
 /// `item` without a date after `now`.
@@ -689,3 +721,7 @@ mod order_tests;
 #[cfg(test)]
 #[path = "attention_mixed_tests.rs"]
 mod mixed_tests;
+
+#[cfg(test)]
+#[path = "attention_fold_tests.rs"]
+mod fold_tests;

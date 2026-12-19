@@ -6522,16 +6522,24 @@ should read `panels.attention` from it rather than also polling
   A `doctor_failure` item carries the
   finding's remediation there and a null `fix`. Times are epoch ms; a key a
   kind does not use is null. Concurrent reads can finish out of order, and
-  each source family is ordered on its own. Router and daemon items: a read
-  whose sample is older than one already applied leaves their history
-  unchanged and lists only the items its sample and the remembered state
-  both hold active, plus recorded recoveries. Doctor items: a doctor result
-  whose gather began before the last applied gather ended leaves doctor
-  history unchanged; that read lists its own findings with null `since_ms`
-  and `recovered_at_ms`, and may also list recorded recoveries. A doctor
-  result applies on its own order even when the same read's router sample
-  is older. On such an out-of-order read, no `since_ms` or `recovered_at_ms`
-  is later than that read's own instant.
+  each source family is ordered on its own: router and daemon items by the
+  read's sample, doctor items by its doctor gather, never by wall time. A
+  read whose observation of a family is older than one already applied
+  leaves that family's history unchanged and lists the family as remembered
+  from the newer read: its active items and its recoveries still within
+  their hold, whatever the older observation saw. So an older all-clear
+  never hides a newer problem, and an older problem never undoes a newer
+  recovery. A doctor result whose gather began before the last applied
+  gather ended also lists its own findings that nothing remembered holds,
+  with null `since_ms` and `recovered_at_ms`. A doctor result applies on its
+  own order even when the same read's router sample is older. A `pools`
+  section `doctor_failure` is left to `pool_empty` only while that read's
+  list shows the pool empty, so a remembered failure is listed again once
+  the listed pool is clear, whichever family the read may change. On such an
+  out-of-order read, no `since_ms` or `recovered_at_ms` is later than that
+  read's own instant: a later one is null, so a recovery recorded after it
+  shows as recovered with no time. `verdict` and `counts` always describe
+  the items listed.
 
 The kinds form a closed set: `pool_empty` (a pool with seats configured and
 none usable; the only `broken` kind), `provider_failing` (two or more

@@ -651,9 +651,90 @@ fn the_fold_counts_recovered_items_apart_from_active_ones() {
     assert_eq!(attention.counts.broken, 0);
 }
 
-/// Two requests reconciling at once must agree on one first-seen time and one
-/// rise: a reconcile that let go of the store between its read and its write
-/// would let the second request stamp its own time over the first.
+/// The pool empty and a loss counter risen, as one read at `now_ms` sees it.
+fn pool_and_rise(now_ms: i64) -> AttentionInputs {
+    AttentionInputs {
+        pools: vec![empty_pool(POOL, 2)],
+        ..with_loss(now_ms, 1, 0, 0)
+    }
+}
+
+/// What a reply at `now` shows for a date the memory stores at `stored`: the
+/// stored date, or none when the reply's sample is older than the memory's
+/// and the date is after its own instant.
+fn shown_date(stored: i64, now: i64, sample_fresh: bool) -> Option<i64> {
+    (sample_fresh || stored <= now).then_some(stored)
+}
+
+/// Two reads seeing the same pool and the same rise, at equal wall times or
+/// with the later-sampled read's clock behind or ahead, reaching the memory
+/// in ticket order or against it. The memory stores one first-seen time and
+/// one rise, from whichever read reached it first. Each reply shows that
+/// stored date, except a reply whose sample is older than the memory's,
+/// which never shows a date after its own instant.
+#[test]
+fn two_reads_store_one_first_seen_and_one_rise_in_any_order() {
+    let instants: [(&str, i64, i64); 3] = [
+        ("equal wall times", START, START),
+        ("later sample, clock behind", START + SEC, START),
+        ("later sample, clock ahead", START, START + SEC),
+    ];
+    for (name, earlier_now, later_now) in instants {
+        for later_arrives_first in [false, true] {
+            // Arrange
+            let case = format!("{name}, later sample arrives first: {later_arrives_first}");
+            let memory = AttentionMemory::new();
+            let earlier = (sample_ticket(&memory), earlier_now);
+            let later = (sample_ticket(&memory), later_now);
+            let [first, second] = if later_arrives_first {
+                [later, earlier]
+            } else {
+                [earlier, later]
+            };
+
+            // Act
+            let replies = [first, second].map(|(ticket, now)| {
+                let doctor = DoctorRead::Current(memory.gathered_now());
+                (
+                    now,
+                    memory
+                        .build_sampled(ticket, pool_and_rise(now), doctor)
+                        .items,
+                )
+            });
+
+            // Assert
+            let stored = first.1;
+            for key in [POOL_KEY, RECORDS_KEY] {
+                assert_eq!(memory.stored_first_seen(key), Some(stored), "{case}: {key}");
+            }
+            assert_eq!(memory.stored_last_rise(), Some(stored), "{case}");
+            let fresh = [true, !later_arrives_first];
+            for ((now, items), sample_fresh) in replies.iter().zip(fresh) {
+                for key in [POOL_KEY, RECORDS_KEY] {
+                    assert_eq!(
+                        expect_item(items, key).since_ms,
+                        shown_date(stored, *now, sample_fresh),
+                        "{case}: {key} in the reply at {now}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A ticket for a read sampling now.
+fn sample_ticket(memory: &AttentionMemory) -> SampleTicket {
+    memory.sample_with(|| ()).0
+}
+
+/// Two requests reconciling at once, each sampling inside the ticket lock as
+/// production does, at two wall times. The whole reconcile holds the store
+/// lock, so the memory stores one first-seen time and one rise, from the
+/// read that reached it first, and every reply shows that stored date or,
+/// where it is after the reply's own instant, none. A reconcile that let go
+/// of the store between its read and its write would let the second request
+/// store its own time and list it, which no stored date matches.
 #[test]
 fn concurrent_reads_agree_on_one_first_seen_and_one_rise() {
     for round in 0..200 {
@@ -664,27 +745,44 @@ fn concurrent_reads_agree_on_one_first_seen_and_one_rise() {
                 let memory = Arc::clone(&memory);
                 let start = Arc::clone(&start);
                 thread::spawn(move || {
-                    let inputs = AttentionInputs {
-                        pools: vec![empty_pool(POOL, 2)],
-                        ..with_loss(START + n * SEC, 1, 0, 0)
-                    };
+                    let now = START + n * SEC;
                     start.wait();
-                    memory.build(inputs, DoctorCoverage::Current).items
+                    (
+                        now,
+                        memory
+                            .build(pool_and_rise(now), DoctorCoverage::Current)
+                            .items,
+                    )
                 })
             })
             .collect();
 
-        let results: Vec<Vec<AttentionItem>> = workers
+        let replies: Vec<(i64, Vec<AttentionItem>)> = workers
             .into_iter()
             .map(|worker| worker.join().expect("worker"))
             .collect();
 
-        for key in [POOL_KEY, RECORDS_KEY] {
-            let since: Vec<_> = results
-                .iter()
-                .map(|items| expect_item(items, key).since_ms)
-                .collect();
-            assert_eq!(since[0], since[1], "round {round}: {key}");
+        let stored = memory
+            .stored_first_seen(POOL_KEY)
+            .unwrap_or_else(|| panic!("round {round}: the pool is stored"));
+        assert!(
+            [START, START + SEC].contains(&stored),
+            "round {round}: {stored}"
+        );
+        assert_eq!(
+            memory.stored_first_seen(RECORDS_KEY),
+            Some(stored),
+            "round {round}: {RECORDS_KEY}"
+        );
+        assert_eq!(memory.stored_last_rise(), Some(stored), "round {round}");
+        for (now, items) in &replies {
+            for key in [POOL_KEY, RECORDS_KEY] {
+                let since = expect_item(items, key).since_ms;
+                assert!(
+                    since == Some(stored) || (since.is_none() && stored > *now),
+                    "round {round}: {key} in the reply at {now} shows {since:?}, stored {stored}"
+                );
+            }
         }
     }
 }
