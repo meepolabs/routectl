@@ -810,15 +810,27 @@ text never print, even when short.
 
 The same bound holds for every other line a private run prints:
 
-- A fixture directory name prints as is only when it matches a name the
-  capture rig writes: a request id (`[0-9a-f-]`, 1 to 128 bytes) or a
-  driver leaf `<case_id>__<driver>__<config_variant>` whose three tokens
-  each match `^[a-z0-9]+([.-][a-z0-9]+)*$`, at most 255 bytes in all. Any
-  other name (hand-renamed, over the cap, or carrying control or non-ASCII
-  characters) prints as `<fixture #k len=N>`, where k is its 1-based
-  position in the walk and N its length in bytes. The walk visits
-  non-hidden subdirectories in byte order, so in the flat private root
-  `LC_ALL=C ls -d */ | sed -n kp` finds it.
+- A fixture directory name in the private root prints as is only when it
+  is a request id, the name the capture rig gives a live-box capture:
+  `^[0-9a-f-]{1,128}$`. Any other name (hand-renamed, shaped like a driver
+  leaf, over the cap, or carrying control or non-ASCII characters) prints
+  as `<fixture #k len=N>`, where k is its 1-based position in the walk and
+  N its length in bytes. The walk visits the root's subdirectories whose
+  names do not start with `.`, sorted by the bytes of the bare name; a
+  symlink to a directory counts, while files and dangling links do not.
+  From the private root, line k of
+
+  ```sh
+  LC_ALL=C ls -1bpL | grep '/$' | sed -n kp
+  ```
+
+  is fixture #k. `-p` marks directories with a trailing `/`, `-L` marks a
+  symlinked directory the same way, and `-b` keeps a name with a newline
+  in it on one line. Do not use `ls -d */`: it sorts `abc-1/` before
+  `abc/`, which the walk does not. (Driver fixtures under
+  `tests/fixtures/driver/` print as their
+  `<case_id>__<driver>__<config_variant>` leaf when it matches that
+  grammar.)
 - An unloadable fixture is logged by its directory label, as above, and
   error class: the failing fixture file's name plus the io error kind,
   the JSON error category and position, or the schema integers, never the

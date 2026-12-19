@@ -1240,6 +1240,7 @@ fn fixture_with_outgoing_headers(headers: &[(&str, &str)]) -> loader::Fixture {
     loader::Fixture {
         name: "synthetic".to_string(),
         position: None,
+        name_form: loader::NameForm::RequestId,
         ingress_request: json!({}),
         ingress_request_headers: Vec::new(),
         outgoing_request: json!({}),

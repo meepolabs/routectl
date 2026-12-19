@@ -14,7 +14,7 @@ use crate::common::replay::{
     harness::{CorpusCounts, DiagnosticOutcome},
     json_diff::diff_all,
     lane::{LaneClass, MCP_TOOL_RENAME_ID, in_band_system_turns, system_turns_were_lifted},
-    loader::{FIXTURE_SCHEMA_VERSION, Fixture, FixtureClient, FixtureMeta},
+    loader::{FIXTURE_SCHEMA_VERSION, Fixture, FixtureClient, FixtureMeta, NameForm},
 };
 
 // ---------- synthetic fixtures (never captured content) ----------
@@ -53,6 +53,7 @@ fn fixture(
     Fixture {
         name: name.to_string(),
         position: None,
+        name_form: NameForm::DriverLeaf,
         ingress_request: ingress,
         ingress_request_headers: Vec::new(),
         outgoing_request: outgoing,
@@ -1908,14 +1909,15 @@ fn a_run_that_asserted_nothing_maps_to_unusable_not_pass() {
     );
 }
 
-/// A fixture name outside the rig grammar prints as its walk position and
-/// length in both a divergence failure and a lane-resolution failure, so
-/// two such fixtures stay two distinct failures; a rig-written name prints
-/// as is.
+/// A private fixture name other than a request id prints as its walk
+/// position and length in both a divergence failure and a lane-resolution
+/// failure, so two such fixtures stay two distinct failures; a request id
+/// prints as is.
 #[test]
 fn conservation_failures_print_only_rig_written_fixture_names() {
     let at = |position: usize, base: Fixture| Fixture {
         position: Some(position),
+        name_form: NameForm::RequestId,
         ..base
     };
     let divergent = |name: &str| {

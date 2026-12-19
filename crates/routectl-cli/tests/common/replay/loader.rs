@@ -149,31 +149,49 @@ pub fn is_leaf_token(token: &str) -> bool {
     })
 }
 
-/// Whether `name` is a directory name the capture rig writes: a request
-/// id (`^[0-9a-f-]{1,128}$`) or a driver leaf of exactly three
-/// [`is_leaf_token`] tokens joined by [`LEAF_SEP`], at most
-/// [`MAX_FIXTURE_NAME_BYTES`] bytes.
-pub fn is_rig_fixture_name(name: &str) -> bool {
+/// The directory names a corpus root holds, by how the capture rig
+/// writes them there. A walk tags each fixture with its root's form, and
+/// only a name of that form prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameForm {
+    /// The flat live-box root: one directory per request, named by its
+    /// request id, `^[0-9a-f-]{1,128}$`.
+    RequestId,
+    /// The driver root: `<case_id>__<driver>__<config_variant>` leaves,
+    /// three [`is_leaf_token`] tokens joined by [`LEAF_SEP`], at most
+    /// [`MAX_FIXTURE_NAME_BYTES`] bytes.
+    DriverLeaf,
+}
+
+/// Whether `name` is a directory name the capture rig writes in a root
+/// whose names take `form`.
+pub fn is_rig_fixture_name(name: &str, form: NameForm) -> bool {
     if name.is_empty() || name.len() > MAX_FIXTURE_NAME_BYTES {
         return false;
     }
-    let is_request_id = name.len() <= MAX_REQUEST_ID_BYTES
-        && name
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'));
-    let tokens: Vec<&str> = name.split(LEAF_SEP).collect();
-    let is_driver_leaf = tokens.len() == 3 && tokens.iter().all(|t| is_leaf_token(t));
-    is_request_id || is_driver_leaf
+    match form {
+        NameForm::RequestId => {
+            name.len() <= MAX_REQUEST_ID_BYTES
+                && name
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+        }
+        NameForm::DriverLeaf => {
+            let tokens: Vec<&str> = name.split(LEAF_SEP).collect();
+            tokens.len() == 3 && tokens.iter().all(|t| is_leaf_token(t))
+        }
+    }
 }
 
-/// A fixture directory name as diagnostics print it. A name the capture
-/// rig writes ([`is_rig_fixture_name`]) prints as is, because it is how a
-/// contributor finds the failing fixture and carries no captured content.
-/// Any other name prints as `<fixture #k len=N>`: k is the directory's
-/// 1-based position in the sorted corpus walk (`position`) and N its length
-/// in bytes. Without a walk position it prints as `<fixture len=N>`.
-pub fn fixture_label(name: &str, position: Option<usize>) -> String {
-    if is_rig_fixture_name(name) {
+/// A fixture directory name as diagnostics print it. A name of the form
+/// the capture rig writes in its root ([`is_rig_fixture_name`]) prints as
+/// is, because it is how a contributor finds the failing fixture and
+/// carries no captured content. Any other name prints as
+/// `<fixture #k len=N>`: k is the directory's 1-based position in the
+/// sorted corpus walk (`position`, see [`child_dirs`]) and N its length in
+/// bytes. Without a walk position it prints as `<fixture len=N>`.
+pub fn fixture_label(name: &str, form: NameForm, position: Option<usize>) -> String {
+    if is_rig_fixture_name(name, form) {
         return name.to_string();
     }
     match position {
@@ -407,6 +425,9 @@ pub struct Fixture {
     /// The directory's 1-based position in the sorted corpus walk that
     /// loaded it; `None` for a fixture loaded on its own.
     pub position: Option<usize>,
+    /// The name form of the root the fixture was walked from;
+    /// [`NameForm::RequestId`] for a fixture loaded on its own.
+    pub name_form: NameForm,
     pub ingress_request: Value,
     pub ingress_request_headers: Vec<(String, String)>,
     pub outgoing_request: Value,
@@ -425,7 +446,7 @@ pub struct Fixture {
 impl Fixture {
     /// The fixture's name as diagnostics print it; see [`fixture_label`].
     pub fn label(&self) -> String {
-        fixture_label(&self.name, self.position)
+        fixture_label(&self.name, self.name_form, self.position)
     }
 }
 
@@ -462,6 +483,7 @@ pub fn load_fixture(dir: &Path) -> Result<Fixture, ReplayError> {
     Ok(Fixture {
         name,
         position: None,
+        name_form: NameForm::RequestId,
         ingress_request,
         ingress_request_headers,
         outgoing_request,
@@ -500,10 +522,12 @@ impl LoadedCorpus {
     }
 }
 
-/// Immediate non-dot subdirectories of `parent`, sorted by name for
-/// deterministic test ordering. Non-directory entries (`README.md`,
-/// `.gitkeep`) are skipped. Filesystem-level errors reading `parent`
-/// itself propagate.
+/// Immediate non-dot subdirectories of `parent`, sorted by the bytes of
+/// the bare name. A symlink to a directory counts, because `is_dir`
+/// follows links; other non-directory entries (`README.md`, `.gitkeep`, a
+/// dangling link) are skipped. This order is the walk position a
+/// `<fixture #k ...>` label names. Filesystem-level errors reading
+/// `parent` itself propagate.
 fn child_dirs(parent: &Path) -> Result<Vec<PathBuf>, ReplayError> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let read = fs::read_dir(parent).map_err(|e| ReplayError::Io {
@@ -541,20 +565,24 @@ fn child_dirs(parent: &Path) -> Result<Vec<PathBuf>, ReplayError> {
 /// than aborting the whole corpus -- so one bad fixture cannot blind the
 /// run to every other fixture's regression signal. A final summary line
 /// reports loaded vs skipped so a thin corpus is visible.
-fn load_all(dirs: Vec<PathBuf>) -> LoadedCorpus {
+fn load_all(dirs: Vec<PathBuf>, name_form: NameForm) -> LoadedCorpus {
     let mut fixtures = Vec::with_capacity(dirs.len());
     let mut skip_lines = Vec::new();
     for (index, dir) in dirs.into_iter().enumerate() {
         let position = Some(index + 1);
         match load_fixture(&dir) {
-            Ok(f) => fixtures.push(Fixture { position, ..f }),
+            Ok(f) => fixtures.push(Fixture {
+                position,
+                name_form,
+                ..f
+            }),
             Err(e) => {
                 let name = dir
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 let line = format!(
                     "[replay] skipping unloadable fixture `{}`: {}",
-                    fixture_label(&name, position),
+                    fixture_label(&name, name_form, position),
                     e.class(),
                 );
                 eprintln!("{line}");
@@ -585,7 +613,7 @@ fn load_all(dirs: Vec<PathBuf>) -> LoadedCorpus {
 /// not to the caller, which is why it is a second function rather than a
 /// parameter every live-box call site would have to pass correctly.
 pub fn discover_fixtures(canon_root: &Path) -> Result<LoadedCorpus, ReplayError> {
-    Ok(load_all(child_dirs(canon_root)?))
+    Ok(load_all(child_dirs(canon_root)?, NameForm::RequestId))
 }
 
 /// Walk the DRIVER corpus root, whose fixtures land two levels deep at
@@ -605,7 +633,7 @@ pub fn discover_driver_fixtures(driver_root: &Path) -> Result<LoadedCorpus, Repl
     for lane in child_dirs(driver_root)? {
         cases.extend(child_dirs(&lane)?);
     }
-    Ok(load_all(cases))
+    Ok(load_all(cases, NameForm::DriverLeaf))
 }
 
 fn read_meta(dir: &Path) -> Result<FixtureMeta, ReplayError> {

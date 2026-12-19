@@ -19,10 +19,10 @@
 //! flag is a boolean and prints as one at the body root. Anything else
 //! prints as a placeholder with its length. Errors print as their class,
 //! never their text. A fixture directory name prints as is only when it
-//! matches a grammar the capture rig writes (a request id or a
-//! `<case_id>__<driver>__<config_variant>` leaf, at most 255 bytes), and
-//! otherwise as `<fixture #k len=N>`, its position in the sorted walk
-//! ([`loader::fixture_label`]). The private root prints as
+//! is the form the capture rig writes in its root (a request id in the
+//! live-box root, a `<case_id>__<driver>__<config_variant>` leaf in the
+//! driver root), and otherwise as `<fixture #k len=N>`, its position in
+//! the sorted walk ([`loader::NameForm`], [`loader::fixture_label`]). The private root prints as
 //! `tests/fixtures/captured`, never as an absolute path
 //! ([`harness::private_root_label`]). Display never feeds comparison:
 //! paths, keys and kinds are compared and counted by their raw values.

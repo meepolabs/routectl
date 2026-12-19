@@ -537,11 +537,12 @@ fn an_enrichment_skip_names_the_family_and_not_the_captured_model() {
     assert!(!reason.contains("MODELSENT"), "{reason}");
 }
 
-/// A rig-written fixture name prints in its failure line. A name outside
-/// the rig grammar (printable, or carrying control characters) prints as
-/// its walk position and length, and two such names stay two failures.
+/// A request-id fixture name prints in its failure line. Any other name
+/// in the private root (printable, carrying control characters, or shaped
+/// like a driver leaf) prints as its walk position and length, and two
+/// such names stay two failures.
 #[test]
-fn failure_lines_print_only_rig_written_fixture_names() {
+fn failure_lines_print_only_request_id_fixture_names() {
     let tmp = tempdir().unwrap();
     let mut outgoing = matching_outgoing_body();
     outgoing["max_tokens"] = json!(65);
@@ -549,6 +550,7 @@ fn failure_lines_print_only_rig_written_fixture_names() {
         "0a1b-c2d3",
         "NAMESENT-customer-export",
         "NAMESENT\u{1b}]0;t\u{7}\r",
+        "acmesent-billing__customer-x__export",
     ] {
         plant(
             tmp.path(),
@@ -564,7 +566,7 @@ fn failure_lines_print_only_rig_written_fixture_names() {
     let DiagnosticOutcome::Difference { counts, failures } = &outcome else {
         panic!("expected DIFFERENCE, got {}", outcome.report("t"));
     };
-    assert_eq!((counts.loaded, counts.failed), (3, 3));
+    assert_eq!((counts.loaded, counts.failed), (4, 4));
     let prefixes: Vec<&str> = failures
         .iter()
         .map(|line| line.split_once(": ").expect("a failure line").0)
@@ -575,10 +577,12 @@ fn failure_lines_print_only_rig_written_fixture_names() {
             "fixture `0a1b-c2d3`",
             "fixture `<fixture #2 len=15>`",
             "fixture `<fixture #3 len=24>`",
+            "fixture `<fixture #4 len=36>`",
         ]
     );
     let report = outcome.report("t");
     assert!(!report.contains("NAMESENT"), "{report}");
+    assert!(!report.contains("acmesent"), "{report}");
     assert!(
         !report.chars().any(|c| c.is_control() && c != '\n'),
         "{report:?}"

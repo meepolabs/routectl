@@ -166,7 +166,7 @@ fn private_root_of_only_unloadable_entries_is_unusable() {
 #[test]
 fn an_unloadable_entry_logs_its_class_and_not_the_rejected_value() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("mistyped-meta__drv__cfg");
+    let dir = tmp.path().join("5eed-0b1e");
     std::fs::create_dir_all(&dir).unwrap();
     let mut meta = plant::current_meta();
     meta["schema_version"] = serde_json::json!(SENTINEL);
@@ -188,8 +188,7 @@ fn an_unloadable_entry_logs_its_class_and_not_the_rejected_value() {
         "the rejected value leaked: {line}"
     );
     assert!(
-        line.contains("`mistyped-meta__drv__cfg`")
-            && line.contains("json parse error in meta.json"),
+        line.contains("`5eed-0b1e`") && line.contains("json parse error in meta.json"),
         "the line names the directory, the file and the class: {line}"
     );
 }
@@ -784,54 +783,131 @@ fn distinct_custom_keys_stay_distinct_divergences_though_they_render_alike() {
     }
 }
 
-/// A fixture name prints as is only when it is a name the capture rig
-/// writes; any other name prints as its walk position and length.
+/// A fixture name prints as is only when it is the name form the capture
+/// rig writes in the fixture's root; any other name prints as its walk
+/// position and length.
 #[test]
-fn fixture_labels_print_only_rig_written_names() {
+fn fixture_labels_print_only_the_rig_form_of_their_root() {
+    use loader::NameForm::{DriverLeaf, RequestId};
+
     let leaf_at_cap = format!("{}__drv__cfg", "a".repeat(255 - 10));
     let leaf_over_cap = format!("{}__drv__cfg", "a".repeat(256 - 10));
+    let id_at_cap = "a".repeat(128);
     let id_over_cap = "a".repeat(129);
     let printed = [
-        ("request id", "0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e11"),
-        ("hex request id", "4f2a9c"),
-        ("driver leaf", "plain-turn-01__claude-code__anthropic-api"),
+        (
+            "request id",
+            RequestId,
+            "0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e11",
+        ),
+        ("hex request id", RequestId, "4f2a9c"),
+        ("request id at its cap", RequestId, id_at_cap.as_str()),
+        (
+            "driver leaf",
+            DriverLeaf,
+            "plain-turn-01__claude-code__anthropic-api",
+        ),
         (
             "driver leaf with a dotted variant",
+            DriverLeaf,
             "plain-turn-01-fp__claude-code__anthropic-api.front-proxy",
         ),
-        ("driver leaf at the byte cap", leaf_at_cap.as_str()),
+        (
+            "driver leaf at the byte cap",
+            DriverLeaf,
+            leaf_at_cap.as_str(),
+        ),
     ];
-    for (row, name) in printed {
-        assert_eq!(loader::fixture_label(name, Some(4)), name, "{row}");
+    for (row, form, name) in printed {
+        assert_eq!(loader::fixture_label(name, form, Some(4)), name, "{row}");
     }
 
     let concealed = [
         (
-            "printable name outside both grammars",
-            "NAMESENT-customer-export",
+            "driver leaf in the request-id root",
+            RequestId,
+            "acmesent-billing__customer-x__export",
         ),
         (
+            "request id in the driver root",
+            DriverLeaf,
+            "0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e11",
+        ),
+        (
+            "printable name outside the request-id form",
+            RequestId,
+            "NAMESENT-customer-export",
+        ),
+        ("request id over its cap", RequestId, id_over_cap.as_str()),
+        (
             "uppercase leaf token",
+            DriverLeaf,
             "NAMESENT__claude-code__anthropic-api",
         ),
-        ("two leaf tokens", "plain-turn-01__claude-code"),
-        ("four leaf tokens", "a__b__c__d"),
-        ("empty leaf token", "a____c"),
-        ("driver leaf over the byte cap", leaf_over_cap.as_str()),
-        ("request id over its cap", id_over_cap.as_str()),
-        ("control characters", "a\u{1b}]0;t\u{7}"),
-        ("non-ascii", "caf\u{e9}"),
-        ("empty", ""),
+        ("two leaf tokens", DriverLeaf, "plain-turn-01__claude-code"),
+        ("four leaf tokens", DriverLeaf, "a__b__c__d"),
+        ("empty leaf token", DriverLeaf, "a____c"),
+        (
+            "driver leaf over the byte cap",
+            DriverLeaf,
+            leaf_over_cap.as_str(),
+        ),
+        ("control characters", RequestId, "a\u{1b}]0;t\u{7}"),
+        ("non-ascii", RequestId, "caf\u{e9}"),
+        ("empty request id", RequestId, ""),
+        ("empty leaf", DriverLeaf, ""),
     ];
-    for (row, name) in concealed {
-        let label = loader::fixture_label(name, Some(4));
+    for (row, form, name) in concealed {
+        let label = loader::fixture_label(name, form, Some(4));
 
         assert_eq!(label, format!("<fixture #4 len={}>", name.len()), "{row}");
     }
     assert_eq!(
-        loader::fixture_label("NAMESENT", None),
+        loader::fixture_label("NAMESENT", RequestId, None),
         "<fixture len=8>",
         "a fixture outside a walk has no position"
+    );
+}
+
+/// The k in `<fixture #k len=N>` is the directory's 1-based index in the
+/// walk, which sorts bare names by their bytes, counts a symlinked
+/// directory and a printed name, and skips files and dangling links.
+/// `xyz`, `xyz-1` and `xyz.q` order differently once a `/` is appended,
+/// so a lookup that sorts `name/` strings would land on the wrong one.
+#[test]
+fn a_concealed_label_names_its_index_in_the_byte_ordered_walk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    for name in ["xyz-2", "xyz", "xyz.q", "abc", "xyz-1", "XYZ"] {
+        plant::plant_fixture(&tmp.path().join(name));
+    }
+    plant::plant_fixture(&elsewhere.path().join("target"));
+    std::os::unix::fs::symlink(elsewhere.path().join("target"), tmp.path().join("xyz-link"))
+        .unwrap();
+    std::os::unix::fs::symlink(tmp.path().join("missing"), tmp.path().join("xyz-dangling"))
+        .unwrap();
+    std::fs::write(tmp.path().join("xyz-file"), b"").unwrap();
+
+    let corpus = load_private_corpus(tmp.path()).expect("the root opens");
+
+    let labels: Vec<String> = corpus.fixtures.iter().map(loader::Fixture::label).collect();
+    assert_eq!(
+        labels,
+        [
+            "<fixture #1 len=3>",
+            "abc",
+            "<fixture #3 len=3>",
+            "<fixture #4 len=5>",
+            "<fixture #5 len=5>",
+            "<fixture #6 len=8>",
+            "<fixture #7 len=5>",
+        ]
+    );
+    let names: Vec<&str> = corpus.fixtures.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["XYZ", "abc", "xyz", "xyz-1", "xyz-2", "xyz-link", "xyz.q"],
+        "the label's k is the name's 1-based index in this walk"
     );
 }
 
@@ -841,8 +917,8 @@ type UnloadableRow = (&'static str, fn(&Path), &'static str);
 
 /// Every unloadable-entry class names the fixture file by its own name,
 /// never the directory it sits in, and never a value from the file. A
-/// directory outside the rig grammar prints as its walk position; a
-/// rig-written one sitting beside it prints as is and takes position 1.
+/// directory name other than a request id prints as its walk position; a
+/// request id sitting beside it prints as is and takes position 1.
 #[test]
 fn each_unloadable_class_names_only_the_file_and_the_directory_position() {
     let dir_name = "DIRSENT\u{1b}[2J";
