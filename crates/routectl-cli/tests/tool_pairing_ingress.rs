@@ -661,8 +661,8 @@ fn private_pairing_reports_an_orphan_tool_result_as_a_difference() {
         1,
         "{report}"
     );
-    assert!(report.contains("fixture `b`"), "{report}");
-    assert!(!report.contains("fixture `a`"), "{report}");
+    assert!(report.contains("fixture `<fixture #2 len=1>`"), "{report}");
+    assert!(!report.contains("<fixture #1 "), "{report}");
     assert!(report.contains("(orphan_result)"), "{report}");
     assert!(!report.contains(SENTINEL), "{report}");
 }
@@ -688,6 +688,6 @@ fn a_failing_body_value_never_reaches_the_pairing_difference_message() {
     // Assert
     let report = outcome.report("t");
     assert_eq!(outcome.prefix(), "DIFFERENCE", "{report}");
-    assert!(report.contains("fixture `a`"), "{report}");
+    assert!(report.contains("fixture `<fixture #1 len=1>`"), "{report}");
     assert!(!report.contains(SENTINEL), "{report}");
 }

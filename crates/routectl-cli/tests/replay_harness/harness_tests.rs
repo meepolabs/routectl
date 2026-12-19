@@ -188,8 +188,12 @@ fn an_unloadable_entry_logs_its_class_and_not_the_rejected_value() {
         "the rejected value leaked: {line}"
     );
     assert!(
-        line.contains("`5eed-0b1e`") && line.contains("json parse error in meta.json"),
-        "the line names the directory, the file and the class: {line}"
+        line.contains("`<fixture #1 len=9>`") && line.contains("json parse error in meta.json"),
+        "the line names the directory position, the file and the class: {line}"
+    );
+    assert!(
+        !line.contains("5eed-0b1e"),
+        "the directory name leaked: {line}"
     );
 }
 
@@ -342,7 +346,10 @@ fn a_failed_fixture_is_a_difference() {
         panic!("expected DIFFERENCE");
     };
     assert_eq!((counts.asserted, counts.failed), (0, 1));
-    assert_eq!(failures, vec!["fixture `b`: mismatch at model".to_string()]);
+    assert_eq!(
+        failures,
+        vec!["fixture `<fixture len=1>`: mismatch at model".to_string()]
+    );
 }
 
 #[test]
@@ -783,62 +790,51 @@ fn distinct_custom_keys_stay_distinct_divergences_though_they_render_alike() {
     }
 }
 
-/// A fixture name prints as is only when it is the name form the capture
-/// rig writes in the fixture's root; any other name prints as its walk
-/// position and length.
+/// A committed driver leaf prints as is. Every name from the private root
+/// prints as its walk position and length, however well formed, and so
+/// does any driver-root name outside the leaf grammar.
 #[test]
-fn fixture_labels_print_only_the_rig_form_of_their_root() {
+fn only_committed_driver_leaves_print_their_name() {
     use loader::NameForm::{DriverLeaf, RequestId};
 
     let leaf_at_cap = format!("{}__drv__cfg", "a".repeat(255 - 10));
     let leaf_over_cap = format!("{}__drv__cfg", "a".repeat(256 - 10));
-    let id_at_cap = "a".repeat(128);
-    let id_over_cap = "a".repeat(129);
     let printed = [
+        ("driver leaf", "plain-turn-01__claude-code__anthropic-api"),
         (
-            "request id",
+            "driver leaf with a dotted variant",
+            "plain-turn-01-fp__claude-code__anthropic-api.front-proxy",
+        ),
+        ("driver leaf at the byte cap", leaf_at_cap.as_str()),
+    ];
+    for (row, name) in printed {
+        assert_eq!(
+            loader::fixture_label(name, DriverLeaf, Some(4)),
+            name,
+            "{row}"
+        );
+    }
+
+    let hex_id_at_cap = "0123456789abcdef".repeat(8);
+    let concealed = [
+        ("numeric id", RequestId, "20261218"),
+        ("hex id", RequestId, "4f2a9c"),
+        (
+            "uuid-shaped id",
             RequestId,
             "0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e11",
         ),
-        ("hex request id", RequestId, "4f2a9c"),
-        ("request id at its cap", RequestId, id_at_cap.as_str()),
+        ("hex id of 128 bytes", RequestId, hex_id_at_cap.as_str()),
         (
-            "driver leaf",
-            DriverLeaf,
+            "driver leaf in the private root",
+            RequestId,
             "plain-turn-01__claude-code__anthropic-api",
         ),
         (
-            "driver leaf with a dotted variant",
-            DriverLeaf,
-            "plain-turn-01-fp__claude-code__anthropic-api.front-proxy",
-        ),
-        (
-            "driver leaf at the byte cap",
-            DriverLeaf,
-            leaf_at_cap.as_str(),
-        ),
-    ];
-    for (row, form, name) in printed {
-        assert_eq!(loader::fixture_label(name, form, Some(4)), name, "{row}");
-    }
-
-    let concealed = [
-        (
-            "driver leaf in the request-id root",
-            RequestId,
-            "acmesent-billing__customer-x__export",
-        ),
-        (
-            "request id in the driver root",
+            "uuid-shaped id in the driver root",
             DriverLeaf,
             "0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e11",
         ),
-        (
-            "printable name outside the request-id form",
-            RequestId,
-            "NAMESENT-customer-export",
-        ),
-        ("request id over its cap", RequestId, id_over_cap.as_str()),
         (
             "uppercase leaf token",
             DriverLeaf,
@@ -854,7 +850,7 @@ fn fixture_labels_print_only_the_rig_form_of_their_root() {
         ),
         ("control characters", RequestId, "a\u{1b}]0;t\u{7}"),
         ("non-ascii", RequestId, "caf\u{e9}"),
-        ("empty request id", RequestId, ""),
+        ("empty private name", RequestId, ""),
         ("empty leaf", DriverLeaf, ""),
     ];
     for (row, form, name) in concealed {
@@ -863,15 +859,42 @@ fn fixture_labels_print_only_the_rig_form_of_their_root() {
         assert_eq!(label, format!("<fixture #4 len={}>", name.len()), "{row}");
     }
     assert_eq!(
-        loader::fixture_label("NAMESENT", RequestId, None),
-        "<fixture len=8>",
+        loader::fixture_label("4f2a9c", RequestId, None),
+        "<fixture len=6>",
         "a fixture outside a walk has no position"
     );
 }
 
+/// The same leaf name prints as is when walked from a driver root and
+/// as its position when walked from the private root.
+#[test]
+fn a_leaf_prints_from_the_driver_root_and_not_from_the_private_root() {
+    let leaf = "plain-turn-01__claude-code__anthropic-api";
+    let driver = tempfile::tempdir().unwrap();
+    plant::plant_fixture(&driver.path().join("anthropic-api").join(leaf));
+    let private = tempfile::tempdir().unwrap();
+    plant::plant_fixture(&private.path().join(leaf));
+
+    let from_driver = loader::discover_driver_fixtures(driver.path()).expect("the root walks");
+    let from_private = load_private_corpus(private.path()).expect("the root opens");
+
+    let driver_labels: Vec<String> = from_driver
+        .fixtures
+        .iter()
+        .map(loader::Fixture::label)
+        .collect();
+    let private_labels: Vec<String> = from_private
+        .fixtures
+        .iter()
+        .map(loader::Fixture::label)
+        .collect();
+    assert_eq!(driver_labels, [leaf]);
+    assert_eq!(private_labels, [format!("<fixture #1 len={}>", leaf.len())]);
+}
+
 /// The k in `<fixture #k len=N>` is the directory's 1-based index in the
 /// walk, which sorts bare names by their bytes, counts a symlinked
-/// directory and a printed name, and skips files and dangling links.
+/// directory, and skips files and dangling links.
 /// `xyz`, `xyz-1` and `xyz.q` order differently once a `/` is appended,
 /// so a lookup that sorts `name/` strings would land on the wrong one.
 #[test]
@@ -895,7 +918,7 @@ fn a_concealed_label_names_its_index_in_the_byte_ordered_walk() {
         labels,
         [
             "<fixture #1 len=3>",
-            "abc",
+            "<fixture #2 len=3>",
             "<fixture #3 len=3>",
             "<fixture #4 len=5>",
             "<fixture #5 len=5>",
@@ -916,9 +939,9 @@ fn a_concealed_label_names_its_index_in_the_byte_ordered_walk() {
 type UnloadableRow = (&'static str, fn(&Path), &'static str);
 
 /// Every unloadable-entry class names the fixture file by its own name,
-/// never the directory it sits in, and never a value from the file. A
-/// directory name other than a request id prints as its walk position; a
-/// request id sitting beside it prints as is and takes position 1.
+/// never the directory it sits in, and never a value from the file. Each
+/// directory prints as its walk position, a well-formed request id as
+/// much as a name carrying control characters.
 #[test]
 fn each_unloadable_class_names_only_the_file_and_the_directory_position() {
     let dir_name = "DIRSENT\u{1b}[2J";
@@ -976,9 +999,9 @@ fn each_unloadable_class_names_only_the_file_and_the_directory_position() {
         let dir = tmp.path().join(dir_name);
         plant::plant_fixture(&dir);
         break_it(&dir);
-        let rig_named = tmp.path().join("0a1b");
-        plant::plant_fixture(&rig_named);
-        break_it(&rig_named);
+        let request_id = tmp.path().join("0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e11");
+        plant::plant_fixture(&request_id);
+        break_it(&request_id);
         let raw = loader::load_fixture(&dir).expect_err(row).to_string();
         assert!(
             raw.contains("DIRSENT"),
@@ -988,11 +1011,13 @@ fn each_unloadable_class_names_only_the_file_and_the_directory_position() {
         let corpus = load_private_corpus(tmp.path()).expect("the root opens");
 
         assert_eq!(corpus.skip_lines.len(), 2, "{row}");
+        let id_line = &corpus.skip_lines[0];
         assert!(
-            corpus.skip_lines[0].starts_with("[replay] skipping unloadable fixture `0a1b`: "),
-            "{row}: {}",
-            corpus.skip_lines[0]
+            id_line.starts_with("[replay] skipping unloadable fixture `<fixture #1 len=36>`: "),
+            "{row}: {id_line}"
         );
+        assert!(id_line.contains(want), "{row}: {id_line}");
+        assert!(!id_line.contains("0190c3a2"), "{row}: {id_line}");
         let line = &corpus.skip_lines[1];
         assert!(
             line.starts_with("[replay] skipping unloadable fixture `<fixture #2 len=11>`: "),

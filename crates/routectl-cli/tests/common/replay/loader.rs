@@ -130,9 +130,6 @@ fn file_label(path: &str) -> String {
 /// Longest fixture directory name a diagnostic prints, in bytes.
 pub const MAX_FIXTURE_NAME_BYTES: usize = 255;
 
-/// Longest request id the capture rig names a live-box directory by.
-const MAX_REQUEST_ID_BYTES: usize = 128;
-
 /// Separator between the three tokens of a driver fixture leaf,
 /// `<case_id>__<driver>__<config_variant>`.
 pub const LEAF_SEP: &str = "__";
@@ -150,48 +147,40 @@ pub fn is_leaf_token(token: &str) -> bool {
 }
 
 /// The directory names a corpus root holds, by how the capture rig
-/// writes them there. A walk tags each fixture with its root's form, and
-/// only a name of that form prints.
+/// writes them there. A walk tags each fixture with its root's form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameForm {
-    /// The flat live-box root: one directory per request, named by its
-    /// request id, `^[0-9a-f-]{1,128}$`.
+    /// The flat private root: one directory per request, named by its
+    /// request id. A request id is an arbitrary identifier, so these names
+    /// never print.
     RequestId,
-    /// The driver root: `<case_id>__<driver>__<config_variant>` leaves,
-    /// three [`is_leaf_token`] tokens joined by [`LEAF_SEP`], at most
-    /// [`MAX_FIXTURE_NAME_BYTES`] bytes.
+    /// The committed driver root: `<case_id>__<driver>__<config_variant>`
+    /// leaves, three [`is_leaf_token`] tokens joined by [`LEAF_SEP`], at
+    /// most [`MAX_FIXTURE_NAME_BYTES`] bytes.
     DriverLeaf,
 }
 
-/// Whether `name` is a directory name the capture rig writes in a root
-/// whose names take `form`.
-pub fn is_rig_fixture_name(name: &str, form: NameForm) -> bool {
+/// Whether `name` is a committed driver leaf,
+/// `<case_id>__<driver>__<config_variant>`, at most
+/// [`MAX_FIXTURE_NAME_BYTES`] bytes.
+fn is_driver_leaf_name(name: &str) -> bool {
     if name.is_empty() || name.len() > MAX_FIXTURE_NAME_BYTES {
         return false;
     }
-    match form {
-        NameForm::RequestId => {
-            name.len() <= MAX_REQUEST_ID_BYTES
-                && name
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
-        }
-        NameForm::DriverLeaf => {
-            let tokens: Vec<&str> = name.split(LEAF_SEP).collect();
-            tokens.len() == 3 && tokens.iter().all(|t| is_leaf_token(t))
-        }
-    }
+    let tokens: Vec<&str> = name.split(LEAF_SEP).collect();
+    tokens.len() == 3 && tokens.iter().all(|t| is_leaf_token(t))
 }
 
-/// A fixture directory name as diagnostics print it. A name of the form
-/// the capture rig writes in its root ([`is_rig_fixture_name`]) prints as
-/// is, because it is how a contributor finds the failing fixture and
-/// carries no captured content. Any other name prints as
-/// `<fixture #k len=N>`: k is the directory's 1-based position in the
-/// sorted corpus walk (`position`, see [`child_dirs`]) and N its length in
-/// bytes. Without a walk position it prints as `<fixture len=N>`.
+/// A fixture directory name as diagnostics print it. A driver leaf from
+/// the committed driver root ([`NameForm::DriverLeaf`],
+/// [`is_driver_leaf_name`]) prints as is, because it is the committed key
+/// a contributor finds the fixture by. Every other name, including every
+/// name from the private root, prints as `<fixture #k len=N>`: k is the
+/// directory's 1-based position in the sorted corpus walk (`position`, see
+/// [`child_dirs`]) and N its length in bytes. Without a walk position it
+/// prints as `<fixture len=N>`.
 pub fn fixture_label(name: &str, form: NameForm, position: Option<usize>) -> String {
-    if is_rig_fixture_name(name, form) {
+    if form == NameForm::DriverLeaf && is_driver_leaf_name(name) {
         return name.to_string();
     }
     match position {

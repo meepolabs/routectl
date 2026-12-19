@@ -1909,12 +1909,12 @@ fn a_run_that_asserted_nothing_maps_to_unusable_not_pass() {
     );
 }
 
-/// A private fixture name other than a request id prints as its walk
-/// position and length in both a divergence failure and a lane-resolution
-/// failure, so two such fixtures stay two distinct failures; a request id
-/// prints as is.
+/// A private fixture prints as its walk position and length in both a
+/// divergence failure and a lane-resolution failure, whatever its name:
+/// a well-formed request id is concealed like any other name, and two
+/// names of the same length stay two distinct failures.
 #[test]
-fn conservation_failures_print_only_rig_written_fixture_names() {
+fn conservation_failures_print_private_fixtures_by_position_only() {
     let at = |position: usize, base: Fixture| Fixture {
         position: Some(position),
         name_form: NameForm::RequestId,
@@ -1938,9 +1938,10 @@ fn conservation_failures_print_only_rig_written_fixture_names() {
     );
 
     let ran = run(&[
-        at(1, divergent("0a1b")),
-        at(2, divergent("NAMESENT-customer-export")),
-        at(3, unresolvable),
+        at(1, divergent("0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e11")),
+        at(2, divergent("0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e12")),
+        at(3, divergent("4f2a9c")),
+        at(4, unresolvable),
     ]);
 
     let fixture_failures: Vec<&String> = ran
@@ -1948,14 +1949,48 @@ fn conservation_failures_print_only_rig_written_fixture_names() {
         .iter()
         .filter(|f| f.starts_with("fixture `"))
         .collect();
-    assert_eq!(fixture_failures.len(), 3, "{:?}", ran.failures);
+    assert_eq!(fixture_failures.len(), 4, "{:?}", ran.failures);
     for (failure, want) in fixture_failures.iter().zip([
-        "fixture `0a1b` ",
-        "fixture `<fixture #2 len=24>` ",
-        "fixture `<fixture #3 len=14>` ",
+        "fixture `<fixture #1 len=36>` ",
+        "fixture `<fixture #2 len=36>` ",
+        "fixture `<fixture #3 len=6>` ",
+        "fixture `<fixture #4 len=14>` ",
     ]) {
         assert!(failure.starts_with(want), "{failure:?}");
-        assert!(!failure.contains("NAMESENT"), "{failure:?}");
+        for hidden in ["0190c3a2", "4f2a9c", "NAMESENT"] {
+            assert!(!failure.contains(hidden), "{failure:?}");
+        }
         assert!(!failure.chars().any(char::is_control), "{failure:?}");
     }
+    for line in ran.summary_lines() {
+        for hidden in ["0190c3a2", "4f2a9c", "NAMESENT"] {
+            assert!(!line.contains(hidden), "{line:?}");
+        }
+    }
+}
+
+/// A committed driver leaf prints as is in a conservation failure line.
+#[test]
+fn conservation_failures_print_a_committed_driver_leaf() {
+    let leaf = "plain-turn-01__claude-code__anthropic-api";
+    let divergent = Fixture {
+        position: Some(1),
+        ..fixture(
+            leaf,
+            "anthropic",
+            "anthropic",
+            json!({"model": "m", "max_tokens": 1}),
+            json!({"model": "m", "max_tokens": 2}),
+        )
+    };
+
+    let ran = run(&[divergent]);
+
+    assert!(
+        ran.failures
+            .iter()
+            .any(|f| f.starts_with(&format!("fixture `{leaf}` "))),
+        "{:?}",
+        ran.failures
+    );
 }

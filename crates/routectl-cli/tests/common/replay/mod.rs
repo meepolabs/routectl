@@ -18,11 +18,11 @@
 //! `messages[i].role`, not the same word inside metadata); the `stream`
 //! flag is a boolean and prints as one at the body root. Anything else
 //! prints as a placeholder with its length. Errors print as their class,
-//! never their text. A fixture directory name prints as is only when it
-//! is the form the capture rig writes in its root (a request id in the
-//! live-box root, a `<case_id>__<driver>__<config_variant>` leaf in the
-//! driver root), and otherwise as `<fixture #k len=N>`, its position in
-//! the sorted walk ([`loader::NameForm`], [`loader::fixture_label`]). The private root prints as
+//! never their text. A fixture directory in the private root prints by
+//! position and length only, as `<fixture #k len=N>` (k its position in
+//! the sorted walk), whatever its name; a committed driver fixture prints
+//! its `<case_id>__<driver>__<config_variant>` key ([`loader::NameForm`],
+//! [`loader::fixture_label`]). The private root prints as
 //! `tests/fixtures/captured`, never as an absolute path
 //! ([`harness::private_root_label`]). Display never feeds comparison:
 //! paths, keys and kinds are compared and counted by their raw values.

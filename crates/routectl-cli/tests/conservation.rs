@@ -482,9 +482,9 @@ fn the_private_run_prints_no_internal_verdict_line() {
 #[test]
 fn an_unconserved_private_fixture_is_a_difference() {
     let tmp = tempfile::tempdir().unwrap();
-    plant_fixture(&tmp.path().join("0d1f-5e7a"));
+    plant_fixture(&tmp.path().join("0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e11"));
 
-    let outcome = private_conservation_at(tmp.path());
+    let (lines, outcome) = private_conservation_report(tmp.path());
 
     let DiagnosticOutcome::Difference { counts, failures } = &outcome else {
         panic!("expected DIFFERENCE, got {}", outcome.report("t"));
@@ -493,9 +493,12 @@ fn an_unconserved_private_fixture_is_a_difference() {
     assert!(
         failures
             .iter()
-            .any(|f| f.contains("fixture `0d1f-5e7a`") && f.contains("unexplained")),
+            .any(|f| f.contains("fixture `<fixture #1 len=36>`") && f.contains("unexplained")),
         "the unexplained divergence must be among the failures: {failures:?}",
     );
+    let report = outcome.report("t");
+    assert!(!report.contains("0190c3a2"), "{report}");
+    assert!(!lines.iter().any(|l| l.contains("0190c3a2")), "{lines:?}");
 }
 
 /// The case_id of the committed tool-loop capture the mcp tool-rename

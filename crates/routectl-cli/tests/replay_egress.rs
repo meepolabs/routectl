@@ -353,7 +353,7 @@ fn a_failing_body_value_never_reaches_the_difference_message() {
 
     let report = outcome.report("t");
     assert_eq!(outcome.prefix(), "DIFFERENCE", "{report}");
-    assert!(report.contains("fixture `a`"), "{report}");
+    assert!(report.contains("fixture `<fixture #1 len=1>`"), "{report}");
     assert!(!report.contains(SENTINEL), "{report}");
 }
 
@@ -411,7 +411,7 @@ fn an_anthropic_normalize_refusal_reports_its_class_only() {
 
     assert_eq!(
         only_failure(&outcome),
-        "fixture `a`: anthropic normalize_request failed: validation(cache-breakpoint-cap)"
+        "fixture `<fixture #1 len=1>`: anthropic normalize_request failed: validation(cache-breakpoint-cap)"
     );
 }
 
@@ -451,7 +451,7 @@ fn an_openai_responses_normalize_refusal_reports_its_class_only() {
             let line = only_failure(&outcome);
             assert_eq!(
                 line,
-                "fixture `a`: openai-responses normalize_request failed: \
+                "fixture `<fixture #1 len=1>`: openai-responses normalize_request failed: \
                  normalize-request(unrepresentable)"
             );
         },
@@ -492,8 +492,8 @@ fn captured_kinds_print_only_when_the_vocabulary_lists_them() {
     assert_eq!(
         failures,
         &vec![
-            "fixture `a`: unknown provider_kind <unrecognized len=17>".to_string(),
-            "fixture `b`: unknown ingress_kind <unrecognized len=16>".to_string(),
+            "fixture `<fixture #1 len=1>`: unknown provider_kind <unrecognized len=17>".to_string(),
+            "fixture `<fixture #2 len=1>`: unknown ingress_kind <unrecognized len=16>".to_string(),
         ]
     );
     assert!(!report.contains("KINDSENT"), "{report}");
@@ -537,20 +537,86 @@ fn an_enrichment_skip_names_the_family_and_not_the_captured_model() {
     assert!(!reason.contains("MODELSENT"), "{reason}");
 }
 
-/// A request-id fixture name prints in its failure line. Any other name
-/// in the private root (printable, carrying control characters, or shaped
-/// like a driver leaf) prints as its walk position and length, and two
-/// such names stay two failures.
+/// Every private fixture prints in its failure line as its walk position
+/// and length, including names shaped exactly like a request id, so no
+/// directory name reaches the report.
 #[test]
-fn failure_lines_print_only_request_id_fixture_names() {
+fn failure_lines_print_private_fixtures_by_position_only() {
+    let tmp = tempdir().unwrap();
+    let mut outgoing = matching_outgoing_body();
+    outgoing["max_tokens"] = json!(65);
+    let hex_id_at_cap = "0123456789abcdef".repeat(8);
+    let names = [
+        "20261218",
+        "4f2a9c",
+        "0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e11",
+        hex_id_at_cap.as_str(),
+        "NAMESENT-customer-export",
+        "NAMESENT\u{1b}]0;t\u{7}\r",
+        "acmesent-billing__customer-x__export",
+    ];
+    for name in names {
+        plant(
+            tmp.path(),
+            name,
+            "claude-sonnet-4-5",
+            &ingress_body(),
+            &outgoing,
+        );
+    }
+
+    let outcome = egress_replay_at(tmp.path());
+
+    let DiagnosticOutcome::Difference { counts, failures } = &outcome else {
+        panic!("expected DIFFERENCE, got {}", outcome.report("t"));
+    };
+    assert_eq!((counts.loaded, counts.failed), (7, 7));
+    let prefixes: Vec<&str> = failures
+        .iter()
+        .map(|line| line.split_once(": ").expect("a failure line").0)
+        .collect();
+    assert_eq!(
+        prefixes,
+        [
+            "fixture `<fixture #1 len=128>`",
+            "fixture `<fixture #2 len=36>`",
+            "fixture `<fixture #3 len=8>`",
+            "fixture `<fixture #4 len=6>`",
+            "fixture `<fixture #5 len=15>`",
+            "fixture `<fixture #6 len=24>`",
+            "fixture `<fixture #7 len=36>`",
+        ]
+    );
+    let report = outcome.report("t");
+    for name in names {
+        assert!(!report.contains(name), "{report}");
+    }
+    for fragment in [
+        "20261218",
+        "4f2a9c",
+        "0190c3a2",
+        "0123456789",
+        "NAMESENT",
+        "acmesent",
+    ] {
+        assert!(!report.contains(fragment), "{fragment}: {report}");
+    }
+    assert!(
+        !report.chars().any(|c| c.is_control() && c != '\n'),
+        "{report:?}"
+    );
+}
+
+/// Two private fixtures whose names have the same length stay two
+/// distinct failures: their labels differ by walk position.
+#[test]
+fn same_length_private_names_stay_distinct_failures() {
     let tmp = tempdir().unwrap();
     let mut outgoing = matching_outgoing_body();
     outgoing["max_tokens"] = json!(65);
     for name in [
-        "0a1b-c2d3",
-        "NAMESENT-customer-export",
-        "NAMESENT\u{1b}]0;t\u{7}\r",
-        "acmesent-billing__customer-x__export",
+        "0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e11",
+        "0190c3a2-7b1e-7cc0-9e1f-0a3b5c7d9e12",
     ] {
         plant(
             tmp.path(),
@@ -566,7 +632,8 @@ fn failure_lines_print_only_request_id_fixture_names() {
     let DiagnosticOutcome::Difference { counts, failures } = &outcome else {
         panic!("expected DIFFERENCE, got {}", outcome.report("t"));
     };
-    assert_eq!((counts.loaded, counts.failed), (4, 4));
+    assert_eq!(counts.failed, 2);
+    assert_eq!(failures.len(), 2);
     let prefixes: Vec<&str> = failures
         .iter()
         .map(|line| line.split_once(": ").expect("a failure line").0)
@@ -574,17 +641,9 @@ fn failure_lines_print_only_request_id_fixture_names() {
     assert_eq!(
         prefixes,
         [
-            "fixture `0a1b-c2d3`",
-            "fixture `<fixture #2 len=15>`",
-            "fixture `<fixture #3 len=24>`",
-            "fixture `<fixture #4 len=36>`",
+            "fixture `<fixture #1 len=36>`",
+            "fixture `<fixture #2 len=36>`",
         ]
     );
-    let report = outcome.report("t");
-    assert!(!report.contains("NAMESENT"), "{report}");
-    assert!(!report.contains("acmesent"), "{report}");
-    assert!(
-        !report.chars().any(|c| c.is_control() && c != '\n'),
-        "{report:?}"
-    );
+    assert!(!outcome.report("t").contains("0190c3a2"));
 }

@@ -810,15 +810,15 @@ text never print, even when short.
 
 The same bound holds for every other line a private run prints:
 
-- A fixture directory name in the private root prints as is only when it
-  is a request id, the name the capture rig gives a live-box capture:
-  `^[0-9a-f-]{1,128}$`. Any other name (hand-renamed, shaped like a driver
-  leaf, over the cap, or carrying control or non-ASCII characters) prints
-  as `<fixture #k len=N>`, where k is its 1-based position in the walk and
-  N its length in bytes. The walk visits the root's subdirectories whose
-  names do not start with `.`, sorted by the bytes of the bare name; a
-  symlink to a directory counts, while files and dangling links do not.
-  From the private root, line k of
+- A fixture directory in the private root prints by position and length
+  only, as `<fixture #k len=N>`, whatever its name: a request id is an
+  arbitrary identifier, so even a short or well-formed one never prints.
+  k is the directory's 1-based position in the walk and N its name's
+  length in bytes, so two fixtures always print as two distinct labels.
+  The walk visits the root's subdirectories whose names do not start
+  with `.`, sorted by the bytes of the bare name; a symlink to a
+  directory counts, while files and dangling links do not. From the
+  private root, line k of
 
   ```sh
   LC_ALL=C ls -1bpL | grep '/$' | sed -n kp
@@ -827,9 +827,9 @@ The same bound holds for every other line a private run prints:
   is fixture #k. `-p` marks directories with a trailing `/`, `-L` marks a
   symlinked directory the same way, and `-b` keeps a name with a newline
   in it on one line. Do not use `ls -d */`: it sorts `abc-1/` before
-  `abc/`, which the walk does not. (Driver fixtures under
-  `tests/fixtures/driver/` print as their
-  `<case_id>__<driver>__<config_variant>` leaf when it matches that
+  `abc/`, which the walk does not. (Committed driver fixtures under
+  `tests/fixtures/driver/` print their
+  `<case_id>__<driver>__<config_variant>` key when it matches that
   grammar.)
 - An unloadable fixture is logged by its directory label, as above, and
   error class: the failing fixture file's name plus the io error kind,

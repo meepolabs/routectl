@@ -422,7 +422,7 @@ async fn a_failing_body_value_never_reaches_the_difference_message() {
 
     let report = outcome.report("t");
     assert_eq!(outcome.prefix(), "DIFFERENCE", "{report}");
-    assert!(report.contains("fixture `a`"), "{report}");
+    assert!(report.contains("fixture `<fixture #1 len=1>`"), "{report}");
     assert!(!report.contains(SENTINEL), "{report}");
 }
 
@@ -474,7 +474,7 @@ async fn a_provider_complete_failure_reports_its_class_only() {
 
     assert_eq!(
         only_failure(&outcome),
-        "fixture `a`: provider.complete failed: normalize-response"
+        "fixture `<fixture #1 len=1>`: provider.complete failed: normalize-response"
     );
 }
 
@@ -501,7 +501,7 @@ async fn a_non_json_upstream_body_reports_the_upstream_class_and_status() {
 
     assert_eq!(
         only_failure(&outcome),
-        "fixture `a`: provider.complete failed: upstream(status=200)"
+        "fixture `<fixture #1 len=1>`: provider.complete failed: upstream(status=200)"
     );
 }
 
@@ -529,7 +529,7 @@ async fn an_unparseable_egress_response_reports_its_json_class_only() {
     let line = only_failure(&outcome);
     assert_eq!(
         line,
-        "fixture `a`: egress_response.json parse failed: json Syntax error at line 1 column 8"
+        "fixture `<fixture #1 len=1>`: egress_response.json parse failed: json Syntax error at line 1 column 8"
     );
     assert!(!line.contains(&display), "{line}");
 }
@@ -561,8 +561,8 @@ async fn captured_kinds_print_only_when_the_vocabulary_lists_them() {
     assert_eq!(
         failures,
         &vec![
-            "fixture `a`: unknown provider_kind <unrecognized len=17>".to_string(),
-            "fixture `b`: unknown ingress_kind <unrecognized len=16>".to_string(),
+            "fixture `<fixture #1 len=1>`: unknown provider_kind <unrecognized len=17>".to_string(),
+            "fixture `<fixture #2 len=1>`: unknown ingress_kind <unrecognized len=16>".to_string(),
         ]
     );
     assert!(!report.contains("KINDSENT"), "{report}");

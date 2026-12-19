@@ -207,9 +207,9 @@ fixtures loaded, entries that would not load, fixtures compared, fixtures
 skipped with a logged reason, and failure lines. Every line stays bounded
 to fixture labels, divergence paths and kinds, error classes, closed
 protocol tokens and counts, because the corpus is real prompt traffic: a
-captured key, value, model name, header name, kind or fixture name that
-no closed list or rig grammar covers prints as a placeholder with its
-length.
+captured key, value, model name, header name or kind that no closed list
+covers prints as a placeholder with its length, and a private fixture
+directory prints only as its walk position and length.
 See REPLAY-FIXTURES.md "Failure reporting is value-bounded".
 
 ## Commit gate (one-time setup)
