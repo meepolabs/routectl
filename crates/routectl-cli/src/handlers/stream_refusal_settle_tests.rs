@@ -350,8 +350,7 @@ fn resident(router: &Router) -> Vec<(String, String, Verdict)> {
         .collect()
 }
 
-/// The request row columns a refusal must not move: everything the turn
-/// accounted except its identity and timing.
+/// Selected routing, outcome, token, cache and calibration fields for the twin comparison.
 const ACCOUNTED_COLUMNS: &str = "ingress_dialect, requested_model, model, upstream, provider, \
      provider_kind, session_id, stream, outcome, http_status, error_class, finish_reason, \
      attempt_count, fallback_count, input_tokens, output_tokens, reasoning_tokens, cache_read, \
@@ -648,11 +647,9 @@ async fn refused_stream_never_persists_a_verified_row_across_restart() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Only capability evidence tells a refused turn from its clean twin: the
-/// accounted request row (tokens, cache, outcome, calibration pair), the K
-/// samples and the calibration lanes the two record are the same, while
-/// the clean twin's verified cache row is the one thing the refused turn
-/// does not leave.
+/// The twins match on the selected request fields and `extra`, K samples
+/// without timestamps, and calibration lane identities. Only the clean
+/// turn persists a verified cache row.
 #[tokio::test]
 async fn a_refused_turn_differs_from_its_clean_twin_only_in_capability_evidence() {
     let twins = [
