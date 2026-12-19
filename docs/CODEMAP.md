@@ -7542,9 +7542,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   permit cannot deadlock (no hold-and-wait edge), and a request arriving behind a
   detached builder is DELAYED, never shed. Latency is
   the SUM of the six builders rather than the max, deliberately accepted.
-  The attention builder runs last and reads the Fail findings of the report the
-  doctor builder just made (`DoctorPanel::fail_findings`), so the aggregate runs
-  one no-network doctor gather, not two; the models builder runs after it.
+  The attention builder runs after the doctor builder and reads the Fail
+  findings of the report it just made (`DoctorPanel::fail_findings`), with the
+  `DoctorGather` marked around that gather (`doctor_gather_began` before
+  `doctor::build_gathered`), so the aggregate runs one no-network doctor
+  gather, not two; the models builder runs after it.
   Composed into `{panels:{health,config,doctor,accounts,attention,models}}` -- each an INDEPENDENT
   per-panel envelope with its OWN `schema_version` (each panel module's own
   `SCHEMA_VERSION` const -- `DOCTOR_SCHEMA_VERSION` for
@@ -7576,7 +7578,11 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   Gathers plain snapshots from one pinned router snapshot, both seat drivers'
   health, the refresh driver's current failures, the usage poll state, the
   request-row loss counters and a no-network doctor report's Fail findings,
-  then runs the pure builder through `AttentionMemory`. Read-only. A
+  then runs the pure builder through `AttentionMemory`. `read_sources` takes
+  the router snapshot and daemon facts under one `SampleTicket`;
+  `AttentionState::doctor_gather_began` / `doctor_gather_ended` mark the
+  doctor gather, and `build_with_doctor` takes the findings with that
+  `DoctorGather`. Read-only. A
   route's circuit reads open from the trip until a request succeeds
   (`HalfOpenReady` and a probe in flight read as retrying), dated from
   `first_opened_elapsed`.
@@ -7584,12 +7590,12 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   models panel) maps each route's `state_key` to the attention item key
   covering it, through the builder's `cause_key_for_route`.
 - `src/handlers/status/attention_memory.rs` -- `AttentionMemory`, the
-  per-daemon in-process memory behind the needs-attention list: reconciles
-  each read's active items by key into active plus recovered (held 60 min from
-  first observed recovery), keeps first-seen ages and an unrecovered item's
-  first start (`since_ms`), detects request-row loss
-  counter rises, holds doctor items while the report is unavailable. Bounded
-  by count and age; never persisted; the clock is the read's `now_ms`.
+  per-daemon in-process memory behind the needs-attention list (recovered
+  items, first-seen ages, request-row loss rises in `LossTrack`). Orders
+  concurrent reads per source family: `sample_with` issues the `SampleTicket`,
+  `doctor_gather_began` / `doctor_gather_ended` the `DoctorGather` marks, and
+  `build_sampled` reconciles what `Reach` allows, rendering the rest through
+  `Store::unchanged_view`. Ordering rules live in the module doc.
 - `src/handlers/status/builder_probe.rs` -- test-only observation seam inside
   `guard_panel`, letting a test count and park blocking
   panel builders (the concurrency invariant is invisible from the wire, since
@@ -7626,7 +7632,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   holding the ledger-read gate, until its cancel flag or deadline fires, so a
   test observes a dropped request reaching the read. `doctor_gathers` counts
   the no-network doctor gathers the daemon ran, so a test sees the aggregate
-  share one gather between the doctor and attention panels.
+  share one gather between the doctor and attention panels. `ReadHold`s park
+  an attention read at fixed points around its doctor gather and sample (the
+  doctor builder passes its two through `GatherHolds`), and
+  `fail_next_doctor_gather` fails one gather.
   Per-daemon rather than process-global -- a test binary runs its cases
   concurrently, so a global slot is claimed by whichever daemon boots first
   (measured on the sibling router-swap seam: the global shape failed every case at
@@ -8065,6 +8074,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `DoctorPanel::fail_findings` / `fail_findings(report)` hand the report's Fail
   findings to the aggregate's attention builder, and `report_fail_findings`
   builds them alone (no panel, no fidelity line) for `/status/attention`.
+  Given a `GatherBegan`, `report_fail_findings` and `build_gathered` mark the
+  gather ended once the report is built and return its `DoctorGather`
+  (`split_gather` separates it from the panel).
   The synchronous fold from the gathered report plus the pinned router
   snapshot into `DoctorPanel` -- including the shared
   `field_verdict_log::log_field_verdict_snapshot` call -- is split into
