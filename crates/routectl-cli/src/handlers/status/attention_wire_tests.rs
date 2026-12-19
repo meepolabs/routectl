@@ -208,11 +208,35 @@ impl Change {
         }
     }
 
+    /// Put the credential store back the way it was before the change.
+    fn undo(self, home: &Home) {
+        match self {
+            Self::Repair => home.break_store(),
+            Self::Break => home.repair_store(),
+        }
+    }
+
     /// The doctor item's state once the change is seen.
     const fn seen(self) -> &'static str {
         match self {
             Self::Repair => "recovered",
             Self::Break => "active",
+        }
+    }
+
+    /// What a read-only read that saw the change shows: its own finding
+    /// active and undated, or nothing where it saw none; and its
+    /// `doctor_fail` count.
+    fn read_only_shows(self, key: &str) -> (BTreeMap<String, (Value, Value, Value)>, u64) {
+        match self {
+            Self::Repair => (BTreeMap::new(), 0),
+            Self::Break => (
+                BTreeMap::from([(
+                    key.to_string(),
+                    (Value::from("active"), Value::Null, Value::Null),
+                )]),
+                1,
+            ),
         }
     }
 
@@ -422,6 +446,81 @@ async fn a_gather_that_begins_after_a_completed_report_applies_after_that_read()
         );
         assert_eq!(doctor_items(&next), b_items, "{case}: next read {next}");
     }
+}
+
+/// A gather that began while an applied read was still inside its own
+/// gather is read-only, even when it observed a change and reaches the memory
+/// last. Read A has built its report and stalls inside its gather, before the
+/// gather is marked ended; the change lands; read B gathers it and waits
+/// before it samples; A finishes and applies; B then finishes. B's reply shows
+/// its own observation undated and records nothing, so once the change is
+/// undone the next read shows exactly what A did. Both routes, both
+/// directions of change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn a_gather_that_began_inside_an_applied_gather_is_read_only() {
+    let mut failures = Vec::new();
+    for uri in ["/status", "/status/attention"] {
+        for change in [Change::Repair, Change::Break] {
+            // Arrange
+            let case = format!("{uri} {change:?}");
+            let (state, _gathers, home) = doctor_state();
+            let hooks = &state.test_hooks;
+            change.before(&home);
+            let first = attention_of(&state, uri).await;
+            let spawn_read = || {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move { attention_of(&state, uri).await })
+            };
+
+            // Act
+            hooks.hold_in_gather.arm();
+            let a = spawn_read();
+            hooks.hold_in_gather.arrived().await;
+            change.apply(&home);
+            hooks.hold_before_sample.arm();
+            let b = spawn_read();
+            hooks.hold_before_sample.arrived().await;
+            hooks.hold_in_gather.release();
+            let a = a.await.expect("A finishes");
+            hooks.hold_before_sample.release();
+            let b = b.await.expect("B finishes");
+            change.undo(&home);
+            let next = attention_of(&state, uri).await;
+
+            // Assert
+            let a_items = doctor_items(&a);
+            assert_eq!(
+                a_items,
+                doctor_items(&first),
+                "premise {case}: A saw the doctor before the change: first {first} A {a}"
+            );
+            let b_items = doctor_items(&b);
+            let key = a_items
+                .keys()
+                .chain(b_items.keys())
+                .next()
+                .unwrap_or_else(|| panic!("premise {case}: one doctor item: A {a} B {b}"))
+                .clone();
+            let (b_expected, b_doctor_fail) = change.read_only_shows(&key);
+            let b_counts = &b["data"]["counts"];
+            if b["data"]["coverage"]["doctor"] != "current"
+                || b_items != b_expected
+                || b_counts["doctor_fail"] != b_doctor_fail
+                || b_counts["recovered"] != 0
+            {
+                failures.push(format!(
+                    "{case}: B reply {b_items:?} counts {b_counts}, \
+                     expected {b_expected:?} with doctor_fail {b_doctor_fail}"
+                ));
+            }
+            let next_items = doctor_items(&next);
+            if next_items != a_items {
+                failures.push(format!("{case}: next read {next_items:?}, A {a_items:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// Every variant of an enum, guarded by an exhaustive match so an added
