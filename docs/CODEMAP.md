@@ -10074,7 +10074,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `tests/common/replay/loader.rs` -- on-disk fixture format (`FixtureMeta`,
   `Fixture`, `ReplayError`), `load_fixture`, and the two corpus walks:
   `discover_fixtures` (flat live-box root) / `discover_driver_fixtures`
-  (`<root>/<lane>/<case_id>__<driver>__<config_variant>`)
+  (`<root>/<lane>/<case_id>__<driver>__<config_variant>`); the driver-leaf
+  grammar (`LEAF_SEP`, `is_leaf_token`) and the diagnostic fixture name
+  (`fixture_label` by `NameForm`: a committed driver leaf prints as is,
+  any other name by walk position and length only)
 - `tests/common/replay/plant.rs` -- the one writer of a synthetic fixture
   corpus in a tempdir (`plant_fixture`, `plant_fixture_with_bodies`,
   `plant_driver_case`, `plant_unloadable_driver_case`, `current_meta`,
@@ -10090,13 +10093,16 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   `driver_root`), the private-corpus loader and run outcome
   (`load_private_corpus`, `CorpusUnavailable`, `CorpusCounts`, `ReplayTally`,
   `DiagnosticOutcome`: UNAVAILABLE / UNUSABLE / DIFFERENCE / pass),
-  `error_class`, `headers_from_pairs`, `FixtureOutcome`, the
+  `error_class`, `headers_from_pairs` (refused pairs reported through
+  `malformed_header_note`), `private_root_label`, `FixtureOutcome`, the
   `meta.ingress_kind` adapter lookup (`ingress_for_kind`,
   `parse_fixture_canonical`), the residual enrichment skip
   (`enrichment_skip_reason`), and the bounded failure reporter
   (`bounded_body_diff`, `bounded_path`, `diverges_only_in_messages`)
 - `tests/common/replay/lane.rs` -- derived lane class (`lane_class`,
-  `resolve_egress`) and the wire-conservation exception table
+  `resolve_egress`), the closed-list diagnostic labels for captured kinds
+  (`ingress_kind_label`, `provider_kind_label`), and the wire-conservation
+  exception table
   (`all_exceptions`, `unexplained`, `unexplained_for_fixture`,
   `normalize_ingress_for_lane`, and the pair-aware form a corpus walk uses,
   `normalize_ingress_for_pair` / `system_turns_were_lifted` /
@@ -10121,7 +10127,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   (`parse_sse_events`, `SseEventCmp`) and pairwise-equality comparator
 - `tests/common/replay/vocabulary.rs` -- the closed protocol vocabulary
   (`Scope`, `KeyRule`, `key_rule`) deciding which key names and values the
-  bounded divergence reporter may print at each structural position
+  bounded divergence reporter may print at each structural position, plus
+  the same closed-list rule for other captured tokens: `closed_label` for
+  kinds and `header_name_label` over `STANDARD_HEADER_NAMES` for header
+  names
 - `tests/server.rs` -- end-to-end axum server tests with wiremock upstreams
 - `tests/hot_reload.rs` -- file-watch hot-reload integration tests;
   boots `serve_on_listener` against a tempdir-rooted config.toml +
@@ -10388,7 +10397,7 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   diagnostic run by exact name, its outcomes driven from planted corpora
 - `tests/replay_harness.rs` -- unit coverage over hand-built fixtures for the
   `meta.ingress_kind` adapter lookup, the residual enrichment skip, and the
-  value-bounded failure reporter; owns the `replay_harness/*_tests.rs`
+  bounded failure reporter (`bounded_body_diff`); owns the `replay_harness/*_tests.rs`
   modules that test the shared `common::replay` helpers
 - `tests/replay_harness/conservation_tests.rs` -- tests of the conservation
   adjudicator, gated-lane resolver, and translation baseline reader
@@ -10397,7 +10406,9 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
 - `tests/replay_harness/gated_lanes_tests.rs` -- tests of the
   `gated_lanes.txt` reader, including the committed list
 - `tests/replay_harness/harness_tests.rs` -- tests of the fixture roots, the
-  private-corpus loader and outcome classification, and `error_class`
+  private-corpus loader and outcome classification, `error_class`, and the
+  bounded diagnostics (vocabulary-gated paths and values, fixture and root
+  labels, malformed-header notes)
 - `tests/replay_harness/json_diff_tests.rs` -- tests of the structural JSON
   and header comparators
 - `tests/replay_harness/lane_tests.rs` -- tests of lane-class derivation and
