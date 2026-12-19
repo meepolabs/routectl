@@ -6530,7 +6530,8 @@ should read `panels.attention` from it rather than also polling
   history unchanged; that read lists its own findings with null `since_ms`
   and `recovered_at_ms`, and may also list recorded recoveries. A doctor
   result applies on its own order even when the same read's router sample
-  is older. No item carries a time later than the read's own instant.
+  is older. On such an out-of-order read, no `since_ms` or `recovered_at_ms`
+  is later than that read's own instant.
 
 The kinds form a closed set: `pool_empty` (a pool with seats configured and
 none usable; the only `broken` kind), `provider_failing` (two or more

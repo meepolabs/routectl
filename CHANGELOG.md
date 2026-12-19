@@ -12,6 +12,13 @@ standalone release tags; their changes are folded into the 0.4.0 and
 
 ### Changed
 
+- **Concurrent status reads keep the needs-attention list in order.** Two `/status` or `/status/attention`
+  reads that finish in a different order than they observed the daemon no longer reverse each other: an item
+  is not shown recovered before it was first seen, and its `since_ms` does not restart. Router and daemon items
+  are ordered by when each read sampled them, and `doctor_failure` items by when each read's doctor gather ran.
+  A read that is older for a source leaves that source's history unchanged and lists only what agrees with it,
+  so on such a read a `doctor_failure` item can arrive with a null `since_ms` and `recovered_at_ms`. Sequential
+  reads are unchanged.
 - **An attempt deadline is now the `timeout` failure class.** A completion or token count that outlives
   `request_timeout_ms`, or a stream with no content within `stream_first_byte_timeout_ms`, logs and records
   `timeout` instead of `network-error`. A completion's same-target retries after a deadline follow
