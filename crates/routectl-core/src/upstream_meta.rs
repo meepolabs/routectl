@@ -95,6 +95,10 @@ pub struct UpstreamMeta {
     /// stamp it, which a render must treat as a foreign dialect. Not a
     /// quota family.
     pub wire_dialect: Option<IngressDialect>,
+    /// Whether the upstream marked this chunk's reply as a refusal. Read
+    /// only to keep a refused turn from counting as capability evidence;
+    /// never rendered. See [`Self::refused`].
+    refused: bool,
 }
 
 impl UpstreamMeta {
@@ -111,6 +115,7 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            refused: false,
         }
     }
 
@@ -125,6 +130,7 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            refused: false,
         }
     }
 
@@ -139,6 +145,7 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            refused: false,
         }
     }
 
@@ -153,6 +160,7 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: None,
             wire_dialect: None,
+            refused: false,
         }
     }
 
@@ -172,6 +180,7 @@ impl UpstreamMeta {
             }),
             openai_responses: None,
             wire_dialect: None,
+            refused: false,
         }
     }
 
@@ -187,6 +196,7 @@ impl UpstreamMeta {
             openai_chat: None,
             openai_responses: Some(envelope),
             wire_dialect: None,
+            refused: false,
         }
     }
 
@@ -234,6 +244,31 @@ impl UpstreamMeta {
             .and_then(|envelope| envelope.created_at)
     }
 
+    /// A carrier holding only the mark that the upstream refused this
+    /// chunk's reply.
+    #[must_use]
+    pub fn refusal() -> Self {
+        Self {
+            refused: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the upstream marked this chunk's reply as a refusal. Sticky
+    /// across [`Self::merge`]. A reader of capability evidence treats a
+    /// stream with any refused chunk as refused; nothing renders it.
+    pub const fn refused(&self) -> bool {
+        self.refused
+    }
+
+    /// This carrier with the refusal mark removed, for a reader that must
+    /// see the carrier as it would be without one.
+    #[must_use]
+    pub const fn without_refusal(mut self) -> Self {
+        self.refused = false;
+        self
+    }
+
     /// True when this carrier holds a provider quota family. Opening usage
     /// alone is not a quota reading, so a one-shot quota consumer must keep
     /// waiting past a carrier for which this is false.
@@ -264,6 +299,7 @@ impl UpstreamMeta {
                 (mine, theirs) => mine.or(theirs),
             },
             wire_dialect: self.wire_dialect.or(other.wire_dialect),
+            refused: self.refused || other.refused,
         }
     }
 

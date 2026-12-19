@@ -210,6 +210,10 @@ pub struct ResponsesStreamState {
     /// The request's wire tap, for declaring a removal on a compared
     /// response leg.
     wire_tap: Option<WireTap>,
+    /// Sticky: set once a refusal event arrives, whether or not the event
+    /// itself is carried to the client. Marks the terminal chunk's carrier
+    /// refused.
+    saw_refusal: bool,
 }
 
 impl ResponsesStreamState {
@@ -247,6 +251,7 @@ impl ResponsesStreamState {
         event: ResponsesStreamEvent,
     ) -> Result<Vec<ChatChunk>> {
         let kind = event.kind.clone();
+        self.saw_refusal |= kind.starts_with(REFUSAL_EVENT_PREFIX);
         let carried = self.event_carriage(&kind, &event);
         let result = self.dispatch_event(provider_id, &kind, event);
         if is_terminal_event(&kind) {
@@ -909,6 +914,7 @@ impl ResponsesStreamState {
             )
         });
         let has_function_call = has_function_call_in_body || self.saw_function_call;
+        let refused = self.saw_refusal || has_refusal_part(&resp.output);
         let incomplete_reason = resp
             .incomplete_details
             .as_ref()
@@ -955,7 +961,10 @@ impl ResponsesStreamState {
                 finish_reason,
                 matched_stop_sequence: None,
             }],
-            upstream_meta: self.completed_meta(usage_delta.is_some(), response_members),
+            upstream_meta: mark_refused(
+                self.completed_meta(usage_delta.is_some(), response_members),
+                refused,
+            ),
             usage: usage_delta,
             opaque_events: Vec::new(),
         });
@@ -1446,6 +1455,34 @@ pub fn parse_data_line(provider_id: &str, data: &str) -> Result<ResponsesStreamE
     Ok(event)
 }
 
+/// The type prefix of the stream events that carry a refusal part
+/// (`response.refusal.delta`, `response.refusal.done`).
+const REFUSAL_EVENT_PREFIX: &str = "response.refusal.";
+
+/// `meta` with the refusal mark merged in when `refused`.
+fn mark_refused(meta: Option<UpstreamMeta>, refused: bool) -> Option<UpstreamMeta> {
+    if !refused {
+        return meta;
+    }
+    Some(meta.map_or_else(UpstreamMeta::refusal, |meta| {
+        meta.merge(UpstreamMeta::refusal())
+    }))
+}
+
+/// Whether a terminal body's output holds a message with a refusal part.
+fn has_refusal_part(output: &[super::response_types::ResponseOutputItem]) -> bool {
+    output.iter().any(|item| {
+        matches!(
+            item,
+            super::response_types::ResponseOutputItem::Message { content, .. }
+                if content.iter().any(|part| matches!(
+                    part,
+                    super::response_types::ResponsesOutputContent::Refusal { .. }
+                ))
+        )
+    })
+}
+
 /// Extension trait for `serde_json::Result<ResponsesResponse>` so the
 /// completed-event handler can produce a default body on parse failure
 /// without ever panicking. Default body has status=None which falls
@@ -1495,3 +1532,7 @@ mod passthrough_tests;
 #[cfg(test)]
 #[path = "sse_reasoning_part_tests.rs"]
 mod reasoning_part_tests;
+
+#[cfg(test)]
+#[path = "sse_refusal_tests.rs"]
+mod refusal_tests;

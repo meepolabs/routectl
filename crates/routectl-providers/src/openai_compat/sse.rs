@@ -339,12 +339,14 @@ pub(crate) fn parse_event_capturing(
     lift_chunk_usage_subbags(&mut val);
     let usage_members = split_usage_members(&mut val);
     let usage_members = if captures { usage_members } else { Map::new() };
+    let refused = carries_refusal(&val);
 
     apply_chunk_dialect(id, &mut val, dialect, reasoning_index)?;
 
     let fingerprint = system_fingerprint_of(&val);
     let chunk: ChatChunk = serde_json::from_value(val)
         .map_err(|e| Error::normalize_response(id, format!("chunk deserialize: {e}")))?;
+    let chunk = mark_refused(chunk, refused);
 
     Ok(Some(carry_system_fingerprint(
         mark_reported_usage(carry_chunk_members(
@@ -353,6 +355,33 @@ pub(crate) fn parse_event_capturing(
         )),
         fingerprint,
     )))
+}
+
+/// Whether any choice's delta carries a refusal: a non-empty `refusal`
+/// string. A `null` or empty member, as some upstreams send on every chunk,
+/// is not one.
+fn carries_refusal(val: &Value) -> bool {
+    val.get("choices")
+        .and_then(Value::as_array)
+        .is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                choice
+                    .pointer("/delta/refusal")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.is_empty())
+            })
+        })
+}
+
+/// `chunk` with the refusal mark merged into its carrier when `refused`.
+fn mark_refused(mut chunk: ChatChunk, refused: bool) -> ChatChunk {
+    if refused {
+        chunk.upstream_meta = Some(match chunk.upstream_meta.take() {
+            Some(meta) => meta.merge(UpstreamMeta::refusal()),
+            None => UpstreamMeta::refusal(),
+        });
+    }
+    chunk
 }
 
 /// Chunk top-level members the canonical `ChatChunk` serializes. The Chat
@@ -807,6 +836,7 @@ impl ThinkTagAccumulator {
         }
 
         let members = captured_chunk_members(&val, self.captures);
+        let refused = carries_refusal(&val);
         let chunk_id = val
             .get("id")
             .and_then(|v| v.as_str())
@@ -892,14 +922,17 @@ impl ThinkTagAccumulator {
         } else {
             Map::new()
         };
-        let chunk = ChatChunk {
-            id: chunk_id,
-            model,
-            choices: new_choices,
-            usage,
-            opaque_events: Vec::new(),
-            upstream_meta: None,
-        };
+        let chunk = mark_refused(
+            ChatChunk {
+                id: chunk_id,
+                model,
+                choices: new_choices,
+                usage,
+                opaque_events: Vec::new(),
+                upstream_meta: None,
+            },
+            refused,
+        );
         let chunk = mark_reported_usage(carry_chunk_members(
             carry_usage_members(chunk, usage_members),
             members,
@@ -1017,6 +1050,10 @@ fn longest_partial_tag_suffix(s: &str, tag: &str) -> usize {
 #[cfg(test)]
 #[path = "sse_chunk_members_tests.rs"]
 mod chunk_members_tests;
+
+#[cfg(test)]
+#[path = "sse_refusal_tests.rs"]
+mod refusal_tests;
 
 #[cfg(test)]
 mod tests {

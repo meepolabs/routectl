@@ -6,6 +6,8 @@
 //! fallback WARN shows the stream's opening shape without carrying any
 //! text, ids, model names or token counts.
 
+use std::borrow::Cow;
+
 use routectl_core::{
     ChatChunk, OpaqueSseEvent, OpenAiChatEnvelope, ResponsesEnvelope, UpstreamMeta,
 };
@@ -30,7 +32,7 @@ pub(super) fn precontent_kind(chunk: &ChatChunk) -> &'static str {
         "finish"
     } else if chunk.usage.is_some() {
         "usage"
-    } else if chunk.upstream_meta.is_some() {
+    } else if classified_meta(chunk).is_some() {
         "upstream_meta"
     } else if chunk.choices.is_empty() {
         "empty_choices"
@@ -51,10 +53,7 @@ pub(super) fn is_empty_reasoning_only(chunk: &ChatChunk) -> bool {
     };
     let delta = &choice.delta;
     chunk.usage.is_none()
-        && chunk
-            .upstream_meta
-            .as_ref()
-            .is_none_or(is_chat_member_carriage)
+        && classified_meta(chunk).is_none_or(|meta| is_chat_member_carriage(&meta))
         && chunk.opaque_events.is_empty()
         && choice.index == 0
         && choice.finish_reason.is_none()
@@ -78,10 +77,8 @@ pub(super) fn is_carriage_only(chunk: &ChatChunk) -> bool {
             .opaque_events
             .iter()
             .all(|event| matches!(event, OpaqueSseEvent::KnownEventExtras { .. }));
-    let (meta_is_carriage, carries_items) = chunk
-        .upstream_meta
-        .as_ref()
-        .map_or((true, false), carriage_meta);
+    let (meta_is_carriage, carries_items) =
+        classified_meta(chunk).map_or((true, false), |meta| carriage_meta(&meta));
     (carries_events || carries_items)
         && meta_is_carriage
         && chunk.usage.is_none()
@@ -95,6 +92,35 @@ pub(super) fn is_carriage_only(chunk: &ChatChunk) -> bool {
                 && delta.reasoning_details.is_empty()
                 && delta.tool_calls.is_none()
         })
+}
+
+/// The carrier these labels and predicates read. An unmarked carrier is
+/// the chunk's own, borrowed as it is. A refusal is evidence for the fold,
+/// not a pre-content shape, so a marked carrier reads as the same carrier
+/// unmarked, and as none when the mark was all it held: a refused chunk is
+/// buffered, coalesced, counted and labelled as the same chunk unmarked.
+fn classified_meta(chunk: &ChatChunk) -> Option<Cow<'_, UpstreamMeta>> {
+    let meta = chunk.upstream_meta.as_ref()?;
+    if !meta.refused() {
+        return Some(Cow::Borrowed(meta));
+    }
+    let unmarked = meta.clone().without_refusal();
+    (unmarked != UpstreamMeta::default()).then_some(Cow::Owned(unmarked))
+}
+
+/// Carry `dropped`'s refusal mark onto `kept`, the buffered chunk a
+/// coalesced duplicate collapses into, so the fold still sees it.
+pub(super) fn carry_refusal(kept: &mut ChatChunk, dropped: &ChatChunk) {
+    if dropped
+        .upstream_meta
+        .as_ref()
+        .is_some_and(UpstreamMeta::refused)
+    {
+        kept.upstream_meta = Some(match kept.upstream_meta.take() {
+            Some(meta) => meta.merge(UpstreamMeta::refusal()),
+            None => UpstreamMeta::refusal(),
+        });
+    }
 }
 
 /// Whether `meta` holds nothing but carriage, and whether it carries any

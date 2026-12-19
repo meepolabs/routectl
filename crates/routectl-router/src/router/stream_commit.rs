@@ -15,7 +15,9 @@ use routectl_core::{
 use super::attempt_opening::{AttemptGuard, AttemptOpening};
 use super::breaker_transition;
 use super::outcome_rule::{BreakerOutcome, breaker_outcome, reset_hint_clamped_to};
-use super::precontent::{is_carriage_only, is_empty_reasoning_only, precontent_summary};
+use super::precontent::{
+    carry_refusal, is_carriage_only, is_empty_reasoning_only, precontent_summary,
+};
 
 /// Wrap an upstream stream so the breaker settles exactly once, on whichever
 /// of three exits the stream takes first:
@@ -326,8 +328,9 @@ pub(super) async fn try_stream_with_first_content(
                 return Ok(merged.boxed());
             }
             Some(Ok(chunk)) if is_empty_reasoning_only(&chunk) => {
-                if !buffered.last().is_some_and(is_empty_reasoning_only) {
-                    buffered.push(chunk);
+                match buffered.last_mut() {
+                    Some(last) if is_empty_reasoning_only(last) => carry_refusal(last, &chunk),
+                    _ => buffered.push(chunk),
                 }
                 // Uncounted chunks leave the loop unbounded: an upstream
                 // that is always ready would never return Pending, and the

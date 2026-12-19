@@ -25,7 +25,8 @@ use std::{fmt, io};
 use futures::stream::{BoxStream, StreamExt as _};
 use routectl_core::{
     ChatChunk, ChatResponse, Choice, ContentPart, KnownContentPart, Message, MessageContent,
-    OpaqueSseEvent, ReasoningDetail, ReasoningDetailKind, Result, Role, Usage, UsageDelta,
+    OpaqueSseEvent, ReasoningDetail, ReasoningDetailKind, Result, Role, UpstreamMeta, Usage,
+    UsageDelta,
 };
 use serde_json::Value;
 
@@ -164,6 +165,7 @@ pub(super) struct EvidenceFold {
     has_reasoning_details: bool,
     has_tool_call: bool,
     has_search_evidence: bool,
+    refused: bool,
     text: String,
     /// Bytes of `server_tool_use` as serialized, charged to the budget.
     server_tool_use_bytes: usize,
@@ -204,6 +206,10 @@ impl EvidenceFold {
             }
             merge_usage(self.usage.get_or_insert_with(Usage::default), delta);
         }
+        self.refused |= chunk
+            .upstream_meta
+            .as_ref()
+            .is_some_and(UpstreamMeta::refused);
         for choice in &chunk.choices {
             if *self.choice_index.get_or_insert(choice.index) != choice.index {
                 self.spoil();
@@ -232,6 +238,8 @@ impl EvidenceFold {
 
     /// The minimal response the detectors read, or `None` when the fold was
     /// spoiled (more than one choice, or past [`STREAM_EVIDENCE_BYTE_CAP`]).
+    /// A stream the upstream marked refused folds to a message whose refusal
+    /// is set, so the clean-stop gate rejects it as it does a complete one.
     pub(super) fn finish(self) -> Option<ChatResponse> {
         if self.spoiled {
             return None;
@@ -267,7 +275,7 @@ impl EvidenceFold {
             tool_calls: self
                 .has_tool_call
                 .then(|| vec![Value::Object(serde_json::Map::new())]),
-            refusal: None,
+            refusal: self.refused.then(String::new),
             extras: serde_json::Map::new(),
         };
         Some(ChatResponse {
@@ -394,3 +402,15 @@ fn placeholder_reasoning_detail() -> ReasoningDetail {
 #[cfg(test)]
 #[path = "stream_evidence_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stream_refusal_evidence_tests.rs"]
+mod refusal_tests;
+
+#[cfg(all(test, feature = "openai-responses"))]
+#[path = "stream_refusal_dispatch_tests.rs"]
+mod refusal_dispatch_tests;
+
+#[cfg(test)]
+#[path = "stream_refusal_wire_tests.rs"]
+mod refusal_wire_tests;

@@ -1951,6 +1951,10 @@ mod carried_excerpt_reader_tests;
 mod stream_evidence_settle_tests;
 
 #[cfg(test)]
+#[path = "stream_refusal_settle_tests.rs"]
+mod stream_refusal_settle_tests;
+
+#[cfg(test)]
 #[path = "ingress_observation_tests.rs"]
 mod ingress_observation_tests;
 
