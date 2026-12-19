@@ -537,6 +537,29 @@ mod tests {
     }
 
     #[test]
+    fn a_scripted_account_refresh_has_the_shape_a_codex_refresh_produces() {
+        let access = jwt(serde_json::json!({
+            "exp": 1_900_000_000_u64,
+            "https://api.openai.com/auth": { "chatgpt_account_id": "acc-refreshed" }
+        }));
+        let body =
+            serde_json::json!({ "access_token": access, "token_type": "Bearer" }).to_string();
+        let refreshed =
+            map_to_record(parse_token_response_json(&body).unwrap(), Some("RT")).unwrap();
+
+        let scripted = crate::oauth::store::scripted::ScriptedRefresh::MintWithAccount(
+            "tok".into(),
+            "acc-refreshed".into(),
+        )
+        .to_result()
+        .unwrap();
+
+        assert_eq!(scripted.account.account_id, refreshed.account.account_id);
+        assert_eq!(scripted.session_id, refreshed.session_id);
+        assert!(refreshed.session_id.is_none());
+    }
+
+    #[test]
     fn exchange_jwt_exp_and_account_id_populate_record() {
         // exp = now + 3600 and the chatgpt_account_id claim must land in
         // expires_at_unix and account.account_id respectively.

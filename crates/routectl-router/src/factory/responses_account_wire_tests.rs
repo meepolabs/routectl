@@ -108,6 +108,12 @@ impl SecretStore for SeatStore {
             _ => None,
         }
     }
+    async fn credential(&self, sr: &SecretRef) -> routectl_core::Result<routectl_core::Credential> {
+        match sr {
+            SecretRef::OAuth { .. } => self.oauth.credential(sr).await,
+            _ => self.fallback.credential(sr).await,
+        }
+    }
 }
 
 /// A scratch store holding `seats`; the guard keeps the file alive.

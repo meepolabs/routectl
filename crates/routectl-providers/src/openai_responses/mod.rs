@@ -236,14 +236,14 @@ impl Provider for OpenAiResponsesProvider {
         trace_outgoing_body(PROVIDER_KIND, &self.cfg.id, &body);
         routectl_core::trace_structural_summary("outgoing", PROVIDER_KIND, &self.cfg.id, &body);
 
-        // Per-request token resolution: for static refs this hits the
+        // Per-request credential resolution: for static refs this hits the
         // in-memory `StaticToken` cache; for `oauth://<provider>` refs
-        // this re-reads the credentials store so rotation is picked up
-        // without a daemon restart. Resolved once here, then threaded
-        // into `build_headers` -> `auth::apply`.
-        let token = self.cfg.auth.token().await?;
+        // this re-reads the credentials store so rotation or a re-login is
+        // picked up without a daemon restart. Token and login identity are
+        // read together here, then threaded into `build_headers`.
+        let credential = self.cfg.auth.credential().await?;
 
-        let rb = self.build_headers(self.client.post(self.responses_url()), &req, &token)?;
+        let rb = self.build_headers(self.client.post(self.responses_url()), &req, &credential)?;
         // Serialize to bytes once: the wire tap records them, the mantle
         // signer signs over them, and they are what is transmitted. The
         // content-type is stamped explicitly (rather than via `.json()`) so
@@ -462,10 +462,10 @@ impl Provider for OpenAiResponsesProvider {
         trace_outgoing_body(PROVIDER_KIND, &self.cfg.id, &body);
         routectl_core::trace_structural_summary("outgoing", PROVIDER_KIND, &self.cfg.id, &body);
 
-        // Per-request token resolution; see the note in `complete()`.
-        let token = self.cfg.auth.token().await?;
+        // Per-request credential resolution; see the note in `complete()`.
+        let credential = self.cfg.auth.credential().await?;
 
-        let rb = self.build_headers(self.client.post(self.responses_url()), &req, &token)?;
+        let rb = self.build_headers(self.client.post(self.responses_url()), &req, &credential)?;
         // See complete(): serialize once, deposit, sign and send the same
         // bytes with an explicit content-type.
         let body_bytes = crate::wire_declare::serialize_and_deposit(&req, &body)

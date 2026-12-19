@@ -71,7 +71,23 @@ pub async fn build_router_from_config(
 ) -> Result<Router> {
     let opts =
         routectl_router::BuildOptions::new().with_normalize_tools(config.cache.normalize_tools);
+    #[cfg(test)]
+    let opts = test_build_options::current().unwrap_or(opts);
     build_router_with_options(config, secrets, opts).await
+}
+
+/// Build options a test installs for every router built inside one task,
+/// boot and reload rebuilds alike, so a provider the reload rebuilds keeps
+/// the test's loopback and scratch-jar seams.
+#[cfg(test)]
+pub mod test_build_options {
+    tokio::task_local! {
+        pub static OPTIONS: routectl_router::BuildOptions;
+    }
+
+    pub(super) fn current() -> Option<routectl_router::BuildOptions> {
+        OPTIONS.try_with(Clone::clone).ok()
+    }
 }
 
 /// [`build_router_from_config`] with every openai-responses provider's cookie

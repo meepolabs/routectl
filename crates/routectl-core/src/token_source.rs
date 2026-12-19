@@ -43,6 +43,56 @@ pub trait TokenSource: Send + Sync + std::fmt::Debug {
     async fn on_auth_failure(&self) -> Result<()> {
         Ok(())
     }
+
+    /// The current token together with the login identity stored with it,
+    /// read as one generation. Default: [`Self::token`] with no identity,
+    /// for a source that has no stored login behind it. A managed-login
+    /// source overrides this so a caller never pairs a new token with
+    /// identity read from an earlier login.
+    async fn credential(&self) -> Result<Credential> {
+        Ok(Credential {
+            token: self.token().await?,
+            identity: None,
+        })
+    }
+}
+
+/// One credential generation: the token to send and, for a managed login,
+/// the identity recorded in the same stored record.
+#[derive(Clone)]
+pub struct Credential {
+    /// The bearer or API key to send.
+    pub token: String,
+    /// The stored login's identity, or `None` when the source keeps no
+    /// login record (a static key).
+    pub identity: Option<CredentialIdentity>,
+}
+
+/// The identity fields of one stored login, read with its token.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct CredentialIdentity {
+    /// The account id the login recorded, if any.
+    pub account_id: Option<String>,
+    /// The per-login session id, if any.
+    pub session_id: Option<String>,
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credential")
+            .field("token", &"[REDACTED]")
+            .field("identity", &self.identity)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for CredentialIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialIdentity")
+            .field("account_id", &self.account_id.is_some())
+            .field("session_id", &self.session_id.is_some())
+            .finish()
+    }
 }
 
 /// Cached-string token. Used for `env://`, `file://`, and `literal:`
@@ -96,6 +146,29 @@ mod tests {
         let dbg = format!("{s:?}");
         assert!(!dbg.contains("sk-secret-123"));
         assert!(dbg.contains("REDACTED"));
+    }
+
+    #[tokio::test]
+    async fn a_static_token_credential_carries_the_token_and_no_identity() {
+        let s: Arc<dyn TokenSource> = Arc::new(StaticToken::new("sk-foo"));
+        let credential = s.credential().await.unwrap();
+        assert_eq!(credential.token, "sk-foo");
+        assert!(credential.identity.is_none());
+    }
+
+    #[test]
+    fn credential_debug_shows_no_value() {
+        let credential = Credential {
+            token: "sk-secret-123".into(),
+            identity: Some(CredentialIdentity {
+                account_id: Some("acct-secret-456".into()),
+                session_id: Some("sess-secret-789".into()),
+            }),
+        };
+        let dbg = format!("{credential:?}");
+        for value in ["sk-secret-123", "acct-secret-456", "sess-secret-789"] {
+            assert!(!dbg.contains(value), "Debug renders a credential value");
+        }
     }
 
     #[tokio::test]

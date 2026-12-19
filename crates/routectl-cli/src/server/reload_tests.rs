@@ -2165,3 +2165,6 @@ mod placeholder_lapse;
 
 #[path = "reload_forget_readings_tests.rs"]
 mod forget_readings;
+
+#[path = "reload_identity_tests.rs"]
+mod identity;

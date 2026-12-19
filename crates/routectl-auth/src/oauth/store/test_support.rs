@@ -210,6 +210,11 @@ impl OAuthFlow for CountingFlow {
         }
         match self.outcome.lock().unwrap().clone() {
             ScriptedRefresh::Mint(at) => Ok(rec_named(&at, unix_now() + 3600)),
+            ScriptedRefresh::MintWithAccount(at, account) => {
+                let mut rec = rec_named(&at, unix_now() + 3600);
+                rec.account.account_id = Some(account);
+                Ok(rec)
+            }
             ScriptedRefresh::RefreshExpired => Err(OAuthError::RefreshExpired("anthropic".into())),
             ScriptedRefresh::Transient => {
                 Err(OAuthError::Network("simulated upstream outage".into()))

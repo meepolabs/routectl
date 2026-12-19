@@ -2292,7 +2292,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `src/factory/mod.rs` -- provider-factory module root; declares the private
   `beta_floor_warnings`/`build`/`inert_provider`/`plan`/`validate`/
   `validate_state_keys`/`warnings` submodules (plus cfg(`openai-responses`)
-  `installation_id` and cfg(`bedrock`) `validate_region`) and re-exports the
+  `installation_id` and `login_identity`, and cfg(`bedrock`) `validate_region`) and re-exports the
   crate-facing surface (`build_provider`, `build_provider_with_options`,
   `build_resolved_models`, `build_resolved_models_reported`,
   `pool_member_refusals`, `ResolvedModelBuild`, `BuildOptions`
@@ -2326,6 +2326,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   alone for `config check`. A bare `oauth://<vendor>` resolves to that
   account's default seat only. Installs the resolved codex identity and the
   client-identity verdict from the plan
+- `src/factory/login_identity.rs` -- resolves the managed Responses token and session together and applies account reference precedence
 - `src/factory/inert_provider.rs` -- the provider a pool-backed model
   projects when none of its seats built (every member a placeholder); never
   dialed, every method refuses a local `credential_unusable`

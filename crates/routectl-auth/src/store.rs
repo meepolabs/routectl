@@ -65,6 +65,19 @@ pub trait SecretStore: Send + Sync {
         Ok(None)
     }
 
+    /// Resolve a reference to its current secret together with the login
+    /// identity stored with it, as one generation. Default: [`Self::get`]
+    /// with no identity: `env://`, `file://` and `literal:` refs keep no
+    /// login record. The OAuth store overrides this to return the token,
+    /// account id and session id of one stored record, the record a
+    /// refresh committed included.
+    async fn credential(&self, secret_ref: &SecretRef) -> Result<routectl_core::Credential> {
+        Ok(routectl_core::Credential {
+            token: self.get(secret_ref).await?,
+            identity: None,
+        })
+    }
+
     /// Enumerate the concrete seat refs a (possibly pooled) credential
     /// reference resolves to. Default: a single-element vec echoing the
     /// input ref -- `env://`, `file://`, `literal:`, and an already-pinned

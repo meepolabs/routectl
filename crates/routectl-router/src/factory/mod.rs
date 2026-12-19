@@ -5,6 +5,8 @@ mod build;
 mod inert_provider;
 #[cfg(feature = "openai-responses")]
 mod installation_id;
+#[cfg(feature = "openai-responses")]
+mod login_identity;
 mod plan;
 mod validate;
 #[cfg(feature = "bedrock")]

@@ -64,6 +64,8 @@ pub struct BuildOptions {
     pub persist_cookie_jar: bool,
     #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
     cookie_path_for_tests: TestCookiePath,
+    #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
+    host_resolved_for_tests: TestHostResolution,
 }
 
 /// A cookie-jar path a test injects in place of the default resolution.
@@ -83,6 +85,24 @@ impl std::fmt::Debug for TestCookiePath {
     }
 }
 
+/// A loopback address and PEM root a test injects so every openai-responses
+/// provider dials its base URL's host there. Its `Debug` shows only whether
+/// one is set.
+#[cfg(all(feature = "openai-responses", feature = "test-utils"))]
+#[derive(Clone, Default)]
+struct TestHostResolution(Option<(std::net::SocketAddr, Vec<u8>)>);
+
+#[cfg(all(feature = "openai-responses", feature = "test-utils"))]
+impl std::fmt::Debug for TestHostResolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Some(<addr>)"
+        } else {
+            "None"
+        })
+    }
+}
+
 impl Default for BuildOptions {
     fn default() -> Self {
         Self {
@@ -91,6 +111,8 @@ impl Default for BuildOptions {
             persist_cookie_jar: true,
             #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
             cookie_path_for_tests: TestCookiePath::default(),
+            #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
+            host_resolved_for_tests: TestHostResolution::default(),
         }
     }
 }
@@ -128,6 +150,20 @@ impl BuildOptions {
     #[must_use]
     pub fn with_cookie_path_for_tests(mut self, path: std::path::PathBuf) -> Self {
         self.cookie_path_for_tests = TestCookiePath(Some(path));
+        self
+    }
+
+    /// Make every openai-responses provider this build makes dial its base
+    /// URL's host at `addr`, trusting the PEM root `ca_pem`, with no proxy:
+    /// the base URL (and every host-keyed egress decision) is unchanged.
+    #[cfg(all(feature = "openai-responses", feature = "test-utils"))]
+    #[must_use]
+    pub fn with_host_resolved_to_and_root_ca_for_tests(
+        mut self,
+        addr: std::net::SocketAddr,
+        ca_pem: &[u8],
+    ) -> Self {
+        self.host_resolved_for_tests = TestHostResolution(Some((addr, ca_pem.to_vec())));
         self
     }
 }
@@ -223,10 +259,10 @@ pub(super) struct CachedBedrockAuth {
 
 /// Everything one provider construction reads: the entry, the plan taken
 /// over it, the store and the server-wide options.
-struct BuildContext<'a> {
-    name: &'a str,
-    entry: &'a ProviderEntry,
-    plan: &'a ProviderPlan,
+pub(super) struct BuildContext<'a> {
+    pub(super) name: &'a str,
+    pub(super) entry: &'a ProviderEntry,
+    pub(super) plan: &'a ProviderPlan,
     secrets: Arc<dyn SecretStore>,
     opts: BuildOptions,
 }
@@ -446,12 +482,23 @@ fn new_openai_responses(
     opts: &BuildOptions,
 ) -> OpenAiResponsesProvider {
     #[cfg(feature = "test-utils")]
-    if let Some(path) = opts.cookie_path_for_tests.0.clone() {
-        return OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, path);
+    {
+        let provider = match opts.cookie_path_for_tests.0.clone() {
+            Some(path) => OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, path),
+            None => OpenAiResponsesProvider::new(cfg),
+        };
+        match &opts.host_resolved_for_tests.0 {
+            Some((addr, ca_pem)) => {
+                provider.with_host_resolved_to_and_root_ca_for_tests(*addr, ca_pem)
+            }
+            None => provider,
+        }
     }
     #[cfg(not(feature = "test-utils"))]
-    let _ = opts;
-    OpenAiResponsesProvider::new(cfg)
+    {
+        let _ = opts;
+        OpenAiResponsesProvider::new(cfg)
+    }
 }
 
 /// The provider config for an `openai-responses` entry over a base URL.
@@ -484,6 +531,11 @@ async fn openai_responses_config(
         super::installation_id::resolve_installation_id(ctx.opts.mint_installation_id)
     } else {
         None
+    };
+    let auth = if dialect == OpenaiResponsesAuthKind::ChatgptOauth {
+        super::login_identity::with_login_identity(ctx, auth, account_id.clone())?
+    } else {
+        auth
     };
     let mut cfg =
         OpenAiResponsesConfig::new_with_auth(format!("openai-responses:{}", ctx.name), auth);
@@ -936,6 +988,10 @@ impl routectl_core::TokenSource for ManagedToken {
         self.store.get(&self.secret_ref).await
     }
 
+    async fn credential(&self) -> Result<routectl_core::Credential> {
+        self.store.credential(&self.secret_ref).await
+    }
+
     /// Forward upstream-401 notifications to the underlying store.
     /// For `oauth://` refs this lands in `OAuthStore::on_auth_failure`,
     /// which force-refreshes the token through the same per-provider
@@ -1001,17 +1057,29 @@ async fn login_account_id(
     if let Some(id) = ctx.secrets.account_id(secret_ref).await? {
         return Ok(id);
     }
+    Err(missing_account_id(ctx.name, provider, label, is_explicit))
+}
+
+/// The configuration error for a seat of `oauth://<provider>` that records
+/// no ChatGPT account id, naming the login that records one and the config
+/// alternative. `is_explicit` is true when `account_id_ref` named the seat.
+#[cfg(feature = "openai-responses")]
+pub(super) fn missing_account_id(
+    name: &str,
+    provider: &str,
+    label: Option<&str>,
+    is_explicit: bool,
+) -> routectl_core::Error {
     let alternative = if is_explicit {
         "or change `account_id_ref` to a seat that has one"
     } else {
         "or set `account_id_ref` explicitly"
     };
-    Err(routectl_core::Error::Config(format!(
-        "openai-responses provider `{}`: no ChatGPT account id is recorded for \
+    routectl_core::Error::Config(format!(
+        "openai-responses provider `{name}`: no ChatGPT account id is recorded for \
          this seat of `oauth://{provider}`. Run {} first, {alternative}.",
-        ctx.name,
         seat_login_hint(provider, label)
-    )))
+    ))
 }
 
 /// The `routectl login` command, in backticks, that records an account id

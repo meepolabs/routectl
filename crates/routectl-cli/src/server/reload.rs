@@ -452,7 +452,9 @@ async fn apply_config_reload(
 /// case -- routectl's own hourly-ish token auto-refresh, which rewrites
 /// credentials.json with the same keys but new token values -- leaves
 /// the seat set identical and skips the rebuild, so a routine refresh
-/// costs only the cache reload it already performed.
+/// costs only the cache reload it already performed. A same-key re-login
+/// needs no rebuild either: a managed login's bearer and the account and
+/// session ids sent with it are read per request from one stored record.
 pub(super) async fn handle_credentials_reload(
     oauth_store: &Option<Arc<routectl_auth::OAuthStore>>,
     current_config: &Arc<Config>,

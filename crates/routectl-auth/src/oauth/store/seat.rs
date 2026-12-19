@@ -10,9 +10,16 @@ use crate::{CredentialProbeFailure, SecretRef, SecretStore};
 
 use super::{OAuthStore, REFRESH_LEAD_SECS};
 
-#[async_trait]
-impl SecretStore for OAuthStore {
-    async fn get(&self, secret_ref: &SecretRef) -> Result<String> {
+impl OAuthStore {
+    /// The stored record `secret_ref` names, refreshed first when its access
+    /// token is near expiry. Token and identity are read from this one
+    /// record: the cache read, the refresh's re-read under its seat lock and
+    /// the record a refresh commits (or finds superseded) each hand back a
+    /// whole record, never fields read at different times.
+    async fn current_record(
+        &self,
+        secret_ref: &SecretRef,
+    ) -> Result<crate::oauth::types::TokenRecord> {
         let (provider, label) = match secret_ref {
             SecretRef::OAuth { provider, label } => (provider, label),
             other => {
@@ -43,12 +50,31 @@ impl SecretStore for OAuthStore {
                 expires_at_unix = rec.expires_at_unix,
                 "oauth access token near expiry; entering refresh single-flight"
             );
-            let refreshed = self
+            return self
                 .refresh_under_lock(provider, &seat, &rec, false, false)
-                .await?;
-            return Ok(refreshed.access_token.expose().to_string());
+                .await;
         }
-        Ok(rec.access_token.expose().to_string())
+        Ok(rec)
+    }
+}
+
+#[async_trait]
+impl SecretStore for OAuthStore {
+    async fn get(&self, secret_ref: &SecretRef) -> Result<String> {
+        self.current_record(secret_ref)
+            .await
+            .map(|rec| rec.access_token.expose().to_string())
+    }
+
+    async fn credential(&self, secret_ref: &SecretRef) -> Result<routectl_core::Credential> {
+        let rec = self.current_record(secret_ref).await?;
+        Ok(routectl_core::Credential {
+            token: rec.access_token.expose().to_string(),
+            identity: Some(routectl_core::CredentialIdentity {
+                account_id: rec.account.account_id,
+                session_id: rec.session_id,
+            }),
+        })
     }
 
     async fn probe_credential(

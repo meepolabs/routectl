@@ -26,6 +26,9 @@ pub enum ScriptedRefresh {
     /// The refresh succeeds and mints a record with this access token and
     /// an expiry one hour from now.
     Mint(String),
+    /// As [`Self::Mint`], with this account id recorded the way a Codex
+    /// refresh records the token's account claim, and no session id.
+    MintWithAccount(String, String),
     /// The identity provider refuses the refresh token itself.
     RefreshExpired,
     /// The POST fails at the transport layer (connection reset, DNS).
@@ -37,9 +40,14 @@ pub enum ScriptedRefresh {
 
 impl ScriptedRefresh {
     /// The `refresh_token` result this script stands for.
-    pub(super) fn to_result(&self) -> OAuthResult<TokenRecord> {
+    pub(crate) fn to_result(&self) -> OAuthResult<TokenRecord> {
         match self {
             Self::Mint(access) => Ok(token_record(access, unix_now() + 3600)),
+            Self::MintWithAccount(access, account) => {
+                let mut record = token_record(access, unix_now() + 3600);
+                record.account.account_id = Some(account.clone());
+                Ok(record)
+            }
             Self::RefreshExpired => Err(OAuthError::RefreshExpired("scripted".into())),
             Self::Transient => Err(OAuthError::Network("scripted upstream outage".into())),
             Self::TokenEndpoint(status) => Err(OAuthError::TokenEndpoint(format!(

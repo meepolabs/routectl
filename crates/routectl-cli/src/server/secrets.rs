@@ -215,6 +215,16 @@ impl SecretStore for CompositeStore {
         }
     }
 
+    async fn credential(&self, secret_ref: &SecretRef) -> Result<routectl_core::Credential> {
+        match secret_ref {
+            SecretRef::OAuth { .. } => match &self.oauth {
+                Some(oauth) => oauth.credential(secret_ref).await,
+                None => Err(oauth_unavailable_err()),
+            },
+            _ => self.fallback.credential(secret_ref).await,
+        }
+    }
+
     async fn list_seats(&self, secret_ref: &SecretRef) -> Result<Vec<SecretRef>> {
         match secret_ref {
             // Route oauth:// seat enumeration to the OAuth arm so the

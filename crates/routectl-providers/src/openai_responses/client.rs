@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use reqwest::Client;
-use routectl_core::{ChatRequest, Result, StaticToken, TokenSource};
+use routectl_core::{ChatRequest, Credential, Result, StaticToken, TokenSource};
 
 use super::{AuthKind, auth, cookies};
 use crate::conversation_identity::{self, Row};
@@ -30,6 +30,8 @@ pub struct OpenAiResponsesConfig {
     pub auth: Arc<dyn TokenSource>,
     /// Resolved ChatGPT account ID. Required for ChatgptOauth;
     /// must be None for the other variants (enforced by the factory).
+    /// A request whose token source returns a stored login's identity
+    /// sends that identity's account id instead.
     pub account_id: Option<String>,
     /// Endpoint base URL: the entry's `base_url`, or derived from its AWS
     /// region by the factory. Typical values:
@@ -53,6 +55,8 @@ pub struct OpenAiResponsesConfig {
     /// `session-id` header when `client_identity` is set. Resolved once
     /// at build time via `SecretStore::peek_session_id`; `None` when the
     /// credential carries none, in which case no `session-id` is stamped.
+    /// A request whose token source returns a stored login's identity
+    /// stamps that identity's session id instead.
     pub session_id: Option<String>,
     /// Persistent per-installation id (UUIDv4), stamped as the
     /// `x-codex-installation-id` header and into the body's
@@ -362,13 +366,29 @@ impl OpenAiResponsesProvider {
         }
     }
 
+    /// The request headers for one send. Bearer, `ChatGPT-Account-Id` and
+    /// `session-id` all come from `credential`, one read of the token
+    /// source: when it carries a stored login's identity, that identity
+    /// replaces the account and session the config was built with, so a
+    /// request never pairs a new login's bearer with an earlier login's
+    /// identity.
     pub(super) fn build_headers(
         &self,
         rb: reqwest::RequestBuilder,
         req: &ChatRequest,
-        bearer: &str,
+        credential: &Credential,
     ) -> Result<reqwest::RequestBuilder> {
-        let mut rb = auth::apply(rb, &self.cfg, bearer)?;
+        let (account_id, session_id) = match &credential.identity {
+            Some(identity) => (
+                identity.account_id.as_deref(),
+                identity.session_id.as_deref(),
+            ),
+            None => (
+                self.cfg.account_id.as_deref(),
+                self.cfg.session_id.as_deref(),
+            ),
+        };
+        let mut rb = auth::apply(rb, &self.cfg, &credential.token, account_id)?;
 
         // Build a per-request HeaderMap so the generated codex identity
         // headers (below) can OVERRIDE any same-named header_extras
@@ -392,7 +412,7 @@ impl OpenAiResponsesProvider {
             // the header_extras loop) so an operator `header_extras` entry
             // for `session-id` still wins, and omitted when the credential
             // carries none. Value never logged.
-            if let Some(sid) = &self.cfg.session_id {
+            if let Some(sid) = session_id {
                 crate::http_client::insert_header(&mut header_map, &self.cfg.id, "session-id", sid);
             }
             // Persistent per-installation id, resolved once by the factory.
