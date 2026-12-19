@@ -1407,6 +1407,9 @@ license.
   (allowlist-pinned to non-secret cookie names); `default_cookie_path` is
   `ROUTECTL_COOKIE_FILE`, else `cookies/chatgpt.json` under the shared
   `routectl_core::config_dir` folder
+- `src/openai_responses/scratch_jar_test_support.rs` -- test-only
+  `provider_with_scratch_jar` / `provider_with_jar_in`: a cookie-backed
+  provider whose jar loads from private scratch and is never saved back
 - `src/openai_responses/breakpoint_blocks.rs` -- `breakpoint_blocks`: the
   `input_text` blocks this egress emits from canonical messages, in order;
   the one ordinal rule the Responses ingress records a
@@ -1812,6 +1815,9 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
 - `tests/common/mod.rs` -- thin re-export shim of `routectl_core::test_utils`
   (the single source of truth for the canonical scenario builders); enabled
   via the `test-utils` dev-dependency feature on core
+- `tests/cookie_free_child/mod.rs` -- `in_cookie_free_child`: runs an
+  openai-responses test body in a child process whose environment names
+  only its own scratch config folder, passing on the snapshot knobs
 - `tests/anthropic_api.rs` -- coordinator for the Anthropic Messages API
   egress test binary: gates the whole binary on `anthropic-api`, holds the
   shared fixtures/helpers, and declares the per-scenario submodules under

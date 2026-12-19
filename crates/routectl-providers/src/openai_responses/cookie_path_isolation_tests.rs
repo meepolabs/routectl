@@ -11,6 +11,7 @@ use std::time::Duration;
 use routectl_core::StaticToken;
 use routectl_testkit::cookie_probe::{CookieFileProbe, in_child_with_cookie_override};
 
+use super::scratch_jar_test_support::provider_with_jar_in;
 use super::{OpenAiResponsesConfig, OpenAiResponsesProvider};
 
 /// Long enough for a probe event that already happened to be recorded.
@@ -123,6 +124,60 @@ fn the_test_constructor_uses_only_the_injected_path() {
                     "the override must not be replaced"
                 );
                 assert!(injected.is_file(), "the jar is saved at the injected path");
+            });
+        },
+    );
+}
+
+#[test]
+fn the_scratch_jar_helper_loads_its_own_jar_and_keeps_off_the_override() {
+    run(
+        "the_scratch_jar_helper_loads_its_own_jar_and_keeps_off_the_override",
+        |over, home| {
+            single_blocking_thread_runtime().block_on(async {
+                // Arrange
+                let probe = CookieFileProbe::arm(over);
+                let dir = home.join("scratch-jar");
+                std::fs::create_dir(&dir).expect("scratch jar folder");
+                let own = CookieFileProbe::arm(&dir.join("chatgpt.json"));
+
+                // Act
+                let provider = provider_with_jar_in(config(true), &dir);
+                let read_at_build = probe.was_read_within(SETTLE);
+                drop(provider);
+                drain_blocking_pool().await;
+
+                // Assert
+                assert!(!read_at_build, "the override must not be read");
+                assert!(!probe.was_read_within(Duration::ZERO));
+                assert!(
+                    !probe.was_replaced_within(SETTLE),
+                    "the override must not be replaced"
+                );
+                assert!(own.was_read_within(BOUND), "the jar loads from scratch");
+            });
+        },
+    );
+}
+
+#[test]
+fn the_scratch_jar_helper_never_saves_after_its_folder_is_gone() {
+    run(
+        "the_scratch_jar_helper_never_saves_after_its_folder_is_gone",
+        |_, home| {
+            single_blocking_thread_runtime().block_on(async {
+                // Arrange
+                let dir = home.join("scratch-jar");
+                std::fs::create_dir(&dir).expect("scratch jar folder");
+                let provider = provider_with_jar_in(config(true), &dir);
+                std::fs::remove_dir(&dir).expect("remove the scratch jar folder");
+
+                // Act
+                drop(provider);
+                drain_blocking_pool().await;
+
+                // Assert
+                assert!(!dir.exists(), "a drop must not recreate the jar folder");
             });
         },
     );

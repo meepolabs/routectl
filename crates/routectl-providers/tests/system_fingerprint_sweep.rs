@@ -20,6 +20,9 @@
     feature = "gemini"
 ))]
 
+mod cookie_free_child;
+
+use cookie_free_child::in_cookie_free_child;
 use routectl_core::{
     ChatRequest, Message, MessageContent, Provider, RequestProvenance, Role, SystemBlock,
     SystemContent,
@@ -188,36 +191,42 @@ fn wire(provider: &dyn Provider, req: &ChatRequest) -> String {
 
 #[test]
 fn no_enabled_egress_ships_the_fingerprint_and_every_one_ships_the_legitimate_sentinel() {
-    for source in [Source::TopLevelSystem, Source::SystemRoleMessage] {
-        // Arrange
-        let req = request_for(source);
-        let before = serde_json::to_value(&req).expect("request renders");
+    in_cookie_free_child(
+        module_path!(),
+        "no_enabled_egress_ships_the_fingerprint_and_every_one_ships_the_legitimate_sentinel",
+        || {
+            for source in [Source::TopLevelSystem, Source::SystemRoleMessage] {
+                // Arrange
+                let req = request_for(source);
+                let before = serde_json::to_value(&req).expect("request renders");
 
-        for (lane, provider) in lanes() {
-            if is_known_gap(lane, source) {
-                continue;
+                for (lane, provider) in lanes() {
+                    if is_known_gap(lane, source) {
+                        continue;
+                    }
+
+                    // Act
+                    let body = wire(provider.as_ref(), &req);
+
+                    // Assert
+                    assert!(
+                        !body.contains(FINGERPRINT_TELL),
+                        "{lane} shipped the client fingerprint from {source:?}: {body}"
+                    );
+                    assert!(
+                        body.contains(LEGITIMATE),
+                        "{lane} lost legitimate system content from {source:?}: {body}"
+                    );
+                }
+
+                assert_eq!(
+                    serde_json::to_value(&req).expect("request renders"),
+                    before,
+                    "an egress mutated the caller's canonical request ({source:?})"
+                );
             }
-
-            // Act
-            let body = wire(provider.as_ref(), &req);
-
-            // Assert
-            assert!(
-                !body.contains(FINGERPRINT_TELL),
-                "{lane} shipped the client fingerprint from {source:?}: {body}"
-            );
-            assert!(
-                body.contains(LEGITIMATE),
-                "{lane} lost legitimate system content from {source:?}: {body}"
-            );
-        }
-
-        assert_eq!(
-            serde_json::to_value(&req).expect("request renders"),
-            before,
-            "an egress mutated the caller's canonical request ({source:?})"
-        );
-    }
+        },
+    );
 }
 
 /// Positive control on the sweep's fixture: with no filter in the way, both
@@ -236,17 +245,23 @@ fn the_sweep_fixture_carries_both_sentinels_on_each_source() {
 /// joining it is red rather than silently unswept.
 #[test]
 fn the_sweep_names_every_enabled_egress() {
-    let names: Vec<&str> = lanes().into_iter().map(|(lane, _)| lane).collect();
-    assert_eq!(
-        names,
-        vec![
-            "openai-compat",
-            "anthropic",
-            "bedrock-converse",
-            "bedrock-invoke",
-            "openai-responses",
-            "gemini",
-        ]
+    in_cookie_free_child(
+        module_path!(),
+        "the_sweep_names_every_enabled_egress",
+        || {
+            let names: Vec<&str> = lanes().into_iter().map(|(lane, _)| lane).collect();
+            assert_eq!(
+                names,
+                vec![
+                    "openai-compat",
+                    "anthropic",
+                    "bedrock-converse",
+                    "bedrock-invoke",
+                    "openai-responses",
+                    "gemini",
+                ]
+            );
+        },
     );
 }
 
@@ -255,23 +270,29 @@ fn the_sweep_names_every_enabled_egress() {
 /// fails, and the entry must be deleted so the sweep covers the pair.
 #[test]
 fn every_excluded_pair_really_leaks_today() {
-    for (lane_name, source_name) in KNOWN_GAPS {
-        let source = match *source_name {
-            "TopLevelSystem" => Source::TopLevelSystem,
-            "SystemRoleMessage" => Source::SystemRoleMessage,
-            other => panic!("unknown source {other}"),
-        };
-        let (_, provider) = lanes()
-            .into_iter()
-            .find(|(lane, _)| lane == lane_name)
-            .unwrap_or_else(|| panic!("{lane_name} is not an enabled egress"));
-        let body = wire(provider.as_ref(), &request_for(source));
-        assert!(
-            body.contains(FINGERPRINT_TELL),
-            "{lane_name} no longer ships the fingerprint from {source_name}; remove its \
-             KNOWN_GAPS entry so the sweep covers it"
-        );
-    }
+    in_cookie_free_child(
+        module_path!(),
+        "every_excluded_pair_really_leaks_today",
+        || {
+            for (lane_name, source_name) in KNOWN_GAPS {
+                let source = match *source_name {
+                    "TopLevelSystem" => Source::TopLevelSystem,
+                    "SystemRoleMessage" => Source::SystemRoleMessage,
+                    other => panic!("unknown source {other}"),
+                };
+                let (_, provider) = lanes()
+                    .into_iter()
+                    .find(|(lane, _)| lane == lane_name)
+                    .unwrap_or_else(|| panic!("{lane_name} is not an enabled egress"));
+                let body = wire(provider.as_ref(), &request_for(source));
+                assert!(
+                    body.contains(FINGERPRINT_TELL),
+                    "{lane_name} no longer ships the fingerprint from {source_name}; remove its \
+                 KNOWN_GAPS entry so the sweep covers it"
+                );
+            }
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -299,44 +320,56 @@ fn request_with_ingress_metadata() -> ChatRequest {
 
 #[test]
 fn no_third_party_egress_ships_ingress_metadata() {
-    // Arrange
-    let req = request_with_ingress_metadata();
+    in_cookie_free_child(
+        module_path!(),
+        "no_third_party_egress_ships_ingress_metadata",
+        || {
+            // Arrange
+            let req = request_with_ingress_metadata();
 
-    for (lane, provider) in lanes() {
-        if METADATA_FIRST_PARTY.contains(&lane) {
-            continue;
-        }
+            for (lane, provider) in lanes() {
+                if METADATA_FIRST_PARTY.contains(&lane) {
+                    continue;
+                }
 
-        // Act
-        let body = wire(provider.as_ref(), &req);
+                // Act
+                let body = wire(provider.as_ref(), &req);
 
-        // Assert
-        assert!(
-            !body.contains(METADATA_TELL),
-            "{lane} shipped the client metadata block: {body}"
-        );
-        assert!(
-            body.contains(LEGITIMATE),
-            "{lane} lost legitimate system content: {body}"
-        );
-    }
+                // Assert
+                assert!(
+                    !body.contains(METADATA_TELL),
+                    "{lane} shipped the client metadata block: {body}"
+                );
+                assert!(
+                    body.contains(LEGITIMATE),
+                    "{lane} lost legitimate system content: {body}"
+                );
+            }
+        },
+    );
 }
 
 /// Positive control for the sweep above: the fixture's metadata does reach a
 /// wire when no withhold applies, so its absence elsewhere is evidence.
 #[test]
 fn first_party_lanes_really_forward_ingress_metadata() {
-    for lane_name in METADATA_FIRST_PARTY {
-        let (_, provider) = lanes()
-            .into_iter()
-            .find(|(lane, _)| lane == lane_name)
-            .unwrap_or_else(|| panic!("{lane_name} is not an enabled egress"));
-        let body = wire(provider.as_ref(), &request_with_ingress_metadata());
-        assert!(
-            body.contains(METADATA_TELL),
-            "{lane_name} no longer forwards ingress metadata; drop its first-party entry"
-        );
-    }
+    in_cookie_free_child(
+        module_path!(),
+        "first_party_lanes_really_forward_ingress_metadata",
+        || {
+            for lane_name in METADATA_FIRST_PARTY {
+                let (_, provider) = lanes()
+                    .into_iter()
+                    .find(|(lane, _)| lane == lane_name)
+                    .unwrap_or_else(|| panic!("{lane_name} is not an enabled egress"));
+                let body = wire(provider.as_ref(), &request_with_ingress_metadata());
+                assert!(
+                    body.contains(METADATA_TELL),
+                    "{lane_name} no longer forwards ingress metadata; drop its first-party entry"
+                );
+            }
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -383,29 +416,35 @@ fn request_with_ingress_credential(provenance: RequestProvenance) -> ChatRequest
 
 #[test]
 fn no_egress_inside_the_boundary_ships_an_ingress_credential() {
-    for &provenance in INGRESS_PROVENANCES {
-        // Arrange
-        let req = request_with_ingress_credential(provenance);
+    in_cookie_free_child(
+        module_path!(),
+        "no_egress_inside_the_boundary_ships_an_ingress_credential",
+        || {
+            for &provenance in INGRESS_PROVENANCES {
+                // Arrange
+                let req = request_with_ingress_credential(provenance);
 
-        for (lane, provider) in lanes() {
-            if forwards_credential(lane, provenance) {
-                continue;
+                for (lane, provider) in lanes() {
+                    if forwards_credential(lane, provenance) {
+                        continue;
+                    }
+
+                    // Act
+                    let body = wire(provider.as_ref(), &req);
+
+                    // Assert
+                    assert!(
+                        !body.contains(CREDENTIAL_TELL),
+                        "{lane} shipped an ingress credential from {provenance:?}: {body}"
+                    );
+                    assert!(
+                        body.contains(LEGITIMATE),
+                        "{lane} lost legitimate system content from {provenance:?}: {body}"
+                    );
+                }
             }
-
-            // Act
-            let body = wire(provider.as_ref(), &req);
-
-            // Assert
-            assert!(
-                !body.contains(CREDENTIAL_TELL),
-                "{lane} shipped an ingress credential from {provenance:?}: {body}"
-            );
-            assert!(
-                body.contains(LEGITIMATE),
-                "{lane} lost legitimate system content from {provenance:?}: {body}"
-            );
-        }
-    }
+        },
+    );
 }
 
 /// Positive control for the Gemini arm of the sweep above: the same fixture
@@ -414,31 +453,43 @@ fn no_egress_inside_the_boundary_ships_an_ingress_credential() {
 /// nothing.
 #[test]
 fn a_library_caller_credential_reaches_the_gemini_wire() {
-    let (_, gemini) = lanes()
-        .into_iter()
-        .find(|(lane, _)| *lane == "gemini")
-        .expect("gemini is an enabled egress");
-    let body = wire(
-        gemini.as_ref(),
-        &request_with_ingress_credential(RequestProvenance::Library),
+    in_cookie_free_child(
+        module_path!(),
+        "a_library_caller_credential_reaches_the_gemini_wire",
+        || {
+            let (_, gemini) = lanes()
+                .into_iter()
+                .find(|(lane, _)| *lane == "gemini")
+                .expect("gemini is an enabled egress");
+            let body = wire(
+                gemini.as_ref(),
+                &request_with_ingress_credential(RequestProvenance::Library),
+            );
+            assert!(body.contains(CREDENTIAL_TELL), "{body}");
+        },
     );
-    assert!(body.contains(CREDENTIAL_TELL), "{body}");
 }
 
 #[test]
 fn every_lane_outside_the_credential_boundary_really_forwards_it_today() {
-    for (lane, provider) in lanes() {
-        for &provenance in INGRESS_PROVENANCES {
-            let body = wire(
-                provider.as_ref(),
-                &request_with_ingress_credential(provenance),
-            );
-            assert_eq!(
-                body.contains(CREDENTIAL_TELL),
-                forwards_credential(lane, provenance),
-                "{lane} from {provenance:?} no longer matches its CREDENTIAL_FORWARDING \
-                 entry; update the register so the sweep covers what it claims"
-            );
-        }
-    }
+    in_cookie_free_child(
+        module_path!(),
+        "every_lane_outside_the_credential_boundary_really_forwards_it_today",
+        || {
+            for (lane, provider) in lanes() {
+                for &provenance in INGRESS_PROVENANCES {
+                    let body = wire(
+                        provider.as_ref(),
+                        &request_with_ingress_credential(provenance),
+                    );
+                    assert_eq!(
+                        body.contains(CREDENTIAL_TELL),
+                        forwards_credential(lane, provenance),
+                        "{lane} from {provenance:?} no longer matches its CREDENTIAL_FORWARDING \
+                     entry; update the register so the sweep covers what it claims"
+                    );
+                }
+            }
+        },
+    );
 }

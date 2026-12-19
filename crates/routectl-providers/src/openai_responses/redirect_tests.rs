@@ -76,39 +76,67 @@ async fn assert_lane_refuses_cross_host_redirect() {
     );
 }
 
+/// Run `test`'s body in a child process (see
+/// `routectl_testkit::child_process::in_child`), so the environment that
+/// selects the client branch is the child's own and no sibling test reads
+/// it: `select` shapes that environment and returns the guards that hold
+/// it, then the lane is driven on a runtime the child drops before it exits.
+fn in_child_lane(test: &str, select: impl FnOnce(&std::path::Path) -> Vec<ScopedEnv>) {
+    routectl_testkit::child_process::in_child(module_path!(), test, &[], |home| {
+        let _env = select(home);
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(assert_lane_refuses_cross_host_redirect());
+    });
+}
+
 /// The cookie-backed branch (`build_with_cookie_provider`): a resolvable
 /// jar path selects the client that carries the Cloudflare cookie store.
-/// `#[serial_test::serial]` is the `ScopedEnv` contract -- see its module
-/// docs.
-#[tokio::test]
+/// The path resolves into the child's scratch config home.
+#[test]
 #[serial_test::serial]
-async fn cookie_backed_client_does_not_follow_cross_host_redirect() {
-    let jar_dir = tempfile::tempdir().expect("tempdir");
-    let _cookie_file = ScopedEnv::set(
-        "ROUTECTL_COOKIE_FILE",
-        jar_dir.path().join("chatgpt.json").as_os_str(),
+fn cookie_backed_client_does_not_follow_cross_host_redirect() {
+    in_child_lane(
+        "cookie_backed_client_does_not_follow_cross_host_redirect",
+        |home| {
+            let jar = cookies::default_cookie_path()
+                .expect("the cookie-backed branch requires a resolvable jar path");
+            assert_eq!(
+                jar,
+                home.join("routectl").join("cookies").join("chatgpt.json"),
+                "the jar path is the child's scratch config home"
+            );
+            Vec::new()
+        },
     );
-    assert!(
-        cookies::default_cookie_path().is_some(),
-        "the cookie-backed branch requires a resolvable jar path"
-    );
-
-    assert_lane_refuses_cross_host_redirect().await;
 }
 
 /// The cookie-less fallback branch (`build_no_redirect`): with none of
 /// `ROUTECTL_COOKIE_FILE`, `XDG_CONFIG_HOME` and `HOME` set, no jar path
-/// resolves and construction takes the plain builder.
-#[tokio::test]
+/// resolves and construction takes the plain builder. The variables are
+/// removed only inside the child, which runs this test alone.
+#[test]
 #[serial_test::serial]
-async fn cookie_less_client_does_not_follow_cross_host_redirect() {
-    let _cookie_file = ScopedEnv::unset("ROUTECTL_COOKIE_FILE");
-    let _xdg = ScopedEnv::unset("XDG_CONFIG_HOME");
-    let _home = ScopedEnv::unset("HOME");
-    assert!(
-        cookies::default_cookie_path().is_none(),
-        "the cookie-less branch requires an unresolvable jar path"
+fn cookie_less_client_does_not_follow_cross_host_redirect() {
+    in_child_lane(
+        "cookie_less_client_does_not_follow_cross_host_redirect",
+        |_| {
+            let env: Vec<ScopedEnv> = [
+                "ROUTECTL_COOKIE_FILE",
+                "XDG_CONFIG_HOME",
+                "HOME",
+                "USERPROFILE",
+            ]
+            .iter()
+            .map(ScopedEnv::unset)
+            .collect();
+            assert!(
+                cookies::default_cookie_path().is_none(),
+                "the cookie-less branch requires an unresolvable jar path"
+            );
+            env
+        },
     );
-
-    assert_lane_refuses_cross_host_redirect().await;
 }

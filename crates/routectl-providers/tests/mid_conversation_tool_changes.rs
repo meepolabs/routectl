@@ -22,6 +22,9 @@
     feature = "gemini"
 ))]
 
+#[cfg(feature = "openai-responses")]
+mod cookie_free_child;
+
 use routectl_core::{
     ChatRequest, Message, MessageContent, Provider, Role, content_part::ContentPart,
     system_content::SystemContent,
@@ -305,6 +308,7 @@ fn delivers_text(body: &Value, text: &str) -> bool {
 #[cfg(feature = "openai-responses")]
 mod openai_responses_lane {
     use super::*;
+    use crate::cookie_free_child::in_cookie_free_child;
     use routectl_providers::openai_responses::{
         AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
     };
@@ -313,19 +317,25 @@ mod openai_responses_lane {
     /// Anthropic ingress and still delivers the turn's text.
     #[test]
     fn the_tool_change_block_never_reaches_openai_responses() {
-        // Arrange
-        let mut cfg = OpenAiResponsesConfig::new("tool-change-responses", "test-key");
-        cfg.auth_kind = AuthKind::ApiKey;
-        let req = anthropic_ingress_request_with_tool_change_turn();
+        in_cookie_free_child(
+            module_path!(),
+            "the_tool_change_block_never_reaches_openai_responses",
+            || {
+                // Arrange
+                let mut cfg = OpenAiResponsesConfig::new("tool-change-responses", "test-key");
+                cfg.auth_kind = AuthKind::ApiKey;
+                let req = anthropic_ingress_request_with_tool_change_turn();
 
-        // Act
-        let body = OpenAiResponsesProvider::new(cfg)
-            .normalize_request(&req)
-            .expect("openai-responses normalize");
+                // Act
+                let body = OpenAiResponsesProvider::new(cfg)
+                    .normalize_request(&req)
+                    .expect("openai-responses normalize");
 
-        // Assert
-        assert_no_tool_change_block(&body);
-        assert!(delivers_text(&body, TOOL_CHANGE_TEXT), "got: {body}");
+                // Assert
+                assert_no_tool_change_block(&body);
+                assert!(delivers_text(&body, TOOL_CHANGE_TEXT), "got: {body}");
+            },
+        );
     }
 }
 

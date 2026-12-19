@@ -6,6 +6,7 @@
 //! The unit-test registry is per thread and `complete()` runs on the test's
 //! own current-thread runtime, so each delta is exactly what that test caused.
 
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use std::sync::Arc;
 
 use routectl_core::wire_check::{
@@ -32,7 +33,7 @@ const PATH_SENTINEL: &str = "/w/sentinel-path-4c1e";
 const EMPTY_PAGES: &str = r#"{"allow_large":false,"file_path":"/w/sentinel-path-4c1e","limit":2000,"offset":0,"pages":""}"#;
 
 fn provider(base_url: &str, auth_kind: AuthKind) -> OpenAiResponsesProvider {
-    OpenAiResponsesProvider::new(OpenAiResponsesConfig {
+    provider_with_scratch_jar(OpenAiResponsesConfig {
         id: "responses-empty-optional".into(),
         auth: Arc::new(StaticToken::new("test-jwt")) as Arc<dyn TokenSource>,
         account_id: Some("acct".into()),

@@ -15,6 +15,9 @@
 
 #![cfg(feature = "openai-responses")]
 
+mod cookie_free_child;
+
+use cookie_free_child::in_cookie_free_child;
 use routectl_core::{
     ChatRequest, Message, MessageContent, Provider, ReasoningDetail, ReasoningDetailKind, Role,
 };
@@ -108,39 +111,51 @@ fn enable_prompt_redaction() {
 
 #[test]
 fn known_non_responses_format_tag_survives_prompt_redaction() {
-    // Arrange: a recognized tag from another dialect is closed vocabulary,
-    // so redaction has nothing to protect and the diagnostic keeps its value.
-    enable_prompt_redaction();
-    let req = request_with_format(KNOWN_NON_RESPONSES_TAG);
+    in_cookie_free_child(
+        module_path!(),
+        "known_non_responses_format_tag_survives_prompt_redaction",
+        || {
+            // Arrange: a recognized tag from another dialect is closed vocabulary,
+            // so redaction has nothing to protect and the diagnostic keeps its value.
+            enable_prompt_redaction();
+            let req = request_with_format(KNOWN_NON_RESPONSES_TAG);
 
-    // Act
-    let rendered = skipped_formats_for(&req);
+            // Act
+            let rendered = skipped_formats_for(&req);
 
-    // Assert
-    assert_eq!(
-        rendered,
-        format!("[\"{KNOWN_NON_RESPONSES_TAG}\"]"),
-        "a known format tag must stay visible under prompt redaction"
+            // Assert
+            assert_eq!(
+                rendered,
+                format!("[\"{KNOWN_NON_RESPONSES_TAG}\"]"),
+                "a known format tag must stay visible under prompt redaction"
+            );
+        },
     );
 }
 
 #[test]
 fn unrecognized_format_tag_collapses_to_a_placeholder_under_prompt_redaction() {
-    // Arrange: a tag outside the vocabulary is caller-chosen free text, and
-    // the operator opted into keeping caller content out of the logs.
-    enable_prompt_redaction();
-    let req = request_with_format(UNKNOWN_TAG);
+    in_cookie_free_child(
+        module_path!(),
+        "unrecognized_format_tag_collapses_to_a_placeholder_under_prompt_redaction",
+        || {
+            // Arrange: a tag outside the vocabulary is caller-chosen free text, and
+            // the operator opted into keeping caller content out of the logs.
+            enable_prompt_redaction();
+            let req = request_with_format(UNKNOWN_TAG);
 
-    // Act
-    let rendered = skipped_formats_for(&req);
+            // Act
+            let rendered = skipped_formats_for(&req);
 
-    // Assert
-    assert_eq!(
-        rendered, "[\"<unrecognized>\"]",
-        "an unknown tag must render as the placeholder under redaction"
-    );
-    assert!(
-        !rendered.contains(UNKNOWN_TAG),
-        "the caller-chosen tag must not reach the log line under redaction; got: {rendered}"
+            // Assert
+            assert_eq!(
+                rendered, "[\"<unrecognized>\"]",
+                "an unknown tag must render as the placeholder under redaction"
+            );
+            assert!(
+                !rendered.contains(UNKNOWN_TAG),
+                "the caller-chosen tag must not reach the log line under redaction; got: {rendered}"
+            );
+        },
     );
 }

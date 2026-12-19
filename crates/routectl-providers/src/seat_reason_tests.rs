@@ -110,9 +110,10 @@ async fn openai_compat_provider(base_url: String, mantle: bool) -> Box<dyn Provi
 }
 
 async fn openai_responses_provider(base_url: String, mantle: bool) -> Box<dyn Provider> {
-    use crate::openai_responses::{AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider};
+    use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
+    use crate::openai_responses::{AuthKind, OpenAiResponsesConfig};
     use routectl_core::{StaticToken, TokenSource};
-    Box::new(OpenAiResponsesProvider::new(OpenAiResponsesConfig {
+    Box::new(provider_with_scratch_jar(OpenAiResponsesConfig {
         id: "seat-responses".into(),
         auth: Arc::new(StaticToken::new(if mantle { "" } else { "k" })) as Arc<dyn TokenSource>,
         account_id: None,

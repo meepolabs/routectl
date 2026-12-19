@@ -8,6 +8,7 @@
 //! every stream on the test's own thread, so each delta is exactly what the
 //! test caused.
 
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -188,7 +189,7 @@ async fn responses_provider(terminated: bool) -> (MockServer, OpenAiResponsesPro
         "text/event-stream",
     )
     .await;
-    let provider = OpenAiResponsesProvider::new(OpenAiResponsesConfig {
+    let provider = provider_with_scratch_jar(OpenAiResponsesConfig {
         id: PROVIDER_ID.into(),
         auth: Arc::new(StaticToken::new("test-jwt")) as Arc<dyn TokenSource>,
         account_id: Some("acct-uuid".into()),

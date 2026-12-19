@@ -1,6 +1,7 @@
 //! Auth-wiring tests (TokenSource delegation + Debug redaction).
 
 use super::*;
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A `TokenSource` that counts `on_auth_failure` invocations so we
@@ -38,7 +39,7 @@ async fn on_auth_failure_delegates_to_token_source() {
     let source = Arc::new(CountingTokenSource::default());
     let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "unused");
     cfg.auth = source.clone();
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
 
     // Act
     provider

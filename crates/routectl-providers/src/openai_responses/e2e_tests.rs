@@ -1,6 +1,7 @@
 //! End-to-end tests (wiremock-driven complete + stream paths).
 
 use super::*;
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use futures::StreamExt;
 use routectl_core::{ChatRequest, MessageContent, ProbeOutcome};
 use wiremock::matchers::{method, path};
@@ -29,7 +30,7 @@ fn make_provider(base_url: &str) -> OpenAiResponsesProvider {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 fn base_req() -> ChatRequest {
@@ -1005,7 +1006,7 @@ fn api_key_provider(base_url: &str) -> OpenAiResponsesProvider {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 #[tokio::test]
@@ -1133,7 +1134,7 @@ async fn probe_chatgpt_oauth_is_unsupported_with_zero_token_calls() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
 
     assert_eq!(provider.probe().await, ProbeOutcome::UnsupportedFreeProbe);
     assert_eq!(

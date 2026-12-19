@@ -802,6 +802,9 @@ fn map_responses_upstream_error(
 }
 
 #[cfg(test)]
+pub(crate) mod scratch_jar_test_support;
+
+#[cfg(test)]
 #[path = "e2e_tests.rs"]
 mod e2e_tests;
 

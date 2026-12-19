@@ -2,6 +2,7 @@
 //! reach the mock upstream, accepted rows do, and the first-party lane and
 //! function-call arguments are untouched.
 
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -68,7 +69,7 @@ async fn mantle_provider(base_url: &str) -> OpenAiResponsesProvider {
 fn first_party_provider(base_url: &str) -> OpenAiResponsesProvider {
     let mut cfg = config(base_url, AuthKind::ApiKey, None);
     cfg.auth = Arc::new(StaticToken::new("first-party-key"));
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 fn completed_sse() -> String {

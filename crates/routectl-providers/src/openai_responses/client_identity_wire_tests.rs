@@ -2,6 +2,7 @@
 //! `client_identity` says so, whatever the auth kind; the wire dialect
 //! still follows the auth kind.
 
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use std::sync::Arc;
 
 use routectl_core::identity::codex::{
@@ -157,8 +158,7 @@ fn assert_no_identity(case: &str, wire: &Captured) {
 #[tokio::test]
 async fn client_identity_sends_the_codex_identity_on_the_wire() {
     let server = upstream().await;
-    let provider =
-        OpenAiResponsesProvider::new(config(&server.uri(), AuthKind::ChatgptOauth, true));
+    let provider = provider_with_scratch_jar(config(&server.uri(), AuthKind::ChatgptOauth, true));
 
     let first = send(&provider, &server).await;
     let second = send(&provider, &server).await;
@@ -206,7 +206,7 @@ async fn first_party_lanes_without_client_identity_send_none_of_it() {
         ("chatgpt dialect with an env bearer", AuthKind::ChatgptOauth),
     ] {
         let server = upstream().await;
-        let provider = OpenAiResponsesProvider::new(config(&server.uri(), auth_kind, false));
+        let provider = provider_with_scratch_jar(config(&server.uri(), auth_kind, false));
 
         let wire = send(&provider, &server).await;
 
@@ -235,8 +235,7 @@ async fn the_wire_dialect_follows_the_auth_kind_not_the_identity() {
         ("api-key", AuthKind::ApiKey, false, true),
     ] {
         let server = upstream().await;
-        let provider =
-            OpenAiResponsesProvider::new(config(&server.uri(), auth_kind, client_identity));
+        let provider = provider_with_scratch_jar(config(&server.uri(), auth_kind, client_identity));
 
         let wire = send(&provider, &server).await;
 
@@ -351,8 +350,7 @@ async fn the_mantle_upstream_never_receives_a_clients_client_metadata() {
 async fn the_codex_upstream_receives_the_clients_client_metadata() {
     // Arrange
     let server = upstream().await;
-    let provider =
-        OpenAiResponsesProvider::new(config(&server.uri(), AuthKind::ChatgptOauth, false));
+    let provider = provider_with_scratch_jar(config(&server.uri(), AuthKind::ChatgptOauth, false));
     let (req, tap) = request_with_client_metadata();
 
     // Act

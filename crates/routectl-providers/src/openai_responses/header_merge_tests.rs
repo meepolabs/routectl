@@ -1,6 +1,7 @@
 //! Header-merge tests (header_extras passthrough + generated identity headers).
 
 use super::*;
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use routectl_core::{ChatRequest, MessageContent, StaticToken, TokenSource};
 use std::sync::Arc;
 
@@ -20,7 +21,7 @@ fn oauth_provider_with_extras(extras: Vec<(String, String)>) -> OpenAiResponsesP
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 /// Build a ChatgptOauth provider carrying an optional `session_id`,
@@ -41,7 +42,7 @@ fn oauth_provider_with_session(session_id: Option<String>) -> OpenAiResponsesPro
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 fn base_req() -> ChatRequest {
@@ -122,7 +123,7 @@ fn api_key_header_extras_not_blocked_by_fingerprint_filter() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
     let rb = provider.client.post("https://api.openai.com/v1/responses");
 
     let rb = provider
@@ -315,7 +316,7 @@ fn api_key_path_stamps_no_session_header() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
     let rb = provider.client.post("https://api.openai.com/v1/responses");
 
     // Act
@@ -352,7 +353,7 @@ fn api_key_path_omits_generated_identity_headers() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
     let rb = provider.client.post("https://api.openai.com/v1/responses");
 
     let rb = provider
@@ -395,7 +396,7 @@ fn oauth_provider_with_installation(installation_id: Option<String>) -> OpenAiRe
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 /// A ChatgptOauth provider carrying an installation_id stamps it as the
@@ -480,7 +481,7 @@ fn api_key_path_stamps_no_installation_header() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
     let rb = provider.client.post("https://api.openai.com/v1/responses");
 
     // Act
@@ -522,7 +523,7 @@ fn header_extras_overrides_installation_id() {
         #[cfg(feature = "bedrock")]
         mantle: None,
     };
-    let provider = OpenAiResponsesProvider::new(cfg);
+    let provider = provider_with_scratch_jar(cfg);
     let rb = provider.client.post("https://chatgpt.test/responses");
 
     // Act

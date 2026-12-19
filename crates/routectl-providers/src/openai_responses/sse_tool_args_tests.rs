@@ -988,10 +988,11 @@ mod through_the_provider {
         function_call_added, function_call_item_done, reader_schema, reader_tool, tool_deltas,
     };
     use crate::openai_responses::response::EMPTY_OPTIONAL_ARGUMENTS_PATH;
+    use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
     use crate::openai_responses::{AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider};
 
     fn provider(base_url: &str) -> OpenAiResponsesProvider {
-        OpenAiResponsesProvider::new(OpenAiResponsesConfig {
+        provider_with_scratch_jar(OpenAiResponsesConfig {
             id: "responses-stream-empty-optional".into(),
             auth: Arc::new(StaticToken::new("test-jwt")) as Arc<dyn TokenSource>,
             account_id: Some("acct".into()),

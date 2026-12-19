@@ -4,6 +4,7 @@
 //! Driven end to end: a real provider of each lane against a mock upstream
 //! answering HTTP 500 with a body that has no string `error.message`.
 
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use std::sync::Arc;
 
 use routectl_core::{ChatRequest, Error, InMemoryProjectCache, Provider, StaticToken, TokenSource};
@@ -14,7 +15,7 @@ use crate::anthropic_api::{AnthropicApiConfig, AnthropicApiProvider};
 use crate::bedrock::{BedrockApiShape, BedrockConfig, BedrockCreds, BedrockProvider, auth};
 use crate::gemini::{GeminiConfig, GeminiProvider};
 use crate::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
-use crate::openai_responses::{AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider};
+use crate::openai_responses::{AuthKind, OpenAiResponsesConfig};
 use crate::upstream_log::tests::{
     CLEAN_SENTINEL, planted_bodies_without_message, rendering_faults,
 };
@@ -61,7 +62,7 @@ async fn provider_for(lane: Lane, base: &str) -> Arc<dyn Provider> {
             let mut cfg = OpenAiResponsesConfig::new(PROVIDER_ID, "k");
             cfg.auth_kind = AuthKind::ApiKey;
             cfg.base_url = base.to_string();
-            Arc::new(OpenAiResponsesProvider::new(cfg))
+            Arc::new(provider_with_scratch_jar(cfg))
         }
         Lane::Gemini => {
             let mut cfg = GeminiConfig::new(PROVIDER_ID, "k");

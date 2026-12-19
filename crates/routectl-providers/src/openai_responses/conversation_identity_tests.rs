@@ -6,6 +6,7 @@
 //! provider keeps its exact `https` base URL and reaches a mock through a
 //! TLS front, and the body asserted is the one the mock received.
 
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use routectl_core::wire_check::{EditKind, EditSite, Leg, WireTap};
 use routectl_core::{ChatRequest, Message, MessageContent, Provider, Role};
 use routectl_testkit::tls_front::TlsFront;
@@ -29,7 +30,7 @@ fn provider(base_url: &str, auth_kind: AuthKind) -> OpenAiResponsesProvider {
     if auth_kind == AuthKind::ChatgptOauth {
         cfg.account_id = Some("acct".into());
     }
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 fn request(session: Option<&str>) -> ChatRequest {

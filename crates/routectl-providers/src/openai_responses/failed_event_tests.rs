@@ -6,6 +6,7 @@
 //! reads as a network error.
 
 use super::*;
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use futures::StreamExt;
 use routectl_core::failure_class::{FailureClass, classify};
 use serde_json::{Value, json};
@@ -234,7 +235,7 @@ fn the_stream_state_machine_classifies_failed_and_cancelled_events() {
 }
 
 fn provider_for(base_url: &str) -> OpenAiResponsesProvider {
-    OpenAiResponsesProvider::new(OpenAiResponsesConfig {
+    provider_with_scratch_jar(OpenAiResponsesConfig {
         id: PROVIDER_ID.into(),
         auth: Arc::new(StaticToken::new("test-jwt")) as Arc<dyn TokenSource>,
         account_id: None,

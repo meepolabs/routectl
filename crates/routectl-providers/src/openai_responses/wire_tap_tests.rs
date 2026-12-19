@@ -2,6 +2,7 @@
 //! bytes the upstream received, and every body edit this egress makes is
 //! declared at its site.
 
+use crate::openai_responses::scratch_jar_test_support::provider_with_scratch_jar;
 use std::sync::Arc;
 
 use routectl_core::wire_check::{EditKind, EditSite, Leg, TapContents, WireTap};
@@ -36,7 +37,7 @@ fn config(base_url: &str, auth_kind: AuthKind) -> OpenAiResponsesConfig {
 }
 
 fn provider(auth_kind: AuthKind) -> OpenAiResponsesProvider {
-    OpenAiResponsesProvider::new(config("http://127.0.0.1:9", auth_kind))
+    provider_with_scratch_jar(config("http://127.0.0.1:9", auth_kind))
 }
 
 fn user(text: &str) -> Message {
@@ -112,7 +113,7 @@ async fn send(stream: bool, req: ChatRequest) -> (Vec<u8>, TapContents) {
         )
         .mount(&server)
         .await;
-    let provider = OpenAiResponsesProvider::new(config(&server.uri(), AuthKind::ChatgptOauth));
+    let provider = provider_with_scratch_jar(config(&server.uri(), AuthKind::ChatgptOauth));
     let (req, wire_tap) = tapped(req);
     if stream {
         let _stream = provider.stream(req).await.expect("stream open");
@@ -424,7 +425,7 @@ fn provider_for(row: &SiteRow, with_installation_id: bool) -> OpenAiResponsesPro
         cfg.installation_id = row.installation_id.map(str::to_string);
         cfg.client_identity = cfg.installation_id.is_some();
     }
-    OpenAiResponsesProvider::new(cfg)
+    provider_with_scratch_jar(cfg)
 }
 
 #[test]
@@ -539,7 +540,7 @@ fn an_installation_id_lands_beside_client_metadata_keys_as_a_masked_add() {
         ..request()
     };
 
-    let edits = declared(&OpenAiResponsesProvider::new(cfg), req);
+    let edits = declared(&provider_with_scratch_jar(cfg), req);
 
     assert!(has(
         &edits,
@@ -584,7 +585,7 @@ async fn a_response_checking_tap_assembles_the_upstream_stream_on_both_sends() {
             )
             .mount(&server)
             .await;
-        let provider = OpenAiResponsesProvider::new(config(&server.uri(), AuthKind::ChatgptOauth));
+        let provider = provider_with_scratch_jar(config(&server.uri(), AuthKind::ChatgptOauth));
 
         if stream {
             let mut chunks = provider.stream(req).await.expect("stream open");
