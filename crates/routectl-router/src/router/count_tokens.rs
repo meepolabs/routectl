@@ -347,7 +347,7 @@ impl Router {
     /// - An attempt that outlives the resolved `request_timeout_ms` -> the
     ///   status-0 timeout error a completion gives, debited like a 5xx, then
     ///   advance to the NEXT capable seat. The walk keys on its own deadline
-    ///   expiring, never on the status-0 class a refused connection shares.
+    ///   expiring, never on status 0, which a refused connection also carries.
     /// - Any OTHER fallbackable HEALTH error (429 / 5xx / status-0) ->
     ///   debit-or-park and propagate (NO walk -- health fallback stays
     ///   reserved for the messages path).

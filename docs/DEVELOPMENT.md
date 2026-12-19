@@ -134,7 +134,6 @@ under `cargo test` and `cargo run` every path resolved from
 OpenAI-responses Cloudflare cookie jar -- lands there, never under
 `~/.config/routectl`.
 `crates/routectl-cli/tests/test_env_isolation.rs` pins it.
-`crates/routectl-cli/tests/deadline_retry_class.rs` (attempt deadlines are the `timeout` class, transport failures `network-error`) needs only loopback: it dials ports it owns.
 `ROUTECTL_COOKIE_FILE` still points the cookie jar elsewhere.
 The path is relative to the config file, so each git worktree gets its
 own sandbox under its own `target/`, independent of `CARGO_TARGET_DIR`.
@@ -151,6 +150,8 @@ Running a test
 binary directly, or `cargo --manifest-path` from outside the repo,
 skips the config file and therefore the sandbox. Against a live config,
 run the installed binary, not `cargo run`.
+
+`crates/routectl-cli/tests/deadline_retry_class.rs` (attempt deadlines are the `timeout` class, transport failures `network-error`) needs only loopback: it dials ports it owns.
 
 ## Explicit runs (never in the default gate)
 

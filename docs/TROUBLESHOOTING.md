@@ -125,12 +125,12 @@ When the request fails before a response has started, the client receives HTTP 5
 when the provider sent an error message of its own, it follows a colon. Status 0 is routectl's internal status for a failed attempt with no upstream HTTP failure
 status recorded. The failure class tells the causes apart. The common ones are:
 
-- `network-error`: the connection failed. The network is down, or the provider's address is wrong.
+- `network-error`: usually the connection failed. The network is down, or the provider's address is wrong.
 - `timeout`: routectl's own deadline ran out first (`request_timeout_ms`, or `stream_first_byte_timeout_ms`
   for a stream). The provider may be overloaded, or the deadline too short for the request.
 
-Other classes can carry status 0 too: an OpenAI Responses provider that answers HTTP 200 and then reports the
-response `failed` or `cancelled` is also recorded at status 0, with its own failure class.
+`network-error` does not always mean the connection failed: an OpenAI Responses provider that answers HTTP 200
+and then reports the response `failed` or `cancelled` is also recorded at status 0 and classifies `network-error`.
 
 The class is `effective_class` in the logs (`timeout`, `network_error`, ...) and `resolved_class` in the
 usage ledger. The `/status/usage` error breakdown (`errors_by_class`) counts inference requests only; a

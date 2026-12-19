@@ -2397,7 +2397,10 @@ within `stream_first_byte_timeout_ms`. `network-error` is a transport
 failure (a refused or reset connection, a TLS or DNS failure). Both carry
 the internal upstream status 0, which means no upstream HTTP failure status
 was recorded; they are its common causes, not the only ones. Both reach the
-client the same way: HTTP 502 with the message `upstream error (HTTP 0)`.
+client the same way: HTTP 502 with the message `upstream error (HTTP 0)` when
+the request fails before a response has started, otherwise a terminal
+in-stream error (a stream whose first-content wait outlasts the early-flush
+grace has already started its response).
 The class tells them apart: `timeout` or `network_error` in the logs, and
 `timeout` or `network-error` in the usage ledger's `resolved_class`. The
 `/status/usage` error breakdown (`errors_by_class`) counts inference
