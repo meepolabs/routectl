@@ -275,10 +275,16 @@ pub(super) async fn router(
         ..Default::default()
     };
     let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(routectl_auth::MemoryStore::new());
-    crate::server::build_router_from_config(Arc::new(config), secrets)
-        .await
-        .expect("build router")
-        .with_wire_check_params(WireCheckParams::sampling_for_tests(first_n, sample_one_in))
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    crate::server::build_router_from_config_with_cookie_path_for_tests(
+        Arc::new(config),
+        secrets,
+        cookies.path().join("chatgpt.json"),
+        false,
+    )
+    .await
+    .expect("build router")
+    .with_wire_check_params(WireCheckParams::sampling_for_tests(first_n, sample_one_in))
 }
 
 /// What the client-facing renderer does to the response in a test run.
@@ -1843,8 +1849,13 @@ mod codex_lane_mixed_output {
         cfg.account_id = Some("acct-synthetic".into());
         cfg.base_url = base.to_string();
         cfg.auth_kind = AuthKind::ChatgptOauth;
+        cfg.persist_cookie_jar = false;
+        let cookies = tempfile::tempdir().expect("cookie scratch");
         let provider = ObservedProvider {
-            inner: OpenAiResponsesProvider::new(cfg),
+            inner: OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+                cfg,
+                cookies.path().join("chatgpt.json"),
+            ),
             slots: Arc::clone(slots),
         };
         let (first_n, sample_one_in) = CHECK_EVERY;

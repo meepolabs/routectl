@@ -107,6 +107,7 @@ fn the_test_cookie_path_build_keeps_off_the_override() {
                     config(),
                     secrets(),
                     injected.clone(),
+                    true,
                 )
                 .await
                 .expect("build router");
@@ -121,6 +122,46 @@ fn the_test_cookie_path_build_keeps_off_the_override() {
                     "the override must not be replaced"
                 );
                 assert!(injected.is_file(), "the jar is saved at the injected path");
+            });
+        },
+    );
+}
+
+#[test]
+fn a_build_without_the_save_leaves_its_removed_jar_folder_absent() {
+    run(
+        "a_build_without_the_save_leaves_its_removed_jar_folder_absent",
+        |over, home| {
+            single_blocking_thread_runtime().block_on(async {
+                // Arrange
+                let probe = CookieFileProbe::arm(over);
+                let folder = home.join("jar-folder");
+                std::fs::create_dir(&folder).expect("jar folder");
+
+                // Act
+                let router = build_router_from_config_with_cookie_path_for_tests(
+                    config(),
+                    secrets(),
+                    folder.join("chatgpt.json"),
+                    false,
+                )
+                .await
+                .expect("build router");
+                let read_at_build = probe.was_read_within(SETTLE);
+                std::fs::remove_dir_all(&folder).expect("remove the jar folder");
+                drop(router);
+                drain_blocking_pool().await;
+
+                // Assert
+                assert!(!read_at_build, "the override must not be read");
+                assert!(
+                    !probe.was_replaced_within(SETTLE),
+                    "the override must not be replaced"
+                );
+                assert!(
+                    !folder.exists(),
+                    "nothing may recreate the removed jar folder"
+                );
             });
         },
     );

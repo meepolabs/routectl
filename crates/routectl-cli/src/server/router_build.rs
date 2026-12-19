@@ -76,23 +76,25 @@ pub async fn build_router_from_config(
 
 /// [`build_router_from_config`] with every openai-responses provider's cookie
 /// jar at `cookie_path` instead of the default resolution, which reads
-/// `ROUTECTL_COOKIE_FILE` and the config folder.
+/// `ROUTECTL_COOKIE_FILE` and the config folder, and with the jar save on
+/// drop on or off as `persist_cookie_jar` says.
 ///
-/// For tests that build a `Router` and never assert a jar save or reload:
-/// such a caller may hand in a non-existent path inside a scratch folder it
-/// holds at least until this returns, with `persist_cookie_jar` left as
-/// built (the save on drop then lands in that scratch or fails quietly). A
-/// test that asserts a save or a reload must own the scratch folder until
-/// the dropped providers' saves have drained.
+/// `cookie_path` must sit in a scratch folder the caller holds at least until
+/// this returns, since the jar loads synchronously here. With the save on,
+/// the caller must also hold that folder until the dropped providers' saves
+/// have drained, or a late save recreates it. The save may be off only for a
+/// caller that never asserts a jar save or reload.
 #[cfg(test)]
 pub async fn build_router_from_config_with_cookie_path_for_tests(
     config: Arc<Config>,
     secrets: Arc<dyn SecretStore>,
     cookie_path: std::path::PathBuf,
+    persist_cookie_jar: bool,
 ) -> Result<Router> {
     let opts = routectl_router::BuildOptions::new()
         .with_normalize_tools(config.cache.normalize_tools)
-        .with_cookie_path_for_tests(cookie_path);
+        .with_cookie_path_for_tests(cookie_path)
+        .with_persist_cookie_jar(persist_cookie_jar);
     build_router_with_options(config, secrets, opts).await
 }
 

@@ -116,42 +116,49 @@ fn chat_body_with_tool_file() -> Value {
     })
 }
 
-#[tokio::test]
-async fn a_tool_result_file_reaches_the_responses_upstream_as_input_file() {
-    // Arrange
-    let (upstream, config) = responses_lane().await;
-    let base = spawn(config).await;
+#[test]
+fn a_tool_result_file_reaches_the_responses_upstream_as_input_file() {
+    common::in_child(
+        module_path!(),
+        "a_tool_result_file_reaches_the_responses_upstream_as_input_file",
+        async {
+            // Arrange
+            let (upstream, config) = responses_lane().await;
+            let base = spawn(config).await;
 
-    // Act
-    let resp = reqwest::Client::new()
-        .post(format!("{base}/v1/chat/completions"))
-        .json(&chat_body_with_tool_file())
-        .send()
-        .await
-        .expect("ingress request sends");
+            // Act
+            let resp = reqwest::Client::new()
+                .post(format!("{base}/v1/chat/completions"))
+                .json(&chat_body_with_tool_file())
+                .send()
+                .await
+                .expect("ingress request sends");
 
-    // Assert
-    assert_eq!(resp.status(), 200, "ingress returned {}", resp.status());
-    let received = upstream
-        .received_requests()
-        .await
-        .expect("requests recorded");
-    assert_eq!(received.len(), 1, "expected exactly one upstream call");
-    let body: Value = serde_json::from_slice(&received[0].body).expect("upstream body is JSON");
-    let Some(call_output) = body["input"]
-        .as_array()
-        .expect("input is an array")
-        .iter()
-        .find(|item| item["type"] == "function_call_output")
-    else {
-        panic!("no function_call_output upstream: {body}");
-    };
-    assert_eq!(
-        call_output["output"],
-        json!([
-            {"type": "input_text", "text": "contents attached"},
-            {"type": "input_file", "filename": "notes.txt", "file_data": FILE_DATA}
-        ]),
-        "the tool's file must ship inside function_call_output: {body}"
+            // Assert
+            assert_eq!(resp.status(), 200, "ingress returned {}", resp.status());
+            let received = upstream
+                .received_requests()
+                .await
+                .expect("requests recorded");
+            assert_eq!(received.len(), 1, "expected exactly one upstream call");
+            let body: Value =
+                serde_json::from_slice(&received[0].body).expect("upstream body is JSON");
+            let Some(call_output) = body["input"]
+                .as_array()
+                .expect("input is an array")
+                .iter()
+                .find(|item| item["type"] == "function_call_output")
+            else {
+                panic!("no function_call_output upstream: {body}");
+            };
+            assert_eq!(
+                call_output["output"],
+                json!([
+                    {"type": "input_text", "text": "contents attached"},
+                    {"type": "input_file", "filename": "notes.txt", "file_data": FILE_DATA}
+                ]),
+                "the tool's file must ship inside function_call_output: {body}"
+            );
+        },
     );
 }

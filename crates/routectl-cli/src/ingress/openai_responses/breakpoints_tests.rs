@@ -230,14 +230,10 @@ fn api_key_egress(req: &ChatRequest) -> Value {
         AuthKind, OpenAiResponsesConfig, OpenAiResponsesProvider,
     };
 
-    // The provider loads its cookie jar on construction: point it at a
-    // scratch file so the test never reads the operator's config directory.
     let scratch = tempfile::tempdir().expect("cookie tempdir");
-    let _cookie_file =
-        routectl_testkit::ScopedEnv::set("ROUTECTL_COOKIE_FILE", scratch.path().join("jar.json"));
     let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "literal:test");
     cfg.auth_kind = AuthKind::ApiKey;
-    OpenAiResponsesProvider::new(cfg)
+    OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, scratch.path().join("jar.json"))
         .normalize_request(req)
         .expect("responses egress normalize")
 }
@@ -256,7 +252,6 @@ fn marked_texts(wire: &Value) -> Vec<String> {
 }
 
 #[test]
-#[serial_test::serial]
 fn breakpoints_round_trip_through_the_responses_egress_onto_their_blocks() {
     // Arrange: every block the ingress gives an ordinal is marked, among
     // blocks that take none (a lifted developer turn, an assistant turn, a
@@ -302,7 +297,6 @@ fn breakpoints_round_trip_through_the_responses_egress_onto_their_blocks() {
 }
 
 #[test]
-#[serial_test::serial]
 fn a_breakpoint_on_an_unmodeled_block_rides_inside_it_on_the_api_key_egress() {
     use routectl_core::wire_check::{Leg, WireTap};
     // Arrange
@@ -334,7 +328,6 @@ fn a_breakpoint_on_an_unmodeled_block_rides_inside_it_on_the_api_key_egress() {
 }
 
 #[test]
-#[serial_test::serial]
 fn a_breakpoint_after_a_withheld_billing_part_reattaches_on_the_egress() {
     // Arrange: the system turn keeps its place (it carries an image), and
     // the egress withholds its billing/attribution text, so that block takes

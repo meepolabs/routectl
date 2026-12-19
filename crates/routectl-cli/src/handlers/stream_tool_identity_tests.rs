@@ -305,9 +305,15 @@ pub(super) async fn entry_router(provider: ProviderEntry) -> Router {
         ..Default::default()
     };
     let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(routectl_auth::MemoryStore::new());
-    crate::server::build_router_from_config(Arc::new(config), secrets)
-        .await
-        .expect("build router")
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    crate::server::build_router_from_config_with_cookie_path_for_tests(
+        Arc::new(config),
+        secrets,
+        cookies.path().join("chatgpt.json"),
+        false,
+    )
+    .await
+    .expect("build router")
 }
 
 // ---------------------------------------------------------------------------

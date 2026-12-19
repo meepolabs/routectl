@@ -180,7 +180,7 @@ fn request() -> ChatRequest {
     }
 }
 
-async fn provider_for(lane: Lane, base: &str) -> Arc<dyn Provider> {
+async fn provider_for(lane: Lane, base: &str, cookie_jar: &std::path::Path) -> Arc<dyn Provider> {
     match lane {
         Lane::Compat => Arc::new(OpenAiCompatProvider::new(OpenAiCompatConfig::new(
             PROVIDER_ID,
@@ -191,7 +191,11 @@ async fn provider_for(lane: Lane, base: &str) -> Arc<dyn Provider> {
             let mut cfg = OpenAiResponsesConfig::new(PROVIDER_ID, "k");
             cfg.auth_kind = AuthKind::ApiKey;
             cfg.base_url = base.to_string();
-            Arc::new(OpenAiResponsesProvider::new(cfg))
+            cfg.persist_cookie_jar = false;
+            Arc::new(OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+                cfg,
+                cookie_jar.to_path_buf(),
+            ))
         }
         Lane::Gemini => {
             let mut cfg = GeminiConfig::new(PROVIDER_ID, "k");
@@ -244,7 +248,13 @@ async fn lane_error(row: &Row) -> Error {
         .respond_with(ResponseTemplate::new(row.status).set_body_string(row.body.clone()))
         .mount(&server)
         .await;
-    let provider = provider_for(row.lane, &server.uri()).await;
+    let scratch = tempfile::tempdir().expect("cookie scratch");
+    let provider = provider_for(
+        row.lane,
+        &server.uri(),
+        &scratch.path().join("chatgpt.json"),
+    )
+    .await;
     provider
         .complete(request())
         .await

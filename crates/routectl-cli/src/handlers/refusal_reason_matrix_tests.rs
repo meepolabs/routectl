@@ -300,9 +300,15 @@ async fn router_for(target: Target, base: &str) -> Router {
 
 async fn built_router(config: Config) -> Router {
     let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(routectl_auth::MemoryStore::new());
-    crate::server::build_router_from_config(Arc::new(config), secrets)
-        .await
-        .expect("build router")
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    crate::server::build_router_from_config_with_cookie_path_for_tests(
+        Arc::new(config),
+        secrets,
+        cookies.path().join("chatgpt.json"),
+        false,
+    )
+    .await
+    .expect("build router")
 }
 
 fn headers() -> HeaderMap {
@@ -477,9 +483,15 @@ async fn chain_router(chain: &[fn(&str) -> ProviderEntry], base: &str) -> Router
         ..Default::default()
     };
     let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(routectl_auth::MemoryStore::new());
-    crate::server::build_router_from_config(Arc::new(config), secrets)
-        .await
-        .expect("build router")
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    crate::server::build_router_from_config_with_cookie_path_for_tests(
+        Arc::new(config),
+        secrets,
+        cookies.path().join("chatgpt.json"),
+        false,
+    )
+    .await
+    .expect("build router")
 }
 
 /// What an Anthropic request sent through a chain left behind: the client

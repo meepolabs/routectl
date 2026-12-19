@@ -393,77 +393,95 @@ fn assert_empty_object_arguments(arguments: &Value, served: &Value) {
     assert_eq!(parsed, json!({}), "served {served}");
 }
 
-#[tokio::test]
-async fn zero_arg_function_call_reaches_chat_completions_as_an_empty_object() {
-    // Arrange
-    let request = json!({
-        "model": "mock-model",
-        "messages": [{"role": "user", "content": "what time is it"}]
-    });
+#[test]
+fn zero_arg_function_call_reaches_chat_completions_as_an_empty_object() {
+    common::in_child(
+        module_path!(),
+        "zero_arg_function_call_reaches_chat_completions_as_an_empty_object",
+        async {
+            // Arrange
+            let request = json!({
+                "model": "mock-model",
+                "messages": [{"role": "user", "content": "what time is it"}]
+            });
 
-    // Act
-    let served = served_body("/v1/chat/completions", request).await;
+            // Act
+            let served = served_body("/v1/chat/completions", request).await;
 
-    // Assert
-    let tool_calls = served["choices"][0]["message"]["tool_calls"]
-        .as_array()
-        .unwrap_or_else(|| panic!("tool_calls must be an array; served {served}"));
-    assert_eq!(tool_calls.len(), 1, "served {served}");
-    assert_eq!(tool_calls[0]["id"], CALL_ID);
-    assert_empty_object_arguments(&tool_calls[0]["function"]["arguments"], &served);
-}
-
-#[tokio::test]
-async fn zero_arg_function_call_reaches_anthropic_messages_as_an_empty_object() {
-    // Arrange
-    let request = json!({
-        "model": "mock-model",
-        "max_tokens": 64,
-        "messages": [{"role": "user", "content": "what time is it"}]
-    });
-
-    // Act
-    let served = served_body("/v1/messages", request).await;
-
-    // Assert
-    let tool_uses: Vec<&Value> = served["content"]
-        .as_array()
-        .unwrap_or_else(|| panic!("content must be an array; served {served}"))
-        .iter()
-        .filter(|b| b["type"] == "tool_use")
-        .collect();
-    assert_eq!(tool_uses.len(), 1, "served {served}");
-    assert_eq!(tool_uses[0]["id"], CALL_ID);
-    let input = &tool_uses[0]["input"];
-    assert!(
-        input.as_object().is_some_and(serde_json::Map::is_empty),
-        "tool_use.input must be an empty object; served {served}"
+            // Assert
+            let tool_calls = served["choices"][0]["message"]["tool_calls"]
+                .as_array()
+                .unwrap_or_else(|| panic!("tool_calls must be an array; served {served}"));
+            assert_eq!(tool_calls.len(), 1, "served {served}");
+            assert_eq!(tool_calls[0]["id"], CALL_ID);
+            assert_empty_object_arguments(&tool_calls[0]["function"]["arguments"], &served);
+        },
     );
 }
 
-#[tokio::test]
-async fn zero_arg_function_call_reaches_responses_as_an_empty_object() {
-    // Arrange
-    let request = json!({
-        "model": "mock-model",
-        "input": [{
-            "type": "message",
-            "role": "user",
-            "content": [{"type": "input_text", "text": "what time is it"}]
-        }]
-    });
+#[test]
+fn zero_arg_function_call_reaches_anthropic_messages_as_an_empty_object() {
+    common::in_child(
+        module_path!(),
+        "zero_arg_function_call_reaches_anthropic_messages_as_an_empty_object",
+        async {
+            // Arrange
+            let request = json!({
+                "model": "mock-model",
+                "max_tokens": 64,
+                "messages": [{"role": "user", "content": "what time is it"}]
+            });
 
-    // Act
-    let served = served_body("/v1/responses", request).await;
+            // Act
+            let served = served_body("/v1/messages", request).await;
 
-    // Assert
-    let calls: Vec<&Value> = served["output"]
-        .as_array()
-        .unwrap_or_else(|| panic!("output must be an array; served {served}"))
-        .iter()
-        .filter(|item| item["type"] == "function_call")
-        .collect();
-    assert_eq!(calls.len(), 1, "served {served}");
-    assert_eq!(calls[0]["call_id"], CALL_ID);
-    assert_empty_object_arguments(&calls[0]["arguments"], &served);
+            // Assert
+            let tool_uses: Vec<&Value> = served["content"]
+                .as_array()
+                .unwrap_or_else(|| panic!("content must be an array; served {served}"))
+                .iter()
+                .filter(|b| b["type"] == "tool_use")
+                .collect();
+            assert_eq!(tool_uses.len(), 1, "served {served}");
+            assert_eq!(tool_uses[0]["id"], CALL_ID);
+            let input = &tool_uses[0]["input"];
+            assert!(
+                input.as_object().is_some_and(serde_json::Map::is_empty),
+                "tool_use.input must be an empty object; served {served}"
+            );
+        },
+    );
+}
+
+#[test]
+fn zero_arg_function_call_reaches_responses_as_an_empty_object() {
+    common::in_child(
+        module_path!(),
+        "zero_arg_function_call_reaches_responses_as_an_empty_object",
+        async {
+            // Arrange
+            let request = json!({
+                "model": "mock-model",
+                "input": [{
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "what time is it"}]
+                }]
+            });
+
+            // Act
+            let served = served_body("/v1/responses", request).await;
+
+            // Assert
+            let calls: Vec<&Value> = served["output"]
+                .as_array()
+                .unwrap_or_else(|| panic!("output must be an array; served {served}"))
+                .iter()
+                .filter(|item| item["type"] == "function_call")
+                .collect();
+            assert_eq!(calls.len(), 1, "served {served}");
+            assert_eq!(calls[0]["call_id"], CALL_ID);
+            assert_empty_object_arguments(&calls[0]["arguments"], &served);
+        },
+    );
 }

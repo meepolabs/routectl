@@ -68,3 +68,20 @@ pub fn isolate_usage_db(
     cfg.usage.db_path = path;
     std::sync::Arc::new(cfg)
 }
+
+/// Run `test` (the caller's own `#[test]` fn name, `module` its
+/// `module_path!()`) in a child of this test binary whose environment is built
+/// at spawn, driving `body` there on a current-thread runtime. For a test that
+/// boots an in-process daemon: the daemon's providers resolve their per-user
+/// files, cookie jar included, under the child's scratch config home, and the
+/// runtime and its blocking work end before the parent removes that scratch.
+#[allow(dead_code)]
+pub fn in_child(module: &str, test: &str, body: impl std::future::Future<Output = ()>) {
+    routectl_testkit::child_process::in_child(module, test, &[], |_home| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+            .block_on(body);
+    });
+}

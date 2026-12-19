@@ -242,9 +242,15 @@ async fn lane_router(lane: FidelityLane, origin: &str) -> (Config, Router) {
     };
     let config = single_target_config(provider);
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
-    let router = super::build_router_from_config(Arc::new(config.clone()), secrets)
-        .await
-        .expect("build router");
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    let router = super::build_router_from_config_with_cookie_path_for_tests(
+        Arc::new(config.clone()),
+        secrets,
+        cookies.path().join("chatgpt.json"),
+        false,
+    )
+    .await
+    .expect("build router");
     (config, router)
 }
 

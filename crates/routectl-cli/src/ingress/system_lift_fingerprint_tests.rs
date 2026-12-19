@@ -76,11 +76,14 @@ fn egress_body(egress: Egress, req: &ChatRequest) -> Value {
             "test-key",
         ))
         .normalize_request(req),
-        Egress::OpenAiResponses => OpenAiResponsesProvider::new(OpenAiResponsesConfig::new(
-            "openai-responses:test",
-            "literal:test",
-        ))
-        .normalize_request(req),
+        Egress::OpenAiResponses => {
+            let scratch = tempfile::tempdir().expect("cookie scratch");
+            OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+                OpenAiResponsesConfig::new("openai-responses:test", "literal:test"),
+                scratch.path().join("chatgpt.json"),
+            )
+            .normalize_request(req)
+        }
     }
     .expect("egress normalize")
 }

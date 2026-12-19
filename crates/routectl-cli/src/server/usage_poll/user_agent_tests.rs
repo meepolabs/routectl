@@ -24,7 +24,7 @@ use super::rig::{
 use super::schedule::RandomJitter;
 use super::{UsagePollJob, UsagePollState, WallClock};
 use crate::server::reload::handle_config_reload;
-use crate::server::router_build::build_router_from_config;
+use crate::server::router_build::build_router_from_config_with_cookie_path_for_tests;
 use crate::server::seat_driver::{ManagedSeat, SeatJob, managed_seats, sweep};
 use crate::server::test_support::never_shutdown;
 
@@ -114,9 +114,14 @@ impl UaRig {
         std::fs::write(&config_path, &text).expect("write config");
         let config = Arc::new(routectl_router::parse_config(&text).expect("fixture parses"));
         let secrets: Arc<dyn SecretStore> = store.clone();
-        let router = build_router_from_config(config.clone(), secrets.clone())
-            .await
-            .expect("router builds");
+        let router = build_router_from_config_with_cookie_path_for_tests(
+            config.clone(),
+            secrets.clone(),
+            dir.path().join("cookies").join("chatgpt.json"),
+            false,
+        )
+        .await
+        .expect("router builds");
         let stub = MockServer::start().await;
         Mock::given(any())
             .respond_with(ResponseTemplate::new(500))
@@ -471,4 +476,34 @@ fn configured(
         .into_iter()
         .next()
         .and_then(|seat| seat.user_agent)
+}
+
+#[cfg(unix)]
+#[test]
+fn the_rig_router_keeps_off_an_overriding_cookie_file() {
+    use routectl_testkit::cookie_probe::{CookieFileProbe, in_child_with_cookie_override};
+    in_child_with_cookie_override(
+        module_path!(),
+        "the_rig_router_keeps_off_an_overriding_cookie_file",
+        |over, _| {
+            crate::test_child::single_blocking_thread_runtime().block_on(async {
+                // Arrange
+                let probe = CookieFileProbe::arm(over);
+
+                // Act
+                let rig = UaRig::new(&[("seat_a", CODEX.credential, None)], CODEX.account).await;
+                let settle = crate::test_child::COOKIE_PROBE_SETTLE;
+                let read_at_build = probe.was_read_within(settle);
+                drop(rig);
+                crate::test_child::drain_blocking_pool().await;
+
+                // Assert
+                assert!(!read_at_build, "the override must not be read");
+                assert!(
+                    !probe.was_replaced_within(settle),
+                    "the override must not be replaced"
+                );
+            });
+        },
+    );
 }

@@ -672,6 +672,7 @@ struct EgressRig {
     rig: Rig,
     server: MockServer,
     _front: routectl_testkit::tls_front::TlsFront,
+    _cookies: tempfile::TempDir,
 }
 
 impl EgressRig {
@@ -689,11 +690,13 @@ impl EgressRig {
             .await;
         let front =
             routectl_testkit::tls_front::TlsFront::start(&row.host(), *server.address()).await;
-        let (entry, provider) = egress_provider(row, &front);
+        let cookies = tempfile::tempdir().expect("cookie scratch");
+        let (entry, provider) = egress_provider(row, &front, &cookies.path().join("chatgpt.json"));
         Self {
             rig: Rig::new(router_over(entry, provider), true),
             server,
             _front: front,
+            _cookies: cookies,
         }
     }
 
@@ -717,6 +720,7 @@ impl EgressRig {
 fn egress_provider(
     row: Egress,
     front: &routectl_testkit::tls_front::TlsFront,
+    cookie_jar: &std::path::Path,
 ) -> (ProviderEntry, Arc<dyn Provider>) {
     use routectl_providers::openai_compat::{OpenAiCompatConfig, OpenAiCompatProvider};
     use routectl_providers::openai_responses::{
@@ -728,8 +732,9 @@ fn egress_provider(
         cfg.auth_kind = AuthKind::ChatgptOauth;
         cfg.account_id = Some("acct".into());
         cfg.persist_cookie_jar = false;
-        let provider = OpenAiResponsesProvider::new(cfg)
-            .with_host_resolved_to_and_root_ca_for_tests(front.addr, &front.ca_pem);
+        let provider =
+            OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, cookie_jar.to_path_buf())
+                .with_host_resolved_to_and_root_ca_for_tests(front.addr, &front.ca_pem);
         let entry = ProviderEntry::openai_responses("literal:k")
             .with_openai_responses_base_url(row.base_url);
         (entry, Arc::new(provider))

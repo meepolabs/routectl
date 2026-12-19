@@ -2774,9 +2774,15 @@ async fn router_for(case: &Case, base: &str) -> Router {
         ..Default::default()
     };
     let secrets: Arc<dyn routectl_auth::SecretStore> = Arc::new(routectl_auth::MemoryStore::new());
-    let router = crate::server::build_router_from_config(Arc::new(config), secrets)
-        .await
-        .expect("build router");
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    let router = crate::server::build_router_from_config_with_cookie_path_for_tests(
+        Arc::new(config),
+        secrets,
+        cookies.path().join("chatgpt.json"),
+        false,
+    )
+    .await
+    .expect("build router");
     check_every_request(router)
 }
 
@@ -3022,13 +3028,19 @@ fn responses_chatgpt_oauth_router(base: &str) -> Router {
     cfg.account_id = Some("acct-synthetic".into());
     cfg.base_url = base.to_string();
     cfg.auth_kind = AuthKind::ChatgptOauth;
+    cfg.persist_cookie_jar = false;
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    let provider = OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+        cfg,
+        cookies.path().join("chatgpt.json"),
+    );
     let mut router = check_every_request(Router::new(Arc::new(config)));
     router.install_resolved_models(BTreeMap::from([(
         NICKNAME.to_string(),
         Arc::new(ResolvedModel::new(
             NICKNAME,
             PROVIDER,
-            Arc::new(OpenAiResponsesProvider::new(cfg)),
+            Arc::new(provider),
             UPSTREAM,
         )),
     )]));
@@ -5258,5 +5270,46 @@ async fn the_automatic_marker_lands_before_a_trailing_system_turn_on_invoke() {
         seen.is_empty(),
         "{:?}",
         seen.iter().map(|s| (&s.path, s.class)).collect::<Vec<_>>()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_router_helpers_keep_off_an_overriding_cookie_file() {
+    use routectl_testkit::cookie_probe::{CookieFileProbe, in_child_with_cookie_override};
+    in_child_with_cookie_override(
+        module_path!(),
+        "the_router_helpers_keep_off_an_overriding_cookie_file",
+        |over, _| {
+            crate::test_child::single_blocking_thread_runtime().block_on(async {
+                // Arrange
+                let probe = CookieFileProbe::arm(over);
+                let case = Case {
+                    name: "cookie probe".into(),
+                    ingress: Ingress::Responses,
+                    headers: HeaderMap::new(),
+                    body: json!({"model": ALIAS, "input": "hi"}),
+                    upstream: ResponseTemplate::new(200),
+                    egress: Egress::Entry(responses_provider),
+                    model: plain_model,
+                    tap_drop: None,
+                };
+
+                // Act
+                let built = router_for(&case, "https://example.invalid").await;
+                let direct = responses_chatgpt_oauth_router("https://example.invalid");
+                let settle = crate::test_child::COOKIE_PROBE_SETTLE;
+                let read_at_build = probe.was_read_within(settle);
+                drop((built, direct));
+                crate::test_child::drain_blocking_pool().await;
+
+                // Assert
+                assert!(!read_at_build, "the override must not be read");
+                assert!(
+                    !probe.was_replaced_within(settle),
+                    "the override must not be replaced"
+                );
+            });
+        },
     );
 }

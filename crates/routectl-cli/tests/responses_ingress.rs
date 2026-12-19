@@ -653,81 +653,92 @@ async fn a_later_inline_function_definition_is_the_one_routed_and_serialized_cro
     assert!(!rendered.contains("web_search"), "{rendered}");
 }
 
-#[tokio::test]
-async fn same_dialect_replay_carries_the_mixed_inline_item_verbatim_and_no_duplicate_top_level_tool()
- {
-    // Arrange: same fixture shape as the cross-dialect test, routed to a
-    // Responses upstream.
-    let (upstream, base) = spawn_responses_upstream().await;
-    let declaring_item = mixed_inline_item();
-    let body = json!({
-        "model": "tool-chain",
-        "tools": [
-            {"type": "function", "name": "shell", "description": "stale top-level", "strict": false},
-            {"type": "function", "name": "top_only"}
-        ],
-        "input": [declaring_item.clone(), user_input_item()]
-    });
+#[test]
+fn same_dialect_replay_carries_the_mixed_inline_item_verbatim_and_no_duplicate_top_level_tool() {
+    common::in_child(
+        module_path!(),
+        "same_dialect_replay_carries_the_mixed_inline_item_verbatim_and_no_duplicate_top_level_tool",
+        async {
+            // Arrange: same fixture shape as the cross-dialect test, routed to a
+            // Responses upstream.
+            let (upstream, base) = spawn_responses_upstream().await;
+            let declaring_item = mixed_inline_item();
+            let body = json!({
+                "model": "tool-chain",
+                "tools": [
+                    {"type": "function", "name": "shell", "description": "stale top-level", "strict": false},
+                    {"type": "function", "name": "top_only"}
+                ],
+                "input": [declaring_item.clone(), user_input_item()]
+            });
 
-    // Act
-    let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
+            // Act
+            let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
 
-    // Assert
-    assert_eq!(
-        serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
-        serde_json::to_vec(&declaring_item).unwrap(),
-        "the declaring item replays byte-for-byte: {upstream_body}"
-    );
-    let replayed = upstream_body["input"][0].to_string();
-    for marker in OPAQUE_MARKERS {
-        assert!(replayed.contains(marker), "{marker} missing: {replayed}");
-    }
-    let top_level: Vec<&str> = upstream_body["tools"]
-        .as_array()
-        .expect("tools array")
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
-    assert_eq!(top_level, vec!["top_only"], "{upstream_body}");
-    assert!(
-        !upstream_body.to_string().contains("stale"),
-        "{upstream_body}"
+            // Assert
+            assert_eq!(
+                serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
+                serde_json::to_vec(&declaring_item).unwrap(),
+                "the declaring item replays byte-for-byte: {upstream_body}"
+            );
+            let replayed = upstream_body["input"][0].to_string();
+            for marker in OPAQUE_MARKERS {
+                assert!(replayed.contains(marker), "{marker} missing: {replayed}");
+            }
+            let top_level: Vec<&str> = upstream_body["tools"]
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .collect();
+            assert_eq!(top_level, vec!["top_only"], "{upstream_body}");
+            assert!(
+                !upstream_body.to_string().contains("stale"),
+                "{upstream_body}"
+            );
+        },
     );
 }
 
-#[tokio::test]
-async fn a_malformed_inline_function_does_not_hide_a_valid_same_name_top_level_tool() {
-    // Arrange: the inline `shell` carries a non-string description, so it is
-    // not a function declaration routectl can normalize; the top-level
-    // `shell` is the only valid definition of that name.
-    let (upstream, base) = spawn_responses_upstream().await;
-    let declaring_item = json!({
-        "type": "additional_tools",
-        "role": "developer",
-        "tools": [{"type": "function", "name": "shell", "description": 42}]
-    });
-    let body = json!({
-        "model": "tool-chain",
-        "tools": [{"type": "function", "name": "shell", "description": "valid top-level"}],
-        "input": [declaring_item.clone(), user_input_item()]
-    });
+#[test]
+fn a_malformed_inline_function_does_not_hide_a_valid_same_name_top_level_tool() {
+    common::in_child(
+        module_path!(),
+        "a_malformed_inline_function_does_not_hide_a_valid_same_name_top_level_tool",
+        async {
+            // Arrange: the inline `shell` carries a non-string description, so it is
+            // not a function declaration routectl can normalize; the top-level
+            // `shell` is the only valid definition of that name.
+            let (upstream, base) = spawn_responses_upstream().await;
+            let declaring_item = json!({
+                "type": "additional_tools",
+                "role": "developer",
+                "tools": [{"type": "function", "name": "shell", "description": 42}]
+            });
+            let body = json!({
+                "model": "tool-chain",
+                "tools": [{"type": "function", "name": "shell", "description": "valid top-level"}],
+                "input": [declaring_item.clone(), user_input_item()]
+            });
 
-    // Act
-    let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
+            // Act
+            let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
 
-    // Assert
-    assert_eq!(
-        serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
-        serde_json::to_vec(&declaring_item).unwrap(),
-        "the inline item replays byte-for-byte: {upstream_body}"
-    );
-    let top_level = upstream_body["tools"].as_array().expect("tools array");
-    assert_eq!(top_level.len(), 1, "{upstream_body}");
-    assert_eq!(top_level[0]["type"], "function", "{upstream_body}");
-    assert_eq!(top_level[0]["name"], "shell", "{upstream_body}");
-    assert_eq!(
-        top_level[0]["description"], "valid top-level",
-        "{upstream_body}"
+            // Assert
+            assert_eq!(
+                serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
+                serde_json::to_vec(&declaring_item).unwrap(),
+                "the inline item replays byte-for-byte: {upstream_body}"
+            );
+            let top_level = upstream_body["tools"].as_array().expect("tools array");
+            assert_eq!(top_level.len(), 1, "{upstream_body}");
+            assert_eq!(top_level[0]["type"], "function", "{upstream_body}");
+            assert_eq!(top_level[0]["name"], "shell", "{upstream_body}");
+            assert_eq!(
+                top_level[0]["description"], "valid top-level",
+                "{upstream_body}"
+            );
+        },
     );
 }
 
@@ -1020,41 +1031,53 @@ tool-chain = "target"
     );
 }
 
-#[tokio::test]
-async fn same_dialect_replays_inline_namespaces_verbatim_and_declares_nothing_twice() {
-    // Arrange
-    let (upstream, base) = spawn_responses_upstream().await;
-    let body = codex_shaped_body();
+#[test]
+fn same_dialect_replays_inline_namespaces_verbatim_and_declares_nothing_twice() {
+    common::in_child(
+        module_path!(),
+        "same_dialect_replays_inline_namespaces_verbatim_and_declares_nothing_twice",
+        async {
+            // Arrange
+            let (upstream, base) = spawn_responses_upstream().await;
+            let body = codex_shaped_body();
 
-    // Act
-    let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
+            // Act
+            let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
 
-    // Assert
-    assert_eq!(
-        serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
-        serde_json::to_vec(&body["input"][0]).unwrap(),
-        "the declaring item replays byte-for-byte: {upstream_body}"
-    );
-    assert!(
-        upstream_body.get("tools").is_none(),
-        "no member is declared top-level: {upstream_body}"
+            // Assert
+            assert_eq!(
+                serde_json::to_vec(&upstream_body["input"][0]).unwrap(),
+                serde_json::to_vec(&body["input"][0]).unwrap(),
+                "the declaring item replays byte-for-byte: {upstream_body}"
+            );
+            assert!(
+                upstream_body.get("tools").is_none(),
+                "no member is declared top-level: {upstream_body}"
+            );
+        },
     );
 }
 
-#[tokio::test]
-async fn same_dialect_sends_top_level_namespaces_back_in_their_original_order() {
-    // Arrange
-    let (upstream, base) = spawn_responses_upstream().await;
-    let body = top_level_namespace_body();
+#[test]
+fn same_dialect_sends_top_level_namespaces_back_in_their_original_order() {
+    common::in_child(
+        module_path!(),
+        "same_dialect_sends_top_level_namespaces_back_in_their_original_order",
+        async {
+            // Arrange
+            let (upstream, base) = spawn_responses_upstream().await;
+            let body = top_level_namespace_body();
 
-    // Act
-    let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
+            // Act
+            let upstream_body = post_to_responses_upstream(&upstream, &base, &body).await;
 
-    // Assert
-    assert_eq!(
-        serde_json::to_vec(&upstream_body["tools"]).unwrap(),
-        serde_json::to_vec(&body["tools"]).unwrap(),
-        "{upstream_body}"
+            // Assert
+            assert_eq!(
+                serde_json::to_vec(&upstream_body["tools"]).unwrap(),
+                serde_json::to_vec(&body["tools"]).unwrap(),
+                "{upstream_body}"
+            );
+        },
     );
 }
 
@@ -1193,11 +1216,11 @@ mod item_normalization {
 
     const LANES: [AuthKind; 2] = [AuthKind::ApiKey, AuthKind::BedrockMantle];
 
-    fn provider(auth_kind: AuthKind) -> OpenAiResponsesProvider {
+    fn provider(auth_kind: AuthKind, cookie_jar: &std::path::Path) -> OpenAiResponsesProvider {
         let mut cfg = OpenAiResponsesConfig::new("openai-responses:test", "test-key");
         cfg.base_url = "https://example.invalid/v1".into();
         cfg.auth_kind = auth_kind;
-        OpenAiResponsesProvider::new(cfg)
+        OpenAiResponsesProvider::new_with_cookie_path_for_tests(cfg, cookie_jar.to_path_buf())
     }
 
     /// Every undeclared finding of `client` through the ingress and the
@@ -1213,7 +1236,8 @@ mod item_normalization {
             .expect("responses ingress parse");
         let tap = WireTap::admitted();
         req.routectl_internal.wire_tap = Some(tap.clone());
-        let mut sent = provider(auth_kind)
+        let scratch = tempfile::tempdir().expect("cookie scratch");
+        let mut sent = provider(auth_kind, &scratch.path().join("chatgpt.json"))
             .normalize_request(&req)
             .expect("responses egress normalize");
         // The body is built non-streaming; the send then sets `stream` to

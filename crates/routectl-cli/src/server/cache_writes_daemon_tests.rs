@@ -396,9 +396,15 @@ fn scenario_config(origins: &Origins, usage_db: &std::path::Path) -> Config {
 
 async fn boot(config: &Config) -> Daemon {
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
-    let router: Router = super::build_router_from_config(Arc::new(config.clone()), secrets)
-        .await
-        .expect("build router");
+    let cookies = tempfile::tempdir().expect("cookie scratch");
+    let router: Router = super::build_router_from_config_with_cookie_path_for_tests(
+        Arc::new(config.clone()),
+        secrets,
+        cookies.path().join("chatgpt.json"),
+        false,
+    )
+    .await
+    .expect("build router");
     Daemon::spawn(config.clone(), router).await
 }
 

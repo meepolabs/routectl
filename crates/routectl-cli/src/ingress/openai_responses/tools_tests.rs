@@ -415,10 +415,11 @@ fn responses_egress_tools(req: &ChatRequest) -> Value {
     use routectl_core::Provider;
     use routectl_providers::openai_responses::{OpenAiResponsesConfig, OpenAiResponsesProvider};
 
-    let body = OpenAiResponsesProvider::new(OpenAiResponsesConfig::new(
-        "openai-responses:test",
-        "literal:test",
-    ))
+    let scratch = tempfile::tempdir().expect("cookie scratch");
+    let body = OpenAiResponsesProvider::new_with_cookie_path_for_tests(
+        OpenAiResponsesConfig::new("openai-responses:test", "literal:test"),
+        scratch.path().join("chatgpt.json"),
+    )
     .normalize_request(req)
     .expect("responses egress normalize");
     body.get("tools").cloned().unwrap_or(Value::Null)

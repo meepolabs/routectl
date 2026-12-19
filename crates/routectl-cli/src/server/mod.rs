@@ -45,6 +45,8 @@ mod warm_open;
 
 pub(crate) use config_load::parse_config_only;
 pub use config_load::{LoadedConfig, load_effective_config, load_effective_config_unvalidated};
+#[cfg(test)]
+pub(crate) use router_build::build_router_from_config_with_cookie_path_for_tests;
 pub(crate) use router_build::{build_router_from_config, log_advisory_warnings};
 pub use secrets::CompositeStore;
 pub(crate) use serve::{ListenerTokenFailure, validate_listener_tokens};

@@ -277,46 +277,58 @@ async fn responses_lane() -> (MockServer, Arc<Config>) {
     (upstream, config)
 }
 
-#[tokio::test]
-async fn flat_responses_text_format_round_trips_to_the_responses_egress() {
-    let (upstream, config) = responses_lane().await;
+#[test]
+fn flat_responses_text_format_round_trips_to_the_responses_egress() {
+    common::in_child(
+        module_path!(),
+        "flat_responses_text_format_round_trips_to_the_responses_egress",
+        async {
+            let (upstream, config) = responses_lane().await;
 
-    let body = upstream_body_for(config, &upstream).await;
+            let body = upstream_body_for(config, &upstream).await;
 
-    // The egress flatten is the exact inverse of the ingress nesting, so
-    // the directive arrives upstream carrying exactly the keys the client sent.
-    assert_eq!(
-        body["text"]["format"],
-        json!({
-            "type": "json_schema",
-            "name": SCHEMA_NAME,
-            "schema": {
-                "type": "object",
-                "properties": {SCHEMA_PROPERTY: {"type": "string"}},
-                "required": [SCHEMA_PROPERTY]
-            },
-            "strict": true
-        }),
-        "Responses egress must round-trip the flat directive: {body}"
+            // The egress flatten is the exact inverse of the ingress nesting, so
+            // the directive arrives upstream carrying exactly the keys the client sent.
+            assert_eq!(
+                body["text"]["format"],
+                json!({
+                    "type": "json_schema",
+                    "name": SCHEMA_NAME,
+                    "schema": {
+                        "type": "object",
+                        "properties": {SCHEMA_PROPERTY: {"type": "string"}},
+                        "required": [SCHEMA_PROPERTY]
+                    },
+                    "strict": true
+                }),
+                "Responses egress must round-trip the flat directive: {body}"
+            );
+        },
     );
 }
 
 /// A tag routectl does not recognize is the same-dialect upstream's to judge:
 /// the whole format object, sibling keys included, arrives unchanged.
-#[tokio::test]
-async fn unknown_responses_text_format_tag_reaches_the_responses_egress_verbatim() {
-    // Arrange
-    let (upstream, config) = responses_lane().await;
-    let request = responses_body_with_format("mock-model", unknown_text_format());
+#[test]
+fn unknown_responses_text_format_tag_reaches_the_responses_egress_verbatim() {
+    common::in_child(
+        module_path!(),
+        "unknown_responses_text_format_tag_reaches_the_responses_egress_verbatim",
+        async {
+            // Arrange
+            let (upstream, config) = responses_lane().await;
+            let request = responses_body_with_format("mock-model", unknown_text_format());
 
-    // Act
-    let body = upstream_body_for_request(config, &upstream, &request).await;
+            // Act
+            let body = upstream_body_for_request(config, &upstream, &request).await;
 
-    // Assert
-    assert_eq!(
-        body["text"]["format"],
-        unknown_text_format(),
-        "Responses egress must forward an unknown text.format unchanged: {body}"
+            // Assert
+            assert_eq!(
+                body["text"]["format"],
+                unknown_text_format(),
+                "Responses egress must forward an unknown text.format unchanged: {body}"
+            );
+        },
     );
 }
 
