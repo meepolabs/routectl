@@ -509,12 +509,14 @@ license.
   `upstream_type`/`upstream_code`/`upstream_request_id` diagnostic fields
   (all `Option<Box<str>>` -- kept small so a `const _` assert holds
   `size_of::<Error>() <= 128`, the `Result` success-slot size) and the
-  `upstream_with_retry_after` / `with_upstream_request_id` ctors, plus
+  `upstream_with_retry_after` / `with_upstream_request_id` ctors and
+  `attempt_deadline` (the status-0 error the router records when its own
+  per-attempt deadline fires, marked so only the classifier tells it apart), plus
   `with_upstream_reason` / `upstream_reason()` for the typed
   `UpstreamReason` and `with_scope_row` / `scope_row()` for the recognized
-  `ScopeRow` (the request id, parse, reason and scope row share the boxed
-  `UpstreamExtras`, unallocated when all four are absent, and each
-  `with_*` rebuild keeps the other three); `Debug` is
+  `ScopeRow` (the request id, parse, reason, scope row and deadline marker
+  share the boxed `UpstreamExtras`, unallocated when all are absent, and each
+  `with_*` rebuild keeps the others); `Debug` is
   hand-written (not derived)
   so `Error::Upstream`'s `body` renders as a bounded `body_excerpt` (capped at
   `MAX_LOG_BODY_EXCERPT` chars) + `body_len` marker -- every `?e` log sink is
@@ -534,7 +536,9 @@ license.
   / `openai-compat` / `bedrock` + a `UNION` fallback for an absent or
   unrecognized kind) keyed by the config family token; reads only the
   structured `Error::Upstream` fields, zero config / router / provider
-  coupling; never returns `Timeout`. Non-`Upstream` variants classify by
+  coupling; returns `Timeout` only for a status-0 error built by
+  `Error::attempt_deadline` (by variant), every other status 0 being
+  `NetworkError`. Non-`Upstream` variants classify by
   variant alone (`Streaming` -> `NetworkError`, `Auth` / `Credential` -> `Auth`), a
   reason-bearing error by `RefusalReason::failure_class`, anything else ->
   `Unknown`. `FailureClass::class_token(&self) -> Option<&'static
@@ -2231,7 +2235,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `prices::effective_pricing`; `PriceTableDates` dates the two tables the
   view was derived against; `ClassPolicyCell` tags each
   failure class `ClassPolicySource::{Config, BakedDefault}` via
-  `resolved_class`; `AliasChain` flattens each `[aliases]` entry into its
+  `resolved_class` (`Config` when `configured_cap` finds a count, an
+  inherited `network-error` one for `timeout` included); `AliasChain` flattens each `[aliases]` entry into its
   ORDERED fallback chain via `AliasValue::nicknames` (Single -> one element,
   Chain verbatim -- the order IS the sequence dispatch walks) and
   `providers` lists the `[providers.X]` rows (`ProviderCell`: kind,
@@ -2274,7 +2279,8 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   `FailureClass`, and `RetryPolicy::resolved_class(&FailureClass) ->
   (retry_cap, fallback)`: the baked class default with the retry cap replaced
   by a `[retry.classes]` count when one is set (fallback is never
-  configurable)
+  configurable); `configured_cap` picks that count, an unset `timeout`
+  inheriting the `network-error` count
 - `src/factory/mod.rs` -- provider-factory module root; declares the private
   `beta_floor_warnings`/`build`/`inert_provider`/`plan`/`validate`/
   `validate_state_keys`/`warnings` submodules (plus cfg(`openai-responses`)
@@ -2870,7 +2876,7 @@ Native Google Gemini egress (`generateContent` / `streamGenerateContent`,
   (every failure, local refusal and gate refusal is recorded there) and
   `DispatchMeta` advancement, and stamps the walk's `WalkCounts` on the request observation. The per-attempt deadline is `tokio::time::timeout` around
   `invoke`; expiry is the typed `DeadlineFired`, rendered by the adapter's
-  `Deadline` as a status-0 upstream error. `CommitCtx` carries what a
+  `Deadline` as `Error::attempt_deadline` (status 0, the `timeout` class). `CommitCtx` carries what a
   committed attempt hands the adapter, `Exhaustion` what a walk that
   committed nothing hands it (`chosen`: the error `ChainError` ranked
   highest, else its folded gate refusal), `FailureObservation` what a settled failure
@@ -10140,6 +10146,10 @@ Usage-accounting crate: a bounded-channel producer (`UsageHandle`) feeding a
   revert: boots a hermetic child daemon whose anthropic-api provider declares
   an operator payload extra, against a wiremock upstream that refuses it, and
   asserts the count is re-sent once without the extra and served
+- `tests/deadline_retry_class.rs` -- through the real config loader and
+  anthropic-api egress, a router attempt deadline classifies as `timeout` and a
+  refused loopback connection as `network-error`, each retried up to its own
+  `[retry.classes]` cap (an unset `timeout` inheriting `network-error`'s)
 - `tests/status_poll_log_invariance.rs` -- real-binary log-volume guard: boots
   a hermetic child daemon over unmappable ledger rows plus a leftover
   soft-defect catalog overlay file the daemon no longer reads, polls `/status`
