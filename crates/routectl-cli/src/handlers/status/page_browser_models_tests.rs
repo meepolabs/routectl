@@ -1247,7 +1247,8 @@ fn page_browser_models_the_models_sit_in_a_card() {
 /// tokens the panel sends, in sentence case: a verdict in the word map reads
 /// as its words (`broken` -> `Refused`, `unknown` -> `Not yet seen`), and
 /// any other verdict token reads as itself with its underscores spaced and
-/// its first letter capitalized; a capability reads as itself with its
+/// its first letter capitalized; a capability reads as the panel's label,
+/// and a cell without one (these injected cells) reads as its key with its
 /// underscores spaced: a non-string token reads as its string, and a
 /// prefixed token (a `field` path, a `beta` flag) keeps its prefix. The raw tokens stay at the head of the row's tooltip, and a
 /// refusal keeps its own mark and, in its tooltip, the value it applies.
@@ -1333,7 +1334,7 @@ fn page_browser_models_capability_rows_read_plain_words() {
                 .is_some_and(|t| t.starts_with("web_search - broken"))
         })
         .unwrap_or_else(|| panic!("the web_search refusal row: {caps:#?}"));
-    assert_eq!(refusal["name"], "web search", "{refusal:#}");
+    assert_eq!(refusal["name"], "Web search", "{refusal:#}");
     assert_eq!(refusal["verdict"], "Refused", "{refusal:#}");
     assert_eq!(refusal["unsupported"], true, "{refusal:#}");
     for c in &caps {
@@ -1351,15 +1352,16 @@ const CAPS_EXTRA: &str = "window.routectlModels = { extraCapabilities: [\
      { capability: 'a_much_longer_capability_name', verdict: 'verified' },\
      { capability: 'x', verdict: 'broken' }] };";
 
-/// The seven capabilities each lane is sent, in the populated fixture.
+/// The seven capabilities each lane is sent, in the populated fixture, by
+/// key.
 const SEVEN_CAPABILITIES: [&str; 7] = [
-    "web search",
-    "computer use",
-    "structured output",
-    "prompt caching",
+    "web_search",
+    "computer_use",
+    "structured_output",
+    "prompt_caching",
     "thinking",
-    "reasoning replay",
-    "forced tool choice",
+    "reasoning_replay",
+    "forced_tool_choice",
 ];
 
 /// The capability keys a lane's `N not yet seen` line stands for, from its
@@ -1425,8 +1427,9 @@ fn page_browser_models_capabilities_are_one_aligned_row_each_per_lane() {
             );
         }
         for cap in SEVEN_CAPABILITIES {
-            let counted = usize::from(names.contains(&cap))
-                + usize::from(unseen.contains(&cap.replace(' ', "_")));
+            let label = routectl_router::capability_label(cap);
+            let counted = usize::from(names.contains(&label.as_str()))
+                + usize::from(unseen.iter().any(|k| k == cap));
             assert_eq!(
                 counted, 1,
                 "`{cap}` once, as a row or in the line: {lane:#}"
@@ -2141,7 +2144,7 @@ fn page_browser_models_five_lanes_one_lane_and_one_broken_lane() {
         "no refuses heading in the opened panel: {refused_pt:#}"
     );
     assert!(
-        strs(&refused_pt["groups"]["Capabilities"]).contains(&"web search Refused"),
+        strs(&refused_pt["groups"]["Capabilities"]).contains(&"Web search Refused"),
         "positive control: the refusal is its capability's row: {refused_pt:#}"
     );
 
@@ -2707,10 +2710,10 @@ fn page_browser_models_pane_has_no_comma_list_or_chip_row() {
     assert!(saw_refusal, "positive control: a refused row: {out:#}");
     assert_eq!(notes, ["Does not affect routing"; 2], "{out:#}");
     for (seat, row) in [
-        ("seat-3", "web search Suspected (1 observation)"),
-        ("seat-3", "thinking Possibly ignored"),
-        ("seat-3", "structured output Refused"),
-        ("seat-2", "computer use Unsupported by config"),
+        ("seat-3", "Web search Suspected (1 observation)"),
+        ("seat-3", "Extended thinking Possibly ignored"),
+        ("seat-3", "Structured output Refused"),
+        ("seat-2", "Computer use Unsupported by config"),
     ] {
         assert!(
             seat_caps.get(seat).is_some_and(|caps| caps.contains(&row)),
@@ -2932,10 +2935,22 @@ use crate::handlers::status::models::fixture::learned_entry;
 /// `entries` resident and the shipped beta seed in force, built through
 /// the lane-cell resolver and the panel's own projection.
 fn built_rows(entries: &[routectl_router::LearnedRegistryEntry], now: std::time::Instant) -> Value {
+    built_rows_over(
+        crate::handlers::status::panel_fixtures::fixture_config(),
+        entries,
+        now,
+    )
+}
+
+/// [`built_rows`] over `config` in place of the fixture's own.
+fn built_rows_over(
+    config: routectl_router::Config,
+    entries: &[routectl_router::LearnedRegistryEntry],
+    now: std::time::Instant,
+) -> Value {
     use crate::handlers::status::models::{ModelInputs, models_panel};
-    use crate::handlers::status::panel_fixtures::{fixture_config, fixture_targets};
+    use crate::handlers::status::panel_fixtures::fixture_targets;
     use crate::lane_cell::{CellSources, LearnedSnapshot, lane_metas, resolve_lanes};
-    let config = fixture_config();
     let overrides = routectl_router::OverrideRegistry::build(&config);
     let seed = routectl_router::shipped_beta_seed_scope();
     let sources = CellSources {
@@ -2969,7 +2984,7 @@ fn built_rows(entries: &[routectl_router::LearnedRegistryEntry], now: std::time:
         credentials: std::collections::BTreeMap::new(),
         lanes: resolve_lanes(&metas, &columns, &sources),
         transit: routectl_router::wire_check_state::WireCheckState::default().transit_snapshot(),
-        learning_enabled: true,
+        learning_enabled: config.capability.enabled,
     });
     serde_json::to_value(panel).expect("the models panel serializes")["rows"].clone()
 }
@@ -3046,20 +3061,26 @@ fn assert_cap(rows: &[Value], name: &str, want: &Shown, at: &str) {
     );
     assert_eq!(is_note(next), want.noted, "{at}: `{name}` note: {rows:#?}");
     if let Some(note) = next.filter(|_| want.noted) {
-        assert_eq!(
-            note["name"], "",
-            "{at}: a note's name cell is empty: {note:#}"
-        );
         assert_eq!(note["value"], ROUTING_NOTE, "{at}: {note:#}");
-        assert!(
-            (px(note, "value_box", "left") - px(cap, "value_box", "left")).abs() < 0.5,
-            "{at}: the note starts at its row's value edge: {cap:#} {note:#}"
-        );
-        assert!(
-            px(note, "row_box", "top") >= px(cap, "row_box", "bottom") - 0.5,
-            "{at}: the note sits under its row: {cap:#} {note:#}"
-        );
+        assert_note_under(cap, note, at);
     }
+}
+
+/// `note` is drawn as a note of `cap`: an empty name cell, its value
+/// starting at the row's value edge, under the row.
+fn assert_note_under(cap: &Value, note: &Value, at: &str) {
+    assert_eq!(
+        note["name"], "",
+        "{at}: a note's name cell is empty: {note:#}"
+    );
+    assert!(
+        (px(note, "value_box", "left") - px(cap, "value_box", "left")).abs() < 0.5,
+        "{at}: the note starts at its row's value edge: {cap:#} {note:#}"
+    );
+    assert!(
+        px(note, "row_box", "top") >= px(cap, "row_box", "bottom") - 0.5,
+        "{at}: the note sits under its row: {cap:#} {note:#}"
+    );
 }
 
 /// Every row of `view` keeps its value inside its own row, past its name,
@@ -3143,7 +3164,7 @@ fn page_browser_models_capability_rows_read_their_evidence_words() {
         let head = |key: &str, token: &str| format!("{key} - {token}");
         for (name, want) in [
             (
-                "web search",
+                "Web search",
                 Shown {
                     words: "Suspected (1 observation)",
                     unsupported: false,
@@ -3153,7 +3174,7 @@ fn page_browser_models_capability_rows_read_their_evidence_words() {
                 },
             ),
             (
-                "computer use",
+                "Computer use",
                 Shown {
                     words: "Possibly ignored",
                     unsupported: false,
@@ -3163,7 +3184,7 @@ fn page_browser_models_capability_rows_read_their_evidence_words() {
                 },
             ),
             (
-                "prompt caching",
+                "Prompt caching",
                 Shown {
                     words: "Refused",
                     unsupported: true,
@@ -3173,7 +3194,7 @@ fn page_browser_models_capability_rows_read_their_evidence_words() {
                 },
             ),
             (
-                "thinking",
+                "Extended thinking",
                 Shown {
                     words: "Refused",
                     unsupported: true,
@@ -3183,7 +3204,7 @@ fn page_browser_models_capability_rows_read_their_evidence_words() {
                 },
             ),
             (
-                "forced tool choice",
+                "Forced tool choice",
                 Shown {
                     words: "Verified",
                     unsupported: false,
@@ -3203,7 +3224,7 @@ fn page_browser_models_capability_rows_read_their_evidence_words() {
         let rows = lane_rows(sonnet, "anthropic");
         for (name, want) in [
             (
-                "structured output",
+                "Structured output",
                 Shown {
                     words: "Supported by config",
                     unsupported: false,
@@ -3213,7 +3234,7 @@ fn page_browser_models_capability_rows_read_their_evidence_words() {
                 },
             ),
             (
-                "computer use",
+                "Computer use",
                 Shown {
                     words: "Unsupported by config",
                     unsupported: true,
@@ -3237,7 +3258,7 @@ fn page_browser_models_capability_rows_read_their_evidence_words() {
                 title_part: ", decided by seed",
                 noted: false,
             };
-            assert_cap(rows, &key.replace('_', " "), &want, at);
+            assert_cap(rows, &routectl_router::capability_label(key), &want, at);
         }
     }
 }
@@ -3269,7 +3290,7 @@ fn page_browser_models_a_seed_withhold_reads_withheld_and_a_learned_refusal_read
 
     let views = out["views"].as_array().expect("views");
     assert_eq!(views.len(), 2, "{out:#}");
-    let name = key.replace('_', " ");
+    let name = routectl_router::capability_label(&key);
     let seed = cap_and_next(lane_rows(&views[0], "bed"), &name).0;
     let learned = cap_and_next(lane_rows(&views[1], "bed"), &name).0;
     assert_eq!(
@@ -3358,7 +3379,7 @@ fn page_browser_models_a_poll_swaps_evidence_words_and_keeps_focus() {
         );
         assert_eq!(view["pane_upstream"], GLM_MODEL, "{at}: {view:#}");
         let rows = lane_rows(view, "compat");
-        let (cap, next) = cap_and_next(rows, "web search");
+        let (cap, next) = cap_and_next(rows, "Web search");
         assert_eq!(cap["value"], words, "{at}: {cap:#}");
         assert_eq!(cap["unsupported"], unsupported, "{at}: {cap:#}");
         assert_eq!(is_note(next), noted, "{at}: {rows:#?}");
@@ -3416,4 +3437,321 @@ fn page_browser_models_an_unknown_or_absent_evidence_reads_the_verdict_words() {
         ),
         "{oddly:#}"
     );
+}
+
+// ---- output limits and capability labels ----------------------------------
+
+/// The learned output limit's capability key.
+fn max_tokens_key() -> String {
+    crate::handlers::status::health::fixture::field_key("max_tokens")
+}
+
+/// A learned refusal on `lane`'s `key` applying `value`.
+fn learned_value(
+    lane: &str,
+    key: String,
+    value: Option<routectl_router::VerdictValue>,
+    grade: Grade,
+    now: std::time::Instant,
+) -> routectl_router::LearnedRegistryEntry {
+    routectl_router::LearnedRegistryEntry {
+        value,
+        ..learned_negative(lane, &key, grade, now)
+    }
+}
+
+fn learned_ceiling(
+    lane: &str,
+    tokens: u32,
+    grade: Grade,
+    now: std::time::Instant,
+) -> routectl_router::LearnedRegistryEntry {
+    learned_value(
+        lane,
+        max_tokens_key(),
+        Some(routectl_router::VerdictValue::Ceiling(tokens)),
+        grade,
+        now,
+    )
+}
+
+const SEAT_LANE: &str = "claude-seat#claude-sonnet-4-5";
+
+/// The `(ceiling, ceiling_usable, action)` the built rows serve for `lane`'s
+/// output limit cell.
+fn served_limit(rows: &Value, lane: &str) -> Value {
+    let key = max_tokens_key();
+    let cell = rows
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["lane"] == lane)
+        .unwrap_or_else(|| panic!("no {lane} row"))["capabilities"]
+        .as_array()
+        .expect("capabilities")
+        .iter()
+        .find(|c| c["capability"] == key.as_str())
+        .unwrap_or_else(|| panic!("no {lane} limit cell"))
+        .clone();
+    json!([cell["ceiling"], cell["ceiling_usable"], cell["action"]])
+}
+
+/// The `Output limit` row of `rows`, and the note rows directly under it.
+fn limit_and_notes<'a>(rows: &'a [Value], at: &str) -> (&'a Value, Vec<&'a Value>) {
+    let found: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r["kind"] == "cap" && r["name"] == "Output limit")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(found.len(), 1, "{at}: one limit row: {rows:#?}");
+    let notes = rows[found[0] + 1..]
+        .iter()
+        .take_while(|r| r["kind"] == "note")
+        .collect();
+    (&rows[found[0]], notes)
+}
+
+/// The field namespace prefix, assembled at run time: one router module owns
+/// the literal.
+fn field_prefix() -> String {
+    ["field", ""].join(":")
+}
+
+/// A learned output limit with routing authority reads as the limit, on rows
+/// the real builders made, at 720 and 1440 px: named `Output limit`, a usable
+/// 8192 reads `8,192 tokens` with the one note `May use fallback above
+/// 8,192` while the lane routes away, the exact floor reads `4,096 tokens`
+/// with its note, and a value routing ignores (4095) reads `Unusable limit`
+/// with `May use fallback when a request sets a limit`, no figure of it
+/// anywhere on the pane. None is marked as a capability the lane cannot use.
+/// A pending ceiling reads the suspicion words and `Does not affect routing`,
+/// not a limit; a learned temperature drop reads `Temperature` and `Refused`
+/// with no note. Each tooltip still starts with the raw key; no visible text
+/// carries the field prefix; one value per row and nothing scrolls sideways.
+///
+/// Mutation checks: show the figure for an unusable limit in
+/// modelsLimitWords -> red (the 4095 row); drop the authoritative test in
+/// modelsLimitOf -> red (the pending row reads `8,192 tokens`).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_output_limits_read_their_tokens_and_fallback_notes() {
+    let now = std::time::Instant::now();
+    let entries = [
+        learned_ceiling(SONNET_LANE, 8_192, Grade::Explicit, now),
+        learned_ceiling(SEAT_LANE, 4_095, Grade::Explicit, now),
+        learned_ceiling(GLM_LANE, 4_096, Grade::Explicit, now),
+        learned_ceiling(&bed_lane(), 8_192, Grade::Pending, now),
+        learned_value(
+            GLM_LANE,
+            crate::handlers::status::health::fixture::field_key("temperature"),
+            None,
+            Grade::Explicit,
+            now,
+        ),
+    ];
+    let rows = built_rows(&entries, now);
+    assert_eq!(
+        [
+            served_limit(&rows, SONNET_LANE),
+            served_limit(&rows, GLM_LANE),
+            served_limit(&rows, SEAT_LANE),
+        ],
+        [
+            json!([8_192, true, "route_away"]),
+            json!([4_096, true, "route_away"]),
+            json!([4_095, false, "route_away"]),
+        ],
+        "premise: the served limits"
+    );
+    let input = built_input(&[rows], GLM_MODEL);
+    let key = max_tokens_key();
+
+    for (at, window) in EVIDENCE_SETUPS {
+        let out = evidence_run("models-evidence", input, window);
+
+        let sonnet = pane_view(&out, SONNET_MODEL);
+        let glm = pane_view(&out, GLM_MODEL);
+        let bed = pane_view(&out, BED_MODEL);
+        for (lane, view, words, note) in [
+            (
+                "anthropic",
+                sonnet,
+                "8,192 tokens",
+                "May use fallback above 8,192",
+            ),
+            (
+                "compat",
+                glm,
+                "4,096 tokens",
+                "May use fallback above 4,096",
+            ),
+            (
+                "claude-seat",
+                sonnet,
+                "Unusable limit",
+                "May use fallback when a request sets a limit",
+            ),
+        ] {
+            let at = format!("{at} {lane}");
+            let (cap, notes) = limit_and_notes(lane_rows(view, lane), &at);
+            assert_eq!(cap["value"], words, "{at}: {cap:#}");
+            assert_eq!(cap["unsupported"], false, "{at}: {cap:#}");
+            let title = cap["title"].as_str().expect("a tooltip");
+            assert!(
+                title.starts_with(&format!("{key} - broken")),
+                "{at}: {title}"
+            );
+            assert_eq!(notes.len(), 1, "{at}: one note: {notes:#?}");
+            assert_eq!(notes[0]["value"], note, "{at}: {notes:#?}");
+            assert_note_under(cap, notes[0], &at);
+        }
+        let sonnet_text = sonnet["text"].as_str().expect("the pane text");
+        assert!(
+            !sonnet_text.contains("4,095") && !sonnet_text.contains("4095"),
+            "{at}: an unusable value is no figure: {sonnet_text}"
+        );
+        assert!(
+            sonnet_text.contains("8,192"),
+            "{at}: positive control: {sonnet_text}"
+        );
+
+        let (pending, notes) = limit_and_notes(lane_rows(bed, "bed"), at);
+        assert_eq!(
+            pending["value"], "Suspected (1 observation)",
+            "{at}: {pending:#}"
+        );
+        assert_eq!(notes.len(), 1, "{at}: {notes:#?}");
+        assert_eq!(notes[0]["value"], ROUTING_NOTE, "{at}: {notes:#?}");
+
+        let (drop, next) = cap_and_next(lane_rows(glm, "compat"), "Temperature");
+        assert_eq!(drop["value"], "Refused", "{at}: {drop:#}");
+        assert!(!is_note(next), "{at}: no note under a drop: {drop:#}");
+
+        for view in [sonnet, glm, bed] {
+            assert_rows_fit(view, at);
+            assert_eq!(view["faults"], json!([]), "{at}: {view:#}");
+            let text = view["text"].as_str().expect("the pane text");
+            assert!(
+                !text.contains(&field_prefix()),
+                "{at}: a raw key shown: {text}"
+            );
+        }
+    }
+}
+
+/// With learning off, the served action on a learned limit is `none`: a
+/// usable limit still reads `8,192 tokens` and an unusable one `Unusable
+/// limit`, and neither draws a fallback note.
+///
+/// Mutation checks: drop the `route_away` test in modelsLimitNote -> red (the
+/// usable row gains a note); drop the `none` test for an unusable limit ->
+/// red (the unusable row gains a note).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_a_limit_with_no_action_draws_no_fallback_note() {
+    let now = std::time::Instant::now();
+    let mut config = crate::handlers::status::panel_fixtures::fixture_config();
+    config.capability.enabled = false;
+    let entries = [
+        learned_ceiling(SONNET_LANE, 8_192, Grade::Explicit, now),
+        learned_ceiling(SEAT_LANE, 4_095, Grade::Explicit, now),
+    ];
+    let rows = built_rows_over(config, &entries, now);
+    assert_eq!(
+        [
+            served_limit(&rows, SONNET_LANE),
+            served_limit(&rows, SEAT_LANE)
+        ],
+        [json!([8_192, true, "none"]), json!([4_095, false, "none"])],
+        "premise: learning off serves no action"
+    );
+    let input = built_input(&[rows], SONNET_MODEL);
+
+    let out = evidence_run("models-evidence", input, WIDE);
+
+    let sonnet = pane_view(&out, SONNET_MODEL);
+    for (lane, words) in [
+        ("anthropic", "8,192 tokens"),
+        ("claude-seat", "Unusable limit"),
+    ] {
+        let (cap, notes) = limit_and_notes(lane_rows(sonnet, lane), lane);
+        assert_eq!(cap["value"], words, "{lane}: {cap:#}");
+        assert!(notes.is_empty(), "{lane}: no fallback note: {notes:#?}");
+    }
+    let text = sonnet["text"].as_str().expect("the pane text");
+    assert!(!text.contains("fallback"), "{text}");
+}
+
+/// Every capability row the builders made is named by its cell's `label`
+/// (an `Output limit`, a `Web search`), never by its key; a cell served
+/// without a label reads its key with its underscores spaced. No visible
+/// text carries the field prefix, and each tooltip starts with the raw key.
+///
+/// Mutation check: name the row by `cell.capability` in modelsCapName -> red
+/// (every labelled row).
+#[test]
+#[ignore = "drives a system headless Chrome"]
+fn page_browser_models_capability_rows_are_named_by_their_label() {
+    let now = std::time::Instant::now();
+    let entries = [
+        learned_ceiling(GLM_LANE, 8_192, Grade::Explicit, now),
+        learned_negative(GLM_LANE, "web_search", Grade::Explicit, now),
+        learned_positive(GLM_LANE, "thinking", now),
+    ];
+    let rows = built_rows(&entries, now);
+    let served: Vec<(String, String)> = rows
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["lane"] == GLM_LANE)
+        .expect("the glm row")["capabilities"]
+        .as_array()
+        .expect("capabilities")
+        .iter()
+        .filter(|c| c["verdict"] != "unknown")
+        .map(|c| {
+            (
+                c["capability"].as_str().expect("a key").to_owned(),
+                c["label"].as_str().expect("a label").to_owned(),
+            )
+        })
+        .collect();
+    assert!(
+        served
+            .iter()
+            .any(|(key, label)| key.replace('_', " ") != *label),
+        "positive control: a label differs from its spaced key: {served:?}"
+    );
+    let input: &'static str = Box::leak(
+        format!(
+            "window.routectlModels = {{ builtRounds: {}, extraCapabilities: [\
+             {{ capability: 'unlabelled_cap', verdict: 'verified', supported: true, \
+             layer: 'learned', action: 'allow' }}] }};",
+            Value::from(vec![rows])
+        )
+        .into_boxed_str(),
+    );
+
+    let out = evidence_run("models-evidence", input, WIDE);
+
+    let glm = pane_view(&out, GLM_MODEL);
+    let drawn = lane_rows(glm, "compat");
+    for (key, label) in &served {
+        let (cap, _) = cap_and_next(drawn, label);
+        let title = cap["title"].as_str().expect("a tooltip");
+        assert!(
+            title.starts_with(&format!("{key} - ")),
+            "`{label}`: {title}"
+        );
+    }
+    let (fallback, _) = cap_and_next(drawn, "unlabelled cap");
+    assert!(
+        fallback["title"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("unlabelled_cap - verified")),
+        "{fallback:#}"
+    );
+    let text = glm["text"].as_str().expect("the pane text");
+    assert!(!text.contains(&field_prefix()), "a raw key shown: {text}");
 }

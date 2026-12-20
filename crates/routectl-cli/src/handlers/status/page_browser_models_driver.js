@@ -733,7 +733,8 @@
   }
 
   // A lane's capability rows and changed paths, and what a chip or a comma
-  // would leave in its capability rows.
+  // joining two values would leave in its capability rows (a grouped figure
+  // such as `4,096` joins nothing).
   function laneLists(block) {
     var caps = block.querySelectorAll(':scope > .models-lane-rows > .models-cap');
     var capText = Array.prototype.map.call(caps, function (n) { return n.textContent; }).join('|');
@@ -749,7 +750,7 @@
       caps: listRows(block, ':scope > .models-lane-rows > .models-cap', '.models-cap-name', '.models-cap-verdict'),
       paths: listRows(block, ':scope > .models-lane-rows > .models-path', '.models-path-name', '.models-path-count'),
       chips: block.querySelectorAll('.hchip, .hchips').length,
-      commas: (capText.match(/,/g) || []).length
+      commas: (capText.match(/, /g) || []).length
     };
   }
 
@@ -1507,12 +1508,15 @@
     };
   }
 
-  // The picked pane's lanes row by row, where focus is, and whether
-  // anything scrolls sideways.
+  // The picked pane's lanes row by row, its text as shown, where focus is,
+  // whether anything scrolls sideways, and what breaks one value per row in
+  // it.
   function evidenceView() {
     var pane = document.getElementById(PANE);
     return {
       pane_upstream: paneUpstream(),
+      faults: rowFaults(pane),
+      text: d.shownText(pane),
       focused: activeItem(),
       inner_width: window.innerWidth,
       page_scrolls_sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth,

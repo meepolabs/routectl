@@ -593,8 +593,9 @@
   // One thing per row: the state (left out on a model's only lane, whose
   // list item shows it), a nickname per row, the account, the transit count
   // over one changed path per row, and every capability with a result, one
-  // per row. The capabilities with no result yet are one counted line under
-  // them. A learned refusal is a capability row like the others, marked.
+  // per row, each followed by at most one note row. The capabilities with
+  // no result yet are one counted line under them. A learned refusal is a
+  // capability row like the others, marked.
   function modelsLaneRows(row, ctx, isOnly) {
     var out = isOnly ? [] : [modelsRow('State', modelsStateCell(row, ctx))];
     row.nicknames.forEach(function (nickname, i) {
@@ -609,7 +610,8 @@
     row.capabilities.forEach(function (cell) {
       if (modelsIsUnseen(cell)) { return; }
       out.push(modelsCapabilityRow(cell, modelsRefusalOf(row, cell)));
-      if (modelsIsSuspicion(cell)) { out.push(modelsNoteRow(MODELS_ROUTING_NOTE)); }
+      var note = modelsCapNote(cell);
+      if (note) { out.push(modelsNoteRow(note)); }
     });
     if (unseen.length) { out.push(modelsUnseenRow(unseen)); }
     return out;
@@ -753,9 +755,10 @@
   // Plain words for the verdict tokens the models panel sends whose words
   // differ from the token (routectl-core's verdicts plus the router's
   // panel-only display verdicts). Any other verdict token reads as itself
-  // with its underscores spaced and its first letter capitalized, and every
-  // capability key reads as itself with its underscores spaced; the raw
-  // tokens stay first in the row's tooltip.
+  // with its underscores spaced and its first letter capitalized. A
+  // capability reads as the panel's label, or, on a cell without one, as its
+  // key with its underscores spaced; the raw tokens stay first in the row's
+  // tooltip.
   var MODELS_VERDICT_WORDS = {
     unknown: 'Not yet seen',
     verified: 'Works',
@@ -789,6 +792,14 @@
   var MODELS_SEED_WITHHOLD_VERDICT = 'broken';
   var MODELS_SEED_WITHHOLD_WORDS = 'Withheld by default';
 
+  // A learned output ceiling with routing authority reads as the limit it
+  // names. Whether routing acts on the value is the panel's `ceiling_usable`;
+  // the page never judges a value itself.
+  var MODELS_AUTHORITATIVE = 'authoritative';
+  var MODELS_ROUTE_AWAY = 'route_away';
+  var MODELS_UNUSABLE_LIMIT = 'Unusable limit';
+  var MODELS_UNUSABLE_NOTE = 'May use fallback when a request sets a limit';
+
   function modelsSpacedToken(token) {
     return String(token).replace(/_/g, ' ');
   }
@@ -815,7 +826,45 @@
     return MODELS_SUSPICIONS.indexOf(modelsEvidence(cell)) >= 0;
   }
 
+  // The cell's learned output ceiling as `{ tokens, isUsable }`, or null
+  // when the cell names none or its evidence holds no routing authority.
+  function modelsLimitOf(cell) {
+    if (modelsEvidence(cell) !== MODELS_AUTHORITATIVE || !Number.isSafeInteger(cell.ceiling) ||
+        typeof cell.ceiling_usable !== 'boolean') {
+      return null;
+    }
+    return { tokens: cell.ceiling, isUsable: cell.ceiling_usable };
+  }
+
+  function modelsLimitWords(limit) {
+    return limit.isUsable ? groupedDigits(limit.tokens) + ' tokens' : MODELS_UNUSABLE_LIMIT;
+  }
+
+  // A usable limit may send a larger request to a fallback only while the
+  // lane routes away; an unusable one, only while any action is taken.
+  function modelsLimitNote(limit, action) {
+    if (limit.isUsable) {
+      return action === MODELS_ROUTE_AWAY ? 'May use fallback above ' + groupedDigits(limit.tokens) : null;
+    }
+    return typeof action === 'string' && action !== MODELS_NO_ACTION ? MODELS_UNUSABLE_NOTE : null;
+  }
+
+  // The one note row a capability row carries, or null. A limit holds
+  // routing authority and a suspicion holds none, so a cell is never both.
+  function modelsCapNote(cell) {
+    if (modelsIsSuspicion(cell)) { return MODELS_ROUTING_NOTE; }
+    var limit = modelsLimitOf(cell);
+    return limit ? modelsLimitNote(limit, cell.action) : null;
+  }
+
+  function modelsCapName(cell) {
+    return typeof cell.label === 'string' && cell.label !== '' ?
+      cell.label : modelsSpacedToken(cell.capability);
+  }
+
   function modelsCellWords(cell) {
+    var limit = modelsLimitOf(cell);
+    if (limit) { return modelsLimitWords(limit); }
     var evidence = modelsEvidence(cell);
     if (evidence) { return MODELS_EVIDENCE_WORDS[evidence]; }
     if (cell.layer === MODELS_SEED_LAYER && cell.verdict === MODELS_SEED_WITHHOLD_VERDICT) {
@@ -828,11 +877,11 @@
   // the lane cannot use is marked, its words saying why. The space between
   // the cells draws nothing in the grid; it keeps the two words apart for a
   // screen reader and a copy.
-  function modelsCapRow(capability, words, title, isUnsupported) {
+  function modelsCapRow(name, words, title, isUnsupported) {
     var row = document.createElement('div');
     row.className = 'models-row models-cap' + (isUnsupported ? ' models-cap--unsupported' : '');
     row.title = title;
-    row.appendChild(attentionText('code', 'models-row-name models-cap-name', modelsSpacedToken(capability)));
+    row.appendChild(attentionText('code', 'models-row-name models-cap-name', name));
     row.appendChild(document.createTextNode(' '));
     row.appendChild(attentionText('span', 'models-row-value models-cap-verdict', words));
     return row;
@@ -867,18 +916,19 @@
   // evidence source and strength in its tooltip, and for a learned refusal
   // the value it applies. The bare key, the one to copy into
   // `force_supported`, leads the tooltip. A cell resolved as unsupported is
-  // marked unless it is a suspicion, which routes nothing.
+  // marked unless it is a suspicion, which routes nothing, or a limit, which
+  // bounds the field rather than refusing it.
   var MODELS_NO_ACTION = 'none';
 
   function modelsCapabilityRow(cell, refusal) {
-    return modelsCapRow(cell.capability, modelsCellWords(cell),
+    return modelsCapRow(modelsCapName(cell), modelsCellWords(cell),
       cell.capability + ' - ' + cell.verdict +
       (cell.action && cell.action !== MODELS_NO_ACTION ? ', ' + cell.action : '') +
       (cell.layer ? ', decided by ' + cell.layer : '') +
       (cell.source ? ', ' + cell.source + ' evidence' : '') +
       (typeof cell.evidence === 'string' ? ', evidence ' + cell.evidence : '') +
       (refusal ? ', value ' + (refusal.value || '-') : ''),
-      cell.supported === false && !modelsIsSuspicion(cell));
+      cell.supported === false && !modelsIsSuspicion(cell) && !modelsLimitOf(cell));
   }
 
   // ---- end view:models -------------------------------------------------

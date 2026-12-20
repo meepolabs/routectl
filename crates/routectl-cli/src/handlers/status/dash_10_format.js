@@ -20,6 +20,18 @@
 
   function num0(x) { var n = Number(x); return isFinite(n) ? n : 0; }
 
+  // A whole number with a comma between each group of three digits, as the
+  // CLI's capability grid writes a token count (`8,192`).
+  function groupedDigits(n) {
+    var digits = String(Math.trunc(Math.abs(n)));
+    var out = '';
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && (digits.length - i) % 3 === 0) { out += ','; }
+      out += digits.charAt(i);
+    }
+    return (n < 0 ? '-' : '') + out;
+  }
+
   function phrase(n, one, many) { return n === 1 ? one : many; }
 
   // A seat is named "provider_entry (login_label)", or by its entry alone

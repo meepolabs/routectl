@@ -49,7 +49,9 @@ has not verified the failure that matters most.
   per upstream model with every lane in its pane, worst state first, a
   count per state not ok on the item with every such lane named by a cause
   line or under its count, each lane's capabilities one aligned row each,
-  badge and Doctor counting raw lanes, one cause line per attention item,
+  named by their plain label, a learned output limit as its grouped token
+  count or `Unusable limit` with its one fallback note only while an action
+  is taken, badge and Doctor counting raw lanes, one cause line per attention item,
   the muted section of models with no request in seven days and its
   survival of a failed refresh, the first item picked on load, arrow keys
   moving focus only, Enter and Space picking, one tab stop, one
@@ -395,16 +397,18 @@ banner, no retry signal -- silently mislabeled data.
   a third nickname on a different upstream, against a learned store holding a
   `broken` row for the shared `<provider>#<upstream>` lane and nothing for the
   other. The shared model's lane names each nickname on its own row and its
-  `Capabilities` rows show the capability as `web search` beside `Refused`;
+  `Capabilities` rows show the capability as `Web search` beside `Refused`;
   the other lane has no `Refused` row and no `Refuses` heading on either. A lane with no
   capability cell shows a faint `-` beside `Capabilities`, which a screen
   reader reads as `none`.
 - Seed a learned output ceiling (`ceiling:<n>`) on a lane. Hover that
   capability's row: the tooltip ends in `value ceiling:<n>`; a row for a
   capability whose verdict writes no value ends in `value -`. The row reads
-  the capability and verdict in plain words (`web search` beside
-  `Refused`); its tooltip starts with the bare capability key, the one to
-  copy into `force_supported`, then the verdict token, and for a learned
+  the capability by its plain name and the verdict in plain words
+  (`Web search` beside `Refused`, `Extended thinking` beside `Verified`);
+  no visible text on the pane shows a technical key such as one with a
+  `field` prefix. Its tooltip starts with the bare capability key, the one
+  to copy into `force_supported`, then the verdict token, and for a learned
   row ends its tokens with `evidence <grade>`. The pane gives each lane its own
   `Capabilities` rows: one capability per row, the name in one column and
   its words (`Verified`, `Refused`, `Supported by config`, ...) in a second column
@@ -422,6 +426,21 @@ banner, no retry signal -- silently mislabeled data.
   that also has a learned suspicion reads `Supported by config` or
   `Unsupported by config` with no note row. Check at 720 and 1440 px that
   each word and note sits on its own row and nothing scrolls sideways.
+- An output limit with routing authority reads as the limit. Seed an
+  explicit `ceiling:8192` on one lane: its row is named `Output limit` and
+  reads `8,192 tokens` (grouped digits, tabular figures), not `Refused`, and
+  is not marked; under it one note row reads `May use fallback above 8,192`.
+  Seed `ceiling:4096` on another: it reads `4,096 tokens` with its note.
+  Seed `ceiling:4095` on a third: it reads `Unusable limit`, with the note
+  `May use fallback when a request sets a limit`, and no figure of it shows
+  anywhere on the pane. Turn learning off (`[capability] enabled = false`)
+  and reload: both limit rows keep their value and neither shows a fallback
+  note. A ceiling seen once on an inferred signal reads `Suspected (1
+  observation)` with `Does not affect routing`, never a limit. A learned
+  temperature drop reads `Temperature` beside `Refused`, with no note. A
+  limit row never carries two notes. Check at 720 and 1440 px, light and
+  dark, and at 1440 px with 200% text: each fact on its own row and nothing
+  scrolls sideways.
 - On a Bedrock entry, a beta flag the shipped seed withholds reads
   `Withheld by default`, never `Refused`; once that lane has learned an
   actual refusal of the same flag it reads `Refused`.
